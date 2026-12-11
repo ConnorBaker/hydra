@@ -1,0 +1,146 @@
+module
+
+public import Hydra.Agent.LaunchDescriptor
+public import Hydra.Protocol.WorkerControl
+public import Hydra.Store.PublicationEvidence
+
+/-!
+The terminal receipt of an evidenced native worker. Bind its checked result
+and exact NAR identity to one original launch. Reading the bytes observes
+the historical result independently of current availability.
+-/
+
+namespace Hydra.Agent.NativeResult
+
+open Lean Hydra.Completion
+open Hydra.Agent.ExecutionAuthority (Handle)
+open Hydra.Protocol.WorkerControl (Evidence)
+open Hydra.Store.PublicationEvidence (Artifact)
+
+/-- The exact native worker grant to which a result belongs. -/
+public abbrev Dispatch := Handle UInt64 UInt64 String
+
+private structure Binding where
+  request : UInt64
+  generation : UInt64
+  operation : UInt64
+  claimant : UInt64
+  assignment : Authorized.Assignment
+  descriptor : String
+  deriving DecidableEq, FromJson, ToJson
+
+private def Binding.ofHandle (handle : Dispatch) : Binding :=
+  ⟨handle.key.request, handle.key.generation, handle.dispatch.operation, handle.dispatch.claimant,
+    handle.dispatch.assignment, handle.dispatch.descriptor⟩
+
+/-- The named realization and exact NAR observed at the provisioned target. -/
+public structure Result where
+  /-- The admitted derivation path. -/
+  derivationPath : String
+  /-- The requested output name. -/
+  outputName : String
+  /-- The actual realizing store selector. -/
+  targetStore : String
+  /-- The namespace in that store. -/
+  storeDir : String
+  /-- The path of the exact realized NAR. -/
+  path : String
+  /-- The reported NAR identity at the accepted observation. -/
+  narHash : String
+  /-- The reported NAR length at the accepted observation. -/
+  narSize : Nat
+  deriving DecidableEq, FromJson, ToJson
+
+/-- Project the result supplied by the worker exchange. -/
+public def Result.evidence (result : Result) : Evidence :=
+  ⟨result.derivationPath, result.outputName, result.path⟩
+
+/-- Project the exact artifact observed when the worker checked the result. -/
+public def Result.artifact (result : Result) : Artifact :=
+  ⟨result.path, result.narHash, result.narSize⟩
+
+private def Result.request (result : Result) : Evaluator.Iets.Job :=
+  ⟨result.derivationPath, #[(result.outputName, some result.path)]⟩
+
+/-- The observed name, store, and any previously known output path must
+agree with the entire routed launch retained by the reservation authority. -/
+public def accepts (handle : Dispatch) (result : Result) : Bool :=
+  match (LaunchDescriptor.decode handle.dispatch.descriptor).toOption with
+  | some (.exact expected) =>
+    expected.derivationPath == result.derivationPath && expected.outputName == result.outputName &&
+      expected.targetStore == some result.targetStore && expected.storeDir == some result.storeDir &&
+      expected.originStore.isSome && expected.outputPath.all (· == result.path) &&
+      !result.narHash.isEmpty &&
+      (Evaluator.DerivationEvidence.request result.storeDir result.request result.outputName).isOk
+  | _ => false
+
+private structure Encoded where
+  version : Nat
+  binding : Binding
+  result : Result
+  deriving FromJson, ToJson
+
+/-- A receipt checked against its original immutable grant. -/
+public structure Receipt (handle : Dispatch) where
+  private mk ::
+  /-- The historical result accepted by the guard. -/
+  result : Result
+  /-- The result interprets the exact recorded launch. -/
+  accepted : accepts handle result = true
+
+/-- Read an accepted terminal receipt for one exact historical grant.
+This check consults no files or live store metadata. -/
+public def read (handle : Dispatch) (bytes : ByteArray) : Option (Receipt handle) := do
+  let text ← String.fromUTF8? bytes
+  let encoded : Encoded ← ((Json.parse text).bind fromJson?).toOption
+  unless encoded.version == 1 && encoded.binding == Binding.ofHandle handle &&
+      (toJson encoded).compress == text do none
+  if accepted : accepts handle encoded.result = true then
+    return ⟨encoded.result, accepted⟩
+  else
+    none
+
+/-- The canonical success reference retained atomically with the decision. -/
+public def Receipt.encode {handle : Dispatch} (receipt : Receipt handle) : ByteArray :=
+  (toJson (⟨1, Binding.ofHandle handle, receipt.result⟩ : Encoded)).compress.toUTF8
+
+/-- A decoded historical result agrees with the selected named output
+and any known path in the exact grant. -/
+public theorem Receipt.known_output {handle : Dispatch} (receipt : Receipt handle)
+    {expected : LaunchDescriptor.Expected}
+    (decoded : LaunchDescriptor.decode handle.dispatch.descriptor = .ok (.exact expected)) :
+    receipt.result.derivationPath = expected.derivationPath ∧
+      receipt.result.outputName = expected.outputName ∧
+      ∀ path, expected.outputPath = some path → receipt.result.path = path := by
+  have accepted := receipt.accepted
+  simp only [accepts, decoded, Except.toOption, Bool.and_eq_true, beq_iff_eq] at accepted
+  rcases accepted with ⟨⟨⟨⟨⟨⟨⟨derivation, output⟩, _⟩, _⟩, _⟩, agrees⟩, _⟩, _⟩
+  refine ⟨derivation.symm, output.symm, ?_⟩
+  intro path given
+  rw [given, Option.all_some, beq_iff_eq] at agrees
+  exact agrees.symm
+
+/-- Extract the one named output from a checked worker bundle. -/
+public def evidenceOf (bundle : Store.Realization.Bundle) : Option Evidence := do
+  let #[(name, path)] := bundle.outputs | none
+  return ⟨bundle.derivationPath, name, path⟩
+
+/-- Form the evidence-bearing success after receiving the exact result.
+Ask Nix to verify the named artifact and its closure while reading its NAR
+identity. A deployment must establish that the store supplies a coherent
+observation for that checked build. This operation grants no retention. -/
+public def capture (nix : System.FilePath) (handle : Dispatch) (echo : Evidence)
+    (bundle : Store.Realization.Bundle) : IO (Option (Receipt handle)) := do
+  unless evidenceOf bundle = some echo do return none
+  let scope : Store.PublicationEvidence.Scope :=
+    ⟨bundle.client.store, s!"{handle.key.request}/{handle.key.generation}/{handle.dispatch.assignment}",
+      bundle.storeDir⟩
+  let (root, _) ← Store.PublicationEvidence.captureAt nix bundle.client scope echo.outputPath
+  let result := ⟨echo.derivationPath, echo.outputName, bundle.client.store, bundle.storeDir.toString,
+    root.path, root.narHash, root.narSize⟩
+  if accepted : accepts handle result = true then
+    return some ⟨result, accepted⟩
+  else
+    return none
+
+end Hydra.Agent.NativeResult

@@ -1,0 +1,208 @@
+import Hydra.Controller.LiveAdmission
+import Hydra.Controller.SQLiteGrantProposalJournal
+import Hydra.Controller.SQLiteJobsetRunRegistry
+import Hydra.Controller.SQLiteRealizationRegistration
+import Hydra.Completion.ReservedSQLite
+
+open Hydra.Completion
+open Hydra.Controller
+open Hydra.Scheduler (Snapshot)
+
+private abbrev Call := Hydra.GrantProposal.Call UInt64 UInt64 String
+private abbrev AdmissionObservation := AdmissionLoop.Observation UInt64 UInt64 String
+
+private def expect (ok : Bool) (failure : String) : IO Unit := do
+  unless ok do throw (IO.userError failure)
+
+private def fixture (sqlite : System.FilePath) : IO Unit := IO.FS.withTempDir fun directory => do
+  let runs ← SQLiteJobsetRunRegistry.openRegistry sqlite (directory / "runs.sqlite")
+  let intents ← SQLiteRealizationRegistration.openRegistration sqlite (directory / "intents.sqlite") 64 68
+  let journalFile := directory / "proposals.sqlite"
+  let authorityFile := directory / "capacity.sqlite"
+  let journal ← SQLiteGrantProposalJournal.openJournal sqlite journalFile "one ordered inventory"
+  let store ← ReservedSQLite.openStore sqlite authorityFile "shared work" 1
+  let scope := "demo".toUTF8
+  let .accepted run ← runs.ensure scope "trigger".toUTF8 "recheck".toUTF8 "held inputs".toUTF8
+    | throw (IO.userError "fixture could not register its evaluator run")
+  let .registered realizationKey ← intents.ensure
+    ⟨⟨run.attempt, ["ci", "job"], "out"⟩, 0, "attributed derivation".toUTF8⟩
+    | throw (IO.userError "fixture could not register the realization")
+  let evaluationKey : Key := ⟨run.attempt.invocation, 0⟩
+  let evaluation : Call := ⟨evaluationKey, 100, ⟨7, none, "evaluate held inputs"⟩⟩
+  let realization : Call := ⟨realizationKey, 200, ⟨8, none, "build ci.job.out"⟩⟩
+  let competitor : Call := ⟨⟨90, 0⟩, 901, ⟨9, none, "work in another scope"⟩⟩
+  let readCount ← IO.mkRef (0 : Nat)
+  let inventory : IO (LiveAdmission.Inventory UInt64 UInt64 String) := do
+    readCount.modify (· + 1)
+    let evaluations ← LiveAdmission.evaluations runs scope (fun _ run => ⟨run.attempt.invocation, 0⟩)
+      (fun _ run => do
+        expect (run.binding == "held inputs".toUTF8) "wrong retained evaluator inputs"
+        return #[⟨"evaluate", "evaluator", 100, 7, "evaluate held inputs"⟩])
+    let realizations ← LiveAdmission.realizations intents (fun intent => do
+      expect (intent.origin.name == ["ci", "job"] && intent.evidence == "attributed derivation".toUTF8)
+        "wrong retained realization evidence"
+      return #[⟨"realize", "builder", 200, 8, "build ci.job.out"⟩])
+    return ⟨s!"frame-{← readCount.get}", evaluations ++ realizations⟩
+  let authorized : AdmissionLoop.Authorize UInt64 UInt64 String := fun _ action => some <$> action
+  let .stopped ← LiveAdmission.run journal store "shared work" 1 inventory
+    (fun _ => pure (.ok ⟨"unrelated frame", #[]⟩)) authorized (pure .stop) (fun log => do
+      let #[.candidateReadFailed _] := log
+        | throw (IO.userError "uncorrelated planner response did not fail the candidate read"))
+    | throw (IO.userError "unexpected stop before the first frame")
+  expect (decide ((← store.authority evaluationKey) = .unknown ∧
+    (← store.authority realizationKey) = .unknown) && (← journal.pending).isEmpty)
+    "planning reserved an unknown request"
+  let frames ← IO.mkRef (#[] : Array Snapshot)
+  let planner (snapshot : Snapshot) : IO (Except String Snapshot.Plan) := do
+    frames.modify (·.push snapshot)
+    if (← frames.get).size == 4 then
+      store.reserve competitor.key
+      let .grant (.recorded (.granted 0)) ← store.grant competitor.key competitor.operation competitor.request
+        | throw (IO.userError "fixture could not acquire the last slot after observation")
+    return snapshot.plan
+  let submitted ← IO.mkRef (#[] : Array Call)
+  let losesReply := { store with grant := fun key operation request => do
+    submitted.modify (·.push ⟨key, operation, request⟩)
+    let result ← store.grant key operation request
+    if key == evaluationKey then throw (IO.userError "grant reply lost after comparison")
+    return result }
+  let .stopped ← LiveAdmission.run journal losesReply "shared work" 1 inventory planner authorized
+    (pure .stop) (fun log => do
+      let #[.submission call (.submitted attempt none)] := log
+        | throw (IO.userError "expected one attempted grant and no receipt")
+      let .error _ := attempt.result
+        | throw (IO.userError "expected uncertain first grant result")
+      expect (decide (call = evaluation)) "changed evaluation call")
+    | throw (IO.userError "unexpected stop after the first submitted frame")
+  expect (decide ((← journal.pending) = #[evaluation] ∧
+    (← store.authority realizationKey) = .unknown) && (← store.held) == #[(evaluationKey, 0)])
+    "a lost reply omitted the held evaluation or reserved the omitted realization"
+  let .committed ← store.resolve evaluationKey 7 0 .succeeded
+    | throw (IO.userError "the held evaluator did not record its outcome")
+
+  let restarted ← SQLiteGrantProposalJournal.openJournal sqlite journalFile "one ordered inventory"
+  let reopened ← ReservedSQLite.openStore sqlite authorityFile "shared work" 1
+  let worker := { reopened with grant := fun key operation request => do
+    submitted.modify (·.push ⟨key, operation, request⟩)
+    reopened.grant key operation request }
+  let cycles ← IO.mkRef (0 : Nat)
+  let authorize : AdmissionLoop.Authorize UInt64 UInt64 String := fun _ action => do
+    if (← cycles.get) == 1 then return none
+    some <$> action
+  let expectRefusal (call : Call) (attempt : ReservationGrantTrace.Run call) : IO Unit := do
+    expect (decide (call = realization)) "the capacity refusal changed the realization call"
+    let .ok .reservationRefused := attempt.result
+      | throw (IO.userError "the grant should recheck the slot against the concurrent hold")
+    expect (decide ((← restarted.pending) = #[realization])) "the exact refused proposal was lost"
+  let observe (log : Array AdmissionObservation) : IO Unit := do
+    cycles.modify (· + 1)
+    match ← cycles.get with
+    | 1 =>
+      let #[.recovered call (.lookedUp (.ok (some (.recorded (.granted 0)))) (some (.ok .settled)))] := log
+        | throw (IO.userError "a terminal but held evaluator must consume the slot without another grant")
+      expect (decide (call = evaluation)) "recovery changed the evaluation grant identity"
+    | 2 =>
+      let #[.deferred call .policy] := log
+        | throw (IO.userError "the realization must run through the current authorization policy")
+      expect (decide (call = realization ∧ (← reopened.authority realizationKey) = .unknown) &&
+        (← restarted.pending).isEmpty) "policy refusal reserved or prepared work"
+    | 3 =>
+      let #[.submission call (.submitted attempt none)] := log
+        | throw (IO.userError "expected a validated plan to lose the race for the last slot")
+      expectRefusal call attempt
+    | 4 =>
+      let #[.recovered original (.lookedUp (.ok none) none), .submission call (.submitted attempt none)] := log
+        | throw (IO.userError "expected only the original prepared call, with no new offer")
+      expect (decide (original = realization)) "the original refused operation changed on recovery"
+      expectRefusal call attempt
+    | _ =>
+      let #[.recovered original (.lookedUp (.ok none) none),
+        .submission call (.submitted attempt (some (.ok .settled)))] := log
+        | throw (IO.userError "periodic reconciliation failed to admit the original realization")
+      expect (decide (call = realization ∧ original = realization))
+        "periodic reconciliation changed the realization binding"
+      let .ok (.grant (.recorded (.granted 0))) := attempt.result
+        | throw (IO.userError "the first realization grant was not accepted")
+  let .stopped ← LiveAdmission.run restarted worker "shared work" 1 inventory planner authorize (do
+    match ← cycles.get with
+    | 1 =>
+      expect (← reopened.release evaluationKey 0) "fixture could not release the completed evaluation"
+      return .reconcile
+    | 2 | 3 => return .reconcile
+    | 4 =>
+      expect (← reopened.release competitor.key 0) "fixture could not release the competing slot"
+      return .reconcile
+    | _ => return .stop) observe
+    | throw (IO.userError "unexpected stop during the reopened controller")
+  let #[first, held, deferred, raced, blocked, recovered] ← frames.get
+    | throw (IO.userError "expected six observed planning frames")
+  expect (decide (first.requests.map (·.kind) = #[.evaluation, .realization] ∧
+    held.requests.map (·.kind) = #[.realization] ∧
+    blocked.requests = #[] ∧ recovered.requests = #[] ∧
+    (#[first, held, deferred, raced, blocked, recovered].map fun frame => frame.resources.map (·.held)) =
+      #[#[0], #[1], #[0], #[0], #[1], #[1]]))
+    "a planning frame omitted charged work or retained a prepared or settled generation"
+  expect (decide ((← submitted.get) = #[evaluation, realization, realization, realization] ∧ (← readCount.get) = 7))
+    "expected fresh inventory reads and only exact submission retries"
+
+private def policyFallThrough (sqlite : System.FilePath) : IO Unit :=
+  IO.FS.withTempDir fun directory => do
+    let journal ← SQLiteGrantProposalJournal.openJournal sqlite (directory / "journal.sqlite") "scheduler"
+    let store ← ReservedSQLite.openStore sqlite (directory / "capacity.sqlite") "work" 1
+    let evaluationKey : Key := ⟨1, 0⟩
+    let realizationKey : Key := ⟨2, 0⟩
+    let competitorKey : Key := ⟨3, 0⟩
+    let inventory := fun (round : Nat) =>
+      (⟨s!"round/{round}", #[
+        ⟨evaluationKey, .evaluation, #[
+          ⟨"first", "evaluator-a", 10, 1, "evaluate inputs on a"⟩,
+          ⟨"second", "evaluator-b", 11, 2, "evaluate inputs on b"⟩]⟩,
+        ⟨realizationKey, .realization, #[
+          ⟨"realize", "builder", 20, 3, "realize selected output"⟩]⟩
+      ]⟩ : LiveAdmission.Inventory UInt64 UInt64 String)
+    let frames ← IO.mkRef (#[] : Array Snapshot)
+    let round ← IO.mkRef (0 : Nat)
+    let authorize : AdmissionLoop.Authorize UInt64 UInt64 String := fun call action => do
+      if call.key != evaluationKey then return some (← action)
+      if (← round.get) == 0 then
+        store.reserve competitorKey
+        let .grant (.recorded (.granted 0)) ← store.grant competitorKey 30 ⟨4, none, "competing work"⟩
+          | throw (IO.userError "fixture could not occupy the last slot")
+      return none
+    let planner (snapshot : Snapshot) : IO (Except String Snapshot.Plan) := do
+      frames.modify (·.push snapshot)
+      return snapshot.plan
+    let observe (log : Array AdmissionObservation) : IO Unit := do
+      if (← round.get) == 0 then
+        let #[.deferred first .policy] := log
+          | throw (IO.userError "a newly held slot must prevent a second submission")
+        expect (first.operation == 10 && (← store.held) == #[(competitorKey, 0)])
+          "the first deferral did not leave only the competing hold"
+      else
+        let #[.deferred first .policy, .deferred second .policy,
+          .submission realization (.submitted attempt (some (.ok .settled)))] := log
+          | throw (IO.userError "policy deferrals prevented fresh eligible work from using the slot")
+        expect (first.operation == 10 && second.operation == 11 && realization.key == realizationKey)
+          "a deferral removed another exact alternative or changed a grant"
+        let .ok (.grant (.recorded (.granted 0))) := attempt.result
+          | throw (IO.userError "the realization did not win admission")
+      expect (decide ((← store.authority evaluationKey) = .unknown) && (← journal.pending).isEmpty)
+        "the policy-deferred evaluation was prepared or reserved"
+      round.modify (· + 1)
+    let .stopped ← LiveAdmission.run journal store "work" 1 (inventory <$> round.get) planner authorize
+      (do
+        if (← round.get) == 1 then
+          expect (← store.release competitorKey 0) "fixture could not release the competitor"
+          return .reconcile
+        return .stop) observe
+      | throw (IO.userError "unexpected stop with a policy-deferred offer")
+    let observed ← frames.get
+    expect (observed.map (·.resources.map (·.held)) == #[#[0], #[1], #[0], #[0], #[0]])
+      "a replanning batch did not observe current holds"
+    expect (decide (observed.toList.map (·.id)).Nodup)
+      "a replanning batch reused a snapshot identity"
+
+def main (args : List String) : IO Unit := do
+  let [sqlite] := args | throw (IO.userError "expected pinned sqlite executable")
+  fixture sqlite
+  policyFallThrough sqlite

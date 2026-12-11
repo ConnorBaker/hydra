@@ -49,9 +49,13 @@ in
     environment.etc."hydra-evaluator-iets/nix.conf".text = ''
       experimental-features = nix-command
     '';
-    systemd.services.hydra-evaluation-rpc.serviceConfig = {
-      ExecStart = "${verifier} serve 0.0.0.0:${toString port} ${sqlite} ${reports}";
-      Type = "exec";
+    systemd.services.hydra-evaluation-rpc = {
+      # Exercise stored deflate from a worker without gzip on its PATH.
+      environment.PATH = pkgs.lib.mkForce "/nonexistent";
+      serviceConfig = {
+        ExecStart = "${verifier} serve 0.0.0.0:${toString port} ${sqlite} ${reports}";
+        Type = "exec";
+      };
     };
     systemd.services.hydra-evaluation-producer.serviceConfig = {
       ExecStart = "${verifier} produce ${sqlite} ${reports} ${producerReady} ${producerGate}";
@@ -146,5 +150,12 @@ in
             *${builtins.toJSON evalArgs}, "${jobset}",
         ]), timeout=timeout)
         controller.succeed(f"${verifier} verify-iets {evaluator_address}", timeout=timeout)
+
+    with subtest("A byte-limited reply retries the same report offset with a smaller page"):
+        evaluator.succeed("${verifier} seed-page-budget ${sqlite} ${reports}", timeout=timeout)
+        controller.succeed(
+            f"${pkgs.coreutils}/bin/env PATH=${pkgs.gzip}/bin ${verifier} verify-page-budget {evaluator_address}",
+            timeout=timeout,
+        )
   '';
 }

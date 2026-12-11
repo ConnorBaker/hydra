@@ -1,0 +1,287 @@
+import Hydra.Agent.ExecutionBoundary
+import Hydra.Agent.SupervisedExecution
+import Hydra.Completion.ReservedSQLite
+
+open Hydra.Agent Hydra.Agent.ExecutionAuthority Hydra.Agent.ExecutionBoundary Hydra.Agent.Recovery
+open Hydra.Completion
+open Lean (Json toJson)
+
+private def require (condition : Bool) (message : String) : IO Unit := do
+  unless condition do throw (IO.userError message)
+
+private structure Fixture where
+  lean : String
+  file : String
+  sqlite : System.FilePath
+  root : System.FilePath
+
+private def Fixture.database (fixture : Fixture) : System.FilePath :=
+  fixture.root / "execution.sqlite"
+
+private def Fixture.boundary (fixture : Fixture) : System.FilePath :=
+  fixture.root / "execution"
+
+private def Fixture.launch (fixture : Fixture) (mode : String) :
+    IO (IO.Process.Child {stdin := .null}) :=
+  IO.Process.spawn {
+    cmd := fixture.lean
+    stdin := .null
+    args := #["--run", fixture.file, mode, fixture.lean, fixture.file,
+      fixture.sqlite.toString, fixture.root.toString]
+  }
+
+private def Fixture.waitFor (fixture : Fixture) (marker : String) : IO Unit := do
+  for _ in [:1000] do
+    if ← (fixture.root / marker).pathExists then return
+    IO.sleep 20
+  throw (IO.userError s!"timed out waiting for {marker}")
+
+private def activeKey : Key := ⟨1, 1⟩
+
+private def Fixture.store (fixture : Fixture) : IO ReservedStore :=
+  ReservedSQLite.openStore fixture.sqlite fixture.database "physical-boundary" 2
+
+private def Fixture.journal (fixture : Fixture) : IO (Journal UInt64 UInt64 String) :=
+  openSQLite fixture.sqlite fixture.database
+
+private def activeHandle (store : ReservedStore) : IO (Handle UInt64 UInt64 String) := do
+  let some dispatch ← store.dispatch activeKey
+    | throw (IO.userError "expected the held fixture grant")
+  return ⟨activeKey, dispatch⟩
+
+private def Fixture.payload (fixture : Fixture) (name : String) : IO Unit := do
+  IO.FS.writeFile (fixture.root / s!"{name}-started") ""
+  fixture.waitFor s!"join-{name}"
+
+private def Fixture.executor (fixture : Fixture) : IO Unit := do
+  let handle ← activeHandle (← fixture.store)
+  let boundary ← Boundary.reopen fixture.boundary
+  let binding : Binding := ⟨handle.key, handle.dispatch⟩
+  let some status ← boundary.runRetaining binding (do
+    let payload ← fixture.launch "payload"
+    let delegated ← fixture.launch "delegated"
+    let status ← payload.wait
+    IO.FS.writeFile (fixture.root / "payload-joined") ""
+    let delegateStatus ← delegated.wait
+    let status := if status == 0 then delegateStatus else status
+    return (status, if status == 0 then some "payload-joined" else none))
+    | throw (IO.userError "the fixture payload could not enter the boundary")
+  require (status == 0) "the direct payload failed to join"
+  IO.FS.writeFile (fixture.root / "executor-joined") ""
+
+private def Fixture.controller (fixture : Fixture) : IO Unit := do
+  let store ← fixture.store
+  let handle ← activeHandle store
+  let boundary ← Boundary.reopen fixture.boundary
+  let direct := boundary.managed fun _ => pure (0 : UInt32)
+  -- The out-of-process executor enters the boundary before launching the payload.
+  -- Waiting here only receives its local reply.
+  let adapter := { direct with execute := fun expected launch => do
+    require (decide (expected = direct.identity launch)) "wrong launch identity"
+    let executor ← fixture.launch "executor"
+    executor.wait }
+  let worker ← openManagedWorker store (← fixture.journal) adapter
+  require (decide ((← worker.bind handle) = .bound)) "controller could not bind the fixture grant"
+  require (decide ((← worker.start handle) = .started)) "controller failed to acquire its launch"
+  fixture.waitFor "controller-return"
+
+private def Fixture.exercise (fixture : Fixture) : IO Unit := do
+  let store ← fixture.store
+  let journal ← fixture.journal
+  let boundary ← Boundary.openNew fixture.boundary
+  store.reserve activeKey
+  let .grant (.recorded (.granted _)) ← store.grant activeKey 1 ⟨7, none, "joined payload"⟩
+    | throw (IO.userError "could not grant the fixture assignment")
+  let handle ← activeHandle store
+  let binding : Binding := ⟨handle.key, handle.dispatch⟩
+  let otherBinding : Binding :=
+    { binding with dispatch := { binding.dispatch with descriptor := "different payload" } }
+
+  let controller ← fixture.launch "controller"
+  try
+    fixture.waitFor "payload-started"
+    fixture.waitFor "delegated-started"
+    controller.kill
+    require ((← controller.wait) != 0) "the first controller was expected to be killed"
+
+    let reloaded ← Boundary.reopen fixture.boundary
+    let managerAvailable ← IO.mkRef false
+    let alterFence ← IO.mkRef (id : SupervisedExecution.Fence UInt64 UInt64 String → _)
+    let alterJoin ← IO.mkRef (id : SupervisedExecution.Join UInt64 UInt64 String → _)
+    let executor : SupervisedExecution.Executor UInt64 UInt64 String UInt32 := {
+      scope := reloaded.name
+      occurrence handle := (⟨handle.key, handle.dispatch⟩ : Binding).occurrence
+      launch := fun _ => throw (IO.userError "unexpected local execution")
+      close := fun received => do
+        require (← managerAvailable.get) "external manager reply was lost"
+        let binding : Binding := ⟨received.handle.key, received.handle.dispatch⟩
+        let terminal ← reloaded.retire binding
+        unless terminal.isSome || (← reloaded.observesUnjoinedAdmission binding) do return none
+        return some ((← alterFence.get) ⟨received, "launch-fenced"⟩)
+      observeJoin := fun received fence => do
+        let some terminal ← reloaded.retire ⟨received.handle.key, received.handle.dispatch⟩
+          | return none
+        return some ((← alterJoin.get) ⟨received, fence, terminal.evidence⟩) }
+    let direct := executor.managed
+    let adapter := { direct with recoverResult := some fun expected handle => do
+      unless expected = direct.identity handle do return none
+      let result ← reloaded.recoverResult ⟨handle.key, handle.dispatch⟩
+      return if result == some "payload-joined" then some 0 else none }
+    let replacement ← openManagedWorker (← fixture.store) (← fixture.journal)
+      (adapter : ManagedExecution UInt64 UInt64 String UInt32)
+    require (decide ((← replacement.bind handle) = .bound)) "the replacement could not bind"
+    require (decide ((← replacement.start handle) = .unavailable)) "the replacement started a retry"
+    let some ⟨.active, none⟩ ← replacement.observe handle
+      | throw (IO.userError "the replacement observed a terminal result while the payload lived")
+    require (!(← (replacement.confirmQuiescence handle).toBaseIO).isOk)
+      "a lost manager reply confirmed quiescence"
+    require (decide ((← replacement.settle handle) = .busy)) "manager loss released the held slot"
+    managerAvailable.set true
+    IO.FS.writeFile (fixture.root / "join-payload") ""
+    fixture.waitFor "payload-joined"
+    require (decide ((← replacement.confirmQuiescence handle) = some .active))
+      "joining the main action omitted its live delegated work"
+    require (decide ((← replacement.settle handle) = .busy)) "live delegated capacity was released"
+    require ((← store.held).contains (handle.key, handle.dispatch.assignment))
+      "the interrupted controller lost the capacity hold"
+
+    IO.FS.writeFile (fixture.root / "join-delegated") ""
+    fixture.waitFor "executor-joined"
+    require ((← reloaded.retire otherBinding).isNone) "a different grant borrowed terminal evidence"
+    alterFence.set fun receipt => { receipt with binding.identity.boundary := "different executor scope" }
+    require (decide ((← replacement.confirmQuiescence handle) = some .active))
+      "a foreign executor's fence authorized capacity release"
+    alterFence.set id
+    alterJoin.set fun receipt => { receipt with binding.handle.dispatch.descriptor := "different payload" }
+    require (decide ((← replacement.confirmQuiescence handle) = some .active))
+      "a joined receipt for different work matched the retained occurrence"
+    alterJoin.set fun receipt => { receipt with fence := "different fence" }
+    require (decide ((← replacement.confirmQuiescence handle) = some .active))
+      "a drain observed under a different fence authorized release"
+    alterJoin.set id
+    let some ⟨.active, some (.ok 0)⟩ ← replacement.observe handle
+      | throw (IO.userError "the replacement lost the retained result or advanced its physical phase")
+    let .proposed .succeeded (.ok .committed) ← replacement.complete handle (fun reply =>
+        pure (if reply.toOption == some 0 then some .succeeded else none))
+      | throw (IO.userError "the replacement could not commit the recovered result")
+    require (decide ((← replacement.settle handle) = .busy))
+      "recovering a successful result released before confirming quiescence"
+    require (decide ((← replacement.confirmQuiescence handle) = some .quiescent))
+      "the replacement did not observe the joined payload"
+    let some managed := journal.managed | throw (IO.userError "missing execution journal")
+    let saved ← managed.read handle.key handle.dispatch
+    let expected : Quiescence := ⟨reloaded.identity binding, "whole-action-joined"⟩
+    require (decide ((saved.map (·.identity)) = some expected.identity))
+      "the terminal observation was saved under a different identity"
+    require (decide ((saved.bind (·.quiescence)) = some expected.evidence))
+      "the terminal observation was discarded before releasing capacity"
+    let later ← openManagedWorker (← fixture.store) (← fixture.journal)
+      (adapter : ManagedExecution UInt64 UInt64 String UInt32)
+    require (decide ((← later.bind handle) = .bound)) "a later worker could not reuse durable evidence"
+    require (decide ((← later.settle handle) = .settled true)) "the joined payload's hold stayed live"
+    require (!(← store.held).contains (handle.key, handle.dispatch.assignment))
+      "settled capacity remained reserved"
+    require (decide ((← boundary.retire binding) = some expected)) "terminal evidence changed"
+    require ((← boundary.run binding (throw (IO.userError "fenced launch ran") : IO Unit)).isNone)
+      "a delayed executor passed an already consumed handoff"
+  finally
+    IO.FS.writeFile (fixture.root / "join-payload") ""
+    IO.FS.writeFile (fixture.root / "join-delegated") ""
+    IO.FS.writeFile (fixture.root / "controller-return") ""
+
+  let delayedKey : Key := ⟨2, 1⟩
+  store.reserve delayedKey
+  let .grant (.recorded (.granted _)) ← store.grant delayedKey 2 ⟨7, none, "never launched"⟩
+    | throw (IO.userError "could not grant the delayed assignment")
+  let some delayedDispatch ← store.dispatch delayedKey
+    | throw (IO.userError "expected the delayed fixture grant")
+  let delayed : Binding := ⟨delayedKey, delayedDispatch⟩
+  let delayedHandle : Handle UInt64 UInt64 String := ⟨delayedKey, delayedDispatch⟩
+  let delayedWorker ← openManagedWorker store journal (boundary.managed fun _ => pure ())
+  let some managed := journal.managed | throw (IO.userError "expected the execution journal")
+  require (decide ((← managed.claim delayedKey delayedDispatch (boundary.identity delayed)) = .acquired))
+    "could not commit the permission with a delayed handoff"
+  require (decide ((← delayedWorker.bind delayedHandle) = .bound))
+    "could not recover the consumed permission before handoff"
+  require (decide ((← delayedWorker.confirmQuiescence delayedHandle) = some .quiescent))
+    "a consumed permission delayed before handoff could not retire"
+  let prevented : Quiescence := ⟨boundary.identity delayed, "prevented-before-launch"⟩
+  require (decide ((← boundary.retire delayed) = some prevented)) "the prevention decision was not stable"
+  require ((← boundary.run delayed (throw (IO.userError "fenced launch ran") : IO Unit)).isNone)
+    "the previous claimant passed a handoff permanently closed before launch"
+  require (decide ((← delayedWorker.settle delayedHandle) = .settled true))
+    "a permanently prevented launch kept its capacity hold"
+
+  let interrupted : Binding := { binding with key := ⟨3, 1⟩ }
+  let result ← (boundary.run interrupted (throw (IO.userError "interrupted") : IO Unit)).toBaseIO
+  require (!result.isOk) "the boundary swallowed an uncertain executor failure"
+  require ((← boundary.retire interrupted).isNone) "a failed executor certified physical quiescence"
+  require ((← boundary.run interrupted (pure ())).isNone) "an uncertain executor could launch twice"
+  -- Copy an actual successful terminal record to a different admitted occurrence.
+  let terminal ← IO.FS.readBinFile (fixture.boundary / s!"{binding.occurrence}.quiescence")
+  IO.FS.writeBinFile (fixture.boundary / s!"{interrupted.occurrence}.quiescence") terminal
+  require ((← boundary.recoverResult interrupted).isNone)
+    "a copied result authorized success for a different occurrence"
+  require ((← boundary.retire interrupted).isNone)
+    "a copied receipt authorized settlement for a different occurrence"
+
+  let statusOnly : Binding := { binding with key := ⟨5, 1⟩ }
+  require ((← boundary.run statusOnly (pure ())).isSome) "status-only execution did not enter"
+  require ((← boundary.retire statusOnly).isSome) "an exact status-only join was not retained"
+  require ((← boundary.recoverResult statusOnly).isNone) "a join alone recovered a result"
+  let marker ← IO.FS.readBinFile (fixture.boundary / s!"{statusOnly.occurrence}.quiescence")
+  let invalidJoin := fixture.boundary / s!"{interrupted.occurrence}.quiescence"
+  IO.FS.writeBinFile invalidJoin marker
+  require ((← boundary.retire interrupted).isNone)
+    "a different occurrence borrowed a status-only receipt"
+  IO.FS.writeFile invalidJoin "whole-action-joined"
+  require ((← boundary.retire interrupted).isNone)
+    "a legacy marker supplied evidence for a new admission"
+
+  let legacy : Binding := { binding with key := ⟨6, 1⟩ }
+  let admission := (Json.mkObj [
+    ("request", toJson (toString legacy.key.request)),
+    ("generation", toJson (toString legacy.key.generation)),
+    ("assignment", toJson (toString legacy.dispatch.assignment)),
+    ("operation", toJson (toString legacy.dispatch.operation)),
+    ("claimant", toJson (toString legacy.dispatch.claimant)),
+    ("descriptor", toJson legacy.dispatch.descriptor),
+    ("decision", toJson "admitted")
+  ]).compress
+  let oldMarker := fixture.boundary / s!"{legacy.occurrence}.quiescence"
+  IO.FS.writeFile (fixture.boundary / s!"{legacy.occurrence}.decision") admission
+  IO.FS.writeFile oldMarker "whole-action-joined"
+  require ((← boundary.retire legacy).isSome) "a legacy occurrence lost its joined evidence"
+  require ((← boundary.recoverResult legacy).isNone) "a legacy bare join recovered a result"
+  IO.FS.writeFile oldMarker (Json.mkObj [
+    ("version", toJson (1 : Nat)),
+    ("scope", toJson boundary.name),
+    ("admission", toJson admission),
+    ("result", toJson "previously retained result")
+  ]).compress
+  require ((← boundary.recoverResult legacy) == some "previously retained result")
+    "a legacy versioned occurrence lost its retained result"
+
+  let competing : Binding := { binding with key := ⟨4, 1⟩ }
+  let start ← IO.asTask (boundary.run competing (pure ())) (prio := .dedicated)
+  let close ← IO.asTask (boundary.retire competing) (prio := .dedicated)
+  let entered ← IO.ofExcept (← IO.wait start)
+  let observed ← IO.ofExcept (← IO.wait close)
+  let expected := if entered.isSome then "whole-action-joined" else "prevented-before-launch"
+  let evidence : Quiescence := ⟨boundary.identity competing, expected⟩
+  require (decide (observed = none ∨ observed = some evidence))
+    "competing callers returned incompatible decisions"
+  require (decide ((← boundary.retire competing) = some evidence))
+    "the competing handoff did not retain its winning decision"
+  IO.println "Recovered and settled a consumed permit after an independent executor joined its work"
+
+def main : List String → IO Unit
+  | [mode, lean, file, sqlite, root] =>
+    let fixture : Fixture := ⟨lean, file, sqlite, root⟩
+    match mode with
+    | "exercise" => fixture.exercise
+    | "controller" => fixture.controller
+    | "executor" => fixture.executor
+    | "payload" | "delegated" => fixture.payload mode
+    | _ => throw (IO.userError "expected exercise, controller, executor, payload, or delegated mode")
+  | _ => throw (IO.userError "expected MODE LEAN FIXTURE SQLITE ROOT")

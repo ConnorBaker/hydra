@@ -219,5 +219,11 @@ in
         trigger("other")
         successful_run("other", "second-artifact")
         assert detail("gated")["latest"]["id"] == gated_id
+
+    with subtest("The plain launcher reaps its gated evaluator on TERM"):
+        server.succeed(shlex.join([
+            "${pkgs.coreutils}/bin/env", "TMPDIR=${stateDirectory}", "${pkgs.python3}/bin/python3",
+            "${./jobset-gateway-shutdown.py}", "${web}/bin/hydra-web",
+        ]), timeout=timeout)
   '';
 }

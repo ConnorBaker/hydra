@@ -1,3 +1,4 @@
+import Hydra.Protocol.WorkerControl
 import HydraDocs.Diagrams.ChoreographyData
 import HydraDocs.Diagrams.SessionData
 import VersoBlueprint.Commands.SerializedExtension
@@ -128,12 +129,16 @@ private def renderSequence (diagram : Diagram) (arrow : String) : Html := Id.run
 
 private def renderHtml (diagram : Diagram) (id : Multi.InternalId) : Html :=
   let arrow := Informal.HtmlId.prefixed "hydra-protocol-arrow" (toString id)
+  let caption := Informal.HtmlId.prefixed "hydra-protocol-caption" (toString id)
   let (className, svg, detailTitle) := match diagram.layout with
     | .session => ("hydra-session-diagram", renderSession diagram arrow, "Transitions")
     | .sequence => ("hydra-sequence-diagram", renderSequence diagram arrow, "Messages in order")
   .element "figure" #[("class", className)] (.seq #[
-    .element "div" #[("style", "overflow-x:auto")] svg,
-    .element "figcaption" #[] (.text diagram.caption),
+    .element "div" #[
+      ("style", "overflow-x:auto"), ("tabindex", "0"), ("role", "region"),
+      ("aria-labelledby", caption)
+    ] svg,
+    .element "figcaption" #[("id", caption)] (.text diagram.caption),
     .element "details" #[] (.seq #[
       .element "summary" #[] (.text detailTitle),
       .element "ul" #[] (.seq (diagram.edges.map fun edge =>
@@ -189,6 +194,84 @@ meta def _root_.session_fsm : BlockCommandOf Config := fun cfg => do
     pure ({ label := label transition.label, source, target } : Edge)
   Informal.Commands.serializedBlockTerm `HydraDocs.SessionDiagram.Block.sessionDiagram
     (Payload.diagram { layout := .session, caption := cfg.caption, states := states.map label, edges })
+
+section WorkerControl
+
+open Hydra.Protocol.WorkerControl (Step)
+open Hydra.WorkerExecution
+
+deriving instance ToExpr for Phase
+
+private def workerPhases : List Phase := [.held, .pending, .active, .stopping, .quiescent, .settled]
+
+private structure WorkerTransition where
+  source : Phase
+  command : Hydra.Protocol.WorkerControl.Command
+  target : Phase
+  needsConfirmation : Bool
+  step : Step (needsConfirmation = true) source command target
+
+private def WorkerTransition.ofStep (needsConfirmation : Bool) {source command target}
+    (step : Step (needsConfirmation = true) source command target) : WorkerTransition :=
+  ⟨source, command, target, needsConfirmation, step⟩
+
+private def workerTransitions : List WorkerTransition :=
+  [.ofStep false .bound] ++
+    workerPhases.flatMap (fun phase => [
+      .ofStep false (.started phase), .ofStep false (.revoked phase),
+      .ofStep true (.confirmed phase rfl)
+    ]) ++ [.ofStep false (.released .quiescent rfl)]
+
+/-- Changes to the typed session must still cover every phase-changing step. -/
+private theorem workerTransitions_cover {confirmed source command target}
+    (step : Step confirmed source command target) (changed : source ≠ target) :
+    workerTransitions.any (fun row =>
+      row.source == source && row.command == command && row.target == target) = true := by
+  cases step with
+  | bound => decide
+  | started | revoked | confirmed => cases source <;> decide
+  | observed | waiting | retained => exact (changed rfl).elim
+  | completed => exact (changed (Phase.completion_keeps_phase source _).symm).elim
+  | released => subst source; decide
+
+private def workerCommandLabel : Hydra.Protocol.WorkerControl.Command → String
+  | .bind => "bind"
+  | .start => "start"
+  | .observe => "observe"
+  | .revoke => "revoke"
+  | .confirmQuiescence => "confirm quiescence"
+  | .complete _ => "complete"
+  | .settle => "settle"
+
+private def workerControlDiagram (caption : String) : Except String Diagram := do
+  let phases := workerPhases.toArray
+  let edges ← (workerTransitions.filter fun step => step.source != step.target).toArray.mapM fun step => do
+    let some source := phases.idxOf? step.source
+      | throw "worker control diagram: missing source phase"
+    let some target := phases.idxOf? step.target
+      | throw "worker control diagram: missing target phase"
+    let command := workerCommandLabel step.command
+    let label := if step.needsConfirmation then command ++ " [verified]" else command
+    pure ({ label, source, target } : Edge)
+  let states := phases.map fun phase => label (toExpr phase).getAppFn.constName!
+  return { layout := .session, caption, states, edges }
+
+structure WorkerControlConfig where
+  caption : String
+
+instance : Verso.ArgParse.FromArgs WorkerControlConfig DocElabM where
+  fromArgs := WorkerControlConfig.mk <$> .positional' `caption
+
+/-- Draw the phase-changing worker commands from witnesses of their typed steps. -/
+@[block_command]
+meta def _root_.worker_control_fsm : BlockCommandOf WorkerControlConfig := fun cfg => do
+  let diagram ← match workerControlDiagram cfg.caption with
+    | .ok diagram => pure diagram
+    | .error cause => throwError cause
+  Informal.Commands.serializedBlockTerm `HydraDocs.SessionDiagram.Block.sessionDiagram
+    (.diagram diagram : Payload)
+
+end WorkerControl
 
 structure SequenceConfig where
   messages : Name

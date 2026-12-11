@@ -1,0 +1,274 @@
+"""Supervise a local Hydra deployment using its packaged role entry points."""
+
+import argparse
+import fcntl
+import http.client
+import json
+import os
+from pathlib import Path
+import signal
+import socket
+import stat
+import subprocess
+import sys
+import time
+
+
+LOOPBACK = "127.0.0.1"
+STARTUP_SECONDS = 30
+SHUTDOWN_SECONDS = 5
+
+
+class DeploymentError(Exception):
+    pass
+
+
+def object_value(value, field):
+    if not isinstance(value, dict):
+        raise DeploymentError(f"{field} requires an object")
+    return value
+
+
+def read_config(path):
+    with path.open() as config:
+        return object_value(json.load(config), str(path))
+
+
+def config_path(root, value, field):
+    if not isinstance(value, str) or not value:
+        raise DeploymentError(f"{field} requires a path")
+    return (root / value).resolve()
+
+
+def absolute_role_path(root, value, field):
+    resolved = config_path(root, value, field)
+    if not Path(value).is_absolute():
+        raise DeploymentError(f"{field} requires an absolute path")
+    return resolved
+
+
+def port(value, field):
+    if type(value) is not int or not 0 < value < 65536:
+        raise DeploymentError(f"{field} requires an integer between 1 and 65535")
+    return value
+
+
+def local_port(remote, key):
+    label = f"gateway remote.{key}"
+    route = object_value(remote.get(key), label)
+    if route.get("host") != LOOPBACK:
+        raise DeploymentError(f"{label}.host must be {LOOPBACK} for a bundled role")
+    return port(route.get("port"), f"{label}.port")
+
+
+def ensure_port_free(number):
+    with socket.socket() as probe:
+        probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            probe.bind((LOOPBACK, number))
+        except OSError as error:
+            raise DeploymentError(f"cannot claim {LOOPBACK}:{number}: {error.strerror}") from error
+
+
+def worker_boundary(root, remote, path, allow_unsettled):
+    config = read_config(path)
+    ledger = object_value(config.get("ledger"), "worker ledger")
+    registry = object_value(remote.get("registry"), "gateway remote.registry")
+    reservations = object_value(remote.get("reservations"), "gateway remote.reservations")
+    if registry.get("backend") != "sqlite" or ledger.get("backend", "sqlite") != "sqlite":
+        raise DeploymentError("the bundled realization worker requires a shared SQLite registry")
+    worker_ledger = absolute_role_path(root, ledger.get("database"), "worker ledger.database")
+    gateway_registry = config_path(root, registry.get("database"), "gateway remote.registry.database")
+    if worker_ledger != gateway_registry or any(ledger.get(key) != reservations.get(key) for key in ("pool", "slots")):
+        raise DeploymentError("the gateway and bundled worker must name the same SQLite database, pool and slots")
+    if ledger.get("durableLaunches") is not True:
+        raise DeploymentError("the bundled realization worker requires ledger.durableLaunches")
+    managed = config.get("managedNix")
+    if managed is None:
+        if allow_unsettled is not True:
+            raise DeploymentError(
+                "a bundled worker without managedNix requires allowUnsettledWorker=true; "
+                "a consumed hold stays charged without settlement evidence"
+            )
+        return None
+    managed = object_value(managed, "worker managedNix")
+    return absolute_role_path(root, managed.get("directory"), "worker managedNix.directory")
+
+
+def grpc_ready(probe, number):
+    try:
+        result = subprocess.run(
+            [probe, f"-addr={LOOPBACK}:{number}", "-connect-timeout=250ms", "-rpc-timeout=500ms"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=2,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return False
+    return result.returncode == 0
+
+
+def web_ready(number):
+    connection = http.client.HTTPConnection(LOOPBACK, number, timeout=0.75)
+    try:
+        connection.request("GET", "/")
+        return 200 <= connection.getresponse().status < 400
+    except (OSError, http.client.HTTPException):
+        return False
+    finally:
+        connection.close()
+
+
+class Supervisor:
+    def __init__(self, root, environment):
+        self.root = root
+        self.environment = environment
+        self.children = []
+        self.stop_signal = None
+
+    def request_stop(self, signum, _frame):
+        self.stop_signal = signum
+
+    def check_children(self):
+        for name, process in self.children:
+            status = self.exit_status(process)
+            if status is not None:
+                kind = "status" if status.si_code == os.CLD_EXITED else "signal"
+                raise DeploymentError(f"{name} exited with {kind} {status.si_status}")
+
+    def start(self, name, command, ready):
+        if self.stop_signal is not None:
+            return
+        child = subprocess.Popen(command, cwd=self.root, env=self.environment, start_new_session=True)
+        self.children.append((name, child))
+        deadline = time.monotonic() + STARTUP_SECONDS
+        while self.stop_signal is None:
+            self.check_children()
+            if ready():
+                self.check_children()
+                return
+            if time.monotonic() >= deadline:
+                raise DeploymentError(f"{name} did not become ready within {STARTUP_SECONDS} seconds")
+            time.sleep(0.1)
+
+    def wait(self):
+        while self.stop_signal is None:
+            self.check_children()
+            time.sleep(0.1)
+        return 128 + self.stop_signal
+
+    def close(self):
+        deadline = time.monotonic() + SHUTDOWN_SECONDS
+        for name, process in reversed(self.children):
+            if name == "web" and self.exit_status(process) is None:
+                # Give the web launcher and its prefork server their own graceful shutdown.
+                try:
+                    os.kill(process.pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+            else:
+                self.signal_group(process, signal.SIGTERM)
+            while self.exit_status(process) is None and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.signal_group(process, signal.SIGKILL)
+            process.wait()
+
+    @staticmethod
+    def exit_status(process):
+        # Keep the group ID tied to this child until the final signal.
+        return os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+
+    @staticmethod
+    def signal_group(process, signum):
+        try:
+            os.killpg(process.pid, signum)
+        except ProcessLookupError:
+            pass
+
+
+def run(deployment, web, evaluator, worker, probe):
+    root = deployment.parent
+    config = read_config(deployment)
+    gateway = config_path(root, config.get("gateway"), "gateway")
+    evaluator_config = config_path(root, config["evaluator"], "evaluator") if "evaluator" in config else None
+    worker_config = config_path(root, config["worker"], "worker") if "worker" in config else None
+    web_port = port(config.get("webPort", 3000), "webPort")
+    gateway_port = port(config.get("gatewayPort", 8089), "gatewayPort")
+    gateway_config = read_config(gateway)
+
+    ports = [web_port, gateway_port]
+    remote = object_value(gateway_config.get("remote"), "gateway remote") if evaluator_config or worker_config else {}
+    if evaluator_config:
+        read_config(evaluator_config)
+        evaluator_port = local_port(remote, "evaluator")
+        ports.append(evaluator_port)
+    if worker_config:
+        worker_port = local_port(remote, "realizationWorker")
+        boundary = worker_boundary(root, remote, worker_config, config.get("allowUnsettledWorker"))
+        ports.append(worker_port)
+    if len(set(ports)) != len(ports):
+        raise DeploymentError("the bundled services require distinct loopback ports")
+
+    os.umask(0o077)
+    state = config_path(root, config.get("stateDirectory"), "stateDirectory")
+    state.mkdir(mode=0o700, parents=True, exist_ok=True)
+    details = state.stat()
+    if details.st_uid != os.getuid() or stat.S_IMODE(details.st_mode) & 0o077:
+        raise DeploymentError(f"{state} must be private and owned by the launcher user")
+    # Serialize launcher ownership of the state independently of port selection.
+    with os.fdopen(os.open(state / ".hydra.lock", os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600), "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise DeploymentError(f"Hydra already owns {state}") from error
+        for number in ports:
+            ensure_port_free(number)
+        scratch = state / "tmp"
+        scratch.mkdir(mode=0o700, exist_ok=True)
+        environment = os.environ | {"HYDRA_WEB_STATE_DIR": str(state), "TMPDIR": str(scratch)}
+        supervisor = Supervisor(root, environment)
+        signal.signal(signal.SIGINT, supervisor.request_stop)
+        signal.signal(signal.SIGTERM, supervisor.request_stop)
+        try:
+            if evaluator_config:
+                supervisor.start(
+                    "evaluator", [evaluator, evaluator_config, f"{LOOPBACK}:{evaluator_port}"],
+                    lambda: grpc_ready(probe, evaluator_port),
+                )
+            if worker_config and supervisor.stop_signal is None:
+                if boundary is not None and not (boundary / "boundary.json").exists():
+                    boundary.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                    result = subprocess.run(
+                        [worker, "--init-managed-nix", boundary], cwd=root, env=environment,
+                        timeout=15, check=False,
+                    )
+                    if result.returncode != 0:
+                        raise DeploymentError(f"cannot provision the managed worker boundary at {boundary}")
+                supervisor.start(
+                    "realization worker", [worker, worker_config, f"{LOOPBACK}:{worker_port}"],
+                    lambda: grpc_ready(probe, worker_port),
+                )
+            supervisor.start(
+                "web", [web, gateway, str(web_port), str(gateway_port)],
+                lambda: web_ready(web_port),
+            )
+            return supervisor.wait()
+        finally:
+            supervisor.close()
+
+
+def main():
+    web, evaluator, worker, probe = sys.argv[1:5]
+    parser = argparse.ArgumentParser(prog="hydra", description="Run the configured local Hydra services")
+    parser.add_argument("deployment", type=Path, help="path to the deployment JSON file")
+    arguments = parser.parse_args(sys.argv[5:])
+    try:
+        return run(arguments.deployment.resolve(strict=True), web, evaluator, worker, probe)
+    except (DeploymentError, OSError, ValueError, subprocess.TimeoutExpired) as error:
+        print(f"hydra: {error}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -15,6 +15,14 @@ private abbrev Proposal := Call UInt64 UInt64 String
 private def first : Proposal := ⟨⟨41, 7⟩, 1001, ⟨8, none, "exact evaluator jobset"⟩⟩
 private def second : Proposal := ⟨⟨42, 9⟩, 1002, ⟨9, none, "exact realization output"⟩⟩
 
+#guard_msgs (drop info) in
+#check_failure (⟨⟨"last slot", "worker", #[1]⟩, second, rfl⟩ :
+  Planning.OfferedAlternative first.key UInt64 UInt64 String)
+
+#guard_msgs (drop info) in
+#check_failure fun (_offers : Planning.Offers UInt64 UInt64 String) =>
+  { _offers with snapshot := ⟨"unrelated snapshot", #[], #[]⟩ }
+
 private def expect (ok : Bool) (failure : String) : IO Unit :=
   unless ok do throw (IO.userError failure)
 
@@ -26,12 +34,25 @@ private def plannerFailure : Planning.Error Hydra.Scheduler.Grpc.PlanError → S
   | .invalidPlan message => message
   | .missingBinding request alternative => s!"missing binding {request}/{alternative}"
 
+private def offered (kind : Snapshot.Kind) (call : Proposal) :
+    Planning.OfferedRequest UInt64 UInt64 String :=
+  ⟨call.key, kind, #[⟨⟨"last slot", "worker", #[1]⟩, call, rfl⟩]⟩
+
+private def checkBindings : IO Unit := do
+  let successor := { second with key := ⟨first.key.request, second.key.generation⟩ }
+  let offers ← IO.ofExcept (Planning.Offers.capture "bindings" #[⟨"shared slots", 2, 0⟩]
+    #[offered .evaluation first, offered .realization successor])
+  let .ok calls ← Planning.candidates offers (fun snapshot =>
+    pure ((Snapshot.plan snapshot).map fun plan => { plan with selected := plan.selected.reverse }))
+    | throw (IO.userError "could not resolve both alternatives with the same ID")
+  expect (decide (calls = #[successor, first])) "reordered selections changed the original calls"
+  expect (offers.callFor (Planning.requestId ⟨first.key.request, 8⟩) "last slot").isNone
+    "an unoffered generation resolved to an original call"
+
 private def plan (host : String) (port : UInt16) (id : String) (kind : Snapshot.Kind) (call : Proposal) :
     IO Proposal := do
-  let observation : Snapshot :=
-    ⟨s!"snapshot-{id}", #[⟨"shared slots", 1, 0⟩], #[⟨id, kind, #[⟨"last slot", "worker", #[1]⟩]⟩]⟩
-  let calls : Std.HashMap (String × String) Proposal := ∅
-  let offers : Planning.Offers UInt64 UInt64 String := ⟨observation, calls.insert (id, "last slot") call⟩
+  let offers ← IO.ofExcept (Planning.Offers.capture s!"snapshot-{id}" #[⟨"shared slots", 1, 0⟩]
+    #[offered kind call])
   let channel ← Grpc.Channel.connectH2c host port
   try
     match ← Planning.candidates offers (Hydra.Scheduler.Grpc.planOn channel) with
@@ -167,10 +188,12 @@ private def portNumber (value : String) : IO UInt16 := do
   return port.toUInt16
 
 def main : List String → IO Unit
+  | ["check-bindings"] => checkBindings
   | ["race", host, port, sqlite, journal, authority] => do
+    checkBindings
     checkReservationRace host (← portNumber port) sqlite journal authority
   | ["check-peer", host, oracle, noStatus] => do
     checkPeer host (← portNumber oracle) (← portNumber noStatus)
   | ["serve-no-status", host, port] => do
     serveWithoutStatus host (← portNumber port)
-  | _ => throw (IO.userError "expected race, check-peer, or serve-no-status")
+  | _ => throw (IO.userError "expected check-bindings, race, check-peer, or serve-no-status")

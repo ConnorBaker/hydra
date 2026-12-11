@@ -1,0 +1,207 @@
+import Hydra.Web.Jobsets.Durable
+import Hydra.Web.Jobsets.EvaluationAdmission
+import Hydra.Controller.ShardAuthority.IetsCoverage
+import Hydra.Controller.ShardAuthority.IetsRun
+import Hydra.Controller.ParallelEvaluation.Grpc
+
+/-! Run a fixed partition from a retained web trigger. The named positives
+of that trigger determine which work can enter realization. -/
+
+namespace Hydra.Web.Jobsets.Sharded
+
+open Lean Hydra.Controller Hydra.Evaluator Hydra.Jobset
+open Hydra.Completion (Key)
+open Hydra.Controller.ShardAuthority
+open Hydra.Evaluator.Journal (Attempt)
+
+abbrev IntentSink := Materialize.SelectedIntent → Key → IO Unit
+
+private def inputFor (run : DurableReceipt) (plan : ShardConfig.Plan) : ParallelEvaluation.Input :=
+  { invocation := Materialize.parentId run.attempt
+    snapshot := plan.snapshot.toUTF8
+    context := plan.context.toUTF8
+    source := run.binding.source
+    executable := plan.iets
+    args := run.binding.arguments.pop
+    operation := run.binding.producer.operation
+    inventoryRowLimit := plan.inventoryRowLimit }
+
+private def scope (geometry : ShardPlanner.Geometry) (chunk : Fin geometry.count) : SQLite.Obligation :=
+  ⟨toString chunk.val, (toJson ((geometry.count, geometry.depth.toNat), chunk.val)).compress⟩
+
+private def chunkFor (geometry : ShardPlanner.Geometry) (obligation : SQLite.Obligation) :
+    Option (Fin geometry.count) := do
+  let index ← obligation.id.toNat?
+  if bound : index < geometry.count then
+    let chunk : Fin geometry.count := ⟨index, bound⟩
+    if scope geometry chunk == obligation then some chunk else none
+  else none
+
+private def producerAttempt (run : DurableReceipt) (chunk : Nat) : Attempt :=
+  ⟨run.attempt.invocation, (chunk + 1).toUInt64⟩
+
+private def connect (run : DurableReceipt) (plan : ShardConfig.Plan)
+    (geometry : ShardPlanner.Geometry) (operation : ByteArray) (pool : Option EvaluationAdmission.Pool)
+    (identity : JournalBinding.Identity) : IO (Option (ParallelEvaluation.Calls Grpc.Start.Error)) := do
+  let input := inputFor run plan
+  let some index := geometry.chunks.find? (fun chunk => producerAttempt run chunk.val == identity.producerAttempt)
+    | return none
+  let some worker := plan.workers[index.val]? | return none
+  let attempt := producerAttempt run index.val
+  let origin := ParallelEvaluation.attributionFor input index attempt worker.profile worker.authority worker.originStore
+  let exact := JournalBinding.Identity.ofAttempt origin.authority origin.attempt origin.originStore origin.binding
+  unless identity == exact do return none
+  let endpoint : Grpc.Endpoint := ⟨worker.host, worker.port.toUInt16, 10000⟩
+  let calls := ParallelEvaluation.Calls.grpc endpoint
+  let directStart := fun request binding => Grpc.Start.startAttributedOn endpoint request binding operation
+  let some pool := pool | return some { calls with start := directStart }
+  let some expected := input.profileBindingFrom origin.binding | return none
+  let request : Profiles.Request := ⟨attempt, worker.profile⟩
+  let reserved ← pool.producer worker.authority endpoint request expected operation
+  let awaitingTerminal ← IO.mkRef false
+  return some { calls with
+    start := fun supplied binding => do
+      unless supplied == request && binding == expected do
+        return .error (.invalidRequest "the shard Start differs from its reserved attempt")
+      let result ← reserved.start
+      if result.isOk then awaitingTerminal.set true
+      return result
+    reader := ⟨fun requested offset limit => do
+      let result ← calls.reader.readPage requested offset limit
+      if let .page page := result then
+        if (← awaitingTerminal.get) && page.terminal.isSome && page.attempt == attempt && page.source == origin.binding then
+          unless ← reserved.observeTerminal do throw (IO.userError "The original shard terminal marker remains unconfirmed")
+          awaitingTerminal.set false
+      return result⟩ }
+
+private def certificate (assignment : SQLite.Assignment) : String := assignment.worker
+
+private def checkSettlement (geometry : ShardPlanner.Geometry) : SQLite.CheckSettlement :=
+  fun _ obligation assignment covered evidence successors => pure <|
+    (chunkFor geometry obligation).isSome && covered == obligation.scope &&
+      evidence == certificate assignment && successors.isEmpty
+
+private def manifestFor (run : DurableReceipt) : Except String IetsCoverage.Manifest :=
+  IetsCoverage.Manifest.named (run.binding.selections.map (·.name)).toList.eraseDups.toArray
+
+private def openRun (sqlite database : System.FilePath) (realizations : Materialize.RegistrationRegistry)
+    (run : DurableReceipt) (pool : Option EvaluationAdmission.Pool := none)
+    (replayBudget : Option Nat := none) : IO (IetsRun.Service Grpc.Start.Error) := do
+  let some plan := run.binding.producer.shards | throw (IO.userError "run has no retained shard plan")
+  let some operation := run.binding.producer.operation
+    | throw (IO.userError "run has no retained shard operation identity")
+  IO.ofExcept plan.validate
+  let geometry ← IO.ofExcept plan.geometry
+  let manifest ← IO.ofExcept (manifestFor run)
+  let replayReports := match plan.inventoryRowLimit with
+    | none => replayBudget.getD 100000
+    | some capture => min capture (replayBudget.getD capture)
+  IetsRun.openSQLite sqlite database {
+    parentAttempt := run.attempt
+    input := inputFor run plan
+    root := manifest.root "required-jobs"
+    geometry
+    initialScopes := some (geometry.chunks.map (scope geometry))
+    chunkFor := chunkFor geometry
+    connect := connect run plan geometry operation pool
+    select := run.selectedOutputs
+    settle := checkSettlement geometry
+    complete := manifest.complete
+    certify := fun observation => pure (manifest.certify observation)
+    failedSelection := fun observation => (manifest.unsatisfied observation).map fun name =>
+      s!"Required job {(toJson name).compress} was not satisfied"
+    parallelism := plan.parallelism
+    pageReports := 32
+    replayReports
+    incrementalManifest := if plan.inventoryRowLimit.isNone && replayReports > 0 then some manifest else none
+  } realizations
+
+private def provision (service : IetsRun.Service Grpc.Start.Error) (run : DurableReceipt) :
+    IO (Array SQLite.Assignment) := do
+  let some plan := run.binding.producer.shards | throw (IO.userError "run has no retained shard plan")
+  let geometry := service.config.geometry
+  geometry.chunks.mapM fun chunk => do
+    let obligation := scope geometry chunk
+    let some worker := plan.workers[chunk.val]? | throw (IO.userError "retained shard placement is incomplete")
+    let supplied : IetsRun.Worker := ⟨worker.authority, producerAttempt run chunk.val, worker.originStore, worker.profile⟩
+    match ← service.claim ("web-shard.claim." ++ obligation.id) obligation.id 0 supplied with
+    | .recorded (.assigned assignment) | .replayed (.assigned assignment) => pure assignment
+    | _ => throw (IO.userError "the retained shard assignment could not be confirmed")
+
+private def dispatch (deliver : IntentSink) (materialized : Materialize.Materialized) : IO Unit := do
+  let registered ← IO.ofExcept materialized.registrations
+  let mut registrationError := none
+  for (intent, result) in registered do
+    match result with
+    | .ok (.registered key) => deliver intent key
+    | .ok .conflict => registrationError := some (IO.userError "conflicting shard realization registration")
+    | .ok .exhausted => registrationError := some (IO.userError "shard realization registration is exhausted")
+    | .error cause => registrationError := some cause
+  if let some cause := registrationError then throw cause
+
+private def terminalEntry (service : IetsRun.Service Grpc.Start.Error) (assignments : Array SQLite.Assignment)
+    (origin : ParallelEvaluation.Attribution) (failed : Bool) : IO Unit := do
+  let config := service.config
+  let occurrence := toString origin.chunk
+  let some assignment := assignments[origin.chunk]? | throw (IO.userError "missing exact shard assignment")
+  unless assignment.worker == Materialize.workerIdentity origin do
+    throw (IO.userError "terminal shard publication belongs to another assignment")
+  let some scopes := config.initialScopes | throw (IO.userError "missing fixed shard partition")
+  let some obligation := scopes.find? (·.id == occurrence) | throw (IO.userError "invalid terminal shard")
+  let command := if failed then SQLite.Command.abandon occurrence assignment
+    else .settle occurrence assignment obligation.scope (certificate assignment) #[]
+  match ← service.authority.submit config.parent.id ("web-shard.terminal." ++ occurrence) command with
+  | .recorded .settled | .replayed .settled | .recorded .abandoned | .replayed .abandoned => pure ()
+  | _ => throw (IO.userError "the retained shard terminal observation could not be recorded")
+
+/-- Recover registered realizations and then consume the assigned journals.
+The sink observes each receipt as it commits, before the other shards seal. -/
+def coordinate (sqlite database : System.FilePath) (realizations : Materialize.RegistrationRegistry)
+    (run : DurableReceipt) (pool : Option EvaluationAdmission.Pool) (replayBudget : Option Nat)
+    (onIntent : IntentSink) : IO Unit := do
+  let service ← openRun sqlite database realizations run pool replayBudget
+  let emitted ← Std.Mutex.new ({} : Std.HashSet (UInt64 × UInt64))
+  let deliver : IntentSink := fun intent key => do
+    let previous ← emitted.atomically (modifyGet fun seen => seen.containsThenInsert (key.request, key.generation))
+    unless previous do onIntent intent key
+  if let some prior ← service.reconcile then
+    for result in prior do dispatch deliver result
+  if (← service.seals.observe service.config.parent.id).any (·.receipt.isSome) then return
+  let assignments ← provision service run
+  let diagnosticShards ← Std.Mutex.new ({} : Std.HashSet Nat)
+  let streamed ← service.stream { maxIdlePolls := 1200, wait := IO.sleep 250 } fun _ _ event observed => do
+    match observed with
+    | .accepted result => dispatch deliver result
+    | .diagnostic cause =>
+      if cause.fatal || run.binding.selections.any (fun selection => event.report.name.isPrefixOf selection.name) then
+        diagnosticShards.atomically (modify (·.insert event.origin.chunk))
+  let streamed ← IO.ofExcept (streamed.mapError (fun cause => reprStr cause))
+  let fatal ← diagnosticShards.atomically get
+  for shard in streamed.shards do
+    match shard.outcome with
+    | .error _ => pure ()
+    | .ok terminal =>
+      terminalEntry service assignments shard.origin (fatal.contains shard.origin.chunk || terminal != .completed)
+  match ← service.close with
+  | .sealed _ | .replayed _ => pure ()
+  | .replayBudgetExceeded detail =>
+    throw (IO.userError s!"Shard {detail.shard} replay needs {detail.minimumRows} or more rows. \
+      The replay budget is {detail.limit}. Raise remote.shardReplayReports and restart the gateway to retry this run.")
+  | .replayProgress shard checked =>
+    throw (IO.userError s!"Shard {shard} verified {checked.next} of {checked.count} rows. \
+      The next reconciliation will resume this journal.")
+  | _ => throw (IO.userError "the shards have not certified the requested positives")
+
+/-- Observe the original parent's retained terminal answer after gateway loss. -/
+def evaluation (sqlite database : System.FilePath) (realizations : Materialize.RegistrationRegistry)
+    (run : DurableReceipt) : IO EvaluationStatus := do
+  let service ← openRun sqlite database realizations run
+  let some observed ← service.seals.observe service.config.parent.id
+    | return ⟨.pending, some "The retained shard parent is unavailable"⟩
+  return match observed.receipt with
+  | some ⟨_, .succeeded _⟩ => ⟨.succeeded, none⟩
+  | some ⟨_, .partialFailure⟩ => ⟨.failed, some "A shard did not complete the requested discovery"⟩
+  | some ⟨_, .unsatisfied reason _⟩ => ⟨.failed, some reason⟩
+  | none => ⟨.pending, some "The shards have not certified the requested positives"⟩
+
+end Hydra.Web.Jobsets.Sharded

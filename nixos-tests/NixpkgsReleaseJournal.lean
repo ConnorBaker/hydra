@@ -32,15 +32,15 @@ private def endpoint (address : String) : IO (String × UInt16) := do
 
 private def withReader (address : String) (action : RawReader → IO Unit) : IO Unit := do
   let (host, port) ← endpoint address
-  let channel ← Grpc.Channel.connectH2c host port
+  let remote : Hydra.Evaluator.Grpc.Endpoint := { host, port }
   let reader : RawReader := ⟨fun selected start limit => do
-    match ← Hydra.Evaluator.Grpc.readPage channel selected start limit with
+    match ← Hydra.Evaluator.Grpc.readPage remote selected start limit with
     | .ok result => return result
     | .error (.transport cause) => throw cause
     | .error (.status status) => throw (IO.userError status.message)
     | .error (.invalidRequest message) | .error (.invalidReply message) =>
       throw (IO.userError message)⟩
-  try action reader finally channel.close
+  action reader
 
 private def selectedJobs (source : String) : IO (Array (List String)) := do
   let source ← IO.ofExcept (Json.parse source)

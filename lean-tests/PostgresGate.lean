@@ -1,0 +1,241 @@
+import Hydra.Agent.NixExecutionBoundary
+import Hydra.Completion.Postgres
+import Hydra.Completion.Postgres.Promotion
+import Hydra.Completion.PromotionRoute.SQLite
+import Hydra.Controller.PostgresJobsetRunRegistry
+import Hydra.Controller.PostgresRealizationRegistration
+import Hydra.Web.Jobsets.PostgresMode
+
+open Lean (Json fromJson? toJson)
+open Hydra.Agent Hydra.Agent.RecoveryPostgres Hydra.Completion Hydra.Controller
+open Hydra.Agent.NixExecutionBoundary (LaunchLedger)
+open Hydra.Completion.Promotion (Request Route Routes Receipt Stage Result run)
+open Hydra.Completion.Postgres (openRoutedStore)
+open Hydra.Completion.Postgres.Gate (Connection)
+open Hydra.Completion.Postgres.Promotion (Plan backend provision release)
+open Hydra.Completion.PromotionRoute.SQLite (Store openStore)
+
+private def assertThat (condition : Prop) [Decidable condition] (message : String) : IO Unit := do
+  unless condition do throw (IO.userError message)
+
+private def mustReject (action : IO α) (message : String) : IO Unit := do
+  match ← action.toBaseIO with
+  | .error _ => pure ()
+  | .ok _ => throw (IO.userError message)
+
+private def primary : Route := ⟨"primary", 0⟩
+private def standby : Route := ⟨"replica", 1⟩
+private def scope := "fixture"
+private def key : Hydra.Completion.Key := ⟨19, 0⟩
+
+private def connection (psql root endpoint role : String) : Connection :=
+  ⟨psql, s!"host='{root}/{endpoint}-socket' dbname=postgres port=5432 user={role}"⟩
+
+private def requireEpochFence (action : IO α) : IO Unit := do
+  let .error error ← action.toBaseIO | throw (IO.userError "a closed route authorized application SQL")
+  assertThat ((error.toString.splitOn "Hydra writer incarnation is closed or stale").length > 1)
+    s!"application SQL failed outside the writer gate: {error}"
+
+private def candidateCannotServe (app : Connection) : IO Unit :=
+  requireEpochFence (Hydra.Completion.Postgres.Gate.transaction app scope standby
+    "SELECT count(*) FROM public.events")
+
+private def pool := "routed-fixture"
+private def managedKey : Key := ⟨30, 0⟩
+private def grant : Hydra.Agent.ExecutionAuthority.Handle UInt64 UInt64 String :=
+  ⟨managedKey, ⟨3, 9, 0, "selected output"⟩⟩
+private def identity : Hydra.Agent.Recovery.ExecutionIdentity := ⟨"fixture-boundary", "fixture-occurrence"⟩
+private def jobset := "project/jobset".toUTF8
+private def trigger := "exact-trigger".toUTF8
+private def submission := "exact-submission".toUTF8
+private def evaluatorBinding := "exact-evaluator-binding".toUTF8
+
+private def intent (attempt : Hydra.Evaluator.Journal.Attempt) :
+    Hydra.Realization.Registration.Intent Hydra.Evaluator.Journal.Attempt (List String) String ByteArray :=
+  ⟨⟨attempt, ["job"], "out"⟩, 5, "accepted report".toUTF8⟩
+
+private def service (psql root : System.FilePath) (name : String) : RecoveryPostgres.Service :=
+  ⟨psql, root / "services.conf", name⟩
+
+private def routingTarget (psql sqlite root : System.FilePath) : SQLiteRoute.Target :=
+  ⟨sqlite, root / "gate-routes.sqlite", scope,
+    #[⟨primary.writer, service psql root primary.writer⟩, ⟨standby.writer, service psql root standby.writer⟩]⟩
+
+private def requireModeConflict (action : IO α) : IO Unit := do
+  let .error error ← action.toBaseIO | throw (IO.userError "a different launch authority mode opened the pool")
+  assertThat ((error.toString.splitOn "PostgreSQL launch pool uses a different authority mode").length > 1)
+    s!"managed pool refused outside the authority-mode guard: {error}"
+
+private def seedRouted (target : SQLiteRoute.Target) (old : RecoveryPostgres.Service) : IO Unit := do
+  let execute := target.transaction
+  let triggers ← PostgresJobsetRunRegistry.openWith execute
+  let intents ← PostgresRealizationRegistration.openWith execute managedKey.request 100
+  discard <| Postgres.openGuardedWith execute
+  let (store, journal) ← SQLiteRoute.openPool target pool 1
+  Hydra.Web.Jobsets.PostgresMode.bind execute (some "exact worker".toUTF8)
+  let .accepted run ← triggers.ensure jobset trigger submission evaluatorBinding
+    | throw (IO.userError "routed trigger could not register")
+  assertThat ((← intents.ensure (intent run.attempt)) = .registered managedKey)
+    "routed intent could not register"
+  store.reserve grant.key
+  assertThat ((← store.grant grant.key grant.dispatch.operation
+    ⟨grant.dispatch.claimant, none, grant.dispatch.descriptor⟩) = .grant (.recorded (.granted 0)))
+    "routed pool did not retain the exact grant"
+  let some managed := journal.managed | throw (IO.userError "routed managed journal missing")
+  assertThat ((← managed.claim grant.key grant.dispatch identity) = .acquired)
+    "routed worker did not consume one launch permission"
+  requireModeConflict (RecoveryPostgres.openService old pool 1)
+  requireModeConflict (RecoveryPostgres.openWith execute pool 1 (.routed "different scope"))
+  assertThat ((← RecoveryPostgres.readClaim old pool 1 grant.key grant.dispatch).isNone)
+    "a fixed detached worker recovered a routed launch claim"
+  let payload := String.ofList (List.replicate (192 * 1024) 'x')
+  assertThat ((← execute s!"SELECT length('{payload}')" true) = "196608")
+    "routed transaction did not preserve the standard-input SQL path"
+
+private def verifyRouted (target : SQLiteRoute.Target) : IO Unit := do
+  let execute := target.transaction
+  let triggers ← PostgresJobsetRunRegistry.openWith execute
+  let intents ← PostgresRealizationRegistration.openWith execute managedKey.request 100
+  let (store, _) ← SQLiteRoute.openPool target pool 1
+  Hydra.Web.Jobsets.PostgresMode.bind execute (some "exact worker".toUTF8)
+  let .replayed run ← triggers.ensure jobset trigger submission "different input".toUTF8
+    | throw (IO.userError "successor did not retain the trigger receipt")
+  assertThat (run.binding.data = evaluatorBinding.data) "successor changed the evaluator binding"
+  assertThat ((← intents.ensure (intent run.attempt)) = .registered managedKey)
+    "successor allocated another generation for the selected report"
+  assertThat ((← store.lookupGrantReceipt grant.key grant.dispatch.operation
+    ⟨grant.dispatch.claimant, none, grant.dispatch.descriptor⟩) = some (.recorded (.granted 0)))
+    "successor did not retain the original grant receipt"
+  let encoded := (toJson (LaunchLedger.postgresRouted target pool 1)).compress
+  let detached : LaunchLedger ← IO.ofExcept (Json.parse encoded >>= fromJson?)
+  let some claim ← detached.readClaim grant
+    | throw (IO.userError "serialized detached authority lost the exact managed claim")
+  assertThat (claim.identity = identity ∧ claim.quiescence = none)
+    "successor changed the launch occurrence or invented quiescence"
+  let .published (.ok (some authorized)) ← SQLiteRoute.observeLaunch target pool 1 grant.key grant.dispatch
+    | throw (IO.userError "the successor could not authorize entry for the exact held claim")
+  assertThat (authorized.identity = identity) "the pre-entry check changed the occurrence"
+  let wrong := { grant with dispatch := { grant.dispatch with descriptor := "unrelated dispatch" } }
+  assertThat ((← detached.readClaim wrong).isNone) "detached executor accepted an unrelated claim"
+  let .published (.ok none) ← SQLiteRoute.observeLaunch target pool 1 wrong.key wrong.dispatch
+    | throw (IO.userError "the pre-entry check accepted an unrelated dispatch")
+  assertThat ((← store.resolve grant.key grant.dispatch.claimant grant.dispatch.assignment .succeeded) = .committed)
+    "successor did not commit the same managed generation"
+  let .published (.ok none) ← SQLiteRoute.observeLaunch target pool 1 grant.key grant.dispatch
+    | throw (IO.userError "the pre-entry check accepted a resolved but still-held claim")
+  assertThat ((← detached.readClaim grant).isSome) "the pre-entry guard erased historical evidence"
+  assertThat ((← store.authority grant.key) = .terminal grant.dispatch.assignment .succeeded)
+    "fresh routing did not observe the new terminal decision"
+  assertThat ((← store.held) = #[(grant.key, grant.dispatch.assignment)])
+    "logical completion lost the still-active occurrence's capacity"
+  let other : Key := ⟨31, 0⟩
+  store.reserve other
+  assertThat ((← store.grant other 1 ⟨9, none, "different output"⟩) = .reservationRefused)
+    "successor admitted more work before the retained claim settled"
+
+private def checkCached (old : RecoveryPostgres.Service) (root : System.FilePath) : IO Unit := do
+  let client ← old.client
+  let cached := Postgres.routedTransaction scope (pure (some (primary, client)))
+  let (store, _) ← RecoveryPostgres.openWith cached pool 1 (.routed scope)
+  assertThat ((← store.read grant.key) = .pending) "expected pending on the old route before fencing"
+  IO.FS.writeFile (root / "routed-ready") ""
+  for _ in [:600] do
+    if ← (root / "routed-terminal").pathExists then
+      let raw ← old.transaction
+        "SELECT state FROM hydra_reserved_launch_completion.recoverable_requests WHERE request_id = 30" true
+      assertThat (raw = "pending") "old writer was unreachable or did not have the stale snapshot"
+      requireEpochFence (store.authority grant.key)
+      requireEpochFence (RecoveryPostgres.readClaimWith cached pool 1 grant.key grant.dispatch (.routed scope))
+      return ()
+    IO.sleep 50
+  throw (IO.userError "successor did not reach the terminal observation")
+
+def main (args : List String) : IO Unit := do
+  let [phase, psql, sqlite, root, cluster] := args
+    | throw (IO.userError "expected PHASE PSQL SQLITE ROOT SYSTEM_ID")
+  let some systemId := cluster.toNat? | throw (IO.userError "expected a PostgreSQL system identifier")
+  let request : Request := ⟨"physical-gate", scope, primary, standby, ⟨s!"postgres:{systemId}", 0⟩⟩
+  let admin := connection psql root "admin" "postgres"
+  let candidate := connection psql root "replica" "postgres"
+  let candidateApp := connection psql root "replica" "hydra_fixture_writer"
+  let plan : Plan := ⟨request, admin, candidate, systemId, 1⟩
+  let rootPath := System.FilePath.mk root
+  let target := routingTarget psql sqlite rootPath
+  let routing ← openStore sqlite target.database
+  let expectPending := do
+    assertThat ((← routing.observe scope) = .pending request) "an unobserved candidate exposed a route"
+  let routed := openRoutedStore scope do
+    let .active route _ ← routing.observe scope | return none
+    return some (route, if route = primary then admin else candidate)
+  match phase with
+  | "provision" =>
+    assertThat (Hydra.Completion.Postgres.Promotion.directFork? "1\t0/FF\tparent\n" 2 3 = none)
+      "an older common ancestor was accepted as the exact source timeline"
+    assertThat (← provision plan) "could not provision the verified primary gate"
+    assertThat ((← routing.provision scope primary request.watermark) = .created) "could not provision routing"
+    let completion ← routed
+    completion.reserve key
+    assertThat ((← completion.resolve key .succeeded) = .committed) "failed to protect completion on initial route"
+    seedRouted target (service psql rootPath primary.writer)
+  | "cached" => checkCached (service psql rootPath primary.writer) rootPath
+  | "unreachable" =>
+    mustReject (run routing.routes (backend plan) request) "promotion accepted an unavailable former writer"
+    expectPending
+    mustReject routed "a pending route issued a completion connection"
+    mustReject (SQLiteRoute.readClaim target pool 1 grant.key grant.dispatch)
+      "a pending route issued a detached claim read"
+  | "behind" =>
+    assertThat ((← run routing.routes (backend plan) request) = .refused .replay)
+      "promotion accepted a standby below the protected fence"
+    expectPending
+  | "applied-before-record" =>
+    assertThat ((← run routing.routes (backend plan) request) = .refused .activation)
+      "numeric replay coverage allowed physical promotion without the durable cutoff record"
+    expectPending
+  | "wrong-cut" =>
+    let changes := #[
+      { request with operation := "another-promotion" },
+      { request with scope := "another-scope" },
+      { request with expected := ⟨"another-primary", primary.epoch⟩ },
+      { request with expected := ⟨primary.writer, 3⟩, candidate := ⟨standby.writer, 4⟩ }]
+    for changed in changes do
+      let other := { plan with request := changed }
+      mustReject ((backend other).fence changed) "a different request used the applied fence cutoff"
+    let wrongSource := { plan with sourceTimeline := 2 }
+    mustReject ((backend wrongSource).fence request) "the applied fence was accepted on a different source timeline"
+    expectPending
+  | "staged" =>
+    let routes : Routes := { routing.routes with install := fun checked => do
+      candidateCannotServe candidateApp
+      IO.FS.writeFile (rootPath / "staged-cutoff") (toString checked.receipt.fence.watermark.offset)
+      IO.sleep 60000
+      throw (IO.userError "fixture coordinator was not interrupted before route install") }
+    discard <| run routes (backend plan) request
+    throw (IO.userError "could not recover and stage the applied cutoff with the old endpoint unreachable")
+  | "published" =>
+    let wrongSource := { plan with sourceTimeline := 2 }
+    mustReject ((backend wrongSource).fence request) "a staged writer accepted a different source fork"
+    let .published receipt ← run routing.routes (backend plan) request
+      | throw (IO.userError "could not publish the exact staged writer")
+    let staged ← IO.FS.readFile (rootPath / "staged-cutoff")
+    assertThat (toString receipt.fence.watermark.offset = staged) "exact recovery changed the durable fenced cutoff"
+    assertThat ((← routing.observe scope) = .active standby receipt.fence.watermark)
+      "route did not retain its protected cut"
+    candidateCannotServe candidateApp
+  | "released" =>
+    let .published receipt ← run routing.routes (backend plan) request
+      | throw (IO.userError "could not recover the exact installed receipt")
+    let wrongCut := { receipt with fence.watermark := request.watermark }
+    assertThat (!(← release plan wrongCut)) "a weaker cutoff opened the staged writer"
+    candidateCannotServe candidateApp
+    assertThat (← release plan receipt) "could not release the committed writer"
+    assertThat (← release plan receipt) "exact release was not idempotent"
+    let completion ← routed
+    assertThat ((← completion.read key) = .terminal .succeeded)
+      "the guarded adapter lost an acknowledged completion across promotion"
+    let answer ← Hydra.Completion.Postgres.Gate.transaction candidateApp scope standby
+      "SELECT string_agg(event, ',') FROM public.events"
+    assertThat (answer = "before-fence") "the new writer lost data from an in-flight former writer transaction"
+    verifyRouted target
+    IO.FS.writeFile (rootPath / "routed-terminal") ""
+  | _ => throw (IO.userError s!"unknown PostgreSQL gate fixture phase: {phase}")

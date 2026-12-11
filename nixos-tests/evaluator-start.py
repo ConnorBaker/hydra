@@ -14,18 +14,21 @@ TIMEOUT = 5
 INVOCATION = "9007199254740993"
 ATTEMPT = "7"
 GATED = "gated"
+ATTRIBUTED_ATTEMPT = "10"
+OPERATION = bytes(range(32))
 
 
-def start(stub, attempt=ATTEMPT, profile=GATED, expected_binding=b""):
+def start(stub, attempt=ATTEMPT, profile=GATED, expected_binding=b"", operation=b""):
     request = start_wire.StartRequest(
         invocation=INVOCATION, attempt=attempt, profile=profile, expected_binding=expected_binding,
+        operation=operation,
     )
     return stub.Start(request, timeout=TIMEOUT)
 
 
-def match_admission(reply, code, attempt=ATTEMPT, profile=GATED):
-    assert (reply.invocation, reply.attempt, reply.profile, reply.admission) == (
-        INVOCATION, attempt, profile, code,
+def match_admission(reply, code, attempt=ATTEMPT, profile=GATED, operation=b""):
+    assert (reply.invocation, reply.attempt, reply.profile, reply.admission, reply.operation) == (
+        INVOCATION, attempt, profile, code, operation,
     ), reply
 
 
@@ -108,6 +111,28 @@ def check_sealed(reader, arguments):
     return sealed.SerializeToString(deterministic=True).hex()
 
 
+def check_attributed(stub, reader, expected_binding, replayed=False):
+    request = dict(attempt=ATTRIBUTED_ATTEMPT, profile="other", expected_binding=expected_binding)
+    if not replayed:
+        assert page(reader, attempt=ATTRIBUTED_ATTEMPT).disposition == page_wire.UNKNOWN
+        expect_refusal(stub, grpc.StatusCode.INVALID_ARGUMENT, **{**request, "expected_binding": b""},
+                       operation=OPERATION)
+        expect_refusal(stub, grpc.StatusCode.INVALID_ARGUMENT, **request, operation=OPERATION[1:])
+        expect_refusal(stub, grpc.StatusCode.FAILED_PRECONDITION,
+                       **{**request, "expected_binding": b"other binding"}, operation=OPERATION)
+        assert page(reader, attempt=ATTRIBUTED_ATTEMPT).disposition == page_wire.UNKNOWN
+        match_admission(start(stub, **request, operation=OPERATION), start_wire.ADMITTED,
+                        ATTRIBUTED_ATTEMPT, "other", OPERATION)
+    sealed = await_page(reader, lambda observed: observed.HasField("terminal"), attempt=ATTRIBUTED_ATTEMPT, limit=2)
+    assert sealed.source == b"\0hydra.jobset-operation.v1" + OPERATION + expected_binding, sealed
+    assert sealed.terminal.report_count == "2" and json.loads(sealed.terminal.outcome) == "completed", sealed
+    match_admission(start(stub, **request, operation=OPERATION), start_wire.EXISTING,
+                    ATTRIBUTED_ATTEMPT, "other", OPERATION)
+    expect_refusal(stub, grpc.StatusCode.FAILED_PRECONDITION, **request, operation=OPERATION[::-1])
+    expect_refusal(stub, grpc.StatusCode.FAILED_PRECONDITION, **request)
+    assert page(reader, attempt=ATTRIBUTED_ATTEMPT, limit=2) == sealed
+
+
 def check_reconfigured(stub, reader):
     previous = page(reader)
     assert previous.disposition == page_wire.PAGE and previous.HasField("terminal"), previous
@@ -115,6 +140,7 @@ def check_reconfigured(stub, reader):
     assert page(reader, attempt=attempt).disposition == page_wire.UNKNOWN
     expect_refusal(stub, grpc.StatusCode.FAILED_PRECONDITION, attempt=attempt, expected_binding=previous.source)
     assert page(reader, attempt=attempt).disposition == page_wire.UNKNOWN
+    check_attributed(stub, reader, page(reader, attempt="8").source, replayed=True)
 
 
 def main():
@@ -145,6 +171,7 @@ def main():
             named = {tuple(report["attrPath"]): report for report in reports}
             assert set(named) == {("ci", "job"), ("ci", "rejected")}, fresh
             check_job(named["ci", "job"])
+            check_attributed(stub, reader, fresh.source)
         print(check_sealed(reader, args))
 
 

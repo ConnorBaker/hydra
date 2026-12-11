@@ -106,34 +106,6 @@ public def openGuardedStore (executable database : System.FilePath) : IO Guarded
 
 private def tablePrefix := "hydra_recoverable"
 
-private def grantRecoverable (executable database : System.FilePath) (key : Key)
-    (operation : UInt64) (request : GrantRecovery.Request UInt64 String) :
-    IO GrantRecovery.Result := do
-  let descriptor ← Sql.encodeDispatchDescriptor request.descriptor
-  let expected := Sql.assignmentLiteral request.expected
-  -- Compute the exact successor in Lean, and install it only if the
-  -- transaction still sees the expected predecessor.
-  let next := request.expected.elim 0 Nat.succ
-  let command := s!"
-    BEGIN IMMEDIATE;
-    INSERT INTO hydra_recoverable_requests (request_id, generation, state)
-    VALUES ('{key.request}', '{key.generation}', 'unknown')
-    ON CONFLICT (request_id, generation) DO NOTHING;
-    INSERT INTO hydra_recoverable_grants
-      (request_id, generation, operation, claimant, expected, descriptor, assignment)
-    SELECT r.request_id, r.generation, '{operation}', '{request.claimant}', {expected}, X'{descriptor}',
-      CASE WHEN r.state = 'pending' AND g.assignment IS {expected} THEN '{next}' ELSE NULL END
-    FROM hydra_recoverable_requests AS r {winningGrantJoin tablePrefix}
-    WHERE {keyCondition key "r."}
-    ON CONFLICT (request_id, generation, operation) DO NOTHING;
-    SELECT CASE WHEN claimant <> '{request.claimant}' THEN 'claimant-mismatch'
-      WHEN expected IS NOT {expected} OR descriptor <> X'{descriptor}' THEN 'conflict'
-      ELSE COALESCE(assignment, 'rejected') END
-    FROM hydra_recoverable_grants
-    WHERE {keyCondition key} AND operation = '{operation}';
-    COMMIT;"
-  Sql.parseGrantResult (← query executable database command)
-
 /-- Open a local recoverable completion history with a rollback journal and
 EXTRA synchronization. Trusted controllers supply the claimant established by
 their protocol. Assignment stamps use canonical decimal text and descriptors
@@ -143,7 +115,7 @@ public def openRecoverableStore (executable database : System.FilePath) : IO Rec
   let database ← initializeStore executable database (recoverableSchema tablePrefix)
   return {
     reserve := reserveRecoverable executable database tablePrefix
-    grant := grantRecoverable executable database
+    grant := grantRecoverable executable database tablePrefix
     dispatch := fun key => dispatchRecoverable executable database tablePrefix key
     resolve := resolveRecoverable executable database tablePrefix
     read := readFrom executable database "hydra_recoverable_requests"

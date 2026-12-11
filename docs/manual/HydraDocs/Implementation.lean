@@ -1,35 +1,101 @@
 import Hydra.Agent
 import Hydra.Agent.ExecutionAuthority
+import Hydra.Agent.ExecutionBoundary
+import Hydra.Agent.LaunchScope
 import Hydra.Agent.Grpc
+import Hydra.Agent.LaunchDescriptor
+import Hydra.Agent.NativeResult
+import Hydra.Agent.NixExecutionBoundary
+import Hydra.Agent.RealizationTelemetry
+import Hydra.Agent.Recovery
+import Hydra.Agent.RecoveryPostgres
+import Hydra.Agent.ReservationScope
+import Hydra.Agent.SupervisedExecution
 import Hydra.Completion.Postgres
+import Hydra.Completion.Promotion
+import Hydra.Completion.PromotionRoute.SQLite
 import Hydra.Completion.ReservedPostgres
 import Hydra.Completion.ReservedSQLite
+import Hydra.Completion.ReservedSQLite.Retirement
+import Hydra.Completion.ResourceReservedSQLite
 import Hydra.Completion.SQLite
+import Hydra.Completion.SQLiteEvidence
+import Hydra.Completion.SQLiteManagedRetention
 import Hydra.Controller
 import Hydra.Controller.AdmissionLoop
+import Hydra.Controller.AdmissionReport
+import Hydra.Controller.RetiringAdmission
+import Hydra.Controller.DurableQueue
+import Hydra.Controller.DurableQueue.SQLiteIdentity
 import Hydra.Controller.EvaluationWork
+import Hydra.Controller.JobsetDispatch
+import Hydra.Controller.JobsetRunRegistry.Grpc
+import Hydra.Controller.JobsetRunRegistry.Recovery
+import Hydra.Controller.LiveAdmission
+import Hydra.Controller.ManagedPublication
+import Hydra.Controller.Notifications
+import Hydra.Controller.Notifications.Refinement
+import Hydra.Controller.ParallelEvaluation
 import Hydra.Controller.Planning
+import Hydra.Controller.PositiveDiscovery
 import Hydra.Controller.PostgresRealizationRegistration
 import Hydra.Controller.PreparedGrant
+import Hydra.Controller.PublicationDispatch
 import Hydra.Controller.Reconcile
 import Hydra.Controller.Recoverable
+import Hydra.Controller.RemoteEvaluationWork.Grpc
+import Hydra.Controller.RemoteEvaluationWork.NamedCapacity
 import Hydra.Controller.ReportMaterialization
+import Hydra.Controller.RetainedPublication
+import Hydra.Controller.ShardAuthority.IetsCoverage
+import Hydra.Controller.ShardAuthority.IetsRun
+import Hydra.Controller.ShardAuthority.Materialize
+import Hydra.Controller.ShardAuthority.Replacement
+import Hydra.Controller.ShardAuthority.Sealing
+import Hydra.Controller.ShardAuthority.SQLite
+import Hydra.Controller.SharedRealization
 import Hydra.Controller.SQLiteGrantProposalJournal
 import Hydra.Controller.SQLiteRealizationRegistration
 import Hydra.Controller.StandingEvaluation
+import Hydra.Evaluator.ManagedIets.Detached
+import Hydra.Controller.WorkerDispatch
 import Hydra.Denotation.CompletionJournal
+import Hydra.Evaluator.DerivationEvidence
 import Hydra.Evaluator.DerivationJson
 import Hydra.Evaluator.Iets
+import Hydra.Evaluator.IetsContext
+import Hydra.Evaluator.IetsInventory
+import Hydra.Evaluator.IetsInventory.Agreement
+import Hydra.Evaluator.IetsInventoryJournal
+import Hydra.Evaluator.IetsInventoryLive
+import Hydra.Evaluator.IetsInventoryProfile
 import Hydra.Evaluator.Ingestion
 import Hydra.Evaluator.PostgresJournal
 import Hydra.Scheduler
 import Hydra.Scheduler.Grpc
+import Hydra.Scheduler.Highs
+import Hydra.Scheduler.PhaseAdvice
+import Hydra.Scheduler.PhaseTelemetry
 import Hydra.Scheduler.Placement
 import Hydra.Scheduler.Snapshot
+import Hydra.Store.DerivationReplica
 import Hydra.Store.Nix
+import Hydra.Store.PublicationEvidence
+import Hydra.Store.PublicationRefinement
 import Hydra.Store.Realization
+import Hydra.Store.RealizationRefinement
+import Hydra.Store.Retention
+import Hydra.Store.VerifiedTransfer
 import Hydra.Web.Http
+import Hydra.Web.Jobsets.EvaluationAdmission
+import Hydra.Web.Jobsets.NativeWorker
+import Hydra.Web.Jobsets.PostgresMode
 import Hydra.Web.Jobsets
+import Hydra.Web.Jobsets.Publication
+import Hydra.Web.Jobsets.SharedResult
+import Hydra.Web.Jobsets.SQLiteMode
+import Hydra.Web.Jobsets.Remote
+import Hydra.Web.Jobsets.Sharded
 import VersoBlueprint
 import VersoManual
 import Hydra.Controller.RealizationHandoff
@@ -37,9 +103,12 @@ import Hydra.Evaluator.Capture
 import Hydra.Evaluator.Grpc
 import Hydra.Evaluator.Grpc.Start
 import Hydra.Evaluator.IetsJournal
+import Hydra.Evaluator.IetsStats
 import Hydra.Evaluator.Profiles
 import Hydra.Evaluator.Remote
 import Hydra.Evaluator.SQLiteJournal
+import Hydra.Evaluator.ShardPlanner
+import Hydra.Evaluator.Usage
 
 open Verso.Genre Manual
 open Informal
@@ -85,26 +154,36 @@ The adapter supplies a report and its original line as an event. Its interpretat
 A consumed prefix is finite. The eventual end of the live stream depends on the producer and consumer. Batteries Finite Streams gives terminating folds over pure streams with a finiteness witness. Lean's process and handle APIs supply effectful reads for this pipe.
 [Batteries Finite Streams](https://github.com/fgdorais/batteries-finite-streams) [Lean iterators](https://lean-lang.org/doc/reference/latest/Iterators/Iterator-Definitions/)
 
+:::definition "iets-attribute-cost" (parent := "evaluator-backend") (uses := "iets-job-reports") (lean := "Hydra.Evaluator.IetsStats.Observation, Hydra.Evaluator.IetsStats.observations")
+Project the optional per-attribute measurements from a committed journal page. Each sample retains its attempt, source, attribute name, and report ordinal. The parser accepts either reading independently. Replaying a report supplies the same sample in that journal's namespace. These are scheduling observations, and discovery proceeds when either reading is unavailable.
+:::
+
+:::definition "evaluator-cgroup-usage" (parent := "evaluator-backend") (uses := "scoped-cpu-accounting") (lean := "Hydra.Evaluator.Usage.Execution, Hydra.Evaluator.Usage.observeLinuxCgroup")
+For a caller-attested dedicated and terminated Linux cgroup, observe CPU microseconds and peak charged memory for the exact physical execution. An unavailable reading remains explicit. Provisioning and retaining such a scope are deployment responsibilities. Physical work outside that cgroup needs its own accounting.
+:::
+
 :::theorem "report-table-refinement" (parent := "evaluator-backend") (uses := "accepted-report-prefix") (lean := "Hydra.Evaluator.Ingestion.ReportTable.interpret_initial, Hydra.Evaluator.Ingestion.ReportTable.interpret_offer, Hydra.Evaluator.Ingestion.ReportTable.interpret_finish")
 Lookup interprets the hash table as a partial function on segmented attribute paths. The empty table denotes the initial prefix. Applying the table's offer operation and interpreting its next state gives the same disposition and prefix as offering in the model. Interpretation also preserves finishing.
 :::
 
-:::theorem "iets-discovery-refinement" (parent := "evaluator-backend") (uses := "iets-report-stream, job-membership, absence-requires-coverage")
-Interpret a run as discovery for the input snapshot and evaluation context used to invoke `iets`. Relate each delivered report to an answer normalized under that context. An accepted job answer then witnesses membership and can be offered to the admission policy while evaluation continues.
-Queries for an accepted named report can use that prefix. Queries that rely on complete discovery of a scope require evidence that covers that scope.
-An error or terminal process status is a separate observation. Establish which queries `iets` can certify as covered, including when a walk encounters errors, exits unsuccessfully late, or produces an aggregate report only after traversal.
+:::theorem "iets-positive-discovery-refinement" (parent := "evaluator-backend") (uses := "report-table-refinement, job-membership") (lean := "Hydra.Controller.PositiveDiscovery.check, Hydra.Controller.PositiveDiscovery.Citation.membership, Hydra.Controller.PositiveDiscovery.Citation.record_lookup")
+A successfully materialized prefix can justify positive membership while the producer remains open. A checked citation requires the original attempt and immutable journal binding, the segmented name's first retained ordinal, and the exact positive answer in the accepted table. Recording a compatible result exposes that membership with its original input provenance. Provisioning ties the binding to the source, execution context, and journal authority.
+:::
+
+:::theorem "iets-discovery-refinement" (parent := "evaluator-backend") (uses := "iets-report-stream, iets-positive-discovery-refinement, absence-requires-coverage")
+Interpret the full run as discovery for the input snapshot and effective context of the evaluator. Establish which names were covered, including when a walk encounters errors, exits unsuccessfully late, or produces an aggregate report only after traversal. The report journal supplies the observed prefix and the terminal count. Coverage requires its own evidence.
 :::
 
 :::proof "iets-discovery-refinement" (uses := "report-table-refinement, accepted-report-preservation")
-Relate stream events to the offers and terminal event of the invocation's table. The checked table interpretation and prefix laws preserve earlier accepted answers. An evaluator correspondence proof must still justify the source and meaning of each offer and the scope of any coverage certificate.
+Relate stream events to the offers and terminal event of the invocation's table. Use the positive checker for reported membership. Complete coverage also needs an interpretation of the evaluator's traversal and effective context.
 :::
 
 :::definition "derivation-json-observations" (parent := "evaluator-backend") (lean := "Hydra.Evaluator.DerivationJson.decode, Hydra.Evaluator.DerivationJson.parse, Hydra.Evaluator.DerivationJson.Document.find?, Hydra.Evaluator.DerivationJson.Output.path?")
 The Lean decoder reads version 4 of the derivation document. It retains store basenames, named output forms, source dependencies, and the requested outputs in each nested input-derivation tree. A literal output path is available only when the document supplies it.
 :::
 
-:::theorem "iets-derivation-correspondence" (parent := "evaluator-backend") (uses := "iets-discovery-refinement, derivation-json-observations")
-For each accepted job answer, relate its derivation to the graph for the snapshot and context cited by its membership. Interpret job report paths and decoded basenames under the store used for the observation. Carry each nested input requirement and its named output selection into the realization demand. The decoder supplies the representation needed by this interpretation. The graph's correspondence to the job remains an adapter obligation.
+:::theorem "iets-derivation-correspondence" (parent := "evaluator-backend") (uses := "iets-positive-discovery-refinement, derivation-json-observations") (lean := "Hydra.Controller.PositiveDiscovery.Citation.queryDerivation, Hydra.Agent.observeDerivation, Hydra.Evaluator.DerivationEvidence.Observation, Hydra.Evaluator.DerivationEvidence.Observation.literal_path_eq")
+From the accepted job select one reported output. The agent queries the configured Nix client for the exact reported derivation and checks its version 4 document in the declared store namespace. A checked observation retains the exact graph entry and declared output. Known literal paths agree. An unresolved output retains its declaration and the graph retains every input requirement. The caller must bind the configured client to the producer's origin or to a store holding the same derivation object.
 [iets command reference](https://github.com/numtide/iets/blob/1e5aae36bbc046f0d4086df95aea6ef60da50c3a/docs/reference/commands.md) [Derivation JSON](https://github.com/numtide/iets/blob/1e5aae36bbc046f0d4086df95aea6ef60da50c3a/src/api/drvshow.rs)
 :::
 
@@ -128,6 +207,168 @@ Lean sets `IETS_NIX_FALLBACK=never` and otherwise inherits the environment. The 
 
 Tarmac is optional for a separate stock Nix tarball workflow configured with its plugin. Its `tarmac://` evaluation store is also a stock Nix plugin feature. A pinned Iets probe rejects that evaluation store selector. The staged-source path uses standard Nix, and Iets uses its native input cache for fetched dependencies. A prefetch workflow still has to place a readable root on the evaluator and meet the required retention policy. See {ref "candidate-nix-backends"}[candidate worker and store capabilities]. [Tarmac fetch cache](https://github.com/Mic92/nix-tarmac/blob/c1ab570b5925b1bf6b682e508d5e649e9ffceff1/README.md#L7-L17) [Tarmac cache and evaluation store](https://github.com/Mic92/nix-tarmac/blob/c1ab570b5925b1bf6b682e508d5e649e9ffceff1/README.md#L54-L71)
 
+# Durable shard discovery
+
+:::group "shard-discovery-implementation"
+Durable shard discovery
+:::
+
+:::definition "iets-shard-placement" (parent := "shard-discovery-implementation") (uses := "snapshot-placement-validation") (lean := "Hydra.Evaluator.ShardPlanner.Geometry, Hydra.Evaluator.ShardPlanner.Geometry.owner_append, Hydra.Evaluator.ShardPlanner.Inventory.plan_valid, Hydra.Evaluator.ShardPlanner.Inventory.validate_offer")
+The Iets adapter enumerates bounded hash buckets and retains the exact geometry for each offer. A path keeps its owner when its prefix has reached partition depth. Placement reuses the common finite snapshot planner with compatible evaluator offers. The validator checks its original offers and charge vectors. The result advises assignment. Issued grants and coverage are separate observations.
+:::
+
+:::definition "remote-evaluation-chunks" (parent := "shard-discovery-implementation") (uses := "iets-shard-placement, evaluation-shard-session") (lean := "Hydra.Controller.ParallelEvaluation.profileFor, Hydra.Controller.ParallelEvaluation.attributionFor, Hydra.Controller.ParallelEvaluation.run, Hydra.Controller.ParallelEvaluation.runAssigned, Hydra.Controller.ParallelEvaluation.Result.allSuccessfulSeals")
+The bounded driver takes authorized Iets chunks for a common input and context. Each worker profile binds the snapshot, context, geometry, authority, and origin store. A legacy profile also includes the invocation. An attributed Start can reuse its static profile across operations, with each journal carrying the distinct durable operation token. A callback can consume one worker's attributed reports while independent readers poll. Journal closure accounts for the end of each observed report sequence. Coverage requires its own evidence and a deployment binding to the effective evaluator context.
+:::
+
+:::definition "iets-controlled-v2-launch" (parent := "shard-discovery-implementation") (uses := "iets-journal-route-binding, iets-evaluation-backend") (lean := "Hydra.Evaluator.IetsContext.Contract.context, Hydra.Evaluator.IetsContext.fromDescriptor, Hydra.Evaluator.IetsContext.Launch.matches_exact, Hydra.Evaluator.IetsContext.Launch.prepare")
+The opt-in binds the expected source and evaluator NAR hashes and the pinned `nix-store` executable in a v2 profile. Configure the controller with `Contract.snapshot`, `Contract.context`, and `rawArgs`. Configure each `hydra-evaluator` with an existing directory at the absolute `controlledScratch` path and the matching profile. Start requires the retained operation and exact profile bytes. A malformed context in the reserved namespace refuses the profile. Before spawning a fresh attempt, the worker verifies both NARs with its local daemon and requires a source with no external store references. It reads a regular UTF-8 source file of at most 64 KiB without NUL bytes and passes the verified text as the evaluator expression.
+
+The worker starts Iets with a fixed directory, a clean process environment, restricted pure evaluation, offline mode, and IFD disabled. The supported subset is self-contained expressions. Relative imports, external fetches, flake resolution, arbitrary evaluator arguments, and aggregate membership require a different launch contract. The deployment supplies trusted pinned Nix and Iets packages, stable store contents, and authorized access to the journal and origin store. This check supplies no evidence about unreported names.
+:::
+
+:::theorem "iets-controlled-prelaunch-observation" (parent := "shard-discovery-implementation") (uses := "iets-controlled-v2-launch, absence-requires-coverage") (lean := "Hydra.Evaluator.IetsJournal.observeTerminal_process_error, Hydra.Evaluator.IetsJournal.TerminalOutcome.validReportCount, Hydra.Evaluator.IetsJournal.prelaunch_lookup_unknown")
+If controlled input preparation fails before Iets is spawned, the attempt records a preparation refusal with zero reports. Its terminal observation leaves every reported-name query unknown. A spawn or process I/O error leaves the journal open. The direct-evaluator pool can settle the failed attempt and release its original hold through the usual exact grant and release policy.
+:::
+
+:::theorem "iets-journal-route-binding" (parent := "shard-discovery-implementation") (uses := "remote-evaluation-chunks, durable-evaluation-operation-attribution") (lean := "Hydra.Controller.ParallelEvaluation.Input.profileBindingFrom_sound")
+When reconnecting recovers a worker profile, attributing that profile to the configured operation gives exactly the retained journal binding.
+:::
+
+:::definition "sqlite-shard-frontier" (parent := "shard-discovery-implementation") (uses := "scoped-shard-frontier, shard-settlement-receipt") (lean := "Hydra.Controller.ShardAuthority.SQLite.openRegistry, Hydra.Controller.ShardAuthority.SQLite.Registry.ensurePartition, Hydra.Controller.ShardAuthority.SQLite.initialPartition_exact, Hydra.Controller.ShardAuthority.SQLite.initialPartition_perm, Hydra.Controller.ShardAuthority.SQLite.Registry.submit, Hydra.Controller.ShardAuthority.SQLite.Registry.snapshot")
+The SQLite registry for one immutable parent compares the exact operation and current child epoch. In one transaction it can retire the predecessor, install all declared successors, and retain a receipt. It calls the supplied scope and settlement checker before comparing the current assignment at the write.
+
+Dynamic initialization installs the root obligation. Static initialization commits the immutable parent, partition descriptor, and peer obligations together. The deployment establishes that the peers partition the whole request. Lean proves that normalization retains exactly the supplied nonempty inventory with distinct keys and produces the same descriptor for every ordering. Exact retries recover the initial binding after a peer retires and a new controller opens the ledger.
+
+The shared SQLite client sends batches of at least 64 KiB through standard input, with the same connection settings and exit checks as short batches. The Linux fixture accepts and replays a positive and a partial-failure seal with exact bindings larger than the process argument limit.
+:::
+
+:::definition "sqlite-shard-positive-receipts" (parent := "shard-discovery-implementation") (uses := "sqlite-shard-frontier, canonical-shard-report-citation") (lean := "Hydra.Controller.ShardAuthority.SQLite.Report, Hydra.Controller.ShardAuthority.SQLite.Registry.acceptReport, Hydra.Controller.ShardAuthority.SQLite.Registry.reports")
+A fresh positive requires the exact current scope, assignment, and a validated producer ordinal. The write retains both the physical report receipt and the first citation for the segmented job name. An exact historical retry recovers that citation after an assignment change. A compatible replacement keeps the first citation and a conflicting fact is refused.
+:::
+
+:::definition "shard-report-realization-materialization" (parent := "shard-discovery-implementation") (uses := "sqlite-shard-positive-receipts, remote-evaluation-chunks, realization-registration-replay") (lean := "Hydra.Controller.ShardAuthority.Materialize.workerIdentity, Hydra.Controller.ShardAuthority.Materialize.checkReport, Hydra.Controller.ShardAuthority.Materialize.accept, Hydra.Controller.ShardAuthority.Materialize.intentFor, Hydra.Controller.ShardAuthority.Materialize.reconcile")
+The Iets event adapter checks the persisted parent input and exact assigned journal at the cited ordinal. It compares the normalized positive fact and separately returns diagnostics to the caller. The retained citation gives the original journal, ordinal, and origin store even when a replacement produces the same positive fact.
+
+Selected realizations can register as soon as the positive commits. Each registration uses the parent attempt, segmented job name, and whole selected request, with the first citation as immutable evidence. If a registration reply is lost or the consumer stops before registration, a later sweep reuses the retained citation and the same selection policy. Scope, epoch, and the durable binding to the producer are supplied by the provisioning authority.
+:::
+
+:::definition "sqlite-shard-parent-seal" (parent := "shard-discovery-implementation") (uses := "sqlite-shard-positive-receipts, remote-evaluation-chunks, absence-requires-coverage") (lean := "Hydra.Controller.ShardAuthority.JournalBinding.Identity, Hydra.Controller.ShardAuthority.Sealing.replay, Hydra.Controller.ShardAuthority.Sealing.Observation.certify, Hydra.Controller.ShardAuthority.Sealing.openDecisionStore")
+A successful seal requires every obligation to be settled, a full replay for each assignment, and a supplied root coverage certificate. Replay takes the exact attempt and source from the identity retained with the assignment. The deployment resolves that identity to the configured journal authority. Each page compares its producer attempt and source binding, including a terminal page with zero reports. The policy interprets the producer outcome and diagnostics. The SQLite adapter compares replayed positives with the accepted physical receipts and holds the first terminal receipt. An unresolved frontier defers sealing. An abandoned obligation permits a partial-failure receipt with no absence claims. The coverage policy must also account for first positive citations retained from superseded producers.
+
+A completed request can have a definite unmet eligibility requirement. Its terminal receipt retains a reason and the same exact replay citations required for coverage. A missing route, incomplete journal, or replay exceeding the configured bound supplies no such receipt.
+:::
+
+:::theorem "shard-parent-seal-observations" (parent := "shard-discovery-implementation") (uses := "sqlite-shard-parent-seal, scoped-discovery-coverage") (lean := "Hydra.Controller.ShardAuthority.Sealing.Observation.certify_requires_settlement, Hydra.Controller.ShardAuthority.Sealing.Observation.certify_reconciles_positives, Hydra.Controller.ShardAuthority.Sealing.Observation.lookup_denotes, Hydra.Controller.ShardAuthority.Sealing.Observation.lookup_absent_iff, Hydra.Controller.ShardAuthority.Sealing.Observation.lookup_unsatisfied_unknown")
+Each obligation in a checked coverage candidate has an exact settled assignment and a journal replay whose positive reports agree with the retained physical receipts at that assignment. The observation's executable lookup denotes the corresponding partial discovery. It reports absence exactly when there is no retained positive at the name and the successful seal's certificate covers the name. A terminal receipt for unmet eligibility keeps every unreported name unknown.
+:::
+
+:::definition "iets-shard-headless-run" (parent := "shard-discovery-implementation") (uses := "iets-journal-route-binding, shard-report-realization-materialization, shard-parent-seal-observations") (lean := "Hydra.Controller.ShardAuthority.IetsRun.openSQLite, Hydra.Controller.ShardAuthority.IetsRun.Service.claim, Hydra.Controller.ShardAuthority.IetsRun.Service.stream, Hydra.Controller.ShardAuthority.IetsRun.Service.reconcile, Hydra.Controller.ShardAuthority.IetsRun.Config.replayChildren, Hydra.Controller.ShardAuthority.IetsRun.Service.close")
+Open a controller for an immutable parent and guarded shard frontier. A deployment can install its static partition and claim each chunk with the exact compiled producer identity. After reopening, the controller recovers the profile, operation, attempt, and artifact origin from retained assignments and resolves them through the configured journal connector. The streaming driver resumes the assigned part of the frontier. Each positive is checked at its committed ordinal and can register realizations before either the producing journal or the parent closes.
+
+Closure replays each settled journal using the same binding and positive projection. After exact replay, a root policy can certify coverage or explain why the completed request did not satisfy its finite selection. The latter retains the checked producer citations and certifies no name absence. Streams bound reader concurrency, page sizes, and idle polling, and retain the materialized prefix. The deployment supplies endpoint deadlines, the effective evaluator context, and the durable selection and coverage policies.
+:::
+
+:::definition "iets-shard-replay-budget" (parent := "shard-discovery-implementation") (uses := "iets-shard-headless-run, sqlite-shard-parent-seal") (lean := "Hydra.Controller.ShardAuthority.Sealing.ReplayBudgetExceeded, Hydra.Controller.ShardAuthority.Sealing.replayWithin, Hydra.Controller.ShardAuthority.IetsRun.Service.close")
+Closure scans settled child journals sequentially within a per-child row budget. Whole replay asks for at most one row beyond the remaining allowance to detect exhaustion when the terminal marker is unavailable. A checked page that exceeds this budget reports the affected shard, budget, and observed lower bound, while the parent remains open. The worker's exact attempt and the original report ledger remain assigned to the run.
+
+The web gateway uses a runtime replay allowance independent of the retained trigger and evaluator profile. Ordinary finite requests with a positive allowance use durable checkpoints. Mixed replay retains the earlier whole-journal bound and holds its checked inventory frames until closure.
+:::
+
+:::definition "iets-durable-replay-checkpoint" (parent := "shard-discovery-implementation") (uses := "iets-shard-replay-budget, sqlite-shard-positive-receipts") (lean := "Hydra.Controller.ShardAuthority.ReplayCheckpoint.openSQLite, Hydra.Controller.ShardAuthority.ReplayCheckpoint.Store.verify, Hydra.Controller.ShardAuthority.Sealing.Observation.checkpointReplay, Hydra.Controller.ShardAuthority.IetsCoverage.Manifest.complete_append")
+An ordinary Iets manifest checks terminal success and a conjunction of per-report conditions. That conjunction composes across consecutive report ranges. The checkpoint compares the exact parent, retired assignment and settlement, replay policy version, journal identity, and terminal count. Each bounded range compares its normalized positives with the immutable physical receipts and canonical facts in the same SQLite transaction that advances the next ordinal. Verified progress remains pending until every child reaches its terminal count and the parent policy can decide the request.
+
+After reopening, an ordinal-zero probe observes any expired prefix and checks the retained marker and source before a resumed read. A missing route, changed binding, or compaction leaves the request uncertified. The ordinary gateway can finish a journal larger than its allowance through successive passes. It retains only the new page of producer events at a time. The existing parent closure still reads the positive ledger and frontier together. The general SQLite and journal correspondence remains open.
+:::
+
+:::definition "iets-finite-request-coverage" (parent := "shard-discovery-implementation") (uses := "iets-job-reports, shard-parent-seal-observations") (lean := "Hydra.Controller.ShardAuthority.IetsCoverage.Manifest.named, Hydra.Controller.ShardAuthority.IetsCoverage.Manifest.create, Hydra.Controller.ShardAuthority.IetsCoverage.Manifest.complete, Hydra.Controller.ShardAuthority.IetsCoverage.Manifest.certify")
+An operator can bind a finite manifest of required names before launching the shards, optionally fixing their normalized positive facts. Each required name needs a first retained citation and a matching physical positive from a settled assignment. Sealing checks that those physical positives appear in exact journal replays. A failed child, fatal diagnostic, or diagnostic at a prefix of a required name prevents this certificate. Check prefixes across the whole manifest because a shallower error may hide a name assigned to another shard.
+:::
+
+:::definition "numbered-iets-replacement" (parent := "shard-discovery-implementation") (uses := "iets-shard-headless-run, canonical-shard-report-citation") (lean := "Hydra.Controller.ShardAuthority.Replacement.attempt, Hydra.Controller.ShardAuthority.Replacement.claim")
+A headless controller can replace a producer in a retained fixed Iets partition. It numbers journal attempts by chunk and comparison epoch, including the initial claim. Each operation submits that exact attempt to the existing SQLite comparison and receipt interface. Returning to an earlier worker creates a fresh journal key. All claim writers must follow the same numbering, and every reachable producer journal must reserve the invocation for this parent. Deployments sharing a journal authority therefore need disjoint invocation ranges or a shared allocator. Earlier accepted reports retain their first realization citation. Physical capacity and quiescence remain separate from the claim. The web deployment still uses configured producer placement.
+:::
+
+:::theorem "numbered-iets-attempt-injectivity" (parent := "shard-discovery-implementation") (uses := "numbered-iets-replacement") (lean := "Hydra.Controller.ShardAuthority.Replacement.attemptNumber_injective, Hydra.Controller.ShardAuthority.Replacement.attempt_injective, Hydra.Controller.ShardAuthority.Replacement.initial_attemptNumber, Hydra.Controller.ShardAuthority.Replacement.attempt_exists_iff, Hydra.Controller.ShardAuthority.Replacement.attempt_invocation")
+Within one fixed partition, equal allocated attempt numbers identify the same chunk and compared epoch. The initial comparison uses the existing static numbering. A wire attempt retains the parent invocation and exists exactly when the calculated number fits its unsigned 64-bit field.
+:::
+
+:::theorem "iets-finite-request-observations" (parent := "shard-discovery-implementation") (uses := "iets-finite-request-coverage") (lean := "Hydra.Controller.ShardAuthority.IetsCoverage.Manifest.certify_requires_positive, Hydra.Controller.ShardAuthority.IetsCoverage.Manifest.lookup_ne_absent, Hydra.Controller.ShardAuthority.IetsCoverage.Manifest.complete_refuses_requested_prefix")
+Each covered name has a canonical positive, and agrees with its expected fact if the manifest fixed one. A seal backed by this certificate cannot answer absence. An ignored named diagnostic must be outside the ancestry of every requested name. Unlisted names remain unknown unless a positive citation was independently accepted.
+:::
+
+:::theorem "iets-finite-selection-unsatisfied" (parent := "shard-discovery-implementation") (uses := "iets-finite-request-observations, shard-parent-seal-observations") (lean := "Hydra.Controller.ShardAuthority.IetsCoverage.Manifest.unsatisfied_refuses_certificate, Hydra.Controller.ShardAuthority.IetsCoverage.Manifest.unsatisfied_none_iff, Hydra.Controller.ShardAuthority.Sealing.Observation.lookup_unsatisfied_unknown")
+For the bound manifest, exactly one of a positive certificate or an unmet required name follows from a fixed report inventory. The controller records a terminal selection failure only after every child has settled and exact journal replay agrees with the accepted physical ledger. An unavailable or misrouted journal, an incomplete read, and exhaustion of the replay bound leave the decision pending. The terminal receipt records the unmet request and replay citations. Lookup preserves accepted positives and leaves unreported names unknown.
+:::
+
+:::theorem "iets-worker-inventory-coverage" (parent := "shard-discovery-implementation") (uses := "iets-shard-placement, absence-requires-coverage") (lean := "Hydra.Evaluator.IetsInventory.decode, Hydra.Evaluator.IetsInventory.decodeCollector, Hydra.Evaluator.IetsInventory.Frame.excludes_elim, Hydra.Evaluator.IetsInventory.Frame.coverage_sound")
+The public `eval-jobs` stream contains jobs and diagnostics. In the pinned probe, a missing path, a scalar attribute, and a derivation hidden by the recursion policy produced identical public streams and successful exits. The private worker channel emits a separate branch inventory containing child names. The checker binds an inventory to its exact producer and queried segmented path. At the split boundary the list includes only children assigned to that worker. For each covered descendant, the proof identifies a missing next segment from the branch's actual child names, conditional on the trusted worker having enumerated its slice. An omitted name outside that slice, a listed but uninspected child, and a diagnostic supply no structural exclusion.
+:::
+
+Run `python3 lean-tests/IetsInventoryProbe.py IETS .lake/iets-inventory` with the pinned executable. Check those observations with `lake env lean --run lean-tests/IetsInventory.lean .lake/iets-inventory`.
+
+The optional `iets-with-branch-inventory` package patches that same pin. Its `--emit-branch-inventory` option compares the worker's segmented path with the collector's outstanding branch command before exporting the response as versioned JSONL. It uses the emitter shared by jobs and diagnostics. Lean checks the encoded partition geometry against the configured partition and attributes rows to the producer supplied by the trusted journal resolver. Set `--collector` on the probe to exercise that option. The mode requires worker-backed traversal and excludes aggregate rewriting.
+
+:::definition "iets-mixed-inventory-journal" (parent := "shard-discovery-implementation") (uses := "iets-worker-inventory-coverage, shard-parent-seal-observations") (lean := "Hydra.Evaluator.IetsInventoryJournal.capture, Hydra.Evaluator.IetsInventoryJournal.replay, Hydra.Evaluator.IetsInventoryJournal.Sealed.project, Hydra.Evaluator.IetsInventoryJournal.Projection.omission")
+The mixed journal captures every row's original bytes under one sequence of ordinals. Replay checks the exact attempt and profile binding and requires a managed terminal's embedded attribution to agree before interpreting its outcome. It retains jobs and diagnostics alongside inventories and uses the terminal's exclusive count before projecting. Projection requires a successful exit and rejects duplicate or contradictory paths. A finite lookup follows retained branch inventories to a covered missing edge. An unobserved ancestor, an omitted child outside the inventory's slice, or a diagnostic ancestor leaves the query without an exclusion.
+:::
+
+:::definition "iets-live-inventory-capture" (parent := "shard-discovery-implementation") (uses := "iets-mixed-inventory-journal, iets-report-stream") (lean := "Hydra.Evaluator.Iets.runRaw, Hydra.Evaluator.IetsInventoryLive.prepare, Hydra.Evaluator.IetsInventoryLive.capture")
+The headless launcher prepares the opt-in collector and binds its journal authority, attempt, executable, exact arguments, partition, and attested context before spawn. It rejects options that can override the selected traversal. The same serial process reader used for ordinary reports forwards mixed rows into the durable journal, including the original line terminators. Exact retry recovers the existing attempt. A conflicting binding, including a different journal authority, cannot reuse it. Exhausting the row budget leaves the committed prefix without a terminal marker.
+
+The live adapter uses the direct owned-process launcher. Combining it with managed execution and exposing its structural exclusions through the web workflow require additional correspondence. The deployment supplies the trusted collector and attests the effective inputs and environment.
+:::
+
+:::definition "iets-mixed-profile-admission" (parent := "shard-discovery-implementation") (uses := "iets-live-inventory-capture, durable-evaluation-operation-attribution") (lean := "Hydra.Evaluator.IetsInventoryProfile.ofDescriptor, Hydra.Evaluator.IetsInventoryProfile.Mode.executionReader, Hydra.Evaluator.Profiles.Service.start, Hydra.Controller.RemoteEvaluationWork.Descriptor.create, Hydra.Controller.RemoteEvaluationWork.settle")
+An attributed worker profile can select the direct mixed collector through a versioned descriptor. The profile fixes the journal authority and partition. The retained grant carries the exact profile bytes and operation token, and the worker starts only after the matching journal begin. The grant's terminal probe uses this same encoding, so a leading inventory occupies ordinal zero even while an attempted Start reply is lost. It checks the original terminal attribution before consulting the separate quiescence policy. Ordinary reports keep their existing decoder. A direct mixed launch and a managed launch use distinct profile modes and terminal envelopes.
+:::
+
+:::theorem "iets-mixed-inventory-observations" (parent := "shard-discovery-implementation") (uses := "iets-mixed-inventory-journal") (lean := "Hydra.Evaluator.IetsInventoryJournal.Sealed.rows_count, Hydra.Evaluator.IetsInventoryJournal.Sealed.row_identity, Hydra.Evaluator.IetsInventoryJournal.Omission.sound")
+The replay includes exactly the terminal count of physical rows, each with its original ordinal and the resolved producer attribution. An omission cites a checked retained inventory. Under that inventory's same-invocation interpretation, the queried descendant has a genuinely missing edge. The SQLite fixture checks retention, bounded replay, refusals, and partial slices using patched collector output. It also tests foreign attempt and source fields inside otherwise matching managed terminal pages. The default web workflow still uses finite positive requirements.
+:::
+
+After the collector probe, run `lake env lean --run lean-tests/IetsInventoryJournal.lean SQLITE .lake/iets-inventory.sqlite3 .lake/iets-inventory` with the pinned SQLite executable.
+
+:::theorem "iets-overlapping-inventory-agreement" (parent := "shard-discovery-implementation") (uses := "iets-worker-inventory-coverage, iets-mixed-inventory-journal, scoped-membership-agreement") (lean := "Hydra.Evaluator.IetsInventory.Frame.agrees_iff_eqOn, Hydra.Evaluator.IetsInventory.Frame.pairwise_agrees_iff_exists_represents, Hydra.Controller.ShardAuthority.Sealing.replayWith, Hydra.Controller.ShardAuthority.IetsRun.Config.replayChildren")
+Two inventories of the same segmented branch must agree on child membership wherever both enumerate it. The finite comparison decides equality on that common scope. For a family of frames grouped at the branch, the comparisons pass precisely when they admit one common child set on the covered slices. The controller obtains each frame from the same complete replay that checked the settled assignment's producer and source. Disjoint child scopes at the split can list different names. The web gateway still uses positive requirements and leaves unreported names unknown.
+
+The mixed shard SQLite fixture checks agreeing root inventories, disjoint root slices, and contradictory complete journals. The contradiction leaves the parent uncertified even when an accepted positive satisfies the finite request.
+:::
+
+:::theorem "iets-inventory-positive-consistency" (parent := "shard-discovery-implementation") (uses := "iets-worker-inventory-coverage, canonical-shard-report-citation") (lean := "Hydra.Evaluator.IetsInventory.Frame.compatibleWithJob_iff, Hydra.Evaluator.IetsInventory.Frame.compatibleWithJob_of_tree, Hydra.Controller.ShardAuthority.IetsRun.Config.replayChildren")
+In one coherent attribute tree, traversal stops at a job and every edge to a job exists. A branch observed at or below a positive job path conflicts with that leaf. An enumerated ancestor also conflicts if its covered slice omits an edge to the job. The controller checks the retained first citations, including positives from superseded attempts and names outside the finite selection. A conflict leaves the parent uncertified and preserves the original citations.
+
+The SQLite fixture checks a positive leaf that another shard describes as a branch, and convergent replacement inventories that omit a retained positive. Both cases pass a comparison of inventory frames alone. Compatibility is necessary for a joint interpretation. The deployment still has to establish the effective inputs and a common tree for the observations.
+:::
+
+:::theorem "iets-inventory-ancestor-consistency" (parent := "shard-discovery-implementation") (uses := "iets-worker-inventory-coverage, iets-mixed-inventory-observations") (lean := "Hydra.Evaluator.IetsInventory.Frame.excludes_elim, Hydra.Evaluator.IetsInventory.Frame.coverage_sound, Hydra.Controller.ShardAuthority.IetsRun.Config.replayChildren")
+An observed descendant branch requires each edge on its path in the common tree. An ancestor inventory contradicts that observation when its slice covers an omitted edge along the path. The controller checks the exact segmented prefixes of each observed branch across settled journals. A missing ancestor frame or a frame outside the edge's slice leaves the corresponding membership unresolved.
+
+The patched collector emits each ancestor frame before scheduling its children. A faithfully captured complete journal in the static partition therefore retains the ancestors of its observed branches. The SQLite boundary also accepts structurally valid replay sequences with unobserved ancestors. Its fixture supplies such a descendant and a contradictory covered omission from another journal. The conflict keeps the parent uncertified for finite requests with or without retained positives. An unrelated early positive and its realization registration survive. The controls cover both an omitted edge outside the slice and an unobserved ancestor.
+:::
+
+:::theorem "iets-unrestricted-discovery-coverage" (parent := "shard-discovery-implementation") (uses := "iets-discovery-refinement, durable-shard-runtime-refinement, iets-mixed-inventory-observations, iets-live-inventory-capture, iets-overlapping-inventory-agreement, iets-inventory-positive-consistency, iets-inventory-ancestor-consistency")
+Establish which unreported names a partitioned Iets walk has covered for one effective input. The direct opt-in capture retains matched inventories from the same invocation. A deployment must authenticate worker configuration and justify how unresolved ancestors, skipped nodes, and aggregate membership affect each claim. The finite manifest policy certifies explicitly requested positive facts. Provisioning must still attest the source closure and resolved inputs and match the actual worker configuration. In a pinned pure run with fixed-hash inputs and IFD disabled, changing inherited `IETS_OFFLINE` turned a positive row into a named diagnostic without changing the successful process exit.
+:::
+
+:::theorem "durable-shard-runtime-refinement" (parent := "shard-discovery-implementation") (uses := "durable-shard-delegation, shard-report-realization-materialization, shard-parent-seal-observations")
+Relate concurrent SQLite acceptance, settlement, and seal histories to guarded discovery, including restart and replies lost at commit boundaries. The deployment must attach each retained journal identity to its configured authority and establish that all workers use the bound effective input and evaluation context. Configuration files, inherited environment, evaluator options, and resolved store data contribute to that premise. The Iets coverage policy must provide one coherent discovery across replacements, including a diagnostic at an ancestor of names assigned to another shard. Show that selection and replay preserve every request required by the parent policy. The SQLite and NixOS fixtures exercise parts of this correspondence with explicit inputs and policies.
+:::
+
+:::definition "web-shard-orchestration" (parent := "shard-discovery-implementation") (uses := "iets-durable-replay-checkpoint, iets-finite-request-observations, realization-registration-replay") (lean := "Hydra.Web.Jobsets.Sharded.coordinate, Hydra.Web.Jobsets.Sharded.evaluation")
+A configured static partition uses the same durable web trigger and realization registry as a single evaluator. Registration retains its plan and operation token. Each child gets an exact journal attempt and the first accepted positive retains its own origin store for realization. A restart reconstructs the original plan, retries the same starts, and recovers registrations without waiting for all shards. An exact parent seal supports the terminal evaluation status. Finite coverage is limited to the required positive names and supplies no assertion of unrestricted absence.
+:::
+
+:::definition "web-mixed-shard-orchestration" (parent := "shard-discovery-implementation") (uses := "web-shard-orchestration, iets-mixed-profile-admission, iets-mixed-inventory-observations, iets-overlapping-inventory-agreement, iets-inventory-positive-consistency, iets-inventory-ancestor-consistency") (lean := "Hydra.Web.Jobsets.ShardConfig.Plan, Hydra.Controller.ParallelEvaluation.readerFor, Hydra.Controller.ParallelEvaluation.Row.report?, Hydra.Controller.ShardAuthority.IetsRun.Config.replayChildren, Hydra.Evaluator.IetsInventoryJournal.checkStructure")
+A static web plan can retain an `inventoryRowLimit` and use evaluator profiles configured for mixed capture. Paging and settlement count every physical row. The streaming callback and positive reread use the producer's original ordinal, including after one or more inventories. Recovery uses the same retained row mode, operation token, profile, and grant. The ordinary plan encoding is preserved when the option is absent.
+
+Closure checks structural consistency within each journal, agreement on overlapping inventories, and compatibility of each inventory with observed descendant branches and retained positive paths. A contradictory inventory leaves closure uncertified and preserves any previously accepted positives and realization registrations. The web workflow still uses positive requirements and leaves unreported names unknown.
+:::
+
+:::theorem "web-shard-runtime-refinement" (parent := "shard-discovery-implementation") (uses := "web-shard-orchestration, durable-shard-runtime-refinement")
+Relate repeated gateway commands, static partition claims, and evaluator calls to the exact parent and child histories throughout recovery. The configured mode fixes placement per run and can use {bpref "shared-shard-evaluator-admission"}[shared shard admission] to account for each admitted producer. Dynamic replacement needs to fence old assignments and account for earlier attempts and any overlapping physical work. Settlement depends on the deployment's whole-attempt execution evidence.
+:::
+
 # Journal-backed evaluation
 
 The release fixture's harness starts capture on the evaluator guest. An independent controller can poll the native Lean `ReportPages.ReadPage` endpoint during capture or replay its report pages later. The unary call reads an existing attempt and carries its source binding, reports, and terminal marker. The configured evaluator also accepts a separate start call for one of its static profiles. Nix store staging supplies the source and derivation bytes. Keeping the corresponding sources and derivation closures available over a promised interval needs a store retention policy. The {bpref "iets-discovery-refinement"}[evaluator correspondence] must relate the supplied attribution to the bytes and configuration used by the evaluator.
@@ -149,21 +390,39 @@ The PostgreSQL adapter stores attempt bindings, reports, and explicit terminal o
 :::
 
 :::definition "iets-evaluation-journal" (parent := "journal-evaluator-implementation") (uses := "evaluator-journal-capture, iets-evaluation-backend") (lean := "Hydra.Evaluator.IetsJournal.capture, Hydra.Evaluator.IetsJournal.reader")
-The Iets adapter retains original JSON lines and interprets them with the existing report parser. A collected process exit supplies a success or a command failure. An uncertain write, an invalid stream, or process I/O failure leaves the attempt unsealed for inspection. The reader preserves the original source, positions, and terminal count while decoding the page.
+The Iets adapter retains original JSON lines and interprets them with the existing report parser. A collected process exit supplies a success or a command failure. An uncertain write, an invalid stream, or process I/O failure leaves the attempt unsealed for inspection. The reader preserves the original source, positions, and terminal count while decoding the page. For a managed terminal, it checks the embedded attempt and full source against the page before returning the logical outcome. Unmanaged markers use the retained page binding.
 :::
 
-:::definition "grpc-evaluation-start" (parent := "journal-evaluator-implementation") (uses := "evaluator-journal-capture, evaluation-start-session") (lean := "Hydra.Evaluator.Profiles.Service.start, Hydra.Evaluator.Grpc.Start.register, Hydra.Evaluator.Grpc.Start.startOn, Hydra.Evaluator.Grpc.Start.startBoundOn")
+:::definition "grpc-evaluator-deadlines" (parent := "journal-evaluator-implementation") (lean := "Hydra.Evaluator.Grpc.Endpoint, Hydra.Evaluator.Grpc.Endpoint.callBefore")
+One monotonic deadline bounds dialing, the HTTP/2 preface, and waiting for a unary response. The client closes the call's socket when it finishes or the deadline expires. Each physical call opens its own socket, so a later retry cannot consume a reply on the retired connection. A timeout supplies no observation of the remote effect.
+:::
+
+:::definition "grpc-evaluation-start" (parent := "journal-evaluator-implementation") (uses := "evaluator-journal-capture, evaluation-start-session, grpc-evaluator-deadlines") (lean := "Hydra.Evaluator.Profiles.Service.start, Hydra.Evaluator.Grpc.Start.register, Hydra.Evaluator.Grpc.Start.startOn, Hydra.Evaluator.Grpc.Start.startBoundOn")
 The native unary `Start` service accepts a configured profile key and an invocation and attempt identity. The worker configures the executable, source, and evaluation arguments. The bound call also carries an expected binding. A mismatch with the configured binding refuses the call before the journal begin. The client checks the echoed profile and attempt and requires explicit successful gRPC trailers.
 
 The worker returns admission after observing the first committed begin, which permits capture to proceed. An exact repeat observes the existing binding. Admission and replay describe the journal. Subsequent report reads supply evidence of reports and termination. See {bpref "evaluation-start-transport-refinement"}[start correspondence].
 :::
 
-:::definition "grpc-evaluation-journal-page" (parent := "journal-evaluator-implementation") (uses := "durable-evaluation-journal") (lean := "Hydra.Evaluator.Grpc.register, Hydra.Evaluator.Grpc.readPage")
-The native Lean gRPC adapter carries a bounded page through one unary protobuf call. Its client checks the echoed attempt and offset, report ordinals, terminal bound, and explicit successful trailers. The pinned unary library exposes the first message of each request and response. This transport accepts at most 256 reports and a 4 MiB encoded reply. When an individual report fits, a caller can retry a larger page with a smaller limit. Peers are trusted to supply observations from the named journal.
+:::definition "grpc-evaluation-journal-page" (parent := "journal-evaluator-implementation") (uses := "durable-evaluation-journal, grpc-evaluator-deadlines") (lean := "Hydra.Evaluator.Grpc.register, Hydra.Evaluator.Grpc.readPage, Hydra.Evaluator.Grpc.reader")
+The native Lean gRPC adapter carries a bounded page through one unary protobuf call. Its client checks the echoed attempt and offset, report ordinals, terminal bound, and explicit successful trailers. The pinned unary library exposes the first message of each request and response. For at most 256 requested rows, the server accounts for exact nested protobuf sizes and returns the longest prefix fitting a 4 MiB reply. It preserves the original source and terminal marker. The client can retry resource exhaustion at the same cursor with a smaller limit under the original deadline. If one report still cannot fit, the client can attempt bounded range reads. Peers are trusted to supply observations from the named journal.
 :::
 
-:::definition "remote-evaluation-cursor" (parent := "journal-evaluator-implementation") (uses := "durable-evaluation-journal, remote-evaluation-page-cursor") (lean := "Hydra.Evaluator.Remote.Cursor.acceptPage, Hydra.Evaluator.Remote.poll, Hydra.Evaluator.Remote.backend")
-A poll checks the original source and attempt and delivers fresh reports from the validated page. The consumer keeps the terminal count while draining later pages. The convenience backend replays from ordinal zero and can stop on a local idle budget or cancellation. A coordinator using one-step polls has to recover both the position and the observations or obligations it recorded through that position.
+:::definition "grpc-evaluation-report-chunks" (parent := "journal-evaluator-implementation") (uses := "grpc-evaluation-journal-page, sqlite-evaluation-journal") (lean := "Hydra.Evaluator.Grpc.registerChunks, Hydra.Evaluator.Grpc.readRetainedReport, Hydra.Evaluator.SQLiteJournal.reportChunks")
+The evaluator's SQLite reader supplies byte ranges of one retained report. It slices the stored BLOB before encoding the reply and reads its binding and terminal observation in the same statement. The service limits a range to 1 MiB, the reconstructed report to 16 MiB, and the combined source and outcome bytes to 2 MiB. The caller checks the exact attempt, report ordinal, expected byte offset, declared total length, and source each time. A terminal marker present on the first range must recur with the same count and outcome. If the first range was unsealed, a marker that appears later leaves the returned page at that original unsealed observation.
+
+Only complete reconstruction yields a page for the original ordinal. The range requests share the page read's deadline and do not advance its report cursor or invoke the producer. A subsequent semantic retry can ask for the same ordinal again. The guarantee assumes each range comes from the original immutable report under the named journal authority.
+:::
+
+:::theorem "retained-report-chunk-reconstruction" (parent := "journal-evaluator-implementation") (uses := "durable-evaluation-journal") (lean := "Hydra.Evaluator.Journal.append_report_chunk_preserves_prefix, Hydra.Evaluator.Journal.retained_report_of_complete_prefix")
+Appending the next exact byte range of the same retained report preserves the reconstructed prefix. At the complete byte length the prefix equals the retained report. Agreement on lengths and offsets alone supplies no evidence that ranges came from the same report.
+:::
+
+:::theorem "grpc-evaluation-large-record-transport" (parent := "journal-evaluator-implementation") (uses := "grpc-evaluation-report-chunks, retained-report-chunk-reconstruction")
+Establish readability for every record the deployment accepts under its advertised transport bounds. The SQLite fallback covers one report within its reconstruction budget and with bounded metadata. Larger source bindings and terminal outcomes still need their own range reads or admission limits. The ordinary page adapter still observes its report rows before applying the wire budget. Bounding that backing read and retaining progress across interrupted reconstructions remain open.
+:::
+
+:::definition "remote-evaluation-cursor" (parent := "journal-evaluator-implementation") (uses := "durable-evaluation-journal, remote-evaluation-page-cursor") (lean := "Hydra.Evaluator.Remote.Cursor.acceptPage, Hydra.Evaluator.Remote.Progress, Hydra.Evaluator.Remote.Progress.delivery, Hydra.Evaluator.Remote.poll, Hydra.Evaluator.Remote.backend")
+A poll checks the original source and attempt and delivers fresh reports from the validated page. The reader constructs each advance with its cursor and fresh reports together. The public Lean API exposes those observations through projections. The consumer keeps the terminal count while draining later pages. The convenience backend replays from ordinal zero and can stop on a local idle budget or cancellation. A coordinator using one-step polls has to recover both the position and the observations or obligations it recorded through that position.
 :::
 
 # Nix realization adapter
@@ -189,8 +448,12 @@ For a reported derivation and one selected output, the Lean agent obtains the de
 If observing the build of a generated derivation succeeds, the returned derivation path is exactly the producer output identified as a derivation in the supplied document. The child bundle preserves the producer's store client and store directory. The theorem relates the supplied observations. The adapter proof still needs to establish their origin and admissibility.
 :::
 
-:::theorem "nix-realization-refinement" (parent := "nix-realization-backend") (uses := "nix-generated-build-identity, realization-witness")
-Interpret an external Nix realization as one admissible witness for the requested derivation and its named output bundle. Generated derivation lookup interprets the selected output in that witness as the next derivation identity. Establish that repeated requests to the adapter used to discharge one demand compose in a coherent interpretation. The checked lookup laws apply within such an interpretation.
+:::theorem "nix-generated-path-coherence" (parent := "nix-realization-backend") (uses := "nix-generated-build-identity, compose-output-lookups") (lean := "Hydra.Store.Realization.Bundle.selectOutput_sound, Hydra.Store.Realization.Observations.accept_output_iff, Hydra.Store.Realization.observeGeneratedChain_sound, Hydra.Store.Realization.observeGeneratedChain_output")
+The accepted path observations form one partial interpretation of the generated chain. Extending it adds the reported named outputs and rejects a conflict with an earlier binding. Observing the chain and selecting an output agrees with lookup in that interpretation. The origin, admissibility, artifact bytes, and destination require evidence beyond path coherence.
+:::
+
+:::theorem "nix-realization-refinement" (parent := "nix-realization-backend") (uses := "nix-generated-build-identity, realization-witness, nix-generated-path-coherence")
+Interpret an external Nix realization as one admissible witness for the requested derivation and its named output bundle. Generated derivation lookup interprets the selected output in that witness as the next derivation identity. Establish that repeated requests to the adapter used to discharge one demand compose in a coherent interpretation. The {bpref "nix-exact-publication-selection"}[single-origin selector] checks the generated chain and reads every requested output from one terminal build report. Its interpretation still needs the deployment's account of build provenance and admissibility.
 :::
 
 # Nix artifact store adapter
@@ -218,9 +481,51 @@ The agent accepts an admitted derivation and one output name with separate selec
 
 In the {ref "verification"}[registration VM fixture], `nix copy --derivation` exports the derivation closure from the evaluator daemon to a signed `file://` cache. The worker uses ordinary Nix store selectors to copy from the same cache over HTTP into its separate local build store. This path works with stock Nix store transports. See {ref "candidate-nix-backends"}[candidate worker and store capabilities] for optional Nix gRPC store plugins.
 
-:::theorem "nix-store-refinement" (parent := "nix-store-backend") (uses := "nix-store-queries, reference-closure")
+:::definition "nix-publication-capture" (parent := "nix-store-backend") (uses := "nix-store-queries, reference-closure-certificate") (lean := "Hydra.Store.PublicationEvidence.capture, Hydra.Store.PublicationEvidence.checkClosure_sound, Hydra.Store.PublicationEvidence.sameMetadata_lookup, Hydra.Store.PublicationEvidence.Receipt.usable")
+The checker compares exact roots and resolves every reference of the captured table. The adapter asks Nix to verify NAR contents and configured trust for all captured paths. A second read detects visible metadata drift. An optional origin table requires matching resolved identities throughout the closure. Given one coherent observation satisfying the interpretation premises, Lean proves usability at that destination. Retention needs a further observation or promise.
+:::
+
+:::theorem "nix-verified-derivation-replica" (parent := "nix-store-backend") (uses := "nix-derivation-handoff, nix-publication-capture, iets-derivation-correspondence") (lean := "Hydra.Store.DerivationReplica.Origin, Hydra.Store.DerivationReplica.observe, Hydra.Store.DerivationReplica.stage, Hydra.Store.DerivationReplica.Receipt.confirms, Hydra.Store.DerivationReplica.Receipt.metadata_eq, Hydra.Agent.realizeFromReplicas")
+An exact derivation closure observed at the provisioned evaluation origin allows a worker to recover the same derivation through another store after the origin becomes unavailable. The adapter checks independently configured sources against the original NAR identities and reference table, copies the derivation and verifies the receiving closure. Lean proves agreement for every registered address and usability in a coherent receiving view. The worker then uses its own store for realization. The deployment supplies the origin attribution, preservation of the origin witness, replicas, and local availability between verification and use. The adapter exposes failed source attempts. Placement, storage of the witness, and retry after a build starts belong to the caller.
+:::
+
+:::theorem "nix-verified-output-transfer" (parent := "nix-store-backend") (uses := "nix-output-transfer, nix-publication-capture") (lean := "Hydra.Store.VerifiedTransfer.copy, Hydra.Store.VerifiedTransfer.Receipt.confirms, Hydra.Store.VerifiedTransfer.Receipt.metadata_eq")
+Given the expected exact identity of a selected output, the adapter checks the realization bundle, captures the verified origin closure, copies through Nix, and verifies the receiving closure against the origin table. A receipt preserves the selected binding and the per-address metadata of both captures. Coherent observations justify usability at the destination. An output path alone supplies no expected NAR identity, and a receipt makes no later retention promise.
+:::
+
+:::definition "nix-exact-publication-selection" (parent := "nix-store-backend") (uses := "nix-generated-path-coherence, nix-publication-capture") (lean := "Hydra.Store.PublicationRefinement.exactView, Hydra.Store.PublicationRefinement.exactView_output, Hydra.Store.PublicationRefinement.select, Hydra.Store.PublicationRefinement.Selected.output_origin, Hydra.Store.PublicationRefinement.checkDestination, Hydra.Store.PublicationRefinement.agreesOnRows_lookup")
+Resolve reported paths through one origin metadata table in the checked build's store. The path resolution gives an exact NAR identity. A generated step must use that exact identity and a derivation from the checked transcript. Every selected name must appear in the same terminal report. The receiving capture must identify the expected scope and selector, cover precisely those selected roots, and agree with the origin on the metadata and references of every receiving object. Intermediate derivation objects may remain at the origin.
+:::
+
+:::theorem "nix-cited-publication-bridge" (parent := "end-to-end") (uses := "nix-exact-publication-selection, attributed-job-publication") (lean := "Hydra.Store.PublicationRefinement.checkDestination_usable, Hydra.Store.PublicationRefinement.checkDestination_scope, Hydra.Store.PublicationRefinement.Selected.cited_publication")
+A checked Nix selection and matching receiving capture justify the published outputs of a historical job. The caller establishes that the job requests this root, that its policy admits the fixed origin view and generated derivation classifications, and that the receiving table describes one coherent observation. The proof supplies one joint realization and a closed certificate for the same exact artifacts. This establishes usability at the capture. A retention promise requires further evidence.
+:::
+
+:::group "retained-publication-implementation"
+Retained publication
+:::
+
+:::definition "nix-retention-registry" (parent := "retained-publication-implementation") (uses := "nix-publication-capture") (lean := "Hydra.Store.Retention.openLocal, Hydra.Store.Retention.Retained.usable")
+The local Nix adapter binds a verified closure to an immutable operation, installs its GC roots, and checks registration and the exact closure again. Process restart recovers unfinished preparations when filesystem state survives. A tombstone prevents new retention for a released operation, and reserved root names exclude delayed installation. The deployment must preserve the registry and its tombstones, protect the root namespace, and supply the same local store and trust configuration. Persistence across power or storage loss requires a further guarantee. Collection before root installation requires exact rematerialization.
+:::
+
+:::definition "nix-retained-publication-composition" (parent := "retained-publication-implementation") (uses := "retained-publication-runner, nix-retention-registry, sqlite-evidenced-completion") (lean := "Hydra.Controller.RetainedPublication.nixRetention")
+The tested composition uses the local Nix retention registry and SQLite completion evidence. Process restart recovers the exact reference when their state is preserved. The owner of release authority must defer release across outstanding guarded completion and any promised retention period.
+:::
+
+:::definition "sqlite-retention-authority" (parent := "retained-publication-implementation") (uses := "managed-publication-retention, sqlite-evidenced-completion") (lean := "Hydra.Completion.SQLiteManagedRetention.openStore")
+The opt-in completion history and its reference lifecycle share one SQLite authority. A fresh success checks the exact open reference against the winning grant and requires a recorded confirmation of live retention. Retirement checks whether the staging grant can still resolve, including while its preparation awaits confirmation. After that grant settles or is superseded, the retirement transaction closes new hold admission and reports readiness only after all admitted holds end. Exact historical success remains readable. Keep the history, hold end markers, and close records intact across recovery.
+:::
+
+:::definition "managed-nix-publication" (parent := "retained-publication-implementation") (uses := "sqlite-retention-authority, nix-retention-registry, retained-publication-runner") (lean := "Hydra.Controller.ManagedPublication.run, Hydra.Store.Retention.Registry.reserve, Hydra.Controller.ManagedPublication.nixPreparation, Hydra.Controller.ManagedPublication.nixReleaser")
+The controller records the immutable reference, stages it with completion authority, then installs and observes its root before resolving. Loss before staging can leave a manifest without a root. An acknowledged retirement names the exact owner. The reclaimer checks that owner against the Nix registry namespace and fences later root installation. An uncertain physical release can retry the same retirement and effect. Nix garbage collection still accounts for independent roots and shared dependencies.
+
+The {bpref "retention-release-authority-refinement"}[correspondence obligation] includes the authority's actual transactions and Nix's root arbitration. Deployments must give each scope an exclusive registry namespace, supply an exact policy for ending holds, and preserve both authorities. The ordinary publication reader exposes a point observation. A workload that needs an interval must explicitly arrange a hold.
+:::
+
+:::theorem "nix-store-refinement" (parent := "nix-store-backend") (uses := "nix-store-queries, reference-closure, nix-publication-capture")
 Interpret successful reference and requisite queries as the immediate reference relation and its reflexive transitive closure. Establish completeness for the queried objects.
-Relate the checked paths and their complete outgoing references to one observation in the selected store. A proof using queries taken at different times needs a store guarantee that lets those results be combined. For example, a retained root suffices when the store also keeps its requisite closure accessible while the root is retained. If the caller asks for availability over an interval, establish a usable observation throughout that interval.
+Relate the checked paths and their complete outgoing references to one observation in the selected store. The {bpref "nix-cited-publication-bridge"}[publication bridge] derives usability from a matching receiving capture and these coherence premises. A proof using queries taken at different times needs a store guarantee that lets those results be combined. For example, a retained root suffices when the store also keeps its requisite closure accessible while the root is retained. If the caller asks for availability over an interval, establish a usable observation throughout that interval.
 :::
 
 # SQL completion adapters
@@ -228,7 +533,7 @@ Relate the checked paths and their complete outgoing references to one observati
 tag := "sql-completion-adapter"
 %%%
 
-PostgreSQL and SQLite provide basic and recoverable variants of the {ref "completion-interfaces"}[completion store interface]. PostgreSQL also provides an assignment guard without durable grant replay. Each mode has its own history schema.
+PostgreSQL and SQLite provide basic and recoverable variants of the {ref "completion-interfaces"}[completion store interface]. PostgreSQL also provides an assignment guard without durable grant replay. Each mode has its own history schema. The {bpref "sql-completion-refinement"}[SQL correspondence] tracks how transactions and receipts implement the common history under concurrent calls and failures.
 
 :::group "sql-backend"
 SQL completion
@@ -236,6 +541,26 @@ SQL completion
 
 :::definition "sql-completion-adapters" (parent := "sql-backend") (uses := "completion-store-interface") (lean := "Hydra.Completion.Postgres.openStore, Hydra.Completion.SQLite.openStore")
 The PostgreSQL and SQLite adapters expose the same interface through their respective command-line clients. PostgreSQL locks the request generation while classifying a resolution, and SQLite classifies it within its write transaction.
+:::
+
+:::theorem "promotion-route-history" (parent := "authority-promotion") (uses := "fenced-route-refinement") (lean := "Hydra.Completion.PromotionRoute.State.history_preserves, Hydra.Completion.PromotionRoute.State.begin_denotesWithdraw, Hydra.Completion.PromotionRoute.State.pending_exclusive, Hydra.Completion.PromotionRoute.State.unobserved_install_recovery, Hydra.Completion.PromotionRoute.State.install_denotesPublish")
+A scope reserves one exact request and withholds its route while that request is pending. The first reservation denotes withdrawal of a serving route while the journal and writer epoch stay fixed. Finite ledger histories preserve earlier receipts, advance epochs monotonically, and retain covered watermarks. After an unobserved installation, an exact retry recovers either the existing reservation or the first published receipt without changing state. A new installation denotes publication at the already closed journal cut when the deployment interprets the fence and the candidate's applied positions as authoritative prefixes.
+:::
+
+:::theorem "promotion-route-ablations" (parent := "authority-promotion") (uses := "promotion-route-history") (lean := "Hydra.Completion.PromotionRoute.State.watermark_matters, Hydra.Completion.PromotionRoute.State.receipt_history_matters")
+Two states with the same current writer and epoch can give different reservation decisions when their retained watermarks differ. Erasing the receipt history leaves the active route unchanged and turns an exact retry of a completed promotion into a refused reservation after its predecessor has advanced.
+:::
+
+:::definition "sqlite-promotion-route" (parent := "authority-promotion") (uses := "promotion-route-history") (lean := "Hydra.Completion.PromotionRoute.SQLite.openStore, Hydra.Completion.PromotionRoute.pendingView_exact, Hydra.Completion.PromotionRoute.receiptView_exact")
+The SQLite transaction publishes the writer, watermark, and receipt together. The checked decoder validates a pending request against its joined scope, operation, route, and watermark. It reconstructs the exact receipt after checking the recorded request and evidence. The ledger requires durable SQLite storage that honors locks and synchronization. The deployment supplies physical fencing and replication.
+:::
+
+:::theorem "sqlite-promotion-route-refinement" (parent := "authority-promotion") (uses := "sqlite-promotion-route")
+Relate each committed SQLite snapshot to one ledger state. Establish a linearization for calls and unresolved replies that preserves exact reservation, withdrawal, publication, and receipt recovery. Account for interruption around the commit and storage failures covered by the deployment. The {ref "verification"}[differential fixture] exercises bounded histories.
+:::
+
+:::proof "sqlite-promotion-route-refinement" (uses := "promotion-route-history")
+Interpret the committed comparisons as steps of the checked route history. Recover an unobserved install by its exact retained receipt. The history theorem then preserves prior receipts and the protected watermark.
 :::
 
 :::theorem "sql-completion-refinement" (parent := "sql-backend") (uses := "sql-completion-adapters, persistence-contract")
@@ -295,9 +620,39 @@ A finite sequence of committed commands provides another representation of the r
 Two recovered histories have the same pending observation and no pending dispatch. One recorded a refused grant before reservation. Repeating that grant returns the original refusal in that history and grants an assignment in the history that omitted the refusal.
 :::
 
+# Reservation authority variants
+
+## Prepared placement retirement
+
+:::definition "sqlite-prepared-placement-retirement" (parent := "sql-backend") (uses := "sql-unit-reserved-grants, prepared-placement-policy-change") (lean := "Hydra.Completion.ReservedSQLite.Retirement.openStore, Hydra.Completion.ReservedSQLite.Retirement.Ledger.retire, Hydra.Completion.ReservedSQLite.Retirement.Ledger.observe, Hydra.Completion.ReservedSQLite.Retirement.Ledger.submit")
+The opt-in SQLite port binds retirement and grant comparisons to the same operation key and writer transaction. It stores one exact retirement only where there is no comparison, and returns an existing comparison with its original result. Typed replies distinguish retirement from a recorded rejection. A database insertion guard also fences a delayed grant sent through the ordinary reserved port after an exact retirement. Trusted callers supply current permission for a fresh retirement.
+
+The separate-process fixture stages both orders on a one-slot ledger, leaves the winning reply out of the caller's journal, and reopens the authority to observe the original decision. It checks that retirement permits a separately keyed alternative and that the original grant keeps its dispatch and allocation when it wins. Dynamic fleet enrollment and a caller journal that archives retirement remain open.
+:::
+
+## Completion with named capacities
+
+:::definition "sqlite-named-capacity-ledger" (parent := "sql-backend") (uses := "named-capacity-headroom, atomic-reservation-and-grant") (lean := "Hydra.Completion.ResourceReservedSQLite.openStore, Hydra.Completion.ResourceReservation.Binding.encode, Hydra.Completion.ResourceReservation.Store.capacity")
+This SQLite adapter provisions immutable named limits in a separate reservation history. A fresh grant checks all demanded resources in one writer transaction and commits the comparison and its exact charge rows together. Named charge order does not affect the encoded proposal. Changing a demand at the same operation conflicts with its retained comparison. Capacity observations count current, superseded, and logically resolved assignments while their holds remain. Exact release clears the charge for one assignment.
+
+The SQLite fixture races two separate worker offers that share one I/O quota. It checks capacity refusal without partial charges, replay, exact release after takeover, and arithmetic at the largest supported signed quantity. The adapter requires one protected SQLite authority. A PostgreSQL vector implementation and correspondence across writer promotion remain open.
+:::
+
 # Evidence-bearing completion
 
-The {bpref "evidenced-terminal-history"}[checked model] binds an immutable success reference in the guarded completion transition. Its {bpref "evidenced-completion-store"}[opt-in signature] can read that reference and project it to the ordinary completion status. The current recoverable SQL adapters record status and assignment. A backend for the richer signature still needs to persist the full decision and make the referenced evidence readable after a lost reply. A historical reference describes the accepted observation. Later availability and retention need evidence for the requested observation or interval.
+:::definition "sqlite-evidenced-completion" (parent := "sql-backend") (uses := "evidenced-completion-store, guarded-completion-store") (lean := "Hydra.Completion.SQLiteEvidence.openStore, Hydra.Controller.Recoverable.runEvidenced")
+The runner can submit a full evidenced decision through the existing guarded execution path. In the SQLite evidence history a terminal success and its exact opaque reference commit in the same update. Exact retry recovers the decision. A changed reference conflicts, and a stale assignment cannot resolve the request. The deployment retains the referenced record. General SQLite history refinement remains open.
+:::
+
+:::definition "sqlite-reserved-evidence" (parent := "sql-backend") (uses := "reserved-evidence-store") (lean := "Hydra.Completion.ReservedSQLite.openEvidenceStore")
+The SQLite adapter keeps the unit pool, exact grants, and terminal history in one ledger. Competing connections compare capacity and record grants in transactions. Guarded resolution records the outcome and reference together without changing a hold. Exact settlement keeps the original terminal reference observable. Its dedicated tables leave existing status-only and unreserved evidence histories intact. Active work needs an explicit migration or retirement before changing authorities. SQLite history refinement and the composition with a release policy remain open.
+:::
+
+:::definition "shared-evidenced-realization-lease" (parent := "jobset-web-implementation") (uses := "sqlite-reserved-evidence, durable-worker-launch-permission") (lean := "Hydra.Controller.SharedRealization.openEvidenceSQLite, Hydra.Controller.SharedRealization.Pool.recoverCompleted")
+The evidenced shared realization pool opens matching grant and launch namespaces. An exact held grant provides launch authority once. A replacement can recover an already claimed dispatch and complete settlement from prepared evidence without receiving another launch permission. A missing or inaccessible preparation cannot justify completion. Presenting evidence still requires the caller to have observed the end of the same issued realization call.
+:::
+
+The {bpref "evidenced-terminal-history"}[checked model] binds an immutable success reference in the guarded completion transition. Its {bpref "evidenced-completion-store"}[opt-in signature] can read that reference and project it to the ordinary completion status. When the reference names an external record, preserving access to that record is a separate deployment requirement. Later availability and retention need evidence for the requested observation or interval.
 
 # One-shot controller, scheduler, and agent
 %%%
@@ -336,16 +691,216 @@ The process-local jobset runtime implements the shared list, read, and trigger i
 The HTTP adapter serves the same interface over JSON on IPv4 loopback. It maps an unknown jobset to HTTP 404, a disabled trigger to 409, and an accepted trigger to 202 with its run identity and reuse flag. The web application supplies operator authorization. The protocol correspondence and restart guarantees remain open. See {ref "lean-web-deployment"}[web deployment].
 :::
 
+:::theorem "jobset-recovery-no-skip" (parent := "jobset-web-implementation") (uses := "scoped-jobset-registration") (lean := "Hydra.Controller.JobsetRunRegistry.Recovery.resume_at_cut, Hydra.Controller.JobsetRunRegistry.Recovery.page_at_cut_empty_iff, Hydra.Controller.JobsetRunRegistry.Recovery.eventual_coverage, Hydra.Controller.JobsetRunRegistry.Recovery.advance_after_refusal_skips, Hydra.Controller.JobsetRunRegistry.Recovery.moving_cut_can_prevent_wraparound")
+With an immutable ordered inventory through a fixed cut, exact keyset pages retain the same eligible prefix as new registrations arrive above that cut. Advancing the cursor just through the confirmed prefix keeps every remaining receipt available in order from the next page. A positive-limit page with no eligible rows certifies that the remainder is empty. If every nonempty remainder eventually yields a nonempty confirmed prefix, finitely many steps observe the entire original sequence.
+
+Advancing to the last offered receipt after the first submission declines skips both receipts in a two-row example. An append-only history can also keep a moving cut ahead of the cursor forever, even when each page confirms its one receipt.
+:::
+
+:::definition "remote-jobset-registration-recovery" (parent := "jobset-web-implementation") (uses := "jobset-web-gateway, jobset-recovery-no-skip, durable-evaluation-operation-attribution, grpc-evaluation-start") (lean := "Hydra.Web.Jobsets.withRemoteService, Hydra.Web.Jobsets.Recovery.withPolling, Hydra.Web.Jobsets.Recovery.schedule, Hydra.Web.Jobsets.DurableService.inventoryPage, Hydra.Controller.RemoteJobset.Endpoint.begin")
+The remote gateway reads a bounded page of durable trigger receipts at startup and on periodic sweeps. It rotates through configured scopes and fixes each traversal's cut at the latest invocation observed at its start. A cursor advances after the coordinator accepts a receipt for processing, recognizes a previous submission, or determines that the receipt lacks a binding it can serve. The gateway limits concurrent coordinators and leaves capacity for recovery when fresh trigger requests arrive. Completed reconciliation identities are cached within the process. A replacement can reconstruct them from the retained registration and report authorities.
+
+When local coordinator capacity is full, the automatic sweep retains the exact deferred receipt and offers it again before scanning another scope. Once the receipt is accepted, its cursor advances and scope rotation resumes. An active task must eventually leave for capacity to become available. This priority applies within one gateway process.
+
+For an unbound evaluator attempt, the coordinator uses the retained authority, profile binding, and operation token. A transient start or read failure leaves the registration available for another sweep. An open binding lets the gateway resume reading the existing producer, and a sealed binding lets it reconstruct realization registrations. The evaluator's atomic binding and the realization assignment guard control whether either action may launch. An unconfirmed realization can remain pending after its report prefix has been accounted for.
+
+The no-skip theorem assumes exact retained pages and eventual local submission progress. Relating the concurrent gateway and database executions to that model remains a correspondence obligation. The page cursor still revisits retained history. A durable index of outstanding obligations, recovery of a lost producer after begin, and replacement of an authority require separate guarantees.
+:::
+
+:::definition "native-trigger-registry" (parent := "jobset-web-implementation") (uses := "scoped-jobset-registration, journal-invocation-namespace") (lean := "Hydra.Controller.JobsetRunRegistry.Grpc.register, Hydra.Controller.JobsetRunRegistry.Grpc.client, Hydra.Controller.JobsetRunRegistry.Grpc.serveH2c")
+The standalone native gRPC listener serves registration, point and latest reads, recovery pages, and a single-snapshot inventory using the same callable registry contract. Protobuf carries opaque scope, trigger, submission, and binding bytes. Each request and confirmed reply names the same logical registry and scope. The client rejects an unrelated receipt, a fresh receipt with a changed candidate, and a page that crosses its exclusive cursor or exceeds its count. Replay can return the originally bound candidate.
+
+The server reports an unconfirmed operation when its backend raises an I/O error. It refuses an oversized reply as a whole, so a caller cannot mistake a partial page for the end of an inventory. A client can resolve a different physical listener for each call. The deployment keeps those listeners on the same durable writer or on a protected successor, and the backend still decides atomicity, recovery, and allocation. The native adapter is callable independently of the packaged web gateway's configured SQL assembly.
+:::
+
+:::theorem "durable-journal-invocation-allocation" (parent := "jobset-web-implementation") (uses := "journal-invocation-namespace, remote-jobset-registration-recovery, durable-evaluation-operation-attribution")
+Give every accepted trigger a durable invocation key that distinguishes it from all other triggers that can reach the same journal. Retain admission under the original allocator and bind each launch and retry to its original key and serving authority. A shared allocator serializes acquisition for its key space. If acquisition uses a separate service, a lost reply must be recoverable under the same allocator and trigger identity.
+
+The fixed-writer registry allocates one positive numeric sequence across its jobset scopes. Independently deployed registries can instead use separate journal histories. Disjoint intervals would let independent registries share one numeric journal key space without coordination for each new trigger. Provision those ranges before accepting work, preserve them through worker replacement, and refuse a fresh allocation on exhaustion. Both SQL registries currently use positive signed 64-bit identifiers. The independent-range adapter is open. The numeric order across separate intervals supplies no order of commits across allocations.
+:::
+
+:::definition "shared-gateway-realization" (parent := "jobset-web-implementation") (uses := "shared-evidenced-realization-lease, durable-worker-launch-permission, remote-jobset-registration-recovery") (lean := "Hydra.Controller.SharedRealization.openEvidenceSQLite, Hydra.Controller.SharedRealization.Pool.acquire, Hydra.Controller.SharedRealization.Lease.complete")
+Gateways using one SQLite registry can opt into a shared unit pool for synchronous realization calls. The reserved ledger binds a registered generation and its exact dispatch before charging a slot. A separate durable claim permits one gateway to issue that call. Replaying a grant or reading an existing claim confers no launch permission. On a capacity refusal the coordinator returns the registration to periodic reconciliation. A checked synchronous realization response releases the slot. A pre-dispatch rejection can also release it because it establishes that nothing launched.
+
+An unavailable realization reply leaves the slot charged across process replacement. The pool accounts for gateway-issued requests. Accounting for independent daemon work and enforcing a common pool across database promotion require separate evidence. The cross-process fixture submits an additional request against the last held slot, checks replay and conflicting dispatch proposals, and reopens after an unconfirmed request.
+:::
+
+:::definition "shared-gateway-historical-realizations" (parent := "jobset-web-implementation") (uses := "shared-gateway-realization, nix-realization-observations, realization-dispatch-binding") (lean := "Hydra.Web.Jobsets.SharedResult.complete, Hydra.Web.Jobsets.SharedResult.observe, Hydra.Web.Jobsets.SharedResult.recover, Hydra.Controller.SharedRealization.Pool.terminalDispatch")
+The direct shared gateway commits the worker scope, worker name when known, and selected path from the checked build response in the same guarded decision as success. The configured dispatcher associates the worker name with the bundle's store selector when it observes the build. The receipt keeps that selector and the historical name. A replacement reads the exact winning grant and verifies that the receipt names that generation and dispatch. It can finish releasing the slot from the original decision without issuing the call again. A held grant awaiting terminal evidence stays pending and eligible for another reconciliation pass. An inconsistent terminal receipt remains a gateway diagnostic.
+
+The HTTP response projects the historical name and path and leaves the publication field empty. A client seeking current output availability needs a current store or publication observation. The versioned completion binding refuses an older status-only shared registry at startup. That refusal preserves its original data and launch history. A test submits a receipt from a different generation and confirms that it cannot supply a result projection or justify release. The mixed and ordinary shard fixtures replace the gateway after the left build succeeds and require its original worker and path while the right evaluator is still gated.
+:::
+
+:::definition "web-native-worker-realization" (parent := "jobset-web-implementation") (uses := "remote-jobset-registration-recovery, controller-worker-dispatch, exact-worker-launch-descriptor, sql-unit-reserved-grants, postgres-managed-worker-launches") (lean := "Hydra.Web.Jobsets.NativeWorker.Config.binding, Hydra.Web.Jobsets.NativeWorker.openWith, Hydra.Web.Jobsets.NativeWorker.openSQLite, Hydra.Web.Jobsets.NativeWorker.openPostgres, Hydra.Web.Jobsets.PostgresMode.bind, Hydra.Web.Jobsets.NativeWorker.Pool.advance, Hydra.Web.Jobsets.NativeWorker.Pool.observe")
+The optional gateway route maps an admitted derivation and named output to a fixed worker profile and output path. The configured SQLite or fixed-writer PostgreSQL registration authority binds the versioned route and effective source store before the gateway accepts work. The gateway grants a reservation with the exact launch descriptor and leaves consumption to the native worker. A gateway configured for ordinary or direct shared execution, or with a conflicting route, cannot attach to the same registry. Dial, HTTP/2 handshake, and reply wait share a bounded deadline for each worker command.
+
+The gateway re-reads the exact held dispatch before advancing the worker and again before proposing a result for the admitted derivation and output. The worker's own guard covers changes after the gateway read. A fresh gateway recovers the path only when the exact retained grant matches the terminal assignment. Lost replies and unconfirmed physical retirement return the grant to reconciliation. The worker alone releases a hold after verifying quiescence. In fixed-writer PostgreSQL mode the gateway uses one explicit libpq service for registration, mode checks, and the launch authority shared with the worker. The {bpref "web-routed-worker-realization"}[routed composition] adds cooperative writer handoff.
+
+The PostgreSQL managed-worker route currently commits status. A separate {bpref "web-dynamic-worker-realization"}[SQLite evidenced route] recovers the selected artifact for previously unseen derivations. Native retained publication also needs verified retention at the chosen destination and a guarded success reference naming that retention. Dynamic placement and deployment-wide {bpref "controller-worker-trace-refinement"}[trace correspondence] remain open.
+:::
+
+:::definition "web-dynamic-worker-realization" (parent := "jobset-web-implementation") (uses := "remote-jobset-registration-recovery, fresh-scoped-worker-start, native-evidenced-result, sql-unit-reserved-grants") (lean := "Hydra.Web.Jobsets.NativeWorker.Config.evidenceBinding, Hydra.Web.Jobsets.SQLiteMode.bindEvidencedWorker, Hydra.Web.Jobsets.NativeWorker.openSQLite, Hydra.Web.Jobsets.NativeWorker.Pool.advance, Hydra.Web.Jobsets.NativeWorker.Pool.observe")
+A gateway can admit successive derivations using one provisioned origin, target, and set of supported systems. The gateway checks the selected graph before making a fresh grant. The worker repeats that check before claiming it. An accepted grant retains the exact derivation, output name, route, and any output path already supplied by evaluation. The worker and gateway use the same evidenced SQLite authority. A separate identity retained by that authority guards every native call, including when another database has coincident grant fields.
+
+The worker records its checked artifact atomically with terminal success. After a lost completion reply, a fresh gateway matches the terminal assignment with the original grant and reads its exact receipt. This observation works with the worker offline or the recorded output collected. The output shown by the gateway is historical. Current availability and release of the physical reservation require their respective evidence. The registry binds one fixed endpoint and scope. PostgreSQL, endpoint migration, and fleet placement retain their separate obligations.
+:::
+
+:::theorem "native-web-retirement-authority" (parent := "jobset-web-implementation") (uses := "web-native-worker-realization, stale-attempt-after-replacement, guarded-completion-preserves-decisions") (lean := "Hydra.Web.Jobsets.NativeWorker.permitsRetirement, Hydra.Web.Jobsets.NativeWorker.retirement_has_no_later_first_commit")
+The gateway can seek retirement of the exact recovered hold after observing its terminal generation or a strictly later assignment. In every later finite history of the same completion authority, that older assignment cannot commit a first decision. A pending successor can keep its own held slot while the worker checks the original occurrence for quiescence. The logical cutoff supplies no physical settlement evidence.
+:::
+
+:::definition "movable-native-worker-endpoint" (parent := "jobset-web-implementation") (uses := "web-native-worker-realization, exact-worker-launch-descriptor") (lean := "Hydra.Web.Jobsets.NativeWorker.Config.movableBinding, Hydra.Web.Jobsets.SQLiteMode.bindMovableWorker, Hydra.Agent.ReservationScope.readSQLite, Hydra.Agent.Grpc.RouteAuthority, Hydra.Agent.ReservationScope.permits_scoped_iff")
+The opt-in SQLite gateway retains the logical worker, exact profiles, origin, store directory, pool, quota, and claimant. Its address only supplies the route for the next native control command. Activation records a scope identity in the reservation database. A legacy upgrade checks the exact previous policy, including its old endpoint, in the same transaction. Existing grant and launch records keep their original bytes and identifiers.
+
+The worker reads the scope from the ledger that supplies its own reservations. Each native command must carry that scope and name the retained claimant before the worker checks its exact launch descriptor and dispatch. The client checks that the reply echoes the same scope and command. Lean proves the equality check for scoped calls. Reaching a worker that uses a different ledger can leave a held grant pending even when the new ledger has coincident grant fields. The scope identifies the protected ledger and helps correlate commands. Transport authentication and fencing independently writable copies of the same ledger require separate mechanisms.
+:::
+
+:::definition "web-routed-worker-realization" (parent := "jobset-web-implementation") (uses := "web-native-worker-realization, postgres-routed-launch-authority") (lean := "Hydra.Web.Jobsets.openRemoteService, Hydra.Web.Jobsets.NativeWorker.openWith, Hydra.Web.Jobsets.PostgresMode.bind, Hydra.Agent.RecoveryPostgres.Routing.openPool")
+The routed gateway sends trigger, realization registration, scoped completion, and native worker launch-authority calls through the configured PostgreSQL route. Its persisted mode binds that scope and the native worker configuration. Gateway, supervisor, and detached executor share the protected route authority. The cooperative handoff fixture exercises one direct promotion with a live managed worker. Its execution boundary stays on the worker. The {bpref "database-failover-refinement"}[database history] and {bpref "postgres-worker-launch-refinement"}[launch and settlement correspondence] remain open. See {ref "routed-realization-deployment"}[routed deployment].
+:::
+
+:::theorem "realization-dispatch-binding" (parent := "jobset-web-implementation") (uses := "realization-registration-replay") (lean := "Hydra.Controller.PublicationDispatch.Description.encode_eq_retainedFormat, Hydra.Controller.PublicationDispatch.Description.matches_unique")
+The typed description of a realization dispatch retains its derivation, evaluator store, report ordinal, segmented name, selected output, and expected path. It encodes to the original retained format, and a retained descriptor can match only one such description.
+:::
+
+:::theorem "publication-grant-attribution" (parent := "jobset-web-implementation") (uses := "realization-dispatch-binding, shared-evidenced-realization-lease, retained-publication-runner") (lean := "Hydra.Controller.PublicationDispatch.propose_refuses_mismatch")
+The reserved publication gate compares the typed description with the original grant. A mismatch refuses the operation before transfer or preparation recovery. The fresh gateway path takes the generation and dispatch together from its acquired lease. The recovery path obtains the dispatch from the original grant receipt.
+:::
+
+:::definition "gateway-retained-publication" (parent := "jobset-web-implementation") (uses := "jobset-web-gateway, nix-retained-publication-composition, nix-verified-output-transfer, publication-grant-attribution") (lean := "Hydra.Web.Jobsets.ObservedRealization, Hydra.Web.Jobsets.Runtime.observeBundle, Hydra.Completion.SQLiteEvidence.openFresh, Hydra.Store.VerifiedTransfer.copyObserved, Hydra.Web.Jobsets.SQLiteMode.bind, Hydra.Web.Jobsets.Publication.openGateway, Hydra.Web.Jobsets.Publication.Gateway.complete, Hydra.Web.Jobsets.Publication.Gateway.resume, Hydra.Web.Jobsets.Publication.Destination.propose, Hydra.Web.Jobsets.Publication.Destination.recover, Hydra.Web.Jobsets.Publication.Destination.read")
+The gateway can select a colocated Nix destination for an unused SQLite registry. The registry remembers the completion policy and exact destination binding. The first grant hands off one admitted derivation and named output. The gateway checks agreement with the accepted report, observes the verified closure from the configured worker, verifies the same closure at the destination, and registers its retention before the guarded history records success.
+
+A repeated assignment can resume an existing preparation. If the original reply was lost before a preparation existed, the assignment remains pending. The point observation after restart gives the exact destination output path when its retained closure can still be verified. The historical success remains visible when that verification fails. The deployment supplies coherent worker and receiving store observations, attribution of the named output to its producing attempt, and preservation of the protected root directory. The gateway has no release authority. See {ref "remote-evaluator-deployment"}[remote deployment].
+
+With shared reservations enabled, the gateway uses one authority for the slot, single-use launch, and evidenced decision. A durable preparation attests to an already returned realization and can be resumed before the guarded success. The held slot remains charged until exact settlement. Recovery preserves the slot when neither a prepared result nor a terminal receipt establishes a completed call. Physical effects outside the returned gateway call still require independent evidence.
+:::
+
 # Live worker control
 
 :::group "worker-control-implementation"
 Live worker authority and transport
 :::
 
-:::definition "grpc-worker-control" (parent := "worker-control-implementation") (uses := "worker-control-session, unit-reserved-completion-store, nix-derivation-handoff") (lean := "Hydra.Agent.ExecutionAuthority.openNix, Hydra.Agent.ExecutionAuthority.Worker.start, Hydra.Agent.ExecutionAuthority.Worker.confirmQuiescence, Hydra.Agent.ExecutionAuthority.Worker.settle, Hydra.Agent.Grpc.register, Hydra.Agent.Grpc.callOn")
+:::definition "exact-worker-launch-descriptor" (parent := "worker-control-implementation") (uses := "unit-reserved-completion-store") (lean := "Hydra.Agent.LaunchDescriptor.Expected, Hydra.Agent.LaunchDescriptor.encode, Hydra.Agent.LaunchDescriptor.decode, Hydra.Agent.LaunchDescriptor.resolve")
+A versioned descriptor retains the profile alias, derivation path, named output and any specified store selectors, store directory and expected output path. The worker compares that selection with its configured profile before binding or claiming the grant. Ordinary and managed workers use the same lookup. The decoder keeps untagged aliases for legacy clients and refuses malformed tags and unsupported versions.
+:::
+
+:::theorem "exact-worker-launch-selection" (parent := "worker-control-implementation") (uses := "exact-worker-launch-descriptor") (lean := "Hydra.Agent.LaunchDescriptor.resolve_exact")
+Given a decoded exact descriptor, a successful resolution returns the configured work at its alias. The derivation, named output, and every specified store selector, store directory, and output path agree with the retained selection.
+:::
+
+:::theorem "native-evidenced-result" (parent := "worker-control-implementation") (uses := "exact-worker-launch-descriptor, nix-realization-observations, reserved-evidence-store, sqlite-reserved-evidence") (lean := "Hydra.Agent.NativeResult.capture, Hydra.Agent.NativeResult.read, Hydra.Agent.NativeResult.Receipt.known_output, Hydra.Agent.Grpc.registerEvidenced")
+A native worker accepts completion for the checked result of its held launch. It checks the echoed derivation, name, and learned path against its realization result before verifying that path's NAR and closure at the target store. The receipt includes the exact grant, target store, path, NAR hash, and size. The adapter relies on a coherent observation of the provisioned store. Lean establishes agreement with the derivation, output name, and any previously known path in the exact descriptor.
+
+The guarded ledger records the first accepted receipt with success. Replaying completion for the same grant and unchanged result reads that committed receipt. A changed result conflicts. A receipt from a different grant fails the binding check. Reading the receipt establishes the historical artifact observation. The observing party needs independent evidence for retention at a destination.
+:::
+
+:::theorem "provisioned-worker-launch-scope" (parent := "worker-control-implementation") (uses := "exact-worker-launch-descriptor, iets-derivation-correspondence") (lean := "Hydra.Agent.LaunchScope.resolve_exact, Hydra.Agent.LaunchScope.Launch.same_work, Hydra.Agent.LaunchScope.Launch.prepare")
+A worker scope can check a newly discovered derivation using fixed origin and target selectors, a store directory, and eligible systems. The retained descriptor must name the entire route and the exact derivation and output. If two scope configurations accept the same descriptor, they select the same store addresses and work. The preflight checks the required system from the provisioned origin's exact derivation document. The existing held grant still governs launch authority. An unknown output path stays unknown at admission. Recovering its path after logical success needs retained result evidence.
+:::
+
+:::definition "fresh-scoped-worker-start" (parent := "worker-control-implementation") (uses := "provisioned-worker-launch-scope, durable-worker-launch-permission") (lean := "Hydra.Agent.ExecutionAuthority.Worker.withLaunchCheck, Hydra.Agent.ExecutionAuthority.Worker.start")
+The standalone worker can provision launch scopes alongside fixed profiles. A newly bound exact dispatch needs a positive origin check before the worker consumes its launch permission. The check runs outside the local lock. A successful check followed by supersession still cannot acquire the older dispatch's durable claim. Existing starts and observations continue through the retained handle. The scope uses the existing version 1 launch descriptor and requires explicit route fields.
+:::
+
+:::definition "grpc-worker-control" (parent := "worker-control-implementation") (uses := "worker-control-session, unit-reserved-completion-store, nix-derivation-handoff, exact-worker-launch-descriptor") (lean := "Hydra.Agent.ExecutionAuthority.openNix, Hydra.Agent.ExecutionAuthority.Worker.start, Hydra.Agent.ExecutionAuthority.Worker.confirmQuiescence, Hydra.Agent.ExecutionAuthority.Worker.settle, Hydra.Agent.Grpc.register, Hydra.Agent.Grpc.callOn")
 The native `Control` service binds an exact dispatch to one live worker. The first start rechecks the held dispatch and records one local action. An exact repeat observes that action. The client checks the echoed dispatch and operation. The worker supplies observations for one named output and proposes guarded completion when the submitted evidence matches its recorded result.
 
-A quiescence command consults the worker's execution verifier. Its caller supplies the handle. The packaged Nix worker's verifier always declines to attest after launch, so a returned result leaves the launched hold charged. The worker can revoke and settle a permission that never started. This process-local authority requires additional {bpref "worker-execution-refinement"}[correspondence] for worker restart and effects outside the local action.
+A quiescence command consults the worker's execution verifier. Its caller supplies the handle. The default packaged Nix worker's verifier declines to attest after launch, so a returned result leaves the launched hold charged. The worker can revoke and settle a permission that never started. This process-local authority requires additional {bpref "worker-execution-refinement"}[correspondence] for worker restart and effects outside the local action.
+:::
+
+:::definition "controller-worker-dispatch" (parent := "worker-control-implementation") (uses := "grpc-worker-control, read-only-grant-receipt") (lean := "Hydra.Controller.WorkerDispatch.current, Hydra.Controller.WorkerDispatch.recover, Hydra.Controller.WorkerDispatch.Client.onChannel, Hydra.Controller.WorkerDispatch.Client.advance, Hydra.Controller.WorkerDispatch.Client.retire")
+A controller can observe a current grant or recover the exact handle from the authoritative receipt for its retained original proposal. That historical lookup remains available after logical completion or supersession. An advance binds the recovered identity, starts a pending binding, and proposes success only for a local report accepted by caller policy. A transport failure leaves the interrupted command uncertain. The controller can reopen a channel to the same authority and advance that exact grant again.
+
+Explicit retirement reattaches the same grant, revokes it, and asks the worker boundary about quiescence. Only an observed quiescent or settled phase permits sending settlement. The controller uses the worker's settlement operation, and the worker checks the same hold at the effect. The deployment supplies the worker endpoint for the ledger and the protecting execution scope.
+:::
+
+:::theorem "controller-worker-trace-refinement" (parent := "worker-control-implementation") (uses := "controller-worker-dispatch, managed-worker-recovery-traces, worker-execution-refinement") (tags := "open-obligation")
+Interpret native worker commands and replies, including committed commands with lost replies, as a trace at the same bound dispatch and execution occurrence. Relate reattachment to the retained scope across controller replacement. Show that positive quiescence observations cover physical work at settlement and that accepted logical reports do not advance that physical phase. Passing the observed cut fixtures leaves the general trace argument and endpoint selection open.
+:::
+
+:::proof "controller-worker-trace-refinement" (uses := "managed-nix-result-recovery")
+For the managed local Nix adapter, relate the retained transcript to a result of the original execution occurrence. Interpret its recovered output as a historical report at the exact binding and relate settlement to separately confirmed quiescence. Other executors need a {bpref "remote-execution-boundary"}[boundary covering their own work].
+:::
+
+:::definition "durable-worker-launch-permission" (parent := "worker-control-implementation") (uses := "grpc-worker-control, worker-replacement-settlement") (lean := "Hydra.Agent.Recovery.openSQLite, Hydra.Agent.Recovery.openEvidenceSQLite")
+An optional SQLite launch journal commits a single-use permission for the exact held assignment before the worker calls Nix. A replacement refuses to start a consumed permit and preserves its capacity charge. Retiring an unused permission writes a durable marker that prevents later launch and can be recovered for settlement. All launchers for the pool must share the journal and preserve exact profile bindings. Consuming a permit leaves open whether the external process started. Reclaiming that hold after worker loss requires a covered whole-attempt quiescence observation.
+
+The status-only pool and the pool that retains completion evidence have separate launch journals. Each journal refers to the grants and holds of its own pool. A deployment provisions a matching execution boundary scope for each pool.
+:::
+
+:::definition "managed-worker-recovery" (parent := "worker-control-implementation") (uses := "durable-worker-launch-permission, worker-replacement-settlement") (lean := "Hydra.Agent.ExecutionAuthority.ManagedExecution, Hydra.Agent.ExecutionAuthority.openManagedWorker, Hydra.Agent.Recovery.ManagedJournal, Hydra.Agent.ExecutionBoundary.Boundary.managed, Hydra.Agent.ExecutionBoundary.Boundary.retire")
+A managed worker atomically binds the consumed permission to an immutable execution occurrence. Its replacement can recover the exact handle, including after its logical decision or supersession. Start remains refused. Evidence from the trusted execution boundary must cover the entire occurrence and exclude later starts. The worker retains this evidence before allowing release of the exact hold. Reopening the journal replays confirmation or settlement without asking the executor to start again.
+
+The file-backed boundary arbitrates launch and prevention in a protected local namespace. It records completion after the trusted executor has joined the entire action. An executor lost after admission can leave the hold charged indefinitely. Persistence across host or storage failure and a whole-attempt boundary for the packaged Nix worker's daemon or remote builds remain {bpref "worker-execution-refinement"}[correspondence obligations].
+:::
+
+:::definition "supervised-executor-settlement" (parent := "worker-control-implementation") (uses := "managed-worker-recovery") (lean := "Hydra.Agent.SupervisedExecution.Binding, Hydra.Agent.SupervisedExecution.Executor, Hydra.Agent.SupervisedExecution.Executor.managed, Hydra.Agent.SupervisedExecution.check")
+An independent executor receives the retained boundary, occurrence, and complete grant. Closing admits no further start for that binding and returns a stable fence reference. The observation of joined work cites the same binding and fence, including work the executor delegated. The adapter validates both replies before the worker retains a quiescence receipt. An unavailable manager, missing observation, or mismatched receipt leaves the hold charged. Result observation and completion use separate operations.
+:::
+
+:::theorem "supervised-executor-checked-evidence" (parent := "worker-control-implementation") (uses := "supervised-executor-settlement, routed-worker-quiescence") (lean := "Hydra.Agent.SupervisedExecution.check_exact, Hydra.Agent.SupervisedExecution.checked_quiet_at_effect")
+Every accepted receipt names the same execution and full grant in both observations and cites the returned fence. If the executor's observation covers its entire attributed inventory and the fence excludes newly outstanding work, the attempt stays quiet at a later settlement effect. The executor supplies the authenticated observations and their physical interpretation.
+:::
+
+:::definition "remote-execution-boundary" (parent := "worker-control-implementation") (uses := "supervised-executor-checked-evidence") (tags := "open-specification")
+Tribuchet's integration branch uses a worker agent's identity plus its saved run record to re-adopt a build. A reconnect can rotate the hub's build ID while retaining the physical `RunId`. The request deduplication key omits client limits. The reconnect tests also allow another worker to take over after a grace period. [Run identity](https://github.com/ConnorBaker/tribuchet/blob/efbdf3d82a1e869805195527d8cb106b3e47d780/crates/tribuchet/proto/tribuchet.proto#L50-L83) [Deduplication key](https://github.com/ConnorBaker/tribuchet/blob/efbdf3d82a1e869805195527d8cb106b3e47d780/crates/tribuchet/src/hub/submit.rs#L164-L186) [Re-adoption](https://github.com/ConnorBaker/tribuchet/blob/efbdf3d82a1e869805195527d8cb106b3e47d780/crates/tribuchet/src/worker/resume.rs#L98-L135) [Reroute fixture](https://github.com/ConnorBaker/tribuchet/blob/efbdf3d82a1e869805195527d8cb106b3e47d780/crates/tribuchet/src/hub/tests/reconnect.rs#L35-L70)
+
+A start can reach the agent before the worker writes its resume record. The worker can record a failure after losing its connection to the agent, and it persists its result before agent cleanup. Unclaimed results can expire. These paths leave gaps between replaying a build result and proving that the old route cannot start or continue work. [Start and resume ordering](https://github.com/ConnorBaker/tribuchet/blob/efbdf3d82a1e869805195527d8cb106b3e47d780/crates/tribuchet/src/worker/build/agent_exec.rs#L144-L202) [Result and cleanup ordering](https://github.com/ConnorBaker/tribuchet/blob/efbdf3d82a1e869805195527d8cb106b3e47d780/crates/tribuchet/src/worker/build/agent_exec.rs#L398-L471) [Result expiry](https://github.com/ConnorBaker/tribuchet/blob/efbdf3d82a1e869805195527d8cb106b3e47d780/crates/tribuchet/src/worker/resume/delivery.rs#L44-L77)
+
+Tribuchet's sandbox agent lease and `Adopt` and `Status` calls can carry the executor binding. Before exposing retirement, the port would need to bind the Hydra grant to the original run before Start, record a fence checked by delayed starts, and retain its whole-work observation after cleanup forgets the run. The builder's exit notice describes the builder. In builder RPC mode the agent hands off the listening socket and keeps no copy. A fence and drain for that build must also cover the delegated authority using the listener. [Sandbox agent protocol](https://github.com/ConnorBaker/tribuchet/blob/efbdf3d82a1e869805195527d8cb106b3e47d780/crates/sandbox-proto/proto/agent.proto#L63-L140)
+
+The nix-grpc-store worker inventory includes running builds and expected starts. Its scheduler revokes by derivation path, and its worker uses the `BuildDerivation` assignment ID for correlation. These interfaces support inventory and cancellation, while recovery of a retained receipt for Hydra's exact grant needs additional executor state. Store queries can establish artifact observations independently. [Build request](https://github.com/Mic92/nix-grpc-store/blob/1136edcf65413ab721385ed599b11e79e291dacc/proto/nix_remote.proto#L51-L64) [Worker inventory](https://github.com/Mic92/nix-grpc-store/blob/1136edcf65413ab721385ed599b11e79e291dacc/proto/nix_remote.proto#L210-L237) [Admission and revocation](https://github.com/Mic92/nix-grpc-store/blob/1136edcf65413ab721385ed599b11e79e291dacc/src/daemon/coordinator.cc#L76-L123)
+
+A remote adapter can bind the exact Hydra grant to a physical run at a protected executor before launch, record an exact retirement fence at that executor, and retain a receipt once the whole run and its delegated work have joined. Re-adoption queries the original binding. A reroute either uses a separately charged attempt or registers its new route in the same attempt's accounting before giving it launch authority. Every potentially overlapping run needs its own capacity charge, and the original charge remains until covered retirement evidence is durable. A lost reply can recover that receipt by the exact binding. This port still needs a backend proof that covers every earlier route and every start already in flight.
+:::
+
+:::definition "scoped-worker-recovery-sweep" (parent := "worker-control-implementation") (uses := "managed-worker-recovery") (lean := "Hydra.Agent.Recovery.ManagedBinding, Hydra.Agent.Recovery.ManagedScan, Hydra.Agent.Recovery.ManagedJournal.unsettled, Hydra.Agent.Recovery.ManagedJournal.retireUnsettled, Hydra.Agent.ExecutionAuthority.Worker.recoverUnsettled, Hydra.Agent.ExecutionAuthority.Worker.reconcileManagedPage")
+The worker reads bounded pages of still-held managed claims in its protected execution scope from startup onward. Each page contains exact grant and occurrence identities from one committed snapshot. The authority rechecks those identities before retiring already retired, superseded, or resolved work. A current unretired dispatch is eligible only after a verified joined command failure. Settlement requires exact durable quiescence evidence and releases the original hold at most once. Unused permissions and ordinary launches have no managed execution binding.
+
+A failed inventory read leaves the cursor unchanged. A failed observation for one occurrence leaves that hold intact while the worker can continue processing other records in the page. After reaching the end of the scope, a later pass can revisit records whose physical executions were still active. This supports recovery when the authority and boundary become available and the sweep reaches the retained entry.
+:::
+
+:::definition "postgres-managed-worker-launches" (parent := "worker-control-implementation") (uses := "sql-unit-reserved-grants, scoped-worker-recovery-sweep") (lean := "Hydra.Agent.RecoveryPostgres.openService, Hydra.Agent.RecoveryPostgres.readClaim")
+The PostgreSQL adapter opens the unit pool and its managed launch journal together on one configured writer. Its reserved history is independent of the ordinary slot pool. A claim locks the current generation and its exact held grant, then records a single-use permission bound to a unique physical occurrence. The settlement guard accepts a retired unused permission or an exact retained quiescence receipt. Without a managed occurrence, a claim is refused. Separate clients can recover the same journal through the existing managed worker interface.
+
+The standalone managed worker and detached Nix executor use one explicit libpq service and its protected configuration. The detached read checks the configured pool, slot quota, grant, and physical occurrence before local handoff. That read requires no schema initialization. Changing the fixed writer must satisfy the {bpref "postgres-worker-launch-refinement"}[launch and settlement correspondence].
+
+Status-only and evidenced completion can share this authority once exact result references are stored in the transaction that guards and records terminal success. An evidence-retaining adapter must enforce that rule at the terminal write. A separate evidence ledger places the result at a different authority from the grant and launch. The current PostgreSQL launch pool records status and leaves the evidenced adapter open.
+:::
+
+:::definition "postgres-routed-launch-authority" (parent := "worker-control-implementation") (uses := "postgres-routed-transaction, postgres-managed-worker-launches, promotion-route-authority") (lean := "Hydra.Agent.RecoveryPostgres.openWith, Hydra.Agent.RecoveryPostgres.Routing.Provider, Hydra.Agent.RecoveryPostgres.Routing.openPool, Hydra.Agent.RecoveryPostgres.Routing.Target.transaction, Hydra.Agent.RecoveryPostgres.readClaimWith, Hydra.Agent.NixExecutionBoundary.LaunchLedger.readClaim")
+The routed launch adapter supplies one transaction port to capacity, completion, and the launch journal. A detached executor resolves its serialized provider to the exact local SQLite ledger or named shared PostgreSQL authority. It reads the exact claim and pool binding without initializing either authority. An external route is checked against its own named database and supplies only a writer in the separately identified data cluster. Deployment must preserve the worker-local execution boundary and keep every participating SQL operation on the shared authority scope.
+
+First provisioning binds the managed pool to the fixed writer mode or its exact routing scope and external provider identity in the same transaction as the pool configuration. Existing fixed and local routed pools retain their bindings and support older detached descriptors. A different mode, scope, or external provider cannot reopen the pool or confirm its detached claims. Deployments must use the mode-aware adapters throughout and resolve each routing scope to one retained route authority.
+:::
+
+:::theorem "postgres-worker-launch-refinement" (parent := "worker-control-implementation") (uses := "postgres-routed-launch-authority, fenced-route-refinement, worker-execution-refinement")
+Interpret every PostgreSQL grant, claim, physical occurrence, and settlement as one authoritative worker history. When the writer can change, route all of these operations through the same fence and preserve their applied prefix. Show that partial replies and writer replacement leave a previously consumed permission nonreplayable. The fixed-writer fixture exercises only histories with a retained database and trusted evidence.
+:::
+
+:::definition "managed-local-nix-execution" (parent := "worker-control-implementation") (uses := "managed-worker-recovery, scoped-worker-recovery-sweep") (lean := "Hydra.Agent.NixExecutionBoundary.supports, Hydra.Agent.NixExecutionBoundary.openExecution, Hydra.Agent.NixExecutionBoundary.execute")
+The worker passes the exact grant and selected work to a transient systemd executor service. The executor verifies the durable claim, takes the file-backed handoff, and starts a separate build service. Its trusted helper captures the Nix command's output and reports its observed exit. The build command uses the explicit local store and disables remote builders, substitution, and build hooks. Nix sandboxes the builders under the build-user group, and the service uses a private network and a protected cgroup hierarchy. For dispatched builds, the executor waits for the system manager to confirm that the entire build cgroup has emptied before recording quiescence. A derivation rejected before launch or a joined report that cannot be interpreted can yield a quiescence-only record.
+
+This adapter assumes the local manager, kernel cgroup ownership, Nix sandbox, and protected journal state. An unsuccessful service exit, a lost executor, or an unavailable manager may leave an admitted occurrence without a terminal receipt. External daemon and remote workers need evidence at the authority controlling their own physical scope. Host and storage failure correspondence remains open.
+:::
+
+:::definition "routed-worker-pre-entry-retry" (parent := "worker-control-implementation") (uses := "managed-local-nix-execution, postgres-routed-launch-authority") (lean := "Hydra.Agent.RecoveryPostgres.Routing.LaunchObservation, Hydra.Agent.RecoveryPostgres.Routing.observeLaunch, Hydra.Agent.RecoveryPostgres.readLaunchableWith, Hydra.Agent.NixExecutionBoundary.ExecutionDisposition")
+If the retained route is still pending when claim observation expires, the detached executor can ask systemd to restart the same unit after a backoff. The unit keeps the original handoff. When a writer is published, the executor reads the exact current, held, unretired claim under that writer's gate. The local filesystem makes a separate decision about entry and arbitrates with retirement. Both invocations refer to the same grant and physical occurrence.
+
+If a published route's database is unreachable or its gate is closed, the executor can repeat the read within its observation budget. Exhausting that read returns an ordinary error. Missing or malformed routing data, cancellation, an ineligible claim, and failures after local admission supply no restart disposition. Recovery when the manager has lost the unit remains open.
+:::
+
+:::definition "managed-nix-result-recovery" (parent := "worker-control-implementation") (uses := "managed-local-nix-execution, exact-worker-launch-selection, nix-realization-agent") (lean := "Hydra.Agent.NixExecutionBoundary.execute, Hydra.Agent.NixExecutionBoundary.openExecution, Hydra.Agent.interpretRealization, Hydra.Agent.ExecutionBoundary.Boundary.runRetaining, Hydra.Agent.ExecutionBoundary.Boundary.recoverResult, Hydra.Agent.ExecutionAuthority.Worker.observe")
+The executor captures the selected store's derivation document before the build, checks the reported selected output after the build cgroup joins, and records the checked transcript in the same immutable terminal record. A replacement worker checks the retained occurrence in the launch journal. The record must match its scope, full grant, and selected work. Rechecking the stored document and report recovers the named output without a live store query. A missing, stale, or malformed transcript supplies no result. Legacy terminal markers can establish quiescence without a historical result.
+
+An observed historical result supports a guarded completion decision. The worker must separately confirm quiescence to authorize capacity release. Current usability or retention of the output still requires store evidence.
+:::
+
+:::definition "managed-nix-joined-failure" (parent := "worker-control-implementation") (uses := "managed-local-nix-execution, managed-nix-result-recovery, scoped-worker-recovery-sweep") (lean := "Hydra.Agent.NixExecutionBoundary.runBuildCommand, Hydra.Agent.NixExecutionBoundary.openExecution, Hydra.Agent.ExecutionAuthority.ManagedExecution.recoverJoinedFailure, Hydra.Agent.ExecutionAuthority.Worker.reapJoinedFailures")
+When the helper observes a nonzero Nix exit and systemd confirms the whole build cgroup has emptied, the detached executor records that exit and the exact work in the occurrence's terminal record. The managed worker periodically reviews held occurrences in its configured scope. A passive read of the exact joined failure permits retirement, including for a still-current dispatch. Capacity is released only after the journal retains the worker's separate quiescence confirmation. The retired grant can never start again.
+
+The Nix exit supplies no logical build outcome because it can reflect a build failure or an infrastructure error inside the Nix command. The gateway can leave the generation pending while other requests acquire the released capacity. Logical failure classification and the decision to dispatch a new attempt require separate policy. An unconfirmed service call, an absent report, or a terminal payload with both success and failure fields supplies no joined-failure observation.
 :::
 
 # Recoverable dispatch runner
@@ -372,6 +927,19 @@ Resolution checks the original claimant and assignment. A replacement can make t
 The policy establishes the conditions it actually checks. Concurrent runs and retries can repeat physical effects. Capacity settlement is separate, and a mutable destination needs its own authority check when obsolete attempts can affect it. Recovering publication evidence after a lost response requires the richer completion signature and a backend that persists it.
 :::
 
+:::definition "retained-publication-runner" (parent := "recoverable-dispatch-implementation") (uses := "recoverable-generation-runner, completion-without-publication") (lean := "Hydra.Controller.RetainedPublication.Retention, Hydra.Controller.RetainedPublication.run, Hydra.Controller.RetainedPublication.read")
+The guarded runner prepares durable retention for the exact work dispatch before proposing success. The persisted success reference can recover the original binding after a lost reply. Reading a historical success and checking present retention produce distinct observations. The {bpref "gateway-retained-publication"}[SQLite web gateway] displays those observations separately. Reclamation from the gateway requires a deployment policy for outstanding completion authority and consumer holds.
+:::
+
+:::definition "notification-reconciliation-runner" (parent := "recoverable-dispatch-implementation") (uses := "notification-contract") (lean := "Hydra.Controller.Notifications.reconcile")
+The runner orders the supplied authoritative inventory with optional wake-up hints. It retains a receiver acknowledgement through the journal port and exposes an uncertain step for reconciliation. A deployment must establish the {bpref "notification-backend-refinement"}[persistence and receiver correspondence].
+:::
+
+:::theorem "notification-hint-journal-refinement" (parent := "recoverable-dispatch-implementation") (uses := "notification-reconciliation-runner, independent-notification-orders") (lean := "Hydra.Controller.Notifications.verified_batch_perm, Hydra.Controller.Notifications.hint_order_preserves_journal, Hydra.Controller.Notifications.conflicting_receipts_are_order_sensitive")
+In the reference implementation of notification journal writes, every order of an inventory with unique keys records the same bindings and exact receipts when receipt evidence for each row is fixed. Hint loss, duplication, reordering, and stale identifiers leave this observation invariant. Submitting conflicting receipts for one identity can change the retained result because the journal keeps the first one accepted.
+An executable run of the reconciliation runner exercised three attempt orders, each with two independently supplied receipts and one missing receipt. A receiver that instead generates a receipt from its global contact order gave different journal contents. The checked law applies once the verified receipt observations are fixed. Connecting that premise to arbitrary receiver effects and failures remains a backend obligation.
+:::
+
 ## Bounded reconciliation
 
 :::definition "bounded-dispatch-reconciliation" (parent := "recoverable-dispatch-implementation") (uses := "current-grant-discovery-interface, recoverable-generation-runner") (lean := "Hydra.Controller.Reconcile.runWith, Hydra.Controller.Reconcile.run, Hydra.Controller.Reconcile.SweepError")
@@ -394,6 +962,52 @@ The recovered evidence carries the descriptor and the journal's committed termin
 The callable operations and their focused probes cover these interactions. The {bpref "discovery-session-refinement"}[discovery] and {bpref "completion-session-refinement"}[completion] refinements still need to relate actual starts, callbacks, durable observations, and guarded resolution to the allowed typed runtime traces across interruption, replay, and replacement.
 :::
 
+## Reserved remote evaluation
+
+:::group "evaluation-admission-implementation"
+Remote evaluation admission
+:::
+
+:::definition "reserved-remote-evaluation" (parent := "evaluation-admission-implementation") (uses := "atomic-reservation-and-grant, evaluation-dispatch-work, durable-evaluation-operation-attribution, start-operation-correlation, evaluation-settlement-evidence") (lean := "Hydra.Controller.RemoteEvaluationWork.Descriptor.create, Hydra.Controller.RemoteEvaluationWork.beginUsing, Hydra.Controller.RemoteEvaluationWork.settleUsing, Hydra.Controller.RemoteEvaluationWork.Endpoint.grpc")
+An evaluator offer can use the same immutable attempt descriptor for placement, the guarded grant, and launch. Start checks the exact original grant and its current held dispatch. A transport cut leaves the hold charged. Report readers can observe open prefixes independently of the Start reply. The controller compares the exact attributed journal marker and asks the execution boundary for quiescence before resolving and releasing that grant. A superseded attempt can release its own hold after quiescence while its stale outcome leaves the current decision unchanged.
+:::
+
+:::definition "named-capacity-evaluator-dispatch" (parent := "evaluation-admission-implementation") (uses := "reserved-remote-evaluation, sqlite-named-capacity-ledger") (lean := "Hydra.Controller.RemoteEvaluationWork.NamedCapacity.interpret, Hydra.Controller.RemoteEvaluationWork.NamedCapacity.begin, Hydra.Controller.RemoteEvaluationWork.NamedCapacity.settle")
+A caller can open a named capacity scope and pass its exact prepared grant call to the evaluator admission library. The interpreter extracts the work descriptor for the journal and Start arguments. Receipt lookup and the current dispatch check still compare the complete binding, including demand and original work. Settlement obtains the assignment from that exact grant and presents its original call and attributed terminal marker to the quiescence boundary.
+
+A native evaluator fixture charges the named resources before Start, withholds the grant and Start replies, and recovers the same running attempt in an independent process. A changed demand producing the same work fails the receipt check. A current dispatch with the changed descriptor fails before Start. The gated producer emits a report before exit, and its seal leaves the named resources charged until a separate positive quiescence observation. An exact settlement retry leaves the original release unchanged.
+
+The packaged headless scheduler records grants for such callers. Continuous evaluator dispatch from its queue and the web gateway's adoption of named resources are separate deployment work.
+:::
+
+:::definition "shared-gateway-evaluation" (parent := "evaluation-admission-implementation") (uses := "reserved-remote-evaluation, remote-jobset-registration-recovery") (lean := "Hydra.Web.Jobsets.EvaluationAdmission.openSQLite, Hydra.Web.Jobsets.EvaluationAdmission.Pool.producer, Hydra.Web.Jobsets.EvaluationAdmission.Producer.start, Hydra.Web.Jobsets.EvaluationAdmission.Producer.observeTerminal")
+The gateway can share one SQLite quota for Iets producers across its configured journal authorities. The registry binds the admission policy and authority roster before accepting triggers. Evaluation and realization quotas use separate reservation namespaces. The gateway submits configured placements and periodically retries capacity refusals. The direct profile trusts an ordinary successful exit for its configured process. A verified prelaunch refusal accounts for a producer that never started. For either managed exit, {bpref "managed-local-evaluator-join"}[local cgroup evidence] is required to release capacity. A logical terminal remains visible while unconfirmed physical work stays charged.
+:::
+
+:::definition "postgres-gateway-evaluation" (parent := "evaluation-admission-implementation") (uses := "shared-gateway-evaluation, postgres-routed-transaction") (lean := "Hydra.Web.Jobsets.EvaluationAdmission.postgresPolicy, Hydra.Web.Jobsets.EvaluationAdmission.openPostgres, Hydra.Web.Jobsets.PostgresMode.statement, Hydra.Completion.ReservedPostgres.openEvaluationWith")
+The PostgreSQL adapter provisions an independent reservation namespace for evaluator requests. Its startup transaction binds the producer authority roster, slot quota, lifecycle policy, and writer scope along with the gateway's completion mode. Existing participants compare the same policy before accepting triggers. Every operation, including receipt recovery and settlement, uses the configured PostgreSQL transaction provider. The same evaluator protocol supplies exact terminal evidence. The deployment preserves each authority's journal and execution boundary independently of writer handoff.
+:::
+
+:::definition "managed-local-evaluator-join" (parent := "evaluation-admission-implementation") (uses := "reserved-remote-evaluation, iets-report-stream") (lean := "Hydra.Evaluator.ManagedIets.capture, Hydra.Evaluator.ManagedIets.execute, Hydra.Evaluator.IetsJournal.decodeObservedTerminal, Hydra.Controller.RemoteEvaluationWork.settle")
+The Linux opt-in binds the local execution mode to the exact attributed profile before it starts. The gateway records its managed policy in the SQLite quota binding, so a replica using the ordinary policy cannot attach to that registry. A transient service contains Iets and its descendants in a protected cgroup. The trusted helper forwards each report as it arrives and retains the command exit with the emitted report count. Capture commits each report through the existing journal callback. The observed count must match before capture can seal.
+
+A successful manager reply for the drained cgroup lets the terminal marker carry an independent execution observation. The reader checks the exact attempt and full journal source, including the operation token, before returning that observation. With a verified report count and observed command exit, a lost manager reply can still yield the logical terminal while the hold remains charged. A truncated stream leaves the attempt open. The capability covers the local Iets process tree. Daemon store operations and any work outside that cgroup use their own accounting.
+:::
+
+:::definition "detached-managed-evaluator-capture" (parent := "evaluation-admission-implementation") (uses := "managed-local-evaluator-join, durable-evaluation-operation-attribution") (lean := "Hydra.Evaluator.ManagedIets.Detached.Authority.start, Hydra.Evaluator.ManagedIets.Detached.execute, Hydra.Evaluator.Profiles.Service.start")
+The v2 managed profile delegates capture to an independent local systemd service. The evaluator's gRPC process submits the original attempt, profile, and operation token. The capture service owns the SQLite begin and enters the producer only on a fresh committed begin. Two detached services can receive competing submissions for one attempt, but only the first binding authorizes production.
+
+The gRPC process first checks for the exact existing binding. After submission it waits for a bounded begin acknowledgement tied to that handoff. Losing the acknowledgement leaves the effect uncertain while the independent capture can proceed. A replacement endpoint can recover the exact attempt and stream the journal while the same capture owner continues writing it. Both transient services receive short paths to requests in the protected authority directory. Each service checks and consumes its exact request before acting, so a large legal profile need not fit a systemd command-line argument. An uncertain submission can leave a request file in the protected directory. The quota registry binds the v2 profile policy, which preserves the interpretation of execution evidence across endpoint replacement.
+:::
+
+:::theorem "managed-evaluator-execution-boundary" (parent := "evaluation-admission-implementation") (uses := "detached-managed-evaluator-capture, worker-replacement-settlement")
+Relate each evaluator reservation to the exact process boundary and launch permission for its attributed producer attempt. Retirement prevents a delayed Start from launching after settlement. The worker preserves evidence of an unused retired permission or completion of every process in the charged boundary. A successor can recover that evidence and release only the original reservation, or keep both attempts charged when spare capacity permits overlap. The controller needs this correspondence through worker failure and replacement.
+:::
+
+:::definition "shared-shard-evaluator-admission" (parent := "evaluation-admission-implementation") (uses := "shared-gateway-evaluation, web-shard-orchestration") (lean := "Hydra.Web.Jobsets.Sharded.coordinate, Hydra.Web.Jobsets.EvaluationAdmission.Pool.producer, Hydra.Web.Jobsets.EvaluationAdmission.Producer.start")
+Each fixed shard uses a separate grant key containing its registered invocation and own attempt. The saved placement checks the producer authority, operation token, and compiled profile. Capacity refusal leaves that child pending. A reader can settle its own hold when the exact marker supplies the required execution evidence, before the rest of the partition finishes. A successor can replay an exact sealed child without sending another Start, including after release or while the hold awaits physical evidence. Parent closure depends on the separate shard settlement and coverage checks.
+:::
+
 ## Realization registration from reports
 
 :::definition "realization-registration-recovery" (parent := "recoverable-dispatch-implementation") (uses := "realization-citation-from-membership") (lean := "Hydra.Controller.RealizationHandoff.recover")
@@ -405,7 +1019,9 @@ Both adapters own a configured exclusive request-ID interval. A transaction comp
 :::
 
 :::definition "iets-report-materialization" (parent := "recoverable-dispatch-implementation") (uses := "report-materialization-contract, remote-evaluation-cursor") (lean := "Hydra.Controller.ReportMaterialization.step")
-The materializer applies one accepted remote page to its Iets report table. For a newly accepted positive binding it registers the caller's selected requests with the original source and ordinal. A duplicate report at a later raw ordinal supplies no new registration. A successful step returns the advanced cursor and table after all selected registrations acknowledge. An uncertain reply can leave a committed subset, so recovery can replay from the earlier accepted state and recover the same keys.
+The materializer applies one accepted remote page to its Iets report table. For a newly accepted positive binding it registers the caller's selected requests with the original source and ordinal. A duplicate report at a later raw ordinal supplies no new registration. A successful step returns the advanced cursor and table after the registry confirms all selected requests in the page. An uncertain reply can leave committed records whose exact keys a caller can recover by replay.
+
+The gateway can schedule each request as soon as the registry returns its exact receipt. A contradiction later in the same page leaves the checkpoint unchanged. An earlier confirmed request retains its attribution and remains eligible for guarded dispatch. Once the producer's terminal marker is observable, the contradiction rejects report accounting for the run independently of the producer's exit. General {bpref "jobset-gateway-transport-refinement"}[gateway correspondence] remains open.
 :::
 
 # Build placement and worker supervision
@@ -429,18 +1045,122 @@ A snapshot supplies a correlation identity, finite resource limits and held char
 The planner checks the input, chooses the first fitting offer for each request in supplied order, and omits requests with no fitting offer. Every successful plan passes the validator for the same snapshot. Lean proves that an accepted result preserves snapshot identity and selects distinct request identities, each with its exact offered kind, machine, and demand. For each declared resource, its held load plus the sum of the selected charges is at most its limit. The caller supplies the coherent inventory and eligible offers. The reservation authority rechecks current eligibility and capacity before recording a grant.
 :::
 
-:::definition "grpc-snapshot-planner" (parent := "placement-implementation") (uses := "snapshot-placement-validation") (lean := "Hydra.Scheduler.Grpc.register, Hydra.Scheduler.Grpc.planOn")
+:::theorem "snapshot-restricted-placements" (parent := "placement-implementation") (uses := "snapshot-placement-validation") (lean := "Hydra.Scheduler.Snapshot.validate_of_restriction")
+Restricting a snapshot to some of its requests preserves every accepted placement for the restriction. Each included request retains its entire offer list, and both snapshots account for the same resource limits and held load. If the original snapshot is well formed, the same selections pass its validator once the correlation identity is restored. The law applies to one window at a time. Scheduling several windows can require new capacity observations.
+:::
+
+:::theorem "phase-advice-preserves-hard-plan" (parent := "placement-implementation") (uses := "snapshot-placement-validation, aligned-memory-samples") (lean := "Hydra.Scheduler.PhaseAdvice.plan, Hydra.Scheduler.PhaseAdvice.plan_refines")
+Consider aligned phase forecasts over the ordinary plan's selected work. A forecast can change which offers carry that work. The resulting plan preserves the selected identities and order and passes validation against the original charges. If a needed forecast is missing or the proposed plan fails validation, the implementation retains the ordinary plan. This theorem makes no accuracy or capacity claim about the forecast itself.
+:::
+
+:::definition "phase-forecast-feed" (parent := "placement-implementation") (uses := "phase-advice-preserves-hard-plan, conservative-phase-envelope, phase-measurement-source") (lean := "Hydra.Scheduler.PhaseTelemetry.readTribuchet, Hydra.Scheduler.PhaseTelemetry.project, Hydra.Scheduler.PhaseTelemetry.generate, Hydra.Scheduler.PhaseTelemetry.Report.forecast, Hydra.Controller.DurableQueue.planLocal")
+The forecast app reads a native profile file from any collector using the agreed units. Each record supplies the attempt, physical occurrence, authority, worker, and recording time. The adapter records when it acquired the profile for projection. A collector can measure one physical scope, compact its intervals with the extracted `phase-profile` crate, and hand its record to an independent reporting or storage process. The forecast reader needs only the retained record and the caller's placement grid.
+
+The optional Tribuchet archive importer accepts profiles from successful recorded builds. It rejects an ambiguous result join and checks the archive build ID, record time, work key, and worker. The result row and acquisition time accompany the report. The archive has no physical `RunId` column, so this observation identifies a retained result and supplies no launch or recovery evidence. [Archive schema](https://github.com/connorbaker/tribuchet/blob/efbdf3d82a1e869805195527d8cb106b3e47d780/crates/tribuchet/src/hub/record.rs#L35-L74) [Record writer](https://github.com/connorbaker/tribuchet/blob/efbdf3d82a1e869805195527d8cb106b3e47d780/crates/tribuchet/src/hub/record/api.rs#L181-L198)
+
+A phase contributes consumed CPU averaged over its recorded interval, optional sampled runnable demand, or peak sampled memory. Each worker's slot uses the maximum of the projected phase values that overlap it. A Tribuchet profile uses its running clock, which excludes time spent frozen. The separate Linux collector records elapsed time. Work outside the measured scope and activity finer than one point remain unknown. The upstream archive uses zero when no runnable or memory reading is available, so its importer treats those zeroes as unknown. The native format and extracted `phase-profile` crate preserve an observed zero. [Tribuchet sampling and compaction](https://github.com/connorbaker/tribuchet/blob/efbdf3d82a1e869805195527d8cb106b3e47d780/crates/tribuchet/src/worker/arbiter/profile.rs#L6-L39)
+
+The caller supplies the aligned future grid, held values, limits, and exact offer IDs. All new realizations are projected from slot zero on their historical worker. The report retains the measurement scope and clock, and the caller establishes comparability with the grid. Declared footprint readings leave a charged-memory dimension unavailable. For older inputs without scope metadata, the caller establishes the memory basis. The report identifies missing and incompatible quantities and omits the affected offers. An unknown held value leaves the whole forecast unavailable. The queue checks the offer's machine and work kind against the current snapshot. If the ordinary plan selects an evaluation, the realization-only feed leaves the whole batch on ordinary placement. Historical Iets wall time and arena allocation remain separate observations. Automatic attachment, evaluation profiles, historical run selection, and a live fleet baseline remain open.
+:::
+
+:::definition "managed-realization-cgroup-telemetry" (parent := "placement-implementation") (uses := "phase-measurement-source, phase-forecast-feed, managed-worker-recovery") (lean := "Hydra.Agent.ExecutionBoundary.Boundary.observesUnjoinedAdmission, Hydra.Agent.NixExecutionBoundary.buildUnitName, Hydra.Agent.RealizationTelemetry.Target.openAdmitted, Hydra.Agent.RealizationTelemetry.openSystemd")
+An optional Linux observer verifies the exact admitted assignment before a join is recorded and derives the existing managed build unit. Managed executors own these unit names. The observer checks the trusted manager's invocation and cgroup path before and after each meter read. Replacement or loss of the source ends this observation. The observer keeps the already sampled prefix and runs outside the build cgroup. It issues no launch, settlement, or result commands.
+
+CPU is the difference of consecutive cumulative readings within one cgroup. A missing or decreasing counter leaves that interval's CPU unavailable. Memory is the sampled current charge, and an observed zero remains zero. The adapter has no runnable demand meter. Intervals use a local monotonic elapsed clock, including pauses. The exported profile names the exact boundary occurrence and systemd invocation. It covers the observed prefix, which can start after launch and stop before the end of execution.
+:::
+
+:::theorem "macos-realization-telemetry" (parent := "placement-implementation") (uses := "phase-measurement-source, phase-forecast-feed") (tags := "open-obligation")
+*Open adapter correspondence.* A macOS observer can offer the same measurement interface for a supervised process or an explicitly owned process population. Its supervisor must bind that population to the retained execution and distinguish process incarnations before attributing readings. Sampled physical footprint can use its declared memory basis. A missing process observation leaves a whole-population reading unavailable when the provider cannot account for that process. A cumulative CPU counter over a changing population must account for exited processes included in its scope. A terminal `wait4` total and a largest-process RSS observation describe separate quantities from live interval metrics. Tribuchet's macOS worker illustrates both reaped usage and samples of an owned UID's footprint. Hydra's adapter and the runtime checks for its scope and identity remain open. [Reaped usage](https://github.com/connorbaker/tribuchet/blob/efbdf3d82a1e869805195527d8cb106b3e47d780/crates/tribuchet/src/worker/agent/rusage.rs#L1-L24) [Footprint sample](https://github.com/connorbaker/tribuchet/blob/efbdf3d82a1e869805195527d8cb106b3e47d780/crates/tribuchet/src/worker/agent/darwin.rs#L143-L171)
+:::
+
+:::definition "scheduler-payload-envelopes" (parent := "placement-implementation") (lean := "Hydra.Scheduler.Envelope.Limits, Hydra.Scheduler.Envelope.Limits.checked, Hydra.Scheduler.Envelope.Limits.requestWireBytes, Hydra.Scheduler.Envelope.Limits.receiveWireBytes")
+Each endpoint chooses a request and a reply limit for the serialized protobuf payload before compression and gRPC framing. Both default to 256 KiB and can be set independently up to the pinned native decoder's 4 MiB ceiling. A smaller receiving envelope can refuse an otherwise valid message. This leaves the snapshot and placement validation contract unchanged.
+
+The dedicated scheduler listener also bounds the framed request before decoding. Its compressed payload budget allows up to 64 KiB over the application request limit, capped at 4 MiB. The owned client bounds all incoming HTTP/2 bytes on its connection, using the reply limit plus 64 KiB for compression overhead, framing, headers, and control frames. These wire budgets apply independently of the decoded protobuf limits and the headless queue's planning window.
+:::
+
+:::definition "grpc-snapshot-planner" (parent := "placement-implementation") (uses := "snapshot-placement-validation, scheduler-payload-envelopes") (lean := "Hydra.Scheduler.Grpc.register, Hydra.Scheduler.Grpc.registerWithPlanner, Hydra.Scheduler.Grpc.serveH2c, Hydra.Scheduler.Grpc.planOn")
 The `hydra-scheduler` app serves the unary `hydra.scheduler.v1.Scheduler/Plan` RPC over h2c. Start it with `nix run .#hydra-scheduler -- HOST:PORT`. Each protobuf request carries the complete planning input and supplies an explicit held quantity for every declared resource, including zero. Each offer can omit demand entries that have zero charge. All quantities are canonical unsigned decimal strings. The caller establishes every required baseline quantity and offers only machines whose eligibility it has established.
 
-The server validates the full result against the supplied snapshot before replying. The reply echoes the snapshot identity and gives the selected request, alternative, and machine identifiers. The current application caps request and reply payloads at 256 KiB. A Lean client uses one call at a time per channel, checks successful trailers, reconstructs selected offers from the original request, and validates the whole reply. The service computes advisory placements. History, reservation, assignment, and dispatch belong to the caller and the services that own those effects.
+The server validates the full result against the supplied snapshot before replying. The reply echoes the snapshot identity and gives the selected request, alternative, and machine identifiers. A Lean client uses one call at a time per channel, checks successful trailers, reconstructs selected offers from the original request, and validates the decoded plan. The service computes advisory placements. History, reservation, assignment, and dispatch belong to the caller and the services that own those effects.
 :::
 
-:::definition "validated-placement-candidates" (parent := "placement-implementation") (uses := "snapshot-placement-validation") (lean := "Hydra.Controller.Planning.Offers, Hydra.Controller.Planning.candidates")
-The controller captures one snapshot and a local map from each offered request and alternative to its exact grant call. It submits the snapshot to a supplied planner, validates the entire returned plan against that same snapshot, then recovers the original calls in reply order. A planner failure, an invalid plan, or a missing local binding prevents the batch from supplying candidates. The caller establishes that the local bindings identify the offered work. The bridge returns grant proposals for later authorization and submission.
+:::definition "direct-gateway-placement" (parent := "placement-implementation") (uses := "grpc-snapshot-planner, snapshot-placement-validation") (lean := "Hydra.Controller.JobsetDispatch.Pool.openWith, Hydra.Controller.JobsetDispatch.Pool.run, Hydra.Scheduler.Grpc.configuredPlanner")
+The process-local gateway supplies its trusted worker inventory to the realization dispatcher. For each selected output, the dispatcher's offers contain the workers eligible for its observed derivation system. The snapshot includes each worker's slot limit and the gateway's current charges. The dispatcher uses the finite planner by default and can instead ask the same advisory gRPC service used by other scheduling callers.
+
+The dispatcher waits for advice outside the pool lock. It checks the result against the submitted snapshot, then rechecks capacity and charges the exact selected worker under the pool lock. A competing charge can require another snapshot. Empty, invalid, and unavailable advice issue no worker call. Charges count live calls in that gateway process. Durable gateway admission requires a route chosen before the grant and recoverable with that exact grant.
 :::
 
-:::definition "scoped-grant-admission-loop" (parent := "placement-implementation") (uses := "prepared-reserved-grant") (lean := "Hydra.Controller.AdmissionLoop.reconcile, Hydra.Controller.AdmissionLoop.run")
-One reconciliation reads the pending proposal inventory and recovers the exact receipts before considering fresh proposals. An unreadable inventory ends that sweep. A successful lookup with no receipt can lead to resubmitting the original call under authorization that holds through commit. A generation present in the initial pending inventory is deferred for fresh proposals throughout that sweep. The loop considers at most one fresh candidate per remaining generation. It runs once at startup and again on caller-supplied wakes. Another controller can prepare work concurrently. Operation identity allocation and the live authority's grant checks still govern these calls. A worker separately reads current dispatch before acting.
+:::definition "highs-snapshot-advice" (parent := "placement-implementation") (uses := "grpc-snapshot-planner, snapshot-placement-validation") (lean := "Hydra.Scheduler.Highs.solve, Hydra.Scheduler.Highs.Outcome, Hydra.Scheduler.Highs.interpretSolution")
+The opt-in HiGHS planner makes one binary variable for each offered alternative. It constrains each request to at most one alternative and the cumulative charge on each dimension to the observed remaining capacity. Its objective is to maximize the number of placed requests in the supplied snapshot. This is a policy for competing ready placements. Precedence and total work budgets belong to other planning models.
+
+The adapter accepts active resource rows whose residual capacity and sum of coefficients are at most `2^53 - 1`. HiGHS can use numerical tolerances within that domain. The adapter requires exactly one binary value per generated column and uses the original offers and natural-number charges to validate the candidate. The returned type carries that exact validation. Tie choices and solver-reported optimality belong to HiGHS.
+
+The solve records the termination reason separately from a usable incumbent. An empty checked plan can be returned when no proposal fits. A time limit without an incumbent is a planner error. The service uses the same protobuf request and reply as the built-in planner, and the reservation authority rechecks current eligibility and capacity.
+:::
+
+:::definition "validated-placement-candidates" (parent := "placement-implementation") (uses := "snapshot-placement-validation") (lean := "Hydra.Controller.Planning.OfferedAlternative, Hydra.Controller.Planning.Offers.capture, Hydra.Controller.Planning.Offers.callFor, Hydra.Controller.Planning.candidates")
+Each offered alternative carries its original grant call and a proof that the call belongs to the offered request generation. The controller derives the snapshot and the local lookup table from those same offers. Lookup returns the call with a proof that its generation matches the selected request identity. The controller validates the entire planner reply against the captured snapshot before recovering calls in reply order. A planner failure, invalid plan, or missing binding prevents the batch from supplying candidates. The caller supplies the eligible placements, and authorization and capacity remain the authority's responsibility at submission.
+:::
+
+:::definition "scoped-grant-admission-loop" (parent := "placement-implementation") (uses := "prepared-reserved-grant") (lean := "Hydra.Controller.AdmissionLoop.reconcile, Hydra.Controller.AdmissionLoop.reconcilePass, Hydra.Controller.AdmissionLoop.run, Hydra.Controller.AdmissionLoop.runPass")
+One reconciliation reads the pending proposal inventory and recovers the exact receipts before considering fresh proposals. An unreadable inventory ends that sweep. A successful lookup with no receipt can lead to resubmitting the original call under authorization that holds through commit. A generation present in the initial pending inventory is deferred for fresh proposals throughout that sweep. Each planning batch considers at most one fresh candidate per remaining generation. Another batch can follow a policy deferral only when the authorization callback left the submission action unused. An attempted submission or an authorization error keeps its generation out of further submissions during the sweep. The loop runs once at startup and again on caller-supplied wakes. Another controller can prepare work concurrently, so operation identity allocation and the authority's grant checks still govern these calls.
+
+A conflicting receipt or claimant mismatch leaves the prepared proposal pending. The {bpref "prepared-placement-policy-change"}[caller recovery model] distinguishes temporary ineligibility from a request to retire the exact operation. The {bpref "retiring-live-admission"}[retirement-aware adapter] can use the authority's retained decision to reconsider an alternative. A worker's started execution continues to require its own settlement evidence.
+:::
+
+:::definition "scheduler-admission-reporting" (parent := "placement-implementation") (uses := "validated-placement-candidates, scoped-grant-admission-loop") (lean := "Hydra.Controller.Planning.BoundSelection, Hydra.Controller.Planning.Observation, Hydra.Controller.AdmissionReport.Session.observePlanning, Hydra.Controller.AdmissionReport.Session.finish")
+Placement reports record the captured hard resource limits and holds, elapsed planning and validation time, and the exact proposals recovered from a checked reply. The ready count describes the parent snapshot. A remote exchange can see a smaller window, and omission from the proposals alone establishes no eligibility or progress claim. The `forecastConfigured` mode records configuration. Its selection may have used the hard-only fallback.
+
+Admission reports separately record the authority's disposition and the caller journal's receipt settlement. A recovered receipt can describe an earlier sweep. An exact work operation joins a proposal to its submission and to later recovery across scheduler restarts. Reports can be lost on output failure, and dispatch, execution, and physical release require their own observations.
+:::
+
+:::definition "live-first-grant-admission" (parent := "placement-implementation") (uses := "validated-placement-candidates, scoped-grant-admission-loop") (lean := "Hydra.Controller.LiveAdmission.evaluations, Hydra.Controller.LiveAdmission.realizations, Hydra.Controller.LiveAdmission.observeOffersUsing, Hydra.Controller.LiveAdmission.runUsing, Hydra.Controller.LiveAdmission.run")
+The scoped adapter reads durable evaluation and realization registrations and a capacity observation that aligns the offered descriptors to named resources. Completed work whose hold remains still counts. It validates placements against the exact offered calls, recovers prepared calls with each sweep, and reserves a new generation through the authorized submission. Each replanning batch excludes the exact policy-deferred calls, rereads holds and current assignments, and validates its own plan. The inventory bounds the number of batches. The caller establishes current eligibility, and the reservation authority checks capacity and the expected assignment.
+
+The SQLite admission test inserts a competing hold during a policy deferral and observes the full pool on the next batch. After release, two denied evaluation placements leave the slot available for an eligible realization in the same sweep. Service under churn remains an open {bpref "scheduler-progress"}[progress obligation].
+:::
+
+:::definition "retiring-live-admission" (parent := "placement-implementation") (uses := "live-first-grant-admission, sqlite-prepared-placement-retirement, prepared-placement-policy-change") (lean := "Hydra.Controller.RetiringAdmission.run")
+This opt-in controller reads the exact history for each pending preparation. A successful absent read can lead to an explicit and authorized permanent withdrawal. A confirmed exact retirement removes that operation from the pending view and from fresh offers. Other live preparations observed in the journal still block their generation. A failed withdrawal response leaves it blocked for the sweep, and a subsequent sweep reads the retained fence.
+
+A comparison returned by retirement goes through the existing caller receipt settlement, including when an original grant won concurrently. Its assignment and hold remain authoritative. The adapter retains retired preparations in the original journal and rereads their tombstones each sweep. The scan includes retired history until the journal can archive a typed retirement. The pinned SQLite fixture exercises temporary deferral, a lost retirement reply, two pending operations in one generation, and a grant that wins between lookup and retirement.
+:::
+
+:::definition "durable-queue-admission" (parent := "placement-implementation") (uses := "live-first-grant-admission, retiring-live-admission, phase-advice-preserves-hard-plan") (lean := "Hydra.Controller.DurableQueue.run, Hydra.Controller.DurableQueue.runFile, Hydra.Controller.DurableQueue.SQLiteIdentity.bind")
+The headless scheduler reads registered evaluation and realization work from existing durable registries. The configured enrollment binds the eligible worker alternatives and exact grant inputs. The finite inventory interleaves both work classes and changes the first class after each wake. Replay checks the exact request still belongs to this scope before preparing or submitting it.
+
+The SQLite adapter binds the ledger to both registration role identities before admission. The identity checks use retained values, so moving the same registration database preserves access. An independent registration database with the same numeric keys is refused, including after it replaces the file at the original path. A ledger with unbound requests or preparations requires an explicit migration.
+
+The unit pool can use an optional startup withdrawal policy that invokes retirement-aware admission. Each permission identifies one complete first-grant call. A matching pending call requires a confirmed retirement to stop blocking alternate offers. A matching fresh call is deferred before preparation, and a payload mismatch withholds authorization. A missing enrollment keeps a pending preparation live. Once the ledger initializes retirement, restarts must continue to use its typed adapter. An empty policy resumes the adapter without supplying new withdrawals.
+
+With inline planning, each batch can read an independently supplied aligned forecast. Its placement advice preserves the selected work identities and passes the original snapshot checks. The live authority decides current capacity and assignment. A missing or unusable forecast leaves hard-only placement available. The executable records admissions, and dispatch and settlement consume them separately. The executable fixture reopens the ledger through three separate invocations and observes a changed placement under phase advice, refusal to exceed the quota, and admission after release when the next forecast is unavailable. A separate fixture case creates identical numeric keys in the two registration tables and confirms that startup rejects the incompatible range before opening the grant authority.
+:::
+
+:::definition "headless-named-capacity-admission" (parent := "placement-implementation") (uses := "durable-queue-admission, sqlite-named-capacity-ledger") (lean := "Hydra.Controller.DurableQueue.Capacity.Mode.bind, Hydra.Controller.DurableQueue.Capacity.Mode.descriptor, Hydra.Controller.DurableQueue.Capacity.observeNamed")
+Use the scheduler configuration field `resourceLimits` in place of `slots`. Each limit has `name` and `maximum` fields. Each registered placement includes its dispatch `descriptor` and an explicit `demand` array with `name` and `units` fields. An omitted configured dimension contributes zero charge. The queue retains the exact descriptor and named demand together under the original operation identity. A worker integration can recover the original work with the binding codec while retaining the exact granted descriptor for its authority checks.
+
+The SQLite ledger pins its accounting mode before admission. A legacy unit ledger can retain its unit mode. Switching modes or altering named limits requires a separate history and an explicit migration of outstanding claims. The named path supports inline and remote planning. The executable fixture stalls two independent scheduler processes in remote planning at the same empty capacity, submits an evaluation and realization on different workers for a common quota, interrupts winner settlement, and checks cold exact recovery and later retry after release.
+
+The configured demands describe ledger charges. A physical bound requires evidence about execution and settlement. A caller can use the {bpref "named-capacity-evaluator-dispatch"}[named evaluator adapter] with grants recovered from this ledger. The web gateway, a vector-aware realization worker deployment, retirement in the named ledger, and writer promotion have separate integration obligations.
+:::
+
+:::definition "remote-planning-windows" (parent := "placement-implementation") (uses := "grpc-snapshot-planner, snapshot-restricted-placements") (lean := "Hydra.Scheduler.Grpc.selectWindow, Hydra.Scheduler.Grpc.planRemoteBefore")
+A planning window carries the parent resource vector and complete requests with their offers. The ready work can exceed the configured window limit. Each window counts the exact encoded envelope and request entries before sending. An individual request that exceeds the limit even by itself is reported and remains waiting. The other complete requests can still be considered.
+
+The scan visits generation identifiers in cyclic order and preserves the current snapshot order among the selected requests. The strict successor rule works when the last considered generation is no longer ready. Each window uses its own correlation identity. Relabeling the validated plan to the parent identity preserves the hard capacity check, and the caller checks it again against its original offers.
+:::
+
+:::definition "durable-window-cursor" (parent := "placement-implementation") (uses := "durable-queue-admission, remote-planning-windows") (lean := "Hydra.Controller.DurableQueue.WindowCursor, Hydra.Controller.DurableQueue.SQLiteCursor.openScope")
+The SQLite ledger stores a considered-generation anchor for each configured set of evaluation scopes. Its binding fixes the registration identities and reservation pool. Reordering the same scopes preserves the cursor. The first validated window reply in a sweep, including an empty plan, advances the cursor. An unavailable or invalid initial reply leaves the anchor in place. Writes compare the exact observed revision so an older concurrent planner cannot overwrite a successor after wrap.
+
+The cursor records which window was considered. A replacement can resume the scan before it has granted any of that window's work. Available ungranted generations can return in a later wrap. Receipt recovery precedes fresh planning and the grant authority continues to decide assignment and capacity. Progress with unstable eligibility or an unavailable planner needs its own assumptions.
+:::
+
+:::definition "remote-queue-placement" (parent := "placement-implementation") (uses := "durable-window-cursor, validated-placement-candidates") (lean := "Hydra.Controller.DurableQueue.RemotePlanner, Hydra.Controller.DurableQueue.PlannerSweep, Hydra.Scheduler.Grpc.planRemoteBefore")
+The same durable queue can ask a configured placement service for a plan over native gRPC. The selected peer implements the protobuf snapshot protocol for evaluation and realization. Each planning exchange owns its connection. All exchanges in a sweep share one monotonic deadline for the dial, handshake, and RPC. After a policy defers an exact selected operation, a retry uses the remaining eligible offers for that window with freshly observed holds. To accept a plan, the owned client requires exactly one HTTP status 200 and one `content-type` in the initial headers, one framed message, and exactly one successful gRPC status in trailers. It compares the media type before the first semicolon with `application/grpc` or `application/grpc+proto`.
+
+Before submission, the queue checks the complete plan for the current snapshot and restores the exact offered grant calls. The current ledger adjudicates every new grant. A rejected or unavailable reply leaves the new offers ungranted for that batch. Already prepared operations continue through the queue's independent recovery path. A valid empty plan supplies no candidate.
 :::
 
 ## Placement inputs and alternatives
@@ -451,7 +1171,7 @@ Tribuchet provides examples for a future Hydra scheduler. Its public placement b
 
 Tribuchet's `worker-speed-finish` branch implements its own linear solver for estimating relative worker speeds. It compares runs of the same build key and uses Gaussian elimination to solve the ridge regression's normal equations. The queue scan uses those factors to rank eligible workers for each ready build by estimated finish time under projected load. It can favor slower workers for short builds and falls back to projected load when timing data are missing. The solve estimates speeds across workers. The placement rule makes a greedy choice for each build. [Worker speed model](https://github.com/ConnorBaker/tribuchet/blob/254f4b18c93fdda7a63de6dcf4e3b59ea88bbcab/crates/tribuchet/src/hub/placement/speed.rs#L1-L44) [Linear solve](https://github.com/ConnorBaker/tribuchet/blob/254f4b18c93fdda7a63de6dcf4e3b59ea88bbcab/crates/tribuchet/src/hub/placement/speed.rs#L283-L322) [Placement using speed estimates](https://github.com/ConnorBaker/tribuchet/blob/254f4b18c93fdda7a63de6dcf4e3b59ea88bbcab/crates/tribuchet/src/hub/placement/rank.rs#L148-L203)
 
-A HiGHS adapter could propose a batch of assignments from a snapshot and report the solver's reason for stopping separately from the presence of a usable incumbent. A time-limited solve can return a candidate or leave the caller without one. Decode candidate placements into discrete assignments and check them exactly, including any assignments obtained by rounding. The {bpref "finite-scoped-capacity-check"}[finite capacity checker] verifies resource charges in one supplied state. The authority still has to check eligibility, current assignments, and shared capacity when it records a reservation. Concurrent planners can each find a feasible assignment from the same last free slot. See {bpref "authority-and-capacity"}[authority and capacity]. [HiGHS model statuses](https://ergo-code.github.io/HiGHS/dev/structures/enums/#HighsModelStatus) [HiGHS solution information](https://ergo-code.github.io/HiGHS/dev/structures/structs/HighsInfo/)
+The {bpref "highs-snapshot-advice"}[HiGHS planner] is one producer of placement advice from these observations. Concurrent planners can each find a feasible assignment from the same last free slot. The {bpref "authority-and-capacity"}[reservation authority] adjudicates the competing grants.
 
 Tribuchet's Linux CPU arbiter samples demand and can freeze parallel followers behind an older saturated build. It checks the memory those followers would keep pinned and observes whether a requested freeze takes effect. The agent thaws a build when its local control lease ends. The worker separately supervises cancellation and counts build timeouts and log silence in running time. An implementation that enforces physical capacity must keep charging resources a frozen or superseded process can still consume. Revoking an assignment can immediately fence its reports while the process still runs, and a running-time limit alone gives no wall-clock bound for a paused process. [CPU arbiter](https://github.com/ConnorBaker/tribuchet/blob/9770ad56ae90af452d22ef032cb28ddf6b6aed8c/crates/tribuchet/src/worker/arbiter.rs#L1-L21) [Freeze control and cleanup](https://github.com/ConnorBaker/tribuchet/blob/539430f846447008a47f31498e6b7723568a6ef8/crates/tribuchet/src/worker/agent/cgroup.rs#L88-L120) [Timeout supervision](https://github.com/ConnorBaker/tribuchet/blob/3a669231227b5638bc94f69954a38b9516341fed/crates/tribuchet/src/worker/build/agent_exec.rs#L252-L290)
 

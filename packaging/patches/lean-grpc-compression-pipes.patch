@@ -1,0 +1,28 @@
+diff --git a/Grpc/Compression.lean b/Grpc/Compression.lean
+--- a/Grpc/Compression.lean
++++ b/Grpc/Compression.lean
+@@ -116,20 +116,8 @@ def isAbsoluteHelperPath (p : String) : Bool :=
+ private def runFilter (cmd : String) (args : Array String) (payload : ByteArray) : IO (Option ByteArray) := do
+   try
+-    let child ← IO.Process.spawn {
+-      cmd := cmd
+-      args := args
+-      stdin := .piped
+-      stdout := .piped
+-      stderr := .piped
+-    }
+-    let (stdin, child) ← child.takeStdin
+-    stdin.write payload
+-    stdin.flush
+-    let stdout ← IO.asTask (child.stdout.readBinToEnd) Task.Priority.dedicated
+-    let _ ← child.stderr.readBinToEnd
+-    let code ← child.wait
+-    let out ← IO.ofExcept stdout.get
+-    if code != 0 || (out.isEmpty && !payload.isEmpty) then return none
+-    return some out
++    -- A codec may fill stdout before it has consumed all of stdin.
++    let result ← IO.Process.binOutput { cmd, args } (some payload)
++    if result.exitCode != 0 || (result.stdout.isEmpty && !payload.isEmpty) then return none
++    return some result.stdout
+   catch _ =>
+     return none

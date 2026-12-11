@@ -1,0 +1,724 @@
+import Hydra.Controller.DurableQueue
+import Hydra.Controller.DurableQueue.SQLiteIdentity
+import Hydra.Controller.Planning
+import Hydra.Controller.SQLiteGrantProposalJournal
+import Hydra.Controller.SQLiteJobsetRunRegistry
+import Hydra.Controller.SQLiteRealizationRegistration
+import Hydra.Completion.ReservedSQLite
+import Hydra.Completion.ReservedSQLite.Retirement
+import Hydra.Completion.ResourceReservedSQLite
+import Hydra.Completion.SQLiteHistory
+import Hydra.Scheduler.Grpc
+import Std.Sync.Mutex
+
+open Hydra.Completion Hydra.Controller
+open Hydra.Completion.ReservedSQLite.Retirement (Call)
+open Hydra.Scheduler.Envelope (Limits)
+open Lean (Json toJson)
+open Std.Async Std.Net
+open hydra_scheduler_v1 (PlanRequest PlanReply Selection)
+
+private def expect (condition : Bool) (message : String) : IO Unit := do
+  unless condition do throw (IO.userError message)
+
+private def alternative (id worker : String) (operation claimant : Nat) (descriptor : String) : Json :=
+  Json.mkObj [("id", toJson id), ("worker", toJson worker), ("operation", toJson (toString operation)),
+    ("claimant", toJson (toString claimant)), ("descriptor", toJson descriptor)]
+
+private def enrollment (offers : Array Json) : ByteArray :=
+  (Json.mkObj [("placements", toJson offers)]).compress.toUTF8
+
+private def withdrawal (call : Call) : Json :=
+  Json.mkObj [
+    ("request", toJson (toString call.key.request)), ("generation", toJson (toString call.key.generation)),
+    ("operation", toJson (toString call.operation)), ("claimant", toJson (toString call.request.claimant)),
+    ("descriptor", toJson call.request.descriptor)]
+
+private def charge (key : Key) (id : String) (charges : Array Nat) : Json :=
+  Json.mkObj [("request", toJson (Planning.requestId key)), ("alternative", toJson id),
+    ("charges", toJson charges)]
+
+private def dimension (name : String) (held : Nat) : Json :=
+  Json.mkObj [("name", toJson name), ("limit", toJson (8 : Nat)), ("held", toJson held)]
+
+private def launch (scheduler : String) (config : System.FilePath) : IO IO.Process.Output :=
+  IO.Process.output {
+    cmd := scheduler
+    args := #["reconcile", config.toString, "--once"] }
+
+private def reconcile (scheduler : String) (config : System.FilePath) : IO Unit := do
+  let result ← launch scheduler config
+  unless result.exitCode == 0 && result.stderr.isEmpty do
+    throw (IO.userError s!"queue process failed: {result.stderr}")
+
+private def fixture (scheduler : String) (sqlite directory : System.FilePath) : IO Unit := do
+  let source := directory / "registrations.sqlite"
+  let ledger := directory / "ledger.sqlite"
+  let forecast := directory / "forecast.json"
+  let config := directory / "queue.json"
+  let fields := Json.mkObj [
+    ("sqlite", toJson sqlite), ("registrations", toJson source), ("ledger", toJson ledger),
+    ("pool", toJson "queued-realization-and-evaluation"), ("slots", toJson (2 : Nat)),
+    ("evaluationScopes", toJson #["jobs"]), ("forecast", toJson forecast)]
+  IO.FS.writeFile config fields.compress
+  let evaluator ← SQLiteJobsetRunRegistry.openRegistry sqlite source
+  let realizations ← SQLiteRealizationRegistration.openRegistration sqlite source
+    DurableQueue.firstRealization DurableQueue.lastRealization
+  let .accepted invocation ← evaluator.ensure "jobs".toUTF8 "run".toUTF8 ByteArray.empty
+    (enrollment #[alternative "eval-a" "a" 1 31 "evaluate original inputs"])
+    | throw (IO.userError "fixture did not register evaluation work")
+  let evaluation : Key := ⟨invocation.attempt.invocation, invocation.attempt.number⟩
+  let .registered realization ← realizations.ensure
+    ⟨⟨invocation.attempt, ["ci", "job"], "out"⟩, 0, enrollment #[
+      alternative "build-a" "a" 2 32 "realize output on a",
+      alternative "build-b" "b" 3 33 "realize output on b"]⟩
+    | throw (IO.userError "fixture did not register realization work")
+  IO.FS.writeFile forecast (Json.mkObj [
+    ("resources", toJson #[dimension "a early" 0, dimension "a late" 0,
+      dimension "b early" 7, dimension "b late" 1]),
+    ("offers", toJson #[charge evaluation "eval-a" #[1, 7, 0, 0],
+      charge realization "build-a" #[1, 7, 0, 0],
+      charge realization "build-b" #[0, 0, 1, 7]])]).compress
+  reconcile scheduler config
+  let authority ← ReservedSQLite.openStore sqlite ledger "queued-realization-and-evaluation" 2
+  let .some evaluating ← authority.dispatch evaluation
+    | throw (IO.userError "the process did not consume the registered evaluation")
+  let .some building ← authority.dispatch realization
+    | throw (IO.userError "the process did not consume the registered realization")
+  expect (evaluating.operation == 1 && evaluating.descriptor == "evaluate original inputs" &&
+    building.operation == 3 && building.claimant == 33 && building.descriptor == "realize output on b")
+    "phase advice did not change placement while preserving both exact demands"
+  let .accepted later ← evaluator.ensure "jobs".toUTF8 "later-run".toUTF8 ByteArray.empty
+    (enrollment #[
+      alternative "later-a" "a" 100 31 "evaluate later on a",
+      alternative "later-b" "b" 101 33 "evaluate later on b"])
+    | throw (IO.userError "fixture did not register later evaluation work")
+  let waiting : Key := ⟨later.attempt.invocation, later.attempt.number⟩
+  IO.FS.writeFile forecast (Json.mkObj [
+    ("resources", toJson #[dimension "predicted idle worker" 0]),
+    ("offers", toJson #[charge waiting "later-a" #[1], charge waiting "later-b" #[1]])]).compress
+  reconcile scheduler config
+  expect ((← authority.held).size == 2 && (← authority.dispatch waiting).isNone)
+    "a new scheduler process exceeded durable shared capacity"
+  let .committed ← authority.resolve evaluation evaluating.claimant evaluating.assignment .succeeded
+    | throw (IO.userError "fixture did not record the known evaluator outcome")
+  expect (← authority.release evaluation evaluating.assignment) "fixture could not restore one slot"
+  IO.FS.writeFile forecast "forecast unavailable"
+  reconcile scheduler config
+  let .some resumed ← authority.dispatch waiting
+    | throw (IO.userError "hard-only fallback did not admit work after release")
+  expect (resumed.operation == 100 && resumed.descriptor == "evaluate later on a" &&
+      (← authority.held).size == 2)
+    "hard-only fallback did not preserve exact offers and the shared quota"
+
+  let .committed ← authority.resolve realization building.claimant building.assignment .succeeded
+    | throw (IO.userError "fixture could not record the known realization outcome")
+  expect (← authority.release realization building.assignment) "fixture could not restore a slot for fault testing"
+  let .accepted cut ← evaluator.ensure "jobs".toUTF8 "faulted-run".toUTF8 ByteArray.empty
+    (enrollment #[alternative "faulted-a" "a" 201 31 "evaluate after recovery"])
+    | throw (IO.userError "fixture could not register the faulted evaluation")
+  let faulted : Key := ⟨cut.attempt.invocation, cut.attempt.number⟩
+  let query := SQLiteHistory.query sqlite ledger
+  discard <| query "CREATE TRIGGER fail_preparation BEFORE INSERT ON hydra_grant_proposals
+    WHEN NEW.operation = '201' BEGIN SELECT RAISE(ABORT, 'injected preparation failure'); END;"
+  let failedPreparation ← launch scheduler config
+  expect (failedPreparation.exitCode != 0 && failedPreparation.stderr.contains "injected preparation failure" &&
+    failedPreparation.stdout.isEmpty && (← authority.dispatch faulted).isNone)
+    "a failed preparation appeared successful or authorized a grant"
+  discard <| query "DROP TRIGGER fail_preparation;
+    CREATE TRIGGER fail_settlement BEFORE UPDATE OF receipt ON hydra_grant_proposals
+    WHEN NEW.operation = '201' BEGIN SELECT RAISE(ABORT, 'injected settlement failure'); END;"
+  let failedSettlement ← launch scheduler config
+  let some recorded ← authority.dispatch faulted
+    | throw (IO.userError "settlement failure lost the authoritative grant")
+  expect (failedSettlement.exitCode != 0 && failedSettlement.stderr.contains "injected settlement failure" &&
+    failedSettlement.stdout.contains "\"operation\":\"201\"" && recorded.operation == 201)
+    "an unavailable receipt settlement hid the failure or the known grant"
+  let failedRecovery ← launch scheduler config
+  expect (failedRecovery.exitCode != 0 && failedRecovery.stderr.contains "injected settlement failure" &&
+    failedRecovery.stdout.isEmpty)
+    "an unavailable settlement during recovery appeared successful or resubmitted the grant"
+  discard <| query "DROP TRIGGER fail_settlement;"
+  reconcile scheduler config
+  let journal ← SQLiteGrantProposalJournal.openJournal sqlite ledger "queued-realization-and-evaluation"
+  expect ((← journal.pending).isEmpty && (← authority.dispatch faulted).any (·.assignment == recorded.assignment))
+    "recovery did not retain the original grant receipt"
+
+  let overlapping := directory / "overlapping.sqlite"
+  let unusedLedger := directory / "unused-ledger.sqlite"
+  let otherEvaluations ← SQLiteJobsetRunRegistry.openRegistry sqlite overlapping
+  let otherRealizations ← SQLiteRealizationRegistration.openRegistration sqlite overlapping 1 1
+  let .accepted run ← otherEvaluations.ensure "jobs".toUTF8 "another".toUTF8 ByteArray.empty
+    (enrollment #[alternative "eval-a" "a" 1 31 "evaluate"])
+    | throw (IO.userError "fixture could not register the colliding evaluation")
+  let .registered colliding ← otherRealizations.ensure
+    ⟨⟨run.attempt, ["ci", "other"], "out"⟩, 0, enrollment #[alternative "build" "a" 2 31 "realize"]⟩
+    | throw (IO.userError "fixture could not register the colliding realization")
+  expect (colliding == ⟨run.attempt.invocation, run.attempt.number⟩)
+    "the two registries did not produce identical numeric keys"
+  let changed := (fields.setObjVal! "registrations" (toJson overlapping))
+    |>.setObjVal! "ledger" (toJson unusedLedger)
+  IO.FS.writeFile config changed.compress
+  let result ← launch scheduler config
+  expect (result.exitCode != 0 && result.stderr.contains "request-ID interval changed" &&
+      !(← unusedLedger.pathExists))
+    "a configuration with overlapping request IDs reached the grant authority"
+
+private def retirementFixture (scheduler : String) (sqlite directory : System.FilePath) : IO Unit := do
+  IO.FS.createDirAll directory
+  let source := directory / "registrations.sqlite"
+  let ledger := directory / "ledger.sqlite"
+  let config := directory / "queue.json"
+  let pool := "retiring-admission"
+  let fields := Json.mkObj [
+    ("sqlite", toJson sqlite), ("registrations", toJson source), ("ledger", toJson ledger),
+    ("pool", toJson pool), ("slots", toJson (2 : Nat)), ("evaluationScopes", toJson #["jobs", "rivals"])]
+  let write := fun (json : Json) => IO.FS.writeFile config json.compress
+  let policy := fun json (rows : Array Json) => (json : Json).setObjVal! "withdrawals" (toJson rows)
+  write fields
+  reconcile scheduler config
+  let evaluator ← SQLiteJobsetRunRegistry.openRegistry sqlite source
+  let add scope trigger offers : IO Key := do
+    let .accepted run ← evaluator.ensure (scope : String).toUTF8 (trigger : String).toUTF8 ByteArray.empty
+      (enrollment offers) | throw (IO.userError "could not register retirement fixture work")
+    return ⟨run.attempt.invocation, run.attempt.number⟩
+  let job ← add "jobs" "job" #[
+    alternative "first" "a" 41 21 "original", alternative "second" "b" 42 22 "alternative"]
+  let rival ← add "rivals" "rival" #[alternative "rival" "c" 43 23 "competing"]
+  let freshKey ← add "rivals" "fresh" #[alternative "fresh" "d" 44 24 "never prepared"]
+  let old : Call := ⟨job, 41, ⟨21, none, "original"⟩⟩
+  let fresh : Call := ⟨freshKey, 44, ⟨24, none, "never prepared"⟩⟩
+  let journal ← SQLiteGrantProposalJournal.openJournal sqlite ledger pool
+  let .pending ← journal.prepare old | throw (IO.userError "the fixture could not prepare the exact proposal")
+  let stock ← ReservedSQLite.openStore sqlite ledger pool 2
+  write (fields.setObjVal! "withdrawals" .null)
+  let malformed ← launch scheduler config
+  expect (malformed.exitCode != 0 && (← stock.held).isEmpty)
+    "malformed retirement configuration reached grant admission"
+  write (policy fields #[withdrawal old, withdrawal old])
+  let duplicate ← launch scheduler config
+  expect (duplicate.exitCode != 0 && duplicate.stderr.contains "multiple withdrawals" &&
+      (← stock.held).isEmpty)
+    "duplicate policy records reached grant admission"
+
+  let omitted := fields.setObjVal! "evaluationScopes" (toJson #["rivals"])
+  write (policy omitted #[withdrawal fresh])
+  reconcile scheduler config
+  write fields
+  let downgraded ← launch scheduler config
+  expect (downgraded.exitCode != 0 && downgraded.stderr.contains "requires retirement-aware admission")
+    "omitting the policy silently reverted an initialized ledger to ordinary admission"
+  let authority ← ReservedSQLite.Retirement.openStore sqlite ledger pool 2
+  let some competing ← authority.pool.dispatch rival
+    | throw (IO.userError "temporary omission blocked an independent ready request")
+  let .unprepared ← journal.lookup fresh.key fresh.operation
+    | throw (IO.userError "an expressly withdrawn fresh offer reached preparation")
+  expect ((← authority.pool.held).size == 1 && competing.operation == 43 &&
+    (← authority.observe old).isNone && (← authority.observe fresh).isNone && (← journal.pending).size == 1)
+    "temporary omission retired the pending call or granted the expressly withdrawn offer"
+
+  let wrong : Call := { old with request.descriptor := "stale descriptor" }
+  write (policy fields #[withdrawal wrong, withdrawal fresh])
+  let mismatch ← launch scheduler config
+  expect (mismatch.exitCode != 0 && mismatch.stderr.contains "differs from the exact proposal" &&
+      (← authority.observe old).isNone && (← authority.pool.dispatch job).isNone)
+    "incorrect proposal binding authorized a retirement or a grant"
+
+  write (policy fields #[withdrawal old, withdrawal fresh])
+  reconcile scheduler config
+  let .retired ← authority.submit old | throw (IO.userError "the withdrawn operation was not durably fenced")
+  let .conflict ← authority.submit wrong | throw (IO.userError "a different payload matched the retirement")
+  let some replacement ← authority.pool.dispatch job
+    | throw (IO.userError "the confirmed retirement did not admit the distinct alternative")
+  expect (replacement.operation == 42 && replacement.claimant == 22 && replacement.descriptor == "alternative" &&
+      (← authority.pool.dispatch rival).any (·.assignment == competing.assignment) &&
+      (← authority.pool.held).size == 2 && (← journal.pending).size == 1)
+    "the replacement did not preserve exact dispatch, the other hold, and the original caller preparation"
+  write (policy fields #[])
+  reconcile scheduler config
+  expect (decide ((← authority.observe old) = some .retired) &&
+      (← authority.pool.dispatch job).any (·.assignment == replacement.assignment) &&
+      (← authority.pool.held).size == 2)
+    "a restart with no additional withdrawals lost the confirmed retirement or a dispatch"
+
+private def withPlannerSocket (listen : Bool)
+    (action : TCP.Socket.Server → UInt16 → IO α) : IO α := do
+  let socket ← TCP.Socket.Server.mk
+  try
+    socket.bind (.v4 ⟨IPv4Addr.ofParts 127 0 0 1, 0⟩)
+    if listen then socket.listen 1
+    let .v4 bound ← socket.getSockName | throw (IO.userError "expected a loopback fixture address")
+    action socket bound.port
+  finally
+    socket.close
+
+private def awaitPlanner [Inhabited α] (phase : String) (action : Async α) : IO α :=
+  (do
+    let timer ← Sleep.mk (.ofNat 10000)
+    try
+      Async.race action (do
+        timer.wait
+        throw (IO.userError s!"remote planner fixture timed out in {phase}"))
+    finally
+      timer.stop : Async α).block
+
+private def acceptPlanner (listener : TCP.Socket.Server) : IO TCP.Socket.Client := do
+  let some connection ← awaitPlanner "accept" (some <$> listener.accept)
+    | throw (IO.userError "remote planner fixture accepted no connection")
+  return connection
+
+private def servePlannerHandler (listener : TCP.Socket.Server) (handle : H2.StreamHandler) : IO Unit := do
+  let connection ← acceptPlanner listener
+  try
+    awaitPlanner "request handling"
+      (H2.serveTransportAsync (H2.tcpTransportAsync connection) handle)
+  finally
+    connection.close
+
+private def servePlanner (listener : TCP.Socket.Server)
+    (replies : PlanRequest → IO (Array PlanReply))
+    (alterReply : H2.StreamResponse → H2.StreamResponse := id) : IO Unit := do
+  let service := Grpc.Server.empty.registerServerStream "hydra.scheduler.v1.Scheduler" "Plan" fun payload => do
+    let request ← IO.ofExcept (PlanRequest.decode payload)
+    return ((← replies request).map PlanReply.encode, .ok)
+  let handle : H2.StreamHandler := service.handlerFor
+  servePlannerHandler listener fun stream headers data endStream sent => do
+    let response ← handle stream headers data endStream sent
+    return if response.finished then alterReply response else response
+
+private def replyFor (request : PlanRequest) (choices : Array Selection) : PlanReply :=
+  ⟨request.snapshot_id, choices.foldl
+    (fun bytes chosen => Proto.Wire.encodeBytes bytes 1 chosen.encode) ByteArray.empty⟩
+
+private def remoteFixture (scheduler : String) (sqlite directory : System.FilePath) : IO Unit := do
+  IO.FS.createDirAll directory
+  let source := directory / "registrations.sqlite"
+  let ledger := directory / "ledger.sqlite"
+  let config := directory / "queue.json"
+  let pool := "remote-admission"
+  let fields := Json.mkObj [
+    ("sqlite", toJson sqlite), ("registrations", toJson source), ("ledger", toJson ledger),
+    ("pool", toJson pool), ("slots", toJson (2 : Nat)), ("evaluationScopes", toJson #["jobs"])]
+  let remoteConfig := fun (port : UInt16) timeoutMs => fields.setObjVal! "remotePlanner" (Json.mkObj [
+    ("host", toJson "localhost"), ("port", toJson port.toNat), ("timeoutMs", toJson (timeoutMs : Nat))])
+  let configure := fun port timeout => IO.FS.writeFile config (remoteConfig port timeout).compress
+  IO.FS.writeFile config ((remoteConfig 1 1000).setObjVal! "forecast"
+    (toJson (directory / "forecast.json"))).compress
+  let conflicting ← launch scheduler config
+  expect (conflicting.exitCode != 0 && conflicting.stderr.contains "either a local forecast or a remotePlanner" &&
+    !(← ledger.pathExists)) "conflicting planner configuration touched the ledger"
+
+  let registry ← SQLiteJobsetRunRegistry.openRegistry sqlite source
+  let add := fun trigger offers => do
+    let .accepted run ← registry.ensure "jobs".toUTF8 (trigger : String).toUTF8 ByteArray.empty
+      (enrollment offers) | throw (IO.userError "could not register remote planner fixture evaluation")
+    return (⟨run.attempt.invocation, run.attempt.number⟩ : Key)
+  let oldKey ← add "old" #[alternative "old" "worker-a" 31 11 "previously granted"]
+  let evaluation ← add "new" #[alternative "evaluate" "worker-a" 32 11 "eligible evaluation"]
+  let realizations ← SQLiteRealizationRegistration.openRegistration sqlite source
+    DurableQueue.firstRealization DurableQueue.lastRealization
+  let .registered realization ← realizations.ensure
+    ⟨⟨⟨oldKey.request, oldKey.generation⟩, ["ci", "remote"], "out"⟩, 0, enrollment #[
+      alternative "build-a" "worker-a" 33 11 "first choice",
+      alternative "build-b" "worker-b" 34 12 "remote choice"]⟩
+    | throw (IO.userError "could not register remote planner fixture realization")
+  let authority ← ReservedSQLite.openStore sqlite ledger pool 2
+  let journal ← SQLiteGrantProposalJournal.openJournal sqlite ledger pool
+  DurableQueue.SQLiteIdentity.bind sqlite source ledger
+  let original : Call := ⟨oldKey, 31, ⟨11, none, "previously granted"⟩⟩
+  let .pending ← journal.prepare original | throw (IO.userError "could not retain the original proposal")
+  authority.reserve original.key
+  let .grant (.recorded (.granted assignment)) ←
+      authority.grant original.key original.operation original.request
+    | throw (IO.userError "could not simulate a committed grant with a lost reply")
+  let checkUnavailable := fun (expected : String) => do
+    let result ← launch scheduler config
+    expect (result.exitCode != 0 && result.stderr.contains "remote planner:" &&
+      result.stderr.contains expected && result.stdout.isEmpty &&
+      (← authority.held) == #[(original.key, assignment)] && (← journal.pending).isEmpty &&
+      (← authority.dispatch evaluation).isNone && (← authority.dispatch realization).isNone)
+      s!"unavailable advice ({expected}) changed grants or skipped receipt recovery: {result.stderr}"
+  let evaluate : Selection := ⟨Planning.requestId evaluation, "evaluate", "worker-a"⟩
+  let build : Selection := ⟨Planning.requestId realization, "build-b", "worker-b"⟩
+  let header := fun name value => Hpack.HeaderField.mk (Grpc.Metadata.ascii name) (Grpc.Metadata.ascii value)
+  let acceptedReply := fun request => pure #[replyFor request #[build]]
+  let envelope := fun (media : String) => #[header ":status" "200", header "content-type" media]
+  let replaceEnvelope := fun (headers : Array Hpack.HeaderField) (response : H2.StreamResponse) =>
+    { response with headers := headers ++ response.headers.filter fun field =>
+        field.name != Grpc.Metadata.ascii ":status" && field.name != Grpc.Metadata.ascii "content-type" }
+  let issues : Array (Array Hpack.HeaderField × Array Hpack.HeaderField × String) := #[
+    (envelope "text/plain", #[header "grpc-status" "0"], "requires a gRPC protobuf content type"),
+    (#[header "content-type" "application/grpc+proto"], #[header "grpc-status" "0"],
+      "requires one HTTP status 200"),
+    (#[header ":status" "200"] ++ envelope "application/grpc", #[header "grpc-status" "0"],
+      "requires one HTTP status 200"),
+    (envelope "application/grpc" ++ #[header "content-type" "application/grpc+proto"],
+      #[header "grpc-status" "0"], "requires one gRPC protobuf content type"),
+    (envelope "application/grpc" ++ #[header "grpc-status" "0"], #[header "grpc-status" "0"],
+      "requires grpc-status in trailers only"),
+    (envelope "application/grpc", #[header "grpc-status" "0", header "grpc-status" "0"],
+      "successful call requires grpc-status trailers"),
+    (envelope "text/plain", #[header "grpc-status" "9"], "gRPC status 9:")]
+  for (headers, trailers, diagnostic) in issues do
+    withPlannerSocket true fun listener port => do
+      configure port 4000
+      let peer ← IO.asTask (prio := .dedicated) <| servePlanner listener acceptedReply
+        (fun response => { replaceEnvelope headers response with trailers })
+      checkUnavailable diagnostic
+      IO.ofExcept (← IO.wait peer)
+
+  withPlannerSocket true fun listener port => do
+    configure port 4000
+    let peer ← IO.asTask (prio := .dedicated) <| servePlanner listener fun request =>
+      pure #[replyFor request #[evaluate, { build with machine := "wrong-worker" }]]
+    checkUnavailable "reply selected an alternative outside the request's offers"
+    IO.ofExcept (← IO.wait peer)
+
+  withPlannerSocket true fun listener port => do
+    configure port 4000
+    let peer ← IO.asTask (prio := .dedicated) <| servePlanner listener fun request =>
+      pure #[replyFor request #[evaluate], replyFor request #[{ build with machine := "wrong-worker" }]]
+    checkUnavailable "successful planner reply requires one unary message"
+    IO.ofExcept (← IO.wait peer)
+
+  withPlannerSocket false fun _ port => do
+    configure port 4000
+    checkUnavailable "refused"
+
+  withPlannerSocket true fun listener port => do
+    configure port 1500
+    let peer ← IO.asTask (prio := .dedicated) do
+      let socket ← acceptPlanner listener
+      try
+        awaitPlanner "stalled handshake" do
+          let (preface, _) ← H2.recvExactAsync (H2.tcpTransportAsync socket) H2.clientPreface.size
+          expect (preface == H2.clientPreface) "the stalled peer received no HTTP/2 preface"
+          while (← socket.recv? 4096).isSome do pure ()
+      finally
+        socket.close
+    checkUnavailable "gRPC deadline expired"
+    IO.ofExcept (← IO.wait peer)
+
+  withPlannerSocket true fun listener port => do
+    configure port 4000
+    let peer ← IO.asTask (prio := .dedicated) <| servePlanner listener acceptedReply
+      (replaceEnvelope (envelope "Application/grpc ; charset=utf-8"))
+    reconcile scheduler config
+    IO.ofExcept (← IO.wait peer)
+  let some selected ← authority.dispatch realization
+    | throw (IO.userError "the valid planner did not supply a realization")
+  expect (selected.operation == 34 && selected.claimant == 12 && selected.descriptor == "remote choice" &&
+    (← authority.held).size == 2 && (← authority.dispatch evaluation).isNone)
+    "the queue did not admit exactly the selected remote alternative under the shared quota"
+
+private def entries (bytes : ByteArray) : IO (Array ByteArray) := do
+  let fields ← IO.ofExcept (Proto.Wire.decodeFields (Bytes.Slice.ofByteArray bytes))
+  return fields.filterMap fun field => if field.number == 1 then some field.payload else none
+
+private def namedCapacityFixture (scheduler : String) (sqlite directory : System.FilePath) : IO Unit := do
+  IO.FS.createDirAll directory
+  let source := directory / "registrations.sqlite"
+  let ledger := directory / "ledger.sqlite"
+  let config := directory / "queue.json"
+  let pool := "shared-io-placement"
+  let limits : Array ResourceReservation.Limit := #[⟨"cpu-a", 2⟩, ⟨"cpu-b", 2⟩, ⟨"io", 1⟩]
+  let fields := Json.mkObj [
+    ("sqlite", toJson sqlite), ("registrations", toJson source), ("ledger", toJson ledger),
+    ("pool", toJson pool), ("resourceLimits", toJson limits), ("evaluationScopes", toJson #["jobs"])]
+  let write := fun (json : Json) => IO.FS.writeFile config json.compress
+  write fields
+  reconcile scheduler config
+  let evaluator ← SQLiteJobsetRunRegistry.openRegistry sqlite source
+  let jobs ← SQLiteRealizationRegistration.openRegistration sqlite source
+    DurableQueue.firstRealization DurableQueue.lastRealization
+  let demand (cpu : String) : Array ResourceReservation.Charge := #[⟨"io", 1⟩, ⟨cpu, 2⟩]
+  let evalOffer := (alternative "evaluate" "worker-a" 91 31 "frozen inputs")
+    |>.setObjVal! "demand" (toJson (demand "cpu-a"))
+  let buildOffer := (alternative "build" "worker-b" 92 32 "frozen output")
+    |>.setObjVal! "demand" (toJson (demand "cpu-b"))
+  let .accepted eval ← evaluator.ensure "jobs".toUTF8 "run".toUTF8 ByteArray.empty
+    (enrollment #[evalOffer]) | throw (IO.userError "failed to enroll the named-capacity evaluation")
+  let evaluation : Key := ⟨eval.attempt.invocation, eval.attempt.number⟩
+  let .registered realization ← jobs.ensure
+    ⟨⟨eval.attempt, ["ci", "job"], "out"⟩, 0, enrollment #[buildOffer]⟩
+    | throw (IO.userError "failed to enroll the named-capacity realization")
+  let store ← ResourceReservedSQLite.openStore sqlite ledger pool limits.reverse
+  let authority := store.authority
+  let journal ← SQLiteGrantProposalJournal.openJournal sqlite ledger pool
+  let query := SQLiteHistory.query sqlite ledger
+  discard <| query "CREATE TRIGGER fail_vector_settlement BEFORE UPDATE OF receipt ON hydra_grant_proposals
+    BEGIN SELECT RAISE(ABORT, 'lost named-capacity settlement'); END;"
+  let arrived ← Std.Mutex.new (0 : Nat)
+  let offer (selected : Selection) (request : PlanRequest) : IO (Array PlanReply) := do
+    arrived.atomically (modify (· + 1))
+    let mut competing := false
+    for _ in [:200] do
+      if (← arrived.atomically get) == 2 then
+        competing := true
+        break
+      IO.sleep 20
+    expect competing "both processes did not reach planning before any grant"
+    let held ← (← entries request.held).mapM fun entry =>
+      IO.ofExcept (hydra_scheduler_v1.Resource.decode entry)
+    expect (held.size == 3 && held.all (·.units == "0"))
+      "remote planning did not read the actual empty two-worker resource scope"
+    return #[replyFor request #[selected]]
+  let configure := fun (file : System.FilePath) (port : UInt16) =>
+    IO.FS.writeFile file (fields.setObjVal! "remotePlanner" (Json.mkObj [
+      ("host", toJson "localhost"), ("port", toJson port.toNat), ("timeoutMs", toJson (7000 : Nat))])).compress
+  withPlannerSocket true fun evalListener evalPort =>
+    withPlannerSocket true fun buildListener buildPort => do
+      let evalConfig := directory / "evaluation.json"
+      let buildConfig := directory / "realization.json"
+      configure evalConfig evalPort
+      configure buildConfig buildPort
+      let evalPeer ← IO.asTask (prio := .dedicated) <| servePlanner evalListener
+        (offer ⟨Planning.requestId evaluation, "evaluate", "worker-a"⟩)
+      let buildPeer ← IO.asTask (prio := .dedicated) <| servePlanner buildListener
+        (offer ⟨Planning.requestId realization, "build", "worker-b"⟩)
+      let left ← IO.asTask (prio := .dedicated) (launch scheduler evalConfig)
+      let right ← IO.asTask (prio := .dedicated) (launch scheduler buildConfig)
+      let left ← IO.ofExcept (← IO.wait left)
+      let right ← IO.ofExcept (← IO.wait right)
+      IO.ofExcept (← IO.wait evalPeer)
+      IO.ofExcept (← IO.wait buildPeer)
+      let failed (a b : IO.Process.Output) := a.exitCode != 0 &&
+        a.stderr.contains "lost named-capacity settlement" && b.exitCode == 0 && b.stderr.isEmpty
+      expect (failed left right || failed right left)
+        s!"the competing CLI processes did not reach one grant and one refusal: {left.stderr}; {right.stderr}"
+  let eval ← authority.dispatch evaluation
+  let build ← authority.dispatch realization
+  let (winner, dispatch, loser, cpu, work) ← match eval, build with
+    | some won, none => pure (evaluation, won, realization, "cpu-a", "frozen inputs")
+    | none, some won => pure (realization, won, evaluation, "cpu-b", "frozen output")
+    | _, _ => throw (IO.userError "two separate worker offers did not contend for one shared I/O allocation")
+  let descriptor ← IO.ofExcept (ResourceReservation.Binding.encode ⟨work, demand cpu⟩)
+  expect (dispatch.descriptor == descriptor && (← journal.pending).size == 2 &&
+    (← store.capacity).foldl (fun total load => total + load.held) 0 == 3)
+    "the authoritative vector changed the winner's original work or retained partial losing charges"
+  discard <| query "DROP TRIGGER fail_vector_settlement;"
+  reconcile scheduler config
+  let .settled original (.granted assignment) ← journal.lookup winner dispatch.operation
+    | throw (IO.userError "restart did not settle the original committed receipt at full capacity")
+  expect (assignment == dispatch.assignment && original.request.descriptor == descriptor &&
+    (← journal.pending).size == 1 && (← authority.dispatch loser).isNone)
+    "the original grant changed or the queue admitted competing work before release"
+  expect (← authority.release winner dispatch.assignment) "the original named allocation did not release"
+  reconcile scheduler config
+  expect ((← authority.dispatch loser).isSome && (← journal.pending).isEmpty &&
+    (← store.capacity).foldl (fun total load => total + load.held) 0 == 3)
+    "the exact previously refused call did not acquire the released shared capacity"
+  let unit := Json.mkObj [
+    ("sqlite", toJson sqlite), ("registrations", toJson source), ("ledger", toJson ledger),
+    ("pool", toJson pool), ("slots", toJson (2 : Nat)), ("evaluationScopes", toJson #["jobs"])]
+  write unit
+  let downgrade ← launch scheduler config
+  expect (downgrade.exitCode != 0 && downgrade.stderr.contains "different capacity mode")
+    "a unit queue opened alongside the authorized named ledger"
+  write (fields.setObjVal! "resourceLimits" (toJson #[{ name := "io", maximum := 2 : ResourceReservation.Limit }]))
+  let reconfigure ← launch scheduler config
+  expect (reconfigure.exitCode != 0 && reconfigure.stderr.contains "scope or limits changed")
+    "an incompatible capacity change opened alongside the original authority"
+
+private def cursorComparison (sqlite ledger : System.FilePath) : IO Unit := do
+  let left ← DurableQueue.SQLiteCursor.openScope sqlite ledger #["a", "b"]
+  let right ← DurableQueue.SQLiteCursor.openScope sqlite ledger #["b", "a"]
+  let independent ← DurableQueue.SQLiteCursor.openScope sqlite ledger #["c"]
+  let initial ← left
+  expect (initial.after.isNone && (← initial.advance "1/0"))
+    "a fresh cursor did not install its initial observed anchor"
+  let stale ← left
+  let first ← right
+  expect (first.after == some "1/0" && (← first.advance "2/0"))
+    "reordering the configured scopes did not read the same cursor"
+  let wrapped ← right
+  expect (wrapped.after == some "2/0" && (← wrapped.advance "1/0"))
+    "the cursor did not record its cyclic return to the original anchor"
+  expect (!(← stale.advance "3/0") && (← left).after == some "1/0" && (← independent).after.isNone)
+    "a stale observation after wrap or another scope changed the cursor"
+
+private def windowFixture (scheduler : String) (sqlite directory : System.FilePath) : IO Unit := do
+  IO.FS.createDirAll directory
+  let source := directory / "registrations.sqlite"
+  let ledger := directory / "ledger.sqlite"
+  let config := directory / "queue.json"
+  let pool := "windowed-admission"
+  let evaluator ← SQLiteJobsetRunRegistry.openRegistry sqlite source
+  let jobs ← SQLiteRealizationRegistration.openRegistration sqlite source
+    DurableQueue.firstRealization DurableQueue.lastRealization
+  let longWorker := String.ofList (List.replicate (140 * 1024) 'w')
+  let oversizedWorker := String.ofList (List.replicate (256 * 1024) 'u')
+  let .accepted oversized ← evaluator.ensure "jobs".toUTF8 "oversized".toUTF8 ByteArray.empty
+    (enrollment #[alternative "oversized" oversizedWorker 70 21 "unsupported size"])
+    | throw (IO.userError "could not register oversized window fixture work")
+  let .accepted eval ← evaluator.ensure "jobs".toUTF8 "window-a".toUTF8 ByteArray.empty
+    (enrollment #[
+      alternative "a" longWorker 71 22 "evaluation from first window",
+      alternative "a-fallback" "worker-a" 74 25 "evaluation fallback"])
+    | throw (IO.userError "could not register first bounded window")
+  let .registered buildKey ← jobs.ensure
+    ⟨⟨eval.attempt, ["ci", "window-b"], "out"⟩, 0, enrollment #[
+      alternative "b" longWorker 72 23 "exact veto", alternative "fallback" "worker-b" 73 24 "fallback"]⟩
+    | throw (IO.userError "could not register second bounded window")
+  let evalKey : Key := ⟨eval.attempt.invocation, eval.attempt.number⟩
+  let oversizedKey : Key := ⟨oversized.attempt.invocation, oversized.attempt.number⟩
+  let veto : Call := ⟨buildKey, 72, ⟨23, none, "exact veto"⟩⟩
+  let evalVeto : Call := ⟨evalKey, 71, ⟨22, none, "evaluation from first window"⟩⟩
+  let poolAuthority ← ReservedSQLite.Retirement.openStore sqlite ledger pool 2
+  let journal ← SQLiteGrantProposalJournal.openJournal sqlite ledger pool
+  DurableQueue.SQLiteIdentity.bind sqlite source ledger
+  cursorComparison sqlite ledger
+  let scan ← DurableQueue.SQLiteCursor.openScope sqlite ledger #["jobs"]
+  let snapshots ← IO.mkRef (#[] : Array String)
+  let inspect := fun key (alternatives : Array String) selected (request : PlanRequest) => do
+    let #[only] ← entries request.requests
+      | throw (IO.userError "the remote planner received more than one ready generation")
+    let row ← IO.ofExcept (hydra_scheduler_v1.PlanningRequest.decode only)
+    let offers ← (← entries row.alternatives).mapM (IO.ofExcept ∘ hydra_scheduler_v1.Alternative.decode)
+    expect (request.encode.size ≤ Hydra.Scheduler.Grpc.maxRequestBytes &&
+      row.id == Planning.requestId key && offers.map (·.id) == alternatives &&
+      request.snapshot_id.endsWith "/remote-window" &&
+      !(← snapshots.get).contains request.snapshot_id)
+      s!"unexpected bounded observation for {Planning.requestId key}"
+    snapshots.modify (·.push request.snapshot_id)
+    return #[replyFor request selected]
+
+  let configure (port : UInt16) (timeoutMs : Nat) (withdrawals : Array Call)
+      (limits : Limits := .default) (windowBytes : Option Nat := none) : IO Unit := do
+    let fields := Json.mkObj [
+      ("sqlite", toJson sqlite), ("registrations", toJson source), ("ledger", toJson ledger),
+      ("pool", toJson pool), ("slots", toJson (2 : Nat)), ("evaluationScopes", toJson #["jobs"]),
+      ("interval", toJson (200 : Nat)), ("withdrawals", toJson (withdrawals.map withdrawal)),
+      ("plannerWindowBytes", toJson windowBytes),
+      ("remotePlanner", Json.mkObj [
+        ("host", toJson "localhost"), ("port", toJson port.toNat), ("timeoutMs", toJson timeoutMs),
+        ("requestBytes", toJson limits.requestBytes), ("replyBytes", toJson limits.replyBytes)])]
+    IO.FS.writeFile config fields.compress
+
+  withPlannerSocket true fun listener port => do
+    configure port 2500 #[veto]
+    let peer ← IO.asTask (prio := .dedicated) <| servePlanner listener
+      (inspect evalKey #["a", "a-fallback"] #[
+        ⟨Planning.requestId evalKey, "a-fallback", "worker-a"⟩,
+        ⟨Planning.requestId buildKey, "fallback", "worker-b"⟩])
+    let rejected ← launch scheduler config
+    IO.ofExcept (← IO.wait peer)
+    expect (rejected.exitCode != 0 && rejected.stderr.contains "reply selected an unknown request" &&
+      rejected.stdout.isEmpty && (← journal.pending).isEmpty && (← poolAuthority.pool.held).isEmpty &&
+      (← scan).after.isNone)
+      "a reply for work outside the exact window was accepted or partially submitted"
+
+  for (key, alternatives, expectedAnchor) in #[
+    (evalKey, #["a", "a-fallback"], evalKey),
+    (buildKey, #["b", "fallback"], oversizedKey)] do
+    snapshots.set #[]
+    withPlannerSocket true fun listener port => do
+      configure port 2500 #[veto]
+      let peer ← IO.asTask (prio := .dedicated) <| servePlanner listener (inspect key alternatives #[])
+      let result ← launch scheduler config
+      IO.ofExcept (← IO.wait peer)
+      expect (result.exitCode == 0 && result.stdout.isEmpty &&
+        (← scan).after == some (Planning.requestId expectedAnchor) &&
+        (← poolAuthority.pool.held).isEmpty)
+        "a validated empty reply did not advance the same scan across scheduler invocations"
+
+  snapshots.set #[]
+  withPlannerSocket true fun listener port => do
+    configure port 2400 #[veto, evalVeto]
+    let sawRetry ← IO.mkRef false
+    let peer ← IO.asTask (prio := .dedicated) do
+      servePlanner listener fun request => do
+        let answer ← inspect evalKey #["a", "a-fallback"] #[
+          ⟨Planning.requestId evalKey, "a", longWorker⟩] request
+        IO.sleep 1450
+        return answer
+      try
+        servePlanner listener fun request => do
+          let answer ← inspect evalKey #["a-fallback"] #[
+            ⟨Planning.requestId evalKey, "a-fallback", "worker-a"⟩] request
+          sawRetry.set true
+          IO.sleep 1450
+          return answer
+      catch cause =>
+        -- The scheduler can close the connection before this late reply.
+        unless ← sawRetry.get do throw cause
+    let unavailable ← launch scheduler config
+    IO.ofExcept (← IO.wait peer)
+    expect ((← sawRetry.get) && (← snapshots.get).size == 2 &&
+      unavailable.exitCode != 0 && unavailable.stderr.contains "gRPC deadline expired" &&
+      unavailable.stdout.isEmpty && (← journal.pending).isEmpty && (← poolAuthority.pool.held).isEmpty)
+      "the policy retry reset the sweep deadline, skipped the alternate exchange, or changed a grant"
+
+  snapshots.set #[]
+  withPlannerSocket true fun listener port => do
+    configure port 2500 #[veto]
+    let peer ← IO.asTask (prio := .dedicated) do
+      servePlanner listener (inspect buildKey #["b", "fallback"] #[
+        ⟨Planning.requestId buildKey, "b", longWorker⟩])
+      servePlanner listener (inspect buildKey #["fallback"] #[
+        ⟨Planning.requestId buildKey, "fallback", "worker-b"⟩])
+      servePlanner listener (inspect evalKey #["a", "a-fallback"] #[⟨Planning.requestId evalKey, "a", longWorker⟩])
+    let child ← IO.Process.spawn {
+      cmd := scheduler, args := #["reconcile", config.toString],
+      stdin := .null, stdout := .piped, stderr := .piped }
+    try
+      IO.ofExcept (← IO.wait peer)
+      for _ in [:60] do
+        if (← poolAuthority.pool.dispatch evalKey).isSome then break
+        IO.sleep 25
+      let some evaluated ← poolAuthority.pool.dispatch evalKey
+        | throw (IO.userError "wrap to the first window never granted its offered evaluation")
+      let some realized ← poolAuthority.pool.dispatch buildKey
+        | throw (IO.userError "the later window never granted its realization")
+      let .unprepared ← journal.lookup veto.key veto.operation
+        | throw (IO.userError "the exact veto reached preparation")
+      expect (evaluated.operation == 71 && evaluated.claimant == 22 &&
+        realized.operation == 73 && realized.claimant == 24 && (← poolAuthority.pool.held).size == 2 &&
+        (← poolAuthority.pool.dispatch oversizedKey).isNone)
+        "windowed planning changed an exact grant, exceeded capacity, or admitted oversized work"
+    finally
+      if (← child.tryWait).isNone then child.kill
+      discard <| child.wait
+    let diagnostics ← child.stderr.readToEnd
+    expect (diagnostics.contains s!"generation {Planning.requestId oversizedKey} exceeds its 262144-byte")
+      "the individually oversized generation was skipped without a diagnostic"
+
+  let some evaluated ← poolAuthority.pool.dispatch evalKey
+    | throw (IO.userError "missing evaluation assignment before larger-envelope test")
+  let .committed ← poolAuthority.pool.resolve evalKey evaluated.claimant evaluated.assignment .succeeded
+    | throw (IO.userError "could not settle evaluation before larger-envelope test")
+  expect (← poolAuthority.pool.release evalKey evaluated.assignment) "could not free one fixture slot"
+  let wide ← IO.ofExcept (Limits.checked 400000 400000)
+  let narrowReply ← IO.ofExcept (Limits.checked wide.requestBytes Limits.default.replyBytes)
+  let runWithCaps (server client : Limits) : IO IO.Process.Output :=
+    withPlannerSocket true fun listener port => do
+      configure port 4000 #[veto] client (some wide.requestBytes)
+      let endpoint := Hydra.Scheduler.Grpc.register Grpc.Server.empty server
+      let handler := Hydra.Transport.Grpc.limitUnaryRequest server.requestWireBytes endpoint.handlerFor
+      let peer ← IO.asTask (prio := .dedicated) (servePlannerHandler listener handler)
+      let result ← launch scheduler config
+      IO.ofExcept (← IO.wait peer)
+      return result
+  for (server, client, diagnostic) in #[
+    (Limits.default, wide, "scheduler request is too large"),
+    (narrowReply, wide, "scheduler reply is too large"),
+    (wide, narrowReply, "decompressed message too large")] do
+    let result ← runWithCaps server client
+    expect (result.exitCode != 0 && result.stderr.contains diagnostic &&
+      (← poolAuthority.pool.dispatch oversizedKey).isNone && (← poolAuthority.pool.held).size == 1)
+      s!"unequal planner limits ({diagnostic}) hid a failed observation or granted work: {result.stderr}"
+  let result ← runWithCaps wide wide
+  let some admitted ← poolAuthority.pool.dispatch oversizedKey
+    | throw (IO.userError s!"larger matching limits did not grant the former oversized request: {result.stderr}")
+  expect (result.exitCode == 0 && admitted.operation == 70 && admitted.claimant == 21 &&
+    (← poolAuthority.pool.held).size == 2)
+    "larger matching limits changed the exact selected grant or exceeded the live quota"
+
+def main (args : List String) : IO Unit := do
+  let [scheduler, sqlite, directory] := args
+    | throw (IO.userError "expected the pinned scheduler and SQLite executables and an isolated directory")
+  fixture scheduler sqlite directory
+  retirementFixture scheduler sqlite (directory / "retirement")
+  remoteFixture scheduler sqlite (directory / "remote")
+  windowFixture scheduler sqlite (directory / "remote-window")
+  namedCapacityFixture scheduler sqlite (directory / "named-capacity")

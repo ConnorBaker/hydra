@@ -4,6 +4,7 @@ public import Hydra.Agent
 public import Hydra.Controller
 public import Hydra.Controller.JobsetDispatch
 public import Hydra.Jobset.Service
+public import Hydra.Scheduler.RemotePlanner
 import Std.Sync.Mutex
 
 /-!
@@ -17,7 +18,7 @@ namespace Hydra.Web.Jobsets
 open Lean
 open Hydra.Evaluator
 open Hydra.Jobset
-open Hydra.Controller.JobsetDispatch (Pool Worker)
+open Hydra.Controller.JobsetDispatch (Failure Planner Pool Worker)
 
 /-- The explicit evaluator, realization tools, and shared store used by this service. -/
 public structure Tools where
@@ -59,6 +60,8 @@ public structure Config where
   tools : Tools
   jobsets : Array Jobset
   workers : Option (Array Worker) := none
+  /-- Optional advisory planner for the process-local direct worker pool. -/
+  realizationPlanner : Option Scheduler.RemotePlanner := none
 
 public instance : FromJson Config where
   fromJson? json := do
@@ -66,7 +69,9 @@ public instance : FromJson Config where
     return {
       tools := ← json.getObjValAs? Tools "tools"
       jobsets := ← json.getObjValAs? (Array Jobset) "jobsets"
-      workers := ← (fields.get? "workers").mapM fromJson? }
+      workers := ← (fields.get? "workers").mapM fromJson?
+      realizationPlanner := (← (fields.get? "realizationPlanner").mapM
+        (fromJson? (α := Option Scheduler.RemotePlanner))).join }
 
 /-- The run identity, configured source, and actual evaluator arguments. -/
 public abbrev Invocation := Evaluation.InputObservation Nat String (Array String)
@@ -77,33 +82,81 @@ public abbrev Admission := Scheduler.Admission Nat String (Array String)
 /-- Evaluation and realization effects used by the jobset workflow. -/
 public structure Runtime where
   evaluate : Invocation → Backend (Iets.Report × String) Iets.Job Iets.Diagnostic (Except Iets.RunError Unit)
-  dispatch : Admission → IO Hydra.Store.Realization.Bundle
+  dispatch : Admission → IO (Except Failure Hydra.Store.Realization.Bundle)
   workerName : Hydra.Store.Realization.Bundle → Option String := fun _ => none
+  /-- Dispatch work cited from a particular trusted evaluator store. -/
+  dispatchFrom : Option (String → Admission → IO (Except Failure Hydra.Store.Realization.Bundle)) := none
 
 /-- A successful realization observation at its configured worker. -/
 public structure Realized where
   path : String
   worker : Option String
 
-/-- Check that the runtime observed this admission's derivation, selected output,
-and any output path already established by the accepted evaluator report. -/
+/-- The accepted realization for the exact admitted derivation and named
+output, preserving the worker scope needed for publication. -/
+public structure ObservedRealization (admission : Admission) where
+  /-- The checked bundle and its worker store. -/
+  bundle : Hydra.Store.Realization.Bundle
+  /-- The selected path and optional worker name. -/
+  result : Realized
+  /-- The worker named the admitted derivation. -/
+  derivation : bundle.derivationPath = admission.job.drvPath
+  /-- The bundle named the selected output at this path. -/
+  selected : bundle.output? admission.selection.output = some result.path
+  /-- The accepted evaluator's output path agrees whenever known. -/
+  reported : ((admission.job.outputs.find? (·.1 == admission.selection.output)).bind Prod.snd).all
+    (· == result.path) = true
+
+private def Runtime.checkRealization (runtime : Runtime) (admission : Admission)
+    (bundle : Hydra.Store.Realization.Bundle) : Except Failure (ObservedRealization admission) := do
+  if derivation : bundle.derivationPath = admission.job.drvPath then
+    let output := admission.selection.output
+    match selected : bundle.output? output with
+    | none => throw (.unconfirmed "the selected output was absent from its realization observation")
+    | some path =>
+      let expected := (admission.job.outputs.find? (·.1 == output)).bind Prod.snd
+      if reported : expected.all (· == path) = true then
+        return ⟨bundle, ⟨path, runtime.workerName bundle⟩, derivation, selected, reported⟩
+      else throw (.unconfirmed "the realized output path differs from the accepted report")
+  else throw (.unconfirmed "the realization observation belongs to a different derivation")
+
+/-- Observe the admitted bundle, including the worker store and its exact
+derivation and selected output bindings. -/
+public def Runtime.observeBundleFrom (runtime : Runtime) (store : Option String) (admission : Admission) :
+    BaseIO (Except Failure (ObservedRealization admission)) := do
+  let dispatch ← match store, runtime.dispatchFrom with
+    | none, _ => pure runtime.dispatch
+    | some origin, some dispatch => pure (dispatch origin)
+    | some _, none => return .error (.unconfirmed "this runtime cannot stage work from the cited evaluator store")
+  let observed ← (dispatch admission).toBaseIO
+  return match observed with
+    | .error cause => .error (.unconfirmed cause.toString)
+    | .ok outcome => outcome >>= runtime.checkRealization admission
+
+/-- Observe the admitted bundle from the default evaluation store. -/
+public def Runtime.observeBundle (runtime : Runtime) (admission : Admission) :
+    BaseIO (Except Failure (ObservedRealization admission)) :=
+  runtime.observeBundleFrom none admission
+
+/-- Observe realization, maintaining the distinction between a reported
+failure and an unavailable or mismatched observation. -/
+public def Runtime.observeRealization (runtime : Runtime) (admission : Admission) :
+    BaseIO (Except Failure Realized) :=
+  Except.map ObservedRealization.result <$> runtime.observeBundle admission
+
+/-- Check the selected output for a process-local caller. -/
 public def Runtime.realize (runtime : Runtime) (admission : Admission) : IO Realized := do
-  let bundle ← runtime.dispatch admission
-  unless bundle.derivationPath == admission.job.drvPath do
-    throw (IO.userError "the realization observation belongs to a different derivation")
-  let output := admission.selection.output
-  let some path := bundle.output? output
-    | throw (IO.userError "the selected output was absent from its realization observation")
-  if let some (_, some expected) := admission.job.outputs.find? (·.1 == output) then
-    unless path == expected do
-      throw (IO.userError "the realized output path differs from the accepted report")
-  return ⟨path, runtime.workerName bundle⟩
+  match ← runtime.observeRealization admission with
+  | .ok result => return result
+  | .error failure => throw (IO.userError failure.message)
 
 /-- Invoke Iets and realize through the configured Nix store. -/
-public def Tools.runtime (tools : Tools) : Runtime where
-  evaluate input := Iets.backend tools.iets input.provenance
-  dispatch admission := Agent.realize tools.nix ⟨tools.nixStore, tools.store⟩ tools.storeDir
+public def Tools.runtime (tools : Tools) (processes : Option Iets.Processes := none) : Runtime where
+  evaluate input := Iets.backend tools.iets input.provenance processes
+  dispatch admission := Except.ok <$> Agent.realize tools.nix ⟨tools.nixStore, tools.store⟩ tools.storeDir
     admission.job admission.selection.output
+  dispatchFrom := some fun origin admission => Except.ok <$> Agent.realizeFrom tools.nix
+    ⟨tools.nixStore, origin⟩ ⟨tools.nixStore, tools.store⟩ tools.storeDir admission.job admission.selection.output
 
 private structure Entry where
   jobset : Jobset
@@ -149,16 +202,23 @@ public def validateJobsets (jobsets : Array Jobset) : IO Unit := do
 
 /-- Configure Iets and the Nix realization effect. A configured pool is shared
 by all jobsets. Its worker stores receive derivations from the evaluation store. -/
-public def Config.runtime (config : Config) : IO Runtime := do
+public def Config.runtime (config : Config) (processes : Option Iets.Processes := none)
+    (planner : Option Planner := none) : IO Runtime := do
   let tools := config.tools
   unless (System.FilePath.mk tools.iets).isAbsolute && tools.nix.isAbsolute &&
       tools.nixStore.isAbsolute && tools.storeDir.isAbsolute && !tools.store.trimAscii.isEmpty do
     throw (IO.userError "provide absolute tool and store directory paths and a nonempty store selector")
-  let runtime := tools.runtime
-  let some workers := config.workers | return runtime
-  let pool ← Pool.open workers
+  let runtime := tools.runtime processes
+  let some workers := config.workers | do
+    if config.realizationPlanner.isSome || planner.isSome then
+      throw (IO.userError "realizationPlanner requires a configured direct worker inventory")
+    return runtime
+  if config.realizationPlanner.isSome && planner.isNone then
+    throw (IO.userError "the gateway must supply its configured planner transport")
+  let pool ← planner.elim (Pool.open workers) (Pool.openWith workers)
   return { runtime with
     dispatch := pool.dispatch tools.nix ⟨tools.nixStore, tools.store⟩ tools.storeDir
+    dispatchFrom := some fun origin => pool.dispatch tools.nix ⟨tools.nixStore, origin⟩ tools.storeDir
     workerName := fun bundle => (workers.find? (·.store == bundle.client.store)).map (·.name) }
 
 private def LocalService.list (service : LocalService) : IO (Array Summary) := service.state.atomically do
@@ -179,6 +239,7 @@ private def LocalService.updateRun (service : LocalService) (index id : Nat) (up
 
 private def evaluationStatus : Except IO.Error (Except Iets.RunError Unit) → EvaluationStatus
   | .ok (.ok ()) => ⟨.succeeded, none⟩
+  | .ok (.error (.prelaunchRejected cause)) => ⟨.failed, some s!"Iets preparation refused: {cause}"⟩
   | .error cause | .ok (.error (.processFailed cause)) | .ok (.error (.callbackFailed cause)) =>
     ⟨.failed, some cause.toString⟩
   | .ok (.error (.commandFailed code diagnostic)) => ⟨.failed, some s!"Iets exited with code {code}: {diagnostic}"⟩
@@ -262,5 +323,11 @@ public def openWith (jobsets : Array Jobset) (runtime : Runtime) : IO Service :=
 /-- Check the static operator configuration and use the configured Iets and Nix tools. -/
 public def openService (config : Config) : IO Service := do
   openWith config.jobsets (← config.runtime)
+
+/-- Open the local gateway for one service lifetime and close its Iets launches on exit. -/
+public def withLocalService (config : Config) (use : Service → IO α)
+    (planner : Option Planner := none) : IO α :=
+  Iets.withProcesses fun processes => do
+    use (← openWith config.jobsets (← config.runtime (some processes) planner))
 
 end Hydra.Web.Jobsets

@@ -57,6 +57,19 @@ private def recover (sqlite database : System.FilePath) : IO Unit := do
     | throw (IO.userError "inventory did not recover the two accepted occurrences")
   require (found.data == trigger.data && first.attempt == original.attempt && second.attempt == fresh.attempt)
     "inventory changed the original trigger bytes or allocated identities"
+  let #[(firstToken, firstPage)] ← registry.page scope 0 1
+    | throw (IO.userError "expected one retained run at the first page")
+  require (firstToken.data == trigger.data && firstPage.attempt == original.attempt)
+    "the first page changed the original receipt"
+  let .accepted later ← registry.ensure scope "later trigger".toUTF8 request binding
+    | throw (IO.userError "could not append a run between inventory pages")
+  let #[(_, secondPage), (_, thirdPage)] ← registry.page scope firstPage.attempt.invocation 2
+    | throw (IO.userError "expected two later runs in scope")
+  require (secondPage.attempt == fresh.attempt && thirdPage.attempt == later.attempt)
+    "the exclusive cursor repeated an entry, missed a later run, or crossed scopes"
+  require (← (registry.page scope later.attempt.invocation 1).map Array.isEmpty)
+    "expected an empty tail page"
+  require (← (registry.page scope 0 0).map Array.isEmpty) "zero limit returned a run"
   let .page page ← (IetsJournal.reader journal.reader).readPage original.attempt 0 8
     | throw (IO.userError "fresh controller could not read the original attempt")
   let #[{ ordinal := 0, report := (report, raw) }] := page.reports

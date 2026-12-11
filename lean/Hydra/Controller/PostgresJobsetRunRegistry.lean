@@ -1,5 +1,6 @@
 module
 
+public import Hydra.Completion.Postgres
 public import Hydra.Controller.JobsetRunRegistry
 import Hydra.Controller.JobsetRunRegistrySql
 import Hydra.Controller.RegistrationSql
@@ -16,6 +17,7 @@ namespace Hydra.Controller.PostgresJobsetRunRegistry
 
 open JobsetRunRegistry JobsetRunRegistrySql
 open RegistrationSql (encodeHex)
+open Hydra.Completion.Postgres (Transaction)
 
 private def schema : String := r#"
 SELECT pg_advisory_xact_lock(hashtext('hydra_jobset_run_registry.schema'));
@@ -89,43 +91,56 @@ private def runColumns := "concat(invocation, ':', encode(submission, 'hex'), ':
 
 private def entryColumns := "encode(trigger_id, 'hex') || ':' || " ++ runColumns
 
-private def ensure (executable : System.FilePath) (scope trigger submission binding : ByteArray) :
+private def ensure (execute : Transaction) (scope trigger submission binding : ByteArray) :
     IO (Registration ByteArray ByteArray) := do
   let sql := s!"SELECT hydra_jobset_run_registry.register_run(
     {blob scope}, {blob trigger}, {blob submission}, {blob binding});"
-  parseRegistration (← transaction executable sql)
+  parseRegistration (← execute sql false)
 
-private def lookup (executable : System.FilePath) (scope trigger : ByteArray) :
+private def lookup (execute : Transaction) (scope trigger : ByteArray) :
     IO (Option (Run ByteArray ByteArray)) := do
   let sql := s!"SELECT {runColumns} FROM hydra_jobset_run_registry.runs
     WHERE {equalBytes "scope" scope} AND {equalBytes "trigger_id" trigger};"
-  parseLookup (← transaction executable sql (readOnly := true))
+  parseLookup (← execute sql true)
 
-private def latest (executable : System.FilePath) (scope : ByteArray) :
+private def latest (execute : Transaction) (scope : ByteArray) :
     IO (Option (ByteArray × Run ByteArray ByteArray)) := do
   let sql := s!"SELECT {entryColumns} FROM hydra_jobset_run_registry.runs
     WHERE {equalBytes "scope" scope} ORDER BY invocation DESC LIMIT 1;"
-  parseLatest (← transaction executable sql (readOnly := true))
+  parseLatest (← execute sql true)
 
-private def inventory (executable : System.FilePath) (scope : ByteArray) :
+private def inventory (execute : Transaction) (scope : ByteArray) :
     IO (Array (ByteArray × Run ByteArray ByteArray)) := do
   let sql := s!"SELECT {entryColumns} FROM hydra_jobset_run_registry.runs
     WHERE {equalBytes "scope" scope} ORDER BY invocation;"
-  parseInventory (← transaction executable sql (readOnly := true))
+  parseInventory (← execute sql true)
 
-/-- Open the registry on the PostgreSQL writer selected by libpq. Registration
+private def page (execute : Transaction) (scope : ByteArray) (after : UInt64) (limit : Nat) :
+    IO (Array (ByteArray × Run ByteArray ByteArray)) := do
+  if limit == 0 || after ≥ 9223372036854775807 then return #[]
+  let sql := s!"SELECT {entryColumns} FROM hydra_jobset_run_registry.runs
+    WHERE {equalBytes "scope" scope} AND invocation > {after}
+    ORDER BY invocation LIMIT {min limit maxPageSize};"
+  parseInventory (← execute sql true)
+
+/-- Open the registry through the configured PostgreSQL transaction port. Registration
 returns the receipt after the transaction succeeds. Deployment supplies one
 invocation namespace shared with the evaluator journal, appropriately fenced
 writers, and the promised write durability and read visibility. The registry
 role must be able to initialize and use its schema. -/
-public def openRegistry (executable : System.FilePath) : IO (Registry ByteArray ByteArray ByteArray ByteArray) := do
-  unless (← transaction executable schema).isEmpty do
+public def openWith (execute : Transaction) : IO (Registry ByteArray ByteArray ByteArray ByteArray) := do
+  unless (← execute schema false).isEmpty do
     throw (IO.userError "invalid schema reply from PostgreSQL jobset run registry")
   return {
-    ensure := ensure executable
-    lookup := lookup executable
-    latest := latest executable
-    inventory := inventory executable
+    ensure := ensure execute
+    lookup := lookup execute
+    latest := latest execute
+    inventory := inventory execute
+    page := page execute
   }
+
+/-- Use the PostgreSQL writer selected by libpq's ambient configuration. -/
+public def openRegistry (executable : System.FilePath) : IO (Registry ByteArray ByteArray ByteArray ByteArray) :=
+  openWith (fun sql readOnly => transaction executable sql readOnly)
 
 end Hydra.Controller.PostgresJobsetRunRegistry

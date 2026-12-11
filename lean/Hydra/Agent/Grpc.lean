@@ -1,5 +1,8 @@
 import Hydra.Agent.ExecutionAuthority
+import Hydra.Agent.LaunchDescriptor
+import Hydra.Agent.NativeResult
 import Hydra.Agent.Grpc.Wire
+import Hydra.Agent.ReservationScope
 import Hydra.Protocol.WorkerControl
 
 /-! The live worker control plane uses native unary gRPC. The worker resolves a
@@ -12,8 +15,8 @@ open Hydra.Agent.ExecutionAuthority Hydra.Completion Hydra.WorkerExecution
 open Proto.Wire (WireType)
 open hydra_worker_v1 (HeldDispatch ControlRequest ControlReply)
 
-/-- The exact held dispatch for the configured ledger, with the profile key
-as its immutable descriptor. -/
+/-- The exact held dispatch for the configured ledger, including the
+immutable launch descriptor. -/
 abbrev DispatchHandle := Handle UInt64 UInt64 String
 
 abbrev Evidence := Hydra.Protocol.WorkerControl.Evidence
@@ -59,7 +62,7 @@ private def maxMessageBytes := 16384
 
 /-- Profile keys are opaque, bounded text selected by the grant. -/
 def validProfile (value : String) : Bool :=
-  !value.trimAscii.isEmpty && value.utf8ByteSize ≤ 256
+  LaunchDescriptor.validProfile value
 
 private def checkShape (bytes : ByteArray) (required : Nat) (types : Array WireType) :
     Except String Unit := do
@@ -97,7 +100,7 @@ private def encodeHandle (handle : DispatchHandle) : ByteArray :=
 private def decodeHandle (bytes : ByteArray) : Except String DispatchHandle := do
   checkShape bytes 6 (Array.replicate 6 .lengthDelimited)
   let wire ← HeldDispatch.decode bytes
-  unless validProfile wire.profile do throw "invalid worker profile"
+  discard <| LaunchDescriptor.decode wire.profile
   return ⟨⟨← uint64 wire.request, ← uint64 wire.generation⟩,
     ⟨← uint64 wire.operation, ← uint64 wire.claimant, ← canonicalNat wire.assignment, wire.profile⟩⟩
 
@@ -124,13 +127,15 @@ private def Command.data : Command → ByteArray
   | .complete observed => encodeEvidence observed
   | _ => ByteArray.empty
 
-private def encodeRequest (request : Request) : ByteArray :=
-  ControlRequest.encode ⟨encodeHandle request.handle, request.command.code, request.command.data⟩
+private def encodeRequest (request : Request) (scope : String) : ByteArray :=
+  ControlRequest.encode ⟨encodeHandle request.handle, request.command.code, request.command.data, scope⟩
 
-private def decodeRequest (bytes : ByteArray) : Except String Request := do
-  checkShape bytes 2 #[.lengthDelimited, .varint, .lengthDelimited]
+private def decodeRequest (bytes : ByteArray) : Except String (Request × String) := do
+  checkShape bytes 2 #[.lengthDelimited, .varint, .lengthDelimited, .lengthDelimited]
   let wire ← ControlRequest.decode bytes
   let handle ← decodeHandle wire.dispatch
+  unless wire.reservation_scope.isEmpty || ReservationScope.valid wire.reservation_scope do
+    throw "invalid worker reservation scope"
   unless wire.operation == 6 || wire.evidence.isEmpty do throw "evidence is only supplied to completion"
   let command ← match wire.operation with
     | 1 => pure .bind
@@ -141,7 +146,7 @@ private def decodeRequest (bytes : ByteArray) : Except String Request := do
     | 6 => Hydra.Protocol.WorkerControl.Command.complete <$> decodeEvidence wire.evidence
     | 7 => pure .settle
     | _ => throw "unknown worker command"
-  return ⟨handle, command⟩
+  return (⟨handle, command⟩, wire.reservation_scope)
 
 private def statusReplies : Command → Array (UInt32 × Reply)
   | .bind => #[(1, .binding .bound), (2, .binding .unavailable), (3, .binding .conflict)]
@@ -174,8 +179,11 @@ private def readPhase : UInt32 → Except String Phase
   | 6 => pure .settled
   | _ => throw "unknown worker phase"
 
-private def encodeReply (request : Request) (reply : Reply) : Except String ByteArray := do
-  let wire : ControlReply := { dispatch := encodeHandle request.handle, operation := request.command.code }
+private def encodeReply (request : Request) (reply : Reply) (scope : String) : Except String ByteArray := do
+  let wire : ControlReply := {
+    dispatch := encodeHandle request.handle
+    operation := request.command.code
+    reservation_scope := scope }
   if let some (code, _) := (statusReplies request.command).find? (fun entry => decide (entry.2 = reply)) then
     return ControlReply.encode { wire with result := code }
   match request.command, reply with
@@ -190,12 +198,14 @@ private def encodeReply (request : Request) (reply : Reply) : Except String Byte
     return ControlReply.encode { wire with result := 6, phase := phaseCode phase }
   | _, _ => throw "worker response does not match the request"
 
-private def decodeReply (request : Request) (bytes : ByteArray) : Except String Reply := do
-  checkShape bytes 3 #[.lengthDelimited, .varint, .varint, .varint, .varint, .lengthDelimited]
+private def decodeReply (request : Request) (bytes : ByteArray) (scope : String) : Except String Reply := do
+  checkShape bytes 3 #[.lengthDelimited, .varint, .varint, .varint, .varint, .lengthDelimited,
+    .lengthDelimited]
   let wire ← ControlReply.decode bytes
   let handle ← decodeHandle wire.dispatch
   unless handle = request.handle ∧ wire.operation = request.command.code do
     throw "worker reply differs from the exact submitted command"
+  unless wire.reservation_scope == scope do throw "worker reply differs from the submitted reservation scope"
   if wire.result == 6 then
     let phase ← readPhase wire.phase
     match request.command with
@@ -218,14 +228,18 @@ private def decodeReply (request : Request) (bytes : ByteArray) : Except String 
       | throw "invalid worker response code for this command"
     return response
 
-private abbrev NixWorker :=
-  Worker UInt64 UInt64 String Store.Realization.Bundle
+private abbrev NixWorker (Decision : Type := Outcome) :=
+  Worker UInt64 UInt64 String Store.Realization.Bundle Decision
 
-private def evidenceOf (bundle : Store.Realization.Bundle) : Option Evidence := do
-  let #[(name, path)] := bundle.outputs | none
-  return ⟨bundle.derivationPath, name, path⟩
+private def completionReply (result : CompletionResult Decision) : IO CompletionReply :=
+  match result with
+  | .unknown => pure .unknown
+  | .noReply => pure .noReply
+  | .abstained => pure .abstained
+  | .proposed _ receipt => .decided <$> IO.ofExcept receipt
 
-private def interpret (worker : NixWorker) (request : Request) : IO Reply := do
+private def interpret (worker : NixWorker Decision)
+    (complete : DispatchHandle → Evidence → IO CompletionReply) (request : Request) : IO Reply := do
   let handle := request.handle
   match request.command with
   | .bind => .binding <$> worker.bind handle
@@ -236,54 +250,99 @@ private def interpret (worker : NixWorker) (request : Request) : IO Reply := do
       | none => pure none
       | some (.error _) => pure (some (.error ()))
       | some (.ok bundle) =>
-        let some evidence := evidenceOf bundle
+        let some evidence := NativeResult.evidenceOf bundle
           | throw (IO.userError "worker realization did not supply exactly one named output")
         pure (some (.ok evidence))
     return .observation (some ⟨observed.phase, localReply⟩)
   | .revoke => .phase <$> worker.revoke handle
   | .confirmQuiescence => .phase <$> worker.confirmQuiescence handle
-  | .complete evidence =>
-    match ← worker.complete handle (fun result => pure <|
-        if result.toOption.bind evidenceOf = some evidence then some .succeeded else none) with
-    | .unknown => return .completion .unknown
-    | .noReply => return .completion .noReply
-    | .abstained => return .completion .abstained
-    | .proposed .succeeded receipt => return .completion (.decided (← IO.ofExcept receipt))
-    | .proposed _ _ => throw (IO.userError "worker completion proposed an unexpected outcome")
+  | .complete evidence => .completion <$> complete handle evidence
   | .settle => .settlement <$> worker.settle handle
 
-/-- Register the known-dispatch control service. A quiescence command calls
-the worker's verifier and carries no attestation from the network caller. -/
-def register (server : _root_.Grpc.Server) (worker : NixWorker)
-    (profileAllowed : String → Bool) : _root_.Grpc.Server :=
+/-- Observe a scoped route from the worker's own reservation authority. -/
+structure RouteAuthority where
+  /-- Read the retained scope, or the ledger's legacy unscoped mode. -/
+  read : IO (Option String)
+  /-- The exact dispatch claimant allowed to use this scoped route. -/
+  claimant : UInt64
+
+private def registerCommands (server : _root_.Grpc.Server) (worker : NixWorker Decision)
+    (complete : DispatchHandle → Evidence → IO CompletionReply)
+    (launchAllowed : String → Bool) (authority : Option RouteAuthority) : _root_.Grpc.Server :=
   _root_.Grpc.Server.register server serviceName methodName fun bytes => do
-    let .ok request := decodeRequest bytes
+    let .ok (request, scope) := decodeRequest bytes
       | return (ByteArray.empty, .invalidArgument "invalid worker control request")
-    unless profileAllowed request.handle.dispatch.descriptor do
-      return (ByteArray.empty, { code := .notFound, message := "unknown worker profile" })
-    match ← (interpret worker request).toBaseIO with
+    let .ok retained ← (authority.elim (pure none) (·.read)).toBaseIO
+      | return (ByteArray.empty, .unavailable "worker reservation scope could not be read")
+    unless ReservationScope.permits retained (authority.elim 0 (·.claimant))
+        request.handle.dispatch.claimant scope do
+      return (ByteArray.empty,
+        { code := .failedPrecondition, message := "worker reservation scope or claimant did not match" })
+    unless launchAllowed request.handle.dispatch.descriptor do
+      return (ByteArray.empty, { code := .notFound, message := "worker profile or expected selection did not match" })
+    match ← (interpret worker complete request).toBaseIO with
     | .error _ => return (ByteArray.empty, .unavailable "worker command could not be confirmed")
     | .ok reply =>
-      match encodeReply request reply with
+      match encodeReply request reply scope with
       | .ok bytes => return (bytes, .ok)
       | .error _ => return (ByteArray.empty, .unavailable "worker reply could not be encoded")
+
+/-- Register the known-dispatch control service. Check the configured launch
+selection before any worker effect. A quiescence command takes its evidence
+from the worker's verifier. -/
+def register (server : _root_.Grpc.Server) (worker : NixWorker)
+    (launchAllowed : String → Bool) (authority : Option RouteAuthority := none) : _root_.Grpc.Server :=
+  registerCommands server worker (fun handle echo => do
+    completionReply (← worker.complete handle fun result => pure <|
+      if result.toOption.bind NativeResult.evidenceOf = some echo then some .succeeded else none))
+    launchAllowed authority
+
+private def completeEvidenced (worker : NixWorker (Evidenced.Decision ByteArray))
+    (read : Key → IO (Evidenced.Observation ByteArray)) (nix : System.FilePath)
+    (handle : DispatchHandle) (echo : Evidence) : IO CompletionReply := do
+  let history ← read handle.key
+  match history with
+  | .terminal (.succeeded bytes) =>
+    let some receipt := NativeResult.read handle bytes | return .unknown
+    return .decided (if receipt.result.evidence = echo then .alreadyCommitted else .conflict)
+  | .terminal .failed => return .unknown
+  | _ =>
+    completionReply (← worker.complete handle fun result => do
+      let .ok bundle := result | return none
+      let receipt ← NativeResult.capture nix handle echo bundle
+      return receipt.map fun attested => .succeeded attested.encode)
+
+/-- Register a native worker whose guarded completion stores the exact result
+and verified artifact identity atomically. Supply the terminal read from the
+same reservation authority. Exact historical completion replay uses the
+retained receipt independently of live availability. -/
+def registerEvidenced (server : _root_.Grpc.Server) (worker : NixWorker (Evidenced.Decision ByteArray))
+    (read : Key → IO (Evidenced.Observation ByteArray)) (nix : System.FilePath)
+    (launchAllowed : String → Bool) (authority : Option RouteAuthority := none) : _root_.Grpc.Server :=
+  registerCommands server worker (completeEvidenced worker read nix) launchAllowed authority
 
 private def hasSuccessfulTrailers (result : _root_.Grpc.CallResult) : Bool :=
   let name := _root_.Grpc.Metadata.ascii "grpc-status"
   let status := result.trailers.filterMap fun field => if field.name == name then some field.value else none
   status == #[_root_.Grpc.Metadata.ascii "0"]
 
-/-- Submit the exact worker command. Replies must match its dispatch and
-operation. Successful transport reports the worker's observation only. -/
-def callOn (channel : _root_.Grpc.Channel) (request : Request) : IO (Except Error Reply) := do
-  let encoded := encodeRequest request
+/-- Encode and validate one worker exchange through the supplied unary
+transport. In particular, a timeout is an unobserved outcome. -/
+def callVia (call : String → String → ByteArray → IO _root_.Grpc.CallResult)
+    (request : Request) (scope := "") : IO (Except Error Reply) := do
+  let encoded := encodeRequest request scope
   if let .error reason := decodeRequest encoded then return .error (.invalidRequest reason)
-  match ← (_root_.Grpc.Channel.unary channel serviceName methodName encoded).toBaseIO with
+  match ← (call serviceName methodName encoded).toBaseIO with
   | .error cause => return .error (.transport cause)
   | .ok result =>
     unless result.status.code == .ok do return .error (.status result.status)
     unless hasSuccessfulTrailers result do
       return .error (.invalidReply "successful worker call requires grpc-status trailers")
-    return (decodeReply request result.message).mapError .invalidReply
+    return (decodeReply request result.message scope).mapError .invalidReply
+
+/-- Submit the exact worker command on the supplied channel. Replies match
+its dispatch and operation. -/
+def callOn (channel : _root_.Grpc.Channel) (request : Request) : IO (Except Error Reply) :=
+  callVia (_root_.Grpc.Channel.unary channel) request
 
 end Hydra.Agent.Grpc

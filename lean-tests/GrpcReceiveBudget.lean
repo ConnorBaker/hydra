@@ -1,0 +1,95 @@
+import Hydra.Transport.Grpc
+
+open Std.Async Std.Net
+open Hydra.Transport.Grpc
+
+private def checkCompletedRequestBody : IO Unit := do
+  let stream : H2.Stream := { H2.Stream.create 1 65535 65535 with
+    state := .halfClosedLocal
+    handlerFinished := true
+    endStreamLocal := true
+    contentLength := some 200 }
+  let initial := (H2.ConnState.create).upsertStream stream
+  let fragment := ByteArray.mk (Array.replicate 64 32)
+  let (next, _) ← IO.ofExcept (H2.handleFrame initial (H2.Frame.data 1 fragment false))
+  let some partialStream := next.getStream 1 | throw (IO.userError "missing open receive state")
+  unless partialStream.dataBuf.isEmpty && partialStream.state == .halfClosedLocal &&
+      next.recvConnWindow == 65471 && partialStream.recvWindow == 65471 do
+    throw (IO.userError "discarded body bytes changed receive credit or stayed buffered")
+  let (finished, _) ← IO.ofExcept (H2.handleFrame next (H2.Frame.data 1 fragment true))
+  let some finalStream := finished.getStream 1 | throw (IO.userError "missing closed receive state")
+  unless finalStream.dataBuf.isEmpty && finalStream.state == .closed &&
+      finished.recvConnWindow == 65407 && finalStream.recvWindow == 65407 do
+    throw (IO.userError "the discarded body did not close the exhausted request")
+
+private def service := "hydra.transport.fixture"
+
+private def headers (method : String) : Array Hpack.HeaderField :=
+  #[Grpc.Metadata.methodPost, Grpc.Metadata.schemeHttp,
+    ⟨":authority".toUTF8, "localhost".toUTF8⟩, Grpc.Metadata.path service method,
+    Grpc.Metadata.contentTypeGrpc, Grpc.Metadata.teTrailers]
+
+private def checkWireReceive : IO Unit := do
+  let listener ← TCP.Socket.Server.mk
+  try
+    listener.bind (.v4 ⟨IPv4Addr.ofParts 127 0 0 1, 0⟩)
+    listener.listen 4
+    let .v4 endpoint ← listener.getSockName | throw (IO.userError "expected an IPv4 fixture socket")
+    let calls ← IO.mkRef (0 : Nat)
+    let server := Grpc.Server.empty
+      |>.register service "Echo" (fun bytes => do
+        calls.modify (· + 1)
+        return (bytes, .ok))
+      |>.register service "LargeReply" (fun _ =>
+        pure (ByteArray.mk (Array.replicate 4096 32), .ok))
+      |>.registerServerStream service "Stream" (fun bytes =>
+        pure (#[bytes, "second".toUTF8], .ok))
+    let peer ← IO.asTask (prio := .dedicated) do
+      for index in [:2] do
+        let socket ← listener.accept.block
+        try
+          let result ← ((H2.serveTransportAsync (H2.tcpTransportAsync socket)
+            (limitUnaryRequest 32 server.handlerFor)).block).toBaseIO
+          match result with
+          | .ok () => pure ()
+          | .error (.resourceVanished ..) =>
+            unless index == 1 do IO.ofExcept result
+          | .error cause => throw cause
+        finally
+          socket.close
+
+    let deadline := (← IO.monoMsNow) + 5000
+    withConnectionBefore endpoint deadline (maxReceivedWireBytes := some 4096) fun connection => do
+      let body ← Grpc.Message.encodeIO (ByteArray.mk (Array.replicate 64 32))
+      let stream ← H2.Client.startRequestAsync connection (headers "Echo") (body.extract 0 5) false
+      let refused ← H2.Client.awaitUnaryAsync connection stream (some 1000)
+      let status := Grpc.Client.statusFromHeaders refused.headers refused.trailers
+      unless status.code == .resourceExhausted && (← calls.get) == 0 do
+        throw (IO.userError "the length prefix did not refuse the request before peer half-close")
+      H2.sendFramesAsync connection.transport #[H2.Frame.data stream (body.extract 5 body.size) true]
+      let exact := ByteArray.mk (Array.replicate 32 32)
+      let echoed ← Grpc.Client.unaryCallAsync connection service "Echo" "localhost" exact
+      unless echoed.status.code == .ok && echoed.message == exact && (← calls.get) == 1 do
+        throw (IO.userError "the same connection did not accept an exact-limit unary request")
+
+      let request ← Grpc.Message.encodeIO "first".toUTF8
+      let response ← H2.Client.unaryAsync connection (headers "Stream") request
+      let values ← IO.ofExcept (← Grpc.Message.decodeAllIO (Bytes.Slice.ofByteArray response.data))
+      let status := Grpc.Client.statusFromHeaders response.headers response.trailers
+      unless status.code == .ok && values == #["first".toUTF8, "second".toUTF8] do
+        throw (IO.userError "the connection no longer accepted an ordinary streaming response")
+
+    let deadline := (← IO.monoMsNow) + 5000
+    let cut ← (withConnectionBefore endpoint deadline (maxReceivedWireBytes := some 1024)
+      fun connection => do
+        let request ← Grpc.Message.encodeIO ByteArray.empty
+        H2.Client.unaryAsync connection (headers "LargeReply") request).toBaseIO
+    let .error reason := cut | throw (IO.userError "the client exceeded its configured HTTP/2 receive budget")
+    unless reason.toString.contains "HTTP/2 receive budget exceeded" do throw reason
+    IO.ofExcept (← IO.wait peer)
+  finally
+    listener.close
+
+def main : IO Unit := do
+  checkCompletedRequestBody
+  checkWireReceive

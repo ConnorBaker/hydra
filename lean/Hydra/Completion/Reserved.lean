@@ -11,7 +11,7 @@ settlement of physical attempts. Each fresh grant has one implicit allocation
 identity given by its generation and operation. The allocation remains held
 through takeover or a completion decision until that exact attempt settles. -/
 public structure ReservedStore (OperationId : Type := UInt64) (Claimant : Type := UInt64)
-    (Descriptor : Type := String) where
+    (Descriptor : Type := String) (Decision : Type := Outcome) (Read : Type := Observation) where
   /-- Establish a logical generation, without acquiring capacity. -/
   reserve : Key → IO Unit
   /-- Replay historical decisions before consulting the quota. A capacity
@@ -34,9 +34,9 @@ public structure ReservedStore (OperationId : Type := UInt64) (Claimant : Type :
   expected stamp when proposing a successor. The grant checks it again. -/
   authority : Key → IO Authorized.Entry
   /-- Propose or replay a terminal decision through the current authority. -/
-  resolve : Key → Claimant → Authorized.Assignment → Outcome → IO Authorized.ResolveResult
+  resolve : Key → Claimant → Authorized.Assignment → Decision → IO Authorized.ResolveResult
   /-- Read committed completion publicly. -/
-  read : Key → IO Observation
+  read : Key → IO Read
   /-- Settle one physical attempt. Return whether a held slot was released.
   An exact repeat leaves the pool unchanged. -/
   release : Key → Authorized.Assignment → IO Bool
@@ -46,8 +46,8 @@ public structure ReservedStore (OperationId : Type := UInt64) (Claimant : Type :
 
 /-- Run the held-filtered dispatch and guarded resolution through the common
 execution interface. Physical settlement remains a separate operation. -/
-public def ReservedStore.execution (store : ReservedStore OperationId Claimant Descriptor) :
-    Execution OperationId Claimant Descriptor :=
+public def ReservedStore.execution (store : ReservedStore OperationId Claimant Descriptor Decision Read) :
+    Execution OperationId Claimant Descriptor Decision :=
   ⟨store.dispatch, store.resolve⟩
 
 end Hydra.Completion

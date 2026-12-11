@@ -81,6 +81,14 @@ private def inventory (executable database : System.FilePath) (scope : ByteArray
     FROM hydra_jobset_runs WHERE scope = {blob scope} ORDER BY invocation;"
   parseInventory (← query executable database sql)
 
+private def page (executable database : System.FilePath) (scope : ByteArray) (after : UInt64)
+    (limit : Nat) : IO (Array (ByteArray × Run ByteArray ByteArray)) := do
+  if limit == 0 || after ≥ 9223372036854775807 then return #[]
+  let sql := s!"SELECT {entryColumns} FROM hydra_jobset_runs
+    WHERE scope = {blob scope} AND invocation > {after}
+    ORDER BY invocation LIMIT {min limit maxPageSize};"
+  parseInventory (← query executable database sql)
+
 /-- Open a registry retained on a local filesystem with SQLite rollback
 journaling and EXTRA synchronization. One database allocates a distinct
 invocation namespace across its scopes. Other registrations that use the
@@ -97,6 +105,7 @@ public def openRegistry (executable database : System.FilePath) :
     lookup := lookup executable database
     latest := latest executable database
     inventory := inventory executable database
+    page := page executable database
   }
 
 end Hydra.Controller.SQLiteJobsetRunRegistry

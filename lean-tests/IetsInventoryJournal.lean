@@ -1,0 +1,199 @@
+import Hydra.Evaluator.IetsInventoryJournal
+import Hydra.Evaluator.SQLiteJournal
+
+open Hydra.Evaluator
+open Hydra.Evaluator.IetsInventoryJournal
+open ShardPlanner (Geometry geometry)
+
+private def check (condition : Bool) (message : String) : IO Unit := do
+  unless condition do throw (IO.userError message)
+
+private def positive (name : String) : String :=
+  "{\"attrPath\":" ++ name ++ ",\"drvPath\":\"observed.drv\",\"outputs\":{\"out\":null}}\n"
+
+private def rootFrame := r#"{"attrPath":[],"attrs":["broken","good","nested"],"chunk":0,"chunkDepth":2,"chunks":1,"kind":"branchInventory","version":1}"# ++ "\n"
+private def nestedFrame := r#"{"attrPath":["nested"],"attrs":["a","b","inaccessible","literal.dot"],"chunk":0,"chunkDepth":2,"chunks":1,"kind":"branchInventory","version":1}"# ++ "\n"
+private def namedError (name : String) : String :=
+  "{\"attrPath\":" ++ name ++ ",\"error\":\"unexamined subtree\",\"fatal\":false}\n"
+
+private def sample : Array ByteArray := #[rootFrame, namedError "[\"broken\"]", positive "[\"good\"]", nestedFrame,
+  positive "[\"nested\",\"a\"]", positive "[\"nested\",\"b\"]", namedError "[\"nested\",\"inaccessible\"]"] |>.map String.toUTF8
+
+private def observe (path : System.FilePath) : IO (Array ByteArray) :=
+  IO.FS.withFile path .read fun handle => do
+    let mut rows := #[]
+    repeat
+      let line ← handle.getLine
+      if line.isEmpty then break
+      rows := rows.push line.toUTF8
+    return rows
+
+private def invocation (partition : Geometry) (chunk : Fin partition.count) (number : UInt64) : Invocation partition :=
+  ⟨⟨s!"pinned collector {partition.count}/{chunk.val}", ⟨99, number⟩, s!"exact immutable launch {number}".toUTF8⟩, chunk⟩
+
+private def route {partition : Geometry} (request : Invocation partition) (reader : Journal.Reader ByteArray ByteArray ByteArray) :
+    Resolve := fun requested => pure (if requested == request.producer then some reader else none)
+
+private def record {partition : Geometry} (store : Journal.Store ByteArray ByteArray ByteArray)
+    (request : Invocation partition) (source : Array ByteArray) (outcome : Except Iets.RunError Unit := .ok ()) : IO Unit := do
+  let .ok (.sealed count _) ← capture store request (fun push => do
+    for row in source do push row
+    return outcome)
+    | throw (IO.userError "could not seal the exact mixed stream")
+  check (count == source.size) "capture counted something other than the physical rows"
+  let .ok .existing ← capture store request (fun _ => throw (IO.userError "historical replay restarted the producer"))
+    | throw (IO.userError "could not reconcile the exact prior capture")
+
+private def read {partition : Geometry} (store : Journal.Store ByteArray ByteArray ByteArray)
+    (request : Invocation partition) (source : Array ByteArray) : IO (Sealed partition) := do
+  let observed ← replay request (route request store.reader) 1 source.size
+  let sealed ← IO.ofExcept (observed.mapError reprStr)
+  check (sealed.terminal.reportCount == source.size && sealed.rows.size == source.size)
+    "replay omitted a committed ordinal"
+  for i in [:source.size] do
+    let some row := sealed.rows[i]? | throw (IO.userError "missing physical row")
+    check (row.ordinal == i && row.producer == request.producer && some row.raw == source[i]?)
+      "replay changed the original bytes, producer, or ordinal"
+  return sealed
+
+private def checkProjection {partition : Geometry} (sealed : Sealed partition) : IO Unit := do
+  let projected ← IO.ofExcept (sealed.project.mapError reprStr)
+  let query := ["nested", "missing", "job"]
+  if partition.owner query == sealed.invocation.chunk then
+    let some omitted := projected.omission query | throw (IO.userError "missing in-slice child remained unaccounted")
+    check (omitted.row.producer == sealed.invocation.producer && omitted.frame.request.path == ["nested"])
+      "the missing name lost its exact branch citation"
+  else
+    check ((projected.omission query).isNone) "the other partition supplied negative evidence"
+  check ((projected.omission ["nested", "a"]).isNone) "a positive owned by one slice became absent in another"
+  check ((projected.omission ["broken", "unexamined"]).isNone) "a root diagnostic certified a missing descendant"
+  check ((projected.omission ["nested", "inaccessible", "unexamined"]).isNone)
+    "an ancestor diagnostic certified a missing descendant"
+  check ((projected.omission ["nested", "literal.dot", "uninspected"]).isNone)
+    "an unenumerated child acquired structural coverage"
+  if partition.owner ["good"] == sealed.invocation.chunk then
+    let some row := projected.reportAt ["good"] | throw (IO.userError "the original positive was hidden")
+    let .report report := row.event | throw (IO.userError "a branch was interpreted as a positive")
+    check report.result.isOk "the retained positive changed kind"
+
+private def writeManaged {partition : Geometry} (store : Journal.Store ByteArray ByteArray ByteArray)
+    (request : Invocation partition) (row : ByteArray) (attempt : Journal.Attempt) (source : ByteArray) : IO Unit := do
+  let unit := "hydra-iets-0123456789abcdef0123456789abcdef.service"
+  let some bytes := IetsJournal.encodeJoined attempt source unit (IetsJournal.encodeTerminal .completed)
+    | throw (IO.userError "could not encode the joined managed terminal")
+  let .created ← store.begin request.producer.attempt request.producer.binding
+    | throw (IO.userError "could not prepare the managed receipt fixture")
+  let .appended ← store.append request.producer.attempt 0 row
+    | throw (IO.userError "could not retain the managed receipt fixture row")
+  let .sealed ← store.seal request.producer.attempt ⟨1, bytes⟩
+    | throw (IO.userError "could not retain the managed receipt fixture terminal")
+
+private def checkManaged {partition : Geometry} (store : Journal.Store ByteArray ByteArray ByteArray)
+    (chunk : Fin partition.count) : IO Unit := do
+  let original := invocation partition chunk 16
+  let mixed := rootFrame.toUTF8
+  writeManaged store original mixed original.producer.attempt original.producer.binding
+  let .ok sealed ← replay original (route original store.reader) 1 1
+    | throw (IO.userError "the original joined terminal was not accepted")
+  let projected ← IO.ofExcept (sealed.project.mapError reprStr)
+  check (projected.omission ["absent"]).isSome "the original terminal lost a checked omission"
+  let otherAttempt := invocation partition chunk 17
+  writeManaged store otherAttempt mixed original.producer.attempt otherAttempt.producer.binding
+  let .error (.invalidTerminal _) ← replay otherAttempt (route otherAttempt store.reader) 1 1
+    | throw (IO.userError "a foreign embedded attempt justified an inventory omission")
+  let otherBinding := invocation partition chunk 18
+  writeManaged store otherBinding mixed otherBinding.producer.attempt original.producer.binding
+  let .error (.invalidTerminal _) ← replay otherBinding (route otherBinding store.reader) 1 1
+    | throw (IO.userError "a foreign embedded source justified an inventory omission")
+  let ordinary := invocation partition chunk 30
+  let positiveRow := (positive "[\"good\"]").toUTF8
+  writeManaged store ordinary positiveRow ordinary.producer.attempt ordinary.producer.binding
+  let reader := IetsJournal.reader store.reader
+  let .page page ← reader.readPage ordinary.producer.attempt 0 1
+    | throw (IO.userError "the byte-bound reader lost the original report")
+  check (page.reports.size == 1 && (page.terminal.map Journal.Terminal.outcome) == some .completed)
+    "the byte-bound reader lost the original joined outcome"
+  let misbound := invocation partition chunk 31
+  writeManaged store misbound positiveRow misbound.producer.attempt ordinary.producer.binding
+  let .error _ ← (reader.readPage misbound.producer.attempt 0 1).toBaseIO
+    | throw (IO.userError "the byte-bound reader erased a foreign embedded source")
+  let unmanaged := IetsJournal.unmanagedReader store.reader
+  let .error _ ← (unmanaged.readPage ordinary.producer.attempt 0 1).toBaseIO
+    | throw (IO.userError "the unmanaged reader discarded a joined terminal's binding")
+  let plain := invocation partition chunk 32
+  record store plain #[positiveRow]
+  let .page page ← reader.readPage plain.producer.attempt 0 1
+    | throw (IO.userError "the byte-bound reader lost an unmanaged report")
+  check ((page.terminal.map Journal.Terminal.outcome) == some .completed)
+    "the byte-bound reader lost an unmanaged terminal"
+
+private def ablate {partition : Geometry} (store : Journal.Store ByteArray ByteArray ByteArray)
+    (request : Invocation partition) : IO Unit := do
+  record store request sample
+  let reader := route request store.reader
+  let .error (.exceedsBound _) ← replay request reader 1 (sample.size - 1)
+    | throw (IO.userError "an exceeded cap produced a terminal projection")
+  let wrongSource := { store.reader with readPage := fun attempt start limit => do
+    match ← store.reader.readPage attempt start limit with
+    | .page page => return .page { page with source := "unrelated source".toUTF8 }
+    | other => return other }
+  let .error (.journal .wrongSource) ← replay request (route request wrongSource) 1 sample.size
+    | throw (IO.userError "a different binding supplied mixed rows")
+  let missing := { store.reader with readPage := fun attempt start limit => do
+    match ← store.reader.readPage attempt start limit with
+    | .page page => return .page { page with reports := #[] }
+    | other => return other }
+  let .error (.journal (.missingReport 0)) ← replay request (route request missing) 1 sample.size
+    | throw (IO.userError "an unread ordinal did not block a seal")
+  let changed := sample.map fun row => if row == nestedFrame.toUTF8 then
+    (nestedFrame.replace "\"a\"," "").toUTF8 else row
+  let inconsistent := invocation partition request.chunk 11
+  record store inconsistent changed
+  let inconsistent ← read store inconsistent changed
+  let .error (.disagreesWithAncestor ..) := inconsistent.project
+    | throw (IO.userError "a branch contradicted its own retained positive")
+  let duplicate := invocation partition request.chunk 12
+  let repeated := sample.push nestedFrame.toUTF8
+  record store duplicate repeated
+  let duplicate ← read store duplicate repeated
+  let .error (.duplicatePath ..) := duplicate.project
+    | throw (IO.userError "the same branch appeared at two physical ordinals")
+  let missingBranch := invocation partition request.chunk 13
+  let trimmed := sample.filter (· != nestedFrame.toUTF8)
+  record store missingBranch trimmed
+  let missingBranch ← read store missingBranch trimmed
+  let projected ← IO.ofExcept (missingBranch.project.mapError reprStr)
+  check ((projected.omission ["nested", "missing", "job"]).isNone && (projected.reportAt ["nested", "a"]).isSome)
+    "missing branch inventory inferred absence or hid a positive"
+  let failed := invocation partition request.chunk 14
+  record store failed sample (.error (.commandFailed 1 "failed producer"))
+  let failed ← read store failed sample
+  let .error (.unsuccessful _) := failed.project | throw (IO.userError "an unsuccessful run authorized omissions")
+  let corrupted := invocation partition request.chunk 15
+  let .error (.appendFailed 0 _) ← capture store corrupted (fun push => do
+    try push "{\"kind\":\"foreign\",\"attrs\":[]}".toUTF8 catch _ => pure ()
+    return .ok ())
+    | throw (IO.userError "malformed output became a durable success")
+  let .error .incomplete ← replay corrupted (route corrupted store.reader) 1 sample.size
+    | throw (IO.userError "a partial attempt supplied a terminal projection")
+
+def main (args : List String) : IO Unit := do
+  let sqlite :: database :: rest := args | throw (IO.userError "expected SQLite and a fixture database")
+  let store ← SQLiteJournal.openJournal ⟨sqlite⟩ ⟨database⟩
+  let singleton ← IO.ofExcept (geometry 1 1 2)
+  let some only := singleton.chunks[0]? | throw (IO.userError "missing singleton worker")
+  let original := invocation singleton only 10
+  ablate store original
+  checkProjection (← read store original sample)
+  checkManaged store only
+  match rest with
+  | [] => pure ()
+  | [location] =>
+    for (count, part) in [(1, 0), (2, 0), (2, 1)] do
+      let partition ← IO.ofExcept (geometry count count 2)
+      let some chunk := partition.chunks[part]? | throw (IO.userError "missing native producer")
+      let request := invocation partition chunk (20 + (count * 2 + part).toUInt64)
+      let rows ← observe (System.FilePath.mk location / s!"collector-{count}-{part}.jsonl")
+      record store request rows
+      checkProjection (← read store request rows)
+  | _ => throw (IO.userError "expected at most one native output directory")

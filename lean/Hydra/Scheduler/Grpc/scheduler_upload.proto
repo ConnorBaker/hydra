@@ -1,0 +1,52 @@
+syntax = "proto3";
+
+package hydra.scheduler.v1;
+
+import "scheduler.proto";
+
+// Bounded unary messages for one finite placement observation. The server
+// exposes advice only after Finish observes the exact declared extent.
+service SnapshotUpload {
+  rpc Begin(UploadHeader) returns (UploadAck);
+  rpc Append(UploadInputPage) returns (UploadAck);
+  rpc Finish(UploadPosition) returns (UploadAck);
+  rpc Read(UploadPosition) returns (UploadOutputPage);
+  rpc Release(UploadId) returns (UploadAck);
+}
+
+message UploadId {
+  // Server-issued 32-byte identity as lowercase hexadecimal.
+  string upload_id = 1;
+}
+
+message UploadHeader {
+  // This PlanRequest carries the snapshot identifier and resource vectors.
+  // Its requests must be empty. Append supplies the entire request sequence.
+  PlanRequest snapshot = 1;
+  string request_count = 2;
+}
+
+message UploadInputPage {
+  string upload_id = 1;
+  string offset = 2;
+  RequestBatch requests = 3;
+}
+
+message UploadPosition {
+  string upload_id = 1;
+  // At Finish, the exact final request extent. At Read, a selection offset.
+  string position = 2;
+}
+
+// All counts and offsets use canonical unsigned decimal notation.
+message UploadAck {
+  string upload_id = 1;
+  string snapshot_id = 2;
+  string position = 3;
+  string total = 4;
+}
+
+message UploadOutputPage {
+  UploadAck range = 1;
+  SelectionBatch selected = 2;
+}

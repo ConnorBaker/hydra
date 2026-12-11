@@ -1,0 +1,63 @@
+module
+
+public import Hydra.Evaluator.IetsJournal
+
+/-!
+Process-worker statistics retained in Iets journal reports. Discovery and
+coverage are interpreted by the existing journal reader. This projection
+reads the optional counters independently for scheduling or diagnostics.
+-/
+
+namespace Hydra.Evaluator.IetsStats
+
+open Lean
+
+public structure Counters where
+  /-- Elapsed time attributed to this attribute by the producer, in milliseconds. -/
+  wallMilliseconds : Option Nat
+  /-- Bytes allocated in the evaluator's arena and attributed to this attribute. -/
+  allocatedBytes : Option Nat
+  deriving DecidableEq, Repr
+
+/-- One sample from an already committed report. Repeat reads of the report
+refer to the same sample under its journal's authority. -/
+public structure Observation (Source : Type) where
+  /-- The producer attempt in its retained journal. -/
+  attempt : Journal.Attempt
+  /-- The input binding the journal associates with this attempt. -/
+  source : Source
+  /-- The report's position in this attempt. -/
+  ordinal : Nat
+  /-- The complete attribute path with its segment boundaries. -/
+  name : List String
+  /-- The available readings supplied by the producer at this position. -/
+  counters : Counters
+  deriving DecidableEq
+
+private def unsignedField? (stats : Json) (key : String) : Option Nat := do
+  let count ← (stats.getObjValAs? Nat key).toOption
+  if count < UInt64.size then some count else none
+
+private def counters? (line : String) : Option Counters := do
+  let value ← (Json.parse line).toOption
+  let stats ← (value.getObjVal? "stats").toOption
+  let wallMilliseconds := unsignedField? stats "wallMs"
+  let allocatedBytes := unsignedField? stats "allocBytes"
+  if wallMilliseconds.isNone && allocatedBytes.isNone then
+    none
+  else
+    some ⟨wallMilliseconds, allocatedBytes⟩
+
+/-- Read optional counters from a page returned by the typed Iets journal
+reader. Omit reports with no usable counter and preserve the original ordinal
+for the others. The producer may charge shared work to the first attribute
+that forces it. Elapsed time includes waiting, and arena allocation differs
+from physical memory consumption. -/
+public def observations {Source Outcome : Type}
+    (page : Journal.Page Source (Iets.Report × String) Outcome) : Array (Observation Source) :=
+  page.reports.filterMap fun entry => do
+    let (report, line) := entry.report
+    let counters ← counters? line
+    return ⟨page.attempt, page.source, entry.ordinal, report.name, counters⟩
+
+end Hydra.Evaluator.IetsStats

@@ -70,6 +70,8 @@ message ControlRequest {
   HeldDispatch dispatch = 1;
   Operation operation = 2;
   Evidence evidence = 3;
+  // The retained scope of an address-independent reservation authority.
+  string reservation_scope = 4;
 }
 
 message ControlReply {
@@ -79,6 +81,7 @@ message ControlReply {
   Phase phase = 4;
   LocalResult local_result = 5;
   Evidence evidence = 6;
+  string reservation_scope = 7;
 }
 
 service RealizationWorker {

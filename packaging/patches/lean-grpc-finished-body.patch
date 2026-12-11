@@ -1,0 +1,48 @@
+--- a/H2/Connection.lean
++++ b/H2/Connection.lean
+@@ -410,8 +410,11 @@
+       let psz : Int := payload.size
+       if psz > s.recvWindow || psz > st.recvConnWindow then
+         return connError st errFlowControl
+-      let dataBuf := Bytes.Pool.pushBytes s.dataBuf payload
+-      if Flags.has f.flags Flags.endStream then
++      -- The server has ended the response and will make no further callbacks.
++      -- Continue accounting for flow control without retaining ignored DATA.
++      let discarded := st.isServer && s.handlerFinished
++      let dataBuf := if discarded then ByteArray.empty else Bytes.Pool.pushBytes s.dataBuf payload
++      if Flags.has f.flags Flags.endStream && !discarded then
+         if let some expect := s.contentLength then
+           if expect != dataBuf.size then
+             return connError st errProtocol
+@@ -428,7 +431,8 @@
+         dataBuf
+         recvWindow := recvWin
+         endStreamRemote := Flags.has f.flags Flags.endStream ∨ s.endStreamRemote
+-        state := if Flags.has f.flags Flags.endStream then .halfClosedRemote else s.state }
++        state := if !Flags.has f.flags Flags.endStream then s.state
++          else if s.endStreamLocal then .closed else .halfClosedRemote }
+       let st := { st with
+         recvConnWindow := connWin
+         streams := (st.upsertStream s).streams }
+--- a/H2/Server.lean
++++ b/H2/Server.lean
+@@ -120,6 +120,9 @@
+               dataConsumed := s.dataBuf.size
+               responseHeadersSent := headersNowSent
+               handlerFinished := resp.finished || s.handlerFinished
++              endStreamLocal := endOnHeaders || s.endStreamLocal
++              state := if !endOnHeaders then s.state
++                else if s.endStreamRemote then .closed else .halfClosedLocal
+               headersBuf := if resp.finished then ByteArray.empty else s.headersBuf
+               dataBuf := if resp.finished then ByteArray.empty else s.dataBuf
+               trailersBuf := if resp.finished then ByteArray.empty else s.trailersBuf }
+@@ -181,6 +184,9 @@
+               dataConsumed := s.dataBuf.size
+               responseHeadersSent := headersNowSent
+               handlerFinished := resp.finished || s.handlerFinished
++              endStreamLocal := endOnHeaders || s.endStreamLocal
++              state := if !endOnHeaders then s.state
++                else if s.endStreamRemote then .closed else .halfClosedLocal
+               headersBuf := if resp.finished then ByteArray.empty else s.headersBuf
+               dataBuf := if resp.finished then ByteArray.empty else s.dataBuf
+               trailersBuf := if resp.finished then ByteArray.empty else s.trailersBuf }

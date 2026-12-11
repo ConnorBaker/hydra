@@ -1,0 +1,319 @@
+module
+
+public import Hydra.Scheduler.PhaseAdvice
+public import Hydra.Usage.PhaseProfile
+public import Lean.Data.Json
+import Hydra.Completion.Sql
+import Std.Data.HashSet.Basic
+import Std.Time
+
+/-! Project observed build profiles onto a caller-supplied planning grid.
+The projection is placement advice. Current held load and equipment limits
+come from the caller. Offered runs align at the planning origin. -/
+
+namespace Hydra.Scheduler.PhaseTelemetry
+
+open Lean
+open Hydra.Usage.PhaseProfile
+export Hydra.Usage.PhaseProfile (Clock Point Citation Execution RetainedProfile)
+
+/-- Keep consumed CPU distinct from observed runnable demand. -/
+public inductive Metric where
+  | cpuMilli
+  | runnableMilli
+  | memoryBytes
+  deriving DecidableEq, BEq, Hashable, FromJson, ToJson
+
+/-- An acquired history record. The Tribuchet archive supplies a result row
+identity. A native profile supplies its physical execution binding. -/
+public structure Profile where
+  citation : Citation
+  resultRow : Option Nat
+  execution : Option Execution
+  acquiredAtMs : Nat
+  points : Array Point
+  clock : Clock
+  scope : Option Scope
+
+private structure ArchiveRow where
+  resultRow : Nat
+  exitCode : Int
+  worker : Option String
+  workKey : Option String
+  running : String
+  cpu : String
+  runnable : String
+  memory : String
+  deriving FromJson
+
+private def readArray (json : String) : Except String (Array Nat) := Json.parse json >>= fromJson?
+
+private def ArchiveRow.profile (row : ArchiveRow) (citation : Citation) (acquiredAtMs : Nat) :
+    Except String Profile := do
+  unless row.worker == some citation.worker && row.workKey == some citation.key do
+    throw "archived result has a different worker or work key"
+  unless row.exitCode == 0 do throw "historical build was unsuccessful"
+  let running ← readArray row.running
+  let cpu ← readArray row.cpu
+  let runnable ← readArray row.runnable
+  let memory ← readArray row.memory
+  unless !running.isEmpty && running.size == cpu.size && cpu.size == runnable.size &&
+      runnable.size == memory.size do
+    throw "profile arrays are empty or have unequal lengths"
+  let sampled (value : Nat) := if value == 0 then none else some value
+  let points : Array Point := running.mapIdx fun index usec =>
+    ⟨usec, some cpu[index]!, sampled runnable[index]!, sampled memory[index]!⟩
+  return ⟨citation, some row.resultRow, none, acquiredAtMs, points, .running, none⟩
+
+private def literal (value : String) : String :=
+  s!"CAST(X'{Hydra.Completion.Sql.encodeBlob value.toUTF8}' AS TEXT)"
+
+/-- Read a committed Tribuchet integration-branch profile by exact archive
+binder. The join rejects ambiguous records and requires the observed worker and
+key. The upstream archive does not store the original physical `RunId`. -/
+public def readTribuchet (sqlite database : System.FilePath) (citation : Citation) : IO Profile := do
+  let sql := s!"
+    SELECT r.id AS resultRow, r.exit_code AS exitCode, r.worker AS worker,
+      r.key AS workKey, p.running_usec AS running,
+      p.cpu_usec AS cpu, p.runnable AS runnable, p.memory AS memory
+    FROM result r JOIN profile p ON p.at_ms = r.at_ms AND p.id = r.build
+    WHERE r.at_ms = {citation.recordedAtMs} AND r.build = {literal citation.build}
+    LIMIT 2;"
+  let output ← Hydra.Completion.Sql.run sqlite
+    #["-batch", "-bail", "-init", "/dev/null", "-ifexists", "-readonly", "-json",
+      "--", database.toString, sql] (rejectStderr := true)
+  if output.isEmpty then throw (IO.userError "no matching archived profile")
+  let rows : Array ArchiveRow ← IO.ofExcept (Json.parse output >>= fromJson?)
+  let #[row] := rows | throw (IO.userError "expected one exact archived profile")
+  let acquiredAtMs := (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.val.toNat
+  IO.ofExcept (row.profile citation acquiredAtMs)
+
+/-- A worker and metric series. Each held value comes from the caller's
+planning observation. Missing held load prevents constructing a forecast. -/
+public structure Series where
+  worker : String
+  metric : Metric
+  limit : Nat
+  held : Array (Option Nat)
+  deriving FromJson
+
+/-- All slot offsets are relative to the planning origin given by the caller. -/
+public structure Grid where
+  originMs : Nat
+  slotUsec : Nat
+  slots : Nat
+  series : Array Series
+  deriving FromJson
+
+/-- The explicit mapping from a planning offer to one historical control run. -/
+public structure Offer where
+  request : String
+  alternative : String
+  /-- An optional advisory assumption that the future run ends at the end of
+  the archived tracked span. Without it, cells beyond that span are missing. -/
+  assumeFinished : Bool
+  profile : Citation
+  deriving FromJson, ToJson
+
+/-- Read a native profile file or optionally import from one SQLite archive. -/
+public structure Config where
+  sqlite : Option System.FilePath
+  database : Option System.FilePath
+  profiles : Option System.FilePath
+  history : String
+  grid : Grid
+  offers : Array Offer
+  deriving FromJson
+
+private def name (worker : String) (metric : Metric) (slot : Nat) : String :=
+  "phase:" ++ (toJson (worker, metric, slot)).compress
+
+/-- One omitted quantity, with its exact offer and dimension when applicable. -/
+public structure Issue where
+  request : Option String
+  alternative : Option String
+  dimension : Option String
+  reason : String
+  deriving ToJson
+
+/-- One complete forecast vector. Partial vectors are reported separately. -/
+public structure Charges where
+  request : String
+  alternative : String
+  machine : String
+  kind : String := "realization"
+  charges : Array Nat
+  deriving ToJson
+
+/-- Retain correlation even if some projected cells could not be supplied. -/
+public structure Observed where
+  offer : Offer
+  resultRow : Option Nat
+  execution : Option Execution
+  acquiredAtMs : Nat
+  trackedUsec : Nat
+  clock : Clock
+  scope : Option Scope
+  deriving ToJson
+
+/-- The `resources` and `offers` fields match the durable queue forecast file.
+Its other fields carry provenance and omissions for inspection. -/
+public structure Report where
+  history : String
+  originMs : Nat
+  slotUsec : Nat
+  slots : Nat
+  resources : Array Snapshot.Resource
+  offers : Array Charges
+  observed : Array Observed
+  issues : Array Issue
+
+public instance : ToJson Report where
+  toJson report := Json.mkObj [
+    ("history", toJson report.history), ("originMs", toJson report.originMs),
+    ("slotUsec", toJson report.slotUsec), ("slots", toJson report.slots),
+    ("resources", toJson (report.resources.map fun resource => Json.mkObj [
+      ("name", toJson resource.name), ("limit", toJson resource.limit), ("held", toJson resource.held)])),
+    ("offers", toJson report.offers), ("observed", toJson report.observed), ("issues", toJson report.issues)]
+
+private def pointValue (point : Point) : Metric → Option Nat
+  | .cpuMilli => do
+    guard (point.runningUsec != 0)
+    let cpuUsec ← point.cpuUsec
+    return (cpuUsec * 1000 + point.runningUsec - 1) / point.runningUsec
+  | .runnableMilli => point.runnableMilli
+  | .memoryBytes => point.memoryBytes
+
+private structure Window where
+  start : Nat
+  stop : Nat
+  point : Point
+
+private def windows (profile : Profile) : Array Window × Nat :=
+  profile.points.foldl (fun (windows, start) point =>
+    let stop := start + point.runningUsec
+    (windows.push ⟨start, stop, point⟩, stop)) (#[], 0)
+
+private def estimate (offer : Offer) (metric : Metric) (beginUsec endUsec profileEnd : Nat)
+    (history : Array Window) : Except String Nat := do
+  unless endUsec ≤ profileEnd || offer.assumeFinished do throw "slot extends past the tracked profile"
+  let mut maximum := 0
+  for window in history do
+    let intersects := if window.start == window.stop then
+      beginUsec ≤ window.start && window.start < endUsec
+      else window.start < endUsec && beginUsec < window.stop
+    if intersects then
+      let some value := pointValue window.point metric | throw "profile point has no usable reading"
+      maximum := max maximum value
+  return maximum
+
+private def issue (offer : Offer) (dimension : Option String) (reason : String) : Issue :=
+  ⟨some offer.request, some offer.alternative, dimension, reason⟩
+
+/-- Build the finite placement feed. Worker dimensions outside an offer's
+destination contribute zero. Missing readings at its destination omit the
+complete vector and identify the affected dimensions. -/
+public def project (history : String) (grid : Grid)
+    (offers : Array (Offer × Except String Profile)) : Except String Report := do
+  unless !history.trimAscii.isEmpty && grid.slotUsec > 0 && grid.slots > 0 && !grid.series.isEmpty do
+    throw "expected a history, positive grid dimensions, and at least one worker metric"
+  let mut metrics : Std.HashSet (String × Metric) := {}
+  let mut resources := #[]
+  let mut issues := #[]
+  for series in grid.series do
+    unless !series.worker.trimAscii.isEmpty && series.held.size == grid.slots do
+      throw "each worker metric needs one held reading per slot"
+    if metrics.contains (series.worker, series.metric) then throw "duplicate worker metric"
+    metrics := metrics.insert (series.worker, series.metric)
+    for (held, index) in series.held.zipIdx do
+      let resource := name series.worker series.metric index
+      match held with
+      | some value => resources := resources.push (⟨resource, series.limit, value⟩ : Snapshot.Resource)
+      | none => issues := issues.push ⟨none, none, some resource, "held load is unavailable"⟩
+  let baselineComplete := issues.isEmpty
+  let mut keys : Std.HashSet (String × String) := {}
+  let mut complete : Array Charges := #[]
+  let mut observed : Array Observed := #[]
+  for (offer, archived) in offers do
+    let key := (offer.request, offer.alternative)
+    unless !offer.request.trimAscii.isEmpty && !offer.alternative.trimAscii.isEmpty do
+      throw "blank plan offer identifier"
+    if keys.contains key then throw "duplicate plan offer"
+    keys := keys.insert key
+    let profile ← match archived with
+      | .ok profile => pure profile
+      | .error reason =>
+        issues := issues.push (issue offer none reason)
+        continue
+    if profile.citation != offer.profile then
+      issues := issues.push (issue offer none "mismatched archived profile")
+      continue
+    if profile.citation.recordedAtMs > grid.originMs then
+      issues := issues.push (issue offer none "profile was recorded after the planning origin")
+      continue
+    if !grid.series.any (·.worker == offer.profile.worker) then
+      issues := issues.push (issue offer none "no destination worker metrics")
+      continue
+    let (span, profileEnd) := windows profile
+    if profileEnd == 0 then
+      issues := issues.push (issue offer none "profile has no measured time span")
+      continue
+    observed := observed.push
+      ⟨offer, profile.resultRow, profile.execution, profile.acquiredAtMs, profileEnd, profile.clock, profile.scope⟩
+    let mut charges := #[]
+    for series in grid.series do
+      for index in Array.range grid.slots do
+        let start := grid.slotUsec * index
+        let estimated := if series.worker != offer.profile.worker then .ok 0
+          else if series.metric == .memoryBytes && profile.scope.any (·.memoryBasis != some .charged) then
+            .error "profile supplies no charged memory measurement"
+          else estimate offer series.metric start (start + grid.slotUsec) profileEnd span
+        match estimated with
+        | .ok value => charges := charges.push value
+        | .error reason => issues := issues.push (issue offer (some (name series.worker series.metric index)) reason)
+    if baselineComplete && charges.size == resources.size then
+      complete := complete.push {
+        request := offer.request
+        alternative := offer.alternative
+        machine := offer.profile.worker
+        charges
+      }
+  return ⟨history, grid.originMs, grid.slotUsec, grid.slots,
+    if baselineComplete then resources else #[], complete, observed, issues⟩
+
+private def readProfiles (file : System.FilePath) (offers : Array Offer) :
+    IO (Array (Offer × Except String Profile)) := do
+  let rows : Array RetainedProfile ← IO.ofExcept (Json.parse (← IO.FS.readFile file) >>= fromJson?)
+  let acquiredAtMs := (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.val.toNat
+  return offers.map fun offer => (offer, do
+    let #[row] := rows.filter (·.citation == offer.profile) | throw "expected one exact native profile"
+    let binding := row.execution
+    unless !binding.authority.trimAscii.isEmpty && !binding.attempt.trimAscii.isEmpty &&
+        !binding.occurrence.trimAscii.isEmpty do throw "native profile lacks an exact execution binding"
+    return ⟨row.citation, none, some binding, acquiredAtMs, row.points, row.clock.getD .running, row.scope⟩)
+
+/-- Read one history observation, report missing profiles, and emit aligned
+advice compatible with the headless queue. The native file needs only Lean's
+JSON reader. SQLite is used for the optional existing archive import. -/
+public def generate (sqlite : Option System.FilePath) (config : Config) : IO Report := do
+  let offers ← match config.database, config.profiles with
+    | none, some file => readProfiles file config.offers
+    | some database, none => do
+      let some sqlite := sqlite | throw (IO.userError "configure SQLite for archive import")
+      config.offers.mapM fun offer => do
+        let result ← (readTribuchet sqlite database offer.profile).toBaseIO
+        return (offer, result.mapError IO.Error.toString)
+    | _, _ => throw (IO.userError "configure either a native profiles file or an archive database")
+  IO.ofExcept (project config.history config.grid offers)
+
+/-- Interpret complete vectors as the existing placement advice contract. -/
+public def Report.forecast (report : Report) (snapshotId : String) : PhaseAdvice.Forecast where
+  snapshotId
+  dimensions := report.resources
+  charge := fun request alternative => do
+    guard (request.kind == .realization)
+    let offer ← report.offers.find? fun offer => offer.request == request.id &&
+      offer.alternative == alternative.id && offer.machine == alternative.machine
+    return offer.charges
+
+end Hydra.Scheduler.PhaseTelemetry

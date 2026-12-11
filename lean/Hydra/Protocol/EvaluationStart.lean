@@ -20,6 +20,8 @@ public structure Request (Profile Binding : Type) where
   profile : Profile
   /-- An optional precondition that the configured binding match exactly. -/
   expectedBinding : Option Binding := none
+  /-- The retained registration token for an attributed operation. -/
+  operation : Option ByteArray := none
 
 /-- A confirmed result of the journal begin. -/
 public inductive Admission where
@@ -52,65 +54,125 @@ variable {Profile Binding Outcome Report : Type}
 public def Request.permits (request : Request Profile Binding) (binding : Binding) : Prop :=
   ∀ expected, request.expectedBinding = some expected → binding = expected
 
-/-- The observation of one begin at the relevant committed states. The profile
-inventory supplies the binding. An unavailable reply supports no claim about
-whether begin took effect. -/
-public def observes (profiles : Profile → Option Binding) (before after : Attempt → Option Binding)
+/-- Observe one begin at the relevant committed states. The request checks the
+configured profile before the authority combines it with the operation token.
+An unavailable reply supplies no observation of this operation's effect. -/
+public def observesWith (journalBinding : Binding → Option ByteArray → Binding)
+    (profiles : Profile → Option Binding) (before after : Attempt → Option Binding)
     (request : Request Profile Binding) : Reply → Prop
   | .accepted .admitted =>
     ∃ binding, profiles request.profile = some binding ∧ request.permits binding ∧
-      before request.attempt = none ∧ after request.attempt = some binding
+      before request.attempt = none ∧ after request.attempt = some (journalBinding binding request.operation)
   | .accepted .existing =>
     ∃ binding, profiles request.profile = some binding ∧ request.permits binding ∧
-      before request.attempt = some binding ∧ after request.attempt = some binding
-  | .refused .unknownProfile => profiles request.profile = none
+      before request.attempt = some (journalBinding binding request.operation) ∧
+      after request.attempt = some (journalBinding binding request.operation)
+  | .refused .unknownProfile =>
+    profiles request.profile = none ∧ after request.attempt = before request.attempt
   | .refused .bindingConflict =>
     ∃ binding recorded, profiles request.profile = some binding ∧ request.permits binding ∧
-      before request.attempt = some recorded ∧ recorded ≠ binding ∧ after request.attempt = some recorded
+      before request.attempt = some recorded ∧ recorded ≠ journalBinding binding request.operation ∧
+      after request.attempt = some recorded
   | .refused .bindingMismatch =>
     ∃ binding, profiles request.profile = some binding ∧ ¬request.permits binding ∧
       after request.attempt = before request.attempt
   | .unavailable => True
 
-private theorem accepted_exact (profiles : Profile → Option Binding) (before after : Attempt → Option Binding)
+/-- Use the configured binding directly when no attribution is required. -/
+public def observes (profiles : Profile → Option Binding) (before after : Attempt → Option Binding)
+    (request : Request Profile Binding) : Reply → Prop :=
+  observesWith (fun binding _ => binding) profiles before after request
+
+/-- Every confirmed refusal preserves the requested attempt's journal binding. -/
+public theorem refusal_preserves_attempt (journalBinding : Binding → Option ByteArray → Binding)
+    (profiles : Profile → Option Binding) (before after : Attempt → Option Binding)
+    (request : Request Profile Binding) (reason : Refusal)
+    (heard : observesWith journalBinding profiles before after request (.refused reason)) :
+    after request.attempt = before request.attempt := by
+  cases reason with
+  | unknownProfile => exact heard.2
+  | bindingConflict =>
+    obtain ⟨_, _, _, _, prior, _, retained⟩ := heard
+    exact retained.trans prior.symm
+  | bindingMismatch =>
+    obtain ⟨_, _, _, retained⟩ := heard
+    exact retained
+
+private theorem accepted_exact (journalBinding : Binding → Option ByteArray → Binding)
+    (profiles : Profile → Option Binding) (before after : Attempt → Option Binding)
     (request : Request Profile Binding) (admission : Admission)
-    (received : observes profiles before after request (.accepted admission)) :
+    (received : observesWith journalBinding profiles before after request (.accepted admission)) :
     ∃ source, profiles request.profile = some source ∧ request.permits source ∧
-      after request.attempt = some source := by
+      after request.attempt = some (journalBinding source request.operation) := by
   cases admission <;>
     obtain ⟨source, configured, permitted, _, stored⟩ := received <;>
     exact ⟨source, configured, permitted, stored⟩
+
+/-- Admission records the journal binding formed from the configured profile and
+the retained operation token. -/
+public theorem recorded_journal_binding (journalBinding : Binding → Option ByteArray → Binding)
+    (profiles : Profile → Option Binding) (before after : Attempt → Option Binding)
+    (request : Request Profile Binding) (admission : Admission) {binding : Binding}
+    (configured : profiles request.profile = some binding)
+    (received : observesWith journalBinding profiles before after request (.accepted admission)) :
+    after request.attempt = some (journalBinding binding request.operation) := by
+  obtain ⟨source, profile, _, stored⟩ := accepted_exact journalBinding profiles before after request admission received
+  exact stored.trans (congrArg (fun value => some (journalBinding value request.operation))
+    (Option.some.inj (profile.symm.trans configured)))
 
 /-- A confirmed begin identifies the exact recorded profile binding. -/
 public theorem recorded_binding (profiles : Profile → Option Binding) (before after : Attempt → Option Binding)
     (request : Request Profile Binding) (admission : Admission) {binding : Binding}
     (configured : profiles request.profile = some binding)
-    (received : observes profiles before after request (.accepted admission)) : after request.attempt = some binding := by
-  obtain ⟨source, profile, _, stored⟩ := accepted_exact profiles before after request admission received
-  exact stored.trans (profile.symm.trans configured)
+    (received : observes profiles before after request (.accepted admission)) : after request.attempt = some binding :=
+  recorded_journal_binding (fun value _ => value) profiles before after request admission configured received
+
+/-- Admission under a retained precondition records the expected profile
+combined with the exact operation token. -/
+public theorem expected_journal_binding_recorded (journalBinding : Binding → Option ByteArray → Binding)
+    (profiles : Profile → Option Binding) (before after : Attempt → Option Binding)
+    (request : Request Profile Binding) (admission : Admission) {binding : Binding}
+    (expected : request.expectedBinding = some binding)
+    (received : observesWith journalBinding profiles before after request (.accepted admission)) :
+    after request.attempt = some (journalBinding binding request.operation) := by
+  obtain ⟨source, _, permitted, stored⟩ := accepted_exact journalBinding profiles before after request admission received
+  exact stored.trans (congrArg (fun value => some (journalBinding value request.operation)) (permitted binding expected))
 
 /-- A confirmed response to a bound start records the caller's exact expected binding. -/
 public theorem expected_binding_recorded (profiles : Profile → Option Binding)
     (before after : Attempt → Option Binding) (request : Request Profile Binding)
     (admission : Admission) {binding : Binding} (expected : request.expectedBinding = some binding)
     (received : observes profiles before after request (.accepted admission)) :
-    after request.attempt = some binding := by
-  obtain ⟨source, _, permitted, stored⟩ := accepted_exact profiles before after request admission received
-  exact stored.trans (congrArg some (permitted binding expected))
+    after request.attempt = some binding :=
+  expected_journal_binding_recorded (fun value _ => value) profiles before after request admission expected received
+
+/-- A page accepted by a cursor for the confirmed attempt and operation-bound
+journal describes that recorded attempt. Start does not supply the page, cursor
+offset, or proof of report delivery. -/
+public theorem report_page_matches_journal_binding (journalBinding : Binding → Option ByteArray → Binding)
+    (profiles : Profile → Option Binding) (before after : Attempt → Option Binding)
+    (request : Request Profile Binding) (admission : Admission) (cursor : Cursor Binding Outcome)
+    (received : observesWith journalBinding profiles before after request (.accepted admission))
+    (expectedAttempt : cursor.attempt = request.attempt)
+    {binding : Binding} (configured : profiles request.profile = some binding)
+    (expectedSource : cursor.source = journalBinding binding request.operation)
+    {limit : Nat} {page : Page Binding Report Outcome} (accepted : Accepts cursor limit page) :
+    page.attempt = request.attempt ∧ after page.attempt = some page.source := by
+  have attempt := accepted.sameAttempt.trans expectedAttempt
+  have recorded := recorded_journal_binding journalBinding profiles before after request admission configured received
+  exact ⟨attempt, attempt ▸ recorded.trans (congrArg some (accepted.sameSource.trans expectedSource).symm)⟩
 
 /-- A page accepted by a cursor using the confirmed attempt and the trusted
-profile binding describes that recorded attempt. Start does not supply the
-page, cursor offset, or proof of report delivery. -/
+profile binding describes that recorded attempt. -/
 public theorem report_page_matches_begin (profiles : Profile → Option Binding) (before after : Attempt → Option Binding)
     (request : Request Profile Binding) (admission : Admission) (cursor : Cursor Binding Outcome)
     (received : observes profiles before after request (.accepted admission))
     (expectedAttempt : cursor.attempt = request.attempt)
     (expectedBinding : profiles request.profile = some cursor.source)
     {limit : Nat} {page : Page Binding Report Outcome} (accepted : Accepts cursor limit page) :
-    page.attempt = request.attempt ∧ after page.attempt = some page.source := by
-  have attempt := accepted.sameAttempt.trans expectedAttempt
-  exact ⟨attempt, attempt ▸ (recorded_binding profiles before after request admission expectedBinding received).trans
-    (congrArg some accepted.sameSource.symm)⟩
+    page.attempt = request.attempt ∧ after page.attempt = some page.source :=
+  report_page_matches_journal_binding (fun value _ => value) profiles before after request admission
+    cursor received expectedAttempt expectedBinding rfl accepted
 
 /-- The caller phases of one immutable start and its exact retries. -/
 public inductive Phase (request : Request Profile Binding) where
@@ -205,7 +267,7 @@ public inductive Role where
 
 /-- The messages communicated in one start call. -/
 public inductive Value (Profile Binding : Type) where
-  /-- The profile and attempt sent by the caller. -/
+  /-- The profile, attempt, and optional operation token sent by the caller. -/
   | request (request : Request Profile Binding)
   /-- The evaluator's observation of that request. -/
   | reply (reply : Reply)

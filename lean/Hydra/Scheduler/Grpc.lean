@@ -2,6 +2,9 @@ import Grpc.Channel
 import Grpc.Server
 import Hydra.Scheduler.Grpc.Generated
 import Hydra.Scheduler.Snapshot
+import Hydra.Scheduler.RemotePlanner
+import Hydra.Transport.Grpc
+import Std.Data.HashSet.Basic
 
 /-! A standalone planning service over caller-supplied snapshots. Granting a
 reservation against current authority is a subsequent operation. -/
@@ -10,12 +13,13 @@ namespace Hydra.Scheduler.Grpc
 
 open hydra_scheduler_v1 (PlanReply PlanRequest PlanningRequest)
 open Proto.Wire (WireType)
+open Hydra.Scheduler.Envelope (Limits)
 
 private def service := "hydra.scheduler.v1.Scheduler"
 private def method := "Plan"
 
 /-- Maximum application request size in bytes. -/
-def maxRequestBytes : Nat := 256 * 1024
+def maxRequestBytes : Nat := Envelope.defaultBytes
 
 /-- Maximum application reply size in bytes. -/
 def maxReplyBytes : Nat := maxRequestBytes
@@ -26,7 +30,7 @@ private def nestedField : FieldSpec := (.lengthDelimited, false)
 private def enumField : FieldSpec := (.varint, false)
 
 /-- Validate the singular fields used by the generated scalar codecs. -/
-private def checkFields (bytes : ByteArray) (expected : Array FieldSpec) : Except String Unit := do
+def checkFields (bytes : ByteArray) (expected : Array (WireType × Bool)) : Except String Unit := do
   let fields ← Proto.Wire.decodeFields (Bytes.Slice.ofByteArray bytes)
   let mut seen := Array.replicate expected.size false
   for field in fields do
@@ -92,15 +96,12 @@ private def decodeAlternative (names : Array String) (declared : Std.HashSet Str
   let charges ← normalizeVector names declared (← decodeVector offered.demand "demand") (some 0)
   return ⟨offered.id, offered.machine, charges⟩
 
-private def decodeRequest (bytes : ByteArray) : Except String Snapshot := do
-  checkFields bytes #[textField, nestedField, nestedField, nestedField]
-  let request ← PlanRequest.decode bytes
-  let capacity ← decodeVector request.capacity "capacity"
-  let names := capacity.map Prod.fst
+/-- Decode a complete request page against the upload's fixed resource vector. -/
+def decodeRequestBatch (resources : Array Snapshot.Resource) (bytes : ByteArray) :
+    Except String (Array Snapshot.Request) := do
+  let names := resources.map (·.name)
   let declared := names.foldl (fun (set : Std.HashSet String) name => set.insert name) {}
-  let held ← normalizeVector names declared (← decodeVector request.held "held") none
-  let resources : Array Snapshot.Resource := capacity.zipWith (fun (name, limit) used => ⟨name, limit, used⟩) held
-  let requests ← (← decodeEntries request.requests).mapM fun row => do
+  (← decodeEntries bytes).mapM fun row => do
     checkFields row #[textField, enumField, nestedField]
     let wire ← PlanningRequest.decode row
     let kind : Snapshot.Kind ← match wire.kind with
@@ -109,31 +110,59 @@ private def decodeRequest (bytes : ByteArray) : Except String Snapshot := do
       | _ => throw "request kind must be EVALUATION or REALIZATION"
     let alternatives ← (← decodeEntries wire.alternatives).mapM (decodeAlternative names declared)
     return (⟨wire.id, kind, alternatives⟩ : Snapshot.Request)
+
+/-- Decode a scheduler snapshot from its common protobuf schema. -/
+def decodeRequest (bytes : ByteArray) : Except String Snapshot := do
+  checkFields bytes #[textField, nestedField, nestedField, nestedField]
+  let request ← PlanRequest.decode bytes
+  let capacity ← decodeVector request.capacity "capacity"
+  let names := capacity.map Prod.fst
+  let declared := names.foldl (fun (set : Std.HashSet String) name => set.insert name) {}
+  let held ← normalizeVector names declared (← decodeVector request.held "held") none
+  let resources : Array Snapshot.Resource := capacity.zipWith (fun (name, limit) used => ⟨name, limit, used⟩) held
+  let requests ← decodeRequestBatch resources request.requests
   return ⟨request.snapshot_id, resources, requests⟩
 
-private def encodeSelection (selection : Snapshot.Selection) : ByteArray :=
+/-- Encode a selected reference in the common protobuf schema. -/
+def encodeSelection (selection : Snapshot.Selection) : ByteArray :=
   hydra_scheduler_v1.Selection.encode ⟨selection.requestId, selection.alternative.id, selection.alternative.machine⟩
 
 private def encodeReply (answer : Snapshot.Plan) : ByteArray :=
   PlanReply.encode ⟨answer.snapshotId, encodeEntries answer.selected encodeSelection⟩
 
-/-- Register the native unary planning endpoint and validate its full result. -/
-def register (base : _root_.Grpc.Server) : _root_.Grpc.Server :=
+/-- Register a planner behind the native unary endpoint. Validate its input
+and check every successful result against the original snapshot. -/
+def registerWithPlanner (base : _root_.Grpc.Server)
+    (planner : Snapshot → IO (Except _root_.Grpc.Status Snapshot.Plan))
+    (limits : Limits := .default) : _root_.Grpc.Server :=
   _root_.Grpc.Server.register base service method fun bytes => do
-    if bytes.size > maxRequestBytes then
+    if bytes.size > limits.requestBytes then
       return (ByteArray.empty, .resourceExhausted "scheduler request is too large")
     match decodeRequest bytes with
     | .error cause => return (ByteArray.empty, .invalidArgument cause)
     | .ok snapshot =>
-      match Snapshot.plan snapshot with
-      | .error cause => return (ByteArray.empty, .invalidArgument cause)
+      if let .error cause := Snapshot.validate snapshot ⟨snapshot.id, #[]⟩ then
+        return (ByteArray.empty, .invalidArgument cause)
+      match ← planner snapshot with
+      | .error status => return (ByteArray.empty, status)
       | .ok plan =>
         if let .error cause := Snapshot.validate snapshot plan then
           return (ByteArray.empty, .internal cause)
         let reply := encodeReply plan
-        if reply.size > maxReplyBytes then
+        if reply.size > limits.replyBytes then
           return (ByteArray.empty, .resourceExhausted "scheduler reply is too large")
         return (reply, .ok)
+
+/-- Register the built-in first-fit planner. -/
+def register (base : _root_.Grpc.Server) (limits : Limits := .default) : _root_.Grpc.Server :=
+  registerWithPlanner base
+    (fun snapshot => pure ((Snapshot.plan snapshot).mapError fun reason => .invalidArgument reason)) limits
+
+/-- Serve the dedicated scheduler listener with an encoded request guard.
+Register its planner with the same endpoint limits for decoded messages. -/
+def serveH2c (server : _root_.Grpc.Server) (config : H2.ServerConfig)
+    (limits : Limits := .default) : IO Unit :=
+  H2.Server.listen config (Hydra.Transport.Grpc.limitUnaryRequest limits.requestWireBytes server.handlerFor)
 
 private def encodeVector (values : Array (String × Nat)) : ByteArray :=
   encodeEntries values fun (name, units) => hydra_scheduler_v1.Resource.encode ⟨name, toString units⟩
@@ -146,12 +175,67 @@ private def encodePlanningRequest (names : Array String) (request : Snapshot.Req
   let kind := match request.kind with | .evaluation => 1 | .realization => 2
   PlanningRequest.encode ⟨request.id, kind, encodeEntries request.alternatives (encodeAlternative names)⟩
 
-private def encodeRequest (snapshot : Snapshot) : ByteArray :=
-  let names := snapshot.resources.map (·.name)
+/-- Encode a complete ordered request batch in the resource vector's order. -/
+def encodeRequestBatch (resources : Array Snapshot.Resource) (requests : Array Snapshot.Request) :
+    ByteArray :=
+  encodeEntries requests (encodePlanningRequest (resources.map (·.name)))
+
+/-- Encode one complete request entry, including its repeated-field wrapper. -/
+def encodeRequestEntry (resources : Array Snapshot.Resource) (request : Snapshot.Request) :
+    ByteArray :=
+  encodeRequestBatch resources #[request]
+
+/-- Encode a scheduler snapshot in the common protobuf schema. -/
+def encodeRequest (snapshot : Snapshot) : ByteArray :=
   let capacity := snapshot.resources.map fun resource => (resource.name, resource.limit)
   let held := snapshot.resources.map fun resource => (resource.name, resource.held)
   PlanRequest.encode ⟨snapshot.id, encodeVector capacity, encodeVector held,
-    encodeEntries snapshot.requests (encodePlanningRequest names)⟩
+    encodeRequestBatch snapshot.resources snapshot.requests⟩
+
+/-- Number of serialized bytes for a length-delimited protobuf field. -/
+def fieldBytes (field length : Nat) : Nat :=
+  let key := Proto.Wire.encodeKey ByteArray.empty field .lengthDelimited
+  (Proto.Wire.encodeVarint key length.toUInt64).size + length
+
+/-- A byte-bounded planning observation and the portion of the generation
+order considered while forming it. -/
+structure Window where
+  snapshot : Snapshot
+  lastConsidered : Option String
+  oversized : Array String
+
+/-- Visit stable generation identities in cyclic order after the cursor.
+Take whole requests until the next fitting request would overflow the window.
+Report requests that cannot fit individually and preserve the parent's order
+among the requests sent in this window. The current resource vector is shared
+with the parent snapshot. -/
+def selectWindow (snapshot : Snapshot) (windowId : String) (after : Option String)
+    (windowBytes : Nat := maxRequestBytes) :
+    Except String Window := do
+  let empty := { snapshot with id := windowId, requests := #[] }
+  let envelope := (encodeRequest empty).size
+  if envelope > windowBytes then throw "scheduler snapshot metadata is too large"
+  let fits (packed : Nat) := envelope + fieldBytes 4 packed ≤ windowBytes
+  let ordered := snapshot.requests.qsort fun left right => decide (left.id < right.id)
+  let split := match after with
+    | none => 0
+    | some cursor => (ordered.findIdx? fun request => decide (cursor < request.id)).getD ordered.size
+  let names := snapshot.resources.map (·.name)
+  let mut packed := 0
+  let mut last := after
+  let mut selected : Std.HashSet String := {}
+  let mut oversized := #[]
+  for request in ordered.extract split ++ ordered.extract 0 split do
+    let size := fieldBytes 1 (encodePlanningRequest names request).size
+    if !fits size then
+      oversized := oversized.push request.id
+    else
+      if !fits (packed + size) then break
+      packed := packed + size
+      selected := selected.insert request.id
+    last := some request.id
+  return ⟨{ empty with requests := snapshot.requests.filter fun request => selected.contains request.id },
+    last, oversized⟩
 
 private def decodeSelection (snapshot : Snapshot) (bytes : ByteArray) : Except String Snapshot.Selection := do
   checkFields bytes #[textField, textField, textField]
@@ -163,11 +247,16 @@ private def decodeSelection (snapshot : Snapshot) (bytes : ByteArray) : Except S
     | throw "reply selected an alternative outside the request's offers"
   return ⟨request.id, request.kind, offered⟩
 
+/-- Decode selections by recovering the exact offers supplied in the snapshot. -/
+def decodeSelectionBatch (snapshot : Snapshot) (bytes : ByteArray) :
+    Except String (Array Snapshot.Selection) := do
+  (← decodeEntries bytes).mapM (decodeSelection snapshot)
+
 private def decodeReply (snapshot : Snapshot) (bytes : ByteArray) : Except String Snapshot.Plan := do
   checkFields bytes #[textField, nestedField]
   let wire ← PlanReply.decode bytes
   unless wire.snapshot_id == snapshot.id do throw "reply snapshot differs from request"
-  let selected ← (← decodeEntries wire.selected).mapM (decodeSelection snapshot)
+  let selected ← decodeSelectionBatch snapshot wire.selected
   let result : Snapshot.Plan := ⟨wire.snapshot_id, selected⟩
   Snapshot.validate snapshot result
   return result
@@ -183,26 +272,128 @@ inductive PlanError where
   /-- The response could not be accepted as a plan for the original snapshot. -/
   | invalidReply (message : String)
 
-private def confirmedSuccess (response : _root_.Grpc.CallResult) : Bool :=
-  let header := _root_.Grpc.Metadata.ascii "grpc-status"
-  let status := response.trailers.filterMap fun field => if field.name == header then some field.value else none
-  status == #[_root_.Grpc.Metadata.ascii "0"]
+private def headerValues (headers : Array Hpack.HeaderField) (name : String) : Array ByteArray :=
+  let encoded := _root_.Grpc.Metadata.ascii name
+  headers.filterMap fun field => if field.name == encoded then some field.value else none
 
-/-- Request a plan over a native Lean channel, with one in-flight call per
-channel. Reconstruct exact offers and validate the whole plan against the
-original snapshot. -/
-def planOn (channel : _root_.Grpc.Channel) (snapshot : Snapshot) : IO (Except PlanError Snapshot.Plan) := do
+private def confirmedSuccess (trailers : Array Hpack.HeaderField) : Bool :=
+  headerValues trailers "grpc-status" == #[_root_.Grpc.Metadata.ascii "0"]
+
+private def receive (limits : Limits) (call : IO (Except String _root_.Grpc.CallResult)) :
+    IO (Except PlanError ByteArray) := do
+  match ← call.toBaseIO with
+  | .error cause => return .error (.transport cause)
+  | .ok (.error cause) => return .error (.invalidReply cause)
+  | .ok (.ok response) =>
+    unless response.status.code == .ok do return .error (.status response.status)
+    unless confirmedSuccess response.trailers do
+      return .error (.invalidReply "successful call requires grpc-status trailers")
+    if response.message.size > limits.replyBytes then return .error (.invalidReply "scheduler reply is too large")
+    return .ok response.message
+
+private def planWith (limits : Limits) (call : ByteArray → IO (Except String _root_.Grpc.CallResult))
+    (snapshot : Snapshot) : IO (Except PlanError Snapshot.Plan) := do
   match Snapshot.validate snapshot ⟨snapshot.id, #[]⟩ with
   | .error cause => return .error (.invalidRequest cause)
   | .ok () =>
     let bytes := encodeRequest snapshot
-    if bytes.size > maxRequestBytes then return .error (.invalidRequest "scheduler request is too large")
-    match ← (_root_.Grpc.Channel.unary channel service method bytes).toBaseIO with
-    | .error cause => return .error (.transport cause)
-    | .ok response =>
-      unless response.status.code == .ok do return .error (.status response.status)
-      unless confirmedSuccess response do return .error (.invalidReply "successful call requires grpc-status trailers")
-      if response.message.size > maxReplyBytes then return .error (.invalidReply "scheduler reply is too large")
-      return (decodeReply snapshot response.message).mapError .invalidReply
+    if bytes.size > limits.requestBytes then return .error (.invalidRequest "scheduler request is too large")
+    return (← receive limits (call bytes)) >>= fun payload => (decodeReply snapshot payload).mapError .invalidReply
+
+/-- Request a plan over a native Lean channel, with one in-flight call per
+channel. Reconstruct exact offers and validate the whole plan against the
+original snapshot. -/
+def planOn (channel : _root_.Grpc.Channel) (snapshot : Snapshot) : IO (Except PlanError Snapshot.Plan) :=
+  planWith .default (fun bytes => .ok <$> _root_.Grpc.Channel.unary channel service method bytes) snapshot
+
+private def responseEncoding (headers : Array Hpack.HeaderField) :
+    Except String _root_.Grpc.Compression.Algorithm := do
+  match headerValues headers "grpc-encoding" with
+  | #[] => return .identity
+  | #[value] =>
+    let some encoding := String.fromUTF8? value >>= _root_.Grpc.Compression.Algorithm.parse?
+      | throw "unsupported planner response encoding"
+    return encoding
+  | _ => throw "multiple planner response encodings"
+
+private def requireSuccessHeaders (response : H2.Response) : Except String Unit := do
+  unless headerValues response.headers ":status" == #[_root_.Grpc.Metadata.ascii "200"] &&
+      (headerValues response.trailers ":status").isEmpty do
+    throw "successful planner reply requires one HTTP status 200"
+  unless (headerValues response.headers "grpc-status").isEmpty do
+    throw "successful planner reply requires grpc-status in trailers only"
+  unless confirmedSuccess response.trailers do
+    throw "successful call requires grpc-status trailers"
+  let #[value] := headerValues response.headers "content-type"
+    | throw "successful planner reply requires one gRPC protobuf content type"
+  let some media := String.fromUTF8? value
+    | throw "planner response content type is not UTF-8"
+  let mediaType := (media.takeWhile (· != ';')).trimAscii.toString.toLower
+  unless mediaType == "application/grpc" || mediaType == "application/grpc+proto" do
+    throw "successful planner reply requires a gRPC protobuf content type"
+
+private def unaryResponse (replyBytes : Nat) (response : H2.Response) :
+    IO (Except String _root_.Grpc.CallResult) := do
+  let status := _root_.Grpc.Client.statusFromHeaders response.headers response.trailers
+  let result : _root_.Grpc.CallResult := ⟨status, ByteArray.empty, response.headers, response.trailers⟩
+  unless status.code == .ok do return .ok result
+  match requireSuccessHeaders response *> responseEncoding response.headers with
+  | .error cause => return .error cause
+  | .ok encoding =>
+    let frame := Bytes.Slice.ofByteArray response.data
+    if frame.isEmpty then return .error "successful planner reply requires one unary message"
+    let flag := frame.get! 0
+    if flag > 1 || (flag == 1 && encoding == .identity) then
+      return .error "invalid planner response compression flag"
+    let decoded ← _root_.Grpc.Message.decodeOneIO frame true encoding replyBytes
+    return do
+      let (message, trailing) ← decoded
+      unless trailing.isEmpty do throw "successful planner reply requires one unary message"
+      return { result with message }
+
+private def callNativeBefore (host : String) (address : Std.Net.SocketAddressV4)
+    (deadline : Nat) (limits : Limits) (service method : String) (request : ByteArray) :
+    IO (Except String _root_.Grpc.CallResult) :=
+  Hydra.Transport.Grpc.withConnectionBefore address deadline
+    (fun connection => do
+      let (stream, timeout) ← _root_.Grpc.Client.startUnaryAsync connection service method host request
+      let response ← H2.Client.awaitUnaryAsync connection stream timeout
+      unaryResponse limits.replyBytes response)
+    (some limits.receiveWireBytes)
+
+/-- Send a bounded unary protobuf payload across one owned native connection.
+Only its complete checked success envelope supplies a received payload. -/
+def unaryPayloadBefore (host : String) (address : Std.Net.SocketAddressV4) (deadline : Nat)
+    (limits : Limits) (service method : String) (request : ByteArray) : IO (Except PlanError ByteArray) :=
+  if request.size > limits.requestBytes then
+    pure (.error (.invalidRequest "scheduler request is too large"))
+  else
+    receive limits (callNativeBefore host address deadline limits service method request)
+
+/-- Request a validated plan on an owned connection before an absolute
+deadline that covers the connection, HTTP/2 handshake, and unary exchange. -/
+def planRemoteBefore (host : String) (address : Std.Net.SocketAddressV4) (deadline : Nat)
+    (snapshot : Snapshot) (limits : Limits := .default) : IO (Except PlanError Snapshot.Plan) :=
+  planWith limits (callNativeBefore host address deadline limits service method) snapshot
+
+/-- Request a validated plan on an owned connection with a fresh time budget. -/
+def planRemote (host : String) (address : Std.Net.SocketAddressV4) (timeoutMs : Nat)
+    (snapshot : Snapshot) (limits : Limits := .default) : IO (Except PlanError Snapshot.Plan) := do
+  let deadline := (← IO.monoMsNow) + timeoutMs
+  planRemoteBefore host address deadline snapshot limits
+
+/-- Provide the diagnostic associated with unavailable or rejected advice. -/
+def PlanError.message : PlanError → String
+  | .transport cause => cause.toString
+  | .status responseStatus => s!"gRPC status {responseStatus.code.toUInt32}: {responseStatus.message}"
+  | .invalidRequest message | .invalidReply message => message
+
+/-- Configure a bounded native planner for one snapshot at a time. -/
+def configuredPlanner (remote : RemotePlanner) :
+    IO (Snapshot → IO (Except String Snapshot.Plan)) := do
+  let address ← IO.ofExcept remote.address
+  return fun observation => do
+    let advice ← planRemote remote.host address remote.timeoutMs observation remote.limits
+    return advice.mapError fun cause => s!"remote planner: {cause.message}"
 
 end Hydra.Scheduler.Grpc

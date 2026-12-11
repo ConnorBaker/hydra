@@ -67,9 +67,11 @@ public structure Progress (Source Id InputKey Provenance Selection Evidence : Ty
   registrations : Array (Intent Attempt (List String) Selection Evidence × Hydra.Completion.Key)
 
 /-- Read and materialize one page. Successful registrations precede the
-returned cursor. After failure the caller retries from its previous state or
-replays the attempt from zero. A replay uses the same selection and evidence
-for the same accepted report, so `ensure` recovers the committed registration.
+returned cursor. Notify the caller as each exact receipt arrives, even if a
+later report or registration prevents advancing the page. A callback failure
+propagates and leaves the prior checkpoint available. The caller can retry
+from that checkpoint or replay the attempt from zero. A replay uses the same
+selection and evidence for the accepted report, so `ensure` recovers its receipt.
 Reader I/O failures propagate. A producer marker closes the table without
 certifying absence. -/
 public def step [DecidableEq Source]
@@ -77,7 +79,9 @@ public def step [DecidableEq Source]
     (registry : Registry Attempt (List String) Selection Evidence)
     (state : State Source Id InputKey Provenance) (limit : Nat)
     (select : AcceptedReport Id InputKey Provenance → Array Selection)
-    (evidence : AcceptedReport Id InputKey Provenance → Selection → Evidence) :
+    (evidence : AcceptedReport Id InputKey Provenance → Selection → Evidence)
+    (onReceipt : Intent Attempt (List String) Selection Evidence → Hydra.Completion.Key → IO Unit :=
+      fun _ _ => pure ()) :
     IO (Except Error (Progress Source Id InputKey Provenance Selection Evidence)) := do
   let progress ← match ← Remote.poll reader state.cursor limit with
     | .ok progress => pure progress
@@ -99,7 +103,9 @@ public def step [DecidableEq Source]
       let intent : Intent Attempt (List String) Selection Evidence :=
         ⟨⟨observation.attempt, observation.name, selection⟩, row.ordinal, evidence observation selection⟩
       match ← (registry.ensure intent).toBaseIO with
-      | .ok (.registered key) => registrations := registrations.push (intent, key)
+      | .ok (.registered key) =>
+        onReceipt intent key
+        registrations := registrations.push (intent, key)
       | .ok .conflict => return .error (.registrationConflict row.ordinal)
       | .ok .exhausted => return .error (.registrationExhausted row.ordinal)
       | .error cause => return .error (.registrationIO row.ordinal cause)

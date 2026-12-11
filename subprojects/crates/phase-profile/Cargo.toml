@@ -1,0 +1,9 @@
+[package]
+name                   = "hydra-phase-profile"
+version                = "0.1.0"
+edition                = "2024"
+license                = "MIT"
+rust-version.workspace = true
+
+[lints]
+workspace = true

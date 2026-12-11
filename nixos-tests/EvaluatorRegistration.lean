@@ -37,11 +37,11 @@ private def render [ToJson α] (value : α) : String := (toJson value).compress
 private def withReader (host rawPort : String) (action : Reader → IO Unit) : IO Unit := do
   let some port := rawPort.toNat? | throw (IO.userError "expected a decimal port")
   require (port > 0 && port < 65536) "expected a valid port"
-  let channel ← _root_.Grpc.Channel.connectH2c host port.toUInt16
+  let endpoint : Hydra.Evaluator.Grpc.Endpoint := { host, port := port.toUInt16 }
   let raw : Journal.Reader ByteArray ByteArray ByteArray := ⟨fun selected start limit => do
-    let reply ← Hydra.Evaluator.Grpc.readPage channel selected start limit
+    let reply ← Hydra.Evaluator.Grpc.readPage endpoint selected start limit
     IO.ofExcept (reply.mapError fun error => IO.userError error.message)⟩
-  try action (IetsJournal.reader raw) finally channel.close
+  action (IetsJournal.reader raw)
 
 private def capture (sqlite database ready : System.FilePath) (executable : String) (args : Array String) : IO Unit := do
   let stored ← Hydra.Evaluator.SQLiteJournal.openJournal sqlite database

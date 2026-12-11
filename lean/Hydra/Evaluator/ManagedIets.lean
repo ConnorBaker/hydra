@@ -1,0 +1,179 @@
+module
+
+public import Hydra.Evaluator.IetsJournal
+
+/-! A Linux systemd execution boundary for a local Iets process tree.
+The manager supplies the whole-cgroup observation. Iets owns its report
+stream. The protected command receipt survives the helper's exit so the
+supervisor can distinguish that exit from the manager's reply. -/
+
+namespace Hydra.Evaluator.ManagedIets
+
+open Lean Journal
+
+private def profileVersion := "systemd-cgroup-v2"
+
+/-- A fresh name for an invocation of the protected local system manager. -/
+public def freshNonce : IO String := do
+  return String.ofList ((← IO.getRandomBytes 16).data.toList.flatMap fun byte =>
+    (Nat.toDigits 16 (256 + byte.toNat)).drop 1)
+
+/-- Publish a fresh request in the trusted authority directory before sending
+its path across the process boundary. -/
+public def writeHandoff (file : System.FilePath) (wire : String) : IO Unit := do
+  let handle ← IO.FS.Handle.mk file .writeNew
+  handle.putStr wire
+  handle.flush
+
+/-- The producer opt-in is part of the exact profile's journal binding. -/
+public def profileDescriptor : Json :=
+  Json.mkObj [("managedExecution", toJson profileVersion)]
+
+/-- Recognize the opt-in and reject unknown versions of the same field. -/
+public def enabled (descriptor : Option Json) : Except String Bool := do
+  let some descriptor := descriptor | return false
+  let .ok requested := descriptor.getObjVal? "managedExecution" | return false
+  unless requested == toJson profileVersion do throw "unsupported managed evaluator boundary"
+  return true
+
+/-- The trusted system manager, helper, and private state directory. -/
+public structure Configuration where
+  directory : System.FilePath
+  systemdRun : System.FilePath
+  worker : System.FilePath
+  deriving FromJson, ToJson
+
+public def Configuration.validate (config : Configuration) : IO Unit := do
+  unless [config.directory, config.systemdRun, config.worker].all System.FilePath.isAbsolute do
+    throw (IO.userError "managed evaluation requires absolute authority and executable paths")
+  unless ← config.directory.isDir do
+    throw (IO.userError "managed evaluation requires a provisioned private directory")
+  IO.FS.createDirAll (config.directory / "scratch")
+
+private structure Command where
+  invocation : UInt64
+  attempt : UInt64
+  source : Array Nat
+  executable : System.FilePath
+  arguments : Array String
+  directory : System.FilePath
+  nonce : String
+  deriving BEq, FromJson, ToJson
+
+private def Command.valid (command : Command) : Bool :=
+  command.nonce.length == 32 && command.nonce.toList.all ("0123456789abcdef".contains ·) &&
+    command.directory.isAbsolute && command.executable.isAbsolute
+
+private def Command.unit (command : Command) : String := s!"hydra-iets-{command.nonce}.service"
+
+private def Command.receipt (command : Command) : System.FilePath :=
+  command.directory / s!"{command.nonce}.exit.json"
+
+private def Command.handoff (command : Command) : System.FilePath :=
+  command.directory / s!"{command.nonce}.command.json"
+
+private structure CommandExit where
+  command : Command
+  exitCode : Nat
+  reports : Nat
+  deriving FromJson, ToJson
+
+/-- The transient service runs this helper. Reports and diagnostics retain
+their own streams, and the helper alone emits the observed command receipt. -/
+public def execute (handoff : String) : IO Unit := do
+  let file : System.FilePath := ⟨handoff⟩
+  let wire ← IO.FS.readFile file
+  let command : Command ← IO.ofExcept ((Json.parse wire).bind fromJson?)
+  unless command.valid && command.handoff == file do throw (IO.userError "invalid managed evaluator command")
+  IO.FS.removeFile file
+  let scratch := (command.directory / "scratch").toString
+  let child ← IO.Process.spawn {
+    stdin := .null
+    stdout := .piped
+    cmd := command.executable.toString
+    args := #["eval-jobs"] ++ command.arguments
+    env := #[
+      ("HOME", some scratch), ("TMPDIR", some scratch),
+      ("NIX_CONF_DIR", some scratch), ("NIX_USER_CONF_FILES", some ""),
+      ("IETS_NIX_FALLBACK", some "never"), ("IETS_OFFLINE", some "1"),
+      ("IETS_PROGRESS", some "false"), ("LANG", some "C")
+    ]
+    inheritEnv := false
+  }
+  let stdout ← IO.getStdout
+  let mut reports := 0
+  repeat
+    let line ← child.stdout.getLine
+    if line.isEmpty then break
+    stdout.putStr line
+    stdout.flush
+    reports := reports + 1
+  let exitCode ← child.wait
+  let record : CommandExit := ⟨command, exitCode.toNat, reports⟩
+  let receipt ← IO.FS.Handle.mk command.receipt .writeNew
+  receipt.putStr (toJson record).compress
+  receipt.flush
+
+private def Command.observe (command : Command) (reports : Nat) : IO UInt32 := do
+  let wire ← IO.FS.readFile command.receipt
+  let record : CommandExit ← IO.ofExcept ((Json.parse wire).bind fromJson?)
+  unless record.command == command && record.reports == reports &&
+      record.exitCode < UInt32.size && (toJson record).compress == wire do
+    throw (IO.userError "invalid managed evaluator command receipt")
+  return record.exitCode.toUInt32
+
+private def Configuration.launch (config : Configuration) (command : Command) : IO.Process.SpawnArgs :=
+  { cmd := config.systemdRun.toString
+    args := #["--quiet", "--wait", "--pipe", "--collect",
+      s!"--unit={command.unit}", "--property=Type=exec", "--property=ExitType=cgroup",
+      "--property=KillMode=control-group", "--property=ProtectControlGroups=yes",
+      "--property=PrivateNetwork=yes", "--property=NoNewPrivileges=yes",
+      "--property=InaccessiblePaths=-/run/dbus/system_bus_socket",
+      "--", config.worker.toString, "--execute-managed-iets", command.handoff.toString]
+    setsid := true }
+
+private abbrev RunResult := Except Iets.RunError Unit
+
+private def Configuration.run (config : Configuration) (attempt : Attempt) (source : ByteArray)
+    (executable : String) (arguments : Array String) (emit : Iets.Report × String → IO Unit) :
+    IO (RunResult × Option String) := do
+  let some input := arguments.back?
+    | return (.error (.prelaunchRejected (IO.userError "managed evaluator requires a local input")), none)
+  if arguments.contains "--" then
+    return (.error (.prelaunchRejected (IO.userError "invalid managed evaluator arguments")), none)
+  let nonce ← freshNonce
+  let arguments := arguments.pop ++ #["--eval-store", "daemon",
+    "--option", "allow-import-from-derivation", "false", "--max-jobs", "0", input]
+  let command : Command := ⟨attempt.invocation, attempt.number, source.data.map UInt8.toNat,
+    ⟨executable⟩, arguments, config.directory, nonce⟩
+  writeHandoff command.handoff (toJson command).compress
+  let joined ← IO.mkRef (none : Option String)
+  let reports ← IO.mkRef 0
+  let pending ← Iets.runCommand (config.launch command) (fun code => do
+    let observed ← command.observe (← reports.get)
+    if code == 0 then joined.set (some command.unit)
+    return observed) fun report line => do
+      emit (report, line)
+      reports.modify (· + 1)
+  return (pending, ← joined.get)
+
+/-- Commit each report through the existing journal capture path. Only a
+matching command receipt and a positive manager reply supply a joined marker.
+A matching observed command exit can still supply the logical marker by itself. -/
+public def capture (config : Configuration) (store : Store ByteArray ByteArray ByteArray)
+    (attempt : Attempt) (source : ByteArray) (executable : String) (arguments : Array String) :
+    BaseIO (Except Capture.Error (Capture.Result (Except Iets.RunError Unit))) := do
+  let backend : Backend (Iets.Report × String) Iets.Job Iets.Diagnostic (RunResult × Option String) := {
+    interpret := fun (report, _) => (report.name, report.result)
+    run := config.run attempt source executable arguments }
+  let result ← Capture.run store attempt source backend IetsJournal.encodeReport fun (outcome, joined) => do
+    let marker ← IetsJournal.observeTerminal outcome
+    match joined with
+    | none => some marker
+    | some unit => IetsJournal.encodeJoined attempt source unit marker
+  return result.map fun
+    | .existing => .existing
+    | .sealed count (outcome, _) => .sealed count outcome
+    | .unsealed count (outcome, _) => .unsealed count outcome
+
+end Hydra.Evaluator.ManagedIets

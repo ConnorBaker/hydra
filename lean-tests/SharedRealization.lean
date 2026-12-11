@@ -1,0 +1,144 @@
+import Hydra.Controller.SharedRealization
+import Hydra.Controller.SQLiteJobsetRunRegistry
+import Hydra.Controller.SQLiteRealizationRegistration
+import Hydra.Completion.SQLite
+import Hydra.Web.Jobsets.SharedResult
+import Hydra.Web.Jobsets.SQLiteMode
+
+open Hydra.Completion
+open Hydra.Controller.SharedRealization
+
+private structure Fixture where
+  lean : String
+  file : String
+  sqlite : System.FilePath
+  directory : System.FilePath
+
+private def expect (condition : Bool) (message : String) : IO Unit := do
+  unless condition do throw (IO.userError message)
+
+private def Fixture.pool (fixture : Fixture) : IO Pool :=
+  openSQLite fixture.sqlite (fixture.directory / "gateway.sqlite") "realization" 1
+
+private def Fixture.launch (fixture : Fixture) (mode : String) :
+    IO (IO.Process.Child {stdin := .null}) :=
+  IO.Process.spawn {
+    cmd := fixture.lean
+    stdin := .null
+    args := #["--run", fixture.file, mode, fixture.lean, fixture.file,
+      fixture.sqlite.toString, fixture.directory.toString]
+  }
+
+private def Fixture.waitFor (fixture : Fixture) (marker : String) : IO Unit := do
+  for _ in [:300] do
+    if ← (fixture.directory / marker).pathExists then return
+    IO.sleep 20
+  throw (IO.userError s!"timed out waiting for {marker}")
+
+private def Fixture.check (fixture : Fixture) (mode : String) : IO Unit := do
+  let child ← fixture.launch mode
+  expect ((← child.wait) == 0) s!"{mode} failed in a separate controller process"
+
+private def Fixture.exercise (fixture : Fixture) : IO Unit := do
+  discard <| fixture.pool
+  let first ← fixture.launch "hold"
+  try
+    fixture.waitFor "acquired"
+    fixture.check "compete"
+  finally
+    IO.FS.writeFile (fixture.directory / "finish") "finish"
+  expect ((← first.wait) == 0) "original owner could not settle the successful call"
+  fixture.check "after-release"
+  fixture.check "lose-observation"
+  fixture.check "after-restart"
+  fixture.check "exact-history"
+
+private def first : Key := ⟨0, 0⟩
+private def second : Key := ⟨1, 0⟩
+private def third : Key := ⟨2, 0⟩
+private def fourth : Key := ⟨3, 0⟩
+
+private def Fixture.exactHistory (fixture : Fixture) : IO Unit := do
+  let database := fixture.directory / "evidence.sqlite"
+  let drv := "/nix/store/selected.drv"
+  let path := "/nix/store/actual"
+  let tools : Hydra.Web.Jobsets.Tools := ⟨"unused", "/unused", "/unused", "evaluator", "/nix/store"⟩
+  let work : Hydra.Web.Jobsets.Admission := ⟨⟨1, "jobs.nix", #[]⟩, ⟨["job"], "out"⟩,
+    ⟨drv, #[("out", none)]⟩⟩
+  let graph : Hydra.Evaluator.DerivationJson.Document :=
+    ⟨#[("selected.drv", ⟨"fixture", #[("out", .deferred)], #[], #[]⟩)]⟩
+  let built ← IO.ofExcept <| Hydra.Store.Realization.observeBuild
+    ⟨tools.nixStore, "actual worker store"⟩ tools.storeDir graph drv
+    r#"[{"drvPath":"/nix/store/selected.drv","outputs":{"out":"/nix/store/actual"}}]"#
+  let runtime := { tools.runtime with dispatch := fun _ => pure (.ok built), workerName := fun _ => some "original worker" }
+  let .ok observed ← runtime.observeBundle work | throw (IO.userError "fixture output was not checked")
+  let description := Hydra.Web.Jobsets.Publication.describe tools.store 7 work
+  let pool ← openEvidenceSQLite fixture.sqlite database "direct evidence" 1
+  let .acquired lease ← pool.acquire first description.encode | throw (IO.userError "could not acquire observed grant")
+  expect (← Hydra.Web.Jobsets.SharedResult.complete lease tools.store 7 work observed)
+    "the checked historical result did not commit"
+  let reopened ← openEvidenceSQLite fixture.sqlite database "direct evidence" 1
+  let (.terminal .succeeded, some result) ← Hydra.Web.Jobsets.SharedResult.observe reopened first description
+    | throw (IO.userError "the exact historical result was not observed")
+  expect (result.path == path && result.worker == some "original worker") "the recovered result lost historical identity"
+  expect (← Hydra.Web.Jobsets.SharedResult.recover reopened first description) "the terminal receipt could not settle replay"
+  let (_, wrong) ← Hydra.Web.Jobsets.SharedResult.observe reopened first { description with ordinal := 8 }
+  expect wrong.isNone "a different report ordinal recovered the grant's observation"
+  let .terminal (.succeeded bytes) ← reopened.read first | throw (IO.userError "missing original evidence")
+  let next : Key := ⟨first.request, first.generation + 1⟩
+  let .acquired other ← reopened.acquire next description.encode | throw (IO.userError "could not acquire next generation")
+  expect (← other.complete (.succeeded bytes)) "fixture could not substitute an original receipt using the low-level port"
+  let (status, foreign) ← Hydra.Web.Jobsets.SharedResult.observe reopened next description
+  expect (status == .terminal .succeeded && foreign.isNone) "another generation acquired the original path and worker"
+  expect (!(← Hydra.Web.Jobsets.SharedResult.recover reopened next description)) "a foreign receipt justified release"
+
+  let legacy := fixture.directory / "legacy-shared.sqlite"
+  discard <| Hydra.Controller.SQLiteJobsetRunRegistry.openRegistry fixture.sqlite legacy
+  discard <| Hydra.Controller.SQLiteRealizationRegistration.openRegistration fixture.sqlite legacy 0 20
+  discard <| Hydra.Completion.SQLite.openGuardedStore fixture.sqlite legacy
+  let mode := Hydra.Web.Jobsets.SQLiteMode.bind fixture.sqlite legacy
+  mode .shared
+  let .error _ ← (mode (.sharedResult (Hydra.Web.Jobsets.SharedResult.binding tools))).toBaseIO
+    | throw (IO.userError "an old status-only registry accepted reinterpretation")
+  mode .shared
+
+def main (args : List String) : IO Unit := do
+  let [mode, lean, file, sqlite, directory] := args
+    | throw (IO.userError "expected mode, pinned Lean, this file, pinned SQLite, and a scratch directory")
+  let fixture : Fixture := ⟨lean, file, sqlite, directory⟩
+  if mode == "exercise" then return ← fixture.exercise
+  if mode == "exact-history" then return ← fixture.exactHistory
+  let pool ← fixture.pool
+  match mode with
+  | "hold" =>
+    let .acquired lease ← pool.acquire first "first admitted realization"
+      | throw (IO.userError "first worker did not get the slot")
+    IO.FS.writeFile (fixture.directory / "acquired") "acquired"
+    fixture.waitFor "finish"
+    expect (← lease.complete .succeeded) "first worker did not settle"
+  | "compete" =>
+    let .alreadyAccounted ← pool.acquire first "first admitted realization"
+      | throw (IO.userError "replaying a granted operation returned a second launch permit")
+    let .error _ ← (pool.acquire first "different retained work").toBaseIO
+      | throw (IO.userError "the same operation accepted a different grant description")
+    let .full ← pool.acquire second "second admitted realization"
+      | throw (IO.userError "two independent controllers acquired the one quota slot")
+    let .error _ ← (openSQLite fixture.sqlite (fixture.directory / "gateway.sqlite") "realization" 2).toBaseIO
+      | throw (IO.userError "another controller increased the configured quota")
+  | "after-release" =>
+    expect ((← pool.read first) == .terminal .succeeded) "cold read lost the guarded decision"
+    let .alreadyAccounted ← pool.acquire first "first admitted realization"
+      | throw (IO.userError "completed work acquired another launch permission")
+    let .acquired lease ← pool.acquire second "second admitted realization"
+      | throw (IO.userError "a settled call did not release capacity to another controller")
+    expect (← lease.complete .succeeded) "second worker did not settle"
+  | "lose-observation" =>
+    let .acquired _ ← pool.acquire third "unconfirmed realization request"
+      | throw (IO.userError "the simulated uncertain request did not obtain capacity")
+  | "after-restart" =>
+    let .alreadyAccounted ← pool.acquire third "unconfirmed realization request"
+      | throw (IO.userError "restarting repeated the uncertain realization's launch permit")
+    expect ((← pool.read third) == .pending) "no terminal decision was observed"
+    let .full ← pool.acquire fourth "other realization"
+      | throw (IO.userError "restarting released the uncertain realization's capacity")
+  | _ => throw (IO.userError "unknown shared realization fixture mode")

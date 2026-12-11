@@ -1,11 +1,71 @@
 import Hydra.Scheduler.Grpc
+import Hydra.Scheduler.Grpc.Upload
+import Hydra.Controller.DurableQueue
 
-def main (args : List String) : IO UInt32 := do
-  let [address] := args | throw (IO.userError "usage: hydra-scheduler HOST:PORT")
+open Hydra.Controller.DurableQueue (OpenRemotePlanner)
+open Hydra.Scheduler (Snapshot)
+open Hydra.Scheduler.Envelope (Limits)
+
+private def openRemotePlanner : OpenRemotePlanner := fun remote windowBytes => do
+  let address ← IO.ofExcept remote.address
+  return fun observeCursor => do
+    let cursor ← observeCursor
+    let deadline := (← IO.monoMsNow) + remote.timeoutMs
+    let sent ← IO.mkRef (none : Option (Std.HashSet String))
+    return fun snapshot => do
+      let id := s!"{snapshot.id}/remote-window"
+      let plan := fun (window : Snapshot) => do
+        if window.requests.isEmpty then return .ok (⟨snapshot.id, #[]⟩ : Snapshot.Plan)
+        let result ← Hydra.Scheduler.Grpc.planRemoteBefore remote.host address deadline window remote.limits
+        return (result.map fun advice => { advice with snapshotId := snapshot.id }).mapError
+          fun cause => s!"remote planner: {cause.message}"
+      if let some selected ← sent.get then
+        return ← plan { snapshot with id, requests := snapshot.requests.filter (selected.contains ·.id) }
+      let .ok window := Hydra.Scheduler.Grpc.selectWindow snapshot id cursor.after windowBytes
+        | return .error "remote planner: scheduler snapshot metadata is too large"
+      for oversized in window.oversized do
+        IO.eprintln s!"hydra-scheduler: remote planner: generation {oversized} exceeds its {windowBytes}-byte planning window"
+      let advice ← plan window.snapshot
+      if let .ok _ := advice then
+        unless window.snapshot.requests.isEmpty do
+          if let some last := window.lastConsidered then
+            discard <| cursor.advance last
+        let ids := window.snapshot.requests.foldl (fun (ids : Std.HashSet String) request =>
+          ids.insert request.id) {}
+        sent.set (some ids)
+      return advice
+
+private def serve (address : String) (options : List String) : IO UInt32 := do
   let [host, portText] := address.splitOn ":" | throw (IO.userError "expected HOST:PORT")
   let some port := portText.toNat? | throw (IO.userError "expected a decimal port")
   if host.trimAscii.isEmpty || port == 0 || port >= 65536 then
     throw (IO.userError "expected a host and a port in 1 through 65535")
-  let server := Hydra.Scheduler.Grpc.register Grpc.Server.empty
-  Grpc.Server.serveH2c server { host, port := port.toUInt16 }
+  let (limits, remainder) ← IO.ofExcept (Limits.parseOptions options)
+  let planner (snapshot : Snapshot) : IO (Except Grpc.Status Snapshot.Plan) :=
+    pure (snapshot.plan.mapError fun cause => .invalidArgument cause)
+  let server := Hydra.Scheduler.Grpc.registerWithPlanner Grpc.Server.empty planner limits
+  let config : H2.ServerConfig := { host, port := port.toUInt16 }
+  match remainder with
+    | [] => Hydra.Scheduler.Grpc.serveH2c server config limits
+    | ["--upload-bytes", value] => do
+      let some retainedBytes := value.toNat?
+        | throw (IO.userError "expected a decimal byte count after --upload-bytes")
+      let server ← Hydra.Scheduler.Grpc.Upload.register server { retainedBytes } limits planner
+      H2.Server.listen config (Hydra.Scheduler.Grpc.Upload.handler server limits)
+    | _ => throw (IO.userError s!"unexpected server options: {remainder}")
   return 0
+
+private def usage :=
+  "usage: hydra-scheduler HOST:PORT [--request-bytes N] [--reply-bytes N] [--upload-bytes N] | reconcile CONFIG [--once]"
+
+private def reconcile (file : String) (once : Bool) : IO UInt32 := do
+  discard <| Hydra.Controller.DurableQueue.runFile file once (some openRemotePlanner)
+  return 0
+
+def main : List String → IO UInt32
+  | ["--help"] | ["-h"] => IO.println usage *> pure 0
+  | ["reconcile", file] => reconcile file false
+  | ["reconcile", file, "--once"] => reconcile file true
+  | "reconcile" :: _ => throw (IO.userError usage)
+  | address :: options => serve address options
+  | _ => throw (IO.userError usage)

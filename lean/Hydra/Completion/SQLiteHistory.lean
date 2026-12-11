@@ -8,14 +8,19 @@ adapters supply their fixed table namespace. -/
 
 namespace Hydra.Completion.SQLiteHistory
 
+/-- Run one SQLite batch with the same connection settings for both input
+transports. Send large batches over standard input to fit OS argument limits. -/
 public def query (executable database : System.FilePath) (sql : String)
     (create := false) : IO String := do
   let options := #["-batch", "-bail", "-init", "/dev/null", "-noheader", "-list",
     "-cmd", ".timeout 5000"]
   let options := if create then options else options.push "-ifexists"
-  Sql.run executable (options ++ #["--", database.toString,
-    "PRAGMA synchronous = EXTRA; PRAGMA foreign_keys = ON;\n" ++ sql])
-    (rejectStderr := true)
+  let args := options ++ #["--", database.toString]
+  let batch := "PRAGMA synchronous = EXTRA; PRAGMA foreign_keys = ON;\n" ++ sql
+  if batch.utf8ByteSize < 64 * 1024 then
+    Sql.run executable (args.push batch) (rejectStderr := true)
+  else
+    Sql.runInput executable args batch (rejectStderr := true)
 
 public def keyCondition (key : Key) (qualifier := "") : String :=
   s!"{qualifier}request_id = '{key.request}' AND {qualifier}generation = '{key.generation}'"
@@ -39,14 +44,14 @@ public def readFrom (executable database : System.FilePath) (table : String) (ke
     SELECT COALESCE((SELECT state FROM {table} WHERE {keyCondition key}), 'unknown');"
   Sql.parseObservation line
 
-public def recoverableSchema (tablePrefix : String) (grantColumns := "") : String := s!"
+public def recoverableSchema (tablePrefix : String) (grantColumns := "") (requestColumns := "") : String := s!"
 BEGIN IMMEDIATE;
 CREATE TABLE IF NOT EXISTS {tablePrefix}_requests (
   request_id TEXT NOT NULL,
   generation TEXT NOT NULL,
   state TEXT NOT NULL CHECK (state IN ('unknown', 'pending', 'succeeded', 'failed', 'cancelled')),
   winning_operation TEXT,
-  CHECK (state IN ('unknown', 'pending') OR winning_operation IS NOT NULL),
+  {requestColumns}CHECK (state IN ('unknown', 'pending') OR winning_operation IS NOT NULL),
   CHECK (state <> 'unknown' OR winning_operation IS NULL),
   PRIMARY KEY (request_id, generation)
 ) STRICT;
@@ -82,6 +87,57 @@ public def reserveRecoverable (executable database : System.FilePath)
     VALUES ('{key.request}', '{key.generation}', 'pending')
     ON CONFLICT (request_id, generation) DO UPDATE SET state = 'pending'
       WHERE {tablePrefix}_requests.state = 'unknown';"
+
+private def insertGrant (tablePrefix : String) (key : Key) (operation : UInt64)
+    (request : GrantRecovery.Request UInt64 String) (descriptor : String) : String := Id.run do
+  let expected := Sql.assignmentLiteral request.expected
+  -- Calculate the successor without narrowing the assignment to SQLite's
+  -- integer range. The transaction compares the retained predecessor.
+  let next := request.expected.elim 0 Nat.succ
+  return s!"
+    BEGIN IMMEDIATE;
+    INSERT INTO {tablePrefix}_requests (request_id, generation, state)
+    VALUES ('{key.request}', '{key.generation}', 'unknown')
+    ON CONFLICT (request_id, generation) DO NOTHING;
+    INSERT INTO {tablePrefix}_grants
+      (request_id, generation, operation, claimant, expected, descriptor, assignment)
+    SELECT r.request_id, r.generation, '{operation}', '{request.claimant}', {expected}, X'{descriptor}',
+      CASE WHEN r.state = 'pending' AND g.assignment IS {expected} THEN '{next}' ELSE NULL END
+    FROM {tablePrefix}_requests AS r {winningGrantJoin tablePrefix}
+    WHERE {keyCondition key "r."}
+    ON CONFLICT (request_id, generation, operation) DO NOTHING;"
+
+/-- Share the exact comparison and receipt transaction for unreserved
+SQLite histories. The prefix names the adapter's fixed table namespace. -/
+public def grantRecoverable (executable database : System.FilePath) (tablePrefix : String)
+    (key : Key) (operation : UInt64) (request : GrantRecovery.Request UInt64 String) :
+    IO GrantRecovery.Result := do
+  let descriptor ← Sql.encodeDispatchDescriptor request.descriptor
+  let expected := Sql.assignmentLiteral request.expected
+  let command := s!"{insertGrant tablePrefix key operation request descriptor}
+    SELECT CASE WHEN claimant <> '{request.claimant}' THEN 'claimant-mismatch'
+      WHEN expected IS NOT {expected} OR descriptor <> X'{descriptor}' THEN 'conflict'
+      ELSE COALESCE(assignment, 'rejected') END
+    FROM {tablePrefix}_grants
+    WHERE {keyCondition key} AND operation = '{operation}';
+    COMMIT;"
+  Sql.parseGrantResult (← query executable database command)
+
+/-- Record a first grant and hand off the attempt only on the fresh insertion
+that won it. A lost reply can leave a durable grant, whose observation alone
+confers no launch permission. The caller supplies a fixed operation identity. -/
+public def grantFresh (executable database : System.FilePath) (tablePrefix : String)
+    (key : Key) (operation claimant : UInt64) (description : String) :
+    IO (Option (GrantRecovery.Dispatch UInt64 UInt64 String)) := do
+  let descriptor ← Sql.encodeDispatchDescriptor description
+  let command := s!"{insertGrant tablePrefix key operation ⟨claimant, none, description⟩ descriptor}
+    SELECT COALESCE((
+      SELECT operation || ':' || claimant || ':' || assignment || ':' || lower(hex(descriptor))
+      FROM {tablePrefix}_grants
+      WHERE changes() = 1 AND {keyCondition key} AND operation = '{operation}'
+    ), 'none');
+    COMMIT;"
+  Sql.parseDispatch (← query executable database command)
 
 public def dispatchRecoverable (executable database : System.FilePath)
     (tablePrefix : String) (key : Key) (filter := "") :

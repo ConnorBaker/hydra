@@ -77,6 +77,15 @@ private def verifyFreshOrder (left right : BytesRegistry) (previous : BytesRun) 
   require (peer.attempt != previous.attempt) "scopes reused an evaluator invocation"
   let some (peerTrigger, peerLatest) ← left.latest peerScope | throw (IO.userError "missing peer scope")
   require (peerTrigger.data == trigger.data && sameRun peerLatest peer) "latest selection leaked across jobset scopes"
+  let #[(firstTrigger, firstPage)] ← left.page scope 0 1
+    | throw (IO.userError "expected one earliest retained run")
+  require (firstTrigger.data == trigger.data && sameRun firstPage previous) "first page changed the oldest receipt"
+  let tail ← right.page scope firstPage.attempt.invocation 3
+  require (tail.size == 3 && (tail.map (·.2.attempt)) == ((entries.extract 1 4).map (·.2.attempt)))
+    "exclusive pages changed the committed scoped order"
+  require (← (right.page scope latest.attempt.invocation 1).map Array.isEmpty)
+    "the tail crossed into the peer scope"
+  require (← (right.page scope 0 0).map Array.isEmpty) "zero limit returned a run"
 
 private def runRaces (psql : System.FilePath) : IO Unit := do
   let (left, right) ← concurrently (PostgresJobsetRunRegistry.openRegistry psql)

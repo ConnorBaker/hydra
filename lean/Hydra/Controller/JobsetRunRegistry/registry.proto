@@ -1,0 +1,47 @@
+syntax = "proto3";
+package hydra.registry.v1;
+
+// One serving authority owns the exact scoped trigger history behind every method.
+service JobsetRunRegistry {
+  rpc Register(Request) returns (Reply);
+  rpc Lookup(Request) returns (Reply);
+  rpc Latest(Request) returns (Reply);
+  rpc Page(Request) returns (Reply);
+  rpc Inventory(Request) returns (Reply);
+}
+
+message Request {
+  bytes authority = 1;
+  bytes scope = 2;
+  // Register and Lookup provide a trigger. Register also provides the request and candidate.
+  bytes trigger = 3;
+  bytes submission = 4;
+  bytes candidate = 5;
+  // Only Page provides a cursor and limit. The cursor is exclusive.
+  uint64 after = 6;
+  uint64 limit = 7;
+}
+
+message Entry {
+  bytes trigger = 1;
+  bytes submission = 2;
+  bytes binding = 3;
+  uint64 invocation = 4;
+  uint64 attempt = 5;
+}
+
+enum Result {
+  RESULT_UNSPECIFIED = 0;
+  OBSERVED = 1;
+  ACCEPTED = 2;
+  REPLAYED = 3;
+  CONFLICT = 4;
+  EXHAUSTED = 5;
+}
+
+message Reply {
+  bytes authority = 1;
+  bytes scope = 2;
+  Result result = 3;
+  repeated Entry entries = 4;
+}

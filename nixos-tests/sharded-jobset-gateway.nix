@@ -1,0 +1,37 @@
+{
+  system,
+  nixpkgs,
+  iets,
+  leanRuntime,
+  inventory ? false,
+}:
+
+let
+  pkgs = nixpkgs.legacyPackages.${system};
+in
+(import (nixpkgs + "/nixos/lib/testing-python.nix") { inherit system; }).simpleTest {
+  name = if inventory then "hydra-sharded-inventory-gateway" else "hydra-sharded-jobset-gateway";
+
+  nodes.machine = {
+    virtualisation.memorySize = 2048;
+    boot.kernel.sysctl."vm.overcommit_memory" = 1;
+    nix.settings.experimental-features = [ "nix-command" ];
+  };
+
+  testScript = ''
+    import shlex
+    from datetime import timedelta
+
+    machine.start()
+    machine.wait_for_unit("nix-daemon.socket")
+    machine.succeed("install -d -m 700 /run/hydra-shards")
+    machine.succeed(shlex.join([
+        "${pkgs.coreutils}/bin/env", "TMPDIR=/run/hydra-shards",
+        "${pkgs.python3}/bin/python3", "${../lean-tests/ShardedGateway.py}",
+        "${leanRuntime}/bin/hydra-web-gateway", "${leanRuntime}/bin/hydra-evaluator",
+        "${pkgs.lib.getExe iets}", "${pkgs.sqlite.bin}/bin/sqlite3",
+        "${pkgs.nix}/bin/nix", "${pkgs.nix}/bin/nix-store", "${pkgs.bash}/bin/bash", "${system}",
+        "${if inventory then "mixed" else "ordinary"}",
+    ]), timeout=timedelta(seconds=210))
+  '';
+}

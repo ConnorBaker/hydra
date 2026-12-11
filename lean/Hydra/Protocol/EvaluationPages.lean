@@ -45,6 +45,11 @@ public def Cursor.advance (cursor : Cursor Source Outcome) (page : Page Source R
 public def Cursor.Drained (cursor : Cursor Source Outcome) : Prop :=
   ∃ marker, cursor.terminal = some marker ∧ cursor.ordinal = marker.reportCount
 
+/-- Recover the exact retained count from a drained cursor. -/
+public theorem Cursor.drained_iff (cursor : Cursor Source Outcome) :
+    cursor.Drained ↔ ∃ marker, cursor.terminal = some marker ∧ cursor.ordinal = marker.reportCount :=
+  Iff.rfl
+
 /-- The contract for a page replying to a request at the consumer's exact cursor. -/
 public structure Accepts (cursor : Cursor Source Outcome) (limit : Nat)
     (page : Page Source Report Outcome) : Prop where
@@ -192,6 +197,13 @@ public theorem Path.ended_drained {start cursor : Cursor Source Outcome}
     obtain ⟨message⟩ := step
     cases message with
     | finish _ _ _ _ drained => exact drained
+
+/-- The end of a read from position zero retains its initial attempt and source. -/
+public theorem Path.ended_original_binding {attempt : Attempt} {source : Source}
+    {cursor : Cursor Source Outcome}
+    (path : Path Report (.ready (.initial attempt source)) (.ended cursor)) :
+    cursor.attempt = attempt ∧ cursor.source = source :=
+  ⟨path.preserves_cursor.1, path.preserves_cursor.2.1⟩
 
 /-- The two parties to a pull. -/
 public inductive Role where

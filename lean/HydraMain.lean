@@ -78,6 +78,7 @@ private def failure (kind message : String) (details : List (String × Json) := 
 
 private def evaluationResult : Except Evaluator.Iets.RunError Unit → Json
   | .ok () => Json.mkObj [("status", toJson "finished")]
+  | .error (.prelaunchRejected cause) => failure "prelaunch" (toString cause)
   | .error (.processFailed cause) => failure "process" (toString cause)
   | .error (.commandFailed code stderr) =>
     failure "exit" stderr [("exitCode", toJson code.toNat)]

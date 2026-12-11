@@ -2,18 +2,32 @@
   forEachSystem,
   nixpkgs,
   nixosModules,
+  tribuchet,
   ietsFor,
+  ietsInventoryFor,
   leanFixturesFor,
   leanLibraryFor,
   leanRuntimeFor,
   nixWithGrpcFor,
   nixGrpcDaemonFor,
   webFor,
+  grpcStoreWebFor,
+  localHydraFor,
+  evaluatorWorkerFor,
   realizationWorkerFor,
+  grpcStoreRealizationWorkerFor,
+  triggerRegistryFor,
 }:
 
 let
   common = import ./common.nix { inherit nixosModules; };
+  nativeIngressRecovery = nspawn: forEachSystem (
+    system:
+    import ./native-ingress-recovery.nix {
+      inherit system nixpkgs nspawn;
+      triggerRegistry = triggerRegistryFor system;
+    }
+  );
 in
 
 {
@@ -24,7 +38,7 @@ in
     system:
     import ./jobset-distribution.nix {
       inherit system nixpkgs;
-      web = webFor system;
+      web = grpcStoreWebFor system;
       nixWithGrpc = nixWithGrpcFor system;
       nixGrpcDaemon = nixGrpcDaemonFor system;
     }
@@ -38,12 +52,71 @@ in
     }
   );
 
+  local-hydra = forEachSystem (
+    system:
+    import ./local-hydra.nix {
+      inherit system nixpkgs;
+      localHydra = localHydraFor system;
+      evaluator = evaluatorWorkerFor system;
+      worker = realizationWorkerFor system;
+    }
+  );
+
+  stock-nix-distribution = forEachSystem (
+    system:
+    import ./stock-nix-distribution.nix {
+      inherit system nixpkgs;
+      web = webFor system;
+      localHydra = localHydraFor system;
+      evaluator = evaluatorWorkerFor system;
+      worker = realizationWorkerFor system;
+    }
+  );
+
+  native-ingress-recovery = nativeIngressRecovery false;
+  native-ingress-recovery-container = nativeIngressRecovery true;
+
+  envoy-ingress-recovery = forEachSystem (
+    system:
+    import ./envoy-ingress-recovery.nix {
+      inherit system nixpkgs;
+      triggerRegistry = triggerRegistryFor system;
+    }
+  );
+
+  kubernetes-ingress-recovery = forEachSystem (
+    system:
+    import ./kubernetes-ingress-recovery.nix {
+      inherit system nixpkgs;
+      triggerRegistry = triggerRegistryFor system;
+    }
+  );
+
+  sharded-jobset-gateway = forEachSystem (
+    system:
+    import ./sharded-jobset-gateway.nix {
+      inherit system nixpkgs;
+      iets = ietsFor system;
+      leanRuntime = leanRuntimeFor system;
+    }
+  );
+
+  sharded-inventory-gateway = forEachSystem (
+    system:
+    import ./sharded-jobset-gateway.nix {
+      inherit system nixpkgs;
+      iets = ietsInventoryFor system;
+      leanRuntime = leanRuntimeFor system;
+      inventory = true;
+    }
+  );
+
   remote-jobset-gateway = forEachSystem (
     system:
     import ./remote-jobset-gateway.nix {
       inherit system nixpkgs;
-      web = webFor system;
-      leanRuntime = leanRuntimeFor system;
+      web = grpcStoreWebFor system;
+      leanRuntime = leanFixturesFor system;
       iets = ietsFor system;
       nixWithGrpc = nixWithGrpcFor system;
       nixGrpcDaemon = nixGrpcDaemonFor system;
@@ -54,11 +127,78 @@ in
     system:
     import ./realization-worker-grpc.nix {
       inherit system nixpkgs;
-      worker = realizationWorkerFor system;
+      worker = grpcStoreRealizationWorkerFor system;
       nixGrpcDaemon = nixGrpcDaemonFor system;
       leanLibrary = leanLibraryFor system;
     }
   );
+
+  worker-recovery = forEachSystem (
+    system:
+    import ./worker-recovery.nix {
+      inherit system nixpkgs;
+      worker = realizationWorkerFor system;
+      leanLibrary = leanLibraryFor system;
+    }
+  );
+
+  managed-nix-worker = forEachSystem (
+    system:
+    import ./managed-nix-worker.nix {
+      inherit system nixpkgs;
+      worker = realizationWorkerFor system;
+      leanLibrary = leanLibraryFor system;
+    }
+  );
+
+  postgres-native-worker-gateway = forEachSystem (
+    system:
+    import ./postgres-native-worker-gateway.nix {
+      inherit system nixpkgs;
+      leanRuntime = leanRuntimeFor system;
+      iets = ietsFor system;
+    }
+  );
+
+  postgres-routed-worker-gateway = forEachSystem (
+    system:
+    import ./postgres-native-worker-gateway.nix {
+      inherit system nixpkgs;
+      leanRuntime = leanRuntimeFor system;
+      iets = ietsFor system;
+      routed = true;
+    }
+  );
+
+  postgres-routed-worker-first-read = forEachSystem (
+    system:
+    import ./postgres-native-worker-gateway.nix {
+      inherit system nixpkgs;
+      leanRuntime = leanRuntimeFor system;
+      iets = ietsFor system;
+      routed = true;
+      beforeDetachedRead = true;
+    }
+  );
+
+  postgres-external-route-gateway = forEachSystem (
+    system:
+    import ./postgres-native-worker-gateway.nix {
+      inherit system nixpkgs;
+      leanRuntime = leanRuntimeFor system;
+      iets = ietsFor system;
+      routed = true;
+      externalRoute = true;
+    }
+  );
+
+  tribuchet-realization = {
+    x86_64-linux = import ./tribuchet-realization.nix {
+      system = "x86_64-linux";
+      inherit nixpkgs tribuchet;
+      leanRuntime = leanRuntimeFor "x86_64-linux";
+    };
+  };
 
   completion-history = forEachSystem (
     system:
@@ -97,6 +237,25 @@ in
   evaluator-start = forEachSystem (
     system:
     import ./evaluator-start.nix {
+      inherit system nixpkgs;
+      iets = ietsFor system;
+      leanRuntime = leanRuntimeFor system;
+    }
+  );
+
+  managed-iets-evaluator = forEachSystem (
+    system:
+    import ./managed-iets-evaluator.nix {
+      inherit system nixpkgs;
+      iets = ietsFor system;
+      leanRuntime = leanRuntimeFor system;
+      leanLibrary = leanLibraryFor system;
+    }
+  );
+
+  evaluation-shards = forEachSystem (
+    system:
+    import ./evaluation-shards.nix {
       inherit system nixpkgs;
       iets = ietsFor system;
       leanRuntime = leanRuntimeFor system;

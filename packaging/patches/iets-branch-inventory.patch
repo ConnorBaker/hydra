@@ -1,0 +1,265 @@
+diff --git a/src/cli/help.rs b/src/cli/help.rs
+index 0303813e..084d1631 100644
+--- a/src/cli/help.rs
++++ b/src/cli/help.rs
+@@ -171,6 +171,7 @@ Walk a jobset and print one JSON line per derivation, like nix-eval-jobs
+   --select EXPR         walk EXPR applied to the root instead
+   --chunks M, --chunk N  evaluate part N (0 to M-1) of M parts of the tree
+   --chunk-depth D       split the tree at depth D (default 2)
++  --emit-branch-inventory  include scoped branch inventory records in JSONL
+   --quiet               no summary line on stderr
+   --log-format F, --show-trace  as for 'iets eval'
+ ";
+diff --git a/src/cli/jobs.rs b/src/cli/jobs.rs
+index a7c49e62..8a70acee 100644
+--- a/src/cli/jobs.rs
++++ b/src/cli/jobs.rs
+@@ -9,7 +9,9 @@ use crate::config::Config;
+ use crate::error::{self, Error as CrateError};
+ use crate::eval::{Error, ErrorKind, Evaluator, Pos};
+ use crate::jobs::cache::Resolver;
+-use crate::jobs::collector::{MSG_NIX_CONFIG, Out, Sink, run_collector, run_worker, write_out};
++use crate::jobs::collector::{
++    InventorySink, MSG_NIX_CONFIG, Out, Sink, run_collector, run_worker, write_out,
++};
+ use crate::jobs::emit::Emitter;
+ use crate::jobs::instantiate::{self, Instantiator, Store};
+ use crate::jobs::{self, Line, Opts};
+@@ -36,6 +38,7 @@ const DEFAULT_MAX_MEMORY_MB: u64 = 4096;
+ struct JobsArgs {
+     opts: Opts,
+     check_cache_status: bool,
++    emit_branch_inventory: bool,
+     gc_roots_dir: Option<PathBuf>,
+     eval_store: String,
+     apply: Option<String>,
+@@ -104,6 +107,7 @@ fn parse_jobs_args(argv: &[String]) -> (JobsArgs, EvalArgs) {
+             provenance: false,
+         },
+         check_cache_status: false,
++        emit_branch_inventory: false,
+         gc_roots_dir: None,
+         eval_store: "daemon".into(),
+         apply: None,
+@@ -137,6 +141,7 @@ fn parse_jobs_args(argv: &[String]) -> (JobsArgs, EvalArgs) {
+             "--constituents" => j.opts.constituents = true,
+             "--provenance" => j.opts.provenance = true,
+             "--check-cache-status" => j.check_cache_status = true,
++            "--emit-branch-inventory" => j.emit_branch_inventory = true,
+             "--chunks" => j.opts.chunks = (num(next()) as u32).max(1),
+             "--chunk" => j.opts.chunk = num(next()) as u32,
+             "--chunk-depth" => j.opts.chunk_depth = num(next()) as u32,
+@@ -241,6 +246,11 @@ fn check_jobs_args(j: &JobsArgs) -> error::Result<Transport> {
+     if j.opts.chunk >= j.opts.chunks {
+         return Err(CrateError::Usage("--chunk must be below --chunks".into()));
+     }
++    if j.emit_branch_inventory && !j.worker && (!j.collector() || j.opts.constituents) {
++        return Err(CrateError::Usage(
++            "--emit-branch-inventory requires worker processes and no --constituents".into(),
++        ));
++    }
+     if j.opts.no_instantiate {
+         let mut bad = Vec::new();
+         if j.opts.show_input_drvs {
+@@ -647,7 +657,23 @@ fn jobs_collector(
+             None => em.lock().unwrap().emit(line),
+         })))
+     };
+-    let collected = run_collector(argv, workers, sink);
++    let em = emitter.clone();
++    let opts = j.opts;
++    let emit_inventory = move |path: &[String], names: &[String]| {
++        let line = serde_json::json!({
++            "kind": "branchInventory",
++            "version": 1,
++            "attrPath": path,
++            "attrs": names,
++            "chunk": opts.chunk,
++            "chunks": opts.chunks,
++            "chunkDepth": opts.chunk_depth,
++        });
++        let line = serde_json::to_vec(&line).expect("branch inventory is representable as JSON");
++        em.lock().unwrap().write_record(&line);
++    };
++    let inventory: Option<&InventorySink> = j.emit_branch_inventory.then_some(&emit_inventory);
++    let collected = run_collector(argv, workers, sink, inventory);
+     let resolved = resolver_thread.map_or(Ok(()), |(abort, handle)| {
+         if collected.is_err() {
+             abort.store(true, Ordering::Relaxed);
+diff --git a/src/jobs/collector.rs b/src/jobs/collector.rs
+index 494d9b28..a79a20cc 100644
+--- a/src/jobs/collector.rs
++++ b/src/jobs/collector.rs
+@@ -197,6 +197,7 @@ fn serve_commands(
+ }
+
+ pub type Sink = Arc<Mutex<Box<dyn FnMut(Line) + Send>>>;
++pub type InventorySink = dyn Fn(&[String], &[String]) + Sync;
+
+ struct State {
+     todo: Vec<VecDeque<Vec<String>>>,
+@@ -210,7 +211,10 @@ enum Control {
+     Next,
+     Restart,
+     Ok,
+-    Attrs(Vec<String>),
++    Attrs {
++        path: Option<Vec<String>>,
++        names: Vec<String>,
++    },
+     Error(Line),
+ }
+
+@@ -344,7 +348,18 @@ impl Proc {
+                         let names: Vec<String> = serde_json::from_slice(raw).map_err(|e| {
+                             Error::Protocol(format!("Received invalid JSON from worker: {e}"))
+                         })?;
+-                        return Ok(Control::Attrs(names));
++                        let path = if fields
++                            .iter()
++                            .any(|(k, _)| matches!(k.as_str(), "error" | "fatal" | "drvPath"))
++                        {
++                            None
++                        } else {
++                            fields
++                                .iter()
++                                .find(|(k, _)| k == "attrPath")
++                                .and_then(|(_, raw)| serde_json::from_slice(raw).ok())
++                        };
++                        return Ok(Control::Attrs { path, names });
+                     }
+                     if !fields.iter().any(|(k, _)| k == "attr") {
+                         let msg = fields
+@@ -431,7 +446,13 @@ fn next_job(shared: &Shared, worker: usize) -> Option<Vec<String>> {
+     }
+ }
+
+-fn collector(shared: &Shared, worker: usize, args: &[String], sink: &Sink) -> Result<()> {
++fn collector(
++    shared: &Shared,
++    worker: usize,
++    args: &[String],
++    sink: &Sink,
++    inventory: Option<&InventorySink>,
++) -> Result<()> {
+     let mut proc: Option<Proc> = None;
+     loop {
+         let Some(path) = next_job(shared, worker) else {
+@@ -477,14 +498,27 @@ fn collector(shared: &Shared, worker: usize, args: &[String], sink: &Sink) -> Re
+         let what = format!("reading result for attrPath '{joined}'");
+         let new_attrs: Vec<Vec<String>> = match p.read_control(sink, &what)? {
+             Control::Ok => Vec::new(),
+-            Control::Attrs(names) => names
+-                .into_iter()
+-                .map(|n| {
+-                    let mut p = path.clone();
+-                    p.push(n);
+-                    p
+-                })
+-                .collect(),
++            Control::Attrs {
++                path: observed,
++                names,
++            } => {
++                if let Some(emit) = inventory {
++                    if observed.as_ref() != Some(&path) {
++                        return Err(Error::Protocol(format!(
++                            "worker error: unmatched branch inventory for '{joined}'"
++                        )));
++                    }
++                    emit(&path, &names);
++                }
++                names
++                    .into_iter()
++                    .map(|name| {
++                        let mut next = path.clone();
++                        next.push(name);
++                        next
++                    })
++                    .collect()
++            }
+             Control::Error(line) => {
+                 let fatal = matches!(&line, Line::Error(e) if e.fatal);
+                 let text = match &line {
+@@ -514,7 +548,12 @@ fn collector(shared: &Shared, worker: usize, args: &[String], sink: &Sink) -> Re
+ /// nix-eval-jobs.cc:main's collector threads: `workers` of them, each with
+ /// its own worker process, until the tree is walked. Every line reaches
+ /// `sink` in completion order.
+-pub fn run_collector(args: &[String], workers: usize, sink: Sink) -> Result<()> {
++pub fn run_collector(
++    args: &[String],
++    workers: usize,
++    sink: Sink,
++    inventory: Option<&InventorySink>,
++) -> Result<()> {
+     let workers = workers.max(1);
+     let mut todo = vec![VecDeque::new(); workers];
+     todo[0].push_back(Vec::new());
+@@ -531,7 +570,7 @@ pub fn run_collector(args: &[String], workers: usize, sink: Sink) -> Result<()>
+             let shared = &shared;
+             let sink = &sink;
+             s.spawn(session::bind(move || {
+-                if let Err(e) = collector(shared, worker, args, sink) {
++                if let Err(e) = collector(shared, worker, args, sink, inventory) {
+                     let (lock, cv) = &shared;
+                     let mut st = lock.lock().unwrap();
+                     st.failed.get_or_insert(e.to_string());
+diff --git a/src/jobs/emit.rs b/src/jobs/emit.rs
+index 5a27a79d..891e348c 100644
+--- a/src/jobs/emit.rs
++++ b/src/jobs/emit.rs
+@@ -26,14 +26,14 @@ pub struct Emitter {
+     pub failed: Option<io::Error>,
+ }
+
+-fn write_line(out: &mut dyn Write, line: &Line) -> io::Result<()> {
+-    out.write_all(&line.render())?;
++fn write_line(out: &mut dyn Write, line: &[u8]) -> io::Result<()> {
++    out.write_all(line)?;
+     out.write_all(b"\n")?;
+     out.flush()
+ }
+
+ /// Writes `line` unless writing has stopped, and stops it at the first error.
+-fn put(out: &mut dyn Write, closed: &mut bool, failed: &mut Option<io::Error>, line: &Line) {
++fn put(out: &mut dyn Write, closed: &mut bool, failed: &mut Option<io::Error>, line: &[u8]) {
+     if *closed {
+         return;
+     }
+@@ -70,7 +70,7 @@ impl Emitter {
+             }
+         }
+         if !self.constituents {
+-            put(self.out.as_mut(), &mut self.closed, &mut self.failed, &line);
++            self.write_record(&line.render());
+             return;
+         }
+         let entry = match &line {
+@@ -97,12 +97,17 @@ impl Emitter {
+                 );
+             }
+             line => {
+-                put(self.out.as_mut(), &mut self.closed, &mut self.failed, &line);
++                self.write_record(&line.render());
+                 self.jobs.insert(attr, entry);
+             }
+         }
+     }
+
++    /// Send a rendered record through the emitter's common output and failure state.
++    pub fn write_record(&mut self, bytes: &[u8]) {
++        put(self.out.as_mut(), &mut self.closed, &mut self.failed, bytes);
++    }
++
+     /// `--constituents`: resolve and print the withheld aggregates.
+     pub fn finish(&mut self, conn: &mut Connection, gc_roots_dir: Option<&Path>) -> Result<()> {
+         if !self.constituents {
+@@ -110,7 +115,7 @@ impl Emitter {
+         }
+         let (out, closed, failed) = (&mut self.out, &mut self.closed, &mut self.failed);
+         constituents::rewrite(&mut self.jobs, conn, gc_roots_dir, &mut |l| {
+-            put(out.as_mut(), closed, failed, &l);
++            put(out.as_mut(), closed, failed, &l.render());
+         })
+     }
+ }

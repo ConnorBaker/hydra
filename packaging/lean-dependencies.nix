@@ -70,6 +70,10 @@ in
     cp -R ${fetch dependency} ${localPath dependency.name}
     chmod -R u+w ${localPath dependency.name}
   '') manifest.packages}
+  ${pkgs.patch}/bin/patch --batch --forward --fuzz=0 -d ${localPath "lean-grpc"} -p1 \
+    < ${./patches/lean-grpc-compression-pipes.patch}
+  ${pkgs.patch}/bin/patch --batch --forward --fuzz=0 -d ${localPath "lean-grpc"} -p1 \
+    < ${./patches/lean-grpc-finished-body.patch}
   cp --remove-destination ${localConfig} lakefile.toml
   cp --remove-destination ${localManifest} lake-manifest.json
 ''

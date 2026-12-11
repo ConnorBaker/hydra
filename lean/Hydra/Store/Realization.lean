@@ -89,6 +89,25 @@ public def observeBuild (client : Nix.Client) (storeDir : System.FilePath)
     throw s!"expected a build for {derivationPath}, received {reportedPath}"
   observeOutputs client storeDir document derivationPath report
 
+/-- An accepted build observation carries exactly the requested derivation
+and the selected client and store directory. -/
+public theorem observeBuild_scope {client : Nix.Client} {storeDir : System.FilePath}
+    {document : Document} {derivationPath json : String} {bundle : Bundle}
+    (observed : observeBuild client storeDir document derivationPath json = .ok bundle) :
+    bundle.derivationPath = derivationPath ∧ bundle.client = client ∧ bundle.storeDir = storeDir := by
+  cases read : readSingleReport json with
+  | error cause =>
+    simp [observeBuild, read, Bind.bind, Except.bind] at observed
+  | ok report =>
+    cases identified : report.getObjValAs? String "drvPath" with
+    | error cause =>
+      simp [observeBuild, read, identified, Bind.bind, Except.bind] at observed
+    | ok path =>
+      by_cases same : path = derivationPath
+      · exact observeOutputs_scope
+          (by simpa [observeBuild, read, identified, same, Bind.bind, Except.bind] using observed)
+      · simp [observeBuild, read, identified, same, Bind.bind, Except.bind, throw] at observed
+
 /-- Look up an output supplied by this build report. -/
 public def Bundle.output? (bundle : Bundle) (name : String) : Option String :=
   (bundle.outputs.find? fun entry => entry.1 == name).map Prod.snd
@@ -99,9 +118,41 @@ public def Bundle.selectOutput? (bundle : Bundle) (name : String) : Option (Stri
   let path ← bundle.output? name
   return (path, { bundle with outputs := #[(name, path)] })
 
+/-- Projection to a requested output retains precisely its reported binding
+and preserves the original derivation and store scope. -/
+public theorem Bundle.selectOutput_sound {bundle selected : Bundle} {name path : String}
+    (selection : bundle.selectOutput? name = some (path, selected)) :
+    bundle.output? name = some path ∧ selected.outputs = #[(name, path)] ∧
+      selected.derivationPath = bundle.derivationPath ∧ selected.client = bundle.client ∧
+      selected.storeDir = bundle.storeDir := by
+  cases observed : bundle.output? name with
+  | none =>
+    simp [Bundle.selectOutput?, observed] at selection
+  | some reported =>
+    simp [Bundle.selectOutput?, observed] at selection
+    obtain ⟨rfl, rfl⟩ := selection
+    exact ⟨rfl, rfl, rfl, rfl, rfl⟩
+
 /-- The partial interpretation supplied by this one bundle. -/
 public def Bundle.interpretation (bundle : Bundle) : Hydra.Realization.Interpretation String String String :=
   fun derivation => if derivation == bundle.derivationPath then some bundle.output? else none
+
+/-- A bundle supplies a named output exactly through its own derivation. -/
+public theorem Bundle.interpretation_output_iff (bundle : Bundle) (derivation name path : String) :
+    bundle.interpretation.output derivation name = some path ↔
+      derivation = bundle.derivationPath ∧ bundle.output? name = some path := by
+  simp only [Hydra.Realization.Interpretation.output_eq, Bundle.interpretation]
+  by_cases same : derivation = bundle.derivationPath <;> simp [same]
+
+/-- A named lookup returns a binding present in the report's output table. -/
+public theorem Bundle.output_mem {bundle : Bundle} {name path : String}
+    (reported : bundle.output? name = some path) : (name, path) ∈ bundle.outputs := by
+  unfold Bundle.output? at reported
+  obtain ⟨⟨readName, readPath⟩, found, rfl⟩ := Option.map_eq_some_iff.mp reported
+  have matched := Array.find?_some (p := fun entry : String × String => entry.1 == name) found
+  have equal : readName = name := beq_iff_eq.mp matched
+  subst readName
+  exact Array.mem_of_find?_eq_some found
 
 /-- Resolve an observed output as a generated derivation when the supplied v4
 document contains that exact path's derivation entry. The caller supplies a
@@ -111,6 +162,15 @@ public def Bundle.generatedDerivation? (bundle : Bundle) (name : String)
   let path ← bundle.output? name
   let _ ← findDerivation? document bundle.storeDir path
   return path
+
+/-- A document-backed generated path is the producer's observed named output. -/
+public theorem Bundle.generatedDerivation_output {bundle : Bundle} {name path : String}
+    {document : Document} (resolved : bundle.generatedDerivation? name document = some path) :
+    bundle.output? name = some path := by
+  unfold Bundle.generatedDerivation? at resolved
+  obtain ⟨observed, output, tail⟩ := Option.bind_eq_some_iff.mp resolved
+  obtain ⟨_, _, last⟩ := Option.bind_eq_some_iff.mp tail
+  exact output.trans last
 
 private def checkGeneratedReport (producerPath name generatedPath json : String) : Except String Json := do
   let report ← readSingleReport json

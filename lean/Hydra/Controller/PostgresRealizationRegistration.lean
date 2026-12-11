@@ -1,5 +1,6 @@
 module
 
+public import Hydra.Completion.Postgres
 public import Hydra.Controller.RealizationHandoff
 public import Hydra.Evaluator.Journal
 import Hydra.Controller.RegistrationSql
@@ -12,6 +13,7 @@ the bindings independently of assignment and completion. -/
 namespace Hydra.Controller.PostgresRealizationRegistration
 
 open Hydra.Controller.RealizationHandoff (Registry)
+open Hydra.Completion.Postgres (Transaction)
 open Hydra.Evaluator.Journal (Attempt)
 open Hydra.Realization.Registration (Intent Result)
 
@@ -94,7 +96,7 @@ COMMIT;\n"
     throw (IO.userError s!"PostgreSQL realization registry operation uncertain (status {result.exitCode})\n{result.stderr}")
   return result.stdout.trimAscii.toString
 
-private def ensure (executable : System.FilePath)
+private def ensure (execute : Transaction)
     (intent : Intent Attempt (List String) String ByteArray) : IO Result := do
   let origin := intent.origin
   let name := RegistrationSql.encodeName origin.name
@@ -103,22 +105,22 @@ private def ensure (executable : System.FilePath)
   let command := s!"SELECT hydra_realization_registration.register_intent(
     {origin.attempt.invocation}, {origin.attempt.number}, decode('{name}', 'hex'),
     decode('{selection}', 'hex'), '{intent.ordinal}', decode('{evidence}', 'hex'));"
-  RegistrationSql.decodeResult RegistrationSql.decodeUInt64 (← transaction executable command)
+  RegistrationSql.decodeResult RegistrationSql.decodeUInt64 (← execute command false)
 
-private def observe (executable : System.FilePath) :
+private def observe (execute : Transaction) :
     IO (Array (Intent Attempt (List String) String ByteArray × Hydra.Completion.Key)) := do
   let command := "SELECT concat(invocation, ':', attempt, ':', encode(name, 'hex'), ':',
       encode(selection, 'hex'), ':', ordinal, ':', encode(evidence, 'hex'), ':', request_id)
     FROM hydra_realization_registration.bindings ORDER BY request_id;"
   RegistrationSql.decodeInventory RegistrationSql.decodeUInt64
-    (← transaction executable command (readOnly := true))
+    (← execute command true)
 
-/-- Open a durable registry on the PostgreSQL writer selected by libpq. The
+/-- Open a durable registry through the configured PostgreSQL transaction port. The
 inclusive request interval is exclusively owned by this registry in the
 associated completion authority and stays fixed when the registry reopens.
 The caller supplies canonical selection identities within its policy. The
 database writer must supply the promised commit durability. -/
-public def openRegistration (executable : System.FilePath) (firstRequest lastRequest : UInt64) :
+public def openWith (execute : Transaction) (firstRequest lastRequest : UInt64) :
     IO (Registry Attempt (List String) String ByteArray) := do
   unless firstRequest ≤ lastRequest do
     throw (IO.userError "invalid PostgreSQL realization registration request interval")
@@ -128,8 +130,13 @@ public def openRegistration (executable : System.FilePath) (firstRequest lastReq
     VALUES (true, {firstRequest}, {lastRequest}, {firstRequest}) ON CONFLICT (singleton) DO NOTHING;
     SELECT concat(first_request, ':', last_request) FROM hydra_realization_registration.allocator
       WHERE singleton;"
-  unless (← transaction executable (schema ++ initializeScope)) == s!"{firstRequest}:{lastRequest}" do
+  unless (← execute (schema ++ initializeScope) false) == s!"{firstRequest}:{lastRequest}" do
     throw (IO.userError "PostgreSQL realization registry already owns a different request interval")
-  return { ensure := ensure executable, observe := observe executable }
+  return { ensure := ensure execute, observe := observe execute }
+
+/-- Use the PostgreSQL writer selected by libpq's ambient configuration. -/
+public def openRegistration (executable : System.FilePath) (firstRequest lastRequest : UInt64) :
+    IO (Registry Attempt (List String) String ByteArray) :=
+  openWith (fun sql readOnly => transaction executable sql readOnly) firstRequest lastRequest
 
 end Hydra.Controller.PostgresRealizationRegistration

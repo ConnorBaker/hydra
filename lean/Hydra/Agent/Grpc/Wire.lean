@@ -65,6 +65,7 @@ structure ControlRequest where
   dispatch : ByteArray := ByteArray.empty
   operation : UInt32 := 0
   evidence : ByteArray := ByteArray.empty
+  reservation_scope : String := ""
   deriving Inhabited
 
 def ControlRequest.encode (m : ControlRequest) : ByteArray :=
@@ -73,6 +74,7 @@ def ControlRequest.encode (m : ControlRequest) : ByteArray :=
     if !m.dispatch.isEmpty then acc := Proto.Wire.encodeBytes acc 1 m.dispatch
     if m.operation != 0 then acc := Proto.Wire.encodeUInt32 acc 2 m.operation
     if !m.evidence.isEmpty then acc := Proto.Wire.encodeBytes acc 3 m.evidence
+    if !m.reservation_scope.isEmpty then acc := Proto.Wire.encodeString acc 4 m.reservation_scope
     return acc
 
 def ControlRequest.decode (b : ByteArray) : Except String ControlRequest := do
@@ -81,6 +83,7 @@ def ControlRequest.decode (b : ByteArray) : Except String ControlRequest := do
     dispatch := (Proto.Wire.fieldBytes? fields 1).getD ByteArray.empty
     operation := (Proto.Wire.fieldUInt32? fields 2).getD 0
     evidence := (Proto.Wire.fieldBytes? fields 3).getD ByteArray.empty
+    reservation_scope := (Proto.Wire.fieldString? fields 4).getD ""
   }
 
 structure ControlReply where
@@ -90,6 +93,7 @@ structure ControlReply where
   phase : UInt32 := 0
   local_result : UInt32 := 0
   evidence : ByteArray := ByteArray.empty
+  reservation_scope : String := ""
   deriving Inhabited
 
 def ControlReply.encode (m : ControlReply) : ByteArray :=
@@ -101,6 +105,7 @@ def ControlReply.encode (m : ControlReply) : ByteArray :=
     if m.phase != 0 then acc := Proto.Wire.encodeUInt32 acc 4 m.phase
     if m.local_result != 0 then acc := Proto.Wire.encodeUInt32 acc 5 m.local_result
     if !m.evidence.isEmpty then acc := Proto.Wire.encodeBytes acc 6 m.evidence
+    if !m.reservation_scope.isEmpty then acc := Proto.Wire.encodeString acc 7 m.reservation_scope
     return acc
 
 def ControlReply.decode (b : ByteArray) : Except String ControlReply := do
@@ -112,6 +117,7 @@ def ControlReply.decode (b : ByteArray) : Except String ControlReply := do
     phase := (Proto.Wire.fieldUInt32? fields 4).getD 0
     local_result := (Proto.Wire.fieldUInt32? fields 5).getD 0
     evidence := (Proto.Wire.fieldBytes? fields 6).getD ByteArray.empty
+    reservation_scope := (Proto.Wire.fieldString? fields 7).getD ""
   }
 
 /-- Service `RealizationWorker` client stub (typed). -/

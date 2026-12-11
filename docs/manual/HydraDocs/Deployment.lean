@@ -1,3 +1,12 @@
+import Hydra.Completion.Promotion
+import Hydra.Completion.Postgres
+import Hydra.Completion.Postgres.Promotion
+import Hydra.Completion.Promotion.PartitionFence
+import Hydra.Completion.Promotion.SharedWriter
+import Hydra.Completion.PromotionRefinement
+import Hydra.Completion.PromotionRoute.Postgres
+import Hydra.Denotation.AuthorityHandoff
+import Hydra.Denotation.AuthorityPromotion
 import Hydra.Denotation.Fencing
 import VersoBlueprint
 import VersoManual
@@ -24,7 +33,49 @@ Deployment and recovery refinements
 
 The completion authority records request generations, terminal decisions, and any receipt and pending-work observations promised by the workflow. A relational transaction, a durable conditional update to a key-value record, or a replicated journal can provide that authority if its operations admit the same histories under the covered fault policy. When the adapter stores a grant and its recoverable dispatch separately, it must preserve the promised observations across failures between updates. A scheduler can derive pending work from the durable state. Changing implementations in a running installation also requires an initial-state interpretation that preserves outstanding work and previously exposed decisions. See {bpref "backend-substitution"}[backend substitution].
 
-:::theorem "database-failover-refinement" (parent := "deployment-refinement") (uses := "persistence-contract, backend-refinement, recover-committed-completion")
+:::group "authority-promotion"
+Authority promotion
+:::
+
+:::theorem "protected-authority-promotion-history" (parent := "authority-promotion") (lean := "Hydra.AuthorityPromotion.State.served_prefix_of_steps, Hydra.AuthorityPromotion.State.old_epoch_fenced, Hydra.AuthorityPromotion.terminal_read_survives, Hydra.AuthorityPromotion.completion_receipt_survives, Hydra.AuthorityPromotion.evaluation_report_survives, Hydra.AuthorityPromotion.evaluation_seal_survives, Hydra.AuthorityPromotion.received_does_not_mean_applied")
+In the journal model, a successor may serve authoritative reads only from an applied snapshot extending the protected observations. A former epoch cannot append or serve new authoritative reads once replaced. Repeated promotion preserves covered decisions, grant receipts, reports, and seals. A standby can receive the deciding command while its applied snapshot still reads pending.
+:::
+
+:::theorem "authority-handoff-history" (parent := "authority-promotion") (uses := "protected-authority-promotion-history") (lean := "Hydra.AuthorityHandoff.State.refines, Hydra.AuthorityHandoff.State.Step.epoch_change_requires_publish, Hydra.AuthorityHandoff.State.cached_route_fenced, Hydra.AuthorityHandoff.State.authorized_reply_survives, Hydra.AuthorityHandoff.State.withdrawal_leaves_cached_route")
+Withdrawal stops issuing the old route. A client can retain a route issued earlier, or receive it late, and use it to authorize a reply while admission drains. Closing the epoch protects a final cut and permanently excludes old commits and reply authorization. A reply authorized before closure can arrive later, and every later authoritative snapshot extends its protected prefix. The epoch changes only when publication opens the successor. Forgetting admission gives a legal journal history.
+:::
+
+:::theorem "promotion-coordinator-guard" (parent := "authority-promotion") (uses := "protected-authority-promotion-history") (lean := "Hydra.Completion.Promotion.run, Hydra.Completion.Promotion.verify_receipt, Hydra.Completion.Promotion.VerifiedPromotion.denotesCanPromote")
+The controller reserves the route while it obtains a fence on the old writer, verifies that the candidate applied the final watermark on the same lineage, and confirms activation. A stable endpoint can designate a new epoch. The proof interprets checked evidence as the model's promotion precondition when watermark comparison implies journal prefix, and the fence covers the observations already exposed. The deployment must establish these premises and exclude stale operations on already-routed connections.
+:::
+
+:::definition "promotion-route-authority" (parent := "authority-promotion") (uses := "promotion-route-history") (lean := "Hydra.Completion.PromotionRoute.Store")
+Independent clients use one conditional authority per routing scope. Reservation compares the exact predecessor and watermark and withholds the route. Publication changes that view and records the first exact receipt in the same commit. Resolving a writer from an active view still requires admission at that writer. Loss of the route authority supplies no new routing observation.
+:::
+
+:::theorem "fenced-route-refinement" (parent := "authority-promotion") (uses := "authority-handoff-history, promotion-coordinator-guard") (lean := "Hydra.Completion.Promotion.Fence.denotesClose, Hydra.Completion.Promotion.VerifiedPromotion.denotesPublish, Hydra.Completion.Promotion.lineage_name_without_prefix")
+A verified applied cut for the closing epoch defines the fenced state. An exact checked installation from that state defines publication, preserving the fence's protected prefix and installing the journal observed on the candidate. Equal lineage names and an increasing offset can compare divergent histories if the names fail to bind the journal prefix. The deployment must verify the checkpoint against the applied journal, linearize closure with commits and reply authorization at the resource, and keep candidate admission closed until route publication.
+:::
+
+:::theorem "shared-writer-promotion-cut" (parent := "authority-promotion") (uses := "fenced-route-refinement") (lean := "Hydra.Completion.Promotion.SharedWriter.check, Hydra.Completion.Promotion.SharedWriter.Prepared.permits_all, Hydra.Completion.Promotion.SharedWriter.check_rejects_omission, Hydra.Completion.Promotion.SharedWriter.scope_fence_does_not_cover_shared_writer")
+One physical writer switch affects every authority scope on that writer. Check pre-activation evidence against the frozen inventory of affected scopes. Each scope must occur once with its exact request, fence, and applied candidate observation. If these cuts denote closed scopes and applied journal prefixes, every scope has the journal precondition for promotion. An omitted scope can retain a valid old route and have a protected prefix absent from the candidate, even when another scope is ready.
+:::
+
+:::theorem "shared-writer-deployment-refinement" (parent := "deployment-refinement") (uses := "shared-writer-promotion-cut")
+A deployment with a shared writer must retain the inventory and bind it to one physical promotion and candidate. It freezes membership through activation, excludes all old commits and newly authorized replies in that inventory, and verifies coverage against the same successor. Independent scopes can publish their routes separately once the shared writer switches. A cross-scope observation needs protection at its own authority scope.
+:::
+
+:::theorem "partition-promotion-cut" (parent := "authority-promotion") (uses := "fenced-route-refinement") (lean := "Hydra.Completion.Promotion.PartitionFence.Acknowledgements.close_freezes, Hydra.Completion.Promotion.PartitionFence.Acknowledgements.cut_covers_authorized, Hydra.Completion.Promotion.PartitionFence.Sources.fence, Hydra.Completion.Promotion.PartitionFence.missing_exclusion, Hydra.Completion.Promotion.PartitionFence.verified_promotion_covers_authorized")
+An acknowledgement authority retained away from the writer protects the position of each authoritative reply before delivery. Closing it freezes an exact cut that covers every earlier authorized reply, including an observation still in flight. The coordinator also requires independent, durable exclusion of the exact old incarnation. Successful activation covers the frozen cut on the applied successor. A missing exclusion leaves promotion unconfirmed.
+:::
+
+:::theorem "partition-promotion-provider-refinement" (parent := "deployment-refinement") (uses := "partition-promotion-cut, database-failover-refinement")
+The deployment must implement the durable acknowledgement gate for every authoritative read and write, validate its reported positions against replayable data retained off the old writer, and bind the execution fence to the exact incarnation across restarts. The successor has to prove applied coverage independently of both witnesses. The current direct PostgreSQL adapter requires an applied cooperative close marker from the old writer. A separate partition adapter needs the independent witnesses at its activation boundary.
+
+The {ref "partition-fence-fixture"}[static pair fixture] exercises the partition boundary with a separate acknowledgement register and exclusive process supervisor. A deployment still has to establish the same observations under its own failure model.
+:::
+
+:::theorem "database-failover-refinement" (parent := "deployment-refinement") (uses := "persistence-contract, backend-refinement, recover-committed-completion, fenced-route-refinement")
 Fix the failures covered by the persistence contract. Interpret successful reserve, resolve, and authoritative read operations across a change of authority as a legal history of the generation-keyed interface, respecting real-time order. Exclude new authoritative writes by the replaced authority. Preserve each decision already exposed by an authoritative read, including a decision whose resolution reply was lost. A read of success followed by a read of pending for the same generation after failover violates the history. Retrying an interrupted resolution of a reserved generation can commit the still-pending decision, confirm an existing matching decision, or report a conflict.
 :::
 
@@ -33,6 +84,34 @@ Fix the failures covered by the persistence contract. Interpret successful reser
 The existing Hydra module accepts a PostgreSQL URL, and its local provisioning applies only to the default local URL. A hosted service can supply that engine once the access and required extensions are configured. The evaluator and queue runner still have their respective ownership requirements. [Hydra database configuration](https://github.com/NixOS/hydra/blob/2485b9e7dee7fc9664166f2c9bfb4887562eec97/nixos-modules/web-app.nix#L60-L75) [Local database provisioning](https://github.com/NixOS/hydra/blob/2485b9e7dee7fc9664166f2c9bfb4887562eec97/nixos-modules/postgresql.nix)
 
 For example, RDS PostgreSQL Multi-AZ DB instances maintain a synchronous standby in another Availability Zone and change DNS on promotion. The client has to reconnect and use the current writer for authoritative reads. PostgreSQL's synchronous WAL flush and standby replay provide different visibility guarantees. Read-after-commit at a standby needs the requisite replay and a fresh snapshot. [RDS Multi-AZ instances](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/Concepts.MultiAZSingleStandby.html) [RDS failover and DNS](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/Concepts.MultiAZ.Failover.html) [PostgreSQL commit settings](https://www.postgresql.org/docs/18/runtime-config-wal.html#GUC-SYNCHRONOUS-COMMIT) [PostgreSQL hot standby](https://www.postgresql.org/docs/18/hot-standby.html)
+
+### Direct PostgreSQL handoff
+
+:::definition "postgres-transaction-gate" (parent := "authority-promotion") (uses := "fenced-route-refinement") (lean := "Hydra.Completion.Postgres.Gate.transaction, Hydra.Completion.Postgres.Gate.close, Hydra.Completion.Postgres.openRoutedStore")
+The routed completion adapter holds a share lock on a writer incarnation for the lifetime of each authoritative transaction. Closing the gate takes the conflicting lock. The close waits for already admitted transactions and commits an exact operation marker before sampling the retained WAL cutoff. Old connections must acquire admission for every transaction and fail once the gate closes. The adapter returns SQL observations only after their transaction commits.
+:::
+
+:::definition "postgres-routed-transaction" (parent := "authority-promotion") (uses := "postgres-transaction-gate") (lean := "Hydra.Completion.Postgres.routedTransaction, Hydra.Completion.Postgres.Gate.admissionStatement")
+The reusable transaction port resolves a writer for each call and checks that incarnation in the transaction that performs the SQL. Reads take the same admission lock as writes. SQL travels over standard input, including large registry payloads. The scoped service binding supplies the client and connection environment. A pending route or a cached route for a closed incarnation supplies no application result.
+:::
+
+:::definition "postgres-route-authority" (parent := "authority-promotion") (uses := "promotion-route-authority") (lean := "Hydra.Completion.PromotionRoute.Postgres.openNamed, Hydra.Completion.PromotionRoute.Postgres.observeNamed")
+Separate gateway or coordinator clients can call a shared route authority. This implementation locks the scope for reservation and publication, checks the full operation identity, and returns the first publication receipt after commit. Each route transaction checks the configured system identifier and database and rejects read replicas. The supplied transaction provider must itself preserve acknowledged route history and admit at most one authority writer across its covered failures. Keep that service available independently of the data writer being promoted.
+:::
+
+:::theorem "postgres-route-provider-refinement" (parent := "deployment-refinement") (uses := "postgres-route-authority, promotion-route-history, fenced-route-refinement")
+Relate each scope's committed PostgreSQL transactions to the route history, including overlapping clients, missing responses, and any covered loss of the route service's writer. Recover the same pending reservation or first installed receipt after a lost reply. Preserve route withdrawal and predecessor comparison across that service's own failovers. Interpreting the ensuing publication as a valid data-writer change still requires the data writer's independent fence and applied-prefix evidence.
+:::
+
+:::definition "postgres-direct-promotion" (parent := "authority-promotion") (uses := "postgres-transaction-gate, promotion-coordinator-guard, promotion-route-authority") (lean := "Hydra.Completion.Postgres.Promotion.backend, Hydra.Completion.Postgres.Promotion.directFork?, Hydra.Completion.Postgres.Promotion.release, Hydra.Completion.Postgres.Gate.cutoffQuery, Hydra.Completion.Postgres.Gate.stageCandidate")
+For a primary and its direct physical standby, promotion checks the cluster system identifier, the configured source timeline, and the precise applied close marker. The standby must replay the cutoff record itself before changing roles, so it can recover that cutoff after promotion if the old SQL endpoint becomes unavailable. After promotion the adapter checks the new timeline's direct-parent history, bounds coverage by the parent fork point, and stages the cutoff with the new epoch. The candidate can become a PostgreSQL writer while application admission remains closed. A fresh coordinator can retry after promotion, staging, or route publication. Opening admission requires the retained route receipt.
+:::
+
+Run `nix run .#hydra-postgres-promote -- provision ROUTE_DB PLAN_JSON` to initialize the gate and bind the initial route. Then run `nix run .#hydra-postgres-promote -- promote ROUTE_DB PLAN_JSON` and retry with the same plan if the response is lost. The plan supplies `old` and `candidate` libpq connection strings, the numeric `systemId` and `sourceTimeline`, and a `request` with `scope`, `operation`, `expected` and `candidate` writer/epoch records, and a `watermark` whose lineage is `postgres:<systemId>` and offset is the protected WAL position in bytes. Keep credentials in libpq configuration. Use a direct standby pinned to the named source timeline and give the promotion administrator access to the gate, the control and WAL observation functions, the new timeline history, and promotion.
+
+This adapter covers one authority scope on a dedicated PostgreSQL pair. All authoritative reads and writes for that scope must use the gate. The application routes through the active view of its chosen authority. The adapter may open application admission after publishing the route, so an acquired route can be temporarily unavailable. The gate closes a row for one scope, and the physical promotion changes the writer for the cluster, including its other databases. A shared pair needs the {bpref "shared-writer-deployment-refinement"}[shared-writer refinement]. Within one database, a common gate held by all participating transactions could freeze admission and membership together. A row in one database cannot directly lock transactions in a different database.
+
+Recovery from an applied cutoff assumes that the old durable gate stays closed through restart, the candidate retains the applied history, and the route ledger remains available. Automatic reparenting, arbitrary restoration, and competing promoters require additional deployment controls. If neither the old endpoint nor the candidate can establish the exact close and cutoff, the route stays pending. Promotion without an already-established cooperative close requires independent evidence of old-writer exclusion and a protected cutoff retained away from the old writer. The plain completion store uses the dedicated route adapter. The {bpref "postgres-routed-launch-authority"}[routed launch adapter] combines registration, recovery, capacity, and completion behind one gate when configured in both processes. See the {ref "routed-realization-deployment"}[routed gateway and worker configuration]. Evaluator journals and managed failover have their own deployment obligations. [PostgreSQL timeline history](https://www.postgresql.org/docs/17/continuous-archiving.html#BACKUP-TIMELINES) [PostgreSQL row locks](https://www.postgresql.org/docs/17/explicit-locking.html#LOCKING-ROWS)
 
 # Recovery in Rust and Perl Hydra
 
@@ -83,7 +162,7 @@ The web layer submits jobset commands and reads evaluation, queue, and result ob
 
 ## Running the web app
 
-On Linux, use the following example with a locked local flake exporting `hydraJobs.ci.job`. Save it as `jobsets.json` and set `source` to the actual flake path.
+Use the following example with a locked local flake exporting `hydraJobs.ci.job`. Save it as `jobsets.json` and set `source` to the actual flake path.
 
 ```
 {
@@ -106,25 +185,144 @@ export TMPDIR="$PWD/.lake/tmp"
 nix run .#hydra-web -- ./jobsets.json
 ```
 
-Open `http://127.0.0.1:3000/`, select the jobset, and choose *Evaluate jobset*. Refresh its page to see evaluation status, each admitted output's realization status, and the successful output's store path. The optional arguments after the configuration file override the web and gateway ports, which default to 3000 and 8089. Both listeners bind to IPv4 loopback. The launcher supplies the pinned `iets` and Nix tools. Set `HYDRA_WEB_STATE_DIR` to choose where the web process keeps its local files. The first implementation reads and realizes derivations through the configured shared store.
+Open `http://127.0.0.1:3000/`, select the jobset, and choose *Evaluate jobset*. Refresh its page to see evaluation status, each admitted output's realization status, and the successful output's store path. The optional arguments after the configuration file override the web and gateway ports, which default to 3000 and 8089. Both listeners bind to IPv4 loopback. The launcher supplies the pinned `iets` and Nix tools. Set `HYDRA_WEB_STATE_DIR` to choose where the web process keeps its local files. The first implementation reads and realizes derivations through one shared store. Set `tools.store` to select an alternate shared store while keeping the launcher's pinned executable paths. The default is `daemon`.
 
 The Perl app uses the `hydra-web-gateway` service to list jobsets, read their current observations, and submit triggers. With the local configuration above, the gateway keeps the latest run for each jobset in memory. A trigger during an active run returns the identity of the work already in progress. The {bpref "jobset-trigger-coalescing"}[coalescing law] states when evidence for that work can discharge another evaluation request under a stated policy.
+
+On TERM or INT, the gateway stops serving requests, closes admission to its local evaluator scope, and waits for the evaluator processes it terminates. A remote gateway closes its recovery scope and requests cancellation of its local reconciliation tasks. Shutdown can finish while a remote call is still outstanding. A remote producer keeps its own lifecycle, and a Nix daemon or external worker needs its own whole-attempt quiescence evidence.
 
 Selected outputs can start when their accepted reports arrive. The run succeeds when evaluation succeeds and all configured selections are realized. A missing selected output fails this run, while proving absence in the evaluator's report still requires coverage. Recovering an accepted command after restart requires its durable association with the attributed evaluation and work.
 
 The packaged `jobset-gateway` VM test passed. It submits triggers through the Perl site for two configured jobsets, checks a run identity from evaluation through completion, and checks both rendered results and artifact bytes. The separate {ref "verification"}[early dispatch fixtures] exercise realization while discovery continues.
 
+The launcher shutdown case starts the packaged app directly, sends TERM during gated local evaluation, and checks that the app reaps its evaluator and stops the evaluator's process group. An evaluator started outside the app remains live.
+
+## Running separate services locally
+%%%
+tag := "local-hydra-deployment"
+%%%
+
+On Linux and Apple Silicon Darwin, `nix run .#hydra -- ./deployment.json` starts the Perl site and Lean gateway and optionally starts a local evaluator and a local realization worker. The gateway exchanges the same native gRPC commands and observations with these children that it uses over a network. The supervisor waits for the standard gRPC health check of each configured child before starting the web processes.
+
+```
+{
+  "stateDirectory": "./hydra-state",
+  "gateway": "./gateway.json",
+  "evaluator": "./evaluator.json",
+  "worker": "./worker.json"
+}
+```
+
+Use the standalone role configurations for {ref "remote-evaluator-deployment"}[remote evaluation] and {bpref "web-native-worker-realization"}[native realization]. The config files are resolved relative to `deployment.json`. The gateway's `remote.evaluator` and `remote.realizationWorker` supply the ports for their bundled roles. Each bundled role uses `127.0.0.1`. Optional `webPort` and `gatewayPort` select distinct ports and default to 3000 and 8089. Omit either role file to use the gateway's deployment configuration for that role.
+
+The supervisor keeps a private, durable state directory and takes an exclusive lock there for the lifetime of the deployment. Keep the journal and registry paths stable across restarts. A bundled native realization worker enables durable launches and uses the gateway's SQLite database, pool and slot limit. Its derivation and output profiles follow the standalone worker configuration. When you configure `managedNix` on Linux, the supervisor provisions its boundary directory and the launcher account needs permission to start systemd services.
+
+For a bundled worker with the ordinary Nix execution adapter, omit `managedNix` from the worker config and set `"allowUnsettledWorker": true` in `deployment.json`. The gateway can present a terminal build result while a consumed hold stays charged. Reusable capacity requires positive evidence that the execution boundary has settled the whole attempt.
+
+An unexpected child exit stops the deployment. The supervisor requests shutdown and keeps each process group's identity until its last signal. The configured execution boundary owns managed build units.
+
+### Host capabilities
+%%%
+tag := "host-capability-deployment"
+%%%
+
+Scheduling, report delivery, and worker sessions use exact operations and evidence supplied by their interfaces. A deployment's execution boundary must establish which physical occurrence it controls, prevent another launch for that occurrence, and account for all its work before releasing a hold. The {bpref "worker-replacement-settlement"}[settlement law] states those requirements independently of the host and process manager.
+
+On Linux and Apple Silicon Darwin, `nix run .#hydra-web -- ./gateway.json` can run the gateway and Perl site with a direct Nix store route. A bundle can also supervise a direct evaluator with `managedIets` omitted from its config. On Darwin, select a direct store route or a remote realization worker with settlement support when the deployment needs reusable worker capacity.
+
+The Linux managed Nix and Iets adapters use systemd and cgroup v2 to observe their configured process scopes. The optional {bpref "evaluator-cgroup-usage"}[cgroup meter] measures one identified execution. An alternative executor must supply the same retirement evidence at its own boundary, including for work delegated outside the first process. Service shutdown and a root process's exit each supply weaker observations. Measurements that the host cannot provide remain unavailable.
+
+Native worker and evaluator gRPC carry Hydra's control and report messages. A `grpc://` Nix store additionally needs a compatible Nix store plugin at the points that use that store selector. The `hydra`, `hydra-web`, `hydra-evaluator-worker`, and `hydra-realization-worker` app and package attributes evaluate for `aarch64-darwin`. Runtime verification currently covers Linux.
+
 ## Worker store endpoints
+
+The ordinary `hydra`, `hydra-web`, and `hydra-realization-worker` packages use stock Nix. Remote evaluator and worker control uses native Lean gRPC regardless of how the stores exchange artifacts. Use a signed binary cache or another configured store transfer for the input closure before dispatching to a worker that requires a prepared local store. With the status-only gateway, copy the resulting output to a separately configured destination through a stock Nix operation.
 
 A web configuration can supply a `workers` array. Each entry names a worker, its store endpoint, the supported `systems`, and its number of `slots`. The controller stages each accepted derivation's closure from the configured source store to its assigned worker's store, delegates the selected output to Nix, and checks that output at the worker. The pool limits work assigned within one gateway process. Publication elsewhere and reservation across gateway processes have separate contracts.
 
-The `jobset-distribution` VM test passed with the packaged Nix 2.35.6 client and `nix-grpc-store-server` on two worker guests. It staged two derivations through `AddMultipleToStore` and realized them through `BuildDerivation` on different workers while evaluation remained open. The web UI reported each selected output and its worker. The fixture checked each selected output and dependency closure there and checked absence of that output at the controller and the other worker. Run the fixture with `nix build -L .#checks.x86_64-linux.jobset-distribution`.
+For {bpref "direct-gateway-placement"}[process-local placement], start the scheduler using `nix run .#hydra-scheduler -- 127.0.0.1:50061` and add a top-level `realizationPlanner` field alongside `workers`.
+
+```
+"realizationPlanner": { "host": "127.0.0.1", "port": 50061, "timeoutMs": 5000 }
+```
+
+The endpoint accepts a numeric IPv4 address or `localhost` and uses native gRPC over h2c. The timeout defaults to 10 seconds when omitted. Omit `realizationPlanner` to select the built-in finite planner. If the configured planner defers or fails, the gateway reports an unsuccessful local build with the placement diagnostic and issues no worker call. The option applies only to direct `workers` placement in a process-local gateway. The durable `remote` gateway requires a recoverable worker route for each grant and refuses this option.
+
+To configure a `grpc://` Nix store, use `nix run .#hydra-web-grpc-store -- ./gateway.json`. The `jobset-distribution` VM test passed with that store client and `nix-grpc-store-server` on two worker guests. It staged two derivations through `AddMultipleToStore` and realized them through `BuildDerivation` on different workers while evaluation remained open. The web UI reported each selected output and its worker. The fixture checked each selected output and dependency closure there and checked absence of that output at the controller and the other worker. Run the fixture with `nix build -L .#checks.x86_64-linux.jobset-distribution`.
 
 ## Realization worker app
 
 Run `nix run .#hydra-realization-worker -- ./worker.json` to serve the Lean realization control protocol over native gRPC. An optional IPv4 `HOST:PORT` overrides `127.0.0.1:50070`. The configuration supplies a SQLite or PostgreSQL slot ledger and named profiles with `originStore`, `targetStore`, `derivationPath`, and `outputName`. Requests name a held profile and the grant that authorizes it. The service exposes binding, start, observation, revocation, completion, quiescence, and settlement. It delegates realization and closure inspection to Nix.
 
-The `realization-worker-grpc` VM check drives the standalone worker over native Lean gRPC from a separate guest. The worker fetches signed inputs from a gRPC store, realizes the named output through its local Nix daemon, and replays the same guarded completion. A started attempt remains held without a whole-attempt quiescence observation. A separate loopback test races two starts and checks refusal of changed completion evidence and settlement of a revoked attempt that never started. The current web pool calls its configured Nix store endpoints. Wiring its controller to select and supervise the native worker-control service remains part of the distributed deployment.
+Use the default worker app for a prepared local store, including a store staged from a stock Nix binary cache. Select `nix run .#hydra-realization-worker-grpc-store -- ./worker.json` if the worker itself uses a `grpc://` Nix store. The managed execution boundary uses the worker's local Nix even when the additional store client is installed.
+
+For fresh derivations, configure a `launchScopes` array alongside or in place of `profiles`. Each scope supplies `key`, `originStore`, `targetStore`, `systems`, and optional `storeDir` whose default is `/nix/store`. Give each scope a distinct key in its reservation authority and preserve the physical store bindings across replacement. Enable `ledger.durableLaunches`. The controller writes an exact version 1 descriptor into the grant with the scope key, origin selector, target selector, store directory, derivation and output name. Supply a specific `outputPath` when discovery established it. An absent path leaves it to the checked realization observation. Changing the derivation therefore requires a new grant and does not change the worker configuration.
+
+The worker checks the selected graph and required system from that origin before consuming a fresh launch permission. An unavailable or ineligible graph leaves the grant unused. The caller can retry the current grant or retire it through worker control. Query the worker for checked build evidence before recording success. The status-only web route uses fixed profiles. The {bpref "web-dynamic-worker-realization"}[evidenced SQLite route] also recovers an output path that evaluation left unknown. Both launch policies support the managed worker's prepared-local-store restriction. See {bpref "fresh-scoped-worker-start"}[scoped worker admission].
+
+Set `ledger.durableLaunches` to true for a SQLite pool to use the {bpref "durable-worker-launch-permission"}[durable launch journal]. Enable it before granting work in a fresh pool, or after discharging all prior untracked work and fencing its launch authority. All launchers for the pool use the same retained database and immutable profile bindings for outstanding assignments. On replacement, consumed permits remain charged. Lost contact with the worker supplies no evidence that its Nix daemon or an external builder has stopped.
+
+For {bpref "managed-local-nix-execution"}[managed local realization], provision a private persistent parent on a Linux systemd host and run `nix run .#hydra-realization-worker -- --init-managed-nix /var/lib/hydra/executions` once. Set `managedNix.directory` to that directory and `ledger.durableLaunches` to true. The app supplies pinned local Nix and `systemd-run` executables, and `managedNix.systemdRun` accepts an absolute path override. The worker needs permission to start system services. Configure the `nixbld` group and use `local` for both store selectors. Make the derivations and required inputs available in `/nix/store` before admission. Preserve the boundary directory and profile bindings across worker replacement. Each boundary describes the local executor on its own host. This deployment stages external inputs separately and runs builds without external delegation.
+
+For a local SQLite ledger, set `ledger.database` to its absolute path. For a {bpref "postgres-managed-worker-launches"}[fixed PostgreSQL writer], set `ledger.backend` to `"postgres"` and configure `ledger.postgres.service` and `ledger.postgres.serviceFile`. The absolute service file identifies a single writer and supplies its host, port, database, role, and transport settings. All workers for the pool use the same database, `ledger.pool`, and `ledger.slots`.
+
+Keep the service file and any libpq `passfile` at protected paths accessible to the supervisor and detached service after the supervisor stops. Keep passwords out of worker configuration, arguments, and inherited environment variables. The supervisor and detached executor select the service explicitly. Preserve that binding while calls remain outstanding. Moving the writer requires the {bpref "postgres-worker-launch-refinement"}[promotion correspondence].
+
+The worker {bpref "scoped-worker-recovery-sweep"}[revisits the held scope in bounded pages] from startup onward. An active or uncertain occurrence remains charged. The worker can release a retired, superseded, or resolved hold once the authority and exact quiescence observation become available. The managed local executor {bpref "managed-nix-result-recovery"}[retains a checked build transcript] for successful work. A replacement can report that result through worker control. The sweep can also retire {bpref "managed-nix-joined-failure"}[joined Nix command failures] and recover their capacity while the logical generation remains pending. Legacy records may only supply quiescence. Host-loss recovery and current artifact availability have separate guarantees.
+
+The `realization-worker-grpc` VM check drives the standalone worker over native Lean gRPC from a separate guest. The worker fetches signed inputs from a gRPC store, realizes the named output through its local Nix daemon, and replays the same guarded completion. A started attempt remains held without a whole-attempt quiescence observation. A separate loopback test races two starts and checks refusal of changed completion evidence and settlement of a revoked attempt that never started.
+
+For {bpref "web-native-worker-realization"}[native realization from the web gateway], configure an unused registry and `remote.reservations`. Set `remote.realizationWorker` with the worker's `name`, IPv4 `host`, `port`, and `profiles`. Each profile specifies its worker `key`, `derivationPath`, `outputName`, and expected `outputPath`. Its `originStore` defaults to `tools.store`. Specify `targetStore` to bind the expected build store as well. The worker profile must match these fields and the store directory. Provision the inputs at the store named by the worker profile. The fixed route serves single-evaluator jobsets with status-only completion.
+
+With SQLite, the gateway and worker share the protected database, pool, and slot limit. With a fixed PostgreSQL writer, set `remote.registry.backend` to `"postgres"` and set `remote.registry.postgres.service` and `remote.registry.postgres.serviceFile`. Every gateway connects to one common registration database and agrees on the worker route, pool, and quota. The worker and its detached executor use their corresponding libpq target for the same database and pool. Start the worker with `ledger.durableLaunches = true` and the managed execution scope for PostgreSQL.
+
+For {bpref "web-dynamic-worker-realization"}[fresh derivations with recoverable observed paths], start with an unused SQLite registry. Replace the gateway's `remote.realizationWorker.profiles` with `dynamicScope` containing `key`, `originStore`, `targetStore`, and `systems`. The origin must match `tools.store`. On the worker, supply a matching `launchScopes` entry with `storeDir` matching `tools.storeDir`, omit `profiles`, and set both `ledger.durableLaunches` and `ledger.evidencedResults` to `true`. Use the same database, pool, and slot limit on both sides. Preserve the fixed endpoint and exact scope on restart. The gateway activates a separate evidenced authority before the worker accepts calls. This deployment serves a single evaluator and uses the worker's checked historical receipt for successful outputs.
+
+The registry binds the completion policy and exact native worker configuration before accepting work. The service file paths and roles can differ across hosts. Their configuration must keep all participants on the same protected writer. A stale or redirected service file pointing at a different writer can break that assumption. The fixed-writer gateway has no route fence for promotion. Artifact retention and cross-host execution-boundary recovery have their own requirements.
+
+For a SQLite gateway, set `remote.realizationWorker.movableEndpoint` to `true` to allow its IPv4 address and port to change. Keep the same worker ledger, profile configuration, and execution boundary, and enable `ledger.durableLaunches` on the worker. To upgrade a previously address-bound registry, deploy the updated worker and restart the gateway with this option and `previousEndpoint` containing that registry's former `host` and `port`. The transaction compares the full previous policy before writing the scope. An exact retry preserves the original scope and grant records. Once the upgrade succeeds, remove `previousEndpoint` and point later gateways at the current address.
+
+This {bpref "movable-native-worker-endpoint"}[scoped worker route] keeps the same logical worker and protected reservation history. A different ledger or claimant is refused before launch. Moving a physical execution to another host requires recovery or transfer of the execution boundary. PostgreSQL and native worker fleets continue to use their currently supported route policies.
+
+### Routed PostgreSQL gateway and worker
+%%%
+tag := "routed-realization-deployment"
+%%%
+
+Provision the direct PostgreSQL pair and its initial route before starting either app. Use `remote.registry.backend = "postgres"` in the gateway and `ledger.backend = "postgres"` in the worker. Supply the same logical route in `remote.registry.postgresRoute` and `ledger.postgresRoute`. Give each detached executor access to the same provider and writer services as its worker supervisor.
+
+```
+{
+  "database": "/var/lib/hydra/route.sqlite",
+  "scope": "ci-authority",
+  "writers": [
+    { "writer": "primary", "service": "ci-primary", "serviceFile": "/etc/hydra/pg_service.conf" },
+    { "writer": "standby", "service": "ci-standby", "serviceFile": "/etc/hydra/pg_service.conf" }
+  ]
+}
+```
+
+For a retained local SQLite route, use the shown `database` field and give every process access to the same independently durable file. The apps supply SQLite and accept an absolute `sqlite` override in the route object.
+
+For an independent PostgreSQL route authority, replace the outer `database` field with a `postgres` object. The two identifiers below illustrate the required fields. Obtain the actual identifier for each cluster from `SELECT system_identifier FROM pg_control_system()`.
+
+```
+"postgres": {
+  "service": "ci-routes",
+  "serviceFile": "/etc/hydra/pg_service.conf",
+  "database": "hydra_routes",
+  "systemId": 1,
+  "dataSystemId": 2
+}
+```
+
+Use the same logical provider object as `routeAuthority` in the promotion plan. Invoke `nix run .#hydra-postgres-promote -- provision PLAN_JSON` and `nix run .#hydra-postgres-promote -- promote PLAN_JSON` with this provider. Use a distinct route cluster so the route remains readable when the data writer is down. The route reader and data application roles need permission to observe their cluster identifiers. Physical replication retains these identifiers across role changes. The configured route service must preserve its own acknowledged history and fence its former writers. Neither the service name nor the cluster identifier establishes these guarantees.
+
+The scope and writer names match the promotion plan. Each service points to its named PostgreSQL instance using application credentials. Data application roles need access to their tables and the gate's `hydra_authority_gate` schema and permission to execute `admit`. The promoter needs the route migration and write operations alongside its data administrator access.
+
+Use a fresh routed registry and pool. The worker requires durable launches and the managed local Nix boundary. The gateway requires the native worker and shared reservations described above. The retained pool binding refuses a fixed connection, a different routing scope, or a different external route authority. An existing local pool needs an explicit migration to move its binding. During a route outage, registration and worker state remain unavailable until the new gate opens. A detached executor with a consumed launch claim retries pending-route observations for up to sixty seconds. If it cannot recover the exact claim, the hold remains charged. The evaluator keeps its own journal and the build keeps its own worker-local execution boundary. See the {bpref "postgres-worker-launch-refinement"}[remaining correspondence obligations].
+
+The {bpref "web-routed-worker-realization"}[routed gateway composition] covers the native status-only worker route with a single evaluator per run.
 
 # Remote evaluators
 %%%
@@ -139,13 +337,72 @@ The worker records the profile, source, arguments, and evaluator executable with
 
 The `evaluator-start` two-guest VM passed with an independent protobuf client. It exercised fresh and repeated starts, refused changed or unknown profiles, read a genuine Iets report while evaluation was open, and recovered the exact committed page after restarting the evaluator. The evaluator used its configured daemon store. The report service carries discovery observations. Workers obtain the derivations and input closure through their configured store endpoints.
 
+For {bpref "managed-local-evaluator-join"}[managed local evaluation], provision a private persistent `managedIets.directory` on a Linux systemd host and give the evaluator authority to create transient services. Set a profile's `bindingDescriptor` to `{"managedExecution":"systemd-cgroup-v2"}`. Set `managedExecution: true` on the matching `remote.profiles` entry in the gateway and enable its SQLite evaluator quota in an unused registry. This opt-in applies to single-producer profile mappings. The Linux app supplies the pinned `systemd-run` executable. An explicit absolute `managedIets.systemdRun` can override it.
+
+Keep the configured evaluator executable trusted, its state directory private, and the journal at the same protected absolute path. The managed launcher disables import-from-derivation and uses the local Nix daemon for store operations. The private network and protected cgroup cover the Iets process tree on that host. Prepare sources before admitting evaluation. The {bpref "detached-managed-evaluator-capture"}[capture owner] remains active if the evaluator's gRPC process is replaced. Loss of the independent capture owner after begin can leave the attempt open and its hold charged. Remote execution, daemon resource usage, and permanent host loss require their own evidence.
+
+## Trigger registry listener
+
+Run `nix run .#hydra-trigger-registry -- ./registry.json 127.0.0.1:50080` to serve the {bpref "native-trigger-registry"}[jobset trigger registry] over native gRPC. The JSON configuration supplies a stable `authority` name. Use `"backend": "sqlite"` with an absolute `database` path for colocated processes, or `"backend": "postgres"` with a `postgres` object containing `service` and an absolute `serviceFile` for one fixed writer. The app supplies the pinned database clients. Its listener uses h2c with trusted clients.
+
+Several listener processes or hosts can use the same logical authority when they reach the same durable registry. Clients can change listeners without changing their authority, scope, or trigger identity. Use a shared PostgreSQL writer for listeners on separate hosts. Protect any change of writer with its own fence and committed-history evidence. The packaged web gateway still assembles its registry directly from its configured backend.
+
 ## Connecting the web gateway
 
 The optional `remote` web configuration chooses an evaluator `authority`, IPv4 `host`, and `port`, with a profile mapping for each configured jobset. The evaluator profile's source, arguments, and executable agree with the expected binding. The authority names the durable attempt and journal namespace. Preserve that identity and the journal when moving the endpoint. A SQLite or PostgreSQL `registry` supplies the gateway's trigger, registration, and completion records. The configured evaluator endpoint and the `tools.store` origin for derivation transfers serve separate roles.
 
+Gateways whose triggers can reach the same evaluator journal use one shared trigger registry. Independently allocated deployments need separate journal histories. An operation binding makes a collision visible, and the affected evaluation stays pending. See {bpref "durable-journal-invocation-allocation"}[invocation allocation].
+
 The gateway registers each supplied trigger identity with its bound run and reuses that receipt on exact retry. It checks the remote journal binding and commits selected work registrations as reports arrive. Only a fresh guarded assignment permits a build in this controller. A recovered assignment without a terminal decision stays pending. A persisted terminal verdict can outlive the gateway's in-memory output details. Recovering the path and publication evidence requires a retained observation.
 
+To share a limit on Iets producers, set `remote.evaluationAdmission` to `{"pool":"evaluation","slots":2}` when first opening a jobset registry. All gateways for this pool use the same protected database, roster of journal authority names, pool name, and quota. With SQLite the quota can cover a single configured evaluator and fixed shard workers in the same registry. With PostgreSQL use an explicit registry service or the routed native worker configuration. The PostgreSQL gateway binds the evaluation policy and completion policy together before it serves requests. Its evaluation pool has a separate quota from native realizations.
+
+The gateway retries registered evaluations waiting for capacity. It releases a slot on a verified refusal before launch, the successful exit of a directly configured producer, or the exact managed cgroup receipt on an opted-in route. An observation without the required execution evidence leaves the hold charged. See {bpref "shared-gateway-evaluation"}[shared gateway evaluation].
+
+For multiple gateway processes on one host, set `remote.reservations` to an object such as `{"pool":"realization","slots":2}` on an unused SQLite registry. Configure every gateway to open the same protected local database with the same pool name and quota. The quota must fit every configured worker's call limit because the shared pool applies to all workers together. The pool releases a slot after a checked synchronous realization response or a pre-dispatch rejection. An unavailable worker response leaves the issued call pending and its slot charged. See {bpref "shared-gateway-realization"}[shared gateway realization].
+
+The direct shared mode persists the {bpref "shared-gateway-historical-realizations"}[winning worker and selected path] with the success decision. A replacement can display that path from the original receipt. Current availability requires a store observation or the retained publication mode below.
+
+Set `remote.publication` on an unused SQLite registry to require a retained closure at a colocated Nix destination. Set `store` to an explicit local Nix store, such as `local` or `local?root=/var/lib/hydra/artifact-store`. The gateway account needs permission to import into that store and register indirect GC roots. The destination must accept the closure under its own trust configuration. Supply an absolute, persistent, protected `rootDirectory` outside Nix's recursively scanned root directories. Give each completion registry that shares the directory a distinct `authority` number. The `destination` label identifies the store to site readers.
+
+```
+"publication": {
+  "destination": "web-artifacts",
+  "store": "local",
+  "rootDirectory": "/var/lib/hydra/artifact-roots",
+  "authority": 1
+}
+```
+
+Every gateway opening this database uses the same destination binding and completion policy. Supply `remote.reservations` and `remote.publication` together on an unused SQLite registry to require both the shared quota and retained publication. A lost realization reply before publication preparation leaves the work pending and the slot charged. Recovery can resume an exact retained preparation without repeating the realization request.
+
+The site labels the completed build as a recorded success and displays the current retention verification at the named destination. The output path belongs to that destination when verification succeeds. The realization worker column names the producer when that label is available. When the gateway returns an unconfirmed retention observation, the site keeps recorded success and withholds the output path.
+
+Keep the registry and root directory across gateway restarts. The gateway registers the roots and has no release operation. Automated reclamation and database promotion need separate deployment coordination. See {bpref "gateway-retained-publication"}[retained gateway publication].
+
 The `remote-jobset-gateway` VM exercised the browser form, evaluator, and realization store on three guests. It checked that a named output and its dependency were usable at the worker before evaluation closed. After replacing the gateway, it replayed the browser trigger, verified the same run identity, and observed one evaluator launch.
+
+## Splitting one evaluation across hosts
+
+The {bpref "remote-evaluation-chunks"}[Lean shard driver] accepts a fixed set of Iets chunk assignments. Use the same immutable logical Nix store path and compatible pinned tooling at every evaluator. A worker needs the input closure available at that path. Each assignment names the evaluator authority, origin store, profile, and child attempt. Construct the profile using `ParallelEvaluation.profileFor` so worker configuration and the controller's expected binding agree on the parent, snapshot, context, and geometry. The controller uses the existing native Start and page calls at each endpoint.
+
+The driver forces pure evaluation and disables IFD for this path. It restricts invocation options, including aggregate rewriting. A profile binding records the declared context. The deployment establishes that the staged source, evaluation environment, and origin store have that meaning. Callback work can proceed on an attributed report while other shard readers run. Callback replay preserves the report's citation. The recipient must make its effects replay-safe. A completed read accounts for journal positions within that attempt. It supplies no additional name coverage.
+
+For a fixed sharded web jobset, set `remote.shards` to an array of policies with `project`, `jobset`, and `plan`. The plan supplies `snapshot`, `context`, an absolute `iets` executable path, numeric `depth` and `parallelism`, and a `workers` array in chunk order. Each worker supplies `authority`, `host`, `port`, `originStore`, and `profile`. Use one SQLite trigger registry for the cooperating gateways. An all-sharded configuration can omit `remote.evaluator` and `remote.profiles`. Ordinary jobsets can still use that separate evaluator. To quota the actual producer processes across gateways, enable `remote.evaluationAdmission`. The `parallelism` setting bounds reader tasks per traversal. Each shard slot is released independently of other children and parent closure. See {bpref "shared-shard-evaluator-admission"}[shard admission].
+
+Set `remote.shardReplayReports` to configure the number of rows the gateway can replay per settled child during closure. For ordinary capture a positive budget applies to each verification pass, with a default of 100,000 rows. Progress resumes from the retained ordinal on the next reconciliation or after a restart. A zero budget leaves any nonempty ordinary journal pending. Mixed capture keeps a whole-journal budget bounded by its retained inventory limit. Pending details show checked progress or the row count that exceeded the bound. This gateway setting can change across restarts while the retained run and producer journals preserve their identities. See {bpref "iets-shard-replay-budget"}[replay bounds].
+
+Provision each worker's profile for the same source and user options as the jobset. Append `--pure-eval`, `--option allow-import-from-derivation false`, and `--max-jobs 0`, followed by `--chunks COUNT`, `--chunk INDEX`, and `--chunk-depth DEPTH`. For this static form, its `bindingDescriptor` uses `version` 2, the UTF-8 byte arrays of `snapshot` and `context`, and `authority`, `originStore`, `chunk`, `count`, and `depth`. The configured profile stays fixed across trigger IDs. The gateway binds each fresh trigger's operation to each child's journal in the Start exchange. Keep the original journal namespaces, routes, source, and effective context available to recover previously accepted runs.
+
+### Mixed report and inventory rows
+
+For {bpref "web-mixed-shard-orchestration"}[mixed capture], run `nix build --no-link --print-out-paths .#iets-with-branch-inventory` on Linux. Set the evaluator's top-level `iets` and the gateway shard plan's `iets` to the same absolute `bin/iets` path from that package. The evaluator app uses this configured executable when supplied.
+
+Set the plan's `inventoryRowLimit` to a positive count per producer. Keep the worker's version 2 `bindingDescriptor` and add `"branchInventory": {"version": 1, "rowLimit": N}` with that same count. Use the same snapshot, context, authority, origin, and chunk fields. In this mode, stop the profile arguments after `--max-jobs 0`. The direct launcher supplies `--emit-branch-inventory` and the chunk options from the binding. The row limit counts inventories, reports, and diagnostics in one sequence. Mixed capture requires a direct evaluator profile.
+
+The gateway checks the retained inventories for contradictions when sealing the finite request. The configured job names still require positive evidence. An unreported name remains unknown. A row cap breach can leave a readable prefix without a terminal marker.
+
+The site can display a selected realization while any shard remains open. Its successful parent seal concerns the finite configured job names, and each accepted build stages from the cited producer store. The controller retains a partial failure or certified unsatisfied request when supported by checked evidence. An unavailable journal remains pending. The fixed plan supplies the producer placements. Capacity for delegated evaluation and changing those placements safely are separate deployment concerns. See {bpref "web-shard-orchestration"}[static sharded jobsets] and {ref "distribution-study"}[alternative discovery backends].
 
 ## Remote discovery correspondence
 
@@ -166,6 +423,134 @@ Use the checked receiver projection after relating runtime deliveries and retain
 # Replicated controllers
 
 A deployment with two controllers can use a shared backend for conditional assignment and completion. A request generation identifies the request being resolved. An assignment limits which work may propose a decision for that generation, and an operation identity identifies a retry when the workflow promises the original receipt. Controllers can obtain authority through a fenced active/passive arrangement or claim work independently in disjoint scopes.
+
+## Failure domains in the current deployments
+
+The local bundle colocates orchestration and durable state. Gateways using the shared PostgreSQL registry can recover exact trigger identities and jobset invocations while its authority remains reachable. Their recovery sweep can rebuild its local scan position from registered work. A routed gateway and detached worker can consult the same {bpref "postgres-route-authority"}[independent PostgreSQL route authority] from separate hosts. Preserving the route service across host loss remains a deployment obligation. A cooperative data-writer handoff needs the old close and its protected cutoff on the successor. The separate partition fixture exercises an independent fence and an independently retained cutoff under its stated premises.
+
+The evaluation endpoint in the packaged app owns a local SQLite journal. Trigger and execution records on shared PostgreSQL can retain a selected producer identity, while observing that producer's accepted prefix still depends on journal availability. The headless admission queue uses local SQLite for its cursor and grant proposals. Its planner RPC computes advice from a supplied snapshot and can run on any eligible replica. The managed worker can recover grants and capacity holds through routed PostgreSQL, while the physical execution and quiescence evidence depend on its launch boundary. Retained gateway publication uses a local evidence ledger and retention root in the current composition.
+
+An HA deployment needs ingress that can reach surviving orchestration replicas and an available conditional authority in each shared scope. Evaluator journals and worker occurrence records also need recovery where running work is promised to survive. gRPC makes those roles callable from other hosts. Replica placement, protected history, and fencing determine which host failures the composed deployment can cover.
+
+## Scheduling and service boundaries
+
+The web gateway accepts jobset commands and exposes evaluation and realization observations. The process-local store route can ask an external planner for advice before it charges an eligible worker's local call slot. Native durable dispatch binds work to its configured worker profile and uses the retained assignment. Updating a placement policy leaves an already granted dispatch bound to its original worker.
+
+The {bpref "placement-snapshot-interface"}[placement interface] supports multiple resources, including machine-local and shared limits. The headless queue can share one unit-slot pool or check and charge {bpref "headless-named-capacity-admission"}[overlapping named limits] for its enrolled evaluations and realizations in one SQLite transaction. The standalone `Plan` RPC computes advice from a snapshot. The queue reads durable demand, recovers prior receipts, and submits grants against current authority. Worker execution and settlement consume those grants through separate interfaces.
+
+A local deployment can put the browser frontend, gateway, evaluator, realization worker, and planner in separate processes. The native evaluator and worker endpoints already work over loopback. Use the same endpoint and journal identity when moving each role to a different host. Only start a standalone planner for a controller configured to use it. The {ref "lean-web-deployment"}[current web app] starts the frontend and gateway, and the worker apps can be started independently.
+
+## Running a headless admission queue
+
+Run `nix run .#hydra-scheduler -- reconcile ./queue.json` for one {bpref "durable-queue-admission"}[durable admission scope]. Add `--once` for a single reconciliation. Nix supplies SQLite.
+
+```
+{
+  "registrations": "/var/lib/hydra-scheduler/registrations.sqlite",
+  "ledger": "/var/lib/hydra-scheduler/ledger.sqlite",
+  "pool": "evaluation-and-realization",
+  "slots": 2,
+  "evaluationScopes": ["ci"],
+  "forecast": "/var/lib/hydra-scheduler/forecast.json"
+}
+```
+
+The existing trigger and realization registration APIs supply the queue entries. This executable expects the run binding or realization evidence to contain a `placements` array. Each row carries `id`, `worker`, decimal string `operation` and `claimant`, and the worker's exact string `descriptor`. SQLite allocates evaluation invocations in its positive signed range. Open the realization registry using `DurableQueue.firstRealization` through `DurableQueue.lastRealization` so its allocations occupy the upper half of the unsigned range. For unit-slot dispatch, workers use the same logical grant ledger and interpret the retained descriptors. Enrollment expresses compatible work for that scope. Changing live eligibility or revoking an earlier placement requires a separate authority.
+
+Set `"withdrawals": []` to enable or resume {bpref "retiring-live-admission"}[retirement-aware admission]. To authorize withdrawing an exact prepared first grant, supply a record such as `{"request":"17","generation":"0","operation":"41","claimant":"21","descriptor":"original"}` in this array. Use canonical decimal strings for the four identities and the original dispatch descriptor verbatim. The scheduler reads this trusted policy at startup. Deploy the same policy to the active schedulers for the ledger and keep the field present on every subsequent start. An empty array adds no withdrawals and preserves existing fences.
+
+Omitting a scope can defer work until it becomes visible again. Permanent withdrawal requires an explicit record and a confirmed fence from the ledger. An exact policy record also vetoes a matching fresh offer before preparation. The fence preserves an original grant that already won, and running work follows its existing dispatch and settlement.
+
+For named capacity, replace `slots` with a `resourceLimits` array such as `[{"name":"shared-io","maximum":2}]`. Each registered placement supplies an explicit `demand` array such as `[{"name":"shared-io","units":1}]` alongside its work descriptor. An omitted configured dimension has zero charge. Open a separate ledger for this mode and leave `withdrawals` absent. The packaged queue admits named charges. Dispatching and settling those grants requires workers that understand the named reservation authority.
+
+The optional aligned forecast names `resources` with `name`, `limit`, and predicted `held` values. Its `offers` associate a `request` in `request/generation` format and an `alternative` with a `charges` vector in resource order. Tagged offers also supply `machine` and `kind`, which the queue checks against the candidate. The hard ledger independently counts every unreleased allocation.
+
+### Forecasts from recorded build phases
+
+Run `nix run .#hydra-phase-forecast -- forecast-config.json > forecast.json` and use the generated file as the queue's `forecast`. The {bpref "phase-forecast-feed"}[feed] accepts a native profile file and writes the forecast together with its observations and issues.
+
+```
+{
+  "profiles": "/var/lib/hydra-scheduler/build-profiles.json",
+  "history": "linux-builds",
+  "grid": {
+    "originMs": 1800000001000,
+    "slotUsec": 1000000,
+    "slots": 2,
+    "series": [
+      {"worker": "worker-a", "metric": "cpuMilli", "limit": 8000, "held": [1000, 1000]},
+      {"worker": "worker-a", "metric": "memoryBytes", "limit": 8589934592, "held": [0, 0]}
+    ]
+  },
+  "offers": [
+    {
+      "request": "9223372036854775808/0",
+      "alternative": "worker-a",
+      "assumeFinished": false,
+      "profile": {
+        "build": "archived-build-id", "worker": "worker-a",
+        "key": "archived-work-key", "recordedAtMs": 1800000000000
+      }
+    }
+  ]
+}
+```
+
+Each element of the profile file's JSON array supplies a `citation` with the same fields as `profile` above, an `execution` object with `authority`, `attempt`, and `occurrence`, and a nonempty `points` array. A point supplies `runningUsec`, `cpuUsec`, `runnableMilli`, and `memoryBytes`. The three measurements allow `null` for an unknown reading. A numeric zero is an observed reading. A retained Tribuchet archive can also be imported by supplying `database` in place of `profiles`. [Optional archive format](https://github.com/connorbaker/tribuchet/blob/efbdf3d82a1e869805195527d8cb106b3e47d780/crates/tribuchet/src/hub/record.rs#L61-L74)
+
+Use the exact alternative ID from the work's registered placements and the exact build, key, worker, and recording timestamp from the retained profile. Set `originMs` to the planning observation's Unix milliseconds. Every `held` array describes the caller's forecast of existing charge on that grid. Use `null` for an unavailable value. Missing held load disables the generated advice. With `assumeFinished` set to `false`, a slot past the tracked duration remains unavailable. The `true` setting forecasts zero charge beyond the tracked span as an explicit prediction. Recompute the file when the aligned baseline or proposed offers change. The native placement path continues to check original grants separately.
+
+### Collect a Linux realization profile
+
+On the worker host, run `nix run .#hydra-phase-collect -- collector.json > build-profiles.json` while the admitted managed build unit is active. Run the observer in a separate shell or service. The {bpref "managed-realization-cgroup-telemetry"}[collector] checks the exact admission and the current systemd incarnation. It stops sampling when its configured interval count is reached or the source becomes unavailable.
+
+```
+{
+  "boundary": "/var/lib/hydra-worker/managed-execution",
+  "request": 7,
+  "generation": 1,
+  "assignment": 4,
+  "operation": 3,
+  "claimant": 2,
+  "descriptor": "the exact descriptor retained with the assigned grant",
+  "worker": "worker-a",
+  "workKey": "recipe-name",
+  "intervals": 64,
+  "intervalMs": 500
+}
+```
+
+Use the exact worker boundary directory and grant fields from the trusted local deployment. The descriptor is checked locally and omitted from the profile. `build-profiles.json` is a native profile file for `hydra-phase-forecast`. Its profile is marked `elapsed` and covers only the measured span. Use `cpuMilli` and `memoryBytes` series for this observer. The source supplies no runnable demand reading. The packaged worker launches and settles independently of this optional observer.
+
+On macOS, a future provider can supply the same {bpref "phase-measurement-source"}[measurement interface] and native profile. A provider declares which processes it covers, which clock its intervals use, and how its memory gauge is measured. An unavailable quantity stays `null`. Hydra's {bpref "macos-realization-telemetry"}[macOS adapter] remains open. A separately supplied profile can already be projected without running the Linux observer.
+
+### External placement and restarts
+
+For {bpref "remote-queue-placement"}[external placement], replace the `forecast` field with `"remotePlanner": {"host":"127.0.0.1","port":50080,"timeoutMs":10000}`. Run `nix run .#hydra-scheduler -- 127.0.0.1:50080` to serve the reference planner, or provide a service implementing `lean/Hydra/Scheduler/Grpc/scheduler.proto`. Use a numeric IPv4 address or `localhost` on a trusted network. The remote calls in one planning sweep share a deadline. The budget defaults to 10,000 milliseconds and supports 1 through 60,000 milliseconds. Registry reads and grant transactions have their own timing.
+
+An unavailable planner leaves fresh offers waiting and `--once` exits with a failure. A continuing queue checks durable receipts and retries planning on subsequent wakes. The grant ledger and workers use the same deployment scope with either planning backend.
+
+The scheduler's {bpref "scheduler-payload-envelopes"}[application payload limits] default to 256 KiB on each endpoint. Use `--request-bytes N` and `--reply-bytes N` on the server. Use optional `requestBytes` and `replyBytes` in `remotePlanner` for the client. Each accepts a positive byte count up to 4,194,304. A client's larger request can reach and be refused by a smaller server. A smaller client reply limit can refuse a reply the server permitted. Neither case authorizes a placement.
+
+The external route sends a {bpref "remote-planning-windows"}[window] of whole ready requests. Independently tune it with the top-level `plannerWindowBytes` field up to the client request limit. Its default is the smaller of 256 KiB and that request limit. Individually oversized requests are reported and stay waiting. Keep the ledger and the configured set of evaluation scopes to resume the {bpref "durable-window-cursor"}[scan] across repeated `--once` invocations. A valid empty plan advances the cursor. Later wraps reconsider still-ready requests when a process exits after recording consideration and before granting work. The queue currently reads its complete configured inventory before forming a window.
+
+To enable {bpref "native-placement-upload"}[positional snapshot upload] on the reference service, run `nix run .#hydra-scheduler -- 127.0.0.1:50080 --upload-bytes 33554432`. Use `Hydra.Scheduler.Grpc.Upload.planBefore` from Lean or the messages in `scheduler_upload.proto`. The server supports the existing `Plan` RPC at the same address. The headless queue still uses independently planned windows, which can lead to different placements from one complete snapshot.
+
+The upload uses the request and reply limits for each RPC. Its header, each complete request, and each individual selection must fit the corresponding message envelope. The server retains at most eight uploads in memory by default and checks the explicit byte limit per upload against the accumulated serialized input and the stored result entries. A solver materializes the complete observation after close. Idle input or output can expire after one minute and callers can release it earlier. A process restart loses the session. Calls that may have lost a Begin reply can start a fresh upload, while a retained handle supports exact append and finish replay.
+
+Keep one protected writable registration history for the ledger. On first use the scheduler records the registration database's two retained role identities in the ledger. Relocate the original history with its identities intact. Provision a new ledger for an independent history, and explicitly migrate any existing ledger whose requests or preparations predate the binding.
+
+### Scheduler reports
+
+Set `reportAuthority` to a nonempty label for the logical grant authority to stream {bpref "scheduler-admission-reporting"}[placement and admission events]. This mode replaces the compact grant lines on stdout with versioned JSON Lines. Diagnostics remain on stderr. Keep the authority label stable across schedulers sharing the ledger. Join events by `authority`, `pool`, `request`, `generation`, and `operation`. Each scheduler process also labels its session, sweeps, and planning batches within a sweep. Events omit the raw worker descriptors, claimant identities, and error messages.
+
+## HiGHS placement service
+
+Run `nix run .#hydra-scheduler-highs -- 127.0.0.1:50080` and configure that address as the queue's `remotePlanner`. The service uses the pinned HiGHS executable and the same scheduler protobuf protocol. It seeks to place the most ready requests whose offered charges fit the supplied snapshot. Set `--time-limit-ms` to change the default 1,000 ms solve budget. The process has one solver thread and a one-second allowance to write its result before an outer timeout sends a termination signal. Set the caller's deadline with room for transport and this process budget.
+
+The `--request-bytes` and `--reply-bytes` flags set the planner's application envelope independently of the solve budget. Use matching limits on the calling queue.
+
+The {bpref "highs-snapshot-advice"}[adapter] records the correlated snapshot, termination reason, and checked selection count in its service log. A time limit can either supply checked advice or report the absence of an incumbent. The queue owns reservation and dispatch.
 
 ## Remote scheduling from short-lived controllers
 
@@ -198,7 +583,11 @@ Once a destination installs an epoch, a publication with an older epoch leaves i
 An earlier check can authorize an old assignment. After a successor installs its epoch and publishes a different value, the old assignment's delayed unconditional write can change the observed value. Applying that write through the destination's guard preserves the current state.
 :::
 
-:::theorem "replicated-controller-refinement" (parent := "deployment-refinement") (uses := "guarded-outcome-refinement, recoverable-dispatch-refinement, completion-session-refinement, artifact-publication")
+:::theorem "mutable-publication-refinement" (parent := "deployment-refinement") (uses := "destination-publication-authority, precheck-does-not-fence, publication-acknowledgment-refinement")
+Relate a mutable name update to the authoritative observation at its commit point. The update must preserve the destination's epoch and release-order policy. If a required artifact becomes unusable between validation and the name update, the acknowledgment must still justify the specific publication observation it promises.
+:::
+
+:::theorem "replicated-controller-refinement" (parent := "deployment-refinement") (uses := "guarded-outcome-refinement, recoverable-dispatch-refinement, completion-session-refinement, mutable-publication-refinement")
 Interpret the observations made through replicas as legal request histories and destination observations at their declared scopes. After a replacement assignment takes effect, a delayed report from the old assignment leaves terminal decisions unchanged. Once a successor's fence is installed at an external destination, delayed publication under the old fence leaves the current published value unchanged. Check any additional shared invariant across those scopes. Progress requires an available authority and destination, reconnection, and fair retry or polling. A deployment that survives replacement of the persistence authority additionally needs the {bpref "database-failover-refinement"}[authority promotion refinement].
 :::
 
@@ -210,7 +599,7 @@ The completion VM fixture kills a controller after its terminal decision commits
 
 The native gRPC restart scenario interrupts a committed grant's reply and recovers the original receipt and current dispatch from a fresh server process using the same PostgreSQL writer. This exercises the {bpref "postgres-recoverable-grants"}[recoverable grant adapter] with real protobuf requests. The {bpref "completion-session-refinement"}[session refinement] and database promotion proof remain open.
 
-Remaining deployment tests include a stale publication after a successor installs the destination fence, writer failure and promotion, and a worker crash after an external effect but before its acknowledgment is recorded. A remote evaluator test can deliver terminal status before a report gap closes, then replay the missing occurrence through a replacement receiver. Check that ready jobs can start early and that absence requires accounting for the certified scope.
+The PostgreSQL fixtures use the {bpref "sqlite-promotion-route"}[SQLite route authority]. One fences a restricted application role and verifies refusal after old-writer restart. The {bpref "postgres-direct-promotion"}[direct-handoff fixture] exercises the transaction gate, a former writer's in-flight commit, a standby that has received but not applied the cutoff, the closed candidate before route release, and cached-route rejection after restart. A coordinator that cannot reach the old writer leaves the route pending while PostgreSQL remains available on the old host. Cross-deployment correspondence and conditional effects at mutable destinations remain open.
 
 # What needs shared authority
 
@@ -233,13 +622,13 @@ An evaluation can register its derivation in one store, a worker can realize it 
 
 ## nix-grpc-store
 
-The Linux flake packages `nix-with-grpc-store` and `nix-grpc-store-server` for the pinned Nix version. The web launcher uses the client so a `workers` entry can name a `grpc://` store endpoint. The store service runs next to the Nix daemon that imports, realizes, and serves the closure. The pinned client validates static input and output requirements before delegating the build. It can report sibling outputs alongside the requested one. Hydra checks the reported paths and projects the selected name in its response. [Pinned farm client](https://github.com/Mic92/nix-grpc-store/blob/1136edcf65413ab721385ed599b11e79e291dacc/src/client/build.cc#L636-L668)
+The Linux flake packages `nix-with-grpc-store` and `nix-grpc-store-server` for the pinned Nix version. The optional `hydra-web-grpc-store` launcher uses the client so a `workers` entry can name a `grpc://` store endpoint. The store service runs next to the Nix daemon that imports, realizes, and serves the closure. The pinned client validates static input and output requirements before delegating the build. It can report sibling outputs alongside the requested one. Hydra checks the reported paths and projects the selected name in its response. [Pinned farm client](https://github.com/Mic92/nix-grpc-store/blob/1136edcf65413ab721385ed599b11e79e291dacc/src/client/build.cc#L636-L668)
 
-The direct store offers a Nix worker-protocol tunnel and separate RPCs for path queries, bulk imports, and NAR downloads. Protobuf envelopes carry Nix worker-protocol records in several RPCs. The farm places ready derivations on compatible workers through scheduling and build RPCs. Its client requires statically known paths and rejects nested derived path requests and floating content-addressed outputs. Its build server also enforces static output paths. An assignment or cached verdict needs separate evidence for Hydra's caller-visible request history and destination. [Wire records](https://github.com/Mic92/nix-grpc-store/blob/266a14c824a677f9e6abd9abcf7ffdb043152792/proto/nix_remote.proto#L23-L72) [Store and scheduling RPCs](https://github.com/Mic92/nix-grpc-store/blob/266a14c824a677f9e6abd9abcf7ffdb043152792/proto/nix_remote.proto#L134-L159) [Farm's static paths](https://github.com/Mic92/nix-grpc-store/blob/266a14c824a677f9e6abd9abcf7ffdb043152792/src/client/build.cc#L718-L736) [Dynamic request rejection](https://github.com/Mic92/nix-grpc-store/blob/266a14c824a677f9e6abd9abcf7ffdb043152792/src/client/build.cc#L829-L838) [Worker admission](https://github.com/Mic92/nix-grpc-store/blob/266a14c824a677f9e6abd9abcf7ffdb043152792/src/daemon/main.cc#L929-L964)
+The direct store offers a Nix worker-protocol tunnel and separate RPCs for path queries, bulk imports, and NAR downloads. Several RPCs carry Nix worker-protocol records in protobuf envelopes. The farm places ready derivations on compatible workers through scheduling and build RPCs. The client rejects nested derived paths and requires statically known input and output paths, which excludes floating content-addressed outputs. The server checks for statically known output paths before admitting a build. [Wire records](https://github.com/Mic92/nix-grpc-store/blob/1136edcf65413ab721385ed599b11e79e291dacc/proto/nix_remote.proto#L23-L72) [Store RPCs](https://github.com/Mic92/nix-grpc-store/blob/1136edcf65413ab721385ed599b11e79e291dacc/proto/nix_remote.proto#L122-L146) [Scheduling RPCs](https://github.com/Mic92/nix-grpc-store/blob/1136edcf65413ab721385ed599b11e79e291dacc/proto/nix_remote.proto#L275-L278) [Static farm paths](https://github.com/Mic92/nix-grpc-store/blob/1136edcf65413ab721385ed599b11e79e291dacc/src/client/build.cc#L651-L668) [Nested derived paths](https://github.com/Mic92/nix-grpc-store/blob/1136edcf65413ab721385ed599b11e79e291dacc/src/client/build.cc#L740-L746) [Worker admission](https://github.com/Mic92/nix-grpc-store/blob/1136edcf65413ab721385ed599b11e79e291dacc/src/daemon/main.cc#L594-L606)
 
-The farm rebuilds work placements after scheduler loss and can briefly run the same derivation twice. When another build already published a path, the publisher adopts the cache's copy. This matters for input-addressed builds that disagree on the bytes at a path. Hydra's attribution must follow the accepted artifact, including when the caller permits reuse. [Farm restart](https://github.com/Mic92/nix-grpc-store/blob/266a14c824a677f9e6abd9abcf7ffdb043152792/docs/farm.md#L74-L96) [Cache reconciliation](https://github.com/Mic92/nix-grpc-store/blob/266a14c824a677f9e6abd9abcf7ffdb043152792/src/daemon/main.cc#L172-L198)
+The farm rebuilds placements from reconnecting workers after scheduler loss. If the scheduler places the same derivation twice, it can revoke the newer placement when the original worker reconnects. An assignment or a cached verdict needs separate evidence for Hydra's request history and destination. Concurrent realizations of an input-addressed path may produce different bytes, so attribution follows the accepted artifact in the destination observation. [Farm restart](https://github.com/Mic92/nix-grpc-store/blob/1136edcf65413ab721385ed599b11e79e291dacc/docs/farm.md#L29-L63) [Superseded placement](https://github.com/Mic92/nix-grpc-store/blob/1136edcf65413ab721385ed599b11e79e291dacc/src/daemon/dispatcher.cc#L303-L321)
 
-The import implementation registers paths individually before optional cache publication. An interruption after registration begins can leave a valid subset of the closure. The server applies Nix's acceptance checks to writes from its constrained role. Session roots can expire or be lost when their daemon connection closes. An adapter must establish coherent usability in the named destination after failure and justify any promised lifetime. [Import and publication](https://github.com/Mic92/nix-grpc-store/blob/266a14c824a677f9e6abd9abcf7ffdb043152792/src/daemon/main.cc#L478-L541) [Trust model](https://github.com/Mic92/nix-grpc-store/blob/266a14c824a677f9e6abd9abcf7ffdb043152792/README.md#L170-L220) [Session roots](https://github.com/Mic92/nix-grpc-store/blob/266a14c824a677f9e6abd9abcf7ffdb043152792/src/daemon/session-roots.hh#L24-L112)
+The import registers paths individually before optional cache publication. An interruption after registration begins can leave a valid subset of the closure. The server requires signature checks and disallows repair for imports from the write role. Realization uses temporary roots scoped to a daemon connection for its inputs and outputs through publication. An adapter must establish coherent usability in the named destination after failure and justify any promised lifetime. [Import and publication](https://github.com/Mic92/nix-grpc-store/blob/1136edcf65413ab721385ed599b11e79e291dacc/src/daemon/main.cc#L372-L423) [Optional cache](https://github.com/Mic92/nix-grpc-store/blob/1136edcf65413ab721385ed599b11e79e291dacc/src/daemon/cache.hh#L86-L102) [Scoped connection](https://github.com/Mic92/nix-grpc-store/blob/1136edcf65413ab721385ed599b11e79e291dacc/src/daemon/main.cc#L156-L160) [Temporary roots](https://github.com/Mic92/nix-grpc-store/blob/1136edcf65413ab721385ed599b11e79e291dacc/src/daemon/main.cc#L694-L701)
 
 ## nix-tarmac and iets
 
@@ -247,7 +636,7 @@ Tarmac plugs into Nix as a tarball fetch cache and as the persistent `tarmac://`
 
 `iets eval-jobs` supplies discovery and registers instantiated jobs through a Nix worker connection while evaluation continues. The pinned instantiator requires a worker-protocol store, such as its local daemon. Separately, `iets plumbing build` accepts an existing derivation with named outputs and has a native gRPC farm client. That path depends on a compatible farm server and an available input closure. Its adapter correspondence remains open. Tarmac's evaluation store is available through its Nix plugin. [Instantiation](https://github.com/numtide/iets/blob/1e5aae36bbc046f0d4086df95aea6ef60da50c3a/src/jobs/instantiate.rs#L43-L81) [Evaluation store options](https://github.com/numtide/iets/blob/1e5aae36bbc046f0d4086df95aea6ef60da50c3a/docs/reference/commands.md#L602-L609) [Existing derivations](https://github.com/numtide/iets/blob/1e5aae36bbc046f0d4086df95aea6ef60da50c3a/docs/reference/plumbing.md#L198-L222) [gRPC build sequence](https://github.com/numtide/iets/blob/1e5aae36bbc046f0d4086df95aea6ef60da50c3a/docs/reference/builders.md#L229-L282)
 
-A focused check ran the pinned `iets plumbing build --no-build` client against the packaged gRPC store. It copied a three-path derivation closure with matching NAR bytes and hashes. Replaying the request uploaded nothing and the selected output remained unbuilt. The web launcher uses the pinned Nix client for staging and realization.
+A focused check ran the pinned `iets plumbing build --no-build` client against the packaged gRPC store. It copied a three-path derivation closure with matching NAR bytes and hashes. Replaying the request uploaded nothing and the selected output remained unbuilt. The optional web integration uses the pinned Nix store client for staging and realization.
 
 ## Binary cache and reusable transfer code
 
@@ -257,10 +646,18 @@ The local two-store scenario starts with an evaluator's daemon store and a separ
 
 # Hosted and on-premises examples
 
-The examples pair components by the obligations they could implement. Each deployment still needs the indicated durability, replay, visibility, or execution assumptions.
+An initial replicated deployment can use interchangeable gateways behind health-checked ingress, an existing highly available authority, and independent evaluator and realization services. Periodic reconciliation against that authority can recover outstanding work directly. The following service choices implement individual parts of this deployment.
 
-* *History and failover.* An RDS PostgreSQL Multi-AZ writer and PostgreSQL managed by Patroni are examples of the same SQL interface under different promotion policies. Verify the candidate's commit visibility and exclusion of the old writer. Patroni defaults to asynchronous replication, so the required durability depends on its synchronous settings and the covered failures. [RDS Multi-AZ instances](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/Concepts.MultiAZSingleStandby.html) [Patroni replication modes](https://patroni.readthedocs.io/en/latest/replication_modes.html)
-* *Wake-ups.* Standard SQS, RabbitMQ quorum queues, and polling can prompt reconciliation. SQS may redeliver out of order, and a RabbitMQ consumer can receive a message again after losing its acknowledgment. Recover promised work from the durable state that determines outstanding obligations. Messages can identify what to re-read. [SQS standard queues](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/standard-queues.html) [RabbitMQ quorum queues](https://www.rabbitmq.com/docs/quorum-queues)
-* *Workflow supervision.* Step Functions Standard, self-hosted Temporal, or an ordinary worker loop can supervise selected workflows, such as polling a durable completion or retrying publication. A workflow engine's execution guarantee applies within its own contract. Hydra's database commits and external effects still need their own replay rules. [Step Functions workflow types](https://docs.aws.amazon.com/step-functions/latest/dg/choosing-workflow-type.html) [Self-hosted Temporal](https://docs.temporal.io/self-hosted-guide)
-* *Compute.* EC2 instances and on-premises Linux VM pools can run Nix agents with local daemon, store, and sandbox access. A Lambda handler can perform a short, idempotent reaction such as requesting reconciliation. The long-lived evaluation and realization agents provide the process and store lifecycles described above. [EC2 instances](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/concepts.html) [Lambda quotas](https://docs.aws.amazon.com/lambda/latest/dg/gettingstarted-limits.html)
-* *Artifact bytes.* Amazon S3 and Garage can host NARs through the S3 API. Check the required upload, signing, and read behavior per backend. Hydra's existing overflow-store fixture uses Garage with replication factor one, supplying evidence for the exercised S3 operations. [Garage S3 compatibility](https://garagehq.deuxfleurs.fr/documentation/reference-manual/s3-compatibility/) [Hydra overflow-store test](https://github.com/NixOS/hydra/blob/2485b9e7dee7fc9664166f2c9bfb4887562eec97/nixos-tests/s3-overflow.nix#L63-L84)
+* *Ingress and service replication.* AWS Application Load Balancer can route HTTP and gRPC with distinct target groups. An ECS service can maintain replicas across availability zones. A Kubernetes deployment can use Gateway API with Envoy Gateway for HTTP and gRPC, and bare-metal ingress needs a redundant address or load balancer. A worker route must preserve the identity of any authority that owns outstanding work. Reconnecting to another listener of that authority can recover the request. [AWS ALB target groups](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-target-groups.html) [ECS services](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/ecs_service-options.html) [Envoy Gateway gRPC](https://gateway.envoyproxy.io/docs/tasks/traffic/grpc-routing/)
+* *History and failover.* RDS PostgreSQL Multi-AZ, Patroni, and CloudNativePG can manage writer promotion outside Hydra. Connect to the provider's writer endpoint and recover exact receipts after connection loss. Select replication and fencing that preserve the required history, including effects already exposed to readers. An asynchronous standby may omit acknowledged history. Provider failover still needs the lost-reply and stale-writer {bpref "database-failover-refinement"}[correspondence tests]. DynamoDB conditional transactions are a candidate for a distinct authority adapter. [RDS Multi-AZ failover](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/multi-az-db-clusters-concepts-failover.html) [Patroni replication modes](https://patroni.readthedocs.io/en/latest/replication_modes.html) [CloudNativePG failover](https://cloudnative-pg.io/docs/current/failover/) [DynamoDB transactions](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/transaction-apis.html)
+* *Wake-ups.* Standard SQS, NATS JetStream, and RabbitMQ quorum queues can prompt reconciliation. A message identifies what to re-read. Durable state or an outbox committed with the decision supplies the recoverable inventory. Duplicate delivery, an expired visibility lease, and lost acknowledgment each permit another reconciliation. Capacity release still requires settlement of the exact execution. A Lambda consumer can run a short idempotent reconciliation through the same roles. [SQS event delivery](https://docs.aws.amazon.com/lambda/latest/dg/with-sqs.html) [JetStream consumers](https://docs.nats.io/nats-concepts/jetstream/consumers) [RabbitMQ quorum queues](https://www.rabbitmq.com/docs/quorum-queues)
+* *Workflow supervision.* Step Functions Standard can wait for an external job or an identified callback. Self-hosted Temporal can persist timers, workflow history, and activity retries. Either can supervise selected operations such as initiating an evaluation or retrying publication. Their adapters retain and resend the original Hydra operation identity. A workflow timeout can end the workflow's wait while a Nix process remains active. [Step Functions integration patterns](https://docs.aws.amazon.com/step-functions/latest/dg/connect-to-resource.html) [Self-hosted Temporal](https://docs.temporal.io/self-hosted-guide) [Temporal activity idempotency](https://docs.temporal.io/activity-definition#idempotency)
+* *Compute and artifacts.* EC2 or an on-premises worker pool can supply the Nix daemon, store, and process boundary. AWS Batch and Kubernetes Jobs can supply worker lifecycle management when an adapter establishes the required launch and retirement evidence. S3 or an on-premises Nix binary cache can hold derivation and output closures, subject to the destination's acceptance and retention contract. The {ref "verification"}[stock Nix distribution fixture] exercises signed HTTP staging on separate hosts. [AWS Batch compute environments](https://docs.aws.amazon.com/batch/latest/userguide/create-compute-environment.html) [Kubernetes Jobs](https://kubernetes.io/docs/concepts/workloads/controllers/job/)
+
+For Rust integration code, Tonic implements gRPC clients and servers, `kube` provides a Kubernetes client and controller runtime, and `async-nats` exposes JetStream. Temporal's Rust SDK supplies workflow and activity workers. These libraries connect to services that own their distributed state. Hydra's Lean roles continue to interpret reports, validate placements, and reconcile exact grants and results. [Tonic](https://github.com/grpc/grpc-rust) [kube](https://kube.rs/) [async-nats](https://docs.rs/async-nats/latest/async_nats/jetstream/) [Temporal Rust SDK](https://docs.temporal.io/develop/rust)
+
+## Integration test backends
+
+The NixOS test driver runs QEMU guests defined by `nodes` and systemd-nspawn containers defined by `containers`. On Linux, the QEMU fixtures use KVM. Separate guest kernels make a powered-off listener, a crashed data writer, and the Kubernetes container runtime and networking part of the tested failure domain. The ingress fixtures exercise receipt recovery through a stable address while the authoritative history remains available.
+
+An all-container HAProxy run also exercised the application exchange and listener process loss. That fixture used distinct unit names for its listeners. The container backend shares the host kernel and needs a builder with `uid-range` support. It is a faster option for proxy and service-level checks where the host kernel and namespace isolation are outside the claim. The startup and failover of real Kubernetes pods and the whole-guest outage checks use QEMU. [Pinned NixOS test driver manual](https://github.com/NixOS/nixpkgs/blob/c8885d2a398f53541d10ffc942829889bb43c941/nixos/doc/manual/development/writing-nixos-tests.section.md#test-machines-ssec-nixos-test-machines)

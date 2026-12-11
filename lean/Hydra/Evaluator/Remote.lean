@@ -20,6 +20,8 @@ public inductive Error where
   | unknownAttempt
   | offsetAhead (next : Nat)
   | expired (firstAvailable : Nat)
+  | invalidOffsetAhead (requested next : Nat)
+  | invalidExpired (requested firstAvailable : Nat)
   | wrongAttempt
   | wrongSource
   | wrongStart (expected actual : Nat)
@@ -62,6 +64,7 @@ public def Cursor.outcome (cursor : Cursor Source Report Outcome) : Option Outco
 
 /-- The updated prefix and the reports newly accepted by one page. -/
 public structure Progress (Source Report Outcome : Type) where
+  private mk ::
   /-- The prefix after the page. -/
   cursor : Cursor Source Report Outcome
   /-- Fresh reports with their original ordinals, in order. -/
@@ -114,8 +117,9 @@ public def Cursor.acceptPage [DecidableEq Source] [DecidableEq Report] [Decidabl
   return ⟨{ cursor with received, terminal }, fresh⟩
 
 /-- Read and apply one page at the current cursor. The effectful reader must
-answer the exact requested start. A running empty page has a successful result
-with no new reports or observed outcome. I/O failures propagate. -/
+answer the exact requested start. An offset-ahead bound must precede the cursor
+and an expired bound must follow it. A running empty page has a successful
+result with no new reports or observed outcome. I/O failures propagate. -/
 public def poll [DecidableEq Source] [DecidableEq Report] [DecidableEq Outcome]
     (reader : Reader Source Report Outcome) (cursor : Cursor Source Report Outcome) (limit : Nat) :
     IO (Except Error (Progress Source Report Outcome)) := do
@@ -123,8 +127,11 @@ public def poll [DecidableEq Source] [DecidableEq Report] [DecidableEq Outcome]
   if cursor.outcome.isSome then return .ok ⟨cursor, #[]⟩
   match ← reader.readPage cursor.attempt cursor.next limit with
   | .unknown => return .error .unknownAttempt
-  | .offsetAhead next => return .error (.offsetAhead next)
-  | .expired firstAvailable => return .error (.expired firstAvailable)
+  | .offsetAhead next =>
+    return .error (if next < cursor.next then .offsetAhead next else .invalidOffsetAhead cursor.next next)
+  | .expired firstAvailable =>
+    return .error (if cursor.next < firstAvailable then .expired firstAvailable
+      else .invalidExpired cursor.next firstAvailable)
   | .page page =>
     if page.start != cursor.next then return .error (.wrongStart cursor.next page.start)
     let result := cursor.acceptPage page limit

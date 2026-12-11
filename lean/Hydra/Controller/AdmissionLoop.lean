@@ -10,7 +10,7 @@ its own current observations after admission.
 
 namespace Hydra.Controller.AdmissionLoop
 
-open Hydra.Completion (ReservedStore)
+open Hydra.Completion (Key ReservedStore)
 open Hydra.Controller.GrantProposalJournal (Journal)
 open Hydra.GrantProposal (Call)
 
@@ -63,21 +63,30 @@ private def submit (journal : Journal OperationId Claimant Descriptor)
 private def generation (call : Call OperationId Claimant Descriptor) : UInt64 × UInt64 :=
   (call.key.request, call.key.generation)
 
+/-- A bounded sequence of fresh planning calls for one reconciliation. A later
+batch is requested only after a new candidate was deferred without submission.
+The planner can exclude those exact calls and the unavailable generations. -/
+public structure PlanningPass (OperationId Claimant Descriptor : Type) where
+  batches : Nat
+  candidates : (batch : Nat) → (unavailable : Key → Bool) →
+    (denied : Array (Call OperationId Claimant Descriptor)) →
+    IO (Array (Call OperationId Claimant Descriptor))
+
 /-- Look up each pending call's exact receipt before considering fresh calls.
 Retry only the original call after a successful lookup found no receipt, and
 only through the supplied authorization. A missing pending inventory prevents
-fresh submissions because unresolved generations are unobserved. The fresh
-snapshot can supply stable, exact calls derived from standing requests or
-other registered work. The caller supplies operation identities. A failed
-read or submission leaves earlier observations in the returned report.
+fresh submissions because unresolved generations are unobserved. Fresh
+planning may replace a definitively deferred call with another offered
+placement. An attempted or uncertain submission prevents a new call for
+the same generation for the rest of the pass.
 
-The scopes must be finite. This step performs no repeated retry or wait.
-Another caller can prepare work concurrently, so operation identity allocation
-and the authority's checks still apply across reconcilers. -/
-public def reconcile [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Descriptor]
+The scopes and the number of planning calls must be finite. Each pending
+call is recovered once and can be resubmitted at most once per pass. The
+caller supplies operation identities and keeps authorization through commit. -/
+public def reconcilePass [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Descriptor]
     (journal : Journal OperationId Claimant Descriptor)
     (authority : ReservedStore OperationId Claimant Descriptor)
-    (candidates : IO (Array (Call OperationId Claimant Descriptor)))
+    (planning : IO (PlanningPass OperationId Claimant Descriptor))
     (authorize : Authorize OperationId Claimant Descriptor) :
     BaseIO (Array (Observation OperationId Claimant Descriptor)) := do
   if ← IO.checkCanceled then return #[.interrupted]
@@ -95,23 +104,48 @@ public def reconcile [DecidableEq OperationId] [DecidableEq Claimant] [Decidable
       if ← IO.checkCanceled then return observations.push .interrupted
       observations := observations.push (← submit journal authority authorize call)
   if ← IO.checkCanceled then return observations.push .interrupted
-  let work ← match ← candidates.toBaseIO with
+  let pass ← match ← planning.toBaseIO with
     | .error cause => return observations.push (.candidateReadFailed cause)
-    | .ok work => pure work
-  let mut considered : Std.HashSet (UInt64 × UInt64) := ∅
-  for call in work do
+    | .ok pass => pure pass
+  let mut attempted : Std.HashSet (UInt64 × UInt64) := ∅
+  let mut denied := #[]
+  for batch in [:pass.batches] do
     if ← IO.checkCanceled then return observations.push .interrupted
-    let key := generation call
-    if blocked.contains key then
-      observations := observations.push (.deferred call .pendingCall)
-      continue
-    let (prior, updated) := considered.containsThenInsert key
-    considered := updated
-    if prior then
-      observations := observations.push (.deferred call .earlierCandidate)
-    else
-      observations := observations.push (← submit journal authority authorize call)
+    let unavailable := fun key : Key =>
+      let address := (key.request, key.generation)
+      blocked.contains address || attempted.contains address
+    let work ← match ← (pass.candidates batch unavailable denied).toBaseIO with
+      | .error cause => return observations.push (.candidateReadFailed cause)
+      | .ok work => pure work
+    let priorDenials := denied.size
+    let mut considered : Std.HashSet (UInt64 × UInt64) := ∅
+    for call in work do
+      if ← IO.checkCanceled then return observations.push .interrupted
+      let key := generation call
+      if blocked.contains key then
+        observations := observations.push (.deferred call .pendingCall)
+        continue
+      let (prior, updated) := considered.containsThenInsert key
+      considered := updated
+      if prior || attempted.contains key || denied.contains call then
+        observations := observations.push (.deferred call .earlierCandidate)
+        continue
+      let result ← submit journal authority authorize call
+      observations := observations.push result
+      match result with
+      | .deferred _ .policy => denied := denied.push call
+      | _ => attempted := attempted.insert key
+    if denied.size == priorDenials then break
   return observations
+
+/-- Reconcile pending calls and consider one fresh candidate batch. -/
+public def reconcile [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Descriptor]
+    (journal : Journal OperationId Claimant Descriptor)
+    (authority : ReservedStore OperationId Claimant Descriptor)
+    (candidates : IO (Array (Call OperationId Claimant Descriptor)))
+    (authorize : Authorize OperationId Claimant Descriptor) :
+    BaseIO (Array (Observation OperationId Claimant Descriptor)) :=
+  reconcilePass journal authority (pure ⟨1, fun _ _ _ => candidates⟩) authorize
 
 /-- A caller-supplied wake or stop decision between reconciliations. -/
 public inductive Next where
@@ -135,20 +169,30 @@ carries no work identity and every cycle reads the durable scope anew.
 Wait and observer errors propagate. Cancellation is checked between actions,
 with I/O deadlines and cancellation of individual actions supplied by the caller.
 -/
+public def runPass [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Descriptor]
+    (journal : Journal OperationId Claimant Descriptor)
+    (authority : ReservedStore OperationId Claimant Descriptor)
+    (planning : IO (PlanningPass OperationId Claimant Descriptor))
+    (authorize : Authorize OperationId Claimant Descriptor)
+    (waitNext : IO Next) (observe : Array (Observation OperationId Claimant Descriptor) → IO Unit) :
+    IO Exit := do
+  repeat
+    if ← IO.checkCanceled then return .cancelled
+    observe (← reconcilePass journal authority planning authorize)
+    if ← IO.checkCanceled then return .cancelled
+    match ← waitNext with
+    | .stop => return .stopped
+    | .reconcile => pure ()
+  return .stopped
+
+/-- Run one fresh candidate batch at startup and after each supplied wake. -/
 public def run [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Descriptor]
     (journal : Journal OperationId Claimant Descriptor)
     (authority : ReservedStore OperationId Claimant Descriptor)
     (candidates : IO (Array (Call OperationId Claimant Descriptor)))
     (authorize : Authorize OperationId Claimant Descriptor)
     (waitNext : IO Next) (observe : Array (Observation OperationId Claimant Descriptor) → IO Unit) :
-    IO Exit := do
-  repeat
-    if ← IO.checkCanceled then return .cancelled
-    observe (← reconcile journal authority candidates authorize)
-    if ← IO.checkCanceled then return .cancelled
-    match ← waitNext with
-    | .stop => return .stopped
-    | .reconcile => pure ()
-  return .stopped
+    IO Exit :=
+  runPass journal authority (pure ⟨1, fun _ _ _ => candidates⟩) authorize waitNext observe
 
 end Hydra.Controller.AdmissionLoop

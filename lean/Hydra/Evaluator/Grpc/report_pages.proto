@@ -8,6 +8,7 @@ package hydra.evaluator.v1;
 // Name the generated file's final scope `end hydra_evaluator_v1` for the pinned Lean parser.
 service ReportPages {
   rpc ReadPage(PageRequest) returns (PageReply);
+  rpc ReadReportChunk(ReportChunkRequest) returns (ReportChunkReply);
 }
 
 // Identifiers and ordinals are canonical unsigned decimal strings.
@@ -51,4 +52,23 @@ message ReportAt {
 message Terminal {
   string report_count = 1; // Exclusive bound, including reports on later pages.
   bytes outcome = 2;
+}
+
+message ReportChunkRequest {
+  string invocation = 1;
+  string attempt = 2;
+  string ordinal = 3;
+  string offset = 4; // Byte offset within the one retained report.
+  uint32 limit = 5;  // Maximum returned report bytes.
+}
+
+message ReportChunkReply {
+  string invocation = 1;
+  string attempt = 2;
+  string ordinal = 3;
+  string offset = 4;
+  string report_size = 5; // Total byte size of this ordinal's stored report.
+  bytes source = 6;
+  bytes payload = 7;
+  Terminal terminal = 8; // Presence records producer termination.
 }

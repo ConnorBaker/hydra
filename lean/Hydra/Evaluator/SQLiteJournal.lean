@@ -202,6 +202,39 @@ private def readPage (executable database : System.FilePath) (attempt : Attempt)
     return .page ⟨attempt, ← parseHex source, start, ← parsePageRows rows start maxCount, terminal⟩
   | _, _ => throw invalid
 
+/-- Read one immutable report range and its metadata from a single SQLite
+statement. Slice the BLOB before encoding it for the process boundary. -/
+public def reportChunks (executable database : System.FilePath) :
+    ReportChunks ByteArray ByteArray := fun attempt ordinal offset limit metadataLimit => do
+  let invalid := IO.userError "invalid report chunk from SQLite evaluation journal"
+  unless 0 < limit && offset + limit < 9223372036854775807 do throw invalid
+  let sql := s!"
+    SELECT COALESCE((
+      SELECT CASE WHEN length(a.source) + COALESCE(length(a.outcome), 0) > {metadataLimit}
+          THEN 'metadata-too-large'
+        ELSE lower(hex(a.source)) || ':' || length(r.report) || ':' ||
+          lower(hex(substr(r.report, {offset + 1}, {limit}))) || ':' ||
+          CASE WHEN a.outcome IS NULL THEN 'running'
+            ELSE 'sealed:' || a.next_ordinal || ':' || lower(hex(a.outcome)) END
+        END
+      FROM hydra_eval_attempts AS a
+      INNER JOIN hydra_eval_reports AS r ON (r.invocation, r.number) = (a.invocation, a.number)
+      WHERE {attemptCondition attempt "a."} AND r.ordinal = '{ordinal}'
+        AND {offset} <= length(r.report)
+    ), 'absent');"
+  let makeChunk := fun (source digits encoded : String) terminal => do
+    let size ← parseOrdinal digits
+    let bytes ← parseHex encoded
+    unless offset ≤ size && bytes.size == min limit (size - offset) do throw invalid
+    return .chunk ⟨attempt, ordinal, offset, size, ← parseHex source, terminal, bytes⟩
+  match (← query executable database sql).splitOn ":" with
+  | ["absent"] => return .absent
+  | ["metadata-too-large"] => return .metadataTooLarge
+  | [source, size, bytes, "running"] => makeChunk source size bytes none
+  | [source, size, bytes, "sealed", count, outcome] =>
+    makeChunk source size bytes (some ⟨← parseOrdinal count, ← parseHex outcome⟩)
+  | _ => throw invalid
+
 /-- Open the local journal on storage that supports SQLite's rollback journal
 and EXTRA synchronization. Reports and markers are retained for the database's
 lifetime. Trusted callers supply the original source and authenticate attempts

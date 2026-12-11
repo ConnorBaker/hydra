@@ -50,9 +50,9 @@ backend catches the consumer exception and returns a typed outcome.
 The caller's `observeTerminal` interpretation identifies outcomes that supply
 an observed termination. A report count accounts for delivered records and
 supplies no coverage evidence about undiscovered names. -/
-public def run {Source Event Job Diagnostic Outcome Report RecordedOutcome : Type}
+public def runStream {Source Event Outcome Report RecordedOutcome : Type}
     (store : Store Source Report RecordedOutcome) (attempt : Attempt) (source : Source)
-    (backend : Backend Event Job Diagnostic Outcome) (encode : Event → Report)
+    (run : (Event → IO Unit) → IO Outcome) (encode : Event → Report)
     (observeTerminal : Outcome → Option RecordedOutcome) :
     BaseIO (Except Error (Result Outcome)) := do
   match ← (store.begin attempt source).toBaseIO with
@@ -63,7 +63,7 @@ public def run {Source Event Job Diagnostic Outcome Report RecordedOutcome : Typ
 
   let next ← IO.mkRef 0
   let fault ← IO.mkRef (none : Option Error)
-  let evaluated ← (backend.run fun event => do
+  let evaluated ← (run fun event => do
     if (← fault.get).isSome then
       throw (IO.userError "report capture already failed")
     let position ← next.get
@@ -87,5 +87,13 @@ public def run {Source Event Job Diagnostic Outcome Report RecordedOutcome : Typ
   | .ok .sealed | .ok .replayed => return .ok (.sealed reportCount outcome)
   | .error cause => return .error (.sealFailed reportCount cause)
   | .ok receipt => return .error (.sealRejected reportCount receipt)
+
+/-- Capture a named-job backend using its serial event stream. -/
+public def run {Source Event Job Diagnostic Outcome Report RecordedOutcome : Type}
+    (store : Store Source Report RecordedOutcome) (attempt : Attempt) (source : Source)
+    (backend : Backend Event Job Diagnostic Outcome) (encode : Event → Report)
+    (observeTerminal : Outcome → Option RecordedOutcome) :
+    BaseIO (Except Error (Result Outcome)) :=
+  runStream store attempt source backend.run encode observeTerminal
 
 end Hydra.Evaluator.Capture

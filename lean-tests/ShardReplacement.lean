@@ -1,0 +1,252 @@
+import Hydra.Controller.ShardAuthority.Replacement
+import Hydra.Controller.ShardAuthority.IetsCoverage
+import Hydra.Controller.SQLiteRealizationRegistration
+import Hydra.Completion.ReservedSQLite
+import Hydra.Evaluator.SQLiteJournal
+
+open Hydra.Controller Hydra.Controller.ShardAuthority Hydra.Evaluator
+open Hydra.Evaluator.ShardPlanner (Geometry)
+
+private abbrev JournalStore := Journal.Store ByteArray ByteArray ByteArray
+
+private def parentAttempt : Journal.Attempt := ⟨621, 0⟩
+
+private def input : ParallelEvaluation.Input := {
+  invocation := Materialize.parentId parentAttempt
+  source := "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-input/jobs.nix"
+  snapshot := "immutable source".toUTF8
+  context := "pinned context and fixed partition".toUTF8
+  executable := "/nix/store/example-iets/bin/iets"
+  operation := some (ByteArray.mk (Array.replicate 32 7))
+}
+
+private def original : Replacement.Offer := ⟨"first", "initial-origin", "configured-first"⟩
+private def successor : Replacement.Offer := ⟨"second", "successor-origin", "configured-second"⟩
+private def shard : SQLite.Obligation := ⟨"0", "one fixed chunk"⟩
+
+private def positive := r#"{"attrPath":["stable"],"drvPath":"fixed.drv","outputs":{"out":null}}"#
+private def delayed := r#"{"attrPath":["late"],"drvPath":"late.drv","outputs":{"out":null}}"#
+
+private def require (test : Bool) (message : String) : IO Unit := do
+  unless test do throw (IO.userError message)
+
+private structure Cut where
+  verified : IO.Promise Unit
+  resume : IO.Promise Unit
+
+private def selector : Materialize.Select :=
+  fun path _ => if path == ["stable"] then #["out"] else #[]
+
+private def endpoint (journal : JournalStore) (identity : JournalBinding.Identity) (cut : Option Cut) :
+    ParallelEvaluation.Calls String := {
+  start := fun request binding => do
+    let source := Profiles.journalBinding binding input.operation
+    unless request.attempt == identity.producerAttempt && some source == identity.source do
+      return .error "unexpected producer binding"
+    match ← journal.begin request.attempt source with
+    | .created => return .ok .admitted
+    | .replayed => return .ok .existing
+    | .conflict => return .error "occupied producer attempt"
+  reader := ⟨fun attempt start limit => do
+    let observation ← journal.reader.readPage attempt start limit
+    if let some cut := cut then
+      if start == 1 then
+        cut.verified.resolve ()
+        discard (IO.wait cut.resume.result?)
+    return observation⟩
+}
+
+private def openController (sqlite directory : System.FilePath) (cut : Option Cut := none)
+    (online : Bool := true) : IO (IetsRun.Service String × JournalStore × JournalStore) := do
+  let geometry ← IO.ofExcept (ShardPlanner.geometry 1 1 1)
+  let manifest ← IO.ofExcept (IetsCoverage.Manifest.named #[["stable"]])
+  let first ← SQLiteJournal.openJournal sqlite (directory / "first.sqlite")
+  let second ← SQLiteJournal.openJournal sqlite (directory / "second.sqlite")
+  let database := directory / "authority.sqlite"
+  let registrations ← SQLiteRealizationRegistration.openRegistration sqlite database 100 200
+  let service ← IetsRun.openSQLite sqlite database {
+    parentAttempt
+    input
+    root := manifest.root "request"
+    geometry
+    initialScopes := some #[shard]
+    chunkFor := fun obligation => if obligation == shard then geometry.chunks[0]? else none
+    connect := fun identity =>
+      if !online then throw (IO.userError "fixture evaluator unavailable")
+      else if identity.authority == original.authority then pure (some (endpoint first identity cut))
+      else if identity.authority == successor.authority then pure (some (endpoint second identity none))
+      else pure none
+    select := selector
+    settle := fun _ obligation assignment covered evidence next =>
+      pure (obligation == shard && covered == shard.scope && evidence == assignment.worker && next.isEmpty)
+    complete := manifest.complete
+    certify := fun observation => pure (manifest.certify observation)
+    parallelism := 1
+    pageReports := 1
+    replayReports := 16
+  } registrations
+  return (service, first, second)
+
+private def originFor (service : IetsRun.Service String) (offer : Replacement.Offer) (expected : Nat) :
+    IO ParallelEvaluation.Attribution := do
+  let some chunk := service.config.geometry.chunks[0]? | throw (IO.userError "empty fixture partition")
+  let some attempt := Replacement.attempt parentAttempt chunk expected
+    | throw (IO.userError "fixture attempt allocation failed")
+  return ParallelEvaluation.attributionFor input chunk attempt offer.profile offer.authority offer.originStore
+
+private def event (origin : ParallelEvaluation.Attribution) (ordinal : Nat) (record : String) :
+    IO ParallelEvaluation.Event := do
+  let .ok report := Iets.parseLine record | throw (IO.userError "invalid fixture report")
+  return ⟨origin, ordinal, report, record⟩
+
+private def materialize (service : IetsRun.Service String) (assignment : SQLite.Assignment)
+    (value : ParallelEvaluation.Event) : IO (Except Materialize.Failure Materialize.Observation) :=
+  Materialize.accept service.authority service.realizations selector parentAttempt input
+    service.config.root shard.id assignment value
+
+private def newPrefix (journal : JournalStore) (origin : ParallelEvaluation.Attribution) : IO Unit := do
+  require ((← journal.begin origin.attempt origin.binding) == .created) "reused a producer attempt"
+  require ((← journal.append origin.attempt 0 positive.toUTF8) == .appended) "did not record the producer report"
+
+private def poll : Remote.Polling := { maxIdlePolls := 0, wait := pure () }
+
+private def quota (sqlite directory : System.FilePath) : IO Hydra.Completion.ReservedStore :=
+  Hydra.Completion.ReservedSQLite.openStore sqlite (directory / "producers.sqlite") "producer slots" 2
+
+private def keyFor (producer : Journal.Attempt) : Hydra.Completion.Key :=
+  ⟨producer.invocation, producer.number⟩
+
+private def reserveProducer (store : Hydra.Completion.ReservedStore) (producer : Journal.Attempt) :
+    IO Hydra.Completion.Authorized.Assignment := do
+  store.reserve (keyFor producer)
+  let .grant (.recorded (.granted assignment)) ← store.grant (keyFor producer) 0 ⟨0, none, "evaluate"⟩
+    | throw (IO.userError "producer did not acquire its own slot")
+  return assignment
+
+private def seed (sqlite directory : System.FilePath) : IO Unit := do
+  let (service, first, _) ← openController sqlite directory
+  let .recorded (.assigned assigned) ← Replacement.claim service "initial" shard.id 0 original
+    | throw (IO.userError "initial numbered claim did not assign")
+  let origin ← originFor service original 0
+  require (assigned.worker == Materialize.workerIdentity origin && origin.attempt.number == 1)
+    "initial claim changed producer identity"
+  discard (reserveProducer (← quota sqlite directory) origin.attempt)
+  newPrefix first origin
+  let .ok streamed ← service.stream poll | throw (IO.userError "first shard stream did not start")
+  require (streamed.shards.size == 1 && !streamed.allSuccessfulSeals) "inferred closure of the unsealed original"
+  let #[(intent, _)] ← service.realizations.observe | throw (IO.userError "initial positive did not materialize")
+  let firstReport ← IO.ofExcept (Materialize.SelectedIntent.report? intent)
+  require (firstReport.ordinal == 0 && firstReport.assignment == assigned)
+    "initial realization lost its first producer citation"
+  require ((← first.append origin.attempt 1 delayed.toUTF8) == .appended)
+    "could not stage the old producer's delayed report"
+
+private def awaitVerified (cut : Cut) : IO Unit := do
+  for _ in [:500] do
+    if ← cut.verified.isResolved then return ()
+    IO.sleep 10
+  throw (IO.userError "delayed report never reached the prior journal verification cut")
+
+private def replace (sqlite directory : System.FilePath) : IO Unit := do
+  let cut : Cut := ⟨← IO.Promise.new, ← IO.Promise.new⟩
+  let (service, old, second) ← openController sqlite directory (some cut)
+  let .replayed (.assigned first) ← Replacement.claim service "initial" shard.id 0 original
+    | throw (IO.userError "lost the exact initial claim after controller restart")
+  let #[(prior, firstKey)] ← service.realizations.observe
+    | throw (IO.userError "lost the early realization registration")
+  let citation ← IO.ofExcept (Materialize.SelectedIntent.report? prior)
+  let late ← event (← originFor service original 0) 1 delayed
+  let oldSubmit ← IO.asTask (prio := .dedicated) (materialize service first late)
+  let assigned ← try
+    awaitVerified cut
+    let .recorded (.assigned assignment) ← Replacement.claim service "replace" shard.id 1 successor
+      | throw (IO.userError "new producer did not replace the current epoch")
+    pure assignment
+  finally
+    cut.resume.resolve ()
+  let .ok (.error .unauthorized) ← IO.wait oldSubmit
+    | throw (IO.userError "old producer crossed the guard after its journal read was verified")
+  let origin ← originFor service successor 1
+  require (origin.attempt.number == 2 && assigned.epoch == 2 && assigned.worker == Materialize.workerIdentity origin)
+    "replacement lost the new producer's exact journal route"
+  let pool ← quota sqlite directory
+  let heldBefore ← pool.held
+  require (heldBefore.any fun entry => entry.1 == keyFor late.origin.attempt)
+    "logical replacement released its old producer slot"
+  require ((← old.append late.origin.attempt 2 delayed.toUTF8) == .appended)
+    "fixture no longer models an old producer that can keep running"
+  let nextSlot ← reserveProducer pool origin.attempt
+  let future ← originFor service original 2
+  pool.reserve (keyFor future.attempt)
+  require ((← pool.grant (keyFor future.attempt) 0 ⟨0, none, "evaluate"⟩) == .reservationRefused)
+    "old work was no longer charged alongside its successor"
+  newPrefix second origin
+  let admitted ← IO.mkRef false
+  let .ok streamed ← service.stream poll fun _ active _ observed => do
+    let .accepted result := observed | throw (IO.userError "no compatible successor")
+    let .ok #[(_, .ok (.registered key))] := result.registrations
+      | throw (IO.userError "compatible replacement did not recover a realization")
+    require (active == assigned && result.canonical == citation && key == firstKey)
+      "replacement changed an earlier citation or realization key"
+    admitted.set true
+    | throw (IO.userError "replacement stream failed validation")
+  require ((← admitted.get) && !streamed.allSuccessfulSeals) "did not read the live replacement"
+  require ((← service.authority.reports service.config.parent.id) == some #[citation])
+    "fenced delayed report reached the canonical inventory"
+  require ((← second.seal origin.attempt ⟨1, IetsJournal.encodeTerminal .completed⟩) == .sealed)
+    "fixture did not finish the replacement producer"
+  require (← pool.release (keyFor origin.attempt) nextSlot) "finished producer did not settle its slot"
+
+private def reopen (sqlite directory : System.FilePath) : IO Unit := do
+  let (service, first, _) ← openController sqlite directory
+  let .replayed (.assigned previous) ← Replacement.claim service "replace" shard.id 1 successor
+    | throw (IO.userError "lost the replacement's committed claim")
+  require ((← Replacement.claim service "replace" shard.id 1 { successor with originStore := "changed" }) == .conflict)
+    "changed operation replay recovered an unrelated claim"
+  require ((← Replacement.claim service "old comparison" shard.id 1 original) == .recorded .refused)
+    "a new command from an old epoch installed a producer"
+  let .recorded (.assigned latest) ← Replacement.claim service "return to first" shard.id 2 original
+    | throw (IO.userError "first worker could not host a distinct producer at a later epoch")
+  let origin ← originFor service original 2
+  require (origin.attempt.number == 3 && latest.epoch == 3 && latest.worker != previous.worker)
+    "returning to the same worker reused an earlier producer"
+  let pool ← quota sqlite directory
+  let slot ← reserveProducer pool origin.attempt
+  newPrefix first origin
+  require ((← first.seal origin.attempt ⟨1, IetsJournal.encodeTerminal .completed⟩) == .sealed)
+    "did not seal the exact renewed journal"
+  let .ok streamed ← service.stream poll | throw (IO.userError "renewed producer did not stream")
+  require streamed.allSuccessfulSeals "renewed producer remained unsealed"
+  let command := SQLite.Command.settle shard.id latest shard.scope latest.worker #[]
+  require ((← service.authority.submit service.config.parent.id "terminal" command) == .recorded .settled)
+    "current assignment did not settle"
+  let .sealed closure ← service.close | throw (IO.userError "renewed journal did not certify the request")
+  let .succeeded certificate := closure.outcome | throw (IO.userError "renewed request was unsuccessful")
+  let #[current] := certificate.children | throw (IO.userError "unexpected producer certificate inventory")
+  require (current.attempt == origin.attempt.number && current.assignment == latest)
+    "parent seal cites another producer"
+  let (offline, _, _) ← openController sqlite directory (online := false)
+  let .replayed (.assigned initial) ← Replacement.claim offline "initial" shard.id 0 original
+    | throw (IO.userError "historical claim depended on an available evaluator")
+  let old ← event (← originFor offline original 0) 0 positive
+  let .ok (.accepted result) ← materialize offline initial old
+    | throw (IO.userError "exact historical positive required the old evaluator")
+  require (result.canonical.assignment == initial && (← offline.realizations.observe).size == 1)
+    "historical report replay changed the canonical realization"
+  require ((← offline.close) == .replayed closure) "exact closure replay depended on live journals"
+  require (← pool.release (keyFor origin.attempt) slot) "renewed producer did not settle its slot"
+  let remaining ← pool.held
+  require (remaining.size == 1 && remaining.any (fun entry => entry.1 == keyFor old.origin.attempt))
+    "parent closure released the original still-unsettled producer"
+  IO.println "Numbered replacement fenced an in-flight old report and recovered the first realization"
+
+def main (args : List String) : IO Unit := do
+  let [phase, sqlite, directory] := args
+    | throw (IO.userError "expected PHASE SQLITE PRIVATE-DIRECTORY")
+  let sqlite := System.FilePath.mk sqlite
+  let directory := System.FilePath.mk directory
+  match phase with
+  | "seed" => seed sqlite directory
+  | "replace" => replace sqlite directory
+  | "reopen" => reopen sqlite directory
+  | _ => throw (IO.userError "expected seed, replace, or reopen")

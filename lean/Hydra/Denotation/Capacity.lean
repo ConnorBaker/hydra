@@ -5,6 +5,8 @@ public import Mathlib.Algebra.Group.Support
 public import Mathlib.Algebra.Order.Monoid.Canonical.Defs
 public import Mathlib.Data.Fintype.Basic
 public import Mathlib.Data.Set.Lattice.Disjoint
+import Mathlib.Algebra.Order.Group.Unbundled.Basic
+import Mathlib.Algebra.Order.Ring.Int
 
 /-! A capacity observation counts the allocations selected by a policy at that
 observation. The policy supplies each allocation's charge in each resource.
@@ -55,6 +57,20 @@ public theorem load_union_add_load_inter [AddCommMonoid Quantity] [DecidableEq A
     load charge (left ∪ right) resource + load charge (left ∩ right) resource =
       load charge left resource + load charge right resource :=
   Finset.sum_union_inter
+
+/-- A signed headroom check is exactly the capacity test for the held set
+after inserting one fresh allocation. -/
+public theorem withinCapacity_insert_iff_headroom [DecidableEq Allocation]
+    (limit : Resource → ℕ) (charge : Allocation → Resource → ℕ)
+    (held : Finset Allocation) (allocation : Allocation) (fresh : allocation ∉ held) :
+    withinCapacity limit charge (insert allocation held) ↔
+      ∀ resource, (charge allocation resource : ℤ) ≤
+        (limit resource : ℤ) - load charge held resource := by
+  simp only [withinCapacity, load, Finset.sum_insert fresh]
+  apply forall_congr'
+  intro resource
+  rw [le_sub_iff_add_le]
+  norm_cast
 
 /-- Independent added loads can be checked against the same held baseline.
 The baseline is counted once, and the new allocation identities are fresh. -/

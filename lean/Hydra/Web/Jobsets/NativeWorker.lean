@@ -1,0 +1,355 @@
+import Hydra.Agent.RecoveryPostgres
+import Hydra.Agent.LaunchScope
+import Hydra.Agent.NativeResult
+import Hydra.Completion.ReservedSQLite
+import Hydra.Controller.WorkerDispatch
+import Hydra.Evaluator.Grpc.Endpoint
+import Hydra.Web.Jobsets
+import Hydra.Web.Jobsets.SQLiteMode
+
+/-! A realization route for a configured native worker.
+The web gateway acquires the exact reservation. The worker alone consumes
+the launch permission and settles after its execution boundary confirms
+quiescence. A transport cut stays pending reconciliation. -/
+
+namespace Hydra.Web.Jobsets.NativeWorker
+
+open Lean Hydra.Completion Hydra.Controller.WorkerDispatch
+open Hydra.Evaluator
+open Hydra.Agent
+
+structure Profile where
+  key : String
+  derivationPath : String
+  outputName : String
+  outputPath : String
+  originStore : Option String := none
+  targetStore : Option String := none
+  deriving FromJson, ToJson
+
+structure Endpoint where
+  host : String
+  port : Nat
+  deriving FromJson, ToJson
+
+structure DynamicScope where
+  key : String
+  originStore : String
+  targetStore : String
+  systems : Array String
+  deriving FromJson, ToJson
+
+structure Config where
+  name : String
+  host : String
+  port : Nat
+  profiles : Array Profile
+  movableEndpoint : Option Bool := none
+  previousEndpoint : Option Endpoint := none
+  dynamicScope : Option DynamicScope := none
+  deriving ToJson
+
+instance : FromJson Config where
+  fromJson? json := do
+    let fields ← json.getObj?
+    return {
+      name := ← json.getObjValAs? String "name"
+      host := ← json.getObjValAs? String "host"
+      port := ← json.getObjValAs? Nat "port"
+      profiles := (← (fields.get? "profiles").mapM fromJson?).getD #[]
+      movableEndpoint := (← (fields.get? "movableEndpoint").mapM (fromJson? (α := Option Bool))).join
+      previousEndpoint := (← (fields.get? "previousEndpoint").mapM (fromJson? (α := Option Endpoint))).join
+      dynamicScope := (← (fields.get? "dynamicScope").mapM (fromJson? (α := Option DynamicScope))).join }
+
+private def Config.orderedProfiles (config : Config) : Array Profile :=
+  config.profiles.qsort (fun left right => left.key < right.key)
+
+/-- The original address-bound registry policy. Preserve these exact bytes
+for gateways and grants initialized with this version. -/
+def Config.binding (config : Config) (tools : Tools) : ByteArray :=
+  let route := Json.mkObj [
+    ("name", toJson config.name), ("host", toJson config.host), ("port", toJson config.port),
+    ("profiles", toJson config.orderedProfiles)]
+  (Json.mkObj [
+    ("version", toJson (1 : Nat)), ("route", route),
+    ("originStore", toJson tools.store), ("storeDir", toJson tools.storeDir.toString)
+  ]).compress.toUTF8
+
+/-- Retain the worker policy, the reservation pool and claimant independently
+of which network address this gateway uses to reach its worker. -/
+def Config.movableBinding (config : Config) (tools : Tools) (pool : String) (slots : UInt64) : ByteArray :=
+  (Json.mkObj [
+    ("version", toJson (2 : Nat)), ("worker", toJson config.name),
+    ("profiles", toJson config.orderedProfiles), ("originStore", toJson tools.store),
+    ("storeDir", toJson tools.storeDir.toString), ("pool", toJson pool),
+    ("slots", toJson (toString slots)), ("claimant", toJson (0 : Nat))
+  ]).compress.toUTF8
+
+/-- Keep the evidenced SQLite policy fixed for every gateway sharing the registry. -/
+def Config.evidenceBinding (config : Config) (tools : Tools) (pool : String) (slots : UInt64) : ByteArray :=
+  (Json.mkObj [
+    ("version", toJson (3 : Nat)), ("name", toJson config.name),
+    ("host", toJson config.host), ("port", toJson config.port), ("scope", toJson config.dynamicScope),
+    ("storeDir", toJson tools.storeDir.toString), ("pool", toJson pool),
+    ("slots", toJson (toString slots)), ("claimant", toJson (0 : Nat))
+  ]).compress.toUTF8
+
+private def Endpoint.valid (endpoint : Endpoint) : Bool :=
+  (Std.Net.IPv4Addr.ofString endpoint.host).isSome && 0 < endpoint.port && endpoint.port < UInt16.size
+
+private def Profile.expected (profile : Profile) (tools : Tools) : LaunchDescriptor.Expected :=
+  {
+    profile := profile.key
+    derivationPath := profile.derivationPath
+    outputName := profile.outputName
+    outputPath := some profile.outputPath
+    storeDir := some tools.storeDir.toString
+    originStore := some (profile.originStore.getD tools.store)
+    targetStore := profile.targetStore
+  }
+
+def Config.validate (config : Config) (tools : Tools) : IO Unit := do
+  unless !config.name.trimAscii.isEmpty && Endpoint.valid ⟨config.host, config.port⟩ do
+    throw (IO.userError "configure a named realization worker and IPv4 endpoint")
+  if let some scope := config.dynamicScope then
+    unless config.profiles.isEmpty && config.movableEndpoint != some true && config.previousEndpoint.isNone do
+      throw (IO.userError "dynamicScope requires a fixed endpoint without legacy profiles")
+    unless LaunchDescriptor.validProfile scope.key && scope.originStore == tools.store &&
+        !scope.targetStore.trimAscii.isEmpty && !scope.originStore.trimAscii.isEmpty &&
+        tools.storeDir.isAbsolute && !scope.systems.isEmpty &&
+        scope.systems.all (fun system => !system.trimAscii.isEmpty) do
+      throw (IO.userError "configure a valid dynamicScope key, evaluation store, target store, and supported systems")
+    return ()
+  if config.profiles.isEmpty then throw (IO.userError "configure realization worker profiles or dynamicScope")
+  if let some previous := config.previousEndpoint then
+    unless config.movableEndpoint == some true && previous.valid do
+      throw (IO.userError "previousEndpoint requires a valid IPv4 endpoint and movableEndpoint")
+  let mut keys : Std.HashSet String := {}
+  let mut outputs : Std.HashSet (String × String) := {}
+  for profile in config.profiles do
+    discard <| IO.ofExcept (LaunchDescriptor.encode (profile.expected tools))
+    let output := (profile.derivationPath, profile.outputName)
+    if keys.contains profile.key || outputs.contains output then
+      throw (IO.userError "duplicate native realization worker profile or output")
+    keys := keys.insert profile.key
+    outputs := outputs.insert output
+    let report : Iets.Job := ⟨profile.derivationPath, #[(profile.outputName, some profile.outputPath)]⟩
+    discard <| Hydra.Agent.selectedInstallable tools.storeDir report profile.outputName
+    let some basename := (System.FilePath.mk profile.outputPath).fileName
+      | throw (IO.userError "native realization output path missing")
+    unless basename != "." && basename != ".." && (tools.storeDir / basename).toString == profile.outputPath do
+      throw (IO.userError "the configured native realization output must be in the store directory")
+
+private def Config.profileFor (config : Config) (job : Iets.Job) (output : String) : Except String Profile := do
+  let some profile := config.profiles.find? fun profile =>
+    profile.derivationPath == job.drvPath && profile.outputName == output
+    | throw "no native worker profile matches the admitted derivation and named output"
+  let some (_, expected) := job.outputs.find? (·.1 == output)
+    | throw "the native worker output was absent from the admitted report"
+  unless expected.all (· == profile.outputPath) do
+    throw "the native worker profile output path differs from the admitted report"
+  return profile
+
+private def DynamicScope.launch (scope : DynamicScope) (tools : Tools) : LaunchScope.Scope :=
+  ⟨scope.key, ⟨tools.nixStore, scope.originStore⟩, ⟨tools.nixStore, scope.targetStore⟩,
+    tools.storeDir, scope.systems⟩
+
+private def Config.expected (config : Config) (tools : Tools) (job : Iets.Job) (output : String) :
+    Except String LaunchDescriptor.Expected := do
+  if let some scope := config.dynamicScope then
+    let request ← DerivationEvidence.request tools.storeDir job output
+    return ⟨scope.key, job.drvPath, output, request.reportedPath, some tools.storeDir.toString,
+      some scope.originStore, some scope.targetStore⟩
+  return (← config.profileFor job output).expected tools
+
+private abbrev EvidenceStore := ReservedEvidenceStore UInt64 UInt64 String ByteArray
+
+structure Pool where
+  private mk ::
+  private store : Sum ReservedStore EvidenceStore
+  private config : Config
+  private tools : Tools
+  private client : Client
+
+/-- Use a supplied transport to the worker that owns this reservation scope.
+The reservation store and the worker handle each enforce their own guarded
+operations. -/
+def openWithClient (store : ReservedStore) (config : Config) (tools : Tools) (client : Client) :
+    IO Pool := do
+  config.validate tools
+  if config.dynamicScope.isSome then
+    throw (IO.userError "dynamicScope requires the evidenced SQLite realization authority")
+  return ⟨.inl store, config, tools, client⟩
+
+private def clientFor (config : Config) (scope : Option String) : Client :=
+  let endpoint : Hydra.Evaluator.Grpc.Endpoint := ⟨config.host, config.port.toUInt16, 5000⟩
+  ⟨fun handle command => do
+    let deadline ← endpoint.deadline
+    match ← (Hydra.Agent.Grpc.callVia (endpoint.callBefore deadline) ⟨handle, command⟩
+      (scope.getD "")).toBaseIO with
+    | .error failure => return .error (.transport failure)
+    | .ok reply => return reply⟩
+
+/-- Connect one status-only reservation authority to the configured native
+worker. The worker and gateway must observe the same pool. Only the worker
+holds permission to launch and settle through its execution boundary. -/
+def openWith (store : ReservedStore) (config : Config) (tools : Tools) (scope : Option String := none) :
+    IO Pool := do
+  unless scope.isSome == config.movableEndpoint.getD false do
+    throw (IO.userError "movableEndpoint requires a scoped SQLite reservation authority")
+  openWithClient store config tools (clientFor config scope)
+
+/-- Initialize the local SQLite reservation and launch journals before
+admission. The configured worker uses this same protected database. -/
+def openSQLite (sqlite database : System.FilePath) (pool : String) (slots : UInt64)
+    (config : Config) (tools : Tools) : IO Pool := do
+  config.validate tools
+  if config.dynamicScope.isSome then
+    let store ← ReservedSQLite.openEvidenceStore sqlite database pool slots
+    discard <| Hydra.Agent.Recovery.openEvidenceSQLite sqlite database
+    let scope ← SQLiteMode.bindEvidencedWorker sqlite database (config.evidenceBinding tools pool slots)
+    return ⟨.inr store, config, tools, clientFor config (some scope)⟩
+  let store ← ReservedSQLite.openStore sqlite database pool slots
+  discard <| Hydra.Agent.Recovery.openSQLite sqlite database
+  if config.movableEndpoint == some true then
+    let legacy := config.previousEndpoint.map fun previous =>
+      { config with host := previous.host, port := previous.port }.binding tools
+    let scope ← SQLiteMode.bindMovableWorker sqlite database (config.movableBinding tools pool slots) legacy
+    return ← openWith store config tools (some scope)
+  openWith store config tools
+
+/-- Enter the same fixed PostgreSQL launch authority as the managed worker.
+The scoped libpq service selects the database, role, and transport. The
+gateway uses the reservation operations and delegates launch and quiescence. -/
+def openPostgres (service : Hydra.Agent.RecoveryPostgres.Service) (pool : String) (slots : UInt64)
+    (config : Config) (tools : Tools) : IO Pool := do
+  let (store, _) ← Hydra.Agent.RecoveryPostgres.openService service pool slots
+  openWith store config tools
+
+private def grantCall (expected : LaunchDescriptor.Expected) (key : Key) :
+    Except String (Hydra.GrantProposal.Call UInt64 UInt64 String) := do
+  return ⟨key, 0, ⟨0, none, ← LaunchDescriptor.encode expected⟩⟩
+
+private def acceptsResult (expected : LaunchDescriptor.Expected) (reported : Hydra.Agent.Grpc.Evidence) : Bool :=
+  reported.derivationPath == expected.derivationPath && reported.outputName == expected.outputName &&
+    expected.outputPath.all (· == reported.outputPath)
+
+private def currentGrant (store : ReservedStore UInt64 UInt64 String Decision Read) (grant : Grant) : IO Bool := do
+  return (← current store grant.handle.key).any fun actual =>
+    decide (actual.handle = grant.handle)
+
+/-- A committed decision or a strictly later assignment establishes that
+the exact older dispatch cannot acquire new authority. A missing entry or
+a missing current launch observation supplies no retirement evidence. -/
+def permitsRetirement (assignment : Authorized.Assignment) : Authorized.Entry → Bool
+  | .terminal winner _ => decide (assignment ≤ winner)
+  | .pending (some successor) => decide (assignment < successor)
+  | .unknown | .pending none => false
+
+/-- Retirement eligibility survives logical reconciliation in the sense
+that the same grant cannot commit its first decision in any later state of
+the same authority. Physical quiescence still needs worker evidence. -/
+theorem retirement_has_no_later_first_commit {before after : Authorized.State}
+    (steps : Relation.ReflTransGen Authorized.State.Step before after) (key : Key)
+    (assignment : Authorized.Assignment) (outcome : Outcome)
+    (eligible : permitsRetirement assignment (before key) = true) :
+    (after.resolve key assignment outcome).1 ≠ .committed := by
+  cases snapshot : before key with
+  | unknown => simp [snapshot, permitsRetirement] at eligible
+  | pending current =>
+    cases current with
+    | none => simp [snapshot, permitsRetirement] at eligible
+    | some successor =>
+      have bound : assignment < successor := by simpa [snapshot, permitsRetirement] using eligible
+      have observed : (before key).assignment = some successor := by
+        simp [snapshot, Authorized.Entry.assignment]
+      simp [Authorized.State.stale_through_steps steps key observed bound outcome]
+  | terminal _ recorded =>
+    intro committed
+    have pending := (Authorized.State.resolve_commits_iff after key assignment outcome).mp committed
+    have retained : (key, recorded) ∈ before.history.decisions := by
+      change before.history.read key = .terminal recorded
+      simp [Authorized.State.history, History.read, snapshot, Authorized.Entry.observe]
+    have observed := Authorized.State.decisions_subset_steps steps retained
+    change after.history.read key = .terminal recorded at observed
+    simp [Authorized.State.history, History.read, pending, Authorized.Entry.observe] at observed
+
+/-- The assignment recorded on the terminal decision must be the assignment
+from the exact original grant. -/
+private def winningGrant (store : ReservedStore UInt64 UInt64 String Decision Read)
+    (call : Hydra.GrantProposal.Call UInt64 UInt64 String) (assignment : Authorized.Assignment) :
+    IO (Option Grant) := do
+  let .granted grant ← recover store call | return none
+  return if grant.handle.dispatch.assignment = assignment then some grant else none
+
+/-- Read historical success from the exact winning grant. The fixed-profile
+mode knows the path before launch. The evidenced mode reads the actual
+selected path committed with the terminal decision. -/
+def Pool.observe (pool : Pool) (key : Key) (job : Iets.Job) (output : String) :
+    IO (Observation × Option Realized) := do
+  match pool.store with
+  | .inl store =>
+    let authority ← store.authority key
+    let status := authority.observe
+    let .terminal assignment .succeeded := authority | return (status, none)
+    let .ok expected := pool.config.expected pool.tools job output | return (status, none)
+    let call ← IO.ofExcept (grantCall expected key)
+    let some _ ← winningGrant store call assignment | return (status, none)
+    return (status, expected.outputPath.map (⟨·, some pool.config.name⟩))
+  | .inr store =>
+    let authority ← store.authority key
+    let status := authority.observe
+    let .terminal assignment .succeeded := authority | return (status, none)
+    let .terminal (.succeeded bytes) ← store.read key | return (status, none)
+    let .ok expected := pool.config.expected pool.tools job output | return (status, none)
+    let call ← IO.ofExcept (grantCall expected key)
+    let some grant ← winningGrant store call assignment | return (status, none)
+    let some receipt := NativeResult.read grant.handle bytes | return (status, none)
+    return (status, some ⟨receipt.result.path, some pool.config.name⟩)
+
+/-- Advance the exact current held grant and re-read it before proposing a
+worker result. A committed successor or terminal decision permits seeking
+retirement of the recovered grant, including while the successor is pending.
+Only the worker's settlement operation can release a held launch. The return
+value confirms a terminal decision and absence of this grant's hold. -/
+private def advanceWith (pool : Pool) (store : ReservedStore UInt64 UInt64 String Decision Read)
+    (key : Key) (job : Iets.Job) (output : String) : IO Bool := do
+  let expected ← IO.ofExcept (pool.config.expected pool.tools job output)
+  let call ← IO.ofExcept (grantCall expected key)
+  if let some scope := pool.config.dynamicScope then
+    if (← store.lookupGrantReceipt key call.operation call.request).isNone then
+      let ⟨_, launch⟩ ← IO.ofExcept (LaunchScope.resolve (scope.launch pool.tools) call.request.descriptor)
+      discard <| launch.prepare pool.tools.nix
+  store.reserve key
+  match ← store.grant key call.operation call.request with
+  | .reservationRefused => return false
+  | .grant (.recorded (.granted _)) => pure ()
+  | _ => throw (IO.userError "the native worker grant differs from the retained admission")
+  let .granted grant ← recover store call | return false
+  if ← currentGrant store grant then
+    let observed ← pool.client.advance grant fun evidence =>
+      if acceptsResult expected evidence then currentGrant store grant else pure false
+    if let .error (.command .bind (.status status)) := observed then
+      if ← currentGrant store grant then
+        if status.code == .notFound then
+          throw (IO.userError "The native worker rejected the exact launch descriptor")
+        if status.code == .failedPrecondition then
+          throw (IO.userError "The native worker rejected the reservation scope or claimant")
+  let assignment := grant.handle.dispatch.assignment
+  let authority ← store.authority key
+  unless permitsRetirement assignment authority do return false
+  let hold := (key, assignment)
+  if (← store.held).contains hold then
+    discard <| pool.client.retire grant
+    if (← store.held).contains hold then return false
+  return match authority with
+    | .terminal .. => true
+    | _ => false
+
+/-- Run the same launch protocol for scalar and evidenced completion. -/
+def Pool.advance (pool : Pool) (key : Key) (job : Iets.Job) (output : String) : IO Bool :=
+  match pool.store with
+  | .inl store => advanceWith pool store key job output
+  | .inr store => advanceWith pool store key job output
+
+end Hydra.Web.Jobsets.NativeWorker

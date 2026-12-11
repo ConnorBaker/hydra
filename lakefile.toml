@@ -113,6 +113,31 @@ root = "HydraSchedulerMain"
 srcDir = "lean"
 
 [[lean_exe]]
+name = "hydra-phase-forecast"
+root = "HydraPhaseForecastMain"
+srcDir = "lean"
+
+[[lean_exe]]
+name = "hydra-phase-collect"
+root = "HydraPhaseCollectMain"
+srcDir = "lean"
+
+[[lean_exe]]
+name = "hydra-scheduler-highs"
+root = "HydraSchedulerHighsMain"
+srcDir = "lean"
+
+[[lean_exe]]
+name = "hydra-postgres-promote"
+root = "HydraPostgresPromotionMain"
+srcDir = "lean"
+
+[[lean_exe]]
+name = "hydra-trigger-registry"
+root = "HydraTriggerRegistryMain"
+srcDir = "lean"
+
+[[lean_exe]]
 name = "hydra-web-gateway"
 root = "HydraWebMain"
 srcDir = "lean"

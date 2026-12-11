@@ -93,6 +93,11 @@ jobs:
         name: hydra-test-cache
         authToken: '${{ secrets.CACHIX_AUTH_TOKEN }}'
     - uses: Mic92/hestia@dfed9ced335d28978ba74e513939a10db1f71025 # v3.1.0
+    - name: Validate Verso Blueprint
+      run: |
+        mkdir -p .lake/tmp
+        export TMPDIR="$PWD/.lake/tmp"
+        nix build -L --no-link .#hydra-design-manual
     - name: Run Lean laws and NixOS VM checks
       run: |
         if [[ ! -r /dev/kvm || ! -w /dev/kvm ]]; then
@@ -103,13 +108,22 @@ jobs:
         export TMPDIR="$PWD/.lake/tmp"
         nix build -L --no-link --keep-going --max-jobs 1 \
           .#checks.x86_64-linux.lean-laws \
+          .#checks.x86_64-linux.nar-transfer \
+          .#checks.x86_64-linux.iets-inventory-journal \
           .#checks.x86_64-linux.lean-denotation \
           .#checks.x86_64-linux.iets-evaluator \
           .#checks.x86_64-linux.evaluator-journal \
           .#checks.x86_64-linux.evaluator-registration \
           .#checks.x86_64-linux.evaluator-start \
+          .#checks.x86_64-linux.managed-iets-evaluator \
+          .#checks.x86_64-linux.evaluation-shards \
           .#checks.x86_64-linux.nixpkgs-release-journal \
           .#checks.x86_64-linux.jobset-gateway \
+          .#checks.x86_64-linux.local-hydra \
+          .#checks.x86_64-linux.stock-nix-distribution \
+          .#checks.x86_64-linux.native-ingress-recovery \
+          .#checks.x86_64-linux.envoy-ingress-recovery \
+          .#checks.x86_64-linux.kubernetes-ingress-recovery \
           .#checks.x86_64-linux.jobset-distribution \
           .#checks.x86_64-linux.remote-jobset-gateway \
           .#checks.x86_64-linux.realization-worker-grpc \
@@ -117,4 +131,12 @@ jobs:
           .#checks.x86_64-linux.completion-failover \
           .#checks.x86_64-linux.reserved-grants \
           .#checks.x86_64-linux.scheduler-grpc \
-          .#checks.x86_64-linux.worker-admission
+          .#checks.x86_64-linux.scheduler-highs \
+          .#checks.x86_64-linux.worker-admission \
+          .#checks.x86_64-linux.worker-recovery \
+          .#checks.x86_64-linux.managed-nix-worker \
+          .#checks.x86_64-linux.postgres-native-worker-gateway \
+          .#checks.x86_64-linux.postgres-routed-worker-gateway \
+          .#checks.x86_64-linux.postgres-routed-worker-first-read \
+          .#checks.x86_64-linux.sharded-jobset-gateway \
+          .#checks.x86_64-linux.sharded-inventory-gateway

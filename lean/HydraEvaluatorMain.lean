@@ -1,14 +1,23 @@
 import Hydra.Evaluator.Grpc
 import Hydra.Evaluator.Grpc.Start
+import Hydra.Evaluator.ManagedIets.Detached
 import Hydra.Evaluator.SQLiteJournal
+import Grpc.Health
 
 open Lean Hydra.Evaluator
+
+private structure ManagedConfig where
+  directory : System.FilePath
+  systemdRun : Option String := none
+  deriving FromJson
 
 private structure Config where
   iets : Option String := none
   sqlite : Option String := none
   journal : System.FilePath
   profiles : Array Profiles.Profile
+  controlledScratch : Option System.FilePath := none
+  managedIets : Option ManagedConfig := none
   deriving FromJson
 
 private def usage := "usage: hydra-evaluator CONFIG [HOST:PORT] (default 127.0.0.1:50060)"
@@ -46,12 +55,24 @@ private def serve (file bind : String) : IO Unit := do
   let sqlite ← tool config.sqlite "HYDRA_EVALUATOR_SQLITE"
   let iets ← tool config.iets "HYDRA_EVALUATOR_IETS"
   let journal ← SQLiteJournal.openJournal sqlite config.journal
+  let managedIets ← config.managedIets.mapM fun settings => do
+    let systemdRun ← tool settings.systemdRun "HYDRA_EVALUATOR_SYSTEMD_RUN"
+    let authority : ManagedIets.Detached.Authority :=
+      ⟨⟨settings.directory, ⟨systemdRun⟩, ← IO.appPath⟩, ⟨sqlite⟩, config.journal⟩
+    authority.validate
+    pure (authority.start journal.reader)
   let worker ← Profiles.openService journal iets config.profiles reportCapture
-  let server := Hydra.Evaluator.Grpc.register _root_.Grpc.Server.empty journal.reader
+    (controlledScratch := config.controlledScratch) (managedIets := managedIets)
+  let server := Hydra.Evaluator.Grpc.register (_root_.Grpc.Health.register _root_.Grpc.Server.empty) journal.reader
+  let server := Hydra.Evaluator.Grpc.registerChunks server (SQLiteJournal.reportChunks sqlite config.journal)
   _root_.Grpc.Server.serveH2c (Hydra.Evaluator.Grpc.Start.register server worker) { host, port }
 
 def main : List String → IO Unit
   | ["--help"] | ["-h"] => IO.println usage
+  | ["--execute-managed-iets", handoff] => ManagedIets.execute handoff
+  | ["--capture-managed-iets", handoff] => do
+    let (attempt, result) ← ManagedIets.Detached.execute handoff
+    reportCapture attempt result
   | [file] => serve file "127.0.0.1:50060"
   | [file, bind] => serve file bind
   | _ => throw (IO.userError usage)

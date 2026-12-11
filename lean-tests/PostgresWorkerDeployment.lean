@@ -1,0 +1,93 @@
+import Hydra.Agent.Grpc
+import Hydra.Agent.NixExecutionBoundary
+
+open Lean (Json toJson)
+open Hydra.Agent.Grpc Hydra.Completion
+
+private def pool := "detached-worker"
+private def handle : DispatchHandle := ⟨⟨11, 0⟩, ⟨14, 17, 0, "gated"⟩⟩
+private def output : Evidence := ⟨"/nix/store/selected.drv", "out", "/nix/store/expected"⟩
+
+private def expect [DecidableEq α] [Repr α] (expected actual : α) : IO Unit := do
+  unless actual = expected do
+    throw (IO.userError s!"expected {repr expected}, got {repr actual}")
+
+private def call (channel : _root_.Grpc.Channel) (command : Command) : IO Reply := do
+  match ← callOn channel ⟨handle, command⟩ with
+  | .ok reply => return reply
+  | .error (.transport cause) => throw cause
+  | .error (.status status) => throw (IO.userError status.message)
+  | .error (.invalidRequest reason) | .error (.invalidReply reason) => throw (IO.userError reason)
+
+private def connect (port : UInt16) : Nat → IO _root_.Grpc.Channel
+  | 0 => throw (IO.userError "managed PostgreSQL worker did not start")
+  | n + 1 => do
+    try _root_.Grpc.Channel.connectH2c "127.0.0.1" port
+    catch _ =>
+      IO.sleep 50
+      connect port n
+
+private def awaitResult (channel : _root_.Grpc.Channel) : Nat → IO Evidence
+  | 0 => throw (IO.userError "detached PostgreSQL executor did not return a checked result")
+  | n + 1 => do
+    match ← call channel .observe with
+    | .observation (some ⟨_, some (.ok result)⟩) => return result
+    | .observation (some ⟨_, some (.error _)⟩) =>
+      throw (IO.userError "detached executor did not check the managed result")
+    | _ =>
+      IO.sleep 50
+      awaitResult channel n
+
+private def exercise (service : Hydra.Agent.RecoveryPostgres.Service) (worker nix systemd root : System.FilePath)
+    (port : UInt16) : IO Unit := do
+  let boundary := root / "managed-postgres-boundary"
+  discard <| Hydra.Agent.ExecutionBoundary.Boundary.openNew boundary
+  let config := Json.mkObj [
+    ("nix", toJson nix), ("nixStore", toJson nix),
+    ("ledger", Json.mkObj [
+      ("backend", .str "postgres"), ("executable", toJson service.psql),
+      ("pool", .str pool), ("slots", toJson (1 : Nat)), ("durableLaunches", .bool true),
+      ("postgres", Json.mkObj [("service", .str service.name), ("serviceFile", toJson service.serviceFile)])]),
+    ("managedNix", Json.mkObj [("directory", toJson boundary), ("systemdRun", toJson systemd)]),
+    ("profiles", Json.arr #[Json.mkObj [
+      ("key", .str handle.dispatch.descriptor), ("originStore", .str "local"), ("targetStore", .str "local"),
+      ("derivationPath", .str output.derivationPath), ("outputName", .str output.outputName),
+      ("outputPath", .str output.outputPath)]])]
+  let file := root / "managed-postgres-worker.json"
+  IO.FS.writeFile file config.compress
+  let (store, _) ← Hydra.Agent.RecoveryPostgres.openService service pool 1
+  store.reserve handle.key
+  expect (.grant (.recorded (.granted handle.dispatch.assignment)))
+    (← store.grant handle.key handle.dispatch.operation ⟨handle.dispatch.claimant, none, handle.dispatch.descriptor⟩)
+  let server ← IO.Process.spawn {
+    cmd := worker.toString, args := #[file.toString, s!"127.0.0.1:{port}"],
+    env := #[("PGHOST", some "/no-such-postgres-socket"), ("PGDATABASE", some "unrelated"),
+      ("PGSERVICEFILE", some "/no-such-postgres-service"), ("PGPASSWORD", some "synthetic-unrelated-password")]
+  }
+  try
+    let channel ← connect port 160
+    try
+      expect (.binding .bound) (← call channel .bind)
+      expect (.start .started) (← call channel .start)
+      expect output (← awaitResult channel 160)
+      expect (.start .existing) (← call channel .start)
+      let some _ ← Hydra.Agent.RecoveryPostgres.readClaim service pool 1 handle.key handle.dispatch
+        | throw (IO.userError "detached worker lost its exact claim")
+      let other ← Hydra.Agent.RecoveryPostgres.readClaim service "other-pool" 1 handle.key handle.dispatch
+      expect true other.isNone
+      expect (.completion (.decided .committed)) (← call channel (.complete output))
+      expect (.phase (some .quiescent)) (← call channel .confirmQuiescence)
+      expect (.settlement (.settled true)) (← call channel .settle)
+      expect #[] (← store.held)
+    finally
+      _root_.Grpc.Channel.close channel
+  finally
+    server.kill
+    discard <| server.wait
+  IO.println "Managed PostgreSQL worker completed and settled through its detached reader."
+
+def main : List String → IO Unit
+  | [psql, serviceFile, worker, nix, systemd, root, port] => do
+    let some port := port.toNat? | throw (IO.userError "expected decimal worker port")
+    exercise ⟨psql, serviceFile, "managed-worker"⟩ worker nix systemd root port.toUInt16
+  | _ => throw (IO.userError "expected PSQL SERVICE_FILE WORKER NIX_FIXTURE SYSTEMD_FIXTURE ROOT PORT")

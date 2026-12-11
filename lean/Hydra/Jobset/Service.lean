@@ -43,6 +43,14 @@ public structure EvaluationStatus where
   message : Option String := none
   deriving ToJson
 
+/-- Current verification of a previously completed publication at the named
+destination. `retained` describes this observation. -/
+public structure Publication where
+  destination : String
+  retained : Bool
+  message : Option String := none
+  deriving ToJson
+
 /-- Work admitted for one selected output, with its observed result. -/
 public structure Build where
   /-- The admitted report name and selected output. -/
@@ -57,6 +65,8 @@ public structure Build where
   message : Option String := none
   /-- A reported worker label, when supplied. -/
   worker : Option String := none
+  /-- The current publication observation when the service requires retention. -/
+  publication : Option Publication := none
   deriving ToJson
 
 /-- One invocation as observed in the service's scope. -/

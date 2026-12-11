@@ -95,6 +95,17 @@ in
     machine.wait_until_succeeds(
         f"{env}{nix_store} --store daemon --check-validity ${pkgs.bash}", timeout=timeout,
     )
+    # The VM store can contain locally built, unsigned Bash dependencies.
+    signing_key = f"{report_dir}/builder-signing-key"
+    machine.succeed(
+        f"umask 077; {env}{nix} key generate-secret --key-name hydra-builder-fixture > {signing_key}"
+    )
+    public_key = machine.succeed(f"{env}{nix} key convert-secret-to-public < {signing_key}").strip()
+    machine.succeed(
+        f"{env}{nix} --store daemon store sign --recursive --key-file {signing_key} ${pkgs.bash}"
+    )
+    machine.succeed(f"${pkgs.coreutils}/bin/rm {signing_key}")
+    builder_config = shlex.quote(f"substitute = false\nbuilders =\nextra-trusted-public-keys = {public_key}")
     eval_options = "--impure --workers 1 --meta --constituents --force-recurse --show-input-drvs --eval-store daemon"
     build_options = "--store daemon --extra-experimental-features nix-command build --no-link --json --option substitute false"
     derivations_path = f"{report_dir}/derivations.json"
@@ -114,23 +125,10 @@ in
         handoff_dir = f"{report_dir}/handoff"
         machine.succeed(f"mkdir -p {handoff_dir}")
         machine.succeed(f"${pkgs.coreutils}/bin/mkfifo {handoff_dir}/release.nix")
-        # The VM store can contain locally built, unsigned Bash dependencies.
-        signing_key = f"{handoff_dir}/builder-signing-key"
-        machine.succeed(
-            f"umask 077; {env}{nix} key generate-secret --key-name hydra-handoff-fixture > {signing_key}"
-        )
-        public_key = machine.succeed(f"{env}{nix} key convert-secret-to-public < {signing_key}").strip()
-        machine.succeed(
-            f"{env}{nix} --store daemon store sign --recursive --key-file {signing_key} ${pkgs.bash}"
-        )
-        machine.succeed(f"${pkgs.coreutils}/bin/rm {signing_key}")
-        handoff_config = shlex.quote(
-            f"substitute = false\nbuilders =\nextra-trusted-public-keys = {public_key}"
-        )
         machine.succeed(
             "${pkgs.systemd}/bin/systemd-run --unit=hydra-iets-handoff --wait --pipe --collect "
             "--property=RuntimeMaxSec=60s --property=TimeoutStopSec=2s "
-            f"${pkgs.coreutils}/bin/env {evaluator_env}NIX_CONFIG={handoff_config} "
+            f"${pkgs.coreutils}/bin/env {evaluator_env}NIX_CONFIG={builder_config} "
             f"${leanLibrary}/bin/hydra-check-iets-reports --store-handoff {handoff_dir} {iets} "
             f"{nix_store} {nix} {eval_options} --gc-roots-dir {handoff_dir}/roots {args} ${jobset}"
         )
@@ -249,7 +247,7 @@ in
         machine.succeed(
             "${pkgs.systemd}/bin/systemd-run --unit=hydra-iets-generated --wait --pipe --collect "
             "--property=RuntimeMaxSec=60s --property=TimeoutStopSec=2s "
-            f"${pkgs.coreutils}/bin/env {env}"
+            f"${pkgs.coreutils}/bin/env {evaluator_env}NIX_CONFIG={builder_config} "
             f"${leanLibrary}/bin/hydra-check-iets-reports --generated-derivation {generated_dir} "
             f"{iets} {nix_store} {nix} {shlex.quote(known_path)} {eval_options} "
             f"--gc-roots-dir {generated_dir}/roots {args} ${generatedDerivationJob}"

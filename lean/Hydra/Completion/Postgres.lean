@@ -2,6 +2,7 @@ module
 
 public import Hydra.Completion.Discovery
 public import Hydra.Completion.Store
+public import Hydra.Completion.Postgres.Gate
 import Hydra.Completion.Sql
 
 /-! A PostgreSQL completion store using a fresh `psql` connection per operation.
@@ -104,10 +105,14 @@ $resolve$;
 private inductive RecoverableNamespace where
   | ordinary
   | reserved
+  | reservedLaunch
+  | reservedEvaluation
 
 private def RecoverableNamespace.sqlName : RecoverableNamespace → String
   | .ordinary => "hydra_completion"
   | .reserved => "hydra_reserved_completion"
+  | .reservedLaunch => "hydra_reserved_launch_completion"
+  | .reservedEvaluation => "hydra_reserved_evaluation"
 
 private def classifyGrantReceipt (record claimant expected descriptor : String) : String := s!"CASE
   WHEN {record}.claimant IS DISTINCT FROM {claimant} THEN 'claimant-mismatch'
@@ -247,55 +252,112 @@ END;
 $resolve$;
 "
 
-private def transaction (executable : System.FilePath) (command : String)
-    (readOnly := false) : IO String :=
+/-- Execute trusted adapter SQL in one PostgreSQL transaction. The boolean
+requests a read-only transaction. -/
+public abbrev Transaction := String → Bool → IO String
+
+private def batchArgs : Array String :=
+  #["--no-psqlrc", "--no-password", "--quiet", "--no-align", "--tuples-only", "--set", "ON_ERROR_STOP=1"]
+
+/-- Execute trusted adapter SQL with the configured client, passing the
+transaction on standard input so evidence need not fit one process argument. -/
+public def transactionOn (client : IO.Process.SpawnArgs) : Transaction := fun statement readOnly => do
+  let access := if readOnly then "READ ONLY" else "READ WRITE"
+  let input := s!"SET client_min_messages = warning;
+BEGIN ISOLATION LEVEL READ COMMITTED {access};
+SET LOCAL search_path = pg_catalog, pg_temp;
+SET LOCAL synchronous_commit = on;
+{statement};
+COMMIT;\n"
+  Sql.runConfiguredInput { client with args := client.args ++ batchArgs ++ #["--file", "-"] }
+    input (rejectStderr := true)
+
+/-- Resolve the current writer before each operation and hold its admission
+lock through the operation's commit. The locator supplies the explicit client
+and last observed epoch. A pending route supplies no client. Even a read
+uses a read-write transaction to acquire the share lock. The trusted adapter
+supplies its SQL within that transaction and preserves the commit settings. -/
+public def routedTransaction (scope : String)
+    (locate : IO (Option (Promotion.Route × IO.Process.SpawnArgs))) : Transaction := fun statement _ => do
+  let some (route, client) ← locate
+    | throw (IO.userError "PostgreSQL authority has no active route")
+  transactionOn client
+    s!"SET LOCAL statement_timeout = '20s'; SET LOCAL lock_timeout = '10s';
+    {Gate.admissionStatement scope route}
+    {statement}" false
+
+private def transactionUsing (client : IO.Process.SpawnArgs) : Transaction := fun command readOnly =>
   -- Report the result to Lean only after psql acknowledges COMMIT.
   let access := if readOnly then "READ ONLY" else "READ WRITE"
-  Sql.run executable #[
-    "--no-psqlrc", "--no-password", "--quiet", "--no-align", "--tuples-only",
-    "--set", "ON_ERROR_STOP=1",
+  let args := client.args ++ batchArgs ++ #[
     "--command", "SET client_min_messages = warning",
     "--command", s!"BEGIN ISOLATION LEVEL READ COMMITTED {access}",
     "--command", "SET LOCAL search_path = pg_catalog, pg_temp; SET LOCAL synchronous_commit = on",
     "--command", command,
     "--command", "COMMIT"
-  ] (rejectStderr := true)
+  ]
+  Sql.runConfigured { client with args } (rejectStderr := true)
+
+private def defaultTransaction (executable : System.FilePath) : Transaction :=
+  transactionUsing { cmd := executable.toString }
+
+private def transaction (executable : System.FilePath) (command : String)
+    (readOnly := false) : IO String :=
+  defaultTransaction executable command readOnly
 
 private def keyPredicate (key : Key) : String :=
   s!"request_id = {key.request} AND generation = {key.generation}"
 
-private def reserveIn (executable : System.FilePath) (table : String) (key : Key) : IO Unit := do
+private def reserveIn (execute : String → IO String) (table : String) (key : Key) : IO Unit := do
   let command := s!"INSERT INTO {table} (request_id, generation, state)
     VALUES ({key.request}, {key.generation}, 'pending')
     ON CONFLICT (request_id, generation) DO NOTHING"
-  discard <| transaction executable command
+  discard <| execute command
 
-private def resolve (executable : System.FilePath) (key : Key) (outcome : Outcome) :
+private def resolve (execute : String → IO String) (key : Key) (outcome : Outcome) :
     IO ResolveResult := do
   let command := s!"SELECT hydra_completion.resolve_request(
     {key.request}, {key.generation}, '{Sql.outcomeName outcome}')"
-  let result ← transaction executable command
+  let result ← execute command
   Sql.parseResolveResult result
 
-private def readFrom (executable : System.FilePath) (table : String) (key : Key) : IO Observation := do
+private def readUsing (execute : String → IO String) (table : String) (key : Key) : IO Observation := do
   let command := s!"SELECT COALESCE((
     SELECT state FROM {table} WHERE {keyPredicate key}
   ), 'unknown')"
-  let result ← transaction executable command
+  let result ← execute command
   Sql.parseObservation result
+
+private def readFrom (executable : System.FilePath) (table : String) (key : Key) : IO Observation :=
+  readUsing (transaction executable ·) table key
+
+private def openStoreWith (execute : String → IO String) : IO Store := do
+  let _ ← execute schema
+  let table := "hydra_completion.requests"
+  return {
+    reserve := reserveIn execute table
+    resolve := resolve execute
+    read := readUsing execute table
+  }
 
 /-- Initialize the completion schema on the configured PostgreSQL writer and
 open a store. A database error leaves the operation outcome unconfirmed. -/
-public def openStore (executable : System.FilePath) : IO Store := do
-  let _ ← transaction executable schema
-  let table := "hydra_completion.requests"
-  return {
-    reserve := reserveIn executable table
-    resolve := resolve executable
-    read := readFrom executable table
-  }
+public def openStore (executable : System.FilePath) : IO Store :=
+  openStoreWith (transaction executable ·)
 
-private def assignGuarded (executable : System.FilePath) (key : Key)
+/-- Open a completion store behind a promotion gate. Each operation asks
+the independent routing authority for the current route. The transaction also
+checks that route in PostgreSQL, so a route observed before a concurrent
+promotion cannot authorize a new operation after the former writer is fenced.
+A pending route supplies no endpoint. -/
+public def openRoutedStore (scope : String)
+    (locate : IO (Option (Promotion.Route × Gate.Connection))) : IO Store :=
+  openStoreWith fun statement => do
+    let some (route, connection) ← locate
+      | throw (IO.userError "PostgreSQL completion authority has no active route")
+    Gate.transaction connection scope route statement
+
+private def assignGuarded (execute : String → IO String) (key : Key)
     (expected : Option Authorized.Assignment) : IO (Option Authorized.Assignment) := do
   -- The expectation is a canonical decimal or NULL. Text comparison avoids
   -- casting the caller's value to a bounded database number.
@@ -307,18 +369,18 @@ private def assignGuarded (executable : System.FilePath) (key : Key)
       AND assignment::text IS NOT DISTINCT FROM {expectedSql}
     RETURNING assignment
   ) SELECT COALESCE((SELECT assignment::text FROM granted), 'not-granted')"
-  let result ← transaction executable command
+  let result ← execute command
   if result == "not-granted" then
     return none
   match result.toNat? with
   | some assignment => return some assignment
   | none => throw (IO.userError "unexpected assignment from PostgreSQL")
 
-private def resolveGuarded (executable : System.FilePath) (key : Key)
+private def resolveGuarded (execute : String → IO String) (key : Key)
     (assignment : Authorized.Assignment) (outcome : Outcome) : IO Authorized.ResolveResult := do
   let command := s!"SELECT hydra_completion.resolve_authorized_request(
     {key.request}, {key.generation}, '{assignment}', '{Sql.outcomeName outcome}')"
-  Sql.parseAuthorizedResolveResult (← transaction executable command)
+  Sql.parseAuthorizedResolveResult (← execute command)
 
 /-- Open the guarded schema on the configured PostgreSQL writer. Successful
 operations are confirmed after commit. Trusted controllers hold the database
@@ -327,23 +389,27 @@ binds proposals to their assignments. Assignment allocation uses PostgreSQL's
 integer-valued `numeric` range, with overflow reported as an I/O error. A
 recovering coordinator must confirm ownership before acting on an uncertain
 grant. -/
-public def openGuardedStore (executable : System.FilePath) : IO GuardedStore := do
-  let _ ← transaction executable guardedSchema
+public def openGuardedWith (execute : Transaction) : IO GuardedStore := do
+  let _ ← execute guardedSchema false
   let table := "hydra_completion.authorized_requests"
   return {
-    reserve := reserveIn executable table
-    assign := assignGuarded executable
-    resolve := resolveGuarded executable
-    read := readFrom executable table
+    reserve := reserveIn (execute · false) table
+    assign := assignGuarded (execute · false)
+    resolve := resolveGuarded (execute · false)
+    read := readUsing (execute · true) table
   }
 
-private def reserveRecoverable (scope : RecoverableNamespace) (executable : System.FilePath)
+/-- Use the PostgreSQL writer selected by libpq's ambient configuration. -/
+public def openGuardedStore (executable : System.FilePath) : IO GuardedStore :=
+  openGuardedWith (defaultTransaction executable)
+
+private def reserveRecoverable (scope : RecoverableNamespace) (execute : Transaction)
     (key : Key) : IO Unit := do
   let command := s!"INSERT INTO {scope.sqlName}.recoverable_requests
     (request_id, generation, state) VALUES ({key.request}, {key.generation}, 'pending')
     ON CONFLICT (request_id, generation) DO UPDATE SET state = 'pending'
     WHERE recoverable_requests.state = 'unknown'"
-  discard <| transaction executable command
+  discard <| execute command false
 
 private def grantRecoverable (executable : System.FilePath) (key : Key)
     (operation : UInt64) (request : GrantRecovery.Request UInt64 String) :
@@ -368,12 +434,12 @@ private def dispatchRecoverable (executable : System.FilePath) (key : Key) :
   ), 'none')"
   Sql.parseDispatch (← transaction executable command)
 
-private def resolveRecoverable (scope : RecoverableNamespace) (executable : System.FilePath)
+private def resolveRecoverable (scope : RecoverableNamespace) (execute : Transaction)
     (key : Key) (claimant : UInt64)
     (assignment : Authorized.Assignment) (outcome : Outcome) : IO Authorized.ResolveResult := do
   let command := s!"SELECT {scope.sqlName}.resolve_recoverable_request(
     {key.request}, {key.generation}, {claimant}, '{assignment}', '{Sql.outcomeName outcome}')"
-  Sql.parseAuthorizedResolveResult (← transaction executable command)
+  Sql.parseAuthorizedResolveResult (← execute command false)
 
 /-- Open a separate receipt history on the configured PostgreSQL writer. Trusted
 controllers use the database role and bind the claimant before calling it.
@@ -384,10 +450,10 @@ by PostgreSQL's numeric range. -/
 public def openRecoverableStore (executable : System.FilePath) : IO RecoverableStore := do
   let _ ← transaction executable (recoverableSchema .ordinary)
   return {
-    reserve := reserveRecoverable .ordinary executable
+    reserve := reserveRecoverable .ordinary (defaultTransaction executable)
     grant := grantRecoverable executable
     dispatch := dispatchRecoverable executable
-    resolve := resolveRecoverable .ordinary executable
+    resolve := resolveRecoverable .ordinary (defaultTransaction executable)
     read := readFrom executable "hydra_completion.recoverable_requests"
   }
 

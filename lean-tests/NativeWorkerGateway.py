@@ -1,0 +1,590 @@
+"""Drive real HTTP, gRPC, SQLite and local Nix services with a fixed evaluator report."""
+
+from contextlib import ExitStack, closing
+import json
+import os
+from pathlib import Path
+import shlex
+import socket
+import socketserver
+import sqlite3
+import subprocess
+import sys
+import threading
+import time
+from urllib.request import Request, urlopen
+
+
+def wait_for(check, label, seconds=45):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        try:
+            if result := check():
+                return result
+        except OSError:
+            pass
+        time.sleep(0.1)
+    raise RuntimeError(f"fixture timed out: {label}")
+
+
+def stop(process):
+    if process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=3)
+
+
+def allocate_port():
+    with socket.socket() as candidate:
+        candidate.bind(("127.0.0.1", 0))
+        return candidate.getsockname()[1]
+
+
+def request(port, token=None):
+    url = f"http://127.0.0.1:{port}/api/v1/jobsets/demo/native"
+    data = None
+    if token is not None:
+        url += "/trigger"
+        data = json.dumps({"force": False, "triggerId": token}).encode()
+    with urlopen(Request(url, data=data, headers={"Content-Type": "application/json"}), timeout=4) as reply:
+        return json.load(reply)
+
+
+class DropWorkerReply(socketserver.ThreadingTCPServer):
+    """Forward h2c and cut selected application replies."""
+
+    daemon_threads = True
+
+    def __init__(self, worker_port, drop):
+        super().__init__(("127.0.0.1", 0), WorkerReplyHandler)
+        self.worker_port = worker_port
+        self.drop = drop
+        self.connections = 0
+        self.lock = threading.Lock()
+        self.cut = threading.Event()
+
+
+class WorkerReplyHandler(socketserver.BaseRequestHandler):
+    def handle(self):
+        with self.server.lock:
+            self.server.connections += 1
+            connection = self.server.connections
+        try:
+            worker = socket.create_connection(("127.0.0.1", self.server.worker_port), timeout=2)
+        except OSError:
+            return
+        with worker:
+            worker.settimeout(None)
+
+            def forward():
+                try:
+                    while data := self.request.recv(8192):
+                        worker.sendall(data)
+                except OSError:
+                    pass
+                finally:
+                    try:
+                        worker.shutdown(socket.SHUT_WR)
+                    except OSError:
+                        pass
+
+            outgoing = threading.Thread(target=forward, daemon=True)
+            outgoing.start()
+            try:
+                with worker.makefile("rb") as response:
+                    while header := response.read(9):
+                        payload = response.read(int.from_bytes(header[:3]))
+                        stream = int.from_bytes(header[5:9]) & 0x7FFFFFFF
+                        if stream != 0 and self.server.drop(connection):
+                            self.server.cut.set()
+                            break
+                        self.request.sendall(header + payload)
+            except OSError:
+                pass
+            finally:
+                try:
+                    self.request.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+                outgoing.join(timeout=2)
+
+
+def fixture(gateway, evaluator, worker, sqlite, nix, nix_store, bash, system, directory):
+    work = Path(directory).resolve(strict=True)
+    store_root = work / "store"
+    store = f"local?store={store_root}&state={work / 'nix-state'}&log={work / 'nix-log'}"
+    database = work / "gateway.sqlite"
+    gate = work / "release"
+    os.mkfifo(gate)
+    environment = os.environ | {
+        "NIX_CONF_DIR": str(work / "nix-conf"),
+        "NIX_USER_CONF_FILES": "",
+        "NIX_CONFIG": (
+            "experimental-features = nix-command\nplugin-files =\n"
+            "builders =\nmax-jobs = 1\nbuild-users-group =\n"
+            "sandbox = false\nsubstitute = false\n"
+        ),
+    }
+
+    generated = work / "job.nix"
+    generated.write_text(f"""
+      derivation {{
+        name = "hydra-native-web-output";
+        system = {json.dumps(system)};
+        builder = {json.dumps(bash)};
+        gate = {json.dumps(str(gate))};
+        args = [ "-c" ''
+          set -eu
+          exec 3<> "$gate"
+          IFS= read -r -t 70 release <&3
+          test "$release" = release
+          printf '%s\n' observed-by-native-worker > "$out"
+        '' ];
+      }}
+    """)
+
+    def run_tool(arguments):
+        return subprocess.check_output(arguments, env=environment, timeout=15, text=True).strip()
+
+    drv = run_tool([Path(nix).with_name("nix-instantiate"), "--store", store, generated])
+    output = run_tool([nix_store, "--store", store, "--query", "--outputs", drv])
+    alternate = work / "alternate-job.nix"
+    alternate.write_text(generated.read_text().replace("hydra-native-web-output", "alternate-native-output"))
+    alternate_drv = run_tool([Path(nix).with_name("nix-instantiate"), "--store", store, alternate])
+    alternate_output = run_tool([nix_store, "--store", store, "--query", "--outputs", alternate_drv])
+    path = Path(output)
+    assert not path.exists(), "fixture store already contains the selected output"
+    report = {"attrPath": ["job"], "drvPath": drv, "outputs": {"out": output}}
+    producer = work / "report-producer"
+    producer.write_text(f"#!{bash}\nprintf '%s\\n' {shlex.quote(json.dumps(report))}\n")
+    producer.chmod(0o700)
+    launch_log = work / "builds"
+    wrapped_nix = work / "worker-nix"
+    wrapped_nix.write_text(
+        f"#!{bash}\n"
+        'for argument in "$@"; do\n'
+        '  if test "$argument" = build; then\n'
+        f"    printf '%s\\n' build >> {shlex.quote(str(launch_log))}\n"
+        '    break\n'
+        '  fi\n'
+        'done\n'
+        f'exec {shlex.quote(nix)} "$@" 2>> {shlex.quote(str(work / "nix.log"))}\n'
+    )
+    wrapped_nix.chmod(0o700)
+
+    with socket.socket() as worker_address, socket.socket() as evaluator_address:
+        worker_address.bind(("127.0.0.1", 0))
+        evaluator_address.bind(("127.0.0.1", 0))
+        worker_port = worker_address.getsockname()[1]
+        evaluator_port = evaluator_address.getsockname()[1]
+    worker_config = {
+        "nix": str(wrapped_nix), "nixStore": nix_store,
+        "ledger": {
+            "database": str(database), "executable": sqlite, "pool": "native",
+            "slots": 1, "durableLaunches": True,
+        },
+        "profiles": [{
+            "key": "fixed-output", "originStore": store, "targetStore": store,
+            "storeDir": str(store_root), "derivationPath": drv, "outputName": "out", "outputPath": output,
+        }],
+    }
+    evaluator_config = {
+        "sqlite": sqlite, "iets": str(producer), "journal": str(work / "evaluation.sqlite"),
+        "profiles": [{"key": "evaluation", "source": str(generated)}],
+    }
+    gateway_config = {
+        "tools": {"iets": str(producer), "nix": nix, "nixStore": nix_store,
+                  "store": store, "storeDir": str(store_root)},
+        "jobsets": [{"project": "demo", "name": "native", "source": str(generated),
+                     "selections": [{"name": ["job"], "output": "out"}]}],
+        "remote": {
+            "evaluator": {"authority": "fixture-evaluator", "host": "127.0.0.1", "port": evaluator_port,
+                          "iets": str(producer)},
+            "profiles": [{"project": "demo", "jobset": "native", "profile": "evaluation"}],
+            "registry": {"backend": "sqlite", "database": str(database), "executable": sqlite},
+            "reservations": {"pool": "native", "slots": 1},
+            "realizationWorker": {"name": "native", "host": "127.0.0.1", "port": worker_port,
+                                  "profiles": [{"key": "fixed-output", "derivationPath": drv,
+                                                "outputName": "out", "outputPath": output,
+                                                "targetStore": store}]},
+        },
+    }
+
+    def query(sql, ledger=database):
+        return run_tool([sqlite, "-readonly", "-cmd", ".timeout 2000", ledger, sql])
+
+    def count(sql, ledger=database):
+        return int(query(sql, ledger))
+
+    def held():
+        return count("SELECT count(*) FROM hydra_reserved_grants WHERE slot_held = 1")
+
+    def claims():
+        return count("SELECT count(*) FROM hydra_worker_launches")
+
+    def release_ready():
+        fd = os.open(gate, os.O_WRONLY | os.O_NONBLOCK)
+        try:
+            os.write(fd, b"release\n")
+        finally:
+            os.close(fd)
+        return True
+
+    def release_if_running():
+        try:
+            release_ready()
+        except OSError:
+            pass
+
+    with ExitStack() as cleanup:
+        def start(program, config, address, label, probe_port):
+            target = work / f"{label}.json"
+            target.write_text(json.dumps(config))
+            with (work / f"{label}.log").open("w") as log:
+                process = subprocess.Popen([program, target, str(address)], env=environment,
+                                           stdout=log, stderr=subprocess.STDOUT)
+            cleanup.callback(stop, process)
+
+            def listening():
+                if process.poll() is not None:
+                    raise RuntimeError((work / f"{label}.log").read_text())
+                with socket.create_connection(("127.0.0.1", probe_port), timeout=0.2):
+                    return True
+
+            wait_for(listening, f"{label} listening")
+            return process
+
+        def start_gateway(label, config=gateway_config):
+            port = allocate_port()
+            return port, start(gateway, config, port, label, port)
+
+        def refused_gateway(label, config, verdict="different"):
+            path = work / f"{label}.json"
+            path.write_text(json.dumps(config))
+            refused = subprocess.run(
+                [gateway, path, str(allocate_port())], env=environment,
+                capture_output=True, text=True, timeout=8,
+            )
+            assert refused.returncode != 0, label
+            assert f"cannot use completion mode shared: {verdict}" in refused.stderr, refused.stderr
+
+        def latest(port):
+            return request(port)["jobset"]["latest"]
+
+        start(evaluator, evaluator_config, f"127.0.0.1:{evaluator_port}", "evaluator", evaluator_port)
+        # A peer accepts TCP but never completes the HTTP/2 handshake.
+        with socket.socket() as silent:
+            silent.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            silent.bind(("127.0.0.1", worker_port))
+            silent.listen(8)
+            silent.settimeout(15)
+            gateway_port, first_gateway = start_gateway("gateway-first")
+            request(gateway_port, "trigger")
+            connection, _ = silent.accept()
+            with connection:
+                wait_for(lambda: "remains unconfirmed" in (latest(gateway_port).get("message") or ""),
+                         "native worker handshake deadline")
+                assert held() == 1 and claims() == 0 and not path.exists()
+
+        direct = json.loads(json.dumps(gateway_config))
+        del direct["remote"]["realizationWorker"]
+        refused_gateway("direct-mode", direct)
+        legacy_moved = json.loads(json.dumps(gateway_config))
+        legacy_moved["remote"]["realizationWorker"]["port"] = allocate_port()
+        refused_gateway("legacy-moved-address", legacy_moved)
+
+        alternate_config = json.loads(json.dumps(worker_config))
+        alternate_config["profiles"][0]["derivationPath"] = alternate_drv
+        alternate_config["profiles"][0]["outputPath"] = alternate_output
+        wrong_worker = start(worker, alternate_config, f"127.0.0.1:{worker_port}", "wrong-worker", worker_port)
+        cleanup.callback(release_if_running)
+        wait_for(lambda: "rejected the exact launch descriptor" in (latest(gateway_port).get("message") or ""),
+                 "worker refused wrong work under the same profile key")
+        assert held() == 1 and claims() == 0
+        assert not launch_log.exists() and not Path(alternate_output).exists()
+        stop(wrong_worker)
+
+        old_binding = query("SELECT hex(binding) FROM hydra_web_completion_mode")
+        same_grant = "SELECT request_id, generation, operation, claimant, assignment, hex(descriptor) FROM hydra_reserved_grants"
+        original_grant = query(same_grant)
+        assert original_grant
+        wrong_port = allocate_port()
+        migrated = json.loads(json.dumps(gateway_config))
+        migrated["remote"]["realizationWorker"].update({
+            "port": wrong_port, "movableEndpoint": True,
+            "previousEndpoint": {"host": "127.0.0.1", "port": worker_port},
+        })
+        changed = json.loads(json.dumps(migrated))
+        changed["remote"]["realizationWorker"]["name"] = "different-authority"
+        refused_gateway("changed-migration", changed)
+        assert query("SELECT hex(binding) FROM hydra_web_completion_mode") == old_binding
+        assert count("SELECT count(*) FROM hydra_native_worker_scope") == 0
+
+        fresh_database = work / "uninitialized.sqlite"
+        fresh = json.loads(json.dumps(migrated))
+        fresh["jobsets"] = []
+        fresh["remote"]["registry"]["database"] = str(fresh_database)
+        refused_gateway("migration-without-old-policy", fresh, "used")
+        assert count("SELECT count(*) FROM hydra_web_completion_mode", fresh_database) == 0
+        assert count("SELECT count(*) FROM hydra_native_worker_scope", fresh_database) == 0
+        del fresh["remote"]["realizationWorker"]["previousEndpoint"]
+        _, fresh_gateway = start_gateway("fresh-scoped-gateway", fresh)
+        assert count("SELECT count(*) FROM hydra_native_worker_scope", fresh_database) == 1
+        stop(fresh_gateway)
+
+        stop(first_gateway)
+
+        # A second authority has the same grant and work but allocates its own scope.
+        wrong_database = work / "wrong-ledger.sqlite"
+        with closing(sqlite3.connect(database)) as original, closing(sqlite3.connect(wrong_database)) as copy:
+            original.backup(copy)
+        independent = json.loads(json.dumps(migrated))
+        independent["jobsets"] = []
+        independent["remote"]["registry"]["database"] = str(wrong_database)
+        _, independent_gateway = start_gateway("independent-authority", independent)
+        stop(independent_gateway)
+        same_profile = json.loads(json.dumps(worker_config))
+        same_profile["ledger"]["database"] = str(wrong_database)
+        distinct_worker = start(worker, same_profile, f"127.0.0.1:{wrong_port}", "wrong-ledger-worker", wrong_port)
+        migrated_port, migrated_gateway = start_gateway("migrated-gateway", migrated)
+        wait_for(lambda: "rejected the reservation scope or claimant" in (latest(migrated_port).get("message") or ""),
+                 "worker refused an exact-looking dispatch from the other ledger")
+        scope_query = "SELECT lower(hex(identity)) FROM hydra_native_worker_scope"
+        scope = query(scope_query)
+        assert len(scope) == 64 and scope != query(scope_query, wrong_database)
+        assert query(same_grant) == query(same_grant, wrong_database) == original_grant
+        assert held() == 1 and claims() == 0 and not launch_log.exists()
+        assert count("SELECT count(*) FROM hydra_worker_launches", wrong_database) == 0
+        stop(migrated_gateway)
+        stop(distinct_worker)
+        refused_gateway("old-mode-after-migration", gateway_config)
+
+        correct_port = allocate_port()
+        start(worker, worker_config, f"127.0.0.1:{correct_port}", "worker", correct_port)
+        cleanup.callback(release_if_running)
+        # Each unary worker call connects separately: Bind, Observe, then Start.
+        with DropWorkerReply(correct_port, lambda connection: connection == 3) as proxy:
+            forwarding = threading.Thread(target=proxy.serve_forever, daemon=True)
+            forwarding.start()
+            try:
+                migrated["remote"]["realizationWorker"]["port"] = proxy.server_address[1]
+                _, cut_gateway = start_gateway("duplicate-migration", migrated)
+                assert proxy.cut.wait(timeout=25), "worker Start reply was not cut"
+                wait_for(lambda: launch_log.exists() and launch_log.stat().st_size > 0, "worker's physical build")
+                assert held() == 1 and claims() == 1 and query(scope_query) == scope
+                assert query(same_grant) == original_grant
+                cut_gateway.kill()
+                cut_gateway.wait(timeout=3)
+            finally:
+                proxy.shutdown()
+                forwarding.join(timeout=3)
+        migrated["remote"]["realizationWorker"]["port"] = correct_port
+        del migrated["remote"]["realizationWorker"]["previousEndpoint"]
+        replacement_port, _ = start_gateway("gateway-replacement", migrated)
+
+        wait_for(release_ready, "local Nix builder FIFO")
+
+        def succeeded(port):
+            result = latest(port)
+            if result["status"] != "succeeded":
+                return False
+            build, = result["builds"]
+            assert build["outputPath"] == output and build["worker"] == "native", result
+            return True
+
+        wait_for(lambda: succeeded(replacement_port), "worker result through replacement gateway")
+        assert path.read_text() == "observed-by-native-worker\n"
+        assert launch_log.read_text().splitlines() == ["build"]
+        assert held() == 1 and claims() == 1, "gateway released physical work without worker evidence"
+        final_port, _ = start_gateway("gateway-final", migrated)
+        historical, = latest(final_port)["builds"]
+        assert historical["status"] == "succeeded" and historical["outputPath"] == output
+        wait_for(lambda: succeeded(final_port), "fresh gateway accounted for the retained evaluation")
+
+    print("HTTP native worker dispatch kept one exact grant across migration, wrong scope, and a lost Start reply")
+
+
+def dynamic_fixture(gateway, evaluator, worker, sqlite, nix, nix_store, bash, system, directory):
+    work = Path(directory).resolve(strict=True)
+    store_root = work / "store"
+    store = f"local?store={store_root}&state={work / 'nix-state'}&log={work / 'nix-log'}"
+    database = work / "gateway.sqlite"
+    environment = os.environ | {
+        "NIX_CONF_DIR": str(work / "nix-conf"),
+        "NIX_USER_CONF_FILES": "",
+        "NIX_CONFIG": (
+            "experimental-features = nix-command\nplugin-files =\nsandbox = false\n"
+            "use-cgroups = false\nrequire-drop-supplementary-groups = false\n"
+            "builders =\nmax-jobs = 1\nbuild-users-group =\nsubstituters =\nrequire-sigs = false\n"
+        ),
+    }
+
+    def run_tool(*arguments):
+        return subprocess.check_output(arguments, env=environment, timeout=15, text=True).strip()
+
+    def derive(name):
+        source = work / f"{name}.nix"
+        source.write_text(f"""
+          derivation {{
+            name = {json.dumps(name)};
+            system = {json.dumps(system)};
+            builder = {json.dumps(bash)};
+            args = [ "-c" ''printf '%s' {shlex.quote(name)} > "$out"'' ];
+          }}
+        """)
+        drv = run_tool(Path(nix).with_name("nix-instantiate"), "--store", store, source)
+        return drv, Path(run_tool(nix_store, "--store", store, "--query", "--outputs", drv))
+
+    first, second = (derive(name) for name in ("hydra-fresh-first", "hydra-fresh-second"))
+    assert first[0] != second[0] and first[1] != second[1]
+    source = work / "current-report.jsonl"
+    producer = work / "report-producer"
+    producer.write_text(f"#!{bash}\nIFS= read -r line < {shlex.quote(str(source))}\nprintf '%s\\n' \"$line\"\n")
+    producer.chmod(0o700)
+
+    def select(drv):
+        source.write_text(json.dumps({"attrPath": ["job"], "drvPath": drv, "outputs": {"out": None}}) + "\n")
+
+    select(first[0])
+    launch_log = work / "builds"
+    wrapped_nix = work / "worker-nix"
+    wrapped_nix.write_text(
+        f"#!{bash}\n"
+        'for argument in "$@"; do\n'
+        f'  if test "$argument" = build; then printf "build\\n" >> {shlex.quote(str(launch_log))}; break; fi\n'
+        'done\n'
+        f'exec {shlex.quote(nix)} "$@" 2>> {shlex.quote(str(work / "nix.log"))}\n'
+    )
+    wrapped_nix.chmod(0o700)
+    worker_port, evaluator_port = allocate_port(), allocate_port()
+    scope = {"key": "new-derivations", "originStore": store, "targetStore": store, "systems": [system]}
+    worker_config = {
+        "nix": str(wrapped_nix), "nixStore": nix_store,
+        "ledger": {"database": str(database), "executable": sqlite, "pool": "native", "slots": 2,
+                   "durableLaunches": True, "evidencedResults": True},
+        "launchScopes": [scope | {"storeDir": str(store_root)}],
+    }
+    evaluator_config = {
+        "sqlite": sqlite, "iets": str(producer), "journal": str(work / "evaluation.sqlite"),
+        "profiles": [{"key": "evaluation", "source": str(source)}],
+    }
+
+    def receipts():
+        with closing(sqlite3.connect(database, timeout=1)) as ledger:
+            rows = ledger.execute(
+                "SELECT success_reference FROM hydra_reserved_evidenced_requests "
+                "WHERE state = 'succeeded' ORDER BY request_id"
+            )
+            return [json.loads(reference) for reference, in rows]
+
+    def verify_receipt(receipt, work_item):
+        drv, output = work_item
+        binding, result = receipt["binding"], receipt["result"]
+        descriptor = binding["descriptor"]
+        prefix = "hydra-realization:1:"
+        assert descriptor.startswith(prefix)
+        expected = json.loads(descriptor[len(prefix):])
+        assert expected["outputPath"] is None
+        assert expected["derivationPath"] == result["derivationPath"] == drv
+        assert expected["outputName"] == result["outputName"] == "out"
+        assert result["targetStore"] == store and result["storeDir"] == str(store_root)
+        assert result["path"] == str(output) and result["narSize"] > 0
+        metadata, = json.loads(run_tool(nix, "--store", store, "path-info", "--json", "--json-format", "1",
+                                        str(output))).values()
+        assert (result["narHash"], result["narSize"]) == (metadata["narHash"], metadata["narSize"])
+
+    with ExitStack() as cleanup:
+        def start(program, config, address, label, port):
+            target = work / f"{label}.json"
+            target.write_text(json.dumps(config))
+            log_path = work / f"{label}.log"
+            with log_path.open("w") as log:
+                process = subprocess.Popen([program, target, str(address)], env=environment,
+                                           stdout=log, stderr=subprocess.STDOUT)
+            cleanup.callback(stop, process)
+
+            def listening():
+                if process.poll() is not None:
+                    raise RuntimeError(log_path.read_text())
+                with socket.create_connection(("127.0.0.1", port), timeout=0.2):
+                    return True
+
+            wait_for(listening, f"{label} listening")
+            return process
+
+        cut_enabled = threading.Event()
+        cut_enabled.set()
+        proxy = cleanup.enter_context(DropWorkerReply(worker_port, lambda _: cut_enabled.is_set() and receipts()))
+        forwarding = threading.Thread(target=proxy.serve_forever, daemon=True)
+        forwarding.start()
+        cleanup.callback(proxy.shutdown)
+        gateway_config = {
+            "tools": {"iets": str(producer), "nix": nix, "nixStore": nix_store,
+                      "store": store, "storeDir": str(store_root)},
+            "jobsets": [{"project": "demo", "name": "native", "source": str(source),
+                         "selections": [{"name": ["job"], "output": "out"}]}],
+            "remote": {
+                "evaluator": {"authority": "fixture-evaluator", "host": "127.0.0.1", "port": evaluator_port,
+                              "iets": str(producer)},
+                "profiles": [{"project": "demo", "jobset": "native", "profile": "evaluation"}],
+                "registry": {"backend": "sqlite", "database": str(database), "executable": sqlite},
+                "reservations": {"pool": "native", "slots": 2},
+                "realizationWorker": {"name": "native", "host": "127.0.0.1", "port": proxy.server_address[1],
+                                      "dynamicScope": scope},
+            },
+        }
+
+        def start_gateway(label):
+            port = allocate_port()
+            return port, start(gateway, gateway_config, port, label, port)
+
+        def succeeded(port, output):
+            latest = request(port)["jobset"]["latest"]
+            if latest["status"] != "succeeded" or not latest["builds"]:
+                return False
+            build, = latest["builds"]
+            return build["outputPath"] == str(output) and build["worker"] == "native"
+
+        start(evaluator, evaluator_config, f"127.0.0.1:{evaluator_port}", "evaluator", evaluator_port)
+        running_worker = start(worker, worker_config, f"127.0.0.1:{worker_port}", "worker", worker_port)
+        gateway_port, first_gateway = start_gateway("gateway-before-cut")
+        request(gateway_port, "first")
+        assert proxy.cut.wait(timeout=30), request(gateway_port)["jobset"]["latest"]
+        first_gateway.kill()
+        first_gateway.wait(timeout=3)
+        stop(running_worker)
+        cut_enabled.clear()
+        first_receipt, = receipts()
+        verify_receipt(first_receipt, first)
+        assert first[1].read_text() == "hydra-fresh-first"
+        assert launch_log.read_text().splitlines() == ["build"]
+
+        run_tool(nix, "--store", store, "store", "delete", "--ignore-liveness", str(first[1]))
+        assert not first[1].exists()
+        replacement_port, _ = start_gateway("gateway-after-cut")
+        wait_for(lambda: succeeded(replacement_port, first[1]), "historical output without the worker or artifact")
+        assert receipts() == [first_receipt]
+        assert launch_log.read_text().splitlines() == ["build"]
+
+        start(worker, worker_config, f"127.0.0.1:{worker_port}", "replacement-worker", worker_port)
+        select(second[0])
+        request(replacement_port, "second")
+        wait_for(lambda: succeeded(replacement_port, second[1]), "unrelated derivation on the same worker scope")
+        preserved, second_receipt = receipts()
+        verify_receipt(second_receipt, second)
+        assert preserved == first_receipt
+        assert second_receipt["binding"]["request"] != first_receipt["binding"]["request"]
+        assert second[1].read_text() == "hydra-fresh-second"
+        assert launch_log.read_text().splitlines() == ["build", "build"]
+
+    print("HTTP dynamic worker retained exact unknown outputs across a lost completion reply and replacement")
+
+
+if __name__ == "__main__":
+    if sys.argv[1] == "--dynamic":
+        dynamic_fixture(*sys.argv[2:])
+    else:
+        fixture(*sys.argv[1:])

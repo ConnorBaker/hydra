@@ -1,0 +1,215 @@
+import Hydra.Completion.Postgres
+import Hydra.Completion.ReservedSQLite
+import Hydra.Completion.ReservedPostgres
+import Hydra.Completion.SQLiteHistory
+import Hydra.Completion.Sql
+import Hydra.Controller.RemoteEvaluationWork.Grpc
+import Hydra.Web.Jobsets.Durable
+
+/-! One durable pool for direct producers at the configured evaluators. The
+jobset registry fixes pool configuration before it accepts any trigger. -/
+
+namespace Hydra.Web.Jobsets.EvaluationAdmission
+
+open Lean Hydra.Completion Hydra.Evaluator
+open Hydra.Controller.RemoteEvaluationWork (Descriptor Endpoint GrantCall begin settle)
+
+/-- A named quota for configured Iets producer processes. -/
+structure Config where
+  pool : String
+  slots : Nat
+  deriving FromJson
+
+structure Pool where
+  private mk ::
+  private store : ReservedStore
+  private authorities : Array String
+
+/-- The exact retained request and trusted route for a producer in this pool. -/
+structure Producer where
+  private mk ::
+  private store : ReservedStore
+  private endpoint : Endpoint Grpc.Start.Error
+  private call : GrantCall
+
+private def claimant : UInt64 := 0
+
+private structure Quota where
+  policy : Json
+  slots : UInt64
+  authorities : Array String
+
+private def quota (config : Config) (authorities : Array String) (managedExecution : Bool) : Except String Quota := do
+  unless !config.pool.trimAscii.isEmpty && 0 < config.slots && config.slots < UInt64.size do
+    throw "shared evaluation requires a named pool and positive uint64 slot limit"
+  let authorities := authorities.toList.eraseDups.toArray.qsort (· < ·)
+  unless !authorities.isEmpty && authorities.all (!·.trimAscii.isEmpty) do
+    throw "shared evaluation requires a configured evaluator authority"
+  let scope := match authorities with
+    | #[authority] => ("authority", toJson authority)
+    | _ => ("authorities", toJson authorities)
+  let capacity := [scope, ("pool", toJson config.pool), ("slots", toJson config.slots)]
+  let execution := if managedExecution then [("producerPolicy", ManagedIets.profileDescriptor)] else []
+  return ⟨Json.mkObj (capacity ++ execution), config.slots.toUInt64, authorities⟩
+
+private def bind (sqlite database : System.FilePath) (binding : String) : IO Unit := do
+  let encoded := Sql.encodeBlob binding.toUTF8
+  let result ← SQLiteHistory.query sqlite database s!"
+    BEGIN IMMEDIATE;
+    CREATE TABLE IF NOT EXISTS hydra_web_evaluator_pool (
+      singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+      binding BLOB NOT NULL
+    ) STRICT;
+    INSERT INTO hydra_web_evaluator_pool VALUES (1, X'{encoded}')
+    ON CONFLICT DO NOTHING;
+    DELETE FROM hydra_web_evaluator_pool WHERE singleton = 1 AND changes() = 1
+      AND length(binding) > 0 AND EXISTS (SELECT 1 FROM hydra_jobset_runs);
+    SELECT COALESCE((SELECT CASE WHEN binding = X'{encoded}'
+      THEN 'ready' ELSE 'different' END FROM hydra_web_evaluator_pool), 'used');
+    COMMIT;"
+  unless result == "ready" do
+    throw (IO.userError s!"the SQLite jobset registry cannot change its evaluator admission policy: {result}")
+
+/-- Bind all gateways sharing this registry to one deployment mode. The
+reserved tables share the database with the triggers while keeping evaluation
+quota and realization quota independent. An older registry with accepted work
+can remain in direct mode. Enabling a pool requires an unused registry. -/
+def openSQLite (sqlite database : System.FilePath) (configured : Option (Config × Array String))
+    (managedExecution : Bool := false) :
+    IO (Option Pool) := do
+  let database ← SQLiteHistory.absoluteDatabasePath database
+  let some (config, authorities) := configured | do
+    bind sqlite database ""
+    return none
+  let configured ← IO.ofExcept (quota config authorities managedExecution)
+  let binding := configured.policy.compress
+  discard (Sql.encodeDispatchDescriptor binding)
+  bind sqlite database binding
+  let store ← ReservedSQLite.openScopedStore sqlite database binding configured.slots "evaluation"
+  return some ⟨store, configured.authorities⟩
+
+/-- An exact admission configuration for the registration writer. A routed
+policy names the protected logical scope independently of its physical writer. -/
+structure PostgresPolicy where
+  private mk ::
+  private pool : Option Quota
+  private binding : String
+
+/-- Canonicalize the authorized journal roster and retain the writer scope. -/
+def postgresPolicy (configured : Option (Config × Array String)) (managedExecution : Bool := false)
+    (routeScope : Option String := none) : Except String PostgresPolicy := do
+  if routeScope.any (·.trimAscii.isEmpty) then throw "shared evaluation requires a nonempty writer scope"
+  let pool ← configured.mapM fun (config, authorities) => quota config authorities managedExecution
+  let binding := (Json.mkObj [("quota", toJson (pool.map (·.policy))), ("routeScope", toJson routeScope)]).compress
+  return ⟨pool, binding⟩
+
+/-- The opt-in policy belongs to the same startup comparison as the other
+gateway services. An ordinary evaluator keeps the previous gateway identity. -/
+def PostgresPolicy.poolBinding (policy : PostgresPolicy) : Option ByteArray :=
+  policy.pool.map fun _ => policy.binding.toUTF8
+
+private def bindPostgres (policy : PostgresPolicy) : String :=
+  let binding := Sql.encodeBlob policy.binding.toUTF8
+  let pooled := if policy.pool.isSome then "true" else "false"
+  s!"
+    SELECT pg_advisory_xact_lock(hashtext('hydra_web_gateway.completion_mode'));
+    CREATE SCHEMA IF NOT EXISTS hydra_web_gateway;
+    CREATE TABLE IF NOT EXISTS hydra_web_gateway.evaluation_mode (
+      singleton boolean PRIMARY KEY CHECK (singleton),
+      binding bytea NOT NULL
+    );
+    DO $bind_evaluation$
+    BEGIN
+      IF NOT EXISTS (SELECT 1 FROM hydra_web_gateway.evaluation_mode) THEN
+        IF {pooled} THEN
+          LOCK TABLE hydra_jobset_run_registry.runs IN SHARE MODE;
+          IF EXISTS (SELECT 1 FROM hydra_jobset_run_registry.runs) THEN
+            RAISE EXCEPTION 'PostgreSQL evaluator admission requires an unused jobset registry';
+          END IF;
+        END IF;
+        INSERT INTO hydra_web_gateway.evaluation_mode VALUES (true, decode('{binding}', 'hex'));
+      ELSIF NOT EXISTS (SELECT 1 FROM hydra_web_gateway.evaluation_mode
+          WHERE singleton AND binding = decode('{binding}', 'hex')) THEN
+        RAISE EXCEPTION 'PostgreSQL jobset registry uses a different evaluator admission policy';
+      END IF;
+    END $bind_evaluation$;"
+
+/-- Compare the immutable gateway policy and provision a dedicated evaluation
+pool in one transaction. The trigger registry is already provisioned. A
+trusted startup extension may bind other services in that same transaction.
+Every subsequent pool operation uses the supplied authority, including reads. -/
+def openPostgres (execute : Postgres.Transaction) (policy : PostgresPolicy) (extension := "") : IO (Option Pool) := do
+  let bootstrap := extension ++ "\n" ++ bindPostgres policy
+  let some configured := policy.pool | do
+    unless (← execute bootstrap false).isEmpty do
+      throw (IO.userError "unexpected PostgreSQL evaluator policy response")
+    return none
+  let store ← ReservedPostgres.openEvaluationWith execute policy.binding configured.slots bootstrap
+  return some ⟨store, configured.authorities⟩
+
+/-- Construct the same grant independently of current gateway state. The
+caller supplies the original attempt, profile bytes, and retained operation. -/
+def Pool.producer (pool : Pool) (authority : String) (transport : Grpc.Endpoint) (request : Profiles.Request)
+    (profileBinding operation : ByteArray) : IO Producer := do
+  unless pool.authorities.contains authority do
+    throw (IO.userError "The retained evaluator authority is outside the configured pool")
+  let descriptor ← IO.ofExcept (Descriptor.create request.attempt authority request.profile profileBinding operation)
+  let call : GrantCall :=
+    ⟨⟨request.attempt.invocation, request.attempt.number⟩, 0, ⟨claimant, none, descriptor.encode⟩⟩
+  return ⟨pool.store, Endpoint.grpc authority claimant transport, call⟩
+
+/-- Interpret the single-evaluator route retained by a trigger. -/
+def Pool.forRun (pool : Pool) (authority : String) (transport : Grpc.Endpoint) (run : DurableReceipt) : IO Producer := do
+  let retained := run.binding.producer
+  unless retained.authority == some authority do
+    throw (IO.userError "The retained run belongs to another evaluator journal authority")
+  let some operation := retained.operation
+    | throw (IO.userError "The retained evaluation has no exact operation token")
+  pool.producer authority transport ⟨run.attempt, retained.profile⟩ retained.journalSource operation
+
+/-- Match an already open invocation to its original grant before streaming. -/
+def Producer.checkOpen (producer : Producer) : IO Unit := do
+  let call := producer.call
+  let some (.recorded (.granted _)) ← producer.store.lookupGrantReceipt call.key call.operation call.request
+    | throw (IO.userError "The open evaluation has no matching grant in the configured pool")
+
+/-- Return whether the exact journal has a terminal marker. A managed command
+exit needs separate whole-cgroup evidence for either outcome. The legacy direct
+route trusts an ordinary successful exit for the directly configured process.
+A verified preparation refusal accounts for an attempt that never launched. -/
+def Producer.observeTerminal (producer : Producer) : IO Bool := do
+  let quiescent : Hydra.Controller.RemoteEvaluationWork.Seal → IO Bool := fun evidence => do
+    let profile ← IO.ofExcept (Json.parse evidence.descriptor.profileBinding)
+    let managed ← IO.ofExcept (ManagedIets.enabled (profile.getObjVal? "bindingDescriptor").toOption)
+    return match evidence.terminal.outcome with
+    | .prelaunchRejected _ => true
+    | .completed => !managed || evidence.joined.isSome
+    | .commandFailed .. => managed && evidence.joined.isSome
+  match ← settle producer.store producer.endpoint producer.call quiescent with
+  | .ok .open => pure false
+  | .ok (.awaitingQuiescence _) | .ok (.settled ..) => pure true
+  | _ => throw (IO.userError "Could not verify the original evaluator terminal observation")
+
+/-- Acquire or replay the exact reserved placement. A capacity refusal leaves
+it eligible for reconciliation. A verified terminal binding allows report
+replay without another Start RPC, including while an exact hold remains
+charged awaiting physical evidence. -/
+def Producer.start (producer : Producer) : IO (Except Grpc.Start.Error Profiles.Admission) := do
+  let store := producer.store
+  let call := producer.call
+  store.reserve call.key
+  match ← store.grant call.key call.operation call.request with
+  | .reservationRefused => throw (IO.userError "Waiting for an evaluator slot")
+  | .grant (.recorded (.granted _)) =>
+    if ← producer.observeTerminal then return .ok .existing
+    match ← begin store producer.endpoint call with
+    | .ok started => return .ok started
+    | .error (.start cause) => return .error cause
+    | .error .notDispatched =>
+      unless ← producer.observeTerminal do
+        throw (IO.userError "The evaluator grant has no eligible dispatch or terminal observation")
+      return .ok .existing
+    | .error _ => throw (IO.userError "No matching admission of the reserved evaluation was confirmed")
+  | _ => throw (IO.userError "The evaluator slot belongs to a different retained operation")
+
+end Hydra.Web.Jobsets.EvaluationAdmission

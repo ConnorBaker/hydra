@@ -1,0 +1,157 @@
+module
+
+public import Hydra.Evaluator.Profiles
+import Hydra.Evaluator.SQLiteJournal
+
+/-! The transient capture service owns both the journal begin and the report
+stream. The public evaluator can disappear while that service is waiting for
+the separately scoped build manager, committing reports, or recording a seal.
+Only the SQLite begin's fresh committed decision authorizes its producer. -/
+
+namespace Hydra.Evaluator.ManagedIets.Detached
+
+open Lean Journal
+
+/-- Stable local endpoints used by every participant in this journal. -/
+public structure Authority where
+  execution : Configuration
+  sqlite : System.FilePath
+  database : System.FilePath
+  deriving FromJson, ToJson
+
+public def Authority.validate (authority : Authority) : IO Unit := do
+  authority.execution.validate
+  unless authority.sqlite.isAbsolute && authority.database.isAbsolute do
+    throw (IO.userError "managed capture requires absolute SQLite executable and database paths")
+
+private structure Handoff where
+  authority : Authority
+  invocation : UInt64
+  number : UInt64
+  profile : Profiles.Profile
+  executable : String
+  operation : Array Nat
+  nonce : String
+  deriving FromJson, ToJson
+
+private def Handoff.attempt (request : Handoff) : Attempt :=
+  ⟨request.invocation, request.number⟩
+
+private def Handoff.source (request : Handoff) : ByteArray :=
+  let operation : ByteArray := ⟨request.operation.map UInt8.ofNat⟩
+  Profiles.journalBinding (request.profile.binding request.executable) (some operation)
+
+private def Handoff.check (request : Handoff) : IO Unit := do
+  request.authority.validate
+  let managed ← IO.ofExcept (enabled request.profile.bindingDescriptor)
+  unless managed && (System.FilePath.mk request.executable).isAbsolute &&
+      !request.profile.source.trimAscii.isEmpty && !request.profile.source.startsWith "-" &&
+      Profiles.validKey request.profile.key && request.operation.size == 32 &&
+      request.operation.all (· < 256) && request.nonce.length == 32 &&
+      request.nonce.toList.all ("0123456789abcdef".contains ·) do
+    throw (IO.userError "invalid detached evaluator capture handoff")
+
+private def Handoff.acknowledgement (request : Handoff) : System.FilePath :=
+  request.authority.execution.directory / s!"{request.nonce}.begin.json"
+
+private def Handoff.file (request : Handoff) : System.FilePath :=
+  request.authority.execution.directory / s!"{request.nonce}.capture.json"
+
+private def Handoff.unit (request : Handoff) : String :=
+  s!"hydra-iets-capture-{request.nonce}.service"
+
+private inductive Admission where
+  | created | replayed | conflict
+  deriving FromJson, ToJson
+
+private structure Acknowledgement where
+  handoff : String
+  admission : Admission
+  deriving FromJson, ToJson
+
+private def Handoff.acknowledge (request : Handoff) (wire : String) (begin : BeginResult) : IO Unit := do
+  let admission : Admission := match begin with
+    | .created => .created
+    | .replayed => .replayed
+    | .conflict => .conflict
+  let receipt : Acknowledgement := ⟨wire, admission⟩
+  let staging := request.acknowledgement.withExtension "pending"
+  let out ← IO.FS.Handle.mk staging .writeNew
+  try
+    out.putStr (toJson receipt).compress
+    out.flush
+    IO.FS.hardLink staging request.acknowledgement
+  finally
+    IO.FS.removeFile staging
+
+private def Handoff.observe (request : Handoff) (wire : String) : IO (Option BeginResult) := do
+  let observed ← try some <$> IO.FS.readFile request.acknowledgement catch error =>
+    match error with
+    | .noFileOrDirectory .. => pure none
+    | _ => throw error
+  let some content := observed | return none
+  let receipt : Acknowledgement ← IO.ofExcept ((Json.parse content).bind fromJson?)
+  unless receipt.handoff == wire do throw (IO.userError "detached evaluator acknowledgement mismatch")
+  return some <| match receipt.admission with
+    | .created => .created
+    | .replayed => .replayed
+    | .conflict => .conflict
+
+/-- Enter in the independent systemd service. Losing the begin reply does not
+undo a committed admission or interrupt a capture that owns it. -/
+public def execute (file : String) : IO (Attempt × Profiles.CaptureResult) := do
+  let file : System.FilePath := ⟨file⟩
+  let wire ← IO.FS.readFile file
+  let request : Handoff ← IO.ofExcept ((Json.parse wire).bind fromJson?)
+  request.check
+  unless request.file == file do throw (IO.userError "managed capture handoff path mismatch")
+  IO.FS.removeFile file
+  let authority := request.authority
+  let journal ← SQLiteJournal.openJournal authority.sqlite authority.database
+  let acknowledging := { journal with begin := fun attempt source => do
+    let result ← journal.begin attempt source
+    try request.acknowledge wire result catch error =>
+      discard (IO.eprintln s!"unable to acknowledge managed capture: {error}").toBaseIO
+    return result }
+  let result ← ManagedIets.capture authority.execution acknowledging request.attempt request.source
+    request.executable (request.profile.evaluationArgs.push request.profile.source)
+  return (request.attempt, result)
+
+/-- Confirm an exact existing binding, or submit a fresh transient owner and
+wait for its authoritative begin reply. No journal mutation precedes the
+handoff. A wait failure leaves that service and its possible effect intact. -/
+public def Authority.start (authority : Authority)
+    (reader : Reader ByteArray ByteArray ByteArray) : Profiles.ManagedStart :=
+  fun attempt profile executable operation => do
+    let request : Handoff := ⟨authority, attempt.invocation, attempt.number, profile,
+      executable, operation.data.map UInt8.toNat, ← freshNonce⟩
+    match ← reader.readPage attempt 0 1 with
+    | .page page =>
+      unless page.attempt == attempt do throw (IO.userError "managed capture journal returned another attempt")
+      return if page.source == request.source then .replayed else .conflict
+    | .offsetAhead _ | .expired _ => throw (IO.userError "cannot inspect the original managed capture")
+    | .unknown => pure ()
+    let wire := (toJson request).compress
+    writeHandoff request.file wire
+    let child ← IO.Process.spawn {
+      stdin := .null, stdout := .null, stderr := .null
+      cmd := authority.execution.systemdRun.toString
+      args := #["--quiet", "--no-block", "--collect", "--property=Type=exec",
+        s!"--setenv=TMPDIR={authority.execution.directory / "scratch"}",
+        s!"--unit={request.unit}", "--", authority.execution.worker.toString, "--capture-managed-iets",
+        request.file.toString] }
+    let deadline := (← IO.monoMsNow) + 3000
+    try
+      repeat
+        if let some recorded ← request.observe wire then
+          discard (IO.FS.removeFile request.acknowledgement).toBaseIO
+          return recorded
+        if (← IO.monoMsNow) ≥ deadline then
+          throw (IO.userError "detached evaluator begin remains unconfirmed")
+        IO.sleep 25
+    finally
+      unless (← child.tryWait).isSome do
+        child.kill
+        discard child.wait
+
+end Hydra.Evaluator.ManagedIets.Detached

@@ -1,0 +1,338 @@
+module
+
+public import Hydra.Agent.ExecutionBoundary
+public import Hydra.Agent.RecoveryPostgres
+public import Hydra.Agent.RecoveryPostgres.SQLiteRoute
+import Hydra.Agent.LaunchDescriptor
+
+/-!
+A Linux execution boundary for a prepared local Nix store. The worker hands an
+exact consumed claim to an independent systemd service. That service owns
+the boundary decision and waits for the separate build service's whole cgroup.
+The deployment trusts the local system manager, the configured executable paths,
+the protected authority directory, and the isolation of the Nix builders.
+-/
+
+namespace Hydra.Agent.NixExecutionBoundary
+
+open Lean Hydra.Completion
+open Hydra.Agent.ExecutionAuthority Hydra.Agent.ExecutionBoundary
+
+/-- The exact journal the detached executor uses to confirm a managed claim. -/
+public inductive LaunchLedger where
+  | sqlite (executable database : System.FilePath)
+  | sqliteEvidence (executable database : System.FilePath)
+  | postgres (service : RecoveryPostgres.Service) (pool : String) (slots : UInt64)
+  | postgresRouted (target : RecoveryPostgres.SQLiteRoute.Target) (pool : String) (slots : UInt64)
+  | postgresRoutedAuthority (target : RecoveryPostgres.Routing.Target) (pool : String) (slots : UInt64)
+  deriving FromJson, ToJson
+
+private def LaunchLedger.validate : LaunchLedger → IO Unit
+  | .sqlite executable database | .sqliteEvidence executable database =>
+    unless executable.isAbsolute && database.isAbsolute do
+      throw (IO.userError "managed SQLite requires absolute executable and database paths")
+  | .postgres service _ _ => service.validate
+  | .postgresRouted target _ _ => target.validate
+  | .postgresRoutedAuthority target _ _ => target.validate
+
+/-- Check the held launch identity at the detached executor's authority. -/
+public def LaunchLedger.readClaim (ledger : LaunchLedger) (grant : Handle UInt64 UInt64 String) :
+    IO (Option Recovery.ManagedPermission) := do
+  match ledger with
+  | .sqlite executable database =>
+    let journal ← Recovery.openSQLite executable database
+    let some managed := journal.managed | throw (IO.userError "managed Nix launch journal missing")
+    managed.read grant.key grant.dispatch
+  | .sqliteEvidence executable database =>
+    let journal ← Recovery.openEvidenceSQLite executable database
+    let some managed := journal.managed | throw (IO.userError "managed Nix launch journal missing")
+    managed.read grant.key grant.dispatch
+  | .postgres service pool slots =>
+    RecoveryPostgres.readClaim service pool slots grant.key grant.dispatch
+  | .postgresRouted target pool slots =>
+    RecoveryPostgres.SQLiteRoute.readClaim target pool slots grant.key grant.dispatch
+  | .postgresRoutedAuthority target pool slots =>
+    RecoveryPostgres.Routing.readClaim target pool slots grant.key grant.dispatch
+
+private def LaunchLedger.routed? : LaunchLedger → Option (RecoveryPostgres.Routing.Target × String × UInt64)
+  | .postgresRouted target pool slots => some (target.routing, pool, slots)
+  | .postgresRoutedAuthority target pool slots => some (target, pool, slots)
+  | _ => none
+
+private inductive ClaimObservation where
+  | observed (claim : Option Recovery.ManagedPermission)
+  | routeStillPending
+
+private def LaunchLedger.observeClaim (ledger : LaunchLedger) (grant : Handle UInt64 UInt64 String) :
+    IO ClaimObservation := do
+  let some (target, pool, slots) := ledger.routed? | return .observed (← ledger.readClaim grant)
+  let deadline := (← IO.monoMsNow) + 60000
+  repeat
+    if ← IO.checkCanceled then throw (IO.userError "managed Nix claim observation canceled")
+    let observed ← RecoveryPostgres.Routing.observeLaunch target pool slots grant.key grant.dispatch
+    if ← IO.checkCanceled then throw (IO.userError "managed Nix claim observation canceled")
+    let expired := (← IO.monoMsNow) ≥ deadline
+    match observed with
+    | .pending => if expired then return .routeStillPending
+    | .published (.ok claim) => return .observed claim
+    | .published (.error error) => if expired then throw error
+    IO.sleep 250
+  return .observed none
+
+/-- Only a retained pending PostgreSQL route may request a new supervisor
+invocation. The executor has yet to enter the exact local admission gate. -/
+public inductive ExecutionDisposition where
+  /-- The executor finished and checked the build report. -/
+  | completed (report : String)
+  /-- The launch observation budget expired while the route was still pending. -/
+  | retryPendingRoute
+
+/-- Process status requesting a restart of the same owned detached unit. -/
+public def retryRouteExitStatus : UInt32 := 75
+
+/-- Local execution authority endpoints. All paths are supplied by the operator
+or the Nix package, and must be absolute. -/
+public structure Configuration where
+  directory : System.FilePath
+  nix : System.FilePath
+  systemdRun : System.FilePath
+  worker : System.FilePath
+  launches : LaunchLedger
+  deriving FromJson, ToJson
+
+private structure Work where
+  originStore : String
+  targetStore : String
+  storeDir : System.FilePath
+  derivationPath : String
+  output : String
+  expectedPath : Option String
+  deriving BEq, FromJson, ToJson
+
+private def Work.ofSelection (selection : NixSelection) : Work :=
+  ⟨selection.origin.store, selection.target.store, selection.storeDir, selection.job.drvPath,
+    selection.output, (selection.job.outputs.find? (·.1 == selection.output)).bind Prod.snd⟩
+
+private def Work.selection (work : Work) (nixStore : System.FilePath) : NixSelection :=
+  ⟨⟨nixStore, work.originStore⟩, ⟨nixStore, work.targetStore⟩, work.storeDir,
+    ⟨work.derivationPath, #[(work.output, work.expectedPath)]⟩, work.output⟩
+
+private structure Transcript where
+  work : Work
+  derivation : String
+  report : String
+  deriving FromJson, ToJson
+
+private structure JoinedFailure where
+  version : Nat
+  work : Work
+  exitCode : Nat
+  deriving FromJson, ToJson
+
+private inductive RetainedCommand where
+  | succeeded (transcript : Transcript)
+  | joinedFailure (failure : JoinedFailure)
+
+private def decodeRetained (encoded : String) : Option RetainedCommand := do
+  let json ← (Json.parse encoded).toOption
+  if let .ok (transcript : Transcript) := fromJson? json then
+    if (toJson transcript).compress == encoded then return .succeeded transcript
+  let failure : JoinedFailure ← (fromJson? json).toOption
+  if (toJson failure).compress == encoded && failure.version == 1 &&
+      failure.exitCode != 0 && failure.exitCode < UInt32.size then
+    return .joinedFailure failure
+  none
+
+private structure Handoff where
+  configuration : Configuration
+  scope : String
+  request : UInt64
+  generation : UInt64
+  operation : UInt64
+  claimant : UInt64
+  assignment : Authorized.Assignment
+  descriptor : String
+  work : Work
+  deriving FromJson, ToJson
+
+private def Handoff.handle (handoff : Handoff) : Handle UInt64 UInt64 String :=
+  ⟨⟨handoff.request, handoff.generation⟩,
+    ⟨handoff.operation, handoff.claimant, handoff.assignment, handoff.descriptor⟩⟩
+
+private def Configuration.validate (config : Configuration) : IO Unit := do
+  unless [config.directory, config.nix, config.systemdRun, config.worker].all System.FilePath.isAbsolute do
+    throw (IO.userError "managed Nix execution requires absolute authority and executable paths")
+  config.launches.validate
+
+/-- Only builds whose closure was made available in the local store can use
+this authority. Delegated realization requires a boundary at its own executor. -/
+public def supports (selection : NixSelection) : Bool :=
+  selection.origin.store == "local" && selection.target.store == "local" &&
+    selection.storeDir == ("/nix/store" : System.FilePath)
+
+private def managerUnitName (identity : Recovery.ExecutionIdentity) (role : String) : String :=
+  let scope := identity.boundary.replace "[" "" |>.replace "]" "" |>.replace "," "-"
+  s!"hydra-{role}-{scope}-{identity.occurrence}.service"
+
+/-- The transient build unit for a managed execution occurrence. Its manager
+reports the separate cgroup and invocation observed by telemetry collectors. -/
+public def buildUnitName (identity : Recovery.ExecutionIdentity) : String :=
+  managerUnitName identity "build"
+
+private def Handoff.unitName (handoff : Handoff) (role : String) : String :=
+  let binding : Binding := ⟨handoff.handle.key, handoff.handle.dispatch⟩
+  managerUnitName ⟨handoff.scope, binding.occurrence⟩ role
+
+private def Handoff.runService (handoff : Handoff) (role : String) (options : Array String)
+    (program : System.FilePath) (arguments : Array String) : IO String := do
+  let result ← IO.Process.output {
+    cmd := handoff.configuration.systemdRun.toString
+    args := #["--quiet", "--wait", "--pipe", "--collect", "--property=Type=exec",
+      s!"--unit={handoff.unitName role}"] ++ options ++ #["--", program.toString] ++ arguments
+    env := #[("PGPASSWORD", none)]
+  }
+  unless result.exitCode == 0 do
+    throw (IO.userError s!"managed Nix {role} did not complete (exit {result.exitCode})\n{result.stderr}")
+  return result.stdout
+
+private def buildOptions : Array String := #[
+  "--store", "local",
+  "--option", "experimental-features", "nix-command",
+  "--option", "plugin-files", "",
+  "--option", "builders", "",
+  "--option", "substitute", "false",
+  "--option", "substituters", "",
+  "--option", "sandbox", "true",
+  "--option", "sandbox-fallback", "false",
+  "--option", "sandbox-paths", "",
+  "--option", "extra-sandbox-paths", "",
+  "--option", "allowed-impure-host-deps", "",
+  "--option", "pre-build-hook", "",
+  "--option", "post-build-hook", "",
+  "--option", "diff-hook", "",
+  "--option", "use-cgroups", "false",
+  "--option", "build-users-group", "nixbld"
+]
+
+private structure CommandExit where
+  unit : String
+  exitCode : Nat
+  report : String
+  deriving FromJson, ToJson
+
+/-- Main process of the trusted transient build service. The Nix subprocess's
+output stays behind a pipe, so only this helper can report its observed exit. -/
+public def runBuildCommand (nix : System.FilePath) (unit installable : String) : IO String := do
+  unless nix.isAbsolute do throw (IO.userError "managed Nix requires an absolute executable path")
+  let result ← IO.Process.output {
+    cmd := nix.toString
+    args := buildOptions ++ #["build", "--no-link", "--json", "--", installable]
+  }
+  let observed : CommandExit := ⟨unit, result.exitCode.toNat, result.stdout⟩
+  return (toJson observed).compress
+
+private def Handoff.joinBuild (handoff : Handoff) (installable : String) : IO CommandExit := do
+  let unit := handoff.unitName "build"
+  let reply ← handoff.runService "build"
+    #["--property=ExitType=cgroup", "--property=KillMode=control-group",
+      "--property=ProtectControlGroups=yes", "--property=PrivateNetwork=yes",
+      "--property=NoNewPrivileges=yes",
+      "--property=InaccessiblePaths=-/nix/var/nix/daemon-socket -/run/dbus/system_bus_socket",
+      "--property=UnsetEnvironment=PGPASSWORD NIX_CONFIG NIX_REMOTE NIX_STORE_DIR NIX_STATE_DIR NIX_USER_CONF_FILES NIX_CONF_DIR"]
+    handoff.configuration.worker
+    #["--run-managed-nix-build", handoff.configuration.nix.toString, unit, installable]
+  let observed : CommandExit ← IO.ofExcept ((Json.parse reply).bind fromJson?)
+  unless observed.unit == unit && observed.exitCode < UInt32.size do
+    throw (IO.userError "invalid managed Nix command report")
+  return observed
+
+/-- Entry point for the trusted detached executor. It verifies the exact
+durable claim before entering the separate local gate. The retry disposition
+is available only before admission. Ambiguous executor or manager failure
+after admission retains the hold. -/
+public def execute (request : String) : IO ExecutionDisposition := do
+  let handoff : Handoff ← IO.ofExcept ((Json.parse request).bind fromJson?)
+  let config := handoff.configuration
+  config.validate
+  let boundary ← Boundary.reopen config.directory
+  unless boundary.name == handoff.scope do
+    throw (IO.userError "managed Nix execution scope changed")
+  let grant := handoff.handle
+  let binding : Binding := ⟨grant.key, grant.dispatch⟩
+  let selected := handoff.work.selection config.nix
+  unless supports selected do
+    throw (IO.userError "managed Nix execution requires the prepared local store")
+  unless (LaunchDescriptor.resolve (fun _ => some selected) handoff.descriptor).isSome do
+    throw (IO.userError "the executor selection differs from the exact launch descriptor")
+  let installable ← Agent.selectedInstallable selected.storeDir selected.job selected.output
+  let request ← IO.ofExcept (Evaluator.DerivationEvidence.request
+    selected.storeDir selected.job selected.output)
+  let .observed claim ← config.launches.observeClaim grant | return .retryPendingRoute
+  let some claim := claim | throw (IO.userError "managed Nix launch permission missing or ineligible")
+  unless claim.identity = boundary.identity binding do
+    throw (IO.userError "managed Nix launch permission belongs to another execution boundary")
+  let some result ← boundary.runRetaining binding (do
+    let .ok captured ← (Agent.observeDerivation config.nix selected.target request).toBaseIO
+      | return (.error (IO.userError "managed Nix derivation could not be checked"), none)
+    let observed ← handoff.joinBuild installable
+    if observed.exitCode != 0 then
+      let failure : JoinedFailure := ⟨1, handoff.work, observed.exitCode⟩
+      return (.error (IO.userError s!"managed Nix command exited {observed.exitCode}"),
+        some (toJson failure).compress)
+    let report := observed.report
+    match Agent.interpretRealization selected.target selected.storeDir selected.job selected.output
+        captured.json report with
+    | .error why => return (.error (IO.userError why), none)
+    | .ok _ =>
+      let transcript : Transcript := ⟨handoff.work, captured.json, report⟩
+      return (.ok report, some (toJson transcript).compress))
+    | throw (IO.userError "the execution handoff was already reserved or retired")
+  return .completed (← IO.ofExcept result)
+
+private def LaunchLedger.executorOptions : LaunchLedger → Array String
+  | .postgresRouted .. | .postgresRoutedAuthority .. =>
+    #[s!"--property=RestartForceExitStatus={retryRouteExitStatus}", "--property=RestartSec=1s"]
+  | _ => #[]
+
+/-- Open the managed worker adapter. Observe the checked terminal transcript
+for the exact handoff independently of whether the launch reply was received. -/
+public def openExecution (config : Configuration) (resolve : String → IO NixSelection) :
+    IO (ManagedExecution UInt64 UInt64 String Store.Realization.Bundle) := do
+  config.validate
+  let boundary ← Boundary.reopen config.directory
+  let adapter : ManagedExecution UInt64 UInt64 String Store.Realization.Bundle :=
+    boundary.managed fun _ => throw (IO.userError "managed Nix requires a detached executor")
+  let recoverResult := fun expected (handle : Handle UInt64 UInt64 String) => do
+    unless expected = adapter.identity handle do return none
+    let some encoded ← boundary.recoverResult ⟨handle.key, handle.dispatch⟩ | return none
+    let some (.succeeded transcript) := decodeRetained encoded | return none
+    let selected ← resolve handle.dispatch.descriptor
+    unless supports selected && transcript.work == Work.ofSelection selected do return none
+    return (Agent.interpretRealization selected.target selected.storeDir selected.job selected.output
+      transcript.derivation transcript.report).toOption
+  let recoverJoinedFailure := fun expected (handle : Handle UInt64 UInt64 String) => do
+    unless expected = adapter.identity handle do return false
+    let some encoded ← boundary.recoverResult ⟨handle.key, handle.dispatch⟩ | return false
+    let some (.joinedFailure failure) := decodeRetained encoded | return false
+    let selected ← resolve handle.dispatch.descriptor
+    return supports selected && failure.work == Work.ofSelection selected
+  return { adapter with
+    recoverResult := some recoverResult
+    recoverJoinedFailure := some recoverJoinedFailure
+    execute := fun expected handle => do
+      let selected ← resolve handle.dispatch.descriptor
+      unless supports selected do
+        throw (IO.userError "managed Nix execution requires the prepared local store")
+      unless expected = adapter.identity handle do
+        throw (IO.userError "managed Nix handoff selected a different occurrence")
+      let handoff : Handoff := ⟨config, expected.boundary, handle.key.request, handle.key.generation,
+        handle.dispatch.operation, handle.dispatch.claimant, handle.dispatch.assignment,
+        handle.dispatch.descriptor, Work.ofSelection selected⟩
+      let options := #["--property=UnsetEnvironment=PGPASSWORD"] ++ config.launches.executorOptions
+      discard <| handoff.runService "executor" options config.worker
+        #["--execute-managed-nix", (toJson handoff).compress]
+      let some recovered ← recoverResult expected handle
+        | throw (IO.userError "managed Nix executor returned without an exact checked result")
+      return recovered }
+
+end Hydra.Agent.NixExecutionBoundary

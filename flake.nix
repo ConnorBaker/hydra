@@ -5,6 +5,8 @@
 
   inputs.iets.url = "github:numtide/iets/1e5aae36bbc046f0d4086df95aea6ef60da50c3a";
 
+  inputs.tribuchet.url = "github:connorbaker/tribuchet/efbdf3d82a1e869805195527d8cb106b3e47d780";
+
   inputs.nix-grpc-store = {
     url = "github:Mic92/nix-grpc-store/1136edcf65413ab721385ed599b11e79e291dacc";
     inputs.nixpkgs.follows = "nixpkgs";
@@ -39,6 +41,7 @@
       self,
       nixpkgs,
       iets,
+      tribuchet,
       nix,
       nix-grpc-store,
       nix-eval-jobs,
@@ -174,16 +177,22 @@
         adHoc = forEachSystem (system: packages.${system}.hydra-ad-hoc);
 
         nixosTests = import ./nixos-tests {
-          inherit nixpkgs nixosModules;
+          inherit nixpkgs nixosModules tribuchet;
           forEachSystem = forEachLinuxSystem;
           ietsFor = system: iets.packages.${system}.default;
+          ietsInventoryFor = system: packages.${system}.iets-with-branch-inventory;
           leanLibraryFor = system: packages.${system}.hydra-lean-runtime.lean;
           leanFixturesFor = system: packages.${system}.hydra-lean-runtime.fixtures;
           leanRuntimeFor = system: packages.${system}.hydra-lean-runtime;
           nixWithGrpcFor = system: packages.${system}.nix-with-grpc-store;
           nixGrpcDaemonFor = system: packages.${system}.nix-grpc-store-server;
           webFor = system: packages.${system}.hydra-web;
+          grpcStoreWebFor = system: packages.${system}.hydra-web-grpc-store;
+          localHydraFor = system: packages.${system}.hydra-local;
+          evaluatorWorkerFor = system: packages.${system}.hydra-evaluator-worker;
           realizationWorkerFor = system: packages.${system}.hydra-realization-worker;
+          grpcStoreRealizationWorkerFor = system: packages.${system}.hydra-realization-worker-grpc-store;
+          triggerRegistryFor = system: packages.${system}.hydra-trigger-registry;
         };
 
         migrations = forEachSystem (
@@ -229,22 +238,50 @@
           evaluator-journal = hydraJobs.nixosTests.evaluator-journal.${system};
           evaluator-registration = hydraJobs.nixosTests.evaluator-registration.${system};
           evaluator-start = hydraJobs.nixosTests.evaluator-start.${system};
+          managed-iets-evaluator = hydraJobs.nixosTests.managed-iets-evaluator.${system};
+          evaluation-shards = hydraJobs.nixosTests.evaluation-shards.${system};
           install = hydraJobs.nixosTests.install.${system};
           iets-evaluator = hydraJobs.nixosTests.iets-evaluator.${system};
           jobset-distribution = hydraJobs.nixosTests.jobset-distribution.${system};
           jobset-gateway = hydraJobs.nixosTests.jobset-gateway.${system};
+          local-hydra = hydraJobs.nixosTests.local-hydra.${system};
+          stock-nix-distribution = hydraJobs.nixosTests.stock-nix-distribution.${system};
+          envoy-ingress-recovery = hydraJobs.nixosTests.envoy-ingress-recovery.${system};
+          kubernetes-ingress-recovery = hydraJobs.nixosTests.kubernetes-ingress-recovery.${system};
+          native-ingress-recovery = hydraJobs.nixosTests.native-ingress-recovery.${system};
+          native-ingress-recovery-container =
+            hydraJobs.nixosTests.native-ingress-recovery-container.${system};
           lean-denotation = hydraJobs.nixosTests.lean-denotation.${system};
           lean-laws = import ./lean-tests {
             inherit pkgs;
             leanLibrary = packages.${system}.hydra-lean-runtime.lean;
           };
+          iets-inventory-journal = import ./lean-tests/iets-inventory-journal.nix {
+            inherit pkgs;
+            leanLibrary = packages.${system}.hydra-lean-runtime.lean;
+            iets = packages.${system}.iets-with-branch-inventory;
+          };
+          managed-nix-worker = hydraJobs.nixosTests.managed-nix-worker.${system};
+          nar-transfer = packages.${system}.hydra-nar-transfer;
           nixpkgs-release-journal = hydraJobs.nixosTests.nixpkgs-release-journal.${system};
+          postgres-native-worker-gateway = hydraJobs.nixosTests.postgres-native-worker-gateway.${system};
+          postgres-external-route-gateway = hydraJobs.nixosTests.postgres-external-route-gateway.${system};
+          postgres-routed-worker-first-read =
+            hydraJobs.nixosTests.postgres-routed-worker-first-read.${system};
+          postgres-routed-worker-gateway = hydraJobs.nixosTests.postgres-routed-worker-gateway.${system};
           realization-worker-grpc = hydraJobs.nixosTests.realization-worker-grpc.${system};
           remote-jobset-gateway = hydraJobs.nixosTests.remote-jobset-gateway.${system};
+          sharded-jobset-gateway = hydraJobs.nixosTests.sharded-jobset-gateway.${system};
+          sharded-inventory-gateway = hydraJobs.nixosTests.sharded-inventory-gateway.${system};
           reserved-grants = hydraJobs.nixosTests.reserved-grants.${system};
           scheduler-grpc = hydraJobs.nixosTests.scheduler-grpc.${system};
+          scheduler-highs = import ./lean-tests/scheduler-highs.nix {
+            inherit pkgs;
+            leanLibrary = packages.${system}.hydra-lean-runtime.lean;
+          };
           validate-openapi = hydraJobs.nixosTests.validate-openapi.${system};
           worker-admission = hydraJobs.nixosTests.worker-admission.${system};
+          worker-recovery = hydraJobs.nixosTests.worker-recovery.${system};
         })
       );
 
@@ -264,13 +301,34 @@
             inherit pkgs leanToolchain leanRuntime;
           };
           hydra-lean-runtime = leanRuntime;
-        }
-        // nixpkgs.lib.optionalAttrs (builtins.elem system linuxSystems) {
-          nix-with-grpc-store = grpcNix;
-          nix-grpc-store-server = pkgs.callPackage (nix-grpc-store + "/nix/packages/nix-grpc-store.nix") {
-            inherit (pkgs.nix.libs) nix-store nix-util;
-            inherit (nix-grpc-store.packages.${system}) jwt-cpp;
-            stdenv = pkgs.clangStdenv;
+          hydra-nar-transfer = import ./packaging/nar-transfer.nix {
+            inherit pkgs;
+            craneLib = crane.mkLib pkgs;
+          };
+          hydra-scheduler-highs = pkgs.writeShellApplication {
+            name = "hydra-scheduler-highs";
+            inheritPath = false;
+            text = ''
+              exec ${leanRuntime}/bin/hydra-scheduler-highs \
+                ${pkgs.highs}/bin/highs ${pkgs.coreutils}/bin/timeout "$@"
+            '';
+          };
+          hydra-postgres-promote = pkgs.writeShellApplication {
+            name = "hydra-postgres-promote";
+            inheritPath = false;
+            text = ''
+              exec ${leanRuntime.production}/bin/hydra-postgres-promote \
+                ${pkgs.postgresql_17}/bin/psql ${pkgs.sqlite.bin}/bin/sqlite3 "$@"
+            '';
+          };
+          hydra-trigger-registry = pkgs.writeShellApplication {
+            name = "hydra-trigger-registry";
+            inheritPath = false;
+            text = ''
+              export HYDRA_TRIGGER_REGISTRY_SQLITE=${pkgs.sqlite.bin}/bin/sqlite3
+              export HYDRA_TRIGGER_REGISTRY_PSQL=${pkgs.postgresql_17}/bin/psql
+              exec ${leanRuntime.production}/bin/hydra-trigger-registry "$@"
+            '';
           };
           hydra-evaluator-worker = pkgs.writeShellApplication {
             name = "hydra-evaluator-worker";
@@ -282,26 +340,49 @@
             text = ''
               export HYDRA_EVALUATOR_IETS=${nixpkgs.lib.getExe iets.packages.${system}.default}
               export HYDRA_EVALUATOR_SQLITE=${pkgs.sqlite}/bin/sqlite3
+              ${nixpkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
+                export HYDRA_EVALUATOR_SYSTEMD_RUN=${pkgs.systemd}/bin/systemd-run
+              ''}
               export NIX_CONFIG="''${NIX_CONFIG:-}"$'\n'"extra-experimental-features = nix-command flakes"
               export NIX_SSL_CERT_FILE="''${NIX_SSL_CERT_FILE:-${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt}"
               export IETS_NIX_FALLBACK="''${IETS_NIX_FALLBACK:-never}"
               exec ${leanRuntime}/bin/hydra-evaluator "$@"
             '';
           };
-          hydra-realization-worker = pkgs.writeShellApplication {
-            name = "hydra-realization-worker";
-            inheritPath = false;
-            text = ''
-              export HYDRA_WORKER_NIX=${grpcNix}/bin/nix
-              export HYDRA_WORKER_NIX_STORE=${grpcNix}/bin/nix-store
-              export HYDRA_WORKER_SQLITE=${pkgs.sqlite}/bin/sqlite3
-              export HYDRA_WORKER_PSQL=${pkgs.postgresql_17}/bin/psql
-              export NIX_CONFIG="''${NIX_CONFIG:-}"$'\n'"extra-experimental-features = nix-command flakes"
-              export NIX_SSL_CERT_FILE="''${NIX_SSL_CERT_FILE:-${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt}"
-              exec ${leanRuntime}/bin/hydra-worker "$@"
-            '';
+          hydra-realization-worker = import ./packaging/lean-realization-worker.nix {
+            inherit pkgs leanRuntime;
           };
           hydra-web = import ./packaging/lean-web.nix {
+            inherit pkgs leanRuntime;
+            hydra = hydraComponents.hydra;
+            iets = iets.packages.${system}.default;
+          };
+          hydra-local = import ./packaging/lean-local.nix {
+            inherit pkgs;
+            web = packages.${system}.hydra-web;
+            evaluator = packages.${system}.hydra-evaluator-worker;
+            worker = packages.${system}.hydra-realization-worker;
+          };
+        }
+        // nixpkgs.lib.optionalAttrs (builtins.elem system linuxSystems) {
+          iets-with-branch-inventory = iets.packages.${system}.default.overrideAttrs (old: {
+            patches = (old.patches or [ ]) ++ [ ./packaging/patches/iets-branch-inventory.patch ];
+          });
+          tribuchet-transfer-benchmark = import ./benchmarks/tribuchet-transfer {
+            inherit pkgs;
+            tribuchet = tribuchet.packages.${system}.default;
+          };
+          nix-with-grpc-store = grpcNix;
+          nix-grpc-store-server = pkgs.callPackage (nix-grpc-store + "/nix/packages/nix-grpc-store.nix") {
+            inherit (pkgs.nix.libs) nix-store nix-util;
+            inherit (nix-grpc-store.packages.${system}) jwt-cpp;
+            stdenv = pkgs.clangStdenv;
+          };
+          hydra-realization-worker-grpc-store = import ./packaging/lean-realization-worker.nix {
+            inherit pkgs leanRuntime;
+            nixTools = grpcNix;
+          };
+          hydra-web-grpc-store = import ./packaging/lean-web.nix {
             inherit pkgs leanRuntime;
             hydra = hydraComponents.hydra;
             iets = iets.packages.${system}.default;
@@ -318,19 +399,60 @@
 
       apps = forEachSystem (
         system:
+        let
+          pkgs = nixpkgs.legacyPackages.${system};
+        in
         {
           hydra-run = {
             type = "app";
             program = "${packages.${system}.hydra-lean-runtime}/bin/hydra-run";
             meta.description = "Run a Hydra Lean role";
           };
+          hydra-nar-transfer = {
+            type = "app";
+            program = "${packages.${system}.hydra-nar-transfer}/bin/hydra-nar-transfer";
+            meta.description = "Pack and verify reusable chunks of exact NAR bytes";
+          };
           hydra-scheduler = {
             type = "app";
-            program = "${packages.${system}.hydra-lean-runtime}/bin/hydra-scheduler";
-            meta.description = "Serve Hydra placement planning over gRPC";
+            program = toString (
+              pkgs.writeShellScript "hydra-scheduler" ''
+                export HYDRA_SCHEDULER_SQLITE=${pkgs.sqlite.bin}/bin/sqlite3
+                exec ${packages.${system}.hydra-lean-runtime}/bin/hydra-scheduler "$@"
+              ''
+            );
+            meta.description = "Serve placement advice or admit registered Hydra work";
           };
-        }
-        // nixpkgs.lib.optionalAttrs (builtins.elem system linuxSystems) {
+          hydra-scheduler-highs = {
+            type = "app";
+            program = "${packages.${system}.hydra-scheduler-highs}/bin/hydra-scheduler-highs";
+            meta.description = "Propose finite Hydra placements with HiGHS";
+          };
+          hydra-phase-forecast = {
+            type = "app";
+            program = toString (
+              pkgs.writeShellScript "hydra-phase-forecast" ''
+                export HYDRA_SCHEDULER_SQLITE=${pkgs.sqlite.bin}/bin/sqlite3
+                exec ${packages.${system}.hydra-lean-runtime}/bin/hydra-phase-forecast "$@"
+              ''
+            );
+            meta.description = "Project recorded build profiles into placement advice";
+          };
+          hydra-postgres-promote = {
+            type = "app";
+            program = "${packages.${system}.hydra-postgres-promote}/bin/hydra-postgres-promote";
+            meta.description = "Promote a configured PostgreSQL authority to its direct standby";
+          };
+          hydra-trigger-registry = {
+            type = "app";
+            program = "${packages.${system}.hydra-trigger-registry}/bin/hydra-trigger-registry";
+            meta.description = "Serve a configured jobset trigger registry over native gRPC";
+          };
+          hydra = {
+            type = "app";
+            program = "${packages.${system}.hydra-local}/bin/hydra";
+            meta.description = "Run Hydra's local web, evaluator, and realization services";
+          };
           hydra-evaluator-worker = {
             type = "app";
             program = "${packages.${system}.hydra-evaluator-worker}/bin/hydra-evaluator-worker";
@@ -347,6 +469,28 @@
             meta.description = "Run Hydra's Lean jobset backend and local web interface";
           };
         }
+        // nixpkgs.lib.optionalAttrs (builtins.elem system linuxSystems) {
+          hydra-phase-collect = {
+            type = "app";
+            program = toString (
+              pkgs.writeShellScript "hydra-phase-collect" ''
+                export HYDRA_TELEMETRY_SYSTEMCTL=${pkgs.systemd}/bin/systemctl
+                exec ${packages.${system}.hydra-lean-runtime}/bin/hydra-phase-collect "$@"
+              ''
+            );
+            meta.description = "Read an admitted managed build's phase measurements";
+          };
+          hydra-realization-worker-grpc-store = {
+            type = "app";
+            program = "${packages.${system}.hydra-realization-worker-grpc-store}/bin/hydra-realization-worker";
+            meta.description = "Serve realization with an optional grpc:// Nix store";
+          };
+          hydra-web-grpc-store = {
+            type = "app";
+            program = "${packages.${system}.hydra-web-grpc-store}/bin/hydra-web";
+            meta.description = "Run Hydra's web interface with optional grpc:// Nix stores";
+          };
+        }
       );
 
       devShells = forEachSystem (
@@ -358,11 +502,31 @@
             mkdir -p "$out/toolchains"
             ln -s ${leanToolchain} "$out/toolchains/leanprover--lean4---v${leanToolchain.version}"
           '';
+          prepareLean = pkgs.writeShellApplication {
+            name = "hydra-prepare-lean";
+            runtimeInputs = [
+              leanToolchain
+              pkgs.git
+              pkgs.coreutils
+            ];
+            text = ''
+              lake env true
+              grpc=.lake/packages/lean-grpc
+              for patch in \
+                ${./packaging/patches/lean-grpc-compression-pipes.patch} \
+                ${./packaging/patches/lean-grpc-finished-body.patch}; do
+                if ! git -C "$grpc" apply --reverse --check "$patch" 2>/dev/null; then
+                  git -C "$grpc" apply "$patch"
+                fi
+              done
+            '';
+          };
         in
         {
           lean = pkgs.mkShell {
             packages = [
               leanToolchain
+              prepareLean
               pkgs.git
               pkgs.curl
               pkgs.python3

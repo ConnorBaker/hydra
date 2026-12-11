@@ -1,0 +1,399 @@
+import Hydra.Controller.ShardAuthority.Materialize
+import Hydra.Controller.ShardAuthority.Sealing
+import Hydra.Controller.SQLiteRealizationRegistration
+import Hydra.Evaluator.SQLiteJournal
+
+open Hydra.Controller.ShardAuthority.SQLite
+open Hydra.Controller.ShardAuthority
+
+/-! Exercise the authority, producer journal, and intent registry across four independent
+controller processes. The producer rows and scope certificates are fixtures. -/
+
+private abbrev Realizations :=
+  Hydra.Controller.RealizationHandoff.Registry Hydra.Evaluator.Journal.Attempt
+    (List String) String ByteArray
+
+private abbrev ProducerJournal := Hydra.Evaluator.Journal.Store ByteArray ByteArray ByteArray
+
+private def parentAttempt : Hydra.Evaluator.Journal.Attempt := ⟨77, 0⟩
+
+private def parent : Parent :=
+  ⟨Materialize.parentId parentAttempt, "published immutable inputs",
+    ⟨"root", "early,left,right,missing"⟩⟩
+
+private def left : Obligation := ⟨"left shard", "left"⟩
+private def right : Obligation := ⟨"right shard", "right"⟩
+
+private def abandoned : Parent :=
+  { parent with id := "abandoned parent", root := ⟨"empty scope", ""⟩ }
+
+private def missingPositive : Parent :=
+  { parent with id := "parent missing a persisted positive", root := ⟨"omitted positive", "hidden"⟩ }
+
+private def emptyParent (id : String) : Parent :=
+  { parent with id, root := ⟨"empty report journal", "empty-discovery"⟩ }
+
+private def wrongEmpty : Parent := emptyParent "empty journal with rebound source"
+private def exactEmpty : Parent := emptyParent "empty journal with exact source"
+private def unmetParent : Parent :=
+  { (emptyParent "parent whose finite request is unmet") with
+    root := ⟨"finite selection journal", "required"⟩ }
+private def fixtureAuthority : String := "configured evaluator"
+
+private def childBinding (bound : Parent) (scope : Obligation) (epoch : Nat) : ByteArray :=
+  (Lean.toJson (bound, scope, epoch)).compress.toUTF8
+
+private def assignmentFor (bound : Parent) (scope : Obligation)
+    (attempt : Hydra.Evaluator.Journal.Attempt) (epoch : Nat) : Assignment :=
+  let provisioned := JournalBinding.Identity.ofAttempt fixtureAuthority attempt "fixture store"
+    (childBinding bound scope epoch)
+  ⟨epoch, provisioned.worker⟩
+
+private def oldChild : Assignment := assignmentFor parent parent.root ⟨77, 1⟩ 1
+private def newChild : Assignment := assignmentFor parent parent.root ⟨77, 2⟩ 2
+private def leftChild : Assignment := assignmentFor parent left ⟨77, 3⟩ 1
+private def rightChild : Assignment := assignmentFor parent right ⟨77, 4⟩ 1
+private def abandonedChild : Assignment := assignmentFor abandoned abandoned.root ⟨79, 3⟩ 1
+private def missingChild : Assignment := assignmentFor missingPositive missingPositive.root ⟨78, 1⟩ 1
+private def wrongEmptyChild : Assignment := assignmentFor wrongEmpty wrongEmpty.root ⟨79, 1⟩ 1
+private def exactEmptyChild : Assignment := assignmentFor exactEmpty exactEmpty.root ⟨79, 2⟩ 1
+private def unmetChild : Assignment := assignmentFor unmetParent unmetParent.root ⟨79, 4⟩ 1
+
+private def early : Report :=
+  ⟨parent, parent.root.id, oldChild, 4, ["early", "output"], "normalized early derivation"⟩
+
+private def repeatedEarly : Report :=
+  { early with assignment := newChild, ordinal := 0 }
+
+private def leftReport : Report :=
+  ⟨parent, left.id, leftChild, 0, ["left", "output"], "normalized left derivation"⟩
+
+private def rightReport : Report :=
+  ⟨parent, right.id, rightChild, 0, ["right", "output"], "normalized right derivation"⟩
+
+private def missingReport : Report :=
+  ⟨missingPositive, missingPositive.root.id, missingChild, 0, ["hidden", "output"],
+    "normalized output missing from the authority"⟩
+
+private def coveredNames (scope : String) : List String :=
+  if scope.isEmpty then [] else scope.splitOn ","
+
+private def certificate (scope : Obligation) (claim : Assignment) : String :=
+  s!"drained and certified {scope.id} at epoch {claim.epoch}"
+
+private def verifySettlement : CheckSettlement := fun bound original assignment covered proof children => do
+  let requested := coveredNames original.scope
+  let delivered := coveredNames covered ++ children.toList.flatMap (coveredNames ·.scope)
+  return bound.input == parent.input && proof == certificate original assignment &&
+    requested.length == delivered.length && requested.all delivered.contains &&
+    delivered.all requested.contains
+
+private def verifyReport : CheckReport := fun original report => do
+  let some first := report.name.head? | return false
+  return report.parent == parent && (coveredNames original.scope).contains first
+
+private def openAuthority (sqlite database : String) : IO Registry :=
+  openRegistry ⟨sqlite⟩ ⟨database⟩ verifySettlement (checkReport := some verifyReport)
+
+private def check (condition : Prop) [Decidable condition] (failure : String) : IO Unit := do
+  unless condition do throw (IO.userError failure)
+
+private def observed (report : Report) : ByteArray :=
+  (Lean.toJson (report.name, report.fact)).compress.toUTF8
+
+private def project (event : ByteArray) : Option (List String × String) := do
+  let text ← String.fromUTF8? event
+  let payload ← (Lean.Json.parse text).toOption
+  (Lean.fromJson? payload).toOption
+
+private def namedDiagnostic : ByteArray := "named diagnostic explicitly covered by policy".toUTF8
+private def success : ByteArray := "producer completed".toUTF8
+
+private def complete (allowDiagnostic : Bool) (events : Array ByteArray) (outcome : ByteArray) : Bool :=
+  outcome == success &&
+    events.all (fun event => (project event).isSome || (allowDiagnostic && event == namedDiagnostic))
+
+private def writeProducer (journal : ProducerJournal) (attempt : Hydra.Evaluator.Journal.Attempt)
+    (bound : Parent) (scope : Obligation) (assignment : Assignment) (events : Array ByteArray)
+    (finish : Bool := true) (sourceOverride : Option ByteArray := none) : IO Unit := do
+  let source := sourceOverride.getD (childBinding bound scope assignment.epoch)
+  check ((← journal.begin attempt source) = .created)
+    s!"could not open producer journal for {scope.id} at epoch {assignment.epoch}"
+  for ordinal in [:events.size] do
+    check ((← journal.append attempt ordinal events[ordinal]!) = .appended)
+      s!"could not append producer row {ordinal} for {scope.id}"
+  if finish then
+    check ((← journal.seal attempt ⟨events.size, success⟩) = .sealed)
+      s!"could not seal the producer journal for {scope.id}"
+
+private def openProducer (sqlite database : String) : IO ProducerJournal :=
+  Hydra.Evaluator.SQLiteJournal.openJournal ⟨sqlite⟩ ⟨database⟩
+
+private def coverageEvidence : String := "certified root name coverage for this input binding"
+
+private def member (bound : Parent) (evidence : String) (name : List String) : Bool :=
+  evidence == coverageEvidence && (coveredNames bound.root.scope).any (fun first => name.head? == some first)
+
+private def resolve (journal : ProducerJournal) (authority : String) (identity : JournalBinding.Identity) :
+    IO (Option (Hydra.Evaluator.Journal.Reader ByteArray ByteArray ByteArray)) :=
+  pure (if identity.authority == authority then some journal.reader else none)
+
+private def openSealing (sqlite database : String) (journal : ProducerJournal)
+    (allowDiagnostic : Bool := true) : IO Sealing.Store :=
+  Sealing.openStore ⟨sqlite⟩ ⟨database⟩ fun observation => do
+    let replay bound scope assignment :=
+      Sealing.replay (resolve journal fixtureAuthority) bound scope assignment
+        1 (complete allowDiagnostic) project
+    if observation.frontier.parent == missingPositive then
+      let some child ← replay missingPositive missingPositive.root missingChild | return none
+      return some ⟨coverageEvidence, #[child]⟩
+    if observation.frontier.parent == wrongEmpty then
+      let some child ← replay wrongEmpty wrongEmpty.root wrongEmptyChild | return none
+      return some ⟨coverageEvidence, #[child]⟩
+    if observation.frontier.parent == exactEmpty then
+      let some child ← replay exactEmpty exactEmpty.root exactEmptyChild | return none
+      return some ⟨coverageEvidence, #[child]⟩
+    unless observation.frontier.parent == parent do return none
+    let some rootReplay ← replay parent parent.root newChild | return none
+    let some leftReplay ← replay parent left leftChild | return none
+    let some rightReplay ← replay parent right rightChild | return none
+    return some ⟨coverageEvidence, #[rootReplay, leftReplay, rightReplay]⟩
+
+private def unmetReason : String := "The required named output was not selected"
+
+private def unmetReceipt : Sealing.Receipt :=
+  ⟨unmetParent, .unsatisfied unmetReason #[⟨unmetParent.root.id, unmetChild, 79, 4, 1⟩]⟩
+
+private def openUnmet (sqlite database : String) (journal : ProducerJournal)
+    (authority := fixtureAuthority) (maxReports : Option Nat := none) : IO Sealing.Store :=
+  Sealing.openDecisionStore ⟨sqlite⟩ ⟨database⟩ fun observation => do
+    unless observation.frontier.parent == unmetParent && observation.canonical.isEmpty do
+      return .pending
+    let some replay ← Sealing.replay (resolve journal authority) unmetParent unmetParent.root unmetChild
+        1 (complete true) project maxReports | return .pending
+    return .unsatisfied unmetReason #[replay]
+
+private def observe (sealing : Sealing.Store) (bound : Parent) : IO Sealing.Observation := do
+  let some observation ← sealing.observe bound.id
+    | throw (IO.userError s!"a reopened controller lost the observation for {bound.id}")
+  return observation
+
+private def checkLookup (observation : Sealing.Observation) (name : List String)
+    (holds : Sealing.Lookup → Bool) (failure : String) : IO Unit :=
+  check (holds (observation.lookup member name) = true) failure
+
+private def bindScope (registry : Registry) (bound : Parent) (scope : Obligation)
+    (assignment : Assignment) : IO Unit := do
+  check ((← registry.submit bound.id s!"claim/{scope.id}/{assignment.epoch}"
+      (.claim scope.id (assignment.epoch - 1) assignment.worker)) = .recorded (.assigned assignment))
+    s!"the authority did not grant {scope.id} at epoch {assignment.epoch}"
+
+private def settleScope (registry : Registry) (bound : Parent) (scope : Obligation) (assignment : Assignment)
+    (covered : String) (successors : Array Obligation := #[]) : IO Unit := do
+  check ((← registry.submit bound.id s!"settle/{scope.id}"
+      (.settle scope.id assignment covered (certificate scope assignment) successors)) = .recorded .settled)
+    s!"the authority did not settle {scope.id}"
+
+private def checkReports (registry : Registry) (expected : Array Report) : IO Unit := do
+  let some reports ← registry.reports parent.id
+    | throw (IO.userError "a reopened controller lost the parent report inventory")
+  check (reports.size = expected.size ∧ expected.all reports.contains)
+    s!"unexpected canonical reports: {repr reports}"
+
+private def openRealizations (sqlite database : String) : IO Realizations :=
+  Hydra.Controller.SQLiteRealizationRegistration.openRegistration ⟨sqlite⟩ ⟨database⟩ 1000 1050
+
+private def intent (report : Report) : IO Materialize.SelectedIntent :=
+  IO.ofExcept ((Materialize.intentFor parentAttempt report "debug@staging").mapError IO.userError)
+
+private def checkEarlyIntent (realizations : Realizations) (citation : Report) : IO Unit := do
+  check ((← realizations.ensure (← intent citation)) = .registered ⟨1000, 0⟩)
+    "the same early selection did not retain its bound realization key"
+  let #[(recorded, key)] ← realizations.observe
+    | throw (IO.userError "replaying an early selection duplicated the realization intent")
+  check (key = ⟨1000, 0⟩ ∧ recorded.origin = ⟨parentAttempt, early.name, "debug@staging"⟩ ∧
+    recorded.ordinal = early.ordinal ∧ recorded.evidence = (Lean.toJson early).compress.toUTF8)
+    "the realization intent lost its first accepted citation"
+
+private def seed (sqlite database : String) : IO Unit := do
+  let registry ← openAuthority sqlite database
+  let journal ← openProducer sqlite database
+  check ((← registry.ensure parent) = .created) "parent creation failed"
+  bindScope registry parent parent.root oldChild
+  writeProducer journal ⟨77, 1⟩ parent parent.root oldChild
+    (Array.replicate 4 namedDiagnostic |>.push (observed early)) (finish := false)
+  check ((← registry.acceptReport early) = .recorded early) "could not accept the early report"
+  checkEarlyIntent (← openRealizations sqlite database) early
+
+  check ((← registry.ensure abandoned) = .created) "abandoned parent creation failed"
+  bindScope registry abandoned abandoned.root abandonedChild
+  check ((← registry.submit abandoned.id "abandon/root" (.abandon abandoned.root.id abandonedChild)) =
+    .recorded .abandoned) "the authority did not abandon the empty obligation"
+
+  check ((← registry.ensure missingPositive) = .created) "omission case parent creation failed"
+  bindScope registry missingPositive missingPositive.root missingChild
+  writeProducer journal ⟨78, 1⟩ missingPositive missingPositive.root missingChild #[observed missingReport]
+  settleScope registry missingPositive missingPositive.root missingChild "hidden"
+
+  check ((← registry.ensure wrongEmpty) = .created) "wrong-source empty parent creation failed"
+  bindScope registry wrongEmpty wrongEmpty.root wrongEmptyChild
+  writeProducer journal ⟨79, 1⟩ wrongEmpty wrongEmpty.root wrongEmptyChild #[]
+    (sourceOverride := some "unrelated immutable journal source".toUTF8)
+  settleScope registry wrongEmpty wrongEmpty.root wrongEmptyChild "empty-discovery"
+
+  check ((← registry.ensure exactEmpty) = .created) "exact-source empty parent creation failed"
+  bindScope registry exactEmpty exactEmpty.root exactEmptyChild
+  writeProducer journal ⟨79, 2⟩ exactEmpty exactEmpty.root exactEmptyChild #[]
+  settleScope registry exactEmpty exactEmpty.root exactEmptyChild "empty-discovery"
+
+  check ((← registry.ensure unmetParent) = .created) "unmet request parent creation failed"
+  bindScope registry unmetParent unmetParent.root unmetChild
+  writeProducer journal ⟨79, 4⟩ unmetParent unmetParent.root unmetChild #[namedDiagnostic]
+  settleScope registry unmetParent unmetParent.root unmetChild "required"
+
+private def replaceDuringReportCheck (registry : Registry) (sqlite database : String) : IO Unit := do
+  let entered ← IO.Promise.new (α := Bool)
+  let resume ← IO.Promise.new (α := Unit)
+  let delayed ← openRegistry ⟨sqlite⟩ ⟨database⟩ verifySettlement (checkReport := some fun original report => do
+    let valid ← verifyReport original report
+    entered.resolve true
+    let some () ← IO.wait resume.result? | throw (IO.userError "report verifier could not resume")
+    return valid)
+  let candidate := { early with ordinal := 5, name := ["right", "racing with replacement"] }
+  let pending ← IO.asTask do
+    try delayed.acceptReport candidate
+    finally entered.resolve false
+  let some true ← IO.wait entered.result? | throw (IO.userError "report verifier did not begin")
+  try
+    bindScope registry parent parent.root newChild
+  finally
+    resume.resolve ()
+  check ((← IO.ofExcept (← IO.wait pending)) = .unauthorized)
+    "a positive report checked before replacement committed under the fenced epoch"
+
+private def advance (sqlite database : String) : IO Unit := do
+  let registry ← openAuthority sqlite database
+  let journal ← openProducer sqlite database
+  let realizations ← openRealizations sqlite database
+  checkReports registry #[early]
+  replaceDuringReportCheck registry sqlite database
+  checkReports registry #[early]
+  check ((← registry.acceptReport early) = .replayed early)
+    "historical exact report did not replay after replacing its worker"
+  check ((← registry.acceptReport {early with fact := "changed report"}) = .conflict)
+    "the same physical receipt accepted a changed report after replacement"
+  check ((← registry.acceptReport {early with ordinal := 6, name := ["right", "stale"]}) =
+    .unauthorized) "the old worker added fresh evidence after replacement"
+  check ((← registry.acceptReport {repeatedEarly with fact := "incompatible replacement report"}) =
+    .conflict) "a new physical receipt overwrote conflicting evidence for the same logical name"
+  writeProducer journal ⟨77, 2⟩ parent parent.root newChild #[observed repeatedEarly, namedDiagnostic]
+  let .recorded citation ← registry.acceptReport repeatedEarly
+    | throw (IO.userError "the replacement could not reaffirm the known result")
+  check (citation = early) "the replacement rebound the canonical citation"
+  checkEarlyIntent realizations citation
+
+  settleScope registry parent parent.root newChild "early,missing" #[left, right]
+  check ((← registry.acceptReport {repeatedEarly with ordinal := 1, name := ["left", "too late"]}) =
+    .unauthorized) "a settled predecessor admitted fresh positive evidence"
+  bindScope registry parent left leftChild
+  check ((← registry.acceptReport {leftReport with name := ["right", "out of scope"]}) =
+    .unauthorized) "an otherwise valid worker could attest a name outside its scope"
+  writeProducer journal ⟨77, 3⟩ parent left leftChild #[observed leftReport]
+  check ((← registry.acceptReport leftReport) = .recorded leftReport) "the left successor lost its report"
+  settleScope registry parent left leftChild "left"
+  let sealing ← openSealing sqlite database journal
+  check ((← sealing.seal parent) = .notReady) "a deferred successor did not block parent closure"
+  let observation ← observe sealing parent
+  checkLookup observation early.name (fun | .present report => report == early | _ => false)
+    "a deferred successor suppressed an early positive"
+  checkLookup observation ["missing", "output"] (fun | .unknown => true | _ => false)
+    "an active frontier exposed absence before parent certification"
+
+private def finish (sqlite database : String) : IO Unit := do
+  let registry ← openAuthority sqlite database
+  let journal ← openProducer sqlite database
+  checkReports registry #[early, leftReport]
+  bindScope registry parent right rightChild
+  writeProducer journal ⟨77, 4⟩ parent right rightChild #[observed rightReport]
+  check ((← registry.acceptReport rightReport) = .recorded rightReport) "the right successor lost its report"
+  settleScope registry parent right rightChild "right"
+
+  let withoutDiagnosticCoverage ← openSealing sqlite database journal (allowDiagnostic := false)
+  check ((← withoutDiagnosticCoverage.seal parent) = .uncertified)
+    "a producer exit marked successful hid a named diagnostic without a coverage witness"
+  let sealing ← openSealing sqlite database journal
+  let .sealed ⟨bound, .succeeded certified⟩ ← sealing.seal parent
+    | throw (IO.userError "could not seal the fully drained and certified parent")
+  let children : Array Sealing.Citation := #[⟨parent.root.id, newChild, 77, 2, 2⟩,
+    ⟨left.id, leftChild, 77, 3, 1⟩, ⟨right.id, rightChild, 77, 4, 1⟩]
+  check (bound = parent ∧ certified.evidence = coverageEvidence ∧
+    certified.children.size = children.size ∧ children.all certified.children.contains)
+    "the successful seal did not retain its full root binding and replay citations"
+  check ((← sealing.seal abandoned) = .sealed ⟨abandoned, .partialFailure⟩)
+    "an abandoned obligation, even with empty scope, must seal only as partial failure"
+  check ((← sealing.seal missingPositive) = .uncertified)
+    "a complete producer replay hid a positive not accepted by the authority"
+  check ((← sealing.seal wrongEmpty) = .uncertified)
+    "a sealed report-free journal for the wrong source certified the assignment"
+  checkLookup (← observe sealing wrongEmpty) ["empty-discovery", "job"]
+    (fun | .unknown => true | _ => false) "an empty wrong-source journal exposed absence"
+  let .sealed ⟨_, .succeeded emptyCoverage⟩ ← sealing.seal exactEmpty
+    | throw (IO.userError "a correctly provisioned empty journal was not certified")
+  check (emptyCoverage.children = #[⟨exactEmpty.root.id, exactEmptyChild, 79, 2, 0⟩])
+    "an exact empty replay lost its provisioned attempt or terminal count"
+  let incomplete ← Sealing.openDecisionStore ⟨sqlite⟩ ⟨database⟩ fun _ =>
+    pure (.unsatisfied unmetReason #[])
+  check ((← incomplete.seal unmetParent) = .uncertified)
+    "a negative decision without exact child replay became terminal"
+  let wrongRoute ← openUnmet sqlite database journal (authority := "misrouted evaluator")
+  check ((← wrongRoute.seal unmetParent) = .uncertified)
+    "a route without the provisioned journal became terminal"
+  let overCap ← openUnmet sqlite database journal (maxReports := some 0)
+  check ((← overCap.seal unmetParent) = .uncertified)
+    "crossing the replay cap became terminal"
+  check ((← observe overCap unmetParent).receipt.isNone)
+    "an unexamined request closed before exact replay"
+  let bounded ← openUnmet sqlite database journal (maxReports := some 1)
+  check ((← bounded.seal unmetParent) = .sealed unmetReceipt)
+    "an exact completed journal did not close the unmet finite request"
+  checkLookup (← observe bounded unmetParent) ["required", "output"]
+    (fun | .unknown => true | _ => false) "an unmet request manufactured absence"
+  checkLookup (← observe sealing missingPositive) missingReport.name
+    (fun | .unknown => true | _ => false) "an uncertified region exposed absence"
+
+private def recover (sqlite database : String) : IO Unit := do
+  let registry ← openRegistry ⟨sqlite⟩ ⟨database⟩ verifySettlement (checkReport := some fun _ _ =>
+    throw (IO.userError "historical report replays should not consult the producer verifier"))
+  checkReports registry #[early, leftReport, rightReport]
+  check ((← registry.acceptReport early) = .replayed early)
+    "a reopened controller lost the original worker's receipt"
+  check ((← registry.acceptReport repeatedEarly) = .replayed early)
+    "a reopened controller lost the replacement's receipt or original citation"
+  checkEarlyIntent (← openRealizations sqlite database) early
+  let sealing ← Sealing.openStore ⟨sqlite⟩ ⟨database⟩ fun _ =>
+    throw (IO.userError "a committed seal should replay without consulting the coverage verifier")
+  let healthy ← observe sealing parent
+  let some recovered := healthy.receipt | throw (IO.userError "the successful seal did not survive restart")
+  check ((← sealing.seal parent) = .replayed recovered) "the successful seal did not replay exactly"
+  check ((← sealing.seal {parent with input := "different immutable inputs"}) = .conflict)
+    "the retained seal replayed under a different parent binding"
+  check ((← sealing.seal abandoned) = .replayed ⟨abandoned, .partialFailure⟩)
+    "a partial failure did not replay exactly"
+  check ((← sealing.seal unmetParent) = .replayed unmetReceipt)
+    "a reopened coverage-only controller lost the unmet request receipt"
+  checkLookup healthy early.name (fun | .present report => report == early | _ => false)
+    "the successful seal lost the first report citation"
+  checkLookup healthy ["missing", "output"] (fun | .absent => true | _ => false)
+    "successful root coverage did not expose a certified absence"
+  checkLookup healthy ["outside", "output"] (fun | .unknown => true | _ => false)
+    "successful coverage exposed an absence beyond the root scope"
+  checkLookup (← observe sealing abandoned) ["absent"]
+    (fun | .unknown => true | _ => false) "a partial failure exposed absence"
+  IO.println "SQLite recovered canonical shard reports, the early realization intent, and exact parent seals"
+
+def main : List String → IO Unit
+  | ["seed", sqlite, database] => seed sqlite database
+  | ["advance", sqlite, database] => advance sqlite database
+  | ["finish", sqlite, database] => finish sqlite database
+  | ["recover", sqlite, database] => recover sqlite database
+  | _ => throw (IO.userError "expected seed, advance, finish, or recover followed by SQLITE DATABASE")

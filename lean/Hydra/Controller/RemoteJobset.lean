@@ -14,6 +14,7 @@ namespace Hydra.Controller.RemoteJobset
 open Hydra.Evaluator
 open Hydra.Evaluator.Journal (Attempt Reader)
 open Hydra.Controller.RealizationHandoff (Registry)
+open Hydra.Realization.Registration (Intent)
 
 /-- A retained jobset observation at the next unconsumed report position. -/
 public abbrev Checkpoint := ReportMaterialization.State ByteArray Nat String (Array String)
@@ -31,7 +32,7 @@ public structure Endpoint (StartFailure : Type) where
   private mk ::
   /-- The configured producer profile key. -/
   profile : String
-  /-- The exact journal source bytes for the configured profile. -/
+  /-- The exact journal source bytes for the configured profile and optional operation. -/
   binding : ByteArray
   /-- Submit an existing attempt to this configured profile. -/
   start : Attempt → IO (Except StartFailure Profiles.Admission)
@@ -42,9 +43,10 @@ public structure Endpoint (StartFailure : Type) where
 selects both operations from the same trusted producer authority. -/
 public def Endpoint.configured (profile : Profiles.Profile) (executable : String)
     (start : Profiles.Request → IO (Except StartFailure Profiles.Admission))
-    (reader : Reader ByteArray ByteArray ByteArray) : Endpoint StartFailure where
+    (reader : Reader ByteArray ByteArray ByteArray) (operation : Option ByteArray := none) :
+    Endpoint StartFailure where
   profile := profile.key
-  binding := profile.binding executable
+  binding := Profiles.journalBinding (profile.binding executable) operation
   start := fun attempt => start ⟨attempt, profile.key⟩
   reader := reader
 
@@ -81,31 +83,35 @@ advances, including while the producer is open. A caller can read after an
 uncertain start and use the previous checkpoint or replay from the receipt. -/
 public def Endpoint.step (endpoint : Endpoint StartFailure) (checkpoint : Checkpoint)
     (registry : Registry Attempt (List String) Selection Evidence) (limit : Nat)
-    (select : AcceptedReport → Array Selection) (evidence : AcceptedReport → Selection → Evidence) :
+    (select : AcceptedReport → Array Selection) (evidence : AcceptedReport → Selection → Evidence)
+    (onReceipt : Intent Attempt (List String) Selection Evidence → Hydra.Completion.Key → IO Unit :=
+      fun _ _ => pure ()) :
     IO (Except ReadError (Progress Selection Evidence)) := do
   unless checkpoint.cursor.source.data == endpoint.binding.data do return .error .wrongBinding
   let progress ← ReportMaterialization.step (IetsJournal.reader endpoint.reader)
-    registry checkpoint limit select evidence
+    registry checkpoint limit select evidence onReceipt
   return progress.mapError .materialization
 
 /-- Consume one registered attempt until the counted report prefix is sealed
-or local observation stops. Notify the caller of confirmed registrations before
-proceeding to another page. The callback can be repeated for the same keys if
-it fails or the caller replays after interruption. A failed page or callback
+or local observation stops. `onReceipt` observes each confirmed registration
+as it arrives. `onRegistered` observes the registrations of a completed page.
+Both callbacks can repeat the same keys after interruption. A failed page or callback
 returns the previous checkpoint, and any registrations already committed can
 be recovered by exact replay. An exhausted idle budget or failed read supplies
 no producer outcome. The reader and wait actions control their own I/O deadlines. -/
 public def Endpoint.consume (endpoint : Endpoint StartFailure) (initial : Checkpoint)
     (registry : Registry Attempt (List String) Selection Evidence) (limit : Nat) (polling : Remote.Polling)
     (select : AcceptedReport → Array Selection) (evidence : AcceptedReport → Selection → Evidence)
-    (onRegistered : (Progress Selection Evidence) → IO Unit := fun _ => pure ()) :
+    (onRegistered : (Progress Selection Evidence) → IO Unit := fun _ => pure ())
+    (onReceipt : Intent Attempt (List String) Selection Evidence → Hydra.Completion.Key → IO Unit :=
+      fun _ _ => pure ()) :
     BaseIO (Checkpoint × Except ReadError IetsJournal.TerminalOutcome) := do
   let mut checkpoint := initial
   let mut idle := 0
   repeat
     let observed ← (do
       if ← polling.cancelled then return .error (.polling .cancelled)
-      let progress ← endpoint.step checkpoint registry limit select evidence
+      let progress ← endpoint.step checkpoint registry limit select evidence onReceipt
       if let .ok page := progress then
         unless page.registrations.isEmpty do onRegistered page
       return progress : IO (Except ReadError (Progress Selection Evidence))).toBaseIO

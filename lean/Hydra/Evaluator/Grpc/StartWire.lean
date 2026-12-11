@@ -14,6 +14,7 @@ structure StartRequest where
   attempt : String := ""
   profile : String := ""
   expected_binding : ByteArray := ByteArray.empty
+  operation : ByteArray := ByteArray.empty
   deriving Inhabited
 
 def StartRequest.encode (m : StartRequest) : ByteArray :=
@@ -23,6 +24,7 @@ def StartRequest.encode (m : StartRequest) : ByteArray :=
     if !m.attempt.isEmpty then acc := Proto.Wire.encodeString acc 2 m.attempt
     if !m.profile.isEmpty then acc := Proto.Wire.encodeString acc 3 m.profile
     if !m.expected_binding.isEmpty then acc := Proto.Wire.encodeBytes acc 4 m.expected_binding
+    if !m.operation.isEmpty then acc := Proto.Wire.encodeBytes acc 5 m.operation
     return acc
 
 def StartRequest.decode (b : ByteArray) : Except String StartRequest := do
@@ -32,6 +34,7 @@ def StartRequest.decode (b : ByteArray) : Except String StartRequest := do
     attempt := (Proto.Wire.fieldString? fields 2).getD ""
     profile := (Proto.Wire.fieldString? fields 3).getD ""
     expected_binding := (Proto.Wire.fieldBytes? fields 4).getD ByteArray.empty
+    operation := (Proto.Wire.fieldBytes? fields 5).getD ByteArray.empty
   }
 
 structure StartReply where
@@ -39,6 +42,7 @@ structure StartReply where
   attempt : String := ""
   profile : String := ""
   admission : UInt32 := 0
+  operation : ByteArray := ByteArray.empty
   deriving Inhabited
 
 def StartReply.encode (m : StartReply) : ByteArray :=
@@ -48,6 +52,7 @@ def StartReply.encode (m : StartReply) : ByteArray :=
     if !m.attempt.isEmpty then acc := Proto.Wire.encodeString acc 2 m.attempt
     if !m.profile.isEmpty then acc := Proto.Wire.encodeString acc 3 m.profile
     if m.admission != 0 then acc := Proto.Wire.encodeUInt32 acc 4 m.admission
+    if !m.operation.isEmpty then acc := Proto.Wire.encodeBytes acc 5 m.operation
     return acc
 
 def StartReply.decode (b : ByteArray) : Except String StartReply := do
@@ -57,6 +62,7 @@ def StartReply.decode (b : ByteArray) : Except String StartReply := do
     attempt := (Proto.Wire.fieldString? fields 2).getD ""
     profile := (Proto.Wire.fieldString? fields 3).getD ""
     admission := (Proto.Wire.fieldUInt32? fields 4).getD 0
+    operation := (Proto.Wire.fieldBytes? fields 5).getD ByteArray.empty
   }
 
 /-- Service `JobsetEvaluation` client stub (typed). -/

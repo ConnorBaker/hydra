@@ -97,6 +97,7 @@ in
         ]
 
     with subtest("Start an independent named synchronous standby"):
+        replica.wait_until_succeeds(f"{pg}/pg_isready --host=primary --timeout=2", timeout=timeout)
         replica.succeed(shlex.join([
             "${pkgs.coreutils}/bin/install", "-d", "-o", "postgres", "-g", "postgres", "-m", "0700", replica_data,
         ]))

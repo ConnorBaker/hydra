@@ -1,7 +1,8 @@
 import Hydra.Web.Http
 import Hydra.Web.Jobsets.Remote
+import Hydra.Scheduler.Grpc
 
-open Lean Hydra.Web
+open Lean Hydra.Web Std.Async
 
 private def usage := "usage: hydra-web-gateway CONFIG [PORT] (default 8089, IPv4 loopback)"
 
@@ -15,28 +16,48 @@ private def readConfig (file : System.FilePath) : IO (Jobsets.Config × Option J
   let config ← IO.ofExcept (Json.parse (← IO.FS.readFile file))
   let fields ← IO.ofExcept config.getObj?
   let remote ← IO.ofExcept ((fields.get? "remote").mapM fromJson?)
-  let config ← match config.getObjVal? "tools" with
-  | .ok _ => pure config
-  | .error _ => do
-    let tools := Json.mkObj [
-      ("iets", toJson (← toolPath "HYDRA_WEB_IETS")),
-      ("nix", toJson (← toolPath "HYDRA_WEB_NIX")),
-      ("nixStore", toJson (← toolPath "HYDRA_WEB_NIX_STORE")),
-      ("store", toJson "daemon"),
-      ("storeDir", toJson "/nix/store")
-    ]
-    pure (config.setObjVal! "tools" tools)
-  return (← IO.ofExcept (fromJson? config), remote)
+  let mut tools ← match fields.get? "tools" with
+    | none => pure (Json.mkObj [])
+    | some value => do
+      discard (IO.ofExcept value.getObj?)
+      pure value
+  for (field, environment) in [("iets", "HYDRA_WEB_IETS"), ("nix", "HYDRA_WEB_NIX"),
+      ("nixStore", "HYDRA_WEB_NIX_STORE")] do
+    unless (tools.getObjVal? field).isOk do
+      tools := tools.setObjVal! field (toJson (← toolPath environment))
+  for (field, value) in [("store", "daemon"), ("storeDir", "/nix/store")] do
+    unless (tools.getObjVal? field).isOk do
+      tools := tools.setObjVal! field (toJson value)
+  return (← IO.ofExcept (fromJson? (config.setObjVal! "tools" tools)), remote)
+
+private def serve (terminate interrupt : Signal.Waiter) (port : UInt16) (service : Jobsets.Service) : IO Bool :=
+  Http.withServer service port fun server =>
+    (Selectable.one #[
+      .case server.waitShutdownSelector fun () => pure false,
+      .case terminate.selector fun () => pure true,
+      .case interrupt.selector fun () => pure true]).block
 
 private def run (file portText : String) : IO Unit := do
   let some port := portText.toNat? | throw (IO.userError "expected a decimal port")
   unless 0 < port && port < UInt16.size do
     throw (IO.userError "expected a port in 1 through 65535")
   let (config, remote) ← readConfig file
-  let service ← match remote with
-    | none => Jobsets.openService config
-    | some remote => Jobsets.openRemoteService config remote
-  Http.serve service port.toUInt16
+  let terminate ← Signal.Waiter.mk .sigterm false
+  let interrupt ← Signal.Waiter.mk .sigint false
+  let interrupted ← try
+    discard terminate.wait
+    discard interrupt.wait
+    match remote with
+    | none =>
+      let planner ← config.realizationPlanner.mapM Hydra.Scheduler.Grpc.configuredPlanner
+      Jobsets.withLocalService config (serve terminate interrupt port.toUInt16) planner
+    | some remote => Jobsets.withRemoteService config remote (serve terminate interrupt port.toUInt16)
+  finally
+    terminate.stop
+    interrupt.stop
+  -- Both service scopes have run their shutdown actions. A pending remote RPC
+  -- or delegated build must not keep the gateway process alive during teardown.
+  if interrupted then IO.Process.forceExit 0
 
 def main : List String → IO Unit
   | ["--help"] | ["-h"] => IO.println usage

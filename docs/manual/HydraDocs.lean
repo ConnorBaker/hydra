@@ -1,5 +1,6 @@
 import HydraDocs.Deployment
 import HydraDocs.Design
+import HydraDocs.DistributionStudy
 import HydraDocs.Implementation
 import HydraDocs.Interfaces
 import HydraDocs.Protocols
@@ -22,6 +23,7 @@ tag := "hydra"
 Hydra coordinates discovery, realization, and publication of software artifacts. Its denotational design starts from what a caller can establish. The semantics give those observations mathematical meaning and laws for composing them. Interfaces state the observations each operation must supply. Protocols describe the legal exchanges that carry them, with global choreographies and local session types. Implementation correspondence relates concrete executions to those meanings and exchanges under a stated deployment and failure model.
 
 * {ref "status"}[Status and roadmap] gives the checked design, runnable pieces, and next proofs.
+* {ref "local-hydra-deployment"}[Run Hydra as local services] gives the Linux bundle. {ref "lean-web-deployment"}[Run the web app] gives the standalone gateway and jobset configuration.
 * {ref "design"}[Request semantics] gives the design questions, mathematical models, and laws.
 * {ref "interfaces"}[Interfaces] specifies what interchangeable components must supply.
 * {ref "protocols"}[Protocols and sessions] gives the choreographies, endpoint types, and generated diagrams.
@@ -29,6 +31,7 @@ Hydra coordinates discovery, realization, and publication of software artifacts.
 * {ref "verification"}[Verification] records the tested NixOS executions and how to reproduce them.
 * {ref "deployment"}[Deployment and failover] states the fault assumptions needed by deployments.
 * {ref "design-review"}[Design review] documents current Hydra behavior and why it informs the design.
+* {ref "distribution-study"}[Distributed evaluation and execution backends] compares sharding, profiling, and data movement in concrete backends.
 * {ref "terminology"}[Terminology] links recurring concepts and Hydra vocabulary to their definitions.
 
 {include 0 HydraDocs.Roadmap}
@@ -40,11 +43,13 @@ Hydra coordinates discovery, realization, and publication of software artifacts.
 {include 0 HydraDocs.Verification}
 {include 0 HydraDocs.Deployment}
 {include 0 HydraDocs.Review}
+
+{include 0 HydraDocs.DistributionStudy}
 {include 0 HydraDocs.Terminology}
 
 # Blueprint index
 
-The graph points from each prerequisite to the claim that uses it. Use the View menu to browse all claims, the group overview, or a single group. The summary reports which claims have checked Lean declarations and which remain open.
+The graph points from each prerequisite to the claim that uses it. Use the View menu to browse all claims, the group overview, or a single group. The group overview combines links across claims. Use an individual view to follow exact prerequisite edges. The summary reports which claims have checked Lean declarations and which remain open.
 
 {blueprint_graph (direction := LR) (pack := true)}
 {blueprint_summary}

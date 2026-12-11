@@ -1,0 +1,394 @@
+module
+
+public import Hydra.Store.PublicationEvidence
+import Lean.Data.Json.FromToJson.Basic
+import Lean.Data.Json.Parser
+
+/-!
+An opted-in, colocated Nix store retains a verified closure through ordinary
+garbage collection by registering an indirect GC root. Hydra keeps the exact
+binding and a release tombstone in an operator-owned persistent directory.
+All writers for this directory use the same lock. Recovery covers process
+loss. Filesystem durability after machine or disk loss belongs to deployment.
+The directory's lifetime includes continuous preservation of its bindings
+and tombstones. Restoring an earlier image requires a new authority directory.
+
+Observations recheck the live closure. The guarantee between successful
+observations relies on Nix preserving the identity and references of valid
+rooted paths, and on the operator protecting the directory and keeping the
+same logical store. A replacement of store contents, loss of root state, or a
+change in trust policy needs new evidence.
+-/
+
+namespace Hydra.Store.Retention
+
+open Lean PublicationEvidence
+
+private def validKey (key : String) : Bool :=
+  !key.isEmpty && key.length ≤ 128 && key.toList.all fun c =>
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-".contains c
+
+private def validIdentity (identity : String) : Bool :=
+  identity.length == 64 && identity.toList.all fun c => "0123456789abcdef".contains c
+
+private def freshIdentity : IO String := do
+  let bytes ← IO.getRandomBytes 32
+  return String.ofList (bytes.toList.flatMap fun byte =>
+    let value := byte.toNat
+    [(value / 16).digitChar, (value % 16).digitChar])
+
+/-- An immutable retention operation within one local registry. -/
+public structure Handle where
+  private mk ::
+  /-- Stable operation name chosen by the caller. -/
+  key : String
+  /-- Logical destination of the retained closure. -/
+  destination : String
+  /-- Canonical directory of the authority that owns this operation. -/
+  directory : String
+  /-- An opaque identity assigned when the immutable binding is first prepared. -/
+  private identity : String
+  deriving DecidableEq
+
+/-- A stable reference for persisted completion evidence. Possession of
+these bytes does not confer authority to release the root. -/
+public def Handle.reference (handle : Handle) : ByteArray :=
+  (Json.mkObj [("key", toJson handle.key), ("destination", toJson handle.destination),
+    ("directory", toJson handle.directory), ("identity", toJson handle.identity)]).compress.toUTF8
+
+/-- Decode a historical reference. A registry checks the decoded destination
+and directory again before looking up the key. -/
+public def Handle.decodeReference (reference : ByteArray) : Except String Handle := do
+  let some raw := String.fromUTF8? reference | throw "invalid retention reference encoding"
+  let json ← Json.parse raw
+  let key ← json.getObjValAs? String "key"
+  let destination ← json.getObjValAs? String "destination"
+  let directory ← json.getObjValAs? String "directory"
+  let identity ← json.getObjValAs? String "identity"
+  unless validKey key && !destination.isEmpty && (System.FilePath.mk directory).isAbsolute &&
+      validIdentity identity do
+    throw "invalid retention reference"
+  return ⟨key, destination, directory, identity⟩
+
+/-- A retained handle with a fresh observation of the exact durable closure
+binding while its indirect root is registered. -/
+public structure Retained where
+  private mk ::
+  /-- Stable identity of this retention operation. -/
+  handle : Handle
+  /-- The closure originally recorded for this handle. -/
+  original : Table
+  /-- The current verified observation in this registry's store. -/
+  observation : PublicationEvidence.Receipt
+  /-- The observed closure matches the durable one at every address. -/
+  exactMetadata : sameMetadata original observation.table = true
+
+/-- Looking up any address in the verified observation gives the metadata
+originally recorded for the retention operation. -/
+public theorem Retained.metadata_eq (retained : Retained) (address : String) :
+    retained.original[address]? = retained.observation.table[address]? :=
+  sameMetadata_lookup retained.exactMetadata
+
+/-- The current receipt justifies usability under a coherent view. Keeping
+the root live and preserving store contents through an interval are separate
+deployment premises. -/
+public theorem Retained.usable (retained : Retained) {declared : Artifact → Set String}
+    {resolution : String → Option Artifact} {accepted : Set Artifact}
+    (coherent : Coherent retained.observation.table declared resolution accepted) :
+    AddressedClosure.usable declared resolution accepted
+      {root | root ∈ retained.observation.roots} :=
+  retained.observation.usable coherent
+
+/-- Recovery distinguishes an unpublished preparation and a released handle
+from a verified live root. Verification or storage errors are IO failures. -/
+public inductive Observation where
+  /-- No immutable binding exists for this key. -/
+  | missing
+  /-- The binding exists and the matching root is not registered. -/
+  | pending
+  /-- The release tombstone rules out a later pin under this key. -/
+  | released
+  /-- The exact recorded closure is verified at the current observation. -/
+  | retained (receipt : Retained)
+
+private structure Row where
+  path : String
+  narHash : String
+  narSize : Nat
+  references : Array String
+  deriving FromJson, ToJson, DecidableEq
+
+private def rows (table : Table) : Array Row :=
+  table.toArray.map fun (path, metadata) =>
+    ⟨path, metadata.narHash, metadata.narSize, metadata.references⟩
+
+private structure Binding where
+  key : String
+  destination : String
+  directory : String
+  selector : String
+  storeDir : String
+  identity : String
+  rootPaths : Array String
+  entries : Array Row
+  deriving FromJson, ToJson, DecidableEq
+
+private def Binding.handle (binding : Binding) : Handle :=
+  ⟨binding.key, binding.destination, binding.directory, binding.identity⟩
+
+private def Binding.table (binding : Binding) : Table :=
+  binding.entries.foldl (fun table row =>
+    table.insert row.path ⟨row.narHash, row.narSize, row.references⟩) {}
+
+private def Binding.roots (binding : Binding) : IO (Array Artifact) :=
+  binding.rootPaths.mapM fun path =>
+    match PublicationEvidence.resolve binding.table path with
+    | some root => pure root
+    | none => throw (IO.userError "retention binding has an unknown root")
+
+/-- A capability to prepare or observe retention in a configured local store. -/
+public structure Registry where
+  private mk ::
+  /-- Absolute path of the Nix command. -/
+  nix : System.FilePath
+  /-- The exact colocated store selector and Nix store command. -/
+  client : Nix.Client
+  /-- A persistent, operator-controlled directory visible to Nix. -/
+  directory : System.FilePath
+  /-- Logical destination served by this registry. -/
+  destination : String
+  /-- The namespace used in store path observations. -/
+  storeDir : System.FilePath
+
+/-- Separate capability for ending a retention operation. Provision this only
+to callers responsible for that operation's lifetime. -/
+public structure ReleaseAuthority where
+  private mk ::
+  private registry : Registry
+
+/-- Provision the preparation and release capabilities for one colocated
+local Nix store. The caller protects the directory and provisions stable
+names, commands and selector throughout recovery. The directory belongs
+outside Nix's recursively scanned roots, since Nix itself registers each
+indirect root. -/
+public def openLocal (nix : System.FilePath) (client : Nix.Client)
+    (directory : System.FilePath) (destination : String) (storeDir : System.FilePath) :
+    IO (Registry × ReleaseAuthority) := do
+  unless nix.isAbsolute && client.executable.isAbsolute && directory.isAbsolute &&
+      storeDir.isAbsolute && !destination.isEmpty &&
+      (client.store == "local" || client.store.startsWith "local?") do
+    throw (IO.userError "local retention requires an explicit colocated Nix store and absolute paths")
+  IO.FS.createDirAll directory
+  let directory ← IO.FS.realPath directory
+  unless directory.toString.toList.all (fun c => c != '\n' && c != '\r' && c != '\x00') do
+    throw (IO.userError "the retention directory cannot be represented in Nix root observations")
+  let registry : Registry := ⟨nix, client, directory, destination, storeDir⟩
+  return (registry, ⟨registry⟩)
+
+private def Registry.withLock (registry : Registry) (act : IO α) : IO α :=
+  IO.FS.withFile (registry.directory / ".lock") .append fun handle => do
+    handle.lock
+    try act
+    finally handle.unlock
+
+private def requireKey (key : String) : IO Unit := do
+  unless validKey key do throw (IO.userError "invalid retention key")
+
+private def Registry.checkHandle (registry : Registry) (handle : Handle) : IO Unit := do
+  requireKey handle.key
+  unless handle.destination == registry.destination && handle.directory == registry.directory.toString do
+    throw (IO.userError "retention reference belongs to a different registry")
+
+private def Registry.bindingPath (registry : Registry) (key : String) : System.FilePath :=
+  registry.directory / (key ++ ".json")
+
+private def Registry.tombstone (registry : Registry) (key : String) : System.FilePath :=
+  registry.directory / (key ++ ".released")
+
+private def Registry.link (registry : Registry) (key : String) (index : Nat) : System.FilePath :=
+  registry.directory / (s!"{key}.root-{index}")
+
+private def absentOr (act : IO α) : IO (Option α) := do
+  try return some (← act)
+  catch error =>
+    match error with
+    | .noFileOrDirectory .. => return none
+    | _ => throw error
+
+private def createReservation (path : System.FilePath) : IO Bool := do
+  try
+    IO.FS.createDir path
+    return true
+  catch error =>
+    match error with
+    | .alreadyExists .. => return false
+    | _ => throw error
+
+/-- Nix can replace another GC root symlink at this name. It refuses an
+existing directory. Reserve the name even when a child of a crashed caller
+may still be installing an indirect root. -/
+private partial def retireLink (path : System.FilePath) : IO Unit := do
+  if let some metadata ← absentOr path.symlinkMetadata then
+    match metadata.type with
+    | .dir => return ()
+    | .symlink => IO.FS.removeFile path
+    | _ => throw (IO.userError "unexpected file at the managed GC root")
+  unless ← createReservation path do retireLink path
+
+private def readBinding (registry : Registry) (key : String) : IO (Option Binding) := do
+  let some raw ← absentOr (IO.FS.readFile (registry.bindingPath key)) | return none
+  let binding : Binding ← IO.ofExcept ((Json.parse raw).bind fromJson?)
+  unless binding.key == key && binding.destination == registry.destination &&
+      binding.selector == registry.client.store && binding.directory == registry.directory.toString &&
+      binding.storeDir == registry.storeDir.toString && validIdentity binding.identity &&
+      rows binding.table == binding.entries do
+    throw (IO.userError "retention binding conflicts with the configured registry")
+  return some binding
+
+private def readForHandle (registry : Registry) (handle : Handle) : IO (Option Binding) := do
+  return (← readBinding registry handle.key).filter fun binding => binding.handle == handle
+
+private def writeRecord (path : System.FilePath) (contents : String) : IO Unit := do
+  let staging := System.FilePath.mk (path.toString ++ ".new")
+  IO.FS.writeFile staging contents
+  IO.FS.rename staging path
+
+private def released (registry : Registry) (key : String) : IO Bool := do
+  return (← absentOr (registry.tombstone key).symlinkMetadata).isSome
+
+private def invokeStore (registry : Registry) (args : Array String) : IO String := do
+  let result ← IO.Process.output {
+    cmd := registry.client.executable.toString
+    args := #["--store", registry.client.store] ++ args
+  }
+  unless result.exitCode == 0 do
+    throw (IO.userError s!"Nix indirect GC root operation failed: {result.stderr}")
+  return result.stdout
+
+private def registered (registry : Registry) (link : System.FilePath) (root : Artifact) : IO Bool := do
+  let some metadata ← absentOr link.symlinkMetadata | return false
+  let .symlink := metadata.type | throw (IO.userError "unexpected file at the managed GC root")
+  let report ← invokeStore registry #["--query", "--roots", "--", root.path]
+  return (report.splitOn "\n").contains s!"{link} -> {root.path}"
+
+private def capture (registry : Registry) (binding : Binding) (observation : String) :
+    IO PublicationEvidence.Receipt :=
+  do
+    let scope : Scope := ⟨registry.destination, observation, registry.storeDir⟩
+    PublicationEvidence.capture registry.nix registry.client scope (← binding.roots) (some binding.table)
+
+private def receipt (handle : Handle) (binding : Binding) (observed : PublicationEvidence.Receipt) :
+    IO Retained :=
+  if checked : sameMetadata binding.table observed.table = true then
+    pure ⟨handle, binding.table, observed, checked⟩
+  else throw (IO.userError "verified closure conflicts with the retention binding")
+
+private def rootsRegistered (registry : Registry) (binding : Binding) : IO Bool := do
+  let roots ← binding.roots
+  unless !roots.isEmpty do throw (IO.userError "retention binding has no roots")
+  for (root, index) in roots.zipIdx do
+    unless ← registered registry (registry.link binding.key index) root do return false
+  return true
+
+private def finish (registry : Registry) (handle : Handle) (binding : Binding)
+    (before : PublicationEvidence.Receipt) : IO Retained := do
+  let roots ← binding.roots
+  let mut installed := false
+  for (root, index) in roots.zipIdx do
+    let link := registry.link handle.key index
+    unless ← registered registry link root do
+      let _ ← invokeStore registry #["--option", "substitute", "false", "--option", "max-jobs", "0",
+        "--option", "builders", "", "--realise", "--add-root", link.toString, "--indirect", "--", root.path]
+      installed := true
+  let observed ← if installed then capture registry binding before.scope.observation else pure before
+  unless ← rootsRegistered registry binding do
+    throw (IO.userError "Nix did not report every required indirect GC root")
+  receipt handle binding observed
+
+private def prepareBinding (registry : Registry) (key : String)
+    (evidence : PublicationEvidence.Receipt) (keep : Binding → PublicationEvidence.Receipt → IO α) :
+    IO α := do
+  requireKey key
+  unless evidence.scope.destination == registry.destination &&
+      evidence.scope.storeDir == registry.storeDir && evidence.selector == registry.client.store do
+    throw (IO.userError "publication evidence is for a different retention destination")
+  let binding : Binding := ⟨key, registry.destination, registry.directory.toString,
+    registry.client.store, registry.storeDir.toString, "", evidence.roots.map Artifact.path, rows evidence.table⟩
+  registry.withLock do
+    let existing ← readBinding registry key
+    unless existing.all (fun previous => previous == { binding with identity := previous.identity }) do
+      throw (IO.userError "retention key conflicts with a different closure")
+    if ← released registry key then throw (IO.userError "retention key has been released")
+    let before ← capture registry binding evidence.scope.observation
+    let durable ← match existing with
+      | some previous => pure previous
+      | none => do
+        let pending := { binding with identity := ← freshIdentity }
+        writeRecord (registry.bindingPath key) (toJson pending).compress
+        pure pending
+    keep durable before
+
+/-- Record the exact immutable binding for a verified closure without
+installing roots. A separate authority may register this reference before
+allowing any physical pin. -/
+public def Registry.reserve (registry : Registry) (key : String)
+    (evidence : PublicationEvidence.Receipt) : IO Handle :=
+  prepareBinding registry key evidence fun binding _ => pure binding.handle
+
+/-- Verify the original exact closure before preparing a binding. Then install
+its indirect roots and verify it again. After uncertain IO, retry with the
+same key and closure. A conflicting binding or tombstone refuses the pin. -/
+public def Registry.ensure (registry : Registry) (key : String) (evidence : PublicationEvidence.Receipt) :
+    IO Retained :=
+  prepareBinding registry key evidence fun binding before =>
+    finish registry binding.handle binding before
+
+/-- Recover a previously prepared reference, including a released one.
+Absence means only that no binding is recorded under the key. -/
+public def Registry.lookupReference (registry : Registry) (key : String) : IO (Option ByteArray) := do
+  requireKey key
+  registry.withLock do
+    return (← readBinding registry key).map fun binding => binding.handle.reference
+
+/-- Observe an existing root and verify its exact closure. Never creates a
+root or infers a live guarantee from a historical binding alone. -/
+public def Registry.observe (registry : Registry) (handle : Handle) (observation : String) :
+    IO Observation := do
+  registry.checkHandle handle
+  registry.withLock do
+    let some binding ← readForHandle registry handle | return .missing
+    if ← released registry handle.key then return .released
+    unless ← rootsRegistered registry binding do return .pending
+    return .retained (← receipt handle binding (← capture registry binding observation))
+
+/-- Verify a durable reference at a fresh observation. -/
+public def Registry.observeReference (registry : Registry) (reference : ByteArray)
+    (observation : String) : IO Observation := do
+  registry.observe (← IO.ofExcept (Handle.decodeReference reference)) observation
+
+/-- Continue an interrupted preparation from its immutable binding. Only
+authorized preparers use this path, since it can install missing roots. -/
+public def Registry.resumeReference (registry : Registry) (reference : ByteArray)
+    (observation : String) : IO Observation := do
+  let handle ← IO.ofExcept (Handle.decodeReference reference)
+  registry.checkHandle handle
+  registry.withLock do
+    let some binding ← readForHandle registry handle | return .missing
+    if ← released registry handle.key then return .released
+    let before ← capture registry binding observation
+    return .retained (← finish registry handle binding before)
+
+/-- End a known operation and reserve its former root names. The tombstone
+prevents API retries from recreating roots. The directory at each retired
+name prevents an in-flight Nix subprocess from installing a late symlink.
+Return false only when the reference has no durable binding. -/
+public def ReleaseAuthority.release (authority : ReleaseAuthority) (handle : Handle) : IO Bool := do
+  let registry := authority.registry
+  registry.checkHandle handle
+  registry.withLock do
+    let some binding ← readForHandle registry handle | return false
+    unless ← released registry handle.key do writeRecord (registry.tombstone handle.key) ""
+    for index in [:binding.rootPaths.size] do retireLink (registry.link handle.key index)
+    return true
+
+end Hydra.Store.Retention

@@ -23,6 +23,18 @@ public def admissibleResults (allowed : Demand Fact (Interpretation Derivation N
     interpretation.resolveChain asDerivation root chain = some terminal ∧
       ∀ name : names, interpretation.output terminal name = some (answer name)}
 
+/-- Membership in the admissible results is witnessed by one allowed
+interpretation resolving the whole chain and supplying every requested name. -/
+public theorem mem_admissibleResults_iff
+    (allowed : Demand Fact (Interpretation Derivation Name Artifact))
+    (asDerivation : Artifact → Option Derivation) (root : Derivation) (chain : List Name)
+    (facts : Set Fact) {names : Set Name} (answer : names → Artifact) :
+    answer ∈ admissibleResults allowed asDerivation root chain names facts ↔
+      ∃ interpretation ∈ allowed facts, ∃ terminal,
+        interpretation.resolveChain asDerivation root chain = some terminal ∧
+          ∀ name : names, interpretation.output terminal name = some (answer name) :=
+  Iff.rfl
+
 /-- An answer to a smaller selection is the restriction of a
 larger answer exactly when some admitted interpretation supplies the smaller
 answer and has defined outputs for all the larger selection's names. -/

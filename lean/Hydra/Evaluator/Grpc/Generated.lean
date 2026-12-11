@@ -109,6 +109,71 @@ def Terminal.decode (b : ByteArray) : Except String Terminal := do
     outcome := (Proto.Wire.fieldBytes? fields 2).getD ByteArray.empty
   }
 
+structure ReportChunkRequest where
+  invocation : String := ""
+  attempt : String := ""
+  ordinal : String := ""
+  offset : String := ""
+  limit : UInt32 := 0
+  deriving Inhabited
+
+def ReportChunkRequest.encode (m : ReportChunkRequest) : ByteArray :=
+  Id.run do
+    let mut acc := ByteArray.empty
+    if !m.invocation.isEmpty then acc := Proto.Wire.encodeString acc 1 m.invocation
+    if !m.attempt.isEmpty then acc := Proto.Wire.encodeString acc 2 m.attempt
+    if !m.ordinal.isEmpty then acc := Proto.Wire.encodeString acc 3 m.ordinal
+    if !m.offset.isEmpty then acc := Proto.Wire.encodeString acc 4 m.offset
+    if m.limit != 0 then acc := Proto.Wire.encodeUInt32 acc 5 m.limit
+    return acc
+
+def ReportChunkRequest.decode (b : ByteArray) : Except String ReportChunkRequest := do
+  let fields ← Proto.Wire.decodeFields (Bytes.Slice.ofByteArray b)
+  return {
+    invocation := (Proto.Wire.fieldString? fields 1).getD ""
+    attempt := (Proto.Wire.fieldString? fields 2).getD ""
+    ordinal := (Proto.Wire.fieldString? fields 3).getD ""
+    offset := (Proto.Wire.fieldString? fields 4).getD ""
+    limit := (Proto.Wire.fieldUInt32? fields 5).getD 0
+  }
+
+structure ReportChunkReply where
+  invocation : String := ""
+  attempt : String := ""
+  ordinal : String := ""
+  offset : String := ""
+  report_size : String := ""
+  source : ByteArray := ByteArray.empty
+  payload : ByteArray := ByteArray.empty
+  terminal : ByteArray := ByteArray.empty
+  deriving Inhabited
+
+def ReportChunkReply.encode (m : ReportChunkReply) : ByteArray :=
+  Id.run do
+    let mut acc := ByteArray.empty
+    if !m.invocation.isEmpty then acc := Proto.Wire.encodeString acc 1 m.invocation
+    if !m.attempt.isEmpty then acc := Proto.Wire.encodeString acc 2 m.attempt
+    if !m.ordinal.isEmpty then acc := Proto.Wire.encodeString acc 3 m.ordinal
+    if !m.offset.isEmpty then acc := Proto.Wire.encodeString acc 4 m.offset
+    if !m.report_size.isEmpty then acc := Proto.Wire.encodeString acc 5 m.report_size
+    if !m.source.isEmpty then acc := Proto.Wire.encodeBytes acc 6 m.source
+    if !m.payload.isEmpty then acc := Proto.Wire.encodeBytes acc 7 m.payload
+    if !m.terminal.isEmpty then acc := Proto.Wire.encodeBytes acc 8 m.terminal
+    return acc
+
+def ReportChunkReply.decode (b : ByteArray) : Except String ReportChunkReply := do
+  let fields ← Proto.Wire.decodeFields (Bytes.Slice.ofByteArray b)
+  return {
+    invocation := (Proto.Wire.fieldString? fields 1).getD ""
+    attempt := (Proto.Wire.fieldString? fields 2).getD ""
+    ordinal := (Proto.Wire.fieldString? fields 3).getD ""
+    offset := (Proto.Wire.fieldString? fields 4).getD ""
+    report_size := (Proto.Wire.fieldString? fields 5).getD ""
+    source := (Proto.Wire.fieldBytes? fields 6).getD ByteArray.empty
+    payload := (Proto.Wire.fieldBytes? fields 7).getD ByteArray.empty
+    terminal := (Proto.Wire.fieldBytes? fields 8).getD ByteArray.empty
+  }
+
 /-- Service `ReportPages` client stub (typed). -/
 structure ReportPagesStub where
   channel : Grpc.Channel
@@ -120,6 +185,12 @@ def ReadPage (self : ReportPagesStub) (req : PageRequest) : IO (Except String Pa
   let res ← Grpc.Channel.unary self.channel "hydra.evaluator.v1.ReportPages" "ReadPage" (PageRequest.encode req)
   if res.status.code != .ok then return .error res.status.message
   return PageReply.decode res.message
+
+/-- Unary `ReadReportChunk`: `ReportChunkRequest` → `ReportChunkReply`. -/
+def ReadReportChunk (self : ReportPagesStub) (req : ReportChunkRequest) : IO (Except String ReportChunkReply) := do
+  let res ← Grpc.Channel.unary self.channel "hydra.evaluator.v1.ReportPages" "ReadReportChunk" (ReportChunkRequest.encode req)
+  if res.status.code != .ok then return .error res.status.message
+  return ReportChunkReply.decode res.message
 
 end ReportPagesStub
 
@@ -138,5 +209,21 @@ def registerReportPagesReadPageWithContext (s : Grpc.Server)
     (h : Grpc.ServerCallContext → PageRequest → IO (PageReply × Grpc.Status)) : Grpc.Server :=
   Grpc.Server.registerTypedWithContext s "hydra.evaluator.v1.ReportPages" "ReadPage"
     PageRequest.decode PageReply.encode h
+
+/-- Register a typed unary handler for `ReportPages/ReadReportChunk`. -/
+def registerReportPagesReadReportChunk (s : Grpc.Server)
+    (h : ReportChunkRequest → IO (ReportChunkReply × Grpc.Status)) : Grpc.Server :=
+  Grpc.Server.register s "hydra.evaluator.v1.ReportPages" "ReadReportChunk" fun reqBytes => do
+    match ReportChunkRequest.decode reqBytes with
+    | .error e => return (ByteArray.empty, Grpc.Status.invalidArgument e)
+    | .ok req =>
+      let (resp, st) ← h req
+      return (ReportChunkReply.encode resp, st)
+
+/-- Register a typed unary handler with `ServerCallContext` for `ReportPages/ReadReportChunk`. -/
+def registerReportPagesReadReportChunkWithContext (s : Grpc.Server)
+    (h : Grpc.ServerCallContext → ReportChunkRequest → IO (ReportChunkReply × Grpc.Status)) : Grpc.Server :=
+  Grpc.Server.registerTypedWithContext s "hydra.evaluator.v1.ReportPages" "ReadReportChunk"
+    ReportChunkRequest.decode ReportChunkReply.encode h
 
 end hydra_evaluator_v1

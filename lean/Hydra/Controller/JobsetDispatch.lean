@@ -42,6 +42,8 @@ public inductive Error where
   | requirementFailed (cause : IO.Error)
   /-- No configured worker supports the observed system. -/
   | noEligibleWorker (system : String)
+  /-- The planner selected no offered placement. -/
+  | deferred (system : String)
   /-- The placement snapshot could not be checked. -/
   | placementFailed (cause : IO.Error)
   /-- Cooperative cancellation was observed before dispatch. -/
@@ -49,18 +51,38 @@ public inductive Error where
   /-- The selected worker call failed. Remote side effects may still have occurred. -/
   | workerFailed (worker : String) (cause : IO.Error)
 
+/-- A realization observation that did not return a successful bundle. -/
+public inductive Failure where
+  /-- The configured dispatcher rejected the work or observed a terminal failure. -/
+  | failed (message : String)
+  /-- No terminal outcome was established. Any assigned work remains unsettled. -/
+  | unconfirmed (message : String)
+
+/-- The diagnostic associated with an unsuccessful observation. -/
+public def Failure.message : Failure → String
+  | .failed message | .unconfirmed message => message
+
+/-- Choose from the exact offered placements in one observation. The pool
+validates this advice and checks capacity again before issuing a call. -/
+public abbrev Planner := Snapshot → IO (Except String Snapshot.Plan)
+
+private structure State where
+  running : Array Nat
+  nextObservation : Nat := 0
+
 /-- Shared accounting for the live calls issued through this handle. An
 independent controller needs a shared capacity authority for a global quota. -/
 public structure Pool where
   private mk ::
   private workers : Array Worker
-  private running : Std.Mutex (Array Nat)
+  private planner : Planner
+  private state : Std.Mutex State
   private changed : Std.Condvar
 
 /-- Validate the worker configuration and start recording calls. Workers must
 have distinct names and selectors, positive limits, and supported systems.
 Configuration must avoid aliases that address the same physical worker. -/
-public def Pool.open (workers : Array Worker) : IO Pool := do
+public def Pool.openWith (workers : Array Worker) (planner : Planner) : IO Pool := do
   if workers.isEmpty then throw (IO.userError "configure at least one realization worker")
   let mut names : Std.HashSet String := {}
   let mut stores : Std.HashSet String := {}
@@ -72,59 +94,77 @@ public def Pool.open (workers : Array Worker) : IO Pool := do
       throw (IO.userError s!"duplicate realization worker name or store for {repr worker.name}")
     names := names.insert worker.name
     stores := stores.insert worker.store
-  return ⟨workers, ← Std.Mutex.new (Array.replicate workers.size 0), ← Std.Condvar.new⟩
+  return ⟨workers, planner, ← Std.Mutex.new ⟨Array.replicate workers.size 0, 0⟩, ← Std.Condvar.new⟩
+
+/-- Use the local finite reference planner with the same admission checks. -/
+public def Pool.open (workers : Array Worker) : IO Pool :=
+  Pool.openWith workers (pure ∘ Snapshot.plan)
 
 private def Pool.resources (pool : Pool) (running : Array Nat) : Array Snapshot.Resource :=
   pool.workers.mapIdx fun index worker => ⟨worker.name, worker.slots, running[index]?.getD 0⟩
 
 /-- Observe the request counts and limits currently recorded by this pool. -/
 public def Pool.load (pool : Pool) : BaseIO (Array Snapshot.Resource) :=
-  pool.running.atomically do return pool.resources (← get)
+  pool.state.atomically do return pool.resources (← get).running
 
-private def Pool.choose (pool : Pool) (system : String) (running : Array Nat) :
-    IO (Option (Nat × Worker)) := do
+private def Pool.snapshot (pool : Pool) (system request : String) (state : State) : Snapshot :=
   let alternatives := (pool.workers.mapIdx fun index worker =>
     if worker.systems.contains system then
       some (⟨worker.name, worker.name,
         pool.workers.mapIdx (fun dimension _ => if dimension = index then 1 else 0)⟩ :
         Snapshot.Alternative)
     else none).filterMap id
-  let snapshot : Snapshot :=
-    ⟨"jobset-dispatch", pool.resources running, #[⟨"selected-output", .realization, alternatives⟩]⟩
-  let plan ← IO.ofExcept ((Snapshot.plan snapshot).mapError IO.userError)
-  let some choice := plan.selected[0]? | return none
-  let some index := pool.workers.findIdx? (·.name == choice.alternative.machine)
-    | throw (IO.userError "placement selected an unknown realization worker")
-  let some worker := pool.workers[index]?
-    | throw (IO.userError "placement selected an invalid realization worker")
-  return some (index, worker)
+  ⟨s!"jobset-dispatch/{state.nextObservation}", pool.resources state.running,
+    #[⟨request, .realization, alternatives⟩]⟩
 
-private def Pool.acquire (pool : Pool) (system : String) : IO (Option (Nat × Worker)) :=
-  pool.running.atomicallyOnce pool.changed (do
+private def Pool.waitCapacity (pool : Pool) (system : String) : IO (Option State) :=
+  pool.state.atomicallyOnce pool.changed (do
     if ← IO.checkCanceled then return true
-    return (← pool.choose system (← get)).isSome) (do
+    let state ← get
+    return pool.workers.zipIdx.any fun (worker, index) =>
+      worker.systems.contains system && state.running[index]?.any (· < worker.slots)) (do
     if ← IO.checkCanceled then return none
-    let some (index, worker) ← pool.choose system (← get)
-      | throw (IO.userError "compatible realization capacity was lost during placement")
-    modify (·.modify index (· + 1))
-    return some (index, worker))
+    let state ← get
+    set { state with nextObservation := state.nextObservation + 1 }
+    return some state)
+
+private def Pool.charge (pool : Pool) (index limit : Nat) : BaseIO Bool := pool.state.atomically do
+  if ← IO.checkCanceled then return false
+  let state ← get
+  unless state.running[index]?.any (· < limit) do return false
+  set { state with running := state.running.modify index (· + 1) }
+  return true
+
+private def Pool.acquire (pool : Pool) (system request : String) : IO (Except Error (Nat × Worker)) := do
+  repeat
+    let some observed ← pool.waitCapacity system | return .error .cancelled
+    let snapshot := pool.snapshot system request observed
+    let plan ← IO.ofExcept (← pool.planner snapshot)
+    IO.ofExcept (snapshot.validate plan)
+    let some choice := plan.selected[0]? | return .error (.deferred system)
+    let some index := pool.workers.findIdx? (·.name == choice.alternative.machine)
+      | throw (IO.userError "placement selected an unknown realization worker")
+    let some worker := pool.workers[index]?
+      | throw (IO.userError "placement selected an invalid realization worker")
+    if ← pool.charge index worker.slots then return .ok (index, worker)
 
 private def Pool.release (pool : Pool) (index : Nat) : BaseIO Unit := do
-  pool.running.atomically (modify (·.modify index Nat.pred))
+  pool.state.atomically (modify fun state => { state with running := state.running.modify index Nat.pred })
   pool.changed.notifyAll
 
-/-- Wait for a compatible slot and run exactly one call. Release local
-accounting when the call returns, including on failure. Cancellation is checked
-before taking a slot and whenever a waiting caller wakes. This count concerns
-calls from this pool, while a remote operation may outlive a failed call. -/
-public def Pool.run (pool : Pool) (system : String) (work : Worker → IO Value) :
+/-- Observe compatible capacity and obtain advice before charging a slot.
+A competing charge can require a new observation. The planner can defer.
+Release local accounting when the call returns, including on failure. This
+counts calls from this pool, while remote work may outlive a failed call. -/
+public def Pool.run (pool : Pool) (system : String) (work : Worker → IO Value)
+    (request : String := "selected-output") :
     BaseIO (Except Error (Observed Value)) := do
   unless pool.workers.any (·.systems.contains system) do
     return .error (.noEligibleWorker system)
-  match ← (pool.acquire system).toBaseIO with
+  match ← (pool.acquire system request).toBaseIO with
   | .error cause => return .error (.placementFailed cause)
-  | .ok none => return .error .cancelled
-  | .ok (some (index, worker)) =>
+  | .ok (.error cause) => return .error cause
+  | .ok (.ok (index, worker)) =>
     let result ← try (work worker).toBaseIO finally pool.release index
     return match result with
     | .error cause => .error (.workerFailed worker.name cause)
@@ -139,22 +179,23 @@ public def Pool.realize (pool : Pool) (nix : System.FilePath) (origin : Nix.Clie
   match ← (Agent.requiredSystem nix origin storeDir job output).toBaseIO with
   | .error cause => return .error (.requirementFailed cause)
   | .ok system =>
-    pool.run system fun worker =>
+    pool.run system (request := s!"{job.drvPath}^{output}") fun worker =>
       Agent.realizeFrom nix origin { origin with store := worker.store } storeDir job output
 
-private def Error.toIO : Error → IO.Error
-  | .requirementFailed cause | .placementFailed cause => cause
-  | .noEligibleWorker system => IO.userError s!"no configured realization worker supports {system}"
-  | .cancelled => IO.userError "realization dispatch was cancelled"
-  | .workerFailed worker cause => IO.userError s!"realization worker {worker}: {cause}"
+private def Error.failure : Error → Failure
+  | .requirementFailed cause | .placementFailed cause => .unconfirmed cause.toString
+  | .noEligibleWorker system => .failed s!"no configured realization worker supports {system}"
+  | .deferred system => .unconfirmed s!"the placement service deferred realization for {system}"
+  | .cancelled => .unconfirmed "realization dispatch was cancelled"
+  | .workerFailed worker cause => .unconfirmed s!"realization worker {worker}: {cause}"
 
-/-- The realization callback for an already admitted jobset selection. -/
+/-- The realization callback for an already admitted jobset selection. A Nix
+client error does not identify a terminal worker outcome. -/
 public def Pool.dispatch {Id Key Provenance : Type*} (pool : Pool)
     (nix : System.FilePath) (origin : Nix.Client)
     (storeDir : System.FilePath) (admission : Scheduler.Admission Id Key Provenance) :
-    IO Realization.Bundle := do
-  match ← pool.realize nix origin storeDir admission.job admission.selection.output with
-  | .ok realized => return realized.value
-  | .error error => throw error.toIO
+    IO (Except Failure Realization.Bundle) := do
+  let observation ← pool.realize nix origin storeDir admission.job admission.selection.output
+  return (observation.map (·.value)).mapError Error.failure
 
 end Hydra.Controller.JobsetDispatch

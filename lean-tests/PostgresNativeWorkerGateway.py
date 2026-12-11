@@ -1,0 +1,633 @@
+"""Exercise native gateways and a managed worker against fixed and promoted PostgreSQL."""
+
+from contextlib import ExitStack
+import json
+import os
+from pathlib import Path
+import shlex
+import socket
+import subprocess
+import sys
+import time
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+
+PROJECT = "fixed-writer"
+JOBSET = "managed"
+POOL = "fixed-writer-realization"
+SERVICE = "hydra_gateway_fixture"
+TRIGGER = {"force": False, "triggerId": "committed-before-reply"}
+ROUTE = f"/api/v1/jobsets/{PROJECT}/{JOBSET}"
+LAUNCH_SCHEMA = "hydra_reserved_launch_completion"
+EVALUATION_SCHEMA = "hydra_reserved_evaluation"
+SCOPE = "gateway-and-worker"
+
+
+def until(probe, description, seconds=60):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        try:
+            if answer := probe():
+                return answer
+        except (OSError, subprocess.CalledProcessError):
+            pass
+        time.sleep(0.15)
+    raise RuntimeError(f"timed out waiting for {description}")
+
+
+def stop(process):
+    if process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=3)
+
+
+def free_ports(count):
+    with ExitStack() as sockets:
+        reserved = [sockets.enter_context(socket.socket()) for _ in range(count)]
+        for address in reserved:
+            address.bind(("127.0.0.1", 0))
+        return [address.getsockname()[1] for address in reserved]
+
+
+def checked(arguments, *, env=None):
+    return subprocess.run(arguments, check=True, capture_output=True, env=env, text=True, timeout=15).stdout.strip()
+
+
+def json_file(path, value):
+    path.write_text(json.dumps(value))
+    return path
+
+
+def log_entries(path):
+    return path.read_text().splitlines() if path.exists() else []
+
+
+def http(port, trigger=False):
+    data = json.dumps(TRIGGER).encode() if trigger else None
+    suffix = "/trigger" if trigger else ""
+    request = Request(f"http://127.0.0.1:{port}{ROUTE}{suffix}", data=data,
+                      headers={"Content-Type": "application/json"})
+    with urlopen(request, timeout=4) as reply:
+        return json.load(reply)
+
+
+def drop_trigger_reply(connection):
+    payload = json.dumps(TRIGGER).encode()
+    headers = (f"POST {ROUTE}/trigger HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+               f"Content-Type: application/json\r\nContent-Length: {len(payload)}\r\n"
+               "Connection: close\r\n\r\n").encode()
+    connection.sendall(headers + payload)
+
+
+def instrument(work, bash, executable, role, log):
+    wrapper = work / f"trace-{role}"
+    gate = ""
+    if role == "nix":
+        gate = (
+            'for argument in "$@"; do\n'
+            '  if test "$argument" = build; then\n'
+            f"    printf '%s\\n' \"$BASHPID\" >> {shlex.quote(str(log))}\n"
+            '    break\n'
+            '  fi\n'
+            'done\n'
+        )
+    else:
+        gate = f"printf '%s\\n' launched >> {shlex.quote(str(log))}\n"
+    wrapper.write_text(f"#!{bash}\n{gate}exec {shlex.quote(executable)} \"$@\"\n")
+    wrapper.chmod(0o700)
+    return str(wrapper)
+
+
+def build_gate(systemctl, unit):
+    scope = checked([systemctl, "show", "--property=ControlGroup", "--value", unit])
+    if not scope:
+        return None
+    for pid in (Path("/sys/fs/cgroup") / scope.lstrip("/") / "cgroup.procs").read_text().split():
+        marker = Path(f"/proc/{pid}/root/build/release")
+        if marker.is_fifo():
+            return pid, marker
+    return None
+
+
+def release_builder(marker):
+    fd = os.open(marker, os.O_WRONLY | os.O_NONBLOCK)
+    try:
+        os.write(fd, b"release\n")
+    finally:
+        os.close(fd)
+    return True
+
+
+class DetachedReadGate:
+    """Observe a real executor restart while the route remains pending."""
+
+    def __init__(self, work, bash, systemd_run, sqlite):
+        self.fifo = work / "executor-release"
+        self.pid_log = work / "executor-pid.log"
+        self.unit_log = work / "executor-unit.log"
+        self.read_log = work / "executor-route-reads.log"
+        self.manager = work / "gate-systemd-run"
+        self.sqlite = work / "trace-route-read"
+        start = work / "gate-detached-executor"
+        os.mkfifo(self.fifo, 0o600)
+        start.write_text(
+            f"#!{bash}\nset -eu\n"
+            f"exec 3<> {shlex.quote(str(self.fifo))}\n"
+            f"printf '%s\\n' \"$$\" >> {shlex.quote(str(self.pid_log))}\n"
+            "IFS= read -r -t 60 release <&3\n"
+            'test "$release" = release\n'
+            "exec 3>&-\n"
+            "export HYDRA_FIXTURE_DETACHED_EXECUTOR=1\n"
+            'exec "$@"\n'
+        )
+        self.manager.write_text(
+            f"#!{bash}\nset -eu\n"
+            "options=()\n"
+            "unit=\n"
+            'while (( $# )) && [[ "$1" != -- ]]; do\n'
+            '  if [[ "$1" == --unit=hydra-executor-* ]]; then unit=${1#--unit=}; fi\n'
+            '  options+=("$1")\n'
+            "  shift\n"
+            "done\n"
+            'if [[ -n "$unit" ]]; then\n'
+            "  shift\n"
+            f"  printf '%s\\n' \"$unit\" >> {shlex.quote(str(self.unit_log))}\n"
+            f'  exec {shlex.quote(systemd_run)} "${{options[@]}}" -- {shlex.quote(str(start))} "$@"\n'
+            "fi\n"
+            f'exec {shlex.quote(systemd_run)} "${{options[@]}}" "$@"\n'
+        )
+        self.sqlite.write_text(
+            f"#!{bash}\nset -eu\n"
+            'if [[ "${HYDRA_FIXTURE_DETACHED_EXECUTOR:-}" != 1 ]]; then\n'
+            f'  exec {shlex.quote(sqlite)} "$@"\n'
+            "fi\n"
+            f'result=$({shlex.quote(sqlite)} "$@")\n'
+            f"printf '%s\\n' \"$result\" >> {shlex.quote(str(self.read_log))}\n"
+            "printf '%s\\n' \"$result\"\n"
+        )
+        for executable in (start, self.manager, self.sqlite):
+            executable.chmod(0o700)
+
+    def observe_process(self):
+        until(lambda: log_entries(self.pid_log), "the real detached executor to enter its FIFO")
+        pid, = log_entries(self.pid_log)
+        unit, = log_entries(self.unit_log)
+        assert not log_entries(self.read_log), "the detached executor read a route before the gate opened"
+        return int(pid), unit
+
+    def await_restart(self, systemctl, original_pid, unit):
+        started = time.monotonic()
+        until(lambda: release_builder(self.fifo), "the detached executor to accept release")
+        until(lambda: log_entries(self.read_log), "the first detached executor to observe the unpublished route")
+        until(lambda: len(log_entries(self.pid_log)) == 2, "systemd to restart the detached executor", seconds=85)
+        waited = time.monotonic() - started
+        assert waited >= 59, f"detached executor restarted before its actual observation budget: {waited:.2f}s"
+        first, replacement = map(int, log_entries(self.pid_log))
+        assert first == original_pid and replacement != first
+        assert log_entries(self.unit_log) == [unit], "another supervisor submission produced the restart"
+        assert checked([systemctl, "show", "--property=NRestarts", "--value", unit]) == "1"
+        assert checked([systemctl, "show", "--property=MainPID", "--value", unit]) == str(replacement)
+        first_reads = len(log_entries(self.read_log))
+        until(lambda: release_builder(self.fifo), "the restarted detached executor to accept release")
+        until(lambda: len(log_entries(self.read_log)) > first_reads, "the restarted executor to observe the pending route")
+        reads = log_entries(self.read_log)
+        assert all(read.startswith("pending:") for read in reads), reads
+        print(f"systemd restarted the same detached executor unit after {waited:.2f}s", flush=True)
+        return replacement
+
+    def assert_continued(self, systemctl, original_pid, replacement_pid, unit):
+        assert log_entries(self.pid_log) == [str(original_pid), str(replacement_pid)]
+        assert log_entries(self.unit_log) == [unit]
+        assert checked([systemctl, "show", "--property=NRestarts", "--value", unit]) == "1"
+        assert checked([systemctl, "show", "--property=MainPID", "--value", unit]) == str(replacement_pid)
+        reads = log_entries(self.read_log)
+        assert reads and reads[0].startswith("pending:"), reads
+        active = [json.loads(bytes.fromhex(read.split(":")[1])) for read in reads if read.startswith("active:")]
+        assert active and all(route == {"writer": "replica", "epoch": 1} for route in active), reads
+
+
+def sql_command(psql, service, sql):
+    return [psql, "--no-psqlrc", "--no-password", "--quiet", "--tuples-only", "--no-align",
+            "--set=ON_ERROR_STOP=1", "--dbname", f"service={service}", "--command", sql]
+
+
+class RoutedPostgres:
+    """The real promotion CLI controls an independently retained route to two guests."""
+
+    def __init__(self, work, psql, sqlite, service_file, promotion, external=False):
+        self.work = work
+        self.psql = psql
+        self.sqlite = sqlite
+        self.promotion = promotion
+        self.external = external
+        self.service = f"{SERVICE}_primary"
+        self.env = {"PGSERVICEFILE": service_file, "PGCONNECT_TIMEOUT": "5"}
+        self.database = work / "routes.sqlite"
+        self.config = {"database": str(self.database), "sqlite": sqlite, "scope": SCOPE, "writers": [
+            {"writer": writer, "service": f"{SERVICE}_{writer}", "serviceFile": service_file}
+            for writer in ("primary", "replica")
+        ]}
+        system_id = int(self.admin("primary", "SELECT system_identifier FROM pg_control_system()"))
+        start = self.admin("primary", "SELECT pg_current_wal_flush_lsn()")
+        high, low = start.split("/")
+        self.request = {
+            "scope": SCOPE, "operation": "native-gateway-handoff",
+            "expected": {"writer": "primary", "epoch": 0}, "candidate": {"writer": "replica", "epoch": 1},
+            "watermark": {"lineage": f"postgres:{system_id}", "offset": (int(high, 16) << 32) | int(low, 16)},
+        }
+        plan = {
+            "request": self.request, "systemId": system_id, "sourceTimeline": 1,
+            "old": f"service={SERVICE}_admin_primary", "candidate": f"service={SERVICE}_admin_replica",
+        }
+        if external:
+            authority = {
+                "service": f"{SERVICE}_route", "serviceFile": service_file, "database": SERVICE,
+                "systemId": int(checked(sql_command(psql, f"{SERVICE}_route",
+                    "SELECT system_identifier FROM pg_control_system()"), env=self.env)),
+                "dataSystemId": system_id,
+            }
+            assert authority["systemId"] != system_id, "route database shares the data cluster"
+            del self.config["database"], self.config["sqlite"]
+            self.config["postgres"] = authority
+            plan["routeAuthority"] = authority
+        self.plan = json_file(work / "promotion.json", plan)
+        checked(self.cli("provision"), env=self.env)
+        self.admin("primary", f"""GRANT USAGE ON SCHEMA hydra_authority_gate TO {SERVICE};
+            GRANT EXECUTE ON FUNCTION hydra_authority_gate.admit(text, text, numeric) TO {SERVICE}""")
+        if external:
+            self.admin("primary", f"GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system() TO {SERVICE}")
+
+    def cli(self, operation):
+        local = [] if self.external else [self.database]
+        return [self.promotion, self.psql, self.sqlite, operation, *local, self.plan]
+
+    def host_cut(self, event):
+        (self.work / f"{event}-ready").touch()
+        until(lambda: (self.work / f"{event}-done").exists(), event, seconds=75)
+
+    def admin(self, writer, sql):
+        return checked(sql_command(self.psql, f"{SERVICE}_admin_{writer}", sql), env=self.env)
+
+    def query(self, sql):
+        return checked(sql_command(self.psql, self.service, sql), env=self.env)
+
+    def old_admission(self):
+        return subprocess.run(sql_command(self.psql, f"{SERVICE}_primary", f"""
+            BEGIN;
+            DO $$ BEGIN PERFORM hydra_authority_gate.admit('{SCOPE}', 'primary', 0); END $$;
+            SELECT 1;
+            COMMIT"""), env=self.env, capture_output=True, text=True, timeout=15)
+
+    def promote(self, peer_port, peer, during_pending=None):
+        initial = self.old_admission()
+        assert initial.returncode == 0 and initial.stdout.strip() == "1", initial
+        self.admin("replica", "SELECT pg_wal_replay_pause()")
+        try:
+            until(lambda: self.admin("replica", "SELECT pg_get_wal_replay_pause_state()") == "paused",
+                  "standby replay to pause")
+            refused = subprocess.run(self.cli("promote"), env=self.env, capture_output=True, text=True, timeout=35)
+            assert refused.returncode != 0 and "Stage.replay" in refused.stderr, refused
+            cutoff = self.admin("primary", f"SELECT cutoff::text FROM hydra_authority_gate.routes WHERE scope = '{SCOPE}'")
+            until(lambda: self.admin("replica", f"SELECT pg_last_wal_receive_lsn() >= '{cutoff}'") == "t",
+                  "the final protected PostgreSQL WAL to arrive")
+            assert self.admin("replica", f"SELECT pg_last_wal_replay_lsn() < '{cutoff}'") == "t"
+            assert self.admin("replica", "SELECT pg_is_in_recovery()") == "t"
+            stale = self.old_admission()
+            assert stale.returncode != 0 and "closed or stale" in stale.stderr, stale
+            try:
+                accepted = http(peer_port, trigger=True)
+            except HTTPError as denied:
+                assert 500 <= denied.code < 600, denied
+            except (ConnectionError, TimeoutError):
+                # A database error can terminate the request before its HTTP reply.
+                assert peer.poll() is None, "the peer gateway exited during the pending route"
+            else:
+                raise AssertionError(f"pending route returned an authoritative trigger receipt: {accepted}")
+            if during_pending:
+                during_pending()
+        finally:
+            self.admin("replica", "SELECT pg_wal_replay_resume()")
+        until(lambda: self.admin("replica", f"SELECT pg_last_wal_replay_lsn() >= '{cutoff}'") == "t",
+              "the final protected PostgreSQL WAL to apply")
+        if self.external:
+            until(lambda: self.admin("replica", f"SELECT cutoff::text FROM hydra_authority_gate.routes WHERE scope = '{SCOPE}'") == cutoff,
+                  "the exact cutoff record to apply")
+            self.host_cut("crash-old-writer")
+            offline = subprocess.run(sql_command(self.psql, f"{SERVICE}_admin_primary", "SELECT 1"),
+                                     env=self.env, capture_output=True, text=True, timeout=15)
+            assert offline.returncode != 0, "old data guest is reachable before promotion"
+        result = checked(self.cli("promote"), env=self.env)
+        receipt = json.loads(result)
+        assert receipt["request"] == self.request, receipt
+        assert checked(self.cli("promote"), env=self.env) == result
+        assert self.admin("replica", "SELECT pg_is_in_recovery()") == "f"
+        self.service = f"{SERVICE}_replica"
+
+    def assert_old_writer_untouched(self):
+        if self.external:
+            self.host_cut("restart-old-writer")
+        assert self.admin("primary", "SELECT pg_is_in_recovery()") == "f"
+        assert self.admin("primary", f"SELECT held::text FROM {LAUNCH_SCHEMA}.slot_grants") == "true"
+        assert self.admin("primary", f"SELECT state FROM {LAUNCH_SCHEMA}.launches") == "claimed"
+        stale = self.old_admission()
+        assert stale.returncode != 0 and "closed or stale" in stale.stderr, stale
+
+
+def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
+        bash, coreutils, systemd_run, systemctl, system, service_file, promotion=None, cut=None):
+    assert cut is None or (cut in ("before-detached-read", "external-route-authority") and promotion), cut
+    worker_port, evaluator_port, first_port, second_port = free_ports(4)
+    routed = RoutedPostgres(work, psql, sqlite, service_file, promotion, cut == "external-route-authority") if promotion else None
+    detached = DetachedReadGate(work, bash, systemd_run, sqlite) if cut == "before-detached-read" else None
+    evaluation_quota = routed is not None and detached is None
+    if detached:
+        routed.config["sqlite"] = str(detached.sqlite)
+        systemd_run = str(detached.manager)
+    target = {"postgresRoute": routed.config} if routed else {"postgres": {
+        "service": SERVICE, "serviceFile": service_file,
+    }}
+    query_env = {"PGSERVICEFILE": service_file, "PGCONNECT_TIMEOUT": "5"}
+    environment = os.environ | {
+        "TMPDIR": str(work), "IETS_CACHE": "false",
+        "PGHOST": str(work / "wrong-pg-socket"), "PGDATABASE": "wrong_fixture_database",
+        "PGSERVICEFILE": str(work / "wrong-pg-services"),
+        "NIX_CONFIG": "experimental-features = nix-command\nplugin-files =\nsubstitute = false\n",
+    }
+
+    def query(sql):
+        if routed:
+            return routed.query(sql)
+        return checked(sql_command(psql, SERVICE, sql), env=query_env)
+
+    producer_log = work / "evaluation-launches.log"
+    dispatch_log = work / "build-invocations.log"
+    producer = instrument(work, bash, iets, "iets", producer_log)
+    wrapped_nix = instrument(work, bash, nix, "nix", dispatch_log)
+    source = work / "jobs.nix"
+    builder = (
+        "set -eu\n"
+        '"$coreutils/bin/mkfifo" "$PWD/release"\n'
+        'exec 4<> "$PWD/release"\n'
+        "IFS= read -r -t 100 release <&4\n"
+        'test "$release" = release\n'
+        "printf '%s\\n' 'managed build after gateway loss' > \"$out\"\n"
+    )
+    source.write_text(f"""
+      {{ job = derivation {{
+        name = "hydra-fixed-writer-managed-output";
+        system = {json.dumps(system)};
+        builder = builtins.storePath {json.dumps(str(Path(bash).parent.parent))} + "/bin/bash";
+        coreutils = builtins.storePath {json.dumps(coreutils)};
+        allowSubstitutes = false;
+        args = [ "-c" {json.dumps(builder)} ];
+      }}; }}
+    """)
+    drv = checked([Path(nix).with_name("nix-instantiate"), "--store", "local", "--attr", "job", source],
+                  env=environment)
+    output = checked([nix_store, "--store", "local", "--query", "--outputs", drv], env=environment)
+    assert not Path(output).exists(), "selected result already exists"
+    roots = work / "evaluation-roots"
+    roots.mkdir()
+    # Iets delegates instantiation to the guest daemon. The managed worker
+    # builds that prepared derivation with local Nix in its own cgroup.
+    evaluation_args = ["--impure", "--workers", "1", "--force-recurse", "--eval-store", "daemon",
+                       "--gc-roots-dir", str(roots)]
+    profile = {"key": "exact-build", "originStore": "local", "targetStore": "local",
+               "derivationPath": drv, "outputName": "out", "outputPath": output}
+    boundary = work / "execution-boundary"
+    checked([worker, "--init-managed-nix", boundary], env=environment)
+    evaluator_config = json_file(work / "evaluator.json", {
+        "iets": producer, "sqlite": sqlite, "journal": str(work / "reports.sqlite"),
+        "profiles": [{"key": "source", "source": str(source), "evaluationArgs": evaluation_args}],
+    })
+    worker_config = json_file(work / "worker.json", {
+        "nix": wrapped_nix, "nixStore": nix_store,
+        "ledger": {"backend": "postgres", "executable": psql, **target,
+                   "pool": POOL, "slots": 1, "durableLaunches": True},
+        "managedNix": {"directory": str(boundary), "systemdRun": systemd_run},
+        "profiles": [profile],
+    })
+    web = {
+        "tools": {"iets": producer, "nix": nix, "nixStore": nix_store, "store": "local", "storeDir": "/nix/store"},
+        "jobsets": [{"project": PROJECT, "name": JOBSET, "source": str(source), "evaluationArgs": evaluation_args,
+                     "selections": [{"name": ["job"], "output": "out"}]}],
+        "remote": {
+            "evaluator": {"authority": "fixed-writer-evaluator", "host": "127.0.0.1",
+                          "port": evaluator_port, "iets": producer},
+            "profiles": [{"project": PROJECT, "jobset": JOBSET, "profile": "source"}],
+            "registry": {"backend": "postgres", "executable": psql, **target},
+            "reservations": {"pool": POOL, "slots": 1},
+            "realizationWorker": {"name": "managed", "host": "127.0.0.1", "port": worker_port,
+                                  "profiles": [profile]},
+        },
+    }
+    if evaluation_quota:
+        web["remote"]["evaluationAdmission"] = {"pool": "gateway-evaluation", "slots": 1}
+    gateway_config = json_file(work / "gateway.json", web)
+
+    def expect_config_rejection(executable, config, label, address, message):
+        attempt = subprocess.run(
+            [executable, json_file(work / f"{label}.json", config), str(address)],
+            env=environment, capture_output=True, text=True, timeout=10,
+        )
+        assert attempt.returncode != 0 and message in attempt.stderr, attempt
+
+    if routed:
+        fixed = {"service": routed.service, "serviceFile": service_file}
+        mixed_web = json.loads(json.dumps(web))
+        mixed_web["remote"]["registry"]["postgres"] = fixed
+        expect_config_rejection(gateway, mixed_web, "mixed-gateway-route", first_port,
+                                "configure either remote.registry.postgres or remote.registry.postgresRoute")
+        sqlite_web = json.loads(json.dumps(web))
+        sqlite_web["remote"]["registry"] |= {"backend": "sqlite", "database": str(work / "not-routing.sqlite"),
+                                                "executable": sqlite}
+        expect_config_rejection(gateway, sqlite_web, "sqlite-gateway-route", first_port,
+                                "remote.registry.postgres and remote.registry.postgresRoute require a PostgreSQL registry")
+        mixed_worker = json.loads(worker_config.read_text())
+        mixed_worker["ledger"]["postgres"] = fixed
+        expect_config_rejection(worker, mixed_worker, "mixed-worker-route", f"127.0.0.1:{worker_port}",
+                                "ledger.postgresRoute requires durable managed PostgreSQL without ledger.postgres")
+
+    with ExitStack() as cleanup:
+        def start(executable, config, address, port, label):
+            log = work / f"{label}.log"
+            with log.open("w") as stream:
+                process = subprocess.Popen([executable, config, str(address)], env=environment,
+                                           stdout=stream, stderr=subprocess.STDOUT)
+            cleanup.callback(stop, process)
+
+            def listening():
+                if process.poll() is not None:
+                    raise RuntimeError(f"{label} failed to start:\n{log.read_text()}")
+                with socket.create_connection(("127.0.0.1", port), timeout=0.5):
+                    return True
+
+            until(listening, f"{label} listening")
+            return process
+
+        def gateway_at(port, label):
+            return start(gateway, gateway_config, port, port, label)
+
+        start(evaluator, evaluator_config, f"127.0.0.1:{evaluator_port}", evaluator_port, "evaluator")
+        managed_worker = start(worker, worker_config, f"127.0.0.1:{worker_port}", worker_port, "worker")
+        first = gateway_at(first_port, "gateway-first")
+        peer_gateway = gateway_at(second_port, "gateway-peer")
+        assert query("SELECT mode FROM hydra_web_gateway.completion_mode") == "native-worker"
+
+        def locate_build(occurrence=None):
+            units = checked([systemctl, "list-units", "--plain", "--no-legend", "--state=running",
+                             "hydra-build-*.service"])
+            lines = units.splitlines()
+            assert len(lines) <= 1, lines
+            if lines:
+                unit = lines[0].split()[0]
+                assert occurrence is None or unit.endswith(f"-{occurrence}.service"), unit
+                return build_gate(systemctl, unit)
+            return None
+
+        def await_builder(occurrence=None):
+            def await_gated_build():
+                if observed := locate_build(occurrence):
+                    return observed
+                latest = http(first_port)["jobset"]["latest"]
+                if latest and latest["status"] in ("failed", "succeeded"):
+                    raise AssertionError(f"run terminated before the managed build gate: {latest}")
+                return None
+            try:
+                return until(await_gated_build, "the real managed Nix builder to open its FIFO")
+            except RuntimeError:
+                for port in (first_port, second_port):
+                    print(f"gateway {port}: {http(port)}", file=sys.stderr)
+                journalctl = Path(systemctl).with_name("journalctl")
+                print(checked([journalctl, "--no-pager", "-n", "50", "-u", "hydra-executor-*",
+                               "-u", "hydra-build-*"]), file=sys.stderr)
+                raise
+
+        claim_query = f"""SELECT encode(boundary, 'hex') || ':' || convert_from(occurrence, 'UTF8')
+            FROM {LAUNCH_SCHEMA}.launches"""
+        evaluation_query = f"SELECT request_id::text || ':' || held::text FROM {EVALUATION_SCHEMA}.slot_grants"
+        with socket.create_connection(("127.0.0.1", first_port), timeout=3) as disconnected:
+            drop_trigger_reply(disconnected)
+            invocation = until(lambda: query("SELECT invocation::text FROM hydra_jobset_run_registry.runs"),
+                               "the first HTTP trigger committed without consuming its reply")
+            if detached:
+                executor_pid, executor_unit = detached.observe_process()
+                original_claim = query(claim_query)
+                _, occurrence = original_claim.split(":")
+                assert executor_unit.endswith(f"-{occurrence}.service"), executor_unit
+                assert not log_entries(dispatch_log) and not Path(output).exists()
+            else:
+                pid, marker = await_builder()
+            if evaluation_quota:
+                until(lambda: query(evaluation_query) == f"{invocation}:false",
+                      "the original PostgreSQL evaluation grant to settle")
+            lease = query(f"SELECT state || ':' || (quiet_evidence IS NOT NULL)::text FROM {LAUNCH_SCHEMA}.launches")
+            assert lease == "claimed:false", lease
+            assert query(f"SELECT held::text FROM {LAUNCH_SCHEMA}.slot_grants") == "true"
+            first.kill()
+            first.wait(timeout=5)
+
+        root_identity = roots.stat().st_ino
+        if routed:
+            executor_replacement = None
+
+            def during_pending():
+                nonlocal executor_replacement
+                executor_replacement = detached.await_restart(systemctl, executor_pid, executor_unit)
+                assert routed.admin("primary", claim_query) == original_claim
+                assert routed.admin("primary", f"SELECT held::text FROM {LAUNCH_SCHEMA}.slot_grants") == "true"
+                assert not (boundary / f"{occurrence}.decision").exists(), "an unpublished route admitted work"
+                assert not locate_build() and not log_entries(dispatch_log) and not Path(output).exists()
+
+            routed.promote(second_port, peer_gateway, during_pending if detached else None)
+            assert query(f"SELECT held::text FROM {LAUNCH_SCHEMA}.slot_grants") == "true"
+            if evaluation_quota:
+                assert query(evaluation_query) == f"{invocation}:false"
+        replay = http(second_port, trigger=True)
+        assert replay["durable"] and replay["replayed"] and str(replay["runId"]) == invocation, replay
+        gateway_at(first_port, "gateway-reopened")
+        same = http(first_port, trigger=True)
+        assert same == replay, (same, replay)
+        if detached:
+            pid, marker = await_builder(occurrence)
+            detached.assert_continued(systemctl, executor_pid, executor_replacement, executor_unit)
+            assert query(claim_query) == original_claim, "the successor changed the original claim"
+        assert locate_build() == (pid, marker), "recovery changed the physical builder"
+        assert roots.stat().st_ino == root_identity, "recovery recreated the evaluator root directory"
+        assert len(log_entries(dispatch_log)) == 1 and log_entries(producer_log) == ["launched"]
+        assert not Path(output).exists()
+
+        def expect_mode_conflict(label, config, mode):
+            expect_config_rejection(gateway, config, label, free_ports(1)[0],
+                                    f"cannot use completion mode {mode}: different")
+
+        altered = json.loads(json.dumps(web))
+        altered["remote"]["realizationWorker"]["name"] = "different-worker"
+        expect_mode_conflict("changed-worker", altered, "native-worker")
+        if evaluation_quota:
+            ordinary_evaluation = json.loads(json.dumps(web))
+            del ordinary_evaluation["remote"]["evaluationAdmission"]
+            expect_mode_conflict("ordinary-evaluation", ordinary_evaluation, "native-worker")
+        if routed:
+            fixed = json.loads(json.dumps(web))
+            del fixed["remote"]["registry"]["postgresRoute"]
+            fixed["remote"]["registry"]["postgres"] = {"service": routed.service, "serviceFile": service_file}
+            expect_config_rejection(gateway, fixed, "fixed-connection", free_ports(1)[0],
+                                    "PostgreSQL launch pool uses a different authority mode")
+        else:
+            ordinary = json.loads(json.dumps(web))
+            del ordinary["remote"]["reservations"]
+            del ordinary["remote"]["realizationWorker"]
+            expect_mode_conflict("ordinary-mode", ordinary, "ordinary")
+
+        until(lambda: release_builder(marker), "the original Nix builder to accept release")
+        expected_content = "managed build after gateway loss\n"
+
+        def settled_state():
+            return query(f"""SELECT g.held::text || ':' || l.state || ':' || convert_from(l.quiet_evidence, 'UTF8')
+                FROM {LAUNCH_SCHEMA}.slot_grants AS g
+                JOIN {LAUNCH_SCHEMA}.recoverable_grants AS r USING (request_id, generation, operation)
+                JOIN {LAUNCH_SCHEMA}.launches AS l USING (request_id, generation, assignment)""")
+
+        until(lambda: settled_state() == "false:retired-claimed:whole-action-joined",
+              "actual quiescence to retire the sole held grant")
+
+        def success(port):
+            latest = http(port)["jobset"]["latest"]
+            if latest["status"] != "succeeded":
+                return None
+            build, = latest["builds"]
+            assert str(latest["id"]) == invocation, latest
+            assert build["status"] == "succeeded" and build["worker"] == "managed", build
+            assert build["outputPath"] == output, build
+            return (latest["id"], build["status"], build["outputPath"], build["worker"])
+
+        recovered = until(lambda: success(first_port), "terminal status from reopened gateway")
+        peer = until(lambda: success(second_port), "terminal status from peer")
+        assert recovered == peer
+        assert Path(output).read_text() == expected_content
+        assert query("SELECT count(*) FROM hydra_jobset_run_registry.runs") == "1"
+        assert query(f"SELECT count(*) FROM {LAUNCH_SCHEMA}.launches") == "1"
+        assert query(f"SELECT count(*) FROM {LAUNCH_SCHEMA}.slot_grants") == "1"
+        assert len(log_entries(dispatch_log)) == 1 and log_entries(producer_log) == ["launched"]
+        assert managed_worker.poll() is None, "the original managed worker exited"
+        if routed:
+            routed.assert_old_writer_untouched()
+        if detached:
+            assert query(claim_query) == original_claim, "settlement changed the original claim"
+
+
+if __name__ == "__main__":
+    directory = Path(os.environ["TMPDIR"]).resolve(strict=True)
+    try:
+        run(directory, *sys.argv[1:])
+    except BaseException:
+        for logfile in sorted(directory.glob("*.log")):
+            print(f"{logfile.name}:\n{logfile.read_text()[-6500:]}", file=sys.stderr)
+        raise
+    print("Two native gateways recovered one PostgreSQL trigger and one managed Nix occurrence")

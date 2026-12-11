@@ -146,6 +146,14 @@ impl State {
     ) -> Result<Arc<Self>, BuilderError> {
         let nix_config =
             crate::nix_config::NixConfig::load().map_err(BuilderError::LoadNixConfig)?;
+        let systems = match app_config.systems {
+            Some(systems) => systems,
+            None => {
+                let mut systems = vec![nix_config.system().map_err(BuilderError::LoadNixConfig)?];
+                systems.extend(nix_config.extra_platforms());
+                systems
+            }
+        };
         let nix_remote =
             daemon_client_utils::parse_nix_remote().map_err(BuilderError::ParseNixStore)?;
 
@@ -174,12 +182,7 @@ impl State {
                 cpu_psi_threshold: app_config.cpu_psi_threshold,
                 mem_psi_threshold: app_config.mem_psi_threshold,
                 io_psi_threshold: app_config.io_psi_threshold,
-                systems: app_config.systems.clone().unwrap_or_else(|| {
-                    let mut out = Vec::with_capacity(8);
-                    out.push(nix_config.system());
-                    out.extend(nix_config.extra_platforms());
-                    out
-                }),
+                systems,
                 supported_features: app_config
                     .supported_features
                     .clone()

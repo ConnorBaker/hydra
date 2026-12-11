@@ -1,6 +1,7 @@
 module
 
-public import Hydra.Completion.Reserved
+public import Hydra.Completion.ReservedEvidence
+import Hydra.Completion.SQLiteEvidence.History
 import Hydra.Completion.SQLiteHistory
 import Hydra.Completion.Sql
 
@@ -11,96 +12,104 @@ namespace Hydra.Completion.ReservedSQLite
 
 open SQLiteHistory
 
-private def tablePrefix := "hydra_reserved"
+private def defaultTablePrefix := "hydra_reserved"
 
-private def schema : String :=
+private def schema (tablePrefix requestColumns : String) : String :=
   recoverableSchema tablePrefix
-    "slot_held INTEGER NOT NULL CHECK (slot_held IN (0, 1)), CHECK (slot_held = 0 OR assignment IS NOT NULL), " ++
-  "
-CREATE TABLE IF NOT EXISTS hydra_reserved_pool (
+    "slot_held INTEGER NOT NULL CHECK (slot_held IN (0, 1)), CHECK (slot_held = 0 OR assignment IS NOT NULL), "
+    requestColumns ++
+  s!"
+CREATE TABLE IF NOT EXISTS {tablePrefix}_pool (
   singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
   name BLOB NOT NULL,
   capacity TEXT NOT NULL
 ) STRICT;
-CREATE INDEX IF NOT EXISTS hydra_reserved_held
-  ON hydra_reserved_grants (slot_held) WHERE slot_held = 1;
+CREATE INDEX IF NOT EXISTS {tablePrefix}_held
+  ON {tablePrefix}_grants (slot_held) WHERE slot_held = 1;
 "
 
-private def checkPool (executable database : System.FilePath) (pool : String)
-    (slots : UInt64) : IO Unit := do
+private def checkPool (executable database : System.FilePath)
+    (tablePrefix pool : String) (slots : UInt64) : IO Unit := do
   let name ← Sql.encodeDispatchDescriptor pool
   let sql := s!"
     BEGIN IMMEDIATE;
-    INSERT INTO hydra_reserved_pool (singleton, name, capacity)
+    INSERT INTO {tablePrefix}_pool (singleton, name, capacity)
     VALUES (1, X'{name}', '{slots}')
     ON CONFLICT (singleton) DO NOTHING;
     SELECT CASE WHEN name = X'{name}' AND capacity = '{slots}' THEN 'ready' ELSE 'mismatch' END
-    FROM hydra_reserved_pool WHERE singleton = 1;
+    FROM {tablePrefix}_pool WHERE singleton = 1;
     COMMIT;"
   unless (← query executable database sql) == "ready" do
     throw (IO.userError "SQLite reservation pool name or capacity changed")
 
 -- Compare the exact decimal values without narrowing UInt64 to SQLite INTEGER.
-private def hasRoom : String := "
+private def hasRoom (tablePrefix : String) : String := s!"
   (SELECT (length(usage), usage) < (length(capacity), capacity)
-   FROM hydra_reserved_pool CROSS JOIN (
-     SELECT CAST(count(*) AS TEXT) AS usage FROM hydra_reserved_grants WHERE slot_held = 1
+   FROM {tablePrefix}_pool CROSS JOIN (
+     SELECT CAST(count(*) AS TEXT) AS usage FROM {tablePrefix}_grants WHERE slot_held = 1
    ) WHERE singleton = 1)"
 
-private def grantReceiptQuery (key : Key) (operation : UInt64)
+private def grantReceiptQuery (tablePrefix : String) (key : Key) (operation : UInt64)
     (request : GrantRecovery.Request UInt64 String) (descriptor : String) : String :=
   s!"SELECT CASE WHEN claimant <> '{request.claimant}' THEN 'claimant-mismatch'
     WHEN expected IS NOT {Sql.assignmentLiteral request.expected} OR descriptor <> X'{descriptor}'
       THEN 'conflict'
     ELSE COALESCE(assignment, 'rejected') END
-  FROM hydra_reserved_grants
+  FROM {tablePrefix}_grants
   WHERE {keyCondition key} AND operation = '{operation}'"
 
-private def lookupGrantReceipt (executable database : System.FilePath) (key : Key)
+private def lookupGrantReceipt (executable database : System.FilePath) (tablePrefix : String) (key : Key)
     (operation : UInt64) (request : GrantRecovery.Request UInt64 String) :
     IO (Option GrantRecovery.Result) := do
   let descriptor ← Sql.encodeDispatchDescriptor request.descriptor
-  let receipt := grantReceiptQuery key operation request descriptor
+  let receipt := grantReceiptQuery tablePrefix key operation request descriptor
   Sql.parseGrantReceiptLookup (← query executable database s!"SELECT COALESCE(({receipt}), 'unrecorded');")
 
-private def grant (executable database : System.FilePath) (key : Key) (operation : UInt64)
-    (request : GrantRecovery.Request UInt64 String) : IO ReservedGrant.Result := do
-  let descriptor ← Sql.encodeDispatchDescriptor request.descriptor
-  let receipt := grantReceiptQuery key operation request descriptor
+private def unrecordedGrant (tablePrefix : String) (key : Key) (operation : UInt64) : String :=
+  s!"NOT EXISTS (SELECT 1 FROM {tablePrefix}_grants
+    WHERE {keyCondition key} AND operation = '{operation}')"
+
+private def grantTransaction (tablePrefix : String) (key : Key) (operation : UInt64)
+    (request : GrantRecovery.Request UInt64 String) (descriptor fresh known : String) : String :=
   let expected := Sql.assignmentLiteral request.expected
   let next := request.expected.elim 0 Nat.succ
-  let fresh := s!"NOT EXISTS (SELECT 1 FROM hydra_reserved_grants
-    WHERE {keyCondition key} AND operation = '{operation}')"
-  let sql := s!"
+  s!"
     BEGIN IMMEDIATE;
-    INSERT INTO hydra_reserved_requests (request_id, generation, state)
-    SELECT '{key.request}', '{key.generation}', 'unknown' WHERE {fresh} AND {hasRoom}
+    INSERT INTO {tablePrefix}_requests (request_id, generation, state)
+    SELECT '{key.request}', '{key.generation}', 'unknown' WHERE {fresh} AND {hasRoom tablePrefix}
     ON CONFLICT (request_id, generation) DO NOTHING;
-    INSERT INTO hydra_reserved_grants
+    INSERT INTO {tablePrefix}_grants
       (request_id, generation, operation, claimant, expected, descriptor, assignment, slot_held)
     SELECT request_id, generation, '{operation}', '{request.claimant}', {expected}, X'{descriptor}',
       assigned, assigned IS NOT NULL
     FROM (
       SELECT r.request_id, r.generation,
         CASE WHEN r.state = 'pending' AND g.assignment IS {expected} THEN '{next}' ELSE NULL END AS assigned
-      FROM hydra_reserved_requests AS r {winningGrantJoin tablePrefix}
+      FROM {tablePrefix}_requests AS r {winningGrantJoin tablePrefix}
       WHERE {keyCondition key "r."}
-    ) WHERE {fresh} AND {hasRoom}
+    ) WHERE {fresh} AND {hasRoom tablePrefix}
     ON CONFLICT (request_id, generation, operation) DO NOTHING;
-    SELECT COALESCE(({receipt}), (
-      SELECT 'reservation-refused' FROM hydra_reserved_pool
-      WHERE singleton = 1 AND NOT {hasRoom}
+    SELECT COALESCE({known}, (
+      SELECT 'reservation-refused' FROM {tablePrefix}_pool
+      WHERE singleton = 1 AND NOT {hasRoom tablePrefix}
     ));
     COMMIT;"
+
+private def grant (executable database : System.FilePath) (tablePrefix : String) (key : Key) (operation : UInt64)
+    (request : GrantRecovery.Request UInt64 String) : IO ReservedGrant.Result := do
+  let descriptor ← Sql.encodeDispatchDescriptor request.descriptor
+  let receipt := grantReceiptQuery tablePrefix key operation request descriptor
+  let sql := grantTransaction tablePrefix key operation request descriptor
+    (unrecordedGrant tablePrefix key operation) s!"({receipt})"
   let answer ← query executable database sql
   if answer == "reservation-refused" then return .reservationRefused
   return .grant (← Sql.parseGrantResult answer)
 
-private def release (executable database : System.FilePath) (key : Key)
+private def release (executable database : System.FilePath) (tablePrefix : String) (key : Key)
     (assignment : Authorized.Assignment) : IO Bool := do
   let sql := s!"
     BEGIN IMMEDIATE;
-    UPDATE hydra_reserved_grants SET slot_held = 0
+    UPDATE {tablePrefix}_grants SET slot_held = 0
     WHERE {keyCondition key} AND assignment = '{assignment}' AND slot_held = 1;
     SELECT changes();
     COMMIT;"
@@ -109,20 +118,20 @@ private def release (executable database : System.FilePath) (key : Key)
   | "0" => return false
   | _ => throw (IO.userError "unexpected settlement result from SQLite")
 
-private def discover (executable database : System.FilePath) : IO (Array Key) := do
+private def discover (executable database : System.FilePath) (tablePrefix : String) : IO (Array Key) := do
   let sql := s!"SELECT r.request_id || ':' || r.generation
-    FROM hydra_reserved_requests AS r {winningGrantJoin tablePrefix}
+    FROM {tablePrefix}_requests AS r {winningGrantJoin tablePrefix}
     WHERE r.state = 'pending' AND g.slot_held = 1;"
   Sql.parseDispatchKeys (← query executable database sql)
 
-private def authority (executable database : System.FilePath) (key : Key) :
+private def authority (executable database : System.FilePath) (tablePrefix : String) (key : Key) :
     IO Authorized.Entry := do
   let sql := s!"SELECT COALESCE((
     SELECT CASE
       WHEN r.state = 'unknown' OR (r.state = 'pending' AND r.winning_operation IS NULL) THEN r.state
       ELSE r.state || ':' || COALESCE(g.assignment, 'invalid')
       END
-    FROM hydra_reserved_requests AS r {winningGrantJoin tablePrefix}
+    FROM {tablePrefix}_requests AS r {winningGrantJoin tablePrefix}
     WHERE {keyCondition key "r."}
   ), 'unknown');"
   Sql.parseAuthorityEntry (← query executable database sql)
@@ -133,10 +142,10 @@ private def decodeUInt64 (text : String) : IO UInt64 := do
   if fits : value < UInt64.size then return UInt64.ofNatLT value fits
   throw error
 
-private def held (executable database : System.FilePath) :
+private def held (executable database : System.FilePath) (tablePrefix : String) :
     IO (Array (Key × Authorized.Assignment)) := do
-  let sql := "SELECT request_id || ':' || generation || ':' || assignment
-    FROM hydra_reserved_grants WHERE slot_held = 1;"
+  let sql := s!"SELECT request_id || ':' || generation || ':' || assignment
+    FROM {tablePrefix}_grants WHERE slot_held = 1;"
   let answer ← query executable database sql
   if answer.isEmpty then return #[]
   (answer.splitOn "\n").toArray.mapM fun row => do
@@ -145,26 +154,61 @@ private def held (executable database : System.FilePath) :
     let some assignment := assignment.toNat? | throw error
     return (⟨← decodeUInt64 request, ← decodeUInt64 generation⟩, assignment)
 
+private def openAt (executable database : System.FilePath) (pool tablePrefix : String)
+    (slots : UInt64) (requestColumns : String)
+    (resolve : System.FilePath → Key → UInt64 → Authorized.Assignment → Decision →
+      IO Authorized.ResolveResult)
+    (read : System.FilePath → Key → IO Read) :
+    IO (ReservedStore UInt64 UInt64 String Decision Read) := do
+  let database ← initializeStore executable database (schema tablePrefix requestColumns)
+  checkPool executable database tablePrefix pool slots
+  return {
+    reserve := reserveRecoverable executable database tablePrefix
+    grant := grant executable database tablePrefix
+    lookupGrantReceipt := lookupGrantReceipt executable database tablePrefix
+    dispatch := fun key => dispatchRecoverable executable database tablePrefix key " AND g.slot_held = 1"
+    discover := discover executable database tablePrefix
+    authority := authority executable database tablePrefix
+    resolve := resolve database
+    read := read database
+    release := release executable database tablePrefix
+    held := held executable database tablePrefix
+  }
+
+private def openStatusAt (executable database : System.FilePath) (pool tablePrefix : String)
+    (slots : UInt64) : IO ReservedStore :=
+  openAt executable database pool tablePrefix slots ""
+    (fun db => resolveRecoverable executable db tablePrefix)
+    (fun db => readFrom executable db s!"{tablePrefix}_requests")
+
 /-- Open a named pool with an immutable unit-slot limit. The configured SQLite
 file must keep designating this ledger during use. Trusted callers authenticate
 claimants and settle an assignment only after its physical work has stopped.
 Commits use the rollback journal and EXTRA synchronization. Unreserved stores
 use their own history even when sharing the database file. -/
 public def openStore (executable database : System.FilePath) (pool : String) (slots : UInt64) :
-    IO ReservedStore := do
-  let database ← initializeStore executable database schema
-  checkPool executable database pool slots
-  return {
-    reserve := reserveRecoverable executable database tablePrefix
-    grant := grant executable database
-    lookupGrantReceipt := lookupGrantReceipt executable database
-    dispatch := fun key => dispatchRecoverable executable database tablePrefix key " AND g.slot_held = 1"
-    discover := discover executable database
-    authority := authority executable database
-    resolve := resolveRecoverable executable database tablePrefix
-    read := readFrom executable database "hydra_reserved_requests"
-    release := release executable database
-    held := held executable database
-  }
+    IO ReservedStore :=
+  openStatusAt executable database pool defaultTablePrefix slots
+
+/-- Open an independently configured pool in the same database. The stable
+namespace identifies its history and accepts lowercase ASCII, digits, and
+underscore to preserve distinct SQLite table identifiers. -/
+public def openScopedStore (executable database : System.FilePath) (pool : String) (slots : UInt64)
+    (name : String) : IO ReservedStore := do
+  unless !name.isEmpty && name.length <= 128 && name.toList.all (fun char =>
+      ('a' <= char && char <= 'z') || ('0' <= char && char <= '9') || char == '_') do
+    throw (IO.userError "expected a SQLite reservation scope of 1 through 128 lowercase ASCII letters, digits or underscores")
+  openStatusAt executable database pool ("hydra_scoped_reserved_" ++ name) slots
+
+/-- Open a named pool in which the guarded completion records the exact
+success reference in the same ledger as grants and holds. The separate
+namespace preserves legacy status-only and unreserved histories. Opening
+this adapter does not move an existing workload to it. -/
+public def openEvidenceStore (executable database : System.FilePath) (pool : String)
+    (slots : UInt64) : IO (ReservedEvidenceStore UInt64 UInt64 String ByteArray) := do
+  let tablePrefix := "hydra_reserved_evidenced"
+  openAt executable database pool tablePrefix slots SQLiteEvidence.History.requestColumns
+    (fun db => SQLiteEvidence.History.resolveAt executable db tablePrefix)
+    (fun db => SQLiteEvidence.History.readAt executable db tablePrefix)
 
 end Hydra.Completion.ReservedSQLite

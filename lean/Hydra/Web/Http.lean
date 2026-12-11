@@ -97,13 +97,21 @@ private instance : Server.Handler Gateway where
       IO.eprintln s!"hydra-web-gateway: {error}"
       errorResponse .internalServerError "gateway request failed"
 
-/-- Serve the app-side API on IPv4 loopback. The web application supplies operator
-authorization before invoking jobset actions. -/
-def serve (service : Jobset.Service) (port : UInt16) : IO Unit := do
+/-- Listen for the lifetime of the callback. The web application supplies operator
+authorization before invoking jobset actions on this loopback endpoint. -/
+def withServer (service : Jobset.Service) (port : UInt16) (use : Server → IO α) : IO α := do
   let address := Std.Net.IPv4Addr.ofParts 127 0 0 1
   let server ← (Server.serve (.v4 ⟨address, port⟩) (⟨service⟩ : Gateway)
     { maxBodySize := maxRequestBytes }).block
-  IO.println s!"Hydra jobset gateway listening on 127.0.0.1:{port}"
-  server.waitShutdown.block
+  try
+    IO.println s!"Hydra jobset gateway listening on 127.0.0.1:{port}"
+    (← IO.getStdout).flush
+    use server
+  finally
+    server.shutdown.block
+
+/-- Serve until the server shuts down. -/
+def serve (service : Jobset.Service) (port : UInt16) : IO Unit :=
+  withServer service port fun server => server.waitShutdown.block
 
 end Hydra.Web.Http

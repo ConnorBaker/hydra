@@ -7,6 +7,7 @@ import Hydra.Evaluator.Iets
 import Hydra.Evaluator.IetsJournal
 import Hydra.Evaluator.Remote
 import Hydra.Evaluator.SQLiteJournal
+import Hydra.Web.Jobsets.Durable
 
 namespace HydraEvaluatorJournalTest
 
@@ -17,9 +18,19 @@ private abbrev BytesJournal := Journal.Store ByteArray ByteArray ByteArray
 private abbrev Reader := Journal.Reader ByteArray ByteArray ByteArray
 private abbrev Cursor := Remote.Cursor ByteArray ByteArray ByteArray
 
+#guard_msgs (drop info) in
+#check_failure fun (_cursor : Remote.Cursor Unit Unit Unit) =>
+  (⟨_cursor, #[⟨7, ()⟩]⟩ : Remote.Progress Unit Unit Unit)
+
+#guard_msgs (drop info) in
+#check_failure fun (_progress : Remote.Progress Unit Unit Unit) => { _progress with reports := #[] }
+
 private def attempt : Journal.Attempt := ⟨18446744073709551615, 1⟩
 private def otherAttempt : Journal.Attempt := ⟨attempt.invocation, 2⟩
 private def ietsAttempt : Journal.Attempt := ⟨attempt.invocation, 3⟩
+private def budgetAttempt : Journal.Attempt := ⟨attempt.invocation, 4⟩
+private def oversizedAttempt : Journal.Attempt := ⟨attempt.invocation, 5⟩
+private def oversizedSourceAttempt : Journal.Attempt := ⟨attempt.invocation, 6⟩
 private def source := "workspace A".toUTF8
 private def otherSource := "workspace B".toUTF8
 private def ietsSource := "pinned Iets fixture jobset".toUTF8
@@ -78,16 +89,96 @@ private def serve (journal : BytesJournal) (rawAddress : String) : IO Unit := do
   let (host, port) ← address rawAddress
   _root_.Grpc.Server.serveH2c (Hydra.Evaluator.Grpc.register .empty journal.reader) { host, port }
 
-private def withReader (rawAddress : String) (action : Reader → IO Unit) : IO Unit := do
+private def endpoint (rawAddress : String) : IO Hydra.Evaluator.Grpc.Endpoint := do
   let (host, port) ← address rawAddress
-  let channel ← _root_.Grpc.Channel.connectH2c host port
+  return { host, port }
+
+private def withReader (rawAddress : String) (action : Reader → IO Unit) : IO Unit := do
+  let remote ← endpoint rawAddress
   let reader : Reader := ⟨fun selected start limit => do
-    match ← Hydra.Evaluator.Grpc.readPage channel selected start limit with
+    match ← Hydra.Evaluator.Grpc.readPage remote selected start limit with
     | .ok result => return result
     | .error (.transport cause) => throw cause
     | .error (.status status) => throw (IO.userError s!"remote journal rejected the read: {status.message}")
     | .error (.invalidRequest message) | .error (.invalidReply message) => throw (IO.userError message)⟩
-  try action reader finally channel.close
+  action reader
+
+private def largeReport (byte : UInt8) : ByteArray :=
+  ⟨Array.replicate (Hydra.Evaluator.Grpc.maxPageBytes / 2) byte⟩
+
+private def seedPageBudget (journal : BytesJournal) : IO Unit := do
+  let .created ← journal.begin budgetAttempt source
+    | throw (IO.userError "the page budget attempt was already present")
+  let .appended ← journal.append budgetAttempt 0 firstReport.toUTF8
+    | throw (IO.userError "could not append the report preceding the retried offset")
+  let .appended ← journal.append budgetAttempt 1 (largeReport 65)
+    | throw (IO.userError "could not append the first large report")
+  let .appended ← journal.append budgetAttempt 2 (largeReport 66)
+    | throw (IO.userError "could not append the second large report")
+  let .sealed ← journal.seal budgetAttempt ⟨3, IetsJournal.encodeTerminal .completed⟩
+    | throw (IO.userError "could not seal the page budget attempt")
+  let .created ← journal.begin oversizedAttempt source
+    | throw (IO.userError "the oversized attempt was already present")
+  let .appended ← journal.append oversizedAttempt 0
+    ⟨Array.replicate Hydra.Evaluator.Grpc.maxPageBytes 67⟩
+    | throw (IO.userError "could not append the oversized report")
+  let .sealed ← journal.seal oversizedAttempt ⟨1, IetsJournal.encodeTerminal .completed⟩
+    | throw (IO.userError "could not seal the oversized report's raw journal")
+  let .created ← journal.begin oversizedSourceAttempt ⟨Array.replicate Hydra.Evaluator.Grpc.maxPageBytes 68⟩
+    | throw (IO.userError "the oversized source attempt was already present")
+  let .sealed ← journal.seal oversizedSourceAttempt ⟨0, IetsJournal.encodeTerminal .completed⟩
+    | throw (IO.userError "could not seal an empty journal with oversized source metadata")
+
+private def verifyPageBudget (remote : Hydra.Evaluator.Grpc.Endpoint) : IO Unit := do
+  let .ok (.page pagePrefix) ← Hydra.Evaluator.Grpc.readPage remote budgetAttempt 0 3
+    | throw (IO.userError "a mixed-size page did not return its readable prefix")
+  let #[first, second] := pagePrefix.reports
+    | throw (IO.userError "the first two reports fit in the byte budget")
+  require (pagePrefix.attempt == budgetAttempt && pagePrefix.source == source && pagePrefix.start == 0 &&
+    first.ordinal == 0 && first.report == firstReport.toUTF8 && second.ordinal == 1 && second.report == largeReport 65)
+    "byte packing changed the physical identity or order of the fitting prefix"
+  require (pagePrefix.terminal.map (·.reportCount) == some 3 &&
+    pagePrefix.terminal.map (·.outcome) == some (IetsJournal.encodeTerminal .completed))
+    "shortening the page changed the retained terminal marker"
+  for (ordinal, byte) in [(1, 65), (2, 66)] do
+    let .ok (.page page) ← Hydra.Evaluator.Grpc.readPage remote budgetAttempt ordinal 2
+      | throw (IO.userError "expected a readable page after reducing its report limit")
+    let #[report] := page.reports
+      | throw (IO.userError "the byte budget must allow exactly one of the large reports")
+    require (page.attempt == budgetAttempt && page.source == source &&
+      page.start == ordinal && report.ordinal == ordinal && report.report == largeReport byte)
+      "retry changed the attempt, source, offset, or report"
+    require (page.terminal.map (·.reportCount) == some 3 &&
+      page.terminal.map (·.outcome) == some (IetsJournal.encodeTerminal .completed))
+      "retry changed the terminal observation"
+  let .error (.status status) ← Hydra.Evaluator.Grpc.readPage remote oversizedAttempt 0 2
+    | throw (IO.userError "one oversized report must exhaust the byte budget")
+  require (status.code == .resourceExhausted) "single-report size refusal changed status"
+  let .error (.status status) ← Hydra.Evaluator.Grpc.readPage remote oversizedSourceAttempt 0 1
+    | throw (IO.userError "a terminal page cannot truncate its oversized source binding")
+  require (status.code == .resourceExhausted) "source metadata size refusal changed status"
+
+private def seedContradiction (journal : BytesJournal) (invocation binding positive : String) : IO Unit := do
+  let some invocation := invocation.toNat?
+    | throw (IO.userError "expected a numeric jobset invocation")
+  require (invocation < UInt64.size) "jobset invocation exceeds uint64"
+  let attempt : Journal.Attempt := ⟨invocation.toUInt64, 0⟩
+  let binding : Hydra.Web.Jobsets.LaunchBinding ← IO.ofExcept (Lean.Json.parse binding >>= Lean.fromJson?)
+  require binding.producer.operation.isSome "expected an attributed jobset launch binding"
+  let (report, _) ← parseReport positive
+  let .ok _ := report.result
+    | throw (IO.userError "the first report must supply a derivation")
+  let contradiction := Lean.Json.mkObj [
+    ("attrPath", Lean.toJson report.name), ("error", Lean.toJson "contradictory report"),
+    ("fatal", Lean.toJson false)]
+  let .created ← journal.begin attempt binding.producer.reportSource
+    | throw (IO.userError "the contradictory attempt was already present")
+  let .appended ← journal.append attempt 0 positive.toUTF8
+    | throw (IO.userError "could not append the first report")
+  let .appended ← journal.append attempt 1 contradiction.compress.toUTF8
+    | throw (IO.userError "could not append the contradictory report")
+  let .sealed ← journal.seal attempt ⟨2, IetsJournal.encodeTerminal .completed⟩
+    | throw (IO.userError "could not seal the contradictory attempt")
 
 private def poll (reader : Reader) (cursor : Cursor) : IO (Remote.Progress ByteArray ByteArray ByteArray) := do
   match ← Remote.poll reader cursor 1 with
@@ -252,7 +343,13 @@ def run : List String → IO Unit
   | "capture-iets" :: sqlite :: database :: executable :: arguments => do
     captureIets (← SQLiteJournal.openJournal ⟨sqlite⟩ ⟨database⟩) executable arguments.toArray
   | ["verify-iets", endpoint] => withReader endpoint verifyIets
-  | _ => throw (IO.userError "expected serve, produce, interrupt, resume, finish, capture-iets, or verify-iets")
+  | ["seed-page-budget", sqlite, database] => do
+    seedPageBudget (← SQLiteJournal.openJournal ⟨sqlite⟩ ⟨database⟩)
+  | ["verify-page-budget", address] => do verifyPageBudget (← endpoint address)
+  | ["seed-contradiction", sqlite, database, invocation, binding, positive] => do
+    seedContradiction (← SQLiteJournal.openJournal ⟨sqlite⟩ ⟨database⟩) invocation binding positive
+  | _ => throw (IO.userError
+    "expected serve, produce, interrupt, resume, finish, capture-iets, verify-iets, seed-page-budget, verify-page-budget, or seed-contradiction")
 
 end HydraEvaluatorJournalTest
 

@@ -1,0 +1,137 @@
+{
+  system,
+  nixpkgs,
+  iets,
+  leanRuntime,
+  leanLibrary,
+}:
+
+let
+  pkgs = nixpkgs.legacyPackages.${system};
+  name = "hydra-managed-iets";
+  state = "/var/lib/${name}";
+  sqlite = "${pkgs.sqlite}/bin/sqlite3";
+  systemdRun = "${pkgs.systemd}/bin/systemd-run";
+  gatedSource = "${./iets-jobs.nix}";
+  fastSource = pkgs.writeText "managed-evaluation-empty.nix" "{}";
+  largeSource = pkgs.writeText "managed-evaluation-large.nix" ''
+    { long }:
+    assert builtins.stringLength long == 40000;
+    {}
+  '';
+  reportSource = pkgs.writeText "managed-evaluation-report.nix" ''
+    let
+      report = name: derivation {
+        inherit name;
+        system = "${system}";
+        builder = "${pkgs.bash}/bin/bash";
+      };
+    in {
+      first = report "hydra-managed-evaluation-report-first";
+      second = report "hydra-managed-evaluation-report-second";
+    }
+  '';
+  launcher = pkgs.writeTextFile {
+    name = "stream-gated-pinned-iets";
+    executable = true;
+    text = ''
+      #!${pkgs.python3}/bin/python3
+      import os, subprocess, sys
+      from pathlib import Path
+
+      args = ["${pkgs.lib.getExe iets}", *sys.argv[1:]]
+      if args[-1] != "${gatedSource}":
+          os.execv(args[0], args)
+      worker = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, start_new_session=True)
+      with Path("${state}/producer-launches").open("a") as launches:
+          launches.write(f"{worker.pid}\n")
+      Path("${state}/launcher").write_text(str(os.getpid()))
+      Path("${state}/iets").write_text(str(worker.pid))
+      sys.stdout.buffer.write(worker.stdout.readline())
+      sys.stdout.buffer.flush()
+      sys.exit(worker.wait())
+    '';
+  };
+  delayFirstBegin = pkgs.writeTextFile {
+    name = "delay-managed-iets-first-begin-reply";
+    executable = true;
+    text = ''
+      #!${pkgs.python3}/bin/python3
+      import subprocess, sys
+      from pathlib import Path
+
+      sql = sys.stdin.buffer.read()
+      result = subprocess.run(["${sqlite}", *sys.argv[1:]], input=sql, capture_output=True, check=False)
+      committed = Path("${state}/first-begin-committed")
+      if b"INSERT INTO hydra_eval_attempts" in sql and result.stdout.strip() == b"created" and not committed.exists():
+          committed.touch()
+          Path("${state}/begin-reply").read_bytes()
+      sys.stdout.buffer.write(result.stdout)
+      sys.stderr.buffer.write(result.stderr)
+      sys.exit(result.returncode)
+    '';
+  };
+  holdFirstSubmission = pkgs.writeShellScript "hold-first-managed-iets-submission" ''
+    for argument in "$@"; do
+      if test "$argument" = --capture-managed-iets && test ! -e "${state}/allow-submission"; then
+        (set -C; printf '%s\n' "$$" > "${state}/first-submission-withheld") || true
+        while ! test -e "${state}/allow-submission"; do
+          ${pkgs.coreutils}/bin/sleep .05
+        done
+      fi
+    done
+    exec ${systemdRun} "$@"
+  '';
+  loseManagerReply = pkgs.writeShellScript "drop-managed-iets-join" ''
+    ${systemdRun} "$@"
+    exit 37
+  '';
+  truncateManagedStream = pkgs.writeShellScript "drop-managed-iets-report" ''
+    ${systemdRun} "$@" | ${pkgs.coreutils}/bin/tail -n +2
+    exit 37
+  '';
+  testSettings = builtins.toJSON {
+    inherit
+      state
+      system
+      sqlite
+      systemdRun
+      ;
+    builder = "${pkgs.bash}";
+    curl = "${pkgs.curl}/bin/curl";
+    timeout = "${pkgs.coreutils}/bin/timeout";
+    nix = "${pkgs.nix}/bin/nix";
+    nixStore = "${pkgs.nix}/bin/nix-store";
+    evaluator = "${leanRuntime}/bin/hydra-evaluator";
+    gateway = "${leanRuntime}/bin/hydra-web-gateway";
+    launcher = toString launcher;
+    delayFirstBegin = toString delayFirstBegin;
+    holdFirstSubmission = toString holdFirstSubmission;
+    inherit gatedSource;
+    fastSource = toString fastSource;
+    reportSource = toString reportSource;
+    largeSource = toString largeSource;
+    driver = "${leanLibrary}/bin/hydra-lean";
+    largeDriver = "${./ManagedIetsStart.lean}";
+    loseManagerReply = toString loseManagerReply;
+    truncateManagedStream = toString truncateManagedStream;
+  };
+in
+(import (nixpkgs + "/nixos/lib/testing-python.nix") { inherit system; }).simpleTest {
+  inherit name;
+  nodes.machine = {
+    virtualisation = {
+      writableStore = true;
+      memorySize = 2048;
+      additionalPaths = [ pkgs.bash ];
+    };
+    boot.kernel.sysctl."vm.overcommit_memory" = 1;
+    nix.package = pkgs.nix;
+    nix.settings.experimental-features = [ "nix-command" ];
+  };
+  testScript = ''
+    settings = ${testSettings}
+    ${builtins.readFile ./managed-iets-evaluator.py}
+  '';
+}

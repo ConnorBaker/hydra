@@ -1,12 +1,29 @@
 # Hydra
 
-Hydra is a continuous integration service for Nix projects. The Lean control plane evaluates jobsets through pinned `iets` and dispatches eligible outputs to Nix workers while evaluation is still running. The Perl web UI uses Hydra's jobset command and status interfaces.
+Hydra is a continuous integration service for Nix projects. This branch includes the Perl web UI and Lean orchestration, separate evaluator and realization workers backed by pinned `iets` and Nix, and standalone reference and HiGHS planners. Independent tools collect and project worker telemetry and verify artifact transfers.
 
-The design defines caller-visible guarantees independently of backend choices. It supports remote evaluation and realization and specifies what a deployment must preserve when controllers or backends are replaced. The [Verso Blueprint](./docs/manual/HydraDocs.lean) records the semantics, proofs, protocols, implementation boundaries, and open obligations.
+## Goals
+
+Define the observations and guarantees that let Hydra swap evaluators, schedulers, stores, and notification engines independently. Lean checks the role exchanges through choreographies and session types. Protobuf/gRPC is the current network adapter for those exchanges. The runnable Lean control plane exercises the design, and the checked interfaces and protocols can guide equivalent changes in upstream Rust.
+
+- **Compare evaluators.** Benchmark `iets` and alternatives on the same inputs under a common report contract. Start eligible builds as reports arrive, and let a scheduler place both evaluations and builds on compatible local or remote workers.
+- **Run locally.** Use `nix run` on NixOS and other Nix-supported systems with bundled tools and local SQLite.
+- **Run across hosts.** Let replicas accept and recover work without a designated head node, using replaceable ingress, persistence, and execution services.
+
+These examples motivate the interfaces. Each deployment can choose its own combination.
+
+| Responsibility | Local | AWS | On premises |
+| --- | --- | --- | --- |
+| Web and gRPC ingress | Local listeners | Application Load Balancer | Envoy Gateway or HAProxy |
+| Triggers, grants, and outcomes | SQLite | RDS PostgreSQL Multi-AZ | PostgreSQL with Patroni or CloudNativePG |
+| Wake-ups and workflow supervision | Periodic reconciliation | SQS, Lambda, or Step Functions | NATS JetStream or Temporal |
+| Evaluation and realization | Local `iets` and Nix | EC2 worker pools | VM pools or Kubernetes Jobs |
+
+The [Verso Blueprint](./docs/manual/HydraDocs.lean) records the semantics, proofs, adapter status, and open obligations. See [Deployment and failover](./docs/manual/HydraDocs/Deployment.lean) for the guarantees each deployment needs and the scenarios tested so far.
 
 ## Run the web UI
 
-Create a jobset configuration using the [deployment guide](./docs/manual/HydraDocs/Deployment.lean), then run these commands from the checkout.
+On Linux, create a jobset configuration using the [deployment guide](./docs/manual/HydraDocs/Deployment.lean), then run these commands from the checkout.
 
 ```sh
 mkdir -p .lake/tmp
@@ -14,7 +31,7 @@ export TMPDIR="$PWD/.lake/tmp"
 nix run .#hydra-web -- ./jobsets.json
 ```
 
-Open http://127.0.0.1:3000. The guide covers local and remote evaluators, gRPC stores, and the standalone workers.
+Open http://127.0.0.1:3000. Use `nix run .#hydra -- ./deployment.json` to supervise the web app and optional local gRPC workers as separate services. The guide covers both launcher formats, remote evaluators, gRPC stores, and standalone workers.
 
 ## Develop
 

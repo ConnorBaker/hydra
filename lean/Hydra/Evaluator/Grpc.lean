@@ -1,5 +1,5 @@
-import Grpc.Channel
 import Grpc.Server
+import Hydra.Evaluator.Grpc.Endpoint
 import Hydra.Evaluator.Journal
 import Hydra.Evaluator.Grpc.Generated
 
@@ -7,12 +7,13 @@ import Hydra.Evaluator.Grpc.Generated
 
 namespace Hydra.Evaluator.Grpc
 
-open Hydra.Evaluator.Journal (Attempt Reader ReadResult)
-open hydra_evaluator_v1 (PageReply PageRequest)
+open Hydra.Evaluator.Journal (Attempt Reader ReadResult ReportChunk ReportChunks)
+open hydra_evaluator_v1 (PageReply PageRequest ReportChunkReply ReportChunkRequest)
 open Proto.Wire (Field WireType)
 
 private def service : String := "hydra.evaluator.v1.ReportPages"
 private def method : String := "ReadPage"
+private def chunkMethod : String := "ReadReportChunk"
 
 /-- Maximum reports requested through this endpoint in one call. -/
 def maxPageReports : Nat := 256
@@ -20,6 +21,13 @@ def maxPageReports : Nat := 256
 /-- Maximum size of an encoded reply in bytes. -/
 def maxPageBytes : Nat := 4 * 1024 * 1024
 
+/-- Largest retained report the bounded fallback can reassemble in one read. -/
+def maxReportBytes : Nat := 16 * 1024 * 1024
+
+/-- Maximum report bytes requested through one fallback call. -/
+def maxChunkBytes : Nat := 1024 * 1024
+
+private def maxMetadataBytes := 2 * 1024 * 1024
 private def maxRequestBytes : Nat := 1024
 
 /-- Failures that supply no journal page or terminal observation. -/
@@ -37,6 +45,7 @@ def ReadError.message : ReadError → String
   | .invalidReply message => message
 
 private abbrev BytesResult := ReadResult ByteArray ByteArray ByteArray
+private abbrev BytesChunk := ReportChunk ByteArray ByteArray
 
 private def natural (label value : String) : Except String Nat := do
   unless value.utf8ByteSize ≤ maxRequestBytes do throw s!"{label} is too long"
@@ -69,6 +78,18 @@ private def singularFields (bytes : ByteArray) (types : Array WireType) : Except
 private def validateLimit (limit : Nat) : Except String Unit :=
   unless 0 < limit ∧ limit ≤ maxPageReports do
     throw s!"page limit must be in 1 through {maxPageReports}"
+
+private def validateChunk (attempt : Attempt) (ordinal offset limit : Nat) (chunk : BytesChunk) :
+    Except String Unit := do
+  unless chunk.attempt == attempt && chunk.ordinal == ordinal && chunk.offset == offset do
+    throw "chunk invocation, report ordinal, or offset differs from request"
+  unless offset ≤ chunk.size && chunk.size ≤ maxReportBytes &&
+      chunk.bytes.size == min limit (chunk.size - offset) do
+    throw "chunk does not supply its complete bounded byte range"
+  unless chunk.source.size + chunk.terminal.elim 0 (·.outcome.size) ≤ maxMetadataBytes do
+    throw "chunk source and terminal exceed their combined bound"
+  if let some terminal := chunk.terminal then
+    unless ordinal < terminal.reportCount do throw "report ordinal is outside the terminal count"
 
 private def validateResult (attempt : Attempt) (start limit : Nat) : BytesResult → Except String Unit
   | .unknown => pure ()
@@ -163,13 +184,38 @@ private def decodeReply (attempt : Attempt) (start limit : Nat) (bytes : ByteArr
   validateResult attempt start limit result
   return result
 
-private def payloadBytes : BytesResult → Nat
-  | .page page => page.reports.foldl (fun n report => n + report.report.size)
-      (page.source.size + (page.terminal.elim 0 (·.outcome.size)))
-  | _ => 0
+-- The generated encoders omit empty byte fields. Size nested entries before
+-- copying any of their payloads into an encoded reply.
+private def fieldBytes (field length : Nat) : Nat :=
+  if length == 0 then 0 else
+    let key := Proto.Wire.encodeKey ByteArray.empty field .lengthDelimited
+    (Proto.Wire.encodeVarint key length.toUInt64).size + length
 
-/-- Serve reusable page reads from an already-authorized journal. A page can
-contain a terminal marker while more committed reports remain beyond this range.
+private def reportBytes (report : Journal.ReportAt ByteArray) : Nat :=
+  fieldBytes 1 (fieldBytes 1 (toString report.ordinal).utf8ByteSize + fieldBytes 2 report.report.size)
+
+private def terminalBytes (terminal : Journal.Terminal ByteArray) : Nat :=
+  fieldBytes 8 (fieldBytes 1 (toString terminal.reportCount).utf8ByteSize + fieldBytes 2 terminal.outcome.size)
+
+private def fitReply (attempt : Attempt) (start : Nat) (result : BytesResult) : Except String BytesResult := do
+  let .page page := result | return result
+  let empty : BytesResult := .page { page with source := .empty, reports := #[], terminal := none }
+  let base := (encodeReply attempt start empty).size + fieldBytes 6 page.source.size +
+    page.terminal.elim 0 terminalBytes
+  if maxPageBytes < base then throw "journal source or terminal cannot fit a unary page"
+  let mut count := 0
+  let mut reportsSize := 0
+  for report in page.reports do
+    let next := reportsSize + reportBytes report
+    if maxPageBytes < base + fieldBytes 7 next then break
+    reportsSize := next
+    count := count + 1
+  if count == 0 && !page.reports.isEmpty then
+    throw "the report at the requested ordinal cannot fit a unary page"
+  return .page { page with reports := page.reports.extract 0 count }
+
+/-- Serve a byte-bounded prefix of one already-authorized journal snapshot.
+A page can contain a terminal marker while committed reports remain beyond it.
 The peer must send one request message for a unary call. The pinned server
 exposes only the first decoded request to this adapter. -/
 def register (base : _root_.Grpc.Server) (reader : Reader ByteArray ByteArray ByteArray) :
@@ -186,35 +232,147 @@ def register (base : _root_.Grpc.Server) (reader : Reader ByteArray ByteArray By
         match validateResult attempt start limit result with
         | .error message => return (ByteArray.empty, .internal message)
         | .ok () =>
-          if payloadBytes result > maxPageBytes then
-            return (ByteArray.empty, .resourceExhausted "page reply is too large")
-          let bytes := encodeReply attempt start result
-          if bytes.size > maxPageBytes then
-            return (ByteArray.empty, .resourceExhausted "page reply is too large")
-          return (bytes, .ok)
+          match fitReply attempt start result with
+          | .error message => return (ByteArray.empty, .resourceExhausted message)
+          | .ok bounded =>
+            let bytes := encodeReply attempt start bounded
+            if bytes.size > maxPageBytes then
+              return (ByteArray.empty, .internal "encoded page exceeded its predicted byte budget")
+            return (bytes, .ok)
+
+private def decodeChunkRequest (bytes : ByteArray) : Except String (Attempt × Nat × Nat × Nat) := do
+  discard <| singularFields bytes #[.lengthDelimited, .lengthDelimited, .lengthDelimited,
+    .lengthDelimited, .varint]
+  let wire ← ReportChunkRequest.decode bytes
+  let attempt ← Prod.mk <$> uint64 "invocation" wire.invocation <*> uint64 "attempt" wire.attempt
+  let ordinal ← natural "report ordinal" wire.ordinal
+  let offset ← natural "chunk offset" wire.offset
+  let limit := wire.limit.toNat
+  unless offset ≤ maxReportBytes && 0 < limit && limit ≤ maxChunkBytes do
+    throw "invalid report chunk offset or byte limit"
+  return (⟨attempt.1, attempt.2⟩, ordinal, offset, limit)
+
+private def encodeChunk (chunk : BytesChunk) : ByteArray :=
+  ReportChunkReply.encode ⟨toString chunk.attempt.invocation, toString chunk.attempt.number,
+    toString chunk.ordinal, toString chunk.offset, toString chunk.size, chunk.source, chunk.bytes,
+    chunk.terminal.elim ByteArray.empty fun terminal =>
+      hydra_evaluator_v1.Terminal.encode ⟨toString terminal.reportCount, terminal.outcome⟩⟩
+
+/-- Serve byte ranges of an already retained report. No producer start,
+authority change, or cursor advancement occurs through this method. -/
+def registerChunks (base : _root_.Grpc.Server) (reader : ReportChunks ByteArray ByteArray) :
+    _root_.Grpc.Server :=
+  _root_.Grpc.Server.register base service chunkMethod fun request => do
+    if request.size > maxRequestBytes then
+      return (ByteArray.empty, .resourceExhausted "report chunk request is too large")
+    match decodeChunkRequest request with
+    | .error message => return (ByteArray.empty, .invalidArgument message)
+    | .ok (attempt, ordinal, offset, limit) =>
+      match ← (reader attempt ordinal offset limit maxMetadataBytes).toBaseIO with
+      | .error _ => return (ByteArray.empty, .unavailable "report chunk read failed")
+      | .ok .absent => return (ByteArray.empty,
+          { code := .notFound, message := "the exact report range is not retained" })
+      | .ok .metadataTooLarge =>
+        return (ByteArray.empty, .resourceExhausted "report source and terminal exceed their combined bound")
+      | .ok (.chunk chunk) =>
+        if chunk.size > maxReportBytes then
+          return (ByteArray.empty, .resourceExhausted "retained report exceeds the reconstruction limit")
+        if let .error message := validateChunk attempt ordinal offset limit chunk then
+          return (ByteArray.empty, .internal message)
+        let bytes := encodeChunk chunk
+        if bytes.size > maxPageBytes then return (ByteArray.empty, .resourceExhausted "chunk reply is too large")
+        return (bytes, .ok)
 
 private def confirmedSuccess (result : _root_.Grpc.CallResult) : Bool :=
   let name := _root_.Grpc.Metadata.ascii "grpc-status"
   let status := result.trailers.filterMap fun field => if field.name == name then some field.value else none
   status == #[_root_.Grpc.Metadata.ascii "0"]
 
+private def decodeChunk (attempt : Attempt) (ordinal offset limit : Nat) (bytes : ByteArray) :
+    Except String BytesChunk := do
+  let fields ← singularFields bytes (Array.replicate 8 .lengthDelimited)
+  let reply ← ReportChunkReply.decode bytes
+  let actual : Attempt ← (do
+    return ⟨← uint64 "invocation" reply.invocation, ← uint64 "attempt" reply.attempt⟩)
+  let terminal ← if fields.any (·.number == 8) then do
+    discard <| singularFields reply.terminal #[.lengthDelimited, .lengthDelimited]
+    let marker ← hydra_evaluator_v1.Terminal.decode reply.terminal
+    pure (some (⟨← natural "terminal report count" marker.report_count, marker.outcome⟩ : Journal.Terminal ByteArray))
+  else pure none
+  let chunk : BytesChunk := ⟨actual, ← natural "report ordinal" reply.ordinal,
+    ← natural "chunk offset" reply.offset, ← natural "report byte size" reply.report_size,
+    reply.source, terminal, reply.payload⟩
+  validateChunk attempt ordinal offset limit chunk
+  return chunk
+
+private def readChunk (endpoint : Endpoint) (deadline : Nat) (attempt : Attempt) (ordinal offset : Nat) :
+    IO (Except ReadError BytesChunk) := do
+  let request := ReportChunkRequest.encode ⟨toString attempt.invocation, toString attempt.number,
+    toString ordinal, toString offset, maxChunkBytes.toUInt32⟩
+  if request.size > maxRequestBytes then return .error (.invalidRequest "report chunk request is too large")
+  match ← (endpoint.callBefore deadline service chunkMethod request (some (maxPageBytes + 65536))).toBaseIO with
+  | .error cause => return .error (.transport cause)
+  | .ok result =>
+    unless result.status.code == .ok do return .error (.status result.status)
+    unless confirmedSuccess result do return .error (.invalidReply "successful chunk requires grpc-status trailers")
+    if result.message.size > maxPageBytes then return .error (.invalidReply "chunk reply is too large")
+    return (decodeChunk attempt ordinal offset maxChunkBytes result.message).mapError .invalidReply
+
+/-- Recover exactly one report under the original read deadline. Each range
+echoes the original identity and metadata. A seal first seen on a later range
+leaves the page at its original unsealed observation. -/
+def readRetainedReport (endpoint : Endpoint) (deadline : Nat) (attempt : Attempt) (ordinal : Nat) :
+    IO (Except ReadError BytesResult) := ExceptT.run do
+  let first ← ExceptT.mk (readChunk endpoint deadline attempt ordinal 0)
+  let mut bytes := (ByteArray.emptyWithCapacity first.size).append first.bytes
+  while bytes.size < first.size do
+    let next ← ExceptT.mk (readChunk endpoint deadline attempt ordinal bytes.size)
+    unless next.size == first.size && next.source == first.source &&
+        first.terminal.all (fun marker => next.terminal == some marker) do
+      throw (.invalidReply "report chunk metadata changed during reconstruction")
+    bytes := bytes.append next.bytes
+  return .page ⟨attempt, first.source, ordinal, #[⟨ordinal, bytes⟩], first.terminal⟩
+
 /-- Read one page over a native Lean channel. The journal source is returned
-for binding checks by the caller. A failed call supplies no page or offset change.
-The peer must send one response message for a successful unary call. The pinned
-channel exposes only the first decoded message to this adapter. -/
-def readPage (channel : _root_.Grpc.Channel) (attempt : Attempt) (start limit : Nat) :
+for binding checks by the caller. A server can return a smaller contiguous
+prefix. Retry `RESOURCE_EXHAUSTED` at the same offset with a smaller limit
+for peers that cannot pack a prefix. A retained report that cannot fit alone
+can be recovered through bounded report ranges. The peer must send one response
+message for a successful unary call. The pinned client exposes only the first
+decoded message to this adapter. The smaller requests share the original deadline. -/
+def readPage (endpoint : Endpoint) (attempt : Attempt) (start limit : Nat) :
     IO (Except ReadError (ReadResult ByteArray ByteArray ByteArray)) := do
   match validateLimit limit with
   | .error message => return .error (.invalidRequest message)
   | .ok () =>
-    let request := encodeRequest attempt start limit
-    if request.size > maxRequestBytes then return .error (.invalidRequest "page request is too large")
-    match ← (_root_.Grpc.Channel.unary channel service method request).toBaseIO with
-    | .error cause => return .error (.transport cause)
-    | .ok result =>
-      unless result.status.code == .ok do return .error (.status result.status)
-      unless confirmedSuccess result do return .error (.invalidReply "successful call requires grpc-status trailers")
-      if result.message.size > maxPageBytes then return .error (.invalidReply "page reply is too large")
-      return (decodeReply attempt start limit result.message).mapError .invalidReply
+    let deadline ← endpoint.deadline
+    let mut requested := limit
+    repeat
+      let request := encodeRequest attempt start requested
+      if request.size > maxRequestBytes then return .error (.invalidRequest "page request is too large")
+      match ← (endpoint.callBefore deadline service method request).toBaseIO with
+      | .error cause => return .error (.transport cause)
+      | .ok result =>
+        if result.status.code == .resourceExhausted then
+          if requested > 1 then
+            requested := requested / 2
+          else
+            match ← readRetainedReport endpoint deadline attempt start with
+            | .error (.status rpc) =>
+              return .error (.status (if rpc.code == .unimplemented then result.status else rpc))
+            | recovered => return recovered
+        else
+          unless result.status.code == .ok do return .error (.status result.status)
+          unless confirmedSuccess result do return .error (.invalidReply "successful call requires grpc-status trailers")
+          if result.message.size > maxPageBytes then return .error (.invalidReply "page reply is too large")
+          return (decodeReply attempt start requested result.message).mapError .invalidReply
+
+/-- Expose the report endpoint as a journal reader. A transport failure leaves
+the pull unobserved and retains the original I/O error. -/
+def reader (endpoint : Endpoint) : Reader ByteArray ByteArray ByteArray := ⟨fun attempt start limit => do
+  match ← readPage endpoint attempt start limit with
+  | .ok page => return page
+  | .error (.transport cause) => throw cause
+  | .error failure => throw (IO.userError failure.message)⟩
 
 end Hydra.Evaluator.Grpc

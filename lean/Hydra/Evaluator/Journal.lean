@@ -61,6 +61,52 @@ public structure Reader (Source Report Outcome : Type) where
   /-- Read at the given attempt and start ordinal, with a positive report limit. -/
   readPage : Attempt → Nat → Nat → IO (ReadResult Source Report Outcome)
 
+/-- A bounded byte range of one exact retained report. Source and terminal
+metadata come from the snapshot that supplied this range. -/
+public structure ReportChunk (Source Outcome : Type) where
+  /-- The attempt owning the report. -/
+  attempt : Attempt
+  /-- The report position, independent of the byte cursor. -/
+  ordinal : Nat
+  /-- The offset of the first returned byte. -/
+  offset : Nat
+  /-- The full stored length of the report. -/
+  size : Nat
+  /-- The original binding of the attempt. -/
+  source : Source
+  /-- The exact seal, when visible in this read. -/
+  terminal : Option (Terminal Outcome)
+  /-- Exactly the requested range up to the end of the retained report. -/
+  bytes : ByteArray
+
+/-- Observe one range, or report why it could not be read. -/
+public inductive ReportChunkResult (Source Outcome : Type) where
+  | absent
+  | metadataTooLarge
+  | chunk (value : ReportChunk Source Outcome)
+
+/-- Read one already retained report, starting at a byte offset. The last
+two arguments bound the report slice and the combined source and outcome
+bytes read by the adapter. A read supplies no producer authority. -/
+public abbrev ReportChunks (Source Outcome : Type) :=
+  Attempt → Nat → Nat → Nat → Nat → IO (ReportChunkResult Source Outcome)
+
+/-- Appending a range of the same immutable report at the current byte
+cursor preserves the exact retained prefix. -/
+public theorem append_report_chunk_preserves_prefix (report reconstructed fragment : ByteArray)
+    (offset limit : Nat) (retainedPrefix : reconstructed = report.extract 0 offset)
+    (retainedFragment : fragment = report.extract offset (offset + limit)) :
+    reconstructed ++ fragment = report.extract 0 (offset + limit) := by
+  rw [retainedPrefix, retainedFragment, ByteArray.extract_append_extract]
+  simp [Nat.max_eq_right (Nat.le_add_right offset limit)]
+
+/-- A reconstructed exact prefix at the complete report length is the
+retained report itself. -/
+public theorem retained_report_of_complete_prefix (report reconstructed : ByteArray)
+    (retainedPrefix : reconstructed = report.extract 0 reconstructed.size)
+    (complete : reconstructed.size = report.size) : reconstructed = report := by
+  simpa [complete] using retainedPrefix
+
 /-- The result of registering an attempt and its immutable input binding. -/
 public inductive BeginResult where
   | created

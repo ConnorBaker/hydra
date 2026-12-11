@@ -18,6 +18,9 @@ message StartRequest {
   // If supplied, compare these bytes with the worker's configured binding
   // before beginning the attempt. The worker uses its own profile to execute.
   bytes expected_binding = 4;
+  // The retained 32-byte registration token, if this start is attributed to
+  // a durable operation. Requires expected_binding. Exact retries keep it.
+  bytes operation = 5;
 }
 
 enum StartAdmission {
@@ -34,4 +37,6 @@ message StartReply {
   string attempt = 2;
   string profile = 3;
   StartAdmission admission = 4;
+  // Echoed only for an attributed successful begin.
+  bytes operation = 5;
 }

@@ -1,4 +1,4 @@
-import Hydra.Controller.ReportMaterialization
+import Hydra.Controller.RemoteJobset
 
 /- Run with `lake env lean --run lean-tests/ReportMaterialization.lean`. -/
 
@@ -29,7 +29,75 @@ private def rawReports : Array ByteArray := #[
 private def check (message : String) (condition : Bool) : IO Unit := do
   unless condition do throw (IO.userError message)
 
+private def checkReadBounds : IO Unit := do
+  let cursor := Remote.Cursor.initial attempt ()
+  let reader : Reader Unit Unit Unit := ⟨fun _ start _ => pure (.page ⟨attempt, (), start,
+    #[⟨start, ()⟩], none⟩)⟩
+  let .ok progress ← Remote.poll reader cursor 1
+    | throw (IO.userError "the fixture could not advance to a positive ordinal")
+  let poll := fun reply => Remote.poll ⟨fun _ _ _ => pure reply⟩ progress.cursor 1
+  let checks : List (Journal.ReadResult Unit Unit Unit × Remote.Error) := [
+    (.offsetAhead 0, .offsetAhead 0),
+    (.offsetAhead 1, .invalidOffsetAhead 1 1),
+    (.offsetAhead 2, .invalidOffsetAhead 1 2),
+    (.expired 2, .expired 2),
+    (.expired 1, .invalidExpired 1 1),
+    (.expired 0, .invalidExpired 1 0)]
+  for (reply, expected) in checks do
+    let .error actual ← poll reply
+      | throw (IO.userError s!"an unavailable reply returned progress: {repr reply}")
+    check s!"expected {repr expected} for {repr reply}, got {repr actual}" (actual == expected)
+
+private def checkContradictoryPage : IO Unit := do
+  let reports := #[rawReports[0]!,
+    r#"{"attrPath":["ci","first"],"error":"contradiction","fatal":false}"#.toUTF8,
+    rawReports[1]!]
+  let profile : Profiles.Profile := ⟨"fixture", "locked revision", #[], none⟩
+  let source := profile.binding "/fixture/iets"
+  let reader : Reader ByteArray ByteArray ByteArray := ⟨fun requested start limit => do
+    if requested != attempt then return .unknown
+    let rows := (reports.extract start (start + limit)).mapIdx fun index report => ⟨start + index, report⟩
+    return .page ⟨attempt, source, start, rows,
+      some ⟨reports.size, IetsJournal.encodeTerminal .completed⟩⟩⟩
+  let endpoint := Hydra.Controller.RemoteJobset.Endpoint.configured profile "/fixture/iets"
+    (fun _ => pure (.ok .existing : Except Unit Profiles.Admission)) reader
+  let initial : Hydra.Controller.RemoteJobset.Checkpoint :=
+    State.initial attempt ⟨97, profile.source, #[]⟩ (fun _ => source)
+  for limit in [1, 3] do
+    let model ← IO.mkRef (Hydra.Realization.Registration.State.empty 101 : Model)
+    let committed ← IO.mkRef (#[] : Array (Selected × Key))
+    let notified ← IO.mkRef (#[] : Array (Selected × Key))
+    let registry : Registry Attempt (List String) String Evidence := {
+      ensure := fun intent => do
+        let prior ← model.get
+        let (receipt, next) := prior.ensure 200 intent
+        model.set next
+        if let .registered key := receipt then
+          if next.next > prior.next then committed.modify (·.push (intent, key))
+        return receipt
+      observe := committed.get
+    }
+    let consume := endpoint.consume initial registry limit { maxIdlePolls := 0, wait := pure () }
+      (fun _ => #["out", "debug"]) (fun report selected => (report.job.drvPath, selected))
+      (onReceipt := fun intent key => notified.modify (·.push (intent, key)))
+    for _ in [:2] do
+      notified.set #[]
+      let (checkpoint, outcome) ← consume
+      let .error (.materialization (.conflictingReport 1 ["ci", "first"])) := outcome
+        | throw (IO.userError "contradiction must prevent successful report accounting")
+      check "a rejected page advanced the checkpoint or accepted a producer seal"
+        (checkpoint.cursor.next == (if limit == 1 then 1 else 0) && checkpoint.cursor.outcome.isNone)
+      let original ← registry.observe
+      check "dispatch did not observe each confirmed receipt in the accepted prefix"
+        (decide ((← notified.get) = original))
+      check "the contradictory or later report changed the original attribution or selection order"
+        (original.map (fun (intent, _) => (intent.origin.attempt, intent.ordinal, intent.evidence)) ==
+          #[(attempt, 0, ("first.drv", "out")), (attempt, 0, ("first.drv", "debug"))])
+      check "replaying a contradictory page allocated another key" ((← model.get).next == 103)
+
 def main : IO Unit := do
+  checkReadBounds
+  checkContradictoryPage
   let cursors ← IO.mkRef (#[] : Array Nat)
   let rawReader : Reader String ByteArray ByteArray := ⟨fun requested start limit => do
     cursors.modify (·.push start)
@@ -40,9 +108,10 @@ def main : IO Unit := do
       some ⟨rawReports.size, IetsJournal.encodeTerminal (.commandFailed 7 "late evaluator failure")⟩
     else none
     return .page ⟨attempt, manifest original, start, reports, terminal⟩⟩
-  let reader := IetsJournal.reader rawReader
+  let reader := IetsJournal.unmanagedReader rawReader
   let model ← IO.mkRef (Hydra.Realization.Registration.State.empty 101 : Model)
   let acknowledged ← IO.mkRef (#[] : Array (Selected × Key))
+  let notified ← IO.mkRef (#[] : Array (Selected × Key))
   let attempts ← IO.mkRef (#[] : Array Selected)
   let dropped ← IO.mkRef false
   let registry : Registry Attempt (List String) String Evidence := {
@@ -65,6 +134,7 @@ def main : IO Unit := do
   let evidence := fun (report : AcceptedReport UInt64 String String) (_ : String) =>
     (manifest report.source, report.job.drvPath)
   let apply := fun state => step reader registry state 3 select evidence
+    (fun intent key => notified.modify (·.push (intent, key)))
 
   let .error (.registrationIO 1 (.userError "reply lost after durable registration")) ← apply initial
     | throw (IO.userError "lost registration reply unexpectedly returned a checkpoint")
@@ -72,8 +142,12 @@ def main : IO Unit := do
     (initial.cursor.next == 0 && initial.table.reports.isEmpty)
   let committed ← registry.observe
   check "the failure fixture must commit all three selected intents" (committed.size == 3)
+  check "an unconfirmed receipt was sent for dispatch or an earlier confirmed receipt was lost"
+    (decide ((← notified.get) = committed.extract 0 2))
 
+  notified.set #[]
   let .ok recovered ← apply initial | throw (IO.userError "replaying the unchanged page failed")
+  check "replay did not notify every original committed registration" (decide ((← notified.get) = committed))
   check "retry did not return the same registered intents and keys"
     (decide (recovered.registrations = committed))
   check "each selected intent should be attempted once per application"

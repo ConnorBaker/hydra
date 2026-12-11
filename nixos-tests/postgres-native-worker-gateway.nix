@@ -1,0 +1,236 @@
+{
+  system,
+  nixpkgs,
+  leanRuntime,
+  iets,
+  routed ? false,
+  beforeDetachedRead ? false,
+  externalRoute ? false,
+}:
+
+assert !beforeDetachedRead || routed;
+assert !externalRoute || (routed && !beforeDetachedRead);
+let
+  pkgs = nixpkgs.legacyPackages.${system};
+  inherit (pkgs) lib;
+  postgres = pkgs.postgresql_17;
+  name =
+    if externalRoute then
+      "hydra-postgres-external-route-gateway"
+    else if beforeDetachedRead then
+      "hydra-postgres-routed-worker-first-read"
+    else if routed then
+      "hydra-postgres-routed-worker-gateway"
+    else
+      "hydra-postgres-native-worker-gateway";
+  state = "/run/${name}";
+  database = "hydra_gateway_fixture";
+  replicator = "hydra_gateway_replication";
+  service = pkgs.writeText "hydra-postgres-native-worker.conf" ''
+    ${
+      if routed then
+        lib.concatMapStringsSep "\n"
+          (writer: ''
+            [${database}_${writer}]
+            host=${writer}
+            dbname=${database}
+            user=${database}
+            [${database}_admin_${writer}]
+            host=${writer}
+            dbname=${database}
+            user=postgres
+          '')
+          [
+            "primary"
+            "replica"
+          ]
+      else
+        ''
+          [${database}]
+          host=/run/postgresql
+          dbname=${database}
+          user=${database}
+        ''
+    }
+    ${lib.optionalString externalRoute ''
+      [${database}_route]
+      host=routes
+      dbname=${database}
+      user=postgres
+    ''}
+  '';
+  provisionDatabase = {
+    ensureDatabases = [ database ];
+    ensureUsers = [
+      {
+        name = database;
+        ensureDBOwnership = true;
+      }
+    ];
+  };
+  postgresNode = {
+    networking.firewall.allowedTCPPorts = [ 5432 ];
+    services.postgresql = {
+      enable = true;
+      enableTCPIP = true;
+      package = postgres;
+      settings = {
+        synchronous_commit = "on";
+        wal_level = "replica";
+      };
+      authentication = lib.mkForce ''
+        local all all peer
+        host ${database} ${database} samenet trust
+        host ${database} postgres samenet trust
+        host replication ${replicator} samenet trust
+      '';
+    };
+  };
+in
+(import (nixpkgs + "/nixos/lib/testing-python.nix") { inherit system; }).simpleTest {
+  inherit name;
+
+  nodes = {
+    machine = {
+      virtualisation = {
+        memorySize = 3072;
+        writableStore = true;
+        additionalPaths = [
+          pkgs.bash
+          pkgs.coreutils
+        ];
+      };
+      boot.kernel.sysctl."vm.overcommit_memory" = 1;
+      nix.package = pkgs.nix;
+      nix.distributedBuilds = false;
+      nix.settings = {
+        experimental-features = [ "nix-command" ];
+        sandbox = true;
+        sandbox-build-dir = "/build";
+        substitute = false;
+      };
+      services.postgresql = lib.mkIf (!routed) (
+        provisionDatabase
+        // {
+          enable = true;
+          package = postgres;
+          authentication = lib.mkForce ''
+            local ${database} ${database} trust
+            local all all peer
+          '';
+        }
+      );
+      systemd = {
+        tmpfiles.rules = [ "d ${state} 0700 root root -" ];
+        globalEnvironment.TMPDIR = state;
+      };
+    };
+  }
+  // lib.optionalAttrs routed {
+    primary = {
+      imports = [ postgresNode ];
+      services.postgresql = provisionDatabase // {
+        initialScript = pkgs.writeText "hydra-gateway-replication.sql" ''
+          CREATE ROLE ${replicator} WITH REPLICATION LOGIN;
+        '';
+      };
+    };
+    replica = {
+      imports = [ postgresNode ];
+      services.postgresql.settings.recovery_target_timeline = "current";
+      systemd.targets.postgresql.wantedBy = lib.mkForce [ ];
+    };
+  }
+  // lib.optionalAttrs externalRoute {
+    routes = {
+      imports = [ postgresNode ];
+      services.postgresql = provisionDatabase;
+    };
+  };
+
+  testScript =
+    { nodes, ... }:
+    ''
+      import shlex
+      from datetime import timedelta
+
+    ''
+    + (
+      if routed then
+        ''
+          start_all()
+          timeout = timedelta(seconds=45)
+          pg = "${postgres}/bin"
+          replica_data = "${nodes.replica.services.postgresql.dataDir}"
+          as_postgres = ["${pkgs.util-linux}/bin/runuser", "-u", "postgres", "--"]
+          primary.wait_for_unit("postgresql-setup.service")
+          replica.wait_until_succeeds(f"{pg}/pg_isready --host=primary --timeout=2", timeout=timeout)
+          replica.succeed(shlex.join([
+              "${pkgs.coreutils}/bin/install", "-d", "-o", "postgres", "-g", "postgres", "-m", "0700", replica_data,
+          ]))
+          replica.succeed(shlex.join([
+              *as_postgres, f"{pg}/pg_basebackup", "--pgdata", replica_data, "--wal-method=stream",
+              "--checkpoint=fast", "--write-recovery-conf", "--no-password", "--dbname",
+              "host=primary user=${replicator} application_name=gateway_standby connect_timeout=5",
+          ]), timeout=timeout)
+          replica.succeed("systemctl start postgresql.target", timeout=timeout)
+          replica.wait_for_unit("postgresql-setup.service", timeout=timeout)
+
+          def sql(statement):
+              return shlex.join([
+                  *as_postgres, f"{pg}/psql", "--no-psqlrc", "--quiet", "--tuples-only",
+                  "--no-align", "--set=ON_ERROR_STOP=1", "--dbname=postgres", "--command", statement,
+              ])
+
+          primary.succeed(sql("ALTER SYSTEM SET synchronous_standby_names = 'FIRST 1 (gateway_standby)'"), timeout=timeout)
+          assert primary.succeed(sql("SELECT pg_reload_conf()"), timeout=timeout).strip() == "t"
+          sync = sql("SELECT EXISTS (SELECT 1 FROM pg_stat_replication "
+                     "WHERE application_name = 'gateway_standby' AND state = 'streaming' AND sync_state = 'sync')")
+          primary.wait_until_succeeds(f'test "$({sync})" = t', timeout=timeout)
+        ''
+      else
+        ''
+          machine.start()
+          machine.wait_for_unit("postgresql-setup.service")
+        ''
+    )
+    + ''
+      machine.wait_for_unit("systemd-tmpfiles-setup.service")
+      machine.wait_for_unit("nix-daemon.socket")
+      fixture = shlex.join([
+          "${pkgs.coreutils}/bin/env", "TMPDIR=${state}",
+          "${pkgs.python3}/bin/python3", "${../lean-tests/PostgresNativeWorkerGateway.py}",
+          "${leanRuntime}/bin/hydra-web-gateway", "${leanRuntime}/bin/hydra-evaluator",
+          "${leanRuntime}/bin/hydra-worker", "${pkgs.lib.getExe iets}",
+          "${postgres}/bin/psql", "${pkgs.sqlite.bin}/bin/sqlite3",
+          "${pkgs.nix}/bin/nix", "${pkgs.nix}/bin/nix-store", "${pkgs.bash}/bin/bash",
+          "${pkgs.coreutils}", "${pkgs.systemd}/bin/systemd-run", "${pkgs.systemd}/bin/systemctl",
+          "${system}", "${service}",
+          ${lib.optionalString routed ''"${leanRuntime}/bin/hydra-postgres-promote",''}
+          ${lib.optionalString beforeDetachedRead ''"before-detached-read",''}
+          ${lib.optionalString externalRoute ''"external-route-authority",''}
+      ])
+    ''
+    + (
+      if externalRoute then
+        ''
+          routes.wait_for_unit("postgresql-setup.service")
+          unit = "hydra-external-route-case.service"
+          machine.succeed(f"systemd-run --unit={unit} --remain-after-exit {fixture}")
+          machine.wait_until_succeeds("test -f ${state}/crash-old-writer-ready", timeout=timedelta(seconds=100))
+          primary.crash()
+          machine.succeed("touch ${state}/crash-old-writer-done")
+          machine.wait_until_succeeds("test -f ${state}/restart-old-writer-ready", timeout=timedelta(seconds=120))
+          primary.start()
+          primary.wait_for_unit("postgresql.service")
+          machine.succeed("touch ${state}/restart-old-writer-done")
+          machine.wait_until_succeeds(f"test x$(systemctl show --property=SubState --value {unit}) = xexited",
+                                      timeout=timedelta(seconds=40))
+          machine.succeed(f"test x$(systemctl show --property=Result --value {unit}) = xsuccess")
+        ''
+      else
+        ''
+          machine.succeed(fixture, timeout=timedelta(seconds=${if beforeDetachedRead then "310" else "220"}))
+        ''
+    );
+}

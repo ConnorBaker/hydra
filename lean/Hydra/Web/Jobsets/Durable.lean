@@ -1,8 +1,10 @@
 module
 
 public import Hydra.Web.Jobsets
+public import Hydra.Web.Jobsets.ShardConfig
 public import Hydra.Controller.JobsetRunRegistry
 public import Hydra.Controller.ReportMaterialization
+public import Hydra.Evaluator.Profiles
 
 /-! Registration of an exact jobset trigger and observation of its evaluator
 journal. A registration identifies an obligation that a scheduler can recover.
@@ -16,18 +18,28 @@ open Hydra.Evaluator.Journal (Attempt Reader Terminal)
 /-- A project and jobset in one configured control scope. -/
 public abbrev Scope := String × String
 
-/-- The trusted worker profile and the immutable source bytes its journal will expose. -/
+/-- The trusted worker profile and immutable binding retained at registration. -/
 public structure ProducerBinding where
   /-- The operator-configured profile key used for a separate launch request. -/
   profile : String
-  /-- The binding expected in authoritative report pages for that invocation. -/
+  /-- The configured profile binding expected by Start before operation attribution. -/
   journalSource : ByteArray
   /-- A deployment key identifying the retained journal served by the remote endpoint. -/
   authority : Option String := none
+  /-- An independent operation token allocated at registration and retained across retries. -/
+  operation : Option ByteArray := none
+  /-- A fixed producer inventory when the parent has several journals. -/
+  shards : Option ShardConfig.Plan := none
+
+/-- The exact attributed source that must appear in authoritative report pages. -/
+public def ProducerBinding.reportSource (binding : ProducerBinding) : ByteArray :=
+  Profiles.journalBinding binding.journalSource binding.operation
 
 public instance : ToJson ProducerBinding := ⟨fun binding => Json.mkObj [
   ("profile", toJson binding.profile), ("journalSource", toJson (binding.journalSource.data.map UInt8.toNat)),
-  ("authority", toJson binding.authority)]⟩
+  ("authority", toJson binding.authority),
+  ("operation", toJson (binding.operation.map fun token => token.data.map UInt8.toNat)),
+  ("shards", toJson binding.shards)]⟩
 
 public instance : FromJson ProducerBinding where
   fromJson? json := do
@@ -35,7 +47,14 @@ public instance : FromJson ProducerBinding where
     unless bytes.all (· < 256) do throw "invalid byte in the retained evaluation source"
     let fields ← json.getObj?
     let authority ← (fields.get? "authority").mapM (fromJson? (α := Option String))
-    return ⟨← json.getObjValAs? String "profile", ⟨bytes.map UInt8.ofNat⟩, authority.join⟩
+    let encoded ← (fields.get? "operation").mapM (fromJson? (α := Option (Array Nat)))
+    let shards ← (fields.get? "shards").mapM (fromJson? (α := Option ShardConfig.Plan))
+    let operation ← encoded.join.mapM fun token => do
+      unless token.all (· < 256) do throw "invalid byte in the retained evaluation operation"
+      let decoded : ByteArray := ⟨token.map UInt8.ofNat⟩
+      unless Profiles.validOperation decoded do throw "invalid retained evaluation operation token"
+      return decoded
+    return ⟨← json.getObjValAs? String "profile", ⟨bytes.map UInt8.ofNat⟩, authority.join, operation, shards.join⟩
 
 /-- Original target, arguments, and work selection, retained independently of current config. -/
 public structure LaunchBinding where
@@ -121,6 +140,8 @@ public def DurableService.register (service : DurableService) (scope : Scope) (t
   if !jobset.enabled && !force then return .disabled
   let producer ← service.resolve jobset
   if producer.profile.trimAscii.isEmpty then throw (IO.userError "expected a configured evaluator profile")
+  if (producer.authority.isSome || producer.shards.isSome) && producer.operation.isNone then
+    throw (IO.userError "a fresh remote evaluation requires an operation token")
   let binding : LaunchBinding := ⟨jobset.source, jobset.arguments, jobset.selections, producer⟩
   match ← service.registry.ensure encodedScope trigger submission (encode binding) with
   | .accepted run => return .accepted (← receipt scope triggerId run) false
@@ -137,6 +158,11 @@ public def DurableService.lookup (service : DurableService) (scope : Scope) (tri
 public def DurableService.inventory (service : DurableService) (scope : Scope) : IO (Array DurableReceipt) := do
   (← service.registry.inventory (encode scope)).mapM (readReceipt scope)
 
+/-- Read a bounded part of the original scoped receipts by exclusive invocation. -/
+public def DurableService.inventoryPage (service : DurableService) (scope : Scope) (after : UInt64)
+    (limit : Nat) : IO (Array DurableReceipt) := do
+  (← service.registry.page (encode scope) after limit).mapM (readReceipt scope)
+
 /-- Read the most recently accepted registration without treating a replay as fresh. -/
 public def DurableService.latest (service : DurableService) (scope : Scope) : IO (Option DurableReceipt) := do
   (← service.registry.latest (encode scope)).mapM (readReceipt scope)
@@ -145,7 +171,10 @@ public def DurableService.latest (service : DurableService) (scope : Scope) : IO
 source cannot stand in for an absent binding or a terminal observation. -/
 public def DurableService.observe (service : DurableService) (run : DurableReceipt) :
     IO (Except Remote.Error DurableEvaluation) := do
-  match ← EvaluationWork.observe service.reports ⟨run.attempt, run.binding.producer.journalSource⟩ with
+  let producer := run.binding.producer
+  if producer.shards.isSome then return .error .wrongSource
+  if producer.authority.isSome && producer.operation.isNone then return .error .wrongSource
+  match ← EvaluationWork.observe service.reports ⟨run.attempt, producer.reportSource⟩ with
   | .error .unknownAttempt => return .ok .registered
   | .error cause => return .error cause
   | .ok .pending => return .ok .boundOpen
@@ -160,7 +189,7 @@ registration. Its caller may replay from here, or use its retained state. -/
 public def DurableReceipt.initialMaterialization (run : DurableReceipt) :
     ReportMaterialization.State ByteArray Nat String (Array String) :=
   let source : Invocation := ⟨run.attempt.invocation.toNat, run.binding.source, run.binding.arguments⟩
-  ReportMaterialization.State.initial run.attempt source (fun _ => run.binding.producer.journalSource)
+  ReportMaterialization.State.initial run.attempt source (fun _ => run.binding.producer.reportSource)
 
 /-- The configured outputs that a positive binding for this name can justify. -/
 public def DurableReceipt.selectedOutputs (run : DurableReceipt) (name : List String) (job : Iets.Job) :

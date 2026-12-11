@@ -151,19 +151,19 @@ in
           assert sealed
           assert_launches(1)
 
-      with subtest("A restarted worker recovers the exact attempt and admits a new one"):
+      with subtest("A restarted worker recovers the exact attempt and binds a new attributed operation"):
           evaluator.succeed(f"systemctl restart {unit}", timeout=timeout)
           evaluator.wait_for_open_port(${toString port}, timeout=timeout)
           assert worker_pid() != original_pid
           assert invoke("replay") == sealed
-          assert_launches(2)
+          assert_launches(3)
 
-      with subtest("A changed profile refuses an unstarted attempt expecting the original binding"):
+      with subtest("Across restart, exact operation retries replay and changed profiles or tokens conflict"):
           evaluator.succeed(f"systemctl stop {unit}", timeout=timeout)
           evaluator.succeed("ln -sfn ${changedConfig} ${activeConfig}", timeout=timeout)
           evaluator.succeed(f"systemctl start {unit}", timeout=timeout)
           evaluator.wait_for_open_port(${toString port}, timeout=timeout)
           invoke("reconfigured")
-          assert_launches(2)
+          assert_launches(3)
     '';
 }

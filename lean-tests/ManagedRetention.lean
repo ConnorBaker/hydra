@@ -1,0 +1,170 @@
+import Hydra.Completion.SQLiteManagedRetention
+import Hydra.Controller.ManagedPublication
+
+open Hydra.Completion
+open Hydra.Completion.ManagedRetention
+open Hydra.Controller.ManagedPublication
+
+private def require (check : Prop) [Decidable check] (failure : String) : IO Unit := do
+  unless check do throw (IO.userError failure)
+
+private def key : Key := ⟨4, 3⟩
+private def old : ByteArray := "old".toUTF8
+private def current : ByteArray := "current".toUTF8
+private def holder : HoldId := ⟨2, 5⟩
+
+private def race (first competing : Authority UInt64 UInt64 String ByteArray) (index : Nat) : IO Unit := do
+  let key : Key := ⟨5, index.toUInt64⟩
+  let reference := s!"race-{index}".toUTF8
+  first.completion.reserve key
+  require ((← first.completion.grant key 1 ⟨8, none, "race"⟩) = .recorded (.granted 0))
+    "could not grant racing dispatch"
+  let some dispatch ← first.completion.dispatch key | throw (IO.userError "missing racing dispatch")
+  require ((← first.stage key dispatch reference) = .staged ∧ (← first.confirm reference) ∧
+    (← first.completion.resolve key 8 0 (.succeeded reference)) = .committed)
+    "could not commit racing reference"
+  let acquired ← IO.asTask (first.acquire reference holder) (prio := .dedicated)
+  let retired ← IO.asTask (competing.retire reference) (prio := .dedicated)
+  let hold ← IO.ofExcept (← IO.wait acquired)
+  let fence ← IO.ofExcept (← IO.wait retired)
+  require ((hold = .held ∧ fence = .consumersActive) ∨
+    (hold = .unavailable ∧ fence = .ready ⟨key, 1⟩))
+    "racing acquire and retirement did not choose a legal order"
+
+private def sql (sqlite database : System.FilePath) : IO Unit := do
+  let first ← SQLiteManagedRetention.openStore sqlite database
+  let competing ← SQLiteManagedRetention.openStore sqlite database
+  first.completion.reserve key
+  require ((← first.completion.grant key 1 ⟨8, none, "initial"⟩) = .recorded (.granted 0))
+    "could not grant initial dispatch"
+  let some initial ← first.completion.dispatch key |
+    throw (IO.userError "missing initial dispatch")
+  require ((← first.completion.resolve key 8 0 (.succeeded old)) = .conflict)
+    "an unstaged reference committed"
+  require ((← first.stage key { initial with descriptor := "different" } old) = .conflict)
+    "a mismatched dispatch staged a reference"
+  require ((← first.stage key initial old) = .staged) "the exact dispatch could not stage"
+  require ((← first.completion.resolve key 8 0 (.succeeded old)) = .conflict)
+    "a staged manifest committed without confirmed retention"
+  let untouched : Releaser UInt64 ByteArray := ⟨fun _ _ => throw (IO.userError "early physical release")⟩
+  require ((← reclaim competing untouched old) = .completionPending)
+    "retirement fenced a reference still eligible for completion"
+  require ((← competing.completion.grant key 2 ⟨9, some 0, "replacement"⟩) = .recorded (.granted 1))
+    "could not supersede the dispatch"
+  require ((← competing.retire old) = .ready ⟨key, 1⟩)
+    "a superseded reference did not become reclaimable"
+  require (!(← first.confirm old)) "a delayed confirmation resurrected a retired reference"
+  require ((← first.completion.resolve key 8 0 (.succeeded old)) = .stale)
+    "the delayed old completion committed after fencing"
+  require ((← competing.completion.resolve key 9 1 (.succeeded old)) = .conflict)
+    "the replacement inherited the closed old reference"
+  let some replacement ← competing.completion.dispatch key |
+    throw (IO.userError "missing replacement dispatch")
+  require ((← first.stage key replacement old) = .conflict)
+    "the old reference rebound to the replacement dispatch"
+  require ((← first.stage key replacement current) = .staged)
+    "the replacement could not stage its reference"
+  require ((← first.confirm current)) "the open reference could not record confirmed retention"
+  require ((← competing.acquire current holder) = .unavailable) "an unsettled reference admitted a user"
+  require ((← competing.completion.resolve key 9 1 (.succeeded current)) = .committed)
+    "the fresh reference did not commit"
+  require ((← first.endUse current ⟨2, 4⟩)) "ending an uncertain use lost its known reference"
+  require ((← competing.acquire current ⟨2, 4⟩) = .ended)
+    "the ended use could reappear via delayed acquisition"
+  require ((← first.acquire current holder) = .held) "accepted reference did not admit an exact use"
+  require ((← reclaim competing untouched current) = .consumersActive)
+    "reclamation ran with an active use"
+  let recovered ← SQLiteManagedRetention.openStore sqlite database
+  require ((← recovered.acquire current holder) = .held) "the durable hold did not survive reopen"
+  require ((← recovered.acquire current ⟨2, 6⟩) = .unavailable)
+    "a new hold could enter after retirement"
+  require ((← first.endUse current holder)) "could not end the active use"
+  let released ← IO.mkRef 0
+  let backend : Releaser UInt64 ByteArray := ⟨fun owner reference => do
+    require (owner = ⟨key, 2⟩ ∧ reference = current) "physical adaptor received an inexact permit"
+    released.modify (· + 1)⟩
+  require ((← reclaim recovered backend current) = .ready ⟨key, 2⟩ ∧ (← released.get) = 1)
+    "retirement did not authorize the exact drained effect"
+  require ((← recovered.completion.resolve key 9 1 (.succeeded current)) = .alreadyCommitted ∧
+    (← recovered.completion.read key) = .terminal (.succeeded current))
+    "reclamation erased historical completion or its exact replay"
+  for index in [:8] do race first competing index
+
+private def live (sqlite nix nixStore directory : System.FilePath) : IO Unit := do
+  let directory ← IO.FS.realPath directory
+  require (directory.toString.toList.all fun c => c.isAlphanum || "/_.-".contains c)
+    "expected a simple absolute private store directory"
+  let selector := s!"local?root={directory / "store"}"
+  let client : Hydra.Store.Nix.Client := ⟨nixStore, selector⟩
+  let scope : Hydra.Store.PublicationEvidence.Scope := ⟨"managed-publication", "fixture", "/nix/store"⟩
+  let invoke := fun args => IO.Process.run {
+    cmd := nix.toString
+    args := #["--extra-experimental-features", "nix-command", "--store", selector] ++ args
+  }
+  let gc := IO.Process.run { cmd := nixStore.toString, args := #["--store", selector, "--gc"] }
+  let expression := "builtins.toFile \"managed-fixture\" \"guarded output\""
+  let path ← invoke #["eval", "--raw", "--expr", expression]
+  let metadata ← invoke #["path-info", "--json", "--json-format", "2", "--", path]
+  let table ← IO.ofExcept (Hydra.Store.PublicationEvidence.readMetadata scope.storeDir metadata)
+  let some root := Hydra.Store.PublicationEvidence.resolve table path |
+    throw (IO.userError "private store omitted the selected path")
+  let publication ← Hydra.Store.PublicationEvidence.capture nix client scope #[root] (some table)
+  let (registry, release) ← Hydra.Store.Retention.openLocal nix client (directory / "pins")
+    scope.destination scope.storeDir
+  let authority ← SQLiteManagedRetention.openStore sqlite (directory / "state.sqlite")
+  authority.completion.reserve key
+  require ((← authority.completion.grant key 1 ⟨8, none, "fixture"⟩) = .recorded (.granted 0))
+    "private store fixture grant failed"
+  let preparation := nixPreparation registry 10 (pure "verify")
+  let backend := nixReleaser release 10
+  let lost := { authority with stage := fun key work reference => do
+    require ((← authority.stage key work reference) = .staged) "private store preparation did not stage"
+    throw (IO.userError "stage reply lost") }
+  let attempted ← run lost preparation key (fun _ _ => pure (some publication))
+  let .workFailed _ (.userError "stage reply lost") := attempted.result |
+    throw (IO.userError "unexpected result after uncertain staging")
+  let some reference ← registry.lookupReference (Hydra.Controller.RetainedPublication.nixKey 10 key 1) |
+    throw (IO.userError "uncertain staging lost the exact reference")
+  let .pending ← registry.observeReference reference "before-stage-replay" |
+    throw (IO.userError "uncertain stage installed a root before confirmation")
+  require ((← reclaim authority backend reference) = .completionPending)
+    "retirement abandoned the outstanding completion"
+  let completed ← run authority preparation key (fun _ _ => throw (IO.userError "publication repeated"))
+  let .resolutionAttempted _ exact (.ok .committed) := completed.result |
+    throw (IO.userError "exact staged reference did not resolve")
+  require (exact = reference) "recovery switched the staged reference"
+  require ((← authority.acquire reference holder) = .held) "consumer could not hold its publication"
+  require ((← reclaim authority backend reference) = .consumersActive)
+    "physical release ran during a durable consumer hold"
+  let badOwner ← (backend.release ⟨key, 2⟩ reference).toBaseIO
+  let .error _ := badOwner | throw (IO.userError "physical release accepted a mismatched owner")
+  let _ ← gc
+  let .retained _ ← registry.observeReference reference "after-held-gc" |
+    throw (IO.userError "private GC collected the held publication")
+  let independent ← registry.ensure "independent-fixture-root" publication
+  require ((← authority.endUse reference holder)) "could not end the consumer's exact hold"
+  let lostRelease : Releaser UInt64 ByteArray := ⟨fun owner reference => do
+    backend.release owner reference
+    throw (IO.userError "release reply lost")⟩
+  let .error (.userError "release reply lost") ← (reclaim authority lostRelease reference).toBaseIO |
+    throw (IO.userError "expected uncertain physical release")
+  require ((← reclaim authority backend reference) = .ready ⟨key, 1⟩)
+    "exact physical release did not recover its uncertain reply"
+  let _ ← gc
+  let .retained _ ← registry.observe independent.handle "independent-root" |
+    throw (IO.userError "managed release removed another reference's independent root")
+  require ((← release.release independent.handle)) "the independent test root did not release"
+  let _ ← gc
+  let collected ← IO.Process.output {
+    cmd := nix.toString
+    args := #["--extra-experimental-features", "nix-command", "--store", selector, "path-info", "--", path]
+  }
+  require (collected.exitCode != 0) "private GC did not collect the released publication"
+  require ((← authority.completion.read key) = .terminal (.succeeded reference))
+    "physical garbage collection changed historical completion"
+
+def main (args : List String) : IO Unit := do
+  match args with
+  | ["sql", sqlite, db] => sql sqlite db
+  | ["nix", sqlite, nix, nixStore, directory] => live sqlite nix nixStore directory
+  | _ => throw (IO.userError "expected sql SQLITE DATABASE or nix SQLITE NIX NIX-STORE PRIVATE-DIRECTORY")

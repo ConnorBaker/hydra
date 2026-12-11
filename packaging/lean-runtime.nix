@@ -1,70 +1,60 @@
 {
   pkgs,
   leanToolchain,
+  withFixtures ? true,
 }:
 
 let
   inherit (pkgs) lib;
   inherit (pkgs.stdenv.hostPlatform) isLinux;
-  source = lib.fileset.toSource {
-    root = ../.;
-    fileset = lib.fileset.unions [
-      ../lean
-      ../lakefile.toml
-      ../lake-manifest.json
-      ../lean-toolchain
-      ../nixos-tests/CompletionHistory.lean
-      ../nixos-tests/EvaluatorJournal.lean
-      ../nixos-tests/EvaluatorRegistration.lean
-      ../nixos-tests/HydraCompletionServer.lean
-      ../nixos-tests/HydraCompletionSession.lean
-      ../nixos-tests/IetsReports.lean
-      ../nixos-tests/NixpkgsReleaseJournal.lean
-      ../nixos-tests/NixStoreObservations.lean
-      ../nixos-tests/ReservedGrants.lean
-      ../nixos-tests/SchedulerGrantComposition.lean
-      ../nixos-tests/WorkerAdmission.lean
-    ];
-  };
+  config = builtins.fromTOML (builtins.readFile ../lakefile.toml);
+  inDirectory = dir: builtins.filter (target: (target.srcDir or ".") == dir);
+  apps = map (target: target.name) (inDirectory "lean" config.lean_exe);
+  verifierTargets = inDirectory "nixos-tests" config.lean_exe;
+  verifierLibraries = inDirectory "nixos-tests" config.lean_lib;
+  verifiers = map (target: target.name) verifierTargets;
+  verifierFile = module: ../. + "/nixos-tests/${lib.replaceStrings [ "." ] [ "/" ] module}.lean";
+  verifierFiles = map (target: verifierFile (target.root or target.name)) verifierTargets;
+  verifierLibraryFiles = map (target: verifierFile target.name) verifierLibraries;
   setupLake = import ./lean-dependencies.nix { inherit pkgs; };
-  apps = lib.escapeShellArgs [
-    "hydra-evaluator"
-    "hydra-run"
-    "hydra-scheduler"
-    "hydra-web-gateway"
-    "hydra-worker"
-  ];
-  verifiers = lib.escapeShellArgs [
-    "hydra-check-completion-history"
-    "hydra-check-evaluator-journal"
-    "hydra-check-evaluator-registration"
-    "hydra-check-iets-reports"
-    "hydra-check-nix-store"
-    "hydra-check-nixpkgs-release-journal"
-    "hydra-check-reserved-grants"
-    "hydra-check-scheduler-composition"
-    "hydra-check-worker-admission"
-    "hydra-lean-grpc-server"
-  ];
 in
 pkgs.stdenv.mkDerivation (
   {
-    pname = "hydra-lean-runtime";
+    pname = if withFixtures then "hydra-lean-runtime" else "hydra-lean-production";
     version = leanToolchain.version;
     outputs = [
       "out"
+    ]
+    ++ lib.optionals withFixtures [
       "fixtures"
       "lean"
     ];
     meta.outputsToInstall = [ "out" ];
-    src = source;
+    passthru = lib.optionalAttrs withFixtures {
+      production = import ./lean-runtime.nix {
+        inherit pkgs leanToolchain;
+        withFixtures = false;
+      };
+    };
+    src = lib.fileset.toSource {
+      root = ../.;
+      fileset = lib.fileset.unions (
+        [
+          ../lean
+          ../lakefile.toml
+          ../lake-manifest.json
+          ../lean-toolchain
+        ]
+        ++ lib.optionals withFixtures (verifierFiles ++ verifierLibraryFiles)
+      );
+    };
     nativeBuildInputs = [
       leanToolchain
       pkgs.git
-      pkgs.makeWrapper
       pkgs.nodejs
       pkgs.pkg-config
     ]
+    ++ lib.optionals withFixtures [ pkgs.makeWrapper ]
     ++ lib.optionals isLinux [ pkgs.patchelf ];
     buildInputs = [
       leanToolchain
@@ -77,19 +67,38 @@ pkgs.stdenv.mkDerivation (
     buildPhase = ''
       runHook preBuild
       ${setupLake}
-      lake build Hydra ${apps} ${verifiers}
+      lake build ${
+        lib.escapeShellArgs (
+          apps
+          ++ lib.optionals withFixtures (
+            # Interpreted checks use these modules through hydra-lean.
+            [
+              "Hydra"
+              "Hydra.Controller.ParallelEvaluation.Grpc"
+              "Hydra.Controller.RemoteEvaluationWork.Grpc"
+              "Hydra.Controller.WorkerDispatch"
+            ]
+            ++ verifiers
+          )
+        )
+      }
       runHook postBuild
     '';
 
     installPhase = ''
       runHook preInstall
-      mkdir -p "$out/bin" "$fixtures/bin" "$lean/bin" "$lean/lib/lean"
-      for program in ${apps}; do
+      mkdir -p "$out/bin"
+      for program in ${lib.escapeShellArgs apps}; do
         cp ".lake/build/bin/$program" "$out/bin/"
+      done
+    ''
+    + lib.optionalString withFixtures ''
+      mkdir -p "$fixtures/bin" "$lean/bin" "$lean/lib/lean"
+      for program in ${lib.escapeShellArgs apps}; do
         ln -s "$out/bin/$program" "$fixtures/bin/$program"
         ln -s "$out/bin/$program" "$lean/bin/$program"
       done
-      for program in ${verifiers}; do
+      for program in ${lib.escapeShellArgs verifiers}; do
         cp ".lake/build/bin/$program" "$fixtures/bin/"
         ln -s "$fixtures/bin/$program" "$lean/bin/$program"
       done
@@ -104,6 +113,8 @@ pkgs.stdenv.mkDerivation (
       done
       makeWrapper ${leanToolchain}/bin/lean "$lean/bin/hydra-lean" \
         --set LEAN_PATH "$lean/lib/lean"
+    ''
+    + ''
       runHook postInstall
     '';
 
@@ -112,13 +123,15 @@ pkgs.stdenv.mkDerivation (
     __structuredAttrs = true;
     outputChecks = {
       out.disallowedRequisites = [ leanToolchain ];
+    }
+    // lib.optionalAttrs withFixtures {
       fixtures.disallowedRequisites = [ leanToolchain ];
     };
 
     postFixup = ''
       # Lake's search path selects its bundled libgcc for native binaries.
       # Keep the other entries and resolve libgcc through stdenv's library output.
-      for program in "$out/bin/"* "$fixtures/bin/"*; do
+      for program in "$out/bin/"* ${lib.optionalString withFixtures ''"$fixtures/bin/"*''}; do
         if [[ -L "$program" ]]; then continue; fi
         oldRunpath=$(patchelf --print-rpath "$program")
         IFS=: read -r -a searchPaths <<< "$oldRunpath"
@@ -131,10 +144,10 @@ pkgs.stdenv.mkDerivation (
         if [[ "$newRunpath" != "$oldRunpath" ]]; then
           patchelf --set-rpath "$newRunpath" "$program"
         fi
-      interpreter="${pkgs.stdenv.cc.bintools.dynamicLinker}"
-      if [[ "$(patchelf --print-interpreter "$program")" != "$interpreter" ]]; then
-        patchelf --set-interpreter "$interpreter" "$program"
-      fi
+        interpreter="${pkgs.stdenv.cc.bintools.dynamicLinker}"
+        if [[ "$(patchelf --print-interpreter "$program")" != "$interpreter" ]]; then
+          patchelf --set-interpreter "$interpreter" "$program"
+        fi
         env -u LD_LIBRARY_PATH -u LD_PRELOAD "$interpreter" --inhibit-cache --list "$program" >/dev/null
       done
     '';

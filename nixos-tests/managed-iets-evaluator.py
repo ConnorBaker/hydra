@@ -1,0 +1,245 @@
+import json
+import shlex
+from datetime import timedelta
+
+machine.start()
+timeout = timedelta(seconds=60)
+state = settings["state"]
+gate = f"{state}/release.nix"
+begin_gate = f"{state}/begin-reply"
+machine.succeed(f"install -d -m 0700 {state}")
+machine.succeed(f"mkfifo -m 0600 {gate} {begin_gate}")
+args = [
+    "--impure", "--workers", "1", "--force-recurse",
+    "--argstr", "system", settings["system"],
+    "--arg", "builder", f'builtins.storePath "{settings["builder"]}" + "/bin/bash"',
+    "--argstr", "releaseGate", gate,
+]
+specs = [
+    ("gated", settings["gatedSource"], args),
+    ("waiting", settings["fastSource"], ["--workers", "1"]),
+]
+
+
+def write_config(path, value):
+    machine.succeed(f"printf '%s\n' {shlex.quote(json.dumps(value))} > {shlex.quote(path)}")
+
+
+def start_service(unit, role, config):
+    address = "127.0.0.1:50060" if role == "evaluator" else "8089"
+    probe = 50060 if role == "evaluator" else 8089
+    machine.succeed(shlex.join([
+        settings["systemdRun"], "--unit", unit, "--property=Type=exec",
+        f"--setenv=TMPDIR={state}", settings[role], config, address,
+    ]), timeout=timeout)
+    machine.wait_for_open_port(probe, addr="127.0.0.1", timeout=timeout)
+
+
+def configure(tag, systemd_run, selected, evaluator_sqlite=None):
+    reports, registry = f"{state}/{tag}-reports.sqlite", f"{state}/{tag}-registry.sqlite"
+    authority = f"{state}/{tag}-authority"
+    machine.succeed(f"install -d -m 0700 {authority}")
+    evaluator_config = f"{state}/{tag}-evaluator.json"
+    gateway_config = f"{state}/{tag}-gateway.json"
+    write_config(evaluator_config, {
+        "iets": settings["launcher"], "sqlite": evaluator_sqlite or settings["sqlite"], "journal": reports,
+        "managedIets": {"directory": authority, "systemdRun": systemd_run},
+        "profiles": [{"key": key, "source": source, "evaluationArgs": options,
+                      "bindingDescriptor": {"managedExecution": "systemd-cgroup-v2"}}
+                     for key, source, options in selected],
+    })
+    write_config(gateway_config, {
+        "tools": {"iets": settings["launcher"], "nix": settings["nix"],
+                  "nixStore": settings["nixStore"], "store": "daemon", "storeDir": "/nix/store"},
+        "jobsets": [{"project": "managed", "name": key, "source": source, "evaluationArgs": options,
+                     "selections": [{"name": ["unselected"], "output": "out"}]}
+                    for key, source, options in selected],
+        "remote": {
+            "evaluator": {"authority": tag, "host": "127.0.0.1", "port": 50060},
+            "profiles": [{"project": "managed", "jobset": key, "profile": key, "managedExecution": True}
+                         for key, _, _ in selected],
+            "registry": {"backend": "sqlite", "executable": settings["sqlite"], "database": registry},
+            "evaluationAdmission": {"pool": tag, "slots": 1},
+        },
+    })
+    start_service(f"{tag}-evaluator", "evaluator", evaluator_config)
+    start_service(f"{tag}-gateway", "gateway", gateway_config)
+    return reports, registry
+
+
+def query(database, sql):
+    return shlex.join([settings["sqlite"], "-readonly", "-batch", "-noheader", "-cmd", ".timeout 5000",
+                       database, sql])
+
+
+def holds(registry):
+    return query(registry, "SELECT count(*) FROM hydra_scoped_reserved_evaluation_grants WHERE slot_held=1")
+
+
+def outcome(reports, invocation):
+    return query(reports, f"SELECT CAST(outcome AS TEXT) FROM hydra_eval_attempts WHERE invocation='{invocation}'")
+
+
+curl = [settings["curl"], "-fsS", "--max-time", "5"]
+
+
+def jobset(key):
+    return f"http://127.0.0.1:8089/api/v1/jobsets/managed/{key}"
+
+
+def trigger(key):
+    post = shlex.join([*curl, "-H", "Content-Type: application/json", "--data",
+                       json.dumps({"force": False, "triggerId": f"managed-{key}"}), jobset(key) + "/trigger"])
+    receipt = json.loads(machine.succeed(post, timeout=timeout))
+    assert receipt["accepted"], receipt
+    return receipt
+
+
+def service_process(service):
+    return int(machine.succeed(f"systemctl show --property=MainPID --value {service}").strip())
+
+
+def replace_evaluator(old, replacement):
+    pid = service_process(old)
+    assert pid > 0
+    machine.succeed(f"systemctl kill --kill-whom=main --signal=SIGKILL {old}")
+    machine.wait_until_succeeds(f"test ! -e /proc/{pid}", timeout=timeout)
+    start_service(replacement, "evaluator", f"{state}/whole-cgroup-evaluator.json")
+    assert service_process(replacement) != pid
+
+
+with subtest("Stream actual Iets and wait for its detached process before releasing capacity"):
+    reports, registry = configure("whole-cgroup", settings["holdFirstSubmission"], specs,
+                                  settings["delayFirstBegin"])
+    original = trigger("gated")
+    machine.wait_until_succeeds(f"test -s {state}/first-submission-withheld", timeout=timeout)
+    withheld = int(machine.succeed(f"cat {state}/first-submission-withheld"))
+    attempts = query(reports, "SELECT count(*) FROM hydra_eval_attempts")
+    assert machine.succeed(attempts).strip() == "0"
+    replace_evaluator("whole-cgroup-evaluator", "submitted-evaluator")
+    machine.wait_until_succeeds(f"test ! -e /proc/{withheld}", timeout=timeout)
+    machine.succeed(f"touch {state}/allow-submission")
+    machine.wait_until_succeeds(f"test -e {state}/first-begin-committed", timeout=timeout)
+    capture_unit = machine.succeed(
+        "systemctl list-units 'hydra-iets-capture-*.service' --no-legend --no-pager --plain "
+        "--state=running | cut -d ' ' -f1"
+    ).strip()
+    owner = service_process(capture_unit)
+    assert owner > 0
+    assert machine.succeed(attempts).strip() == "1"
+    machine.fail(f"test -e {state}/producer-launches")
+    assert not machine.succeed(outcome(reports, 1)).strip()
+    nonce = capture_unit.removeprefix("hydra-iets-capture-").removesuffix(".service")
+    machine.succeed(f"mkdir {state}/whole-cgroup-authority/{nonce}.begin.json")
+    replace_evaluator("submitted-evaluator", "observed-begin-evaluator")
+    assert service_process(capture_unit) == owner
+    machine.succeed(f"printf 'continue' > {begin_gate}", timeout=timeout)
+    report = query(reports, "SELECT CAST(report AS TEXT) FROM hydra_eval_reports")
+    try:
+        machine.wait_until_succeeds(f"{report} | grep -F 'hydra-iets-job.drv'", timeout=timedelta(seconds=20))
+    except Exception:
+        print(machine.succeed(f"{report}; journalctl --unit 'hydra-iets-capture-*.service' --no-pager --output cat"))
+        print(machine.succeed(shlex.join([*curl, jobset("gated")])))
+        raise
+    observed = json.loads(machine.succeed(report))
+    assert observed["attrPath"] == ["ci", "job"], observed
+    nix_store = settings["nixStore"]
+    outputs = machine.succeed(shlex.join([nix_store, "--store", "daemon", "--query", "--outputs",
+                                          observed["drvPath"]]))
+    assert observed["outputs"]["out"] in outputs.splitlines(), observed
+    child = int(machine.succeed(f"cat {state}/iets"))
+    wrapper = int(machine.succeed(f"cat {state}/launcher"))
+    replace_evaluator("observed-begin-evaluator", "observed-report-evaluator")
+    assert service_process(capture_unit) == owner
+    machine.succeed(f"test -e /proc/{child} && test -e /proc/{wrapper}")
+    assert json.loads(machine.succeed(report)) == observed
+    assert machine.succeed(holds(registry)).strip() == "1"
+    assert not machine.succeed(outcome(reports, 1)).strip()
+
+    ordinary = json.loads(machine.succeed(f"cat {state}/whole-cgroup-gateway.json"))
+    for profile in ordinary["remote"]["profiles"]:
+        profile.pop("managedExecution")
+    ordinary_path = f"{state}/ordinary-gateway.json"
+    write_config(ordinary_path, ordinary)
+    try_ordinary = shlex.join([settings["timeout"], "5", settings["gateway"], ordinary_path, "8090"])
+    status, refusal = machine.execute(f"TMPDIR={state} {try_ordinary} 2>&1", timeout=timeout)
+    assert status != 0 and "cannot change its evaluator admission policy" in refusal, refusal
+    ordinary_db = f"{state}/ordinary-registry.sqlite"
+    ordinary["remote"]["registry"]["database"] = ordinary_db
+    write_config(ordinary_path, ordinary)
+    machine.succeed(shlex.join([
+        settings["systemdRun"], "--unit", "ordinary-gateway", "--property=Type=exec",
+        f"--setenv=TMPDIR={state}", settings["gateway"], ordinary_path, "8090",
+    ]), timeout=timeout)
+    machine.wait_for_open_port(8090, addr="127.0.0.1", timeout=timeout)
+    plain_policy = query(ordinary_db, "SELECT CAST(binding AS TEXT) FROM hydra_web_evaluator_pool")
+    assert machine.succeed(plain_policy).strip() == '{"authority":"whole-cgroup","pool":"whole-cgroup","slots":1}'
+    machine.succeed("systemctl stop ordinary-gateway")
+
+    trigger("waiting")
+    waiting = shlex.join([*curl, jobset("waiting")])
+    machine.wait_until_succeeds(f"{waiting} | grep -F 'Waiting for an evaluator slot'", timeout=timeout)
+    machine.succeed(f"kill -KILL {wrapper}")
+    machine.wait_until_succeeds(
+        f"test ! -e /proc/{wrapper} && ls {state}/whole-cgroup-authority/*.exit.json",
+        timeout=timeout,
+    )
+    machine.succeed(f"test -e /proc/{child}")
+    assert not machine.succeed(outcome(reports, 1)).strip()
+    assert machine.succeed(holds(registry)).strip() == "1"
+    assert not machine.succeed(outcome(reports, 2)).strip()
+    machine.succeed(f"printf '\"release\"\n' > {gate}", timeout=timeout)
+    machine.wait_until_succeeds(f"test ! -e /proc/{child}", timeout=timeout)
+    for invocation, result in [(1, "commandFailed"), (2, "completed")]:
+        terminal = outcome(reports, invocation)
+        machine.wait_until_succeeds(f"{terminal} | grep -F {result}", timeout=timeout)
+        sealed = json.loads(machine.succeed(terminal))
+        assert sealed["managedIets"] == 1 and sealed["invocation"] == str(invocation), sealed
+        source = query(reports, f"SELECT hex(source) FROM hydra_eval_attempts WHERE invocation='{invocation}'")
+        assert bytes(sealed["source"]).hex().upper() == machine.succeed(source).strip()
+    machine.wait_until_succeeds(f"{holds(registry)} | grep -x 0", timeout=timeout)
+    assert machine.succeed(f"cat {state}/producer-launches").splitlines() == [str(child)]
+    replace_evaluator("observed-report-evaluator", "observed-join-evaluator")
+    replayed = trigger("gated")
+    assert replayed["replayed"] and replayed["runId"] == original["runId"], replayed
+    assert machine.succeed(f"cat {state}/producer-launches").splitlines() == [str(child)]
+    machine.succeed("systemctl stop whole-cgroup-gateway observed-join-evaluator")
+
+with subtest("A lost manager reply preserves exact logical closure and keeps the hold"):
+    reports, registry = configure("manager-reply", settings["loseManagerReply"], specs[1:])
+    trigger("waiting")
+    terminal = outcome(reports, 1)
+    machine.wait_until_succeeds(f"{terminal} | grep -F completed", timeout=timeout)
+    assert json.loads(machine.succeed(terminal)) == "completed"
+    assert machine.succeed(holds(registry)).strip() == "1"
+    machine.succeed("systemctl stop manager-reply-gateway manager-reply-evaluator")
+
+with subtest("A truncated report prefix cannot become a logical terminal"):
+    selected = [("truncated", settings["reportSource"], ["--workers", "1", "--no-instantiate"])]
+    reports, registry = configure("truncated-stream", settings["truncateManagedStream"], selected)
+    trigger("truncated")
+    machine.wait_until_succeeds(
+        "journalctl --unit 'hydra-iets-capture-*.service' --no-pager --output cat "
+        "| grep -F 'no terminal marker after 1 committed reports'",
+        timeout=timeout,
+    )
+    raw_exit = json.loads(machine.succeed(f"cat {state}/truncated-stream-authority/*.exit.json"))
+    assert raw_exit["reports"] == 2 and raw_exit["exitCode"] == 0, raw_exit
+    assert not machine.succeed(outcome(reports, 1)).strip()
+    assert machine.succeed(holds(registry)).strip() == "1"
+    machine.succeed("systemctl stop truncated-stream-gateway truncated-stream-evaluator")
+
+with subtest("A valid large native Start crosses both protected handoffs"):
+    authority = f"{state}/large-authority"
+    config = f"{state}/large-evaluator.json"
+    machine.succeed(f"install -d -m 0700 {authority}")
+    write_config(config, {
+        "iets": settings["launcher"], "sqlite": settings["sqlite"], "journal": f"{state}/large-reports.sqlite",
+        "managedIets": {"directory": authority, "systemdRun": settings["systemdRun"]},
+        "profiles": [{"key": "large", "source": settings["largeSource"],
+                      "evaluationArgs": ["--workers", "1", "--argstr", "long", "x" * 40000],
+                      "bindingDescriptor": {"managedExecution": "systemd-cgroup-v2"}}],
+    })
+    start_service("large-evaluator", "evaluator", config)
+    machine.succeed(shlex.join([settings["driver"], "--run", settings["largeDriver"], "50060",
+                               settings["launcher"], settings["largeSource"]]), timeout=timeout)

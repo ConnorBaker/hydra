@@ -1,0 +1,126 @@
+import Hydra.Controller.JobsetDispatch
+import Hydra.Scheduler.Grpc
+
+open Hydra.Controller.JobsetDispatch
+open Hydra.Scheduler (Snapshot)
+open Std.Async Std.Net
+
+private def require (test : Bool) (message : String) : IO Unit := do
+  unless test do throw (IO.userError message)
+
+private def workers : Array Worker := #[
+  ⟨"first", "first-store", #["linux"], 1⟩,
+  ⟨"second", "second-store", #["linux"], 1⟩,
+  ⟨"other", "other-store", #["darwin"], 1⟩]
+
+private def choose (snapshot : Snapshot) (machine : String) : Except String Snapshot.Plan := do
+  let some request := snapshot.requests[0]? | throw "expected one request"
+  let some alternative := request.alternatives.find? (·.machine == machine)
+    | throw s!"worker {machine} was not offered"
+  return ⟨snapshot.id, #[⟨request.id, request.kind, alternative⟩]⟩
+
+private def advisory : IO Unit := do
+  let localPool ← Pool.open workers
+  let .ok defaults ← localPool.run "linux" (fun worker => pure worker.store)
+    | throw (IO.userError "the local planner failed to place eligible work")
+  require (defaults.worker == "first" && defaults.value == "first-store")
+    "the local planner changed its default worker choice"
+
+  let advised ← Pool.openWith workers fun snapshot => pure (choose snapshot "second")
+  let .ok placed ← advised.run "linux" (fun worker => pure worker.store)
+    | throw (IO.userError "advice did not place eligible work")
+  require (placed.worker == "second" && placed.value == "second-store")
+    "the worker call did not follow the validated advice"
+
+  let calls ← IO.mkRef 0
+  let count (_ : Worker) := calls.modify (· + 1)
+  let incompatible ← Pool.openWith workers fun snapshot =>
+    pure (.ok ⟨snapshot.id, #[⟨"selected-output", .realization, ⟨"other", "other", #[0, 0, 1]⟩⟩]⟩)
+  let .error (.placementFailed _) ← incompatible.run "linux" count
+    | throw (IO.userError "an unoffered platform passed placement validation")
+
+  let defer ← Pool.openWith workers fun snapshot => pure (.ok ⟨snapshot.id, #[]⟩)
+  let .error (.deferred "linux") ← defer.run "linux" count
+    | throw (IO.userError "an empty plan did not report deferral")
+
+  let unavailable ← Pool.openWith workers fun _ => pure (.error "planner unavailable")
+  let .error (.placementFailed _) ← unavailable.run "linux" count
+    | throw (IO.userError "an unavailable planner did not report its failure")
+  require ((← calls.get) == 0) "rejected advice invoked a worker"
+  for pool in #[incompatible, defer, unavailable] do
+    require ((← pool.load).all (·.held == 0)) "rejected advice charged a worker"
+
+private def contention : IO Unit := do
+  let planning ← IO.Promise.new (α := Unit)
+  let reply ← IO.Promise.new (α := Unit)
+  let started ← IO.Promise.new (α := Unit)
+  let finish ← IO.Promise.new (α := Unit)
+  let observations ← IO.mkRef (#[] : Array String)
+  let pool ← Pool.openWith workers fun snapshot => do
+    let firstIsFree := snapshot.resources[0]?.any (·.held == 0)
+    if snapshot.requests[0]?.any (·.id == "deferred-request") then
+      observations.modify (·.push snapshot.id)
+      if firstIsFree then
+        planning.resolve ()
+        IO.wait reply.result!
+    return choose snapshot (if firstIsFree then "first" else "second")
+  try
+    let delayed ← BaseIO.asTask (prio := .dedicated) <|
+      pool.run "linux" (request := "deferred-request") (fun worker => pure worker.store)
+    IO.wait planning.result!
+    let competing ← BaseIO.asTask (prio := .dedicated) <|
+      pool.run "linux" (request := "competing-request") fun worker => do
+        started.resolve ()
+        IO.wait finish.result!
+        pure worker.store
+    IO.wait started.result!
+    require ((← pool.load)[0]?.any (·.held == 1))
+      "the first worker did not retain its in-flight charge"
+    reply.resolve ()
+    let .ok retried ← IO.wait delayed | throw (IO.userError "contention did not produce a valid retry")
+    require (retried.worker == "second" && retried.value == "second-store")
+      "the stale advice was used after the first worker filled"
+    let #[before, after] ← observations.get
+      | throw (IO.userError "contention did not produce exactly one new snapshot")
+    require (before != after) "contention reused a previous snapshot identity"
+    finish.resolve ()
+    let .ok observed ← IO.wait competing | throw (IO.userError "the competing call failed")
+    require (observed.worker == "first" && (← pool.load).all (·.held == 0))
+      "completed calls did not return their live charges"
+  finally
+    reply.resolve ()
+    finish.resolve ()
+
+private def native : IO Unit := do
+  let listener ← TCP.Socket.Server.mk
+  try
+    listener.bind (.v4 ⟨IPv4Addr.ofParts 127 0 0 1, 0⟩)
+    listener.listen 1
+    let .v4 address ← listener.getSockName | throw (IO.userError "expected a loopback planner socket")
+    let accepted ← listener.accept.asTask
+    let server := Hydra.Scheduler.Grpc.registerWithPlanner _root_.Grpc.Server.empty fun snapshot =>
+      pure ((choose snapshot "second").mapError fun message =>
+        { _root_.Grpc.Status.invalidArgument with message })
+    let peer ← IO.asTask (prio := .dedicated) do
+      let socket ← accepted.block
+      try
+        (H2.serveTransportAsync (H2.tcpTransportAsync socket) server.handlerFor).block
+      finally
+        socket.close
+    try
+      let planner ← Hydra.Scheduler.Grpc.configuredPlanner {
+        host := "localhost", port := address.port.toNat, timeoutMs := 5000 }
+      let pool ← Pool.openWith workers planner
+      let .ok observed ← pool.run "linux" (fun worker => pure worker.store)
+        | throw (IO.userError "the loopback planner failed to place an eligible call")
+      require (observed.worker == "second" && observed.value == "second-store")
+        "the native planner response did not govern placement"
+    finally
+      IO.cancel peer
+  finally
+    listener.close
+
+def main : IO Unit := do
+  advisory
+  contention
+  native

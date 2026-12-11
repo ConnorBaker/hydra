@@ -1,7 +1,11 @@
 module
 
-public import Hydra.Denotation.WorkerExecution
+public import Cslib.Foundations.Semantics.LTS.Basic
+public import Hydra.Denotation.WorkerRecovery
+import Cslib.Foundations.Semantics.LTS.MapHom
+import Cslib.Foundations.Semantics.LTS.Simulation
 import all Hydra.Denotation.WorkerExecution
+import all Hydra.Denotation.WorkerRecovery
 
 /-!
 # Worker control session
@@ -111,5 +115,245 @@ public theorem live_without_quiescence {before after : Phase} {commands : List C
     | nil => exact live
     | cons step _ ih => exact ih (step.keeps_live_without_quiescence live)
   exact ⟨afterLive, Phase.outstanding_holds (.inl afterLive)⟩
+
+/-- The command-labelled view of one held execution. -/
+public def session (Confirmed : Prop) : Cslib.LTS Phase Command := ⟨Step Confirmed⟩
+
+namespace Managed
+
+open Cslib
+
+/-- The attempt, execution boundary occurrence, and recovery epoch already
+recorded by the authority that consumed the launch permission. -/
+public structure Binding (Attempt Occurrence : Type) where
+  /-- The exact immutable dispatch whose hold was charged. -/
+  attempt : Attempt
+  /-- The execution occurrence within the protecting boundary. -/
+  occurrence : Occurrence
+  /-- The recovery authority epoch retained at the effect. -/
+  epoch : Nat
+
+/-- A candidate from the execution boundary and its whole-attempt snapshot.
+The deployment interprets the occurrence, inventory, and closure evidence. -/
+public structure Quiescence (Attempt Occurrence : Type) where
+  /-- The execution occurrence that the boundary has closed. -/
+  occurrence : Occurrence
+  /-- The bound attempt's scoped snapshot of work and launch permissions. -/
+  observation : WorkerRecovery.Observation Attempt Occurrence
+
+variable {Attempt Occurrence : Type}
+
+/-- Retain a candidate only for the exact occurrence and epoch of this attempt,
+with coverage of every required occurrence and a closed launch boundary. -/
+public def Quiescence.Exact (evidence : Quiescence Attempt Occurrence)
+    (binding : Binding Attempt Occurrence) (required : Set Occurrence) (closed : Prop) : Prop :=
+  evidence.occurrence = binding.occurrence ∧ evidence.observation.epoch = binding.epoch ∧
+    evidence.observation.Eligible binding.attempt required closed
+
+/-- The durable part of the session begins after consumption. The potentially
+active case includes a lost reply before physical handoff is known to occur. -/
+public inductive Retained (Evidence : Type) where
+  /-- The claim is consumed and may still account for work. -/
+  | consumed
+  /-- The retained evidence authorizes release of the charged hold. -/
+  | quiescent (evidence : Evidence)
+  /-- The hold has been released and the same evidence remains available. -/
+  | settled (evidence : Evidence)
+
+/-- The authority's phase for capacity and launch accounting. -/
+public def Retained.phase {Evidence : Type} : Retained Evidence → Phase
+  | .consumed => .active
+  | .quiescent _ => .quiescent
+  | .settled _ => .settled
+
+/-- Evidence survives both loss of the local attachment and settlement. -/
+public def Retained.evidence {Evidence : Type} : Retained Evidence → Option Evidence
+  | .consumed => none
+  | .quiescent evidence | .settled evidence => some evidence
+
+/-- Process replacement discards the attachment and preserves the journal. -/
+public structure State (Attempt Occurrence : Type) where
+  /-- The observation retained by the launch and reservation authorities. -/
+  retained : Retained (Quiescence Attempt Occurrence)
+  /-- Whether this supervisor has recovered the exact dispatch locally. -/
+  attached : Bool
+
+/-- The subscriber has lost its local binding after the launch claim committed. -/
+public def State.initial : State Attempt Occurrence := ⟨.consumed, false⟩
+
+/-- Distinguish a fresh release from observation of an already released hold. -/
+public inductive Settlement where
+  /-- The worker has no matching local attachment. -/
+  | unknown
+  /-- The consumed claim has no retained evidence authorizing release. -/
+  | busy
+  /-- The hold is settled. An exact repeat reports that it released no new hold. -/
+  | settled (releasedNow : Bool)
+
+/-- Local replies and separately recorded authority effects. A binding reply
+identifies the dispatch and the occurrence it recovers. -/
+public inductive Label (Attempt Occurrence : Type) where
+  /-- Supervisor loss forgets local attachment. -/
+  | loseAttachment
+  /-- Report whether the requested binding was locally recovered. -/
+  | binding (requested : Binding Attempt Occurrence) (attached : Bool)
+  /-- Reply to an attempted start after consumption. -/
+  | start (reply : StartResult)
+  /-- Retain the closure observation before emitting any confirmation reply. -/
+  | recordQuiet
+  /-- Report whether the worker observed retained quiescence evidence. -/
+  | confirmation (recorded : Bool)
+  /-- Reply to an exact request to settle the hold. -/
+  | settlement (reply : Settlement)
+
+variable {binding : Binding Attempt Occurrence} {required : Set Occurrence}
+  {closed : Quiescence Attempt Occurrence → Prop}
+
+/-- A replacement reads the retained claim, refuses a fresh start, and only
+authorizes settlement after evidence has been retained at the boundary. -/
+public inductive Step (binding : Binding Attempt Occurrence) (required : Set Occurrence)
+    (closed : Quiescence Attempt Occurrence → Prop) :
+    State Attempt Occurrence → Label Attempt Occurrence → State Attempt Occurrence → Prop where
+  | detached (state) : Step binding required closed state .loseAttachment { state with attached := false }
+  | attached (state) :
+      Step binding required closed state (.binding binding true) { state with attached := true }
+  | attachUnavailable (state) (requested) :
+      Step binding required closed state (.binding requested false) state
+  | startUnavailable (state) : Step binding required closed state (.start .unavailable) state
+  | recordQuiet (evidence) (exact : evidence.Exact binding required (closed evidence)) :
+      Step binding required closed ⟨.consumed, true⟩ .recordQuiet ⟨.quiescent evidence, true⟩
+  | confirmUnavailable (state) : Step binding required closed state (.confirmation false) state
+  | confirmed (state) (bound : state.attached = true) (recorded : state.retained.evidence.isSome) :
+      Step binding required closed state (.confirmation true) state
+  | unknown (retained) : Step binding required closed ⟨retained, false⟩ (.settlement .unknown) ⟨retained, false⟩
+  | busy : Step binding required closed ⟨.consumed, true⟩ (.settlement .busy) ⟨.consumed, true⟩
+  | released (evidence) :
+      Step binding required closed ⟨.quiescent evidence, true⟩ (.settlement (.settled true)) ⟨.settled evidence, true⟩
+  | replayed (evidence) :
+      Step binding required closed ⟨.settled evidence, true⟩ (.settlement (.settled false)) ⟨.settled evidence, true⟩
+
+/-- The response-labelled local recovery session. -/
+public def session (binding : Binding Attempt Occurrence) (required : Set Occurrence)
+    (closed : Quiescence Attempt Occurrence → Prop) :
+    LTS (State Attempt Occurrence) (Label Attempt Occurrence) := ⟨Step binding required closed⟩
+
+/-- Successful attachment matches the retained identity and does not change
+the durable claim, its quiescence evidence, or the charged phase. -/
+public theorem attachment_preserves_execution {before after : State Attempt Occurrence}
+    {requested : Binding Attempt Occurrence}
+    (step : (session binding required closed).Tr before (.binding requested true) after) :
+    requested = binding ∧ after.retained = before.retained ∧ after.attached = true := by
+  change Step binding required closed before (.binding requested true) after at step
+  cases step
+  exact ⟨rfl, rfl, rfl⟩
+
+private theorem Step.exact_evidence {before after : State Attempt Occurrence} {label}
+    (step : Step binding required closed before label after)
+    (prior : ∀ evidence, before.retained.evidence = some evidence → evidence.Exact binding required (closed evidence)) :
+    ∀ evidence, after.retained.evidence = some evidence → evidence.Exact binding required (closed evidence) := by
+  cases step with
+  | recordQuiet recorded exact =>
+    intro evidence same
+    have equal : recorded = evidence := Option.some.inj same
+    exact equal ▸ exact
+  | _ => exact prior
+
+/-- Whatever replies were lost, any reachable released hold carries the
+retained observation for that exact attempt, occurrence, and epoch. -/
+public theorem settlement_requires_exact_evidence {after : State Attempt Occurrence} {labels}
+    (trace : (session binding required closed).MTr .initial labels after)
+    (released : ¬ after.retained.phase.holds) :
+    ∃ evidence, after.retained.evidence = some evidence ∧ evidence.Exact binding required (closed evidence) := by
+  have inductiveProof {before final : State Attempt Occurrence} {events}
+      (steps : (session binding required closed).MTr before events final)
+      (prior : ∀ evidence, before.retained.evidence = some evidence →
+        evidence.Exact binding required (closed evidence)) :
+      ∀ evidence, final.retained.evidence = some evidence → evidence.Exact binding required (closed evidence) := by
+    induction steps with
+    | refl => exact prior
+    | stepL step _ ih => exact ih (Step.exact_evidence step prior)
+  have retained := inductiveProof trace (by intro _ impossible; cases impossible)
+  cases phase : after.retained with
+  | consumed => exact (released (by simp [phase, Retained.phase, Phase.holds])).elim
+  | quiescent =>
+    exact (released (by simp [phase, Retained.phase, Phase.holds])).elim
+  | settled evidence => exact ⟨evidence, rfl, retained evidence (by rw [phase]; rfl)⟩
+
+/-- A finite recovery prefix never makes the old permission exercisable and
+never observes a fresh start. -/
+public theorem consumed_never_rearms {before after : State Attempt Occurrence} {labels}
+    (trace : (session binding required closed).MTr before labels after) :
+    after.retained.phase.start.1 ≠ .started ∧ .start .started ∉ labels := by
+  constructor
+  · cases after.retained <;> simp [Retained.phase, Phase.start]
+  · induction trace with
+    | refl => simp
+    | stepL step _ ih => cases step <;> simp [ih]
+
+/-- A faithful execution-boundary reading and a complete occurrence scope
+make a released hold sound for both physical work and exercisable permissions. -/
+public theorem settlement_accounts_for_occurrences {after : State Attempt Occurrence} {labels}
+    (trace : (session binding required closed).MTr .initial labels after)
+    (released : ¬ after.retained.phase.holds) (actual : WorkerRecovery.Inventory Occurrence)
+    (coherent : ∀ evidence, after.retained.evidence = some evidence → evidence.observation.Interprets actual)
+    (coverage : actual.outstanding ⊆ required) :
+    ∃ evidence, after.retained.evidence = some evidence ∧ actual.outstanding = ∅ ∧ closed evidence := by
+  obtain ⟨evidence, retained, _, _, eligible⟩ := settlement_requires_exact_evidence trace released
+  exact ⟨evidence, retained, evidence.observation.no_outstanding eligible (coherent evidence retained) coverage,
+    eligible.2.2.2⟩
+
+/-- A supervisor can lose its attachment after evidence commits and recover
+settlement through the original retained identity without a new launch. -/
+public theorem recover_committed_quiescence (evidence : Quiescence Attempt Occurrence)
+    (exact : evidence.Exact binding required (closed evidence)) :
+    (session binding required closed).MTr .initial
+      [.binding binding true, .start .unavailable, .recordQuiet, .loseAttachment,
+        .binding binding true, .confirmation true, .settlement (.settled true)]
+      ⟨.settled evidence, true⟩ := by
+  exact .stepL (.attached _) (.stepL (.startUnavailable _) (.stepL (.recordQuiet evidence exact)
+    (.stepL (.detached _) (.stepL (.attached _) (.stepL (.confirmed _ rfl rfl)
+      (.stepL (.released evidence) .refl))))))
+
+/-- Attachment and process replacement have no command in the physical-phase
+view. The quiescence effect projects even if its caller never receives a reply. -/
+public def Label.commands : Label Attempt Occurrence → List Command
+  | .loseAttachment | .binding .. => []
+  | .start _ => [.start]
+  | .recordQuiet | .confirmation _ => [.confirmQuiescence]
+  | .settlement _ => [.settle]
+
+private theorem project_step {before after : State Attempt Occurrence} {label}
+    (step : Step binding required closed before label after) :
+    (WorkerControl.session (∃ evidence : Quiescence Attempt Occurrence,
+      evidence.Exact binding required (closed evidence))).MTr
+      before.retained.phase label.commands after.retained.phase := by
+  cases step with
+  | detached | attached | attachUnavailable => exact .refl
+  | startUnavailable =>
+    rcases before with ⟨retained, _⟩
+    cases retained <;> exact .stepL (.started _) .refl
+  | recordQuiet evidence exact =>
+    exact .stepL (.confirmed .active ⟨evidence, exact⟩) .refl
+  | confirmUnavailable | confirmed => exact .stepL (.waiting _) .refl
+  | unknown | busy | replayed => exact .stepL (.retained _) .refl
+  | released => exact .stepL (.released .quiescent rfl) .refl
+
+/-- The recovery session simulates the physical-phase command session. The
+response-level invariants are retained in the finer recovery trace. -/
+public theorem project_trace {before after : State Attempt Occurrence} {labels}
+    (trace : (session binding required closed).MTr before labels after) :
+    (WorkerControl.session (∃ evidence : Quiescence Attempt Occurrence,
+      evidence.Exact binding required (closed evidence))).MTr
+      before.retained.phase (labels.flatMap Label.commands) after.retained.phase := by
+  let map := Language.Hom.lift (Label.commands (Attempt := Attempt) (Occurrence := Occurrence))
+  have simulation : (session binding required closed).IsSimulationMap
+      ((WorkerControl.session (∃ evidence : Quiescence Attempt Occurrence,
+        evidence.Exact binding required (closed evidence))).mapHom map)
+      (·.retained.phase) := by
+    intro source label target step
+    simpa [map, Language.Hom.lift_eq_flatMap] using project_step step
+  simpa only [map, Language.Hom.lift_eq_flatMap] using LTS.mapHom_mTr.mp (simulation.sim_trace trace)
+
+end Managed
 
 end Hydra.Protocol.WorkerControl

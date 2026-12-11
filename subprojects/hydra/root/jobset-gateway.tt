@@ -30,16 +30,28 @@
     [% IF run.builds.size %]
       <table class="table table-striped">
         <thead>
-          <tr><th>Job</th><th>Output</th><th>Status</th><th>Worker</th><th>Realized store path</th></tr>
+          <tr><th>Job</th><th>Output</th><th>Build status</th><th>Realization worker</th><th>Output path and publication</th></tr>
         </thead>
         <tbody>
           [% FOREACH build IN run.builds %]
             <tr>
               <td><code>[% HTML.escape(gatewayJobName(build.selection.name)) %]</code></td>
               <td>[% HTML.escape(build.selection.output) %]</td>
-              <td>[% HTML.escape(build.status) %]</td>
+              <td>[% HTML.escape(build.status) %][% IF build.publication %] (recorded)[% END %]</td>
               <td>[% IF build.worker %][% HTML.escape(build.worker) %][% END %]</td>
-              <td>[% IF build.outputPath %]<code>[% HTML.escape(build.outputPath) %]</code>[% END %]</td>
+              <td>
+                [% IF build.publication %]
+                  <div>Publication destination <strong>[% HTML.escape(build.publication.destination) %]</strong></div>
+                  [% IF build.publication.retained %]
+                    <div>Current retention verified</div>
+                    [% IF build.outputPath %]<code>[% HTML.escape(build.outputPath) %]</code>[% END %]
+                  [% ELSE %]
+                    <div>[% HTML.escape(build.publication.message || 'Current retention is unconfirmed') %]</div>
+                  [% END %]
+                [% ELSIF build.outputPath %]
+                  <code>[% HTML.escape(build.outputPath) %]</code>
+                [% END %]
+              </td>
             </tr>
             [% IF build.message %]
               <tr><td colspan="5"><pre>[% HTML.escape(build.message) %]</pre></td></tr>

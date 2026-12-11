@@ -1,0 +1,147 @@
+import Hydra.Store.Retention
+
+open Hydra.Store
+open Hydra.Store.PublicationEvidence
+open Hydra.Store.Retention
+
+private def require (condition : Bool) (failure : String) : IO Unit := do
+  unless condition do throw (IO.userError failure)
+
+private def operation := "tested-retention"
+
+private def scope (tag : String) : Scope :=
+  ⟨"private-local", tag, "/nix/store"⟩
+
+private def pins (directory : System.FilePath) : System.FilePath :=
+  directory / "pins"
+
+private def store (directory : System.FilePath) : String :=
+  "local?root=" ++ (directory / "store").toString
+
+private def run (executable : System.FilePath) (directory : System.FilePath) (args : Array String) :
+    IO IO.Process.Output :=
+  IO.Process.output {
+    cmd := executable.toString
+    args := #["--store", store directory, "--option", "plugin-files", "", "--option", "substitute", "false"] ++ args
+  }
+
+private def checked (executable : System.FilePath) (directory : System.FilePath)
+    (args : Array String) : IO String := do
+  let result ← run executable directory args
+  require (result.exitCode == 0) result.stderr
+  return result.stdout
+
+private def artifact (nix : System.FilePath) (directory : System.FilePath) (expression : String) :
+    IO String :=
+  checked nix directory #["--extra-experimental-features", "nix-command", "eval", "--raw", "--expr",
+    expression]
+
+private def info (nix : System.FilePath) (directory : System.FilePath) (path : String) :
+    IO IO.Process.Output :=
+  run nix directory #["--extra-experimental-features", "nix-command", "path-info",
+    "--recursive", "--json", "--json-format", "2", "--", path]
+
+private def evidence (nix : System.FilePath) (directory : System.FilePath) (path tag : String) :
+    IO Receipt := do
+  let observed ← info nix directory path
+  require (observed.exitCode == 0) observed.stderr
+  let table ← IO.ofExcept (readMetadata (scope tag).storeDir observed.stdout)
+  let some root := resolve table path | throw (IO.userError "the fixture did not create the root")
+  capture nix ⟨directory / "unused", store directory⟩ (scope tag) #[root] (some table)
+
+private def rejects (act : IO α) (report : String) : IO Unit := do
+  let rejected ← try
+    let _ ← act
+    pure false
+  catch _ => pure true
+  require rejected report
+
+private def prepare (nix : System.FilePath) (directory : System.FilePath) : IO Unit := do
+  let path ← artifact nix directory
+    "let child = builtins.toFile \"retention-child\" \"child\"; in builtins.toFile \"retention-root\" \"follow ${child}\""
+  let original ← evidence nix directory path "prepare"
+  require (original.table.size == 2) "the test requires a transitive closure"
+  let (registry, _) ← openLocal nix ⟨directory / "missing-nix-store", store directory⟩
+    (pins directory) (scope "prepare").destination (scope "prepare").storeDir
+  rejects (registry.ensure operation original) "a missing root command unexpectedly installed a pin"
+  let some reference ← registry.lookupReference operation |
+    throw (IO.userError "the failed install should leave an immutable preparation")
+  let .pending ← registry.observeReference reference "prepare-after-error" |
+    throw (IO.userError "an installed manifest alone should not count as live retention")
+  IO.FS.writeBinFile (directory / "reference") reference
+  IO.FS.writeFile (directory / "root") path
+
+private def recover (nix nixStore : System.FilePath) (directory : System.FilePath) : IO Unit := do
+  let path ← IO.FS.readFile (directory / "root")
+  let reference ← IO.FS.readBinFile (directory / "reference")
+  let (registry, _) ← openLocal nix ⟨nixStore, store directory⟩ (pins directory)
+    (scope "recover").destination (scope "recover").storeDir
+  let .retained got ← registry.resumeReference reference "recover" |
+    throw (IO.userError "expected to resume an exact durable preparation in a fresh process")
+  require (got.handle.reference == reference && got.observation.roots.size == 1 &&
+    got.observation.table.size == 2) "resuming changed the identity or the verified closure"
+  let original ← evidence nix directory path "retry"
+  let again ← registry.ensure operation original
+  require (again.handle.reference == reference) "retry changed the durable reference"
+  let unrelated ← artifact nix directory "builtins.toFile \"unrelated-retention-fixture\" \"no root\""
+  rejects (registry.ensure operation (← evidence nix directory unrelated "conflict"))
+    "a retry rebound the operation to a different closure"
+  let _ ← checked nixStore directory #["--gc"]
+  let missing ← info nix directory unrelated
+  require (missing.exitCode != 0) "the private GC fixture did not remove an unpinned object"
+  let .retained live ← registry.observeReference reference "after-gc" |
+    throw (IO.userError "the registered root should protect the transitive closure during GC")
+  require (sameMetadata got.observation.table live.observation.table)
+    "the transitive closure changed across private GC"
+
+private def release (nix nixStore : System.FilePath) (directory : System.FilePath) : IO Unit := do
+  let path ← IO.FS.readFile (directory / "root")
+  let reference ← IO.FS.readBinFile (directory / "reference")
+  let original ← evidence nix directory path "before-release"
+  let (registry, authority) ← openLocal nix ⟨nixStore, store directory⟩ (pins directory)
+    (scope "release").destination (scope "release").storeDir
+  let handle ← IO.ofExcept (Handle.decodeReference reference)
+  require (← authority.release handle) "release lost the durable binding"
+  require (← authority.release handle) "release should accept an exact retry"
+  let late ← run nixStore directory #["--realise", "--add-root",
+    (pins directory / (operation ++ ".root-0")).toString, "--indirect", "--", path]
+  require (late.exitCode != 0) "a delayed Nix effect revived a physically released root"
+  let .released ← registry.observeReference reference "after-release" |
+    throw (IO.userError "observe must report the permanent release")
+  let .released ← registry.resumeReference reference "after-release" |
+    throw (IO.userError "resume must respect the permanent release")
+  rejects (registry.ensure operation original) "exact retries must respect the permanent release"
+  let _ ← checked nixStore directory #["--gc"]
+  let missing ← info nix directory path
+  require (missing.exitCode != 0) "the release failed to make its artifact collectable"
+
+private def replace (nix nixStore : System.FilePath) (directory : System.FilePath) : IO Unit := do
+  let oldReference ← IO.FS.readBinFile (directory / "reference")
+  IO.FS.rename (pins directory) (directory / "archived-pins")
+  let (registry, authority) ← openLocal nix ⟨nixStore, store directory⟩ (pins directory)
+    (scope "replace").destination (scope "replace").storeDir
+  let path ← artifact nix directory "builtins.toFile \"replacement-retention-fixture\" \"different closure\""
+  let current ← registry.ensure operation (← evidence nix directory path "replace")
+  require (current.handle.reference != oldReference)
+    "a replacement registry reused the identity of an old preparation"
+  let .missing ← registry.observeReference oldReference "old-reference" |
+    throw (IO.userError "an old handle observed a different binding under the reused key")
+  let .missing ← registry.resumeReference oldReference "old-reference" |
+    throw (IO.userError "an old handle resumed a different binding under the reused key")
+  let stale ← IO.ofExcept (Handle.decodeReference oldReference)
+  require (!(← authority.release stale)) "an old handle released another operation's binding"
+
+def main (args : List String) : IO Unit := do
+  let [mode, nix, nixStore, directory] := args |
+    throw (IO.userError "expected PHASE NIX NIX-STORE PRIVATE-DIRECTORY")
+  let directory := System.FilePath.mk directory
+  require (directory.isAbsolute && directory.toString.toList.all fun c =>
+    c.isAlphanum || "/_.-".contains c) "expected a simple absolute private store directory"
+  let nix := System.FilePath.mk nix
+  let nixStore := System.FilePath.mk nixStore
+  match mode with
+  | "prepare" => prepare nix directory
+  | "recover" => recover nix nixStore directory
+  | "release" => release nix nixStore directory
+  | "replace" => replace nix nixStore directory
+  | _ => throw (IO.userError "expected prepare, recover, release, or replace")

@@ -226,6 +226,30 @@ private theorem validated_placement (snapshot : Snapshot) (result : Plan)
           offered offered initial final (items snapshot) (choices result)).mp replay⟩
     · simp [validate, schema, identity, Bind.bind, Except.bind, throw] at accepted
 
+/-- A valid placement for a subset of the original requests can be lifted to
+the original snapshot. Each retained request includes all its original offers,
+and the resource vector and held load are shared. The new reply correlation
+uses the original snapshot identity. -/
+public theorem validate_of_restriction (snapshot : Snapshot) (requests : Array Request)
+    (id : String) (result : Plan)
+    (original : validate snapshot ⟨snapshot.id, #[]⟩ = .ok ())
+    (included : requests.toList ⊆ snapshot.requests.toList)
+    (accepted : validate { snapshot with id, requests } result = .ok ()) :
+    validate snapshot { result with snapshotId := snapshot.id } = .ok () := by
+  obtain ⟨schema, _, _⟩ := validated_placement snapshot _ original
+  obtain ⟨_, _, final, valid⟩ := validated_placement { snapshot with id, requests } result accepted
+  have lifted : Placement.Valid (limit snapshot) (charge snapshot) offered offered
+      (items snapshot) initial ⟨choices result, final⟩ := by
+    refine ⟨valid.feasible, valid.unique, ?_⟩
+    intro choice selected
+    obtain ⟨item, listed, key, supplied⟩ := valid.offered choice selected
+    obtain ⟨request, member, rfl⟩ := List.mem_map.mp listed
+    exact ⟨workItem request, List.mem_map.mpr ⟨request, included member, rfl⟩, key, supplied⟩
+  have replay := (Placement.validate_iff (limit snapshot) (charge snapshot) offered offered initial
+    final (items snapshot) (choices result)).mpr lifted
+  have sameChoices : choices { result with snapshotId := snapshot.id } = choices result := rfl
+  simp [validate, schema, sameChoices, replay]
+
 /-- Validation preserves snapshot correlation and identifies at most one
 exact offered alternative, with its original kind, for each selected work. -/
 public theorem validate_selections (snapshot : Snapshot) (result : Plan)
