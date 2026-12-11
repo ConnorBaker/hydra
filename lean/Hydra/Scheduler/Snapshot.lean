@@ -1,0 +1,336 @@
+module
+
+public import Hydra.Scheduler.Placement
+import all Hydra.Denotation.Capacity
+import all Hydra.Denotation.Reservation
+import Std.Data.HashSet.Basic
+
+/-! Plan both evaluation and realization requests from one supplied observation.
+The caller supplies ordered eligible alternatives and the load still charged
+to each declared resource. The snapshot identity correlates the reply with
+that observation. Its coherence and the continued eligibility of the work
+belong to the caller. A plan must be rechecked by the reservation authority
+before dispatch. -/
+
+namespace Hydra.Scheduler
+namespace Snapshot
+
+/-- One dimension of the shared resource accounting in this snapshot. -/
+public structure Resource where
+  /-- The identifier of this resource dimension in the snapshot. -/
+  name : String
+  /-- The maximum aggregate charge on this resource. -/
+  limit : Nat
+  /-- All load counted by the policy, including unsettled superseded work. -/
+  held : Nat
+  deriving DecidableEq, Repr
+
+/-- Evaluation and realization use the same placement rule. -/
+public inductive Kind where
+  | evaluation
+  | realization
+  deriving DecidableEq, Repr
+
+/-- An eligible option offered by the caller for one request. -/
+public structure Alternative where
+  /-- This alternative's identity within its request. -/
+  id : String
+  /-- The machine named by the offered placement. -/
+  machine : String
+  /-- The charges in the snapshot's resource order, including explicit zeroes. -/
+  charges : Array Nat
+  deriving DecidableEq, Repr
+
+/-- An identified request and its ordered eligible alternatives. -/
+public structure Request where
+  /-- The logical work identity within this snapshot. -/
+  id : String
+  /-- The kind of work to place. -/
+  kind : Kind
+  /-- The caller's ranked, compatible placements for this work. -/
+  alternatives : Array Alternative
+  deriving DecidableEq, Repr
+
+end Snapshot
+
+/-- The caller's finite observation and candidate order. -/
+public structure Snapshot where
+  /-- An opaque correlation identity supplied by the caller. -/
+  id : String
+  /-- Resource dimensions in charge-vector order. -/
+  resources : Array Snapshot.Resource
+  /-- Offered requests in the order chosen by the caller. -/
+  requests : Array Snapshot.Request
+  deriving DecidableEq, Repr
+
+namespace Snapshot
+
+/-- A selection preserves the complete offer and its request attribution. -/
+public structure Selection where
+  /-- The offered request receiving this placement. -/
+  requestId : String
+  /-- The offered kind of the selected request. -/
+  kind : Kind
+  /-- The exact alternative selected from that request. -/
+  alternative : Alternative
+  deriving DecidableEq, Repr
+
+/-- The ordered selections made against the named observation. -/
+public structure Plan where
+  /-- The correlation identity of the input snapshot. -/
+  snapshotId : String
+  /-- The selections in the order checked against accumulated capacity. -/
+  selected : Array Selection
+  deriving DecidableEq, Repr
+
+private def requireNames (kind : String) (values : Array String) : Except String Unit := do
+  let mut seen : Std.HashSet String := ∅
+  for value in values do
+    if value.trimAscii.isEmpty then throw s!"{kind} has a blank identifier"
+    let (present, next) := seen.containsThenInsert value
+    if present then throw s!"duplicate {kind} identifier {repr value}"
+    seen := next
+
+private def check (snapshot : Snapshot) : Except String Unit := do
+  if snapshot.id.trimAscii.isEmpty then throw "snapshot identifier is blank"
+  requireNames "resource" (snapshot.resources.map (·.name))
+  requireNames "request" (snapshot.requests.map (·.id))
+  for resource in snapshot.resources do
+    if resource.limit < resource.held then
+      throw s!"resource {repr resource.name} already holds {resource.held}, above limit {resource.limit}"
+  for request in snapshot.requests do
+    requireNames s!"alternative for request {repr request.id}" (request.alternatives.map (·.id))
+    for alternative in request.alternatives do
+      let label := s!"alternative {repr alternative.id} for request {repr request.id}"
+      if alternative.machine.trimAscii.isEmpty then throw s!"{label} has a blank machine"
+      if alternative.charges.size != snapshot.resources.size then
+        throw s!"{label} supplies {alternative.charges.size} charges for {snapshot.resources.size} resources"
+
+-- One initial allocation represents the observed baseline vector.
+private abbrev Allocation := Option Selection
+private abbrev Proposal := Reservation.Proposal Allocation Selection
+
+private def initial : Reservation.State Allocation Unit :=
+  ⟨{none}, ()⟩
+
+private def limit (snapshot : Snapshot) (_ : Unit) (dimension : Fin snapshot.resources.size) : Nat :=
+  snapshot.resources[dimension.val].limit
+
+private def charge (snapshot : Snapshot) (_ : Unit) (allocation : Allocation)
+    (dimension : Fin snapshot.resources.size) : Nat :=
+  let resource := snapshot.resources[dimension.val]
+  match allocation with
+  | none => resource.held
+  | some selection => selection.alternative.charges[dimension.val]?.getD (resource.limit + 1)
+
+private def offered (_ : Reservation.State Allocation Unit) (_ : Proposal) : Prop :=
+  True
+
+private instance : DecidableRel offered := fun _ _ => isTrue trivial
+
+private def proposal (selection : Selection) : Proposal :=
+  ⟨selection, [some selection]⟩
+
+private def workItem (request : Request) : Placement.WorkItem String Allocation Selection :=
+  ⟨request.id, request.alternatives.toList.map fun alternative =>
+    proposal ⟨request.id, request.kind, alternative⟩⟩
+
+private def items (snapshot : Snapshot) : List (Placement.WorkItem String Allocation Selection) :=
+  snapshot.requests.toList.map workItem
+
+private def simulate (snapshot : Snapshot) : Placement.Plan String Allocation Selection Unit :=
+  Placement.plan (limit snapshot) (charge snapshot) offered offered initial (items snapshot)
+
+private def interpret (snapshot : Snapshot) : Plan :=
+  ⟨snapshot.id, (simulate snapshot).choices.toArray.map (·.2.claim)⟩
+
+/-- Check the supplied snapshot, then select the first fitting alternative for
+each request in its given order. Requests for which no offer fits are omitted.
+An empty dimension list imposes no capacity constraints. -/
+public def plan (snapshot : Snapshot) : Except String Plan := do
+  check snapshot
+  return interpret snapshot
+
+private def choices (plan : Plan) : List (String × Proposal) :=
+  plan.selected.toList.map fun selected => (selected.requestId, proposal selected)
+
+/-- Check a proposed result against the same supplied snapshot. The validator
+checks each complete offer, at most one choice per request, and cumulative
+load throughout the order of the selected batch. -/
+public def validate (snapshot : Snapshot) (result : Plan) : Except String Unit := do
+  check snapshot
+  if result.snapshotId != snapshot.id then
+    throw s!"plan snapshot {repr result.snapshotId} differs from {repr snapshot.id}"
+  if (Placement.validate (limit snapshot) (charge snapshot) offered offered initial
+      (items snapshot) (choices result)).isNone then
+    throw "plan must select exact offered alternatives at most once per request and fit the resource limits"
+
+private theorem choices_interpret (snapshot : Snapshot)
+    (valid : Placement.Valid (limit snapshot) (charge snapshot) offered offered
+      (items snapshot) initial (simulate snapshot)) :
+    choices (interpret snapshot) = (simulate snapshot).choices := by
+  unfold choices interpret
+  simp only [Array.toList_map, List.map_map]
+  calc
+    _ = (simulate snapshot).choices.map _root_.id := by
+      apply List.map_congr_left
+      intro choice member
+      obtain ⟨item, supplied, name, included⟩ := valid.offered choice member
+      obtain ⟨request, _, rfl⟩ := List.mem_map.mp supplied
+      obtain ⟨alternative, _, exactOffer⟩ := List.mem_map.mp included
+      rcases choice with ⟨key, chosen⟩
+      change request.id = key at name
+      subst key
+      change _ = chosen at exactOffer
+      subst chosen
+      rfl
+    _ = _ := List.map_id _
+
+/-- Every successful plan passes the same exact, cumulative placement check
+available to other plan producers. -/
+public theorem plan_valid (snapshot : Snapshot) (result : Plan)
+    (planned : plan snapshot = .ok result) :
+    validate snapshot result = .ok () := by
+  cases schema : check snapshot with
+  | error message => simp [plan, schema] at planned
+  | ok response =>
+    cases response
+    have same : interpret snapshot = result := by simpa [plan, schema] using planned
+    subst result
+    have valid : Placement.Valid (limit snapshot) (charge snapshot) offered offered
+        (items snapshot) initial (simulate snapshot) :=
+      Placement.plan_valid (limit snapshot) (charge snapshot) offered offered initial (items snapshot)
+    have accepted := (Placement.validate_iff (limit snapshot) (charge snapshot) offered offered
+      initial (simulate snapshot).simulated (items snapshot) (simulate snapshot).choices).mpr valid
+    have replay : Placement.validate (limit snapshot) (charge snapshot) offered offered initial
+        (items snapshot) (choices (interpret snapshot)) = some (simulate snapshot).simulated := by
+      rwa [choices_interpret snapshot valid]
+    have correlation : (interpret snapshot).snapshotId = snapshot.id := rfl
+    simp [validate, schema, correlation, replay]
+
+private theorem validated_placement (snapshot : Snapshot) (result : Plan)
+    (accepted : validate snapshot result = .ok ()) :
+    check snapshot = .ok () ∧ result.snapshotId = snapshot.id ∧
+    ∃ final, Placement.Valid (limit snapshot) (charge snapshot) offered offered
+      (items snapshot) initial ⟨choices result, final⟩ := by
+  cases schema : check snapshot with
+  | error message => simp [validate, schema, Bind.bind, Except.bind] at accepted
+  | ok response =>
+    cases response
+    by_cases identity : result.snapshotId = snapshot.id
+    · cases replay : Placement.validate (limit snapshot) (charge snapshot) offered offered initial
+          (items snapshot) (choices result) with
+      | none => simp [validate, schema, identity, replay, Bind.bind, Except.bind, throw] at accepted
+      | some final =>
+        exact ⟨rfl, identity, final, (Placement.validate_iff (limit snapshot) (charge snapshot)
+          offered offered initial final (items snapshot) (choices result)).mp replay⟩
+    · simp [validate, schema, identity, Bind.bind, Except.bind, throw] at accepted
+
+/-- Validation preserves snapshot correlation and identifies at most one
+exact offered alternative, with its original kind, for each selected work. -/
+public theorem validate_selections (snapshot : Snapshot) (result : Plan)
+    (accepted : validate snapshot result = .ok ()) :
+    result.snapshotId = snapshot.id ∧
+      (result.selected.toList.map Selection.requestId).Nodup ∧
+      ∀ selection ∈ result.selected.toList, ∃ request ∈ snapshot.requests.toList,
+        request.id = selection.requestId ∧ request.kind = selection.kind ∧
+          selection.alternative ∈ request.alternatives.toList := by
+  obtain ⟨_, identity, _, valid⟩ := validated_placement snapshot result accepted
+  refine ⟨identity, ?_, ?_⟩
+  · simpa [choices, List.map_map, Function.comp_def] using valid.unique
+  · intro selection member
+    have picked : (selection.requestId, proposal selection) ∈ choices result :=
+      List.mem_map.mpr ⟨selection, member, rfl⟩
+    obtain ⟨item, listed, _, supplied⟩ := valid.offered _ picked
+    obtain ⟨request, present, rfl⟩ := List.mem_map.mp listed
+    obtain ⟨alternative, altPresent, same⟩ := List.mem_map.mp supplied
+    have exactSelection : (⟨request.id, request.kind, alternative⟩ : Selection) = selection :=
+      congrArg Reservation.Proposal.claim same
+    subst selection
+    exact ⟨request, present, rfl, rfl, altPresent⟩
+
+private theorem feasible_load (snapshot : Snapshot) (dimension : Fin snapshot.resources.size)
+    (selections : List Selection) {start finish : Reservation.State Allocation Unit}
+    (replayed : Placement.Feasible (limit snapshot) (charge snapshot) offered offered start
+      (selections.map fun selected => (selected.requestId, proposal selected)) finish) :
+    Capacity.load (charge snapshot ()) finish.held dimension =
+      Capacity.load (charge snapshot ()) start.held dimension +
+        (selections.map fun selected => charge snapshot () (some selected) dimension).sum := by
+  induction selections generalizing start finish with
+  | nil =>
+    cases replayed
+    simp
+  | cons selection rest ih =>
+    cases replayed with
+    | cons permitted continued =>
+      have disjoint : Disjoint start.held (proposal selection).allocations.toFinset := by
+        unfold Reservation.State.admissible at permitted
+        exact permitted.2.1
+      rw [ih continued, Capacity.load_union (charge snapshot ()) disjoint]
+      simp [Capacity.load, proposal, Nat.add_assoc]
+
+private theorem limits_of_resource_check (resources : List Resource) (message : Resource → String)
+    (checked : (forIn resources () (fun resource _ => do
+      if resource.limit < resource.held then throw (message resource)
+      return .yield ()) : Except String Unit) = .ok ()) :
+    ∀ resource ∈ resources, resource.held ≤ resource.limit := by
+  induction resources with
+  | nil => simp
+  | cons head tail ih =>
+    by_cases over : head.limit < head.held
+    · simp [List.forIn_cons, over, Bind.bind, Except.bind, throw] at checked
+    · intro resource member
+      rcases List.mem_cons.mp member with rfl | contained
+      · exact Nat.le_of_not_gt over
+      · apply ih _ resource contained
+        simpa [List.forIn_cons, over, Bind.bind, Except.bind, Pure.pure, Except.pure] using checked
+
+private theorem checked_baseline (snapshot : Snapshot) (checked : check snapshot = .ok ()) :
+    ∀ dimension : Fin snapshot.resources.size, (snapshot.resources[dimension.val]).held ≤
+      (snapshot.resources[dimension.val]).limit := by
+  by_cases blank : snapshot.id.trimAscii.isEmpty
+  · simp [check, blank, Bind.bind, Except.bind, throw] at checked
+  · cases namedResources : requireNames "resource" (snapshot.resources.map (·.name)) with
+    | error message => simp [check, blank, namedResources, Bind.bind, Except.bind] at checked
+    | ok resourcesAccepted =>
+      cases namedRequests : requireNames "request" (snapshot.requests.map (·.id)) with
+      | error message =>
+        simp [check, blank, namedResources, namedRequests, Bind.bind, Except.bind] at checked
+      | ok requestsAccepted =>
+        simp only [check, ite_eq_right blank, namedResources, namedRequests] at checked
+        rw [← Array.forIn_toList (xs := snapshot.resources)] at checked
+        generalize replay : (forIn snapshot.resources.toList () (fun (resource : Resource) _ => do
+          if resource.limit < resource.held then
+            throw s!"resource {repr resource.name} already holds {resource.held}, above limit {resource.limit}"
+          return .yield ()) : Except String Unit) = baseline at checked
+        cases checkResult : baseline with
+        | error message => simp [checkResult, Bind.bind, Except.bind] at checked
+        | ok baselineAccepted =>
+          cases baselineAccepted
+          intro dimension
+          exact limits_of_resource_check snapshot.resources.toList _ (replay.trans checkResult)
+            _ (Array.getElem_mem_toList dimension.isLt)
+
+/-- The validator bounds the held load plus the selected charges on every
+declared dimension. Natural-number sums retain every selected charge. A
+missing coordinate would incur a charge greater than the dimension's limit. -/
+public theorem validate_capacity (snapshot : Snapshot) (result : Plan)
+    (accepted : validate snapshot result = .ok ())
+    (dimension : Fin snapshot.resources.size) :
+    let resource := snapshot.resources[dimension.val]
+    resource.held + (result.selected.toList.map fun selection =>
+      selection.alternative.charges[dimension.val]?.getD (resource.limit + 1)).sum ≤
+        resource.limit := by
+  obtain ⟨schema, _, final, valid⟩ := validated_placement snapshot result accepted
+  have initiallyWithin : Capacity.withinCapacity (limit snapshot ()) (charge snapshot ())
+      initial.held := by
+    intro index
+    simpa [Capacity.load, initial, limit, charge] using checked_baseline snapshot schema index
+  have within := Placement.Feasible.withinCapacity (limit snapshot) (charge snapshot)
+    offered offered valid.feasible initiallyWithin dimension
+  have finalContext : final.context = () := Subsingleton.elim _ _
+  rw [finalContext, feasible_load snapshot dimension result.selected.toList valid.feasible] at within
+  simpa [Capacity.load, initial, limit, charge] using within
+
+end Snapshot
+end Hydra.Scheduler

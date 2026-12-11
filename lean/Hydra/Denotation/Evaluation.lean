@@ -1,0 +1,200 @@
+module
+
+public import Mathlib.Data.Set.Basic
+
+/-!
+# Evaluation observations
+
+Discovery describes what can be reported about named jobs. A result has a
+source input observation, and a later input observation can cite that result.
+The effective input key includes the specification, resolved inputs, and
+evaluation context. Observation identity and provenance accompany the key.
+-/
+
+namespace Hydra.Evaluation
+
+/-- What a discovery establishes about one name. -/
+public inductive Outcome (Job Diagnostic : Type*) where
+  | present (job : Job)
+  | absent
+  | error (diagnostic : Diagnostic)
+  | unknown
+
+/-- Reports carry discovered jobs and errors. Coverage certifies that a missing
+report establishes absence at the covered name. -/
+public structure Discovery (Name Job Diagnostic : Type*) where
+  /-- The recorded job or diagnostic for each name with a report. -/
+  report : Name → Option (Except Diagnostic Job)
+  /-- Names for which a missing report establishes absence. -/
+  coverage : Set Name
+
+namespace Discovery
+
+variable {Name Job Diagnostic : Type*}
+
+/-- Interpret the report and coverage together. -/
+public noncomputable def lookup (discovery : Discovery Name Job Diagnostic) (name : Name) :
+    Outcome Job Diagnostic := by
+  classical
+  exact match discovery.report name with
+  | some (.ok job) => .present job
+  | some (.error diagnostic) => .error diagnostic
+  | none => if name ∈ discovery.coverage then .absent else .unknown
+
+public theorem lookup_absent_iff (discovery : Discovery Name Job Diagnostic) (name : Name) :
+    discovery.lookup name = .absent ↔
+      discovery.report name = none ∧ name ∈ discovery.coverage := by
+  classical
+  cases reported : discovery.report name with
+  | none =>
+    by_cases covered : name ∈ discovery.coverage <;> simp [lookup, reported, covered]
+  | some answer => cases answer <;> simp [lookup, reported]
+
+/-- Observing a report depends on the report alone. -/
+public theorem lookup_report_iff (discovery : Discovery Name Job Diagnostic) (name : Name)
+    (answer : Except Diagnostic Job) :
+    discovery.lookup name = answer.recOn Outcome.error Outcome.present ↔
+      discovery.report name = some answer := by
+  classical
+  cases reported : discovery.report name with
+  | none =>
+    cases answer <;> by_cases covered : name ∈ discovery.coverage <;> simp [lookup, reported, covered]
+  | some previous => cases previous <;> cases answer <;> simp [lookup, reported]
+
+/-- A positive observation requires a matching report, even with empty coverage. -/
+public theorem lookup_present_iff (discovery : Discovery Name Job Diagnostic) (name : Name)
+    (job : Job) : discovery.lookup name = .present job ↔ discovery.report name = some (.ok job) :=
+  lookup_report_iff discovery name (.ok job)
+
+/-- A later discovery view preserves every previously accepted named report. -/
+public abbrev ExtendsReports (earlier later : Discovery Name Job Diagnostic) : Prop :=
+  ∀ name answer, earlier.report name = some answer → later.report name = some answer
+
+/-- A preserved binding has the same observed answer in both views. -/
+public theorem lookup_eq_of_extendsReports {earlier later : Discovery Name Job Diagnostic}
+    (extension : earlier.ExtendsReports later) {name : Name} {answer : Except Diagnostic Job}
+    (reported : earlier.report name = some answer) : earlier.lookup name = later.lookup name := by
+  have before := (lookup_report_iff earlier name answer).mpr reported
+  have after := (lookup_report_iff later name answer).mpr (extension name answer reported)
+  exact before.trans after.symm
+
+/-- Agreement on the previously reported names characterizes report preservation. -/
+public theorem extendsReports_iff_lookup_eq_on_reports
+    (earlier later : Discovery Name Job Diagnostic) :
+    earlier.ExtendsReports later ↔
+      Set.EqOn earlier.lookup later.lookup {name | (earlier.report name).isSome} := by
+  constructor
+  · intro extension name hasReport
+    obtain ⟨answer, reported⟩ := Option.isSome_iff_exists.mp hasReport
+    exact lookup_eq_of_extendsReports extension reported
+  · intro agree name answer reported
+    have hasReport : (earlier.report name).isSome := Option.isSome_iff_exists.mpr ⟨answer, reported⟩
+    exact (lookup_report_iff later name answer).mp
+      ((agree hasReport).symm.trans ((lookup_report_iff earlier name answer).mpr reported))
+
+/-- A compatible later prefix still observes each previously reported job. -/
+public theorem lookup_present_of_extendsReports {earlier later : Discovery Name Job Diagnostic}
+    (extension : earlier.ExtendsReports later) {name : Name} {job : Job}
+    (present : earlier.lookup name = .present job) : later.lookup name = .present job := by
+  apply (lookup_present_iff later name job).mpr
+  exact extension name (.ok job) ((lookup_present_iff earlier name job).mp present)
+
+/-- Limit both the reports and their coverage to a set of names. -/
+public noncomputable def restrict (discovery : Discovery Name Job Diagnostic) (scope : Set Name) :
+    Discovery Name Job Diagnostic := by
+  classical
+  exact ⟨fun name => if name ∈ scope then discovery.report name else none,
+    discovery.coverage ∩ scope⟩
+
+open scoped Classical in
+/-- Restriction commutes with interpreting a name's observation. -/
+public theorem lookup_restrict (discovery : Discovery Name Job Diagnostic) (scope : Set Name)
+    (name : Name) :
+    (discovery.restrict scope).lookup name =
+      (if name ∈ scope then discovery.lookup name else .unknown) := by
+  by_cases inside : name ∈ scope
+  · cases reported : discovery.report name <;> simp [lookup, restrict, Set.mem_inter_iff, inside, reported]
+  · simp [lookup, restrict, Set.mem_inter_iff, inside]
+
+/-- The same reports can support either absence or uncertainty. -/
+public theorem reports_do_not_determine_absence :
+    ∃ covered uncovered : Discovery Unit Unit Unit,
+      covered.report = uncovered.report ∧
+        covered.lookup () = .absent ∧ uncovered.lookup () = .unknown := by
+  refine ⟨⟨fun _ => none, Set.univ⟩, ⟨fun _ => none, ∅⟩, rfl, ?_, ?_⟩
+  · simp [lookup]
+  · simp [lookup]
+
+end Discovery
+
+/-- What was requested and which inputs were observed on that occasion. -/
+public structure InputObservation (Id Key Provenance : Type*) where
+  /-- Identity of this input observation. -/
+  id : Id
+  /-- The specification, resolved inputs, and context that govern evaluation. -/
+  effectiveInputs : Key
+  /-- How the observed inputs were obtained. -/
+  provenance : Provenance
+
+/-- Discovery together with the input observation that produced it. -/
+public structure Result (Id Key Provenance Name Job Diagnostic : Type*) where
+  /-- The input observation that produced this discovery. -/
+  source : InputObservation Id Key Provenance
+  /-- The answers the result establishes about named jobs. -/
+  discovery : Discovery Name Job Diagnostic
+
+/-- The answer to one input observation, possibly by citation of earlier discovery. -/
+public structure Observation (Id Key Provenance Name Job Diagnostic : Type*) where
+  /-- The input observation being answered. -/
+  input : InputObservation Id Key Provenance
+  /-- The cited discovery result, including its original source. -/
+  result : Result Id Key Provenance Name Job Diagnostic
+
+namespace Observation
+
+variable {Id Key Provenance Name Job Diagnostic : Type*}
+
+public noncomputable def lookup (observation : Observation Id Key Provenance Name Job Diagnostic) :
+    Name → Outcome Job Diagnostic :=
+  observation.result.discovery.lookup
+
+/-- The cited answers are among the allowed results for the observed inputs. -/
+public def admissible (observation : Observation Id Key Provenance Name Job Diagnostic)
+    (allowed : Key → Set (Name → Outcome Job Diagnostic)) : Prop :=
+  observation.lookup ∈ allowed observation.input.effectiveInputs
+
+end Observation
+
+namespace Result
+
+variable {Id Key Provenance Name Job Diagnostic : Type*}
+
+/-- Answer a new input observation by citing a discovery result and its source. -/
+public def cite (result : Result Id Key Provenance Name Job Diagnostic)
+    (input : InputObservation Id Key Provenance) : Observation Id Key Provenance Name Job Diagnostic :=
+  ⟨input, result⟩
+
+public theorem cite_observation (result : Result Id Key Provenance Name Job Diagnostic)
+    (input : InputObservation Id Key Provenance) : (result.cite input).input = input := by
+  rw [cite]
+
+public theorem cite_result (result : Result Id Key Provenance Name Job Diagnostic)
+    (input : InputObservation Id Key Provenance) : (result.cite input).result = result := by
+  rw [cite]
+
+public theorem cite_lookup (result : Result Id Key Provenance Name Job Diagnostic)
+    (input : InputObservation Id Key Provenance) :
+    (result.cite input).lookup = result.discovery.lookup := by
+  rw [Observation.lookup, cite_result]
+
+/-- Equal effective inputs preserve the admissibility of the cited answers. -/
+public theorem cite_admissible_iff (result : Result Id Key Provenance Name Job Diagnostic)
+    (input : InputObservation Id Key Provenance)
+    (allowed : Key → Set (Name → Outcome Job Diagnostic))
+    (sameInputs : input.effectiveInputs = result.source.effectiveInputs) :
+    (result.cite input).admissible allowed ↔ result.discovery.lookup ∈ allowed result.source.effectiveInputs := by
+  simp only [Observation.admissible, cite_lookup, cite_observation, sameInputs]
+
+end Result
+
+end Hydra.Evaluation

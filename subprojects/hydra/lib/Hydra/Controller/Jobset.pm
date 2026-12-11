@@ -6,11 +6,34 @@ use warnings;
 use base 'Hydra::Base::Controller::ListBuilds';
 use Hydra::Helper::Nix;
 use Hydra::Helper::CatalystUtils;
+use Hydra::Helper::JobsetGateway;
 use Hydra::Config;
+
+
+sub gatewayRequest {
+    my ($self, $c, $request) = @_;
+    my $result = eval { $request->(Hydra::Helper::JobsetGateway::for_config($c->config)) };
+    if ($@) {
+        $c->log->warn("Jobset gateway request failed: $@");
+        error($c, "The jobset service could not answer this request.", 502);
+    }
+    return $result;
+}
 
 
 sub jobsetChain :Chained('/') :PathPart('jobset') :CaptureArgs(2) {
     my ($self, $c, $projectName, $jobsetName) = @_;
+
+    if ($c->stash->{jobsetGatewayOnly}) {
+        notFound($c, "This jobset page is unavailable.") unless $c->action->name eq 'jobset';
+        my $method = $c->request->method;
+        if ($method ne 'GET' && $method ne 'HEAD' && $method ne 'POST') {
+            $c->response->header('Allow', 'GET, HEAD, POST');
+            error($c, "This method is unavailable for the jobset.", 405);
+        }
+        $c->stash->{gatewayJobsetName} = [$projectName, $jobsetName];
+        return;
+    }
 
     my $project = $c->model('DB::Projects')->find($projectName);
 
@@ -40,6 +63,14 @@ sub jobset :Chained('jobsetChain') :PathPart('') :Args(0) :ActionClass('REST::Fo
 sub jobset_GET {
     my ($self, $c) = @_;
 
+    if (my $name = $c->stash->{gatewayJobsetName}) {
+        my $jobset = $self->gatewayRequest($c, sub { $_[0]->read_jobset(@$name) });
+        notFound($c, "This jobset doesn't exist.") unless defined $jobset;
+        $c->stash->{template} = 'jobset-gateway.tt';
+        $c->stash->{gatewayJobset} = $jobset;
+        return $self->status_ok($c, entity => $jobset);
+    }
+
     $c->stash->{template} = 'jobset.tt';
 
     $c->stash->{evals} = getEvals($c, scalar $c->stash->{jobset}->jobsetevals, 0, 10);
@@ -51,6 +82,20 @@ sub jobset_GET {
     $c->stash->{buildEmailNotification} = buildEmailNotificationEnabled($c->config);
 
     $self->status_ok($c, entity => $c->stash->{jobset});
+}
+
+sub jobset_POST {
+    my ($self, $c) = @_;
+
+    my $name = $c->stash->{gatewayJobsetName};
+    unless ($name) {
+        $c->response->header('Allow', 'GET, HEAD, PUT, DELETE');
+        error($c, "This method is unavailable for the jobset.", 405);
+    }
+
+    $self->gatewayRequest($c, sub { $_[0]->trigger_jobset(@$name, 0) });
+    $c->flash->{successMsg} = 'Evaluation requested.';
+    $c->response->redirect($c->uri_for($self->action_for('jobset'), $name), 303);
 }
 
 sub jobset_PUT {

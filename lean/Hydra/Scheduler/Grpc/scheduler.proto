@@ -1,0 +1,75 @@
+syntax = "proto3";
+
+package hydra.scheduler.v1;
+
+// Regenerate with the pinned lean-grpc protocGenLean4Grpc target and protoc.
+// Pass --plugin=protoc-gen-lean4=.lake/packages/lean-grpc/.lake/build/bin/protoc-gen-lean4-grpc
+// and --lean4_out=lean/Hydra/Scheduler/Grpc -I lean/Hydra/Scheduler/Grpc.
+// Name the final scope end hydra_scheduler_v1 for the pinned Lean parser.
+service Scheduler {
+  rpc Plan(PlanRequest) returns (PlanReply);
+}
+
+enum Kind {
+  KIND_UNSPECIFIED = 0;
+  EVALUATION = 1;
+  REALIZATION = 2;
+}
+
+// Quantities are canonical unsigned decimal strings, including explicit zero.
+message Resource {
+  string name = 1;
+  string units = 2;
+}
+
+message ResourceVector {
+  repeated Resource entries = 1;
+}
+
+message Alternative {
+  string id = 1;
+  string machine = 2;
+  // Omission means zero additional charge. Withhold an offer when its
+  // resource demands are unknown.
+  ResourceVector demand = 3;
+}
+
+message AlternativeBatch {
+  repeated Alternative entries = 1;
+}
+
+message PlanningRequest {
+  string id = 1;
+  Kind kind = 2;
+  AlternativeBatch alternatives = 3;
+}
+
+message RequestBatch {
+  repeated PlanningRequest entries = 1;
+}
+
+message PlanRequest {
+  // Correlates the reply with the caller's observed snapshot.
+  string snapshot_id = 1;
+  ResourceVector capacity = 2;
+  // Report the held load explicitly for every named capacity, including zero.
+  ResourceVector held = 3;
+  // Requests and offers within each request are in the caller's priority order.
+  RequestBatch requests = 4;
+}
+
+message Selection {
+  string request_id = 1;
+  string alternative_id = 2;
+  string machine = 3;
+}
+
+message SelectionBatch {
+  repeated Selection entries = 1;
+}
+
+message PlanReply {
+  string snapshot_id = 1;
+  // Selections reference offered alternatives in the exact request snapshot.
+  SelectionBatch selected = 2;
+}

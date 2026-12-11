@@ -1,0 +1,43 @@
+[% WRAPPER layout.tt title=gatewayJobset.project _ ':' _ gatewayJobset.name %]
+  [% IF gatewayJobset.enabled %]
+    <form method="post" [% HTML.attributes(action => c.uri_for('/jobset', gatewayJobset.project, gatewayJobset.name)) %]>
+      <button type="submit" class="btn btn-primary">Evaluate jobset</button>
+    </form>
+  [% ELSE %]
+    <p>Evaluation is disabled for this jobset.</p>
+  [% END %]
+
+  <h2>Evaluation runs</h2>
+  [% run = gatewayJobset.latest %]
+  [% IF run %]
+    <h3>Run [% HTML.escape(run.id) %]</h3>
+    <dl>
+      <dt>Run status</dt><dd>[% HTML.escape(run.status) %]</dd>
+      <dt>Evaluation status</dt><dd>[% HTML.escape(run.evaluation.status) %]</dd>
+    </dl>
+    [% IF run.message %]<p>[% HTML.escape(run.message) %]</p>[% END %]
+    [% IF run.evaluation.message %]<pre>[% HTML.escape(run.evaluation.message) %]</pre>[% END %]
+    [% IF run.builds.size %]
+      <table class="table table-striped">
+        <thead>
+          <tr><th>Job</th><th>Output</th><th>Status</th><th>Store path</th></tr>
+        </thead>
+        <tbody>
+          [% FOREACH build IN run.builds %]
+            <tr>
+              <td><code>[% HTML.escape(build.selection.name.join('.')) %]</code></td>
+              <td>[% HTML.escape(build.selection.output) %]</td>
+              <td>[% HTML.escape(build.status) %]</td>
+              <td>[% IF build.outputPath %]<code>[% HTML.escape(build.outputPath) %]</code>[% END %]</td>
+            </tr>
+            [% IF build.message %]
+              <tr><td colspan="4"><pre>[% HTML.escape(build.message) %]</pre></td></tr>
+            [% END %]
+          [% END %]
+        </tbody>
+      </table>
+    [% END %]
+  [% ELSE %]
+    <p>No evaluations have been requested.</p>
+  [% END %]
+[% END %]

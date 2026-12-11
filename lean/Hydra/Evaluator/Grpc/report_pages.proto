@@ -1,0 +1,54 @@
+syntax = "proto3";
+
+package hydra.evaluator.v1;
+
+// Regenerate with the pinned lean-grpc `protocGenLean4Grpc` target and protoc.
+// Pass `--plugin=protoc-gen-lean4=.lake/packages/lean-grpc/.lake/build/bin/protoc-gen-lean4-grpc`
+// and `--lean4_out=lean/Hydra/Evaluator/Grpc -I lean/Hydra/Evaluator/Grpc`.
+// Name the generated file's final scope `end hydra_evaluator_v1` for the pinned Lean parser.
+service ReportPages {
+  rpc ReadPage(PageRequest) returns (PageReply);
+}
+
+// Identifiers and ordinals are canonical unsigned decimal strings.
+message PageRequest {
+  string invocation = 1;
+  string attempt = 2;
+  string start = 3;
+  uint32 limit = 4;
+}
+
+enum Disposition {
+  DISPOSITION_UNSPECIFIED = 0;
+  UNKNOWN = 1;
+  OFFSET_AHEAD = 2;
+  EXPIRED = 3;
+  PAGE = 4;
+}
+
+message PageReply {
+  message ReportBatch {
+    repeated ReportAt entries = 1;
+  }
+
+  // Send singular fields once. The adapter rejects repeated singular fields
+  // so a second envelope or marker cannot change the selected interpretation.
+  string invocation = 1;
+  string attempt = 2;
+  string start = 3;
+  Disposition disposition = 4;
+  string boundary = 5; // The retained next or first available ordinal.
+  bytes source = 6;
+  ReportBatch reports = 7;
+  Terminal terminal = 8; // Presence records producer termination.
+}
+
+message ReportAt {
+  string ordinal = 1;
+  bytes payload = 2;
+}
+
+message Terminal {
+  string report_count = 1; // Exclusive bound, including reports on later pages.
+  bytes outcome = 2;
+}

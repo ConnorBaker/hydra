@@ -1,0 +1,223 @@
+import HydraDocs.Diagrams.ChoreographyData
+import HydraDocs.Diagrams.SessionData
+import VersoBlueprint.Commands.SerializedExtension
+import VersoBlueprint.Lib.ExtensionDecode
+import VersoBlueprint.Lib.HtmlId
+import VersoManual
+
+namespace HydraDocs.SessionDiagram
+
+open Lean Verso Doc Elab Genre Manual
+
+structure Edge where
+  label : String
+  source : Nat
+  target : Nat
+  deriving FromJson, ToJson
+
+inductive Layout where
+  | session
+  | sequence
+  deriving FromJson, ToJson
+
+structure Diagram where
+  layout : Layout
+  caption : String
+  states : Array String
+  edges : Array Edge
+  deriving FromJson, ToJson
+
+private def label : Name → String
+  | .str _ last => last
+  | other => other.toString
+
+private def renderText (diagram : Diagram) (edge : Edge) : String :=
+  s!"{diagram.states[edge.source]!} to {diagram.states[edge.target]!} ({edge.label})"
+
+private def svgText (x y : Nat) (content : String) : Html :=
+  .element "text" #[
+    ("x", toString x), ("y", toString y), ("text-anchor", "middle"),
+    ("fill", "currentColor"), ("font-family", "monospace"), ("font-size", "15")
+  ] (.text content)
+
+private def renderSvg (width height : Nat) (arrow : String) (elements : Array Html) : Html :=
+  let marker := Html.element "defs" #[] <| .element "marker" #[
+    ("id", arrow), ("viewBox", "0 0 10 10"), ("refX", "9"), ("refY", "5"),
+    ("markerWidth", "6"), ("markerHeight", "6"), ("orient", "auto")
+  ] (.element "path" #[("d", "M 0 0 L 10 5 L 0 10 z"), ("fill", "currentColor")] .empty)
+  .element "svg" #[
+    ("xmlns", "http://www.w3.org/2000/svg"), ("aria-hidden", "true"),
+    ("viewBox", s!"0 0 {width} {height}"),
+    ("width", toString width), ("height", toString height),
+    ("style", "display:block;max-width:none")
+  ] (.seq (#[marker] ++ elements))
+
+private def drawArrow (marker shape : String) : Html :=
+  .element "path" #[
+    ("d", shape), ("fill", "none"), ("stroke", "currentColor"), ("stroke-width", "1.5"),
+    ("marker-end", s!"url(#{marker})")
+  ] .empty
+
+private def renderSession (diagram : Diagram) (arrow : String) : Html := Id.run do
+  let widestState := diagram.states.foldl (fun width state => max width state.length) 0
+  let widestEdge := diagram.edges.foldl (fun width edge => max width edge.label.length) 0
+  let nodeWidth := max 100 (widestState * 9 + 28)
+  let gap := max 84 (widestEdge * 9 + 24)
+  let startX := fun row => 16 + row * (nodeWidth + gap)
+  let centerX := fun row => startX row + nodeWidth / 2
+  let adjacent := fun edge =>
+    edge.source + 1 == edge.target &&
+      (diagram.edges.filter fun other => other.source == edge.source && other.target == edge.target).size == 1
+  let straight := diagram.edges.filter adjacent
+  let routed := diagram.edges.filter (!adjacent ·)
+  let width := startX (diagram.states.size - 1) + nodeWidth + 16
+  let height := 88 + routed.size * 42
+  let nodes := diagram.states.zipIdx.map fun (state, i) =>
+    Html.seq #[
+      .element "rect" #[
+        ("x", toString (startX i)), ("y", "28"), ("width", toString nodeWidth),
+        ("height", "42"), ("rx", "7"), ("fill", "none"), ("stroke", "currentColor")
+      ] .empty,
+      svgText (centerX i) 54 state
+    ]
+  let directEdges := straight.map fun edge =>
+    let fromX := startX edge.source + nodeWidth
+    let toX := startX edge.target
+    Html.seq #[
+      drawArrow arrow s!"M {fromX} 49 H {toX}",
+      svgText ((fromX + toX) / 2) 39 edge.label
+    ]
+  let routedEdges := routed.zipIdx.map fun (edge, i) =>
+    let sourceX := centerX edge.source + nodeWidth / 4
+    let targetX := centerX edge.target - nodeWidth / 4
+    let y := 95 + i * 42
+    Html.seq #[
+      drawArrow arrow s!"M {sourceX} 70 V {y} H {targetX} V 70",
+      svgText ((sourceX + targetX) / 2) (y + 18) edge.label
+    ]
+  return renderSvg width height arrow (nodes ++ directEdges ++ routedEdges)
+
+private def renderSequence (diagram : Diagram) (arrow : String) : Html := Id.run do
+  let longestRole := diagram.states.foldl (fun width role => max width role.length) 0
+  let longestLabel := diagram.edges.foldl (fun width edge => max width edge.label.length) 0
+  let interval := max 148 (max (longestRole * 9 + 40) (longestLabel * 9 + 36))
+  let x := fun i => i * interval + interval / 2
+  let width := max 1 diagram.states.size * interval
+  let height := 79 + diagram.edges.size * 51
+  let lifelines := diagram.states.zipIdx.map fun (role, i) =>
+    Html.seq #[
+      svgText (x i) 23 role,
+      .element "path" #[
+        ("d", s!"M {x i} 35 V {height - 10}"), ("fill", "none"),
+        ("stroke", "currentColor"), ("stroke-dasharray", "3 5"), ("opacity", "0.45")
+      ] .empty
+    ]
+  let messages := diagram.edges.zipIdx.map fun (message, i) =>
+    let fromX := x message.source
+    let toX := x message.target
+    let y := i * 51 + 65
+    let path := if fromX == toX then
+      s!"M {fromX} {y} h 26 v 15 H {toX}"
+    else
+      s!"M {fromX} {y} H {toX}"
+    Html.seq #[
+      drawArrow arrow path,
+      svgText ((fromX + toX) / 2) (y - 8) message.label
+    ]
+  return renderSvg width height arrow (lifelines ++ messages)
+
+private def renderHtml (diagram : Diagram) (id : Multi.InternalId) : Html :=
+  let arrow := Informal.HtmlId.prefixed "hydra-protocol-arrow" (toString id)
+  let (className, svg, detailTitle) := match diagram.layout with
+    | .session => ("hydra-session-diagram", renderSession diagram arrow, "Transitions")
+    | .sequence => ("hydra-sequence-diagram", renderSequence diagram arrow, "Messages in order")
+  .element "figure" #[("class", className)] (.seq #[
+    .element "div" #[("style", "overflow-x:auto")] svg,
+    .element "figcaption" #[] (.text diagram.caption),
+    .element "details" #[] (.seq #[
+      .element "summary" #[] (.text detailTitle),
+      .element "ul" #[] (.seq (diagram.edges.map fun edge =>
+        .element "li" #[] (.text (renderText diagram edge))))
+    ])
+  ])
+
+inductive Payload where
+  | diagram (value : Diagram)
+  | invalid (message : String)
+  deriving FromJson, ToJson
+
+private def decode {m : Type → Type} [Monad m] [Verso.MonadBuildLog m]
+    (value : Json) : m (Option Diagram) := do
+  match ← Informal.ExtensionDecode.decode? (α := Payload) value id with
+  | some (.diagram diagram) => pure (some diagram)
+  | some (.invalid message) =>
+    Verso.reportError message
+    pure none
+  | Option.none => pure none
+
+block_extension Block.sessionDiagram (payload : Payload) where
+  data := toJson payload
+  traverse _ _ _ := pure none
+  toHtml := some fun _ _ blockId data _ => do
+    match ← decode data with
+    | some diagram => pure (renderHtml diagram blockId)
+    | Option.none => pure .empty
+  toTeX := some fun _ _ _ data _ => do
+    match ← decode data with
+    | some diagram =>
+      pure (.text (String.intercalate ". " (diagram.caption :: (diagram.edges.map (renderText diagram)).toList)))
+    | Option.none => pure .empty
+
+structure Config where
+  phase : Name
+  message : Name
+  caption : String
+
+instance : Verso.ArgParse.FromArgs Config DocElabM where
+  fromArgs :=
+    Config.mk <$> .positional' `phase <*> .positional' `message <*> .positional' `caption
+
+/-- Draw the constructor-level phase graph of a source- and target-indexed message type. -/
+@[block_command]
+meta def _root_.session_fsm : BlockCommandOf Config := fun cfg => do
+  let (states, transitions) ← liftM (SessionDiagramData.extract cfg.phase cfg.message)
+  let edges ← transitions.mapM fun transition => do
+    let some source := states.idxOf? transition.source
+      | throwError "session diagram: missing source phase {transition.source}"
+    let some target := states.idxOf? transition.target
+      | throwError "session diagram: missing target phase {transition.target}"
+    pure ({ label := label transition.label, source, target } : Edge)
+  Informal.Commands.serializedBlockTerm `HydraDocs.SessionDiagram.Block.sessionDiagram
+    (Payload.diagram { layout := .session, caption := cfg.caption, states := states.map label, edges })
+
+structure SequenceConfig where
+  messages : Name
+  caption : String
+
+instance : Verso.ArgParse.FromArgs SequenceConfig DocElabM where
+  fromArgs := SequenceConfig.mk <$> .positional' `messages <*> .positional' `caption
+
+private def sequenceData (messages : List ChoreographyDiagramData.Arrow)
+    (caption : String) : Except String Diagram := do
+  let roles := messages.foldl (fun roles (sender, receiver, _) =>
+    let roles := if roles.contains sender then roles else roles.push sender
+    if roles.contains receiver then roles else roles.push receiver) #[]
+  let edges ← messages.toArray.mapM fun (sender, receiver, label) => do
+    let some source := roles.idxOf? sender | throw s!"choreography diagram: unknown sender {sender}"
+    let some target := roles.idxOf? receiver | throw s!"choreography diagram: unknown receiver {receiver}"
+    pure ({ label, source, target } : Edge)
+  return { layout := .sequence, caption, states := roles, edges }
+
+def sequenceBlock (messages : Except String (List ChoreographyDiagramData.Arrow))
+    (caption : String) : Doc.Block Manual :=
+  let payload := match messages >>= (sequenceData · caption) with
+    | .ok diagram => Payload.diagram diagram
+    | .error cause => Payload.invalid cause
+  .other { name := `HydraDocs.SessionDiagram.Block.sessionDiagram, data := toJson payload } #[]
+
+/-- Draw the ordered messages extracted from a checked choreography definition. -/
+@[block_command]
+meta def _root_.choreography_sequence : BlockCommandOf SequenceConfig := fun cfg => do
+  ``(sequenceBlock $(mkIdent cfg.messages) $(quote cfg.caption))
+
+end HydraDocs.SessionDiagram

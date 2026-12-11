@@ -27,12 +27,14 @@
             <img src="[% c.uri_for(logo) %]" alt="Hydra Logo" class="logo" />
           [% END %]
         </a>
-        <button type="button" class="navbar-toggler" data-toggle="collapse" data-target="#navbarSupportedContent">
-          <span class="navbar-toggler-icon"></span>
-        </button>
-        <div class="collapse navbar-collapse" id="navbarSupportedContent">
-          [% PROCESS topbar.tt %]
-        </div>
+        [% UNLESS jobsetGatewayOnly %]
+          <button type="button" class="navbar-toggler" data-toggle="collapse" data-target="#navbarSupportedContent">
+            <span class="navbar-toggler-icon"></span>
+          </button>
+          <div class="collapse navbar-collapse" id="navbarSupportedContent">
+            [% PROCESS topbar.tt %]
+          </div>
+        [% END %]
       </div>
     </nav>
 
@@ -53,7 +55,7 @@
 
       [% IF !hideHeader %]
         <div class="page-header">
-          [% IF c.user_exists && starUri; INCLUDE makeStar; " "; END %]
+          [% IF !jobsetGatewayOnly && c.user_exists && starUri; INCLUDE makeStar; " "; END %]
           [% IF titleHTML != ""; titleHTML; ELSE; HTML.escape(title); END %]
         </div>
       [% ELSE %]
@@ -66,7 +68,7 @@
         <hr />
         <small>
           <em><a href="http://nixos.org/hydra" target="_blank" class="squiggle">Hydra</a> [% HTML.escape(version) %] (using [% HTML.escape(nixVersion) %] and [% HTML.escape(nixEvalJobsVersion) %]).</em>
-          [% IF c.user_exists %]
+          [% IF !jobsetGatewayOnly && c.user_exists %]
           You are signed in as <tt>[% HTML.escape(c.user.usernameForDisplay) %]</tt>
           [% IF authMethodName %]&nbsp;via [% HTML.escape(authMethodName) %][% END %].
           [% END %]
@@ -75,7 +77,7 @@
 
     </div>
 
-    [% PROCESS auth.tt %]
+    [% UNLESS jobsetGatewayOnly; PROCESS auth.tt; END %]
 
   </body>
 

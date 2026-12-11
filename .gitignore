@@ -29,6 +29,11 @@
 # Meson build directory
 /build/
 
+# Lean tools
+/.lake/
+/.beam/
+/_out/
+
 # Hydra runtime data
 .hydra-data
 

@@ -1,0 +1,141 @@
+module
+
+public import Hydra.Controller.EvaluationWork
+public import Hydra.Denotation.StandingDemand
+import all Hydra.Denotation.StandingDemand
+
+/-! Recover accepted evaluation triggers and check whether a resolved input
+can answer outstanding requests in a configured jobset.
+-/
+
+namespace Hydra.Controller.StandingEvaluation
+
+open Hydra.Evaluation (InputObservation)
+open Hydra.Evaluator.Journal (Attempt)
+
+variable {Request TriggerId Id InputKey Provenance Specification : Type}
+
+/-- A finite committed view of a configured scope. The qualified sources
+retain the correlation between occurrence and effective inputs. -/
+public structure Snapshot (Request Id InputKey : Type) where
+  /-- Accepted requests in this scope, including those already discharged. -/
+  accepted : List Request
+  /-- Source pairs from results admitted by the standing policy's evidence check. -/
+  qualified : List (Id × InputKey)
+
+/-- The accepted requests for which the observed evidence supplies no
+qualifying source pair. -/
+public def Snapshot.outstanding (snapshot : Snapshot Request Id InputKey)
+    (permits : Request → Id × InputKey → Bool) : List Request :=
+  snapshot.accepted.filter fun request => snapshot.qualified.any (permits request) == false
+
+/-- An exact finite projection of the qualifying results computes the same
+outstanding requests as the denotational standing demand. -/
+public theorem Snapshot.outstanding_refines {Name Job Diagnostic : Type}
+    (snapshot : Snapshot Request Id InputKey) (permits : Request → Id × InputKey → Bool)
+    (results : Set (Evaluation.Result Id InputKey Provenance Name Job Diagnostic))
+    (exactSources : ∀ pair, pair ∈ snapshot.qualified ↔
+      ∃ result ∈ results, (result.source.id, result.source.effectiveInputs) = pair) :
+    {request | request ∈ snapshot.outstanding permits} =
+      StandingDemand.outstanding (fun request => {pair | permits request pair = true})
+        {request | request ∈ snapshot.accepted} results := by
+  ext request
+  simp only [Set.mem_ofPred_eq, Snapshot.outstanding, List.mem_filter, beq_iff_eq,
+    List.any_eq_false, StandingDemand.outstanding, StandingDemand.discharged, Set.mem_sdiff]
+  constructor
+  · rintro ⟨accepted, noSource⟩
+    refine ⟨accepted, ?_⟩
+    rintro ⟨result, qualified, allowed⟩
+    exact noSource _ ((exactSources _).mpr ⟨result, qualified, rfl⟩) allowed
+  · rintro ⟨accepted, noResult⟩
+    refine ⟨accepted, ?_⟩
+    intro pair qualified allowed
+    obtain ⟨result, admitted, sameSource⟩ := (exactSources pair).mp qualified
+    exact noResult ⟨result, admitted, sameSource.symm ▸ allowed⟩
+
+/-- Admit an observation in the configured scope whose occurrence meets the
+caller's recheck cutoff. -/
+public def recheck (meetsCutoff : Id → Bool) (pair : Id × InputKey) : Bool :=
+  meetsCutoff pair.1
+
+/-- Also require the exact effective input key pinned by the accepted request. -/
+public def everyRevision [DecidableEq InputKey] (meetsCutoff : Id → Bool) (pinned : InputKey)
+    (pair : Id × InputKey) : Bool :=
+  recheck meetsCutoff pair && decide (pair.2 = pinned)
+
+/-- Original committed input attribution and the effective evaluator specification. -/
+public structure ResolvedInput (Id InputKey Provenance Specification : Type) where
+  /-- The occurrence, exact effective input key, and historical provenance. -/
+  source : InputObservation Id InputKey Provenance
+  /-- The immutable specification needed to run this input. -/
+  specification : Specification
+
+/-- Find the outstanding requests that this resolved input can serve. A plan
+is advisory because triggering evidence and accepted work can advance after
+the snapshot. The resolution supplied by the caller is already pinned. -/
+public def plan (snapshot : Snapshot Request Id InputKey) (permits : Request → Id × InputKey → Bool)
+    (input : ResolvedInput Id InputKey Provenance Specification) : List Request :=
+  (snapshot.outstanding permits).filter fun request =>
+    permits request (input.source.id, input.source.effectiveInputs)
+
+/-- A candidate plan contains exactly the outstanding requests that permit
+the original input's source pair. -/
+public theorem mem_plan (snapshot : Snapshot Request Id InputKey)
+    (permits : Request → Id × InputKey → Bool) (input : ResolvedInput Id InputKey Provenance Specification)
+    (request : Request) :
+    request ∈ plan snapshot permits input ↔ request ∈ snapshot.outstanding permits ∧
+      permits request (input.source.id, input.source.effectiveInputs) = true :=
+  List.mem_filter
+
+/-- The result of recording a standing trigger with its immutable request. -/
+public inductive Acceptance where
+  /-- This call first committed the supplied request at its identity. -/
+  | accepted
+  /-- An earlier call committed the same request at its identity. -/
+  | replayed
+  /-- The identity already has a different accepted request. -/
+  | conflict
+  deriving DecidableEq, Repr
+
+/-- Durable observation and acceptance of triggers within a configured
+jobset. A failed I/O acknowledgement can leave a trigger committed. -/
+public structure Journal (TriggerId Request Id InputKey : Type) where
+  /-- Atomically accept a new occurrence or confirm its original acceptance.
+  A change to an already accepted request at that identity conflicts. -/
+  accept : TriggerId → Request → IO Acceptance
+  /-- Read every accepted occurrence in the scope once and the qualified
+  sources at one committed state. Failure propagates through I/O. -/
+  observe : IO (Snapshot (TriggerId × Request) Id InputKey)
+
+/-- The durable receipt indexed by the same input that was registered. -/
+public inductive RegistrationResult {Input : Type} (input : Input) where
+  /-- The original registration, whether committed now or recovered. -/
+  | registered (key : Hydra.Completion.Key) (attempt : Attempt)
+  /-- The identity already has a different input binding. -/
+  | conflict
+  /-- This scope cannot allocate a fresh binding. -/
+  | exhausted
+  deriving DecidableEq, Repr
+
+/-- Register a resolved input independently of dispatch and evaluation.
+The original source observation identity identifies the binding within the
+configured scope. The operation retains the effective input key, provenance,
+and specification. A change at that identity conflicts. An exact retry
+recovers the same completion key and initial attempt. The authority supplies
+distinct identities for fresh bindings. -/
+public structure Registration (Id InputKey Provenance Specification : Type) where
+  /-- Bind this input or recover the original receipt atomically. A failed
+  I/O acknowledgement can leave the allocation committed. -/
+  ensure : (input : ResolvedInput Id InputKey Provenance Specification) → IO (RegistrationResult input)
+
+/-- Form the evaluator's descriptor from the original input and the
+authority's explicit attempt identity. A later reassignment can select a new
+attempt through completion authority. -/
+public def RegistrationResult.descriptor {Input : Type} {input : Input}
+    (receipt : RegistrationResult input) :
+    Option (Hydra.Completion.Key × EvaluationWork.Descriptor Input) :=
+  match receipt with
+  | .registered key attempt => some (key, ⟨attempt, input⟩)
+  | .conflict | .exhausted => none
+
+end Hydra.Controller.StandingEvaluation

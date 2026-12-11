@@ -162,6 +162,26 @@ $ cargo test
 You can also interface with Hydra through a JSON API.
 The API is defined in [hydra-api.yaml](./hydra-api.yaml) and you can test and explore via the [swagger editor](https://editor.swagger.io/?url=https://raw.githubusercontent.com/NixOS/hydra/master/hydra-api.yaml)
 
+### Denotational design in Lean
+
+The goal is to define what Hydra guarantees to callers and implement that contract in Lean with replaceable backends. Target deployments can run evaluation remotely, realize eligible jobs before evaluation finishes, and recover promised outcomes after controller loss. The current Rust and Perl implementation provides examples and counterexamples.
+
+The deployment goal is a configurable `nix run` app that starts a web UI and the Lean control plane together. It evaluates jobsets through configured evaluators and dispatches builds to configured workers. The UI uses the jobset command and status interfaces. See the [deployment roadmap](./docs/manual/HydraDocs/Deployment.lean).
+
+The [Lean library](./lean/Hydra.lean) contains the formal models and adapters for `iets` and Nix. The [Verso Blueprint](./docs/manual/HydraDocs.lean) records the semantics, proofs, and open work. See [AGENTS.md](./AGENTS.md) for the Lean workflow.
+
+```sh
+mkdir -p .lake/tmp
+export TMPDIR="$PWD/.lake/tmp"
+nix develop .#lean
+lake build Hydra
+lake exe vbp build
+```
+
+`nix build .#hydra-design-manual` builds the packaged HTML site.
+
+`nix run .#hydra-run -- --help` shows the one-shot Lean scheduler, agent, and controller commands. The [Blueprint](./docs/manual/HydraDocs/Implementation.lean) records their runtime scope and the work toward a long-running service.
+
 ## Additional Resources
 
 - [Hydra User's Guide](https://nixos.org/hydra/manual/)

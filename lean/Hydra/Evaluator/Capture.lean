@@ -1,0 +1,91 @@
+module
+
+public import Hydra.Evaluator.Backend
+public import Hydra.Evaluator.Journal
+
+/-!
+# Capture one evaluation into a report journal
+
+The caller supplies the attempt and its effective-input attribution. A newly
+created attempt can start the producer. An existing attempt can be read from
+the journal, with a different attempt identity used for a new run.
+-/
+
+namespace Hydra.Evaluator.Capture
+
+open Hydra.Evaluator.Journal
+
+/-- Failures distinct from the evaluator's own typed outcome. An I/O error
+from a journal operation can leave the operation's effect uncertain. -/
+public inductive Error where
+  /-- The attempt binding could not be confirmed. -/
+  | beginFailed (cause : IO.Error)
+  /-- The attempt is already bound to a different source. -/
+  | beginConflict
+  /-- Appending this report raised an I/O error. -/
+  | appendFailed (position : Nat) (cause : IO.Error)
+  /-- Appending this report returned a nonaccepting receipt. -/
+  | appendRejected (position : Nat) (receipt : AppendResult)
+  /-- The evaluator raised an exception after these confirmed reports. -/
+  | evaluatorFailed (reportCount : Nat) (cause : IO.Error)
+  /-- The terminal append raised an I/O error. -/
+  | sealFailed (reportCount : Nat) (cause : IO.Error)
+  /-- The terminal append returned a nonaccepting receipt. -/
+  | sealRejected (reportCount : Nat) (receipt : SealResult)
+
+/-- The result of attempting to capture one evaluation. -/
+public inductive Result (Outcome : Type) where
+  /-- The attempt already existed under this source, so the producer was not started. -/
+  | existing
+  /-- The evaluator returned and the journal acknowledged its terminal marker. -/
+  | sealed (reportCount : Nat) (outcome : Outcome)
+  /-- The evaluator returned without a terminal observation to record. -/
+  | unsealed (reportCount : Nat) (outcome : Outcome)
+
+/-- Start only a newly bound attempt. Commit each encoded event in callback
+order before acknowledging it to the producer. This relies on the backend's
+serial callback contract. An append failure takes precedence even if the
+backend catches the consumer exception and returns a typed outcome.
+
+The caller's `observeTerminal` interpretation identifies outcomes that supply
+an observed termination. A report count accounts for delivered records and
+supplies no coverage evidence about undiscovered names. -/
+public def run {Source Event Job Diagnostic Outcome Report RecordedOutcome : Type}
+    (store : Store Source Report RecordedOutcome) (attempt : Attempt) (source : Source)
+    (backend : Backend Event Job Diagnostic Outcome) (encode : Event → Report)
+    (observeTerminal : Outcome → Option RecordedOutcome) :
+    BaseIO (Except Error (Result Outcome)) := do
+  match ← (store.begin attempt source).toBaseIO with
+  | .error cause => return .error (.beginFailed cause)
+  | .ok .conflict => return .error .beginConflict
+  | .ok .replayed => return .ok .existing
+  | .ok .created => pure ()
+
+  let next ← IO.mkRef 0
+  let fault ← IO.mkRef (none : Option Error)
+  let evaluated ← (backend.run fun event => do
+    if (← fault.get).isSome then
+      throw (IO.userError "report capture already failed")
+    let position ← next.get
+    match ← (store.append attempt position (encode event)).toBaseIO with
+    | .ok .appended | .ok .replayed => next.set (position + 1)
+    | .error cause =>
+      fault.set (some (.appendFailed position cause))
+      throw cause
+    | .ok receipt =>
+      fault.set (some (.appendRejected position receipt))
+      throw (IO.userError s!"journal rejected report at position {position}")).toBaseIO
+
+  if let some failed ← fault.get then
+    return .error failed
+  let reportCount ← next.get
+  let outcome ← match evaluated with
+    | .ok outcome => pure outcome
+    | .error cause => return .error (.evaluatorFailed reportCount cause)
+  let some recorded := observeTerminal outcome | return .ok (.unsealed reportCount outcome)
+  match ← (store.seal attempt ⟨reportCount, recorded⟩).toBaseIO with
+  | .ok .sealed | .ok .replayed => return .ok (.sealed reportCount outcome)
+  | .error cause => return .error (.sealFailed reportCount cause)
+  | .ok receipt => return .error (.sealRejected reportCount receipt)
+
+end Hydra.Evaluator.Capture

@@ -3,6 +3,8 @@
 
   inputs.nixpkgs.url = "https://channels.nixos.org/nixos-26.11/nixexprs.tar.xz";
 
+  inputs.iets.url = "github:numtide/iets/1e5aae36bbc046f0d4086df95aea6ef60da50c3a";
+
   inputs.nix = {
     url = "github:NixOS/nix/2.35-maintenance";
     # We want to control the deps precisely
@@ -31,6 +33,7 @@
     {
       self,
       nixpkgs,
+      iets,
       nix,
       nix-eval-jobs,
       treefmt-nix,
@@ -167,6 +170,9 @@
         nixosTests = import ./nixos-tests {
           inherit nixpkgs nixosModules;
           forEachSystem = forEachLinuxSystem;
+          ietsFor = system: iets.packages.${system}.default;
+          leanLibraryFor = system: packages.${system}.hydra-lean-runtime.lean;
+          leanFixturesFor = system: packages.${system}.hydra-lean-runtime.fixtures;
         };
 
         migrations = forEachSystem (
@@ -207,8 +213,22 @@
           };
         }
         // (nixpkgs.lib.optionalAttrs (builtins.elem system linuxSystems) {
+          completion-failover = hydraJobs.nixosTests.completion-failover.${system};
+          completion-history = hydraJobs.nixosTests.completion-history.${system};
+          evaluator-journal = hydraJobs.nixosTests.evaluator-journal.${system};
+          evaluator-registration = hydraJobs.nixosTests.evaluator-registration.${system};
           install = hydraJobs.nixosTests.install.${system};
+          iets-evaluator = hydraJobs.nixosTests.iets-evaluator.${system};
+          lean-denotation = hydraJobs.nixosTests.lean-denotation.${system};
+          lean-laws = import ./lean-tests {
+            inherit pkgs;
+            leanLibrary = packages.${system}.hydra-lean-runtime.lean;
+          };
+          nixpkgs-release-journal = hydraJobs.nixosTests.nixpkgs-release-journal.${system};
+          reserved-grants = hydraJobs.nixosTests.reserved-grants.${system};
+          scheduler-grpc = hydraJobs.nixosTests.scheduler-grpc.${system};
           validate-openapi = hydraJobs.nixosTests.validate-openapi.${system};
+          worker-admission = hydraJobs.nixosTests.worker-admission.${system};
         })
       );
 
@@ -216,10 +236,24 @@
         system:
         let
           inherit (packageSetsForSystem.${system}) hydraComponents;
+          pkgs = nixpkgs.legacyPackages.${system};
+          leanToolchain = import ./packaging/lean-toolchain.nix { inherit pkgs; };
+          leanRuntime = import ./packaging/lean-runtime.nix { inherit pkgs leanToolchain; };
         in
         removeAttrs hydraComponents nonPackageAttrs
         // {
           default = hydraComponents.hydra-tests;
+          hydra-design-manual = import ./packaging/lean-manual.nix {
+            inherit pkgs leanToolchain leanRuntime;
+          };
+          hydra-lean-runtime = leanRuntime;
+        }
+        // nixpkgs.lib.optionalAttrs (builtins.elem system linuxSystems) {
+          hydra-web = import ./packaging/lean-web.nix {
+            inherit pkgs leanRuntime;
+            hydra = hydraComponents.hydra;
+            iets = iets.packages.${system}.default;
+          };
         }
         // nixpkgs.lib.optionalAttrs (system == "x86_64-linux") (
           nixpkgs.lib.mapAttrs' (
@@ -229,12 +263,55 @@
         )
       );
 
+      apps = forEachSystem (
+        system:
+        {
+          hydra-run = {
+            type = "app";
+            program = "${packages.${system}.hydra-lean-runtime}/bin/hydra-run";
+            meta.description = "Run a Hydra Lean role";
+          };
+          hydra-scheduler = {
+            type = "app";
+            program = "${packages.${system}.hydra-lean-runtime}/bin/hydra-scheduler";
+            meta.description = "Serve Hydra placement planning over gRPC";
+          };
+        }
+        // nixpkgs.lib.optionalAttrs (builtins.elem system linuxSystems) {
+          hydra-web = {
+            type = "app";
+            program = "${packages.${system}.hydra-web}/bin/hydra-web";
+            meta.description = "Run Hydra's Lean jobset backend and local web interface";
+          };
+        }
+      );
+
       devShells = forEachSystem (
         system:
         let
           pkgs = nixpkgs.legacyPackages.${system};
+          leanToolchain = import ./packaging/lean-toolchain.nix { inherit pkgs; };
+          leanBeamSelection = pkgs.runCommand "hydra-beam-toolchain-selection" { } ''
+            mkdir -p "$out/toolchains"
+            ln -s ${leanToolchain} "$out/toolchains/leanprover--lean4---v${leanToolchain.version}"
+          '';
         in
         {
+          lean = pkgs.mkShell {
+            packages = [
+              leanToolchain
+              pkgs.git
+              pkgs.curl
+              pkgs.python3
+              pkgs.nodejs
+              pkgs.pkg-config
+            ];
+            buildInputs = [ pkgs.openssl ];
+            # Beam finds the compiler named in lean-toolchain using this layout.
+            ELAN_HOME = leanBeamSelection;
+            LEAN_CC = "${pkgs.stdenv.cc}/bin/cc";
+          };
+
           default = import ./packaging/dev-shell.nix {
             inherit pkgs;
             inherit (self.packages.${system})

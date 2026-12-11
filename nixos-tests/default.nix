@@ -2,6 +2,9 @@
   forEachSystem,
   nixpkgs,
   nixosModules,
+  ietsFor,
+  leanFixturesFor,
+  leanLibraryFor,
 }:
 
 let
@@ -11,6 +14,98 @@ in
 {
 
   install = forEachSystem (system: import ./install.nix { inherit system nixpkgs common; });
+
+  completion-history = forEachSystem (
+    system:
+    import ./completion-history.nix {
+      inherit system nixpkgs;
+      leanLibrary = leanFixturesFor system;
+    }
+  );
+
+  completion-failover = forEachSystem (
+    system:
+    import ./completion-failover.nix {
+      inherit system nixpkgs;
+      leanLibrary = leanFixturesFor system;
+    }
+  );
+
+  evaluator-journal = forEachSystem (
+    system:
+    import ./evaluator-journal.nix {
+      inherit system nixpkgs;
+      iets = ietsFor system;
+      leanLibrary = leanFixturesFor system;
+    }
+  );
+
+  evaluator-registration = forEachSystem (
+    system:
+    import ./evaluator-registration.nix {
+      inherit system nixpkgs;
+      iets = ietsFor system;
+      leanLibrary = leanFixturesFor system;
+    }
+  );
+
+  nixpkgs-release-journal = forEachSystem (
+    system:
+    import ./nixpkgs-release-journal.nix {
+      inherit system nixpkgs;
+      iets = ietsFor system;
+      leanLibrary = leanFixturesFor system;
+    }
+  );
+
+  nixpkgs-release-matrix = forEachSystem (
+    system:
+    import ./nixpkgs-release-matrix.nix {
+      inherit system nixpkgs;
+      iets = ietsFor system;
+    }
+  );
+
+  reserved-grants = forEachSystem (
+    system:
+    import ./reserved-grants.nix {
+      inherit system nixpkgs;
+      leanLibrary = leanFixturesFor system;
+    }
+  );
+
+  scheduler-grpc = forEachSystem (
+    system:
+    import ./scheduler-grpc.nix {
+      inherit system nixpkgs;
+      leanLibrary = leanFixturesFor system;
+    }
+  );
+
+  worker-admission = forEachSystem (
+    system:
+    import ./worker-admission.nix {
+      inherit system nixpkgs;
+      leanLibrary = leanFixturesFor system;
+    }
+  );
+
+  iets-evaluator = forEachSystem (
+    system:
+    import ./iets-evaluator.nix {
+      inherit system nixpkgs;
+      iets = ietsFor system;
+      leanLibrary = leanFixturesFor system;
+    }
+  );
+
+  lean-denotation = forEachSystem (
+    system:
+    import ./lean-denotation.nix {
+      inherit system nixpkgs;
+      leanLibrary = leanLibraryFor system;
+    }
+  );
 
   notifications = forEachSystem (
     system: import ./notifications.nix { inherit system nixpkgs common; }

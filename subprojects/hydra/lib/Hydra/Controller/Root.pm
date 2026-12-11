@@ -6,6 +6,7 @@ use warnings;
 use base 'Hydra::Base::Controller::ListBuilds';
 use Hydra::Helper::Nix;
 use Hydra::Helper::CatalystUtils;
+use Hydra::Helper::JobsetGateway;
 use Hydra::Helper::OIDC qw(configuredProvider);
 use Hydra::Config qw(signinMethods passwordSigninEnabled);
 use Hydra::View::TT;
@@ -81,6 +82,16 @@ my %bodyListParams = (
     userroles => 1,    # GET /current-user
 );
 
+sub checkPostOrigin {
+    my ($c) = @_;
+    return unless $c->req->method eq 'POST';
+    my $referer = $c->req->header('Referer') // $c->req->header('Origin') // '';
+    my $base = $c->req->base;
+    die unless $base =~ /\/$/;
+    error($c, "POST requests should come from ‘$base’.", 403)
+        unless substr("$referer/", 0, length $base) eq $base;
+}
+
 sub begin :Private {
     my ($self, $c, @args) = @_;
 
@@ -93,6 +104,22 @@ sub begin :Private {
     $c->stash->{tracker} = defined $c->config->{tracker} ? $c->config->{tracker} : "";
     $c->stash->{flashMsg} = $c->flash->{flashMsg};
     $c->stash->{successMsg} = $c->flash->{successMsg};
+
+    if (Hydra::Helper::JobsetGateway::only($c->config)) {
+        $c->stash->{jobsetGatewayOnly} = 1;
+        my $address = $c->req->address // '';
+        my $host = lc($c->req->uri->host // '');
+        accessDenied($c, 'This Hydra interface is available only on loopback.')
+            unless ($address eq '127.0.0.1' || $address eq '::1')
+                && ($host eq '127.0.0.1' || $host eq '::1' || $host eq 'localhost');
+        my $path = $c->req->path;
+        notFound($c, 'This page is unavailable in jobset gateway mode.')
+            unless $path eq '' || $path =~ m{\A(?:jobset/[^/]+/[^/]+|static/.+)\z};
+        checkPostOrigin($c);
+        $c->response->headers->header('Vary', 'Accept');
+        return;
+    }
+
     $c->stash->{localStore} = isLocalStore;
     $c->stash->{logoutToken} = logoutToken($c) if $c->user_exists;
 
@@ -135,15 +162,7 @@ sub begin :Private {
     my $isWebhook = $c->req->path eq "api/push-github" || $c->req->path eq "api/push-gitea";
 
     # XSRF protection: require POST requests to have the same origin.
-    if ($c->req->method eq "POST" && !$isWebhook) {
-        my $referer = $c->req->header('Referer');
-        $referer //= $c->req->header('Origin');
-        my $base = $c->req->base;
-        die unless $base =~ /\/$/;
-        $referer .= "/";
-        error($c, "POST requests should come from ‘$base’.")
-            unless defined $referer && substr($referer, 0, length $base) eq $base;
-    }
+    checkPostOrigin($c) unless $isWebhook;
 
     $c->forward('deserialize');
 
@@ -171,6 +190,12 @@ sub deserialize :ActionClass('Deserialize') { }
 
 sub index :Path :Args(0) {
     my ($self, $c) = @_;
+    if ($c->stash->{jobsetGatewayOnly}) {
+        my $jobsets = $c->controller('Jobset')->gatewayRequest($c, sub { $_[0]->list_jobsets });
+        $c->stash->{template} = 'jobset-gateway-index.tt';
+        $c->stash->{gatewayJobsets} = $jobsets;
+        return $self->status_ok($c, entity => { jobsets => $jobsets });
+    }
     $c->stash->{template} = 'overview.tt';
     $c->stash->{projects} = [$c->model('DB::Projects')->search({}, {order_by => ['enabled DESC', 'name']})];
     $c->stash->{newsItems} = [$c->model('DB::NewsItems')->search({}, { order_by => ['createtime DESC'], rows => 5 })];
