@@ -100,13 +100,13 @@ sub begin :Private {
     $c->stash->{nixVersion} = $ENV{"NIX_RELEASE"} || "<devel>";
     $c->stash->{nixEvalJobsVersion} = $ENV{"NIX_EVAL_JOBS_RELEASE"} || "<devel>";
     $c->stash->{curTime} = time;
-    $c->stash->{logo} = defined $c->config->{hydra_logo} ? "/logo" : "";
-    $c->stash->{tracker} = defined $c->config->{tracker} ? $c->config->{tracker} : "";
     $c->stash->{flashMsg} = $c->flash->{flashMsg};
     $c->stash->{successMsg} = $c->flash->{successMsg};
 
     if (Hydra::Helper::JobsetGateway::only($c->config)) {
         $c->stash->{jobsetGatewayOnly} = 1;
+        accessDenied($c, 'This Hydra interface does not accept a proxy base.')
+            if defined $c->req->header('X-Request-Base');
         my $address = $c->req->address // '';
         my $host = lc($c->req->uri->host // '');
         accessDenied($c, 'This Hydra interface is available only on loopback.')
@@ -117,9 +117,12 @@ sub begin :Private {
             unless $path eq '' || $path =~ m{\A(?:jobset/[^/]+/[^/]+|static/.+)\z};
         checkPostOrigin($c);
         $c->response->headers->header('Vary', 'Accept');
+        $c->response->headers->header('Cache-Control', 'no-store');
         return;
     }
 
+    $c->stash->{logo} = defined $c->config->{hydra_logo} ? "/logo" : "";
+    $c->stash->{tracker} = defined $c->config->{tracker} ? $c->config->{tracker} : "";
     $c->stash->{localStore} = isLocalStore;
     $c->stash->{logoutToken} = logoutToken($c) if $c->user_exists;
 

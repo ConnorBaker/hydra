@@ -28,9 +28,11 @@ let
   };
   setupLake = import ./lean-dependencies.nix { inherit pkgs; };
   apps = lib.escapeShellArgs [
+    "hydra-evaluator"
     "hydra-run"
     "hydra-scheduler"
     "hydra-web-gateway"
+    "hydra-worker"
   ];
   verifiers = lib.escapeShellArgs [
     "hydra-check-completion-history"

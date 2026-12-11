@@ -16,14 +16,16 @@ let
   jobs = pkgs.writeText "gateway-jobs.nix" ''
     { system, builder, artifact, gate ? null }:
     {
-      ci.job =
-        assert gate == null || import gate == "release";
-        derivation {
+      ci = {
+        job = derivation {
           name = "hydra-gateway-" + artifact;
           inherit system builder artifact;
           allowSubstitutes = false;
           args = [ "-c" "printf '%s\\n' \"$artifact\" > \"$out\"" ];
         };
+      } // (if gate == null then { } else {
+        waitForVerification = assert import gate == "release"; { };
+      });
     }
   '';
 
@@ -61,7 +63,7 @@ let
       artifact
     ]
     ++ pkgs.lib.optionals gated [
-      "--arg"
+      "--argstr"
       "gate"
       releaseGate
     ];
@@ -111,6 +113,7 @@ in
 
   testScript = ''
     import json
+    import re
     import shlex
     from datetime import timedelta
 
@@ -139,19 +142,18 @@ in
         return row
 
     def trigger(name):
+        page = request(path(name), accept="text/html")
+        field = re.search(r'<input type="hidden" name="triggerId"\s+value="([0-9a-f-]{36})">', page)
+        assert field is not None, page
         redirect = request(
             path(name), "--header", f"Origin: {web_url}",
-            "--referer", f"{web_url}{path(name)}", "--data", "",
+            "--referer", f"{web_url}{path(name)}", "--data-urlencode", f"triggerId={field[1]}",
             "--output", "/dev/null", "--write-out", "%{http_code} %{redirect_url}",
             accept="text/html",
         ).strip()
         assert redirect == f"303 {web_url}{path(name)}", redirect
 
-    def successful_run(name, expected_contents):
-        success = shlex.join([jq, "-e", '.latest.status == "succeeded"'])
-        server.wait_until_succeeds(f"{request_command(path(name))} | {success}", timeout=timeout)
-        run = detail(name)["latest"]
-        assert run["evaluation"]["status"] == "succeeded", run
+    def verify_build(run, expected_contents):
         (build,) = run["builds"]
         assert build["selection"] == {"name": ["ci", "job"], "output": "out"}, build
         assert build["status"] == "succeeded", build
@@ -162,14 +164,25 @@ in
         ]), timeout=timeout)
         contents = server.succeed(shlex.join(["${pkgs.coreutils}/bin/cat", artifact]), timeout=timeout)
         assert contents == expected_contents + "\n", build
+
+    def wait_for_run(name, condition):
+        check = shlex.join([jq, "-e", condition])
+        server.wait_until_succeeds(f"{request_command(path(name))} | {check}", timeout=timeout)
+        return detail(name)["latest"]
+
+    def successful_run(name, expected_contents):
+        run = wait_for_run(name, '.latest.status == "succeeded"')
+        assert run["evaluation"]["status"] == "succeeded", run
+        verify_build(run, expected_contents)
         html = request(path(name), accept="text/html")
-        assert "Evaluation runs" in html and f"Run {run['id']}" in html, html
+        assert "Latest evaluation run" in html and f"Run {run['id']}" in html, html
         assert "ci.job" in html and "succeeded" in html.lower(), html
         return run["id"]
 
     server.start()
     server.wait_for_unit("nix-daemon.socket", timeout=timeout)
     server.wait_for_unit("hydra-jobset-gateway-test.service", timeout=timeout)
+    server.wait_for_open_port(${toString gatewayPort}, addr="127.0.0.1", timeout=timeout)
     server.wait_for_open_port(${toString webPort}, addr="127.0.0.1", timeout=timeout)
     server.succeed(shlex.join(["${pkgs.coreutils}/bin/mkfifo", gate]), timeout=timeout)
 
@@ -191,8 +204,11 @@ in
 
     with subtest("The browser trigger preserves the run identity through evaluation and build"):
         trigger("gated")
-        running = detail("gated")["latest"]
-        assert running["status"] == "running", running
+        running = wait_for_run("gated",
+            '.latest.status == "running" and .latest.evaluation.status == "running" '
+            'and .latest.builds[0].status == "succeeded"'
+        )
+        verify_build(running, "first-artifact")
         assert detail("other").get("latest") is None
         release = shlex.quote('"release"')
         server.succeed(f"printf '%s\\n' {release} > {shlex.quote(gate)}", timeout=timeout)

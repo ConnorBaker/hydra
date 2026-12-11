@@ -1,5 +1,9 @@
-import Hydra.Agent
-import Hydra.Controller
+module
+
+public import Hydra.Agent
+public import Hydra.Controller
+public import Hydra.Controller.JobsetDispatch
+public import Hydra.Jobset.Service
 import Std.Sync.Mutex
 
 /-!
@@ -12,9 +16,11 @@ namespace Hydra.Web.Jobsets
 
 open Lean
 open Hydra.Evaluator
+open Hydra.Jobset
+open Hydra.Controller.JobsetDispatch (Pool Worker)
 
 /-- The explicit evaluator, realization tools, and shared store used by this service. -/
-structure Tools where
+public structure Tools where
   iets : String
   nix : System.FilePath
   nixStore : System.FilePath
@@ -22,101 +28,79 @@ structure Tools where
   storeDir : System.FilePath
   deriving FromJson
 
-/-- A selected output at an attribute path, with its path segments preserved. -/
-structure Selection where
-  name : List String
-  output : String
-  deriving FromJson, ToJson, BEq, Repr
-
 /-- A trusted operator's resolved target, evaluator options, and output selections. -/
-structure Jobset where
+public structure Jobset where
   project : String
   name : String
   enabled : Bool := true
   source : String
   evaluationArgs : Array String := #[]
   selections : Array Selection
-  deriving FromJson
+
+public instance : FromJson Jobset where
+  fromJson? json := do
+    let fields ← json.getObj?
+    let enabled ← (fields.get? "enabled").mapM fromJson?
+    let evaluationArgs ← (fields.get? "evaluationArgs").mapM fromJson?
+    return {
+      project := ← json.getObjValAs? String "project"
+      name := ← json.getObjValAs? String "name"
+      enabled := enabled.getD true
+      source := ← json.getObjValAs? String "source"
+      evaluationArgs := evaluationArgs.getD #[]
+      selections := ← json.getObjValAs? (Array Selection) "selections" }
+
+/-- The configured evaluator options followed by the resolved input target. -/
+public def Jobset.arguments (jobset : Jobset) : Array String :=
+  jobset.evaluationArgs.push jobset.source
 
 /-- Immutable configuration for the process's jobset service. -/
-structure Config where
+public structure Config where
   tools : Tools
   jobsets : Array Jobset
-  deriving FromJson
+  workers : Option (Array Worker) := none
 
-inductive Status where
-  | running
-  | succeeded
-  | failed
-  deriving BEq, Repr
-
-instance : ToJson Status := ⟨fun status => toJson (match status with
-  | .running => "running"
-  | .succeeded => "succeeded"
-  | .failed => "failed")⟩
-
-/-- The outcome of the evaluator process, observed independently of realizations. -/
-structure EvaluationStatus where
-  status : Status
-  message : Option String := none
-  deriving ToJson
-
-/-- A selected output becomes visible here after admission from an accepted report. -/
-structure Build where
-  selection : Selection
-  status : Status
-  derivationPath : String
-  outputPath : Option String := none
-  message : Option String := none
-  deriving ToJson
-
-/-- One process-local invocation and its independently observed outcomes. -/
-structure Run where
-  id : Nat
-  source : String
-  status : Status := .running
-  evaluation : EvaluationStatus := ⟨.running, none⟩
-  builds : Array Build := #[]
-  message : Option String := none
-  deriving ToJson
-
-/-- One row in the configured jobset inventory. -/
-structure Summary where
-  project : String
-  name : String
-  enabled : Bool
-  runId : Option Nat
-  deriving ToJson
-
-/-- The selected configuration and latest process-local invocation, when present. -/
-structure Detail where
-  project : String
-  name : String
-  enabled : Bool
-  source : String
-  selections : Array Selection
-  latest : Option Run
-  deriving ToJson
-
-inductive TriggerResult where
-  | unknown
-  | disabled
-  | accepted (runId : Nat) (reused : Bool)
-  deriving Repr
+public instance : FromJson Config where
+  fromJson? json := do
+    let fields ← json.getObj?
+    return {
+      tools := ← json.getObjValAs? Tools "tools"
+      jobsets := ← json.getObjValAs? (Array Jobset) "jobsets"
+      workers := ← (fields.get? "workers").mapM fromJson? }
 
 /-- The run identity, configured source, and actual evaluator arguments. -/
-abbrev Invocation := Evaluation.InputObservation Nat String (Array String)
+public abbrev Invocation := Evaluation.InputObservation Nat String (Array String)
 
 /-- One selected output with its accepted Iets report and invocation binding. -/
-abbrev Admission := Scheduler.Admission Nat String (Array String)
+public abbrev Admission := Scheduler.Admission Nat String (Array String)
 
 /-- Evaluation and realization effects used by the jobset workflow. -/
-structure Runtime where
+public structure Runtime where
   evaluate : Invocation → Backend (Iets.Report × String) Iets.Job Iets.Diagnostic (Except Iets.RunError Unit)
   dispatch : Admission → IO Hydra.Store.Realization.Bundle
+  workerName : Hydra.Store.Realization.Bundle → Option String := fun _ => none
+
+/-- A successful realization observation at its configured worker. -/
+public structure Realized where
+  path : String
+  worker : Option String
+
+/-- Check that the runtime observed this admission's derivation, selected output,
+and any output path already established by the accepted evaluator report. -/
+public def Runtime.realize (runtime : Runtime) (admission : Admission) : IO Realized := do
+  let bundle ← runtime.dispatch admission
+  unless bundle.derivationPath == admission.job.drvPath do
+    throw (IO.userError "the realization observation belongs to a different derivation")
+  let output := admission.selection.output
+  let some path := bundle.output? output
+    | throw (IO.userError "the selected output was absent from its realization observation")
+  if let some (_, some expected) := admission.job.outputs.find? (·.1 == output) then
+    unless path == expected do
+      throw (IO.userError "the realized output path differs from the accepted report")
+  return ⟨path, runtime.workerName bundle⟩
 
 /-- Invoke Iets and realize through the configured Nix store. -/
-def Tools.runtime (tools : Tools) : Runtime where
+public def Tools.runtime (tools : Tools) : Runtime where
   evaluate input := Iets.backend tools.iets input.provenance
   dispatch admission := Agent.realize tools.nix ⟨tools.nixStore, tools.store⟩ tools.storeDir
     admission.job admission.selection.output
@@ -130,18 +114,23 @@ private structure State where
   entries : Array Entry
   nextRunId : Nat := 1
 
-/-- The service holds one process-local record and at most one active invocation per jobset. -/
-structure Service where
-  private mk ::
-  private runtime : Runtime
-  private state : Std.Mutex State
+/-- The caller-facing jobset operations supplied by the local implementation. -/
+public abbrev Service := Hydra.Jobset.Service
 
-private def validateJobsets (jobsets : Array Jobset) : IO Unit := do
+private structure LocalService where
+  runtime : Runtime
+  state : Std.Mutex State
+
+private def routeName (name : String) : Bool :=
+  !name.trimAscii.isEmpty && name != "." && name != ".." && !name.contains '/'
+
+/-- Check the configured jobset identities, targets, and selected named outputs. -/
+public def validateJobsets (jobsets : Array Jobset) : IO Unit := do
   let mut identities : Std.HashSet (String × String) := {}
   for jobset in jobsets do
     let identity := (jobset.project, jobset.name)
-    unless !jobset.project.trimAscii.isEmpty && !jobset.name.trimAscii.isEmpty do
-      throw (IO.userError "each jobset requires a project and name")
+    unless routeName jobset.project && routeName jobset.name do
+      throw (IO.userError "each project and jobset name must be a nonempty path component")
     if identities.contains identity then
       throw (IO.userError s!"duplicate jobset {jobset.project}/{jobset.name}")
     identities := identities.insert identity
@@ -158,34 +147,32 @@ private def validateJobsets (jobsets : Array Jobset) : IO Unit := do
         throw (IO.userError s!"duplicate output selection in {jobset.project}/{jobset.name}")
       selections := selections.insert pair
 
-/-- Start with a validated inventory and caller-supplied evaluation and realization effects. -/
-def openWith (jobsets : Array Jobset) (runtime : Runtime) : IO Service := do
-  validateJobsets jobsets
-  let entries := jobsets.map (fun jobset : Jobset => ({ jobset } : Entry))
-  return ⟨runtime, ← Std.Mutex.new { entries }⟩
-
-/-- Check the static operator configuration and use the configured Iets and Nix tools. -/
-def openService (config : Config) : IO Service := do
+/-- Configure Iets and the Nix realization effect. A configured pool is shared
+by all jobsets. Its worker stores receive derivations from the evaluation store. -/
+public def Config.runtime (config : Config) : IO Runtime := do
   let tools := config.tools
   unless (System.FilePath.mk tools.iets).isAbsolute && tools.nix.isAbsolute &&
       tools.nixStore.isAbsolute && tools.storeDir.isAbsolute && !tools.store.trimAscii.isEmpty do
     throw (IO.userError "provide absolute tool and store directory paths and a nonempty store selector")
-  openWith config.jobsets tools.runtime
+  let runtime := tools.runtime
+  let some workers := config.workers | return runtime
+  let pool ← Pool.open workers
+  return { runtime with
+    dispatch := pool.dispatch tools.nix ⟨tools.nixStore, tools.store⟩ tools.storeDir
+    workerName := fun bundle => (workers.find? (·.store == bundle.client.store)).map (·.name) }
 
-/-- Observe the configured jobsets and their current process-local run IDs. -/
-def Service.list (service : Service) : IO (Array Summary) := service.state.atomically do
+private def LocalService.list (service : LocalService) : IO (Array Summary) := service.state.atomically do
   return (← get).entries.map fun entry =>
     ⟨entry.jobset.project, entry.jobset.name, entry.jobset.enabled, entry.latest.map (·.id)⟩
 
-/-- Read the latest observed invocation for an exact configured jobset. -/
-def Service.read (service : Service) (project name : String) : IO (Option Detail) :=
+private def LocalService.read (service : LocalService) (project name : String) : IO (Option Detail) :=
   service.state.atomically do
     let entry ← pure ((← get).entries.find? (fun entry => entry.jobset.project == project && entry.jobset.name == name))
     return entry.map fun entry =>
       ⟨entry.jobset.project, entry.jobset.name, entry.jobset.enabled, entry.jobset.source,
         entry.jobset.selections, entry.latest⟩
 
-private def Service.updateRun (service : Service) (index id : Nat) (update : Run → Run) : IO Unit :=
+private def LocalService.updateRun (service : LocalService) (index id : Nat) (update : Run → Run) : IO Unit :=
   service.state.atomically do
     modify fun state => { state with entries := state.entries.modify index fun entry =>
       { entry with latest := entry.latest.map fun run => if run.id == id then update run else run } }
@@ -197,35 +184,31 @@ private def evaluationStatus : Except IO.Error (Except Iets.RunError Unit) → E
   | .ok (.error (.commandFailed code diagnostic)) => ⟨.failed, some s!"Iets exited with code {code}: {diagnostic}"⟩
   | .ok (.error (.invalidReport line cause)) => ⟨.failed, some s!"Iets report line {line}: {cause}"⟩
 
-private def Service.realize (service : Service) (index id : Nat) (selection : Selection)
+private def LocalService.realize (service : LocalService) (index id : Nat) (selection : Selection)
     (admission : Admission) : IO Unit := do
-  let (status, path, message) ← try
-    let bundle ← service.runtime.dispatch admission
-    unless bundle.derivationPath == admission.job.drvPath do
-      throw (IO.userError "the realization observation belongs to a different derivation")
-    let some path := bundle.output? selection.output
-      | throw (IO.userError "the selected output was absent from its realization observation")
-    pure (Status.succeeded, some path, none)
-  catch cause => pure (Status.failed, none, some cause.toString)
+  service.updateRun index id fun run =>
+    { run with builds := run.builds.push { selection, status := .running, derivationPath := admission.job.drvPath } }
+  let (status, path, message, worker) ← try
+    let realized ← service.runtime.realize admission
+    pure (Status.succeeded, some realized.path, none, realized.worker)
+  catch cause => pure (Status.failed, none, some cause.toString, none)
   service.updateRun index id fun run => { run with builds := run.builds.map fun build =>
-    if build.selection == selection then { build with status, outputPath := path, message } else build }
+    if build.selection == selection then { build with status, outputPath := path, message, worker } else build }
 
-private def Service.evaluate (service : Service) (index : Nat) (jobset : Jobset) (run : Run) : IO Unit := do
-  let arguments := jobset.evaluationArgs.push jobset.source
-  let source : Invocation := ⟨run.id, jobset.source, arguments⟩
+private def LocalService.evaluate (service : LocalService) (index : Nat) (jobset : Jobset) (run : Run) : IO Unit := do
+  let source : Invocation := ⟨run.id, jobset.source, jobset.arguments⟩
   let tasks ← IO.mkRef (#[] : Array (Task (Except IO.Error Unit)))
   let backend := service.runtime.evaluate source
   let result ← Controller.runWith (Admission := Unit) (Output := Unit) backend source
-    (fun _ _ => none) (fun _ => pure ()) fun (report, _) => do
+    (fun _ _ => none) (fun _ => pure ()) fun event => do
       -- The controller invokes this callback only for the first accepted report for the name.
-      let selections := jobset.selections.filter (·.name == report.name)
+      let (name, answer) := backend.interpret event
+      let selections := jobset.selections.filter (·.name == name)
       unless selections.isEmpty do
         let initial := Ingestion.ReportTable.initial (Terminal := Unit) source
-        let (_, accepted) := initial.offer report.name report.result
+        let (_, accepted) := initial.offer name answer
         for selection in selections do
           if let some admission := Scheduler.admit ⟨selection.name, selection.output⟩ accepted then
-            service.updateRun index run.id fun run =>
-              { run with builds := run.builds.push ⟨selection, .running, admission.job.drvPath, none, none⟩ }
             let task ← IO.asTask (prio := .dedicated) (service.realize index run.id selection admission)
             tasks.modify (·.push task)
   service.updateRun index run.id fun run => { run with evaluation := evaluationStatus result.evaluation }
@@ -235,7 +218,7 @@ private def Service.evaluate (service : Service) (index : Nat) (jobset : Jobset)
       failure := failure.or (some cause)
   if let some cause := failure then throw cause
 
-private def Service.execute (service : Service) (index : Nat) (jobset : Jobset) (run : Run) : IO Unit := do
+private def LocalService.execute (service : LocalService) (index : Nat) (jobset : Jobset) (run : Run) : IO Unit := do
   let evaluated ← (service.evaluate index jobset run).toBaseIO
   service.state.atomically do
     modify fun state => { state with entries := state.entries.modify index fun entry =>
@@ -251,11 +234,7 @@ private def Service.execute (service : Service) (index : Nat) (jobset : Jobset) 
         { observed with status, evaluation, message }
       { entry with latest, task := none } }
 
-/-- Start an invocation in the background. While it is active, repeat triggers
-return the same process-local ID. After it ends, the next trigger creates a new
-invocation and its observation replaces the previous one. `force` bypasses the
-configured enabled flag and leaves active-run coalescing in effect. -/
-def Service.trigger (service : Service) (project name : String) (force : Bool) : IO TriggerResult :=
+private def LocalService.trigger (service : LocalService) (project name : String) (force : Bool) : IO TriggerResult :=
   service.state.atomically do
     let state ← get
     let some index := state.entries.findIdx? (fun entry => entry.jobset.project == project && entry.jobset.name == name)
@@ -269,5 +248,19 @@ def Service.trigger (service : Service) (project name : String) (force : Bool) :
     let entries := state.entries.set! index { entry with latest := some run, task := some task }
     set (⟨entries, state.nextRunId + 1⟩ : State)
     return .accepted run.id false
+
+/-- Open a process-local service with caller-supplied evaluation and realization.
+Accepted triggers share the active invocation while it is running. The next
+trigger after termination creates a new invocation and replaces that observation.
+Forcing a trigger bypasses the enabled policy. -/
+public def openWith (jobsets : Array Jobset) (runtime : Runtime) : IO Service := do
+  validateJobsets jobsets
+  let entries := jobsets.map (fun jobset : Jobset => ({ jobset } : Entry))
+  let service : LocalService := ⟨runtime, ← Std.Mutex.new { entries }⟩
+  return ⟨service.list, service.read, fun project name force _ => service.trigger project name force⟩
+
+/-- Check the static operator configuration and use the configured Iets and Nix tools. -/
+public def openService (config : Config) : IO Service := do
+  openWith config.jobsets (← config.runtime)
 
 end Hydra.Web.Jobsets

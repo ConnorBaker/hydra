@@ -1,0 +1,72 @@
+import Hydra.Controller.SQLiteJobsetRunRegistry
+import Hydra.Evaluator.IetsJournal
+import Hydra.Evaluator.SQLiteJournal
+
+open Hydra.Controller Hydra.Evaluator
+
+private def scope := "project:nightly".toUTF8
+private def trigger := ByteArray.mk #[0, 255, 58, 10]
+private def request := ByteArray.mk #[254, 0]
+private def binding := "explicit source and arguments".toUTF8
+private def firstLine :=
+  "{\"attrPath\":[\"a.b\",\"job\"],\"drvPath\":\"/nix/store/example.drv\",\"outputs\":{\"out\":null}}"
+
+private def require (condition : Bool) (message : String) : IO Unit := do
+  unless condition do throw (IO.userError message)
+
+private def record (sqlite database : System.FilePath) : IO Unit := do
+  let registry ← SQLiteJobsetRunRegistry.openRegistry sqlite database
+  let journal ← SQLiteJournal.openJournal sqlite database
+  let .accepted run ← registry.ensure scope trigger request binding
+    | throw (IO.userError "fresh trigger was not accepted")
+  require (run.attempt == ⟨1, 0⟩) "expected the first invocation and initial attempt"
+  let report ← IO.ofExcept ((Iets.parseLine firstLine).mapError IO.userError)
+  let backend : Backend (Iets.Report × String) Iets.Job Iets.Diagnostic (Except Iets.RunError Unit) :=
+    ⟨fun (report, _) => (report.name, report.result), fun emit => do
+      emit (report, firstLine)
+      return .ok ()⟩
+  let .ok (.sealed evidence) ← EvaluationWork.run journal run.descriptor (fun _ => backend)
+      IetsJournal.encodeReport IetsJournal.observeTerminal
+    | throw (IO.userError "evaluation report and seal were not recorded")
+  require (evidence.terminal.reportCount == 1) "expected the report count at the seal"
+
+private def recover (sqlite database : System.FilePath) : IO Unit := do
+  let registry ← SQLiteJobsetRunRegistry.openRegistry sqlite database
+  let journal ← SQLiteJournal.openJournal sqlite database
+  let some bound ← registry.lookup scope trigger | throw (IO.userError "committed trigger was lost")
+  let .replayed original ← registry.ensure scope trigger request "new resolution candidate".toUTF8
+    | throw (IO.userError "exact trigger retry did not replay")
+  require (bound.attempt == original.attempt && original.attempt == ⟨1, 0⟩ &&
+    original.binding.data == binding.data && original.request.data == request.data)
+    "exact retry changed the original run, request, or source binding"
+  let .conflict ← registry.ensure scope trigger ByteArray.empty binding
+    | throw (IO.userError "changed request at the same trigger did not conflict")
+  let .accepted fresh ← registry.ensure scope "new trigger".toUTF8 request binding
+    | throw (IO.userError "fresh trigger for the same inputs did not allocate a run")
+  require (fresh.attempt == ⟨2, 0⟩) "fresh trigger reused the original invocation"
+  let .accepted other ← registry.ensure "different scope".toUTF8 trigger request binding
+    | throw (IO.userError "same trigger in different scope did not allocate independently")
+  require (other.attempt == ⟨3, 0⟩) "different scope reused an evaluator invocation"
+  let .replayed _ ← registry.ensure scope trigger request "another resolution candidate".toUTF8
+    | throw (IO.userError "original trigger did not replay after another registration")
+  let some (latestTrigger, latest) ← registry.latest scope
+    | throw (IO.userError "scope lost its latest run")
+  require (latestTrigger.data == "new trigger".toUTF8.data && latest.attempt == fresh.attempt)
+    "replay or another scope changed the latest fresh registration"
+  let #[(found, first), (_, second)] ← registry.inventory scope
+    | throw (IO.userError "inventory did not recover the two accepted occurrences")
+  require (found.data == trigger.data && first.attempt == original.attempt && second.attempt == fresh.attempt)
+    "inventory changed the original trigger bytes or allocated identities"
+  let .page page ← (IetsJournal.reader journal.reader).readPage original.attempt 0 8
+    | throw (IO.userError "fresh controller could not read the original attempt")
+  let #[{ ordinal := 0, report := (report, raw) }] := page.reports
+    | throw (IO.userError "the original report ordinal was lost")
+  require (page.source.data == original.binding.data && report.name == ["a.b", "job"] && raw == firstLine)
+    "recovered report was attributed to another source or changed"
+  require (page.terminal == some ⟨1, .completed⟩) "the recovered report seal changed"
+  IO.println "Recovered the original run, attributed report, and seal in an independent Lean process"
+
+def main : List String → IO Unit
+  | ["record", sqlite, database] => record sqlite database
+  | ["recover", sqlite, database] => recover sqlite database
+  | _ => throw (IO.userError "expected record|recover SQLITE DATABASE")

@@ -1,4 +1,5 @@
 import Hydra.Web.Http
+import Hydra.Web.Jobsets.Remote
 
 open Lean Hydra.Web
 
@@ -10,9 +11,10 @@ private def toolPath (name : String) : IO String := do
   if path.isEmpty then throw (IO.userError s!"expected a path in {name}")
   return path
 
-private def readConfig (file : System.FilePath) : IO Jobsets.Config := do
+private def readConfig (file : System.FilePath) : IO (Jobsets.Config × Option Jobsets.RemoteConfig) := do
   let config ← IO.ofExcept (Json.parse (← IO.FS.readFile file))
-  discard <| IO.ofExcept config.getObj?
+  let fields ← IO.ofExcept config.getObj?
+  let remote ← IO.ofExcept ((fields.get? "remote").mapM fromJson?)
   let config ← match config.getObjVal? "tools" with
   | .ok _ => pure config
   | .error _ => do
@@ -24,13 +26,16 @@ private def readConfig (file : System.FilePath) : IO Jobsets.Config := do
       ("storeDir", toJson "/nix/store")
     ]
     pure (config.setObjVal! "tools" tools)
-  IO.ofExcept (fromJson? config)
+  return (← IO.ofExcept (fromJson? config), remote)
 
 private def run (file portText : String) : IO Unit := do
   let some port := portText.toNat? | throw (IO.userError "expected a decimal port")
   unless 0 < port && port < UInt16.size do
     throw (IO.userError "expected a port in 1 through 65535")
-  let service ← Jobsets.openService (← readConfig file)
+  let (config, remote) ← readConfig file
+  let service ← match remote with
+    | none => Jobsets.openService config
+    | some remote => Jobsets.openRemoteService config remote
   Http.serve service port.toUInt16
 
 def main : List String → IO Unit

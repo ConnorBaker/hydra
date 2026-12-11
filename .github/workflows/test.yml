@@ -107,7 +107,12 @@ jobs:
           .#checks.x86_64-linux.iets-evaluator \
           .#checks.x86_64-linux.evaluator-journal \
           .#checks.x86_64-linux.evaluator-registration \
+          .#checks.x86_64-linux.evaluator-start \
           .#checks.x86_64-linux.nixpkgs-release-journal \
+          .#checks.x86_64-linux.jobset-gateway \
+          .#checks.x86_64-linux.jobset-distribution \
+          .#checks.x86_64-linux.remote-jobset-gateway \
+          .#checks.x86_64-linux.realization-worker-grpc \
           .#checks.x86_64-linux.completion-history \
           .#checks.x86_64-linux.completion-failover \
           .#checks.x86_64-linux.reserved-grants \

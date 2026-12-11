@@ -47,6 +47,63 @@ public def openStore (executable database : System.FilePath) : IO Store := do
     read := readFrom executable database "hydra_completion"
   }
 
+private def guardedTable := "hydra_authorized_requests"
+
+private def assignGuarded (executable database : System.FilePath) (key : Key)
+    (expected : Option Authorized.Assignment) : IO (Option Authorized.Assignment) := do
+  let before := Sql.assignmentLiteral expected
+  let next := expected.elim 0 Nat.succ
+  let result ← query executable database s!"
+    BEGIN IMMEDIATE;
+    UPDATE {guardedTable} SET assignment = '{next}'
+    WHERE {keyCondition key} AND state = 'pending' AND assignment IS {before};
+    SELECT CASE WHEN changes() = 1 THEN '{next}' ELSE 'not-granted' END;
+    COMMIT;"
+  if result == "not-granted" then return none
+  unless result == toString next do throw (IO.userError "invalid assignment from SQLite completion store")
+  return some next
+
+private def resolveGuarded (executable database : System.FilePath) (key : Key)
+    (assignment : Authorized.Assignment) (outcome : Outcome) : IO Authorized.ResolveResult := do
+  let condition := keyCondition key
+  let outcome := Sql.outcomeName outcome
+  let result ← query executable database s!"
+    BEGIN IMMEDIATE;
+    UPDATE {guardedTable} SET state = '{outcome}'
+    WHERE {condition} AND state = 'pending' AND assignment IS '{assignment}';
+    SELECT CASE WHEN changes() = 1 THEN 'committed' ELSE COALESCE((
+      SELECT CASE WHEN assignment IS NOT '{assignment}' THEN 'stale'
+        WHEN state = '{outcome}' THEN 'already-committed' ELSE 'conflict' END
+      FROM {guardedTable} WHERE {condition}
+    ), 'unknown') END;
+    COMMIT;"
+  Sql.parseAuthorizedResolveResult result
+
+/-- Open guarded completion on a local SQLite file. Assignment changes use
+canonical decimal text, with the successor computed by Lean. Successful
+assignment replies identify a fresh comparison and commit. A caller that loses
+such a reply cannot infer ownership from a subsequent refused comparison. -/
+public def openGuardedStore (executable database : System.FilePath) : IO GuardedStore := do
+  let database ← initializeStore executable database s!"
+    CREATE TABLE IF NOT EXISTS {guardedTable} (
+      request_id TEXT NOT NULL,
+      generation TEXT NOT NULL,
+      state TEXT NOT NULL CHECK (state IN ('pending', 'succeeded', 'failed', 'cancelled')),
+      assignment TEXT,
+      CHECK (state = 'pending' OR assignment IS NOT NULL),
+      PRIMARY KEY (request_id, generation)
+    ) STRICT;"
+  return {
+    reserve := fun key => do
+      discard <| query executable database s!"
+        INSERT INTO {guardedTable} (request_id, generation, state)
+        VALUES ('{key.request}', '{key.generation}', 'pending')
+        ON CONFLICT (request_id, generation) DO NOTHING;"
+    assign := assignGuarded executable database
+    resolve := resolveGuarded executable database
+    read := readFrom executable database guardedTable
+  }
+
 private def tablePrefix := "hydra_recoverable"
 
 private def grantRecoverable (executable database : System.FilePath) (key : Key)

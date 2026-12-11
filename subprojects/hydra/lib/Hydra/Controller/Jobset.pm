@@ -8,6 +8,9 @@ use Hydra::Helper::Nix;
 use Hydra::Helper::CatalystUtils;
 use Hydra::Helper::JobsetGateway;
 use Hydra::Config;
+use JSON::MaybeXS ();
+use URI::Escape qw(uri_escape_utf8);
+use UUID::URandom qw(create_uuid_string);
 
 
 sub gatewayRequest {
@@ -18,6 +21,19 @@ sub gatewayRequest {
         error($c, "The jobset service could not answer this request.", 502);
     }
     return $result;
+}
+
+
+sub gatewayJobsetUrl {
+    my ($self, $c, @name) = @_;
+    return $c->uri_for('/jobset', map { uri_escape_utf8($_) } @name);
+}
+
+
+sub gatewayJobName {
+    my ($segments) = @_;
+    my $json = JSON::MaybeXS->new(allow_nonref => 1);
+    return join '.', map { /\A[A-Za-z_][A-Za-z0-9_'-]*\z/ ? $_ : $json->encode($_) } @$segments;
 }
 
 
@@ -68,6 +84,8 @@ sub jobset_GET {
         notFound($c, "This jobset doesn't exist.") unless defined $jobset;
         $c->stash->{template} = 'jobset-gateway.tt';
         $c->stash->{gatewayJobset} = $jobset;
+        $c->stash->{gatewayJobName} = \&gatewayJobName;
+        $c->stash->{gatewayTriggerId} = create_uuid_string() if $jobset->{enabled};
         return $self->status_ok($c, entity => $jobset);
     }
 
@@ -93,9 +111,28 @@ sub jobset_POST {
         error($c, "This method is unavailable for the jobset.", 405);
     }
 
-    $self->gatewayRequest($c, sub { $_[0]->trigger_jobset(@$name, 0) });
-    $c->flash->{successMsg} = 'Evaluation requested.';
-    $c->response->redirect($c->uri_for($self->action_for('jobset'), $name), 303);
+    my $triggerId = $c->req->body_parameters->{triggerId};
+    badRequest($c, 'This evaluation request has an invalid trigger identity.')
+        if defined $triggerId && (ref $triggerId
+            || $triggerId !~ /\A[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\z/i);
+    my $outcome = $self->gatewayRequest($c, sub { $_[0]->trigger_jobset(@$name, 0, $triggerId) });
+    notFound($c, "This jobset doesn't exist.") if $outcome->{status} eq 'unknown';
+    error($c, 'Evaluation is disabled for this jobset.', 409) if $outcome->{status} eq 'disabled';
+    error($c, 'This trigger identity already belongs to a different evaluation request.', 409)
+        if $outcome->{status} eq 'conflict';
+    badRequest($c, 'Open the jobset page and submit its evaluation form.') if $outcome->{status} eq 'invalid_id';
+    error($c, 'The jobset service has exhausted its run identifiers.', 503) if $outcome->{status} eq 'exhausted';
+    my $run = $outcome->{runId};
+    if ($outcome->{status} eq 'registered') {
+        $c->flash->{successMsg} = $outcome->{replayed}
+            ? "This request was already registered as run $run."
+            : "Evaluation request registered as run $run.";
+    } else {
+        $c->flash->{successMsg} = $outcome->{reused}
+            ? "Request joined run $run."
+            : "Evaluation requested as run $run.";
+    }
+    $c->response->redirect($self->gatewayJobsetUrl($c, @$name), 303);
 }
 
 sub jobset_PUT {

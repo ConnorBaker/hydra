@@ -9,10 +9,13 @@ import Hydra.Protocol.CompletionSession
 import Hydra.Protocol.Discovery
 import Hydra.Protocol.DiscoveryProjection
 import Hydra.Protocol.EvaluationPages
+import Hydra.Protocol.EvaluationStart
+import Hydra.Protocol.JobsetGateway
 import Hydra.Protocol.Placement
 import Hydra.Protocol.Progress
 import Hydra.Protocol.ReportMaterialization
 import Hydra.Protocol.ReservationGrant
+import Hydra.Protocol.WorkerControl
 import HydraDocs.Diagrams.Render
 import VersoBlueprint
 import VersoManual
@@ -86,6 +89,41 @@ For one invocation, the empty receiver denotes the initial prefix. Projecting th
 
 :::theorem "early-marker-with-report-gap" (parent := "discovery-delivery") (uses := "report-delivery-refinement") (lean := "Hydra.Evaluator.ReportDelivery.State.reordered_delivery_example")
 In this history, position one arrives first, then the terminal marker, then a replay of position one. The received job is present and another covered name stays unknown. The missing position zero arrives last and makes absence observable for the covered name that still has no answer.
+:::
+
+## Starting a configured evaluator
+%%%
+tag := "evaluation-start-protocol"
+%%%
+
+:::group "evaluation-start-protocol"
+Evaluation start and replay
+:::
+
+:::definition "evaluation-start-session" (parent := "evaluation-start-protocol") (uses := "durable-evaluation-journal") (lean := "Hydra.Protocol.EvaluationStart.Request, Hydra.Protocol.EvaluationStart.Reply, Hydra.Protocol.EvaluationStart.Phase, Hydra.Protocol.EvaluationStart.Message, Hydra.Protocol.EvaluationStart.caller")
+The caller selects an immutable configured profile and supplies the invocation and attempt identity. It can require the configured binding to match an expected value. A reply can observe the first successful begin or an existing exact binding. A refusal distinguishes an unknown profile, a failed binding precondition, and an attempt already bound to different inputs. An unavailable reply and a transport cut each leave commitment uncertain. The caller can retry the exact request after either uncertainty.
+:::
+
+{session_fsm Hydra.Protocol.EvaluationStart.Phase Hydra.Protocol.EvaluationStart.Message "Evaluation start phases generated from the Lean message constructors"}
+
+:::theorem "evaluation-start-binding" (parent := "evaluation-start-protocol") (uses := "evaluation-start-session") (lean := "Hydra.Protocol.EvaluationStart.observes, Hydra.Protocol.EvaluationStart.recorded_binding, Hydra.Protocol.EvaluationStart.expected_binding_recorded, Hydra.Protocol.EvaluationStart.trace_keeps_request")
+Given the supplied committed states, a first successful begin records the profile binding at the previously unbound attempt. An existing reply observes the same prior binding. Either accepted reply warrants the recorded binding and, when supplied, the exact expected binding. A failed binding precondition leaves the attempt unchanged. Every submission in a local trace retains the original request. Producer launch, liveness, and terminal outcome each require further observations.
+:::
+
+:::theorem "evaluation-start-cut-replay" (parent := "evaluation-start-protocol") (uses := "evaluation-start-binding") (lean := "Hydra.Protocol.EvaluationStart.replay_after_cut")
+If the exact binding is already recorded, the local session admits a call, a cut, an exact repeat, and a historical reply. This path needs the binding at the replay state. The cut by itself supplies no evidence about which call took effect.
+:::
+
+:::theorem "evaluation-start-exchange" (parent := "evaluation-start-protocol") (uses := "evaluation-start-session, mech-syntax") (lean := "Hydra.Protocol.EvaluationStart.exchange, Hydra.Protocol.EvaluationStart.endpoints, Hydra.Protocol.EvaluationStart.exchange_trace")
+Given a supported reply, the projected CSLib endpoints admit a synchronous trace that delivers the request and returns a reply for that received request. The caller retains the reply and both roles terminate. Retries and cuts belong to the separate caller session.
+:::
+
+:::theorem "evaluation-start-page-binding" (parent := "evaluation-start-protocol") (uses := "evaluation-start-binding, remote-evaluation-page-session") (lean := "Hydra.Protocol.EvaluationStart.report_page_matches_begin")
+Take a reader cursor for the confirmed attempt and the binding from trusted profile configuration. A page accepted by that cursor cites the exact attempt and recorded binding. A reader can make this observation on a separate connection. Availability, retention, and termination remain observations of report delivery and the serving journal.
+:::
+
+:::theorem "evaluation-start-transport-refinement" (parent := "evaluation-start-protocol") (uses := "evaluation-start-exchange, evaluation-start-page-binding")
+*Open correspondence.* Relate the {bpref "grpc-evaluation-start"}[native start service and client] to the begin relation. Establish the immutable binding for the configured key, authorization over the attempt, and correlation of a returned reply. A timeout or a locally generated failure status may leave the effect uncertain. Also relate the accepted report pages to the same journal binding across endpoints and failures.
 :::
 
 ## Resuming remote evaluation reports
@@ -208,6 +246,29 @@ The two-step path reaches completion after issuing the identity carried by the r
 *Proof plan.* Relate the history returned after reconnection to the durable completion committed before the read. The history determines the terminal result.
 :::
 
+## Worker execution control
+%%%
+tag := "worker-control-protocol"
+%%%
+
+:::group "worker-control-protocol"
+Worker control and settlement
+:::
+
+:::definition "worker-control-session" (parent := "worker-control-protocol") (uses := "worker-execution-authority") (lean := "Hydra.Protocol.WorkerControl.Command, Hydra.Protocol.WorkerControl.Evidence, Hydra.Protocol.WorkerControl.Step, Hydra.Protocol.WorkerControl.Trace")
+One exact held dispatch scopes this local session. Commands can bind, start, observe, propose completion, revoke, seek quiescence, or settle. An observation or a logical completion leaves the execution phase unchanged. A positive quiescence step carries evidence about the entire attempt from its execution boundary.
+:::
+
+:::theorem "worker-control-verified-settlement" (parent := "worker-control-protocol") (uses := "worker-control-session, worker-start-replay, worker-settlement-quiescence") (lean := "Hydra.Protocol.WorkerControl.verified_settlement_trace")
+With an explicit positive quiescence observation for the fixed attempt, there is a trace from a held dispatch to settlement. It binds, starts, repeats the exact start, observes the action, handles logical completion, and revokes. The quiescence step precedes release of the hold.
+:::
+
+:::theorem "worker-control-live-without-quiescence" (parent := "worker-control-protocol") (uses := "worker-control-session, worker-settlement-quiescence") (lean := "Hydra.Protocol.WorkerControl.live_without_quiescence")
+When the starting execution may still be active and no positive physical observation is available, every finite typed trace leaves it potentially active and charged. Logical completion, revocation, and a settlement command without that observation leave the hold charged.
+:::
+
+The {bpref "grpc-worker-control"}[native worker] shares these commands and evidence. The {bpref "worker-execution-refinement"}[execution correspondence] must relate observed gRPC replies and external work to the same execution identity, establish whole-attempt quiescence, and account for recovery after worker loss.
+
 # Advisory placement exchange
 %%%
 tag := "placement-protocol"
@@ -319,6 +380,33 @@ Acknowledging an unrecorded occurrence leaves the journal's acknowledgment set u
 *Open refinement.* State which occurrence and acknowledgment records survive the covered failures. A claim can record a durable occurrence identity or commit durable information that determines it. Show that recovery returns the same outstanding occurrences and acknowledgments as the model, including when a crash occurs between applying the external effect and recording its acknowledgment.
 The {bpref "exactly-once-recovery-counterexample"}[recovery counterexample] shows that a pending obligation is compatible with either an unapplied effect or an applied effect whose acknowledgment was lost. If the destination must apply each effect once, relate the retry key to its deduplication state and specify the failures that state survives.
 Reassignment changes dispatch eligibility. Acknowledgments still need evidence of the corresponding effect. Progress applies to outstanding obligations that remain owed and eligible.
+:::
+
+# Jobset gateway
+%%%
+tag := "jobset-gateway-protocol"
+%%%
+
+:::group "jobset-gateway-protocol"
+Jobset gateway exchanges
+:::
+
+:::definition "jobset-gateway-session" (parent := "jobset-gateway-protocol") (uses := "jobset-trigger-coalescing") (lean := "Hydra.Jobset.Command, Hydra.Protocol.JobsetGateway.Reply, Hydra.Protocol.JobsetGateway.Phase, Hydra.Protocol.JobsetGateway.Message, Hydra.Protocol.JobsetGateway.caller")
+One logical invocation lists jobsets, reads one named jobset, or submits a trigger for an exact name, force flag, and optional occurrence identity. A returned list can be empty. A read can observe an unknown jobset or a configured jobset with no latest run. The latest run carries the evaluator outcome separately from each build observation. A process-local acceptance identifies a new or reused active run. A durable registration identifies a stored occurrence or its exact replay. The common reply also distinguishes an unknown or disabled jobset, a required or conflicting occurrence identity, and exhaustion.
+:::
+
+{session_fsm Hydra.Protocol.JobsetGateway.Phase Hydra.Protocol.JobsetGateway.Message "Jobset gateway caller phases generated from the Lean message constructors"}
+
+:::theorem "jobset-gateway-replies" (parent := "jobset-gateway-protocol") (uses := "jobset-gateway-session") (lean := "Hydra.Protocol.JobsetGateway.detail_matches, Hydra.Protocol.JobsetGateway.response_trace, Hydra.Protocol.JobsetGateway.cut_trace, Hydra.Protocol.JobsetGateway.cut_ends")
+A present jobset detail names the exact project and jobset requested. A delivered result, including an unavailability response, completes the two-event local exchange. A transport cut yields a request attempt with no observed reply and ends the local session. Either failure can leave the effect of a trigger uncertain.
+:::
+
+:::theorem "jobset-gateway-exchange" (parent := "jobset-gateway-protocol") (uses := "jobset-gateway-session, mech-syntax") (lean := "Hydra.Protocol.JobsetGateway.exchange, Hydra.Protocol.JobsetGateway.endpoints, Hydra.Protocol.JobsetGateway.exchange_trace")
+Given a valid observation of the requested operation, the projected CSLib endpoints admit a complete synchronous trace. The gateway receives the command and sends the observation for that command. The caller retains the response, and both roles terminate.
+:::
+
+:::theorem "jobset-gateway-transport-refinement" (parent := "jobset-gateway-protocol") (uses := "jobset-gateway-replies, jobset-gateway-exchange")
+*Open correspondence.* Relate commands and replies at the {bpref "jobset-web-gateway"}[HTTP gateway] to the typed exchange, including the caller's authorization for a forced trigger and the gateway's observation at the action. A gRPC adapter can carry the same observations once it establishes that correspondence. After a lost reply, an anonymous trigger can coalesce with an active run or start a new run. Recovery of a durable registration uses the original occurrence identity and exact request. Recovering run observations across service restart depends on the service's persistence contract.
 :::
 
 # Progress

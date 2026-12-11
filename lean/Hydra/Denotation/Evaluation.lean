@@ -92,6 +92,35 @@ public theorem extendsReports_iff_lookup_eq_on_reports
     exact (lookup_report_iff later name answer).mp
       ((agree hasReport).symm.trans ((lookup_report_iff earlier name answer).mpr reported))
 
+/-- Preserving every known lookup preserves the report bindings and each
+absence established by coverage. -/
+public theorem lookup_eqOn_known_iff (earlier later : Discovery Name Job Diagnostic) :
+    Set.EqOn earlier.lookup later.lookup {name | earlier.lookup name ≠ .unknown} ↔
+      earlier.ExtendsReports later ∧
+        ∀ name, earlier.report name = none → name ∈ earlier.coverage →
+          later.report name = none ∧ name ∈ later.coverage := by
+  constructor
+  · intro agrees
+    constructor
+    · intro name answer reported
+      have observation := (earlier.lookup_report_iff name answer).mpr reported
+      have known : earlier.lookup name ≠ .unknown := by
+        cases answer <;> simp [observation]
+      exact (later.lookup_report_iff name answer).mp ((agrees known).symm.trans observation)
+    · intro name unreported covered
+      have absent := (earlier.lookup_absent_iff name).mpr ⟨unreported, covered⟩
+      have known : earlier.lookup name ≠ .unknown := by simp [absent]
+      exact (later.lookup_absent_iff name).mp ((agrees known).symm.trans absent)
+  · rintro ⟨reports, absences⟩ name known
+    classical
+    cases reported : earlier.report name with
+    | none =>
+      by_cases covered : name ∈ earlier.coverage
+      · exact ((earlier.lookup_absent_iff name).mpr ⟨reported, covered⟩).trans
+          ((later.lookup_absent_iff name).mpr (absences name reported covered)).symm
+      · exact False.elim (known (by simp [lookup, reported, covered]))
+    | some answer => exact lookup_eq_of_extendsReports reports reported
+
 /-- A compatible later prefix still observes each previously reported job. -/
 public theorem lookup_present_of_extendsReports {earlier later : Discovery Name Job Diagnostic}
     (extension : earlier.ExtendsReports later) {name : Name} {job : Job}
@@ -124,6 +153,19 @@ public theorem reports_do_not_determine_absence :
   refine ⟨⟨fun _ => none, Set.univ⟩, ⟨fun _ => none, ∅⟩, rfl, ?_, ?_⟩
   · simp [lookup]
   · simp [lookup]
+
+/-- Extending only the report bindings can replace an observed absence with
+presence even if the coverage scope stays fixed. -/
+public theorem extendsReports_can_change_absence :
+    ∃ earlier later : Discovery Unit Unit Unit,
+      earlier.ExtendsReports later ∧ earlier.coverage = later.coverage ∧
+        earlier.lookup () = .absent ∧ later.lookup () = .present () := by
+  refine ⟨⟨fun _ => none, Set.univ⟩, ⟨fun _ => some (.ok ()), Set.univ⟩,
+    ?_, rfl, ?_, ?_⟩
+  · intro _ _ impossible
+    cases impossible
+  · exact (lookup_absent_iff _ _).mpr ⟨rfl, Set.mem_univ _⟩
+  · exact (lookup_present_iff _ _ _).mpr rfl
 
 end Discovery
 

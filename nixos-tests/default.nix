@@ -5,6 +5,11 @@
   ietsFor,
   leanFixturesFor,
   leanLibraryFor,
+  leanRuntimeFor,
+  nixWithGrpcFor,
+  nixGrpcDaemonFor,
+  webFor,
+  realizationWorkerFor,
 }:
 
 let
@@ -14,6 +19,46 @@ in
 {
 
   install = forEachSystem (system: import ./install.nix { inherit system nixpkgs common; });
+
+  jobset-distribution = forEachSystem (
+    system:
+    import ./jobset-distribution.nix {
+      inherit system nixpkgs;
+      web = webFor system;
+      nixWithGrpc = nixWithGrpcFor system;
+      nixGrpcDaemon = nixGrpcDaemonFor system;
+    }
+  );
+
+  jobset-gateway = forEachSystem (
+    system:
+    import ./jobset-gateway.nix {
+      inherit system nixpkgs;
+      web = webFor system;
+    }
+  );
+
+  remote-jobset-gateway = forEachSystem (
+    system:
+    import ./remote-jobset-gateway.nix {
+      inherit system nixpkgs;
+      web = webFor system;
+      leanRuntime = leanRuntimeFor system;
+      iets = ietsFor system;
+      nixWithGrpc = nixWithGrpcFor system;
+      nixGrpcDaemon = nixGrpcDaemonFor system;
+    }
+  );
+
+  realization-worker-grpc = forEachSystem (
+    system:
+    import ./realization-worker-grpc.nix {
+      inherit system nixpkgs;
+      worker = realizationWorkerFor system;
+      nixGrpcDaemon = nixGrpcDaemonFor system;
+      leanLibrary = leanLibraryFor system;
+    }
+  );
 
   completion-history = forEachSystem (
     system:
@@ -46,6 +91,15 @@ in
       inherit system nixpkgs;
       iets = ietsFor system;
       leanLibrary = leanFixturesFor system;
+    }
+  );
+
+  evaluator-start = forEachSystem (
+    system:
+    import ./evaluator-start.nix {
+      inherit system nixpkgs;
+      iets = ietsFor system;
+      leanRuntime = leanRuntimeFor system;
     }
   );
 

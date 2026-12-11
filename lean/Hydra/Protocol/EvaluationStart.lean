@@ -1,0 +1,298 @@
+module
+
+public import Hydra.Protocol.EvaluationPages
+
+/-! One exact evaluation start against an immutable profile inventory. The
+observed reply describes the journal begin. Launch and liveness are separate
+observations. -/
+
+namespace Hydra.Protocol.EvaluationStart
+
+open Cslib Cslib.StatefulProcesses
+open Hydra.Evaluator.Journal (Attempt Page)
+open Hydra.Protocol.EvaluationPages (Accepts Cursor)
+
+/-- The configured profile and the exact invocation and attempt it may bind. -/
+public structure Request (Profile Binding : Type) where
+  /-- The logical invocation and attempt identity. -/
+  attempt : Attempt
+  /-- A key selecting a binding from an immutable profile inventory. -/
+  profile : Profile
+  /-- An optional precondition that the configured binding match exactly. -/
+  expectedBinding : Option Binding := none
+
+/-- A confirmed result of the journal begin. -/
+public inductive Admission where
+  /-- This begin first recorded the exact binding. -/
+  | admitted
+  /-- This begin observed the exact binding already recorded. -/
+  | existing
+
+/-- A confirmed reason for refusing the requested begin. -/
+public inductive Refusal where
+  /-- The worker's immutable inventory does not contain the profile. -/
+  | unknownProfile
+  /-- The attempt is already bound to different inputs. -/
+  | bindingConflict
+  /-- The configured binding differs from the caller's precondition. -/
+  | bindingMismatch
+
+/-- Observations returned by the evaluator start boundary. -/
+public inductive Reply where
+  /-- An exact journal begin was observed. -/
+  | accepted (admission : Admission)
+  /-- The authority refused to begin this attempt under the requested profile. -/
+  | refused (reason : Refusal)
+  /-- The end of this call supplied no confirmed begin observation. -/
+  | unavailable
+
+variable {Profile Binding Outcome Report : Type}
+
+/-- A supplied precondition must agree with the configured binding. -/
+public def Request.permits (request : Request Profile Binding) (binding : Binding) : Prop :=
+  ∀ expected, request.expectedBinding = some expected → binding = expected
+
+/-- The observation of one begin at the relevant committed states. The profile
+inventory supplies the binding. An unavailable reply supports no claim about
+whether begin took effect. -/
+public def observes (profiles : Profile → Option Binding) (before after : Attempt → Option Binding)
+    (request : Request Profile Binding) : Reply → Prop
+  | .accepted .admitted =>
+    ∃ binding, profiles request.profile = some binding ∧ request.permits binding ∧
+      before request.attempt = none ∧ after request.attempt = some binding
+  | .accepted .existing =>
+    ∃ binding, profiles request.profile = some binding ∧ request.permits binding ∧
+      before request.attempt = some binding ∧ after request.attempt = some binding
+  | .refused .unknownProfile => profiles request.profile = none
+  | .refused .bindingConflict =>
+    ∃ binding recorded, profiles request.profile = some binding ∧ request.permits binding ∧
+      before request.attempt = some recorded ∧ recorded ≠ binding ∧ after request.attempt = some recorded
+  | .refused .bindingMismatch =>
+    ∃ binding, profiles request.profile = some binding ∧ ¬request.permits binding ∧
+      after request.attempt = before request.attempt
+  | .unavailable => True
+
+private theorem accepted_exact (profiles : Profile → Option Binding) (before after : Attempt → Option Binding)
+    (request : Request Profile Binding) (admission : Admission)
+    (received : observes profiles before after request (.accepted admission)) :
+    ∃ source, profiles request.profile = some source ∧ request.permits source ∧
+      after request.attempt = some source := by
+  cases admission <;>
+    obtain ⟨source, configured, permitted, _, stored⟩ := received <;>
+    exact ⟨source, configured, permitted, stored⟩
+
+/-- A confirmed begin identifies the exact recorded profile binding. -/
+public theorem recorded_binding (profiles : Profile → Option Binding) (before after : Attempt → Option Binding)
+    (request : Request Profile Binding) (admission : Admission) {binding : Binding}
+    (configured : profiles request.profile = some binding)
+    (received : observes profiles before after request (.accepted admission)) : after request.attempt = some binding := by
+  obtain ⟨source, profile, _, stored⟩ := accepted_exact profiles before after request admission received
+  exact stored.trans (profile.symm.trans configured)
+
+/-- A confirmed response to a bound start records the caller's exact expected binding. -/
+public theorem expected_binding_recorded (profiles : Profile → Option Binding)
+    (before after : Attempt → Option Binding) (request : Request Profile Binding)
+    (admission : Admission) {binding : Binding} (expected : request.expectedBinding = some binding)
+    (received : observes profiles before after request (.accepted admission)) :
+    after request.attempt = some binding := by
+  obtain ⟨source, _, permitted, stored⟩ := accepted_exact profiles before after request admission received
+  exact stored.trans (congrArg some (permitted binding expected))
+
+/-- A page accepted by a cursor using the confirmed attempt and the trusted
+profile binding describes that recorded attempt. Start does not supply the
+page, cursor offset, or proof of report delivery. -/
+public theorem report_page_matches_begin (profiles : Profile → Option Binding) (before after : Attempt → Option Binding)
+    (request : Request Profile Binding) (admission : Admission) (cursor : Cursor Binding Outcome)
+    (received : observes profiles before after request (.accepted admission))
+    (expectedAttempt : cursor.attempt = request.attempt)
+    (expectedBinding : profiles request.profile = some cursor.source)
+    {limit : Nat} {page : Page Binding Report Outcome} (accepted : Accepts cursor limit page) :
+    page.attempt = request.attempt ∧ after page.attempt = some page.source := by
+  have attempt := accepted.sameAttempt.trans expectedAttempt
+  exact ⟨attempt, attempt ▸ (recorded_binding profiles before after request admission expectedBinding received).trans
+    (congrArg some accepted.sameSource.symm)⟩
+
+/-- The caller phases of one immutable start and its exact retries. -/
+public inductive Phase (request : Request Profile Binding) where
+  /-- The proposal may be submitted. -/
+  | ready
+  /-- The caller awaits an observation of its submission. -/
+  | awaiting
+  /-- The call left the begin effect uncertain. -/
+  | uncertain
+  /-- The caller observed the first successful begin. -/
+  | admitted
+  /-- The caller observed an exact historical begin. -/
+  | existing
+  /-- The caller observed a refusal. -/
+  | refused (reason : Refusal)
+
+/-- Legal caller moves, indexed by the exact request and supported replies. -/
+public inductive Message (request : Request Profile Binding) (Observed : Request Profile Binding → Reply → Prop) :
+    Phase request → Phase request → Type where
+  /-- Attempt to start the fixed profile and attempt. -/
+  | request : Message request Observed .ready .awaiting
+  /-- Retry the original request after an uncertain observation. -/
+  | retry : Message request Observed .uncertain .awaiting
+  /-- Receive no response after a cut. -/
+  | cut : Message request Observed .awaiting .uncertain
+  /-- Observe an unavailable reply. -/
+  | unavailable (heard : Observed request .unavailable) : Message request Observed .awaiting .uncertain
+  /-- Observe a first successful begin. -/
+  | admitted (heard : Observed request (.accepted .admitted)) : Message request Observed .awaiting .admitted
+  /-- Observe the same binding from an earlier begin. -/
+  | existing (heard : Observed request (.accepted .existing)) : Message request Observed .awaiting .existing
+  /-- Observe an authority refusal for this request. -/
+  | refused (reason : Refusal) (heard : Observed request (.refused reason)) :
+      Message request Observed .awaiting (.refused reason)
+
+/-- The caller's labeled observations. -/
+public inductive Event (Profile Binding : Type) where
+  /-- The original request or its exact retry. -/
+  | submit (request : Request Profile Binding)
+  /-- No reply was observed for the pending request. -/
+  | cut
+  /-- A reply was observed. -/
+  | response (reply : Reply)
+
+variable {request : Request Profile Binding} {Observed : Request Profile Binding → Reply → Prop}
+
+private def Message.event {before after : Phase request} : Message request Observed before after → Event Profile Binding
+  | .request | .retry => .submit request
+  | .cut => .cut
+  | .unavailable _ => .response .unavailable
+  | .admitted _ => .response (.accepted .admitted)
+  | .existing _ => .response (.accepted .existing)
+  | .refused reason _ => .response (.refused reason)
+
+/-- Admit exactly the typed caller transitions in CSLib's LTS. -/
+public def caller (request : Request Profile Binding) (Observed : Request Profile Binding → Reply → Prop) :
+    LTS (Phase request) (Event Profile Binding) :=
+  ⟨fun before event after => ∃ message : Message request Observed before after, message.event = event⟩
+
+/-- Every submission along a finite caller trace retains the original request. -/
+public theorem trace_keeps_request {before after : Phase request} {events : List (Event Profile Binding)}
+    (trace : (caller request Observed).MTr before events after) :
+    ∀ sent, .submit sent ∈ events → sent = request := by
+  induction trace with
+  | refl => simp
+  | stepL first _ ih =>
+    obtain ⟨message, rfl⟩ := first
+    intro sent member
+    rcases List.mem_cons.mp member with head | tail
+    · cases message <;> simp_all [Message.event]
+    · exact ih sent tail
+
+/-- When the exact begin is already recorded, a retry after a cut admits a
+historical reply. The premise concerns the binding, independent of the
+producer's execution or the cause of the earlier cut. -/
+public theorem replay_after_cut (profiles : Profile → Option Binding) (journal : Attempt → Option Binding)
+    (request : Request Profile Binding) {binding : Binding} (configured : profiles request.profile = some binding)
+    (permitted : request.permits binding)
+    (recorded : journal request.attempt = some binding) :
+    (caller request (observes profiles journal journal)).MTr .ready
+      [.submit request, .cut, .submit request, .response (.accepted .existing)] .existing :=
+  .stepL ⟨.request, rfl⟩ (.stepL ⟨.cut, rfl⟩ (.stepL ⟨.retry, rfl⟩
+    (.stepL ⟨.existing ⟨binding, configured, permitted, recorded, recorded⟩, rfl⟩ .refl)))
+
+/-- The caller and evaluator controlling one begin. -/
+public inductive Role where
+  /-- The caller selects the configured profile and attempt. -/
+  | caller
+  /-- The evaluator observes the begin result for the actual request. -/
+  | evaluator
+  deriving DecidableEq
+
+/-- The messages communicated in one start call. -/
+public inductive Value (Profile Binding : Type) where
+  /-- The profile and attempt sent by the caller. -/
+  | request (request : Request Profile Binding)
+  /-- The evaluator's observation of that request. -/
+  | reply (reply : Reply)
+
+/-- One synchronous call. The evaluator computes the reply from the received request. -/
+public def exchange (Profile Binding : Type) : Languages.Mech.Choreography Role Unit (Value Profile Binding) Unit Empty Empty :=
+  .pre (.com .caller (.var ()) .evaluator ())
+    (.pre (.com .evaluator (.call () [.var ()]) .caller ()) .nil)
+
+/-- A role's synchronous program for the call. -/
+public abbrev Endpoint (Profile Binding : Type) := Process Role Unit (Value Profile Binding) Unit Empty Empty
+
+private def projectExpr : Languages.Mech.Expr Unit (Value Profile Binding) Unit → Mech.Expr Unit (Value Profile Binding) Unit
+  | .var name => .var name
+  | .val value => .val value
+  | .call operation args => .call operation (args.map projectExpr)
+
+private def project (role : Role) :
+    Languages.Mech.Choreography Role Unit (Value Profile Binding) Unit Empty Empty → Option (Endpoint Profile Binding)
+  | .nil => some .nil
+  | .pre (.com sender value receiver ()) rest => do
+    if sender = receiver then none else
+      let next ← project role rest
+      if role = sender then pure (.pre (.sendValue receiver (projectExpr value)) next)
+      else if role = receiver then pure (.pre (.recvValue sender ()) next)
+      else pure next
+  | _ => none
+
+/-- Project the two communication prefixes to the caller and evaluator roles. -/
+public def endpoints (Profile Binding : Type) (role : Role) : Endpoint Profile Binding :=
+  (project role (exchange Profile Binding)).get (by cases role <;> rfl)
+
+/-- The synchronous network configuration for one start exchange. -/
+public abbrev Configuration (Profile Binding : Type) := Cfg Role Unit (Value Profile Binding) Unit Empty Empty
+
+/-- Labels recording communication of the exact request and its result. -/
+public abbrev Label (Profile Binding : Type) := Cfg.TrLabel Role (Value Profile Binding) Empty
+
+private def eval (observed : Request Profile Binding → Reply → Prop) : Mech.FunCallEval Unit (Value Profile Binding)
+  | (), [.request request], .reply answer => observed request answer
+  | _, _, _ => False
+
+/-- Execute the projected network with the supplied observation relation. -/
+public def endpointLts (observed : Request Profile Binding → Reply → Prop) :
+    LTS (Configuration Profile Binding) (Label Profile Binding) :=
+  Cfg.lts (fun _ => false) (eval observed)
+
+/-- Load the caller's proposed profile and attempt. -/
+public def initial (request : Request Profile Binding) (evaluatorValue : Value Profile Binding) :
+    Configuration Profile Binding :=
+  ⟨endpoints Profile Binding, fun | .caller, _ => .request request | .evaluator, _ => evaluatorValue⟩
+
+private def afterRequest (request : Request Profile Binding) : Configuration Profile Binding :=
+  ⟨fun | .caller => .pre (.recvValue .evaluator ()) .nil
+        | .evaluator => .pre (.sendValue .caller (.call () [.var ()])) .nil,
+    fun _ _ => .request request⟩
+
+private theorem requestStep (observed : Request Profile Binding → Reply → Prop) (request : Request Profile Binding)
+    (evaluatorValue : Value Profile Binding) :
+    (endpointLts observed).Tr (initial request evaluatorValue) (.com .caller .evaluator (.request request))
+      (afterRequest request) := by
+  refine .com (.com .pre .pre ?_) ?_ ?_
+  · funext role
+    cases role
+    · rfl
+    · change Process.pre (.sendValue Role.caller (.call () [.var ()])) (.nil : Endpoint Profile Binding) =
+        Process.pre (.sendValue Role.caller (projectExpr (.call () [.var ()]))) .nil
+      simp [projectExpr]
+  · rw [projectExpr]
+    exact .var
+  · funext role variableName
+    cases role <;> cases variableName <;> rfl
+
+/-- With a supplied valid response, the projected endpoints trace the exact
+start and response. Both endpoints terminate and the caller retains the reply. -/
+public theorem exchange_trace (observed : Request Profile Binding → Reply → Prop) (request : Request Profile Binding)
+    (evaluatorValue : Value Profile Binding) (answer : Reply) (heard : observed request answer) :
+    ∃ final : Configuration Profile Binding,
+      (endpointLts observed).MTr (initial request evaluatorValue)
+        [.com .caller .evaluator (.request request), .com .evaluator .caller (.reply answer)] final ∧
+      final.store .caller () = .reply answer ∧ ∀ role, final.net role = .nil := by
+  let final : Configuration Profile Binding :=
+    ⟨fun _ => .nil, (afterRequest request).store[(Role.caller, ()) := (Value.reply answer : Value Profile Binding)]⟩
+  have received : (endpointLts observed).Tr (afterRequest request)
+      (.com .evaluator .caller (.reply answer)) final := by
+    refine .com (.com .pre .pre (by funext role; cases role <;> rfl)) ?_ rfl
+    exact .call (.cons .var .nil) heard
+  exact ⟨final, .stepL (requestStep observed request evaluatorValue) (.stepL received .refl), rfl, fun _ => rfl⟩
+
+end Hydra.Protocol.EvaluationStart

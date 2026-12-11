@@ -1,0 +1,86 @@
+syntax = "proto3";
+
+package hydra.worker.v1;
+
+enum Operation {
+  OPERATION_UNSPECIFIED = 0;
+  BIND = 1;
+  START = 2;
+  OBSERVE = 3;
+  REVOKE = 4;
+  CONFIRM_QUIESCENCE = 5;
+  COMPLETE = 6;
+  SETTLE = 7;
+}
+
+enum Result {
+  RESULT_UNSPECIFIED = 0;
+  BOUND = 1;
+  UNAVAILABLE = 2;
+  CONFLICT = 3;
+  STARTED = 4;
+  EXISTING = 5;
+  FOUND = 6;
+  UNKNOWN = 7;
+  COMMITTED = 8;
+  ALREADY_COMMITTED = 9;
+  STALE = 10;
+  NO_LOCAL_REPLY = 11;
+  ABSTAINED = 12;
+  BUSY = 13;
+  SETTLED = 14;
+  ALREADY_SETTLED = 15;
+  UNKNOWN_GENERATION = 16;
+}
+
+enum Phase {
+  PHASE_UNSPECIFIED = 0;
+  HELD = 1;
+  PENDING = 2;
+  ACTIVE = 3;
+  STOPPING = 4;
+  QUIESCENT = 5;
+  RETIRED = 6;
+}
+
+enum LocalResult {
+  LOCAL_RESULT_UNSPECIFIED = 0;
+  LOCAL_ERROR = 1;
+  REALIZED = 2;
+}
+
+// The decimal fields are canonical. The assignment can exceed uint64.
+message HeldDispatch {
+  string request = 1;
+  string generation = 2;
+  string operation = 3;
+  string claimant = 4;
+  string assignment = 5;
+  string profile = 6;
+}
+
+// This evidence identifies an observed output in the configured profile's store.
+message Evidence {
+  string derivation_path = 1;
+  string output_name = 2;
+  string output_path = 3;
+}
+
+message ControlRequest {
+  HeldDispatch dispatch = 1;
+  Operation operation = 2;
+  Evidence evidence = 3;
+}
+
+message ControlReply {
+  HeldDispatch dispatch = 1;
+  Operation operation = 2;
+  Result result = 3;
+  Phase phase = 4;
+  LocalResult local_result = 5;
+  Evidence evidence = 6;
+}
+
+service RealizationWorker {
+  rpc Control(ControlRequest) returns (ControlReply);
+}

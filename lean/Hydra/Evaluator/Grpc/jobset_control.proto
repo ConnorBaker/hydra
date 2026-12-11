@@ -1,0 +1,37 @@
+syntax = "proto3";
+
+package hydra.evaluator.v1;
+
+// Regenerate with pinned protoc and lean-grpc's protocGenLean4Grpc target.
+// Put the generated codec in StartWire.lean and use the package namespace as
+// its final scope name, as for the report-pages codec.
+service JobsetEvaluation {
+  rpc Start(StartRequest) returns (StartReply);
+}
+
+message StartRequest {
+  // Both identifiers are canonical unsigned 64-bit decimal strings.
+  string invocation = 1;
+  string attempt = 2;
+  // A key from the worker's static configuration.
+  string profile = 3;
+  // If supplied, compare these bytes with the worker's configured binding
+  // before beginning the attempt. The worker uses its own profile to execute.
+  bytes expected_binding = 4;
+}
+
+enum StartAdmission {
+  START_ADMISSION_UNSPECIFIED = 0;
+  // The first begin committed and the worker owns the capture task. This says
+  // nothing about process launch, reports, or termination.
+  ADMITTED = 1;
+  // The exact binding already exists. The worker preserves its capture history.
+  EXISTING = 2;
+}
+
+message StartReply {
+  string invocation = 1;
+  string attempt = 2;
+  string profile = 3;
+  StartAdmission admission = 4;
+}

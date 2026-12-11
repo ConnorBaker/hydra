@@ -51,20 +51,28 @@ sub _jobset_path {
 }
 
 sub _request {
-    my ($self, $method, $path, $body, $allow_missing) = @_;
+    my ($self, $method, $path, $body) = @_;
     my $request = HTTP::Request->new($method, $self->{origin} . $path);
     $request->header(Accept => 'application/json');
     if (defined $body) {
         $request->content_type('application/json');
         $request->content(encode_json($body));
     }
-    my $response = $self->{ua}->request($request);
-    return undef if $allow_missing && $response->code == 404;
-    die "Jobset gateway returned HTTP " . $response->code . "\n" unless $response->is_success;
+    return $self->{ua}->request($request);
+}
+
+sub _json_object {
+    my ($response) = @_;
     # Keep the upstream response body out of errors returned to the web client.
     my $result = eval { decode_json($response->content) };
     die "Jobset gateway returned an invalid JSON object\n" unless ref $result eq 'HASH';
     return $result;
+}
+
+sub _json_reply {
+    my ($response) = @_;
+    die "Jobset gateway returned HTTP " . $response->code . "\n" unless $response->is_success;
+    return _json_object($response);
 }
 
 sub _jobset {
@@ -79,15 +87,16 @@ sub _jobset {
 
 sub list_jobsets {
     my ($self) = @_;
-    my $result = $self->_request('GET', '/api/v1/jobsets', undef, 0);
+    my $result = _json_reply($self->_request('GET', '/api/v1/jobsets'));
     die "Jobset gateway returned an invalid jobset list\n" unless ref $result->{jobsets} eq 'ARRAY';
     return [map { _jobset($_) } @{$result->{jobsets}}];
 }
 
 sub read_jobset {
     my ($self, $project, $name) = @_;
-    my $result = $self->_request('GET', _jobset_path($project, $name), undef, 1);
-    return undef unless defined $result;
+    my $response = $self->_request('GET', _jobset_path($project, $name));
+    return undef if $response->code == 404;
+    my $result = _json_reply($response);
     my $jobset = _jobset($result->{jobset});
     die "Jobset gateway returned a different jobset\n"
         unless $jobset->{project} eq $project && $jobset->{name} eq $name;
@@ -95,14 +104,37 @@ sub read_jobset {
 }
 
 sub trigger_jobset {
-    my ($self, $project, $name, $force) = @_;
+    my ($self, $project, $name, $force, $trigger_id) = @_;
     # A transport error can leave the trigger's outcome unconfirmed.
-    my $result = $self->_request('POST', _jobset_path($project, $name) . '/trigger', {
+    my $body = {
         force => ($force ? JSON::MaybeXS::true : JSON::MaybeXS::false),
-    }, 0);
-    die "Jobset gateway did not accept the trigger\n"
-        unless is_bool($result->{accepted}) && $result->{accepted};
-    return 1;
+    };
+    $body->{triggerId} = $trigger_id if defined $trigger_id;
+    my $response = $self->_request('POST', _jobset_path($project, $name) . '/trigger', $body);
+    my $status = $response->code;
+    return {status => 'unknown'} if $status == 404;
+    if ($status == 400 || $status == 409 || $status == 503) {
+        my $error = _json_object($response);
+        my $code = $error->{code} // '';
+        return {status => 'invalid_id'} if $status == 400
+            && ($code eq 'trigger_id_required' || $code eq 'invalid_trigger_id');
+        return {status => 'conflict'} if $status == 409 && $code eq 'trigger_conflict';
+        return {status => 'disabled'} if $status == 409 && ($code eq 'jobset_disabled'
+            || ($code eq '' && ($error->{error} // '') eq 'jobset is disabled'));
+        return {status => 'exhausted'} if $status == 503 && $code eq 'run_identity_exhausted';
+    }
+    die "Jobset gateway returned HTTP $status\n" unless $status == 202;
+    my $result = _json_object($response);
+    die "Jobset gateway returned an invalid trigger receipt\n"
+        unless is_bool($result->{accepted}) && $result->{accepted}
+        && encode_json([$result->{runId}]) =~ /\A\[(?:0|[1-9][0-9]*)\]\z/;
+    if (exists $result->{durable}) {
+        die "Jobset gateway returned an invalid durable trigger receipt\n"
+            unless is_bool($result->{durable}) && $result->{durable} && is_bool($result->{replayed});
+        return {status => 'registered', runId => $result->{runId}, replayed => $result->{replayed}};
+    }
+    die "Jobset gateway returned an invalid local trigger receipt\n" unless is_bool($result->{reused});
+    return {status => 'accepted', runId => $result->{runId}, reused => $result->{reused}};
 }
 
 1;

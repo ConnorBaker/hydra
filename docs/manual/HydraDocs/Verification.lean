@@ -45,6 +45,20 @@ The `evaluator-registration` fixture runs a native Iets evaluator, a replaceable
 
 The integrated three-guest NixOS fixture passed. An earlier two-guest VM probe independently exercised the signed-cache handoff while evaluation remained open. These executions cover the registration fault and worker handoff at the configured authority and store boundaries.
 
+# Jobset triggers and remote execution
+
+The packaged `jobset-gateway` VM passes a browser trigger through the Perl UI to the {bpref "jobset-web-gateway"}[Lean gateway]. With native Iets held at an evaluation gate, the UI reports the named output's successful local build. The same run ID remains visible after evaluation closes. A second configured jobset gets its own run and artifact. The guest uses a local Nix daemon and neither a legacy evaluator nor PostgreSQL.
+
+The three-guest `jobset-distribution` run used the pinned Nix gRPC store adapter without SSH. While evaluation is gated, each of two one-slot workers receives a distinct derivation. The workers' RPC logs show store uploads and build requests. The test reads both selected outputs and their dependencies, confirms each output is absent from the other stores, and checks that the UI keeps the outputs associated with the same run when evaluation closes. The workers trust a fixture signing key.
+
+In the two-guest `evaluator-start` run, an independent protobuf client reads the first report while Iets waits, then recovers the exact sealed page after a worker restart. The launch log records one child across exact retries. A changed profile is refused and a fresh attempt launches its own child. A separate native gRPC probe drops the begin result after the SQLite binding commits. The caller sees `UNAVAILABLE`, and an exact retry returns the original open attempt with an empty journal.
+
+The three-guest `remote-jobset-gateway` check starts a configured evaluator profile from a browser trigger over native Lean gRPC. The gateway reads report pages and orders realization over the Nix gRPC store adapter. It observes `ci.job^debug` in the worker store before the evaluator closes. After the gateway restarts, retrying the same browser trigger returns the same durable run and the launch log still contains one entry. A separate native probe kills the gateway during assigned work. The remote evaluator continues and the replacement recovers the run and successful evaluation while the guarded realizations remain pending.
+
+The cross-guest test uses one SQLite registry, selected evaluator and worker stores, fixture signing trust, and plaintext gRPC on an isolated network. The {bpref "jobset-gateway-transport-refinement"}[gateway correspondence], authority replacement, authentication, and automatic recovery of interrupted work remain open.
+
+The `lean-laws` registry checks run without VMs. Separate Lean processes reopen SQLite and recover the original trigger, attempt, source binding, report, and seal. On Linux, two clients of one isolated PostgreSQL writer check exact concurrent replay, collision on a changed request, distinct allocations, scope-local inventory and latest-run selection, and replay after allocator exhaustion. Both backends passed focused runs with pinned SQL tools.
+
 # Consecutive Nixpkgs revisions
 
 The two-guest `nixpkgs-release-journal` test passed with the packaged Lean runtime. It imports the real `pkgs/top-level/release.nix` from two fixed-output sources on `release-26.11`. The later Git commit is a direct first-parent successor. Pinned Iets evaluates and registers the selected `hello.x86_64-linux`, `coreutils.x86_64-linux`, and `tarball` jobs. A controller reads their reports across native Lean gRPC and checks the distinct source bindings, unchanged package derivations, revision-sensitive tarball derivations, and recovery of both journals after a service restart. [Earlier revision](https://github.com/NixOS/nixpkgs/commit/cb426f0cdcffaae95cf5c64330371880c16b0243) [Later revision and first parent](https://github.com/NixOS/nixpkgs/commit/c8885d2a398f53541d10ffc942829889bb43c941)
@@ -113,6 +127,8 @@ The `worker-admission` fixture uses a native Lean gRPC worker and SQLite holds. 
 
 A separate permission is retired before it starts. Two controllers submit start requests for the same successor in the reused slot and observe one new start and one already-started reply. The fixture checks one successor PID and rejects the old delayed start while the successor is alive. All three scenarios passed in the targeted three-guest run. Admission and retirement records live in one worker process throughout. Worker restart and accounting for builds that outlive a client of an external build service require additional correspondence.
 
+The two-guest `realization-worker-grpc` fixture runs the packaged worker and a separate Nix gRPC origin. The caller drives native worker control against a held SQLite dispatch. The worker downloads the signed derivation closure, builds the named output through its local daemon, and checks the artifact and dependency bytes. A replay returns the recorded decision. The fixture checks that the output stays absent at the origin and that the slot remains charged without a whole-attempt quiescence observation. Generated output lookup and recovery of an already-launched build after worker restart require separate checks.
+
 # Completion over native gRPC
 
 One `lean-denotation` scenario runs a native Lean server and an independent protobuf client on separate guests. The server uses the {bpref "worker-completion-session"}[local session type] for issued assignments and accepted reports. The client reconnects to the same running server and checks that an identical retry returns its recorded result and that a conflicting retry leaves that decision intact. This variant stores its history in memory.
@@ -131,18 +147,23 @@ A gated evaluation in `nixos-tests/lean-denotation.lean` makes its first committ
 
 # Reproduce the checks
 
-The Linux test workflow selects the standalone `lean-laws` check and ten Lean NixOS fixtures. The VM job requires accessible KVM. Run the same x86-64 Linux checks together to reuse the pinned runtime build. The standalone check lives in `lean-tests/` and the VM definitions live in `nixos-tests/`. Runtime programs build separately from the manual. Checks that execute Lean source use the compiler and modules in `hydra-lean-runtime.lean`.
+The Linux test workflow selects the standalone `lean-laws` check and fifteen Lean NixOS fixtures. The VM job requires accessible KVM. Run the same x86-64 Linux checks together to reuse the pinned runtime build. The standalone check lives in `lean-tests/` and the VM definitions live in `nixos-tests/`. Runtime programs build separately from the manual. Checks that execute Lean source use the compiler and modules in `hydra-lean-runtime.lean`.
 
 ```
 mkdir -p .lake/tmp
 export TMPDIR="$PWD/.lake/tmp"
-nix build -L \
+nix build -L --no-link --keep-going --max-jobs 1 \
   .#checks.x86_64-linux.lean-laws \
   .#checks.x86_64-linux.lean-denotation \
   .#checks.x86_64-linux.iets-evaluator \
   .#checks.x86_64-linux.evaluator-journal \
   .#checks.x86_64-linux.evaluator-registration \
+  .#checks.x86_64-linux.evaluator-start \
   .#checks.x86_64-linux.nixpkgs-release-journal \
+  .#checks.x86_64-linux.jobset-gateway \
+  .#checks.x86_64-linux.jobset-distribution \
+  .#checks.x86_64-linux.remote-jobset-gateway \
+  .#checks.x86_64-linux.realization-worker-grpc \
   .#checks.x86_64-linux.completion-history \
   .#checks.x86_64-linux.completion-failover \
   .#checks.x86_64-linux.reserved-grants \

@@ -251,6 +251,30 @@ private def checkStreaming (executable directory : String) : IO Unit := do
     throw (IO.userError "intentional report callback failure"))
     | throw (IO.userError "expected the report callback failure to abort discovery")
 
+private def checkSelectedBuildReport (document : Document) (job : Job) : IO Unit := do
+  let paths ← job.outputs.toList.mapM fun (name, reported) => do
+    let some path := reported | throw (IO.userError s!"expected the reported path for {name}")
+    return (name, path)
+  let client : Client := ⟨"/unused", "fixture"⟩
+  let parse (outputs : List (String × String)) :=
+    let report := Lean.Json.mkObj [
+      ("drvPath", .str job.drvPath),
+      ("outputs", Lean.Json.mkObj (outputs.map fun (name, path) => (name, .str path)))]
+    observeBuild client "/nix/store" document job.drvPath (Lean.Json.arr #[report]).compress
+  let full ← IO.ofExcept ((parse paths).mapError IO.userError)
+  let some (output, selected) := full.selectOutput? "out"
+    | throw (IO.userError "the selected output was lost from a multi-output report")
+  unless full.outputs.size == 2 && ((paths.lookup "out") == some output) &&
+      selected.outputs == #[("out", output)] && selected.client.store == client.store do
+    throw (IO.userError "projection must preserve the selected output and its store observation")
+  let sibling ← IO.ofExcept ((parse (paths.filter (·.1 != "out"))).mapError IO.userError)
+  unless (sibling.selectOutput? "out").isNone do
+    throw (IO.userError "a sibling output cannot supply an absent requested output")
+  let changed := paths.map fun (name, path) =>
+    (name, if name == "out" then "/nix/store/incorrect" else path)
+  let .error _ := parse changed
+    | throw (IO.userError "a changed requested output path was accepted")
+
 private def checkDerivationJson (discoveryPath derivationsPath system dependencyName : String) : IO Unit := do
   let transcript ← IO.FS.readFile discoveryPath
   let reports ← transcript.lines.toList.mapM fun line =>
@@ -280,6 +304,7 @@ private def checkDerivationJson (discoveryPath derivationsPath system dependency
     | throw (IO.userError "expected the recursive document to include the dependency")
   unless dependency.outputs.any (fun entry => entry.1 == "dev") do
     throw (IO.userError "expected the dependency to define its requested output")
+  checkSelectedBuildReport document job
 
 private def realizeGenerated (client : Client) (nix : String) (directory : System.FilePath)
     (knownPath : String) (job : Job) : IO Bundle := do

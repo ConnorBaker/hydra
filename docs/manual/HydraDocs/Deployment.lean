@@ -83,7 +83,7 @@ The web layer submits jobset commands and reads evaluation, queue, and result ob
 
 ## Running the web app
 
-For a locked local flake exporting `hydraJobs.ci.job`, save this example as `jobsets.json` and set `source` to the actual flake path.
+On Linux, use the following example with a locked local flake exporting `hydraJobs.ci.job`. Save it as `jobsets.json` and set `source` to the actual flake path.
 
 ```
 {
@@ -91,6 +91,7 @@ For a locked local flake exporting `hydraJobs.ci.job`, save this example as `job
     {
       "project": "example",
       "name": "main",
+      "enabled": true,
       "source": "path:/absolute/path/to/flake#hydraJobs",
       "evaluationArgs": ["--workers", "1", "--eval-store", "daemon", "--force-recurse", "--flake"],
       "selections": [{ "name": ["ci", "job"], "output": "out" }]
@@ -105,11 +106,48 @@ export TMPDIR="$PWD/.lake/tmp"
 nix run .#hydra-web -- ./jobsets.json
 ```
 
-Open `http://127.0.0.1:3000/`, select the jobset, and choose *Evaluate jobset*. Refresh its page to see evaluation status, each admitted output's realization status, and the successful output's store path. The optional arguments after the configuration file override the web and gateway ports, which default to 3000 and 8089. Both listeners bind to IPv4 loopback. The launcher supplies the pinned `iets` and Nix tools. The first implementation reads and realizes derivations through the configured shared store.
+Open `http://127.0.0.1:3000/`, select the jobset, and choose *Evaluate jobset*. Refresh its page to see evaluation status, each admitted output's realization status, and the successful output's store path. The optional arguments after the configuration file override the web and gateway ports, which default to 3000 and 8089. Both listeners bind to IPv4 loopback. The launcher supplies the pinned `iets` and Nix tools. Set `HYDRA_WEB_STATE_DIR` to choose where the web process keeps its local files. The first implementation reads and realizes derivations through the configured shared store.
 
-The controller exposes the latest run for each configured jobset within the gateway process. An active run coalesces another trigger for that jobset. Selected outputs can start when their accepted reports arrive, and realization status remains separate from the evaluation outcome. Durable commands and history, automatic evaluation policies, and distribution to a remote worker pool are subsequent deployment work. Recovering an accepted command after restart requires its durable association with the attributed evaluation and work.
+The Perl app uses the `hydra-web-gateway` service to list jobsets, read their current observations, and submit triggers. With the local configuration above, the gateway keeps the latest run for each jobset in memory. A trigger during an active run returns the identity of the work already in progress. The {bpref "jobset-trigger-coalescing"}[coalescing law] states when evidence for that work can discharge another evaluation request under a stated policy.
+
+Selected outputs can start when their accepted reports arrive. The run succeeds when evaluation succeeds and all configured selections are realized. A missing selected output fails this run, while proving absence in the evaluator's report still requires coverage. Recovering an accepted command after restart requires its durable association with the attributed evaluation and work.
+
+The packaged `jobset-gateway` VM test passed. It submits triggers through the Perl site for two configured jobsets, checks a run identity from evaluation through completion, and checks both rendered results and artifact bytes. The separate {ref "verification"}[early dispatch fixtures] exercise realization while discovery continues.
+
+## Worker store endpoints
+
+A web configuration can supply a `workers` array. Each entry names a worker, its store endpoint, the supported `systems`, and its number of `slots`. The controller stages each accepted derivation's closure from the configured source store to its assigned worker's store, delegates the selected output to Nix, and checks that output at the worker. The pool limits work assigned within one gateway process. Publication elsewhere and reservation across gateway processes have separate contracts.
+
+The `jobset-distribution` VM test passed with the packaged Nix 2.35.6 client and `nix-grpc-store-server` on two worker guests. It staged two derivations through `AddMultipleToStore` and realized them through `BuildDerivation` on different workers while evaluation remained open. The web UI reported each selected output and its worker. The fixture checked each selected output and dependency closure there and checked absence of that output at the controller and the other worker. Run the fixture with `nix build -L .#checks.x86_64-linux.jobset-distribution`.
+
+## Realization worker app
+
+Run `nix run .#hydra-realization-worker -- ./worker.json` to serve the Lean realization control protocol over native gRPC. An optional IPv4 `HOST:PORT` overrides `127.0.0.1:50070`. The configuration supplies a SQLite or PostgreSQL slot ledger and named profiles with `originStore`, `targetStore`, `derivationPath`, and `outputName`. Requests name a held profile and the grant that authorizes it. The service exposes binding, start, observation, revocation, completion, quiescence, and settlement. It delegates realization and closure inspection to Nix.
+
+The `realization-worker-grpc` VM check drives the standalone worker over native Lean gRPC from a separate guest. The worker fetches signed inputs from a gRPC store, realizes the named output through its local Nix daemon, and replays the same guarded completion. A started attempt remains held without a whole-attempt quiescence observation. A separate loopback test races two starts and checks refusal of changed completion evidence and settlement of a revoked attempt that never started. The current web pool calls its configured Nix store endpoints. Wiring its controller to select and supervise the native worker-control service remains part of the distributed deployment.
 
 # Remote evaluators
+%%%
+tag := "remote-evaluator-deployment"
+%%%
+
+## Evaluation worker app
+
+Run `nix run .#hydra-evaluator-worker -- ./evaluator.json` on the evaluation host. The worker listens on `127.0.0.1:50060` by default. An optional IPv4 `HOST:PORT` selects its bind address. The configuration supplies a SQLite `journal` path and `profiles` with `key`, `source`, and `evaluationArgs`. The launcher supplies pinned Iets and SQLite executables. The worker reads the configured source and options for the requested profile. A controller supplies the profile key and attempt identity through the native gRPC start operation and reads committed pages by attempt and ordinal. The current app uses h2c with a trusted controller.
+
+The worker records the profile, source, arguments, and evaluator executable with each attempt. The controller checks that binding against its expected profile before accepting the journal view. The operator supplies the stable input and evaluator environment for the judgment being made. An exact replay observes the existing binding without launching another producer. A restarted evaluator can serve its retained pages when it reopens the journal. Replacement of an abandoned producer needs a new authorized attempt.
+
+The `evaluator-start` two-guest VM passed with an independent protobuf client. It exercised fresh and repeated starts, refused changed or unknown profiles, read a genuine Iets report while evaluation was open, and recovered the exact committed page after restarting the evaluator. The evaluator used its configured daemon store. The report service carries discovery observations. Workers obtain the derivations and input closure through their configured store endpoints.
+
+## Connecting the web gateway
+
+The optional `remote` web configuration chooses an evaluator `authority`, IPv4 `host`, and `port`, with a profile mapping for each configured jobset. The evaluator profile's source, arguments, and executable agree with the expected binding. The authority names the durable attempt and journal namespace. Preserve that identity and the journal when moving the endpoint. A SQLite or PostgreSQL `registry` supplies the gateway's trigger, registration, and completion records. The configured evaluator endpoint and the `tools.store` origin for derivation transfers serve separate roles.
+
+The gateway registers each supplied trigger identity with its bound run and reuses that receipt on exact retry. It checks the remote journal binding and commits selected work registrations as reports arrive. Only a fresh guarded assignment permits a build in this controller. A recovered assignment without a terminal decision stays pending. A persisted terminal verdict can outlive the gateway's in-memory output details. Recovering the path and publication evidence requires a retained observation.
+
+The `remote-jobset-gateway` VM exercised the browser form, evaluator, and realization store on three guests. It checked that a named output and its dependency were usable at the worker before evaluation closed. After replacing the gateway, it replayed the browser trigger, verified the same run identity, and observed one evaluator launch.
+
+## Remote discovery correspondence
 
 An agent can run the existing `iets` CLI beside its Nix daemon using a fixed effective input observation and evaluator context. Each accepted report must remain attributable to its invocation. If a replacement starts evaluation anew, give its result a distinct identity or establish that its reports extend the accepted prefix as one admissible discovery. Equal input keys can admit several incompatible discoveries. An eligible accepted report can support dispatch during evaluation. The worker may stage the derivation closure after assignment and establish its usability when consuming it.
 
@@ -195,6 +233,8 @@ An evaluation can register its derivation in one store, a worker can realize it 
 
 ## nix-grpc-store
 
+The Linux flake packages `nix-with-grpc-store` and `nix-grpc-store-server` for the pinned Nix version. The web launcher uses the client so a `workers` entry can name a `grpc://` store endpoint. The store service runs next to the Nix daemon that imports, realizes, and serves the closure. The pinned client validates static input and output requirements before delegating the build. It can report sibling outputs alongside the requested one. Hydra checks the reported paths and projects the selected name in its response. [Pinned farm client](https://github.com/Mic92/nix-grpc-store/blob/1136edcf65413ab721385ed599b11e79e291dacc/src/client/build.cc#L636-L668)
+
 The direct store offers a Nix worker-protocol tunnel and separate RPCs for path queries, bulk imports, and NAR downloads. Protobuf envelopes carry Nix worker-protocol records in several RPCs. The farm places ready derivations on compatible workers through scheduling and build RPCs. Its client requires statically known paths and rejects nested derived path requests and floating content-addressed outputs. Its build server also enforces static output paths. An assignment or cached verdict needs separate evidence for Hydra's caller-visible request history and destination. [Wire records](https://github.com/Mic92/nix-grpc-store/blob/266a14c824a677f9e6abd9abcf7ffdb043152792/proto/nix_remote.proto#L23-L72) [Store and scheduling RPCs](https://github.com/Mic92/nix-grpc-store/blob/266a14c824a677f9e6abd9abcf7ffdb043152792/proto/nix_remote.proto#L134-L159) [Farm's static paths](https://github.com/Mic92/nix-grpc-store/blob/266a14c824a677f9e6abd9abcf7ffdb043152792/src/client/build.cc#L718-L736) [Dynamic request rejection](https://github.com/Mic92/nix-grpc-store/blob/266a14c824a677f9e6abd9abcf7ffdb043152792/src/client/build.cc#L829-L838) [Worker admission](https://github.com/Mic92/nix-grpc-store/blob/266a14c824a677f9e6abd9abcf7ffdb043152792/src/daemon/main.cc#L929-L964)
 
 The farm rebuilds work placements after scheduler loss and can briefly run the same derivation twice. When another build already published a path, the publisher adopts the cache's copy. This matters for input-addressed builds that disagree on the bytes at a path. Hydra's attribution must follow the accepted artifact, including when the caller permits reuse. [Farm restart](https://github.com/Mic92/nix-grpc-store/blob/266a14c824a677f9e6abd9abcf7ffdb043152792/docs/farm.md#L74-L96) [Cache reconciliation](https://github.com/Mic92/nix-grpc-store/blob/266a14c824a677f9e6abd9abcf7ffdb043152792/src/daemon/main.cc#L172-L198)
@@ -205,7 +245,13 @@ The import implementation registers paths individually before optional cache pub
 
 Tarmac plugs into Nix as a tarball fetch cache and as the persistent `tarmac://` evaluation store. The fetcher aims to preserve Nix's tree hash. The store's pack records derivations and sources, reports their Nix references, and lets external Nix copy them into the build store. Its upstream test checks that the derivation starts absent from that store and the subsequent build succeeds. Tarmac's cache has its own retention policy. The separate build store supplies the realization registry and observations of realized outputs. [Tarmac fetch cache](https://github.com/Mic92/nix-tarmac/blob/c1ab570b5925b1bf6b682e508d5e649e9ffceff1/README.md#L7-L17) [Evaluation store and retention](https://github.com/Mic92/nix-tarmac/blob/c1ab570b5925b1bf6b682e508d5e649e9ffceff1/README.md#L54-L97) [Derivation references](https://github.com/Mic92/nix-tarmac/blob/c1ab570b5925b1bf6b682e508d5e649e9ffceff1/plugin/store.cc#L322-L353) [Realization operations](https://github.com/Mic92/nix-tarmac/blob/c1ab570b5925b1bf6b682e508d5e649e9ffceff1/plugin/store.cc#L515-L525) [Upstream fixture](https://github.com/Mic92/nix-tarmac/blob/c1ab570b5925b1bf6b682e508d5e649e9ffceff1/tests/e2e.sh#L80-L122)
 
-`iets eval-jobs` supplies discovery and registers instantiated jobs through a Nix worker connection while evaluation continues. `iets build` has a native client for the farm RPCs. The pinned `eval-jobs` instantiator opens the worker connection, which rejects gRPC store URLs. Tarmac's scheme is available to Nix through its plugin. The pinned `iets` CLI documents daemon, Unix socket, and SSH worker stores for job instantiation. [Instantiation](https://github.com/numtide/iets/blob/1e5aae36bbc046f0d4086df95aea6ef60da50c3a/src/jobs/instantiate.rs#L43-L81) [Worker transport restriction](https://github.com/numtide/iets/blob/1e5aae36bbc046f0d4086df95aea6ef60da50c3a/src/remote/worker/mod.rs#L639-L664) [Evaluation store options](https://github.com/numtide/iets/blob/1e5aae36bbc046f0d4086df95aea6ef60da50c3a/docs/reference/commands.md#L602-L609) [gRPC build sequence](https://github.com/numtide/iets/blob/1e5aae36bbc046f0d4086df95aea6ef60da50c3a/docs/reference/builders.md#L229-L282)
+`iets eval-jobs` supplies discovery and registers instantiated jobs through a Nix worker connection while evaluation continues. The pinned instantiator requires a worker-protocol store, such as its local daemon. Separately, `iets plumbing build` accepts an existing derivation with named outputs and has a native gRPC farm client. That path depends on a compatible farm server and an available input closure. Its adapter correspondence remains open. Tarmac's evaluation store is available through its Nix plugin. [Instantiation](https://github.com/numtide/iets/blob/1e5aae36bbc046f0d4086df95aea6ef60da50c3a/src/jobs/instantiate.rs#L43-L81) [Evaluation store options](https://github.com/numtide/iets/blob/1e5aae36bbc046f0d4086df95aea6ef60da50c3a/docs/reference/commands.md#L602-L609) [Existing derivations](https://github.com/numtide/iets/blob/1e5aae36bbc046f0d4086df95aea6ef60da50c3a/docs/reference/plumbing.md#L198-L222) [gRPC build sequence](https://github.com/numtide/iets/blob/1e5aae36bbc046f0d4086df95aea6ef60da50c3a/docs/reference/builders.md#L229-L282)
+
+A focused check ran the pinned `iets plumbing build --no-build` client against the packaged gRPC store. It copied a three-path derivation closure with matching NAR bytes and hashes. Replaying the request uploaded nothing and the selected output remained unbuilt. The web launcher uses the pinned Nix client for staging and realization.
+
+## Binary cache and reusable transfer code
+
+Harmonia serves Nix store metadata and NAR reads over HTTP and can sign the metadata. It can supply a worker's read-side substitution or serve an already published output. A worker still needs an import and realization endpoint. Hydra's Rust `store-transfer` library handles NAR import and export through a daemon. The existing builder and queue runner call it under their own protocol. Exposing it to Lean independently would require a standalone service and a correspondence for its acceptance and failure behavior. [Harmonia cache](https://github.com/nix-community/harmonia/blob/2c3ebef1db50e1c28e90d0bf463718a87ad4a616/README.md) [Hydra transfer library](https://github.com/NixOS/hydra/blob/2485b9e7dee7fc9664166f2c9bfb4887562eec97/subprojects/crates/store-transfer/src/lib.rs)
 
 The local two-store scenario starts with an evaluator's daemon store and a separate build store in the same Nix namespace. It stages the derivation closure, builds one named output in the target, and checks the target closure while evaluation remains open. The candidate comparison is based on pinned source. Vendor conformance tests still need to exercise a missing transitive reference, interrupted or asynchronous transfer, mismatched signature policy, and a selected output unknown until realization. A candidate can handle an unsupported realization by returning an explicit refusal or using a compatible worker as allowed by the request.
 

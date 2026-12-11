@@ -93,6 +93,12 @@ public def observeBuild (client : Nix.Client) (storeDir : System.FilePath)
 public def Bundle.output? (bundle : Bundle) (name : String) : Option String :=
   (bundle.outputs.find? fun entry => entry.1 == name).map Prod.snd
 
+/-- Restrict the checked observation to one requested output and return its
+path. The build may have produced other declared outputs. -/
+public def Bundle.selectOutput? (bundle : Bundle) (name : String) : Option (String × Bundle) := do
+  let path ← bundle.output? name
+  return (path, { bundle with outputs := #[(name, path)] })
+
 /-- The partial interpretation supplied by this one bundle. -/
 public def Bundle.interpretation (bundle : Bundle) : Hydra.Realization.Interpretation String String String :=
   fun derivation => if derivation == bundle.derivationPath then some bundle.output? else none

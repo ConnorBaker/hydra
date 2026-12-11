@@ -1,10 +1,12 @@
+[% USE HTML %]
 [% WRAPPER layout.tt title='Jobsets' hideHeader=1 %]
   <h1>Jobsets</h1>
+  [% jobsetController = c.controller('Jobset') %]
   [% IF gatewayJobsets.size %]
     <ul>
       [% FOREACH jobset IN gatewayJobsets %]
         <li>
-          <a [% HTML.attributes(href => c.uri_for('/jobset', jobset.project, jobset.name)) %]>[% HTML.escape(jobset.project _ ':' _ jobset.name) %]</a>
+          <a [% HTML.attributes(href => jobsetController.gatewayJobsetUrl(c, jobset.project, jobset.name)) %]>[% HTML.escape(jobset.project _ '/' _ jobset.name) %]</a>
         </li>
       [% END %]
     </ul>

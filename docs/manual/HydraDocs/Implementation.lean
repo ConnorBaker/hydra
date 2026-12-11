@@ -1,4 +1,6 @@
 import Hydra.Agent
+import Hydra.Agent.ExecutionAuthority
+import Hydra.Agent.Grpc
 import Hydra.Completion.Postgres
 import Hydra.Completion.ReservedPostgres
 import Hydra.Completion.ReservedSQLite
@@ -26,12 +28,16 @@ import Hydra.Scheduler.Placement
 import Hydra.Scheduler.Snapshot
 import Hydra.Store.Nix
 import Hydra.Store.Realization
+import Hydra.Web.Http
+import Hydra.Web.Jobsets
 import VersoBlueprint
 import VersoManual
 import Hydra.Controller.RealizationHandoff
 import Hydra.Evaluator.Capture
 import Hydra.Evaluator.Grpc
+import Hydra.Evaluator.Grpc.Start
 import Hydra.Evaluator.IetsJournal
+import Hydra.Evaluator.Profiles
 import Hydra.Evaluator.Remote
 import Hydra.Evaluator.SQLiteJournal
 
@@ -124,7 +130,7 @@ Tarmac is optional for a separate stock Nix tarball workflow configured with its
 
 # Journal-backed evaluation
 
-The release fixture's harness starts capture on the evaluator guest. An independent controller can poll the native Lean `ReportPages.ReadPage` endpoint during capture or replay its report pages later. The unary call reads an existing attempt and carries its source binding, reports, and terminal marker. Nix store staging supplies the source and derivation bytes. A production evaluator service still needs request intake, verified source staging, and attempt launch. Keeping the corresponding sources and derivation closures available over a promised interval needs a store retention policy. The {bpref "iets-discovery-refinement"}[evaluator correspondence] must relate the supplied attribution to the bytes and configuration used by the evaluator.
+The release fixture's harness starts capture on the evaluator guest. An independent controller can poll the native Lean `ReportPages.ReadPage` endpoint during capture or replay its report pages later. The unary call reads an existing attempt and carries its source binding, reports, and terminal marker. The configured evaluator also accepts a separate start call for one of its static profiles. Nix store staging supplies the source and derivation bytes. Keeping the corresponding sources and derivation closures available over a promised interval needs a store retention policy. The {bpref "iets-discovery-refinement"}[evaluator correspondence] must relate the supplied attribution to the bytes and configuration used by the evaluator.
 
 :::group "journal-evaluator-implementation"
 Journal-backed evaluation
@@ -144,6 +150,12 @@ The PostgreSQL adapter stores attempt bindings, reports, and explicit terminal o
 
 :::definition "iets-evaluation-journal" (parent := "journal-evaluator-implementation") (uses := "evaluator-journal-capture, iets-evaluation-backend") (lean := "Hydra.Evaluator.IetsJournal.capture, Hydra.Evaluator.IetsJournal.reader")
 The Iets adapter retains original JSON lines and interprets them with the existing report parser. A collected process exit supplies a success or a command failure. An uncertain write, an invalid stream, or process I/O failure leaves the attempt unsealed for inspection. The reader preserves the original source, positions, and terminal count while decoding the page.
+:::
+
+:::definition "grpc-evaluation-start" (parent := "journal-evaluator-implementation") (uses := "evaluator-journal-capture, evaluation-start-session") (lean := "Hydra.Evaluator.Profiles.Service.start, Hydra.Evaluator.Grpc.Start.register, Hydra.Evaluator.Grpc.Start.startOn, Hydra.Evaluator.Grpc.Start.startBoundOn")
+The native unary `Start` service accepts a configured profile key and an invocation and attempt identity. The worker configures the executable, source, and evaluation arguments. The bound call also carries an expected binding. A mismatch with the configured binding refuses the call before the journal begin. The client checks the echoed profile and attempt and requires explicit successful gRPC trailers.
+
+The worker returns admission after observing the first committed begin, which permits capture to proceed. An exact repeat observes the existing binding. Admission and replay describe the journal. Subsequent report reads supply evidence of reports and termination. See {bpref "evaluation-start-transport-refinement"}[start correspondence].
 :::
 
 :::definition "grpc-evaluation-journal-page" (parent := "journal-evaluator-implementation") (uses := "durable-evaluation-journal") (lean := "Hydra.Evaluator.Grpc.register, Hydra.Evaluator.Grpc.readPage")
@@ -311,6 +323,30 @@ This controller specializes the backend-driven controller to an `iets` invocatio
 :::
 
 The `hydra-run controller` command wires the controller to the {bpref "nix-realization-agent"}[Nix realization agent]. The `schedule` and `agent` commands also expose admission and realization as separate JSON operations. The CLI takes one store selector for realization. Iets receives its own evaluation-store arguments. Each invocation handles one selection. The report callback starts the selected work in a separate Lean task, so build I/O can overlap the continuing evaluator and its serial callbacks. The controller replies after both operations return. In the registration VM fixture, two sequential worker builds finish while the evaluator is still open. A promise of later usability requires evidence from the destination store at the promised observation.
+
+# Jobset web gateway
+
+:::group "jobset-web-implementation"
+Jobset service and HTTP gateway
+:::
+
+:::definition "jobset-web-gateway" (parent := "jobset-web-implementation") (uses := "jobset-gateway-session, controller-with-evaluator, selected-job-admission") (lean := "Hydra.Web.Jobsets.openWith, Hydra.Web.Jobsets.openService, Hydra.Web.Http.serve")
+The process-local jobset runtime implements the shared list, read, and trigger interface. It keeps the latest run for each configured jobset and coalesces triggers while that run is active. The controller can start a configured realization as soon as a report supplies its selected output. Evaluation and build statuses remain separately observable.
+
+The HTTP adapter serves the same interface over JSON on IPv4 loopback. It maps an unknown jobset to HTTP 404, a disabled trigger to 409, and an accepted trigger to 202 with its run identity and reuse flag. The web application supplies operator authorization. The protocol correspondence and restart guarantees remain open. See {ref "lean-web-deployment"}[web deployment].
+:::
+
+# Live worker control
+
+:::group "worker-control-implementation"
+Live worker authority and transport
+:::
+
+:::definition "grpc-worker-control" (parent := "worker-control-implementation") (uses := "worker-control-session, unit-reserved-completion-store, nix-derivation-handoff") (lean := "Hydra.Agent.ExecutionAuthority.openNix, Hydra.Agent.ExecutionAuthority.Worker.start, Hydra.Agent.ExecutionAuthority.Worker.confirmQuiescence, Hydra.Agent.ExecutionAuthority.Worker.settle, Hydra.Agent.Grpc.register, Hydra.Agent.Grpc.callOn")
+The native `Control` service binds an exact dispatch to one live worker. The first start rechecks the held dispatch and records one local action. An exact repeat observes that action. The client checks the echoed dispatch and operation. The worker supplies observations for one named output and proposes guarded completion when the submitted evidence matches its recorded result.
+
+A quiescence command consults the worker's execution verifier. Its caller supplies the handle. The packaged Nix worker's verifier always declines to attest after launch, so a returned result leaves the launched hold charged. The worker can revoke and settle a permission that never started. This process-local authority requires additional {bpref "worker-execution-refinement"}[correspondence] for worker restart and effects outside the local action.
+:::
 
 # Recoverable dispatch runner
 

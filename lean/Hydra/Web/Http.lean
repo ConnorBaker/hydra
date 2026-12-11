@@ -1,4 +1,4 @@
-import Hydra.Web.Jobsets
+import Hydra.Jobset.Service
 import Std.Http
 
 /-! The local JSON API used by the Perl web application. -/
@@ -19,9 +19,11 @@ private def jsonResponse (status : Status) (payload : Json) (allow : Option Stri
     | some method => response.header (Header.Name.ofString! "allow") (Header.Value.ofString! method)
   return response.body (← Body.Full.ofString payload.compress)
 
-private def errorResponse (status : Status) (message : String) (allow : Option String := none) :
-    ContextAsync (Response Body.Full) :=
-  jsonResponse status (Json.mkObj [("error", toJson message)]) allow
+private def errorResponse (status : Status) (message : String) (allow : Option String := none)
+    (code : Option String := none) : ContextAsync (Response Body.Full) :=
+  let fields := [("error", toJson message)]
+  let fields := code.elim fields fun value => ("code", toJson value) :: fields
+  jsonResponse status (Json.mkObj fields) allow
 
 private def hasJsonBody (request : Request Body.Stream) : Bool :=
   match request.line.headers.get? (Header.Name.ofString! "content-type") with
@@ -30,23 +32,40 @@ private def hasJsonBody (request : Request Body.Stream) : Bool :=
     let mediaType := (value.value.splitOn ";").headD ""
     mediaType.trimAscii.toString.toLower == "application/json"
 
-private def trigger (service : Jobsets.Service) (project name : String)
+private def trigger (service : Jobset.Service) (project name : String)
     (request : Request Body.Stream) : ContextAsync (Response Body.Full) := do
   unless hasJsonBody request do
     return ← errorResponse .unsupportedMediaType "expected an application/json body"
   let body ← request.body.readAll (α := ByteArray)
   let some body := String.fromUTF8? body
     | errorResponse .badRequest "expected UTF-8 JSON"
-  let .ok force := (Json.parse body).bind (·.getObjValAs? Bool "force")
+  let .ok payload := Json.parse body
+    | errorResponse .badRequest "expected valid JSON"
+  let .ok force := payload.getObjValAs? Bool "force"
     | errorResponse .badRequest "expected a JSON object with a Boolean force field"
-  match ← service.trigger project name force with
-  | .unknown => errorResponse .notFound "unknown jobset"
-  | .disabled => errorResponse .conflict "jobset is disabled"
+  let identity : Except Unit (Option String) := match payload.getObjVal? "triggerId" with
+    | .error _ | .ok .null => .ok none
+    | .ok (.str id) => if id.trimAscii.isEmpty then .error () else .ok (some id)
+    | .ok _ => .error ()
+  let .ok identity := identity
+    | errorResponse .badRequest "expected a nonblank triggerId string" (code := some "invalid_trigger_id")
+  match ← service.trigger project name force identity with
+  | .unknown => errorResponse .notFound "unknown jobset" (code := some "unknown_jobset")
+  | .disabled => errorResponse .conflict "jobset is disabled" (code := some "jobset_disabled")
+  | .identityRequired =>
+    errorResponse .badRequest "a triggerId is required for durable registration" (code := some "trigger_id_required")
+  | .triggerConflict =>
+    errorResponse .conflict "triggerId already identifies a different request" (code := some "trigger_conflict")
+  | .exhausted =>
+    errorResponse .serviceUnavailable "run identity allocation is exhausted" (code := some "run_identity_exhausted")
   | .accepted runId reused =>
     jsonResponse .accepted (Json.mkObj [("accepted", toJson true), ("runId", toJson runId),
       ("reused", toJson reused)])
+  | .registered runId replayed =>
+    jsonResponse .accepted (Json.mkObj [("accepted", toJson true), ("runId", toJson runId),
+      ("durable", toJson true), ("replayed", toJson replayed)])
 
-private def route (service : Jobsets.Service) (request : Request Body.Stream) :
+private def route (service : Jobset.Service) (request : Request Body.Stream) :
     ContextAsync (Response Body.Full) := do
   let .originForm path _ := request.line.uri
     | errorResponse .badRequest "expected an origin-form request target"
@@ -68,7 +87,7 @@ private def route (service : Jobsets.Service) (request : Request Body.Stream) :
   | _, _ => errorResponse .notFound "unknown route"
 
 private structure Gateway where
-  service : Jobsets.Service
+  service : Jobset.Service
 
 private instance : Server.Handler Gateway where
   ResponseBody := Body.Full
@@ -80,7 +99,7 @@ private instance : Server.Handler Gateway where
 
 /-- Serve the app-side API on IPv4 loopback. The web application supplies operator
 authorization before invoking jobset actions. -/
-def serve (service : Jobsets.Service) (port : UInt16) : IO Unit := do
+def serve (service : Jobset.Service) (port : UInt16) : IO Unit := do
   let address := Std.Net.IPv4Addr.ofParts 127 0 0 1
   let server ← (Server.serve (.v4 ⟨address, port⟩) (⟨service⟩ : Gateway)
     { maxBodySize := maxRequestBytes }).block

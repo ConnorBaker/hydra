@@ -3,6 +3,7 @@
   hydra,
   leanRuntime,
   iets,
+  nixTools ? pkgs.nix,
 }:
 
 pkgs.writeShellApplication {
@@ -12,7 +13,6 @@ pkgs.writeShellApplication {
     pkgs.coreutils
     pkgs.curl
     pkgs.gitMinimal
-    pkgs.openssh
   ];
 
   text = ''
@@ -50,8 +50,11 @@ pkgs.writeShellApplication {
     export HYDRA_JOBSET_GATEWAY_ONLY=1
     export HYDRA_JOBSET_GATEWAY_ENDPOINT="http://127.0.0.1:$gateway_port"
     export HYDRA_WEB_IETS=${pkgs.lib.getExe iets}
-    export HYDRA_WEB_NIX=${pkgs.nix}/bin/nix
-    export HYDRA_WEB_NIX_STORE=${pkgs.nix}/bin/nix-store
+    export HYDRA_WEB_NIX=${nixTools}/bin/nix
+    export HYDRA_WEB_NIX_STORE=${nixTools}/bin/nix-store
+    export HYDRA_WEB_SQLITE=${pkgs.sqlite}/bin/sqlite3
+    export HYDRA_WEB_PSQL=${pkgs.postgresql_17}/bin/psql
+    export NIX_CONFIG="''${NIX_CONFIG:-}"$'\n'"extra-experimental-features = nix-command flakes"
     export NIX_SSL_CERT_FILE="''${NIX_SSL_CERT_FILE:-${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt}"
     export IETS_NIX_FALLBACK="''${IETS_NIX_FALLBACK:-never}"
 

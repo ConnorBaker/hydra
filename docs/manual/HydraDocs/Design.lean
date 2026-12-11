@@ -1,9 +1,12 @@
 import Hydra.Denotation
 import Hydra.Denotation.CompletionFailover
 import Hydra.Denotation.EvaluationFailover
+import Hydra.Denotation.JobsetRun
 import Hydra.Denotation.PlacementAuthority
 import Hydra.Denotation.RealizationRegistration
+import Hydra.Denotation.ReportReordering
 import Hydra.Denotation.WorkerExecution
+import Hydra.Scheduler.PlacementComposition
 import VersoBlueprint
 import VersoManual
 
@@ -54,6 +57,12 @@ A demand maps a set of accepted facts to a set of justified results. Both sets a
 Dependent composition uses a single evidence context for both stages. A result from the first stage becomes an input to the second stage. Supplying facts early means evaluating in their union with the later facts.
 :::
 
+:::theorem "applicative-evidence-composition" (parent := "demand") (uses := "evidence-demand") (lean := "Hydra.Demand.bind_eq_readerT, Hydra.Demand.image2_eq_readerT, Hydra.Demand.image2_eq_bind")
+At a common universe, dependent demand composition agrees with the bind of `ReaderT` over Mathlib's powerset monad `SetM`. Both parts read the same accepted facts.
+When both demands are fixed in advance, applicative lifting of a binary function agrees with applying `Set.image2` to their answer sets in each evidence context. This also agrees with dependent composition whose second demand is fixed independently of the first answer.
+For a query about one coherent realization, fix or carry its witness through both demands before projecting out the result tuple. The {bpref "mixed-output-counterexample"}[mixed-output example] shows what independent witness selection can lose.
+:::
+
 :::definition "finite-evidence-supports" (parent := "demand") (uses := "evidence-demand") (lean := "Hydra.FiniteSupports, Hydra.FiniteSupports.bind, Hydra.Demand.ofSupports")
 A finite support is a sufficient set of facts for one result. Each result can have arbitrarily many alternative supports. Interpreting the representation gives the results with at least one support contained in the accepted facts.
 :::
@@ -78,9 +87,10 @@ A union lies in the accepted facts exactly when both of its component supports d
 The existential witness for the intermediate result is shared across both directions of the equality.
 :::
 
-:::theorem "reuse-accepted-evidence" (parent := "demand") (uses := "evidence-demand") (lean := "Hydra.Demand.residual_bind")
+:::theorem "reuse-accepted-evidence" (parent := "demand") (uses := "evidence-demand") (lean := "Hydra.Demand.residual_empty, Hydra.Demand.residual_union, Hydra.Demand.residual_bind")
 Supply already accepted facts before or after dependent composition and obtain the same remaining demand.
 Both component demands see the same union of supplied facts and further evidence.
+Supplying the empty set leaves a demand unchanged. Supplying two batches successively agrees with supplying their union.
 :::
 
 :::proof "reuse-accepted-evidence"
@@ -116,6 +126,10 @@ The new answer retains the input observation and the cited discovery result sepa
 :::theorem "absence-requires-coverage" (parent := "evaluation") (uses := "discovery-observation") (lean := "Hydra.Evaluation.Discovery.lookup_absent_iff, Hydra.Evaluation.Discovery.reports_do_not_determine_absence")
 Lookup reports absence exactly when the name is covered and has no report.
 Two discoveries with identical reports can give absence and uncertainty respectively when their coverage differs.
+:::
+
+:::theorem "known-discovery-observation-stability" (parent := "evaluation") (uses := "report-lookup-stability, absence-requires-coverage") (lean := "Hydra.Evaluation.Discovery.lookup_eqOn_known_iff, Hydra.Evaluation.Discovery.extendsReports_can_change_absence")
+Agreement on every previously known lookup is equivalent to preserving the reported bindings and keeping each previously absent name unreported and covered. Report extension alone preserves positive bindings. It can change an absence into a present job while leaving the coverage sets equal.
 :::
 
 :::definition "accepted-report-prefix" (parent := "evaluation") (uses := "discovery-observation") (lean := "Hydra.Evaluation.Prefix, Hydra.Evaluation.Prefix.offer, Hydra.Evaluation.Prefix.finish")
@@ -159,6 +173,14 @@ For a finite sequence of receipts attributed to invocations, replaying the chose
 
 :::theorem "evaluation-replay-ablations" (parent := "evaluation-journal-semantics") (uses := "attempt-scoped-report-replay, input-does-not-identify-membership") (lean := "Hydra.Evaluation.Journal.prefix_does_not_determine_continuation, Hydra.Evaluation.Journal.mixing_attempts_can_seal")
 The same visible discovery prefix can arise with and without a pending terminal marker. A late report then gives different absence answers. Two invocations with the same source also have independent gaps. Combining a marker from the first with a report from the second can falsely certify absence.
+:::
+
+:::theorem "report-action-trace-composition" (parent := "evaluation-journal-semantics") (uses := "attempt-scoped-report-replay, evaluation-replay-ablations") (lean := "Hydra.Evaluator.ReportDelivery.State.trace_append")
+The action trace of two concatenated delivery chunks is the first chunk's trace followed by the second chunk's trace from the full receiver checkpoint reached after the first. Thus the list concatenation law threads the retained positions and terminal marker.
+:::
+
+:::theorem "compatible-report-reordering" (parent := "evaluation-journal-semantics") (uses := "accepted-report-preservation, attempt-scoped-report-replay") (lean := "Hydra.Evaluator.ReportDelivery.State.project_two_reports_comm, Hydra.Evaluator.ReportDelivery.State.conflicting_reports_change_projection")
+For one invocation and fixed terminal marker or open range, two fresh admissible reports at distinct positions preserve the final discovery under exchange if they agree whenever their names coincide. In the counterexample two distinct positions report conflicting answers at one name. Lookup observes the first accepted answer and changes when their order changes. The observation law concerns the projected discovery and allows different action traces.
 :::
 
 :::theorem "evaluation-promotion-observations" (parent := "evaluation-journal-semantics") (uses := "attempt-scoped-report-replay, evaluation-replay-ablations") (lean := "Hydra.Evaluation.Journal.Failover.acknowledged_report_survives, Hydra.Evaluation.Journal.Failover.acknowledged_marker_survives, Hydra.Evaluation.Journal.Failover.acknowledged_seal_survives")
@@ -220,6 +242,7 @@ A joint request asks for outputs from the same bundle.
 :::theorem "compose-output-lookups" (parent := "realization") (uses := "dynamic-output-lookup") (lean := "Hydra.Realization.Interpretation.resolveChain_append, Hydra.Realization.Interpretation.resolveOutput_append")
 Resolve a chain of output names by composing the corresponding lookups in one coherent context.
 Resolving a concatenated chain agrees with resolving the first chain and using the resulting derivation for the second.
+This is Kleisli composition for `Option`, obtained from `List.foldlM_append` and `Option.bind_assoc`. The selected derivation determines where the next lookup takes place.
 :::
 
 :::theorem "output-lookup-stability" (parent := "realization") (uses := "dynamic-output-lookup") (lean := "Hydra.Realization.Interpretation.Extends, Hydra.Realization.Interpretation.extends_iff, Hydra.Realization.Interpretation.resolveChain_stable, Hydra.Realization.Interpretation.resolveOutput_stable")
@@ -242,6 +265,7 @@ For a given store observation, usability means that the accessible objects inclu
 
 :::theorem "usable-root-adjunction" (parent := "reference-closures") (uses := "reference-closure") (lean := "Hydra.Availability.usableRoots, Hydra.Availability.usable_iff_subset_usableRoots")
 The right adjoint of the reference image sends a set of accessible objects to the largest set of roots whose reference closure it contains. A query is usable exactly when its roots belong to that set.
+The adjunction is Mathlib's `SetRel.image_subset_iff` applied to the reflexive transitive closure of the reference relation.
 :::
 
 :::theorem "reference-closure-union" (parent := "reference-closures") (uses := "reference-closure") (lean := "Hydra.Availability.referenceClosure_union, Hydra.Availability.usable_union")
@@ -431,6 +455,12 @@ For one jobset, a standing evaluation policy specifies which pairs of source obs
 Reconciling two batches of evaluation evidence together leaves exactly the requests outstanding in both separate reconciliations. One result at the later of two revisions can discharge both rechecks when its source meets both cutoffs. If each request additionally requires its own revision, the first request remains outstanding.
 :::
 
+:::theorem "jobset-trigger-coalescing" (parent := "standing-policies") (uses := "standing-policy-reconciliation") (lean := "Hydra.JobsetRun.discharge_implication_iff, Hydra.JobsetRun.outstanding_at_fixed_source, Hydra.JobsetRun.earlier_run_leaves_recheck_outstanding")
+An invocation can discharge several accepted rechecks. Reusing every discharge of the first request for the second is valid exactly when each possible qualifying result of the first also qualifies for the second. For a fixed input observation, a batch supplies discharge only once it contains qualifying evidence and the request permits that source occurrence and revision.
+
+An earlier run can discharge the first recheck while leaving a second accepted recheck outstanding when the second cutoff follows the run's source occurrence. This holds even for the same effective revision. A trigger that returns the currently active process-local run gives the caller an observation of that run. A fresh recheck with a later cutoff requires its own acceptance and qualifying evidence.
+:::
+
 :::definition "standing-obligations" (parent := "standing-policies") (uses := "standing-evaluation-evidence, job-membership, request-resolution, artifact-publication") (tags := "open-specification")
 *Open specification.* A standing jobset selects realization requests from discovered jobs. Retention and subscriptions specify obligations for an interval or destination. The {bpref "standing-policy-reconciliation"}[checked evaluation rule] computes outstanding rechecks and revision requests from accepted evaluation evidence. Extend the account of recovery to the other obligations. If two subscribers are owed the same occurrence, recovery after only one acknowledges it must still find the obligation for the other.
 :::
@@ -482,8 +512,13 @@ Registration records historical intent. A recovering planner can discover a bind
 At one observation the policy supplies a finite set of allocations to count, their charges per resource, and the resource limits. One allocation can charge several resources, such as a worker and a budget its pool shares. The capacity condition bounds the sum of those charges for each resource. A reservation policy can count current pending grants. An execution limit must count attempts still running, including those whose assignment has been replaced, when those attempts still consume the resource.
 :::
 
-:::theorem "scoped-capacity-composition" (parent := "scheduling") (uses := "scoped-capacity") (lean := "Hydra.Capacity.load_union, Hydra.Capacity.withinCapacity_union_iff_of_disjoint_support, Hydra.Capacity.shared_last_slot_counterexample")
-Distinct allocations contribute additive loads on each resource. If two sets of allocations have disjoint identities and charge disjoint resources, checking the two sets separately is equivalent to checking their union against the same limits. Two one-unit allocations can each fit alone and exceed the limit when they overlap on a shared resource with one unit available.
+:::theorem "scoped-capacity-composition" (parent := "scheduling") (uses := "scoped-capacity") (lean := "Hydra.Capacity.load_union, Hydra.Capacity.load_union_add_load_inter, Hydra.Capacity.withinCapacity_union_iff_of_disjoint_support, Hydra.Capacity.withinCapacity_union_iff_of_disjoint_support_over_baseline")
+Resource loads are finite sums in an additive commutative monoid. For two disjoint sets of allocation identities, the load of their union is the sum of their loads. With overlap, adding the two loads counts the common identities in both sums. The exact equation adds the intersection load to the union load.
+If two batches add fresh and mutually distinct allocation identities and their added loads have disjoint resource support, separately checking each batch against the same held baseline is equivalent to checking their union with that baseline counted once.
+:::
+
+:::theorem "capacity-projection-counterexamples" (parent := "scheduling") (uses := "scoped-capacity-composition") (lean := "Hydra.Capacity.shared_last_slot_counterexample, Hydra.Capacity.same_peak_different_fit, Hydra.Capacity.disjoint_machines_share_quota")
+Two one-unit allocations can fit individually and overload one shared slot together. The same per-work peak can describe a staggered load that fits and a simultaneous load that exceeds a time-slot bound. Two placements on different machines can each fit their machine and their quota separately while exceeding a shared quota together.
 :::
 
 :::theorem "finite-scoped-capacity-check" (parent := "scheduling") (uses := "scoped-capacity") (lean := "Hydra.Capacity.checkWithinCapacity, Hydra.Capacity.checkWithinCapacity_eq_true_iff")
@@ -510,11 +545,16 @@ A caller's unresolved operation retains the same generation, operation identity,
 A plan selects offered placements, at most one for each work identity. Feasibility replays the selected allocations in order from one initial reservation snapshot. Each choice must be admissible in the simulated state left by its predecessors.
 :::
 
+:::theorem "placement-feasibility-composition" (parent := "scheduling") (uses := "placement-feasibility") (lean := "Hydra.Scheduler.Placement.feasible_append_iff, Hydra.Scheduler.Placement.reordered_plans_admit_different_work")
+Feasibility of concatenated choices is relational composition through one intermediate reservation state. Validity also requires offered choices and distinct work identities across the whole plan.
+The greedy planner's order can change which work it admits. With two one-slot workers, choosing the flexible job first can occupy the only worker eligible for a restricted job. Choosing the restricted job first lets the flexible job use the second worker so both fit.
+:::
+
 :::theorem "validated-placement-grant" (parent := "scheduling") (uses := "placement-feasibility, atomic-reservation-and-grant") (lean := "Hydra.PlacementAuthority.fresh_grant_of_validated_choice")
 Validation of a single offered placement against the authority's current reservation state establishes the placement premise of a fresh grant for that exact call. The authority must still observe the operation as fresh and successfully compare its expected assignment in the same state.
 :::
 
-:::theorem "stale-placement-race" (parent := "scheduling") (uses := "validated-placement-grant, ambiguous-grant-retry") (lean := "Hydra.PlacementAuthority.competing_grant_refused_of_overload, Hydra.PlacementAuthority.independent_last_slot_plans")
+:::theorem "stale-placement-race" (parent := "scheduling") (uses := "validated-placement-grant, ambiguous-grant-retry, capacity-projection-counterexamples") (lean := "Hydra.PlacementAuthority.competing_grant_refused_of_overload, Hydra.PlacementAuthority.independent_last_slot_plans")
 After one fresh operation commits, a competing fresh operation whose combined load exceeds the shared limit receives a reservation refusal. The authority preserves the winning dispatch and records no receipt for the refused operation.
 Two separately prepared calls for distinct generations each pass executable validation against the same snapshot of an empty unit pool. Either call can win. After losing its reply the winner can recover its receipt by exact replay, and the refused call retains its exact prepared submission for later retry.
 
@@ -555,7 +595,7 @@ For a unit capacity bound, the union of active attempts and exercisable permissi
 *Open specification.* Define possible fulfillment by a joint admissible execution of the effects needed to satisfy a demand. Combining effects must preserve correlations within outcome bundles and respect when capacity and availability are required. The {bpref "mixed-output-counterexample"}[checked output counterexample] supplies two witnesses whose separate projections admit a spurious combination. Two builds cannot hold the same last slot at the same time. They may use it in sequence and jointly satisfy publication if both closures remain usable at the required observation.
 :::
 
-:::theorem "plan-execution-refinement" (parent := "scheduling") (uses := "joint-fulfillment") (tags := "open-obligation")
+:::theorem "plan-execution-refinement" (parent := "scheduling") (uses := "joint-fulfillment, placement-feasibility-composition, stale-placement-race") (tags := "open-obligation")
 *Open obligation.* Interpret executing a plan as a relation on evidence contexts and outcomes. Show that separately refined plan fragments compose by relational composition, with the same intermediate context and witnesses.
 An effect must establish its time-varying prerequisites when used. State when scheduling effects can be interpreted as pure monotone evidence accumulation.
 :::

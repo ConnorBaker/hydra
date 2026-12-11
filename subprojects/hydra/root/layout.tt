@@ -21,7 +21,7 @@
     <nav class="navbar navbar-expand-md navbar-light bg-light">
       <div class="container">
         <a class="navbar-brand" [% HTML.attributes(href => c.uri_for(c.controller('Root').action_for('index'))) %]>
-          [% IF logo == "" %]
+          [% IF !logo %]
             Hydra
           [% ELSE %]
             <img src="[% c.uri_for(logo) %]" alt="Hydra Logo" class="logo" />
@@ -67,7 +67,7 @@
       <footer class="navbar">
         <hr />
         <small>
-          <em><a href="http://nixos.org/hydra" target="_blank" class="squiggle">Hydra</a> [% HTML.escape(version) %] (using [% HTML.escape(nixVersion) %] and [% HTML.escape(nixEvalJobsVersion) %]).</em>
+          <em><a href="http://nixos.org/hydra" target="_blank" class="squiggle">Hydra</a> [% HTML.escape(version) %][% UNLESS jobsetGatewayOnly %] (using [% HTML.escape(nixVersion) %] and [% HTML.escape(nixEvalJobsVersion) %]).[% END %]</em>
           [% IF !jobsetGatewayOnly && c.user_exists %]
           You are signed in as <tt>[% HTML.escape(c.user.usernameForDisplay) %]</tt>
           [% IF authMethodName %]&nbsp;via [% HTML.escape(authMethodName) %][% END %].

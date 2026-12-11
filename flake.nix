@@ -5,6 +5,11 @@
 
   inputs.iets.url = "github:numtide/iets/1e5aae36bbc046f0d4086df95aea6ef60da50c3a";
 
+  inputs.nix-grpc-store = {
+    url = "github:Mic92/nix-grpc-store/1136edcf65413ab721385ed599b11e79e291dacc";
+    inputs.nixpkgs.follows = "nixpkgs";
+  };
+
   inputs.nix = {
     url = "github:NixOS/nix/2.35-maintenance";
     # We want to control the deps precisely
@@ -35,6 +40,7 @@
       nixpkgs,
       iets,
       nix,
+      nix-grpc-store,
       nix-eval-jobs,
       treefmt-nix,
       crane,
@@ -173,6 +179,11 @@
           ietsFor = system: iets.packages.${system}.default;
           leanLibraryFor = system: packages.${system}.hydra-lean-runtime.lean;
           leanFixturesFor = system: packages.${system}.hydra-lean-runtime.fixtures;
+          leanRuntimeFor = system: packages.${system}.hydra-lean-runtime;
+          nixWithGrpcFor = system: packages.${system}.nix-with-grpc-store;
+          nixGrpcDaemonFor = system: packages.${system}.nix-grpc-store-server;
+          webFor = system: packages.${system}.hydra-web;
+          realizationWorkerFor = system: packages.${system}.hydra-realization-worker;
         };
 
         migrations = forEachSystem (
@@ -217,14 +228,19 @@
           completion-history = hydraJobs.nixosTests.completion-history.${system};
           evaluator-journal = hydraJobs.nixosTests.evaluator-journal.${system};
           evaluator-registration = hydraJobs.nixosTests.evaluator-registration.${system};
+          evaluator-start = hydraJobs.nixosTests.evaluator-start.${system};
           install = hydraJobs.nixosTests.install.${system};
           iets-evaluator = hydraJobs.nixosTests.iets-evaluator.${system};
+          jobset-distribution = hydraJobs.nixosTests.jobset-distribution.${system};
+          jobset-gateway = hydraJobs.nixosTests.jobset-gateway.${system};
           lean-denotation = hydraJobs.nixosTests.lean-denotation.${system};
           lean-laws = import ./lean-tests {
             inherit pkgs;
             leanLibrary = packages.${system}.hydra-lean-runtime.lean;
           };
           nixpkgs-release-journal = hydraJobs.nixosTests.nixpkgs-release-journal.${system};
+          realization-worker-grpc = hydraJobs.nixosTests.realization-worker-grpc.${system};
+          remote-jobset-gateway = hydraJobs.nixosTests.remote-jobset-gateway.${system};
           reserved-grants = hydraJobs.nixosTests.reserved-grants.${system};
           scheduler-grpc = hydraJobs.nixosTests.scheduler-grpc.${system};
           validate-openapi = hydraJobs.nixosTests.validate-openapi.${system};
@@ -239,6 +255,7 @@
           pkgs = nixpkgs.legacyPackages.${system};
           leanToolchain = import ./packaging/lean-toolchain.nix { inherit pkgs; };
           leanRuntime = import ./packaging/lean-runtime.nix { inherit pkgs leanToolchain; };
+          grpcNix = nix-grpc-store.lib.wrapNix pkgs pkgs.nix;
         in
         removeAttrs hydraComponents nonPackageAttrs
         // {
@@ -249,10 +266,46 @@
           hydra-lean-runtime = leanRuntime;
         }
         // nixpkgs.lib.optionalAttrs (builtins.elem system linuxSystems) {
+          nix-with-grpc-store = grpcNix;
+          nix-grpc-store-server = pkgs.callPackage (nix-grpc-store + "/nix/packages/nix-grpc-store.nix") {
+            inherit (pkgs.nix.libs) nix-store nix-util;
+            inherit (nix-grpc-store.packages.${system}) jwt-cpp;
+            stdenv = pkgs.clangStdenv;
+          };
+          hydra-evaluator-worker = pkgs.writeShellApplication {
+            name = "hydra-evaluator-worker";
+            inheritPath = false;
+            runtimeInputs = [
+              pkgs.gitMinimal
+              pkgs.openssh
+            ];
+            text = ''
+              export HYDRA_EVALUATOR_IETS=${nixpkgs.lib.getExe iets.packages.${system}.default}
+              export HYDRA_EVALUATOR_SQLITE=${pkgs.sqlite}/bin/sqlite3
+              export NIX_CONFIG="''${NIX_CONFIG:-}"$'\n'"extra-experimental-features = nix-command flakes"
+              export NIX_SSL_CERT_FILE="''${NIX_SSL_CERT_FILE:-${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt}"
+              export IETS_NIX_FALLBACK="''${IETS_NIX_FALLBACK:-never}"
+              exec ${leanRuntime}/bin/hydra-evaluator "$@"
+            '';
+          };
+          hydra-realization-worker = pkgs.writeShellApplication {
+            name = "hydra-realization-worker";
+            inheritPath = false;
+            text = ''
+              export HYDRA_WORKER_NIX=${grpcNix}/bin/nix
+              export HYDRA_WORKER_NIX_STORE=${grpcNix}/bin/nix-store
+              export HYDRA_WORKER_SQLITE=${pkgs.sqlite}/bin/sqlite3
+              export HYDRA_WORKER_PSQL=${pkgs.postgresql_17}/bin/psql
+              export NIX_CONFIG="''${NIX_CONFIG:-}"$'\n'"extra-experimental-features = nix-command flakes"
+              export NIX_SSL_CERT_FILE="''${NIX_SSL_CERT_FILE:-${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt}"
+              exec ${leanRuntime}/bin/hydra-worker "$@"
+            '';
+          };
           hydra-web = import ./packaging/lean-web.nix {
             inherit pkgs leanRuntime;
             hydra = hydraComponents.hydra;
             iets = iets.packages.${system}.default;
+            nixTools = grpcNix;
           };
         }
         // nixpkgs.lib.optionalAttrs (system == "x86_64-linux") (
@@ -278,6 +331,16 @@
           };
         }
         // nixpkgs.lib.optionalAttrs (builtins.elem system linuxSystems) {
+          hydra-evaluator-worker = {
+            type = "app";
+            program = "${packages.${system}.hydra-evaluator-worker}/bin/hydra-evaluator-worker";
+            meta.description = "Serve configured Iets evaluation profiles over gRPC";
+          };
+          hydra-realization-worker = {
+            type = "app";
+            program = "${packages.${system}.hydra-realization-worker}/bin/hydra-realization-worker";
+            meta.description = "Serve scoped realization authority over gRPC";
+          };
           hydra-web = {
             type = "app";
             program = "${packages.${system}.hydra-web}/bin/hydra-web";

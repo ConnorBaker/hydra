@@ -48,6 +48,51 @@ public theorem load_union [AddCommMonoid Quantity] [DecidableEq Allocation]
     load charge (left ∪ right) resource = load charge left resource + load charge right resource :=
   Finset.sum_union distinct
 
+/-- Adding the loads of overlapping allocation sets counts their common load twice. -/
+public theorem load_union_add_load_inter [AddCommMonoid Quantity] [DecidableEq Allocation]
+    (charge : Allocation → Resource → Quantity) (left right : Finset Allocation)
+    (resource : Resource) :
+    load charge (left ∪ right) resource + load charge (left ∩ right) resource =
+      load charge left resource + load charge right resource :=
+  Finset.sum_union_inter
+
+/-- Independent added loads can be checked against the same held baseline.
+The baseline is counted once, and the new allocation identities are fresh. -/
+public theorem withinCapacity_union_iff_of_disjoint_support_over_baseline
+    [AddCommMonoid Quantity] [Preorder Quantity] [CanonicallyOrderedAdd Quantity]
+    [DecidableEq Allocation] (limit : Resource → Quantity)
+    (charge : Allocation → Resource → Quantity) (held left right : Finset Allocation)
+    (heldLeft : Disjoint held left) (heldRight : Disjoint held right)
+    (separate : Disjoint left right)
+    (independent : Disjoint (Function.support (load charge left))
+      (Function.support (load charge right))) :
+    withinCapacity limit charge (held ∪ left ∪ right) ↔
+      withinCapacity limit charge (held ∪ left) ∧ withinCapacity limit charge (held ∪ right) := by
+  have rightSeparate : Disjoint (held ∪ left) right :=
+    Finset.disjoint_union_left.mpr ⟨heldRight, separate⟩
+  constructor
+  · intro joint
+    refine ⟨?_, ?_⟩
+    · intro resource
+      have bound := joint resource
+      rw [load_union charge rightSeparate] at bound
+      exact le_self_add.trans bound
+    · intro resource
+      have bound := joint resource
+      rw [load_union charge rightSeparate, load_union charge heldLeft, add_right_comm,
+        ← load_union charge heldRight] at bound
+      exact le_self_add.trans bound
+  · rintro ⟨fitsLeft, fitsRight⟩ resource
+    rw [load_union charge rightSeparate]
+    by_cases leftZero : load charge left resource = 0
+    · rw [load_union charge heldLeft, leftZero, add_zero, ← load_union charge heldRight]
+      exact fitsRight resource
+    · have outside := independent.notMem_of_mem_left (Function.mem_support.mpr leftZero)
+      have rightZero : load charge right resource = 0 := by
+        simpa only [Function.mem_support, not_not] using outside
+      rw [rightZero, add_zero]
+      exact fitsLeft resource
+
 /-- With disjoint charged resource scopes, separate capacity checks are
 equivalent to the joint check against the same limits. -/
 public theorem withinCapacity_union_iff_of_disjoint_support [AddCommMonoid Quantity]
@@ -58,25 +103,9 @@ public theorem withinCapacity_union_iff_of_disjoint_support [AddCommMonoid Quant
       (Function.support (load charge right))) :
     withinCapacity limit charge (left ∪ right) ↔
       withinCapacity limit charge left ∧ withinCapacity limit charge right := by
-  constructor
-  · intro joint
-    refine ⟨?_, ?_⟩
-    · intro resource
-      have bound := joint resource
-      rw [load_union charge distinct] at bound
-      exact le_self_add.trans bound
-    · intro resource
-      have bound := joint resource
-      rw [load_union charge distinct] at bound
-      exact le_add_self.trans bound
-  · rintro ⟨fitsLeft, fitsRight⟩ resource
-    rw [load_union charge distinct]
-    by_cases unloaded : load charge left resource = 0
-    · simpa only [unloaded, zero_add] using fitsRight resource
-    · have unused := independent.notMem_of_mem_left (Function.mem_support.mpr unloaded)
-      have zero : load charge right resource = 0 := by
-        simpa only [Function.mem_support, not_not] using unused
-      simpa only [zero, add_zero] using fitsLeft resource
+  simpa only [Finset.empty_union] using
+    withinCapacity_union_iff_of_disjoint_support_over_baseline limit charge ∅ left right
+      (by simp) (by simp) distinct independent
 
 /-- Each of two distinct one-unit allocations fits on its own. Together they
 exceed the capacity of their shared resource. -/
@@ -94,5 +123,46 @@ public theorem shared_last_slot_counterexample :
   · intro joint
     have bound := joint ()
     simp [load] at bound
+
+/-- Two allocations have the same individual peaks in both arrangements.
+The staggered arrangement fits and the simultaneous arrangement overloads a slot. -/
+public theorem same_peak_different_fit :
+    let charge (aligned work slot : Bool) : ℕ :=
+      if (if aligned then false else work) = slot then 1 else 0
+    let limit (_ : Bool) : ℕ := 1
+    (∀ aligned work, (∃ slot, charge aligned work slot = 1) ∧
+      (∀ slot, charge aligned work slot ≤ 1)) ∧
+      withinCapacity limit (charge false) {false, true} ∧
+      ¬ withinCapacity limit (charge true) {false, true} := by
+  dsimp
+  refine ⟨?_, ?_, ?_⟩
+  · intro aligned work
+    refine ⟨⟨if aligned then false else work, by simp⟩, ?_⟩
+    intro slot
+    cases aligned <;> cases work <;> cases slot <;> decide
+  · intro slot
+    cases slot <;> decide
+  · intro fits
+    have bound := fits false
+    simp [load] at bound
+
+/-- Placements on different machines can share a quota counted in an
+additional resource dimension. Both fit individually and overload it together. -/
+public theorem disjoint_machines_share_quota :
+    let machineCharge (work machine : Bool) : ℕ := if work = machine then 1 else 0
+    let machineAndQuotaCharge (work : Bool) (resource : Fin 3) : ℕ :=
+      if resource.val = 2 ∨ resource.val = (if work then 1 else 0) then 1 else 0
+    withinCapacity (fun _ => 1) machineCharge {false, true} ∧
+      withinCapacity (fun _ => 1) machineAndQuotaCharge {false} ∧
+      withinCapacity (fun _ => 1) machineAndQuotaCharge {true} ∧
+      ¬ withinCapacity (fun _ => 1) machineAndQuotaCharge {false, true} := by
+  intro machineCharge machineAndQuotaCharge
+  refine ⟨?_, ?_, ?_, ?_⟩
+  · exact (checkWithinCapacity_eq_true_iff _ machineCharge _).mp (by decide)
+  · exact (checkWithinCapacity_eq_true_iff _ machineAndQuotaCharge _).mp (by decide)
+  · exact (checkWithinCapacity_eq_true_iff _ machineAndQuotaCharge _).mp (by decide)
+  · intro fits
+    have bound := fits (2 : Fin 3)
+    simp [load, machineAndQuotaCharge] at bound
 
 end Hydra.Capacity

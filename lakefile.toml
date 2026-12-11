@@ -116,3 +116,13 @@ srcDir = "lean"
 name = "hydra-web-gateway"
 root = "HydraWebMain"
 srcDir = "lean"
+
+[[lean_exe]]
+name = "hydra-evaluator"
+root = "HydraEvaluatorMain"
+srcDir = "lean"
+
+[[lean_exe]]
+name = "hydra-worker"
+root = "HydraWorkerMain"
+srcDir = "lean"

@@ -1,6 +1,7 @@
 module
 
 public import Hydra.Agent
+public import Hydra.Agent.ExecutionAuthority
 public import Hydra.Completion.Discovery
 public import Hydra.Completion.Evidence
 public import Hydra.Completion.Execution
@@ -13,16 +14,21 @@ public import Hydra.Controller
 public import Hydra.Controller.AdmissionLoop
 public import Hydra.Controller.EvaluationWork
 public import Hydra.Controller.GrantProposalJournal
+public import Hydra.Controller.JobsetDispatch
+public import Hydra.Controller.JobsetRunRegistry
 public import Hydra.Controller.Planning
+public import Hydra.Controller.PostgresJobsetRunRegistry
 public import Hydra.Controller.PostgresRealizationRegistration
 public import Hydra.Controller.PreparedGrant
 public import Hydra.Controller.RealizationHandoff
 public import Hydra.Controller.Reconcile
 public import Hydra.Controller.ReconciliationTrace
 public import Hydra.Controller.Recoverable
+public import Hydra.Controller.RemoteJobset
 public import Hydra.Controller.ReportMaterialization
 public import Hydra.Controller.ReservationGrantTrace
 public import Hydra.Controller.SQLiteGrantProposalJournal
+public import Hydra.Controller.SQLiteJobsetRunRegistry
 public import Hydra.Controller.SQLiteRealizationRegistration
 public import Hydra.Controller.StandingEvaluation
 public import Hydra.Denotation
@@ -43,6 +49,7 @@ public import Hydra.Protocol.CompletionSession
 public import Hydra.Protocol.Discovery
 public import Hydra.Protocol.DiscoveryProjection
 public import Hydra.Protocol.EvaluationPages
+public import Hydra.Protocol.JobsetGateway
 public import Hydra.Protocol.Placement
 public import Hydra.Protocol.Progress
 public import Hydra.Protocol.Reconciliation

@@ -22,12 +22,14 @@ public import Hydra.Denotation.Fencing
 public import Hydra.Denotation.FiniteSupport
 public import Hydra.Denotation.GrantProposal
 public import Hydra.Denotation.GrantRecovery
+public import Hydra.Denotation.JobsetRun
 public import Hydra.Denotation.MembershipHistory
 public import Hydra.Denotation.PlacementAuthority
 public import Hydra.Denotation.Publication
 public import Hydra.Denotation.Realization
 public import Hydra.Denotation.RealizationHandoff
 public import Hydra.Denotation.RealizationRegistration
+public import Hydra.Denotation.ReportReordering
 public import Hydra.Denotation.Reservation
 public import Hydra.Denotation.ReservedGrant
 public import Hydra.Denotation.StandingDemand
