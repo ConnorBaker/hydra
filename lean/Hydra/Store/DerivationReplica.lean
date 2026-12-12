@@ -146,6 +146,57 @@ public def observeAndStage (nix : System.FilePath) (source destination : Endpoin
   catch error =>
     throw (IO.userError s!"failed to stage the reported derivation: {error}")
 
+/-- Only the receiver supplies a contents receipt. The operator binds the
+advertising endpoint to the publisher for this selection. The source
+index alone cannot establish that a particular call occurred. -/
+public structure AdvertisedReceipt {storeDir : System.FilePath} {job : Iets.Job} {name : String}
+    (selected : DerivationEvidence.Request storeDir job name) (source target : Endpoint) where
+  private mk ::
+  /-- The advertised artifact at the selected derivation path. -/
+  root : Artifact
+  /-- The NAR metadata and references advertised for the derivation closure. -/
+  advertised : Table
+  /-- The receiver’s contents and trust verification for the staged closure. -/
+  destination : PublicationEvidence.Receipt
+  /-- The advertised root has the derivation path in the evaluator report. -/
+  reported : root.path = job.drvPath
+  /-- The advertised table resolves the root and every listed reference. -/
+  checked : checkClosure advertised #[root] = true
+  /-- Both observations contain exactly the same paths, NAR metadata and references. -/
+  agrees : sameMetadata advertised destination.table = true
+  /-- The receiving observation uses the configured target store selector. -/
+  received : destination.selector = target.client.store
+  /-- The receiver checked the advertised derivation as its sole root. -/
+  roots : destination.roots = #[root]
+
+/-- Omitting, adding or changing an entry in the receiving observation
+would contradict the receipt, including for paths already present. -/
+public theorem AdvertisedReceipt.metadata_eq {storeDir : System.FilePath} {job : Iets.Job}
+    {name : String} {selected : DerivationEvidence.Request storeDir job name} {source target : Endpoint}
+    (receipt : AdvertisedReceipt selected source target) (address : String) :
+    receipt.advertised[address]? = receipt.destination.table[address]? :=
+  sameMetadata_lookup receipt.agrees
+
+/-- Stage from a provisioned binary cache without reading every source NAR
+before Nix decides which paths to copy. Check the advertised closure and
+its Nix trust, then independently verify the entire receiving closure.
+A failed copy or check may leave paths in the receiving store. -/
+public def stageAdvertised (nix : System.FilePath) (source target : Endpoint)
+    {storeDir : System.FilePath} {job : Iets.Job} {name : String}
+    (selected : DerivationEvidence.Request storeDir job name) :
+    IO (AdvertisedReceipt selected source target) := do
+  unless source.scope.storeDir == storeDir && target.scope.storeDir == storeDir do
+    throw (IO.userError "cache and worker must share the reported store namespace")
+  let (root, table) ← advertiseAt nix source.client source.scope job.drvPath
+  if advertised : root.path = job.drvPath ∧ checkClosure table #[root] = true then
+    source.client.copyDerivationTo nix target.client job.drvPath
+    let result ← capture nix target.client target.scope #[root] (some table)
+    if verified : sameMetadata table result.table = true ∧
+        result.selector = target.client.store ∧ result.roots = #[root] then
+      return ⟨root, table, result, advertised.1, advertised.2, verified.1, verified.2.1, verified.2.2⟩
+    throw (IO.userError "worker observation differs from advertised closure")
+  throw (IO.userError "advertisement did not confirm the reported derivation")
+
 /-- One unsuccessful provisioned source observation or transfer. -/
 public structure Failure where
   source : String

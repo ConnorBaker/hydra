@@ -222,6 +222,10 @@ private def readCapture (nix : System.FilePath) (client : Nix.Client) (scope : S
     throw (IO.userError "expected absolute roots in the named Nix store directory")
   readPaths nix client scope paths
 
+private def verifyTrust (nix : System.FilePath) (client : Nix.Client) (advertised : Table) : IO Unit := do
+  let paths := String.intercalate "\n" (advertised.toList.map Prod.fst) ++ "\n"
+  discard <| invoke nix client #["store", "verify", "--no-contents", "--stdin"] (some paths)
+
 /-- Check the supplying store's advertised closure and trust against
 independent evidence. This does not read its NAR contents and cannot
 supply a receipt. The receiver must verify the actual contents locally. -/
@@ -230,8 +234,22 @@ public def checkAdvertisement (nix : System.FilePath) (client : Nix.Client) (sco
   let advertised ← readCapture nix client scope (roots.map Artifact.path)
   unless checkClosure advertised roots && sameMetadata expected advertised do
     throw (IO.userError "advertised Nix closure differs from the expected exact closure")
-  let paths := String.intercalate "\n" (advertised.toList.map Prod.fst) ++ "\n"
-  discard <| invoke nix client #["store", "verify", "--no-contents", "--stdin"] (some paths)
+  verifyTrust nix client advertised
+
+/-- Observe a protected origin's recursive advertisement under the client's
+Nix trust policy. This is a client metadata observation, with no assertion of
+source contents, availability or particular signer. -/
+public def advertiseAt (nix : System.FilePath) (client : Nix.Client) (scope : Scope)
+    (path : String) : IO (Artifact × Table) := do
+  let table ← readCapture nix client scope #[path]
+  let some root := resolve table path
+    | throw (IO.userError "no advertisement for the requested address")
+  unless checkClosure table #[root] do
+    throw (IO.userError "incomplete advertised closure")
+  verifyTrust nix client table
+  unless sameMetadata table (← readPaths nix client scope #[path]) do
+    throw (IO.userError "Nix closure metadata changed during advertisement")
+  return (root, table)
 
 private def verifyCaptured (nix : System.FilePath) (client : Nix.Client) (scope : Scope)
     (roots : Array Artifact) (before : Table) : IO Receipt := do

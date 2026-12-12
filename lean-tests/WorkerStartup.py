@@ -137,3 +137,19 @@ reject(direct, "expected IPv4 HOST:PORT")
 reject(dict(direct, namedAuthority=dict(remote, warmPool=False)), "expected IPv4 HOST:PORT")
 print("Named worker startup checked the warm pool instance and ordinary direct mode.")
 print("Named worker startup rejected mixed modes, invalid routes and misplaced trust settings.")
+
+# An invalid listen address stops after provisioning, before network access.
+cache = "http://cache.test"
+daemon = "daemon?real=/host/nix/store"
+scope = dict(key="builder", originStore=daemon, targetStore=daemon,
+             systems=["x86_64-linux"], derivationCache=cache)
+reject(dict(warm, launchScopes=[scope]), "expected IPv4 HOST:PORT", instance=uid)
+reject(dict(direct, launchScopes=[scope]), "expected IPv4 HOST:PORT")
+for change in (dict(targetStore="local"), dict(originStore=cache, targetStore=cache),
+               dict(originStore=daemon + "&foo=1", targetStore=daemon + "&foo=1")):
+    reject(dict(warm, launchScopes=[scope | change]), "requires one local or daemon store", instance=uid)
+reject(dict(direct, launchScopes=[dict(scope, derivationCache=cache + "?trusted=true")]),
+       "without store options")
+reject(dict(nix=sqlite, nixStore=sqlite, ledger={"pool": "other", "durableLaunches": True}, launchScopes=[scope]),
+       "requires managed Nix execution or namedAuthority")
+print("Direct cache settings require a provisioned named route and one receiving store.")

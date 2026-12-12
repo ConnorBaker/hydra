@@ -8,12 +8,14 @@ public import Hydra.Agent.ExecutionAuthority.Completion
 public import Hydra.Agent.ExecutionAuthority.CompletionHistory
 public import Hydra.Agent.ExecutionAuthority.Launch
 public import Hydra.Agent.ExecutionAuthority.Origin
+public import Hydra.Agent.ExecutionAuthority.Prelaunch
 public import Hydra.Agent.ExecutionAuthority.Report
 public import Hydra.Agent.ExecutionAuthority.Retirement
 public import Hydra.Agent.ExecutionBoundary
 public import Hydra.Agent.Grpc.Completion
 public import Hydra.Agent.LaunchDescriptor
 public import Hydra.Agent.LaunchScope
+public import Hydra.Agent.LaunchScope.Preparation
 public import Hydra.Agent.NamedAuthority.Nix
 public import Hydra.Agent.NativeResult
 public import Hydra.Agent.NixExecutionBoundary
@@ -23,6 +25,7 @@ public import Hydra.Agent.Recovery
 public import Hydra.Agent.RecoveryPostgres
 public import Hydra.Agent.RemoteExecution
 public import Hydra.Agent.SupervisedExecution
+public import Hydra.Agent.WorkerInstance
 public import Hydra.Completion.Discovery
 public import Hydra.Completion.Evidence
 public import Hydra.Completion.Execution
@@ -81,6 +84,7 @@ public import Hydra.Controller.Planning.Baseline.Json
 public import Hydra.Controller.Planning.Baseline.Producer
 public import Hydra.Controller.Planning.Baseline.Relay.Core
 public import Hydra.Controller.Planning.Baseline.Relay.File
+public import Hydra.Controller.Planning.Baseline.Relay.Pressure
 public import Hydra.Controller.Planning.Measured
 public import Hydra.Controller.Planning.LocalityFile
 public import Hydra.Controller.Planning.RecordingFile
@@ -130,6 +134,8 @@ public import Hydra.Controller.SQLiteJobsetRunRegistry
 public import Hydra.Controller.SQLiteRealizationRegistration
 public import Hydra.Controller.StandingEvaluation
 public import Hydra.Controller.WarmPool.Command
+public import Hydra.Controller.WarmPool.History
+public import Hydra.Controller.WarmPool.Kubernetes.Incarnation
 public import Hydra.Controller.WarmPool.Pressure
 public import Hydra.Controller.WarmPool.Pressure.Verified
 public import Hydra.Controller.WarmPool.PressureTrace
@@ -201,6 +207,7 @@ public import Hydra.Protocol.JobsetRegistration.Service
 public import Hydra.Protocol.JobsetRegistryRead
 public import Hydra.Protocol.JobsetRegistryRead.Registration
 public import Hydra.Protocol.NamedAuthority
+public import Hydra.Protocol.NamedAuthority.Staging
 public import Hydra.Protocol.PagedReportDelivery
 public import Hydra.Protocol.Placement
 public import Hydra.Protocol.Placement.Scope
@@ -242,6 +249,7 @@ public import Hydra.Scheduler.Visits
 public import Hydra.Store.Capabilities
 public import Hydra.Store.DerivationFootprint
 public import Hydra.Store.DerivationReplica
+public import Hydra.Store.DerivationReplica.Advertised
 public import Hydra.Store.DerivationReplica.SQLite
 public import Hydra.Store.NamedReceipt
 public import Hydra.Store.NamedReceipt.Handoff

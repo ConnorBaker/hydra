@@ -11,7 +11,7 @@ import Hydra.Completion.ResourceReservedSQLite
 import Hydra.Completion.SQLiteHistory
 import Hydra.Controller.NamedRetention
 import Hydra.Agent.ReservationScope
-import Hydra.Agent.LaunchScope
+import Hydra.Agent.LaunchScope.Preparation
 import Hydra.Agent.NixExecutionBoundary
 import Hydra.Agent.RecoveryPostgres.RouteConfig
 import Hydra.Completion.ReservedPostgres
@@ -22,6 +22,7 @@ import Grpc.Health
 import Std.Data.HashMap
 
 open Lean Hydra
+open Hydra.Agent.LaunchScope.Preparation
 open Hydra.Agent.ExecutionAuthority Hydra.Completion
 
 private structure LedgerConfig where
@@ -59,7 +60,7 @@ private structure ScopeConfig where
   storeDir : Option String := none
   systems : Array String
   /-- Operator-provisioned binary cache for staging the reported derivation
-  into a managed local store. Nix controls signature and trust policy. -/
+  into the worker store. Nix controls signature and trust policy. -/
   derivationCache : Option String := none
   deriving FromJson
 
@@ -319,10 +320,6 @@ private def selections (profiles : Array Profile) (nixStore : System.FilePath) :
         directory, job, profile.outputName⟩
   return result
 
-private structure ProvisionedScope where
-  launch : Agent.LaunchScope.Scope
-  cache : Option Store.Nix.Client
-
 private def binaryCache (nixStore : System.FilePath) (field selector : String) :
     IO Store.Nix.Client := do
   unless ["https://", "http://", "file://"].any (fun scheme =>
@@ -331,8 +328,37 @@ private def binaryCache (nixStore : System.FilePath) (field selector : String) :
     throw (IO.userError s!"expected a binary cache URL without store options in {field}")
   return ⟨nixStore, selector⟩
 
+private inductive WorkerSource where
+  | ledger (config : LedgerConfig)
+  | remote (config : RemoteConfig)
+
+private def storePathOption (selector option : String) : Bool :=
+  selector.startsWith option && !selector.toList.any fun c =>
+    c == '&' || c == '%' || c == '#' || c == '\x00' || c.isWhitespace
+
+private def localStore (selector : String) : Bool :=
+  selector == "local" || storePathOption selector "local?root=/"
+
+private def daemonStore (selector : String) : Bool :=
+  selector == "daemon" || storePathOption selector "daemon?real=/"
+
+-- A remote named worker verifies its own receiving store before asking for
+-- permission. A second transfer after claiming would defeat that check.
+private def launchCache (policy : ScopeConfig) (nixStore : System.FilePath)
+    (source : WorkerSource) (managed : Bool) : IO LaunchCache := do
+  let some url := policy.derivationCache | return .none
+  let cache ← binaryCache nixStore "derivationCache" url
+  if managed then return .managed cache
+  let .remote _ := source
+    | throw (IO.userError "derivationCache requires managed Nix execution or namedAuthority")
+  unless policy.originStore == policy.targetStore &&
+      (localStore policy.targetStore || daemonStore policy.targetStore) do
+    throw (IO.userError "direct derivationCache requires one local or daemon store")
+  return .direct cache
+
 private def launchScopes (configured : Array ScopeConfig) (nixStore : System.FilePath)
-    (profiles : Std.HashMap String NixSelection) : IO (Std.HashMap String ProvisionedScope) := do
+    (profiles : Std.HashMap String NixSelection) (source : WorkerSource) (managed : Bool) :
+    IO (Std.HashMap String ProvisionedScope) := do
   let mut scopes : Std.HashMap String ProvisionedScope := {}
   for policy in configured do
     unless Agent.Grpc.validProfile policy.key && !profiles.contains policy.key &&
@@ -342,16 +368,10 @@ private def launchScopes (configured : Array ScopeConfig) (nixStore : System.Fil
     unless supportedStore policy.originStore && supportedStore policy.targetStore && directory.isAbsolute &&
         !policy.systems.isEmpty && policy.systems.all (fun system => !system.trimAscii.isEmpty) do
       throw (IO.userError s!"invalid route or eligible systems for worker launch scope {repr policy.key}")
-    let cache ← policy.derivationCache.mapM (binaryCache nixStore "derivationCache")
+    let cache ← launchCache policy nixStore source managed
     scopes := scopes.insert policy.key ⟨⟨policy.key, ⟨nixStore, policy.originStore⟩,
       ⟨nixStore, policy.targetStore⟩, directory, policy.systems⟩, cache⟩
   return scopes
-
-private def scopeFor (scopes : Std.HashMap String ProvisionedScope) (descriptor : String) :
-    Option ProvisionedScope :=
-  if scopes.isEmpty then none else do
-    let .exact expected ← (Agent.LaunchDescriptor.decode descriptor).toOption | none
-    scopes[expected.profile]?
 
 private def reconcileManaged
     (worker : Worker UInt64 UInt64 String Store.Realization.Bundle Decision) : IO Unit := do
@@ -366,34 +386,6 @@ private def reconcileManaged
     catch error =>
       IO.eprintln s!"managed reconciliation: {error}"
     IO.sleep 1500
-
-/-- The operator vouches that the provisioned cache serves the selected
-profile's derivations. A fresh cache observation supplies the origin table
-for this transfer. Evaluator attribution is a separate premise. Concurrent
-checks may repeat the copy. The guarded claim remains the launch authority. -/
-private def prepareLaunch (scope : ProvisionedScope) (descriptor : String)
-    (nix : System.FilePath) (handle : Handle UInt64 UInt64 String) : IO Unit := do
-  let ⟨_, launch⟩ ← IO.ofExcept (Agent.LaunchScope.resolve scope.launch descriptor)
-  if let some cache := scope.cache then
-    let route := scope.launch
-    let occurrence := s!"{handle.key.request}-{handle.key.generation}-{handle.dispatch.assignment}"
-    let source : Store.DerivationReplica.Endpoint :=
-      ⟨cache, ⟨s!"{route.profile}/cache", occurrence, route.storeDir⟩⟩
-    let target : Store.DerivationReplica.Endpoint :=
-      ⟨route.origin, ⟨s!"{route.profile}/local", occurrence, route.storeDir⟩⟩
-    discard <| Store.DerivationReplica.observeAndStage nix source target launch.request
-  discard <| launch.prepare nix
-
-private def checkLaunches
-    (worker : Worker UInt64 UInt64 String Store.Realization.Bundle Decision) (nix : System.FilePath)
-    (scopes : Std.HashMap String ProvisionedScope) (work : String → Except String String) :
-    IO (Worker UInt64 UInt64 String Store.Realization.Bundle Decision) := do
-  if scopes.isEmpty then return worker
-  return worker.withLaunchCheck fun handle => do
-    let descriptor ← IO.ofExcept (work handle.dispatch.descriptor)
-    let some scope := scopeFor scopes descriptor | return true
-    prepareLaunch scope descriptor nix handle
-    return true
 
 private def configuredWorker
     (ledger : ReservedStore UInt64 UInt64 String Decision Read) (launches : Option Launches)
@@ -500,18 +492,9 @@ private def destination (directory file : System.FilePath) (source : String)
   IO.println (← IO.ofExcept (Store.NamedReceipt.encode result.retained)).compress
   return 0
 
-private inductive WorkerSource where
-  | ledger (config : LedgerConfig)
-  | remote (config : RemoteConfig)
-
 private inductive Action where
   | serve (bind : String)
   | retain (directory file : System.FilePath) (reference : Option String)
-
-private def footprintStore (selector : String) : Bool :=
-  selector == "local" ||
-    (selector.startsWith "local?root=/" && !selector.toList.any fun c =>
-      c == '&' || c == '%' || c == '#' || c == '\x00' || c.isWhitespace)
 
 /-- Only accept exact named work on a provisioned route. There is no RPC
 for an arbitrary path list or a store selector chosen by a caller. -/
@@ -523,8 +506,8 @@ private def withFootprint (server : _root_.Grpc.Server) (identity : String) (cla
   let mut destination := none
   for (_, route) in scopes do
     let s := route.launch
-    unless s.storeDir.toString == "/nix/store" && footprintStore s.origin.store &&
-        footprintStore s.target.store && destination.all (· == s.target.store) do
+    unless s.storeDir.toString == "/nix/store" && localStore s.origin.store &&
+        localStore s.target.store && destination.all (· == s.target.store) do
       throw (IO.userError "footprintScope requires local routes and one target store")
     destination := some s.target.store
   return Agent.Grpc.Footprint.register server claimant identity fun encoded => do
@@ -555,7 +538,7 @@ private def runWorker (file : String) (action : Action) : IO Unit := do
   let nixStore ← absoluteTool config.nixStore
     (if config.managedNix.isSome then "HYDRA_WORKER_LOCAL_NIX_STORE" else "HYDRA_WORKER_NIX_STORE")
   let profiles ← selections (config.profiles.getD #[]) nixStore
-  let scopes ← launchScopes (config.launchScopes.getD #[]) nixStore profiles
+  let scopes ← launchScopes (config.launchScopes.getD #[]) nixStore profiles source config.managedNix.isSome
   unless scopes.isEmpty || durable do
     throw (IO.userError "dynamic Nix launch scopes require a durable worker ledger")
   if config.managedNix.isSome then
@@ -569,9 +552,6 @@ private def runWorker (file : String) (action : Action) : IO Unit := do
       unless scope.origin.store == "local" && scope.target.store == "local" &&
           scope.storeDir == ("/nix/store" : System.FilePath) do
         throw (IO.userError "managed Nix launch scopes require a prepared local store")
-  else
-    for (_, scope) in scopes do
-      if scope.cache.isSome then throw (IO.userError "derivationCache requires managed Nix execution")
   let work : String → Except String String := fun descriptor =>
     if named then (·.1) <$> Agent.LaunchDescriptor.NamedCapacity.interpret descriptor else pure descriptor
   let selection := fun encoded => do

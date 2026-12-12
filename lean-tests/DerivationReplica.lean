@@ -127,6 +127,28 @@ private def checkCliRecovery (cli : CliFixture) (scheduled changed snapshot : St
     (outputs.getObjValAs? String "out").toOption == some output)
     "the restarted agent changed the selected derivation or output"
 
+-- A trusted advertisement permits reuse of independently verified local
+-- bytes even when the advertised NARs are no longer retrievable.
+private def advertised (nix root : System.FilePath) (replica cold warm dirty : Endpoint)
+    {dir : System.FilePath} {job : Iets.Job} {name : String}
+    (selected : DerivationEvidence.Request dir job name) : IO Unit := do
+  let directory := root / "binary-cache"
+  let cache := { replica with client := { replica.client with store := "file://" ++ directory.toString } }
+  replica.client.copyDerivationTo nix cache.client job.drvPath
+  let receipt ← DerivationReplica.stageAdvertised nix cache warm selected
+  require (receipt.root.path == job.drvPath && receipt.destination.selector == warm.client.store &&
+    PublicationEvidence.sameMetadata receipt.advertised receipt.destination.table)
+    "staged closure differs from advertisement"
+  IO.FS.rename (directory / "nar") (directory / "offline")
+  discard <| DerivationReplica.stageAdvertised nix cache warm selected
+  for target in #[cold, dirty] do
+    let rejected ← try
+      discard <| DerivationReplica.stageAdvertised nix cache target selected
+      pure false
+    catch _ => pure true
+    require rejected "unavailable inputs or corrupt local contents produced a receipt"
+  require (!(← valid cold job.drvPath)) "cold worker registered an unavailable derivation"
+
 def main (args : List String) : IO Unit := do
   let [nixArg, nixStore, system, builder, chmod, key, root, hydraRun, sqlite] := args
     | throw (IO.userError "expected NIX NIX-STORE SYSTEM BUILDER CHMOD SIGNING-KEY DIRECTORY HYDRA-RUN SQLITE")
@@ -218,6 +240,8 @@ def main (args : List String) : IO Unit := do
         pure false
       catch _ => pure true
     require rejected "fresh staging accepted a corrupt source or receiver"
+
+  advertised nix root replica (configured "cold") (configured "reuse") dirtyWorker selected
 
   let .ok (transfer, failures, bundle) ←
       Hydra.Agent.realizeFromReplicas nix selected witness #[primary, damaged, replica] worker
