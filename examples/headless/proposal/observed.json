@@ -1,0 +1,39 @@
+{
+  "query": {
+    "identity": {
+      "authority": "ci-builds",
+      "history": "ci-builds-7",
+      "scope": "acme/release",
+      "token": "run-481/job-3/dev"
+    },
+    "expectedKey": {
+      "request": "717",
+      "generation": "0"
+    }
+  },
+  "registered": {
+    "key": {
+      "request": "717",
+      "generation": "0"
+    },
+    "build": {
+      "source": "release-inputs",
+      "inputManifestSha256": "AqF2cz6UJ+y7qMOl2B9jlL80IjStLZJ3t0ZOp0fG1E0=",
+      "storeDir": "/nix/store",
+      "derivationPath": "/nix/store/0123456789abcdfghijklmnpqrsvwxyz-greeting.drv",
+      "outputName": "dev",
+      "policy": "linux-release",
+      "destination": "release-cache"
+    },
+    "decision": "SUCCEEDED",
+    "grant": {
+      "operation": "42",
+      "assignment": "31",
+      "chargeHeld": true,
+      "delivery": {
+        "receiptRef": "release-cache/receipt-920",
+        "availability": "MISSING"
+      }
+    }
+  }
+}

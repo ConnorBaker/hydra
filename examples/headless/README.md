@@ -56,6 +56,10 @@ It omits the output path because the worker can discover it during realization.
 Save the exact request before calling `Submit`. On a timeout, retry it or
 call `Observe` with the same identity and compare the returned specification.
 Once known, include the expected key. A registration receipt confirms enrollment.
-Check the decision and current availability at the destination separately.
+In the [example observation](proposal/observed.json), the build succeeded,
+the worker still holds capacity, and the cache has lost a previously delivered
+output. CI should recover delivery before announcing the release. A check on
+a receiver that already has the bytes cannot establish cache readability.
+
 See [the proposed contract](../../docs/manual/HydraDocs/Interfaces.lean) for
 the assumptions a service would have to satisfy.
