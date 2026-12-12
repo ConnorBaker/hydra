@@ -1,4 +1,4 @@
-import Hydra.Web.Jobsets.Gateway
+import Hydra.Web.Jobsets.ReadDetail
 import Hydra.Web.Jobsets.Recovery
 import Hydra.Web.Jobsets.Sharded
 import Hydra.Web.Jobsets.SQLiteMode
@@ -647,7 +647,8 @@ private def RemoteService.readBuild (service : RemoteService) (observed : Option
       return Build.scheduled selection .pending evidence.derivationPath evidence.outputs message
   service.readUnreserved observed intent key
 
-private def RemoteService.readRun (service : RemoteService) (receipt : DurableReceipt) : IO Run := do
+private def RemoteService.readRun (service : RemoteService) (receipt : DurableReceipt) :
+    IO (DurableService.Displayed receipt) := do
   let observed ← service.observations.atomically do
     return ((← get)[receipt.scope]?).filter (·.attempt == receipt.attempt)
   let (evaluation, marker) ← service.evaluation receipt
@@ -678,13 +679,11 @@ private def RemoteService.readRun (service : RemoteService) (receipt : DurableRe
       let diagnostic := if missing then some "Some selected outputs have no accepted admission" else none
       (status, diagnostic)
   let message := diagnostic.or (observed.bind (·.message))
-  return ⟨receipt.attempt.invocation.toNat, receipt.binding.source, status, evaluation, builds, message⟩
+  return ⟨⟨receipt.attempt.invocation.toNat, receipt.binding.source, status, evaluation, builds, message⟩,
+    rfl, rfl⟩
 
-private def RemoteService.read (service : RemoteService) (project name : String) : IO (Option Detail) := do
-  let some jobset := service.config.jobsets.find? (fun jobset => (jobset.project, jobset.name) == (project, name))
-    | return none
-  let latest ← service.durable.latest (project, name)
-  return some ⟨project, name, jobset.enabled, jobset.source, jobset.selections, ← latest.mapM service.readRun⟩
+private def RemoteService.read (service : RemoteService) : String → String → IO (Option Detail) :=
+  service.durable.readDetail service.config.jobsets service.readRun
 
 private def configureRemoteService (config : Config) (remote : RemoteConfig) : IO RemoteService := do
   unless config.realizationPlanner.isNone do
