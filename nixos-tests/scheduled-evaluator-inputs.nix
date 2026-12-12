@@ -18,11 +18,25 @@ let
         pkgs.lib.optionalString (
           gateDirectory != null
         ) ''assert import ${gateDirectory}/${revision}/${label}.nix == "release"; '';
+      prerequisite = pkgs.lib.optionalString coldInput ''
+        shared = derivation {
+          name = "scheduled-common-${revision}";
+          system = "${pkgs.stdenv.hostPlatform.system}";
+          builder = builtins.storePath "${pkgs.bash}" + "/bin/bash";
+          allowSubstitutes = false;
+          args = [ "-e" "-c" "echo built \"$name\" >&2; echo \"$name\" > \"$out\"" ];
+        };
+      '';
       command =
         if coldInput then
           ''
+            inherit shared;
             input = builtins.toFile "hydra-scheduled-input" (name + "\n");
-            args = [ "-e" "-c" ("IFS= read -r value < \"$input\"; test \"$value\" = \"$name\"; echo built \"$value\" >&2; " + script + "; echo \"$input\" >> \"$dev\"") ];
+            args = [ "-e" "-c" (
+              "IFS= read -r common < \"$shared\"; test \"$common\" = scheduled-common-${revision}; "
+              + "IFS= read -r value < \"$input\"; test \"$value\" = \"$name\"; echo built \"$value\" >&2; "
+              + script + "; echo \"$input\" >> \"$dev\"; echo \"$shared\" >> \"$dev\""
+            ) ];
           ''
         else
           ''args = [ "-e" "-c" script ];'';
@@ -34,7 +48,7 @@ let
     in
     pkgs.writeText "scheduled-evaluator-${revision}.nix" ''
       let
-        make = name: outputs: script: derivation {
+        ${prerequisite}make = name: outputs: script: derivation {
           inherit name outputs;
           system = "${pkgs.stdenv.hostPlatform.system}";
           builder = builtins.storePath "${pkgs.bash}" + "/bin/bash";

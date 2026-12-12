@@ -130,7 +130,7 @@ def inspect_report(machine, producer, authority, invocation, source, ordinal, ra
     for path in outputs.values():
         producer.fail(f"test -e {shlex.quote(published + '/' + narinfo(path))}")
     cold = {drv, dependency, *outputs.values()}
-    assert _worker_invalid(machine, builder, *cold) == cold
+    check_absent(machine, *cold)
     assert _worker_invalid(producer, builder, *outputs.values()) == set(outputs.values())
     return request, row, (ordinal, report, offer["descriptor"], refs, dependency)
 
@@ -148,7 +148,7 @@ def check_blocked(machine, producer, client, invocation, request, fact):
     producer.fail(cache_requests(client, drv))
 
 
-def build_next(machine, producer, client, provider, revision, waiting, count):
+def build_next(machine, producer, client, provider, revision, waiting, count, prerequisite):
     # With one shared slot both intents can be eligible after release. Accept
     # either order, removing only the exact request selected by the planner.
     machine.succeed(scheduler("reconcile"), timeout=timeout)
@@ -165,7 +165,16 @@ def build_next(machine, producer, client, provider, revision, waiting, count):
                  f"WHERE request_id='{request}' AND operation='29' AND assignment='0' "
                  "AND generation='0' AND claimant='19' AND slot_held=1")
     assert json.loads(grant) == {"work": descriptor, "demand": placement["demand"]}
-    assert _worker_invalid(machine, builder, *cold) == cold
+    check_absent(machine, *cold)
+    # Check the first actual grant, independent of report order. The
+    # second selected job must find the shared result already available.
+    common, shared = prerequisite
+    assert common in refs and shared not in refs
+    check_absent(producer, shared)
+    if count % 2:
+        check_absent(machine, common, shared)
+    else:
+        assert not _worker_invalid(machine, builder, common, shared)
     result = query(ledger, f"SELECT state FROM hydra_resource_reserved_requests WHERE request_id='{request}'")
     machine.wait_until_succeeds(scheduler("execute-realizations") + " && " + result + " | grep -Fx succeeded",
                                 timeout=timeout)
@@ -177,7 +186,8 @@ def build_next(machine, producer, client, provider, revision, waiting, count):
     assert _worker_invalid(producer, builder, *outputs.values()) == set(outputs.values())
     assert set(machine.succeed(refs_command).splitlines()) == refs
     machine.succeed(shlex.join([nix_store, "--store", "local", "--verify-path", *refs, *outputs.values()]))
-    for path in (drv, dependency):
+    check_common(machine, prerequisite)
+    for path in (drv, dependency, common):
         producer.succeed(cache_requests(client, path) + " | grep -F ' 200 '")
     early = tuple(report["attrPath"]) == names["one"]
     value = revision if early else "sibling-" + revision
@@ -189,7 +199,7 @@ def build_next(machine, producer, client, provider, revision, waiting, count):
     assert len(calls) == count and calls[-1].endswith(f" -- {drv}^dev"), calls
     assert machine.succeed(shlex.join(["cat", outputs["out"]])) == "out\n"
     contents = machine.succeed(shlex.join(["cat", output]))
-    assert contents == value + "\n" + dependency + "\n"
+    assert contents == f"{value}\n{dependency}\n{shared}\n"
     released = query(ledger, f"SELECT slot_held FROM hydra_resource_reserved_grants WHERE request_id='{request}'")
     machine.wait_until_succeeds(released + " | grep -Fx 0", timeout=timeout)
     print(f"{provider} {revision} report {ordinal} built {drv} dev {output} containing {contents!r}", flush=True)
@@ -292,11 +302,17 @@ def run_revision(machine, producer, provider, client, revision, invocation, sett
     assert launches(producer) == expected_calls
     machine.succeed(scheduler("execute-evaluations"), timeout=timeout)
     request, first_intent, inspected = inspect_report(machine, producer, authority, invocation, source, 0, prefix[0])
+    prerequisite = shared_input(producer, early[names[first]][0], revision)
+    common, shared = prerequisite
+    check_absent(producer, shared)
+    producer.fail(f"test -e {shlex.quote(published + '/' + narinfo(shared))}")
     waiting = {request: inspected}
     if shared_slot:
         check_blocked(machine, producer, client, invocation, request, early[names[first]])
+        check_absent(machine, common, shared)
+        producer.fail(cache_requests(client, common))
     else:
-        build_next(machine, producer, client, provider, revision, waiting, 2 * invocation - 1)
+        build_next(machine, producer, client, provider, revision, waiting, 2 * invocation - 1, prerequisite)
     pending = json.loads(machine.succeed(detail))["latest"]
     assert pending["status"] == pending["evaluation"]["status"] == "pending", pending
     check_builds(pending, invocation, early, "pending" if shared_slot else "succeeded")
@@ -322,9 +338,11 @@ def run_revision(machine, producer, provider, client, revision, invocation, sett
                     f"WHERE request_id='{invocation}' AND operation='17'") == "0"
     sibling, _, inspected = inspect_report(machine, producer, authority, invocation, source, 1, reports[1])
     assert request != sibling
+    assert shared_input(producer, facts[names[second]][0], revision) == prerequisite
+    producer.fail(f"test -e {shlex.quote(published + '/' + narinfo(shared))}")
     waiting[sibling] = inspected
     while waiting:
-        build_next(machine, producer, client, provider, revision, waiting, 2 * invocation - len(waiting) + 1)
+        build_next(machine, producer, client, provider, revision, waiting, 2 * invocation - len(waiting) + 1, prerequisite)
     # The gateway accounts for retained reports asynchronously on read.
     deadline = time.monotonic() + timeout.total_seconds()
     final = json.loads(machine.succeed(detail))["latest"]
@@ -350,7 +368,7 @@ def run_revision(machine, producer, provider, client, revision, invocation, sett
     assert replay_snapshot(machine, producer) == stored
     assert reports_at(producer, attempt, source, sealed=True) == reports
     assert read(producer, journal, "SELECT count(*) FROM hydra_eval_attempts") == str(invocation)
-    check_direct_outputs(machine, producer, facts)
+    check_direct_outputs(machine, producer, facts, prerequisite)
     return facts, (post, url, detail, final, stored)
 
 
