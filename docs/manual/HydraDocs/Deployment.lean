@@ -1250,7 +1250,7 @@ jq --arg store 'daemon?real=/host/nix/store' '
 mv eligible.json routed.json
 ```
 
-This policy checks the declared output and system before granting. It cannot establish that an agent can import the closure. The {ref "warm-transfer-checks"}[cache transfer scenario] exercises that distinction.
+This policy checks the declared output and system before granting. An agent can still fail to import the closure.
 
 If you enabled both store identifiers, add them to those eligibility routes by claimant and request the comparison before starting the queue.
 
@@ -1264,7 +1264,7 @@ jq --arg a "$store_a" --arg b "$store_b" '
 
 Set `reportAuthority` to a stable label for the ledger to see planning events. Suppose both placements are eligible but B is at zero replicas. If B’s required probe has no reply, the scheduler keeps the first plan. The probe cannot wake B. A grant can still activate B under the normal rules.
 
-For two baseline workers set `"baseline":true` for both claimants in `pool.json` and wait for the scaler to report `running` or `activated` for both. If A lacks a shared input that B already has, B can win even when A comes first. Look for `phaseAdvice` equal to `changed` and B in `selections` for that request. Check the actual grant separately. The score sums missing uncompressed NAR sizes over proposals. Verification and imports can still fail or repeat.
+For two baseline workers set `"baseline":true` for both claimants in `pool.json` and wait for the scaler to report `running` or `activated` for both. If A lacks a shared input that B already has, B can win even when A comes first. Look for `phaseAdvice` equal to `changed` and B in `selections` for that request. Check the actual grant separately. Compare missing uncompressed NAR sizes with {ref "warm-transfer-checks"}[cache response bodies] separately. Verification and imports can fail or repeat.
 
 Reserve the three Service selector labels `hydra.io/worker`, `hydra.io/claimant` and `hydra.io/autoscale`. Protect the selectors and the labels on Deployments, Pod templates and Pods. Protect [controller references](https://kubernetes.io/docs/concepts/overview/working-with-objects/owners-dependents/) and the worker environment. Trust the API and admission chain to preserve these bindings and return current, complete lists. A public Pod UID cannot authenticate a caller. Reserve `hydra.io/scale-revision` and `hydra.io/activation` for the scaler. Keep Helm and other controllers from changing the template or replica counts during enrollment.
 

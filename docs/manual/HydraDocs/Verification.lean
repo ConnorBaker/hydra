@@ -633,7 +633,7 @@ nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-warm-pool.x86_64-linux
 
 Helm installs `hydra-workers` with one baseline worker and a second at zero replicas. The server hosts the scheduler, scaler and direct authority listeners sharing one named SQLite ledger. The other two guests supply independent Nix daemons with the same derivations and no initial outputs. The driver seeds realization intents that prefer the first worker and lets the scheduler grant them. Substitution is disabled. The test trusts successful foreground returns for the synchronous fixture builds.
 
-The four warm-worker scenarios on K3s check the installed ConfigMaps and the Pod’s `HYDRA_WORKER_INSTANCE` reference to `metadata.uid`. Before treating a Ready worker as admitted they require the selected Pod’s UID bytes at the same claimant and scope in SQLite. A cold standby requires zero replicas, no selected Pod and an explicit SQL null on the gate row. An absent row cannot satisfy this check.
+The five warm-worker scenarios on K3s check the installed ConfigMaps and the Pod’s `HYDRA_WORKER_INSTANCE` reference to `metadata.uid`. Before treating a Ready worker as admitted they require the selected Pod’s UID bytes at the same claimant and scope in SQLite. A cold standby requires zero replicas, no selected Pod and an explicit SQL null on the gate row. An absent row cannot satisfy this check.
 
 Before admitting work, require the scaler’s request to keep one baseline replica to change its scale revision while preserving its Pod template, Pod UID and container ID. Hold the baseline build open. Require the second worker to wake for a grant, reuse one Pod and container for two outputs and return to zero. The configured grace is 20 seconds. The driver times from just before releasing the second of these builds until observing zero replicas, no worker Pod and a closed gate.
 
@@ -699,30 +699,70 @@ Once B returns to zero, replay both form tokens and repeat the scheduler sweeps.
 
 The test trusts successful direct returns for these synchronous builds. It uses configured alternatives and committed demand. It exercises neither cross-host derivation transfer nor pressure-based activation. The matching paths do not establish publication.
 
-## Fetching a derivation for a cold worker
+## Comparing worker placement and cache traffic
 %%%
 tag := "warm-transfer-checks"
 %%%
 
-Run this variant with the same host and guest resources as the {ref "warm-jobset-checks"}[two-evaluator check].
+Does a smaller missing closure cost less to serve? Run the same three browser jobs twice. Each arm uses a fresh cluster with the {ref "warm-jobset-checks"}[same three-guest requirements]. Only the third realization in `kubernetes-warm-transfer` requests {ref "worker-locality-deployment"}[worker locality]. The `-reference` variant uses the ordinary inline planner throughout.
 
-Before image import, check `NIX_SSL_CERT_FILE` and compare the bundled CA file bytes with the pinned certificate bundle. The test uses HTTP and exercises no TLS handshake.
+Run the following in Bash from the checkout. Keep separate logs for the two builds.
 
 ```
-nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-warm-transfer.x86_64-linux
+mkdir -p .lake/tmp _out
+export TMPDIR="$PWD/.lake/tmp"
+warm_pair() {
+  sample=$(mktemp -d "$PWD/_out/warm.XXXXXXXX") || return 1
+  echo "$sample"
+  for arm in reference locality; do
+    name=kubernetes-warm-transfer
+    if [ "$arm" = reference ]; then name=$name-reference; fi
+    nix build -L --max-jobs 1 --builders '' "$@" --out-link "$sample/$arm" \
+      ".#hydraJobs.nixosTests.$name.x86_64-linux" >"$sample/$arm.log" 2>&1 || return 1
+  done
+  python3 nixos-tests/compare-warm-transfer.py \
+    "$sample/reference/transfer.json" "$sample/locality/transfer.json"
+}
+warm_pair
 ```
 
-In `kubernetes-warm-transfer` one managed Iets evaluator and its signed file cache run on the K3s server. The two agents supply independent daemon stores with Bash already registered. Each browser submission uses that evaluator and offers realization to A then B. The scheduler checks the system from the local cache view. The chosen worker reads the corresponding HTTP view while preparing a current assignment, before claiming the launch. The fixture provisions both views. Neither the grant nor a metadata read establishes availability of all inputs.
+Each `transfer.json` records the controls and decision. The comparison checks matching work, ordered offers, free capacity, store registration gaps and realized output digest. `missingNarSize` sums advertised uncompressed NAR sizes for paths missing on the chosen worker. A cached output supports these checks. Without logs the script omits HTTP results. Missing measurements cannot count as zero.
 
-1. The first run must seal and occupy A. Restart the evaluator API on the same journal to change its one active publication profile. The next form submission supplies a different derivation and text input while a sibling blocks the second seal. Check the advertised cache entries against the report and references, including the shared Bash path. As an independent signer check, remove the content-address assertions from private metadata copies of each derivation and its text input. Nix must reject both with no trusted key and verify them with the fixture key alone. Stock Nix may otherwise accept a content-addressed path on that evidence alone.
-2. A remains charged. With B still at zero replicas, check its grant. Start the continuous scaler with a 95-second idle grace and require B to activate. Before dispatch, check that B still lacks the selected paths. Withhold only the second text archive from the HTTP view. The worker must read the derivation metadata successfully and observe an HTTP 404 on that archive. Its grant must stay charged without a launch. Partial staging is possible. Restore the original view, retry the same grant and check the received paths and text. Both builds must settle before the blocked evaluation is released.
-3. Leave the scaler running. With both runs settled and B still available, switch the evaluator API to a third profile. Require a new derivation and output that reuse the second job’s exact text input. Compare the published closure with daemon registrations. A lacks the new derivation and the text. B lacks only the derivation. Compute both sums independently from the advertised `NarSize` fields.
-4. Enable {ref "worker-locality-deployment"}[worker locality] for this realization. Check both Pod UIDs, their launch gates and the original containers. The first and third realization requests have the same two ordered alternatives and free resources. The first inline proposal selected A. Require the third proposal to select B with `phaseAdvice` set to `changed`. With just two choices it must have switched from A. Check the actual grant and charge. Both workers must read metadata for the new derivation, with unchanged registrations and no new archive GET before dispatch. Turn off comparison and require the same grant.
-5. Require B to build the third output. Check successful archive GETs by Pod or agent address. For the first two jobs each worker must fetch only its own derivation and text. For the third only B may fetch an archive and it must fetch the new derivation. Neither worker fetches Bash. Require live results before contraction. Replay all three form tokens after B contracts and check unchanged receipts and no more GETs. Only A still supplies a live output path. Both runs on B retain success and the evaluator’s reported path.
+For fresh samples after both outputs exist, run `warm_pair --rebuild` in the same shell. After either successful pair, compare body sizes only if each log contains exactly one complete `HYDRA_WARM_COMPARISON` record.
 
-`HYDRA_WARM_TRANSFER` records the first two jobs. `HYDRA_WARM_LOCALITY` compares the first and third selections and records the third job’s expected missing sizes and archive requests. Both include URLs and status codes, counting repeated archive GETs separately. These checks assume stable stores, truthful metadata, trusted routes, a complete journal and isolated addresses. The {ref "worker-locality-checks"}[two-store test] also checks equal counts of differently sized paths. They establish neither transfer volume nor elapsed transfer time. The test enables comparison only while both workers can answer. It does not exercise fallback with B at zero replicas.
+```
+python3 nixos-tests/compare-warm-transfer.py \
+  "$sample/reference/transfer.json" "$sample/locality/transfer.json" \
+  --logs "$sample/reference.log" "$sample/locality.log"
+```
 
-Each guest signs the preinstalled Bash closure locally and discards its private key. The publisher uses a separate signing key outside the served tree. This {bpref "named-staged-start"}[staging scenario] trusts foreground completion for synchronous builds. The served cache keeps the content-address assertions. An HTTP response alone cannot identify the RPC that triggered it.
+The script checks the SHA-256 of each arm’s `transfer.json` against its log record. Retain the original logs from successful runs. The digest links the controls to the record but cannot authenticate a log or distinguish reruns with identical controls.
+
+For archive URLs and statuses, `HYDRA_WARM_TRANSFER` covers jobs one and two in each arm. Only the locality run emits `HYDRA_WARM_LOCALITY` for job three.
+
+### Reading the comparison
+
+`thirdLocalityMinusReference` reports signed differences for job three. A negative `archiveBytes` means the cache wrote fewer successful archive body bytes in the locality run. Check `metadataBytes`, `failedBytes` and `totalBytes` too. Extra probes or retries can outweigh an avoided archive. The test requires no particular sign for these differences.
+
+Each arm’s `http` section gives response counts and bytes by worker in A, B order.
+
+* `initial` covers the first two jobs, including the deliberate 404 and retry.
+* `planning` covers the third grant and a second reconciliation without advice, before dispatch.
+* `execution` covers dispatch through the third result. `third` sums planning and execution across both workers.
+
+A server can log 200 before a write fails. The fixture pairs each request with a flushed response of the expected length. It counts 200 responses for archives and metadata separately, 404 error bodies as failures and every retry separately. HEAD responses count with zero body bytes. An unfinished write invalidates the measurement. These checks require a complete server log, dedicated Pod or agent addresses and no competing clients. They omit headers, transport overhead, other services and verification costs. They cannot establish client receipt, speed or general network savings.
+
+### Matching the work
+
+One managed Iets evaluator on the K3s server publishes to a signed file cache. The scheduler checks eligibility from that directory and workers use its HTTP view. Both agent daemons start with Bash. Check the worker image’s `NIX_SSL_CERT_FILE` against the pinned certificate bundle before import. The test uses HTTP without a TLS handshake.
+
+1. Each form offers realization to A then B. The first job seals and occupies A. Switch the evaluator’s publication profile on the same journal. A sibling blocks the second seal. B must wake for the second grant. Hide its new text archive. Require successful derivation metadata, a 404 on the text and a charge without a launch. Restore the archive and retry the same grant. Partial imports are possible. Both builds must settle before releasing the sibling.
+2. Leave the scaler running. Switch profiles again. The third job produces a fresh derivation and output using the second job’s exact text input. Check the original Pod and container identities, launch gates and free capacity. Against the published closure A lacks the derivation and text. B lacks only the derivation. Sum advertised `NarSize` over each gap.
+3. The reference must choose A with no worker cache requests during planning. With locality, both workers must read derivation metadata and the proposal must select B with `phaseAdvice` set to `changed`. Neither arm permits archive requests or changed registrations before dispatch. Check the actual grant and charge, then require another sweep without advice to preserve the grant.
+4. Only the winner may contact the cache during execution. A must fetch both missing archives in the reference run. B must fetch just the derivation in the locality run. Neither needs a Bash archive. Verify the received paths and the same output bytes. The other worker must still lack the third derivation and output.
+5. Observe live results. Compare the interval from just before B’s last release to observing contraction with the 95-second grace. Replay all three forms after B contracts. Require unchanged receipts and no new cache requests. A’s jobs still expose live output paths. B’s jobs retain success and only the evaluator-reported paths.
+
+Each guest signs the preinstalled Bash closure locally and discards its private key. Check the publisher’s separate signature on each derivation and text input by removing content-address assertions from private metadata copies. Nix must reject these copies without a trusted key and accept them with the publisher’s key alone. The served entries retain their content addresses, which can suffice without a signature. The {bpref "named-staged-start"}[staging check] assumes stable stores, truthful metadata and trusted routes. The fixture trusts synchronous build completion. It compares only while both workers can answer. The {ref "worker-locality-checks"}[two-store check] also distinguishes equal path counts with different sizes.
 
 ## Timing a fresh Pod per request
 
@@ -1177,6 +1217,7 @@ nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-warm-pool.x86_64-linux
 nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-warm-pressure.x86_64-linux
 nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-warm-jobset.x86_64-linux
 nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-warm-transfer.x86_64-linux
+nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-warm-transfer-reference.x86_64-linux
 nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-postgres-component.x86_64-linux
 nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-hydra.x86_64-linux
 nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-hydra-evaluator-loss.x86_64-linux
