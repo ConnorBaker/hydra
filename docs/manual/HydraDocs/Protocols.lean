@@ -868,7 +868,7 @@ A reconciliation returning `scaledDown` supplies a transcript for one claimant. 
 Omit the closure check and the projected roles can exchange a refusal followed by a write and acknowledgment. With that same demand read, clock sample, provider read and refused close, no output state gives this reconciliation a `scaledDown` result.
 :::
 
-The acknowledgment can concern a worker already at zero desired replicas. It cannot establish that a process stopped. Closing the gate still permits grants. A new charge can require this worker again.
+The acknowledgment can concern a worker already at zero desired replicas. Conversely, a lost reply can leave the next turn observing zero without a `scaledDown` report. Neither observation establishes that a process stopped. Closing the gate still permits grants. A new charge can require this worker again.
 
 {choreography_sequence HydraDocs.ChoreographyDiagramData.activateWorker "A fourth grant needs worker 7. The scaler requests one replica, observes a changed version with instance B ready and reopens launches for B."}
 

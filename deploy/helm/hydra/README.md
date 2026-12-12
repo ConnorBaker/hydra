@@ -59,7 +59,9 @@ nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-warm-pool.x86_64-linux
 nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-warm-jobset.x86_64-linux
 ```
 
-For your own cluster, build the x86-64 Linux worker image once. The [deployment walkthrough](../../../docs/manual/HydraDocs/Deployment.lean) under **Autoscaling direct realization workers** covers offline K3s import, registry push, queue configuration and the two authority listeners.
+### Prepare the pool
+
+Follow **Autoscaling direct realization workers** in the [deployment walkthrough](../../../docs/manual/HydraDocs/Deployment.lean) for the complete setup. Build the x86-64 Linux image from the checkout.
 
 ```sh
 mkdir -p .lake/tmp
@@ -68,22 +70,38 @@ archive=$(nix build --no-link --print-out-paths .#hydra-realization-worker-image
 tar -xOzf "$archive" manifest.json | jq -er '.[0].RepoTags[0]'
 ```
 
-Preload the exact image on each selected node for the default `imagePullPolicy: Never`. For a registry, set each worker's `image` to a published tag and `imagePullPolicy` to `IfNotPresent` or `Always`. Configure pull access separately. Replace the example nodes, authority addresses and pins. Each claimant needs a distinct protected listener on the ledger host. Enable `trustDirectSuccess` only when a successful return accounts for all delegated work. Otherwise successful direct builds can stay charged and prevent scale-down.
+Preload the exact image on each selected node for the default `imagePullPolicy: Never`. For a registry, set each worker's `image` to a published tag and `imagePullPolicy` to `IfNotPresent` or `Always`. Configure pull access separately. Initialize the queue ledger. Replace the example nodes, authority addresses and pins. Each claimant needs a distinct protected listener on the ledger host.
 
-Run one scaler. To let B poll while A waits on a Deployment read, set `"parallelism": 2` in the scaler’s `pool.json`. It defaults to one and only affects continuous polling. Even a failed `--once` can supersede the running scaler for those claimants. Use logs for status. Use SQLite directly and preserve the ledger and its enrollment counter. Stop the old scaler before replacement. Drain or fence all SQLite children before upgrading from a version without enrollment checks.
+**Check both trust settings before installation.** The chart requires an explicit boolean for `workers[].config.namedAuthority.trustDirectSuccess`. The test profile `examples/workers.yaml` sets it to `true` for both workers. The walkthrough overrides both to `false`. Direct evaluators have a separate `evaluators[].trustDirectSuccess` in the scheduler’s `routed.json`. The `kubernetes-warm-jobset` test enables it. The walkthrough leaves it at the default `false`.
 
-Give the scaler `get` and `patch` on its Deployments and `list` on Pods and `replicasets.apps` in its namespace. Protect Service selectors and worker labels. Leave `hydra.io/scale-revision` and `hydra.io/activation` to the scaler. A transition from zero requires an observed drain and changes the Pod template. A replacement Pod in the same rollout can carry the same marker. Fence earlier connections and outstanding deletions before allowing new launches.
+Enable either only if success on that route establishes that all work charged to the attempt has stopped, including descendants and delegated builds. With both settings false, successful attempts can remain charged. A full pool can block new grants, and a charged worker cannot scale down.
+
+Set `workers[].config.namedAuthority.warmPool: true` for every worker and `warmPool: true` separately for its authority. The Downward API supplies `HYDRA_WORKER_INSTANCE` from `metadata.uid`. Protect this value and authenticate transport. A new binding rejects claims presenting the previous Pod UID. It cannot cancel an earlier permission or distinguish container restarts. Upgrade the ledger offline with all older writers fenced. Use matching worker, authority and scaler versions. Mixed rollouts are unsupported.
 
 Chart 0.5.0 keeps the image runtime at `/nix/store`. Each trusted Pod can invoke the host daemon and reads the host store at `/host/nix/store`. Set the admission rule's `originStore` and each placement's `targetStore` to `daemon?real=/host/nix/store`, matching the worker scope. Keep `storeDir` at `/nix/store`. Provision each eligible host with the derivation closure or configure on-demand staging. In the [jobset form test](../../../docs/manual/HydraDocs/Verification.lean), a host evaluator on each agent instantiates the same derivation. The second worker starts from zero replicas on a grant. The chart deploys only the workers for this test. Drain and fence workers using older `daemon` bindings before migrating.
 
 For on-demand staging, set `workers[].config.launchScopes[].derivationCache` to a stock HTTP(S) binary cache. Use a simple URL without credentials, query or fragment. Set `workers[].trustedPublicKeys` to the Nix public keys needed for the cache and existing dependencies. These keys apply to all scopes of that Pod client. Configure each node daemon’s trust separately. Protect the cache, keep signature checks enabled and never include a signing secret in values. Nix can accept content-addressed paths without a signature.
 
-The worker verifies the advertisement and the local contents before asking for launch permission. A retry or a subsequent refusal can leave inputs on disk. See the [operator example](../../../docs/manual/HydraDocs/Deployment.lean) for Helm overrides and the matching scheduler metadata source.
+The worker verifies the advertisement and the local contents before asking for launch permission. A retry or a subsequent refusal can leave inputs on disk.
 
 For optional placement by missing inputs, configure a cache on every launch scope and set `workers[].config.footprintScope` to identify that node’s daemon store. Use the same identifier on its queue eligibility route and enable `workerLocality`. Rotate the identifier on store replacement or restore. A replacement Pod on the same store can keep it. If any required worker is offline and cannot answer, the scheduler keeps its original plan. Omit the identifier to disable the worker probe.
 
-Set `config.namedAuthority.warmPool: true` for every worker and `warmPool: true` separately for its authority. The Downward API supplies `HYDRA_WORKER_INSTANCE` from `metadata.uid`. Protect this value and authenticate transport. A new binding rejects claims presenting the previous Pod UID. It cannot cancel an earlier permission or distinguish container restarts. Upgrade the ledger offline with all older writers fenced. Use matching worker, authority and scaler versions. Mixed rollouts are unsupported.
+Give the scaler `get` and `patch` on its Deployments and `list` on Pods and `replicasets.apps` in its namespace. Protect Service selectors and worker labels. Leave `hydra.io/scale-revision` and `hydra.io/activation` to the scaler. A transition from zero requires an observed drain and changes the Pod template. A replacement Pod in the same rollout can carry the same marker. Fence earlier connections and outstanding deletions before allowing new launches.
 
-Helm’s `warm` sets the initial replica count to one or zero. A separate Lean scheduler command maintains the baseline and activates workers on held grants. It runs on the ledger host. The optional `pressure` setting in the scheduler’s `pool.json` can prepare a standby before its first grant. It needs a charge on a configured source and a fresh CPU reading from the dedicated allocation. The Pod’s counters do not capture builds delegated to the host daemon. Enroll the workers before admitting work and keep the scaler as the only replica writer. Drain the pool and stop the scaler before changing or removing the release. See [Autoscaling direct realization workers](../../../docs/manual/HydraDocs/Deployment.lean) for authority setup, Deployment UIDs and the `warm-pool` command.
+### Start the scaler
 
-For automatic pressure readings, supervise `hydra-phase-collect --serve-baseline` on the dedicated daemon host and `hydra-phase-collect --relay-baseline` on the ledger host. The chart does not deploy them. Follow [Delivering readings automatically](../../../docs/manual/HydraDocs/Deployment.lean) to protect the gRPC route, pin the meter and give the relay exclusive ownership of the sample file.
+Keep admission paused. Start the authority listeners and install the worker release. Use the installed Deployment UIDs, ledger pins and worker roster to prepare `pool.json` as in the walkthrough. Helm’s `warm` sets only the initial replica count. The scaler maintains the baseline and wakes workers for held grants.
+
+Run one continuous scaler on the ledger host from the checkout. To let B poll while A waits on a Deployment read, set `"parallelism": 2` in `pool.json` before starting. It defaults to one.
+
+```sh
+nix run .#hydra-scheduler -- warm-pool ./pool.json
+```
+
+With the original baseline settings, wait for `activated` or `running` for claimant `"19"` and `cold` for `"20"` before admitting work. Use the logs for status. Even a failed `--once` can supersede the running scaler for those claimants.
+
+The optional `pressure` setting in the scheduler’s `pool.json` can prepare a standby before its first grant. It needs a charge on a configured source and a fresh CPU reading from the dedicated allocation. The Pod’s counters do not capture builds delegated to the host daemon.
+
+For automatic pressure readings, supervise `hydra-phase-collect --serve-baseline` on the dedicated daemon host and `hydra-phase-collect --relay-baseline` on the ledger host. The chart does not deploy them. Follow **Delivering readings automatically** in the walkthrough to protect the gRPC route, pin the meter and give the relay exclusive ownership of the sample file.
+
+Give the scaler exclusive control of replica counts. Use SQLite directly and preserve the ledger and its enrollment counter. Stop the old scaler before replacement. Drain or fence all SQLite children before upgrading from a version without enrollment checks. Drain the pool and stop the scaler before changing or removing the release.
