@@ -39,6 +39,7 @@ let
     }
   '';
   gateDirectory = "${state}/gate";
+  support = import ./scheduled-evaluator-inputs-support.nix { inherit pkgs state; };
   snapshots = import ./scheduled-evaluator-inputs.nix {
     inherit pkgs gateDirectory;
     coldInput = true;
@@ -48,6 +49,7 @@ let
     pkgs.writeShellScript "scheduled-managed-${name}" ''
       set -eu
       printf '%s %s\n' ${name} "$*" >> ${state}/producers
+      ${support.beforeExec}
       exec ${executable} "$@"
     '';
   logBuilder = pkgs.writeShellScript "scheduled-stock-nix" ''
@@ -135,6 +137,8 @@ in
   // lib.optionalAttrs paired {
     alternatecontroller = controller;
     alternateproducer = producer;
+    inputcache = support.inputCache snapshots;
+    inputreplica = support.inputCache { };
   };
   testScript =
     { nodes, ... }:
@@ -190,8 +194,11 @@ in
       ++ (
         if paired then
           [
+            (builtins.readFile ./scheduled-evaluator-stage.py)
+            (builtins.readFile ./scheduled-paired-input.py)
             ''
-              snapshots = ${builtins.toJSON (builtins.mapAttrs (_: toString) snapshots)}
+              staging = PairedInput(inputcache, inputreplica)
+              snapshots = staging.snapshots
             ''
             (builtins.readFile ./scheduled-paired-gate.py)
             (builtins.readFile ./scheduled-paired-replay.py)

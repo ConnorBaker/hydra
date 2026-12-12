@@ -9,9 +9,9 @@ def read(machine, database, sql):
     return machine.succeed(query(database, sql), timeout=timeout).strip()
 
 
-def descriptor(provider):
+def descriptor(provider, revision):
     nej = {} if provider == "iets" else {"nixEvalJobs": tools["alternate"]}
-    return {"managedExecution": "systemd-cgroup-v2"} | nej
+    return {"managedExecution": "systemd-cgroup-v2"} | nej | staging.artifact(revision)
 
 
 def inventory(host, path):
@@ -24,13 +24,17 @@ def prepare(machine, producer, provider, address):
     producer.start()
     setup_cache(machine, producer, delayed=False)
     machine.succeed(f"install -d -m 0700 {boundary} && touch {state}/builds")
-    producer.succeed(f"touch {state}/producers")
+    producer.succeed(f"touch {state}/producers && mkfifo {state}/start")
+    for rev in revisions:
+        staging.cold(machine, rev)
+        staging.cold(producer, rev)
     inventory(producer, f"{state}/baseline")
     inputs = {rev: {"source": snapshots[rev], "evaluationArgs": args} for rev in revisions}
     config = {
         "journal": journal, "iets": tools["iets"], "sqlite": sqlite,
         "managedIets": {"directory": f"{state}/managed", "systemdRun": builder["systemdRun"]},
-        "profiles": [inputs[rev] | {"key": rev, "bindingDescriptor": descriptor(provider)} for rev in revisions],
+        "profiles": [inputs[rev] | {"key": rev, "bindingDescriptor": descriptor(provider, rev)} for rev in revisions],
+        **staging.config,
     }
     configure(producer, evaluator_config, config)
     authority = producer.succeed(shlex.join([tools["evaluator"], "--provision-journal", evaluator_config])).strip()
@@ -144,6 +148,15 @@ def inspect_report(machine, producer, authority, invocation, source, ordinal, ra
     return request, row, (ordinal, report, offer["descriptor"], refs, dependency)
 
 
+def check_input_separation(machine, producer, revision):
+    # The worker imports signed derivations, never the evaluator's source.
+    staging.cold(machine, revision)
+    assert producer.execute(staging.cache_probe)[0] == 7
+    for path in staging.inputs[revision][:2]:
+        info = shlex.quote(f"{published}/{narinfo(path)}")
+        producer.succeed(f"test ! -e {info} && test ! -L {info}")
+
+
 def check_blocked(machine, producer, client, invocation, request, fact):
     drv, outputs = fact
     machine.succeed(scheduler("reconcile"), timeout=timeout)
@@ -248,7 +261,7 @@ def run_revision(machine, producer, provider, client, revision, invocation, sett
         old = machine.succeed(instance).strip()
         machine.succeed("systemctl stop scheduled-web", timeout=timeout)
     inputs = {"source": snapshots[revision], "evaluationArgs": args}
-    override = descriptor(provider) | {"managedExecution": True}
+    override = descriptor(provider, revision) | {"managedExecution": True}
     configure(machine, f"{state}/gateway.json", {
         "tools": {"store": "local"},
         "jobsets": [inputs | {"project": "demo", "name": "main", "selections": selections}],
@@ -306,7 +319,7 @@ def run_revision(machine, producer, provider, client, revision, invocation, sett
     executable = tools["iets"] if provider == "iets" else tools["alternate"]
     expected = {"profile": revision, "source": snapshots[revision],
                 "evaluationArgs": args, "executable": executable}
-    expected["bindingDescriptor"] = descriptor(provider)
+    expected["bindingDescriptor"] = descriptor(provider, revision)
     assert json.loads(profile) == expected
     source = (b"\0hydra.jobset-operation.v1" + bytes(retained["operation"]) + profile).hex()
     assert read(producer, journal, "SELECT count(*) FROM hydra_eval_attempts") == str(invocation - 1)
@@ -314,11 +327,24 @@ def run_revision(machine, producer, provider, client, revision, invocation, sett
     machine.succeed(scheduler("reconcile"), timeout=timeout)
     assert read(machine, ledger, "SELECT operation,generation,assignment,claimant,slot_held "
                 f"FROM hydra_resource_reserved_grants WHERE request_id='{invocation}'") == "17|0|0|7|1"
+    grant = read(machine, ledger, "SELECT CAST(descriptor AS TEXT) FROM hydra_resource_reserved_grants "
+                 f"WHERE request_id='{invocation}'")
+    envelope = json.loads(grant)
+    assert envelope["demand"] == evaluation["demand"]
+    assert json.loads(envelope["work"]) == {
+        "invocation": str(invocation), "attempt": "0", "authority": authority, "requiresAuthority": True,
+        "profile": revision, "profileBinding": profile.decode(), "operation": retained["operation"],
+    }
     expected_calls = [expected_launch(provider, rev) for rev in revisions[:invocation]]
     assert launches(producer) == expected_calls[:-1]
     attempt = f"invocation='{invocation}' AND number='0'"
     gate = arm(producer, revision)
+    # With the original cache gone, only the replica can supply the pinned
+    # source. Stop it again at the wrapper before either provider reads it.
+    staging.cold(machine, revision)
+    staging.after_grant(producer, revision, withhold=False)
     machine.succeed(scheduler("execute-evaluations"), timeout=timeout)
+    staging.before_exec(producer, revision, invocation)
 
     directory = gate[0]
     producer.wait_until_succeeds(f"test -s {directory}/blocked", timeout=timeout)
@@ -384,6 +410,7 @@ def run_revision(machine, producer, provider, client, revision, invocation, sett
     while waiting:
         build()
     assert set(realized) == set(facts)
+    check_input_separation(machine, producer, revision)
     # The gateway accounts for retained reports asynchronously on read.
     deadline = time.monotonic() + timeout.total_seconds()
     final = json.loads(machine.succeed(detail))["latest"]
@@ -432,9 +459,13 @@ for host, remote, name, address, client in (
             if index == 1:
                 first = replay
     replay_original(host, remote, first, replay)
+    for revision in revisions:
+        check_input_separation(host, remote, revision)
     with subtest(f"{name} retains selected closures across real worker garbage collection"):
         check_retention(host, targets)
         assert replay_snapshot(host, remote) == replay[-1]
+        for revision in revisions:
+            staging.cold(host, revision)
     host.shutdown()
     remote.shutdown()
 

@@ -17,6 +17,7 @@ let
   inherit (pkgs) lib;
   builder = import ./kubernetes/managed-builder.nix { inherit pkgs worker; };
   state = "/var/lib/hydra-comparison";
+  support = import ./scheduled-evaluator-inputs-support.nix { inherit pkgs state; };
   gateDirectory = "${state}/gate";
   snapshots = import ./scheduled-evaluator-inputs.nix {
     inherit pkgs;
@@ -27,13 +28,7 @@ let
     pkgs.writeShellScript "scheduled-${name}" ''
       set -eu
       printf '%s %s\n' ${name} "$*" >> ${state}/producers
-      ${lib.optionalString (!overlap) ''
-        # Both paths must already exist on entry. Stop HTTP before exec.
-        test -f "''${!#}"
-        test -f "$(<${state}/payload)"
-        IFS= read -r -t 90 decision <> ${state}/start
-        test "$decision" = start
-      ''}
+      ${lib.optionalString (!overlap) support.beforeExec}
       exec ${executable} "$@"
     '';
   tools = {
@@ -91,17 +86,7 @@ in
     alternate = node;
   }
   // lib.optionalAttrs (!overlap) {
-    inputcache = {
-      virtualisation.writableStore = true;
-      nix.package = pkgs.nix;
-      nix.settings.experimental-features = [ "nix-command" ];
-      environment.etc = lib.mapAttrs' (
-        rev: path: lib.nameValuePair "comparison/${rev}.nix" { source = path; }
-      ) snapshots;
-      networking.firewall.allowedTCPPorts = [ 8000 ];
-      systemd.services.comparison-inputs.serviceConfig.ExecStart =
-        "${lib.getExe pkgs.python3} -m http.server 8000 --bind 0.0.0.0 --directory /var/cache/comparison";
-    };
+    inputcache = support.inputCache snapshots;
   };
   testScript =
     builtins.readFile ./kubernetes/managed-builder.py
@@ -119,7 +104,7 @@ in
         ''
       else
         ''
-          staging = InputStaging(inputcache)
+          staging = standalone_inputs(inputcache, (primary, alternate), tools["lean"], tools["stage"])
           snapshots = staging.snapshots
         ''
     )
