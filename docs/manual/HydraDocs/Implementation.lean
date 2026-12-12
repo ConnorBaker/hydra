@@ -107,6 +107,7 @@ import Hydra.Controller.SweepWake
 import Hydra.Controller.WarmPool.Command
 import Hydra.Controller.WarmPool.History
 import Hydra.Controller.WarmPool.Kubernetes
+import Hydra.Controller.WarmPool.Kubernetes.Incarnation
 import Hydra.Controller.WarmPool.Pressure.Verified
 import Hydra.Controller.WarmPool.SQLite
 import Hydra.Controller.WarmPool.Verified
@@ -2106,8 +2107,18 @@ For a request in the realization range, the check returns true exactly when the 
 The optional policy filters fresh offers before planning and checks an exact call again before authorizing submission, including a pending preparation without a recorded answer. Recovering a recorded grant requires no new check. An unavailable observation can leave a prepared call pending. The worker separately verifies the launch against its own origin.
 :::
 
-:::theorem "named-realization-eligibility-correspondence" (parent := "placement-implementation") (uses := "named-realization-eligibility-adapter")
-*Open correspondence.* Establish that each registered offer describes the cited selection, that the metadata source agrees with the worker's origin on the exact derivation, and that the same scope and capability remain valid through commit. The resolver check alone cannot establish that an endpoint still serves that claimant, that a worker is reachable, or that it supports all required build features. Interrupted reads can delay progress.
+:::theorem "shared-derivation-entry" (parent := "placement-implementation") (uses := "named-realization-eligibility-adapter") (lean := "Hydra.Agent.ObservedDerivation, Hydra.Agent.ObservedDerivation.same_entry")
+Two checked observations at one metadata client and logical store directory identify the same derivation entry if their query replies and selected derivation basenames agree. Their output names can differ. Each observation still needs a declaration and agreement on any mutually known path. A successful check for `out` cannot establish that `dev` exists.
+:::
+
+:::definition "batch-derivation-reads" (parent := "placement-implementation") (uses := "shared-derivation-entry, live-first-grant-admission") (lean := "Hydra.Agent.DerivationReader, Hydra.Agent.readDerivationBatch, Hydra.Agent.LaunchScope.Launch.inspectUsing, Hydra.Controller.DurableQueue.RealizationEligibility.Policy.forOffers, Hydra.Controller.LiveAdmission.runUsing")
+The named queue opens a fresh reader for each batch of candidate offers, including a replan over the same inventory. Within one sequential batch, the configured Nix reader can reuse a parsed reply for the same metadata client, logical store directory and derivation path. The Nix executable is fixed for that reader. Failed reads, malformed documents and documents missing the requested derivation are retried on the next request. Different workers can share the graph while independently checking their routes, selected outputs and supported systems.
+
+This relies on the trusted source returning immutable metadata for that key. The entry theorem assumes matching replies. It does not establish the source’s behavior or the lifetime of an IO reader. Submission uses the original resolver for a fresh eligibility check. A custom resolver keeps its own read policy.
+:::
+
+:::theorem "named-realization-eligibility-correspondence" (parent := "placement-implementation") (uses := "batch-derivation-reads")
+*Open correspondence.* Establish that each registered offer describes the cited selection, that the metadata source agrees with the worker's origin on the exact derivation, and that the same scope and capability remain valid through commit. Justify the stable metadata binding and fresh authorization across replans. The resolver check alone cannot establish that an endpoint still serves that claimant, that a worker is reachable, or that it supports all required build features. Interrupted reads can delay progress.
 :::
 
 Two eligible workers can each lack two paths. One needs the derivation and a large builder. The other needs the same derivation and a small data file. Counting paths cannot distinguish them. Compare the uncompressed sizes of the missing inputs before committing either assignment.
@@ -2342,10 +2353,14 @@ Two idle observations alone miss a grant released between them. In an append-onl
 The named SQLite adapter counts all successful assignments for the claimant. It closes in a write transaction only at the supplied count and with no held grant. Even a superseded assignment, a terminal result or a request for zero units can still have a hold. A later grant can queue behind the closed gate. Consuming a fresh launch permission checks that gate in the same write. An ordinary journal cannot bypass enrollment.
 
 An orphaned SQLite command could otherwise reopen launches after a replacement closed the gate and requested zero replicas. The scaler first reads a retained counter. In a second transaction, enrollment checks that value and assigns its successor to the counter and the selected claimants together. A delayed enrollment with an old value fails. Even a lost reply can leave a committed replacement. Every gate read, close and reopen checks the claimant's current enrollment inside its transaction. Enrollment preserves the gate states and holds. Only the selected claimants change owners. See `lean/Hydra/Agent/Recovery/WarmSQLite.lean` for the transaction predicates.
+
+The named schema requires every held grant to have an assignment. Repeating that condition in the hold check lets SQLite look up the claimant and hold flag in the existing partial index. The grant count still visits retained assignments for that claimant, including released ones. Omitting them would miss a whole grant and release between two idle reads.
 :::
 
-:::definition "kubernetes-warm-worker-scaling" (parent := "placement-implementation") (uses := "warm-worker-launch-gate, warm-pool-idle") (lean := "Hydra.Controller.WarmPool.Kubernetes.decode, Hydra.Controller.WarmPool.Kubernetes.provider, Hydra.Controller.WarmPool.runFile")
-The Kubernetes adapter checks the pinned Deployment UID, history and scope annotations, and the worker and claimant labels on the Deployment and Pod template. Each replica change supplies the UID and observed `resourceVersion`. Even a request to keep one replica changes a Deployment label. Otherwise a delayed request for zero could still match after reopening. Activation checks that the revision survived a fresh read, that Kubernetes observed the current generation and that one updated replica is ready and available. The Service may still be unreachable.
+:::definition "kubernetes-warm-worker-scaling" (parent := "placement-implementation") (uses := "warm-worker-launch-gate, warm-pool-idle") (lean := "Hydra.Controller.WarmPool.Kubernetes.activationRevision, Hydra.Controller.WarmPool.Kubernetes.nextActivation, Hydra.Controller.WarmPool.Kubernetes.decode, Hydra.Controller.WarmPool.Kubernetes.provider, Hydra.Controller.WarmPool.runFile")
+Pin the Deployment UID, ledger history, worker scope and claimant. The adapter supplies the observed opaque `resourceVersion` and UID on every merge patch. A transition from zero replicas to one requires the current generation to have been observed, zero replica counts and an empty list of Pods matching the Service selector. Omitted counts default to zero. A terminating Pod can still block activation when its count is absent.
+
+That patch sets `hydra.io/activation` on the Deployment and its Pod template to `active-` followed by the generation observed at zero. The acknowledgement must show a later generation. Keep-one and scale-down requests use a nonce in `hydra.io/scale-revision` and preserve the Pod template. Even a request to keep one replica must advance the version to fence a delayed conditional scale-down. After a successful request for one replica, the next read must retain that revision and activation and show one current, updated, ready and available replica before opening. For marked activations the scaler also requires exactly one matching Ready Pod with that label and no deletion timestamp. The Service may still be unreachable or retain an earlier listener.
 :::
 
 #### From a meter to a standby
@@ -2418,8 +2433,22 @@ A pending permission missed at close can start through a closed gate. A delayed 
 Physical deletion needs a separate guarantee. A zero write may commit at cut two and an activation may reopen the gate at five without reusing any version. Work can be active by cut seven. If deletion from the earlier write can still affect the worker serving this launch, safety at commit does not protect that work.
 :::
 
-:::theorem "warm-pool-correspondence" (parent := "placement-implementation") (uses := "warm-pool-contraction, baseline-published-poll, warm-pool-retirement-limits, worker-execution-refinement") (tags := "open-obligation")
-*Open obligation.* Show how the {bpref "warm-pool-projection"}[projected turns], SQLite enrollments, launch claims and provider writes give the ordered histories above, including uncertain outcomes and restarts. Establish that every pending permission and live attempt remains charged. Justify the provider’s version and readiness observations. A drain or an incarnation check must prevent delayed physical deletion from interrupting a later activation. A lost worker can leave a build running at its daemon.
+:::theorem "warm-pool-incarnation" (parent := "placement-implementation") (uses := "warm-pool-commit-safety") (lean := "Hydra.Controller.WarmPool.Incarnation.Issue, Hydra.Controller.WarmPool.Incarnation.issue_of_outstanding, Hydra.Controller.WarmPool.Incarnation.Rotates, Hydra.Controller.WarmPool.Incarnation.fresh_after")
+Trace each assignment separately. Any pending permission or live execution after a quiet cut has an intervening issue of permission through an open gate. A grant alone is insufficient. Separately, suppose each desired replica keeps the preceding desired template marker or receives one distinct from all earlier markers. Then any desired template after a write for zero differs from every template through the pre-write cut.
+:::
+
+:::theorem "kubernetes-activation-marker" (parent := "placement-implementation") (uses := "warm-pool-incarnation, kubernetes-warm-worker-scaling") (lean := "Hydra.Controller.WarmPool.Kubernetes.activation_injective, Hydra.Controller.WarmPool.Kubernetes.acknowledged_advance, Hydra.Controller.WarmPool.Kubernetes.activation_rotates")
+Fix a Deployment UID. Start unmarked or with a marker from an earlier generation. Assume generation never decreases and advances strictly at each transition from zero to one. The adapter’s template update rule then gives the required marker changes, including across retries. The decimal encoding distinguishes generations. For an acknowledged zero-to-one transition, matching the expected marker and accepting it as an earlier generation imply strict advance. Connecting these predicates to JSON decoding remains open. This law concerns the marker calculation. Its application requires every committed update, even one whose reply was lost, to follow the rule.
+:::
+
+:::theorem "warm-pool-delayed-deletion" (parent := "placement-implementation") (uses := "warm-pool-incarnation, kubernetes-activation-marker, warm-pool-retirement-limits") (lean := "Hydra.Controller.WarmPool.Incarnation.Instance, Hydra.Controller.WarmPool.Incarnation.separate, Hydra.Controller.WarmPool.Incarnation.distinct_name, Hydra.Controller.WarmPool.Incarnation.ambiguous_target")
+Suppose a pending or live attempt still depends on its serving instance when an earlier deletion takes effect. Under the commit and marker assumptions above, the attempt received permission strictly after the write for zero. If permission went to the then-current desired rollout and the deletion targets a rollout from before that write, the serving and targeted markers differ. Their deletion addresses must also differ if an address stays bound to one marker while the deletion can still apply.
+
+The same gate and template history leaves three possibilities open. An old connection could receive permission, the new worker could inherit a deleted name, or the deletion could choose its target from the current population. A rollout marker alone cannot distinguish replacements within one rollout.
+:::
+
+:::theorem "warm-pool-correspondence" (parent := "placement-implementation") (uses := "warm-pool-contraction, baseline-published-poll, warm-pool-delayed-deletion, worker-execution-refinement") (tags := "open-obligation")
+*Open obligation.* Show how the {bpref "warm-pool-projection"}[projected turns], SQLite enrollments, launch claims and provider writes give the ordered histories above, including uncertain outcomes and restarts. Establish that every pending permission and live attempt remains charged. Justify the provider’s version and readiness observations. Show that every committed update preserves the template history, that a delayed deletion can target only the intended old instance and that each launch permission goes to the current worker. A delayed call can reach an earlier listener even after the gate reopens. The direct authority checks the claimant without binding the claim to a particular Pod UID. A lost worker can leave a build running at its daemon.
 
 For pressure rules, justify the measured population, clock alignment and continuity across restarts. Establish network pairing and which file replacement a particular read observed. Account for failed publication, stale reads and loss of replay state. Prove service separately under explicit assumptions on provider availability, routing, retry and settlement.
 :::
