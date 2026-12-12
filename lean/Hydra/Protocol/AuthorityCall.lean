@@ -2,6 +2,7 @@ module
 
 public import Cslib.Languages.Mech.Choreography.Basic
 public import Cslib.Languages.StatefulProcesses.Network
+public import Mathlib.Logic.Relation
 import Hydra.Protocol.EndpointSteps
 
 /-!
@@ -140,6 +141,39 @@ public theorem trace_projection {before after : World perform request} {events}
     | cutBefore | cutAfter => exact .stepL ⟨.transportCut, rfl⟩ ih
     | apply | disconnected => exact ih
     | deliver _ reply supported => exact .stepL ⟨.response reply supported, rfl⟩ ih
+
+-- A bare support witness can come from an unrelated state. Trace
+-- reachability also tracks the state at which the response was computed.
+private def Linked (eligible : Authority → Prop) (s : World perform request) : Prop :=
+  match s.2 with
+  | .computed answer _ | .answered answer =>
+    ∃ prior, eligible prior ∧ perform prior request = (answer, s.1)
+  | _ => True
+
+/-- Every delivered answer was computed at a reachable authority, producing
+the actual final state. Earlier attempts of this exact call and changes
+while disconnected account for the prefix, in any finite interleaving. -/
+public theorem delivered_at {before after : Authority} {answer : Reply}
+    {start : Connection perform request} {events}
+    (trace : (network perform request advance).MTr (before, start) events (after, .answered answer))
+    (fresh : start = .ready ∨ start = .uncertain) :
+    ∃ prior, Relation.ReflTransGen (fun a b => (perform a request).2 = b ∨ advance a b) before prior ∧
+      perform prior request = (answer, after) := by
+  let reaches := Relation.ReflTransGen (fun a b => (perform a request).2 = b ∨ advance a b) before
+  suffices ∀ {s t : World perform request} {es},
+      (network perform request advance).MTr s es t → reaches s.1 → Linked reaches s → Linked reaches t by
+    exact this trace .refl (by rcases fresh with rfl | rfl <;> trivial)
+  intro s t es steps
+  induction steps with
+  | refl => exact fun _ h => h
+  | stepL step _ ih =>
+    intro reach link
+    cases step with
+    | apply done =>
+      exact ih (reach.tail (.inl (congrArg Prod.snd done))) ⟨_, reach, done⟩
+    | disconnected change => exact ih (reach.tail (.inr change)) trivial
+    | deliver => exact ih reach link
+    | _ => exact ih reach trivial
 
 /-- The same caller-visible call and cut can occur before any effect or after
 the service acts. The two prefixes end with different authority states

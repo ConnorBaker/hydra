@@ -125,8 +125,10 @@ A service relation specifies which replies are possible for each request. For an
 Fixing an authority state and a deterministic operation fixes the reply. The service cell alone cannot establish that the authority committed the successor state.
 :::
 
-:::theorem "authority-call-retry" (parent := "protocols") (lean := "Hydra.Protocol.AuthorityCall.caller, Hydra.Protocol.AuthorityCall.network, Hydra.Protocol.AuthorityCall.trace_projection, Hydra.Protocol.AuthorityCall.cut_hides_application, Hydra.Protocol.AuthorityCall.recovered_reply_trace")
+:::theorem "authority-call-retry" (parent := "protocols") (lean := "Hydra.Protocol.AuthorityCall.caller, Hydra.Protocol.AuthorityCall.network, Hydra.Protocol.AuthorityCall.trace_projection, Hydra.Protocol.AuthorityCall.cut_hides_application, Hydra.Protocol.AuthorityCall.recovered_reply_trace, Hydra.Protocol.AuthorityCall.delivered_at")
 The retry model keeps the exact request across a cut. Hiding application and permitted authority changes during disconnection projects every finite network trace to a legal caller trace. Cutting before application and cutting after application expose the same call and cut. After a lost reply, a permitted recovery followed by a retry that leaves the recovered state unchanged can deliver the retry’s reply. Equality with the original reply requires additional evidence.
+
+For every answer delivered from a ready or uncertain connection, some prior authority state computes both that answer and the actual final state. This prior state is reachable from the initial authority by a finite sequence of applications of the retained request and permitted authority changes. The sequence gives a reachability bound. It need not identify which calls took effect.
 :::
 
 # Discovery and early dispatch
@@ -1202,6 +1204,12 @@ The reply label includes the current candidate even when the run carries a diffe
 
 :::theorem "jobset-registration-protected-replay" (parent := "jobset-gateway-protocol") (uses := "scoped-jobset-registration, authority-call-retry") (lean := "Hydra.Protocol.JobsetRegistration.Authority.perform, Hydra.Protocol.JobsetRegistration.Preserves, Hydra.Protocol.JobsetRegistration.lost_reply_replayed")
 A first registration commits an exact scoped submission, input binding, and attempt. A caller can lose that reply and retry through a replacement that preserves the committed history. The replay recovers the original run and leaves the replacement's retained history unchanged, independently of its current input resolver. The proof gives a CSLib trace of the caller's submission, cut, retry, and receipt, without choosing a wire representation.
+:::
+
+:::theorem "jobset-registration-retry" (parent := "jobset-gateway-protocol") (uses := "authority-call-retry, jobset-registration-service") (lean := "Hydra.Protocol.JobsetRegistration.Service.retry_after_cut, Hydra.Protocol.JobsetRegistration.Service.forgotten_registration")
+Suppose the registry already holds a run for the scoped trigger. Require each permitted change during disconnection to retain that entry. Start ready to send or uncertain after a cut. For every finite trace ending in a delivered answer, the run remains recorded. The same submission returns the original run as a replay. A different submission returns a conflict. The projected endpoints at the final registry can deliver that answer and the registration operation leaves that registry unchanged.
+
+Each trace fixes the whole command. A new trace can propose another input binding for the same trigger. Without retention, the first registration can commit before a cut and an exact retry can receive a fresh acceptance with a different attempt. A cut alone cannot establish whether the first registration committed.
 :::
 
 :::theorem "jobset-registry-read-exchange" (parent := "jobset-gateway-protocol") (uses := "scoped-jobset-registration, accepted-placement-exchange, authority-call-exchange") (lean := "Hydra.Protocol.JobsetRegistryRead.Command, Hydra.Protocol.JobsetRegistryRead.Reply, Hydra.Protocol.JobsetRegistryRead.read, Hydra.Protocol.JobsetRegistryRead.Snapshot, Hydra.Protocol.JobsetRegistryRead.observe, Hydra.Protocol.JobsetRegistryRead.Accepts, Hydra.Protocol.JobsetRegistryRead.accepted_iff, Hydra.Protocol.JobsetRegistryRead.wrong_query, Hydra.Protocol.JobsetRegistryRead.exchange_trace")

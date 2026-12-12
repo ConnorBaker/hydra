@@ -134,24 +134,6 @@ public theorem project_trace {s t : AuthorityCall.World perform request}
       | occupied => exact .stepL ⟨.occupied, rfl⟩ ih
       | conflict => exact .stepL ⟨.conflict, rfl⟩ ih
 
--- A bare connection's support witness need not mention the actual final
--- history. Reachability gives the stronger correspondence at delivery.
-private def Linked (state : AuthorityCall.World perform request) : Prop :=
-  match state.2 with
-  | .computed reply _ | .answered reply => ∃ before, perform before request = (reply, state.1)
-  | _ => True
-
-private theorem linked_trace {s t : AuthorityCall.World perform request}
-    (trace : (network request).MTr s events t) (initial : Linked s) : Linked t := by
-  induction trace with
-  | refl => exact initial
-  | stepL first _ ih =>
-    apply ih
-    cases first with
-    | apply performed => exact ⟨_, performed⟩
-    | deliver => exact initial
-    | _ => trivial
-
 variable {before after : History} {answer : PrelaunchResult}
 
 /-- Each delivered reply has a linearization producing the actual final
@@ -164,7 +146,7 @@ public theorem exchange_trace
       ∃ final, (AuthorityCall.endpointLts perform prior).MTr (AuthorityCall.initial request initial)
         [.com .client .service (.request request), .com .service .client (.response request answer)] final ∧
         final.store .client () = .response request answer ∧ ∀ role, final.net role = .nil := by
-  obtain ⟨prior, step⟩ := linked_trace trace trivial
+  obtain ⟨prior, _, step⟩ := AuthorityCall.delivered_at trace (.inl rfl)
   refine ⟨prior, step, ?_⟩
   simpa only [step] using AuthorityCall.exchange_trace (perform := perform) prior request initial
 
@@ -174,7 +156,7 @@ public theorem excluded_iff_stopped
     (trace : (network request).MTr (before, .ready) events (after, .answered answer)) :
     phase (.answered answer) = .excluded ↔
       after request.attempt = some (.stopped request.source encodedOutcome) := by
-  obtain ⟨prior, step⟩ := linked_trace trace trivial
+  obtain ⟨prior, _, step⟩ := AuthorityCall.delivered_at trace (.inl rfl)
   have classification : phase (.answered answer) = .excluded ↔
       answer = .created ∨ answer = .replayed := by cases answer <;> simp [phase]
   rw [classification, ← (show (perform prior request).1 = answer from congrArg Prod.fst step),
