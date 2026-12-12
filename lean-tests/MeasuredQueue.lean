@@ -12,11 +12,11 @@ import Hydra.Controller.SQLiteRealizationRegistration
 import Hydra.Completion.ResourceReservedSQLite
 
 /-! Exercise the inline planner through SQLite registration and charged
-settlement. Evaluation runs Iets without instantiation. Realization uses
-a managed worker with a local Nix store on Linux and a synthetic callback
-in the two-argument portable test.
-Histories are synthetic. The optional guest placement probe replaces
-the fixture clock and background load with live CPU observations. -/
+settlement. Evaluation runs Iets without instantiation. With the four
+build arguments, the managed worker realizes an independent job in a
+private Nix store. Omitting those arguments selects a synthetic callback.
+The guest observes live CPU load for the initial evaluation placement.
+Follow-up sweeps use hard capacity alone. Histories are synthetic. -/
 
 open Hydra.Completion Hydra.Controller Hydra.Scheduler
 open Hydra.Controller.Planning
@@ -186,16 +186,22 @@ private def realize (job : Build) (sqlite ledger : System.FilePath)
   let .settled false ← worker.settle handle | throw (IO.userError "realization released twice")
 
 open Hydra.Evaluator RemoteEvaluationWork in
-private def evaluate (sqlite db : System.FilePath) (iets : String) (store : ResourceReservation.Store)
-    (call : Call) : IO Unit := do
-  let journal ← SQLiteJournal.openJournal sqlite db
+private def evaluate (sqlite dir : System.FilePath) (iets worker : String) (store : ResourceReservation.Store)
+    (call : Call) (whileHeld : IO Unit := pure ()) : IO Seal := do
+  -- The selected worker is a logical endpoint with its own local journal.
+  -- Iets runs here, outside both background services in the guest.
+  let journal ← SQLiteJournal.openJournal sqlite (dir / s!"evaluation-{worker}.sqlite")
   let captured ← IO.Promise.new (α := Option Journal.Attempt)
   let service ← Profiles.openService journal iets #[profile] fun attempt result => do
     if let .ok (.sealed 1 (.ok ())) := result then captured.resolve (some attempt)
-  let endpoint : Endpoint Profiles.Refusal := .legacy {
-    authority := "B", claimant := operation .evaluation "B" + 100
+  let route : Legacy Profiles.Refusal := {
+    authority := worker, claimant := operation .evaluation worker + 100
     start := fun request binding token => service.start request (some binding) (some token)
     reader := journal.reader }
+  let other := if worker == "A" then "B" else "A"
+  let .error .wrongEndpoint ← NamedCapacity.begin store (.legacy { route with authority := other }) call
+    | throw (IO.userError "another journal authority accepted the grant")
+  let endpoint := Endpoint.legacy route
   let .ok .admitted ← NamedCapacity.begin store endpoint call | throw (IO.userError "evaluation start")
   let .ok .existing ← NamedCapacity.begin store endpoint call | throw (IO.userError "evaluation replay")
   for _ in [:500] do
@@ -209,15 +215,20 @@ private def evaluate (sqlite db : System.FilePath) (iets : String) (store : Reso
   expect (row.report.1.name == ["job"] && row.report.1.result.isOk) "unexpected evaluation result"
   let .ok (.awaitingQuiescence evidence) ← NamedCapacity.settle store endpoint call (fun _ => pure false)
     | throw (IO.userError "evaluation released on seal alone")
+  expect (evidence.call == call && evidence.descriptor.authority == worker &&
+    evidence.descriptor.attempt == attempt && page.attempt == attempt &&
+    page.source == evidence.descriptor.source && row.ordinal == 0) "wrong journal attribution"
   expect ((← store.authority.held) == #[(call.key, evidence.assignment)]) "lost evaluation hold"
+  whileHeld
   -- For this fixed expression, completion of the local capture supplies
   -- the fixture's join. It cannot attest to arbitrary producer descendants.
-  let joined : Seal → IO Bool := fun (s : Seal) => pure (s.call == call && s.descriptor.attempt == attempt &&
+  let joined : Seal → IO Bool := fun s => pure (s.call == call && s.descriptor == evidence.descriptor &&
     s.assignment == evidence.assignment && s.terminal.outcome == .completed && s.terminal.reportCount == 1)
-  let .ok (.settled _ .committed true) ← NamedCapacity.settle store endpoint call joined
+  let .ok (.settled settled .committed true) ← NamedCapacity.settle store endpoint call joined
     | throw (IO.userError "evaluation settlement")
   let .ok (.settled _ .alreadyCommitted false) ← NamedCapacity.settle store endpoint call joined
     | throw (IO.userError "evaluation released twice")
+  return settled
 
 -- Only the guest's two disjoint background services count against its
 -- fixture budgets. Neither service contains the observer or proposed job.
@@ -420,6 +431,18 @@ private def runTrial (job : Build) (sqlite : System.FilePath) (iets : String) (t
   let (a, b) := if trial == .shared && keep then (1, 0) else (shared - 1, 1)
   expect (capacity.map (fun r => (r.name, r.held)) == #[("A", a), ("B", b), ("shared", shared)])
     "wrong named capacity charges"
+  unless guest.isSome || trial == .race do return
+  let journal ← SQLiteGrantProposalJournal.openJournal sqlite ledger "pool"
+  let sweep : IO Unit := do
+    let .stopped ← DurableQueue.run config true | throw (IO.userError "follow-up sweep cancelled")
+  let finish : IO (Array Nat) := do
+    sweep
+    for key in [evaluation, build] do
+      let .terminal .succeeded ← authority.read key | throw (IO.userError "lost terminal decision")
+    let final := (← store.capacity).map (·.held)
+    expect ((← authority.held).isEmpty && final == #[0, 0, 0] &&
+      (← journal.pending).isEmpty) "settled work left capacity charged or was proposed again"
+    return final
   if let some f := guest then
     Guest.check (← held.get) (← projected.get)
     let some grant ← authority.dispatch evaluation | throw (IO.userError "missing evaluation")
@@ -429,45 +452,65 @@ private def runTrial (job : Build) (sqlite : System.FilePath) (iets : String) (t
       | .preserved => pure "preserved"
       | .changed => pure "changed"
       | .declined => throw (IO.userError "unexpected decline")
+    -- A sealed evaluation still occupies the only shared slot. Later
+    -- sweeps use plain first fit, without another telemetry comparison.
+    let selected ← expected evaluation .evaluation worker source
+    let settled ← evaluate sqlite dir iets worker store selected do
+      sweep
+      checkGrant authority selected .evaluation
+      expect ((← authority.dispatch build).isNone && (← journal.pending).isEmpty &&
+        (← store.capacity).map (·.held) == #[a, b, 1]) "waiting work bypassed the evaluation hold"
+    let .terminal .succeeded ← authority.read evaluation | throw (IO.userError "evaluation still open")
+    expect ((← authority.held).isEmpty && (← store.capacity).map (·.held) == #[0, 0, 0])
+      "evaluation settlement did not release the whole reservation"
+    sweep
+    let waiting ← expected build .realization "A" original
+    checkGrant authority waiting .realization
+    let some next ← authority.dispatch build | throw (IO.userError "missing waiting realization")
+    let charges := (← store.capacity).map (·.held)
+    expect (charges == #[1, 0, 1] && (← authority.held) == #[(build, next.assignment)])
+      "waiting realization did not acquire exactly A and the shared slot"
+    realize job sqlite ledger authority waiting
+    let final ← finish
     IO.println (Json.mkObj [("mode", toJson f.mode), ("held", toJson (← held.get)),
       ("worker", toJson worker), ("operation", toJson grant.operation.toNat),
+      ("evaluationReports", toJson settled.terminal.reportCount),
+      ("evaluationWorker", toJson settled.descriptor.authority),
+      ("buildOperation", toJson next.operation.toNat), ("buildCharges", toJson charges),
+      ("finalCharges", toJson final),
       ("effect", toJson label), ("charges", toJson (capacity.map (·.held)))]).compress
 
   if trial == .race then
     realize job sqlite ledger authority (← expected build .realization "A" original)
-    let journal ← SQLiteGrantProposalJournal.openJournal sqlite ledger "pool"
     let blocked ← expected evaluation .evaluation "B" original
     -- A is free. Without telemetry a fresh first fit would use A. A retry
     -- must preserve the exact prepared call for B while its rival holds B.
-    discard <| DurableQueue.run config true
+    sweep
     expect ((← journal.pending) == #[blocked] && (← authority.dispatch evaluation).isNone &&
       (← authority.held) == #[(rival, 0)]) "rerouted pending evaluation to A"
     let .committed ← authority.resolve rival 90 0 .succeeded | throw (IO.userError "rival decision")
     expect (← authority.release rival 0) "rival release"
-    discard <| DurableQueue.run config true
+    sweep
     checkGrant authority blocked .evaluation
     expect ((← journal.pending).isEmpty && (← authority.held) == #[(evaluation, 0)])
       "re-admission left a pending or duplicate charge"
-    evaluate sqlite (dir / "evaluation.sqlite") iets store blocked
-    discard <| DurableQueue.run config true
-    for key in [evaluation, build] do
-      let .terminal .succeeded ← authority.read key | throw (IO.userError "lost terminal decision")
-    expect ((← authority.held).isEmpty && (← store.capacity).all (·.held == 0) &&
-      (← journal.pending).isEmpty) "settled work left capacity charged or was proposed again"
+    discard <| evaluate sqlite dir iets "B" store blocked
+    discard finish
 
 def main (args : List String) : IO Unit := do
   let synthetic : Build := {
     launch := { profile := "build", derivationPath := "/nix/store/fixture.drv", outputName := "out" }
     execute := fun _ => pure () }
-  if let "--live" :: sqlite :: iets :: rest := args then
-    let [manager, root, boot, mode, a, ai, ag, b, bi, bg] := rest
-      | throw (IO.userError "expected systemctl, cgroup mount, boot, mode and two service witnesses")
-    expect (["busy-a", "busy-b", "restart-a"].contains mode) "unknown CPU trial"
-    return ← runTrial synthetic sqlite iets .shared
-      (some ⟨manager, root, boot, mode, ⟨a, ai, ag⟩, ⟨b, bi, bg⟩⟩)
-  let sqlite :: iets :: options := args | throw (IO.userError "expected sqlite3 and iets")
-  let job ← match options with
+  let prepare := fun (options : List String) => match options with
     | [] => pure synthetic
     | [bin, bash, system, dir] => localBuild dir bin bash system
     | _ => throw (IO.userError "expected NIX_BIN BASH SYSTEM PRIVATE_DIRECTORY")
+  if let "--live" :: sqlite :: iets :: rest := args then
+    let manager :: root :: boot :: mode :: a :: ai :: ag :: b :: bi :: bg :: options := rest
+      | throw (IO.userError "expected systemctl, cgroup mount, boot, mode and two service witnesses")
+    expect (["busy-a", "busy-b", "restart-a"].contains mode) "unknown CPU trial"
+    return ← runTrial (← prepare options) sqlite iets .shared
+      (some ⟨manager, root, boot, mode, ⟨a, ai, ag⟩, ⟨b, bi, bg⟩⟩)
+  let sqlite :: iets :: options := args | throw (IO.userError "expected sqlite3 and iets")
+  let job ← prepare options
   for trial in [Trial.swap, .stale, .expired, .race, .shared] do runTrial job sqlite iets trial

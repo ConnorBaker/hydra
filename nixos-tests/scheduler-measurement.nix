@@ -22,6 +22,18 @@ let
       exec ${pkgs.coreutils}/bin/sleep infinity
     '';
   };
+  # The private local store runs a single fixed shell builtin in this guest.
+  localConfig = pkgs.writeTextDir "nix.conf" ''
+    experimental-features = nix-command
+    sandbox = false
+    use-cgroups = false
+    require-drop-supplementary-groups = false
+    max-jobs = 1
+    build-users-group =
+    builders =
+    substituters =
+    plugin-files =
+  '';
   producer = pkgs.writeShellScript "meter-iets" ''
     exec ${python} ${driver} --meter ${pkgs.lib.getExe iets} "$@"
   '';
@@ -97,20 +109,26 @@ in
     boot = machine.succeed("cat /proc/sys/kernel/random/boot_id").strip()
     assert boot
     a, b = "hydra-meter-a.service", "hydra-meter-b.service"
+    # A and B are logical destinations. Both actions run locally, outside
+    # the two services measuring background CPU.
     live = []
     for mode, busy, expected in [
         ("busy-a", "a", ("B", 12, "changed", [0, 1, 1])),
         ("busy-b", "b", ("A", 11, "preserved", [1, 0, 1])),
         ("restart-a", "a", ("A", 11, "unavailable", [1, 0, 1])),
     ]:
+        trial_root = f"/var/lib/hydra-measure-{mode}"
+        machine.succeed(f"mkdir {trial_root} && mkdir {trial_root}/home")
         machine.succeed(f"echo {busy} > /run/hydra-busy-worker && systemctl restart {a} {b}")
         first, second = witness(a), witness(b)
         assert first[1] != second[1]
         command = shlex.join([
+            "env", f"HOME={trial_root}/home", "NIX_CONF_DIR=${localConfig}",
+            "NIX_USER_CONF_FILES=", "NIX_CONFIG=", "IETS_CACHE=false", "IETS_OFFLINE=1",
             "${leanLibrary}/bin/hydra-lean", "-DwarningAsError=true", "--run",
             "${../lean-tests/MeasuredQueue.lean}", "--live", "${pkgs.sqlite.bin}/bin/sqlite3",
             "${pkgs.lib.getExe iets}", "${pkgs.systemd}/bin/systemctl", "/sys/fs/cgroup",
-            boot, mode, *first, *second,
+            boot, mode, *first, *second, "${pkgs.nix}/bin", "${pkgs.bash}/bin/bash", "${system}", trial_root,
         ])
         trial_output = machine.succeed(command, timeout=timedelta(seconds=120))
         print(trial_output, flush=True)
@@ -127,7 +145,16 @@ in
             loaded, idle = (held_a, held_b) if busy == "a" else (held_b, held_a)
             assert 100 < loaded <= 2000 and 0 <= idle <= 100
         assert tuple(observation[key] for key in ("worker", "operation", "effect", "charges")) == expected
-        live.append({key: observation[key] for key in ("mode", "worker", "operation", "effect", "charges")})
+        outcomes = {
+            "evaluationWorker": expected[0], "evaluationReports": 1,
+            "buildOperation": 21, "buildCharges": [1, 0, 1], "finalCharges": [0, 0, 0],
+        }
+        assert {key: observation[key] for key in outcomes} == outcomes
+        machine.succeed(
+            f"set -- {trial_root}/store/*-measured-queue; "
+            'test "$#" = 1 && test -f "$1" && printf realized | ${pkgs.diffutils}/bin/cmp - "$1"'
+        )
+        live.append({key: observation[key] for key in ("mode", "worker", "operation", "effect", "charges", *outcomes)})
     (output / "live-placement.json").write_text(json.dumps(live, indent=2, sort_keys=True) + "\n")
   '';
 }
