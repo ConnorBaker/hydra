@@ -410,7 +410,9 @@ pkgs.runCommand "hydra-lean-laws" { } ''
     mkdir "$TMPDIR/native-worker-scope"
     scope_nix_config=$'experimental-features = nix-command\nsandbox = false\nuse-cgroups = false\nrequire-drop-supplementary-groups = false\nmax-jobs = 1\nbuild-users-group =\nbuilders =\nsubstituters =\nplugin-files =\nrequire-sigs = false\n'
     mkdir "$TMPDIR/measured-queue"
-    NIX_CONFIG="$scope_nix_config" check_lean --run ${./MeasuredQueue.lean} \
+    # Iets can create /homeless-shelter on builders with a writable root.
+    # Subsequent private Nix builds require that directory to stay absent.
+    XDG_CACHE_HOME="$TMPDIR/measured-queue/cache" NIX_CONFIG="$scope_nix_config" check_lean --run ${./MeasuredQueue.lean} \
       ${pkgs.sqlite.bin}/bin/sqlite3 ${pkgs.lib.getExe iets} ${pkgs.nix}/bin \
       ${pkgs.bash}/bin/bash ${pkgs.stdenv.hostPlatform.system} "$TMPDIR/measured-queue"
     mkdir "$TMPDIR/managed-nix-handover"
