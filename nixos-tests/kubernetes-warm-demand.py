@@ -64,13 +64,67 @@ with subtest("Reuse the same worker for another output and contract after settle
     assert kube3.succeed(f"cat {gates}/started").splitlines() == ["burst", "reuse"]
 
 
-with subtest("Renewed pressure reactivates B and allows A to settle independently"):
+def scaler_owner():
+    # Initialization may have taken more than one serial sweep.
+    rows = sql("SELECT claimant,epoch FROM hydra_resource_worker_scaler ORDER BY claimant").splitlines()
+    epoch = int(rows[0].split("|")[1])
+    assert epoch > 0 and rows == [f"{key}|{epoch}" for key in ("", *claimants)], rows
+    return epoch
+
+
+def incumbent():
+    unit = kube2.succeed("systemctl show scaler.service -p ActiveState -p MainPID -p InvocationID -p NRestarts")
+    props = dict(line.split("=", 1) for line in unit.splitlines())
+    assert props["ActiveState"] == "active" and props["NRestarts"] == "0", props
+    assert int(props["MainPID"]) > 0 and props["InvocationID"], props
+    return props, scaler_owner()
+
+
+def deployment_binding(name):
+    obj = get("deployment/" + name)
+    meta = obj["metadata"]
+    return meta["uid"], meta["generation"], meta["labels"][revision], obj["spec"]["replicas"]
+
+
+def inspect_fleet(b_generation, b_charged, b_serving):
+    epoch = scaler_owner()
+    before = [deployment_binding(name) for name in names]
+    gates_before = [admitted_uid(i) for i in range(2)]
+    output = kube2.succeed(shlex.join([*scaler, "--inspect"]), timeout=timeout)
+    rows = [json.loads(line) for line in output.splitlines()]
+    for i, (row, serving) in enumerate(zip(rows, (baseline[0], b_serving), strict=True)):
+        uid = gates_before[i]
+        admitted = uid.decode() if uid is not None else None
+        assert row["claimant"] == claimants[i] and row["name"] == names[i], row
+        assert type(row["epoch"]) is int and type(row["generation"]) is int, row
+        assert row["epoch"] == epoch and row["generation"] == (1, b_generation)[i], row
+        assert row["charged"] is (True, b_charged)[i] and row["admitted"] == admitted, row
+        provider = row["provider"]
+        assert provider and isinstance(provider["version"], str) and provider["version"], row
+        assert provider["desired"] is (serving is not None) and provider["ready"] is (serving is not None), row
+        assert provider["serving"] == serving, row
+        assert provider["matched"] is (serving is not None and serving == admitted), row
+    assert epoch == scaler_owner()
+    assert gates_before == [admitted_uid(i) for i in range(2)]
+    assert before == [deployment_binding(name) for name in names]
+
+
+with subtest("Inspecting the charged baseline and cold standby preserves the active scaler"):
     second_generation = standby(0, first_marker)
+    original = incumbent()
+    inspect_fleet(2, False, None)
+    assert identity(0) == baseline and cold()
+    expect(0, "pending|1|claimed")
+    assert incumbent() == original
+
+
+with subtest("Renewed pressure reactivates B and allows A to settle independently"):
     assert second_generation > first_generation
     second_marker = f"active-{second_generation}"
     admit(3)
     until(lambda: ready(1))
     standby(1, second_marker)
+    assert incumbent() == original
     expect(3, "pending|1|")
     expect(0, "pending|1|claimed")
     assert kube3.succeed(f"cat {gates}/started").splitlines() == ["burst", "reuse"]
@@ -147,6 +201,21 @@ with subtest("Replace B after binding and before consuming the fourth grant"):
     until(lambda: serving(renewed[0]))
     kube2.wait_for_open_port(port, addr=services[1], timeout=timeout)
     assert admitted_uid(1) == previous[0].encode() and not ready(1)
+
+
+with subtest("Inspection distinguishes the Ready replacement from the admitted Pod"):
+    # Pod readiness can precede the Deployment status update.
+    def replacement_available():
+        deployment = get("deployment/" + names[1])
+        status = deployment.get("status", {})
+        return (status.get("observedGeneration") == deployment["metadata"]["generation"]
+                and all(status.get(k) == 1 for k in ("replicas", "readyReplicas", "updatedReplicas", "availableReplicas"))
+                and not status.get("terminatingReplicas") and not status.get("unavailableReplicas"))
+
+    until(replacement_available)
+    inspect_fleet(3, True, renewed[0])
+    assert admitted_uid(1) == previous[0].encode() and not ready(1)
+    unconsumed()
     control("OBSERVE", "UNKNOWN")
     control("BIND", "BOUND")
     # Require an application refusal through the live Service. A disconnect
