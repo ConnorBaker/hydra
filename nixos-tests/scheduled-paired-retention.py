@@ -124,6 +124,7 @@ class Delivery(NamedTuple):
     token: str
     root: str
     tag: str
+    recheck: list[str]
 
 
 def refused(machine, args, reason):
@@ -179,13 +180,17 @@ def receive_outputs(host, dest, client, retained):
             refused(dest, [*receive, retained[1].reference], "worker retention reference mismatch")
             check_absent(dest, *paths)
         command = [*receive, row.reference]
-        receipt = json.loads(retain_selected(dest, command, row.output, row.closure))
+        raw = retain_selected(dest, command, row.output, row.closure)
+        saved = f"{state}/received-{index}.json"
+        dest.succeed(shlex.join(["printf", "%s", raw]) + f" > {saved}")
+        receipt = json.loads(raw)
         token = receipt["reference"]
         assert token != row.reference
         root = f"{directory}/received-{json.loads(row.reference)['key']}.root-0"
         assert sole_root(dest, row.output) == root
         observe = [*worker, "--observe-received", directory, target, row.reference]
-        delivered.append(Delivery(row, observe, token, root, receipt["tag"]))
+        recheck = [*worker, "--recheck-received", directory, target, row.reference, saved]
+        delivered.append(Delivery(row, observe, token, root, receipt["tag"], recheck))
         print(f"Receiver retained {row.output} with exact closure before worker shutdown", flush=True)
     check_absent(dest, *controls)
     assert len({delivery.token for delivery in delivered}) == len(retained)
@@ -201,7 +206,7 @@ def check_received(dest, client, delivered):
     assert garbage.endswith("-unrooted") and not _worker_invalid(dest, builder, garbage)
     dest.succeed(shlex.join([nix_store, "--store", "local", "--gc"]), timeout=timeout)
     check_absent(dest, garbage, *(path for delivery in delivered for path in delivery.build.controls))
-    for row, _, _, root, _ in delivered:
+    for row, _, _, root, _, _ in delivered:
         assert sole_root(dest, row.output) == root
         assert selected_closure(dest, row.output) == row.closure
     refused(dest, [*delivered[0].observe, delivered[1].token], "destination retention reference mismatch")
@@ -213,7 +218,15 @@ def check_received(dest, client, delivered):
     configure(dest, wrong, tampered)
     refused(dest, [*original.observe[:-2], wrong, original.build.reference, original.token],
             "worker retention closure mismatch")
-    for row, observe, token, _, tag in delivered:
+    # A valid token alone cannot rescue a changed saved closure.
+    changed = json.loads(dest.succeed(shlex.join(["cat", original.recheck[-1]])))
+    changed["closure"][shared]["narSize"] += 1
+    configure(dest, wrong, changed)
+    refused(dest, [*original.recheck[:-1], wrong], "saved retention report mismatch")
+    refused(dest, [*original.recheck[:-1], delivered[1].recheck[-1]], "destination retention reference mismatch")
+    for row, observe, token, _, tag, recheck in delivered:
+        live = json.loads(retain_selected(dest, recheck, row.output, row.closure))
+        assert live["reference"] == token and live["tag"] != tag
         fresh = json.loads(retain_selected(dest, observe, row.output, row.closure, token))
         assert fresh["tag"] != tag
         print(f"Receiver rechecked {row.output} and all references offline after collection", flush=True)
@@ -223,6 +236,7 @@ def check_received(dest, client, delivered):
     previous = dest.succeed(shlex.join(["cat", binding]))
     dest.succeed(shlex.join(["unlink", original.root]))
     assert selected_closure(dest, original.build.output) == original.build.closure
+    refused(dest, original.recheck, "destination retention is not active")
     refused(dest, [*original.observe, original.token], "destination retention is not active")
     dest.succeed(f"test ! -L {original.root} && test ! -e {original.root}")
     assert dest.succeed(shlex.join(["cat", binding])) == previous

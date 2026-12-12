@@ -11,7 +11,7 @@ import Hydra.Agent.RecoveryPostgres.RouteConfig
 import Hydra.Completion.ReservedPostgres
 import Hydra.Completion.ReservedSQLite
 import Hydra.Store.DerivationReplica
-import Hydra.Store.NamedReceipt
+import Hydra.Store.NamedReceipt.Handoff
 import Grpc.Health
 import Std.Data.HashMap
 
@@ -94,7 +94,8 @@ private def usage := "usage: hydra-worker CONFIG [HOST:PORT] (default 127.0.0.1:
   "       hydra-worker --init-managed-nix DIRECTORY\n" ++
   "       hydra-worker --retain-named CONFIG REGISTRY REQUEST.json [REFERENCE]\n" ++
   "       hydra-worker --receive-named DIRECTORY CACHE RECEIPT.json SOURCE_REFERENCE\n" ++
-  "       hydra-worker --observe-received DIRECTORY RECEIPT.json SOURCE_REFERENCE DEST_REFERENCE"
+  "       hydra-worker --observe-received DIRECTORY RECEIPT.json SOURCE_REFERENCE DEST_REFERENCE\n" ++
+  "       hydra-worker --recheck-received DIRECTORY RECEIPT.json SOURCE_REFERENCE SAVED.json"
 
 private def absoluteTool (configured : Option String) (environment : String) : IO System.FilePath := do
   let some path ← (match configured with | some path => pure (some path) | none => IO.getEnv environment)
@@ -394,6 +395,7 @@ private def retainNamed (config : Config) (nix nixStore : System.FilePath)
 private inductive DestinationAction where
   | receive (selector : String)
   | observe (reference : String)
+  | recheck (saved : System.FilePath)
 
 private def destination (directory file : System.FilePath) (source : String)
     (action : DestinationAction) : IO UInt32 := do
@@ -407,6 +409,9 @@ private def destination (directory file : System.FilePath) (source : String)
     | .receive selector =>
       Store.NamedReceipt.receive claim registry (← binaryCache nixStore "CACHE" selector)
     | .observe reference => Store.NamedReceipt.observe claim registry reference
+    | .recheck saved =>
+      let report ← IO.ofExcept (Json.parse (← IO.FS.readFile saved))
+      Store.NamedReceipt.Handoff.recheck claim registry report
   IO.println (← IO.ofExcept (Store.NamedReceipt.encode result.retained)).compress
   return 0
 
@@ -517,7 +522,10 @@ def main : List String → IO UInt32
     destination directory receipt source (.receive cache)
   | ["--observe-received", directory, receipt, source, reference] =>
     destination directory receipt source (.observe reference)
-  | "--receive-named" :: _ | "--observe-received" :: _ => throw (IO.userError usage)
+  | ["--recheck-received", directory, receipt, source, saved] =>
+    destination directory receipt source (.recheck saved)
+  | "--receive-named" :: _ | "--observe-received" :: _ | "--recheck-received" :: _ =>
+    throw (IO.userError usage)
   | [file] => runWorker file (.serve "127.0.0.1:50070") *> pure 0
   | [file, bind] => runWorker file (.serve bind) *> pure 0
   | _ => throw (IO.userError usage)

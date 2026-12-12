@@ -113,4 +113,79 @@ public theorem other_source {other : Claim} (wrong : other.reference ≠ claim.r
   rw [foreign.destination] at bound
   exact wrong (by simpa only [Claim.destination, String.append_right_inj] using bound)
 
+/-- Exact receiving report shape for the selected worker evidence. -/
+public def matchesReport (claim : Claim) (json : Lean.Json) (reference tag : String) : Bool :=
+  !tag.isEmpty && json == report reference tag #[claim.root] claim.table
+
+/-- A saved reply fixes the next observation's reference. This is
+historical correlation only. It confers no current retention guarantee. -/
+public structure Saved (claim : Claim) (registry : Retention.Registry) (json : Lean.Json) where
+  private mk ::
+  /-- Original receiving reference. -/
+  reference : String
+  /-- Earlier observation tag. -/
+  tag : String
+  /-- Decoded receiving operation. -/
+  handle : Retention.Handle
+  /-- The whole report matches the selected closure. -/
+  wire : matchesReport claim json reference tag
+  /-- The supplied reference is canonical. -/
+  canonical : handle.reference = reference.toUTF8
+  /-- The original operation and caller-selected registry agree. -/
+  bound : handle.key = claim.key ∧ handle.destination = claim.destination ∧
+    handle.directory = registry.directory.toString ∧ registry.destination = claim.destination
+
+/-- Validate a saved receiver report without querying a store. -/
+public def checkSaved (claim : Claim) (registry : Retention.Registry) (json : Lean.Json) :
+    Except String (Saved claim registry json) := do
+  let reference ← json.getObjValAs? String "reference"
+  let tag ← json.getObjValAs? String "tag"
+  let handle ← Retention.Handle.decodeReference reference.toUTF8
+  if h : handle.reference = reference.toUTF8 ∧ handle.key = claim.key ∧
+      handle.destination = claim.destination ∧ handle.directory = registry.directory.toString ∧
+      registry.destination = claim.destination then
+    if wire : matchesReport claim json reference tag then
+      return ⟨reference, tag, handle, wire, h.1, h.2⟩
+    else throw "saved retention report mismatch"
+  else throw "destination retention reference mismatch"
+
+variable {json : Lean.Json}
+
+/-- The caller's view of the saved reply, using the checked worker table. -/
+public def Saved.ack (saved : Saved claim registry json) : Ack Subject ByteArray String :=
+  ⟨⟨saved.handle.key, saved.handle.destination, saved.handle.directory, #[claim.root],
+    (fun path => claim.table[path]?)⟩, saved.handle.reference, saved.tag⟩
+
+/-- Checking admits a possible first exchange without establishing its occurrence. -/
+public theorem Saved.corresponds (saved : Saved claim registry json) :
+    Corresponds (request claim registry none) saved.ack := by
+  apply Hydra.Store.NamedReceipt.Handoff.corresponds
+  simp [Accepts, request, ack, saved.bound.1, saved.bound.2.1, saved.bound.2.2.1]
+
+/-- Check the saved reply, then require a live observation at its exact
+reference. Never install or repair a binding on this path. -/
+public def recheck (claim : Claim) (registry : Retention.Registry) (json : Lean.Json) :
+    IO (Confirmed claim) :=
+  match checkSaved claim registry json with
+  | .error msg => throw (IO.userError msg)
+  | .ok saved => observe claim registry saved.reference
+
+/-- A successful recheck connects both caller sessions with exactly
+the same reference. Each observation has its own tag. -/
+public theorem recheck_returns (h : recheck claim registry json s = .ok result t) :
+    ∃ saved : Saved claim registry json,
+      checkSaved claim registry json = .ok saved ∧
+      Corresponds (request claim registry none) saved.ack ∧
+      Corresponds (request claim registry (some saved.ack.reference)) (answer result) ∧
+      (answer result).reference = saved.ack.reference := by
+  unfold recheck at h
+  cases ok : checkSaved claim registry json with
+  | error msg => rw [ok] at h; contradiction
+  | ok saved =>
+    rw [ok] at h
+    have obs := observe_returns (reference := saved.reference) (claim := claim)
+      (registry := registry) (s := s) (t := t) (result := result) h
+    have eq : saved.ack.reference = saved.reference.toUTF8 := saved.canonical
+    exact ⟨saved, rfl, saved.corresponds, by rw [eq]; exact obs.1, obs.2.trans eq.symm⟩
+
 end Hydra.Store.NamedReceipt.Handoff
