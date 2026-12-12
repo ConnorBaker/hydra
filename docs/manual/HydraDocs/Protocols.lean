@@ -41,6 +41,7 @@ import Hydra.Protocol.JobsetRegistration.Service
 import Hydra.Protocol.JobsetRegistryRead
 import Hydra.Protocol.JobsetRegistryRead.Registration
 import Hydra.Protocol.NamedAuthority
+import Hydra.Protocol.NamedAuthority.Staging
 import Hydra.Protocol.PagedReportDelivery
 import Hydra.Protocol.Placement
 import Hydra.Protocol.Placement.Scope
@@ -820,6 +821,14 @@ Two different instances yield different commands. A call that ignores its reques
 :::
 
 The worker’s Start result witnesses local task submission. To apply the service theorem across hosts, establish that the configured authority answered this exact invocation. The instance field alone cannot authenticate the caller. The launch ledger must compare the instance with its binding in the transaction granting fresh permission.
+
+:::theorem "named-staged-start" (parent := "worker-control-protocol") (uses := "named-instance-claim, worker-prelaunch-check, nix-advertised-staging-trace, nix-advertised-staging-closure") (lean := "Hydra.Protocol.NamedAuthority.Staged, Hydra.Protocol.NamedAuthority.staged_start, Hydra.Protocol.NamedAuthority.Staged.at_target")
+Consider an instance-bound direct Nix worker with the named launch check installed. Suppose the dispatch’s named reservation selects a descriptor routed to a dynamic scope with a direct cache. If Start returns `started`, the typed authority first answered `current` positively for that dispatch. The worker staged the exact derivation from the configured cache into the scope’s origin and checked the launch there. The worker found the handle pending again, obtained `acquired` for the same dispatch and instance and submitted the task.
+
+When origin and target selectors coincide, the receipt names the target and the reported derivation. The origin inspection passed the configured system check. The missing score for the received table against the advertised table is zero. Under a coherent interpretation of the received table the derivation has a usable addressed closure at that observation.
+:::
+
+The current check concerns the dispatch. The instance gate applies later, at the claim. Keep the authenticated route, Nix trust policy, publisher attribution, physical store mapping and retention through use as separate requirements. The action’s resolver must still honor the checked selection. Submission alone cannot establish successful realization, the number of bytes fetched or that other workers never fetched inputs.
 
 :::theorem "named-authority-lost-claim" (parent := "worker-control-protocol") (uses := "named-authority-exchange, authority-call-retry") (lean := "Hydra.Protocol.NamedAuthority.claimOnce, Hydra.Protocol.NamedAuthority.lost_claim")
 Consider a single held permission, a fixed claim source and no intervening gate change. The authority consumes it, the reply is lost and an identical retry observes `alreadyClaimed`. Feeding that result to the worker’s journal reports the prior claim. Replaying the first answer instead makes the journal return `acquired` for the very same request.

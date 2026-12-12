@@ -633,7 +633,7 @@ nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-warm-pool.x86_64-linux
 
 Helm installs `hydra-workers` with one baseline worker and a second at zero replicas. The server hosts the scheduler, scaler and direct authority listeners sharing one named SQLite ledger. The other two guests supply independent Nix daemons with the same derivations and no initial outputs. The driver seeds realization intents that prefer the first worker and lets the scheduler grant them. Substitution is disabled. The test trusts successful foreground returns for the synchronous fixture builds.
 
-All three K3s worker scenarios check the installed ConfigMaps and the Pod’s `HYDRA_WORKER_INSTANCE` reference to `metadata.uid`. Before treating a Ready worker as admitted they require the selected Pod’s UID bytes at the same claimant and scope in SQLite. A cold standby requires zero replicas, no selected Pod and an explicit SQL null on the gate row. An absent row cannot satisfy this check.
+The four warm-worker scenarios on K3s check the installed ConfigMaps and the Pod’s `HYDRA_WORKER_INSTANCE` reference to `metadata.uid`. Before treating a Ready worker as admitted they require the selected Pod’s UID bytes at the same claimant and scope in SQLite. A cold standby requires zero replicas, no selected Pod and an explicit SQL null on the gate row. An absent row cannot satisfy this check.
 
 Before admitting work, require the scaler’s request to keep one baseline replica to change its scale revision while preserving its Pod template, Pod UID and container ID. Hold the baseline build open. Require the second worker to wake for a grant, reuse one Pod and container for two outputs and return to zero. The configured grace is 20 seconds. The driver times from just before releasing the second of these builds until observing zero replicas, no worker Pod and a closed gate.
 
@@ -693,6 +693,27 @@ Once B returns to zero, replay both form tokens and repeat the scheduler sweeps.
 
 The test trusts successful direct returns for these synchronous builds. It uses configured alternatives and committed demand. It exercises neither cross-host derivation transfer nor pressure-based activation. The matching paths do not establish publication.
 
+## Fetching a derivation for a cold worker
+%%%
+tag := "warm-transfer-checks"
+%%%
+
+Run this variant with the same host and guest resources as the {ref "warm-jobset-checks"}[two-evaluator check].
+
+Before image import, check `NIX_SSL_CERT_FILE` and compare the bundled CA file bytes with the pinned certificate bundle. The test uses HTTP and exercises no TLS handshake.
+
+```
+nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-warm-transfer.x86_64-linux
+```
+
+In `kubernetes-warm-transfer` one managed Iets evaluator and its signed file cache run on the K3s server. The two agents supply independent daemon stores with Bash already registered. Each browser submission uses that evaluator and offers realization to A then B. The scheduler checks the system from the local cache view. The chosen worker reads the corresponding HTTP view while preparing a current assignment, before claiming the launch. The fixture provisions both views. Neither the grant nor a metadata read establishes availability of all inputs.
+
+1. The first run must seal and occupy A. Restart the evaluator API on the same journal to change its one active publication profile. The next form submission supplies a different derivation and text input while a sibling blocks the second seal. Check the advertised cache entries against the report and references, including the shared Bash path. As an independent signer check, remove the content-address assertions from private metadata copies of each derivation and its text input. Nix must reject both with no trusted key and verify them with the fixture key alone. Stock Nix may otherwise accept a content-addressed path on that evidence alone.
+2. A remains charged. Require the new grant to wake B. Before dispatch, check that B still lacks the selected paths. Withhold only the second text archive from the HTTP view. The worker must read the derivation metadata successfully and observe an HTTP 404 on that archive. Its grant must stay charged without a launch. Partial staging is possible. Restore the original view, retry the same grant and check the received paths and text. Both builds must settle before the blocked evaluation is released.
+3. Require final results through both workers, contraction, and browser replay with unchanged receipts and no further HTTP GETs. Each selected agent must contain its own paths and lack the other’s. Check the HTTP journal by Pod or agent address. The successful archive GETs for each worker must cover exactly its derivation and text, with none for the preinstalled Bash. The `HYDRA_WARM_TRANSFER` record includes archive URLs and response status codes, counting repeated GETs separately. This assumes a complete journal and isolated addresses. It counts requests. Neither transfer volume nor elapsed transfer time follows from these counts.
+
+Each guest signs the preinstalled Bash closure locally and discards its private key. The publisher uses a separate signing key outside the served tree. This {bpref "named-staged-start"}[staging scenario] trusts foreground completion for synchronous builds. The served cache keeps the content-address assertions. An HTTP response alone cannot identify the RPC that triggered it.
+
 ## Timing a fresh Pod per request
 
 This opt-in experiment runs separately from the Helm scenarios. Run the following on x86-64 Linux with KVM. A cache hit reuses earlier measurements. Add `--rebuild` for fresh samples and inspect `HYDRA_POD_SAMPLE` and `HYDRA_POD_SUMMARY` in the live log.
@@ -733,7 +754,11 @@ The gRPC driver repeats all three claim outcomes for a bound request. Keeping th
 
 `NamedAuthority.lean` binds two workers to the same assignment. Only the current instance runs the test action. After another rebinding the worker that started it can still commit the outcome, attest quiescence under the explicit test trust policy and settle once. Its local result remains visible. `BaselineRelay.lean` checks the standby instance on pressure activation. These tests assume truthful worker identity. They simulate routing and replacement, start no actual builder, and do not establish network authentication, remote result recovery or migration correctness.
 
+`lean-tests/DerivationReplica.lean` stages from a file cache and takes its archive directory offline while leaving the metadata available. An already complete worker succeeds. A cold worker and a worker with corrupted local input fail. `lean-tests/WorkerStartup.py` checks the direct mode and invalid routes before binding a port. These checks exercise isolated stores and startup parsing, with no claim about a live Kubernetes route.
+
 The offline Helm test checks the exact Pod field reference, both rendered worker configs and disabled token automount. It rejects missing, false and string warm flags and a static instance field. `WorkerStartup.py` exercises malformed identities, contradictory configuration and ordinary direct compatibility by stopping at an invalid listen address after worker configuration. These checks do not establish runtime environment injection or actual SQL permission behavior. Pair them with the gate tests and the K3s fixture.
+
+The chart check also renders a cache on just one worker. It checks HTTP and HTTPS URLs and per-worker trust settings. It rejects credentials, query options, fragments, malformed public keys, duplicate key names and attempts to add settings through a key.
 
 The Linux `NamedRealization.py` check repeats the build with direct workers configured only with gRPC routes for reservation operations. A relay substitutes an independent authority with the same grant, claimant and descriptor. Both reservations must stay charged with no launch. In another ledger the relay cuts the authority reply after a committed claim. Retrying at the live worker and then a fresh worker must leave that grant pending and charged with zero Nix build calls. Cutting the worker’s Start reply instead must allow a fresh scheduler to observe the gated builder and complete the original grant after one Nix build call. The processes use loopback and a shared filesystem. This checks operation without a worker database setting. Host isolation and transport authentication remain deployment obligations.
 
@@ -1129,6 +1154,7 @@ nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-pod-overhead.x86_64-lin
 nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-warm-pool.x86_64-linux
 nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-warm-pressure.x86_64-linux
 nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-warm-jobset.x86_64-linux
+nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-warm-transfer.x86_64-linux
 nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-postgres-component.x86_64-linux
 nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-hydra.x86_64-linux
 nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-hydra-evaluator-loss.x86_64-linux

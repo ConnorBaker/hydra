@@ -364,7 +364,7 @@ Native worker and evaluator gRPC carry Hydra's control and report messages. A `g
 
 ## Worker store endpoints
 
-The ordinary `hydra`, `hydra-web`, and `hydra-realization-worker` packages use stock Nix. Remote evaluator and worker control uses native Lean gRPC regardless of how the stores exchange artifacts. Stage inputs at the worker before dispatch or configure the managed worker to fetch the derivation closure before launch. With the status-only gateway, copy the resulting output to a separately configured destination through a stock Nix operation.
+The ordinary `hydra`, `hydra-web`, and `hydra-realization-worker` packages use stock Nix. Remote evaluator and worker control uses native Lean gRPC regardless of how the stores exchange artifacts. Stage inputs at the worker before dispatch or configure a managed worker or a {ref "named-authority-deployment"}[direct named worker] to fetch a published derivation closure before launch. With the status-only gateway, copy the resulting output to a separately configured destination through a stock Nix operation.
 
 A web configuration can supply a `workers` array. Each entry names a worker, its store endpoint, the supported `systems`, and its number of `slots`. The controller stages each accepted derivation's closure from the configured source store to its assigned worker's store, delegates the selected output to Nix, and checks that output at the worker. The pool limits work assigned within one gateway process. Publication elsewhere and reservation across gateway processes have separate contracts.
 
@@ -648,7 +648,7 @@ Supply an absolute Nix executable path. Create a protected local cache directory
 
 The managed capture service receives the publication settings at handoff. The journal profile binding omits these settings. Preserve the publication policy, original profile, evaluator store and inputs across delayed starts, replacement and transfer.
 
-The {bpref "producer-derivation-publication"}[publisher] runs after a confirmed report append or exact append replay. Each matching positive report can trigger a signed copy of its derivation closure before discovery finishes. Conflicting reports at different ordinals can both trigger copies. The evaluator checks the selected outputs against the derivation and verifies both closures. The worker checks a fresh observation of the cache before launch. It receives no witness of the evaluator's earlier store contents. Publishing inputs grants no permission to build and says nothing about availability of the finished outputs.
+The {bpref "producer-derivation-publication"}[publisher] runs after a confirmed report append or exact append replay. Each matching positive report can trigger a signed copy of its derivation closure before discovery finishes. Conflicting reports at different ordinals can both trigger copies. The evaluator checks the selected outputs against the derivation and verifies both closures. A managed worker checks the cache contents. A direct named worker can check the cache advertisement and verify the contents in its own store. It receives no witness of the evaluator's earlier store contents. Publishing inputs grants no permission to build and says nothing about availability of the finished outputs.
 
 The positive `timeoutMs` budget defaults to 30000 and covers the Nix commands for one report. Publication can delay the next report. An error can leave a partial copy. The evaluator logs the failure and continues with the committed report intact. A lost append reply can skip publication. Keep the cache available until workers have staged the inputs.
 
@@ -993,11 +993,11 @@ tag := "worker-locality-deployment"
 
 For the {bpref "queue-worker-locality"}[live comparison], provision at least two eligible placements of the same realization. For example, add claimant `"20"` at `127.0.0.1:50071` beside `"19"` at `127.0.0.1:50070` in both `realizationWorkers` and `realizationEligibility.workers`. Give the selection in `materialization` a second placement with a distinct ID, worker and operation. Match each placement’s profile to its launch scope key, for example `"build"` on both workers.
 
-For direct workers, use a complete signed origin such as `local?root=/srv/hydra/origin` and separate targets such as `local?root=/srv/hydra/a` and `local?root=/srv/hydra/b`. Update the store selectors in the selection, placements and matching launch scopes before registration. Using the same local store for origin and target gives zero on every successful observation of a stable store. Replicate the evaluator’s derivation closure to each origin. A missing source path makes the estimate unavailable even if the scheduler can read the derivation from its separate `metadataStore`. These sources must agree on the derivation.
+For direct workers without a cache, use a complete signed origin such as `local?root=/srv/hydra/origin` and separate targets such as `local?root=/srv/hydra/a` and `local?root=/srv/hydra/b`. Update the store selectors in the selection, placements and matching launch scopes before registration. Without a separate metadata source, using the same local store for origin and target gives zero on every successful observation of a stable store. Replicate the evaluator’s derivation closure to each origin. A missing source path makes the estimate unavailable even if the scheduler can read the derivation from its separate `metadataStore`. These sources must agree on the derivation.
 
 Set `footprintScope` at the top level of each worker configuration and on its entry in `realizationEligibility.workers`. For example, use `"store-a-1"` on claimant `"19"` and `"store-b-1"` on claimant `"20"`. Use at most 256 UTF-8 bytes without NUL and include a character outside ASCII whitespace. Rotate the identifier on store replacement or restore. This identifies the target store separately from the ledger’s `scope`. Protect the channel and route probes and execution to the same worker. A matching label or digest cannot authenticate a peer.
 
-Use a named worker with an explicit claimant and dynamic `launchScopes` in `/nix/store`. All scopes on that worker must use one target. Direct workers support `local` and simple `local?root=/absolute/path` selectors for origin and target. Managed workers use `local` and may read source metadata from a configured `derivationCache`. Otherwise the source is the scope’s origin store. Static profiles and the Helm warm pool’s daemon routes cannot supply these observations. Omit the worker’s `footprintScope` to leave the method unregistered.
+Use a named worker with an explicit claimant and dynamic `launchScopes` in `/nix/store`. All scopes on that worker must use one target. Direct workers support `local` and simple `local?root=/absolute/path` selectors for origin and target. Managed workers use `local`. Both modes can read source metadata from a configured `derivationCache`. Otherwise the source is the scope’s origin store. Static profiles and the Helm warm pool’s daemon routes cannot supply these observations. Omit the worker’s `footprintScope` to leave the method unregistered.
 
 Add `"workerLocality":{"maxOffers":8,"timeoutMs":5000}` beside `realizationEligibility` on the named queue. Use 1 to 256 offers and 1 to 60000 milliseconds. Do not combine this field with another comparison. Missing required pins or a conflicting comparison are configuration errors.
 
@@ -1050,7 +1050,15 @@ Run `nix run .#hydra-realization-worker -- --serve-named-authority ./authority.j
 
 Run `nix run .#hydra-realization-worker -- ./worker.json 192.0.2.2:50070`. Route claimant `"19"` to this worker in `realizationWorkers` and any `resultWorkers`. The optional `timeoutMs` defaults to 10000 per authority call. If a launch claim commits and its reply is lost, the grant can remain charged even though the worker never started the build. A timeout grants no permission to start again.
 
-Set `namedAuthority.trustDirectSuccess` only under the whole-attempt assumption above. It defaults to false, so even a successful decision can leave capacity charged indefinitely. Omit `ledger`, `managedNix` and `derivationCache` on this direct worker. Managed supervision and {ref "named-retention-deployment"}[retention] still require their separate local configuration. Drain outstanding grants and fence the previous worker before changing execution modes. The direct authority cannot take over an active managed attempt.
+Set `namedAuthority.trustDirectSuccess` only under the whole-attempt assumption above. It defaults to false, so even a successful decision can leave capacity charged indefinitely. Omit `ledger` and `managedNix` on this direct worker. Managed supervision and {ref "named-retention-deployment"}[retention] still require their separate local configuration. Drain outstanding grants and fence the previous worker before changing execution modes. The direct authority cannot take over an active managed attempt.
+
+#### Fetch inputs before claiming a launch
+
+To use the {ref "producer-cache-deployment"}[evaluator’s published cache], add `"derivationCache":"https://cache.example.org/ci/"` to the worker’s launch scope. Direct `namedAuthority` workers accept an HTTP, HTTPS or file cache URL without query or fragment. Keep the cache URL out of the dispatch. Match the selection and placement with identical `originStore` and `targetStore` selectors. Use `local`, `local?root=/absolute/path`, `daemon` or `daemon?real=/absolute/path`. Match the logical store directory throughout. Configure trust for both the client and the receiving store. Omit the cache field for prepositioned inputs.
+
+With a current assignment the worker can import missing paths before claiming the launch. It {bpref "nix-advertised-staging-trace"}[checks the advertised metadata] and verifies the entire receiving closure, including reused paths. It also checks the selected output and system. Protect the cache and establish that it advertises the evaluator’s intended closure. Keep the verified inputs available through the build.
+
+A readable derivation can still have a missing input archive. After a failed staging attempt, repair the cache, allow for negative caching and retry `execute-realizations` for the same held grant. Partial imports can remain. Staging may repeat or race a gate change. Even a worker that eventually fails the {bpref "named-instance-claim"}[instance check] can fetch inputs. A successful transfer alone authorizes no build.
 
 ### Autoscaling direct realization workers
 %%%
@@ -1094,11 +1102,13 @@ docker image tag "$source_image" "$image"
 docker image push "$image"
 ```
 
-The image supplies `/bin/hydra-realization-worker`, `/bin/nix` and `/bin/nix-store`. The chart mounts the daemon socket directory at `/nix/var/nix/daemon-socket` and the host store read-only at `/host/nix/store`. The image keeps its runtime at `/nix/store`. Both worker selectors use `daemon?real=/host/nix/store` with logical `storeDir` set to `/nix/store`. Provision every eligible node's daemon with the exact derivation closure before dispatch. Matching selector strings on separate hosts do not transfer job inputs.
+The image supplies `/bin/hydra-realization-worker`, `/bin/nix` and `/bin/nix-store`. The chart mounts the daemon socket directory at `/nix/var/nix/daemon-socket` and the host store read-only at `/host/nix/store`. The image keeps its runtime at `/nix/store`. Both worker selectors use `daemon?real=/host/nix/store` with logical `storeDir` set to `/nix/store`. Prepare each eligible daemon with the exact derivation closure or configure the cache below. Matching selector strings on separate hosts do not transfer job inputs.
 
 #### Prepare the queue and listeners
 
 Start with the single-selection `queue.json` from the {ref "named-queue-deployment"}[scheduled queue] example before initialization. Use fresh registry and ledger paths with no pending work, one writable history and current launch writers. Omit the optional `realizationEligibility` and `workerLocality` fields. Use fixed placements for the host daemons. This example adds one slot per worker to the shared `jobs` budget. Copy the resulting `resourceLimits` to the gateway's `remote.namedQueue` before starting it.
+
+The inherited `jobs` maximum of two can be exhausted by one evaluation and one build. To run two builds while an evaluation is active, use a maximum of at least three before initialization. Allow four for two evaluations and both builds. Match this limit across gateway, authorities and scheduler. The separate slot limits still permit only one build per worker.
 
 ```
 jq --arg store 'daemon?real=/host/nix/store' '
@@ -1135,7 +1145,7 @@ nix run .#hydra-realization-worker -- --serve-named-authority authority-20.json 
 
 Use the same cluster and namespace for Helm, kubectl and the scaler. Set `KUBECONFIG` to a single absolute path. The following overrides the test profile's direct trust setting. A successful decision then leaves capacity charged. Enable `trustDirectSuccess` only if successful return establishes whole-attempt quiescence, including all delegated work.
 
-Chart 0.3.0 requires `config.namedAuthority.warmPool: true` on both workers. Keep `warmPool: true` separately on each corresponding authority. The chart’s `warm` flag controls only the initial replica count. The [Downward API](https://kubernetes.io/docs/concepts/workloads/pods/downward-api/) supplies each Pod’s `metadata.uid` in `HYDRA_WORKER_INSTANCE`. The worker reads this variable once at startup. A missing or invalid value prevents serving. Leave both the variable and warm mode unset on ordinary direct workers.
+Chart 0.4.0 requires `config.namedAuthority.warmPool: true` on both workers. Keep `warmPool: true` separately on each corresponding authority. The chart’s `warm` flag controls only the initial replica count. The [Downward API](https://kubernetes.io/docs/concepts/workloads/pods/downward-api/) supplies each Pod’s `metadata.uid` in `HYDRA_WORKER_INSTANCE`. The worker reads this variable once at startup. A missing or invalid value prevents serving. Leave both the variable and warm mode unset on ordinary direct workers.
 
 ```
 export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
@@ -1154,6 +1164,23 @@ for i in 0 1; do
 done
 helm template hydra-workers "$chart" -n hydra "${values[@]}"
 ```
+
+For on-demand staging, extend the same Bash array before installation and inspect the new rendering. Replace the URL and read the trusted public key from a file containing one Nix public key. Use HTTPS outside a protected test network. The worker image includes a CA bundle.
+
+```
+cache_url=https://cache.example.org/ci/
+cache_key=$(cat /etc/hydra/ci.pub)
+for i in 0 1; do
+  w="workers[$i]"
+  values+=(--set-string "$w.config.launchScopes[0].derivationCache=$cache_url"
+           --set-string "$w.trustedPublicKeys[0]=$cache_key")
+done
+helm template hydra-workers "$chart" -n hydra "${values[@]}"
+```
+
+Configure the signer separately on each node’s Nix daemon. Keep `require-sigs` enabled. The chart adds `trustedPublicKeys` to the Pod client’s trust for every scope on that worker. Include any independent keys needed for existing dependencies. Each entry uses a distinct name of ASCII letters, digits, dots, underscores or hyphens, a colon and the padded base64 encoding of 32 bytes. Never supply a secret key. Nix may accept a content-addressed path by its address alone.
+
+The chart disables substitution in the Pod client. Configuring a cache also clears the client’s substituters and disables negative narinfo caching there. These settings do not change the node daemon’s configuration.
 
 Check the rendered routes and node selectors before installation. Helm's `warm` sets the initial replicas. Provision the ledger, listeners and scaler separately.
 
@@ -1193,6 +1220,26 @@ jq --slurpfile pins pins.json --arg client "$client" --arg config "$KUBECONFIG" 
 
 Check the generated addresses and UIDs against the release. Use an absolute executable path for exactly one of `kubectl` or `k3s`. If policy requires `realizationEligibility`, restore it in `routed.json` before admission and supply both updated routes with matching launch scopes and a `metadataStore` accessible to the scheduler. Update any gateway `resultWorkers` from `routed.json`.
 
+Budget `realizationWorkers[].timeoutMs` for staging and verification. The default is 5000 ms per worker call. A timeout can leave the outcome uncertain. Publication and authority calls have separate deadlines.
+
+For example, if the scheduler can read the publisher’s directory, add the following policy to the generated routes. Adjust the paths and system to match your installation. Protect the correspondence between this directory and the HTTP cache served to workers.
+
+```
+jq --arg store 'daemon?real=/host/nix/store' '
+  .realizationEligibility = {
+    nix:"/run/current-system/sw/bin/nix",
+    nixStore:"/run/current-system/sw/bin/nix-store",
+    workers:[.realizationWorkers[] | . + {launchScopes:[{
+      key:"builder",originStore:$store,targetStore:$store,
+      systems:["x86_64-linux"],storeDir:"/nix/store",
+      metadataStore:"file:///var/lib/hydra/cache"
+    }]}]
+  }' routed.json > eligible.json
+mv eligible.json routed.json
+```
+
+This policy checks the declared output and system before granting. It cannot establish that an agent can import the closure. The {ref "warm-transfer-checks"}[cache transfer scenario] exercises that distinction.
+
 Reserve the three Service selector labels `hydra.io/worker`, `hydra.io/claimant` and `hydra.io/autoscale`. Protect the selectors and the labels on Deployments, Pod templates and Pods. Protect [controller references](https://kubernetes.io/docs/concepts/overview/working-with-objects/owners-dependents/) and the worker environment. Trust the API and admission chain to preserve these bindings and return current, complete lists. A public Pod UID cannot authenticate a caller. Reserve `hydra.io/scale-revision` and `hydra.io/activation` for the scaler. Keep Helm and other controllers from changing the template or replica counts during enrollment.
 
 Run one continuous scaler beside the ledger. Grant it `get` and `patch` on both Deployments and `list` on Pods and `replicasets.apps` in the namespace. The worker needs neither listing permission. Give the scaler exclusive control of replica counts and the {bpref "warm-worker-launch-gate"}[launch gates]. The Nix app supplies SQLite. A standalone executable needs `sqlite` or `HYDRA_SCHEDULER_SQLITE`. Invoke SQLite directly. Each gate write for the current enrollment must finish before the next turn, even on error. A wrapper that leaves a write running breaks this ordering.
@@ -1209,7 +1256,7 @@ A different ready Pod under demand requires a conditional write and a fresh obse
 
 The daemon selectors here do not support worker footprint probes.
 
-Run the three scheduler loops from the named queue example with `routed.json` under separate supervision. Provision the gateway and evaluation route separately. A held grant for `"20"` should bring up the second Pod. After settlement and the idle grace it can return to zero. With `trustDirectSuccess` false, even a successful direct build can stay charged and block contraction. The {bpref "warm-pool-commit-safety"}[version check] protects the replica update. The {bpref "kubernetes-warm-worker-scaling"}[adapter] relies on ordered reads and conditional writes. Protect templates, configuration and authority routes. Before a change, pause admission, drain all attempts, stop the scaler and fence old workers. Preserve outstanding bindings, including older `daemon` descriptors. A replacement Pod cannot establish that an earlier daemon build stopped. The {ref "warm-worker-checks"}[worker loss scenario] requires the charge to survive.
+Run the three scheduler loops from the named queue example with `routed.json` under separate supervision. Provision the gateway and evaluation route separately. Only under the whole-attempt assumption, set `trustDirectSuccess` on each direct evaluator route and `namedAuthority.trustDirectSuccess` on both workers to allow release on success. Otherwise even successful direct executions can leave the pool full. A grant for `"20"` can wake the second Pod. After settlement and the idle grace it can return to zero. The {bpref "warm-pool-commit-safety"}[version check] protects the replica update. The {bpref "kubernetes-warm-worker-scaling"}[adapter] relies on ordered reads and conditional writes. Protect templates, configuration and authority routes. Before a change, pause admission, drain all attempts, stop the scaler and fence old workers. Preserve outstanding bindings, including older `daemon` descriptors. A replacement Pod cannot establish that an earlier daemon build stopped. The {ref "warm-worker-checks"}[worker loss scenario] requires the charge to survive.
 
 Keep delayed deletions confined to the old rollout. A [Pod deletion by name](https://github.com/kubernetes/kubernetes/blob/v1.36.6/pkg/controller/controller_utils.go#L566-L573) can affect a replacement if that name is reused. Prevent name reuse while deletion remains possible. Protect the Service route and fence partitioned listeners. A delayed claim presenting the old UID fails after a different UID is admitted. An earlier dispatch reaching the replacement can still result in a valid claim. Rebinding cannot cancel permission already issued.
 
@@ -1278,6 +1325,8 @@ Add this optional field to `pool.json` to {bpref "warm-pool-pressure-command"}[p
 ```
 
 Set `expected.worker` to the source Deployment name. Replace the boot and invocation placeholders using the {bpref "systemd-baseline-export"}[meter provider]. Here the interval must cover at least one second. The rounded-up average must reach 800 milli-threads. At the decision cut the first reading must be at most five seconds old and the last at most three seconds old. The charge need only exist at the separate source check. The sample does not identify which job consumed the CPU.
+
+Each standby has its own rule and watermark. One interval can warm several standbys sharing the same source. The controller checks them in sequence. Warming alone creates neither a placement nor a grant. Each worker still needs its own route, authority and compatible offer.
 
 Run `nix run .#hydra-scheduler -- warm-pool ./pool.json` continuously on the ledger host. Publish complete pairs by atomic replacement of a protected regular file of at most 64 KiB. Keep clocks synchronized and UTC nondecreasing across restarts. The pair may begin before startup but its `lastAtMs` must be strictly later than the controller's startup cut. A preexisting pair therefore normally cannot drive `--once`. A compatible interval with a valid CPU rate consumes its elapsed end time even if the source is uncharged or below threshold. Subsequent intervals may overlap but must advance that end time.
 

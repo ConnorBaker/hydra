@@ -21,7 +21,7 @@ These candidate deployments illustrate the choices the interfaces should support
 
 The [Verso Blueprint](./docs/manual/HydraDocs.lean) records the semantics, proofs, adapter status, and open obligations. See [Deployment and failover](./docs/manual/HydraDocs/Deployment.lean) for the guarantees each deployment needs and the scenarios tested so far.
 
-The [Helm chart](./deploy/helm/hydra/README.md) includes separate profiles for replicated web gateways, evaluator and builder routes, and a pool of reusable realization workers. The pool can keep a warm baseline and start additional workers as the scheduler assigns work.
+The [Helm chart](./deploy/helm/hydra/README.md) includes separate profiles for replicated web gateways, evaluator and builder routes, and a pool of reusable realization workers. With one protected ledger, the pool can keep a warm baseline, wake workers on grants, prewarm on CPU pressure and fetch missing inputs on demand.
 
 ## Run the web UI
 
