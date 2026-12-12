@@ -126,7 +126,7 @@ class Target(NamedTuple):
         return ROOT / (self.unit + ".registration")
 
 
-def identify(record, held):
+def registration(record, held):
     unit = record.name.removesuffix(".registration")
     require(valid(unit))
     with record.open() as stream:
@@ -142,13 +142,30 @@ def identify(record, held):
         require(nonce == held.nonce + "+")
         nonce = held.nonce
     require(re.fullmatch("[0-9a-f]{32}", nonce))
+    return unit, nonce
+
+
+def manager(units):
+    # A single process per observation, still one distinct reply per exact
+    # unit. Never infer simultaneity or use position to attribute a reply.
     fields = ["Id", "Description", "InvocationID", "ControlGroup",
               "ActiveState", "ExecMainStartTimestampMonotonic"]
     data = subprocess.check_output(
-        [CTL, "show", "--property=" + ",".join(fields), "--", unit],
-        text=True, timeout=0.15).splitlines()
-    info = dict(line.split("=", 1) for line in data)
-    require(len(data) == len(fields) and set(info) == set(fields))
+        [CTL, "show", "--property=" + ",".join(fields), "--", *units],
+        text=True, timeout=0.15)
+    replies = {}
+    for block in data.rstrip("\n").split("\n\n"):
+        lines = block.splitlines()
+        info = dict(line.split("=", 1) for line in lines)
+        require(len(lines) == len(fields) and set(info) == set(fields))
+        unit = info["Id"]
+        require(unit in units and unit not in replies)
+        replies[unit] = info
+    require(len(replies) == len(units))
+    return replies
+
+
+def identify(unit, nonce, info):
     invocation = info["InvocationID"]
     start = int(info["ExecMainStartTimestampMonotonic"])
     require(info["Id"] == unit and info["Description"] == "hydra-cpu-" + nonce
@@ -163,7 +180,9 @@ def identify(record, held):
 def pair(held=None):
     records = sorted(ROOT.glob("*.registration"))
     require(len(records) == 2)
-    a, b = (identify(p, held) for p in records)
+    inputs = [registration(p, held) for p in records]
+    replies = manager([unit for unit, _ in inputs])
+    a, b = (identify(unit, nonce, replies[unit]) for unit, nonce in inputs)
     require(a.invocation != b.invocation and a.ino != b.ino and a.nonce != b.nonce)
     return a, b
 
@@ -173,10 +192,10 @@ def restore(fd):
     while True:
         try:
             if os.pwrite(fd, b"0", 0) == 1 and os.pread(fd, 16, 0).strip() == b"0":
-                return
+                return "cleared"
         except OSError as e:
             if e.errno in (errno.ENOENT, errno.ENODEV):  # The pinned kernel object is gone.
-                return
+                return "gone"
         time.sleep(0.02)
 
 
@@ -184,20 +203,41 @@ def hold(fd, control, ack, deadline):
     # No manager call, log sink, child or runtime lookup in the release path.
     os.set_blocking(ack, False)
     require(os.pread(fd, 16, 0).strip() == b"0")
-    require(time.monotonic() < deadline and not select.select([control], [], [], 0)[0])
+    if time.monotonic() >= deadline or select.select([control], [], [], 0)[0]:
+        return "withdrawn", "0", "none"
+    requested = "uncertain"
     try:
         require(os.pwrite(fd, b"1", 0) == 1)
+        requested = "1"
         require(os.write(ack, b"+") == 1)
-        select.select([control], [], [], max(0, deadline - time.monotonic()))
+        ready = select.select([control], [], [], max(0, deadline - time.monotonic()))[0]
+        reason = "control-closed" if ready else "deadline"
+    except (OSError, ValueError):
+        reason = "control-error" if requested == "1" else "write-error"
     finally:
-        restore(fd)
+        release = restore(fd)
+    return reason, requested, release
+
+
+class Stale(ValueError):
+    pass
+
+
+def fresh(sampled):
+    now = time.monotonic()
+    if not 0 <= now - sampled < FRESH:
+        raise Stale
+    return now
 
 
 def watchdog(index, sampled, first, second):
+    sampled = float(sampled)
+    fresh(sampled)
     private_directory()
     with (ROOT / "lease").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         targets = pair()
+        fresh(sampled)
         require([t.token() for t in targets] == [first, second])
         target = targets[int(index)]
         group = os.open(target.path, os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -209,13 +249,39 @@ def watchdog(index, sampled, first, second):
             os.close(group)
         with os.fdopen(fd, "r+b", buffering=0):
             # Recheck both after opening. A reused name cannot redirect a write.
-            require(pair() == targets and 0 <= time.monotonic() - float(sampled) < FRESH)
+            require(pair() == targets)
+            fresh(sampled)
             with target.record.open("r+") as spent:
                 require(spent.read() == target.nonce)
                 spent.write("+")
-            now = time.monotonic()
-            require(0 <= now - float(sampled) < FRESH)
-            hold(fd, 0, 1, now + LEASE)
+            now = fresh(sampled)
+            reason, requested, release = hold(fd, 0, 1, now + LEASE)
+            return reason, requested, release, now
+
+
+def run_watchdog(index, sampled, first, second):
+    # An expected miss sends no acknowledgement. Only the control pipe
+    # carries an acknowledgement, never a process exit code or a log line.
+    invocation = (first, second)[int(index)].split(":")[2]
+    require(re.fullmatch("[0-9a-f]{32}", invocation))
+    requested, release = "0", "none"
+    try:
+        reason, requested, release, at = watchdog(index, sampled, first, second)
+    except Stale:
+        reason, at = "stale", time.monotonic()
+    except (ValueError, BlockingIOError, subprocess.SubprocessError):
+        reason, at = "unavailable", time.monotonic()
+    except OSError:
+        reason, at = "io-error", time.monotonic()
+        requested, release = "unknown", "unknown"
+    # No logging while holding the freezer or lease lock. Report requests,
+    # never an inference about how long any task was physically stopped.
+    try:
+        age = int(1000 * (at - float(sampled)))
+        print(f"hydra-cpu-watchdog invocation={invocation} reason={reason} "
+              f"requested={requested} release={release} age_ms={age}", file=sys.stderr)
+    except OSError:
+        pass
 
 
 def ready(stream, timeout):
@@ -273,6 +339,6 @@ if __name__ == "__main__":
     elif mode == "arbitrate":
         arbitrate(*arguments)
     elif mode == "watchdog":
-        watchdog(*arguments)
+        run_watchdog(*arguments)
     else:
         raise ValueError("unknown adapter")

@@ -48,6 +48,9 @@ let
     ordinary = 50070;
     first = 50071;
     second = 50072;
+    expiry-ordinary = 50073;
+    expiry-first = 50074;
+    expiry-second = 50075;
   };
   workerBin = lib.getExe worker;
   config = pkgs.writeText "${name}.json" (

@@ -4,6 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 import fcntl
+import io
 import os
 import runpy
 import sys
@@ -11,7 +12,7 @@ import time
 
 adapter = runpy.run_path(sys.argv[1])["watchdog"].__globals__
 hold = adapter["hold"]
-lease = adapter["watchdog"]
+lease = adapter["run_watchdog"]
 unit = "hydra-build-" + "1-" * 16 + "8-0-0.service"
 args = adapter["PREFIX"] + ["--unit=" + unit] + adapter["SANDBOX"] + [
     "--", adapter["HELPER"], "--run-managed-nix-build", adapter["NIX"], unit,
@@ -19,14 +20,6 @@ args = adapter["PREFIX"] + ["--unit=" + unit] + adapter["SANDBOX"] + [
 assert adapter["dedicated"](args) == unit
 for i in range(len(args)):
     assert adapter["dedicated"](args[:i] + args[i + 1:]) is None
-
-
-def rejects(action):
-    try:
-        action()
-    except (OSError, ValueError):
-        return
-    raise AssertionError("unexpected authority")
 
 
 def test(case):
@@ -51,9 +44,20 @@ def test(case):
             responses[name] = (f"Id={name}\nDescription=hydra-cpu-{nonce}\n"
                                f"InvocationID={str(n + 4) * 32}\nActiveState=active\n"
                                f"ControlGroup=/system.slice/{name}\nExecMainStartTimestampMonotonic=1\n")
+
+        def show(args, **kw):
+            assert args[-3:] == ["--", *responses]
+            if case == "aged during recheck" and manager.call_count == 2:
+                resources.enter_context(patch("time.monotonic", return_value=issued + adapter["FRESH"]))
+            return "\n".join(reversed(responses.values()))
+
         with patch.dict(adapter, ROOT=records, CGROUPS=cgroups, private_directory=lambda: None), \
-                patch("subprocess.check_output", side_effect=lambda args, **kw: responses[args[-1]]):
+                patch("subprocess.check_output", side_effect=show) as manager:
             old, peer = adapter["pair"]()
+            assert manager.call_count == 1
+            manager.reset_mock()
+            if case == "aged during recheck":
+                resources.enter_context(patch("time.monotonic", return_value=1.0))
             issued = time.monotonic()
             calls = []
             path = old.path / "cgroup.freeze"
@@ -89,11 +93,16 @@ def test(case):
                     return result
 
                 with patch("os.pwrite", side_effect=effect):
-                    hold(fd, reader.fileno(), sender.fileno(), min(deadline, time.monotonic() + 0.03))
+                    return hold(fd, reader.fileno(), sender.fileno(), min(deadline, time.monotonic() + 0.03))
 
             def run():
-                with patch.dict(adapter, hold=control):
+                stream = io.StringIO()
+                with patch.dict(adapter, hold=control), patch("sys.stderr", stream):
                     lease("0", str(issued), old.token(), peer.token())
+                report = stream.getvalue()
+                assert report.startswith(f"hydra-cpu-watchdog invocation={old.invocation} ")
+                assert report.count("\n") == 1
+                return dict(field.split("=") for field in report.split()[1:])
 
             if case == "stale":
                 issued -= 1
@@ -103,15 +112,25 @@ def test(case):
                 owners[0].close()
             if case == "restarted":
                 responses[peer.unit] = responses[peer.unit].replace("6" * 32, "7" * 32)
-            if case in {"stale", "orphan", "restarted", "already closed", "foreign"}:
-                rejects(run)
-                assert not calls
+            report = run()
+            reason = {
+                "stale": "stale", "aged during recheck": "stale",
+                "lost ack": "control-error", "lost write": "write-error",
+                "expired wrapper": "deadline", "lost arbiter": "control-closed",
+                "deadline": "deadline", "replaced": "deadline", "already closed": "withdrawn",
+            }.get(case, "unavailable")
+            assert report["reason"] == reason, report
+            if reason in {"stale", "withdrawn", "unavailable"}:
+                assert not calls and report["requested"] == "0" and report["release"] == "none"
+                if reason == "stale":
+                    assert int(report["age_ms"]) >= 500
+                    assert manager.call_count == (0 if case == "stale" else 2)
+                    assert old.record.read_text() == old.nonce
             else:
-                if case in {"lost write", "lost ack"}:
-                    rejects(run)
-                else:
-                    run()
-                rejects(run)
+                assert manager.call_count == 2  # Before and after pinning the group
+                assert report["requested"] == ("uncertain" if case == "lost write" else "1")
+                assert report["release"] == "cleared"
+                assert run()["requested"] == "0"
                 assert calls == [b"1", b"0"]
             assert path.read_text() == ("1" if case in {"foreign", "replaced"} else "0")
             if case == "replaced":
@@ -120,6 +139,7 @@ def test(case):
             print(case, calls)
 
 
-for scenario in ("deadline", "stale", "restarted", "orphan", "already closed", "foreign",
+for scenario in ("deadline", "stale", "aged during recheck", "restarted", "orphan",
+                 "already closed", "foreign",
                  "expired wrapper", "lost ack", "lost write", "lost arbiter", "replaced"):
     test(scenario)

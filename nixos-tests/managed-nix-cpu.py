@@ -49,7 +49,7 @@ def listening(port):
 class Job:
     def __init__(self, cfg, label, port):
         self.label = label
-        self.enabled = label != "ordinary"
+        self.enabled = not label.endswith("ordinary")
         root = Path(cfg["state"]) / label
         root.mkdir(mode=0o700)
         self.directory = root / "execution"
@@ -163,7 +163,84 @@ class Job:
         self.command("busy")
 
 
-def exercise(pidfd, first, second, ordinary):
+def loss(pidfd, second):
+    # The independent watchdog may thaw immediately on EOF.
+    assert second.frozen() and (second.path / "cgroup.freeze").read_text().strip() == "1"
+    killed = monotonic()
+    signal.pidfd_send_signal(pidfd, signal.SIGKILL)
+    assert select.select([pidfd], [], [], 4)[0]
+    until(lambda: not second.frozen(), 4, "lost arbiter left payload frozen")
+    resumed = monotonic()
+    assert resumed - killed < 5, resumed - killed
+    return {"lossToObservedThawSeconds": resumed - killed}
+
+
+def check_controller(identity, pidfd):
+    assert not select.select([pidfd], [], [], 0)[0]
+    current = props(arbiter)
+    assert current["ActiveState"] == "active"
+    assert current["MainPID"] == identity["MainPID"]
+    assert current["InvocationID"] == identity["InvocationID"]
+
+
+def expiry(pidfd, identity, first, second, ordinary):
+    # Stall the sole writer of the watchdog control pipe. Do not stop the
+    # watchdog, the build supervisor, the Nix worker or a whole unit.
+    proc = Path("/proc") / identity["MainPID"]
+
+    def stopped():
+        fields = dict(line.split(":", 1) for line in (proc / "status").read_text().splitlines())
+        return fields["State"].split()[0] == "T"
+
+    signal.pidfd_send_signal(pidfd, signal.SIGSTOP)
+    try:
+        until(stopped, 1, "controller did not stop")
+        stalled = monotonic()
+        assert second.frozen() and (second.path / "cgroup.freeze").read_text().strip() == "1"
+        second.check_hold()
+        until(lambda: not second.frozen(), 4, "watchdog left payload frozen")
+        resumed = monotonic()
+        assert stopped() and not select.select([pidfd], [], [], 0)[0]
+        assert (second.path / "cgroup.freeze").read_text().strip() == "0"
+        frozen_us = second.frozen_time()
+        assert 1_500_000 <= frozen_us < 5_000_000, frozen_us
+        second.check_hold()
+        cpu = second.cpu()
+        until(lambda: second.cpu() > cpu, 5, "no CPU progress with controller stopped")
+        assert stopped()
+    finally:
+        signal.pidfd_send_signal(pidfd, signal.SIGCONT)
+    until(lambda: not stopped(), 2, "controller did not resume")
+    check_controller(identity, pidfd)
+    # Continue beyond the policy cooldown. Check cumulative frozen time as
+    # well as the instantaneous flag, including at the observation endpoints.
+    jobs = first, second, ordinary
+    for _ in range(2):
+        writes = metric(proc / "io", "syscw:")
+        before = [job.cpu() for job in jobs]
+        sleep(4)
+        check_controller(identity, pidfd)
+        assert metric(proc / "io", "syscw:") > writes
+        for job, initial in zip(jobs, before, strict=True):
+            assert job.cpu() > initial and not job.frozen()
+            job.check_hold()
+        assert first.frozen_time() == ordinary.frozen_time() == 0
+        assert second.frozen_time() == frozen_us
+        assert second.marker.read_text() == second.nonce + "+"
+        assert first.marker.read_text() == first.nonce and not ordinary.marker.exists()
+    prefix = f"hydra-cpu-watchdog invocation={second.invocation} "
+    expected = prefix + "reason=deadline requested=1 release=cleared age_ms="
+    log = run("journalctl", "--boot", "--no-pager", "-o", "cat", "--grep=^" + prefix)
+    line, = (line for line in log.splitlines()
+             if line.startswith(prefix) and " requested=1 " in line)
+    assert line.startswith(expected), line
+    age = int(line.removeprefix(expected))
+    assert 0 <= age < 500
+    return {"stalledToObservedThawSeconds": resumed - stalled,
+            "noRearmWindowSeconds": 8, "proposalAgeMs": age}
+
+
+def exercise(pidfd, first, second, ordinary, identity=None):
     jobs = (first, second, ordinary)
     assert first.start_time < second.start_time < ordinary.start_time
     first.spin()
@@ -193,33 +270,27 @@ def exercise(pidfd, first, second, ordinary):
     delta = until(progress, 0.5, "unfrozen peers failed to advance")
     for job in jobs:
         job.check_hold()
-    # The independent watchdog may thaw immediately on EOF.
-    assert second.frozen() and (second.path / "cgroup.freeze").read_text().strip() == "1"
-    killed = monotonic()
-    signal.pidfd_send_signal(pidfd, signal.SIGKILL)
-    assert select.select([pidfd], [], [], 4)[0]
-    until(lambda: not second.frozen(), 4, "lost arbiter left payload frozen")
-    resumed = monotonic()
-    assert resumed - killed < 5, resumed - killed
+    timing = loss(pidfd, second) if identity is None else expiry(pidfd, identity, *jobs)
     assert (second.path / "cgroup.freeze").read_text().strip() == "0"
     assert first.frozen_time() == ordinary.frozen_time() == 0
     frozen_us = second.frozen_time()
     assert 0 < frozen_us < 5_000_000, frozen_us
     after = second.cpu()
     until(lambda: second.cpu() > after, 5, "payload stopped after thaw")
-    assert props(arbiter)["MainPID"] == "0"
+    if identity is None:
+        assert props(arbiter)["MainPID"] == "0"
     for job in jobs:
         job.unchanged()
-    print("HYDRA_CPU_PAUSE", json.dumps({
+    print("HYDRA_CPU_PAUSE" if identity is None else "HYDRA_CPU_EXPIRY", json.dumps({
         "unit": second.unit, "invocation": second.invocation,
         "afterSeconds": paused - started, "frozenUsec": frozen_us,
-        "cpuDeltasUsec": delta, "lossToObservedThawSeconds": resumed - killed,
+        "cpuDeltasUsec": delta, **timing,
     }), flush=True)
 
 
-def main(cfg):
-    assert socket.gethostname() == "machine" and os.cpu_count() == 2
-    jobs = [Job(cfg, label, cfg["roles"][label]) for label in ("first", "second", "ordinary")]
+def scenario(cfg, prefix):
+    labels = [prefix + role for role in ("first", "second", "ordinary")]
+    jobs = [Job(cfg, label, cfg["roles"][label]) for label in labels]
     assert len({job.boundary for job in jobs}) == 3
     assert len({job.out for job in jobs}) == 3
     for job in jobs:
@@ -229,17 +300,27 @@ def main(cfg):
     assert identity["ActiveState"] == "active" and int(identity["MainPID"]) > 1
     pidfd = os.pidfd_open(int(identity["MainPID"]))
     try:
-        current = props(arbiter)
-        assert current["MainPID"] == identity["MainPID"]
-        assert current["InvocationID"] == identity["InvocationID"]
-        exercise(pidfd, *jobs)
+        check_controller(identity, pidfd)
+        exercise(pidfd, *jobs, identity=identity if prefix else None)
     finally:
         os.close(pidfd)
     for job in jobs:
         (job.gate / "release").touch(exist_ok=False)
     for job in jobs:
         job.finish()
+        until(lambda: not job.marker.exists(), 10, "registration remained after exit")
+        run("systemctl", "stop", "fixture-" + job.label)
     print("All three original grants settled with verified outputs.")
+    return jobs
+
+
+def main(cfg):
+    assert socket.gethostname() == "machine" and os.cpu_count() == 2
+    original = scenario(cfg, "")
+    fresh = scenario(cfg, "expiry-")
+    assert len({job.boundary for job in original + fresh}) == 6
+    assert len({job.out for job in original + fresh}) == 6
+    run("systemctl", "stop", arbiter)
 
 
 if __name__ == "__main__":
