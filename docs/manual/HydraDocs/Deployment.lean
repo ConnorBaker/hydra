@@ -1125,7 +1125,37 @@ Run `nix run .#hydra-phase-collect -- --baseline /etc/hydra/primary.json` on Lin
 
 Provision the consumer's expected meter independently. Match the configured source worker name and set `clockId` from `/proc/sys/kernel/random/boot_id` on that host. Obtain `incarnation` and the cgroup using `systemctl show -p InvocationID -p ControlGroup -- nix-daemon.service`. For `scope`, use `provider` equal to `linux-cgroup-v2`, `identity` equal to the cgroup without the leading slash, `domain` equal to `resourceGroup` and `memoryBasis` equal to `charged`. Recheck these bindings after restart or reboot before changing the trusted configuration.
 
-For example, provision a fixed, authenticated, read-only SSH command on `primary-meter` that runs the packaged collector with that configuration. After the consumer has started, run the following on its host in a protected directory, as the consumer's account. Repeat serially within the configured age and persistence limits.
+#### Delivering readings automatically
+%%%
+tag := "baseline-delivery"
+%%%
+
+The packaged commands below require Linux on both hosts. Supervise the source and relay separately. The source needs local access to the configured Linux unit. The relay needs a protected connection to the source and exclusive write access to the sample file on the ledger host. Neither needs the scaler’s Kubernetes credentials. The worker chart does not start these processes.
+
+On the source host, bind one {bpref "baseline-sampling-task"}[sampler] to a private IPv4 address and port using the configuration above.
+
+```
+nix run .#hydra-phase-collect -- --serve-baseline /etc/hydra/primary.json 10.0.0.12:20075
+```
+
+The listener serves cleartext gRPC. Protect the route against impersonation and disclosure and restrict reads to the trusted relay. The {bpref "baseline-latest-exchange"}[reader] asks for the latest complete interval. It cannot select a unit or trigger collection. The first interval takes the configured wait plus collection time. A failed observation clears the source’s previous reading and the source waits one second before retrying. A blocked manager can leave an old reading visible and delay shutdown. Bound manager calls independently.
+
+On the ledger host, provision the private directory named by the rule above for the account running the relay and scaler. Use a filesystem with atomic same-directory rename. Disable any other writer, including the SSH example below. After verifying the meter identity, copy its policy from the first pressure rule into the {bpref "baseline-file-relay"}[relay configuration].
+
+```
+umask 077
+mkdir -p /var/lib/hydra/meters
+jq '{host:"10.0.0.12",port:20075,timeoutMs:2000,intervalMs:500,meter:.pressure[0].meter}' pool.json > relay.json
+nix run .#hydra-phase-collect -- --relay-baseline ./relay.json
+```
+
+Here the relay checks a two-second deadline and waits 500 milliseconds after each poll. Both settings are positive 32-bit counts of milliseconds. Budget for sampling, transport, publication and scaler polling within the meter’s age limits. Each poll reports JSON with `published`. A replacement also reports `cpuMilli`, `lastAtMs`, `clockUsec` and `intervalUsec`. Add `--once` for one poll with exit status zero only on replacement.
+
+A failed poll or {bpref "baseline-relay-replay"}[repeated reading] leaves the last file untouched. The scaler can still use a fresh, unconsumed reading once. Preserve the file across restarts without rollback. Atomic replacement alone cannot ensure durability after a crash. A malformed file or one bound to another meter stops publication. For a new boot or unit invocation, stop the relay and scaler, verify the new meter independently, configure both processes with the updated identity and a fresh sample path, then restart them.
+
+#### Publishing from a one-shot collector instead
+
+Use this alternative only with the continuous relay disabled. For example, provision a fixed, authenticated, read-only SSH command on `primary-meter` that runs the packaged collector with that configuration. After the consumer has started, run the following on its host in a protected directory, as the consumer's account. Repeat serially within the configured age and persistence limits.
 
 ```
 set -eu

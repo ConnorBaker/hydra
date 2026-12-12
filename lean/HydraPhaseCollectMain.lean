@@ -1,5 +1,10 @@
 import Hydra.Agent.RealizationTelemetry
 import Hydra.Controller.Planning.SystemdBaseline
+import Hydra.Controller.Planning.Baseline.Producer
+import Hydra.Controller.Planning.Baseline.Grpc
+import Hydra.Controller.Planning.Baseline.Relay
+
+open Hydra.Controller.Planning
 
 open Lean Hydra.Agent.ExecutionBoundary Hydra.Agent.RealizationTelemetry
 
@@ -31,7 +36,7 @@ private structure Population where
   systemctl : Option System.FilePath
   deriving FromJson
 
-private def baseline (file : String) : IO UInt32 := do
+private def openSampler (file : String) : IO (IO Baseline.Pair) := do
   let raw ← IO.ofExcept (Json.parse (← IO.FS.readFile file))
   for (key, _) in ← IO.ofExcept raw.getObj? do
     unless ["worker", "unit", "intervalMs", "systemctl"].contains key do
@@ -40,11 +45,29 @@ private def baseline (file : String) : IO UInt32 := do
   unless config.intervalMs > 0 && config.intervalMs < UInt32.size do
     throw (IO.userError "configure a positive 32-bit intervalMs")
   let systemctl ← manager config.systemctl
-  let some source ← Hydra.Usage.SystemdTelemetry.attach systemctl "/sys/fs/cgroup" config.unit
-    | throw (IO.userError "dedicated systemd population is unavailable")
-  let pair ← Hydra.Controller.Planning.SystemdBaseline.collect source config.worker
-    (IO.FS.readFile "/proc/sys/kernel/random/boot_id") (IO.sleep config.intervalMs.toUInt32)
-  IO.println (Hydra.Controller.Planning.SystemdBaseline.encode pair).compress
+  unless systemctl.isAbsolute && !systemctl.toString.contains '\x00' &&
+      !config.worker.trimAscii.isEmpty && !config.unit.trimAscii.isEmpty &&
+      !config.unit.any (fun c => ['\x00', '/', '*', '?', '['].contains c) do
+    throw (IO.userError "configure a worker, one exact systemd unit and an absolute manager path")
+  let interval := config.intervalMs.toUInt32
+  return do
+    let some source ← Hydra.Usage.SystemdTelemetry.attach systemctl "/sys/fs/cgroup" config.unit
+      | throw (IO.userError "dedicated systemd population is unavailable")
+    SystemdBaseline.collect source config.worker (IO.FS.readFile "/proc/sys/kernel/random/boot_id")
+      (Baseline.Producer.pause interval)
+
+private def baseline (file : String) : IO UInt32 := do
+  let sample ← openSampler file
+  IO.println (SystemdBaseline.encode (← sample)).compress
+  return 0
+
+private def serveBaseline (file address : String) : IO UInt32 := do
+  let [host, port] := address.splitOn ":" | throw (IO.userError "expected IPv4:PORT")
+  let some number := port.toNat? | throw (IO.userError "expected a decimal port")
+  unless (Std.Net.IPv4Addr.ofString host).isSome && 0 < number && number < 65536 do
+    throw (IO.userError "expected numeric IPv4 address and port in 1 through 65535")
+  let sample ← openSampler file
+  Baseline.Producer.withLatest sample 1000 (Baseline.Grpc.serve host number.toUInt16)
   return 0
 
 private def run (file : String) (recording : Bool) : IO UInt32 := do
@@ -73,12 +96,16 @@ private def run (file : String) (recording : Bool) : IO UInt32 := do
   IO.println (toJson captured.profile.toList.toArray).compress
   return 0
 
-private def usage := "usage: hydra-phase-collect [--recording|--baseline] CONFIG"
+private def usage :=
+  "usage: hydra-phase-collect [--recording|--baseline] CONFIG | --serve-baseline CONFIG IPv4:PORT | --relay-baseline CONFIG [--once]"
 
 def main : List String → IO UInt32
   | ["--help"] | ["-h"] => IO.println usage *> pure 0
   | ["--recording", file] => run file true
   | ["--baseline", file] => baseline file
-  | ["--recording"] | ["--baseline"] => throw (IO.userError usage)
+  | ["--serve-baseline", file, address] => serveBaseline file address
+  | ["--relay-baseline", file] => Baseline.Relay.runFile file false
+  | ["--relay-baseline", file, "--once"] => Baseline.Relay.runFile file true
+  | ["--recording"] | ["--baseline"] | ["--serve-baseline"] | ["--relay-baseline"] => throw (IO.userError usage)
   | [file] => run file false
   | _ => throw (IO.userError usage)

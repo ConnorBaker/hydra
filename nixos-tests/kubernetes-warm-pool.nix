@@ -80,6 +80,7 @@ let
     };
   };
   authorityPort = 20071;
+  meterPort = 20075;
 in
 (import (nixpkgs + "/nixos/lib/testing-python.nix") { inherit system; }).simpleTest {
   inherit name;
@@ -87,6 +88,7 @@ in
     # The dedicated primary daemon keeps its sandboxed builder in the
     # service cgroup observed by the collector.
     kube1.nix.settings.use-cgroups = lib.mkIf pressure false;
+    kube1.networking.firewall.allowedTCPPorts = lib.optional pressure meterPort;
     kube1.imports = [
       cluster.nodes.kube1
       agent
@@ -127,6 +129,8 @@ in
         sqlite = lib.getExe pkgs.sqlite;
       }
       // lib.optionalAttrs pressure {
+        inherit meterPort;
+        meterHost = nodes.kube1.networking.primaryIPAddress;
         collector = "${leanRuntime}/bin/hydra-phase-collect";
         systemctl = "${pkgs.systemd}/bin/systemctl";
       };

@@ -1,0 +1,141 @@
+import Hydra.Agent.ReservationScope
+import Hydra.Agent.Recovery
+import Hydra.Completion.ResourceReservedSQLite
+import Hydra.Controller.Planning.Baseline.Producer
+import Hydra.Controller.Planning.Baseline.Grpc
+import Hydra.Controller.Planning.Baseline.Relay.File
+import Hydra.Controller.WarmPool.Command
+import Hydra.Controller.WarmPool.SQLite
+import Std.Time
+
+/-! Synthetic meter and replica provider with in-process unary calls.
+The relay and scaler share the actual file and the scaler observes SQLite grants. -/
+
+open Hydra.Agent Hydra.Completion Hydra.Controller.WarmPool
+open Hydra.Controller.Planning.Baseline
+
+private def check (ok : Bool) (why : String) : IO Unit := do
+  unless ok do throw (IO.userError why)
+
+private def reserve (ledger : ReservedStore) (who : UInt64) : IO Unit := do
+  let key : Key := ⟨who, 0⟩
+  let descriptor ← IO.ofExcept (ResourceReservation.Binding.encode ⟨"job", #[⟨"cpu", 1⟩]⟩)
+  ledger.reserve key
+  let .grant (.recorded (.granted 0)) ← ledger.grant key 7 ⟨who, none, descriptor⟩
+    | throw (IO.userError "missing grant")
+
+private def exercise (sqlite dir : System.FilePath) : IO Unit := do
+  let db := dir / "ledger.sqlite"
+  let sample := dir / "sample.json"
+  let ledger := (← ResourceReservedSQLite.openStore sqlite db "pool" #[⟨"cpu", 2⟩]).authority
+  let some history := ledger.lineage | throw (IO.userError "missing history")
+  discard <| Recovery.openNamedSQLite sqlite db (some history)
+  ReservationScope.prepareSQLite sqlite db .named history
+  let (_, some scope) ← ReservationScope.observePinnedSQLite sqlite db .named history
+    | throw (IO.userError "missing scope")
+  let pool ← SQLite.openLedger sqlite db history scope #[19, 20]
+  let meter : Hydra.Scheduler.HeldLoad.Meter :=
+    ⟨"source", ⟨"cpu", "population", .resourceGroup, some .charged⟩, "unit", "boot"⟩
+  let config : Relay.Config := ⟨"unused", 20075, 10000, 100, ⟨meter, 120000000, 60000000, sample⟩⟩
+  let rule : Pressure.Rule := ⟨19, 20, config.meter, 1000, 500⟩
+  let worker : Worker := ⟨20, false⟩
+  let view ← IO.mkRef (⟨"a", false, false⟩ : View)
+  let provider : Provider := {
+    observe := fun _ => view.get
+    set := fun who version desired => do
+      let v ← view.get
+      check (who == 20 && version == v.version) "wrong deployment"
+      view.set { v with version := version ++ "+", desired } }
+  let .ofNat now := (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.val
+    | throw (IO.userError "bad UTC")
+  let pair := fun (index cpu : Nat) =>
+    let base := index * 1000
+    (⟨meter, ⟨"unit", index * 2000, some base, none, some 7⟩,
+      ⟨"unit", index * 2000 + 1000, some (base + cpu), some 0, none⟩,
+      now - 1000 + index * 2⟩ : Pair)
+  let input ← IO.mkRef (none : Option Pair)
+  let source ← Producer.new do
+    let some p ← input.get | throw (IO.userError "sample lost")
+    input.set none
+    return p
+  let read : IO (Option Pair) := do
+    let nonce ← IO.getRandomBytes 32
+    let (reply, status) ← Grpc.handle source.latest (Grpc.encodeRequest nonce)
+    if status.code != .ok then return none
+    check (Grpc.decodeReply (nonce.set! 0 (nonce[0]! + 1)) reply).isNone "crossed reply"
+    return Grpc.decodeReply nonce reply
+  let contents : IO (Option String) := do
+    if ← sample.pathExists then some <$> IO.FS.readFile sample else pure none
+  let deliver := fun (p : Option Pair) (accept : Bool) => do
+    let before ← contents
+    input.set p
+    check ((← source.refresh) == p.isSome) "unexpected sampling outcome"
+    check ((← read) == p && (← read) == p) "read consumed or changed the sample"
+    let result ← Relay.relayOnce config read
+    if accept then
+      let decoded : Pair ← IO.ofExcept ((Lean.Json.parse (← IO.FS.readFile sample)).bind Lean.fromJson?)
+      check (result == p && some decoded == p) "relay changed pair or timestamps"
+    else
+      check (result.isNone && before == (← contents)) "bad update crossed the relay"
+  let step := fun (seen : Nat) (expected : Option Nat) (action : Action) => do
+    let (next, signal) ← checkPressure pool rule worker (some (now - 2000)) seen
+    check (signal == expected) "wrong pressure"
+    let (_, actual) ← reconcile pool provider 10 (pure 0) (Pressure.effective worker signal) none
+    check (!(← pool.observe 19).openForLaunch) "pressure opened the source"
+    check (actual == action) s!"unexpected action {repr actual}"
+    return next
+
+  check (← read).isNone "published before any sample"
+  let (_, status) ← Grpc.handle (throw (IO.userError "unexpected read")) ByteArray.empty
+  check (status.code == .invalidArgument) "missing challenge"
+  let high := pair 1 500
+  let bad := pair 100 500
+  for p in [{ bad with meter := { meter with worker := "other" } },
+            { bad with meter := { meter with scope := { meter.scope with identity := "other" } } },
+            { bad with meter := { meter with clockId := "other" } },
+            { bad with last := { bad.last with cpuUsec := none } },
+            { bad with last := { bad.last with cpuUsec := some 0 } },
+            { bad with lastAtMs := now + 600000 },
+            { bad with lastAtMs := now - 90000 },
+            { bad with last := { bad.last with clockUsec := 121200000, cpuUsec := some 60600000 } }] do
+    deliver (some p) false
+  discard <| step 0 none .cold
+  deliver (some high) true
+  let seen ← step 0 none .cold
+  check (seen == high.last.clockUsec) "uncharged evidence not consumed"
+  reserve ledger 19
+  deliver (some high) false
+  discard <| step seen none .cold
+  let low := pair 2 0
+  deliver (some low) true
+  deliver (some high) false
+  deliver (some { high with lastAtMs := now }) false
+  deliver (some { bad with lastAtMs := high.lastAtMs }) false
+  let seen ← step seen none .cold
+  check (seen == low.last.clockUsec) "lost the newer zero"
+  deliver (some (pair 3 500)) true
+  let seen ← step seen (some 500) .warming
+  check ((← pool.observe 20) == ⟨false, false, 0⟩) "pressure opened an unready standby"
+  let fresh := pair 4 501
+  input.set (some fresh)
+  check (← source.refresh) "new sample failed"
+  let saved ← contents
+  let lost ← Relay.relayOnce config do
+    discard read
+    throw (IO.userError "lost response")
+  check (lost.isNone && saved == (← contents)) "failed read changed the file"
+  deliver none false
+  discard <| step seen none .waiting
+  view.modify fun v => { v with ready := true, version := v.version ++ "+" }
+  deliver (some fresh) true
+  let seen ← step seen (some 501) .activated
+  check ((← pool.observe 20) == ⟨false, true, 0⟩) "missing prewarm or invented a grant"
+  reserve ledger 20
+  deliver none false
+  discard <| step seen none .running
+  check ((← ledger.held).size == 2) "lost a charge"
+
+def main (args : List String) : IO Unit := do
+  let [sqlite, dir] := args | throw (IO.userError "expected SQLITE DIRECTORY")
+  IO.FS.createDir dir
+  exercise sqlite dir

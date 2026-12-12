@@ -58,6 +58,11 @@ import Hydra.Controller.JobsetRunRegistry.GrpcObservation
 import Hydra.Controller.JobsetRunRegistry.Recovery
 import Hydra.Controller.LiveAdmission
 import Hydra.Controller.Planning.Baseline
+import Hydra.Controller.Planning.Baseline.Grpc
+import Hydra.Controller.Planning.Baseline.Json
+import Hydra.Controller.Planning.Baseline.Producer
+import Hydra.Controller.Planning.Baseline.Relay
+import Hydra.Controller.Planning.Baseline.Relay.File
 import Hydra.Controller.Planning.Measured
 import Hydra.Controller.Planning.LocalityFile
 import Hydra.Controller.Planning.RecordingFile
@@ -2356,8 +2361,26 @@ With an extra warm target every successful turn returns running, warming or acti
 A standby has at most one configured source. The controller checks the sample against its own startup time, observes charges for that source and reads UTC again for the decision cut. A missing sample or source observation leaves the ordinary demand rule in effect. The controller retains the elapsed watermark even if the provider call fails. A previously accepted pair therefore cannot keep a standby warm by appearing again on every turn. This relies on continuous meter identity and trustworthy UTC across restarts. The file reader needs protected, bounded local access. The command cannot verify how a provider attributes its CPU or align two hosts' clocks.
 :::
 
-:::theorem "warm-pool-correspondence" (parent := "placement-implementation") (uses := "kubernetes-warm-worker-scaling, warm-pool-contraction, warm-pool-activation, warm-pressure-activation, warm-pool-pressure-command, systemd-baseline-export, worker-execution-refinement") (tags := "open-obligation")
-*Open obligation.* Relate the {bpref "warm-pool-projection"}[projected turns] to one durable grant and launch history and one ordered history of conditional writes per worker. Account for lost replies, restart and delayed writes. For pressure rules, justify the measured population, clock alignment and continuity across restart. Show that contraction cannot interrupt an attempt still relying on this identity. A lost worker can leave a build running at its daemon. Prove service separately under explicit assumptions on provider availability, routing, retry and settlement.
+:::definition "baseline-sampling-task" (parent := "placement-implementation") (uses := "systemd-baseline-export") (lean := "Hydra.Controller.Planning.Baseline.Producer.new, Hydra.Controller.Planning.Baseline.Producer.latest, Hydra.Controller.Planning.Baseline.Producer.refresh, Hydra.Controller.Planning.Baseline.Producer.pause, Hydra.Controller.Planning.Baseline.Producer.withLatest")
+One dedicated task samples the chosen Linux population independently of RPC traffic. The listener receives only a read action. The protected cell starts empty. The writer collects the entire interval outside the lock and publishes both readings together. A reader can obtain the previous pair during collection. Only a completed observation supplies new timestamps. Polling leaves them unchanged. A failed observation clears the cell. A stalled manager can leave an old pair readable, so the relay and the pressure consumer must check freshness independently.
+
+The command attaches to the configured unit for each new pair. A later start can therefore supply a different invocation. The consumer must keep its own expected identity. The listener returning or throwing requests cancellation and joins the sampler before clearing the cell. Cancellation checks during interval waits cannot interrupt an external command. Service supervision must bound blocked reads and shutdown.
+:::
+
+:::theorem "baseline-rpc-body" (parent := "placement-implementation") (uses := "metered-recording-cut") (lean := "Hydra.Controller.Planning.Baseline.Grpc.decodeRequest_exact, Hydra.Controller.Planning.Baseline.Grpc.decodeReply_exact")
+Every accepted request body is the canonical encoding of its challenge. Every accepted reply body is the canonical encoding of the returned measurement pair and the reader's challenge. A read takes no unit or path. The challenge carries 32 fresh bytes, and the reply carries at most 16 KiB of protobuf data. A missing CPU field and the explicit decimal `0` give distinct observations.
+
+Replaying a reply under a different challenge fails the check. Reading an unchanged cell under a new challenge can succeed with the same measurement and timestamp. The {bpref "warm-pool-pressure-evidence"}[pressure check] needs a separate elapsed watermark. The endpoint requires trusted routing, challenge freshness and independent evidence of meter identity and clock alignment.
+:::
+
+The reader generates the challenge for each poll. The decoder cannot establish freshness. A repeated 32-byte challenge in canonical form still passes request decoding.
+
+:::definition "baseline-file-relay" (parent := "placement-implementation") (uses := "warm-pool-pressure-command, baseline-sampling-task, baseline-rpc-body") (lean := "Hydra.Controller.Planning.Baseline.Pair.encode, Hydra.Controller.Planning.Baseline.Relay.compatible, Hydra.Controller.Planning.Baseline.Relay.accepts, Hydra.Controller.Planning.Baseline.Relay.relayOnce, Hydra.Controller.Planning.Baseline.Relay.runFile")
+The relay accepts a CPU interval from the expected meter, including a measured zero. It checks both age bounds and the local monotonic deadline on receipt and again after writing a temporary file, before replacement. The previous file supplies the elapsed end time and UTC stamp even after expiry. A later stamp on the same elapsed end could otherwise make an old reading appear fresh. Intervals may overlap. Their elapsed end must advance and their UTC stamp cannot regress. The producer must maintain counter continuity between intervals. File replacement relies on one trusted writer and atomic rename. Scheduling and rename can delay visibility beyond the check. The controller checks freshness and eligibility independently at use.
+:::
+
+:::theorem "warm-pool-correspondence" (parent := "placement-implementation") (uses := "kubernetes-warm-worker-scaling, warm-pool-contraction, warm-pool-activation, warm-pressure-activation, warm-pool-pressure-command, baseline-file-relay, baseline-relay-replay, worker-execution-refinement") (tags := "open-obligation")
+*Open obligation.* Relate the {bpref "warm-pool-projection"}[projected turns] to one durable grant and launch history and one ordered history of conditional writes per worker. Account for lost replies, restart and delayed writes. For pressure rules, justify the measured population, clock alignment and continuity across restart. For automatic delivery, relate the actual listener response to the retained file and the pair used at the decision cut. Account for failed publication, stale reads and loss of replay state. Show that contraction cannot interrupt an attempt still relying on this identity. A lost worker can leave a build running at its daemon. Prove service separately under explicit assumptions on provider availability, routing, retry and settlement.
 :::
 
 ## Placement inputs and alternatives

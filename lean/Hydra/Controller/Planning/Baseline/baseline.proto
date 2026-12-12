@@ -1,0 +1,49 @@
+syntax = "proto3";
+
+package hydra.baseline.v1;
+
+// One operator-provisioned meter per listener. Reading never triggers sampling.
+service Baseline {
+  rpc Latest(Challenge) returns (Observation);
+}
+
+message Challenge {
+  bytes nonce = 1; // exactly 32 bytes
+}
+
+enum Domain {
+  DOMAIN_UNSPECIFIED = 0;
+  PROCESS = 1;
+  OWNED_PROCESSES = 2;
+  RESOURCE_GROUP = 3;
+}
+
+enum MemoryBasis {
+  MEMORY_UNSPECIFIED = 0;
+  CHARGED = 1;
+  PHYSICAL_FOOTPRINT = 2;
+}
+
+// Numbers are canonical unsigned decimal. Absent optional readings are
+// unknown, distinct from the explicitly encoded "0".
+message Reading {
+  string incarnation = 1;
+  string clock_usec = 2;
+  string cpu_usec = 3;
+  string runnable_milli = 4;
+  string memory_bytes = 5;
+}
+
+message Observation {
+  bytes nonce = 1;
+  string worker = 2;
+  string provider = 3;
+  string identity = 4;
+  Domain domain = 5;
+  MemoryBasis memory_basis = 6;
+  string incarnation = 7;
+  string clock_id = 8;
+  Reading first = 9;
+  Reading last = 10;
+  string last_at_ms = 11;
+}

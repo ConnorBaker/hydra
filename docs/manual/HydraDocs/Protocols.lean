@@ -4,6 +4,7 @@ import Hydra.Agent.ExecutionAuthority.Report
 import Hydra.Agent.NamedAuthority.Grpc
 import Hydra.Controller.NamedEvaluationMaterialization.Prior
 import Hydra.Controller.NamedEvaluationMaterialization.Visit
+import Hydra.Controller.Planning.Baseline.Grpc.Exchange
 import Hydra.Controller.ReconciliationTrace
 import Hydra.Controller.ReportMaterialization.History
 import Hydra.Controller.ReportMaterialization.Interrupted
@@ -855,6 +856,24 @@ The projected activation still addresses the standby. Its conditional write is f
 The source charge need not span the sample. The interval measures a population and cannot identify which job consumed CPU. The operator must bind the meter to the source and preserve its clock, the file contents and the per-rule watermark. The projected exchange starts at reconciliation. The preceding telemetry reads are local IO observations.
 
 These IO equations describe the supplied operations. A provider that ignores the write and returns a different version can satisfy the observation checks. To interpret the transcripts as physical actions, establish exclusive control of each worker, atomic exclusion of competing launches, version checks on a stable identity and accurate readiness reads that reflect completed writes. Include delayed writes and lost replies in that argument.
+
+### Polling the latest baseline
+
+{choreography_sequence HydraDocs.ChoreographyDiagramData.baselinePoll "One successful poll. A new challenge can return the same interval as an earlier poll."}
+
+:::theorem "baseline-latest-exchange" (parent := "worker-control-protocol") (uses := "authority-call-exchange, baseline-rpc-body") (lean := "Hydra.Controller.Planning.Baseline.Grpc.handle_ok, Hydra.Controller.Planning.Baseline.Grpc.network, Hydra.Controller.Planning.Baseline.Grpc.exchange_trace, Hydra.Controller.Planning.Baseline.Grpc.completed_trace")
+Use the gRPC handler’s successful returns as the service relation for the request and reply bodies. Each return admits a terminating exchange from any initial service cell. Every terminating projection delivers the original request and a response for its challenge. The latest-value read at the handler’s IO boundaries returned a pair. Decoding the reply with that challenge returns the same pair, including its meter identity and timestamps.
+:::
+
+An empty cell or a failed read cannot support this successful exchange. The projection assumes the relay receives the handler’s actual response. A sender that knows the challenge can encode a different pair. The operator must protect the route and bind the producer to the intended population.
+
+:::theorem "baseline-relay-replay" (parent := "worker-control-protocol") (uses := "baseline-latest-exchange, warm-pool-pressure-evidence") (lean := "Hydra.Controller.Planning.Baseline.Grpc.advances, Hydra.Controller.Planning.Baseline.Grpc.eligible, Hydra.Controller.Planning.Baseline.Grpc.repeated_read")
+When a relay has a retained pair, acceptance requires the same meter, a strictly later elapsed endpoint and a UTC endpoint no earlier than before. Without a retained pair, a pair that produces a positive pressure signal passes `Relay.accepts` for the same policy at the same cut.
+
+Suppose another successful poll reads that same pair. Even with a new challenge, the response decodes to the old observation. Keeping the previous file rules out accepting it again at any cut. Keeping the scheduler’s elapsed watermark independently rules out a second positive signal for that rule, even if demand changes. Remove both records and the checks can pass again at the original cut.
+:::
+
+Delivery deadlines, file size limits and successful publication are separate obligations. The two checks can occur at different times. A pair can expire between file publication and the {bpref "warm-pressure-activation"}[scheduler’s read]. The {bpref "baseline-file-relay"}[relay] must preserve the original observation through file replacement.
 
 ### Recovering a managed launch
 

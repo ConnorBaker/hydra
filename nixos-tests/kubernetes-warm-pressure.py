@@ -3,16 +3,20 @@
 # The source is a dedicated daemon allocation. Host-side evidence of the
 # sandbox's membership does not attribute every charged CPU cycle to that job.
 unit = "nix-daemon.service"
-sample = "/run/warm-sample.json"
+sample = "/run/warm-meter/pair.json"
+relay_log = "/run/warm-delivery"
 turn_log = "/run/warm-turns"
 threshold = 100
 max_age_ms = 15000
 
 
-def turns():
+def records(path):
     # An append can race this read. Use only complete JSON records.
-    lines = kube2.succeed("cat " + turn_log).split("\n")[:-1]
-    return [row for row in map(json.loads, lines) if row["claimant"] == claimants[1]]
+    return [json.loads(line) for line in kube2.succeed("cat " + path).split("\n")[:-1]]
+
+
+def turns():
+    return [row for row in records(turn_log) if row["claimant"] == claimants[1]]
 
 
 def only_baseline():
@@ -33,8 +37,15 @@ def stays_cold():
     assert cold()
 
 
-def collect_pair():
-    payload = kube1.succeed(shlex.join([tools["collector"], "--baseline", meter_file]), timeout=timeout)
+def start_source(name):
+    kube1.succeed(shlex.join([
+        "systemd-run", "--unit=" + name, tools["collector"], "--serve-baseline", meter_file,
+        f"0.0.0.0:{tools['meterPort']}",
+    ]))
+    kube1.wait_for_open_port(tools["meterPort"], timeout=timeout)
+
+
+def validate_pair(payload):
     pair = json.loads(payload)
     assert pair["meter"] == meter
     first, last = pair["first"], pair["last"]
@@ -45,17 +56,25 @@ def collect_pair():
     return pair, (1000 * cpu + elapsed - 1) // elapsed
 
 
-def publish(pair, *, expired=False):
-    # The driver is the trusted inter-host relay. Preserve both clocks and
-    # the original source identity. Wait out any lead of the source clock.
-    endpoint = pair["lastAtMs"]
-    after = endpoint + (max_age_ms + 1 if expired else 0)
-    kube2.wait_until_succeeds(f"test $(date +%s%3N) -ge {after}", timeout=timeout)
-    config(sample + ".next", pair)
-    kube2.succeed(f"mv {sample}.next {sample}")
-    if not expired:
-        age = int(kube2.succeed("date +%s%3N")) - endpoint
-        assert 0 <= age and age * 1000 + pair["last"]["clockUsec"] - pair["first"]["clockUsec"] < max_age_ms * 1000
+def delivered():
+    return validate_pair(kube2.succeed("cat " + sample))
+
+
+def interrupted(name):
+    # Stop only the source. The relay must keep retrying without renewing
+    # the final observation. Allow an in-flight call to drain.
+    kube1.succeed("systemctl stop " + name)
+    count = len(records(relay_log))
+    until(lambda: len(records(relay_log)) >= count + 3)
+    history = records(relay_log)
+    assert not any(row["published"] for row in history[count + 1:])
+    pair, rate = delivered()
+    sent = [row for row in history if row["published"]]
+    assert all(x["clockUsec"] < y["clockUsec"] for x, y in zip(sent, sent[1:]))
+    assert sent[-1]["lastAtMs"] == pair["lastAtMs"]
+    assert sent[-1]["clockUsec"] == pair["last"]["clockUsec"] and sent[-1]["cpuMilli"] == rate
+    kube2.succeed("systemctl is-active --quiet meter-relay")
+    return pair, rate
 
 
 with subtest("The baseline hold without fresh busy readings leaves the standby cold"):
@@ -77,7 +96,7 @@ with subtest("The baseline hold without fresh busy readings leaves the standby c
         "clockId": kube1.succeed("cat /proc/sys/kernel/random/boot_id").strip(),
     }
     meter_file = "/run/dedicated-daemon.json"
-    source = {"worker": names[0], "unit": unit, "systemctl": tools["systemctl"], "intervalMs": 1000}
+    source = {"worker": names[0], "unit": unit, "systemctl": tools["systemctl"], "intervalMs": 2000}
     kube1.succeed(shlex.join(["printf", "%s", json.dumps(source)]) + " > " + meter_file)
     rule = {
         "source": claimants[0], "standby": claimants[1], "minIntervalUsec": 500000, "cpuMilli": threshold,
@@ -90,36 +109,63 @@ with subtest("The baseline hold without fresh busy readings leaves the standby c
         "-p", "StandardError=journal", *scaler,
     ]))
     kube2.wait_until_succeeds("test -s " + turn_log, timeout=timeout)
+    # Only the relay writes the protected sample. Start it before the source.
+    kube2.succeed("install -d -m 0700 /run/warm-meter")
+    relay_file = "/run/meter-relay.json"
+    config(relay_file, {"host": tools["meterHost"], "port": tools["meterPort"], "timeoutMs": 2000,
+                        "intervalMs": 500, "meter": rule["meter"]})
+    kube2.succeed(shlex.join([
+        "systemd-run", "--unit=meter-relay", "-p", "StandardOutput=append:" + relay_log,
+        "-p", "StandardError=journal", tools["collector"], "--relay-baseline", relay_file,
+    ]))
+    kube2.wait_until_succeeds("test -s " + relay_log, timeout=timeout)
     stays_cold()
-    # The process requires an observation strictly newer than its own start.
+    assert not any(row["published"] for row in records(relay_log))
+    kube2.fail("test -e " + sample)
+
     started_by = int(kube2.succeed("date +%s%3N"))
     kube1.wait_until_succeeds(f"test $(date +%s%3N) -gt {started_by}", timeout=timeout)
-    idle, low = collect_pair()
-    assert low < threshold, idle
-    publish(idle)
+    # The standalone collector remains usable without a listener. Its
+    # output is observed here and never handed to the scaler.
+    standalone, quiet = validate_pair(kube1.succeed(
+        shlex.join([tools["collector"], "--baseline", meter_file]), timeout=timeout,
+    ))
+    assert quiet < threshold and standalone["lastAtMs"] > started_by, standalone
+    kube2.fail("test -e " + sample)
+    assert cold()
+    start_source("meter-source")
+    kube2.wait_until_succeeds("test -s " + sample, timeout=timeout)
+    idle, low = delivered()
+    assert low < threshold and idle["lastAtMs"] > started_by, idle
     stays_cold()
+
+    # Delay the consumer, not the sample. Resume with a genuine expired
+    # busy reading, retaining the same scaler process and start time.
+    kube2.succeed("systemctl freeze scaler")
+    kube2.wait_until_succeeds("test $(systemctl show -p FreezerState --value scaler) = frozen", timeout=timeout)
     kube1.succeed(f"printf 'busy\\n' > {gates}/pulse", timeout=timeout)
-    stale, high = collect_pair()
-    assert high >= threshold, stale
-    publish(stale, expired=True)
+    until(lambda: delivered()[1] >= threshold)
+    stale, high = interrupted("meter-source")
+    assert high >= threshold and stale["last"]["clockUsec"] > idle["last"]["clockUsec"]
+    expiry = stale["lastAtMs"] + max_age_ms
+    kube2.wait_until_succeeds(f"test $(date +%s%3N) -gt {expiry}", timeout=timeout)
+    assert delivered()[0] == stale
+    kube2.succeed("systemctl thaw scaler")
     stays_cold()
+    assert delivered()[0] == stale
 
 
-with subtest("Measured daemon pressure brings up B before a second intent or grant"):
-    rates = []
-
-    def ready_from_pressure():
-        pair, rate = collect_pair()
-        rates.append(rate)
-        publish(pair)
-        return ready(1)
-
-    until(ready_from_pressure)
+with subtest("The same relay resumes delivery and prewarms B before a second intent or grant"):
+    cutoff = len(records(relay_log))
+    start_source("meter-resumed")
+    until(lambda: ready(1))
     until(lambda: any(row["action"] == "activated" for row in turns()))
     (activation,) = [row for row in turns() if row["action"] == "activated"]
     reason = activation["pressure"]
-    assert reason["source"] == claimants[0] and reason["cpuMilli"] in rates
-    assert reason["cpuMilli"] >= threshold
+    assert reason["source"] == claimants[0] and reason["cpuMilli"] >= threshold
+    fresh = [row for row in records(relay_log)[cutoff:] if row["published"]]
+    assert any(row["clockUsec"] > stale["last"]["clockUsec"] and row["cpuMilli"] == reason["cpuMilli"]
+               for row in fresh), fresh
     assert identity(0) == baseline
     only_baseline()
     elastic = identity(1)
@@ -127,17 +173,43 @@ with subtest("Measured daemon pressure brings up B before a second intent or gra
           flush=True)
 
 
-with subtest("The subsequent grant uses the prewarmed pod, then release permits contraction"):
-    kube1.succeed(f"touch {gates}/stop")
+with subtest("A source outage leaves the prewarmed build charged until release"):
     admit(1)
     launch(1)
     assert identity(1) == elastic
+    retained, rate = interrupted("meter-resumed")
+    assert rate >= threshold and retained["last"]["clockUsec"] > stale["last"]["clockUsec"]
+    start_turn = len(turns())
+    start_poll = len(records(relay_log))
+    kube1.succeed(f"touch {gates}/stop")
+    kube2.succeed(f"sleep {grace + 3}")
+    running = turns()[start_turn + 1:]
+    assert len(running) >= 2 and all(row["action"] == "running" and
+                                     row["pressure"]["cpuMilli"] is None for row in running), running
+    unavailable = records(relay_log)[start_poll:]
+    assert len(unavailable) >= 2 and not any(row["published"] for row in unavailable)
+    assert delivered()[0] == retained
+    assert identity(1) == elastic
+    expect(1, "pending|1|claimed")
     finish(1)
     assert identity(1) == elastic
-    # No further publications. The frozen last pair must not keep B warm.
     until(cold)
     expect(0, "pending|1|claimed")
     assert identity(0) == baseline
+
+
+with subtest("A later grant alone reactivates B while the source remains unavailable"):
+    cutoff = len(turns())
+    admit(2)
+    until(lambda: ready(1))
+    until(lambda: any(row["action"] == "activated" for row in turns()[cutoff:]))
+    renewed = identity(1)
+    assert renewed[0] != elastic[0] and renewed[1] != elastic[1]
+    assert all(row["pressure"]["cpuMilli"] is None for row in turns()[cutoff:])
+    kube2.succeed("systemctl is-active --quiet meter-relay")
+    assert delivered()[0] == retained
+    launch(2)
+    finish(2)
     finish(0)
     assert kube1.succeed(f"cat {gates}/started").splitlines() == ["base"]
-    assert kube3.succeed(f"cat {gates}/started").splitlines() == ["burst"]
+    assert kube3.succeed(f"cat {gates}/started").splitlines() == ["burst", "reuse"]

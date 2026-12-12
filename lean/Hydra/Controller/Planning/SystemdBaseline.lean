@@ -1,6 +1,6 @@
 module
 
-public import Hydra.Controller.Planning.Baseline
+public import Hydra.Controller.Planning.Baseline.Json
 public import Hydra.Usage.SystemdTelemetry
 import Std.Time
 
@@ -11,10 +11,8 @@ namespace Hydra.Controller.Planning.SystemdBaseline
 
 open Hydra.Usage Lean
 
-deriving instance ToJson for PhaseSampler.Reading, Scheduler.HeldLoad.Meter, Baseline.Pair
-
 /-- Wire format shared with the recording forecast and warm pool readers. -/
-public def encode (pair : Baseline.Pair) : Json := toJson pair
+public abbrev encode := Baseline.Pair.encode
 
 /-- Backdate the UTC calibration to the last meter reading. Reading UTC
 before the local elapsed clock conservatively includes the time spent

@@ -86,6 +86,10 @@ public def namedAuthority : Except String (List Arrow) :=
   requestReply Hydra.Protocol.NamedAuthority.Request Hydra.Agent.NamedAuthority.Reply
     "Worker" "Capacity service" "route, command" "reply"
 
+/-- One successful request for the producer's latest sampled interval. -/
+public def baselinePoll : Except String (List Arrow) :=
+  requestReply ByteArray ByteArray "Relay" "Producer" "challenge" "latest"
+
 private def poolMessages (turn : List Hydra.Protocol.WarmPool.Message) : Except String (List Arrow) :=
   messages
     (fun | .scaler => "Scaler" | .ledger => "Ledger" | .provider => "Provider")

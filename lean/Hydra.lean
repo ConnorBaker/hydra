@@ -76,6 +76,10 @@ public import Hydra.Controller.Notifications.Subscribers
 public import Hydra.Controller.ParallelEvaluation
 public import Hydra.Controller.Planning
 public import Hydra.Controller.Planning.Baseline
+public import Hydra.Controller.Planning.Baseline.Json
+public import Hydra.Controller.Planning.Baseline.Producer
+public import Hydra.Controller.Planning.Baseline.Relay.Core
+public import Hydra.Controller.Planning.Baseline.Relay.File
 public import Hydra.Controller.Planning.Measured
 public import Hydra.Controller.Planning.LocalityFile
 public import Hydra.Controller.Planning.RecordingFile
