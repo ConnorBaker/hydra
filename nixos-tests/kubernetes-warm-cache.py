@@ -42,3 +42,34 @@ def setup_cache(producer, agents):
     producer.succeed("systemctl start scheduled-cache")
     producer.wait_for_open_port(tools["cachePort"], timeout=timeout)
     return agent_keys
+
+
+def cache_snapshot(log):
+    pending = {}
+    rows = []
+    for line in log.splitlines():
+        event, number, *data = json.loads(line)
+        assert type(number) is int and number >= 0
+        if event == "begin":
+            address, method, path = data
+            assert number == len(rows) + len(pending) and path.startswith("/")
+            pending[number] = (address, method, path[1:])
+        else:
+            assert event == "end", line
+            address, method, url = pending.pop(number)
+            status, size = data
+            assert type(status) is int and 100 <= status < 600
+            assert type(size) is int and size >= 0
+            rows.append(dict(address=address, method=method, url=url, status=status, bytes=size))
+    return None if pending else rows
+
+
+def cache_responses():
+    # A client may receive the last byte just before the server logs completion.
+    # Refuse a cut with outstanding requests instead of splitting a response.
+    for _ in range(20):
+        rows = cache_snapshot(kube2.succeed(f"cat {directory}/http.jsonl"))
+        if rows is not None:
+            return rows
+        sleep(0.05)
+    raise AssertionError("incomplete cache response")

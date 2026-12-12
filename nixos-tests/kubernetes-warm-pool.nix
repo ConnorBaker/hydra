@@ -7,10 +7,12 @@
   pressure ? false,
   jobset ? null,
   transfer ? false,
+  locality ? transfer,
 }:
 
 assert !pressure || jobset == null;
 assert !transfer || jobset != null;
+assert !locality || transfer;
 
 let
   pkgs = nixpkgs.legacyPackages.${system};
@@ -161,7 +163,7 @@ let
     systemd.services.scheduled-cache = lib.mkIf transfer {
       serviceConfig = {
         Type = "exec";
-        ExecStart = "${pkgs.python3}/bin/python3 -m http.server --bind 0.0.0.0 --directory ${evaluatorState}/served-cache ${toString cachePort}";
+        ExecStart = "${pkgs.python3}/bin/python3 ${./kubernetes-warm-http.py} --bind 0.0.0.0 --directory ${evaluatorState}/served-cache ${toString cachePort} --log ${evaluatorState}/http.jsonl";
       };
     };
     systemd.services.scheduled-web = {
@@ -177,7 +179,8 @@ let
   meterPort = 20075;
 in
 (import (nixpkgs + "/nixos/lib/testing-python.nix") { inherit system; }).simpleTest {
-  inherit name;
+  # Keep the evaluator source paths identical across both transfer arms.
+  name = name + lib.optionalString (transfer && !locality) "-reference";
   nodes = {
     # The dedicated primary daemon keeps its sandboxed builder in the
     # service cgroup observed by the collector.
@@ -247,7 +250,7 @@ in
         evaluator = lib.getExe jobset.evaluator;
       }
       // lib.optionalAttrs transfer {
-        inherit cachePort;
+        inherit cachePort locality;
         cache = "http://${nodes.kube2.networking.primaryIPAddress}:${toString cachePort}";
         burstJobs = toString (browserJobs "burst" "burst" true);
         # Same input as burst, independent derivation and realized output.

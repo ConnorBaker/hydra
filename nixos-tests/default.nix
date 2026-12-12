@@ -234,6 +234,13 @@ in
   kubernetes-warm-pressure.x86_64-linux = kubernetesWarm { pressure = true; };
   kubernetes-warm-jobset.x86_64-linux = kubernetesWarm warmJobset;
   kubernetes-warm-transfer.x86_64-linux = kubernetesWarm (warmJobset // { transfer = true; });
+  kubernetes-warm-transfer-reference.x86_64-linux = kubernetesWarm (
+    warmJobset
+    // {
+      transfer = true;
+      locality = false;
+    }
+  );
 
   kubernetes-postgres-component.x86_64-linux = import ./kubernetes-postgres-component.nix {
     inherit nixpkgs;

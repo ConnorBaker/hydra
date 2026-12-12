@@ -203,6 +203,13 @@ with subtest("Install a baseline worker and an elastic worker at zero on the sam
         guest.succeed(f"mkdir {gates} && touch {gates}/started && chmod 0666 {gates}/started")
 
 
+def expected_worker(job):
+    # Only the transfer reference returns to A on the third job.
+    if job == 2 and "cache" in tools:
+        return int(tools["locality"])
+    return int(job != 0)
+
+
 def state(job):
     row = sql(f"""
         SELECT g.claimant, CAST(c.resource AS TEXT), c.units, r.state, g.slot_held, l.state,
@@ -214,20 +221,20 @@ def state(job):
         WHERE g.request_id='{2**63 + job}' AND g.generation='0' AND r.winning_operation=g.operation
     """)
     group, operation, assignment, descriptor = row.rsplit("|", 3)
-    offered = placements[job][int(job != 0)]
+    offered = placements[job][expected_worker(job)]
     assert operation == offered["operation"] and assignment == "0", row
     assert json.loads(descriptor) == {"work": offered["descriptor"], "demand": offered["demand"]}, row
     return group
 
 
 def expect(job, status):
-    i = int(job != 0)
+    i = expected_worker(job)
     actual = state(job)
     assert actual == f"{claimants[i]}|{names[i]}|1|{status}", actual
 
 
 def launch(job):
-    i = int(job != 0)
+    i = expected_worker(job)
     kube2.wait_for_open_port(port, addr=services[i], timeout=timeout)
     once("execute-realizations")
     hosts[i].wait_until_succeeds(f"grep -Fx {labels[job]} {gates}/started", timeout=timeout)
@@ -235,7 +242,7 @@ def launch(job):
 
 
 def release(job, output):
-    i = int(job != 0)
+    i = expected_worker(job)
     hosts[i].succeed(f"printf 'release\\n' > {gates}/{labels[job]}", timeout=timeout)
 
     def settled():

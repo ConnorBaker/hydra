@@ -171,7 +171,7 @@ def missing(guest, *paths):
 
 
 def result(index, drv, output, available=True):
-    worker = int(index != 0)
+    worker = expected_worker(index)
 
     def observed():
         run = json.loads(kube2.succeed(curl(jobs[index], "-H", "Accept: application/json")))["latest"]
