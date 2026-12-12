@@ -1,5 +1,6 @@
 import Grpc.Server
 import Hydra.Evaluator.Grpc.Endpoint
+import Hydra.Evaluator.Grpc.ReportRanges.Reader
 import Hydra.Evaluator.Journal
 import Hydra.Evaluator.JournalAuthority.Wire
 import Hydra.Evaluator.Grpc.Generated
@@ -402,28 +403,22 @@ private def decodeChunk (attempt : Attempt) (ordinal offset limit : Nat) (bytes 
   return chunk
 
 private def readChunk (endpoint : Endpoint) (deadline : Nat) (attempt : Attempt) (ordinal offset : Nat)
-    (authority : Option JournalAuthority.Id) : IO (Except ReadError (Option String × BytesChunk)) := ExceptT.run do
+    (authority : Option JournalAuthority.Id) : IO (Except ReadError ReportRanges.Fragment) := ExceptT.run do
   let request := ReportChunkRequest.encode ⟨toString attempt.invocation, toString attempt.number,
     toString ordinal, toString offset, maxChunkBytes.toUInt32⟩
   let (echo, bytes) ← ExceptT.mk (callRead endpoint deadline .chunk authority request)
   let chunk ← ExceptT.mk (pure ((decodeChunk attempt ordinal offset maxChunkBytes bytes).mapError ReadError.invalidReply))
   if authority.isSome && encodeChunk chunk != bytes then throw (.invalidReply "noncanonical report range")
-  return (echo, chunk)
+  return ⟨echo, chunk⟩
 
 /- Recover exactly one report under the original read deadline. Each range
 echoes the original identity and metadata. A seal first seen on a later range
 leaves the page at its original unsealed observation. -/
 private def readRanges (endpoint : Endpoint) (deadline : Nat) (attempt : Attempt) (ordinal : Nat)
-    (authority : Option JournalAuthority.Id) : IO (Except ReadError (Option String × BytesResult)) := ExceptT.run do
-  let (echo, first) ← ExceptT.mk (readChunk endpoint deadline attempt ordinal 0 authority)
-  let mut bytes := (ByteArray.emptyWithCapacity first.size).append first.bytes
-  while bytes.size < first.size do
-    let (nextEcho, next) ← ExceptT.mk (readChunk endpoint deadline attempt ordinal bytes.size authority)
-    unless nextEcho == echo && next.size == first.size && next.source == first.source &&
-        first.terminal.all (fun marker => next.terminal == some marker) do
-      throw (.invalidReply "report chunk metadata changed during reconstruction")
-    bytes := bytes.append next.bytes
-  return (echo, .page ⟨attempt, first.source, ordinal, #[⟨ordinal, bytes⟩], first.terminal⟩)
+    (authority : Option JournalAuthority.Id) : IO (Except ReadError (Option String × BytesResult)) :=
+  let request : ReportRanges.Request := ⟨authority.map (·.val), attempt, ordinal, maxChunkBytes⟩
+  ReportRanges.pull request ((maxReportBytes + maxChunkBytes - 1) / maxChunkBytes)
+    (fun offset => readChunk endpoint deadline attempt ordinal offset authority) ReadError.invalidReply
 
 /-- Read one page over a native Lean channel. The journal source is returned
 for binding checks by the caller. A server can return a smaller contiguous

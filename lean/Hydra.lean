@@ -96,6 +96,7 @@ public import Hydra.Controller.SQLiteJobsetRunRegistry
 public import Hydra.Controller.SQLiteRealizationRegistration
 public import Hydra.Controller.StandingEvaluation
 public import Hydra.Controller.WorkerDispatch
+public import Hydra.Controller.WorkerDispatch.Projected
 public import Hydra.Denotation
 public import Hydra.Evaluator.Backend
 public import Hydra.Evaluator.Capture
@@ -104,6 +105,8 @@ public import Hydra.Evaluator.DerivationJson
 public import Hydra.Evaluator.DerivationPublication
 public import Hydra.Evaluator.DerivationPublication.Repair
 public import Hydra.Evaluator.DerivationPublication.Repair.SQLite
+public import Hydra.Evaluator.Grpc.ReportRanges.History
+public import Hydra.Evaluator.Grpc.ReportRanges.Reader
 public import Hydra.Evaluator.Iets
 public import Hydra.Evaluator.IetsContext
 public import Hydra.Evaluator.IetsInventory

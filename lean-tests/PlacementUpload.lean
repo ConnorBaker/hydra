@@ -1,4 +1,6 @@
 import Hydra.Scheduler.Grpc.Upload
+import Hydra.Scheduler.Grpc.Upload.Response
+import Hydra.Scheduler.Grpc.Upload.Lifetime
 
 open Hydra.Scheduler (Snapshot)
 open Hydra.Scheduler.Grpc (PlanError)
@@ -7,6 +9,66 @@ open Std.Async Std.Net
 
 private def expect (condition : Bool) (message : String) : IO Unit :=
   unless condition do throw (IO.userError message)
+
+open Hydra.Scheduler.Grpc.Upload.Response in
+private def checkResults : IO Unit := do
+  let snapshot : Snapshot := ⟨"jobs", #[⟨"cpu", 2, 0⟩],
+    #[⟨"eval", .evaluation, #[⟨"first", "A", #[1]⟩]⟩,
+      ⟨"build", .realization, #[⟨"second", "B", #[1]⟩]⟩]⟩
+  let plan ← IO.ofExcept snapshot.plan
+  let #[a, b] := plan.selected | throw (IO.userError "expected two solver choices")
+  let first : Page := ⟨⟨"handle", snapshot.id, "0", "2"⟩, #[b]⟩
+  let last : Page := ⟨⟨"handle", snapshot.id, "1", "2"⟩, #[a]⟩
+  let read := reconstruct "handle" snapshot
+  let reversed ← IO.ofExcept (read 2 [first, last])
+  expect (decide (reversed.selected = #[b, a])) "result pages lost the returned order"
+  -- A peer claiming an empty result can hide work even with the correct
+  -- snapshot ID. Valid placement alone cannot identify what was solved.
+  let empty ← IO.ofExcept (read 0 [])
+  expect (empty.snapshotId == snapshot.id && empty.selected.isEmpty &&
+    (snapshot.validate empty).isOk && decide (empty ≠ plan)) "expected a valid empty plan despite hidden work"
+  let tight := { snapshot with resources := #[⟨"cpu", 2, 1⟩] }
+  for row in [a, b] do
+    IO.ofExcept (tight.validate ⟨tight.id, #[row]⟩)
+    let single ← IO.ofExcept (reconstruct "handle" tight 1 [⟨{ first.range with total := "1" }, #[row]⟩])
+    expect (decide (single.selected = #[row])) "one feasible selection failed to round-trip"
+  expect (!(reconstruct "handle" tight 2 [first, last]).isOk)
+    "individually feasible pages jointly exceeded capacity"
+  expect (!(read 2 [first, { last with rows := #[b] }]).isOk)
+    "the same request was selected across pages"
+  expect (!(read 2 [first]).isOk) "accepted a proper prefix of the declared plan"
+  for ack in [{ last.range with upload_id := "other" }, { last.range with snapshot_id := "other" },
+      { last.range with position := "0" }, { last.range with position := "01" },
+      { last.range with total := "1" }, { last.range with total := "02" }] do
+    expect (!(read 2 [first, { last with range := ack }]).isOk) "accepted a changed result range"
+  for rows in [#[], #[a, b]] do
+    expect (!(push "handle" snapshot 2 first.rows last.range (fun _ => .ok rows)).isOk)
+      "accepted a nonadvancing or overflowing result page"
+
+-- Model a lost Finish reply using the handler's own transitions and idle
+-- filter. All times are explicit, including the exact eviction boundary.
+open Hydra.Scheduler.Grpc.Upload.Lifetime in
+private def checkLifetime : IO Unit := do
+  let receiving : Entry := ⟨⟨"empty", #[], 0⟩, 0, .receiving 10 0 #[]⟩
+  let idle := 10
+  expect (retain 9 idle receiving && !retain 10 idle receiving)
+    "receiving upload expired at the wrong edit"
+  let .ok (.compute #[], planning) := finish 1 0 receiving
+    | throw (IO.userError "complete input failed to authorize solving")
+  expect (retain 50 idle planning) "planning handle expired during a lost Finish"
+  let .error retry := finish 50 0 planning | throw (IO.userError "retry started another solve")
+  let .error cleanup := release planning | throw (IO.userError "released a running solver")
+  expect (retry.code == .unavailable && cleanup.code == .failedPrecondition)
+    "unexpected response to retry or cleanup while solving"
+  let .ok done := complete 51 planning (.error (.internal "solver failed"))
+    | throw (IO.userError "lost completion after a long solve")
+  expect (retain 60 idle done && !retain 61 idle done && (release done).isOk)
+    "completion did not start a fresh retention interval"
+  let .ok (.retained (.error failure), refreshed) := finish 60 0 done
+    | throw (IO.userError "retried Finish did not replay the retained failure")
+  expect (failure.code == .internal && failure.message == "solver failed" &&
+    retain 69 idle refreshed && !retain 70 idle refreshed && !(complete 61 refreshed (.ok #[])).isOk)
+    "replay changed the outcome or failed to refresh retention"
 
 private def fixtureSnapshot : Snapshot :=
   let machine := String.ofList (List.replicate (48 * 1024) 'w')
@@ -103,6 +165,8 @@ private def check (address : SocketAddressV4) (calls : IO.Ref Nat) : IO Unit := 
     "the native client did not validate a single exact logical result"
 
 def main : IO Unit := do
+  checkResults
+  checkLifetime
   let calls ← IO.mkRef (0 : Nat)
   let server ← Hydra.Scheduler.Grpc.Upload.register Grpc.Server.empty
     { active := 1, retainedBytes := 1024 * 1024 } .default fun snapshot => do

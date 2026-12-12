@@ -1,6 +1,8 @@
 import Hydra.Protocol.PlacementUpload
 import Hydra.Scheduler.Grpc
 import Hydra.Scheduler.Grpc.UploadGenerated
+import Hydra.Scheduler.Grpc.Upload.Read
+import Hydra.Scheduler.Grpc.Upload.Lifetime
 import Hydra.Completion.Sql
 import Std.Sync.Mutex
 
@@ -30,33 +32,18 @@ structure Policy where
 private abbrev Status := _root_.Grpc.Status
 private abbrev Transfer := ExceptT Status IO
 
-private inductive Phase where
-  | receiving (bytes next : Nat) (pages : Array Page)
-  | planning
-  | finished (result : Except Status (Array ByteArray))
-
-private structure Entry where
-  header : Header
-  touched : Nat
-  phase : Phase
-
-private abbrev Entries := Std.HashMap String Entry
+open Lifetime (Entry Close Entries)
 
 private structure State where
   policy : Policy
   entries : Std.Mutex Entries
   planner : Snapshot → IO (Except Status Snapshot.Plan)
 
-private def retain (now idle : Nat) (entry : Entry) : Bool :=
-  match entry.phase with
-  | .planning => true
-  | _ => now - entry.touched < idle
-
 private def edit (state : State) (operation : Nat → Entries → Except Status (α × Entries)) :
     Transfer α := ExceptT.mk do
   state.entries.atomically do
     let now ← IO.monoMsNow
-    let entries := (← get).filter fun _ entry => retain now state.policy.idleMs entry
+    let entries := Lifetime.sweep (← get) now state.policy.idleMs
     set entries
     match operation now entries with
     | .error error => return .error error
@@ -118,25 +105,12 @@ private def append (state : State) (wire : UploadInputPage) (bytes : Nat) : Tran
     let phase := .receiving (charged + bytes) endAt (pages.push page)
     return (response, entries.insert wire.upload_id { upload with phase, touched := now })
 
-private inductive Close where
-  | compute (pages : Array Page)
-  | retained (result : Except Status (Array ByteArray))
-
 private def close (state : State) (wire : UploadPosition) :
     Transfer (Header × Close) :=
   edit state fun now entries => do
     let upload ← entry entries wire.upload_id
-    unless (← position wire.position) == upload.header.requestCount do
-      throw (failedPrecondition "placement upload close changed its declared extent")
-    match upload.phase with
-    | .planning => throw (.unavailable "placement upload is still planning")
-    | .finished result =>
-      return ((upload.header, .retained result), entries.insert wire.upload_id { upload with touched := now })
-    | .receiving _ next pages =>
-      unless next == upload.header.requestCount do
-        throw (failedPrecondition "placement upload closed before its exact extent")
-      let started := { upload with phase := .planning, touched := now }
-      return ((upload.header, .compute pages), entries.insert wire.upload_id started)
+    let (action, updated) ← Lifetime.finish now (← position wire.position) upload
+    return ((upload.header, action), entries.insert wire.upload_id updated)
 
 private def solve (state : State) (header : Header) (pages : Array Page) :
     IO (Except Status (Array ByteArray)) := do
@@ -163,7 +137,7 @@ private def finish (state : State) (wire : UploadPosition) : Transfer UploadAck 
       let result ← liftM (m := IO) (solve state header pages)
       edit state fun now entries => do
         let upload ← entry entries wire.upload_id
-        let finished := { upload with phase := .finished result, touched := now }
+        let finished ← Lifetime.complete now upload result
         return (result, entries.insert wire.upload_id finished)
   let rows ← ExceptT.mk (pure result)
   return ack wire.upload_id header 0 rows.size
@@ -190,7 +164,7 @@ private def read (state : State) (limits : Limits) (wire : UploadPosition) : Tra
 private def release (state : State) (wire : UploadId) : Transfer UploadAck :=
   edit state fun _ entries => do
     let upload ← entry entries wire.upload_id
-    if let .planning := upload.phase then throw (failedPrecondition "placement upload is still planning")
+    Lifetime.release upload
     return (ack wire.upload_id upload.header 0 0, entries.erase wire.upload_id)
 
 private def text : WireType × Bool := (.lengthDelimited, true)
@@ -248,7 +222,7 @@ def handler (server : _root_.Grpc.Server) (limits : Limits) : H2.StreamHandler :
     next stream headers body ended sent
 
 private abbrev Client := ExceptT Grpc.PlanError IO
-private abbrev Call := String → ByteArray → IO (Except Grpc.PlanError ByteArray)
+private abbrev Call := Read.Call
 
 private def reply (call : Call) (method : String) (bytes : ByteArray)
     (fields : Array (WireType × Bool)) (decode : ByteArray → Except String α) : Client α :=
@@ -260,9 +234,7 @@ private def ackReply (call : Call) (method : String) (bytes : ByteArray) : Clien
   reply call method bytes #[text, text, text, text] UploadAck.decode
 
 private def requireAck (wire : UploadAck) (token snapshot : String) (offset total : Nat) : Client Unit :=
-  unless wire.upload_id == token && wire.snapshot_id == snapshot &&
-      wire.position == toString offset && wire.total == toString total do
-    throw (.invalidReply "placement upload acknowledgment changed its token, snapshot, or range")
+  ExceptT.mk (pure ((Response.checkAck wire token snapshot offset total).mapError Grpc.PlanError.invalidReply))
 
 private def tokenShape (id : String) : Bool :=
   id.utf8ByteSize == 64 && id.toList.all fun char =>
@@ -294,27 +266,6 @@ private def sendPages (call : Call) (limits : Limits) (token : String) (snapshot
     next := next + 1
   if !packed.isEmpty then appendPage call token snapshot start next packed
 
-private def readPlan (call : Call) (token : String) (snapshot : Snapshot) (extent : Nat) :
-    Client Snapshot.Plan := do
-  let mut selected := #[]
-  for _ in [:extent] do
-    let offset := selected.size
-    if offset == extent then break
-    let request : UploadPosition := ⟨token, toString offset⟩
-    let page ← reply call "Read" request.encode #[nested, nested] UploadOutputPage.decode
-    let range ← ExceptT.mk (pure ((Grpc.checkFields page.range #[text, text, text, text] *>
-      UploadAck.decode page.range).mapError Grpc.PlanError.invalidReply))
-    requireAck range token snapshot.id offset extent
-    let rows ← ExceptT.mk (pure ((Grpc.decodeSelectionBatch snapshot page.selected).mapError
-      Grpc.PlanError.invalidReply))
-    unless !rows.isEmpty && offset + rows.size ≤ extent do
-      throw (.invalidReply "placement result has an empty page or exceeds its declared range")
-    selected := selected ++ rows
-  unless selected.size == extent do throw (.invalidReply "placement result stopped before its exact extent")
-  let plan : Snapshot.Plan := ⟨snapshot.id, selected⟩
-  ExceptT.mk (pure ((Snapshot.validate snapshot plan).mapError Grpc.PlanError.invalidReply))
-  return plan
-
 private def exchange (call : Call) (limits : Limits) (token : String) (snapshot : Snapshot) :
     Client Snapshot.Plan := do
   sendPages call limits token snapshot
@@ -323,7 +274,7 @@ private def exchange (call : Call) (limits : Limits) (token : String) (snapshot 
   let some extent := closed.total.toNat? | throw (.invalidReply "invalid placement result extent")
   unless extent ≤ snapshot.requests.size do throw (.invalidReply "placement result exceeds the request count")
   requireAck closed token snapshot.id 0 extent
-  readPlan call token snapshot extent
+  ExceptT.mk (Read.readPlan call token snapshot extent)
 
 /-- Submit a logical snapshot in bounded contiguous request pages. Each call
 owns a connection and uses the same deadline. Yield a plan only after

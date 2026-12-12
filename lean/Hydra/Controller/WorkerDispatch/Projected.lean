@@ -1,0 +1,151 @@
+module
+
+public import Hydra.Agent.ExecutionAuthority.Observation
+public import Hydra.Controller.NamedRealizationConsumer
+public import Hydra.Controller.WorkerDispatch.Observation
+public import Hydra.Protocol.WorkerControl.Exchange
+import all Hydra.Controller.NamedRealizationConsumer
+import all Hydra.Protocol.WorkerControl.Exchange
+import all Init.System.ST
+import all Init.System.IO
+
+/-! A single positive observation, projected at its cache read. The
+controller and worker do not share a world token. Matching their calls
+requires independent delivery, deployment and history evidence. -/
+
+namespace Hydra.Controller.WorkerDispatch.Projected
+
+open Hydra.Controller.NamedRealizationConsumer (Identity Ledger)
+open Hydra.Agent
+open Hydra.Agent.ExecutionAuthority (Worker)
+open Hydra.Agent.Control (DispatchHandle Reply Snapshot)
+open Hydra.Protocol.WorkerControl
+open Hydra.WorkerExecution (Phase)
+
+local notation "Token" => ST.Internal.Void IO.RealWorld
+
+/-- The client used by the named consumer, with verification before each send. -/
+public def NamedClient {id : Identity} (ledger : Ledger id) (tr : ScopedTransport) (client : Client) :
+    Prop := client = ledger.client tr
+
+/-- Each ledger and transport determine a client satisfying the premise. -/
+public theorem named_client {id : Identity} (ledger : Ledger id) (tr : ScopedTransport) :
+    ∃ client, NamedClient ledger tr client :=
+  ⟨ledger.client tr, rfl⟩
+
+private theorem named {id : Identity} (ledger : Ledger id) (tr : ScopedTransport) (h : DispatchHandle)
+    (c : Command) (r : Reply) (s t : Token)
+    (call : Sent (ledger.client tr) h c r s t) :
+    ∃ u, ledger.verify s = .ok () u ∧ (tr.send id.scope h c).toIO u = .ok (.ok r) t := by
+  unfold Sent Hydra.Controller.NamedRealizationConsumer.Ledger.client at call
+  dsimp only at call
+  have toIo {α} (x : BaseIO α) (u : Token) : x.toIO u = .ok (x u).val (x u).state := rfl
+  let f : Except IO.Error Unit → BaseIO (Except Hydra.Agent.Control.Failure Reply) := fun x => match x with
+    | .error cause => pure (.error (.unobserved cause))
+    | _ => tr.send id.scope h c
+  change BaseIO.toIO (ST.bind ledger.verify.toBaseIO f) s = _ at call
+  erw [toIo] at call
+  unfold ST.bind EIO.toBaseIO at call
+  cases checked : ledger.verify s with
+  | error cause u =>
+    erw [checked] at call
+    change EST.Out.ok (Except.error _) _ = EST.Out.ok (.ok r) t at call
+    cases call
+  | ok x u =>
+    erw [checked] at call
+    exact ⟨u, by cases x; rfl, call⟩
+
+private theorem bind_ok {α β} {x : IO α} {f : α → IO β} {s t : Token} {y : β}
+    (h : (x >>= f) s = .ok y t) : ∃ a u, x s = .ok a u ∧ f a u = .ok y t := by
+  change EST.bind x f s = _ at h
+  unfold EST.bind at h
+  cases h' : x s with
+  | error => rw [h'] at h; contradiction
+  | ok a u => rw [h'] at h; exact ⟨a, u, rfl, h⟩
+
+/-- Verification succeeds and the observed route supplies the scope passed
+to the transport. This does not identify the remote peer. -/
+public theorem observed_scope {id : Identity} (ledger : Ledger id) (tr : ScopedTransport) (h : DispatchHandle)
+    (c : Command) (r : Reply) (s t : Token)
+    {client : Client} (via : NamedClient ledger tr client) (call : Sent client h c r s t) :
+    Hydra.Agent.ReservationScope.valid id.scope ∧
+    ∃ v u, ledger.observe v = .ok (id.history, some id.scope) u ∧
+      (tr.send id.scope h c).toIO u = .ok (.ok r) t := by
+  cases via
+  obtain ⟨u, checked, called⟩ := named ledger tr h c r s t call
+  unfold Ledger.verify at checked
+  obtain ⟨_, _, _, post⟩ := bind_ok checked
+  obtain ⟨_, _, _, post'⟩ := bind_ok post
+  obtain ⟨seen, v, read, done⟩ := bind_ok post'
+  split at done
+  · rename_i good
+    obtain ⟨rfl, valid⟩ := (show seen = (id.history, some id.scope) ∧ _ from by simpa using good)
+    change EST.Out.ok () _ = EST.Out.ok () u at done
+    cases done
+    exact ⟨valid, _, _, read, called⟩
+  · cases done
+
+/-- A compatible phase and a positive guard on an activated worker route.
+The supplied history must refer to the same ledger domain. Phase agreement
+alone says nothing about the local reply or which invocation produced it. -/
+@[expose] public def Matched {Output Decision : Type}
+    (worker : Worker UInt64 UInt64 String Output Decision) (id : Identity)
+    (handle : DispatchHandle) (snapshot : Snapshot) (activation : String) (allowed : UInt64)
+    (serverStart serverEnd : Token) : Prop :=
+  ReservationScope.permitsWorker worker.ledgerIdentity (some id.history) (some activation)
+    allowed handle.dispatch.claimant id.scope = true ∧
+  ∃ seen, worker.observe handle serverStart = .ok (some seen) serverEnd ∧
+    seen.phase = snapshot.phase
+
+private theorem singleton (verified : Scoped.Origin → Prop) (o : Scoped.Origin) (p : Phase) :
+    ∃ finish, (Exchange.network verified).MTr (Exchange.initial o o p [.observe])
+      (Exchange.labels o p [(.observe, p)]) finish ∧ Exchange.completed o p finish := by
+  obtain ⟨events, finish, run, complete, log, commands, rfl, last, _⟩ :=
+    Exchange.realizes (o := o) (verified := verified) (.cons (.observed p) (.nil p))
+  rcases log with _ | ⟨⟨c,q⟩, _ | _⟩
+  · contradiction
+  · simp at commands last
+    subst c q
+    exact ⟨finish, run, complete⟩
+  · simp at commands
+
+/-- A positive advance using the named client has an exact final observation.
+The caller supplies a relation between the two IO boundaries and a matching
+worker observation under that relation. The corresponding cache read contains
+the handle and phase. Both projected endpoints admit that singleton exchange.
+A relation ignoring its arguments allows reuse of a past observation. Neither
+causal delivery nor continuity with the other commands is established. -/
+public theorem advance_projection {id : Identity} {ledger : Ledger id} {tr : ScopedTransport}
+    {client : Client} {grant : Grant} {accept snapshot started completion} {s t : Token}
+    {Output Decision : Type} {worker : Worker UInt64 UInt64 String Output Decision}
+    {activation : String} {allowed : UInt64}
+    (verified : Scoped.Origin → Prop)
+    (linked : Token → Token → Token → Token → Prop)
+    (via : NamedClient ledger tr client)
+    (advance : client.advance grant accept s =
+      .ok (.ok (.observed (some snapshot) started completion)) t)
+    (paired : ∀ u v, (tr.send id.scope grant.handle .observe).toIO u =
+        .ok (.ok (.observation (some snapshot))) v →
+      ∃ a b, linked u v a b ∧ Matched worker id grant.handle snapshot activation allowed a b) :
+    ReservationScope.valid id.scope ∧ worker.ledgerIdentity = some id.history ∧
+    activation = id.scope ∧ allowed = grant.handle.dispatch.claimant ∧
+    (∃ x u v a b rows, ledger.observe x = .ok (id.history, some id.scope) u ∧
+      (tr.send id.scope grant.handle .observe).toIO u = .ok (.ok (.observation (some snapshot))) v ∧
+      linked u v a b ∧ Matched worker id grant.handle snapshot activation allowed a b ∧
+      worker.CacheRead a rows ∧ (grant.handle, snapshot.phase) ∈ rows) ∧
+    let o := (id.history, grant.handle)
+    ∃ finish, (Exchange.network verified).MTr (Exchange.initial o o snapshot.phase [.observe])
+      (Exchange.labels o snapshot.phase [(.observe, snapshot.phase)]) finish ∧
+        Exchange.completed o snapshot.phase finish := by
+  obtain ⟨_, _, _, _, _, observed, _⟩ := advance_observed advance
+  obtain ⟨valid, _, _, route, sent⟩ := observed_scope _ _ _ _ _ _ _ via observed
+  obtain ⟨a, b, pairing, matched⟩ := paired _ _ sent
+  obtain ⟨owner, permitted⟩ := ReservationScope.permitsWorker_iff.mp matched.1
+  obtain ⟨active, claimant⟩ := ReservationScope.permits_scoped_iff.mp permitted
+  obtain ⟨seen, read, phase⟩ := matched.2
+  obtain ⟨rows, cache, mem⟩ := Worker.observe_cache read
+  rw [phase] at mem
+  exact ⟨valid, owner, active, claimant,
+    ⟨_, _, _, a, b, rows, route, sent, pairing, matched, cache, mem⟩, singleton verified _ _⟩
+
+end Hydra.Controller.WorkerDispatch.Projected

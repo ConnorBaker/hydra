@@ -43,6 +43,32 @@ private def largeReport : ByteArray := Id.run do
     body := body ++ ByteArray.mk (Array.replicate Grpc.maxChunkBytes letter)
   return body ++ " final bytes\"}".toUTF8
 
+-- The reader checks the authority echo even on fallback. It still relies on
+-- that authority to serve immutable slices. Here both reports are valid JSON.
+private def checkSplice (reader : Journal.Reader ByteArray ByteArray ByteArray) : IO Unit := do
+  let id ← IO.ofExcept (JournalAuthority.parse ("hydra-journal-v1:" ++ String.ofList (List.replicate 64 'a')))
+  let a := largeReport
+  let b := (a.set! 128 120).set! (Grpc.maxChunkBytes + 128) 121
+  let hybrid := a.extract 0 Grpc.maxChunkBytes ++ b.extract Grpc.maxChunkBytes b.size
+  require (a.size == b.size && hybrid != a && hybrid != b) "the splice did not distinguish both reports"
+  let offsets ← IO.mkRef (#[] : Array Nat)
+  let server := Grpc.register _root_.Grpc.Server.empty reader (some id)
+  let chunks : ReportChunks ByteArray ByteArray := fun requested ordinal offset limit _ => do
+    offsets.modify (·.push offset)
+    let body := if offset == 0 then a else b
+    return .chunk ⟨requested, ordinal, offset, body.size, source, some marker, body.extract offset (offset + limit)⟩
+  withPeer (Grpc.registerChunks server chunks (some id)) fun endpoint => do
+    let .ok receipt ← Grpc.readPageAtAuthority endpoint id attempt 0 1
+      | throw (IO.userError "metadata alone unexpectedly prevented the equal-size splice")
+    let .page page := receipt.value | throw (IO.userError "splice did not return a page")
+    let #[entry] := page.reports | throw (IO.userError "expected exactly one hybrid report")
+    require (page.attempt == attempt && page.start == 0 && page.source == source && page.terminal == some marker &&
+        entry.ordinal == 0 && entry.report == hybrid &&
+        (← offsets.get) == (List.range 5).toArray.map (· * Grpc.maxChunkBytes))
+      "qualified reconstruction did not expose the exact equal-metadata splice"
+    let some line := String.fromUTF8? entry.report | throw (IO.userError "hybrid is not UTF-8")
+    discard <| IO.ofExcept (Iets.parseLine line)
+
 private def checkSQLite (sqlite : String) (database : System.FilePath) : IO Unit := do
   require (largeReport.size > Grpc.maxPageBytes) "large report fit the ordinary page fixture"
   let journal ← SQLiteJournal.openJournal sqlite database
@@ -79,31 +105,81 @@ private def checkSQLite (sqlite : String) (database : System.FilePath) : IO Unit
         next.source == source && next.terminal == some marker) "the large report shifted the physical cursor"
     require ((← offsets.get) == (List.range 5).toArray.map (· * Grpc.maxChunkBytes))
       "recovery used a skipped, overlapping, or out-of-range byte cursor"
+  checkSplice journal.reader
 
-private def checkChangedSource : IO Unit := do
-  let changed ← IO.mkRef true
+open Grpc.ReportRanges in
+private def checkProgress : IO Unit := do
+  let r : Request := ⟨some "bound", attempt, 1, 2⟩
+  let start := Session.start r
+  let chunk : Journal.ReportChunk ByteArray ByteArray := ⟨attempt, 1, 0, 3, source, some marker, "ab".toUTF8⟩
+  let empty := { chunk with size := 0, bytes := .empty }
+  let pastEnd := { chunk with terminal := some { marker with reportCount := 1 } }
+  require ((start.accept ⟨r.authority, pastEnd⟩).isNone)
+    "accepted an ordinal equal to the terminal report count"
+  let some done := start.accept ⟨r.authority, empty⟩ | throw (IO.userError "empty report rejected")
+  let some page := done.finish | throw (IO.userError "empty report unfinished")
+  let #[entry] := page.reports | throw (IO.userError "empty report changed the cursor width")
+  require (start.finish.isNone && entry.ordinal == 1 && entry.report.isEmpty && page.terminal == some marker &&
+      (done.accept ⟨r.authority, empty⟩).isNone) "confused an empty report with an absent or unfinished report"
+  let some partialRead := start.accept ⟨r.authority, chunk⟩ | throw (IO.userError "first range rejected")
+  let last := { chunk with offset := 2, bytes := "c".toUTF8 }
+  require (partialRead.bytes == chunk.bytes && partialRead.finish.isNone &&
+      (partialRead.accept ⟨some "other", last⟩).isNone &&
+      (partialRead.accept ⟨r.authority, { last with attempt := ⟨41, 8⟩ }⟩).isNone &&
+      (partialRead.accept ⟨r.authority, { last with ordinal := 0 }⟩).isNone &&
+      (partialRead.accept ⟨r.authority, { last with bytes := .empty }⟩).isNone &&
+      (partialRead.accept ⟨r.authority, chunk⟩).isNone &&
+      ((Session.start { r with limit := 0 }).accept ⟨r.authority, { chunk with bytes := .empty }⟩).isNone)
+    "a partial pull finished, switched positions or accepted a non-progressing range"
+  let some complete := partialRead.accept ⟨r.authority, last⟩ | throw (IO.userError "last range rejected")
+  require (complete.bytes == "abc".toUTF8 && complete.finish.isSome) "the exact suffix did not finish"
+
+private inductive Change where
+  | binding | size | lostSeal | outcome | count | missing | laterSeal | stable
+  deriving BEq, Repr
+
+private def checkObservations : IO Unit := do
+  let mode ← IO.mkRef Change.stable
   let offsets ← IO.mkRef (#[] : Array Nat)
+  let total := Grpc.maxChunkBytes + 1
   let chunks : ReportChunks ByteArray ByteArray := fun requested ordinal offset limit _ => do
     offsets.modify (·.push offset)
-    let first := Grpc.maxChunkBytes
-    let total := first + 1
-    let source := if offset > 0 && (← changed.get) then "other logical journal".toUTF8 else source
-    return .chunk ⟨requested, ordinal, offset, total, source, some marker,
-      ByteArray.mk (Array.replicate (min limit (total - offset)) 97)⟩
+    let change ← mode.get
+    let later := decide (offset > 0)
+    if later && change == .missing then return .absent
+    let binding := if later && change == .binding then "other journal".toUTF8 else source
+    let size := if later && change == .size then total + 1 else total
+    let terminal := match later, change with
+      | false, .laterSeal | true, .lostSeal => none
+      | true, .outcome => some { marker with outcome := "different".toUTF8 }
+      | true, .count => some { marker with reportCount := 3 }
+      | _, _ => some marker
+    let byte := if change == .stable then 98 else 97
+    return .chunk ⟨requested, ordinal, offset, size, binding, terminal,
+      ByteArray.mk (Array.replicate (min limit (size - offset)) byte)⟩
   withPeer (Grpc.registerChunks _root_.Grpc.Server.empty chunks) fun endpoint => do
-    let result ← Grpc.readRetainedReport endpoint (← endpoint.deadline) attempt 0
-    let .error (.invalidReply _) := result
-      | throw (IO.userError "one page combined report bytes from different source bindings")
-    changed.set false
-    let .ok (.page recovered) ← Grpc.readRetainedReport endpoint (← endpoint.deadline) attempt 0
-      | throw (IO.userError "the original ordinal was not recoverable after rejecting a range")
-    let #[entry] := recovered.reports | throw (IO.userError "retry did not recover one complete report")
-    require (entry.ordinal == 0 && recovered.source == source && recovered.terminal == some marker &&
-        entry.report == ByteArray.mk (Array.replicate (Grpc.maxChunkBytes + 1) 97) &&
-        (← offsets.get) == #[0, Grpc.maxChunkBytes, 0, Grpc.maxChunkBytes])
-      "retry carried an unconfirmed prefix or changed its original attribution"
+    for change in #[Change.binding, .size, .lostSeal, .outcome, .count, .missing, .stable, .laterSeal] do
+      mode.set change
+      offsets.set #[]
+      let result ← Grpc.readRetainedReport endpoint (← endpoint.deadline) attempt 1
+      require ((← offsets.get) == #[0, Grpc.maxChunkBytes]) s!"wrong retry offsets for {repr change}"
+      match change, result with
+      | .missing, .error (.status status) =>
+        require (status.code == .notFound) "missing suffix did not stop the pull"
+      | .binding, .error (.invalidReply _) | .size, .error (.invalidReply _)
+      | .lostSeal, .error (.invalidReply _) | .outcome, .error (.invalidReply _)
+      | .count, .error (.invalidReply _) => pure ()
+      | .stable, .ok (.page page) | .laterSeal, .ok (.page page) =>
+        let #[entry] := page.reports | throw (IO.userError "expected a single complete report")
+        let stable := change == .stable
+        require (page.attempt == attempt && page.start == 1 && page.source == source &&
+            page.terminal == (if stable then some marker else none) && entry.ordinal == 1 &&
+            entry.report == ByteArray.mk (Array.replicate total (if stable then 98 else 97)))
+          "a retry reused a discarded prefix or promoted a later seal"
+      | _, _ => throw (IO.userError s!"unexpected retained read under {repr change}")
 
 def main (args : List String) : IO Unit := do
   let [sqlite, database] := args | throw (IO.userError "expected pinned SQLite and an isolated database")
   checkSQLite sqlite ⟨database⟩
-  checkChangedSource
+  checkProgress
+  checkObservations

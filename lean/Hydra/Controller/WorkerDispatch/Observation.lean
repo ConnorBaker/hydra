@@ -1,0 +1,185 @@
+module
+
+public import Hydra.Controller.WorkerDispatch
+import all Hydra.Controller.WorkerDispatch
+import all Init.System.ST
+import all Init.System.IO
+import all Init.Control.Except
+
+/-! Recover actual controller calls from a successful advance. A client
+may be an arbitrary adapter. An observed reply alone cannot identify a
+physical worker or imply that its cache still has the reported phase. -/
+
+namespace Hydra.Controller.WorkerDispatch
+
+open Hydra.Agent.Control (Snapshot Reply Failure DispatchHandle Evidence Command CompletionReply)
+open Hydra.WorkerExecution (StartResult)
+
+local notation "Token" => ST.Internal.Void IO.RealWorld
+
+variable {α β : Type} {s t : Token}
+
+private abbrev Succeeds (action : ExceptT Error IO α) (x : α) (s t : Token) : Prop :=
+  action.run s = .ok (.ok x) t
+
+private theorem bind_ok {x : ExceptT Error IO α} {f : α → ExceptT Error IO β} {v : β}
+    (h : Succeeds (x >>= f) v s t) : ∃ a u, Succeeds x a s u ∧ Succeeds (f a) v u t := by
+  change EST.bind x.run (ExceptT.bindCont f) s = _ at h
+  unfold EST.bind at h
+  cases hx : x.run s with
+  | error => simp [hx] at h
+  | ok a u =>
+    cases a with
+    | ok y => exact ⟨y, u, hx, by rw [hx] at h; exact h⟩
+    | error e =>
+      rw [hx] at h
+      change EST.Out.ok (Except.error e) u = EST.Out.ok (.ok v) t at h
+      simp at h
+
+private theorem pure_ok {x v : α} (h : Succeeds (pure x) v s t) : x = v ∧ s = t := by
+  change EST.Out.ok (Except.ok x) s = EST.Out.ok (.ok v) t at h
+  simp_all
+
+private theorem throw_not {x : Error} {v : α} (h : Succeeds (throw x) v s t) : False := by
+  change EST.Out.ok (Except.error x) s = EST.Out.ok (.ok v) t at h
+  simp at h
+
+variable {client : Client} {grant : Grant}
+
+/-- A particular invocation of the client adapter returned this reply.
+No ordering of tokens is assumed beyond their use in sequential composition. -/
+@[expose] public def Sent (client : Client) (handle : DispatchHandle) (c : Command) (reply : Reply)
+    (s t : Token) : Prop :=
+  (client.send handle c).toIO s = .ok (.ok reply) t
+
+private theorem call_ok {c : Command} {r : Reply} (h : Succeeds (client.call grant c) r s t) :
+    Sent client grant.handle c r s t := by
+  change EST.bind (client.send grant.handle c).toIO (fun a => pure (a.mapError (Error.command c))) s = _ at h
+  unfold EST.bind at h
+  unfold Sent
+  cases hx : (client.send grant.handle c).toIO s with
+  | error => simp [hx] at h
+  | ok a u =>
+    rw [hx] at h
+    change EST.Out.ok (a.mapError (Error.command c)) u = EST.Out.ok (.ok r) t at h
+    cases a <;> simp_all [Except.mapError]
+
+private theorem bound {b} (h : Succeeds (client.bind grant) b s t) :
+    Sent client grant.handle .bind (.binding b) s t := by
+  unfold Client.bind at h
+  obtain ⟨r, u, call, ret⟩ := bind_ok h
+  cases r <;> try exact (throw_not ret).elim
+  obtain ⟨rfl, rfl⟩ := pure_ok ret
+  exact call_ok call
+
+private theorem read {snap} (h : Succeeds (client.observe grant) snap s t) :
+    Sent client grant.handle .observe (.observation snap) s t := by
+  unfold Client.observe at h
+  obtain ⟨r, u, call, ret⟩ := bind_ok h
+  cases r <;> try exact (throw_not ret).elim
+  obtain ⟨rfl, rfl⟩ := pure_ok ret
+  exact call_ok call
+
+/-- Direct calls from the final snapshot to the returned progress. Only an
+accepted local success triggers the exact completion request. The policy
+and the adapter can perform arbitrary effects of their own. -/
+@[expose] public def Proposal (client : Client) (handle : DispatchHandle) (accept : Evidence → IO Bool)
+    (snap : Snapshot) (result : Option CompletionReply) (s t : Token) : Prop :=
+  match snap.localReply with
+  | some (.ok evidence) =>
+    match result with
+    | none => accept evidence s = .ok false t
+    | some reply => ∃ u, accept evidence s = .ok true u ∧
+        Sent client handle (.complete evidence) (.completion reply) u t
+  | _ => result = none ∧ s = t
+
+private theorem policy {a : IO Bool} {b : Bool}
+    (h : Succeeds (liftM a.toBaseIO) (.ok b) s t) : a s = .ok b t := by
+  change EST.Out.ok (Except.ok (a.toBaseIO s).val) (a.toBaseIO s).state =
+    EST.Out.ok (.ok (.ok b)) t at h
+  unfold EIO.toBaseIO at h
+  cases he : a s <;> simp_all
+
+variable {accept : Evidence → IO Bool} {snapshot : Snapshot} {started : Option StartResult}
+  {completion : Option CompletionReply}
+
+private theorem proposal_ok {seen start}
+    (h : Succeeds (client.propose grant accept seen start)
+      (.observed (some snapshot) started completion) s t) :
+    seen = some snapshot ∧ start = started ∧
+      Proposal client grant.handle accept snapshot completion s t := by
+  unfold Client.propose at h
+  split at h
+  · rename_i e he
+    obtain ⟨r, u, test, ret⟩ := bind_ok h
+    rcases r with _ | (_ | _)
+    · exact (throw_not ret).elim
+    · obtain ⟨eq, rfl⟩ := pure_ok ret
+      cases eq
+      simp only [Option.bind_some] at he
+      exact ⟨rfl, rfl, by unfold Proposal; rw [he]; exact policy test⟩
+    · obtain ⟨r, v, call, done⟩ := bind_ok ret
+      cases r <;> try exact (throw_not done).elim
+      obtain ⟨eq, rfl⟩ := pure_ok done
+      cases eq
+      simp only [Option.bind_some] at he
+      exact ⟨rfl, rfl, by unfold Proposal; rw [he]; exact ⟨_, policy test, call_ok call⟩⟩
+  · rename_i _ he
+    obtain ⟨eq, rfl⟩ := pure_ok h
+    cases eq
+    simp only [Option.bind_some] at he
+    refine ⟨rfl, rfl, ?_⟩
+    unfold Proposal
+    split
+    · rename_i evidence found
+      exact (he evidence found).elim
+    · exact ⟨rfl, rfl⟩
+
+/-- Direct calls between a positive bind and the final observation. Only a
+pending first snapshot causes a start, followed by a fresh observation. -/
+@[expose] public def BeforeObservation (client : Client) (handle : DispatchHandle) (snapshot : Snapshot)
+    (started : Option StartResult) (s t : Token) : Prop :=
+  match started with
+  | none => snapshot.phase ≠ .pending ∧ s = t
+  | some result => ∃ (first : Snapshot) (u : Token), first.phase = .pending ∧
+      Sent client handle .observe (.observation (some first)) s u ∧
+      Sent client handle .start (.start result) u t
+
+/-- A positive snapshot recovers the checked replies to the actual calls
+in this invocation. The prefix and proposal use the same handle and share
+the observation's IO boundaries, even if it followed a declined start. -/
+public theorem advance_observed
+    (h : client.advance grant accept s =
+      .ok (.ok (.observed (some snapshot) started completion)) t) :
+    ∃ b u v, Sent client grant.handle .bind (.binding .bound) s b ∧
+      BeforeObservation client grant.handle snapshot started b u ∧
+      Sent client grant.handle .observe (.observation (some snapshot)) u v ∧
+      Proposal client grant.handle accept snapshot completion v t := by
+  unfold Client.advance at h
+  obtain ⟨binding, b, initiated, afterBind⟩ := bind_ok h
+  split at afterBind
+  case isFalse =>
+    obtain ⟨eq, _⟩ := pure_ok afterBind
+    contradiction
+  subst binding
+  obtain ⟨seen, u, initial, afterRead⟩ := bind_ok afterBind
+  split at afterRead
+  · rename_i pending
+    obtain ⟨r, v, start, rest⟩ := bind_ok afterRead
+    cases r <;> try
+      obtain ⟨_, _, thrown, _⟩ := bind_ok rest
+      exact (throw_not thrown).elim
+    obtain ⟨_, w, fresh, done⟩ := bind_ok rest
+    obtain ⟨rfl, rfl, proposal⟩ := proposal_ok done
+    cases seen with
+    | none => contradiction
+    | some first =>
+      simp at pending
+      exact ⟨_, _, _, bound initiated, ⟨_, _, pending, read initial, call_ok start⟩,
+        read fresh, proposal⟩
+  · rename_i ordinary
+    obtain ⟨rfl, rfl, proposal⟩ := proposal_ok afterRead
+    simp at ordinary
+    exact ⟨_, _, _, bound initiated, ⟨ordinary, rfl⟩, read initial, proposal⟩
+
+end Hydra.Controller.WorkerDispatch

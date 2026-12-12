@@ -258,6 +258,58 @@ private def interpret (worker : NixWorker Decision)
   | .complete evidence => .completion <$> complete handle evidence
   | .settle => .settlement <$> worker.settle handle
 
+section Observation
+
+local notation "Token" => ST.Internal.Void IO.RealWorld
+
+/-- The native interpreter returned a snapshot for this handle.
+Delivery of the reply to any particular caller is a separate premise. -/
+def Interpreted (worker : Worker UInt64 UInt64 String Store.Realization.Bundle Decision)
+    (handle : DispatchHandle) (snap : Snapshot) (s t : Token) : Prop :=
+  ∃ complete, interpret worker complete ⟨handle, .observe⟩ s =
+    .ok (.observation (some snap)) t
+
+/-- The interpreter preserves the exact worker phase and IO boundaries.
+Only a bundle with selected evidence becomes a positive local reply. -/
+theorem interpreted_observation {worker : Worker UInt64 UInt64 String Store.Realization.Bundle Decision}
+    {handle : DispatchHandle} {snap : Snapshot} {s t : Token}
+    (h : Interpreted worker handle snap s t) :
+    ∃ observed, worker.observe handle s = .ok (some observed) t ∧ observed.phase = snap.phase ∧
+      match observed.reply with
+      | none => snap.localReply = none
+      | some (.error _) => snap.localReply = some (.error ())
+      | some (.ok bundle) => ∃ ev, NativeResult.evidenceOf bundle = some ev ∧
+          snap.localReply = some (.ok ev) := by
+  obtain ⟨complete, called⟩ := h
+  simp only [interpret] at called
+  have applyBind {α β} (x : IO α) (k : α → IO β) :
+      (x >>= k) s = match x s with
+        | .ok a u => k a u
+        | .error err u => .error err u := by
+          change EST.bind x k s = _
+          unfold EST.bind
+          cases x s <;> rfl
+  rw [applyBind] at called
+  cases obs : worker.observe handle s with
+  | error => simp [obs] at called
+  | ok seen u =>
+    rw [obs] at called
+    cases seen with
+    | none => cases called
+    | some value =>
+      rcases value with ⟨phase, _ | ⟨_ | bundle⟩⟩
+      · cases called; exact ⟨_, rfl, rfl, rfl⟩
+      · cases called; exact ⟨_, rfl, rfl, rfl⟩
+      · simp only at called
+        cases selected : NativeResult.evidenceOf bundle with
+        | none => rw [selected] at called; cases called
+        | some ev =>
+          rw [selected] at called
+          cases called
+          exact ⟨_, rfl, rfl, ev, selected, rfl⟩
+
+end Observation
+
 /-- Observe a scoped route from the worker's own reservation authority. -/
 structure RouteAuthority where
   /-- Observe the reservation lineage and optional route activation together. -/

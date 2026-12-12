@@ -160,6 +160,18 @@ public inductive Progress where
       (completion : Option CompletionReply)
   deriving DecidableEq, Repr
 
+private def Client.propose (client : Client) (grant : Grant) (accept : Evidence → IO Bool)
+    (observed : Option Snapshot) (started : Option StartResult) : ExceptT Error IO Progress := do
+  let some (.ok evidence) := observed.bind (·.localReply)
+    | return .observed observed started none
+  match ← (accept evidence).toBaseIO with
+  | .error cause => throw (.evidencePolicy cause)
+  | .ok false => return .observed observed started none
+  | .ok true =>
+    let reply ← client.call grant (.complete evidence)
+    let .completion completion := reply | throw (.unexpectedReply (.complete evidence) reply)
+    return .observed observed started (some completion)
+
 /-- Advance a held grant once. Only a pending worker binding triggers a
 start. An active binding recovered after replacement can have no local
 result. A caller can retry a lost reply by recovering and advancing the exact
@@ -175,15 +187,7 @@ public def Client.advance (client : Client) (grant : Grant) (accept : Evidence �
     let .start result := reply | throw (.unexpectedReply .start reply)
     started := some result
     observed ← client.observe grant
-  let some (.ok evidence) := observed.bind (·.localReply)
-    | return .observed observed started none
-  match ← (accept evidence).toBaseIO with
-  | .error cause => throw (.evidencePolicy cause)
-  | .ok false => return .observed observed started none
-  | .ok true =>
-    let reply ← client.call grant (.complete evidence)
-    let .completion completion := reply | throw (.unexpectedReply (.complete evidence) reply)
-    return .observed observed started (some completion)
+  client.propose grant accept observed started
 
 /-- What an explicit retirement request observed. -/
 public inductive Retirement where
