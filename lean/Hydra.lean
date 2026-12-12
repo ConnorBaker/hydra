@@ -8,6 +8,7 @@ public import Hydra.Agent.LaunchDescriptor
 public import Hydra.Agent.LaunchScope
 public import Hydra.Agent.NativeResult
 public import Hydra.Agent.NixExecutionBoundary
+public import Hydra.Agent.NixExecutionBoundary.OutputRoot
 public import Hydra.Agent.RealizationTelemetry
 public import Hydra.Agent.Recovery
 public import Hydra.Agent.RecoveryPostgres
@@ -74,6 +75,7 @@ public import Hydra.Controller.ReportMaterialization.Interrupted
 public import Hydra.Controller.ReportMaterialization.LostReply
 public import Hydra.Controller.ReportMaterialization.Ordered
 public import Hydra.Controller.ReportMaterialization.Recovery
+public import Hydra.Controller.ReportMaterialization.Resumed
 public import Hydra.Controller.ReportMaterialization.Runtime
 public import Hydra.Controller.ReportMaterializationRefinement
 public import Hydra.Controller.ReservationGrantTrace
@@ -110,6 +112,7 @@ public import Hydra.Evaluator.IetsInventoryProfile
 public import Hydra.Evaluator.IetsJournal
 public import Hydra.Evaluator.IetsStats
 public import Hydra.Evaluator.Ingestion
+public import Hydra.Evaluator.InputStaging
 public import Hydra.Evaluator.Journal
 public import Hydra.Evaluator.JournalAuthority
 public import Hydra.Evaluator.JournalAuthority.SQLite
