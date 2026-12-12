@@ -209,6 +209,7 @@ public import Hydra.Protocol.JobsetRegistration.Service
 public import Hydra.Protocol.JobsetRegistryRead
 public import Hydra.Protocol.JobsetRegistryRead.Registration
 public import Hydra.Protocol.NamedAuthority
+public import Hydra.Protocol.NamedAuthority.Rebind
 public import Hydra.Protocol.NamedAuthority.Staging
 public import Hydra.Protocol.PagedReportDelivery
 public import Hydra.Protocol.Placement
