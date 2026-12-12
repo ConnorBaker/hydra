@@ -153,6 +153,40 @@ def output_url(client):
     return f"http://{client}:{tools['cachePort']}"
 
 
+def push_outputs(host, dest, source, retained, paths, controls):
+    host.succeed("systemctl start niks3.service", timeout=timeout)
+    dest.wait_until_succeeds(input_probe(source), timeout=timeout)
+    public = host.succeed("cat /run/scheduled-niks3/public").strip()
+    assert public.startswith("outputs:")
+
+    # Inspect from the receiver without warming its Nix path-info cache.
+    def check(path, present):
+        command = [tools["curl"], "--noproxy", "*", "-sS", "--max-time", "10",
+                   "--write-out", r"\n%{http_code}", f"{source}/{narinfo(path)}"]
+        body, status = dest.succeed(shlex.join(command)).rstrip().rsplit("\n", 1)
+        assert status == ("200" if present else "404"), (path, status)
+        if present:
+            assert f"StorePath: {path}" in body.splitlines()
+            assert any(line.startswith("Sig: outputs:") for line in body.splitlines())
+
+    push = ["env", "NIX_REMOTE=local", f"NIKS3_SERVER_URL={output_url('127.0.0.1')}",
+            "niks3", "push", "--auth-token-path", "/run/scheduled-niks3/token"]
+    first, *rest = (row.output for row in retained)
+    for path in sorted(paths):
+        check(path, False)
+    host.succeed(shlex.join([*push, first]), timeout=timeout)
+    for path in sorted(paths):
+        check(path, path in retained[0].closure)
+    assert rest and set(rest).isdisjoint(retained[0].closure)
+    host.succeed(shlex.join([*push, *rest]), timeout=timeout)
+    for path in sorted(paths):
+        check(path, True)
+    for path in sorted(controls):
+        check(path, False)
+    print(f"niks3 served signed metadata for {len(paths)} paths before receiver verification", flush=True)
+    return public
+
+
 def receive_outputs(host, dest, client, retained):
     dest.start()
     dest.wait_for_unit("multi-user.target", timeout=timeout)
@@ -161,9 +195,13 @@ def receive_outputs(host, dest, client, retained):
     paths = {path for row in retained for path in row.closure}
     controls = {path for row in retained for path in row.controls}
     check_absent(dest, *paths, *controls)
-    public = expose_outputs(host, retained, paths)
     source = output_url(client)
-    dest.wait_until_succeeds(input_probe(source), timeout=timeout)
+    if tools["outputCache"] == "niks3":
+        public = push_outputs(host, dest, source, retained, paths, controls)
+    else:
+        assert tools["outputCache"] == "file"
+        public = expose_outputs(host, retained, paths)
+        dest.wait_until_succeeds(input_probe(source), timeout=timeout)
     # Floating roots can be self-authenticating. The shared input-addressed
     # prerequisite must fail without our independently pinned cache signer.
     common = next(path for path in paths if path.endswith("-scheduled-common-one"))

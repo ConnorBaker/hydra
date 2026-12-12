@@ -15,10 +15,12 @@
   paired ? false,
   live ? false,
   nix-eval-jobs ? null,
+  niks3 ? null,
 }:
 
 assert !(repair && sharedSlot);
 assert !competition || !(paired || repair || sharedSlot);
+assert niks3 == null || (paired && !live);
 assert !live || (paired && !sharedSlot);
 assert !paired || (nix-eval-jobs != null && !repair);
 let
@@ -71,7 +73,10 @@ let
     exec ${pkgs.nix}/bin/nix "$@"
   '';
   controller = {
-    imports = [ builder.node ];
+    imports = [
+      builder.node
+    ]
+    ++ lib.optional (niks3 != null) (import ./scheduled-niks3.nix { inherit niks3 cachePort; });
     virtualisation.memorySize = 3072;
     # Keep tools needed after collection in the system closure. The
     # scheduled derivations and outputs enter the guest only at runtime.
@@ -95,7 +100,7 @@ let
         authorityPort
         (authorityPort + 1)
       ];
-    systemd.services.scheduled-outputs = lib.mkIf paired {
+    systemd.services.scheduled-outputs = lib.mkIf (paired && niks3 == null) {
       serviceConfig.ExecStart = "${lib.getExe pkgs.python3} -m http.server --bind 0.0.0.0 --directory ${state}/outputs ${toString cachePort}";
     };
     systemd.services.scheduled-web = {
@@ -171,6 +176,7 @@ in
     + lib.optionalString competition "-competition"
     + lib.optionalString repair "-repair"
     + lib.optionalString paired "-comparison"
+    + lib.optionalString (niks3 != null) "-niks3"
     + lib.optionalString live "-live"
     + lib.optionalString sharedSlot "-shared-slot";
   nodes = {
@@ -213,6 +219,7 @@ in
       }
       // lib.optionalAttrs paired {
         inherit gateDirectory;
+        outputCache = if niks3 == null then "file" else "niks3";
         python = "${pkgs.python3}/bin/python3";
         gateScript = "${./lease-gate.py}";
         alternate = toString (logProducer "nix-eval-jobs" "${nix-eval-jobs}/bin/nix-eval-jobs");

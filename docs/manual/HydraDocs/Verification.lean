@@ -349,11 +349,11 @@ At `38786519`, all four seal windows ended before the marker, even allowing one 
 tag := "scheduled-cross-host-checks"
 %%%
 
-In all three cross-host comparisons each provider starts with a pair of guests. One hosts the web form, queue and managed builder. The other runs the managed evaluator and publishes derivation closures to a signed cache. Each pair processes two revisions of the same jobset, `demo/main`.
+In the cross-host comparisons, each provider starts with a pair of guests. One hosts the web form, queue and managed builder. The other runs the managed evaluator and publishes derivation closures to a signed cache. Each pair processes two revisions of the same jobset, `demo/main`.
 
 Two more guests supply the evaluation inputs. An initially empty replica copies each revision's wrapper and required payload over HTTP. The driver checks both transfers against the origin's records and shuts down the origin before placement. The test assumes a configured replica and completed replication before the outage.
 
-In the two gated variants, at the evaluation grant the producer must still lack both paths. The driver checks the grant's profile binding, then requires the replica to serve both paths. It stops the replica's HTTP service and verifies the producer's copy before letting the wrapper start the evaluator. Neither path may appear in the builder's store or have metadata in the signed derivation cache.
+In the gated variants, at the evaluation grant the producer must still lack both paths. The driver checks the grant's profile binding, then requires the replica to serve both paths. It stops the replica's HTTP service and verifies the producer's copy before letting the wrapper start the evaluator. Neither path may appear in the builder's store or have metadata in the signed derivation cache.
 
 In those variants a loopback proxy forwards the first form submission and reads the full HTTP 303 response. It checks the redirect target and independently confirms through a read-only SQLite connection that the sole registration matches the run ID and trigger token. It then closes the client connection without forwarding any response bytes. The client must observe `RemoteDisconnected`.
 
@@ -361,17 +361,17 @@ In the gated variants the driver restarts the web service and retries the same t
 
 The driver selects `dev` for the literal name `early.job` and for the two segments `early`, `job`. The segmented job uses floating content addressing in the first revision and the literal job in the second. For that job the evaluator report and its citation must keep both `dev` and `out` paths null. The worker descriptor names `dev` with no expected path. The other job has two distinct known paths.
 
-The gateway’s {bpref "scheduled-report-path"}[reported path] comes from the admitted report. A successful build needs exactly one matching output entry with an absolute path to populate `reportedPath`. The paired tests require this field to stay null for the pending build in the shared-slot variant and for the floating output even after worker retention. The `publication` field stays null in all three variants.
+The gateway’s {bpref "scheduled-report-path"}[reported path] comes from the admitted report. A successful build needs exactly one matching output entry with an absolute path to populate `reportedPath`. The paired tests require this field to stay null for the pending build in the shared-slot variant and for the floating output even after worker retention. The `publication` field stays null in every variant.
 
-The shared-slot variant omits `resultWorkers`. The other two configure the local worker under claimant 19. Optional worker calls share a one-second budget per detail request. This does not bound database or page latency. With inspection enabled the driver retries JSON and HTML reads separately and requires both worker results together in one response of each kind. It checks each `outputPath` against the realized `dev`, including the floating result. The HTML must mark both as worker observations without claiming current availability or retention.
+The shared-slot variant omits `resultWorkers`. The other variants configure the local worker under claimant 19. Optional worker calls share a one-second budget per detail request. This does not bound database or page latency. With inspection enabled the driver retries JSON and HTML reads separately and requires both worker results together in one response of each kind. It checks each `outputPath` against the realized `dev`, including the floating result. The HTML must mark both as worker observations without claiming current availability or retention.
 
-In the two variants with worker inspection, the driver stops the worker service after replay. The same latest run must still succeed with unchanged history. Here and in the shared-slot variant `outputPath` is null and the HTML shows both derivations with only the known `dev` path labeled as evaluator-reported. Neither unselected `out` may appear in either display. The separate Perl template test checks escaping and suppresses reported paths for pending and failed builds.
+In variants with worker inspection, the driver stops the worker service after replay. The same latest run must still succeed with unchanged history. Here and in the shared-slot variant `outputPath` is null and the HTML shows both derivations with only the known `dev` path labeled as evaluator-reported. Neither unselected `out` may appear in either display. The separate Perl template test checks escaping and suppresses reported paths for pending and failed builds.
 
 ### Controlling the order of evaluation and dispatch
 
-In the two gated variants a file lease blocks the second import. While the same reader waits, the first report must remain the only entry in the open journal. The driver checks the first realization intent against that report and observes the evaluation charge.
+In the gated variants a file lease blocks the second import. While the same reader waits, the first report must remain the only entry in the open journal. The driver checks the first realization intent against that report and observes the evaluation charge.
 
-* In `scheduled-jobset-comparison`, the first build has independent capacity. It must succeed and release its charge before the driver unblocks the second import.
+* In `scheduled-jobset-comparison` and its {ref "scheduled-niks3-checks"}[niks3 variant], the first build has independent capacity. It must succeed and release its charge before the driver unblocks the second import.
 * In `scheduled-jobset-comparison-shared-slot`, both kinds of work require the same slot. After reconciliation and a dispatch attempt, the first build must remain pending with no grant, launch or request for the derivation's cache metadata. The driver unblocks the import and checks that evaluation releases the slot before either build. Either build can go first.
 
 ### Observing live cross-host scheduling
@@ -389,13 +389,13 @@ A `prefix-open` observation means the sibling report was still absent at that re
 
 Both jobs in a revision directly reference the same prerequisite derivation. The driver checks that the signed derivation closures include this prerequisite and that the cache lacks metadata for its output. While the shared slot blocks dispatch, the builder must have neither path and must make no request for the prerequisite derivation's metadata.
 
-For each build the driver checks the exact grant and worker admission. In the gated variants, before dispatch the builder's store must lack the job's derivation, its evaluator-created input and any known outputs. The prerequisite derivation and its output must also be absent before the first dispatch and valid before the second, whichever job goes first. The live variant checks cold paths against the pre-submission inventory instead. All three check HTTP requests for both derivations and the input and compare the imported derivation closure with the original. They check the prerequisite's contents and build log, the job's log marker after reading both inputs, and both job outputs. These observations do not establish that Nix builds the prerequisite only once.
+For each build the driver checks the exact grant and worker admission. In the gated variants, before dispatch the builder's store must lack the job's derivation, its evaluator-created input and any known outputs. The prerequisite derivation and its output must also be absent before the first dispatch and valid before the second, whichever job goes first. The live variant checks cold paths against the pre-submission inventory instead. All variants check HTTP requests for both derivations and the input and compare the imported derivation closure with the original. They check the prerequisite's contents and build log, the job's log marker after reading both inputs, and both job outputs. These observations do not establish that Nix builds the prerequisite only once.
 
 The joined worker command must report only `dev` for the selected derivation. For the floating job the driver queries `nix store build-trace info` offline with builders disabled. The two trace keys must name the same resolved derivation. The driver checks that the distinct output paths have recursive SHA-256 content addresses and compares `dev` with the worker report. Neither realized path may appear in the builder's initial inventory for that check.
 
-All three comparisons enable {bpref "named-output-handover"}[output protection] by setting `managedNix.retentionDirectory` to an absolute path and disable `keep-derivations` and `keep-outputs`. The driver checks that the managed Nix command used `--out-link` and that the resulting `result-dev` link is the sole root for `dev`. A retention request with the wrong assignment must leave that link in place. Nix must refuse to delete `dev`. As a control the driver deletes the first handover’s unselected `out` on each revision and verifies that the selected closure is unchanged.
+All comparisons enable {bpref "named-output-handover"}[output protection] by setting `managedNix.retentionDirectory` to an absolute path and disable `keep-derivations` and `keep-outputs`. The driver checks that the managed Nix command used `--out-link` and that the resulting `result-dev` link is the sole root for `dev`. A retention request with the wrong assignment must leave that link in place. Nix must refuse to delete `dev`. As a control the driver deletes the first handover’s unselected `out` on each revision and verifies that the selected closure is unchanged.
 
-With the matching grant, `--retain-named` must report `dev` as the sole root and return the expected closure. The driver checks that the provisional link is gone and the registry link now protects the output. Nix must exclude the entire selected closure from collection before and after this change. In the gated spare-capacity variant the first retention must finish before the second import proceeds. In the live variant both handovers follow the seal and settlement of both builds.
+With the matching grant, `--retain-named` must report `dev` as the sole root and return the expected closure. The driver checks that the provisional link is gone and the registry link now protects the output. Nix must exclude the entire selected closure from collection before and after this change. With spare capacity and a gated import, the first retention must finish before the second import proceeds. In the live variant both handovers follow the seal and settlement of both builds.
 
 After both scheduled builds, the driver checks that the evaluator guest still lacks the prerequisite output. That guest then builds each selected `dev` output directly with substitution and remote building disabled. For the floating job a second trace must give the same two paths. Each store must contain exactly three paths in the selected closure. The `dev` output directly references the job's input file and the shared prerequisite output. The driver compares paths, NAR hashes, sizes and references across stores. This comparison checks contents at query time.
 
@@ -412,7 +412,7 @@ After replay the driver requires four distinct retention references. A sibling's
 tag := "scheduled-receiver-checks"
 %%%
 
-In all three comparisons, each provider’s evaluator guest shuts down before a fresh receiver starts. The receiver must lack all four selected outputs, their dependencies, the job derivations and the unselected outputs. The fixture serves the worker’s retained closures from a signed HTTP cache. The receiver has no configured substituters and disables local and remote builds. Without the signer’s key, Nix must reject verification of the shared input-addressed prerequisite.
+In every comparison, each provider’s evaluator guest shuts down before a fresh receiver starts. The receiver must lack all four selected outputs, their dependencies, the job derivations and the unselected outputs. The fixture serves the worker’s retained closures from a signed HTTP cache. The receiver has no configured substituters and disables local and remote builds. Without the signer’s key, Nix must reject verification of the shared input-addressed prerequisite.
 
 The driver supplies the signer’s public key and each trusted worker receipt and reference. A swapped worker reference must fail before transfer. Cache trust alone cannot bind a receipt to the selected job. The packaged worker’s `--receive-named` command must retain each selected closure under a distinct destination reference. The {bpref "named-receipt-recovery"}[operator directs delivery] separately from the browser workflow. The driver saves each returned JSON report on the receiving guest.
 
@@ -421,6 +421,17 @@ The worker then shuts down and the cache must be unreachable. Receiver garbage c
 The `--observe-received` command must reject a swapped destination reference and an altered prerequisite size. The {bpref "saved-receipt-recheck"}[saved report check] uses `--recheck-received` with the original worker evidence. It must reject a sibling’s saved report. Changing a prerequisite size in the saved report must fail even with the correct reference. Both commands must return the same receiving reference and a tag different from the original on valid input.
 
 After the driver removes one receiving root, the bytes must still verify. Both commands must refuse active retention without restoring the link or changing the binding. This checks {bpref "named-receipt-transfer"}[receiving evidence] at the current observation. The tag alone cannot authenticate the earlier report.
+
+### Publishing selected outputs through niks3
+%%%
+tag := "scheduled-niks3-checks"
+%%%
+
+The opt-in `scheduled-jobset-comparison-niks3` repeats the gated spare-capacity comparison for Iets and `nix-eval-jobs`. Only the output cache changes. After worker retention and garbage collection, the driver starts niks3 on each provider’s controller with local PostgreSQL, a disposable RustFS bucket and guest-generated credentials.
+
+The receiver probes the niks3 HTTP read proxy with `curl`. Metadata for every path in the four selected closures must initially return 404. After the driver runs `niks3 push` for one output, metadata for its entire closure must return 200 and the rest must still return 404. After the driver pushes the other three, every selected path must return 200 while the job derivations and unselected outputs must return 404. Each positive response must name the expected `StorePath` and include a line starting with `Sig: outputs:`.
+
+A successful push and matching metadata cannot establish archive delivery. Only after the second push does the driver run the {ref "scheduled-receiver-checks"}[independent receive and offline checks] with the separately supplied public key, receipts and references.
 
 ## Evaluation shards
 
@@ -1254,6 +1265,7 @@ nix build -L --no-link .#hydraJobs.nixosTests.scheduled-jobset-competition.x86_6
 nix build -L --no-link .#hydraJobs.nixosTests.scheduled-jobset-shared-slot.x86_64-linux
 nix build -L --no-link .#hydraJobs.nixosTests.scheduled-jobset-repair.x86_64-linux
 nix build -L --no-link .#hydraJobs.nixosTests.scheduled-jobset-comparison.x86_64-linux
+nix build -L --no-link .#hydraJobs.nixosTests.scheduled-jobset-comparison-niks3.x86_64-linux
 nix build -L --no-link .#hydraJobs.nixosTests.scheduled-jobset-comparison-shared-slot.x86_64-linux
 nix build -L --no-link .#hydraJobs.nixosTests.scheduled-jobset-comparison-live.x86_64-linux
 nix build -L --no-link .#hydraJobs.nixosTests.scheduled-evaluator-comparison.x86_64-linux

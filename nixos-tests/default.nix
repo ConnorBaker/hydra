@@ -3,6 +3,7 @@
   nixpkgs,
   nixosModules,
   tribuchet,
+  niks3,
   ietsFor,
   nixEvalJobsFor,
   ietsInventoryFor,
@@ -62,6 +63,7 @@ let
       competition ? false,
       repair ? false,
       paired ? false,
+      niks3 ? null,
       live ? false,
     }:
     import ./scheduled-jobset.nix {
@@ -71,6 +73,7 @@ let
         competition
         repair
         paired
+        niks3
         live
         ;
       system = "x86_64-linux";
@@ -205,6 +208,10 @@ in
   scheduled-jobset-shared-slot.x86_64-linux = scheduledJobset { sharedSlot = true; };
   scheduled-jobset-repair.x86_64-linux = scheduledJobset { repair = true; };
   scheduled-jobset-comparison.x86_64-linux = scheduledJobset { paired = true; };
+  scheduled-jobset-comparison-niks3.x86_64-linux = scheduledJobset {
+    paired = true;
+    inherit niks3;
+  };
   scheduled-jobset-comparison-live.x86_64-linux = scheduledJobset {
     paired = true;
     live = true;

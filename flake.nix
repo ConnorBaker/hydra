@@ -178,6 +178,7 @@
 
         nixosTests = import ./nixos-tests {
           inherit nixpkgs nixosModules tribuchet;
+          inherit (nix-grpc-store.inputs) niks3;
           forEachSystem = forEachLinuxSystem;
           ietsFor = system: iets.packages.${system}.default;
           nixEvalJobsFor = system: packages.${system}.nix-eval-jobs;
