@@ -10,8 +10,10 @@
   iets,
   nix-eval-jobs,
   overlap ? false,
+  live ? false,
 }:
 
+assert !(overlap && live);
 let
   pkgs = nixpkgs.legacyPackages.${system};
   inherit (pkgs) lib;
@@ -19,10 +21,30 @@ let
   state = "/var/lib/hydra-comparison";
   support = import ./scheduled-evaluator-inputs-support.nix { inherit pkgs state; };
   gateDirectory = "${state}/gate";
-  snapshots = import ./scheduled-evaluator-inputs.nix {
+  base = import ./scheduled-evaluator-inputs.nix {
     inherit pkgs;
     gateDirectory = if overlap then gateDirectory else null;
   };
+  # Exercise four additional pages of unselected jobs. Dispatch is free
+  # to race the rest of the stream, regardless of enumeration order.
+  page = 32;
+  extra = if live then 4 * page else 0;
+  snapshots =
+    if live then
+      builtins.mapAttrs (
+        rev: input:
+        pkgs.writeText "scheduled-live-${rev}.nix" ''
+          let
+            jobs = import ${input};
+            variant = i: let name = "variant-" + toString i; in {
+              inherit name;
+              value = derivation (jobs.early.job.drvAttrs // { inherit name; });
+            };
+          in jobs // builtins.listToAttrs (builtins.genList variant ${toString extra})
+        ''
+      ) base
+    else
+      base;
   # Linux reports boot time to centiseconds. Keep these hooks in the
   # guest, immediately adjacent to the commands they observe.
   stamp =
@@ -35,7 +57,7 @@ let
       printf '%s %s\n' ${name} "$*" >> ${state}/producers
       ${lib.optionalString (!overlap) ''
         ${stamp "wrapper $*"}
-        ${support.beforeExec}
+        ${lib.optionalString (!live) support.beforeExec}
         ${stamp "evaluator $*"}
       ''}
       exec ${executable} "$@"
@@ -53,6 +75,8 @@ let
   tools = {
     inherit state system;
     overlap = if overlap then "yes" else "no";
+    variants = toString extra;
+    reportPage = toString page;
     iets = toString (logProducer "iets" (lib.getExe iets));
     alternate = toString (logProducer "nix-eval-jobs" "${nix-eval-jobs}/bin/nix-eval-jobs");
     sqlite = "${pkgs.sqlite.bin}/bin/sqlite3";
@@ -103,12 +127,15 @@ let
   };
 in
 (import (nixpkgs + "/nixos/lib/testing-python.nix") { inherit system; }).simpleTest {
-  name = "hydra-scheduled-evaluator-comparison" + lib.optionalString overlap "-overlap";
+  name =
+    "hydra-scheduled-evaluator-comparison"
+    + lib.optionalString overlap "-overlap"
+    + lib.optionalString live "-live";
   nodes = {
     primary = node;
     alternate = node;
   }
-  // lib.optionalAttrs (!overlap) {
+  // lib.optionalAttrs (!overlap && !live) {
     inputcache = support.inputCache snapshots;
   };
   testScript =
@@ -120,7 +147,7 @@ in
     ''
     + builtins.readFile ./scheduled-evaluator-stage.py
     + (
-      if overlap then
+      if overlap || live then
         ''
           staging = None
           snapshots = ${builtins.toJSON (builtins.mapAttrs (_: toString) snapshots)}

@@ -10,6 +10,10 @@ ledger = f"{state}/ledger.sqlite"
 registry = f"{state}/registry.sqlite"
 args = ["--impure", "--workers", "1", "--max-memory-size", "1024", "--eval-store", "daemon"]
 overlap = tools["overlap"] == "yes"
+variants = {(f"variant-{i}",) for i in range(int(tools["variants"]))}
+live = bool(variants)
+interval = 50  # ms between completed scheduler sweeps
+drivers = ("reconcile", "execute-evaluations", "execute-realizations")
 names = {"one": ("early.job",), "two": ("early", "job")}
 selected = ("one", "two") if overlap else ("one",)
 selections = [{"name": list(names[label]), "output": "dev"} for label in selected]
@@ -72,9 +76,10 @@ def prepare(machine, provider):
     })
     configure(machine, f"{state}/queue.json", pool | {
         "sqlite": tools["sqlite"], "ledger": ledger, "registrations": registry,
+        **({"interval": interval} if live else {}),
         "evaluationScopes": [f'["demo","{rev}"]' for rev in revisions],
         "evaluators": [route | {"claimant": evaluation["claimant"]}],
-        "materialization": {"selections": [selection | {
+        "materialization": {"reportPage": int(tools["reportPage"]), "selections": [selection | {
             "authority": route["authority"], "profile": rev, "originStore": "local",
             "storeDir": "/nix/store", "placements": [placement],
         } for rev in revisions for selection in selections]},
@@ -95,6 +100,15 @@ def prepare(machine, provider):
     machine.succeed(f"systemctl start {builder['unit']}")
     machine.wait_for_open_port(builder["port"], addr="127.0.0.1", timeout=timeout)
 
+    if live:
+        # Initialize the ledger before opening consumers. From here on only
+        # these independent long-running services advance the live queue.
+        machine.succeed(scheduler("reconcile"), timeout=timeout)
+        for driver in drivers:
+            machine.succeed(shlex.join(["systemd-run", "--unit", f"live-{driver}", tools["scheduler"],
+                                        driver, f"{state}/queue.json"]))
+            machine.wait_for_unit(f"live-{driver}.service", timeout=timeout)
+
 
 def launches(machine):
     return machine.succeed(f"cat {state}/producers").splitlines()
@@ -112,7 +126,16 @@ def observe(machine, invocation):
     script = r"""
 import hashlib, json, sqlite3, sys, time
 from pathlib import Path
-database, invocation, path = sys.argv[1:]
+database, invocation, path, registry, execution = sys.argv[1:]
+live = registry != "-"
+times = Path(database).with_name("times")
+if live:
+    runs = sqlite3.connect(f"file:{registry}?mode=ro", uri=True)
+    def intent():
+        return runs.execute("SELECT request_id, ordinal FROM hydra_realization_intents "
+                            "WHERE invocation=? AND attempt_number='0'", (invocation,)).fetchall()
+    assert not intent()
+    baseline = times.stat().st_size if times.exists() else 0
 def tick():
     return Path("/proc/uptime").read_text().split()[0]
 db = sqlite3.connect(f"file:{database}?mode=ro", uri=True)
@@ -123,9 +146,27 @@ previous = tick()
 assert not db.execute(sql, (invocation,)).fetchall()
 sample = {"boot": Path("/proc/sys/kernel/random/boot_id").read_text().strip()}
 Path(path + ".ready").touch()
-while "seal" not in sample:
+while "seal" not in sample or (live and "joined" not in sample):
     start = tick()
-    rows = db.execute(sql, (invocation,)).fetchall()
+    if live:
+        if "intent" not in sample and (entries := intent()):
+            ((request, ordinal),) = entries
+            sample["intent"] = [previous, tick()]
+            sample["request"] = str(2**63 + request)
+            sample["intentOrdinal"] = int(ordinal)
+        if "intent" in sample and "joined" not in sample:
+            if (Path(execution) / (sample["request"] + "-0-0.quiescence")).is_file():
+                sample["joined"] = [previous, tick()]
+        # Observe the wrapper or join first, then open a fresh read transaction.
+        # An open journal proves neither process liveness nor concurrent CPU use.
+        if "dispatch" not in sample and times.exists():
+            if any(line.split()[2:3] == [b"build"] for line in times.read_bytes()[baseline:].splitlines()):
+                sample["dispatch"] = True
+    if "selected" in sample:
+        rows = db.execute("SELECT outcome, NULL, NULL FROM hydra_eval_attempts "
+                          "WHERE invocation=? AND number='0'", (invocation,)).fetchall()
+    else:
+        rows = db.execute(sql, (invocation,)).fetchall()
     for outcome, ordinal, raw in rows:
         if raw is not None and "selected" not in sample:
             report = json.loads(raw)
@@ -135,9 +176,14 @@ while "seal" not in sample:
                 sample["selected"] = [previous, tick()]
         if outcome is not None:
             assert json.loads(outcome) == "completed"
-            sample["seal"] = [previous, tick()]
+            sample.setdefault("seal", [previous, tick()])
+    if live and "dispatch" in sample:
+        assert rows and "selected" in sample
+        sample.setdefault("openAfterDispatch", rows[0][0] is None)
+        if "joined" in sample:
+            sample.setdefault("openAfterJoin", rows[0][0] is None)
     previous = start
-    if "seal" not in sample:
+    if "seal" not in sample or (live and "joined" not in sample):
         time.sleep(0.01)
 assert "selected" in sample
 Path(path + ".tmp").write_text(json.dumps(sample))
@@ -145,11 +191,12 @@ Path(path + ".tmp").rename(path)
 """
     path = f"{state}/sample-{invocation}"
     machine.succeed(shlex.join(["systemd-run", "--property=RuntimeMaxSec=180", tools["python"],
-                                "-c", script, journal, str(invocation), path]))
+                                "-c", script, journal, str(invocation), path, registry if live else "-",
+                                f"{builder['state']}/execution"]))
     machine.wait_until_succeeds(f"test -e {path}.ready", timeout=timeout)
 
 
-def timing(machine, provider, revision, index, invocation, ordinal, raw):
+def timing(machine, provider, revision, index, invocation, ordinal, raw, intent):
     path = f"{state}/sample-{invocation}"
     machine.wait_until_succeeds(f"test -s {path}", timeout=timeout)
     sample = json.loads(machine.succeed(f"cat {path}"))
@@ -158,12 +205,12 @@ def timing(machine, provider, revision, index, invocation, ordinal, raw):
     records = [line.split(" ", 2) for line in machine.succeed(f"cat {state}/times").splitlines()]
     assert re.fullmatch(r"[0-9a-f-]{36}", sample["boot"])
     assert {boot for boot, _, _ in records} == {sample["boot"]}
-    events = ["submit", "wrapper", "evaluator", "intent", "build", "joined"]
+    events = ["submit", "wrapper", "evaluator"] + (["build"] if live else ["intent", "build", "joined"])
     assert [label.split()[0] for _, _, label in records] == events * index
     trial = records[-len(events):]
     argv = expected_launch(provider, revision).split(" ", 1)[1]
     assert trial[1][2] == "wrapper " + argv and trial[2][2] == "evaluator " + argv
-    assert trial[4][2].endswith(" build --no-link --json -- " + drv + "^dev")
+    assert trial[events.index("build")][2].endswith(" build --no-link --json -- " + drv + "^dev")
 
     def ms(value):
         assert re.fullmatch(r"[0-9]+\.[0-9]{2}", value)
@@ -182,9 +229,16 @@ def timing(machine, provider, revision, index, invocation, ordinal, raw):
         return {"windowMs": [max(0, last_absent - submitted - 10), observed - submitted + 10],
                 "observedMs": observed - submitted}
 
-    return {"provider": provider, "revision": revision, "invocation": invocation, "ordinal": ordinal,
-            "boot": sample["boot"], "source": snapshots[revision], "dev": json.loads(raw)["outputs"]["dev"],
-            "offsetMs": stamps, "selectedReport": window("selected"), "completedSeal": window("seal")}
+    result = {"provider": provider, "revision": revision, "invocation": invocation, "ordinal": ordinal,
+              "boot": sample["boot"], "source": snapshots[revision], "dev": json.loads(raw)["outputs"]["dev"],
+              "offsetMs": stamps, "selectedReport": window("selected"), "completedSeal": window("seal")}
+    if live:
+        assert sample["intentOrdinal"] == ordinal
+        assert sample["request"] == str(2**63 + int(intent.split("|", 1)[0]))
+        result.update(reports=len(variants) + 2, schedulerIntervalMs=interval, intent=window("intent"),
+                      joined=window("joined"), openAfterDispatch=sample["openAfterDispatch"],
+                      openAfterJoin=sample["openAfterJoin"])
+    return result
 
 
 def arm(machine, revision):
@@ -216,7 +270,7 @@ def reports_at(machine, attempt, source, sealed):
     count, is_open, outcome, actual = read(machine, journal, status).split("|", 3)
     assert actual == source
     if sealed:
-        assert count == "2" and json.loads(outcome) == "completed", outcome
+        assert int(count) == len(variants) + 2 and json.loads(outcome) == "completed", outcome
     else:
         assert count == "1" and is_open == "1", outcome
     # Hex preserves line endings. Compare the original row across release.
@@ -228,14 +282,15 @@ def reports_at(machine, attempt, source, sealed):
 
 def facts_of(machine, reports):
     facts = {}
+    baseline = set(machine.succeed(f"cat {state}/baseline").splitlines())
     for raw in reports.values():
         report = json.loads(raw)
         assert report["system"] == tools["system"]
         name = tuple(report["attrPath"])
-        assert name not in facts and name in names.values()
+        assert name not in facts and (name in names.values() or name in variants)
         facts[name] = (report["drvPath"], report["outputs"])
         for path in [report["drvPath"], *report["outputs"].values()]:
-            assert machine.execute(shlex.join(["grep", "-Fx", path, f"{state}/baseline"]))[0] == 1, path
+            assert path not in baseline, path
     return facts
 
 
@@ -271,21 +326,23 @@ def build_report(machine, provider, revision, invocation, source, ordinal, raw):
     expected_work = json.loads(offer["descriptor"].removeprefix("hydra-realization:1:"))
     assert expected_work["derivationPath"] == drv and expected_work["outputPath"] == output
     assert expected_work["outputName"] == "dev"
-    if not overlap:
+    if staging is not None:
         machine.succeed(tools["intent"])
-
-    machine.succeed(scheduler("reconcile"), timeout=timeout)
+    if not live:
+        machine.succeed(scheduler("reconcile"), timeout=timeout)
     grant = read(machine, ledger, "SELECT CAST(descriptor AS TEXT) FROM hydra_resource_reserved_grants "
-                 f"WHERE request_id='{request}' AND operation='29' AND assignment='0' AND slot_held=1")
+                 f"WHERE request_id='{request}' AND operation='29' AND assignment='0'" +
+                 ("" if live else " AND slot_held=1"))
     assert json.loads(grant) == {"work": offer["descriptor"], "demand": placement["demand"]}
-    assert _worker_invalid(machine, builder, drv, *outputs.values()) == set(outputs.values())
+    if not live:
+        assert _worker_invalid(machine, builder, drv, *outputs.values()) == set(outputs.values())
     result = query(ledger, f"SELECT state FROM hydra_resource_reserved_requests WHERE request_id='{request}'")
-    machine.wait_until_succeeds(scheduler("execute-realizations") + " && " + result + " | grep -Fx succeeded",
-                                timeout=timeout)
+    start = "" if live else scheduler("execute-realizations") + " && "
+    machine.wait_until_succeeds(start + result + " | grep -Fx succeeded", timeout=timeout)
     admission, transcript = builder_join(machine, builder, f"{request}-0-0")
     assert admission["descriptor"] == grant and admission["operation"] == "29" and admission["claimant"] == "19"
     (built,) = json.loads(json.loads(transcript)["report"])
-    if not overlap:
+    if staging is not None:
         machine.succeed(tools["joined"])
     assert built["drvPath"] == drv and built["outputs"]["dev"] == output
     assert not _worker_invalid(machine, builder, output)
@@ -315,7 +372,12 @@ def submit(machine, provider, revision, invocation, earlier_builds, previous=Non
     ])
     first_post = tools["submit"] + " && " + post if timed else post
     assert machine.succeed(first_post) == f"303 {url}"
-    assert machine.succeed(post) == f"303 {url}"
+    if live:
+        # Wait only on the passive observer. No explicit queue steps or
+        # further gateway requests before both seal and worker join.
+        machine.wait_until_succeeds(f"test -s {state}/sample-{invocation}", timeout=timeout)
+    else:
+        assert machine.succeed(post) == f"303 {url}"
     enrolled = read(machine, registry, "SELECT CAST(binding AS TEXT) FROM hydra_jobset_runs "
                     f"WHERE invocation={invocation} AND CAST(trigger AS TEXT)='{field[1]}'")
     binding = json.loads(enrolled)
@@ -330,9 +392,11 @@ def submit(machine, provider, revision, invocation, earlier_builds, previous=Non
     assert retained["authority"] == f"{provider}-journal" and len(retained["operation"]) == 32
     assert json.loads(profile) == expected
     source = (b"\0hydra.jobset-operation.v1" + bytes(retained["operation"]) + profile).hex()
-    assert read(machine, journal, "SELECT count(*) FROM hydra_eval_attempts") == str(invocation - 1)
-    assert read(machine, ledger, "SELECT count(*) FROM hydra_resource_reserved_grants") == str(invocation - 1 + earlier_builds)
-    machine.succeed(scheduler("reconcile"), timeout=timeout)
+    if not live:
+        assert read(machine, journal, "SELECT count(*) FROM hydra_eval_attempts") == str(invocation - 1)
+        count = read(machine, ledger, "SELECT count(*) FROM hydra_resource_reserved_grants")
+        assert int(count) == invocation - 1 + earlier_builds
+        machine.succeed(scheduler("reconcile"), timeout=timeout)
     grant = read(machine, ledger, "SELECT CAST(descriptor AS TEXT) FROM hydra_resource_reserved_grants "
                  f"WHERE request_id='{invocation}' AND operation='17' AND generation='0' "
                  "AND assignment='0' AND claimant='7' AND slot_held=1")
@@ -410,12 +474,14 @@ def run_revision(machine, provider, revision, index, previous, overlap):
     if previous is not None:
         rejected = read(machine, journal, "SELECT lower(hex(source)) FROM hydra_eval_attempts WHERE invocation='1'")
         assert source != rejected
-    assert launches(machine) == expected_calls[:-1]
+    if not live:
+        assert launches(machine) == expected_calls[:-1]
     attempt = f"invocation='{invocation}' AND number='0'"
     gate = arm(machine, revision) if overlap else None
     if staging is not None:
         staging.after_grant(machine, revision, withhold=False)
-    machine.succeed(scheduler("execute-evaluations"), timeout=timeout)
+    if not live:
+        machine.succeed(scheduler("execute-evaluations"), timeout=timeout)
     if staging is not None:
         staging.before_exec(machine, revision, index)
 
@@ -449,8 +515,9 @@ def run_revision(machine, provider, revision, index, previous, overlap):
 
     reports = reports_at(machine, attempt, source, sealed=True)
     facts = facts_of(machine, reports)
-    assert set(facts) == set(names.values()) and launches(machine) == expected_calls
-    machine.succeed(scheduler("execute-evaluations"), timeout=timeout)
+    assert set(facts) == set(names.values()) | variants and launches(machine) == expected_calls
+    if not live:
+        machine.succeed(scheduler("execute-evaluations"), timeout=timeout)
     if gate:
         assert reports[0] == prefix[0] and tuple(json.loads(reports[1])["attrPath"]) == names[second]
         assert read(machine, registry, "SELECT request_id, CAST(evidence AS TEXT) FROM hydra_realization_intents "
@@ -459,7 +526,7 @@ def run_revision(machine, provider, revision, index, previous, overlap):
     else:
         # In the sealed comparison neither producer's order is prescribed.
         ordinal = next(i for i, row in reports.items() if tuple(json.loads(row)["attrPath"]) == names["one"])
-        build_report(machine, provider, revision, invocation, source, ordinal, reports[ordinal])
+        intent = build_report(machine, provider, revision, invocation, source, ordinal, reports[ordinal])
         sibling = facts[names["two"]][1]
         assert set(sibling) == {"out"} and _worker_invalid(machine, builder, sibling["out"]) == {sibling["out"]}
 
@@ -468,8 +535,11 @@ def run_revision(machine, provider, revision, index, previous, overlap):
     assert final["id"] == invocation and final["status"] == final["evaluation"]["status"] == "succeeded", final
     check_builds(final, invocation, {names[label]: facts[names[label]] for label in selected})
     assert machine.succeed(post) == f"303 {origin}/jobset/demo/{revision}"
-    for command in ("reconcile", "execute-evaluations", "execute-realizations"):
-        machine.succeed(scheduler(command), timeout=timeout)
+    for command in drivers:
+        if live:
+            machine.succeed(f"systemctl is-active --quiet live-{command}")
+        else:
+            machine.succeed(scheduler(command), timeout=timeout)
     assert json.loads(machine.succeed(detail))["latest"] == final
     assert launches(machine) == expected_calls
     builds = index * len(selections)
@@ -481,7 +551,7 @@ def run_revision(machine, provider, revision, index, previous, overlap):
     rejected = [] if staging is None else ["17|0"]
     assert read(machine, ledger, grants).splitlines() == rejected + ["17|1"] * index + ["29|0"] * builds
     if not overlap:
-        measurements.append(timing(machine, provider, revision, index, invocation, ordinal, reports[ordinal]))
+        measurements.append(timing(machine, provider, revision, index, invocation, ordinal, reports[ordinal], intent))
     return facts
 
 
@@ -501,6 +571,9 @@ for guest, name in ((primary, "iets"), (alternate, "nix-eval-jobs")):
             if staging is not None:
                 assert failed_history(guest) == rejected
 
+    if live:
+        guest.succeed("systemctl stop " + " ".join(f"live-{driver}" for driver in drivers))
+
 for revision in revisions:
     assert results["iets", revision] == results["nix-eval-jobs", revision]
 before, after = (results["iets", revision] for revision in revisions)
@@ -513,4 +586,5 @@ for label in selected:
 assert len(measurements) == (0 if overlap else 4)
 assert len({sample["boot"] for sample in measurements}) == (0 if overlap else 2)
 for sample in measurements:
-    print("scheduled-evaluator-timing " + json.dumps(sample, sort_keys=True), flush=True)
+    label = "scheduled-evaluator-live" if live else "scheduled-evaluator-timing"
+    print(label + " " + json.dumps(sample, sort_keys=True), flush=True)

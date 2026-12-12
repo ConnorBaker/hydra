@@ -55,12 +55,20 @@ let
     };
 
   scheduledEvaluatorComparison =
-    overlap:
+    {
+      overlap ? false,
+      live ? false,
+    }:
     let
       system = "x86_64-linux";
     in
     import ./scheduled-evaluator-comparison.nix {
-      inherit system nixpkgs overlap;
+      inherit
+        system
+        nixpkgs
+        overlap
+        live
+        ;
       leanRuntime = leanRuntimeFor system;
       web = webFor system;
       evaluator = evaluatorWorkerFor system;
@@ -171,8 +179,9 @@ in
     iets = ietsFor "x86_64-linux";
   };
 
-  scheduled-evaluator-comparison.x86_64-linux = scheduledEvaluatorComparison false;
-  scheduled-evaluator-comparison-overlap.x86_64-linux = scheduledEvaluatorComparison true;
+  scheduled-evaluator-comparison.x86_64-linux = scheduledEvaluatorComparison { };
+  scheduled-evaluator-comparison-overlap.x86_64-linux = scheduledEvaluatorComparison { overlap = true; };
+  scheduled-evaluator-comparison-live.x86_64-linux = scheduledEvaluatorComparison { live = true; };
 
   scheduler-measurement.x86_64-linux = import ./scheduler-measurement.nix {
     inherit nixpkgs;
