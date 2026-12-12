@@ -1,4 +1,6 @@
+import Hydra.Agent.ExecutionAuthority
 import Hydra.Agent.LaunchDescriptor.NamedCapacity
+import Hydra.Evaluator.SQLiteJournal
 import Hydra.Controller.RemoteEvaluationWork.NamedCapacity
 import Hydra.Controller.DurableQueue
 import Hydra.Controller.Planning.Measured
@@ -8,8 +10,9 @@ import Hydra.Controller.SQLiteRealizationRegistration
 import Hydra.Completion.ResourceReservedSQLite
 
 /-! Exercise the inline planner through SQLite registration and charged
-dispatch. The histories, clock and load samples are synthetic. The test
-stops before worker execution and makes no claim about queue progress. -/
+settlement. Evaluation runs Iets without instantiation. Realization uses
+a managed worker with a synthetic execution and quiescence callback.
+The histories, clock and load samples are synthetic. -/
 
 open Hydra.Completion Hydra.Controller Hydra.Scheduler
 open Hydra.Controller.Planning
@@ -27,17 +30,21 @@ private def demand (w : String) : Array ResourceReservation.Charge :=
 private def operation (kind : Snapshot.Kind) (w : String) : UInt64 :=
   (if kind == .evaluation then 10 else 20) + (if w == "A" then 1 else 2)
 
-private def work (kind : Snapshot.Kind) (w source : String) : Except String String := do
+private def profile : Hydra.Evaluator.Profiles.Profile where
+  key := "job"
+  source := r#"{ job = derivation { name = "fixture"; builder = "/bin/false"; system = "x86_64-linux"; }; }"#
+  evaluationArgs := #["--no-instantiate", "--workers", "1", "--expr"]
+
+private def work (kind : Snapshot.Kind) (w : String) (binding : ByteArray) : Except String String := do
   match kind with
   | .evaluation =>
-    let binding := ({ key := "job", source } : Hydra.Evaluator.Profiles.Profile).binding "/fixture/iets"
     return (← RemoteEvaluationWork.Descriptor.create ⟨1, 0⟩ w "job" binding
       ⟨Array.replicate 32 7⟩).encode
   | .realization =>
     Hydra.Agent.LaunchDescriptor.encode {
       profile := "build", derivationPath := "/nix/store/fixture.drv", outputName := "out" }
 
-private def enrollment (kind : Snapshot.Kind) (source : String) : IO ByteArray := do
+private def enrollment (kind : Snapshot.Kind) (source : ByteArray) : IO ByteArray := do
   let placements ← workers.mapM fun w => do
     let op := operation kind w
     let descriptor ← IO.ofExcept (work kind w source)
@@ -48,7 +55,7 @@ private def enrollment (kind : Snapshot.Kind) (source : String) : IO ByteArray :
 
 private abbrev Call := Hydra.GrantProposal.Call UInt64 UInt64 String
 
-private def expected (key : Key) (kind : Snapshot.Kind) (w source : String) : IO Call := do
+private def expected (key : Key) (kind : Snapshot.Kind) (w : String) (source : ByteArray) : IO Call := do
   let op := operation kind w
   let descriptor ← IO.ofExcept (ResourceReservation.Binding.encode ⟨← IO.ofExcept (work kind w source), demand w⟩)
   return ⟨key, op, ⟨op + 100, none, descriptor⟩⟩
@@ -65,12 +72,13 @@ private def history (kind : Snapshot.Kind) (w : String) : Recording :=
 private def meter (w : String) : HeldLoad.Meter :=
   ⟨w, ⟨"groups", "pool-" ++ w, .resourceGroup, none⟩, "current-" ++ w, "clock-" ++ w⟩
 
-private def policy (evaluation build : Key) (onFetch : IO Unit) : Measured.Policy UInt64 UInt64 String where
+private def policy (evaluation build : Key) (original : ByteArray) (onFetch : IO Unit) :
+    Measured.Policy UInt64 UInt64 String where
   clock := pure 10
   select := fun request alt call => do
     let key := if request.kind == .evaluation then evaluation else build
     -- This trusted mapping only covers the original source and exact offer.
-    unless call == (← expected key request.kind alt.machine "original") do return none
+    unless call == (← expected key request.kind alt.machine original) do return none
     let p := (history request.kind alt.machine).profile
     return some ⟨request.id, alt.id, 0, ⟨alt.machine, p.citation.key, p.kind,
       p.citation, p.execution, .launch, 1⟩⟩
@@ -96,9 +104,80 @@ private def checkGrant (store : ReservedStore) (call : Call) (kind : Snapshot.Ki
   | .evaluation => discard <| IO.ofExcept (RemoteEvaluationWork.NamedCapacity.interpret grant.descriptor)
   | .realization => discard <| IO.ofExcept (Hydra.Agent.LaunchDescriptor.NamedCapacity.interpret grant.descriptor)
 
-private inductive Trial where | swap | stale | race | shared deriving DecidableEq, Repr
+open Hydra.Agent in
+private def realize (sqlite ledger : System.FilePath) (store : ReservedStore) (call : Call) : IO Unit := do
+  let some dispatch ← store.dispatch call.key | throw (IO.userError "missing realization")
+  let handle : ExecutionAuthority.Handle UInt64 UInt64 String := ⟨call.key, dispatch⟩
+  let journal ← Recovery.openNamedSQLite sqlite ledger store.lineage
+  let launches ← IO.mkRef 0
+  let quiet ← IO.mkRef false
+  let execution : ExecutionAuthority.ManagedExecution UInt64 UInt64 String Unit := {
+    scope := "fixture"
+    occurrence := fun h => s!"{h.key.request}/{h.key.generation}/{h.dispatch.assignment}"
+    execute := fun _ h => do
+      launches.modify (· + 1)
+      expect (h == handle && h.dispatch.descriptor == call.request.descriptor) "wrong realization"
+    quiesce := fun id _ => do
+      return if ← quiet.get then some ⟨id, "joined fixture callback"⟩ else none }
+  let worker ← ExecutionAuthority.openManagedWorker store journal execution
+  let .bound ← worker.bind handle | throw (IO.userError "realization binding")
+  let .started ← worker.start handle | throw (IO.userError "realization start")
+  let .existing ← worker.start handle | throw (IO.userError "duplicate realization start")
+  for _ in [:200] do
+    if let some ⟨_, some _⟩ ← worker.observe handle then break
+    IO.sleep 10
+  let .proposed .succeeded (.ok .committed) ← worker.complete handle (fun reply => do
+    IO.ofExcept reply
+    return some .succeeded) | throw (IO.userError "realization completion")
+  expect ((← launches.get) == 1 && (← worker.confirmQuiescence handle) == some .active)
+    "completion fabricated quiescence or repeated execution"
+  let .busy ← worker.settle handle | throw (IO.userError "released without a join")
+  expect ((← store.held).contains (call.key, dispatch.assignment)) "completion lost the charge"
+  quiet.set true
+  let some .quiescent ← worker.confirmQuiescence handle | throw (IO.userError "missing join")
+  let stale := { handle with dispatch := { dispatch with assignment := dispatch.assignment + 1 } }
+  let .unknown ← worker.settle stale | throw (IO.userError "another assignment used the join")
+  let .settled true ← worker.settle handle | throw (IO.userError "realization settlement")
+  let .settled false ← worker.settle handle | throw (IO.userError "realization released twice")
 
-private def runTrial (sqlite : System.FilePath) (trial : Trial) : IO Unit := IO.FS.withTempDir fun dir => do
+open Hydra.Evaluator RemoteEvaluationWork in
+private def evaluate (sqlite db : System.FilePath) (iets : String) (store : ResourceReservation.Store)
+    (call : Call) : IO Unit := do
+  let journal ← SQLiteJournal.openJournal sqlite db
+  let captured ← IO.Promise.new (α := Option Journal.Attempt)
+  let service ← Profiles.openService journal iets #[profile] fun attempt result => do
+    if let .ok (.sealed 1 (.ok ())) := result then captured.resolve (some attempt)
+  let endpoint : Endpoint Profiles.Refusal := .legacy {
+    authority := "B", claimant := operation .evaluation "B" + 100
+    start := fun request binding token => service.start request (some binding) (some token)
+    reader := journal.reader }
+  let .ok .admitted ← NamedCapacity.begin store endpoint call | throw (IO.userError "evaluation start")
+  let .ok .existing ← NamedCapacity.begin store endpoint call | throw (IO.userError "evaluation replay")
+  for _ in [:500] do
+    if ← captured.isResolved then break
+    IO.sleep 10
+  unless ← captured.isResolved do throw (IO.userError "Iets did not seal one report")
+  let some attempt ← IO.wait captured.result! | throw (IO.userError "missing capture")
+  let .page page ← (IetsJournal.reader journal.reader).readPage attempt 0 1
+    | throw (IO.userError "missing evaluation page")
+  let #[row] := page.reports | throw (IO.userError "missing evaluation report")
+  expect (row.report.1.name == ["job"] && row.report.1.result.isOk) "unexpected evaluation result"
+  let .ok (.awaitingQuiescence evidence) ← NamedCapacity.settle store endpoint call (fun _ => pure false)
+    | throw (IO.userError "evaluation released on seal alone")
+  expect ((← store.authority.held) == #[(call.key, evidence.assignment)]) "lost evaluation hold"
+  -- For this fixed expression, completion of the local capture supplies
+  -- the fixture's join. It cannot attest to arbitrary producer descendants.
+  let joined : Seal → IO Bool := fun (s : Seal) => pure (s.call == call && s.descriptor.attempt == attempt &&
+    s.assignment == evidence.assignment && s.terminal.outcome == .completed && s.terminal.reportCount == 1)
+  let .ok (.settled _ .committed true) ← NamedCapacity.settle store endpoint call joined
+    | throw (IO.userError "evaluation settlement")
+  let .ok (.settled _ .alreadyCommitted false) ← NamedCapacity.settle store endpoint call joined
+    | throw (IO.userError "evaluation released twice")
+
+private inductive Trial where | swap | stale | expired | race | shared deriving DecidableEq, Repr
+
+private def runTrial (sqlite : System.FilePath) (iets : String) (trial : Trial) : IO Unit :=
+    IO.FS.withTempDir fun dir => do
   let registrations := dir / "registrations.sqlite"
   let ledger := dir / "ledger.sqlite"
   let shared := if trial == .shared then 1 else 2
@@ -109,14 +188,15 @@ private def runTrial (sqlite : System.FilePath) (trial : Trial) : IO Unit := IO.
   let evaluator ← SQLiteJobsetRunRegistry.openRegistry sqlite registrations
   let jobs ← SQLiteRealizationRegistration.openRegistration sqlite registrations
     DurableQueue.firstRealization DurableQueue.lastRealization
-  let source := if trial == .stale then "changed" else "original"
+  let original := profile.binding iets
+  let source := if trial == .stale then { profile with source := "{}" }.binding iets else original
   let .accepted eval ← evaluator.ensure "jobs".toUTF8 "run".toUTF8 ByteArray.empty
     (← enrollment .evaluation source) | throw (IO.userError "evaluation enrollment")
   let evaluation : Key := ⟨eval.attempt.invocation, eval.attempt.number⟩
   expect (evaluation == ⟨1, 0⟩) "unexpected evaluation attempt"
   -- The queued realization comes from a different evaluation.
   let .registered build ← jobs.ensure
-    ⟨⟨⟨55, 0⟩, ["ci", "job"], "out"⟩, 0, ← enrollment .realization "original"⟩
+    ⟨⟨⟨55, 0⟩, ["ci", "job"], "out"⟩, 0, ← enrollment .realization original⟩
     | throw (IO.userError "realization enrollment")
   let store ← ResourceReservedSQLite.openStore sqlite ledger "pool" limits
   let authority := store.authority
@@ -131,7 +211,9 @@ private def runTrial (sqlite : System.FilePath) (trial : Trial) : IO Unit := IO.
         | throw (IO.userError "competing grant failed")
   let plans ← IO.mkRef (#[] : Array (Array String × Array String × Option PhaseAdvice.Effect))
   let live : DurableQueue.LiveComparison := fun lineage pool planner offers incumbent => do
-    let advice ← Measured.refine (policy evaluation build onFetch) lineage pool planner offers incumbent
+    let provider := policy evaluation build original onFetch
+    let clock := if trial == .expired then pure 12 else provider.clock
+    let advice ← Measured.refine { provider with clock } lineage pool planner offers incumbent
     let machines := fun (plan : Snapshot.Plan) => plan.selected.map (·.alternative.machine)
     let (chosen, effect) := advice.result
     plans.modify (·.push (machines incumbent, machines chosen, effect))
@@ -140,9 +222,10 @@ private def runTrial (sqlite : System.FilePath) (trial : Trial) : IO Unit := IO.
     | throw (IO.userError "queue cancelled")
   -- Inline first fit considers evaluation first. Both incumbent destinations
   -- need 600 + 500 milliCPU. The opposite placements need 300 + 500.
+  let fallback := trial == .stale || trial == .expired
   let before := if trial == .shared then #["A"] else workers
-  let after := if trial == .shared then #["B"] else if trial == .stale then workers else workers.reverse
-  let effect : PhaseAdvice.Effect := if trial == .stale then .unavailable else .changed
+  let after := if trial == .shared then #["B"] else if fallback then workers else workers.reverse
+  let effect : PhaseAdvice.Effect := if fallback then .unavailable else .changed
   let seen ← plans.get
   expect (seen == #[(before, after, some effect)] && (← fetched.get) == (trial != .stale))
     s!"unexpected advice for {repr trial}: {repr seen}"
@@ -157,10 +240,32 @@ private def runTrial (sqlite : System.FilePath) (trial : Trial) : IO Unit := IO.
   if trial == .shared then
     expect (← authority.dispatch build).isNone "comparison expanded the incumbent work"
   else
-    checkGrant authority (← expected build .realization after[1]! "original") .realization
+    checkGrant authority (← expected build .realization after[1]! original) .realization
   expect ((← store.capacity).map (fun r => (r.name, r.held)) ==
     #[("A", shared - 1), ("B", 1), ("shared", shared)]) "wrong named capacity charges"
 
+  if trial == .race then
+    realize sqlite ledger authority (← expected build .realization "A" original)
+    let journal ← SQLiteGrantProposalJournal.openJournal sqlite ledger "pool"
+    let blocked ← expected evaluation .evaluation "B" original
+    -- A is free. Without telemetry a fresh first fit would use A. A retry
+    -- must preserve the exact prepared call for B while its rival holds B.
+    discard <| DurableQueue.run config true
+    expect ((← journal.pending) == #[blocked] && (← authority.dispatch evaluation).isNone &&
+      (← authority.held) == #[(rival, 0)]) "rerouted pending evaluation to A"
+    let .committed ← authority.resolve rival 90 0 .succeeded | throw (IO.userError "rival decision")
+    expect (← authority.release rival 0) "rival release"
+    discard <| DurableQueue.run config true
+    checkGrant authority blocked .evaluation
+    expect ((← journal.pending).isEmpty && (← authority.held) == #[(evaluation, 0)])
+      "re-admission left a pending or duplicate charge"
+    evaluate sqlite (dir / "evaluation.sqlite") iets store blocked
+    discard <| DurableQueue.run config true
+    for key in [evaluation, build] do
+      let .terminal .succeeded ← authority.read key | throw (IO.userError "lost terminal decision")
+    expect ((← authority.held).isEmpty && (← store.capacity).all (·.held == 0) &&
+      (← journal.pending).isEmpty) "settled work left capacity charged or was proposed again"
+
 def main (args : List String) : IO Unit := do
-  let [sqlite] := args | throw (IO.userError "expected sqlite3")
-  for trial in [Trial.swap, .stale, .race, .shared] do runTrial sqlite trial
+  let [sqlite, iets] := args | throw (IO.userError "expected sqlite3 and iets")
+  for trial in [Trial.swap, .stale, .expired, .race, .shared] do runTrial sqlite iets trial

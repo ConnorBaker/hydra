@@ -81,6 +81,7 @@ pkgs.runCommand "hydra-lean-laws" { } ''
   check_lean --run ${./SQLiteLineage.lean} ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/sqlite-lineage"
   check_lean --run ${./SQLitePrelaunch.lean} ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/unused.sqlite3"
   check_lean --run ${./Prelaunch.lean} ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/unused-profile.sqlite3"
+  check_lean --run ${./StagedInput.lean} ${pkgs.sqlite.bin}/bin/sqlite3
   echo "Checking optional and attributed evaluation metrics"
   check_lean ${./PortableImports.lean}
   mkdir "$TMPDIR/usage"
@@ -100,7 +101,7 @@ pkgs.runCommand "hydra-lean-laws" { } ''
   check_lean --run ${./RecordingForecast.lean} ${leanLibrary}/bin/hydra-phase-forecast
   check_lean --run ${./HeldLoad.lean}
   check_lean --run ${./MeasuredAdmission.lean} ${pkgs.sqlite.bin}/bin/sqlite3
-  check_lean --run ${./MeasuredQueue.lean} ${pkgs.sqlite.bin}/bin/sqlite3
+  check_lean --run ${./MeasuredQueue.lean} ${pkgs.sqlite.bin}/bin/sqlite3 ${pkgs.lib.getExe iets}
   mkdir "$TMPDIR/realization-telemetry"
   check_lean --run ${./RealizationTelemetry.lean} ${pkgs.bash}/bin/bash \
     ${pkgs.coreutils}/bin/chmod "$TMPDIR/realization-telemetry" \
@@ -404,6 +405,10 @@ pkgs.runCommand "hydra-lean-laws" { } ''
       "$TMPDIR/launch-scope-store"
     mkdir "$TMPDIR/native-worker-scope"
     scope_nix_config=$'experimental-features = nix-command\nsandbox = false\nuse-cgroups = false\nrequire-drop-supplementary-groups = false\nmax-jobs = 1\nbuild-users-group =\nbuilders =\nsubstituters =\nplugin-files =\nrequire-sigs = false\n'
+    mkdir "$TMPDIR/managed-nix-handover"
+    NIX_CONFIG="$scope_nix_config"$'extra-experimental-features = ca-derivations\n' check_lean --run ${./ManagedNixHandover.lean} \
+      ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store ${pkgs.bash}/bin/bash \
+      ${pkgs.stdenv.hostPlatform.system} "$TMPDIR/managed-nix-handover"
     NIX_CONFIG="$scope_nix_config" check_lean --run ${./DynamicNativeWorker.lean} \
       ${leanLibrary}/bin/hydra-worker ${pkgs.sqlite.bin}/bin/sqlite3 \
       ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store ${pkgs.bash}/bin/bash \
