@@ -217,6 +217,12 @@ public def Advice.result {snapshot : Snapshot} {incumbent : Snapshot.Plan}
     let (plan, effect) := finishObserved comparison reply
     (plan, some effect)
 
+/-- Unavailable advice keeps the original placement, even for an empty batch. -/
+public theorem Advice.unavailable_plan {snapshot : Snapshot} {incumbent : Snapshot.Plan} :
+    (Advice.unavailable : Advice snapshot incumbent).result.1 = incumbent := by
+  unfold result
+  split <;> rfl
+
 /-- Every refinement of a checked incumbent preserves its ordered work
 and passes validation on the input snapshot. -/
 public theorem Advice.result_refines {snapshot : Snapshot} {incumbent : Snapshot.Plan}

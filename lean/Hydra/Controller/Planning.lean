@@ -99,7 +99,7 @@ public structure Observation (OperationId Claimant Descriptor PlannerError : Typ
   reason no candidate batch was recovered. -/
   result : Except (Error PlannerError) (Array (BoundSelection OperationId Claimant Descriptor))
   /-- Outcome of an optional placement comparison for these bound selections.
-  No observation is published on failure or for an empty batch. -/
+  The effect is absent on failure or for an empty batch. -/
   phaseAdvice : Option Effect
 
 public abbrev Observer (OperationId Claimant Descriptor PlannerError : Type) :=
@@ -111,15 +111,23 @@ determines both the final plan and its reported effect. -/
 public abbrev Refinement :=
   (snapshot : Snapshot) → (incumbent : Snapshot.Plan) → IO (Advice snapshot incumbent)
 
-private def invoke {PlannerError : Type} (snapshot : Snapshot)
-    (request : Snapshot → IO (Except PlannerError Snapshot.Plan)) (refine : Option Refinement) :
+/-- Compare the checked first plan using the exact calls captured with this
+batch. Equal snapshots alone need not have the same local bindings. -/
+public abbrev OfferedRefinement (OperationId Claimant Descriptor : Type) :=
+  (offers : Offers OperationId Claimant Descriptor) → (incumbent : Snapshot.Plan) →
+    IO (Advice offers.snapshot incumbent)
+
+private def invoke {OperationId Claimant Descriptor PlannerError : Type}
+    (offers : Offers OperationId Claimant Descriptor)
+    (request : Snapshot → IO (Except PlannerError Snapshot.Plan))
+    (refine : Option (OfferedRefinement OperationId Claimant Descriptor)) :
     IO (Except (Error PlannerError) (Snapshot.Plan × Option Effect)) := do
-  match ← request snapshot with
+  match ← request offers.snapshot with
   | .error cause => return .error (.plannerRejected cause)
   | .ok incumbent =>
     let some compare := refine | return .ok (incumbent, none)
-    if let .error reason := snapshot.validate incumbent then return .error (.invalidPlan reason)
-    return .ok (← compare snapshot incumbent).result
+    if let .error reason := offers.snapshot.validate incumbent then return .error (.invalidPlan reason)
+    return .ok (← compare offers incumbent).result
 
 /-- Send one observed snapshot, validate the whole reply against it, and return
 the corresponding original calls in reply order. Admission still applies the
@@ -129,10 +137,10 @@ public def candidates {OperationId Claimant Descriptor PlannerError : Type}
     (offers : Offers OperationId Claimant Descriptor)
     (request : Snapshot → IO (Except PlannerError Snapshot.Plan))
     (observe : Option (Observer OperationId Claimant Descriptor PlannerError) := none)
-    (refine : Option Refinement := none) :
+    (refine : Option (OfferedRefinement OperationId Claimant Descriptor) := none) :
     BaseIO (Except (Error PlannerError) (Array (Call OperationId Claimant Descriptor))) := do
   let started ← if observe.isSome then IO.monoMsNow else pure 0
-  let reply := (← (invoke offers.snapshot request refine).toBaseIO).mapError Error.plannerIO |>.bind id
+  let reply := (← (invoke offers request refine).toBaseIO).mapError Error.plannerIO |>.bind id
   let interpreted : Except (Error PlannerError) (Array (BoundSelection OperationId Claimant Descriptor)) := do
     let (plan, _) ← reply
     (Snapshot.validate offers.snapshot plan).mapError .invalidPlan

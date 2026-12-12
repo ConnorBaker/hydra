@@ -179,6 +179,14 @@ private def readForecast (file : System.FilePath) (snapshot : Snapshot) :
 /-- A placement advisory backend, checked against the offered snapshot before any grant. -/
 public abbrev Planner := Snapshot → IO (Except String Snapshot.Plan)
 
+/-- A library-supplied comparison receives the opened authority's lineage,
+the reservation pool and this sweep's planner. It must verify the lineage
+and obtain evidence for this offer capture before using measurements.
+Missing evidence should return unavailable advice. -/
+public abbrev LiveComparison :=
+  Option Hydra.Completion.LedgerLineage → String → Planner →
+    Planning.OfferedRefinement UInt64 UInt64 String
+
 private def applicable (g : ForecastGuard) (snapshot : Snapshot) (clock : IO Nat) : IO Bool := do
   let now ← if g.validUntilMs.isSome then do
       pure (← clock.toBaseIO).toOption
@@ -420,9 +428,15 @@ binding and a realization intent's evidence carry the trusted immutable
 placement enrollment. This scope uses distinct request-ID ranges for the
 two registration authorities. Authorization rechecks binding membership before
 submitting a pending or newly selected proposal. Explicit withdrawals use the
-retirement-aware adapter to fence exact retained preparations. -/
+retirement-aware adapter to fence exact retained preparations.
+
+A live comparison replaces the manual forecast. It runs only for checked
+nonempty plans. A failed comparison retains the first proposal. -/
 public def run (config : Config) (once : Bool)
-    (openRemote : Option OpenRemotePlanner := none) : IO AdmissionLoop.Exit := do
+    (openRemote : Option OpenRemotePlanner := none)
+    (live : Option LiveComparison := none) : IO AdmissionLoop.Exit := do
+  if live.isSome && config.forecast.isSome then
+    throw (IO.userError "configure either a manual forecast or a live comparison")
   let some sqlite ← (match config.sqlite with
     | some file => pure (some file)
     | none => return (← IO.getEnv "HYDRA_SCHEDULER_SQLITE").map System.FilePath.mk)
@@ -495,7 +509,7 @@ public def run (config : Config) (once : Bool)
     | some authorityLabel => do
       let mode : AdmissionReport.PlannerMode :=
         if config.remotePlanner.isSome then .remote
-        else if config.forecast.isSome then .forecastConfigured else .inline
+        else if config.forecast.isSome || live.isSome then .forecastConfigured else .inline
       match ← (AdmissionReport.Session.open authorityLabel config.pool mode).toBaseIO with
       | .ok session => pure (some session)
       | .error _ =>
@@ -516,11 +530,17 @@ public def run (config : Config) (once : Bool)
   -- Reuse the opened sweep for both calls. Planning checked the incumbent
   -- before entering this callback. Advice.result_refines preserves that
   -- validation, so the same page advances once even on comparison failure.
-  let refine : Planning.Refinement := fun snapshot incumbent => do
-    let advice ← refineForecast config.forecast planner snapshot incumbent
+  let refine (lineage : Option Hydra.Completion.LedgerLineage) :
+      Planning.OfferedRefinement UInt64 UInt64 String := fun offers incumbent => do
+    let advice ← match live with
+      | none => refineForecast config.forecast planner offers.snapshot incumbent
+      | some compare =>
+        if incumbent.selected.isEmpty then pure .disabled else do
+          let result ← (compare lineage config.pool planner offers incumbent).toBaseIO
+          pure (result.toOption.getD .unavailable)
     if let some page ← page.get then
       unless ← pageAdvanced.get do
-        advancePage page snapshot remote.isSome (← reportedEnd.get)
+        advancePage page offers.snapshot remote.isSome (← reportedEnd.get)
         pageAdvanced.set true
     return advice
   let inventory : IO Inventory := do
@@ -571,11 +591,11 @@ public def run (config : Config) (once : Bool)
       match vector with
       | some store =>
         LiveAdmission.runUsing journal authority (Capacity.observeNamed store) inventory planner
-          authorize waitNext observe observePlanning (some refine)
+          authorize waitNext observe observePlanning (some (refine authority.lineage))
       | none =>
         requireOrdinary sqlite config.ledger
         LiveAdmission.run journal authority config.pool config.slots inventory planner
-          authorize waitNext observe observePlanning (some refine)
+          authorize waitNext observe observePlanning (some (refine authority.lineage))
     | some index => do
       let retirement ← Hydra.Completion.ReservedSQLite.Retirement.openStore sqlite config.ledger
         config.pool config.slots.toUInt64
@@ -586,13 +606,15 @@ public def run (config : Config) (once : Bool)
           return .wait)
         authorize waitNext (fun sweep => do
           if let some session := report then session.finish (← tick.get) sweep.admission sweep.retirement
-          failed.set (← logRetiring sweep config.reportAuthority.isNone)) observePlanning (some refine)
+          failed.set (← logRetiring sweep config.reportAuthority.isNone))
+        observePlanning (some (refine retirement.pool.lineage))
   if once && (← failed.get) then throw (IO.userError "the admission pass had unavailable observations")
   return exit
 
 /-- Read a queue configuration and run the configured admission scope. -/
 public def runFile (file : System.FilePath) (once : Bool)
-    (openRemote : Option OpenRemotePlanner := none) : IO AdmissionLoop.Exit :=
-  do run (← readJson file) once openRemote
+    (openRemote : Option OpenRemotePlanner := none)
+    (live : Option LiveComparison := none) : IO AdmissionLoop.Exit :=
+  do run (← readJson file) once openRemote live
 
 end Hydra.Controller.DurableQueue

@@ -99,6 +99,7 @@ pkgs.runCommand "hydra-lean-laws" { } ''
     "$PWD/phase-telemetry.sqlite" "$PWD/phase-forecast.json"
   check_lean --run ${./RecordingForecast.lean} ${leanLibrary}/bin/hydra-phase-forecast
   check_lean --run ${./HeldLoad.lean}
+  check_lean --run ${./MeasuredAdmission.lean} ${pkgs.sqlite.bin}/bin/sqlite3
   mkdir "$TMPDIR/realization-telemetry"
   check_lean --run ${./RealizationTelemetry.lean} ${pkgs.bash}/bin/bash \
     ${pkgs.coreutils}/bin/chmod "$TMPDIR/realization-telemetry"

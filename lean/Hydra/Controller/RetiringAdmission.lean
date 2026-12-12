@@ -120,7 +120,7 @@ public def run (journal : Journal UInt64 UInt64 String) (ledger : Ledger) (resou
     (pendingPolicy : Call → IO Policy) (authorize : AdmissionLoop.Authorize UInt64 UInt64 String)
     (waitNext : IO AdmissionLoop.Next) (observe : Sweep → IO Unit)
     (observePlanning : Option (Planning.Observer UInt64 UInt64 String String) := none)
-    (refine : Option Planning.Refinement := none) :
+    (refine : Option (Planning.OfferedRefinement UInt64 UInt64 String) := none) :
     IO AdmissionLoop.Exit := do
   let current ← IO.mkRef (none : Option Projection)
   let projected := { journal with pending := do

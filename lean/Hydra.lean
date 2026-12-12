@@ -54,6 +54,8 @@ public import Hydra.Controller.Notifications
 public import Hydra.Controller.Notifications.Refinement
 public import Hydra.Controller.ParallelEvaluation
 public import Hydra.Controller.Planning
+public import Hydra.Controller.Planning.Measured
+public import Hydra.Controller.Planning.Scope
 public import Hydra.Controller.PositiveDiscovery
 public import Hydra.Controller.PostgresJobsetRunRegistry
 public import Hydra.Controller.PostgresRealizationRegistration
@@ -133,6 +135,7 @@ public import Hydra.Protocol.JobsetGateway
 public import Hydra.Protocol.JobsetRegistration
 public import Hydra.Protocol.PagedReportDelivery
 public import Hydra.Protocol.Placement
+public import Hydra.Protocol.Placement.Scope
 public import Hydra.Protocol.PlacementUpload
 public import Hydra.Protocol.Progress
 public import Hydra.Protocol.Reconciliation

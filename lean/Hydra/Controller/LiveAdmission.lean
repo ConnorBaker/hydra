@@ -146,7 +146,7 @@ public def runUsing [DecidableEq OperationId] [DecidableEq Claimant] [DecidableE
     (authorize : AdmissionLoop.Authorize OperationId Claimant Descriptor) (waitNext : IO AdmissionLoop.Next)
     (observe : Array (AdmissionLoop.Observation OperationId Claimant Descriptor) → IO Unit)
     (observePlanning : Option (Planning.Observer OperationId Claimant Descriptor String) := none)
-    (refine : Option Planning.Refinement := none) :
+    (refine : Option (Planning.OfferedRefinement OperationId Claimant Descriptor) := none) :
     IO AdmissionLoop.Exit := do
   let grantAfterReserve := { authority with grant := fun key operation request => do
     authority.reserve key
@@ -178,7 +178,7 @@ public def run [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Des
     (authorize : AdmissionLoop.Authorize OperationId Claimant Descriptor) (waitNext : IO AdmissionLoop.Next)
     (observe : Array (AdmissionLoop.Observation OperationId Claimant Descriptor) → IO Unit)
     (observePlanning : Option (Planning.Observer OperationId Claimant Descriptor String) := none)
-    (refine : Option Planning.Refinement := none) :
+    (refine : Option (Planning.OfferedRefinement OperationId Claimant Descriptor) := none) :
     IO AdmissionLoop.Exit :=
   runUsing journal authority (unitCapacity authority resource limit) inventory planner authorize waitNext
     observe observePlanning refine

@@ -102,7 +102,8 @@ private def invalidAdviceFixture : IO Unit := do
     (#[] : Array (Planning.OfferedRequest UInt64 UInt64 String)))
   let observe := session.observePlanning (pure 9)
   -- A malformed hard plan must fail before consulting a forecast.
-  let unexpected : Planning.Refinement := fun _ _ => throw (IO.userError "compared invalid incumbent")
+  let unexpected : Planning.OfferedRefinement UInt64 UInt64 String :=
+    fun _ _ => throw (IO.userError "compared invalid incumbent")
   let .error (.invalidPlan _) ← Planning.candidates offers
     (fun _ => pure (.ok ⟨"other-snapshot", #[]⟩ : Except String _)) (some observe) (some unexpected)
     | throw (IO.userError "a reply with an unrelated identity became a proposal")

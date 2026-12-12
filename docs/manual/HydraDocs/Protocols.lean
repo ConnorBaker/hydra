@@ -20,6 +20,7 @@ import Hydra.Protocol.JobsetGateway
 import Hydra.Protocol.JobsetRegistration
 import Hydra.Protocol.PagedReportDelivery
 import Hydra.Protocol.Placement
+import Hydra.Protocol.Placement.Scope
 import Hydra.Protocol.PlacementUpload
 import Hydra.Protocol.Progress
 import Hydra.Protocol.ReportMaterialization
@@ -566,6 +567,14 @@ An accepted CSLib caller trace has exactly two events. It submits the retained r
 :::theorem "snapshot-placement-exchange" (parent := "placement-protocol") (uses := "accepted-placement-exchange, snapshot-placement-validation") (lean := "Hydra.Protocol.Placement.caller, Hydra.Protocol.Placement.accepted_in_model, Hydra.Protocol.Placement.plan_trace")
 The snapshot adapter uses exact validation as its acceptance relation. An accepted trace submits the complete original snapshot and returns a plan that satisfies its interpreted placement contract. A successful reference plan yields such a trace. Correlating a reply with the exact offers and held charges requires the full observation, even when identifiers coincide.
 :::
+
+:::theorem "scoped-load-exchange" (parent := "placement-protocol") (uses := "accepted-placement-exchange, phase-advice-effect") (lean := "Hydra.Protocol.Placement.Scope.caller, Hydra.Protocol.Placement.Scope.advise, Hydra.Protocol.Placement.Scope.check_iff_trace, Hydra.Protocol.Placement.Scope.accepted_unique, Hydra.Protocol.Placement.Scope.changed_trace, Hydra.Protocol.Placement.Scope.unchanged_of_mismatch")
+An observation of held load uses the same caller phases shown above. The caller retains the offers and their local grant calls. Its request carries a tag identifying the authority domain, ledger, capacity pool and a challenge for this comparison. The reply pairs an echo with the observation.
+
+The local check returns the payload exactly when the caller admits the two-event trace for that request and reply. The three names must be nonblank, the challenge must contain 32 bytes and the echo must match the whole tag. One echo cannot satisfy distinct request tags. In the pure model, a mismatched echo leaves the first plan in place regardless of the comparison policy. A different plan requires an accepted trace and a `changed` result from comparing that exact payload.
+:::
+
+The {bpref "scoped-load-observation"}[observation adapter] must use a fresh challenge even when a snapshot repeats. Equal snapshots can refer to different local grant calls. Correlation alone cannot establish who supplied the payload, whether it describes current demand, or whether a live exchange followed this trace. The {bpref "stale-placement-race"}[reservation race] still requires a separate grant decision.
 
 :::theorem "placement-upload-preserves-snapshot" (parent := "placement-protocol") (uses := "placement-snapshot-interface") (lean := "Hydra.Protocol.Placement.Upload.assemble_exact, Hydra.Protocol.Placement.Upload.assemble_position")
 The upload model assembles one snapshot from a header and ordered pages of offers. A completed upload must supply its declared number of requests. It preserves the header's identity and resource vector and the pages' exact request order. Repartitioning the request sequence into positioned pages yields the original snapshot.

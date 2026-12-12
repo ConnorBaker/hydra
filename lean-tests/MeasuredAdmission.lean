@@ -1,0 +1,154 @@
+import Hydra.Completion.ReservedSQLite
+import Hydra.Controller.Planning.Measured
+
+open Hydra.Completion Hydra.Controller Hydra.Scheduler
+open Hydra.Controller.Planning
+open Hydra.Usage.PhaseRecording (Recording)
+
+private def expect (ok : Bool) (message : String) : IO Unit :=
+  unless ok do throw (IO.userError message)
+
+-- None of these private grant fields occur in the hard planner snapshot.
+private inductive Operation where | first | second | other deriving DecidableEq
+private inductive Owner where | alice | bob deriving DecidableEq
+private structure Work where
+  profile : String
+  source : String
+  deriving DecidableEq
+
+private abbrev Call := Hydra.GrantProposal.Call Operation Owner Work
+private abbrev Batch := Planning.Offers Operation Owner Work
+private abbrev Policy := Measured.Policy Operation Owner Work
+private def first : Call := ⟨⟨1, 0⟩, .first, ⟨.alice, none, ⟨"job", "original"⟩⟩⟩
+private def second : Call := ⟨first.key, .second, ⟨.bob, none, ⟨"job", "original"⟩⟩⟩
+
+private def capture (other : Call := second) (base : Call := first) : IO Batch := do
+  if h : other.key = base.key then
+    IO.ofExcept (Planning.Offers.capture "1/0/0" #[⟨"slots", 1, 0⟩] #[
+      ⟨base.key, .evaluation, #[⟨⟨"a", "A", #[1]⟩, base, rfl⟩, ⟨⟨"b", "B", #[1]⟩, other, h⟩]⟩])
+  else throw (IO.userError "wrong fixture key")
+
+private def history (worker : String) : Recording :=
+  ⟨⟨⟨"run-" ++ worker, worker, "job", 9⟩, ⟨"producer", "past", worker⟩,
+    #[⟨1000, some 600, none, none⟩], some .elapsed,
+    some ⟨"groups", "job-" ++ worker, .resourceGroup, none⟩, .evaluation⟩,
+    .launch, 0, .sampleLimit⟩
+
+private def meter (w : String) : HeldLoad.Meter :=
+  ⟨w, ⟨"groups", "pool-" ++ w, .resourceGroup, none⟩, "current-" ++ w, "clock-" ++ w⟩
+
+private def sample (w : String) (cpu : Nat) : HeldLoad.Sample :=
+  let m := meter w
+  ⟨m, ⟨m.incarnation, 0, some 0, none, none⟩, ⟨m.incarnation, 1000, some cpu, none, none⟩⟩
+
+private def load := #[sample "A" 500, sample "B" 0]
+
+private def policy : Policy where
+  clock := pure 11
+  select := fun request alt call => do
+    if call != (if alt.id == "a" then first else second) then return none
+    let profile := (history alt.machine).profile
+    return some ⟨request.id, alt.id, 0, ⟨alt.machine, "job", .evaluation,
+      profile.citation, profile.execution, .launch, 1⟩⟩
+  prepare := fun _ => do
+    let workers := #["A", "B"]
+    let bindings := workers.map fun w => (⟨meter w, 1000, 1000, 1000⟩ : HeldLoad.Binding)
+    let budgets := workers.map fun w => (⟨w, .cpuMilli, 1000, ⟨.resourceGroup, none⟩⟩ : HeldLoad.Budget)
+    -- Snapshot ID and offers must come from the current local capture.
+    return (⟨"runs", ⟨"placeholder", 10, 10, 12, bindings⟩, 1000, 1, budgets, #[]⟩, workers.map history)
+  fetch := fun tag => pure (tag, load)
+
+private def check (label : String) (offers : Batch) (ledger : Option LedgerLineage)
+    (provider : Policy) (effect : PhaseAdvice.Effect := .unavailable)
+    (during : Option (IO Unit) := none) : IO Unit := do
+  let seen ← IO.mkRef (#[] : Array Snapshot)
+  let outcomes ← IO.mkRef (#[] : Array (Option PhaseAdvice.Effect))
+  let planner := fun (snapshot : Snapshot) => do
+    seen.modify (·.push snapshot)
+    if (← seen.get).size == 2 then
+      if let some act := during then act
+    return snapshot.plan
+  let compare := Measured.refine provider ledger "pool" planner
+  let observe : Planning.Observer Operation Owner Work String :=
+    fun row => outcomes.modify (·.push row.phaseAdvice)
+  let .ok #[call] ← Planning.candidates offers planner (some observe) (some compare)
+    | throw (IO.userError s!"{label}: expected one bound proposal")
+  let some expected := offers.callFor "1/0" (if effect == .changed then "b" else "a")
+    | throw (IO.userError "missing fixture binding")
+  let plans ← seen.get
+  let count := if effect == .unavailable && during.isNone then 1 else 2
+  if let some phase := plans[1]? then
+    let held := if effect == .preserved then 0 else 500
+    expect (phase.resources.map (·.held) == #[0, held, 0] &&
+      phase.requests == #[⟨"1/0", .evaluation, #[⟨"a", "A", #[1, 600, 0]⟩, ⟨"b", "B", #[1, 0, 600]⟩]⟩])
+      s!"{label}: comparison changed the work or misattributed load"
+  expect (plans[0]? == some offers.snapshot && plans.size == count &&
+    (← outcomes.get) == #[some effect] && call == expected.val)
+    s!"{label}: wrong planner calls, effect or exact grant proposal"
+
+private def lineage (sqlite db : System.FilePath) : IO LedgerLineage := do
+  let some id := (← ReservedSQLite.openStore sqlite db "pool" 1).lineage
+    | throw (IO.userError "missing SQLite lineage")
+  return id
+
+private def fixture (sqlite dir : System.FilePath) : IO Unit := do
+  let db := dir / "ledger.sqlite"
+  let original ← lineage sqlite db
+  let replica ← lineage sqlite db
+  let other ← lineage sqlite (dir / "other.sqlite")
+  expect (original.identity == replica.identity && original.identity != other.identity)
+    "invalid ledger controls"
+  let one ← capture
+  let two ← capture
+  expect (one.snapshot == two.snapshot) "handoff changed the hard snapshot"
+  let saved ← IO.mkRef (none : Option Scope.Tag)
+  check "original" one original { policy with fetch := fun t => do
+    saved.set (some t)
+    return (t, load) } .changed
+  let some old ← saved.get | throw (IO.userError "no observation")
+  expect (old.domain == original.domain && old.ledger == original.identity &&
+    old.pool == "pool" && old.nonce.size == 32) "incorrect observation scope"
+  check "reply before handoff" two replica { policy with fetch := fun _ => pure (old, load) }
+  check "fresh after handoff" two replica policy .changed
+  let retry (p : Policy) := check "unavailable" two replica p
+  for alter in [fun (t : Scope.Tag) => { t with ledger := other.identity },
+      fun t => { t with pool := "different" }, fun t => { t with domain := "different" }] do
+    retry { policy with fetch := fun t => pure (alter t, load) }
+  retry { policy with fetch := fun t => pure (t, #[sample "A" 500]) }
+  retry { policy with fetch := fun _ => throw (IO.userError "provider disappeared") }
+  retry { policy with prepare := fun targets => do
+    let (config, _) ← policy.prepare targets
+    return (config, #[history "A"]) }
+  let fetched ← IO.mkRef false
+  retry { policy with
+    select := fun request alt call => do
+      let target ← policy.select request alt call
+      return target.map fun t => if alt.id == "b" then { t with alternative := "other" } else t
+    fetch := fun t => fetched.set true *> policy.fetch t }
+  expect (!(← fetched.get)) "invalid alternative mapping reached the provider"
+  let acquired ← IO.mkRef 11
+  retry { policy with clock := acquired.modifyGet fun t => (t, 10) }
+  check "missing lineage" two none policy
+  check "idle" two replica { policy with fetch := fun t => pure (t, #[sample "A" 0, sample "B" 0]) } .preserved
+  -- Only the call for B changes. A remains the hard winner.
+  for alternate in [{ second with operation := .other },
+      { second with request := { second.request with claimant := .alice } },
+      { second with request := { second.request with expected := some 1 } },
+      { second with request := { second.request with descriptor := ⟨"job", "new source"⟩ } }] do
+    let changed ← capture alternate
+    expect (changed.snapshot == one.snapshot) "changed binding was visible to the planner"
+    check "unselected alternative changed" changed replica policy
+  -- The fallback must recover the current A call, even under a reused ID.
+  let current ← capture second { first with operation := .other }
+  expect (current.snapshot == one.snapshot) "changed incumbent was visible to the planner"
+  check "incumbent changed" current replica policy
+  for after in [10, 12] do
+    let now ← IO.mkRef 11
+    check "clock rollback or expiry" two replica { policy with clock := now.get } .unavailable
+      (some (now.set after))
+  check "ledger disappeared" two replica policy .unavailable (some (IO.FS.rename db (dir / "offline.sqlite")))
+  expect (!(← original.verify.toBaseIO).isOk) "old ledger handle remained valid"
+
+def main (args : List String) : IO Unit := do
+  let [sqlite] := args | throw (IO.userError "expected SQLite executable")
+  IO.FS.withTempDir (fixture sqlite)
