@@ -62,7 +62,11 @@ The page-budget case requests a small report followed by two 2 MiB reports. The 
 
 The evaluator uses the library's stored gzip encoder and the controller uses Nix-pinned gzip. The fixture exposed a pipe deadlock in the original dependency. The tracked patch drains stdout and stderr while writing input with Lean's `IO.Process.binOutput`.
 
-The `lean-laws` {bpref "grpc-evaluation-report-chunks"}[report-range fixture] retains a valid JSON diagnostic larger than 4 MiB in SQLite. The native client reconstructs the exact bytes at the original ordinal from five reads, keeps the original source and terminal count, and reads the later ordinal through ordinary paging. When a peer changes the source between ranges, the client rejects the reconstruction. An exact retry starts from byte offset zero and recovers the original ordinal.
+`EvaluatorReportChunks.lean` retains a valid JSON diagnostic larger than 4 MiB in SQLite. A page-only peer returns `RESOURCE_EXHAUSTED`. With {bpref "grpc-evaluation-report-chunks"}[range reads] the native client reconstructs the exact bytes at the original ordinal in five reads, preserves the source and seal and resumes ordinary paging at the next ordinal.
+
+A pure session check distinguishes a complete empty report from an unfinished read. It rejects a repeated prefix, an empty suffix that makes no progress and changes of authority or ordinal. Over gRPC the client must reject a changed source or length, loss or alteration of a seal present on the first range and a missing suffix. Each retry starts at byte zero. If the first range has no seal, the observation stays open even if a later range carries one.
+
+Even a read bound to a journal authority depends on that authority {bpref "retained-report-chunk-reconstruction"}[preserving the bytes] at each ordinal. A scripted peer serves a prefix from one diagnostic and a suffix from another with the same source, length and seal. The client accepts the combination. It parses as a valid Iets report with bytes different from either original.
 
 The `lean-laws` localhost fixture exercises {bpref "grpc-evaluator-deadlines"}[evaluator deadlines]. A peer reads the report client's HTTP/2 preface and sends no SETTINGS. The client reports a timeout and closes its socket. A second peer records a Start request and withholds its reply until the caller times out. The exact retry obtains the existing admission on a fresh connection after the first reply was released.
 
@@ -450,9 +454,15 @@ The form client leaves the first reply unread. An independent SQL query confirms
 
 After the original evaluation seals, a new trigger must produce a distinct registration while the original build still holds the only slot. Replaying the first token again must name the original run without displacing the latest one. The driver checks the original receipt, grant, execution and slot and a single build invocation. This case ends before the second build. It does not test writer or host loss.
 
-In `kubernetes-concurrent-gateways-writer-loss` the driver removes the answering frontend and then powers off the writer's guest before the first replay. The original reply stays unread through promotion. A direct query on the new primary must recover the committed rows before the browser retries. The driver checks the original held occurrence and a single build invocation.
+In `kubernetes-concurrent-gateways-writer-loss` the driver removes the answering frontend and then powers off the writer's guest before the first replay. The original reply stays unread through promotion. A direct query on the new primary must recover the committed rows before the browser retries. At this point the driver must still see the original held occurrence and just one build invocation.
 
-Through the same ingress the surviving frontend must recover the original run ID and accept another trigger for the same jobset while both outages continue. The survivor is warm. This case checks overlapping outages without requiring simultaneous faults, a second build or the former writer's return.
+Through the same ingress the surviving frontend must recover the original run ID and accept a second trigger for the same jobset. Both outages continue. The surviving frontend is warm and the worker stays up.
+
+After the first Nix process exits, the driver checks the output bytes and deletes the unrooted output while a descendant still holds the slot. The derivation must remain valid and the output must be absent. When the descendant joins, the first settlement records historical success without guaranteeing continued access to the output.
+
+The same worker must rebuild the output under a distinct occurrence. The driver checks the bytes while the second build holds the slot. After both joins the promoted writer must show both settlements and the browser must show a successful second build with evaluation still open.
+
+The driver checks both citations against the evaluator journal before and after the second seal. Replaying each trigger must identify its own run, leave the newer success latest and keep the worker log at exactly two invocations.
 
 Use an independent caller and observe each service through its normal interface. Gate progress on committed observations. Endpoint readiness permits the client probe to begin. A direct read from the replacement proves it can see the receipt, and a separate read through the original ingress checks routing to that receipt. The existing checks exercise individual boundaries. The integrated scenario must relate them to the same trigger, evaluator report, and realization grant.
 
@@ -474,7 +484,7 @@ Use an independent caller and observe each service through its normal interface.
   * Establish the provider's protected history before powering off the actual primary. Recover the same receipt through the writer Service after a different instance becomes primary. If the former instance rejoins, query it directly and check that it refuses writes. Partition fencing remains a {bpref "partition-promotion-provider-refinement"}[provider obligation].
 * * Build settlement after failover
   * The routed worker fixture preserves a consumed launch and settles it after the original builder joins.
-  * Follow the same request, generation, assignment, and physical occurrence across failover. Observe the hold while its original process lives, then observe exact settlement and the winning worker's output bytes. Check that no second launch or hold was created.
+  * Follow the same request, generation, assignment, and physical occurrence across failover. Observe the hold while the original process lives. Check the output bytes and settlement separately. Verify that replay creates no duplicate launch or hold for that request.
 * * Origin store loss
   * The {bpref "nix-verified-derivation-replica"}[replica fixture] stages through a checked pre-loss witness and rejects corrupt closures. The currently packaged managed worker consumes prepared local inputs.
   * Stage a replica and retain the exact origin witness before losing the primary source. Keep the original report citation and check the receiving closure before launch. This tests artifact recovery. Recovering a producer whose own journal or host was lost requires separate evidence.
@@ -602,7 +612,13 @@ The same queue fixture increases its window and independently varies the client 
 
 The {bpref "bounded-registration-pages"}[registration paging] fixture reopens the scheduler in independent processes. It demonstrates rotation through two evaluation scopes and the realization registry, recovery of a pending proposal outside the current page, and observation of later registrations. The fixture's SQLite wrapper rejects the old unbounded read. Under continuous appends, the scheduler previously granted a newer operation after capacity returned. With an upper bound fixed per pass, it revisits the older deferred operation. This requires append-only histories, successful cursor advances and writers that preserve the bound. The remote case uses a byte budget that can fit only one of two registered offers. It verifies that the numeric prefix is considered first and that a later process resumes at the unsent offer.
 
-The {bpref "native-placement-upload"}[placement upload] loopback fixture sends a logical snapshot and result larger than one default message. It checks the exact snapshot received by the planner and the complete returned plan. It also exercises the active-session limit, a two-frame unary request, a gap, changed page replay, a premature or wrong close, retained replies, and release. The incomplete exchanges never call the planner.
+In `PlacementUpload.lean` both the {bpref "native-placement-upload"}[uploaded snapshot] and the result exceed the default message size. Over loopback gRPC the driver checks the exact snapshot and complete returned plan, the session limit, a two-message unary request and release. Gaps, changed page replays and a premature or incorrect close must never invoke the planner. Repeating the correct close must recover the result without another planner call.
+
+The fixture also models a lost `Finish` reply using the handler's transitions and explicit times. Receiving and completed sessions expire at the idle limit. A running solve survives that limit, refuses release and returns `UNAVAILABLE` on a repeated `Finish`. Completion starts a new interval. Replaying the retained solver failure refreshes it and a second completion must fail. This check simulates reply loss without disconnecting a client.
+
+Separate checks feed decoded pages to the {bpref "placement-upload-reader"}[result reader]. It must preserve the returned order even when that reverses the reference plan. It must reject changed identifiers, incorrect or noncanonical positions and totals, empty or overflowing pages, a prefix shorter than the declared count, repeated requests and two individually feasible choices that together exceed capacity.
+
+A peer can still declare zero selections when the reference planner chose two. The empty plan validates against the same snapshot. Feasibility alone cannot confirm that the peer returned the planner's complete result.
 
 An independent client generated from the protobuf schema exercised the opt-in scheduler CLI with a 4,722,955-byte logical snapshot. Each message used the default 256 KiB envelope. The service returned 96 exact placements across bounded result pages.
 
@@ -661,6 +677,10 @@ The launch-journal fixture also gives the status-only pool and the evidence-reta
 The {bpref "controller-worker-dispatch"}[native controller fixture] uses distinct loopback gRPC channels and reopens a SQLite grant ledger and caller journal. It discards validated replies after start, logical completion, and settlement. Reopening recovers the original grant and replays completion and settlement while the worker launches once. A completed local report with no quiescence evidence produces no settlement command and leaves the hold charged. The fixture supplies a controlled local result and a separate trusted quiescence observation.
 
 A second `WorkerDispatch.lean` case revokes an unused permission in one ledger while an identical dispatch runs in another. It swaps the database path during release. The worker must refuse commands under both scopes and withhold its cached observation. Restoring the original ledger must allow exactly one release. The second dispatch must remain active and charged.
+
+A third case runs two loopback gRPC workers in one process with separate caches but the same SQLite ledger, scope and launch journal. B binds the grant before A starts. After the controller discards A’s successful Start reply, it recovers the exact grant and retries through B. B reports pending and refuses to start the consumed grant.
+
+A commits success and the ledger confirms it. B’s {bpref "worker-cache-observation"}[Observe] still returns pending. The fixture checks one execution and a consumed permission. B's retirement attempt leaves release unconfirmed. A direct settlement attempt returns busy and the charge stays held. Sharing the launch journal prevents a duplicate start in this case. It does not keep the workers’ cached phases in sync.
 
 `WorkerCompletionEcho.lean` injects protobuf replies for each completion status, with and without a reservation scope. The client must require the exact submitted derivation, output name and path in the reply. Changing the claimant or scope, omitting the evidence or overflowing the status encoding must leave the result unconfirmed. A 32768-byte request must fit and one extra byte must fail. This checks the client codec. A worker and controller that disagree about the evidence echo can lose confirmation even after a decision commits. Deploy matching versions and reconcile the original command.
 

@@ -8,6 +8,7 @@ import Hydra.Controller.ReportMaterialization.Resumed
 import Hydra.Controller.ReportMaterialization.Runtime
 import Hydra.Controller.ReservationGrantTrace
 import Hydra.Controller.WorkerDispatch
+import Hydra.Controller.WorkerDispatch.Projected
 import Hydra.Denotation.Delivery
 import Hydra.Evaluator.ReportDelivery
 import Hydra.Evaluator.ReportStream
@@ -25,10 +26,13 @@ import Hydra.Protocol.EvaluationStart
 import Hydra.Protocol.EvaluationSweeps
 import Hydra.Protocol.JobsetGateway
 import Hydra.Protocol.JobsetRegistration
+import Hydra.Protocol.JobsetRegistration.Service
 import Hydra.Protocol.JobsetRegistryRead
+import Hydra.Protocol.JobsetRegistryRead.Registration
 import Hydra.Protocol.PagedReportDelivery
 import Hydra.Protocol.Placement
 import Hydra.Protocol.Placement.Scope
+import Hydra.Protocol.Placement.Service
 import Hydra.Protocol.PlacementUpload
 import Hydra.Protocol.Progress
 import Hydra.Protocol.ReportMaterialization
@@ -63,10 +67,10 @@ The exchanges describe logical operations and observations. Native gRPC and prot
 
 # Which exchanges are checked?
 
-* *Jobsets.* The HTTP gateway checks {bpref "jobset-gateway-checked-reply"}[command-specific replies] that admit a projected exchange. The trigger registry model has a {bpref "jobset-registration-protected-replay"}[registration retry trace] and projected {bpref "jobset-registry-read-exchange"}[lookup, latest, page and inventory exchanges]. Relating those calls to the {bpref "native-trigger-registry-refinement"}[live registry] remains open.
-* *Evaluation.* Start, Prelaunch and report pages have projected exchanges for {bpref "evaluation-start-exchange"}[admission], {bpref "evaluation-prelaunch-exchange"}[exclusion] and {bpref "remote-evaluation-page-exchange"}[one pull]. Authority-qualified calls also check journal identity. Relating individual chunk reads to {bpref "grpc-evaluation-large-record-transport"}[one retained report] needs further evidence.
-* *Placement.* The planner has a {bpref "placement-caller-session"}[caller session]. The {bpref "native-placement-upload"}[upload client] checks handles and positions at runtime. The {bpref "placement-upload-preserves-snapshot"}[assembly proof] concerns the reconstructed snapshot. The {bpref "grpc-placement-session-refinement"}[network trace] remains open.
-* *Execution.* The planner's {bpref "reserved-grant-exchange"}[grant exchange] and the controller's {bpref "dispatch-reconciliation-observed-trace"}[reconciliation exchange] have endpoint projections. The {bpref "worker-control-exchange"}[worker exchange] relates terminating projected executions to legal local command traces in both directions. Its gRPC client checks replies at runtime. Connecting those checks to {bpref "controller-worker-trace-refinement"}[one execution history] remains open.
+* *Jobsets.* The HTTP gateway checks {bpref "jobset-gateway-checked-reply"}[command-specific replies]. The registry model covers {bpref "jobset-registration-service"}[all four registration outcomes], {bpref "protected-registration-read"}[retry after reply loss] and {bpref "jobset-registry-read-exchange"}[scoped reads]. The {bpref "native-trigger-registry-refinement"}[live registry] must establish the protected prefix and the snapshot served.
+* *Evaluation.* Start, Prelaunch and report pages have projected exchanges for {bpref "evaluation-start-exchange"}[admission], {bpref "evaluation-prelaunch-exchange"}[exclusion] and {bpref "remote-evaluation-page-exchange"}[one pull]. The {bpref "retained-report-protected-history"}[protected history] supports reconstruction of report bytes. A {bpref "retained-report-seal"}[returned seal] needs additional evidence.
+* *Placement.* A {bpref "snapshot-placement-service"}[completed planner exchange] delivers valid advice from the modeled producer. The {bpref "placement-upload-delivery"}[upload proof] connects successful reads to one retained answer under explicit source and decoding assumptions. The {bpref "grpc-placement-session-refinement"}[network correspondence] remains open.
+* *Execution.* The {bpref "reserved-grant-exchange"}[grant], {bpref "dispatch-reconciliation-observed-trace"}[reconciliation] and {bpref "worker-control-exchange"}[worker] exchanges have endpoint projections. The {bpref "worker-advance-projection"}[final Observe step] assumes a matching worker call. Relating all commands to {bpref "controller-worker-trace-refinement"}[one execution history] remains open.
 
 # Choreography model
 
@@ -299,7 +303,11 @@ For one pull and a supplied journal reply, the projected CSLib endpoints admit a
 For one bound producer, a resource exhaustion retry keeps the exact cursor and halves the positive report limit. The limit is a well-founded measure on these retries. An accepted page contributes its ordered reports and supplies a terminal delivery when the reader drains the retained count. This marker carries no name-coverage evidence. The CSLib simulation projects every finite bounded read trace to a trace of the local report inbox with the same final inbox. Pulls, retries, and stops contribute no deliveries. The page projection agrees with the runtime progress observation when its fresh rows, next ordinal, and retained marker correspond.
 :::
 
-Finite trace refinement permits stopping on a deadline or a size failure at limit one. It does not require a read to reply or an open producer to append another report. Eventual delivery needs responsive calls, retained readable pages, and a caller that continues polling after idle pages. The deployed gRPC adapter still needs a correspondence proof for decoded replies, binding, and accepted cursors. For sharded materialization, a callback may fail after delivering some rows and before the reader advances its cursor. Durable report acceptance and recovery must account for that prefix. Runtime fixtures are tracked in the {ref "verification"}[verification chapter].
+Finite trace refinement permits stopping on a deadline or a size failure at limit one. It does not require a read to reply or an open producer to append another report. Eventual delivery needs responsive calls, retained readable pages, and a caller that continues polling after idle pages.
+
+For a report split across ranges, the {bpref "retained-report-chunk-calls"}[reader] keeps the terminal observation from the first range. If the page carries a seal, every accepted range carried that count and outcome. Agreement alone cannot establish that the journal sealed at that count. The adapter must relate the reads and any {bpref "retained-report-seal"}[seal evidence] to the served journal snapshots, then establish {bpref "grpc-evaluation-large-record-transport"}[readability within the promised bounds]. Ordinary page reads also need a correspondence between decoded replies and the bound journal.
+
+For sharded materialization, a callback may fail after delivering some rows and before the reader advances its cursor. Durable report acceptance and recovery must account for that prefix. Runtime fixtures are tracked in the {ref "verification"}[verification chapter].
 
 ## Revisiting an open evaluation
 
@@ -638,6 +646,14 @@ There are two ways for the {bpref "controller-worker-dispatch"}[controller] to o
 Recovery returns a given grant exactly when the store reports a recorded win for the original generation, operation and request, and the handle combines that assignment with the original operation, claimant, descriptor and generation. Each equivalence relates the Lean IO operations at the same initial and final states.
 :::
 
+:::theorem "worker-advance-projection" (parent := "worker-control-protocol") (uses := "worker-advance-observation, worker-cache-observation, worker-route-validation, worker-control-exchange") (lean := "Hydra.Controller.WorkerDispatch.Projected.NamedClient, Hydra.Controller.WorkerDispatch.Projected.named_client, Hydra.Controller.WorkerDispatch.Projected.observed_scope, Hydra.Controller.WorkerDispatch.Projected.Matched, Hydra.Controller.WorkerDispatch.Projected.advance_projection")
+A named ledger and scoped transport supply a client. Suppose its `Client.advance` returns a snapshot. The ledger check before the final Observe send reads the expected history and the valid scope submitted to the transport.
+
+Supply a relation between caller and worker IO boundaries. Assume each such successful Observe send returning this snapshot has a related worker call for the same handle and phase. The activated route guard must permit that call for the intended ledger history. Then the worker's pinned lineage, activation and allowed claimant agree with the ledger history, submitted scope and grant claimant. The related call’s locked cache read contains the handle and reported phase together. The projected endpoints admit a single Observe exchange at that origin with the phase unchanged.
+:::
+
+A relation that ignores its arguments permits reuse of an earlier observation. The adapter must justify delivery, the result payload and the link to any earlier Start or later completion proposal. The phase can change before the reply arrives. A transport cut need not reveal a phase at all.
+
 The caller must still choose a trustworthy store and the corresponding worker scope. The {bpref "headless-named-realization-consumer"}[named realization consumer] sends the descriptor, including its resource demand, to the worker. The worker interprets the enclosed selection to check which derivation and output to realize. A fresh launch requires a current held assignment, matching charge rows and a successful single-use claim. A recovered receipt alone cannot authorize a new start.
 
 A checked output can support logical success while the session remains in `active`. Revocation can leave it in `stopping`, with every named charge still held. The {bpref "worker-control-live-without-quiescence"}[live trace theorem] explains this case. An unused permission can instead be fenced before any launch. With a consumed permission the deployment must account for the entire attempt, including delegated work, before release. Even a lost reply after a committed claim can leave a charge that a replacement cannot safely release.
@@ -689,6 +705,16 @@ An accepted CSLib caller trace has exactly two events. It submits the retained r
 The snapshot adapter uses exact validation as its acceptance relation. An accepted trace submits the complete original snapshot and returns a plan that satisfies its interpreted placement contract. A successful reference plan yields such a trace. Correlating a reply with the exact offers and held charges requires the full observation, even when identifiers coincide.
 :::
 
+:::theorem "snapshot-placement-service" (parent := "placement-protocol") (uses := "snapshot-placement-exchange, mech-syntax") (lean := "Hydra.Protocol.Placement.Service.Producer, Hydra.Protocol.Placement.Service.initial, Hydra.Protocol.Placement.Service.network, Hydra.Protocol.Placement.Service.labels, Hydra.Protocol.Placement.Service.completed_trace, Hydra.Protocol.Placement.Service.Delivered, Hydra.Protocol.Placement.Service.exchange_iff, Hydra.Protocol.Placement.Service.caller_trace, Hydra.Protocol.Placement.Service.firstFit, Hydra.Protocol.Placement.Service.firstFit_iff, Hydra.Protocol.Placement.Service.admissible_omission")
+A producer relates each snapshot to its possible proposals. In the shared choreography the client plays the worker role and the planner plays the parent role. Every synchronous trace that finishes both programs consists of the snapshot request and a reply for that same snapshot. The planner retains the request and the client retains the answer.
+
+An exchange delivering a particular plan exists for every initial planner cell exactly when the producer can propose that plan and it passes the snapshot's validity check. Delivery gives an accepted caller trace.
+
+For the reference planner, delivery is equivalent to returning that plan from `Snapshot.plan`. Suppose it selects at least one request. On the same snapshot a producer that selects nothing can deliver an empty plan the caller accepts. The reference planner cannot have supplied that answer.
+:::
+
+The reply label cites the whole snapshot. The transport must establish that correlation. The producer can be partial or nondeterministic. The exchange guarantees neither a response nor optimality.
+
 :::theorem "scoped-load-exchange" (parent := "placement-protocol") (uses := "accepted-placement-exchange, phase-advice-effect") (lean := "Hydra.Protocol.Placement.Scope.caller, Hydra.Protocol.Placement.Scope.advise, Hydra.Protocol.Placement.Scope.check_iff_trace, Hydra.Protocol.Placement.Scope.accepted_unique, Hydra.Protocol.Placement.Scope.changed_trace, Hydra.Protocol.Placement.Scope.unchanged_of_mismatch")
 An observation of held load uses the same caller phases shown above. The caller retains the offers and their local grant calls. Its request carries a tag identifying the authority domain, ledger, capacity pool and a challenge for this comparison. The reply pairs an echo with the observation.
 
@@ -702,13 +728,15 @@ The upload model assembles one snapshot from a header and ordered pages of offer
 :::
 
 :::definition "native-placement-upload" (parent := "placement-protocol") (uses := "placement-upload-preserves-snapshot, scheduler-payload-envelopes, snapshot-placement-validation") (lean := "Hydra.Scheduler.Grpc.Upload.Policy, Hydra.Scheduler.Grpc.Upload.register, Hydra.Scheduler.Grpc.Upload.handler, Hydra.Scheduler.Grpc.Upload.planBefore")
-`SnapshotUpload` uses bounded unary RPCs to exchange one logical snapshot. Begin assigns a fresh server handle to the declared header and request extent. Each append carries its exact position and complete requests. It can replay the same accepted page until sealing. A gap, changed replay, or incorrect close cannot invoke the planner. An exact finish uses the checked assembly operation before calling the planner and retains its validated result for positional reads.
+`SnapshotUpload` uses bounded unary RPCs to exchange one logical snapshot. Begin selects a handle absent from the active table and associates it with the declared header and request extent. Each append carries its exact position and complete requests. It can replay the same accepted page until sealing. A gap, changed replay, or incorrect close cannot invoke the planner. An exact finish uses the checked assembly operation before calling the planner and retains its validated result for positional reads.
 
-The native client checks the handle, snapshot identity, and position at each exchange. It reads the complete declared result in consecutive pages and checks the combined selections against the original snapshot before exposing advice. Each owned connection shares the logical invocation's deadline. Authorization and grant remain separate exchanges.
+The client checks the initial handle format and verifies the handle, snapshot identity and positions on Begin, Append, Finish and result pages. It reads the declared result in consecutive pages and validates the combined selections against the original snapshot before exposing advice. These calls share one deadline. After obtaining a well-formed handle, the client attempts Release with at most 250 milliseconds of the remaining budget. It discards the outcome of that call. Authorization and grant remain separate exchanges.
 :::
 
-:::theorem "grpc-placement-session-refinement" (parent := "placement-protocol") (uses := "snapshot-placement-exchange, grpc-snapshot-planner")
-*Open correspondence.* Relate a native gRPC caller's preflight checks, request, transport result, status, and validated reply to this typed trace. The {bpref "remote-queue-placement"}[headless queue caller] owns one bounded connection per planning invocation. The reusable gRPC channel can produce an unsuccessful status locally and may make multiple transport attempts through retries or hedging. Interpret each logical invocation and attribute an accepted reply to the snapshot that supplied its offers and baseline charges. Authority checks current eligibility, assignment, and capacity at the separate {bpref "reserved-grant-planner-session"}[reservation and grant exchange].
+:::theorem "grpc-placement-session-refinement" (parent := "placement-protocol") (uses := "snapshot-placement-service, grpc-snapshot-planner, placement-upload-delivery")
+*Open correspondence.* Relate native preflight, refusal and transport cuts to the caller session. Correlate a successful unary reply with the producer and the full request. To apply the {bpref "placement-upload-delivery"}[delivery theorem], justify that one planner produced the retained result for the original snapshot, that every Read served that same upload generation and that decoding preserves the selected rows. A zero count at Finish bypasses Read entirely, so the caller needs independent evidence that the result was empty.
+
+The {bpref "remote-queue-placement"}[headless queue caller] bounds each owned connection by the invocation deadline. A reusable gRPC channel can produce an unsuccessful status locally or retry a logical call. Account for every attempt, including concurrent ones, when attributing the reply. The {bpref "reserved-grant-planner-session"}[reservation and grant exchange] separately checks current eligibility, assignment and capacity.
 :::
 
 # Planner reservation and grant
@@ -838,6 +866,14 @@ The check establishes no authority to force a trigger and supplies no record of 
 *Open correspondence.* Relate commands and replies at the {bpref "jobset-web-gateway"}[HTTP gateway] to the typed exchange, including the caller's authorization for a forced trigger and the gateway's observation at the action. A gRPC adapter can carry the same observations once it establishes that correspondence. After a lost reply, an anonymous trigger can coalesce with an active run or start a new run. Recovery of a durable registration uses the original occurrence identity and exact request. Recovering run observations across service restart depends on the service's persistence contract.
 :::
 
+:::theorem "jobset-registration-service" (parent := "jobset-gateway-protocol") (uses := "scoped-jobset-registration, mech-syntax") (lean := "Hydra.Protocol.ShardDelegation.completed_trace, Hydra.Protocol.JobsetRegistration.Service.Command, Hydra.Protocol.JobsetRegistration.Service.State, Hydra.Protocol.JobsetRegistration.Service.perform, Hydra.Protocol.JobsetRegistration.Service.Outcome, Hydra.Protocol.JobsetRegistration.Service.Delivered, Hydra.Protocol.JobsetRegistration.Service.exchange_iff")
+A registration command pairs the scoped trigger and exact submission with a candidate input binding. The caller plays the worker role and the registry plays the parent role. Every completed synchronous exchange sends this command and returns the reply for that command. The caller retains the correlated reply. The parent retains the command.
+
+Delivery for every initial registry message cell, together with the successor state computed separately by the registration operation, characterizes exactly four outcomes. For a new trigger, successful allocation accepts the current candidate and records the submission, binding and attempt. If allocation fails, the registry reports exhaustion. For an existing trigger, a different submission conflicts. The original submission replays the recorded run even if the new candidate differs. Only fresh acceptance changes the binding map.
+:::
+
+The reply label includes the current candidate even when the run carries a different original binding. The endpoint stores alone establish neither a durable commit nor the freshness or order of allocated attempts.
+
 :::theorem "jobset-registration-protected-replay" (parent := "jobset-gateway-protocol") (uses := "scoped-jobset-registration") (lean := "Hydra.Protocol.JobsetRegistration.Authority.perform, Hydra.Protocol.JobsetRegistration.Preserves, Hydra.Protocol.JobsetRegistration.lost_reply_replayed")
 A first registration commits an exact scoped submission, input binding, and attempt. A caller can lose that reply and retry through a replacement that preserves the committed history. The replay recovers the original run and leaves the replacement's retained history unchanged, independently of its current input resolver. The proof gives a CSLib trace of the caller's submission, cut, retry, and receipt, without choosing a wire representation.
 :::
@@ -856,8 +892,18 @@ Suppose a scope contains just two receipts. After the first invocation, a page o
 
 The logical reply identifies the entire command. The {bpref "native-trigger-registry"}[gRPC reply] carries the registry authority, scope, result and entries. The original call identifies the method and supplies the cursor and limit for a page. Checking the cursor and count alone cannot establish completeness.
 
-:::theorem "native-trigger-registry-refinement" (parent := "jobset-gateway-protocol") (uses := "native-trigger-registry, jobset-registration-protected-replay, jobset-registry-read-agreement, jobset-recovery-no-skip")
-Relate the caller, serving listener, and durable registry's native calls to committed trigger acquisition and scoped reads. A returned registration matches one committed operation or its exact replay. Losing its reply leaves commitment uncertain. A retry to another listener can recover that receipt when both routes serve the same protected registry. Read and page replies describe their own committed snapshots. Prove that a delayed reply, an unavailable authority, or an oversized response supplies no conflicting observation or false empty page.
+:::theorem "protected-registration-read" (parent := "jobset-gateway-protocol") (uses := "jobset-registration-protected-replay, jobset-registry-read-agreement, protected-authority-promotion-history") (lean := "Hydra.Protocol.JobsetRegistryRead.Represents, Hydra.Protocol.JobsetRegistryRead.represents_iff, Hydra.Protocol.JobsetRegistryRead.record, Hydra.Protocol.JobsetRegistryRead.perform_rows, Hydra.Protocol.JobsetRegistryRead.cursor, Hydra.Protocol.JobsetRegistryRead.next_after_prefix, Hydra.Protocol.JobsetRegistryRead.protected_registration_read, Hydra.Protocol.JobsetRegistryRead.backfill_behind_cursor")
+A snapshot represents the writer's binding map in one scope exactly when every trigger lookup agrees. A fresh acceptance appends one row to the representation. Replay, conflict and exhaustion leave the rows unchanged. The map alone determines no order.
+
+Suppose the initial rows represent the writer, which accepts a fresh trigger. Assume the protected log begins with those rows followed by the new registration. After any finite sequence of steps in the promotion model, take an applied snapshot permitted to serve that scope and a replacement writer representing its own active history. The snapshot can lag the writer.
+
+Lookup and inventory recover the exact run. A one-row page after the old last invocation (zero for an empty history) returns that same registration. The replacement can replay it unchanged. The caller's trace can therefore include submission, loss of the reply, retry and receipt of the original binding.
+
+Preserving bindings alone can lose a registration during traversal. Start with invocation 3 and insert a new trigger at invocation 2. Both snapshots are ordered and latest still returns 3. Lookup finds the new trigger, but the page after 3 is empty.
+:::
+
+:::theorem "native-trigger-registry-refinement" (parent := "jobset-gateway-protocol") (uses := "native-trigger-registry, jobset-registration-service, protected-registration-read, jobset-recovery-no-skip")
+*Open correspondence.* Relate the native calls to one committed history per scope. Justify each append by a registration, including when the caller lost its reply. Establish when the writer protects the ordered prefix and which applied snapshot supports each read after a route change. The model requires no common snapshot across scopes. Show that a delayed reply, an unavailable authority or an oversized response supplies no conflicting observation or false empty page.
 :::
 
 # Progress
