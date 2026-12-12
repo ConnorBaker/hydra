@@ -5,6 +5,7 @@ import Hydra.Completion.Reserved
 import Hydra.Completion.ReservedEvidence
 import Hydra.Completion.Store
 import Hydra.Controller.GrantProposalJournal
+import Hydra.Controller.GrantRecoveryTrace
 import Hydra.Controller.JobsetRunRegistry
 import Hydra.Controller.Notifications
 import Hydra.Controller.Notifications.Runtime
@@ -130,7 +131,7 @@ Fix a registry history and the selected occurrences for one page. A proposed che
 Conversely, a successful session justified by the final registry admits an exact replay from that registry. This constructs a fresh pass. The observations alone cannot reconstruct earlier writes or callback effects.
 :::
 
-:::theorem "report-materialization-runtime" (parent := "report-materialization-refinement") (uses := "ordered-registration-correspondence, report-receipt-checkpoint-counterexample, selection-from-open-prefix, ordered-runtime-retry, ordered-runtime-lost-reply, ordered-runtime-resumed, ordered-runtime-selection, open-report-pass")
+:::theorem "report-materialization-runtime" (parent := "report-materialization-refinement") (uses := "ordered-registration-correspondence, report-receipt-checkpoint-counterexample, selection-from-open-prefix, ordered-runtime-retry, ordered-runtime-lost-reply, ordered-runtime-resumed, ordered-runtime-selection, open-report-pass, named-report-visit")
 The {bpref "ordered-runtime-page"}[successful page step] relates a checkpoint proposal to its poll, classification and ordered registration rounds in Lean for the caller's registration policy. The {bpref "ordered-runtime-selection"}[named selection law] identifies requests at the first occurrence of a name when the reported job provides the requested output.
 
 After a failed page notification, the {bpref "ordered-runtime-retry"}[page retry law] gives the same ordered intents and keys on a second successful step from the old checkpoint. This requires the same fresh rows, interpretation, job observations, selection and evidence functions. Each successful registration and callback must preserve earlier bindings and record the returned pair. The bindings must survive the interruption and the next poll.
@@ -139,7 +140,9 @@ If a {bpref "ordered-runtime-lost-reply"}[registration call raises an I/O error]
 
 The {bpref "ordered-runtime-resumed"}[resumed step] connects this interruption to a successful retry from the old checkpoint. With the same interpretation, job observation, selection and evidence functions, only the fresh rows through the interrupted row need to repeat. Both passes must satisfy the registration and callback law above, and the next poll must preserve the bindings represented immediately before the failed call. The retry recovers the confirmed pairs in order and returns a key for the interrupted request. A binding for that request in the registry after the new poll determines the key. The key alone cannot tell who allocated it.
 
-The {bpref "open-report-pass"}[replay law] reconstructs local checkpoints from zero over successful single-report pulls whose first ranges observe an open journal. The persistent consumer must justify its source and producer filtering and show which bindings and callback effects survive interruptions. Prove that recovery preserves original citations across restarts, duplicate observations, page boundary changes and sealing, including when the consumer reconstructs only part of the table. A callback can perform an effect and then fail. Any promise of unique delivery needs evidence beyond exact registration replay.
+The {bpref "open-report-pass"}[pass from zero] reconstructs local checkpoints over successful single-report pulls whose first ranges observe an open journal. The {bpref "named-report-visit"}[named consumer] checks enrollment and registers the due requests in order before appending a page. For successful classification with fixed policy, work and ordinals, splitting the page preserves those requests given agreement on the relevant prior names.
+
+Authenticate the producer, polled prefix and prior answers. Show that the same citations and keys survive interruptions, duplicate observations, page boundary changes and sealing. Determine which append took effect before resuming. A callback can perform an effect and then fail. Any promise of unique delivery needs evidence beyond exact registration replay.
 :::
 
 # Realization
@@ -164,7 +167,9 @@ Publication requires usable roots for all selected names in one destination obse
 
 Retention can begin after realization. Suppose a worker reports success and a consumer later asks to retain the result. The consumer must identify the winning result and check the selected artifacts and their closure at the destination. An artifact could have been removed and restored between the report and the first check. A promise covering that interval needs evidence of continuous protection. See the {bpref "publication-retention-contract"}[retention contract].
 
-The {bpref "named-output-handover"}[named worker] can protect an output against collection until a registry takes over. This requires the store to honor both sets of roots and the deployment to preserve the links. A provisional root can persist indefinitely if the handoff stops. Progress needs a caller that resumes the handoff and a responsive store and registry. A live root alone establishes neither the identity of the original closure nor availability at another destination.
+The {bpref "named-output-handover"}[named worker] can protect an output against collection until a registry takes over. This requires the store to honor both sets of roots and the deployment to preserve the links. A provisional root can persist indefinitely if the handoff stops. Progress needs a caller that resumes the handoff and a responsive store and registry.
+
+A {bpref "named-receipt-transfer"}[verified receiving receipt] can identify the same reachable closure at another store. Authenticate the original selection and tie both store observations to the receipt. To promise availability over time, justify the {bpref "retained-job-transfer"}[transfer conditions] at each promised receiving observation. Before releasing the worker’s root, establish how the receiver preserves its own roots.
 
 Reading, realizing, transferring, retaining, and updating a mutable publication name are separate capabilities. A deployment selects the capabilities its requests require. A transfer across namespaces needs evidence that the receiving locators resolve the intended artifacts and references. Transfers may run asynchronously, complete partially, or leave their effect uncertain when a reply is lost. After an uncertain or partial transfer, a fresh destination observation can establish which outputs and references are usable. A retention capability specifies the lifetime it promises. A mutable publication capability specifies which authority may update the name and what an acknowledged update establishes.
 
@@ -345,12 +350,20 @@ A {bpref "managed-release-acknowledgment"}[release acknowledgement] concerns one
 One authority admits work against the shared pool and records the full decision under that grant. Success binds an exact evidence reference. The status projection provides a read. Every terminal decision leaves outstanding holds charged until exact physical settlement. A retry recovers the full decision, while an incompatible reference conflicts. The deployment independently establishes the scope of holds, accepts the claimed evidence, and supplies physical settlement authority.
 :::
 
-:::theorem "assignment-grant-recovery" (parent := "completion-contracts") (uses := "recoverable-completion-store, dispatch-obligation, persistence-contract")
-Open refinement obligation. Once a grant call records a receipt, repeating the same request and operation identity as the same authenticated claimant must return the original result. This applies to receipts for successful grants and refused comparisons, including when authority has advanced. Recovering a historical receipt preserves current authority. A dispatch query for a pending generation recovers its current grant and the corresponding work descriptor. Show that these observations survive concurrent calls and the covered failures.
+:::theorem "prepared-grant-recovery" (parent := "completion-contracts") (uses := "prepared-reserved-grant, reserved-grant-exchange, invoked-grant-receipt, current-dispatch-recovery") (lean := "Hydra.Controller.GrantRecoveryTrace.live, Hydra.Controller.GrantRecoveryTrace.uncertain_iff, Hydra.Controller.GrantRecoveryTrace.cut_iff, Hydra.Controller.GrantRecoveryTrace.Ordered.Covered, Hydra.Controller.GrantRecoveryTrace.Ordered.Covered.historical, Hydra.Controller.GrantRecoveryTrace.recover, Hydra.Controller.GrantRecoveryTrace.retry, Hydra.Controller.GrantRecoveryTrace.dispatch, Hydra.Controller.GrantRecoveryTrace.freshness_matters")
+Live admission reserves the generation before calling grant. A prepared submission can report uncertainty when reserve or the subsequent grant returns an IO error. Suppose a common order includes the confirmed reserve, any intervening commands and the unanswered comparison under a fresh operation identity. The order must respect response precedence, occurrence counts and definitive replies. A serving history extending that prefix preserves the comparison, whether granted or rejected.
+
+Suppose reserve succeeded and the grant reply was lost. Given matching port observations, recovery of the pending proposal by lookup attempts local settlement with that receipt. When reserve and grant return normally on retry with the same binding, the planner session recovers the receipt and leaves the modeled grant state unchanged. Recomputing a comparison after reusing the operation can give the wrong answer. Given a current pending assignment and an explanation of the entire serving history, a dispatch read filtered by the hold at that cut returns the assignment exactly when held. Its grant comes from an invoked operation.
+
+The provider must associate the runtime calls with the selected occurrences, authenticate the proposal, preserve the comparison and justify the served reads. Capacity refusal precedes comparison. Neither a cut nor a local journal entry alone establishes that the grant committed.
 :::
 
-:::proof "assignment-grant-recovery" (uses := "grant-receipt-replay, current-dispatch-recovery, invoked-grant-receipt, uninvoked-promotion")
-Interpret durable grant records and current assignments in the grant model. The {bpref "uninvoked-promotion"}[promotion counterexample] shows why the caller needs evidence for the commands added by a successor. Relate each recovered receipt and dispatch observation to that interpretation, including when a committed operation loses its reply. Extend the interpretation to concurrent histories and the persistence failures in scope.
+:::theorem "assignment-grant-recovery" (parent := "completion-contracts") (uses := "recoverable-completion-store, dispatch-obligation, persistence-contract")
+Open refinement obligation. Once a grant call records a receipt, repeating the same request and operation identity as the same authenticated claimant must return the original result. This applies to receipts for successful grants and refused comparisons, including when authority has advanced. Recovering a historical receipt preserves current authority. A dispatch query for a pending generation with a current held assignment recovers its current grant and the corresponding work descriptor. Without a current hold, the caller must withhold dispatch. Show that these observations survive concurrent calls and the covered failures.
+:::
+
+:::proof "assignment-grant-recovery" (uses := "grant-receipt-replay, current-dispatch-recovery, invoked-grant-receipt, uninvoked-promotion, prepared-grant-recovery")
+For {bpref "prepared-grant-recovery"}[recovery after an uncertain call], identify the actual reserve and any comparison in the serving history. An error during reserve can leave no comparison to recover. Authenticate the pending proposal and justify the lookup and settlement effects. Explain current assignment and held capacity at one cut before dispatch. The {bpref "uninvoked-promotion"}[promotion counterexample] shows why the caller needs evidence for the commands added by a successor. Extend this interpretation to concurrent histories and the persistence failures in scope.
 :::
 
 :::theorem "guarded-outcome-refinement" (parent := "completion-contracts") (uses := "guarded-completion-store, request-policy-refinement, persistence-contract")

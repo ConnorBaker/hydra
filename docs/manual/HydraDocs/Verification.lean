@@ -70,7 +70,9 @@ Even a read bound to a journal authority depends on that authority {bpref "retai
 
 The `lean-laws` localhost fixture exercises {bpref "grpc-evaluator-deadlines"}[evaluator deadlines]. A peer reads the report client's HTTP/2 preface and sends no SETTINGS. The client reports a timeout and closes its socket. A second peer records a Start request and withholds its reply until the caller times out. The exact retry obtains the existing admission on a fresh connection after the first reply was released.
 
-In `EvaluatorGrpcDeadline.lean`, a peer fragments the uncompressed replies to `StartAtAuthority` and `Prelaunch` and waits for a PING acknowledgement after each fragment. Each reply requires more than 200 fragments. The native client must recover the existing admission and the occupied prelaunch decision. The peer supplies these decisions to test reply handling.
+In `EvaluatorGrpcDeadline.lean`, a peer fragments the uncompressed replies to `Start`, `StartAtAuthority` and `Prelaunch` and waits for a PING acknowledgement after each fragment. Each reply requires more than 200 fragments. The native client must recover the existing admission and the occupied prelaunch decision. The peer supplies these decisions to test reply handling.
+
+On the {bpref "legacy-start-trace"}[original Start route], a unary request containing two valid messages for different attempts must fail before the managed callback runs. One message on the same connection must invoke it exactly once. The client must reject two conflicting admission replies even with a successful RPC status. These framing checks need no producer or persistent journal. The reply omits the binding, so the caller still needs evidence that the response came from the matching invocation.
 
 ## Checking journal identity
 
@@ -289,7 +291,7 @@ Two runs with the same driver illustrate the distinction. At `e83923ed`, both Ie
 tag := "scheduled-cross-host-checks"
 %%%
 
-The two cross-host comparisons give each provider a pair of guests. One hosts the web form, queue and managed builder. The other runs the managed evaluator and publishes derivation closures to a signed cache. Each pair processes two revisions of the same jobset, `demo/main`.
+In both cross-host comparisons each provider starts with a pair of guests. One hosts the web form, queue and managed builder. The other runs the managed evaluator and publishes derivation closures to a signed cache. Each pair processes two revisions of the same jobset, `demo/main`.
 
 Two more guests supply the evaluation inputs. An initially empty replica copies each revision's wrapper and required payload over HTTP. The driver checks both transfers against the origin's records and shuts down the origin before placement. The test assumes a configured replica and completed replication before the outage.
 
@@ -300,6 +302,10 @@ A loopback proxy forwards the first form submission and reads the full HTTP 303 
 The driver restarts the web service and retries the same token. The page must identify the original run before the producer starts. The driver compares the run ID, token, scope, submission and binding with the committed values after the disconnect, after restart and after replay.
 
 The driver selects `dev` for the literal name `early.job` and for the two segments `early`, `job`. The segmented job uses floating content addressing in the first revision and the literal job in the second. For that job the evaluator report and its citation must keep both `dev` and `out` paths null. The worker descriptor names `dev` with no expected path. The other job has two distinct known paths.
+
+The gateway’s {bpref "scheduled-report-path"}[reported path] comes from the admitted report. A successful build needs exactly one matching output entry with an absolute path to populate `reportedPath`. The paired tests require this field to stay null for the pending build in the shared-slot variant and for the floating output even after worker retention. Both `outputPath` and `publication` stay null for these scheduled builds.
+
+After each successful revision the HTML response must show both derivations and identify the known `dev` path as evaluator-reported. Neither unselected `out` path, the realized floating path nor a retention confirmation may appear. The separate Perl template test checks escaping and suppresses reported paths for pending and failed builds.
 
 A file lease blocks the second import. While the same reader waits, the first report must remain the only entry in the open journal. The driver checks the first realization intent against that report and observes the evaluation charge.
 
@@ -324,7 +330,17 @@ Only after the first run succeeds does the driver change the jobset source, the 
 
 After the second run succeeds, replaying the first token must still identify the first run while the page shows the second as latest. The driver reruns reconciliation and both dispatch commands. The second run must remain latest, with both runs, their reports, citations, grants and launch records unchanged.
 
-After replay the driver requires four distinct retention references. A sibling's reference must fail. The driver runs garbage collection and checks that the original derivations and remaining unselected `out` paths are gone. It verifies every selected closure before retrying with the original references and checks that the scheduler history is unchanged. These checks observe both ends of the root change. They do not cover collection during that change or publication to another store.
+After replay the driver requires four distinct retention references. A sibling's reference must fail. The driver runs garbage collection and checks that the original derivations and remaining unselected `out` paths are gone. It verifies every selected closure before retrying with the original references and checks that the scheduler history is unchanged. These checks observe both ends of the root change. They do not cover collection during that change.
+
+### Receiving the selected closures
+
+In both capacity variants, each provider’s evaluator guest shuts down before a fresh receiver starts. The receiver must lack all four selected outputs, their dependencies, the job derivations and the unselected outputs. The fixture serves the worker’s retained closures from a signed HTTP cache. The receiver has no configured substituters and disables local and remote builds. Without the signer’s key, Nix must reject verification of the shared input-addressed prerequisite.
+
+The driver supplies the signer’s public key and each trusted worker receipt and reference. A swapped worker reference must fail before transfer. Cache trust alone cannot bind a receipt to the selected job. The packaged worker’s `--receive-named` command must retain each selected closure under a distinct destination reference. The {bpref "named-receipt-recovery"}[operator directs delivery] separately from the browser workflow.
+
+The worker then shuts down and the cache must be unreachable. Receiver garbage collection must remove an unrooted control path. Before any retry, the driver verifies each selected closure offline and compares its paths, NAR hashes, sizes and references with the worker and direct build. The job derivations and unselected outputs must stay absent.
+
+The `--observe-received` command must reject a swapped destination reference and an altered prerequisite size. Valid observations must return the same destination references with fresh tags. After the driver removes one receiving root, the bytes must still verify, but observation must refuse active retention without restoring the link or changing the stored binding. These checks establish {bpref "named-receipt-transfer"}[receiving evidence] at the observation points only.
 
 ## Evaluation shards
 
@@ -605,6 +621,8 @@ Fake owned-process providers exercise the {bpref "phase-measurement-source"}[com
 
 `RecordingForecast.lean` feeds two partial recordings through the forecast executable and the queue reader. A missing reading on one worker and a missing baseline on the other leave one common CPU slot. At the start of the validity interval the reference planner moves the evaluation to the worker that fits. At expiry the queue keeps the original plan.
 
+A separate projection in that test checks {bpref "recorded-cpu-slots"}[CPU rates] in two 100-microsecond slots. A single interval containing 100 microseconds of CPU over 200 microseconds gives 500 milli-threads in each slot. Splitting the interval at the boundary and recording all the CPU in the first half gives 1,000 then zero. Spreading the same CPU over a single 300-microsecond interval gives 334 in both slots after rounding up. An interval average cannot bound a shorter burst.
+
 `HeldLoad.lean` exercises the {bpref "held-load-projection"}[competing load estimate] with two simulated meters on separate clocks. A worker already using 334 milli-threads would exceed an advisory limit of 1,000 with another 667. The reference planner chooses the other worker when it has a free slot. A missing observation, a prediction ending one microsecond too soon or an occupied hard slot prevents that change. This test supplies the readings directly.
 
 `MeasuredAdmission.lean` checks {bpref "scoped-load-observation"}[observation scope] with two handles to the same SQLite ledger and identical planner snapshots. The local policy supplies synthetic histories and meter readings. A fresh observation moves the proposal from A to B. Replaying the first reply through the second handle leaves A selected with `unavailable`. A new reply can select B again. Idle readings preserve A.
@@ -704,6 +722,8 @@ The executable admission fixture starts with a prepared proposal, omits its scop
 The `lean-laws` {bpref "sqlite-reserved-evidence"}[joint authority] fixture reopens one SQLite ledger in three processes. A committed success retains its exact reference when its reply is lost, a stale assignment cannot replace it, and completion leaves the physical hold charged. The test separately releases a superseded assignment and races contenders for the last slot. Status-only, scoped evaluation, and unreserved evidence remain separate authorities. A private Nix store supplies a verified closure to the {bpref "shared-evidenced-realization-lease"}[evidenced shared lease]. After commit and before release, reopening recovers the same prepared reference and settles the hold without a new launch permission.
 
 ## Worker admission after controller replacement
+
+The `lean-laws` check in `WorkerImports.lean` checks the import closure of the worker exchange, cache proof, named consumer and generic client projection. These modules must remain usable without a database adapter. Code that opens SQLite histories imports `Hydra.Agent.Recovery` or `Hydra.Agent.ReservationScope` explicitly.
 
 The `worker-admission` fixture uses a native Lean gRPC worker and SQLite holds. After the first controller dies before receiving its admission reply, a fresh controller uses the same grant and recovers the exact handle. A second fault blocks the start reply after an external child acknowledges launch and writes its PID. The replacement controller replays the start, and the launch log records one child. While the child waits at its exit gate after stop, join and retirement report busy and a competing allocation is refused. The hold remains after the worker joins the exited child. Retirement releases it.
 
@@ -862,7 +882,7 @@ Run `nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-gateway-api.x86_64
 
 On Linux, run `python3 nixos-tests/test-lease-gate.py "$TMPDIR"` in the pinned development environment. The temporary filesystem must support file leases and `/proc/sys/fs/lease-break-time` must exceed 15 seconds. The helper's six cases cover both import orders, a lost or replaced reader, a lost lease owner and a timeout.
 
-The following sixteen opt-in checks run separately from the grouped suite. Each four-guest Kubernetes scenario allocates 16 GiB of guest memory and four 20 GiB virtual disks. Each cross-host evaluator comparison uses six guests. After the input origin shuts down, the two provider pairs run successively with 5 GiB per active pair plus the input replica. Allow additional memory and disk space for the host and image layers.
+The following sixteen opt-in checks run separately from the grouped suite. Each four-guest Kubernetes scenario allocates 16 GiB of guest memory and four 20 GiB virtual disks. Each cross-host evaluator comparison defines eight guests. Once the input origin shuts down, the providers run successively alongside the input replica. Allow 5 GiB for the active controller and evaluator pair. The evaluator shuts down before the receiver starts, leaving 4.5 GiB for the controller and receiver plus the replica’s memory. Allow additional memory and disk space for the host and image layers.
 
 ```
 nix build -L --no-link .#hydraJobs.nixosTests.local-scheduled-hydra.x86_64-linux

@@ -1,5 +1,6 @@
 import Cslib.Languages.Mech.Choreography.Basic
 import Hydra.Agent.ExecutionAuthority.Caches
+import Hydra.Controller.NamedEvaluationMaterialization.Visit
 import Hydra.Controller.ReconciliationTrace
 import Hydra.Controller.ReportMaterialization.History
 import Hydra.Controller.ReportMaterialization.Interrupted
@@ -193,7 +194,9 @@ Every finite trace of the modeled asynchronous caller projects to the Start sess
 Even with the same call identity, method, attempt, and profile, a response echoing another operation token can be discarded and cannot confirm. Given authoritative evidence for the matched admission, the journal records the expected profile bound to the retained token.
 :::
 
-The logical operation identity must distinguish the admitted invocation from any other invocation that could reuse its attempt key. The {bpref "durable-evaluation-operation-attribution"}[gateway adapter] chooses how to allocate and encode that identity. Its {bpref "evaluation-start-transport-refinement"}[transport correspondence] relates the returned wire observations to these exchanges.
+The logical operation identity must distinguish the admitted invocation from any other invocation that could reuse its attempt key. The {bpref "durable-evaluation-operation-attribution"}[gateway adapter] chooses how to allocate and encode that identity.
+
+On the {bpref "legacy-start-trace"}[original unary route], matching the response to the exact attributed submission matters because the reply omits the binding. With faithful codecs and journal decisions, a matched admission supplies a projected exchange. A transport error alone leaves the effect uncertain. If a successful begin went unobserved and the journal retained it, a matched successful retry reports replay. Establish delivery, order and authority separately for the {bpref "evaluation-start-transport-refinement"}[transport correspondence], including for `StartAtAuthority`.
 
 ### Preventing a delayed Start
 
@@ -550,6 +553,16 @@ With one matching output, two identical reports give a single intent citing ordi
 
 The proof links pages by checkpoint. It orders IO within each page and leaves intervening actions unspecified. Relating this pass to the persistent consumer remains part of the {bpref "report-materialization-runtime"}[runtime correspondence].
 
+:::theorem "named-report-visit" (parent := "report-registration-protocol") (uses := "ordered-runtime-rows, selection-from-open-prefix") (lean := "Hydra.Controller.NamedEvaluationMaterialization.Visit.Returned, Hydra.Controller.NamedEvaluationMaterialization.Visit.returned, Hydra.Controller.NamedEvaluationMaterialization.Visit.Checked, Hydra.Controller.NamedEvaluationMaterialization.Visit.Observed, Hydra.Controller.NamedEvaluationMaterialization.Visit.Appended, Hydra.Controller.NamedEvaluationMaterialization.Visit.Classified, Hydra.Controller.NamedEvaluationMaterialization.Visit.Classified.exact, Hydra.Controller.NamedEvaluationMaterialization.Visit.demand, Hydra.Controller.NamedEvaluationMaterialization.Visit.due, Hydra.Controller.NamedEvaluationMaterialization.Visit.due_congr, Hydra.Controller.NamedEvaluationMaterialization.Visit.due_append, Hydra.Controller.NamedEvaluationMaterialization.Visit.Confirmed, Hydra.Controller.NamedEvaluationMaterialization.Visit.parent, Hydra.Controller.NamedEvaluationMaterialization.Visit.rekey, Hydra.Controller.NamedEvaluationMaterialization.Visit.build, Hydra.Controller.NamedEvaluationMaterialization.Visit.Appended.confirmed, Hydra.Controller.NamedEvaluationMaterialization.Visit.Confirmed.receipt, Hydra.Controller.NamedEvaluationMaterialization.Visit.false_prior")
+Consider one normal return of the named queue's report worker for a grant. The enrollment check passed with rules filtered by the decoded authority and profile. Scheduled bindings must carry selections. Older bindings with neither selections nor evaluation placement pass without a comparison. No matching rule leads to a separate finish call. Otherwise the worker confirmed the descriptor and retained assignment before polling. An unknown attempt or empty unmarked page permits an idle return. A marker alone takes the append path.
+
+On that path the worker restored the answers returned by the journal, each below the observed frontier. Every output due from the first occurrence of a name received a positive registry response in order before append. The worker checked the producer and passed the evidence, ordinal, name and output under the parent request and generation. The append received the observed frontier and exactly the polled rows and marker.
+
+To identify the ordered requests of a successful append with those of an independent prefix, prior lookup need only agree on membership of names capable of selecting outputs on this page. Splitting a page preserves request order when the next part remembers earlier names and retains the same ordinals and policy. At frontier one, inventing a matching answer at ordinal zero satisfies the ordinal bound but suppresses the request.
+:::
+
+This establishes the local call order. Authenticate the poll and prior lookup and establish lasting receipt and append effects separately. A provider could acknowledge a registration without storing it or acknowledge an append without moving the frontier. An interrupted append can leave committed receipts with either the old or the new cursor. Advancing the outer inventory scan does not establish the progress of any particular grant.
+
 ## Discovery session refinement
 
 :::theorem "discovery-session-refinement" (parent := "protocols") (uses := "early-job-admission, accepted-report-prefix, causal-policy")
@@ -622,8 +635,10 @@ tag := "worker-control-protocol"
 Worker control and settlement
 :::
 
-:::definition "worker-control-session" (parent := "worker-control-protocol") (uses := "worker-execution-authority") (lean := "Hydra.Protocol.WorkerControl.Command, Hydra.Protocol.WorkerControl.Evidence, Hydra.Protocol.WorkerControl.Step, Hydra.Protocol.WorkerControl.Trace")
+:::definition "worker-control-session" (parent := "worker-control-protocol") (uses := "worker-execution-authority") (lean := "Hydra.Protocol.WorkerControl.Command, Hydra.Protocol.WorkerControl.Evidence, Hydra.Protocol.WorkerControl.Step, Hydra.Protocol.WorkerControl.Trace, Hydra.Protocol.WorkerControl.trace_iff_mtr")
 The interpreter supplies one fixed dispatch for this local session. The phase and command indices omit its identity. Commands can bind, start, observe, propose completion, revoke, seek quiescence, or settle. An observation or a completion proposal leaves the execution phase unchanged. Even two different completion proposals at an already settled phase form a legal local trace. Acceptance of either proposal requires a separate decision by the completion authority. A positive quiescence step carries evidence about the entire attempt from its execution boundary.
+
+For one cache and a fixed confirmation premise, a local trace exists exactly when the CSLib session admits a multi-step transition with the same commands and the same initial and final phases. A pending Start can stay pending or enter the active phase. Identifying what actually ran requires evidence from the execution authority and the delivery history.
 :::
 
 {worker_control_fsm "Phase-changing commands of the typed worker execution session"}
@@ -839,8 +854,10 @@ For each such service path from ready, including an unfinished one, project the 
 The client checks the initial handle format and verifies the handle, snapshot identity and positions on Begin, Append, Finish and result pages. It reads the declared result in consecutive pages and validates the combined selections against the original snapshot before exposing advice. These calls share one deadline. On ordinary return after obtaining a well-formed handle, the client attempts Release with at most 250 milliseconds of the remaining budget. It discards the returned result of that call. Authorization and grant remain separate exchanges.
 :::
 
-:::theorem "grpc-placement-session-refinement" (parent := "placement-protocol") (uses := "snapshot-placement-service, grpc-snapshot-planner, placement-upload-handler")
-*Open correspondence.* Relate native preflight, refusal and transport cuts to the caller session. Correlate a successful unary reply with the producer and the full request. A successful {bpref "placement-upload-client"}[upload client] call gives an accepted caller trace. To apply the {bpref "placement-upload-conversation"}[service projection] and establish {bpref "placement-upload-delivery"}[delivery], justify that one planner produced the retained result for the original snapshot, that every Read served that same upload generation and that decoding preserves the selected rows. The {bpref "placement-upload-handler"}[handler laws] permit separate compatible lookup histories. Establish one history of edits for the actual allocation, including concurrent retries and expiry. A zero count at Finish bypasses Read entirely, so the caller needs independent evidence that the result was empty.
+:::theorem "grpc-placement-session-refinement" (parent := "placement-protocol") (uses := "snapshot-placement-service, grpc-snapshot-planner, placement-upload-handler, placement-upload-recovery")
+*Open correspondence.* Relate native preflight, refusal and transport cuts to the caller session. Correlate a successful unary reply with the producer and the full request. For {bpref "placement-upload-recovery"}[upload recovery], match the successful solve to the assembled snapshot and each decoded Read to a compatible lookup in the same completed generation. Show that decoding preserves the validated selections. A positive count is checked on the first Read. A false zero at Finish can hide nonempty advice without a Read.
+
+These premises allow separate lookup histories. For {bpref "placement-upload-delivery"}[delivery], identify the actual computation and establish one order of edits for the allocation, including concurrent retries and expiry. The client attempts Release. Establish cleanup separately.
 
 The {bpref "remote-queue-placement"}[headless queue caller] bounds each owned connection by the invocation deadline. A reusable gRPC channel can produce an unsuccessful status locally or retry a logical call. Account for every attempt, including concurrent ones, when attributing the reply. The {bpref "reserved-grant-planner-session"}[reservation and grant exchange] separately checks current eligibility, assignment and capacity.
 :::
@@ -876,7 +893,7 @@ Given a valid reply, the projected CSLib endpoints admit a synchronous trace tha
 The wrapper records the result or I/O error in a `Run` indexed by the proposal. A retry after a reservation refusal or I/O error derives the call from that proposal and uses the stored authority handle. The resulting events form a typed local trace if the caller supplies the observation premise for each returned reply. A cut needs no reply witness and leaves the timing of any commitment unknown.
 :::
 
-The caller can retry the same saved run more than once. Relating these replies to one advancing authoritative history under concurrent calls or writer promotion remains an adapter obligation. Recovery after planner process loss also needs access to the original proposal and authority scope. The {bpref "grant-proposal-journal-interface"}[proposal journal contract] specifies retention at that boundary.
+For a {bpref "prepared-grant-recovery"}[pending proposal], the caller can also look up the comparison and attempt local settlement. The caller can retry the same saved run more than once. Relating these replies to one advancing authoritative history under concurrent calls or writer promotion remains an adapter obligation. Recovery after planner process loss also needs access to the original proposal and authority scope. The {bpref "grant-proposal-journal-interface"}[proposal journal contract] specifies retention at that boundary.
 
 # Dispatch reconciliation
 %%%

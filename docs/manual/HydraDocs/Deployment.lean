@@ -254,7 +254,9 @@ On Linux, keep the {ref "local-evaluator-comparison"}[configuration link] and ru
 nix run .#hydra -- ./examples/evaluator-comparison/scheduled.json
 ```
 
-Choose *Evaluate jobset* on [Iets](http://127.0.0.1:3002/jobset/compare/iets) and [nix-eval-jobs](http://127.0.0.1:3002/jobset/compare/nix-eval-jobs). Keep the same inputs until both runs and both `greeting` builds show success. The scheduled gateway reports status without publishing an output path. To inspect the result independently, run this in another terminal at the checkout root with `curl`, `jq` and `cmp` available.
+Choose *Evaluate jobset* on [Iets](http://127.0.0.1:3002/jobset/compare/iets) and [nix-eval-jobs](http://127.0.0.1:3002/jobset/compare/nix-eval-jobs). Keep the same inputs until both runs and both `greeting` builds show success. Compare the *Evaluator-reported path* on each page. The page follows the latest invocation, so check the run IDs if another trigger arrives.
+
+To check each reported path against the daemon and read the result, run this in another terminal at the checkout root with `curl`, `jq` and `cmp` available.
 
 ```
 (
@@ -265,13 +267,15 @@ Choose *Evaluate jobset* on [Iets](http://127.0.0.1:3002/jobset/compare/iets) an
       jq -ec '.latest | select(.status == "succeeded")')
     drv=$(printf '%s' "$run" | jq -er '.builds[0].derivationPath')
     out=$(nix-store --store daemon --query --outputs "$drv")
+    test "$out" = "$(printf '%s' "$run" | jq -er '.builds[0].reportedPath')"
     printf '%s run %s\n%s\n%s\n' "$job" "$(printf '%s' "$run" | jq .id)" "$drv" "$out"
     cmp examples/local/files/greeting.txt "$out/greeting.txt"
+    cat "$out/greeting.txt"
   done
 )
 ```
 
-Expect distinct run IDs, identical derivation paths and one common output. The daemon can reuse the result. Keep `registry.sqlite`, `evaluator.sqlite` and `ledger.sqlite` together in `_out/scheduled-comparison`. The gateway, evaluator and worker use loopback ports 8091, 50062 and 50072 respectively.
+Expect distinct run IDs, identical derivation paths, one common output and `Hello from Hydra!` twice. Here the derivation declares a single output. The query reads its declared address and `cmp` checks the greeting bytes currently readable there. The daemon can reuse the result. Keep `registry.sqlite`, `evaluator.sqlite` and `ledger.sqlite` together in `_out/scheduled-comparison`. The gateway, evaluator and worker use loopback ports 8091, 50062 and 50072 respectively.
 
 The example has one evaluation slot and one build slot. It trusts successful direct returns for the evaluator and the synchronous built-in builder. Use only with trusted local clients and a trusted daemon when no delegated work can outlive either return. Interruption can leave a charge. Resolve outstanding work before changing the deployment. The example does not protect outputs from garbage collection.
 
@@ -849,7 +853,9 @@ tag := "named-queue-deployment"
 
 Use a fresh SQLite registry for `remote.registry` and a separate SQLite ledger. The gateway and scheduler share both files. The realization worker opens the same ledger locally. The evaluator can run on another host with its own durable journal. Protect these histories and preserve them together across restarts. Drain prior untracked holds and fence their launchers before adopting an existing pool.
 
-Map the `example/main` jobset to evaluator profile `main` at ordinary evaluator authority `east`. For a protected journal, replace `east` in the gateway, scheduler route and selection rule with the provisioned identity and set `enablePrelaunch` on the scheduler route. The placement's `worker` is a planner label. Add this entry under `remote`. Omit `shards`, `evaluationAdmission`, `reservations`, `realizationWorker` and `publication` there, and omit top-level `workers` and `realizationPlanner`. The gateway registers triggers and displays evaluator progress, launch claims and decisions. A claim means execution may have started. This mode supplies status only.
+Map the `example/main` jobset to evaluator profile `main` at ordinary evaluator authority `east`. For a protected journal, replace `east` in the gateway, scheduler route and selection rule with the provisioned identity and set `enablePrelaunch` on the scheduler route. The placement's `worker` is a planner label. Add this entry under `remote`. Omit `shards`, `evaluationAdmission`, `reservations`, `realizationWorker` and `publication` there, and omit top-level `workers` and `realizationPlanner`. The gateway registers triggers and displays evaluator progress, launch claims and decisions. A claim means execution may have started.
+
+After success the {bpref "scheduled-report-path"}[scheduled observation] includes `reportedPath` only when exactly one entry matches the selected output name and supplies an absolute path. This is the evaluator's report. The gateway leaves `outputPath` and `publication` empty. For a floating output it shows the derivation, even if the worker has since resolved and retained the result. Worker status alone cannot recover that path.
 
 ```
 "namedQueue": {
@@ -919,7 +925,43 @@ nix run .#hydra-realization-worker -- --retain-named ./worker.json /var/lib/hydr
 
 When `retentionDirectory` is configured, protection starts when Nix registers a provisional GC root under the execution directory during the build. Keep that directory and its links intact. An uncertain build can leave a root behind. The {bpref "named-output-handover"}[handover] removes the provisional link only after verifying the registry's replacement root for the same output. An interrupted handover can leave both roots. If the provisional link is gone, retry requires the exact active retention. Without protection, garbage collection can remove the output between build success and the first retention check.
 
-The returned JSON describes the selected roots and their locally verified closure. Preserve one protected registry and its indirect root alongside the ledger and boundary through every retry. A recovered success alone cannot confirm current availability. This command leaves the grant unchanged. Publishing a path to the web UI or retaining a copy at another destination requires a separate operation.
+The returned JSON describes the selected roots and their locally verified closure. Preserve one protected registry and its indirect root alongside the ledger and boundary through every retry. A recovered success alone cannot confirm current availability. This command leaves the grant unchanged. It does not update the jobset page or establish a copy at another destination.
+
+### Receiving a named result at another destination
+%%%
+tag := "named-receipt-deployment"
+%%%
+
+Start with the complete `retained.json` from the managed worker above. The direct worker in the local comparison example cannot issue this receipt. On the worker, record the reference alongside the intended history, request, generation and selected output.
+
+```
+jq -er '.reference' retained.json > worker.reference
+```
+
+Send the authenticated receipt to the receiving host as `retained.json`. Supply `worker.reference` separately from the trusted job record. The reference identifies a registry binding and cannot authenticate arbitrary JSON. Preserve the receipt intact, including its tag, single selected root and complete closure. Make that closure available through a binary cache trusted by the receiving Nix installation. Configure trust in the cache signer there for input-addressed paths. Cache trust alone cannot establish which job produced the result.
+
+On the receiving host, give the command permission to import into the local Nix store and register indirect roots. Use a private persistent registry at an absolute path outside the directories Nix scans recursively for roots. The {bpref "named-receipt-recovery"}[receiver] runs once without a worker service or access to the worker ledger. Replace the example cache URL with an HTTP, HTTPS or file URL without a query or fragment.
+
+```
+registry=/var/lib/hydra/received
+cache=https://cache.example.org/hydra
+workerRef=$(cat worker.reference)
+nix run .#hydra-realization-worker -- --receive-named \
+  "$registry" "$cache" retained.json "$workerRef" > received.tmp &&
+  mv received.tmp received.json
+```
+
+For a new or pending binding, the receiver verifies the cache closure, copies the selected artifact and its dependencies, and compares the receiving closure with both the cache evidence and the worker receipt. The {bpref "named-receipt-transfer"}[check] covers each path's NAR hash, size and direct references before retention. Failure can leave unrooted paths. Retry an uncertain reply with the same inputs. An active binding can be recovered without contacting the cache. A missing root leaves a pending binding that the receive command can repair through the cache. A released binding fails. Preserve registry history, since losing a binding can make a retry look like a new import.
+
+Keep the receiving reference from `received.json`. To check live retention even with the worker and cache offline, supply both references and the original worker receipt.
+
+```
+destinationRef=$(jq -er '.reference' received.json)
+nix run .#hydra-realization-worker -- --observe-received \
+  "$registry" retained.json "$workerRef" "$destinationRef"
+```
+
+This checks the current registration and closure locally without restoring a missing root. Protect the receiving registry, root and store together. A single successful check cannot establish continuous retention or independence from worker failure. Neither command changes job completion or releases the worker's root.
 
 ### Forecasts from evaluation and realization phases
 
