@@ -75,6 +75,9 @@ import Hydra.Controller.Planning.Scope
 import Hydra.Controller.Planning.WorkerLocality
 import Hydra.Controller.Planning.WorkerLocality.Trace
 import Hydra.Controller.Planning.WorkerLocality.Grouped.Trace
+import Hydra.Controller.Planning.WorkerLocality.Grouped.Cost
+import Hydra.Controller.Planning.WorkerLocality.Grouped.Groups
+import Hydra.Scheduler.Locality.Grouped.Coverage
 import Hydra.Scheduler.Locality.Grouped.Cost
 import Hydra.Controller.Planning.SystemdBaseline
 import Hydra.Controller.ManagedPublication
@@ -2232,6 +2235,14 @@ Given a valid first plan, a successful `Grouped.refine` that changes the placeme
 Stable registrations matter even when the numbers pass every check. Two roots missing 100 bytes each can have 80 bytes in common, giving a joint cost of 120. If the missing paths become disjoint, the same individual scores now give a joint cost of 200. Acting on the earlier reading can reverse the apparent saving.
 :::
 
+:::theorem "worker-locality-grouped-cost" (parent := "placement-implementation") (uses := "worker-locality-grouped-change, worker-locality-union") (lean := "Hydra.Controller.Planning.WorkerLocality.Grouped.destination, Hydra.Controller.Planning.WorkerLocality.Grouped.destination_target, Hydra.Controller.Planning.WorkerLocality.Grouped.costs_groups, Hydra.Scheduler.Locality.Grouped.coverage, Hydra.Controller.Planning.WorkerLocality.Grouped.moved_cost")
+Suppose `Grouped.refine` changes a valid first plan. For any stable inventory that explains both totals at each compared store in that run, including reused singleton counts, the new plan strictly reduces the uncompressed NAR bytes missing across the full placement. Each path counts once per claimant. To interpret this as a physical store comparison, distinct claimants must identify distinct receiving stores.
+
+For every probe target, the original proposal gives exactly the claimant and derivation path used in pricing. At each compared store the priced roots on each side form exactly the selected set. At each omitted store the two sets agree. Adding those common roots back covers both plans without counting a compared store again. This supplies the coverage and separation required by the {bpref "worker-locality-union"}[cost theorem].
+
+In the shared-input example above, dropping B from the comparison would show a fall from 3120 to 2008 bytes at A. The additional 2008 at B brings the total to 4016. B cannot be omitted because its selected roots changed.
+:::
+
 :::definition "worker-locality-accounting" (parent := "placement-implementation") (uses := "worker-locality-grouped") (lean := "Hydra.Controller.DurableQueue.WorkerComparison, Hydra.Controller.DurableQueue.Accounting, Hydra.Controller.DurableQueue.run, Hydra.Controller.DurableQueue.runFile, Hydra.Controller.Planning.WorkerLocality.Grouped.validate")
 The named queue defaults to `perOffer` when worker locality is enabled. Selecting `perStore` requires distinct store pins and the group observer supplied by the scheduler. This choice can veto a placement change. Eligibility and hard grant checks remain separate. See {ref "worker-locality-deployment"}[configuration and upgrades].
 :::
@@ -2242,8 +2253,8 @@ Consider a measured direct profile. Suppose a dispatch carries the proposal’s 
 
 Changing only the operator’s profile table can point the same descriptor at a different cache. The scheduler’s eligibility reader can also use its own metadata source. The deployment must bind selectors to the intended stores and authenticate the claim authority. The two calls are separate observations. The theorem establishes neither their temporal order nor whether they reached the same Pod. Registration can change between observations. Neither the estimate nor agreement on selectors establishes a grant, availability or actual transfer size.
 
-:::theorem "worker-locality-correspondence" (parent := "placement-implementation") (uses := "worker-locality-grouped-change, worker-locality-accounting, worker-footprint-staging, named-realization-eligibility-correspondence, nix-store-refinement") (tags := "open-obligation")
-*Open obligation.* Relate each observed registration to the configured worker’s actual store and to a common interpretation of the selected derivation at every origin. The worker and scheduler can agree on an obsolete identifier if the operator restores a different store under the same label. Justify distinct physical stores for distinct claimants, exact plan coverage by the compared and omitted groups, and consistent metadata and registrations across calls. Account for changes between observation, admission and launch. To claim less network traffic, measure verification, compression, shared imports, retries and substitutions for the grants that actually won. The {ref "warm-transfer-checks"}[paired cache test] counts completed response bodies. Extra metadata can outweigh a smaller archive. Neither the proposal sum nor this count establishes total network cost.
+:::theorem "worker-locality-correspondence" (parent := "placement-implementation") (uses := "worker-locality-grouped-cost, worker-locality-accounting, worker-footprint-staging, named-realization-eligibility-correspondence, nix-store-refinement") (tags := "open-obligation")
+*Open obligation.* Relate each observed registration to the configured worker’s actual store and to a common interpretation of the selected derivation at every origin. The worker and scheduler can agree on an obsolete identifier if the operator restores a different store under the same label. Justify distinct physical stores for distinct claimants and faithful counts under consistent metadata and registrations across calls. Account for changes between observation, admission and launch. To claim less network traffic, measure verification, compression, shared imports, retries and substitutions for the grants that actually won. The {ref "warm-transfer-checks"}[paired cache test] counts completed response bodies. Extra metadata can outweigh a smaller archive. Neither the proposal sum nor this count establishes total network cost.
 :::
 
 :::definition "retiring-live-admission" (parent := "placement-implementation") (uses := "live-first-grant-admission, sqlite-prepared-placement-retirement, prepared-placement-policy-change") (lean := "Hydra.Controller.RetiringAdmission.run")
