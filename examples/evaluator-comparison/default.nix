@@ -66,7 +66,10 @@ let
     );
   };
 in
-pkgs.linkFarm "hydra-evaluator-comparison" {
-  "gateway.json" = pkgs.writeText "gateway.json" (builtins.toJSON gateway);
-  "evaluator.json" = pkgs.writeText "evaluator.json" (builtins.toJSON evaluator);
-}
+pkgs.linkFarm "hydra-evaluator-comparison" (
+  {
+    "gateway.json" = pkgs.writeText "gateway.json" (builtins.toJSON gateway);
+    "evaluator.json" = pkgs.writeText "evaluator.json" (builtins.toJSON evaluator);
+  }
+  // import ./scheduled.nix { inherit pkgs gateway evaluator; }
+)

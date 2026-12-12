@@ -1,0 +1,10 @@
+{
+  "stateDirectory": "../../_out/scheduled-comparison",
+  "gateway": "../../_out/comparison-config/scheduled-gateway.json",
+  "evaluator": "../../_out/comparison-config/scheduled-evaluator.json",
+  "worker": "../../_out/comparison-config/scheduled-worker.json",
+  "scheduler": "../../_out/comparison-config/scheduled-queue.json",
+  "allowUnsettledWorker": true,
+  "webPort": 3002,
+  "gatewayPort": 8091
+}
