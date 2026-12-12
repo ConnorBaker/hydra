@@ -1,5 +1,5 @@
-# Each successful grant is retained immediately. Collection waits for both
-# completed revisions and replay. Only the worker command may add roots.
+# Nix protects each selected output until the worker registers it for
+# retention. Only production commands may add or retire these roots.
 
 from typing import NamedTuple
 
@@ -10,6 +10,21 @@ class RetainedBuild(NamedTuple):
     closure: dict
     reference: str
     controls: set[str]
+    provisional: str
+    permanent: str
+
+
+def sole_root(machine, output):
+    query = shlex.join([nix_store, "--store", "local", "--query", "--roots", "--", output])
+    (line,) = machine.succeed(query, timeout=timeout).splitlines()
+    link, target = line.split(" -> ")
+    assert target == output
+    return link
+
+
+def check_handover(machine, row):
+    machine.succeed(f"test ! -e {row.provisional} && test ! -L {row.provisional}")
+    assert sole_root(machine, row.output) == row.permanent
 
 
 def retain_selected(machine, command, output, expected, reference=None):
@@ -38,24 +53,45 @@ def retain_build(machine, request, drv, outputs, shared, first):
     expected = selected_closure(machine, output)
     assert shared in expected
     controls = {drv, outputs["out"]}
-    # The first actual build retains the common input for the second one,
-    # regardless of which request the planner admitted first.
+    provisional = f"{boundary}/execution/output-{request}-0-0/result-dev"
+    assert sole_root(machine, output) == provisional
     dead = shlex.join([nix_store, "--store", "local", "--gc", "--print-dead"])
     before = set(machine.succeed(dead, timeout=timeout).splitlines())
-    assert controls <= before
-    assert before.intersection(expected) == (set(expected) if first else set(expected) - {shared})
+    assert before.isdisjoint(expected) and controls <= before
     target = f"{state}/retain-{request}.json"
-    configure(machine, target, {
+    grant = {
         "history": history, "scope": scope, "request": request,
         "generation": "0", "operation": placement["operation"], "assignment": "0",
-    })
+    }
     command = ["env", cache_env, tools["worker"], "--retain-named", f"{boundary}/worker.json",
                f"{state}/retained", target]
+    configure(machine, target, grant | {"assignment": "1"})
+    status, error = machine.execute(shlex.join(command) + " 2>&1", timeout=timeout)
+    assert status != 0 and "assignment mismatch" in error, error
+    assert sole_root(machine, output) == provisional
+
+    # Challenge the temporary root while keeping derivations available for
+    # the sibling. Leave the second unselected output for full collection.
+    delete = [nix_store, "--store", "local", "--delete", "--"]
+    status, error = machine.execute(shlex.join([*delete, output]) + " 2>&1", timeout=timeout)
+    assert status == 1 and f"Cannot delete path '{output}' since it is still alive" in error, error
+    if first:
+        machine.succeed(shlex.join([*delete, outputs["out"]]), timeout=timeout)
+        check_absent(machine, outputs["out"])
+    assert selected_closure(machine, output) == expected
+    configure(machine, target, grant)
     reference = retain_selected(machine, command, output, expected)
+    permanent = f"{state}/retained/named-{history}-{request}-0.root-0"
+    row = RetainedBuild(command, output, expected, reference, controls, provisional, permanent)
+    check_handover(machine, row)
     after = set(machine.succeed(dead, timeout=timeout).splitlines())
-    assert after.isdisjoint(expected) and controls <= after
+    assert after.isdisjoint(expected) and drv in after
+    if first:
+        check_absent(machine, outputs["out"])
+    else:
+        assert outputs["out"] in after
     print(f"Retained {output} for request {request} after worker completion", flush=True)
-    return RetainedBuild(command, output, expected, reference, controls)
+    return row
 
 
 def check_retention(machine, retained):
@@ -69,7 +105,9 @@ def check_retention(machine, retained):
     check_absent(machine, *(path for row in retained for path in row.controls))
     # Verify every closure before any retry can touch the registry again.
     for row in retained:
+        check_handover(machine, row)
         assert selected_closure(machine, row.output) == row.closure, row.output
-    for command, output, expected, reference, _ in retained:
-        retain_selected(machine, command, output, expected, reference)
-        print(f"Retained {output} and its selected closure through garbage collection", flush=True)
+    for row in retained:
+        retain_selected(machine, row.command, row.output, row.closure, row.reference)
+        check_handover(machine, row)
+        print(f"Retained {row.output} and its selected closure through garbage collection", flush=True)

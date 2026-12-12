@@ -58,7 +58,26 @@ private structure ScopeConfig where
 private structure ManagedNixConfig where
   directory : System.FilePath
   systemdRun : Option String := none
-  deriving FromJson
+  /-- Keep a provisional Nix root until the named retention command hands
+  protection to the durable registry. Preserve this setting across restarts. -/
+  retentionDirectory : Option System.FilePath := none
+
+private instance : FromJson ManagedNixConfig where
+  fromJson? value := do
+    let fields ← value.getObj?
+    for (key, _) in fields do
+      unless ["directory", "systemdRun", "retentionDirectory"].contains key do
+        throw s!"unknown managedNix field {key}"
+    let retentionDirectory ← (fields.get? "retentionDirectory").mapM fun raw => do
+      let path ← fromJson? (α := System.FilePath) raw
+      unless path.isAbsolute && !path.toString.contains '\x00' &&
+          !path.toString.contains '\n' && !path.toString.contains '\r' do
+        throw "expected an absolute managedNix.retentionDirectory"
+      return path
+    return {
+      directory := ← value.getObjValAs? System.FilePath "directory"
+      systemdRun := ← fromJson? (fields.getD "systemdRun" .null)
+      retentionDirectory }
 
 private structure Config where
   nix : Option String := none
@@ -290,7 +309,7 @@ private def configuredWorker
         | throw (IO.userError "managed Nix launch journal missing")
       let authority ← Agent.NixExecutionBoundary.openExecution
         ⟨managed.directory, nix, ← absoluteTool managed.systemdRun "HYDRA_WORKER_SYSTEMD_RUN",
-          ← IO.appPath, claimReader⟩ resolve
+          ← IO.appPath, claimReader⟩ resolve managed.retentionDirectory.isSome
       openManagedWorker ledger journal authority
   if scopes.isEmpty then return worker
   return worker.withLaunchCheck fun handle => do
@@ -331,6 +350,9 @@ private def retainNamed (config : Config) (nix nixStore : System.FilePath)
       ledger.evidencedResults != some true && directory.isAbsolute do
     throw (IO.userError "retention requires a managed named-sqlite worker and absolute registry directory")
   let some managed := config.managedNix | throw (IO.userError "retention requires managedNix")
+  if let some registered := managed.retentionDirectory then
+    unless registered == directory do
+      throw (IO.userError "registry must match managedNix.retentionDirectory")
   let some limits := ledger.resourceLimits | throw (IO.userError "configure named resourceLimits")
   let some claimant := ledger.claimant | throw (IO.userError "configure the named worker claimant")
   let sqlite ← absoluteTool ledger.executable "HYDRA_WORKER_SQLITE"
@@ -355,9 +377,11 @@ private def retainNamed (config : Config) (nix nixStore : System.FilePath)
   let authority ← Controller.NamedRealizationConsumer.attach id store journal inspect
   let boundary ← Agent.NixExecutionBoundary.openExecution
     ⟨managed.directory, nix, ← absoluteTool managed.systemdRun "HYDRA_WORKER_SYSTEMD_RUN",
-      ← IO.appPath, .sqliteNamed sqlite database⟩ resolve
+      ← IO.appPath, .sqliteNamed sqlite database⟩ resolve managed.retentionDirectory.isSome
   let (registry, _) ← Store.Retention.openLocal nix ⟨nixStore, "local"⟩ directory "local" "/nix/store"
-  let retained ← Controller.NamedRetention.retain authority boundary registry grant.call (reference.map String.toUTF8)
+  let handover := if managed.retentionDirectory.isSome then some managed.directory else none
+  let retained ← Controller.NamedRetention.retain authority boundary registry grant.call
+    (reference.map String.toUTF8) handover
   let some token := String.fromUTF8? retained.handle.reference
     | throw (IO.userError "invalid retention reference encoding")
   let observed := retained.observation
@@ -396,6 +420,8 @@ private def runWorker (file : String) (action : Action) : IO Unit := do
     for (_, scope) in scopes do
       if scope.cache.isSome then throw (IO.userError "derivationCache requires managed Nix execution")
   let named := config.ledger.backend == some "named-sqlite"
+  if config.managedNix.any (·.retentionDirectory.isSome) && !named then
+    throw (IO.userError "managedNix.retentionDirectory requires a named-sqlite worker")
   let trust := config.ledger.trustDirectSuccess.getD false
   let terminal := config.ledger.terminalJoinedFailure.getD false
   if terminal && !(named && config.managedNix.isSome) then
@@ -456,6 +482,12 @@ def main : List String → IO UInt32
     return 0
   | ["--run-managed-nix-ca-build", nix, unit, installable] => do
     IO.print (← Agent.NixExecutionBoundary.runBuildCommand nix unit installable .floating)
+    return 0
+  | ["--run-managed-nix-rooted-build", nix, unit, installable, link] => do
+    IO.print (← Agent.NixExecutionBoundary.runBuildCommand nix unit installable .standard (some link))
+    return 0
+  | ["--run-managed-nix-rooted-ca-build", nix, unit, installable, link] => do
+    IO.print (← Agent.NixExecutionBoundary.runBuildCommand nix unit installable .floating (some link))
     return 0
   | "--retain-named" :: file :: directory :: request :: rest => do
     unless rest.length ≤ 1 do throw (IO.userError usage)

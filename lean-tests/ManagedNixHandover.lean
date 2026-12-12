@@ -1,0 +1,112 @@
+import Hydra.Agent.NixExecutionBoundary
+import Hydra.Agent.NixExecutionBoundary.OutputRoot
+import Hydra.Store.Retention
+
+open Lean Hydra.Agent Hydra.Agent.ExecutionBoundary Hydra.Agent.NixExecutionBoundary
+open Hydra.Store Hydra.Store.PublicationEvidence
+
+private def require (ok : Bool) (message : String) : IO Unit :=
+  unless ok do throw (IO.userError message)
+
+private def rejects (action : IO α) (message : String) : IO Unit := do
+  let .error _ ← action.toBaseIO | throw (IO.userError message)
+
+private def checked (cmd : System.FilePath) (store : String) (args : Array String) : IO String := do
+  let result ← IO.Process.output { cmd := cmd.toString, args := #["--store", store] ++ args }
+  require (result.exitCode == 0) result.stderr
+  return result.stdout
+
+-- Keep runBuildCommand's build arguments, including its actual link mode.
+-- Replace the guest-specific store and isolation options for this test
+-- running under the outer sandbox. This fixture never contacts a daemon.
+private def launcher (root : System.FilePath) (nix bash store : String) : IO System.FilePath := do
+  let tool := root / "private-nix"
+  IO.FS.writeFile tool <| s!"#!{bash}\nset -eu\n" ++
+    "test \"$1\" = --store && test \"$2\" = local || exit 2\n" ++
+    "shift 2\nwhile test \"$1\" = --option; do shift 3; done\n" ++
+    "test \"$1\" = build\n" ++ s!"exec '{nix}' --store '{store}' \"$@\"\n"
+  IO.setAccessRights tool { user := { read := true, write := true, execution := true } }
+  return tool
+
+private def build (nix tool : System.FilePath) (store bash system : String)
+    (link : Option System.FilePath) : IO String := do
+  let expr := r#"let job = derivation {
+    name = "handover"; builder = "BASH"; system = "SYSTEM";
+    outputs = [ "out" "dev" ]; __contentAddressed = true;
+    child = builtins.toFile "handover-input" "content";
+    args = [ "-ec" ''echo other > "$out"; echo "$child" > "$dev"'' ];
+  }; in job.drvPath"#
+  let drv ← checked nix store #["eval", "--eval-store", store, "--raw", "--expr",
+    (expr.replace "BASH" bash).replace "SYSTEM" system]
+  let result ← IO.ofExcept <| Json.parse (← runBuildCommand tool "test.service" (drv ++ "^dev") .floating link)
+  require ((← IO.ofExcept (result.getObjValAs? Nat "exitCode")) == 0) "private Nix build failed"
+  let report ← IO.ofExcept (result.getObjValAs? String "report")
+  let #[row] ← IO.ofExcept ((Json.parse report).bind Json.getArr?)
+    | throw (IO.userError "expected one realized derivation")
+  require ((← IO.ofExcept (row.getObjValAs? String "drvPath")) == drv) "different derivation"
+  let outputs ← IO.ofExcept (row.getObjVal? "outputs")
+  IO.ofExcept (outputs.getObjValAs? String "dev")
+
+private def collect (client : Nix.Client) : IO Unit := do
+  discard <| checked client.executable client.store #["--gc"]
+
+def main (args : List String) : IO Unit := do
+  let [nixPath, nixStore, bash, system, directory] := args
+    | throw (IO.userError "expected NIX NIX-STORE BASH SYSTEM PRIVATE-DIRECTORY")
+  for path in [nixPath, nixStore, bash, directory] do
+    require (path.startsWith "/" && path.toList.all fun c => c.isAlphanum || "/_.-".contains c)
+      "expected simple absolute fixture paths"
+  let root := System.FilePath.mk directory
+  let nix := System.FilePath.mk nixPath
+  let storeDir := root / "store"
+  let store := s!"local?store={storeDir}&state={root / "state"}&log={root / "log"}"
+  let client : Nix.Client := ⟨nixStore, store⟩
+  let tool ← launcher root nixPath bash store
+  let baseline ← build nix tool store bash system none
+  require (← System.FilePath.pathExists baseline) "control build did not produce dev"
+  collect client
+  require (!(← System.FilePath.pathExists baseline)) "GC spared an unprotected result"
+
+  let directory := root / "executor"
+  let boundary ← Boundary.openNew directory
+  let other ← Boundary.openNew (root / "another")
+  let binding : Binding := ⟨⟨1, 2⟩, ⟨4, 7, 3, "handover"⟩⟩
+  let identity := boundary.identity binding
+  let foreign := other.identity binding
+  rejects (OutputRoot.reserve directory foreign) "wrong authority reserved this occurrence"
+  let link ← OutputRoot.reserve directory identity
+  let output ← build nix tool store bash system (some link)
+  collect client
+  require (output == baseline && (← System.FilePath.pathExists output))
+    "GC lost the selected result before the first executor check"
+  OutputRoot.check directory identity "dev" output client
+  rejects (OutputRoot.reserve directory identity) "reused a launch root"
+  rejects (OutputRoot.release directory foreign "dev" output client) "wrong boundary released a launch root"
+  let child := (← IO.FS.readFile output).trimAscii.toString
+  require (child != output && (← System.FilePath.pathExists child)) "expected a distinct retained child"
+  rejects (OutputRoot.release directory identity "dev" child client)
+    "a different target released a launch root"
+  rejects (OutputRoot.check directory identity "out" output client) "selected a different output"
+  OutputRoot.check directory identity "dev" output client
+
+  let info ← checked nix store #["path-info", "--recursive", "--json", "--json-format", "2", "--", output]
+  let table ← IO.ofExcept (readMetadata storeDir info)
+  let some artifact := resolve table output | throw (IO.userError "selected path missing from closure")
+  require (table.size == 2) "expected dev and its input"
+  let evidence ← capture nix client ⟨"local-fixture", "before", storeDir⟩ #[artifact] (some table)
+  let (registry, authority) ← Retention.openLocal nix client (root / "pins") "local-fixture" storeDir
+  let pin ← registry.ensure "handover" evidence
+  OutputRoot.release directory identity "dev" output client
+  OutputRoot.release directory identity "dev" output client
+  rejects (OutputRoot.reserve directory identity) "re-reserved a released occurrence"
+  rejects (OutputRoot.check directory identity "dev" output client)
+    "the permanent root stood in for the released execution root"
+  collect client
+  let .retained live ← registry.observe pin.handle "after"
+    | throw (IO.userError "the permanent root did not protect the handover")
+  require (sameMetadata table live.observation.table) "the closure changed during handover"
+  require (← authority.release pin.handle) "could not release the permanent root"
+  collect client
+  require (!(← System.FilePath.pathExists output) && !(← System.FilePath.pathExists child))
+    "an unexpected root still protects part of the closure"
+  IO.println "The selected floating closure survived GC before and after handover, then became collectible."

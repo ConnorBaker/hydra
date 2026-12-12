@@ -47,7 +47,7 @@ def prepare(machine, producer, provider, address):
         "realizationWorkers": [{"host": "127.0.0.1", "port": builder["port"], "claimant": placement["claimant"],
                                 "timeoutMs": 60000}],
     })
-    configure_worker(machine, f"http://{address}:{tools['cachePort']}", tools["buildNix"])
+    configure_worker(machine, f"http://{address}:{tools['cachePort']}", tools["buildNix"], protect_output=True)
     return config | {"prelaunchAuthority": authority}, route
 
 
@@ -193,7 +193,9 @@ def build_next(machine, producer, client, provider, revision, waiting, count, pr
                                 timeout=timeout)
     admission, transcript = builder_join(machine, builder, f"{request}-0-0")
     assert admission["descriptor"] == grant and admission["operation"] == "29" and admission["claimant"] == "19"
-    (built,) = json.loads(json.loads(transcript)["report"])
+    result_record = json.loads(transcript)
+    assert result_record["protectedOutput"] is True
+    (built,) = json.loads(result_record["report"])
     assert built["drvPath"] == drv and set(built["outputs"]) == {"dev"}, built
     output = built["outputs"]["dev"]
     if floating:
@@ -220,6 +222,8 @@ def build_next(machine, producer, client, provider, revision, waiting, count, pr
     assert "built " + expected in log.splitlines(), log
     calls = machine.succeed(f"cat {state}/builds").splitlines()
     assert len(calls) == count and calls[-1].endswith(f" -- {drv}^dev"), calls
+    assert f"--out-link {boundary}/execution/output-{request}-0-0/result " in calls[-1], calls[-1]
+    assert "--no-link" not in calls[-1].split()
     features = "nix-command ca-derivations" if floating else "nix-command"
     assert f"--option experimental-features {features} --option" in calls[-1], calls[-1]
     assert machine.succeed(shlex.join(["cat", outputs["out"]])) == "out\n"

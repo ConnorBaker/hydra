@@ -290,6 +290,23 @@ private def rootsRegistered (registry : Registry) (binding : Binding) : IO Bool 
     unless ← registered registry (registry.link binding.key index) root do return false
   return true
 
+/-- Hand off another source of protection only while this registry still
+holds the exact verified binding. Serialize the check and the handoff with
+release. The action must not reenter this registry, and must tolerate an
+interruption or a retry after a lost reply. -/
+public def Registry.withRetained (registry : Registry) (key : String) (retained : Retained)
+    (handoff : IO Unit) : IO Unit := do
+  registry.checkHandle retained.handle
+  unless retained.handle.key == key do throw (IO.userError "retention operation changed")
+  registry.withLock do
+    let some binding ← readForHandle registry retained.handle
+      | throw (IO.userError "missing exact retention binding")
+    if ← released registry key then throw (IO.userError "retention key has been released")
+    unless (← binding.roots) == retained.observation.roots &&
+        sameMetadata binding.table retained.original && (← rootsRegistered registry binding) do
+      throw (IO.userError "retention is no longer active for this closure")
+    handoff
+
 private def finish (registry : Registry) (handle : Handle) (binding : Binding)
     (before : PublicationEvidence.Receipt) : IO Retained := do
   let roots ← binding.roots

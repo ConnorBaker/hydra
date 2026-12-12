@@ -79,12 +79,15 @@ def setup_cache(controller, producer, delayed):
     producer.wait_for_open_port(tools["cachePort"], timeout=timeout)
 
 
-def configure_worker(controller, cache, executable):
+def configure_worker(controller, cache, executable, *, protect_output=False):
+    managed = {"directory": f"{boundary}/execution", "systemdRun": builder["systemdRun"]}
+    if protect_output:
+        managed["retentionDirectory"] = f"{state}/retained"
     configure(controller, f"{boundary}/worker.json", {
         "nix": executable, "nixStore": nix_store,
         "ledger": pool | {"backend": "named-sqlite", "database": ledger, "executable": sqlite,
                           "durableLaunches": True, "claimant": placement["claimant"]},
-        "managedNix": {"directory": f"{boundary}/execution", "systemdRun": builder["systemdRun"]},
+        "managedNix": managed,
         "launchScopes": [{"key": placement["profile"], "originStore": "local", "targetStore": "local",
                           "storeDir": "/nix/store", "systems": [tools["system"]], "derivationCache": cache}],
     })

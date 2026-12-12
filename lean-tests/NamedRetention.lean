@@ -3,6 +3,7 @@ import Hydra.Completion.ResourceReservedSQLite
 import Hydra.Agent.ExecutionBoundary
 import Hydra.Agent.LaunchDescriptor.NamedCapacity
 import Hydra.Agent.NixExecutionBoundary.Result
+import Hydra.Agent.NixExecutionBoundary.OutputRoot
 
 /-! A protected, synthetic joined report in a real named SQLite history.
 Use a private local Nix store. Only the production adapter installs roots. -/
@@ -103,6 +104,12 @@ def main (args : List String) : IO Unit := do
   let (foreign, _) ← Retention.openLocal cmd ⟨storeCmd, "local?root=" ++ (dir / "foreign").toString⟩ registry.directory "fixture" "/nix/store"
   refuses (NamedRetention.retain ledger execution foreign call) "does not match the named selection"
   refuses (retain call (some ByteArray.empty)) "retention reference does not match"
+  -- A reserved occurrence directory and unrooted build bytes cannot justify
+  -- a missing provisional root. No synthetic GC roots are installed here.
+  let directory := dir / "boundary"
+  discard <| NixExecutionBoundary.OutputRoot.reserve directory (boundary.identity binding)
+  let handover := fun ref => NamedRetention.retain ledger execution registry call ref (some directory)
+  refuses (handover none) "missing provisional root before retention"
   require ((← registry.directory.readDir).all (·.fileName == ".lock")) "rejection left a binding"
   let first ← retain grant.call none
   require (first.observation.roots.map (·.path) == #[output] && first.original.size == 2)
@@ -118,7 +125,19 @@ def main (args : List String) : IO Unit := do
   let live ← retry (some bytes)
   require (live.handle.reference == bytes && (← retry none).handle.reference == bytes)
     "recovery changed the original binding"
+  -- Exercise the post-removal retry with the real registered successor.
+  require ((← handover (some bytes)).handle.reference == bytes) "handover retry changed the binding"
+  let handed ← IO.mkRef false
+  let handoff := fun key => registry.withRetained key live (handed.set true)
+  refuses (handoff "wrong-key") "retention operation changed"
+  require (!(← handed.get)) "foreign operation ran the handoff"
+  handoff live.handle.key
+  require (← handed.get) "live binding did not permit handoff"
+  handed.set false
   require (← release.release first.handle) "lost retention operation"
+  refuses (handoff live.handle.key) "retention key has been released"
+  require (!(← handed.get)) "released binding ran the handoff"
+  refuses (handover (some bytes)) "missing active retention after provisional root removal"
   refuses (retry (some bytes)) "missing or released"
   refuses (retry none) "retention key has been released"
   discard <| run storeCmd uri #["--gc"]

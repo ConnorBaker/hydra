@@ -1,6 +1,7 @@
 module
 
 public import Hydra.Agent.ExecutionBoundary
+public import Hydra.Agent.NixExecutionBoundary.OutputRoot
 public import Hydra.Agent.RecoveryPostgres
 public import Hydra.Agent.RecoveryPostgres.SQLiteRoute
 import Hydra.Completion.SQLiteHistory
@@ -153,6 +154,11 @@ private structure Transcript where
   report : String
   deriving FromJson, ToJson
 
+private def Transcript.encode (transcript : Transcript) (protectedOutput : Bool) : String :=
+  let json := toJson transcript
+  if protectedOutput then (json.setObjVal! "protectedOutput" (toJson true)).compress
+  else json.compress
+
 private structure JoinedFailure where
   version : Nat
   work : Work
@@ -163,10 +169,10 @@ private inductive RetainedCommand where
   | succeeded (transcript : Transcript)
   | joinedFailure (failure : JoinedFailure)
 
-private def decodeRetained (encoded : String) : Option RetainedCommand := do
+private def decodeRetained (encoded : String) (protectedOutput : Bool) : Option RetainedCommand := do
   let json ← (Json.parse encoded).toOption
   if let .ok (transcript : Transcript) := fromJson? json then
-    if (toJson transcript).compress == encoded then return .succeeded transcript
+    if transcript.encode protectedOutput == encoded then return .succeeded transcript
   let failure : JoinedFailure ← (fromJson? json).toOption
   if (toJson failure).compress == encoded && failure.version == 1 &&
       failure.exitCode != 0 && failure.exitCode < UInt32.size then
@@ -184,6 +190,12 @@ private structure Handoff where
   assignment : Authorized.Assignment
   descriptor : String
   work : Work
+  deriving FromJson, ToJson
+
+-- A legacy executor must reject a request for protected execution before admission.
+private structure ProtectedHandoff where
+  handoff : Handoff
+  nixStore : System.FilePath
   deriving FromJson, ToJson
 
 private def Handoff.handle (handoff : Handoff) : Handle UInt64 UInt64 String :=
@@ -284,26 +296,37 @@ private structure CommandExit where
 /-- Main process of the trusted transient build service. The Nix subprocess's
 output stays behind a pipe, so only this helper can report its observed exit. -/
 public def runBuildCommand (nix : System.FilePath) (unit installable : String)
-    (mode : BuildMode := .standard) : IO String := do
+    (mode : BuildMode := .standard) (outLink : Option System.FilePath := none) : IO String := do
   unless nix.isAbsolute do throw (IO.userError "managed Nix requires an absolute executable path")
+  let link ← match outLink with
+    | none => pure #["--no-link"]
+    | some base => do
+      unless base.isAbsolute do throw (IO.userError "managed Nix requires an absolute output root")
+      pure #["--out-link", base.toString]
   let result ← IO.Process.output {
     cmd := nix.toString
-    args := buildOptions mode ++ #["build", "--no-link", "--json", "--", installable]
+    args := buildOptions mode ++ #["build"] ++ link ++ #["--json", "--", installable]
   }
   let observed : CommandExit := ⟨unit, result.exitCode.toNat, result.stdout⟩
   return (toJson observed).compress
 
-private def Handoff.joinBuild (handoff : Handoff) (installable : String) (mode : BuildMode) : IO CommandExit := do
+private def Handoff.joinBuild (handoff : Handoff) (installable : String)
+    (mode : BuildMode) (outLink : Option System.FilePath) : IO CommandExit := do
   let unit := handoff.unitName "build"
-  let helper := if mode == .floating then "--run-managed-nix-ca-build" else "--run-managed-nix-build"
+  let helper := match mode, outLink with
+    | .standard, none => "--run-managed-nix-build"
+    | .floating, none => "--run-managed-nix-ca-build"
+    | .standard, some _ => "--run-managed-nix-rooted-build"
+    | .floating, some _ => "--run-managed-nix-rooted-ca-build"
+  let args := #[helper, handoff.configuration.nix.toString, unit, installable] ++
+    (outLink.map (fun base => #[base.toString])).getD #[]
   let reply ← handoff.runService "build"
     #["--property=ExitType=cgroup", "--property=KillMode=control-group",
       "--property=ProtectControlGroups=yes", "--property=PrivateNetwork=yes",
       "--property=NoNewPrivileges=yes",
       "--property=InaccessiblePaths=-/nix/var/nix/daemon-socket -/run/dbus/system_bus_socket",
       "--property=UnsetEnvironment=PGPASSWORD NIX_CONFIG NIX_REMOTE NIX_STORE_DIR NIX_STATE_DIR NIX_USER_CONF_FILES NIX_CONF_DIR"]
-    handoff.configuration.worker
-    #[helper, handoff.configuration.nix.toString, unit, installable]
+    handoff.configuration.worker args
   let observed : CommandExit ← IO.ofExcept ((Json.parse reply).bind fromJson?)
   unless observed.unit == unit && observed.exitCode < UInt32.size do
     throw (IO.userError "invalid managed Nix command report")
@@ -314,7 +337,14 @@ durable claim before entering the separate local gate. The retry disposition
 is available only before admission. Ambiguous executor or manager failure
 after admission retains the hold. -/
 public def execute (request : String) : IO ExecutionDisposition := do
-  let handoff : Handoff ← IO.ofExcept ((Json.parse request).bind fromJson?)
+  let json ← IO.ofExcept (Json.parse request)
+  let (handoff, nixStore) ←
+    if (json.getObjVal? "handoff").isOk || (json.getObjVal? "nixStore").isOk then do
+      let rooted : ProtectedHandoff ← IO.ofExcept (fromJson? json)
+      unless rooted.nixStore.isAbsolute && toJson rooted == json do
+        throw (IO.userError "invalid protected execution handoff")
+      pure (rooted.handoff, some rooted.nixStore)
+    else pure (← IO.ofExcept (fromJson? (α := Handoff) json), none)
   let config := handoff.configuration
   config.validate
   let boundary ← Boundary.reopen config.directory
@@ -323,7 +353,7 @@ public def execute (request : String) : IO ExecutionDisposition := do
   boundary.requireLedger handoff.origin
   let grant := handoff.handle
   let binding : Binding := ⟨grant.key, grant.dispatch⟩
-  let selected := handoff.work.selection config.nix
+  let selected := handoff.work.selection (nixStore.getD config.nix)
   unless supports selected do
     throw (IO.userError "managed Nix execution requires the prepared local store")
   let work ← IO.ofExcept (config.launches.workDescriptor handoff.descriptor)
@@ -339,7 +369,8 @@ public def execute (request : String) : IO ExecutionDisposition := do
   let some result ← boundary.runRetaining binding (do
     let .ok captured ← (Agent.observeDerivation config.nix selected.target request).toBaseIO
       | return (.error (IO.userError "managed Nix derivation could not be checked"), none)
-    let observed ← handoff.joinBuild installable (.ofDeclaration captured.observation.declaration)
+    let outLink ← nixStore.mapM fun _ => OutputRoot.reserve config.directory claim.identity
+    let observed ← handoff.joinBuild installable (.ofDeclaration captured.observation.declaration) outLink
     if observed.exitCode != 0 then
       let failure : JoinedFailure := ⟨1, handoff.work, observed.exitCode⟩
       return (.error (IO.userError s!"managed Nix command exited {observed.exitCode}"),
@@ -348,9 +379,13 @@ public def execute (request : String) : IO ExecutionDisposition := do
     match Agent.interpretRealization selected.target selected.storeDir selected.job selected.output
         captured.json report with
     | .error why => return (.error (IO.userError why), none)
-    | .ok _ =>
+    | .ok bundle =>
+      if outLink.isSome then
+        let #[(name, path)] := bundle.outputs
+          | throw (IO.userError "expected a single protected output")
+        OutputRoot.check config.directory claim.identity name path selected.target
       let transcript : Transcript := ⟨handoff.work, captured.json, report⟩
-      return (.ok report, some (toJson transcript).compress))
+      return (.ok report, some (transcript.encode outLink.isSome)))
     | throw (IO.userError "the execution handoff was already reserved or retired")
   return .completed (← IO.ofExcept result)
 
@@ -361,7 +396,8 @@ private def LaunchLedger.executorOptions : LaunchLedger → Array String
 
 /-- Open the managed worker adapter. Observe the checked terminal transcript
 for the exact handoff independently of whether the launch reply was received. -/
-public def openExecution (config : Configuration) (resolve : String → IO NixSelection) :
+public def openExecution (config : Configuration) (resolve : String → IO NixSelection)
+    (protectOutput : Bool := false) :
     IO (ManagedExecution UInt64 UInt64 String Store.Realization.Bundle) := do
   config.validate
   let boundary ← Boundary.reopen config.directory
@@ -371,7 +407,7 @@ public def openExecution (config : Configuration) (resolve : String → IO NixSe
     unless expected = adapter.identity handle do return none
     discard boundary.ledger
     let some encoded ← boundary.recoverResult ⟨handle.key, handle.dispatch⟩ | return none
-    let some (.succeeded transcript) := decodeRetained encoded | return none
+    let some (.succeeded transcript) := decodeRetained encoded protectOutput | return none
     let selected ← resolve handle.dispatch.descriptor
     unless supports selected do return none
     let request : Request Recovery.ExecutionIdentity Work := ⟨adapter.identity handle, Work.ofSelection selected⟩
@@ -382,7 +418,7 @@ public def openExecution (config : Configuration) (resolve : String → IO NixSe
     unless expected = adapter.identity handle do return false
     discard boundary.ledger
     let some encoded ← boundary.recoverResult ⟨handle.key, handle.dispatch⟩ | return false
-    let some (.joinedFailure failure) := decodeRetained encoded | return false
+    let some (.joinedFailure failure) := decodeRetained encoded protectOutput | return false
     let selected ← resolve handle.dispatch.descriptor
     return supports selected && decide (failure.work = Work.ofSelection selected)
   return { adapter with
@@ -400,8 +436,11 @@ public def openExecution (config : Configuration) (resolve : String → IO NixSe
         handle.dispatch.operation, handle.dispatch.claimant, handle.dispatch.assignment,
         handle.dispatch.descriptor, Work.ofSelection selected⟩
       let options := #["--property=UnsetEnvironment=PGPASSWORD"] ++ config.launches.executorOptions
+      let payload := if protectOutput then
+          toJson (⟨handoff, selected.target.executable⟩ : ProtectedHandoff)
+        else toJson handoff
       discard <| handoff.runService "executor" options config.worker
-        #["--execute-managed-nix", (toJson handoff).compress]
+        #["--execute-managed-nix", payload.compress]
       let some recovered ← recoverResult expected handle
         | throw (IO.userError "managed Nix executor returned without an exact checked result")
       return recovered }

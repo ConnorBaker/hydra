@@ -22,7 +22,7 @@ private def handle : Handle UInt64 UInt64 String := ⟨⟨1, 0⟩, ⟨4, 7, 0, "
 private def binding : Binding := ⟨handle.key, handle.dispatch⟩
 
 private def openReplay (directory : System.FilePath) (output := "out")
-    (path : Option String := some "/nix/store/expected") :
+    (path : Option String := some "/nix/store/expected") (protectOutput := false) :
     IO (ManagedExecution UInt64 UInt64 String Hydra.Store.Realization.Bundle) := do
   -- Use an externally fenced ledger here. Historical replay uses only the
   -- transcript and the retained boundary binding, never the configured tools.
@@ -30,8 +30,8 @@ private def openReplay (directory : System.FilePath) (output := "out")
   let client : Hydra.Store.Nix.Client := ⟨unused, "local"⟩
   let adapter ← NixExecutionBoundary.openExecution {
     directory, nix := unused, systemdRun := unused, worker := unused,
-    launches := .postgres ⟨unused, unused, "fixture"⟩ "pool" 1 } fun _ =>
-    pure ⟨client, client, "/nix/store", ⟨"/nix/store/selected.drv", #[(output, path)]⟩, output⟩
+    launches := .postgres ⟨unused, unused, "fixture"⟩ "pool" 1 } (fun _ =>
+    pure ⟨client, client, "/nix/store", ⟨"/nix/store/selected.drv", #[(output, path)]⟩, output⟩) protectOutput
   adapter.pinLedger none
   return adapter
 
@@ -65,6 +65,19 @@ private def exerciseFloating (root : System.FilePath) : IO Unit := do
 
   let terminal := directory / s!"{binding.occurrence}.quiescence"
   let receipt ← IO.ofExcept (Json.parse (← IO.FS.readFile terminal))
+  let rooted ← openReplay directory "dev" none true
+  let some recoverRooted := rooted.recoverResult | throw (IO.userError "expected protected replay")
+  require ((← recoverRooted identity handle).isNone) "legacy success passed as a protected build"
+  let original ← IO.ofExcept (Json.parse (transcript selected built document))
+  for flag in [false, true] do
+    let payload := (original.setObjVal! "protectedOutput" (.bool flag)).compress
+    IO.FS.writeFile terminal (receipt.setObjVal! "result" (.str payload)).compress
+    require ((← recover identity handle).isNone) "legacy replay accepted an explicit protection flag"
+    let protectedResult ← recoverRooted identity handle
+    require (protectedResult.isSome == flag) "protected replay failed to check its canonical flag"
+    if let some result := protectedResult then
+      require (result.outputs == bundle.outputs) "protected replay changed the selected output"
+    require ((← rooted.quiesce identity handle).isSome) "the protection flag erased physical evidence"
   let invented := r#"[{"drvPath":"/nix/store/selected.drv","outputs":{"dev":"/nix/store/realized","ghost":"/nix/store/ghost"}}]"#
   for (label, payload) in [
     ("backfilled selection", transcript (selected.setObjVal! "expectedPath" (.str "/nix/store/realized")) built document),

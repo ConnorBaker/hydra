@@ -5,15 +5,19 @@ public import Hydra.Store.Retention
 public import Hydra.Agent.ExecutionAuthority
 import Hydra.Agent.LaunchDescriptor.NamedCapacity
 import Hydra.Agent.NativeResult
+import Hydra.Agent.NixExecutionBoundary.OutputRoot
 
 /-!
 Worker-local retention for a successful managed named realization.
 The authority and its launch journal keep historical evidence after capacity
 release. The trusted execution boundary recovers only checked joined results.
-The local store supplies the first NAR observation here, potentially later
-than execution. Loss or replacement before that observation is outside the
-guarantee. The operator preserves the ledger, execution boundary, store and
-registry together and reserves this key namespace for this adapter.
+With protected Nix execution, the operator supplies the original boundary
+directory and protection setting. The local Nix store protects the selected
+path from ordinary GC starting at provisional registration. The first NAR
+observation here cannot detect earlier replacement of bytes. Unprotected
+outputs can also be collected before this call. The operator preserves the
+ledger, execution boundary, store and one fixed registry together and
+reserves this key namespace for this adapter.
 -/
 
 namespace Hydra.Controller.NamedRetention
@@ -23,7 +27,8 @@ open Hydra.Store Hydra.Agent.ExecutionAuthority
 
 private def joined {id : Identity} (ledger : Ledger id)
     (boundary : ManagedExecution UInt64 UInt64 String Realization.Bundle)
-    (call : Hydra.GrantProposal.Call UInt64 UInt64 String) : IO Realization.Bundle := do
+    (call : Hydra.GrantProposal.Call UInt64 UInt64 String) :
+    IO (Recovery.ExecutionIdentity × Realization.Bundle) := do
   ledger.verify
   let store := ledger.store.authority
   let .terminal assignment .succeeded ← store.authority call.key
@@ -46,21 +51,25 @@ private def joined {id : Identity} (ledger : Ledger id)
   boundary.pinLedger store.lineage
   let some bundle ← recover claim.identity handle
     | throw (IO.userError "missing checked joined output")
-  return bundle
+  return (claim.identity, bundle)
 
 /-- Verify the live selected closure and register a recoverable indirect root.
 Retry the exact call after an uncertain reply. Supply the original reference
 when known to require that same binding, including across process restarts.
-The returned observation is separate from the historical completion. This
-operation neither authorizes release nor changes execution or grant state. -/
+For a boundary configured to require protected transcripts, supply its
+directory to hand over the provisional build root. Once absent, only an
+already active exact retention can satisfy that retry. The returned
+observation is separate from the historical completion. This
+operation neither releases registry roots nor changes execution or grant state. -/
 public def retain {id : Identity} (ledger : Ledger id)
     (boundary : ManagedExecution UInt64 UInt64 String Realization.Bundle)
     (registry : Retention.Registry) (call : Hydra.GrantProposal.Call UInt64 UInt64 String)
-    (reference : Option ByteArray := none) : IO Retention.Retained := do
+    (reference : Option ByteArray := none) (handover : Option System.FilePath := none) :
+    IO Retention.Retained := do
   unless id.domain == "hydra_resource_reserved" && id.history.length == 64 do
     throw (IO.userError "expected a named SQLite reservation history")
   let (_, work) ← IO.ofExcept (LaunchDescriptor.NamedCapacity.interpret call.request.descriptor)
-  let bundle ← joined ledger boundary call
+  let (identity, bundle) ← joined ledger boundary call
   let some output := NativeResult.evidenceOf bundle
     | throw (IO.userError "expected a single selected output")
   unless work.derivationPath == output.derivationPath && work.outputName == output.outputName &&
@@ -75,6 +84,19 @@ public def retain {id : Identity} (ledger : Ledger id)
   let (root, evidence) ← PublicationEvidence.captureAt registry.nix registry.client
     ⟨registry.destination, tag, registry.storeDir⟩ output.outputPath
   ledger.verify
+  if let some directory := handover then
+    unless ← NixExecutionBoundary.OutputRoot.present directory identity output.outputName
+        output.outputPath registry.client do
+      -- Another handoff may have finished before our check. A manifest
+      -- alone cannot explain the loss of the provisional root.
+      let some bytes ← registry.lookupReference key
+        | throw (IO.userError "missing provisional root before retention")
+      unless reference.all (· == bytes) && (← registry.matchesReference key bytes #[root]) do
+        throw (IO.userError "retention reference does not match the named result")
+      let .retained current ← registry.observeReference bytes tag
+        | throw (IO.userError "missing active retention after provisional root removal")
+      ledger.verify
+      return current
   let retained ← match reference with
     | none => registry.ensure key evidence
     | some bytes => do
@@ -83,6 +105,11 @@ public def retain {id : Identity} (ledger : Ledger id)
       let .retained live ← registry.resumeReference bytes tag (some #[root])
         | throw (IO.userError "named retention binding is missing or released")
       pure live
+  if let some directory := handover then
+    registry.withRetained key retained do
+      ledger.verify
+      NixExecutionBoundary.OutputRoot.release directory identity output.outputName
+        output.outputPath registry.client
   ledger.verify
   return retained
 
