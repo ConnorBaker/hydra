@@ -11,6 +11,7 @@ import Hydra.Agent.RecoveryPostgres.RouteConfig
 import Hydra.Completion.ReservedPostgres
 import Hydra.Completion.ReservedSQLite
 import Hydra.Store.DerivationReplica
+import Hydra.Store.NamedReceipt
 import Grpc.Health
 import Std.Data.HashMap
 
@@ -91,7 +92,9 @@ private structure Config where
 
 private def usage := "usage: hydra-worker CONFIG [HOST:PORT] (default 127.0.0.1:50070)\n" ++
   "       hydra-worker --init-managed-nix DIRECTORY\n" ++
-  "       hydra-worker --retain-named CONFIG REGISTRY REQUEST.json [REFERENCE]"
+  "       hydra-worker --retain-named CONFIG REGISTRY REQUEST.json [REFERENCE]\n" ++
+  "       hydra-worker --receive-named DIRECTORY CACHE RECEIPT.json SOURCE_REFERENCE\n" ++
+  "       hydra-worker --observe-received DIRECTORY RECEIPT.json SOURCE_REFERENCE DEST_REFERENCE"
 
 private def absoluteTool (configured : Option String) (environment : String) : IO System.FilePath := do
   let some path ← (match configured with | some path => pure (some path) | none => IO.getEnv environment)
@@ -236,6 +239,14 @@ private structure ProvisionedScope where
   launch : Agent.LaunchScope.Scope
   cache : Option Store.Nix.Client
 
+private def binaryCache (nixStore : System.FilePath) (field selector : String) :
+    IO Store.Nix.Client := do
+  unless ["https://", "http://", "file://"].any (fun scheme =>
+      selector.startsWith scheme && selector.length > scheme.length) &&
+      !selector.contains '?' && !selector.contains '#' do
+    throw (IO.userError s!"expected a binary cache URL without store options in {field}")
+  return ⟨nixStore, selector⟩
+
 private def launchScopes (configured : Array ScopeConfig) (nixStore : System.FilePath)
     (profiles : Std.HashMap String NixSelection) : IO (Std.HashMap String ProvisionedScope) := do
   let mut scopes : Std.HashMap String ProvisionedScope := {}
@@ -247,12 +258,7 @@ private def launchScopes (configured : Array ScopeConfig) (nixStore : System.Fil
     unless supportedStore policy.originStore && supportedStore policy.targetStore && directory.isAbsolute &&
         !policy.systems.isEmpty && policy.systems.all (fun system => !system.trimAscii.isEmpty) do
       throw (IO.userError s!"invalid route or eligible systems for worker launch scope {repr policy.key}")
-    let cache ← policy.derivationCache.mapM fun selector => do
-      unless ["https://", "http://", "file://"].any (fun scheme =>
-          selector.startsWith scheme && selector.length > scheme.length) &&
-          !selector.contains '?' && !selector.contains '#' do
-        throw (IO.userError "expected a binary cache URL without store options in derivationCache")
-      pure ({ executable := nixStore, store := selector } : Store.Nix.Client)
+    let cache ← policy.derivationCache.mapM (binaryCache nixStore "derivationCache")
     scopes := scopes.insert policy.key ⟨⟨policy.key, ⟨nixStore, policy.originStore⟩,
       ⟨nixStore, policy.targetStore⟩, directory, policy.systems⟩, cache⟩
   return scopes
@@ -383,14 +389,26 @@ private def retainNamed (config : Config) (nix nixStore : System.FilePath)
   let handover := if managed.retentionDirectory.isSome then some managed.directory else none
   let retained ← Controller.NamedRetention.retain authority boundary registry grant.call
     (reference.map String.toUTF8) handover
-  let some token := String.fromUTF8? retained.handle.reference
-    | throw (IO.userError "invalid retention reference encoding")
-  let observed := retained.observation
-  let roots := observed.roots.map fun root => Json.mkObj [
-    ("path", toJson root.path), ("narHash", toJson root.narHash), ("narSize", toJson root.narSize)]
-  let closure := Json.mkObj (observed.table.toList.map fun (path, metadata) => (path, toJson metadata))
-  IO.println (Json.mkObj [("reference", toJson token), ("tag", toJson observed.scope.observation),
-    ("roots", toJson roots), ("closure", closure)]).compress
+  IO.println (← IO.ofExcept (Store.NamedReceipt.encode retained)).compress
+
+private inductive DestinationAction where
+  | receive (selector : String)
+  | observe (reference : String)
+
+private def destination (directory file : System.FilePath) (source : String)
+    (action : DestinationAction) : IO UInt32 := do
+  let json ← IO.ofExcept (Json.parse (← IO.FS.readFile file))
+  let claim ← IO.ofExcept (Store.NamedReceipt.decode json source)
+  let nix ← absoluteTool none "HYDRA_WORKER_LOCAL_NIX"
+  let nixStore ← absoluteTool none "HYDRA_WORKER_LOCAL_NIX_STORE"
+  let (registry, _) ← Store.Retention.openLocal nix ⟨nixStore, "local"⟩ directory
+    claim.destination "/nix/store"
+  let result ← match action with
+    | .receive selector =>
+      Store.NamedReceipt.receive claim registry (← binaryCache nixStore "CACHE" selector)
+    | .observe reference => Store.NamedReceipt.observe claim registry reference
+  IO.println (← IO.ofExcept (Store.NamedReceipt.encode result.retained)).compress
+  return 0
 
 private inductive Action where
   | serve (bind : String)
@@ -495,6 +513,11 @@ def main : List String → IO UInt32
     runWorker file (.retain directory request rest.head?)
     return 0
   | "--retain-named" :: _ => throw (IO.userError usage)
+  | ["--receive-named", directory, cache, receipt, source] =>
+    destination directory receipt source (.receive cache)
+  | ["--observe-received", directory, receipt, source, reference] =>
+    destination directory receipt source (.observe reference)
+  | "--receive-named" :: _ | "--observe-received" :: _ => throw (IO.userError usage)
   | [file] => runWorker file (.serve "127.0.0.1:50070") *> pure 0
   | [file, bind] => runWorker file (.serve bind) *> pure 0
   | _ => throw (IO.userError usage)
