@@ -1,8 +1,7 @@
 import Hydra.Protocol.PlacementUpload
 import Hydra.Scheduler.Grpc
 import Hydra.Scheduler.Grpc.UploadGenerated
-import Hydra.Scheduler.Grpc.Upload.Read
-import Hydra.Scheduler.Grpc.Upload.Lifetime
+import Hydra.Scheduler.Grpc.Upload.Delivery
 import Hydra.Completion.Sql
 import Std.Sync.Mutex
 
@@ -123,8 +122,7 @@ private def solve (state : State) (header : Header) (pages : Array Page) :
     let status ← result.mapError fun cause => .internal cause.toString
     let plan ← status
     (Snapshot.validate snapshot plan).mapError fun cause => .internal cause
-    let rows := plan.selected.map fun selection =>
-      Proto.Wire.encodeBytes ByteArray.empty 1 (Grpc.encodeSelection selection)
+    let rows := Delivery.encodeRows plan
     if rows.foldl (fun size row => size + row.size) 0 > state.policy.retainedBytes then
       throw (.resourceExhausted "placement upload result retention limit")
     return rows
@@ -152,11 +150,7 @@ private def read (state : State) (limits : Limits) (wire : UploadPosition) : Tra
     return ((upload.header, rows, offset), entries.insert wire.upload_id { upload with touched := now })
   let range := (ack wire.upload_id header offset rows.size).encode
   let overhead := (UploadOutputPage.encode ⟨range, ByteArray.empty⟩).size
-  let mut selected := ByteArray.empty
-  for index in [offset:rows.size] do
-    let row := rows[index]!
-    if overhead + Grpc.fieldBytes 2 (selected.size + row.size) > limits.replyBytes then break
-    selected := selected ++ row
+  let selected := Delivery.pack rows offset overhead limits.replyBytes
   if offset < rows.size && selected.isEmpty then
     throw (.resourceExhausted "one placement selection exceeds the reply envelope")
   return ⟨range, selected⟩
