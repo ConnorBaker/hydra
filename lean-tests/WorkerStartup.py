@@ -88,3 +88,26 @@ if before != (dump(active), dump(inactive)):
 start(active, True)
 start(inactive, False)
 print("Worker startup checked launch mode, journal activation and scope on the opened SQLite ledger.")
+
+# Reject conflicting modes and malformed routes before contacting the authority.
+pins = {"history": "a" * 64, "scope": "b" * 64}
+remote = dict(pins, claimant="19", host="127.0.0.1", port=50075)
+direct = {"nix": sqlite, "nixStore": sqlite, "namedAuthority": remote}
+
+
+def reject(settings, message, *options):
+    config.write_text(json.dumps(settings))
+    process = subprocess.run([worker, *options, config, "127.0.0.1:50070"],
+                             capture_output=True, text=True, timeout=10)
+    if process.returncode == 0 or message not in process.stderr:
+        raise AssertionError(f"expected {message}, got {process.stderr}")
+
+
+reject(dict(direct, ledger={}), "unexpected field ledger")
+reject(dict(direct, managedNix={"directory": str(root)}), "unexpected field managedNix")
+reject(dict(direct, namedAuthority=dict(remote, scope="")), "64 lowercase hexadecimal")
+reject(dict(direct, namedAuthority=dict(remote, port=65536)), "port in 1 through 65535")
+reject(dict(direct, namedAuthority=dict(remote, trustDirectSucess=True)), "unexpected field")
+reject(dict(pins, ledger={"trustDirectSuccess": True}), "unexpected field trustDirectSuccess",
+       "--serve-named-authority")
+print("Named worker startup rejected mixed modes, invalid routes and misplaced trust settings.")

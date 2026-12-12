@@ -1,6 +1,7 @@
 module
 
 public import Hydra.Agent.Recovery.Core
+import all Hydra.Agent.Recovery.Core
 import Hydra.Completion.ResourceReservedSQLite
 import Hydra.Completion.SQLiteHistory
 import Hydra.Completion.Sql
@@ -16,10 +17,11 @@ open SQLiteHistory
 private structure Tables where
   pool : String
   worker : String
+  directScope : Option ByteArray
 
-private def statusTables : Tables := ⟨"hydra_reserved", "hydra_worker"⟩
-private def evidenceTables : Tables := ⟨"hydra_reserved_evidenced", "hydra_evidenced_worker"⟩
-private def namedTables : Tables := ⟨"hydra_resource_reserved", "hydra_resource_worker"⟩
+private def statusTables : Tables := ⟨"hydra_reserved", "hydra_worker", none⟩
+private def evidenceTables : Tables := ⟨"hydra_reserved_evidenced", "hydra_evidenced_worker", none⟩
+private def namedTables : Tables := ⟨"hydra_resource_reserved", "hydra_resource_worker", none⟩
 
 private def schema (tables : Tables) : String := s!"
   BEGIN IMMEDIATE;
@@ -53,11 +55,21 @@ private def schema (tables : Tables) : String := s!"
   SELECT COALESCE((SELECT 'ready' FROM {tables.worker}_launch_authority), 'pool-busy');
   COMMIT;"
 
-private def exactGrant (key : Key) (dispatch : Dispatch UInt64 UInt64 String)
+private def exactGrant (tables : Tables) (key : Key) (dispatch : Dispatch UInt64 UInt64 String)
     (descriptor : String) : String :=
-  s!"{keyCondition key "g."} AND g.assignment = '{dispatch.assignment}'
+  let exact := s!"{keyCondition key "g."} AND g.assignment = '{dispatch.assignment}'
      AND g.operation = '{dispatch.operation}'
      AND g.claimant = '{dispatch.claimant}' AND g.descriptor = X'{descriptor}'"
+
+  -- Check the mode under the same lock as claim or retirement. A
+  -- managed claim and its occurrence are inserted in one transaction.
+  match tables.directScope with
+  | none => exact
+  | some scope => s!"{exact}
+    AND EXISTS (SELECT 1 FROM {tables.worker}_scope
+      WHERE singleton = 1 AND identity = X'{Sql.encodeBlob scope}')
+    AND NOT EXISTS (SELECT 1 FROM {tables.worker}_executions AS e
+      WHERE (e.request_id, e.generation, e.assignment) = (g.request_id, g.generation, g.assignment))"
 
 private def permission (tables : Tables) (exact : String) : String :=
   s!"SELECT COALESCE((
@@ -68,7 +80,7 @@ private def permission (tables : Tables) (exact : String) : String :=
 
 private def readSQLite (tables : Tables) (lineage : LedgerLineage) (executable database : System.FilePath) (key : Key)
     (dispatch : Dispatch UInt64 UInt64 String) : IO Permission := do
-  let exact := exactGrant key dispatch (← Sql.encodeDispatchDescriptor dispatch.descriptor)
+  let exact := exactGrant tables key dispatch (← Sql.encodeDispatchDescriptor dispatch.descriptor)
   match ← queryPinned lineage executable database (permission tables exact ++ ";") with
   | "unknown" => return .unknown
   | "unrecorded" => return .unrecorded
@@ -93,7 +105,7 @@ private def executionCondition (identity : ExecutionIdentity) : IO String := do
 
 private def readManagedSQLite (tables : Tables) (lineage : LedgerLineage) (executable database : System.FilePath) (key : Key)
     (dispatch : Dispatch UInt64 UInt64 String) : IO (Option ManagedPermission) := do
-  let exact := exactGrant key dispatch (← Sql.encodeDispatchDescriptor dispatch.descriptor)
+  let exact := exactGrant tables key dispatch (← Sql.encodeDispatchDescriptor dispatch.descriptor)
   let answer ← queryPinned lineage executable database s!"
     SELECT lower(hex(e.boundary)) || ':' || lower(hex(e.occurrence)) || ':' ||
       COALESCE(lower(hex(e.quiet_evidence)), '')
@@ -121,7 +133,7 @@ public def readManagedSQLiteAt (domain identity : String) (executable database :
 
 private def claimSQLite (tables : Tables) (lineage : LedgerLineage) (executable database : System.FilePath) (key : Key)
     (dispatch : Dispatch UInt64 UInt64 String) (identity : Option ExecutionIdentity := none) : IO Claim := do
-  let exact := exactGrant key dispatch (← Sql.encodeDispatchDescriptor dispatch.descriptor)
+  let exact := exactGrant tables key dispatch (← Sql.encodeDispatchDescriptor dispatch.descriptor)
   let charged := if tables.pool == namedTables.pool then
     ResourceReservedSQLite.exactCharges dispatch.descriptor else "1"
   let bindExecution ← match identity with
@@ -152,7 +164,7 @@ private def claimSQLite (tables : Tables) (lineage : LedgerLineage) (executable 
 
 private def retireSQLite (tables : Tables) (lineage : LedgerLineage) (executable database : System.FilePath)
     (retirementScope : Option String) (key : Key) (dispatch : Dispatch UInt64 UInt64 String) : IO Retirement := do
-  let exact := exactGrant key dispatch (← Sql.encodeDispatchDescriptor dispatch.descriptor)
+  let exact := exactGrant tables key dispatch (← Sql.encodeDispatchDescriptor dispatch.descriptor)
   -- The named controller can retire an unused permission locally. Keep the
   -- scope check in that transaction, under the same lock as the lineage.
   let guard ← match retirementScope with
@@ -182,7 +194,7 @@ private def retireSQLite (tables : Tables) (lineage : LedgerLineage) (executable
 
 private def recordQuietSQLite (tables : Tables) (lineage : LedgerLineage) (executable database : System.FilePath) (key : Key)
     (dispatch : Dispatch UInt64 UInt64 String) (receipt : Quiescence) : IO Bool := do
-  let exact := exactGrant key dispatch (← Sql.encodeDispatchDescriptor dispatch.descriptor)
+  let exact := exactGrant tables key dispatch (← Sql.encodeDispatchDescriptor dispatch.descriptor)
   let evidence ← encodeIdentityPart receipt.evidence
   let matchExecution ← executionCondition receipt.identity
   let result ← queryPinned lineage executable database s!"
@@ -234,7 +246,7 @@ private def unsettledSQLite (tables : Tables) (lineage : LedgerLineage) (executa
 
 private def retireUnsettledSQLite (tables : Tables) (lineage : LedgerLineage) (executable database : System.FilePath) (key : Key)
     (dispatch : Dispatch UInt64 UInt64 String) (identity : ExecutionIdentity) : IO Bool := do
-  let exact := exactGrant key dispatch (← Sql.encodeDispatchDescriptor dispatch.descriptor)
+  let exact := exactGrant tables key dispatch (← Sql.encodeDispatchDescriptor dispatch.descriptor)
   let execution ← executionCondition identity
   let result ← queryPinned lineage executable database s!"
     BEGIN IMMEDIATE;
@@ -349,5 +361,15 @@ public def openNamedSQLite (executable database : System.FilePath)
     (expected : Option LedgerLineage := none) (retirementScope : Option String := none) :
     IO (Journal UInt64 UInt64 String) :=
   openAt namedTables executable database expected retirementScope
+
+/-- Expose only direct permissions on the retained route. A managed
+occurrence removes its assignment from the direct journal's view. -/
+public def openDirectNamedSQLite (executable database : System.FilePath)
+    (expected : LedgerLineage) (scope : String) : IO DirectJournal := do
+  let some bytes := Sql.decodeBlob scope | throw (IO.userError "invalid named worker scope")
+  unless bytes.size == 32 do throw (IO.userError "invalid named worker scope")
+  let journal ← openAt { namedTables with directScope := some bytes } executable database
+    (some expected) (some scope)
+  return directRepresentation.2 (scope, { journal with managed := none })
 
 end Hydra.Agent.Recovery

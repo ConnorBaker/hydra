@@ -134,4 +134,22 @@ public structure Journal (OperationId Claimant Descriptor : Type) where
   when the backend provides a stable local identity. -/
   lineage : Option LedgerLineage := none
 
+-- A private structure constructor alone allows the constructor tactic
+-- to supply an arbitrary journal, including a managed retirement method.
+private opaque directRepresentation :
+    Σ carrier : Type, (String × Journal UInt64 UInt64 String) ≃ carrier :=
+  ⟨_, Equiv.refl _⟩
+
+/-- Direct worker operations that exclude managed claims inside the
+authority's launch and retirement transactions. -/
+public def DirectJournal := directRepresentation.1
+
+/-- Retained reservation scope checked by the direct journal. -/
+public def DirectJournal.scope (direct : DirectJournal) : String :=
+  (directRepresentation.2.symm direct).1
+
+/-- Project the ordinary launch methods without managed execution rights. -/
+public def DirectJournal.journal (direct : DirectJournal) : Journal UInt64 UInt64 String :=
+  (directRepresentation.2.symm direct).2
+
 end Hydra.Agent.Recovery

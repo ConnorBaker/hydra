@@ -1,4 +1,7 @@
 import Hydra.Agent.Recovery
+import Hydra.Transport.Grpc
+import Hydra.Agent.NamedAuthority.Nix
+import Hydra.Agent.NamedAuthority.Grpc
 import Hydra.Agent.Grpc
 import Hydra.Agent.LaunchDescriptor.NamedCapacity
 import Hydra.Completion.ResourceReservedSQLite
@@ -84,13 +87,13 @@ private instance : FromJson ManagedNixConfig where
 private structure Config where
   nix : Option String := none
   nixStore : Option String := none
-  ledger : LedgerConfig
   profiles : Option (Array Profile) := none
   launchScopes : Option (Array ScopeConfig) := none
   managedNix : Option ManagedNixConfig := none
   deriving FromJson
 
 private def usage := "usage: hydra-worker CONFIG [HOST:PORT] (default 127.0.0.1:50070)\n" ++
+  "       hydra-worker --serve-named-authority CONFIG HOST:PORT\n" ++
   "       hydra-worker --init-managed-nix DIRECTORY\n" ++
   "       hydra-worker --retain-named CONFIG REGISTRY REQUEST.json [REFERENCE]\n" ++
   "       hydra-worker --receive-named DIRECTORY CACHE RECEIPT.json SOURCE_REFERENCE\n" ++
@@ -111,6 +114,65 @@ private def listenAddress (bind : String) : IO (String × UInt16) := do
   unless 0 < port && port < UInt16.size do
     throw (IO.userError "expected a port in 1 through 65535")
   return (host, port.toUInt16)
+
+private def onlyFields (json : Json) (allowed : List String) : Except String Unit := do
+  for (key, _) in ← json.getObj? do
+    unless allowed.contains key do throw s!"unexpected field {key}"
+
+private def namedRoute (json : Json) (claimant : UInt64) : Except String Agent.NamedAuthority.Route := do
+  let history ← json.getObjValAs? String "history"
+  let scope ← json.getObjValAs? String "scope"
+  unless Agent.ReservationScope.valid history && Agent.ReservationScope.valid scope do
+    throw "expected 64 lowercase hexadecimal digits each for history and scope"
+  return ⟨history, scope, claimant⟩
+
+private structure RemoteConfig where
+  route : Agent.NamedAuthority.Route
+  endpoint : Transport.Grpc.Endpoint
+  trustDirectSuccess : Bool
+
+private def remoteConfig (json : Json) : Except String RemoteConfig := do
+  onlyFields json ["namedAuthority", "nix", "nixStore", "profiles", "launchScopes"]
+  let raw ← json.getObjVal? "namedAuthority"
+  onlyFields raw ["host", "port", "timeoutMs", "history", "scope", "claimant", "trustDirectSuccess"]
+  let fields ← raw.getObj?
+  let route ← namedRoute raw (← raw.getObjValAs? UInt64 "claimant")
+  let host ← raw.getObjValAs? String "host"
+  let port ← raw.getObjValAs? Nat "port"
+  let timeoutMs ← fromJson? (α := Nat) (fields.getD "timeoutMs" (toJson (10000 : Nat)))
+  unless !host.isEmpty && !host.toList.any (fun c => c.toNat ≤ 32 || c.toNat == 127) &&
+      0 < port && port < UInt16.size && 0 < timeoutMs do
+    throw "expected a named authority host, port in 1 through 65535 and positive timeoutMs"
+  let trust ← fromJson? (α := Bool) (fields.getD "trustDirectSuccess" (toJson false))
+  return ⟨route, ⟨host, port.toUInt16, timeoutMs⟩, trust⟩
+
+-- Only this process opens the queue's existing ledger. Never provision a
+-- fresh route or follow a replaced database on behalf of a remote worker.
+private def serveNamedAuthority (file bind : String) : IO Unit := do
+  let (host, port) ← listenAddress bind
+  let json ← IO.ofExcept (Json.parse (← IO.FS.readFile file))
+  IO.ofExcept (onlyFields json ["ledger", "history", "scope"])
+  let raw ← IO.ofExcept (json.getObjVal? "ledger")
+  IO.ofExcept (onlyFields raw ["backend", "executable", "database", "pool", "resourceLimits",
+    "claimant", "durableLaunches"])
+  let ledger : LedgerConfig ← IO.ofExcept (fromJson? raw)
+  unless ledger.backend == some "named-sqlite" && ledger.durableLaunches == some true do
+    throw (IO.userError "authority requires named-sqlite with durableLaunches")
+  let some claimant := ledger.claimant | throw (IO.userError "configure the named worker claimant")
+  let some limits := ledger.resourceLimits | throw (IO.userError "configure named resourceLimits")
+  let route ← IO.ofExcept (namedRoute json claimant)
+  let sqlite ← absoluteTool ledger.executable "HYDRA_WORKER_SQLITE"
+  let some path := ledger.database | throw (IO.userError "configure a named worker database")
+  let database := System.FilePath.mk path
+  unless database.isAbsolute do throw (IO.userError "expected an absolute ledger database path")
+  let lineage := SQLiteHistory.atIdentity "hydra_resource_reserved" route.history sqlite database
+  let inspect := Agent.ReservationScope.observePinnedSQLite sqlite database .named lineage
+  unless (← inspect) == (route.history, some route.scope) do
+    throw (IO.userError "named authority history or scope mismatch")
+  let store ← ResourceReservedSQLite.openPinnedStore sqlite database ledger.pool limits lineage
+  let journal ← Agent.Recovery.openDirectNamedSQLite sqlite database lineage route.scope
+  Agent.NamedAuthority.Grpc.serve host port
+    (Agent.NamedAuthority.serve route inspect store.authority journal)
 
 private abbrev Launches :=
   Agent.Recovery.Journal UInt64 UInt64 String × Agent.NixExecutionBoundary.LaunchLedger
@@ -304,6 +366,17 @@ private def prepareLaunch (scope : ProvisionedScope) (descriptor : String)
       throw (IO.userError s!"failed to stage the reported derivation: {reason.getD "cache unavailable"}")
   discard <| launch.prepare nix
 
+private def checkLaunches
+    (worker : Worker UInt64 UInt64 String Store.Realization.Bundle Decision) (nix : System.FilePath)
+    (scopes : Std.HashMap String ProvisionedScope) (work : String → Except String String) :
+    IO (Worker UInt64 UInt64 String Store.Realization.Bundle Decision) := do
+  if scopes.isEmpty then return worker
+  return worker.withLaunchCheck fun handle => do
+    let descriptor ← IO.ofExcept (work handle.dispatch.descriptor)
+    let some scope := scopeFor scopes descriptor | return true
+    prepareLaunch scope descriptor nix handle
+    return true
+
 private def configuredWorker
     (ledger : ReservedStore UInt64 UInt64 String Decision Read) (launches : Option Launches)
     (managedNix : Option ManagedNixConfig) (nix : System.FilePath) (resolve : String → IO NixSelection)
@@ -319,12 +392,7 @@ private def configuredWorker
         ⟨managed.directory, nix, ← absoluteTool managed.systemdRun "HYDRA_WORKER_SYSTEMD_RUN",
           ← IO.appPath, claimReader⟩ resolve managed.retentionDirectory.isSome
       openManagedWorker ledger journal authority
-  if scopes.isEmpty then return worker
-  return worker.withLaunchCheck fun handle => do
-    let descriptor ← IO.ofExcept (work handle.dispatch.descriptor)
-    let some scope := scopeFor scopes descriptor | return true
-    prepareLaunch scope descriptor nix handle
-    return true
+  checkLaunches worker nix scopes work
 
 private def serveWorker (host : String) (port : UInt16) (managed : Bool)
     (worker : Worker UInt64 UInt64 String Store.Realization.Bundle Decision)
@@ -349,10 +417,9 @@ private structure RetentionRequest where
   assignment : String
   deriving FromJson, ToJson
 
-private def retainNamed (config : Config) (nix nixStore : System.FilePath)
+private def retainNamed (config : Config) (ledger : LedgerConfig) (nix nixStore : System.FilePath)
     (resolve : String → IO NixSelection) (directory file : System.FilePath)
     (reference : Option String) : IO Unit := do
-  let ledger := config.ledger
   unless ledger.backend == some "named-sqlite" && ledger.durableLaunches == some true &&
       ledger.slots.isNone && ledger.postgres.isNone && ledger.postgresRoute.isNone &&
       ledger.evidencedResults != some true && directory.isAbsolute do
@@ -415,22 +482,34 @@ private def destination (directory file : System.FilePath) (source : String)
   IO.println (← IO.ofExcept (Store.NamedReceipt.encode result.retained)).compress
   return 0
 
+private inductive WorkerSource where
+  | ledger (config : LedgerConfig)
+  | remote (config : RemoteConfig)
+
 private inductive Action where
   | serve (bind : String)
   | retain (directory file : System.FilePath) (reference : Option String)
 
 private def runWorker (file : String) (action : Action) : IO Unit := do
-  let config : Config ← IO.ofExcept ((Json.parse (← IO.FS.readFile file)).bind fromJson?)
+  let json ← IO.ofExcept (Json.parse (← IO.FS.readFile file))
+  let config : Config ← IO.ofExcept (fromJson? json)
+  let source : WorkerSource ← if (← IO.ofExcept json.getObj?).contains "namedAuthority" then
+    WorkerSource.remote <$> IO.ofExcept (remoteConfig json)
+  else
+    WorkerSource.ledger <$> IO.ofExcept (json.getObjValAs? LedgerConfig "ledger")
+  let (named, durable) := match source with
+    | .ledger ledger => (ledger.backend == some "named-sqlite", ledger.durableLaunches == some true)
+    | .remote _ => (true, true)
   let nix ← absoluteTool config.nix
     (if config.managedNix.isSome then "HYDRA_WORKER_LOCAL_NIX" else "HYDRA_WORKER_NIX")
   let nixStore ← absoluteTool config.nixStore
     (if config.managedNix.isSome then "HYDRA_WORKER_LOCAL_NIX_STORE" else "HYDRA_WORKER_NIX_STORE")
   let profiles ← selections (config.profiles.getD #[]) nixStore
   let scopes ← launchScopes (config.launchScopes.getD #[]) nixStore profiles
-  unless scopes.isEmpty || config.ledger.durableLaunches == some true do
+  unless scopes.isEmpty || durable do
     throw (IO.userError "dynamic Nix launch scopes require a durable worker ledger")
   if config.managedNix.isSome then
-    unless config.ledger.durableLaunches == some true do
+    unless durable do
       throw (IO.userError "managed Nix execution requires a durable worker ledger")
     for (_, selection) in profiles do
       unless Agent.NixExecutionBoundary.supports selection do
@@ -443,17 +522,6 @@ private def runWorker (file : String) (action : Action) : IO Unit := do
   else
     for (_, scope) in scopes do
       if scope.cache.isSome then throw (IO.userError "derivationCache requires managed Nix execution")
-  let named := config.ledger.backend == some "named-sqlite"
-  if config.managedNix.any (·.retentionDirectory.isSome) && !named then
-    throw (IO.userError "managedNix.retentionDirectory requires a named-sqlite worker")
-  let trust := config.ledger.trustDirectSuccess.getD false
-  let terminal := config.ledger.terminalJoinedFailure.getD false
-  if terminal && !(named && config.managedNix.isSome) then
-    throw (IO.userError "terminalJoinedFailure requires a named-sqlite worker with managedNix")
-  unless named || (config.ledger.resourceLimits.isNone && config.ledger.claimant.isNone && !trust) do
-    throw (IO.userError "named worker options require ledger.backend named-sqlite")
-  if trust && config.managedNix.isSome then
-    throw (IO.userError "managed Nix requires independent quiescence evidence")
   let work : String → Except String String := fun descriptor =>
     if named then (·.1) <$> Agent.LaunchDescriptor.NamedCapacity.interpret descriptor else pure descriptor
   let selection := fun encoded => do
@@ -466,24 +534,46 @@ private def runWorker (file : String) (action : Action) : IO Unit := do
     let some selected := selection descriptor
       | throw (IO.userError "worker profile or expected selection did not match")
     return selected
+  let base := _root_.Grpc.Health.register _root_.Grpc.Server.empty
+  let accepts := fun descriptor => (selection descriptor).isSome
+  let ledgerConfig ← match source with
+    | .ledger ledger => pure ledger
+    | .remote remote =>
+      let .serve bind := action | throw (IO.userError "retention requires a managed named-sqlite worker")
+      let (host, port) ← listenAddress bind
+      let call := Agent.NamedAuthority.Grpc.client remote.endpoint
+      let worker ← Agent.NamedAuthority.openNix remote.route call nix resolve remote.trustDirectSuccess
+      let worker ← checkLaunches worker nix scopes work
+      let authority : Agent.Grpc.RouteAuthority :=
+        ⟨remote.route.observe call, remote.route.claimant⟩
+      let server := Agent.Grpc.register base worker accepts (some authority)
+      return ← serveWorker host port false worker server
+  if config.managedNix.any (·.retentionDirectory.isSome) && !named then
+    throw (IO.userError "managedNix.retentionDirectory requires a named-sqlite worker")
+  let trust := ledgerConfig.trustDirectSuccess.getD false
+  let terminal := ledgerConfig.terminalJoinedFailure.getD false
+  if terminal && !(named && config.managedNix.isSome) then
+    throw (IO.userError "terminalJoinedFailure requires a named-sqlite worker with managedNix")
+  unless named || (ledgerConfig.resourceLimits.isNone && ledgerConfig.claimant.isNone && !trust) do
+    throw (IO.userError "named worker options require ledger.backend named-sqlite")
+  if trust && config.managedNix.isSome then
+    throw (IO.userError "managed Nix requires independent quiescence evidence")
   let (host, port) ← match action with
     | .serve bind => listenAddress bind
     | .retain directory request reference =>
-      return ← retainNamed config nix nixStore resolve directory request reference
-  let base := _root_.Grpc.Health.register _root_.Grpc.Server.empty
-  let accepts := fun descriptor => (selection descriptor).isSome
-  if config.ledger.evidencedResults == some true then
+      return ← retainNamed config ledgerConfig nix nixStore resolve directory request reference
+  if ledgerConfig.evidencedResults == some true then
     unless profiles.isEmpty && !scopes.isEmpty do
       throw (IO.userError "evidenced native results require launch scopes without fixed profiles")
-    let (ledger, launches, authority) ← openEvidenceLedger config.ledger
+    let (ledger, launches, authority) ← openEvidenceLedger ledgerConfig
     let worker ← configuredWorker ledger (some launches) config.managedNix nix resolve scopes work trust
     let server := Agent.Grpc.registerEvidenced base worker ledger.read nix accepts (some authority)
     serveWorker host port config.managedNix.isSome worker server
   else
-    let (ledger, launches, authority) ← openLedger config.ledger config.managedNix.isSome
+    let (ledger, launches, authority) ← openLedger ledgerConfig config.managedNix.isSome
     let worker ← configuredWorker ledger launches config.managedNix nix resolve scopes work trust
     let worker ← if terminal then do
-      let some claimant := config.ledger.claimant
+      let some claimant := ledgerConfig.claimant
         | throw (IO.userError "terminalJoinedFailure requires an exact named claimant")
       pure (worker.withTerminalJoinedFailure claimant)
     else pure worker
@@ -492,6 +582,8 @@ private def runWorker (file : String) (action : Action) : IO Unit := do
 
 def main : List String → IO UInt32
   | ["--help"] | ["-h"] => IO.println usage *> pure 0
+  | ["--serve-named-authority", file, bind] => serveNamedAuthority file bind *> pure 0
+  | "--serve-named-authority" :: _ => throw (IO.userError usage)
   | ["--init-managed-nix", directory] => do
     discard <| Agent.ExecutionBoundary.Boundary.openNew directory
     return 0

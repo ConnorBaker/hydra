@@ -5,6 +5,7 @@ import Hydra.Agent.ExecutionAuthority.Completion
 import Hydra.Agent.ExecutionAuthority.Origin
 import Hydra.Agent.ExecutionAuthority.Retirement
 import Hydra.Agent.ExecutionBoundary
+import Hydra.Agent.NamedAuthority.Completion
 import Hydra.Agent.SupervisedExecution
 import Hydra.Controller.NamedRealizationConsumer
 import Hydra.Controller.WorkerDispatch.Projected

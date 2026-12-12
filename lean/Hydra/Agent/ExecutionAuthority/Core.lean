@@ -81,8 +81,8 @@ public structure ManagedExecution (OperationId Claimant Descriptor Output : Type
 public structure Worker (OperationId Claimant Descriptor Output : Type) (Decision : Type := Outcome) where
   private mk ::
   private lineage : Option LedgerLineage
-  private execution : Execution OperationId Claimant Descriptor Decision
-  private release : Key → Authorized.Assignment → IO Bool
+  private execution : Handle OperationId Claimant Descriptor → Execution OperationId Claimant Descriptor Decision
+  private release : Handle OperationId Claimant Descriptor → IO Bool
   private execute : Handle OperationId Claimant Descriptor → IO Output
   private attestQuiescence : Handle OperationId Claimant Descriptor → Bool → IO Bool
   private launches : Option (Recovery.Journal OperationId Claimant Descriptor)
@@ -117,6 +117,19 @@ private def checkLedger (ledger : Option LedgerLineage)
     journal.lineage.forM (·.verify)
   ledger.forM (·.verify)
 
+/-- Open a direct worker with only the authority needed after assignment.
+Each operation receives the original handle so a remote implementation can
+validate the full dispatch before acting on the narrower ledger keys. -/
+public def openDirectWorker (lineage : Option LedgerLineage)
+    (execution : Handle OperationId Claimant Descriptor → Execution OperationId Claimant Descriptor Decision)
+    (release : Handle OperationId Claimant Descriptor → IO Bool)
+    (execute : Handle OperationId Claimant Descriptor → IO Output)
+    (attest : Handle OperationId Claimant Descriptor → Bool → IO Bool)
+    (launches : Option (Recovery.Journal OperationId Claimant Descriptor)) :
+    IO (Worker OperationId Claimant Descriptor Output Decision) := do
+  checkLedger lineage launches
+  return ⟨lineage, execution, release, execute, attest, launches, none, ← Std.Mutex.new #[], none, none⟩
+
 /-- Create the live worker. The action executes the supplied handle's work.
 Quiescence evidence covers all physical work for exactly that handle, including
 work delegated outside the local client, and may follow a failed local reply.
@@ -125,9 +138,9 @@ public def openWorker (ledger : ReservedStore OperationId Claimant Descriptor De
     (execute : Handle OperationId Claimant Descriptor → IO Output)
     (attestQuiescence : Handle OperationId Claimant Descriptor → IO Bool)
     (launches : Option (Recovery.Journal OperationId Claimant Descriptor) := none) :
-    IO (Worker OperationId Claimant Descriptor Output Decision) := do
-  checkLedger ledger.lineage launches
-  return ⟨ledger.lineage, ledger.execution, ledger.release, execute, (fun handle _ => attestQuiescence handle), launches, none, ← Std.Mutex.new #[], none, none⟩
+    IO (Worker OperationId Claimant Descriptor Output Decision) :=
+  openDirectWorker ledger.lineage (fun _ => ledger.execution)
+    (fun h => ledger.release h.key h.dispatch.assignment) execute (fun h _ => attestQuiescence h) launches
 
 /-- Create a worker whose exact execution occurrences survive supervisor
 replacement. The journal and the boundary must be shared by every managed
@@ -140,7 +153,8 @@ public def openManagedWorker (ledger : ReservedStore OperationId Claimant Descri
   let some journal := launches.managed
     | throw (IO.userError "worker launch journal does not support managed execution")
   boundary.pinLedger ledger.lineage
-  return ⟨ledger.lineage, ledger.execution, ledger.release, (fun handle => boundary.execute (boundary.identity handle) handle),
+  return ⟨ledger.lineage, fun _ => ledger.execution,
+    fun h => ledger.release h.key h.dispatch.assignment, (fun handle => boundary.execute (boundary.identity handle) handle),
     (fun _ _ => pure false), some launches, some (journal, boundary), ← Std.Mutex.new #[], none, none⟩
 
 /-- Check work-specific eligibility before a fresh launch consumes its exact
@@ -205,7 +219,7 @@ public def bind (worker : Worker OperationId Claimant Descriptor Output Decision
   let phase : Option Phase ← match permission with
     | some .retiredUnused => pure (some .quiescent)
     | none | some .unrecorded =>
-      let current ← worker.execution.dispatch handle.key
+      let current ← (worker.execution handle).dispatch handle.key
       pure <| if current = some handle.dispatch then some .pending else none
     | some .claimed | some .retiredClaimed =>
       let some (journal, boundary) := worker.managed | pure none
@@ -223,7 +237,7 @@ private def checkFreshLaunch (worker : Worker OperationId Claimant Descriptor Ou
   let pending ← worker.entries.atomically do
     return (findExact (← get) handle).any fun (_, row) => row.phase == .pending
   unless pending do return false
-  unless (← worker.execution.dispatch handle.key) = some handle.dispatch do return false
+  unless (← (worker.execution handle).dispatch handle.key) = some handle.dispatch do return false
   check handle
 
 /-- Hand off an exact bound handle to one local action. Optional fresh-launch
@@ -249,7 +263,7 @@ public def start (worker : Worker OperationId Claimant Descriptor Output Decisio
       else if let some journal := worker.launches then
         unless (← journal.claim handle.key handle.dispatch) = .acquired do return .unavailable
       else
-        let current ← worker.execution.dispatch handle.key
+        let current ← (worker.execution handle).dispatch handle.key
         unless current = some handle.dispatch do return .unavailable
       let action ← IO.asTask (worker.execute handle) (prio := .dedicated)
       set (entries.set! index { row with phase := next, action := some action })
@@ -360,7 +374,7 @@ public def complete (worker : Worker OperationId Claimant Descriptor Output Deci
   let some observed ← worker.observe handle | return .unknown
   let some reply := observed.reply | return .noReply
   let some outcome ← classify reply | return .abstained
-  let receipt ← (worker.execution.resolve handle.key handle.dispatch.claimant
+  let receipt ← ((worker.execution handle).resolve handle.key handle.dispatch.claimant
     handle.dispatch.assignment outcome).toBaseIO
   return .proposed outcome receipt
 
@@ -379,10 +393,10 @@ public def settle (worker : Worker OperationId Claimant Descriptor Output Decisi
     -- A fenced unused permission has no physical command to classify.
     if let some (claimant, _) := worker.terminalFailure then
       unless handle.dispatch.claimant = claimant do return .unknown
-      if (← worker.execution.dispatch handle.key) = some handle.dispatch then
+      if (← (worker.execution handle).dispatch handle.key) = some handle.dispatch then
         let some launches := worker.launches | return .busy
         unless (← launches.read handle.key handle.dispatch) = .retiredUnused do return .busy
-    let released ← worker.release handle.key handle.dispatch.assignment
+    let released ← worker.release handle
     let next := row.phase.advance (.settle : Event Unit)
     set (entries.set! index { row with phase := next })
     return .settled released
@@ -407,12 +421,12 @@ private def recoverBinding (worker : Worker OperationId Claimant Descriptor Outp
       unless handle.dispatch.claimant = claimant do return .unknown
       -- Even a retired launch permission can still be the logical winner.
       -- Keep its held row discoverable until the decision is accounted for.
-      if (← worker.execution.dispatch handle.key) = some handle.dispatch then
+      if (← (worker.execution handle).dispatch handle.key) = some handle.dispatch then
         unless joinedFailures do return .busy
         let some recover := boundary.recoverJoinedFailure | return .busy
         unless (← managedPermission journal boundary handle).isSome do return .unknown
         unless ← recover execution handle do return .busy
-        match ← worker.execution.resolve handle.key claimant handle.dispatch.assignment failure with
+        match ← (worker.execution handle).resolve handle.key claimant handle.dispatch.assignment failure with
         | .committed | .alreadyCommitted => pure ()
         | _ => return .unknown
     unless ← journal.retireUnsettled handle.key handle.dispatch execution do

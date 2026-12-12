@@ -4,11 +4,13 @@ from contextlib import ExitStack, closing
 import json
 import os
 from pathlib import Path
+import runpy
 import shlex
 import socket
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 
 
@@ -26,7 +28,7 @@ def stop(process):
     process.wait(timeout=5)
 
 
-def fixture(scheduler, worker, sqlite, nix, nix_store, bash, system, directory):
+def fixture(scheduler, worker, sqlite, nix, nix_store, bash, system, directory, helpers=None):
     work = Path(directory).resolve(strict=True)
     root = work / "store"
     store = f"local?store={root}&state={work / 'state'}&log={work / 'log'}"
@@ -93,11 +95,18 @@ def fixture(scheduler, worker, sqlite, nix, nix_store, bash, system, directory):
         }))
         command = "reconcile" if port is None else "execute-realizations"
         result = subprocess.run([scheduler, command, config, "--once"], timeout=15, capture_output=True)
-        assert (result.returncode == 0) != reject, result
+        if reject:
+            assert result.returncode > 0, result
+            if isinstance(reject, str):
+                assert reject.encode() in result.stderr, result
+        else:
+            assert result.returncode == 0, result
 
-    run(one)
-    run(two)
-    # Seed only an enrollment. Both independent ledgers must plan and grant it.
+    lost = work / "lost.sqlite"
+    ledgers = (one, two, lost) if helpers else (one, two)
+    for ledger in ledgers:
+        run(ledger)
+    # Seed only an enrollment. All independent ledgers must plan and grant it.
     with closing(sqlite3.connect(registrations)) as db, db:
         db.execute("INSERT INTO hydra_realization_intents VALUES (0,'1','0',?,?, '0',?)",
                    (b'["job"]', b"out", json.dumps({"placements": [offer]}).encode()))
@@ -117,32 +126,23 @@ def fixture(scheduler, worker, sqlite, nix, nix_store, bash, system, directory):
             assert row[3:8] == (str(2**63), "0", "73", "19", "0"), row
             assert json.loads(row[8]) == {"work": launch, "demand": demand}
             assert db.execute("""
-                SELECT CAST(resource AS TEXT), units FROM hydra_resource_reserved_charges
+                SELECT request_id, generation, operation, CAST(resource AS TEXT), units
+                FROM hydra_resource_reserved_charges
                 ORDER BY resource
-            """).fetchall() == [("cpu", 2), ("jobs", 1)]
+            """).fetchall() == [row[3:6] + ("cpu", 2), row[3:6] + ("jobs", 1)]
             return row[:3]
 
-    for ledger in (one, two):
+    for ledger in ledgers:
         run(ledger)
         assert state(ledger) == ("pending", 1, None)
 
     with ExitStack() as stack:
-        def start(ledger, trust=False):
-            config = ledger.with_suffix(".json")
-            options = {"backend": "named-sqlite", "database": str(ledger), "executable": sqlite,
-                       "resourceLimits": limits, "pool": "build", "durableLaunches": True, "claimant": "19"}
-            if trust:
-                # Only this controlled direct client and foreground shell run in this store.
-                options["trustDirectSuccess"] = True
-            config.write_text(json.dumps({
-                "nix": str(wrapper), "nixStore": nix_store, "ledger": options,
-                "launchScopes": [{"key": "builder", "originStore": store, "targetStore": store,
-                                  "storeDir": str(root), "systems": [system]}],
-            }))
+        def serve(config, settings, *arguments):
+            config.write_text(json.dumps(settings))
             with socket.socket() as address:
                 address.bind(("127.0.0.1", 0))
                 port = address.getsockname()[1]
-            process = subprocess.Popen([worker, config, f"127.0.0.1:{port}"], env=environment)
+            process = subprocess.Popen([worker, *arguments, config, f"127.0.0.1:{port}"], env=environment)
             stack.callback(stop, process)
 
             def ready():
@@ -156,8 +156,73 @@ def fixture(scheduler, worker, sqlite, nix, nix_store, bash, system, directory):
             wait_for(ready)
             return port
 
-        primary = start(one, trust=True)
-        other = start(two)
+        def ledger_settings(ledger):
+            return {"backend": "named-sqlite", "database": str(ledger), "executable": sqlite,
+                    "resourceLimits": limits, "pool": "build", "durableLaunches": True, "claimant": "19"}
+
+        def start(ledger, trust=False, route=None):
+            settings = {
+                "nix": str(wrapper), "nixStore": nix_store,
+                "launchScopes": [{"key": "builder", "originStore": store, "targetStore": store,
+                                  "storeDir": str(root), "systems": [system]}],
+            }
+            if route is None:
+                settings["ledger"] = options = ledger_settings(ledger)
+            else:
+                settings["namedAuthority"] = options = route.copy()
+            if trust:
+                # Only this controlled direct client and foreground shell run in this store.
+                options["trustDirectSuccess"] = True
+            return serve(ledger.with_suffix(".json"), settings)
+
+        def authority(ledger):
+            with closing(sqlite3.connect(ledger)) as db:
+                (history, scope), = db.execute("""
+                    SELECT lower(hex(l.identity)), lower(hex(r.identity))
+                    FROM hydra_resource_reserved_lineage l JOIN hydra_resource_worker_scope r USING(singleton)
+                    WHERE singleton = 1
+                """)
+            identity = {"history": history, "scope": scope}
+            port = serve(ledger.with_suffix(".authority.json"), identity | {"ledger": ledger_settings(ledger)},
+                         "--serve-named-authority")
+            return identity | {"host": "127.0.0.1", "port": port, "claimant": "19"}
+
+        def intercept(port, drop):
+            relay = stack.enter_context(proxy_class(port, drop))
+            thread = threading.Thread(target=relay.serve_forever, daemon=True)
+            thread.start()
+            stack.callback(thread.join, 3)
+            stack.callback(relay.shutdown)
+            return relay
+
+        if helpers:
+            proxy_class = runpy.run_path(helpers)["DropWorkerReply"]
+            first, second, third = map(authority, ledgers)
+            for field in ("history", "scope"):
+                assert len({first[field], second[field], third[field]}) == 3
+            # Cut the first authority response following the claim transaction.
+            # Neither the original caller nor a fresh worker may launch from a read.
+            claim = intercept(third["port"], lambda _: not claim.cut.is_set() and state(lost)[2] == "claimed")
+            uncertain = start(lost, route=third | {"port": claim.server_address[1]})
+            run(lost, uncertain, reject="unconfirmed realization worker command")
+            assert claim.cut.is_set() and state(lost) == ("pending", 1, "claimed")
+            run(lost, uncertain, reject="realization unavailable or without an accepted decision")
+            run(lost, start(lost, route=third), reject="worker could not recover realization binding")
+            assert state(lost) == ("pending", 1, "claimed") and not builds.exists()
+
+            # Keep the worker and address live but substitute an independent authority.
+            relay = intercept(first["port"], lambda _: False)
+            primary = start(one, trust=True, route=first | {"port": relay.server_address[1]})
+            other = start(two, route=second)
+            relay.worker_port = second["port"]
+            before = relay.connections
+            run(one, primary, reject="unconfirmed realization worker command")
+            assert relay.connections > before and not builds.exists()
+            assert state(one) == state(two) == ("pending", 1, None)
+            relay.worker_port = first["port"]
+        else:
+            primary = start(one, trust=True)
+            other = start(two)
         run(one, other, reject=True)
         assert state(two) == ("pending", 1, None)
         # A damaged charge vector must fail closed even when the descriptor
@@ -170,7 +235,13 @@ def fixture(scheduler, worker, sqlite, nix, nix_store, bash, system, directory):
         with closing(sqlite3.connect(one)) as db, db:
             assert not db.execute("SELECT * FROM hydra_resource_worker_launches").fetchall()
             db.execute("INSERT INTO hydra_resource_reserved_charges VALUES (?,?,?,?,?)", charge)
-        run(one, primary)
+        if helpers:
+            # Bind, Observe, Start each use a fresh native gRPC connection.
+            reply = intercept(primary, lambda connection: connection == 3)
+            run(one, reply.server_address[1], reject="unconfirmed realization worker command")
+            assert reply.cut.is_set()
+        else:
+            run(one, primary)
         wait_for((work / "gate.ready").exists)
         run(one, primary)
         assert state(one) == ("pending", 1, "claimed")
@@ -217,7 +288,15 @@ def fixture(scheduler, worker, sqlite, nix, nix_store, bash, system, directory):
         assert next_state() == ("pending", 1)
         wait_for(lambda: run(one, primary) is None and next_state() == ("succeeded", 0))
         assert builds.read_text().splitlines() == ["build"] * 3
+        if helpers:
+            assert state(lost) == ("pending", 1, "claimed")
 
 
 if __name__ == "__main__":
-    fixture(*sys.argv[1:])
+    if len(sys.argv) == 9:
+        fixture(*sys.argv[1:])
+    else:
+        fixture(*sys.argv[1:-1])
+        remote = Path(sys.argv[-2]) / "remote"
+        remote.mkdir()
+        fixture(*sys.argv[1:-2], remote, helpers=sys.argv[-1])

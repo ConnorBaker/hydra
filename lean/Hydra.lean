@@ -14,6 +14,7 @@ public import Hydra.Agent.ExecutionBoundary
 public import Hydra.Agent.Grpc.Completion
 public import Hydra.Agent.LaunchDescriptor
 public import Hydra.Agent.LaunchScope
+public import Hydra.Agent.NamedAuthority.Nix
 public import Hydra.Agent.NativeResult
 public import Hydra.Agent.NixExecutionBoundary
 public import Hydra.Agent.NixExecutionBoundary.OutputRoot
@@ -71,8 +72,10 @@ public import Hydra.Controller.Notifications
 public import Hydra.Controller.Notifications.Inbox
 public import Hydra.Controller.Notifications.Refinement
 public import Hydra.Controller.Notifications.Runtime
+public import Hydra.Controller.Notifications.Subscribers
 public import Hydra.Controller.ParallelEvaluation
 public import Hydra.Controller.Planning
+public import Hydra.Controller.Planning.Baseline
 public import Hydra.Controller.Planning.Measured
 public import Hydra.Controller.Planning.RecordingFile
 public import Hydra.Controller.Planning.Scope
@@ -183,6 +186,7 @@ public import Hydra.Protocol.JobsetRegistration.Promotion
 public import Hydra.Protocol.JobsetRegistration.Service
 public import Hydra.Protocol.JobsetRegistryRead
 public import Hydra.Protocol.JobsetRegistryRead.Registration
+public import Hydra.Protocol.NamedAuthority
 public import Hydra.Protocol.PagedReportDelivery
 public import Hydra.Protocol.Placement
 public import Hydra.Protocol.Placement.Scope
@@ -204,6 +208,7 @@ public import Hydra.Protocol.WorkerControl.ColdResult
 public import Hydra.Protocol.WorkerControl.Exchange
 public import Hydra.Protocol.WorkerControl.Scoped
 public import Hydra.Scheduler
+public import Hydra.Scheduler.Admission
 public import Hydra.Scheduler.BudgetSelection
 public import Hydra.Scheduler.CommonDimensions
 public import Hydra.Scheduler.ForecastGuard
@@ -217,6 +222,7 @@ public import Hydra.Scheduler.RecordingForecast
 public import Hydra.Scheduler.RecordingForecast.Rate
 public import Hydra.Scheduler.RecordingForecast.Selection
 public import Hydra.Scheduler.Snapshot
+public import Hydra.Scheduler.Visits
 public import Hydra.Store.Capabilities
 public import Hydra.Store.DerivationReplica
 public import Hydra.Store.DerivationReplica.SQLite

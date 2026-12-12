@@ -338,6 +338,8 @@ pkgs.runCommand "hydra-lean-laws" { } ''
     check_lean --run ${./WorkerRecovery.lean} "$mode" ${pkgs.sqlite.bin}/bin/sqlite3 "$PWD/worker.sqlite3"
   done
   check_lean --run ${./NamedFailure.lean} ${pkgs.sqlite.bin}/bin/sqlite3 "$PWD/named-failure.sqlite3"
+  check_lean --run ${./NamedAuthority.lean} ${pkgs.sqlite.bin}/bin/sqlite3 "$PWD/named-authority.sqlite3"
+  check_lean --run ${./NamedAuthorityGrpc.lean}
   for mode in seed claim confirm settle; do
     check_lean --run ${./ManagedWorkerRecovery.lean} "$mode" ${pkgs.sqlite.bin}/bin/sqlite3 "$PWD/worker-managed.sqlite3"
   done
@@ -374,7 +376,7 @@ pkgs.runCommand "hydra-lean-laws" { } ''
       ${leanLibrary}/bin/hydra-scheduler \
       ${leanLibrary}/bin/hydra-worker ${pkgs.sqlite.bin}/bin/sqlite3 \
       ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store ${pkgs.bash}/bin/bash \
-      ${pkgs.stdenv.hostPlatform.system} "$TMPDIR/named-realization"
+      ${pkgs.stdenv.hostPlatform.system} "$TMPDIR/named-realization" ${./NativeWorkerGateway.py}
     mkdir "$TMPDIR/native-worker-web"
     ${pkgs.coreutils}/bin/timeout --kill-after=5s 120s \
       ${pkgs.python3}/bin/python3 ${./NativeWorkerGateway.py} \

@@ -1,0 +1,69 @@
+syntax = "proto3";
+
+package hydra.authority.v1;
+
+import "control.proto";
+
+// Canonical encoding only. Every reply must echo its whole request.
+// Do not replay a previous claim receipt, even for an identical dispatch.
+service NamedAuthority {
+  rpc Invoke(AuthorityRequest) returns (AuthorityReply);
+}
+
+enum Operation {
+  OPERATION_UNSPECIFIED = 0;
+  VERIFY = 1;
+  PERMISSION = 2;
+  CURRENT = 3;
+  CLAIM = 4;
+  RETIRE = 5;
+  RESOLVE = 6;
+  RELEASE = 7;
+}
+
+enum Decision {
+  DECISION_UNSPECIFIED = 0;
+  SUCCEEDED = 1;
+  FAILED = 2;
+  CANCELLED = 3;
+}
+
+message AuthorityRequest {
+  bytes invocation = 1; // 32 fresh bytes per physical call
+  string history = 2;
+  string scope = 3;
+  string claimant = 4; // canonical unsigned decimal
+  Operation operation = 5;
+  hydra.worker.v1.HeldDispatch dispatch = 6; // absent only on VERIFY
+  Decision decision = 7; // RESOLVE only
+}
+
+enum Result {
+  RESULT_UNSPECIFIED = 0;
+  VERIFIED = 1;
+  UNKNOWN = 2;
+  UNRECORDED = 3;
+  CLAIMED = 4;
+  RETIRED_UNUSED = 5;
+  RETIRED_CLAIMED = 6;
+  CURRENT_YES = 7;
+  CURRENT_NO = 8;
+  ACQUIRED = 9;
+  ALREADY_CLAIMED = 10;
+  REFUSED = 11;
+  UNUSED = 12;
+  PREVIOUSLY_CLAIMED = 13;
+  UNAVAILABLE = 14;
+  COMMITTED = 15;
+  ALREADY_COMMITTED = 16;
+  CONFLICT = 17;
+  UNKNOWN_GENERATION = 18;
+  STALE = 19;
+  RELEASED = 20;
+  ALREADY_RELEASED = 21;
+}
+
+message AuthorityReply {
+  AuthorityRequest echo = 1;
+  Result result = 2;
+}

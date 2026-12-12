@@ -24,7 +24,7 @@ There is no receipt here for an IO error or an unclassified observation. -/
     (ledger : Ledger) : Prop :=
   ∃ classify s t authority,
     worker.complete handle classify s = .ok (.proposed decision (.ok receipt)) t ∧
-    worker.UsesExecution authority ∧
+    worker.UsesExecutionAt handle authority ∧
     ∀ u, authority.resolve handle.key handle.dispatch.claimant handle.dispatch.assignment decision u =
       .ok receipt t →
       (ledger.resolve handle.key handle.dispatch.claimant handle.dispatch.assignment decision).1 = receipt
@@ -39,7 +39,7 @@ private theorem guarded (observed : worker.Report h d r s) :
     (s.resolve h.key h.dispatch.claimant h.dispatch.assignment d).1 = r := by
   obtain ⟨_, _, _, _, called, installed, interpret⟩ := observed
   obtain ⟨_, _, _, _, _, _, _, _, guard⟩ := complete_proposed called
-  exact interpret _ (guard.call installed)
+  exact interpret _ (guard.call_at installed)
 
 private theorem keep {k : Key} {a : Authorized.Assignment}
     (terminal : s.authority k = .terminal a d) (steps : Relation.ReflTransGen State.Step s t) :
