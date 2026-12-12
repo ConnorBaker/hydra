@@ -36,7 +36,7 @@ private def operation : ByteArray := ⟨Array.replicate 32 7⟩
 private def serve (listener : TCP.Socket.Server) (server : _root_.Grpc.Server) : IO Unit := do
   let socket ← listener.accept.block
   try
-    (H2.serveTransportAsync (H2.tcpTransportAsync socket) (server.handlerFor)).block
+    (H2.serveTransportAsync (H2.tcpTransportAsync socket) (Grpc.Start.handlerFor server)).block
   finally
     socket.close
 
@@ -69,10 +69,51 @@ private def checkLateStart : IO Unit := withListener fun listener port => do
   unless (← calls.get) == 2 do throw (IO.userError "the exact retry did not reach the authority separately")
   IO.ofExcept (← IO.wait peer)
 
+-- Exercise both endpoints with two individually valid but incompatible messages.
+private def checkStartCardinality : IO Unit := withListener fun listener port => do
+  let service := "hydra.evaluator.v1.JobsetEvaluation"
+  let endpoint : Grpc.Endpoint := { host := "127.0.0.1", port }
+  let profile : Profiles.Profile := ⟨request.profile, "/fixture.nix", #[], some ManagedIets.profileDescriptor⟩
+  let expected := profile.binding "/bin/iets"
+  let calls ← IO.mkRef (0 : Nat)
+  let unexpected := IO.userError "unexpected journal operation"
+  let journal : Journal.Store ByteArray ByteArray ByteArray :=
+    ⟨fun _ _ => throw unexpected, fun _ _ _ => throw unexpected, fun _ _ => throw unexpected,
+      ⟨fun _ _ _ => throw unexpected⟩⟩
+  let worker ← Profiles.openService journal "/bin/iets" #[profile] (managedIets := some fun _ _ _ _ => do
+    calls.modify (· + 1)
+    return .created)
+  let peer ← IO.asTask (prio := .dedicated) (serve listener (Grpc.Start.register _root_.Grpc.Server.empty worker))
+  let headers := #[_root_.Grpc.Metadata.methodPost, _root_.Grpc.Metadata.schemeHttp,
+    ⟨":authority".toUTF8, "localhost".toUTF8⟩, _root_.Grpc.Metadata.path service "Start",
+    _root_.Grpc.Metadata.contentTypeGrpc, _root_.Grpc.Metadata.teTrailers]
+  let encode := fun attempt => StartRequest.encode
+    ⟨"41", attempt, request.profile, expected, operation⟩
+  let two := (← _root_.Grpc.Message.encodeIO (encode "7")) ++ (← _root_.Grpc.Message.encodeIO (encode "8"))
+  Hydra.Transport.Grpc.withConnectionBefore ⟨IPv4Addr.ofParts 127 0 0 1, port⟩
+      (← endpoint.deadline) fun connection => do
+    let response ← H2.Client.unaryAsync connection headers two
+    let status := _root_.Grpc.Client.statusFromHeaders response.headers response.trailers
+    unless status.code == .invalidArgument && (← calls.get) == 0 do
+      throw (IO.userError "a two-message Start must fail before any begin")
+    let control ← _root_.Grpc.Client.unaryCallAsync connection service "Start" "localhost" (encode "7")
+    unless control.status.code == .ok && (← calls.get) == 1 do
+      throw (IO.userError "a single Start did not reach the managed callback")
+  IO.ofExcept (← IO.wait peer)
+
+  let reply := fun code => StartReply.encode ⟨"41", "7", request.profile, code, operation⟩
+  let server := _root_.Grpc.Server.empty.registerServerStream service "Start" fun _ =>
+    pure (#[reply 1, reply 2], .ok)
+  let peer ← IO.asTask (prio := .dedicated) (serve listener server)
+  let .error (.invalidReply _) ← Grpc.Start.startAttributedOn endpoint request expected operation
+    | throw (IO.userError "a two-message reply confirmed a Start")
+  IO.ofExcept (← IO.wait peer)
+
 -- Each DATA fragment is followed by a PING. Waiting for its ACK before
 -- sending the next fragment prevents TCP coalescing from hiding the number
 -- of reads. The whole response fits below the first flow-control update.
-private def serveFragments (listener : TCP.Socket.Server) (server : _root_.Grpc.Server) : IO Unit := do
+private def serveFragments (listener : TCP.Socket.Server) (server : _root_.Grpc.Server)
+    (width : Nat := 48) : IO Unit := do
   let socket ← listener.accept.block
   try
     let wire := H2.tcpTransportAsync socket
@@ -80,7 +121,7 @@ private def serveFragments (listener : TCP.Socket.Server) (server : _root_.Grpc.
       let (frame, _) ← IO.ofExcept (H2.Frame.decode (Bytes.Slice.ofByteArray bytes))
       if frame.type != .data then return ← wire.send bytes
       let parts := H2.Frame.dataFragmented frame.streamId frame.payload
-        (frame.flags.has .endStream) 48
+        (frame.flags.has .endStream) width
       unless parts.size > 200 do throw (IO.userError "reply did not cross the 200-read limit")
       for part in parts do
         let token := "fragment".toUTF8
@@ -136,8 +177,17 @@ private def checkFragmentedMutations : IO Unit := withListener fun listener port
   | _ => throw (IO.userError "fragmented Prelaunch reply was rejected")
   IO.ofExcept (← IO.wait prelaunchPeer)
 
+  let wide := { request with profile := String.ofList (List.replicate 225 'q') }
+  let legacy := _root_.Grpc.Server.empty.register "hydra.evaluator.v1.JobsetEvaluation" "Start" fun _ =>
+    pure (StartReply.encode ⟨"41", "7", wide.profile, 2, operation⟩, .ok)
+  let legacyPeer ← IO.asTask (prio := .dedicated) (serveFragments listener legacy 1)
+  let .ok .existing ← Grpc.Start.startAttributedOn endpoint wide binding operation
+    | throw (IO.userError "fragmented Start reply was rejected")
+  IO.ofExcept (← IO.wait legacyPeer)
+
 def main : IO Unit := do
   checkSilentHandshake
   checkLateStart
+  checkStartCardinality
   checkFragmentedMutations
   IO.println "evaluator gRPC deadlines passed"

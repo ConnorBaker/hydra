@@ -54,7 +54,8 @@ private def identifier (value : String) : Except String UInt64 := do
     throw "start identifiers must be canonical uint64 decimals"
   return parsed.toUInt64
 
-private def decodeRequest (bytes : ByteArray) : Except String (Request × Option ByteArray × Option ByteArray) := do
+/-- Decode a single original Start request including its optional preconditions. -/
+def Legacy.decodeRequest (bytes : ByteArray) : Except String (Request × Option ByteArray × Option ByteArray) := do
   unless bytes.size ≤ maxRequestBytes do throw "evaluation start request exceeds its size limit"
   let fields ← checkShape bytes
     #[.lengthDelimited, .lengthDelimited, .lengthDelimited, .lengthDelimited, .lengthDelimited] #[4, 5]
@@ -68,12 +69,14 @@ private def decodeRequest (bytes : ByteArray) : Except String (Request × Option
       throw "attributed evaluation start requires a registration token and an expected profile binding"
   return (request, expectedBinding, operation)
 
-private def encodeReply (request : Request) (admission : Admission) (operation : Option ByteArray) : ByteArray :=
+/-- Encode the admission and the identifiers echoed by the original Start method. -/
+def Legacy.encodeReply (request : Request) (admission : Admission) (operation : Option ByteArray) : ByteArray :=
   let code := match admission with | .admitted => 1 | .existing => 2
   StartReply.encode ⟨toString request.attempt.invocation, toString request.attempt.number,
     request.profile, code, operation.getD ByteArray.empty⟩
 
-private def decodeReply (request : Request) (operation : Option ByteArray) (bytes : ByteArray) :
+/-- Check an admission against the original request and operation. -/
+def Legacy.decodeReply (request : Request) (operation : Option ByteArray) (bytes : ByteArray) :
     Except String Admission := do
   unless bytes.size ≤ maxReplyBytes do throw "evaluation start reply exceeds its size limit"
   let fields ← checkShape bytes #[.lengthDelimited, .lengthDelimited, .lengthDelimited, .varint, .lengthDelimited] #[5]
@@ -109,35 +112,51 @@ private def beginReply (worker : Service) (request : Request) (expectedBinding o
     return (ByteArray.empty, status)
   | .error _ => return (ByteArray.empty, .unavailable "evaluation begin could not be confirmed")
 
-private def registerStart (server : _root_.Grpc.Server) (worker : Service) : _root_.Grpc.Server :=
-  _root_.Grpc.Server.register server serviceName methodName fun bytes => do
-    let .ok (request, expectedBinding, operation) := decodeRequest bytes
-      | return (ByteArray.empty, .invalidArgument "invalid evaluation start request")
-    beginReply worker request expectedBinding operation (fun answer => encodeReply request answer operation)
+/-- Apply one Start payload to the configured service. -/
+def Legacy.handleOne (worker : Service) (bytes : ByteArray) : IO (ByteArray × _root_.Grpc.Status) := do
+  let .ok (request, expectedBinding, operation) := Legacy.decodeRequest bytes
+    | return (ByteArray.empty, .invalidArgument "invalid evaluation start request")
+  beginReply worker request expectedBinding operation (fun answer => Legacy.encodeReply request answer operation)
 
-private def confirmedSuccess (result : _root_.Grpc.CallResult) : Bool :=
-  let name := _root_.Grpc.Metadata.ascii "grpc-status"
-  let status := result.trailers.filterMap fun field => if field.name == name then some field.value else none
-  status == #[_root_.Grpc.Metadata.ascii "0"]
+/-- Legacy Start accepts exactly one request before invoking the service. -/
+def Legacy.handle (worker : Service) (frames : Array ByteArray) :
+    IO (ByteArray × _root_.Grpc.Status) := do
+  let #[bytes] := frames
+    | return (ByteArray.empty, .invalidArgument "expected one evaluator request")
+  Legacy.handleOne worker bytes
+
+private def registerStart (server : _root_.Grpc.Server) (worker : Service) : _root_.Grpc.Server :=
+  server.registerClientStream serviceName methodName (Legacy.handle worker)
+
+/-- The original protobuf encoding, including the optional binding and token. -/
+def Legacy.encode (request : Request) (binding operation : Option ByteArray) : ByteArray :=
+  StartRequest.encode ⟨toString request.attempt.invocation, toString request.attempt.number,
+    request.profile, binding.getD ByteArray.empty, operation.getD ByteArray.empty⟩
+
+/-- Bound the complete response, allowing HTTP/2 framing overhead separately
+from the 512-byte decoded payload. -/
+def Legacy.receive (endpoint : Endpoint) (deadline : Nat) (bytes : ByteArray) :=
+  endpoint.responseBefore deadline serviceName methodName bytes (2 * maxRequestBytes)
 
 private def call (endpoint : Endpoint) (request : Request)
     (expectedBinding operation : Option ByteArray) :
     IO (Except Error Admission) := do
   unless Profiles.validKey request.profile do return .error (.invalidRequest "invalid evaluation profile key")
-  let bytes := StartRequest.encode ⟨toString request.attempt.invocation, toString request.attempt.number,
-    request.profile, expectedBinding.getD ByteArray.empty, operation.getD ByteArray.empty⟩
+  let bytes := Legacy.encode request expectedBinding operation
   if bytes.size > maxRequestBytes then return .error (.invalidRequest "evaluation start request exceeds its size limit")
   let deadline ← endpoint.deadline
-  match ← (endpoint.callBefore deadline serviceName methodName bytes).toBaseIO with
+  match ← (Legacy.receive endpoint deadline bytes).toBaseIO with
   | .error cause => return .error (.transport cause)
-  | .ok result =>
-    unless result.status.code == .ok do return .error (.status result.status)
-    unless confirmedSuccess result do return .error (.invalidReply "successful call requires grpc-status trailers")
-    return (decodeReply request operation result.message).mapError .invalidReply
+  | .ok response =>
+    let status := _root_.Grpc.Client.statusFromHeaders response.headers response.trailers
+    unless status.code == .ok do return .error (.status status)
+    match ← (Hydra.Transport.Grpc.unaryBody methodName maxReplyBytes response).toBaseIO with
+    | .error cause => return .error (.invalidReply cause.toString)
+    | .ok message => return (Legacy.decodeReply request operation message).mapError .invalidReply
 
 /-- Request evaluation using the worker's current configured profile.
 Successful replies match the profile and attempt and include explicit successful
-gRPC trailers. The pinned client exposes the first message of a unary reply. -/
+gRPC trailers. The payload must contain exactly one complete reply. -/
 def startOn (endpoint : Endpoint) (request : Request) : IO (Except Error Admission) :=
   call endpoint request none none
 
@@ -267,12 +286,13 @@ def register (server : _root_.Grpc.Server) (worker : Service)
       | .error _ => return (ByteArray.empty, .unavailable "prelaunch decision could not be confirmed")
 
 /-- Serve the evaluator through this handler to check raw framing before
-the library decodes requests. Each authority-qualified mutation accepts
+the library decodes requests. Each Start or Prelaunch mutation accepts
 one uncompressed message.
 Other methods retain their own framing and compression policies. -/
 def handlerFor (server : _root_.Grpc.Server) : H2.StreamHandler :=
   let path := _root_.Grpc.Metadata.path serviceName prelaunchMethod
   let startPath := _root_.Grpc.Metadata.path serviceName authorityMethod
+  let legacy := _root_.Grpc.Metadata.path serviceName methodName
   let handler : H2.StreamHandler := server.handlerFor
   let checked := Hydra.Transport.Grpc.limitUnaryRequest maxAuthorityRequestBytes fun stream headers data ended sent => do
     if ended then
@@ -283,7 +303,7 @@ def handlerFor (server : _root_.Grpc.Server) : H2.StreamHandler :=
     handler stream headers data ended sent
   fun stream headers data ended sent => do
     let paths := headers.filterMap fun field => if field.name == path.name then some field.value else none
-    if paths.contains path.value || paths.contains startPath.value then
+    if paths.contains path.value || paths.contains startPath.value || paths.contains legacy.value then
       unless paths.size == 1 do
         let status := _root_.Grpc.Status.invalidArgument "ambiguous evaluator method"
         return { headers := _root_.Grpc.Metadata.trailersOnly status }
