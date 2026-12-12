@@ -15,14 +15,16 @@ open Read (World Call)
 variable {call : Call} {token : String} {snapshot : Snapshot} {extent offset : Nat}
   {before after : World} {plan : Snapshot.Plan}
 
-private theorem Appends.positive {inputs : List (List Snapshot.Request)}
+/-- Every acknowledged input partition advances by at least one request. -/
+theorem Appends.positive {inputs : List (List Snapshot.Request)}
     (calls : Appends call token snapshot offset before inputs after) :
     ∀ rows ∈ inputs, 0 < rows.length := by
   induction calls with
   | nil => simp
   | cons positive _ _ ih => simpa using And.intro positive ih
 
-private theorem reads_positive {pages : List Response.Page}
+/-- Every accepted result page advances by at least one selection. -/
+theorem reads_positive {pages : List Response.Page}
     (aligned : Response.Contiguous token snapshot.id extent offset pages) :
     ∀ rows ∈ pages.map (·.rows.toList), 0 < rows.length := by
   induction pages generalizing offset with

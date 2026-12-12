@@ -19,7 +19,8 @@ variable {token : String} {policy : Policy} {before after : Entries}
 def batch (token : String) (snapshot : Snapshot) (offset : Nat) (rows : List Snapshot.Request) :
     UploadInputPage := ⟨token, toString offset, Client.encode snapshot rows⟩
 
-private theorem commit_ok {op : Edit α} {reply : α}
+/-- A successful atomic edit runs its operation on the swept table. -/
+theorem commit_ok {op : Edit α} {reply : α}
     (ok : op.commit policy now before = (.ok reply, after)) :
     op.run policy now (Lifetime.sweep before now policy.idleMs) = .ok (reply, after) := by
   simp only [Edit.commit] at ok
@@ -232,14 +233,13 @@ open Read (World)
 open Lifetime (Entries)
 open Relation (ReflTransGen)
 
-/-- Delivery evidence for the original computing Finish. The network
-pairs the generated calls to these committed operations, including
-the Begin header and the ordered Read copies. No precondition on the
-assembled input, planner decision or truthful zero count is included. -/
-def Server.Executed (policy : Policy) (planner : Server.Planner)
+/-- Handler computation through publication. The continuation connects
+the resulting table to the ordered Read observations. -/
+def Server.Execution (policy : Policy) (planner : Server.Planner)
     (call : Read.Call) (token : String) (snapshot : Snapshot)
     (inputs : List (List Snapshot.Request)) (startRead : World) (extent : Nat)
-    (first last : World) (rows : Array ByteArray) : Prop :=
+    (first last : World) (rows : Array ByteArray)
+    (continuation : Header → Entries → List Observation → Entries → Prop) : Prop :=
   ∃ start opened reply before after started header pages held next completed
     published events final,
     (Edit.begin token (common snapshot) (Client.header snapshot).encode.size).commit policy
@@ -250,8 +250,19 @@ def Server.Executed (policy : Policy) (planner : Server.Planner)
     solve planner policy.retainedBytes header pages first = .ok (.ok rows) last ∧
     ReflTransGen (Edit.Change policy token) held next ∧
     (Edit.publish token (.ok rows)).commit policy completed next = (.ok (.ok rows), published) ∧
-    History policy token published events final ∧
+    continuation header published events final ∧
     Paired call token snapshot startRead extent events
+
+/-- Delivery evidence for the original computing Finish. The network
+pairs the generated calls to these committed operations, including
+the Begin header and the ordered Read copies. No precondition on the
+assembled input, planner decision or truthful zero count is included. -/
+def Server.Executed (policy : Policy) (planner : Server.Planner)
+    (call : Read.Call) (token : String) (snapshot : Snapshot)
+    (inputs : List (List Snapshot.Request)) (startRead : World) (extent : Nat)
+    (first last : World) (rows : Array ByteArray) : Prop :=
+  Execution policy planner call token snapshot inputs startRead extent first last rows
+    (fun _ => History policy token)
 
 /-- From concrete paired edits, ordered partition and codec premises
 derive the solver input and recover exactly the witnessed decision

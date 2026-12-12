@@ -20,7 +20,7 @@ private abbrev Status := _root_.Grpc.Status
 private abbrev Transfer := ExceptT Status IO
 
 open Lifetime (Close Entries)
-open Server (position ack)
+open Server (position)
 
 private structure State where
   policy : Policy
@@ -61,8 +61,7 @@ private def finish (state : State) (wire : UploadPosition) : Transfer UploadAck 
       let result ← liftM (m := IO)
         (Server.solve state.planner state.policy.retainedBytes header pages)
       edit state (.publish wire.upload_id result)
-  let rows ← ExceptT.mk (pure result)
-  return ack wire.upload_id header 0 rows.size
+  ExceptT.mk (pure (Server.finishReply wire header result))
 
 private def read (state : State) (limits : Limits) (wire : UploadPosition) : Transfer UploadOutputPage := do
   let view ← edit state (.read wire)
