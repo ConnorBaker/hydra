@@ -155,6 +155,7 @@ import Hydra.Evaluator.Prelaunch
 import Hydra.Jobset.Service
 import Hydra.Protocol.EvaluationPrelaunch
 import Hydra.Protocol.JobsetRegistration.AllocationHistory
+import Hydra.Protocol.JobsetRegistration.Realization
 import Hydra.Scheduler
 import Hydra.Scheduler.CommonDimensions
 import Hydra.Scheduler.ForecastGuard
@@ -1145,6 +1146,14 @@ Once the command prefix containing a run is protected, every subsequent serving 
 
 :::theorem "registration-order-fork" (parent := "jobset-web-implementation") (uses := "reserved-registration-history") (lean := "Hydra.Protocol.JobsetRegistration.AllocationHistory.incompatible_orders")
 Give one owner a single number and two unanswered calls in different scopes. Either call can win that number in a serial order explaining both calls. Explaining each cut separately would allow the two cuts to disagree on which scope owns the key.
+:::
+
+:::theorem "registration-selection-recovery" (parent := "jobset-web-implementation") (uses := "reserved-registration-history, ordered-runtime-hidden-receipt, realization-registration-replay") (lean := "Hydra.Protocol.JobsetRegistration.Realization.Receipt, Hydra.Protocol.JobsetRegistration.Realization.recover_selection, Hydra.Protocol.JobsetRegistration.Realization.Receipt.same_key")
+Protect the registration prefix containing a scoped trigger. Suppose the realization registry also recorded an intent under that run’s parent attempt, even if the caller lost its receipt. After promotion the serving view still contains the original run. Retrying at the writer replays that run even with new candidate inputs. Changing the submission at the same trigger conflicts. Repeating the same origin, ordinal and evidence recovers its original completion key after intervening registrations, even when no new keys remain.
+
+Within one valid realization registry, the request number and generation together determine the registration owner, scoped trigger, run, segmented job name, output selection, ordinal and evidence. The owners use one checked range assignment. Observations at the same owner must lie on one history.
+
+For example, two scopes can submit the same token and select the same output. If each starts an independent realization registry at zero, both can receive request zero at generation zero. Forking the registration order can also assign the same parent invocation to either scope. The application must justify the original parent, accepted report and stored evidence. A replacement producer can have a different attempt. The proof supplies no execution or publication observation.
 :::
 
 :::theorem "durable-journal-invocation-allocation" (parent := "jobset-web-implementation") (uses := "journal-invocation-namespace, remote-jobset-registration-recovery, durable-evaluation-operation-attribution, registration-order-fork")

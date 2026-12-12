@@ -212,6 +212,7 @@ public import Hydra.Protocol.JobsetGateway
 public import Hydra.Protocol.JobsetRegistration
 public import Hydra.Protocol.JobsetRegistration.AllocationHistory
 public import Hydra.Protocol.JobsetRegistration.Promotion
+public import Hydra.Protocol.JobsetRegistration.Realization
 public import Hydra.Protocol.JobsetRegistration.Service
 public import Hydra.Protocol.JobsetRegistryRead
 public import Hydra.Protocol.JobsetRegistryRead.Registration
