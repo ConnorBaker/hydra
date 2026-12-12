@@ -1,5 +1,6 @@
 import Cslib.Languages.Mech.Choreography.Basic
 import Hydra.Agent.ExecutionAuthority.Caches
+import Hydra.Agent.ExecutionAuthority.Report
 import Hydra.Controller.NamedEvaluationMaterialization.Prior
 import Hydra.Controller.NamedEvaluationMaterialization.Visit
 import Hydra.Controller.ReconciliationTrace
@@ -200,8 +201,10 @@ Given a supported reply, the projected CSLib endpoints admit a synchronous trace
 Take a reader cursor for the confirmed attempt and the journal binding formed from trusted profile configuration and the retained operation token. A page accepted by that cursor cites the exact attempt and recorded binding. A reader can make this observation on a separate connection. Availability, retention, and termination remain observations of report delivery and the serving journal.
 :::
 
-:::theorem "async-evaluation-start-projection" (parent := "evaluation-start-protocol") (uses := "evaluation-start-session, evaluation-start-binding") (lean := "Hydra.Protocol.AsyncEvaluationStart.project_trace, Hydra.Protocol.AsyncEvaluationStart.retired_call_never_confirms, Hydra.Protocol.AsyncEvaluationStart.trace_confirmation_matches, Hydra.Protocol.AsyncEvaluationStart.relabelled_admission_never_confirms")
-Every finite trace of the modeled asynchronous caller projects to the Start session. A retry gets a fresh physical call identity while retaining the logical request. Admission requires the expected method, echoed attempt, profile and operation token, and authoritative evidence for the current physical call. A delayed or relabelled response from the retired call cannot confirm.
+:::theorem "async-evaluation-start-projection" (parent := "evaluation-start-protocol") (uses := "evaluation-start-session, evaluation-start-binding") (lean := "Hydra.Protocol.AsyncEvaluationStart.project_trace, Hydra.Protocol.AsyncEvaluationStart.retired_call_never_confirms, Hydra.Protocol.AsyncEvaluationStart.trace_confirmation_matches, Hydra.Protocol.AsyncEvaluationStart.relabelled_admission_never_confirms, Hydra.Protocol.AsyncEvaluationStart.coincident_replay")
+Every finite trace of the modeled asynchronous caller projects to the Start session. A retry gets a fresh physical call identity while retaining the logical request. Admission requires the expected method, echoed attempt, profile and operation token, and authoritative evidence for the current physical call. An envelope that retains a retired call identity cannot confirm.
+
+When only the retired call has evidence of a fresh admission, changing its call number cannot confirm that admission on the retry. If both calls observe the same existing binding, changing the first reply’s call number produces exactly the retry’s reply value. The model cannot distinguish their physical origins. The {bpref "evaluation-start-transport-refinement"}[transport correspondence] must justify attribution to the current call.
 :::
 
 :::theorem "start-operation-correlation" (parent := "evaluation-start-protocol") (uses := "async-evaluation-start-projection, evaluation-start-binding") (lean := "Hydra.Protocol.AsyncEvaluationStart.wrong_operation_discards, Hydra.Protocol.AsyncEvaluationStart.confirmation_records_expected_binding")
@@ -642,12 +645,20 @@ Each box represents a phase constructor. Each arrow comes from the source and ta
 The two-step path reaches completion after issuing the identity carried by the report. There is no direct transition from ready to completed, and every intermediate phase of a path to completion carries that same assignment. The completed phase has no outgoing transition path. Authenticating the worker and retaining authoritative assignment state are obligations of the surrounding protocol.
 :::
 
-:::theorem "completion-session-refinement" (parent := "protocols") (uses := "completion-read-trace, worker-completion-paths, guarded-outcome-refinement, assignment-grant-recovery")
+:::theorem "worker-report-replay" (parent := "protocols") (uses := "worker-guarded-completion, worker-completion-paths, guarded-completion-preserves-decisions, current-dispatch-recovery") (lean := "Hydra.Agent.ExecutionAuthority.Worker.Report, Hydra.Agent.ExecutionAuthority.Worker.Report.identity, Hydra.Agent.ExecutionAuthority.Worker.Report.pending_dispatch, Hydra.Agent.ExecutionAuthority.Worker.Report.superseded, Hydra.Agent.ExecutionAuthority.Worker.Report.retry, Hydra.Agent.ExecutionAuthority.Worker.Report.session, Hydra.Agent.ExecutionAuthority.Worker.Report.other_work")
+Consider ordinary worker proposals that return guard receipts. Interpret each installed guard call at its position in one legal history of recoverable grants and decisions. After a higher assignment appears for that generation, an older proposal returns stale.
+
+Suppose the first proposal commits. A later proposal for the same generation leaves the grant and decision state unchanged. It returns `alreadyCommitted` exactly when the report is a legal completion message for the original pending dispatch’s generation, claimant and assignment and the outcome agrees. Changing the outcome alone produces a conflict. Changing the claimant or assignment produces a stale receipt. The decision remains readable, with no pending dispatch and no further session transition.
+
+Different operations and descriptors can have the same guard identity. Check the full handle separately. The model does not authenticate the worker or establish which effects survived a lost reply.
+:::
+
+:::theorem "completion-session-refinement" (parent := "protocols") (uses := "completion-read-trace, worker-completion-paths, worker-report-replay, guarded-outcome-refinement, assignment-grant-recovery")
 *Open refinement.* Relate authenticated runtime calls and replies to the request and result history across disconnects, retries, conflicting reports, and replacement assignments. Account for correlation between each call and its interpreted identity and receipt. Establish that recovery can retrieve the original durable grant and terminal answer under the persistence, notification, and transport assumptions. Establish eventual dispatch and response separately under assumptions on the live services and retrying participants.
 :::
 
 :::proof "completion-session-refinement" (uses := "recover-committed-completion")
-*Proof plan.* Place each delivered reply in a covered history containing the earlier exposure. Justify the timer, connectivity and response assumptions of the {bpref "completion-waiter"}[waiter] for the deployed caller and service.
+*Proof plan.* For {bpref "worker-report-replay"}[ordinary proposals], justify the order and interpretation of the installed guard calls, the issued dispatch and the decision policy. An IO error can hide a committed decision. For an authoritative read started after exposure, place its reply in a covered history containing that exposure. Justify the timer, connectivity and response assumptions of the {bpref "completion-waiter"}[waiter] for the deployed caller and service.
 :::
 
 ## Worker execution control
@@ -897,10 +908,10 @@ For each such service path from ready, including an unfinished one, project the 
 The client checks the initial handle format and verifies the handle, snapshot identity and positions on Begin, Append, Finish and result pages. It reads the declared result in consecutive pages and validates the combined selections against the original snapshot before exposing advice. These calls share one deadline. On ordinary return after obtaining a well-formed handle, the client attempts Release with at most 250 milliseconds of the remaining budget. It discards the returned result of that call. Authorization and grant remain separate exchanges.
 :::
 
-:::theorem "grpc-placement-session-refinement" (parent := "placement-protocol") (uses := "snapshot-placement-service, grpc-snapshot-planner, placement-upload-handler, placement-upload-recovery, placement-upload-table")
-*Open correspondence.* Relate native preflight, refusal and transport cuts to the caller session. Correlate a successful unary reply with the producer and the full request. For {bpref "placement-upload-recovery"}[upload recovery], match the successful solve to the assembled snapshot and each decoded Read to a compatible lookup in the same completed generation. Show that decoding preserves the validated selections. A positive count is checked on the first Read. A false zero at Finish can hide nonempty advice without a Read.
+:::theorem "grpc-placement-session-refinement" (parent := "placement-protocol") (uses := "snapshot-placement-service, grpc-snapshot-planner, placement-upload-handler, placement-upload-recovery, placement-upload-table, placement-upload-input")
+*Open correspondence.* Relate native preflight, refusal and transport cuts to the caller session. Correlate a successful unary reply with the producer and the full request. For {bpref "placement-upload-delivery"}[paged delivery], match Begin to its allocation and each Append to the edit for the exact page. The {bpref "placement-upload-input"}[input proof] needs one generation and faithful decoding. Matching acknowledgments alone can conceal a different request order.
 
-The {bpref "placement-upload-table"}[table proof] ties the lookups to one computation given a serialized history without reallocation at that key. For {bpref "placement-upload-delivery"}[delivery], relate that order to actual handler edits, including concurrent retries and expiry. Pair each decoded Read with its copy in that history. A copy taken before Release can still arrive later. Verify cleanup separately and account for delayed releases if a key is reused.
+Identify the solve for the assembled snapshot, including when Finish returns a retained answer. The {bpref "placement-upload-table"}[table proof] assumes a serialized history without reallocation at that key. Pair each decoded Read with its copy in that history and preserve the validated selections through decoding. For {bpref "placement-upload-recovery"}[recovery], justify a zero count independently. A false zero can hide nonempty advice without a Read. A copy taken before Release can still arrive later. Verify cleanup separately and account for delayed releases against a reused key.
 
 The {bpref "remote-queue-placement"}[headless queue caller] bounds each owned connection by the invocation deadline. A reusable gRPC channel can produce an unsuccessful status locally or retry a logical call. Account for every attempt, including concurrent ones, when attributing the reply. The {bpref "reserved-grant-planner-session"}[reservation and grant exchange] separately checks current eligibility, assignment and capacity.
 :::

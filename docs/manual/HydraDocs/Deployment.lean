@@ -206,7 +206,7 @@ The launcher shutdown case starts the packaged app directly, sends TERM during g
 tag := "local-hydra-deployment"
 %%%
 
-Run `nix run .#hydra -- ./deployment.json` to start the Perl site and Lean gateway. The supervisor can also run a local evaluator, a realization worker, the scheduler and a gRPC planner. It waits for the standard gRPC health checks of bundled workers and the planner before starting the web processes. The following example uses the gateway's own dispatch path.
+Run `nix run .#hydra -- ./deployment.json` to start the Perl site and Lean gateway. The supervisor can also run local evaluators, a realization worker, the scheduler and a gRPC planner. It waits for the standard gRPC health checks of bundled workers and the planner before starting the web processes. The following example uses the gateway's own dispatch path.
 
 ```
 {
@@ -281,6 +281,30 @@ Expect distinct run IDs, identical derivation paths, one common output and `Hell
 
 The example has one evaluation slot and one build slot. It trusts successful direct returns for the evaluator and the synchronous built-in builder. Use only with trusted local clients and a trusted daemon when no delegated work can outlive either return. Interruption can leave a charge. Resolve outstanding work before changing the deployment. The example does not protect outputs from garbage collection.
 
+### Trying two evaluator services
+
+Stop the scheduled bundle and keep the configuration link above. From the checkout root, run the first command once to initialize a fresh private directory. Use only the second command for subsequent starts.
+
+```
+nix run .#hydra-init-evaluator-comparison -- _out/dual-comparison
+nix run .#hydra -- _out/dual-comparison/deployment.json
+```
+
+Open the same two jobsets on port 3002 and trigger each. Both services can run either jobset. The initializer provisions separate protected journals and gives each its own evaluation slot. The gateway, builder, single build slot and direct completion assumptions remain as above. Keep the checkout and private directory at their original paths. Initialization refuses an existing directory, including one left by an interrupted setup.
+
+To see the scheduler's decisions, run this read-only query from the checkout root with SQLite installed.
+
+```
+sqlite3 -readonly -header -column _out/dual-comparison/state/ledger.sqlite '
+  SELECT request_id, operation, claimant, CAST(resource AS TEXT) AS resource, slot_held
+  FROM hydra_resource_reserved_grants JOIN hydra_resource_reserved_charges
+  USING (request_id, generation, operation)
+  WHERE assignment IS NOT NULL
+  ORDER BY length(request_id), request_id;'
+```
+
+For evaluation, match `request_id` to the run ID. Claimant 7 uses port 50062 and 8 uses 50063. The inline planner can choose 8 while 7 is charged. A short job can free its slot before the next submission, so both runs may use 7. Builds have separate request IDs and use claimant 19. A zero in `slot_held` means the charge has been released. It says nothing about output availability.
+
 ### Running the named queue under the supervisor
 
 For shared admission of evaluation and realization, prepare the role files described in {ref "named-queue-deployment"}[Scheduling a browser trigger]. Save this as `deployment.json` alongside them. Both bundled worker routes must use `127.0.0.1` on distinct ports.
@@ -298,6 +322,8 @@ For shared admission of evaluation and realization, prepare the role files descr
 * Set `remote.namedQueue` in the gateway. Point `remote.registry.database` and the queue’s `registrations` to the same SQLite file. Keep the ledger in a separate file. Match the queue’s `ledger`, pool and limits to `remote.namedQueue`.
 * Match the gateway's evaluator authority, host and port and its evaluation claimant in `evaluators`. For a {ref "journal-provisioning"}[protected journal], set `enablePrelaunch` to `true` on that route.
 * Configure the bundled worker with `ledger.backend` set to `named-sqlite`, the queue's ledger path in `ledger.database`, matching pool and limits, and `ledger.durableLaunches` set to `true`. Its `ledger.claimant` selects the loopback port in `realizationWorkers`. Without `managedNix`, set `allowUnsettledWorker` to `true` in `deployment.json` and account for holds that can remain charged. Omit the gateway's `remote.realizationWorker` and `remote.reservations`.
+
+To bundle {ref "evaluation-alternatives"}[alternative journals] with the scheduler, replace the deployment's `evaluator` field with `"evaluators": ["./evaluator-1.json", "./evaluator-2.json"]`. Supply one file per offered authority. Give each a separate absolute journal path and the matching `prelaunchAuthority`. The supervisor matches services by authority regardless of file order. Use distinct loopback ports. To supervise the evaluators separately, omit both deployment fields and keep their routes in the gateway and queue.
 
 For a bundled scheduler, relative paths in those two registry fields and the three ledger fields (`remote.namedQueue.ledger`, `ledger` and the worker’s `ledger.database`) resolve against the directory containing the deployment JSON, even when a role file links into the Nix store. The launcher checks agreement before starting the services and writes affected role configurations to private temporary files under the locked state directory. Use absolute database paths for separately launched roles.
 
@@ -685,7 +711,7 @@ The optional `remote` web configuration chooses an evaluator `authority`, IPv4 `
 
 Use one shared trigger registry for gateways that reach the same evaluator journal. Separate registries need disjoint invocation ranges, as in the Kubernetes fixture, or separate journal histories. A collision with a different binding leaves the affected evaluation pending. An identical binding looks like an exact replay. See {bpref "durable-journal-invocation-allocation"}[invocation allocation].
 
-An exact trigger retry keeps its original authority, profile, executable and operation. To change providers on one journal, add a new worker profile key and update the gateway mapping for fresh triggers. Keep the old profile available until every accepted start has completed. To change journals, move the old endpoint into `remote.retainedEvaluators`, for example `[{"authority":"old","host":"127.0.0.1","port":50060}]`, and set `remote.evaluator` to the new authority and endpoint. Configure each authority once. With `remote.evaluationAdmission`, include both authorities before opening the pool and exchange their active and retained roles on restart. Preserve the original journal and input bindings for all outstanding runs.
+An exact trigger retry keeps the original profile, executable and operation. A single placement also fixes the journal at registration. With {ref "evaluation-alternatives"}[scheduled alternatives] the trigger preserves a roster and the grant fixes the journal. To change providers on one journal, add a new worker profile key and update the gateway mapping for fresh triggers. Keep the old profile available until every accepted start has completed. To change journals, move the old endpoint into `remote.retainedEvaluators`, for example `[{"authority":"old","host":"127.0.0.1","port":50060}]`, and set `remote.evaluator` to the new authority and endpoint. Configure each authority once. With `remote.evaluationAdmission`, include both authorities before opening the pool and exchange their active and retained roles on restart. Preserve the original journal and input bindings for all outstanding runs.
 
 In {ref "named-queue-deployment"}[scheduled mode] the scheduler checks the remote journal binding, registers selected outputs and recovers grants. On the direct store route, the gateway registers selections and dispatches only on a fresh guarded assignment. A recovered direct call without a terminal decision stays pending. A persisted terminal verdict can outlive the gateway's in-memory output details. Recovering the path and publication evidence requires a retained observation.
 
@@ -799,7 +825,7 @@ For a continuous reconciler on a local filesystem with bounded metadata reads, s
 }
 ```
 
-The existing trigger and realization registration APIs supply the queue entries. Explicit run bindings and realization evidence carry a `placements` array. The scheduled gateway instead records one `evaluationPlacement`, which the reader expands using the invocation allocated by the registry. Each row carries `id`, `worker`, decimal string `operation` and `claimant`, and the worker's exact string `descriptor`. SQLite allocates evaluation invocations in its positive signed range. Open the realization registry using `DurableQueue.firstRealization` through `DurableQueue.lastRealization` so its allocations occupy the upper half of the unsigned range. For unit-slot dispatch, workers use the same logical grant ledger and interpret the retained descriptors. Enrollment expresses compatible work for that scope. Changing live eligibility or revoking an earlier placement requires a separate authority.
+The existing trigger and realization registration APIs supply the queue entries. Explicit run bindings and realization evidence carry a `placements` array. The scheduled gateway instead records either a single `evaluationPlacement` or an ordered `evaluationPlacements` array. The reader expands the registration using the invocation allocated by the registry. Each row carries `id`, `worker`, decimal string `operation` and `claimant`, and the worker's exact string `descriptor`. SQLite allocates evaluation invocations in its positive signed range. Open the realization registry using `DurableQueue.firstRealization` through `DurableQueue.lastRealization` so its allocations occupy the upper half of the unsigned range. For unit-slot dispatch, workers use the same logical grant ledger and interpret the retained descriptors. Enrollment expresses compatible work for that scope. Changing live eligibility or revoking an earlier placement requires a separate authority.
 
 Set `"withdrawals": []` to enable or resume {bpref "retiring-live-admission"}[retirement-aware admission]. To authorize withdrawing an exact prepared first grant, supply a record such as `{"request":"17","generation":"0","operation":"41","claimant":"21","descriptor":"original"}` in this array. Use canonical decimal strings for the four identities and the original dispatch descriptor verbatim. The scheduler reads this trusted policy at startup. Deploy the same policy to the active schedulers for the ledger and keep the field present on every subsequent start. An empty array adds no withdrawals and preserves existing fences.
 
@@ -836,7 +862,7 @@ An ordinary begin can win even if its producer never launches. A preparation fai
 
 Use the {bpref "evaluation-replacement-command"}[replacement command] when the original grant is still current and charged, its attributed journal is open, and an operator has authorized another producer. An open journal does not prove that the first producer stopped. If both attempts could run, the deployment must tolerate their overlap. Assign positive demand to every resource whose use must be bounded and keep enough capacity for both full demands.
 
-Use the same initialized named queue configuration as `execute-evaluations`, including the absolute `registrations` path linked to this ledger and the {ref "journal-provisioning"}[protected route]. The command refuses a registry pinned to a browser queue or an enrollment containing `evaluationPlacement` or `selections`. Omitting the report sweep from the configuration does not remove these restrictions.
+Use the same initialized named queue configuration as `execute-evaluations`, including the absolute `registrations` path linked to this ledger and the {ref "journal-provisioning"}[protected route]. The command refuses a registry pinned to a browser queue or an enrollment containing `evaluationPlacement`, `evaluationPlacements` or `selections`. Omitting the report sweep from the configuration does not remove these restrictions.
 
 Save the following fields together in `replacement.json` before submitting the request.
 
@@ -891,7 +917,7 @@ In a new `queue.json`, set `registrations` to the gateway's absolute registry pa
 "realizationWorkers": [{"claimant":"19","host":"127.0.0.1","port":50070}]
 ```
 
-To see the {bpref "scheduled-worker-result"}[worker's result] for a successful build, optionally copy the `realizationWorkers` array into the gateway's `remote.namedQueue` under the name `resultWorkers`. For example, add this field alongside `evaluationPlacement`.
+To see the {bpref "scheduled-worker-result"}[worker's result] for a successful build, optionally copy the `realizationWorkers` array into the gateway's `remote.namedQueue` under the name `resultWorkers`. Add this field alongside the evaluator placement or roster.
 
 ```
 "resultWorkers": [{"claimant":"19","host":"127.0.0.1","port":50070,"timeoutMs":500}]
@@ -918,6 +944,19 @@ The {bpref "headless-named-evaluation-consumer"}[evaluation consumer] advances h
 Here evaluation and realization each charge one of two units. With a maximum of one, realization waits for evaluator settlement even after registration. A terminal status alone can leave capacity charged. For direct execution, set `trustDirectSuccess` on an evaluator route or in the realization worker's `ledger` only when a successful return covers all work charged to that occurrence, including descendants and delegated builds. Both switches default to false. With the default settings, even successful direct runs can exhaust this pool. Losing contact after a direct launch claim can leave the charge in place without permission to relaunch. Managed execution requires its own whole-attempt evidence. Omit direct trust with `managedNix` and follow its prepared local store requirements.
 
 By default a managed worker can release capacity after a verified failed command while the request stays pending. Set `ledger.terminalJoinedFailure` to `true` only on a status-only `named-sqlite` worker with `managedNix`, durable launches and the assigned claimant. All workers sharing the protected execution boundary must agree on this policy. The recovery sweep can then mark that claimant's current assignment failed when the retained record confirms that the exact command finished with a nonzero exit code, including infrastructure failures. A timeout, missing reply or evidence of quiescence alone cannot justify failure. An uncertain decision keeps the charge for reconciliation. The RPC timeout sets no deadline for recovery.
+
+### Offering a choice of evaluator journals
+%%%
+tag := "evaluation-alternatives"
+%%%
+
+For each trigger the jobset still chooses one provider. To let the scheduler choose *where* it runs, replace `remote.namedQueue.evaluationPlacement` with a nonempty `evaluationPlacements` array. Each entry adds an `authority` to the single placement fields. Supply a distinct {ref "journal-provisioning"}[provisioned journal identity], worker label and grant operation per entry. Give each a positive demand that fits the pool. Separate resource names and limits let the planner choose another journal when the preferred one is full.
+
+List each endpoint once across `remote.evaluator` and `remote.retainedEvaluators`. Match its authority, host, port and placement claimant in the queue's `evaluators` and set `enablePrelaunch` to `true`. Every offered evaluator must serve the same profile with the same executable, arguments and source binding. Keep inputs stable and available on all of them. Configure the two providers as separate jobset profiles if you want to compare them. The alternatives do not split evaluation into shards or switch providers after registration.
+
+Before the first report sweep, configure `materialization.selections` for every eligible authority and profile. The ledger pins the rules, so adding a journal to an active roster cannot by itself extend that policy. To offer a separate choice of builder, list compatible `placements` in each rule and route their claimants in `realizationWorkers`. All workers must share the protected ledger. The {ref "named-competition-check"}[placement check] exercises both choices.
+
+Registration preserves the ordered roster, profile, operation token and selections. The page stays pending until the gateway observes an {bpref "scheduled-evaluator-selection"}[original grant]. That grant selects the {bpref "scheduled-journal-route"}[journal to read], including after release. Keep the original routes, profiles and histories available for outstanding work and replay. Changing preferences cannot move an accepted run to a different journal.
 
 ### Retaining a named result locally
 %%%

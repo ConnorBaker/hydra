@@ -163,6 +163,8 @@ In `ManagedEvalJobs.lean`, scripts stand in for systemd and both providers. The 
 
 A fresh Iets attempt uses the same script. Its {bpref "managed-provider-arguments"}[recorded arguments] must include the extra `eval-jobs` subcommand. The journal must preserve command failure with exit code 23 and the manager's separate join observation. The test supplies that observation through the script.
 
+In `JobsetRecovery.lean` a resolver supplies a 31-byte operation token. Registration must fail with the scope still empty. A valid registration then uses the same trigger.
+
 The `evaluator-comparison` check also runs `TriggerRegistryGateway.py`. With execution endpoints offline, the gateway registers one managed trigger for `nix-eval-jobs`, then reopens the registry with Iets. Replaying the first token must preserve its original executable and binding. A new token must record Iets. Another restart changes only the declared NAR size of an input. Replaying the original token must preserve the old binding. A fresh trigger must retain the new size. These are registration checks with synthetic metadata. The gateway does not verify the closure in this test.
 
 `StagedInput.lean` uses a protected SQLite journal and both providers' direct and managed profiles. Missing, duplicate or unrelated routes and changed source identities must fail before admission. With the expected binding but missing transfer tools, the admitted attempt must seal with a generic staging diagnostic and no reports. Changing only the cache route must recover that attempt. A changed operation or input identity must conflict. The fixture calls the detached capture entry point directly and starts no systemd service.
@@ -214,6 +216,8 @@ tag := "local-scheduled-checks"
 
 A focused Linux run of the {ref "local-scheduled-comparison"}[scheduled greeting example] used the inline planner, one shared daemon and two direct evaluator profiles. Distinct invocations produced the same derivation and output paths. Each selection had one retired launch claim and all holds were released. Restart and trigger replay preserved the histories. A claim does not establish that Nix rebuilt the output.
 
+The two-service initializer provisions one journal per service. Each serves both jobsets. A focused setup check used the pinned templates and the evaluator's `--provision-journal` command. It exercised launcher configuration checks without running the bundle. The `lean-local-test.py` supervisor test substitutes processes and health probes. It checks reversed file order, mismatched authorities and routes, and loss of the first evaluator during the second health check. In that case the supervisor must shut down both children before starting the site.
+
 A separate host probe exercised both {ref "local-planner-deployment"}[supervised planners] with the evaluator and worker unreachable. Pausing the planner before submission allowed a durable registration but no grant by the planning deadline. Resuming it allowed admission. Removing the queue’s planner endpoint after validation allowed inline admission during the pause. Keep role files private and stable while the launcher is running.
 
 The opt-in `local-scheduled-hydra` VM runs the {ref "local-hydra-deployment"}[launcher] with the named queue, managed Iets and a managed Nix worker on one guest. The guest starts without the selected output. A mismatched planner port must fail before the registry, ledger or journal appears. With matching endpoints, the driver pauses the HiGHS planner, submits the Perl form and requires a planning timeout with one registration and no grants.
@@ -221,6 +225,19 @@ The opt-in `local-scheduled-hydra` VM runs the {ref "local-hydra-deployment"}[la
 After resuming HiGHS the test requires a logged remote decision selecting one offer. The selected derivation must match the first journal report. While the evaluator waits on a pipe, the driver must read the expected output and observe the worker's join receipt and released slot. Evaluation must still hold its slot. Releasing the pipe allows evaluation to seal and return the remaining slot.
 
 After success the driver kills the `execute-realizations` loop. The bundle must fail and its processes must stop. On restart with the reference planner, submitting the original token must preserve the single run, sealed attempt, worker receipt and released grants. Killing the planner must again stop the bundle. An inline restart must recover the original run and settlement. The switches occur after settlement.
+
+## Placing evaluations and builds independently
+%%%
+tag := "named-competition-check"
+%%%
+
+The Linux {ref "evaluator-comparison-check"}[evaluator comparison] also runs `NamedQueueCompetition.py`. It submits four fresh triggers through the gateway HTTP API for each provider. Each configuration has two protected evaluator journals serving the same profile and two realization workers. Each destination has a separate one-unit limit. The test pauses between scheduler commands to hold capacity during the next decision.
+
+The first evaluation reserves claimant 7. While that grant remains charged, the inline planner must choose 8 for the second evaluation. Both workers must win a build in the first pair. The two reports can register in either order. After settlement, replay of the second trigger must still use its original journal. The last two evaluations both use 7. Holding the third build on 19 forces the fourth onto 20.
+
+The checks match each proposal and charge to its grant, the winning journal's operation and profile to the registration, and the selected report to its build offers. The other journal must have no attempt for that run. The latest run’s JSON response must identify the successful worker and path. Stopping worker 20 leaves the evaluator's path and success visible but removes the worker attribution and observed path, even with 19 still running. Replay must leave all eight grants and four launch records unchanged.
+
+These are loopback services with one private store per provider. The fixture provisions the derivation and trusts successful direct returns for these closed commands. A warm result can satisfy another launch. The comparison exercises reserved capacity and attribution independently of the Perl form, sustained machine load or cross-host transfers.
 
 # Evaluation across hosts
 

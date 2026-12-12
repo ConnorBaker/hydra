@@ -9,6 +9,7 @@ import Hydra.Controller.GrantProposalJournal
 import Hydra.Controller.GrantRecoveryTrace
 import Hydra.Controller.JobsetRunRegistry
 import Hydra.Controller.Notifications
+import Hydra.Controller.Notifications.Inbox
 import Hydra.Controller.Notifications.Runtime
 import Hydra.Controller.RealizationHandoff
 import Hydra.Controller.ReportMaterialization.Ordered
@@ -381,8 +382,8 @@ For {bpref "prepared-grant-recovery"}[recovery after an uncertain call], identif
 Open refinement obligation for requests with revocable assignment authority. Interpret authenticated worker reports under their generation and assignment. The controller proposes terminal decisions allowed by the request outcome policy. Validating the applicable authority and recording a decision must correspond to one legal transition. Show that overlapping replacement and resolution admit an order that preserves the sequential meanings, and relate the resulting receipts and decisions to authoritative observations across the covered failures.
 :::
 
-:::proof "guarded-outcome-refinement" (uses := "guarded-completion-preserves-decisions")
-Relate committed histories, recorded assignment identities, and returned receipts to the guarded model. The checked laws supply the sequential classifications for stale proposals and recorded decisions. An interpretation of concurrent and recovered histories is still required.
+:::proof "guarded-outcome-refinement" (uses := "guarded-completion-preserves-decisions, worker-report-replay")
+Relate committed histories, recorded assignment identities, and returned receipts to the guarded model. For {bpref "worker-report-replay"}[ordinary proposals] that return guard receipts, justify the order of the installed guard calls, their interpretation in one history, the issued dispatch and the decision policy. An I/O error can hide a committed decision. An interpretation of concurrent and recovered histories is still required.
 :::
 
 # Delivery and notifications
@@ -424,7 +425,15 @@ Suppose a receipt committed before its reply was lost. After any finite sequence
 
 A caller can pass an empty list after a listener failure. A blocked listener can prevent the sweep from starting, and a blocked recipient can delay every later row. A hint cannot repair an omitted row. The store must preserve the modeled history and supply a complete view. The recipient must justify its receipt and deduplicate or reconcile retries if only one external effect is promised.
 
-:::theorem "notification-backend-refinement" (parent := "backend-correctness") (uses := "notification-replacement-sweep, notification-hint-journal-refinement")
+:::theorem "notification-inbox-replay" (parent := "backend-correctness") (uses := "notification-replacement-sweep, notification-sweep-runtime") (lean := "Hydra.Controller.Notifications.Inbox.receiver, Hydra.Controller.Notifications.Inbox.Accepts, Hydra.Controller.Notifications.Inbox.verified_iff, Hydra.Controller.Notifications.Inbox.attempt_iff, Hydra.Controller.Notifications.Inbox.interrupted, Hydra.Controller.Notifications.Inbox.present, Hydra.Controller.Notifications.Inbox.recover")
+The inbox adapter returns the submitted occurrence as its receipt. A positive verification requires an independent inbox read matching the key, destination and payload. A later action such as sending mail requires its own evidence.
+
+Suppose a fresh admission committed but its reply was lost. A replacement retries from the same pending sender entry. Given faithful recipient writes and reads across the modeled updates, the deposit replays without changing the inbox, even if the recipient already recorded a downstream acknowledgement. The read supports the typed reply. When the sender write observes that binding pending or already acknowledged with the identical receipt, the attempt reports a recorded or replayed acknowledgement. After any further modeled sender updates, the exact receipt remains and the occurrence is absent from the pending inventory.
+
+The two local executions alone cannot identify which operation caused the admission. The caller supplies the ordering of these calls, the lost write's actual commit, faithful operations and continuity of each history. Keep the two histories independent and scope occurrence identities across all senders sharing an inbox. Replacing the inbox with an empty one can admit the message twice. A shared sender and recipient ledger can make a sender's own record look like delivery.
+:::
+
+:::theorem "notification-backend-refinement" (parent := "backend-correctness") (uses := "notification-replacement-sweep, notification-inbox-replay, notification-hint-journal-refinement")
 *Open refinement.* Show that an adapter preserves the scoped pending inventory and the first exact acknowledgement through replacement. Relate a recipient's repeatable effect or evidence read to the acknowledgement when the original reply is lost. State which accepted work remains discoverable during an outage and which delivery progress depends on the recipient.
 :::
 
