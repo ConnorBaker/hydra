@@ -187,7 +187,10 @@ public theorem finish_spec {snapshot : Snapshot} {incumbent : Snapshot.Plan}
 private def comparePlacement (clock : IO Nat) (config : Config) (policy : Policy)
     (observe : Observe) (authority : LedgerLineage)
     (planner : Snapshot → IO (Except String Snapshot.Plan))
-    (offers : Capture) (incumbent : Snapshot.Plan) :
+    (offers : Capture) (incumbent : Snapshot.Plan)
+    (decide : Array (Target offers policy) → Locality.Estimate → Nat → Nat →
+      PhaseAdvice.Advice offers.snapshot incumbent → IO (PhaseAdvice.Advice offers.snapshot incumbent) :=
+      fun _ _ _ _ advice => pure advice) :
     IO (PhaseAdvice.Advice offers.snapshot incumbent) := do
   let start ← clock
   let deadline := start + config.timeoutMs
@@ -203,8 +206,21 @@ private def comparePlacement (clock : IO Nat) (config : Config) (policy : Policy
     unless last ≤ before && before < deadline do return .unavailable
     let reply ← planner projected
     authority.verify
-    return finish estimate (.compared comparison ⟨forecast, prepared⟩ reply.toOption)
-      start before (← clock) deadline
+    let after ← clock
+    decide batch estimate after deadline <|
+      finish estimate (.compared comparison ⟨forecast, prepared⟩ reply.toOption)
+        start before after deadline
+
+private def attempt (config : Config) (policy : Policy) (lineage : Option LedgerLineage)
+    (compare : LedgerLineage → (offers : Capture) → (incumbent : Snapshot.Plan) →
+      IO (PhaseAdvice.Advice offers.snapshot incumbent)) :
+    OfferedRefinement UInt64 UInt64 String := fun offers incumbent => do
+  if incumbent.selected.isEmpty then return .disabled
+  unless (config.validate policy).isOk do return .unavailable
+  if offers.snapshot.resources.any (·.name == "transferBytes") then return .unavailable
+  let some authority := lineage | return .unavailable
+  tryCatch (compare authority offers incumbent)
+    (fun _ => pure .unavailable)
 
 /-- Probe every eligible alternative of the selected realizations, then
 ask the same planner once. The clock is monotonic milliseconds. Routes
@@ -214,12 +230,8 @@ placement and worker-side staging checks in force. -/
 public def refine (clock : IO Nat) (config : Config) (policy : Policy) (observe : Observe)
     (lineage : Option LedgerLineage) (_pool : String)
     (planner : Snapshot → IO (Except String Snapshot.Plan)) :
-    OfferedRefinement UInt64 UInt64 String := fun offers incumbent => do
-  if incumbent.selected.isEmpty then return .disabled
-  unless (config.validate policy).isOk do return .unavailable
-  if offers.snapshot.resources.any (·.name == "transferBytes") then return .unavailable
-  let some authority := lineage | return .unavailable
-  tryCatch (comparePlacement clock config policy observe authority planner offers incumbent)
-    (fun _ => pure .unavailable)
+    OfferedRefinement UInt64 UInt64 String :=
+  attempt config policy lineage fun authority offers incumbent =>
+    comparePlacement clock config policy observe authority planner offers incumbent
 
 end Hydra.Controller.Planning.WorkerLocality

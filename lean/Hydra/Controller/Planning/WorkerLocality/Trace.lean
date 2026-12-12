@@ -106,11 +106,23 @@ private abbrev Returns {α : Type} (act : IO α) (s : Token) (x : α) (t : Token
 
 private theorem compared {authority : LedgerLineage}
     {advice : PhaseAdvice.Advice offers.snapshot incumbent}
-    (ok : comparePlacement clock config policy observe authority planner offers incumbent s =
+    {decide : Array (Target offers policy) → Locality.Estimate → Nat → Nat →
+      PhaseAdvice.Advice offers.snapshot incumbent → IO (PhaseAdvice.Advice offers.snapshot incumbent)}
+    (ok : comparePlacement clock config policy observe authority planner offers incumbent decide s =
       .ok advice t)
+    (kept : ∀ batch estimate after deadline proposal u,
+      decide batch estimate after deadline proposal u = .ok advice t → advice = proposal)
     (valid : offers.snapshot.validate incumbent = .ok ())
     (changed : advice.result.1 ≠ incumbent) :
-    Compared clock config policy observe authority planner offers incumbent advice.result.1 s t := by
+    ∃ u, Compared clock config policy observe authority planner offers incumbent advice.result.1 s u ∧
+      ∃ start batch estimate after a,
+        clock s = .ok start a ∧ start ≤ after ∧ after < start + config.timeoutMs ∧
+        targets config policy offers incumbent = some batch ∧
+        (∃ b c last, authority.verify a = .ok () b ∧
+          probe clock observe (start + config.timeoutMs) start batch.toList b =
+            .ok (some (last, estimate)) c) ∧
+        Improvement offers policy observe (start + config.timeoutMs) estimate incumbent advice.result.1 ∧
+        decide batch estimate after (start + config.timeoutMs) advice u = .ok advice t := by
   unfold comparePlacement at ok
   obtain ⟨start, a, first, rest⟩ := EST.bind_ok.mp ok
   obtain ⟨_, b, verify, rest⟩ := EST.bind_ok.mp rest
@@ -139,8 +151,9 @@ private theorem compared {authority : LedgerLineage}
     rename_i timely
     obtain ⟨reply, e, solved, rest⟩ := EST.bind_ok.mp rest
     obtain ⟨_, f, again, rest⟩ := EST.bind_ok.mp rest
-    obtain ⟨after, _, final, done⟩ := EST.bind_ok.mp rest
-    cases done
+    obtain ⟨after, u, final, done⟩ := EST.bind_ok.mp rest
+    have unchanged := kept _ _ _ _ _ u done
+    subst advice
     obtain ⟨plan, rfl, admissible⟩ := accepted prepared sent changed
     obtain ⟨same, hard, costs⟩ := finish_spec estimate
       (.compared comparison ⟨grid, prepared⟩ (some plan)) start before after
@@ -149,11 +162,16 @@ private theorem compared {authority : LedgerLineage}
     obtain ⟨xs, prior, rfl⟩ := Locality.total_sum was
     obtain ⟨ys, next, rfl⟩ := Locality.total_sum now
     simp only [Bool.and_eq_true, decide_eq_true_eq] at timely
+    have improvement : Improvement offers policy observe (start + config.timeoutMs)
+        estimate incumbent (finish estimate (.compared comparison ⟨grid, prepared⟩ (some plan))
+          start before after (start + config.timeoutMs)).result.1 :=
+      ⟨fun _ _ => probe_observed _ _ _ _ _ _ _ probed,
+       fun _ => Locality.coverage built prepared sent, same, hard, xs, ys, prior, next, less⟩
+    refine ⟨u, ?_, start, _, estimate, after, a, first, Nat.le_trans early ordered, late,
+      rfl, ⟨b, c, last, verify, probed⟩, improvement, done⟩
     exact ⟨start, _, last, estimate, grid, comparison, _, before, plan, after,
       a, b, c, d, e, f, first, verify, probed, built, prepared, sent, timed,
-      solved, again, final, early, timely.1, ordered, late, admissible, rfl,
-      fun _ _ => probe_observed _ _ _ _ _ _ _ probed,
-      fun _ => Locality.coverage built prepared sent, same, hard, xs, ys, prior, next, less⟩
+      solved, again, final, early, timely.1, ordered, late, admissible, rfl, improvement⟩
 
 /-- A changed refinement always has an authority and an actual completed
 second solve. An exception cannot supply this evidence. -/
@@ -164,7 +182,7 @@ public theorem refine_changed {advice : PhaseAdvice.Advice offers.snapshot incum
     (changed : advice.result.1 ≠ incumbent) :
     ∃ authority, lineage = some authority ∧
       Compared clock config policy observe authority planner offers incumbent advice.result.1 s t := by
-  unfold refine at ok
+  unfold refine attempt at ok
   split at ok
   · cases ok
     exact False.elim (changed (by simp [PhaseAdvice.Advice.result]))
@@ -180,7 +198,11 @@ public theorem refine_changed {advice : PhaseAdvice.Advice offers.snapshot incum
     unfold EST.tryCatch at ok
     split at ok
     · cases ok
-      exact ⟨authority, rfl, compared (by assumption) valid changed⟩
+      obtain ⟨_, trace, _, _, _, _, _, _, _, _, _, _, _, endAt⟩ :=
+        compared (decide := fun _ _ _ _ a => pure a) (by assumption)
+          (by intros; rename_i h; cases h; rfl) valid changed
+      cases endAt
+      exact ⟨authority, rfl, trace⟩
     · cases ok
       exact False.elim (changed PhaseAdvice.Advice.unavailable_plan)
 
