@@ -3,6 +3,7 @@ module
 public import Hydra.Evaluator.DerivationEvidence
 public import Hydra.Store.DerivationReplica
 public import Hydra.Store.Realization
+import Std.Data.HashMap
 
 /-! A realization agent for one named output of an admitted job. The external
 Nix store validates and builds the derivation. The returned bundle records
@@ -36,16 +37,57 @@ public structure ObservedDerivation (client : Nix.Client)
   json : String
   /-- The decoded graph returned by the client's query. -/
   document : DerivationJson.Document
+  /-- The retained text parses to exactly the graph used for validation. -/
+  parsed : DerivationJson.parse json = .ok document
   /-- The exact derivation and named output checked against that graph. -/
   observation : DerivationEvidence.Observation selected document
+
+private structure Reply where
+  json : String
+  document : DerivationJson.Document
+  parsed : DerivationJson.parse json = .ok document
+
+private def parseReply (json : String) : Except String Reply :=
+  match h : DerivationJson.parse json with
+  | .error e => .error (reprStr e)
+  | .ok document => .ok ⟨json, document, h⟩
+
+private def Reply.check (reply : Reply) (client : Nix.Client)
+    {storeDir : System.FilePath} {job : Iets.Job} {output : String}
+    (selected : DerivationEvidence.Request storeDir job output) :
+    Except String (ObservedDerivation client selected) := do
+  let observed ← DerivationEvidence.observe selected reply.document
+  return ⟨reply.json, reply.document, reply.parsed, observed⟩
 
 private def interpretDerivation (client : Nix.Client)
     {storeDir : System.FilePath} {job : Iets.Job} {output : String}
     (selected : DerivationEvidence.Request storeDir job output) (json : String) :
     Except String (ObservedDerivation client selected) := do
-  let document ← (DerivationJson.parse json).mapError reprStr
-  let observed ← DerivationEvidence.observe selected document
-  return ⟨json, document, observed⟩
+  (← parseReply json).check client selected
+
+/-- A shared document determines the same derivation at the same basename
+even when the requests select different outputs. Each observation still
+carries its own declaration and path agreement. -/
+public theorem ObservedDerivation.same_entry {client : Nix.Client} {dir : System.FilePath}
+    {leftJob rightJob : Iets.Job} {a b : String}
+    {left : DerivationEvidence.Request dir leftJob a} {right : DerivationEvidence.Request dir rightJob b}
+    (x : ObservedDerivation client left) (y : ObservedDerivation client right)
+    (reply : x.json = y.json) (path : left.basename = right.basename) :
+    x.observation.derivation = y.observation.derivation := by
+  have parsed := x.parsed
+  rw [reply, y.parsed] at parsed
+  have found : x.document.find? left.basename = y.document.find? right.basename := by
+    rw [Except.ok.inj parsed, path]
+  exact Option.some.inj (x.observation.documents.symm.trans (found.trans y.observation.documents))
+
+/-- A trusted metadata reader must check this exact output, even on reuse. -/
+public abbrev DerivationReader := (client : Nix.Client) → {storeDir : System.FilePath} →
+  {job : Iets.Job} → {output : String} → (selected : DerivationEvidence.Request storeDir job output) →
+  IO (ObservedDerivation client selected)
+
+private def fetch (nix : System.FilePath) (client : Nix.Client) (drvPath : String) : IO Reply := do
+  let json ← runNix nix client #["derivation", "show", "--", drvPath]
+  IO.ofExcept (parseReply json)
 
 /-- Query the provisioned store using the exact reported derivation and check its
 document against the originally selected output. -/
@@ -53,8 +95,31 @@ public def observeDerivation (nix : System.FilePath) (client : Nix.Client)
     {storeDir : System.FilePath} {job : Iets.Job} {output : String}
     (selected : DerivationEvidence.Request storeDir job output) :
     IO (ObservedDerivation client selected) := do
-  let json ← runNix nix client #["derivation", "show", "--", job.drvPath]
-  IO.ofExcept (interpretDerivation client selected json)
+  IO.ofExcept ((← fetch nix client job.drvPath).check client selected)
+
+private abbrev SourceKey := String × String × String × String
+
+-- Internal retention limits, never rejection criteria. Count the original
+-- JSON bytes, not the size of the decoded graph or temporary allocations.
+private def maxDocuments := 256
+private def maxJsonBytes := 8 * 1024 * 1024
+
+/-- One sequential observation of immutable derivations through a fixed Nix
+executable. Keep only decoded replies containing the requested derivation.
+A selection error applies only to that output. Discard this reader before
+replanning and never use it for authorization or execution. -/
+public def readDerivationBatch (nix : System.FilePath) : IO DerivationReader := do
+  let retained ← IO.mkRef ((∅ : Std.HashMap SourceKey Reply), 0)
+  return fun client {dir} {job} {_} selected => do
+    let key := (client.executable.toString, client.store, dir.toString, job.drvPath)
+    let (docs, used) ← retained.get
+    if let some reply := docs[key]? then return ← IO.ofExcept (reply.check client selected)
+    let reply ← fetch nix client job.drvPath
+    let size := used + reply.json.utf8ByteSize
+    if docs.size < maxDocuments && size ≤ maxJsonBytes &&
+        (reply.document.find? selected.basename).isSome then
+      retained.modify fun state => (state.1.insert key reply, size)
+    IO.ofExcept (reply.check client selected)
 
 /-- Observe the system recorded for the selected derivation in its origin store.
 The evaluator's report and the derivation document must both declare the selected output. -/

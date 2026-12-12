@@ -283,6 +283,9 @@ pkgs.runCommand "hydra-lean-laws" { } ''
   done
   check_lean --run ${./AdmissionReport.lean} \
     ${leanLibrary}/bin/hydra-scheduler ${pkgs.sqlite.bin}/bin/sqlite3
+  ${pkgs.coreutils}/bin/timeout --kill-after=5s 120s \
+    ${pkgs.python3}/bin/python3 ${./EligibilityReads.py} \
+      ${leanLibrary}/bin/hydra-scheduler ${pkgs.sqlite.bin}/bin/sqlite3
   mkdir "$TMPDIR/durable-queue-identity"
   mkdir "$TMPDIR/registration-pages"
   check_lean --run ${./RegistrationPages.lean} \

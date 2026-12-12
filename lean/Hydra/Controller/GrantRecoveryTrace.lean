@@ -46,7 +46,7 @@ Selection, authorization and the decision to submit remain separate. -/
 public theorem live [DecidableEq Op] [DecidableEq Worker] [DecidableEq Work]
     (j : GrantProposalJournal.Journal Op Worker Work) (a : ReservedStore Op Worker Work)
     capacity inventory choose authorize waitNext observe observer refinePlan
-    (eligible : Option (Call Op Worker Work → IO Bool) := none) :
+    (eligible : Option (IO (Call Op Worker Work → IO Bool)) := none) :
     ∃ plan, LiveAdmission.runUsing j a capacity inventory choose authorize waitNext observe observer refinePlan eligible =
       AdmissionLoop.runPass j (reserving a) plan authorize waitNext observe := ⟨_, rfl⟩
 

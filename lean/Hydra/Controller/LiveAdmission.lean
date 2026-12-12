@@ -143,7 +143,8 @@ generation is reserved by this runner. The caller keeps eligibility and
 authorization valid through commit, or uses an authority that checks them
 there. After policy deferral without submission, reconsider the finite
 inventory using the remaining offers and newly read holds. Each planning
-batch has its own correlation identity. A fresh offer never requests
+batch has its own correlation identity and acquires a fresh eligibility
+reader, even on a replan over the same inventory. A fresh offer never requests
 takeover of an existing assignment. -/
 public def runUsing [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Descriptor]
     (journal : Journal OperationId Claimant Descriptor) (authority : ReservedStore OperationId Claimant Descriptor)
@@ -153,7 +154,7 @@ public def runUsing [DecidableEq OperationId] [DecidableEq Claimant] [DecidableE
     (observe : Array (AdmissionLoop.Observation OperationId Claimant Descriptor) → IO Unit)
     (observePlanning : Option (Planning.Observer OperationId Claimant Descriptor String) := none)
     (refine : Option (Planning.OfferedRefinement OperationId Claimant Descriptor) := none)
-    (eligible : Option (Call OperationId Claimant Descriptor → IO Bool) := none) :
+    (eligible : Option (IO (Call OperationId Claimant Descriptor → IO Bool)) := none) :
     IO AdmissionLoop.Exit := do
   let grantAfterReserve := { authority with grant := fun key operation request => do
     authority.reserve key
@@ -164,6 +165,7 @@ public def runUsing [DecidableEq OperationId] [DecidableEq Claimant] [DecidableE
     let offersCount := frame.work.foldl (fun count work => count + work.placements.size) 0
     return ⟨offersCount + 1, fun batch unavailable declined => do
       let id := s!"{frame.id.length}/{frame.id}/{batch}"
+      let eligible ← eligible.mapM (fun acquire => acquire)
       let offers ← observeOffersUsing journal authority capacity { frame with id }
         (fun call => !unavailable call.key && !declined.contains call) eligible
       if batch != 0 && offers.snapshot.requests.isEmpty then return #[]

@@ -117,15 +117,21 @@ public structure Prepared (scope : Scope) (expected : Expected)
   /-- The graph's required system is in the scope's configured allowlist. -/
   eligible : observed.observation.derivation.system ∈ scope.systems
 
-/-- Check the derivation and required system in a selected metadata store.
-Identifying its observation with the worker origin requires separate evidence. -/
-public def Launch.inspect {scope : Scope} {expected : Expected} (launch : Launch scope expected)
-    (nix : System.FilePath) (source : Store.Nix.Client) : IO (Prepared scope expected source) := do
-  let observed ← Agent.observeDerivation nix source launch.request
+/-- Check the derivation and required system with a scoped reader. The
+output and worker system check apply to each launch independently. -/
+public def Launch.inspectUsing {scope : Scope} {expected : Expected} (launch : Launch scope expected)
+    (read : Agent.DerivationReader) (source : Store.Nix.Client) : IO (Prepared scope expected source) := do
+  let observed ← read source launch.request
   if eligible : observed.observation.derivation.system ∈ scope.systems then
     return ⟨launch, observed, eligible⟩
   else
     throw (IO.userError s!"the worker does not support {observed.observation.derivation.system}")
+
+/-- Check the derivation and required system in a selected metadata store.
+Identifying its observation with the worker origin requires separate evidence. -/
+public def Launch.inspect {scope : Scope} {expected : Expected} (launch : Launch scope expected)
+    (nix : System.FilePath) (source : Store.Nix.Client) : IO (Prepared scope expected source) :=
+  launch.inspectUsing (Agent.observeDerivation nix) source
 
 /-- Check a fresh launch against the provisioned origin before consuming a
 launch permit. The eventual launch still requires the exact current grant.

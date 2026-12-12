@@ -492,7 +492,7 @@ public def run (config : Config) (once : Bool)
     throw (IO.userError "named capacity requires a queue without unit slots or retirement policy")
   if config.realizationEligibility.isSome && config.resourceLimits.isNone then
     throw (IO.userError "realizationEligibility requires a named capacity queue")
-  let eligible := config.realizationEligibility.map (·.allows firstRealization)
+  let eligible := config.realizationEligibility.map (·.forOffers firstRealization)
   let mode := config.resourceLimits.elim (.unit config.slots) Capacity.Mode.named
   IO.ofExcept (mode.validate config.pool)
   unless (config.evaluationScopes.toList.eraseDups.length == config.evaluationScopes.size) do
@@ -620,8 +620,8 @@ public def run (config : Config) (once : Bool)
   let authorize : AdmissionLoop.Authorize UInt64 UInt64 String := fun call submit => do
     if ← withdraws (withdrawals.getD {}) call then return none
     unless ← enrolled call do return none
-    if let some check := eligible then
-      unless ← check call do return none
+    if let some policy := config.realizationEligibility then
+      unless ← policy.allows firstRealization call do return none
     if ledgerIdentity.isSome then SQLiteIdentity.checkLedger sqlite config.registrations ledgerIdentity
     some <$> submit
   let waitNext : IO AdmissionLoop.Next := do

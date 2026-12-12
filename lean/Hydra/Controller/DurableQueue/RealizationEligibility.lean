@@ -59,12 +59,15 @@ public structure Policy where
   private mk ::
   /-- Consumer endpoints already matched to the configured workers. -/
   routes : Array (NamedRealizationConsumer.Route × Option String)
+  /-- One uncached final check. -/
   resolve : Resolver
+  /-- One observation of the offered work. -/
+  private offers : IO Resolver
   scopes : Std.HashMap (UInt64 × String) (LaunchScope.Scope × Hydra.Store.Nix.Client)
 
 /-- Replace just the metadata observation while retaining the route checks. -/
 public def Policy.withResolver (policy : Policy) (resolve : Resolver) : Policy :=
-  { policy with resolve }
+  { policy with resolve, offers := pure resolve }
 
 private def supportedStore (store : String) : Bool :=
   !store.trimAscii.isEmpty && !store.startsWith "-" && !store.startsWith "ssh://" &&
@@ -106,7 +109,10 @@ public def read (queue : Json) : Except String (Option Policy) := do
       let scope : LaunchScope.Scope := ⟨launch.key, ⟨config.nixStore, launch.originStore⟩,
         ⟨config.nixStore, launch.targetStore⟩, launch.storeDir, launch.systems⟩
       scopes := scopes.insert key (scope, ⟨config.nixStore, launch.metadataStore.getD launch.originStore⟩)
-  return some ⟨matched, fun launch source => launch.inspect config.nix source, scopes⟩
+  let offers : IO Resolver := do
+    let read ← readDerivationBatch config.nix
+    return fun launch source => launch.inspectUsing read source
+  return some ⟨matched, fun launch source => launch.inspect config.nix source, offers, scopes⟩
 
 
 /-- The exact reserved work and checked route selected before an origin read. -/
@@ -176,6 +182,15 @@ public def Policy.allows (policy : Policy) (first : UInt64) (call : Call UInt64 
     match ← (policy.resolve selected.launch selected.source).toBaseIO with
     | .ok _ => return true
     | .error _ => withheld call
+
+/-- Acquire a reader for one sequential capture of eligible offers.
+Only immutable metadata can be shared. The routing, selected output and
+system checks run for every offer. Discard it before replanning. Always
+use the original policy's `allows` to authorize submission. -/
+public def Policy.forOffers (policy : Policy) (first : UInt64) :
+    IO (Call UInt64 UInt64 String → IO Bool) := do
+  let batch := policy.withResolver (← policy.offers)
+  return batch.allows first
 
 local notation "Token" => ST.Internal.Void IO.RealWorld
 
