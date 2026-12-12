@@ -9,6 +9,7 @@ import Hydra.Denotation.JobsetRun
 import Hydra.Denotation.PlacementAuthority
 import Hydra.Denotation.Prelaunch
 import Hydra.Denotation.PreparedPlacement
+import Hydra.Denotation.PublishedRelease
 import Hydra.Denotation.RealizationAcceptance
 import Hydra.Denotation.RealizationRegistration
 import Hydra.Denotation.ReservedEvidence
@@ -626,12 +627,24 @@ For a fixed finite selection, success has support exactly when discovery is acco
 The policy takes its premises as given. A release that promises simultaneous usability needs evidence that the selections hold together in one destination observation.
 :::
 
-:::definition "ci-judgments-and-releases" (parent := "standing-policies") (uses := "job-membership, artifact-publication") (tags := "open-specification")
-*Open specification.* Define how artifacts support judgments and which constituents a release requires. A release policy specifies eligible results, their provenance and compatibility, and their ordering for a current-result query. One passing report gives the same positive evidence whether discovery has covered all required jobs or a required job is still unknown. An aggregate pass requires evidence of completeness as well as the individual judgments.
+:::definition "ci-judgments-and-releases" (parent := "standing-policies") (uses := "job-membership, artifact-publication, finite-jobset-verdict") (lean := "Hydra.Release.View, Hydra.Release.View.premises, Hydra.Release.View.blocked, Hydra.Release.View.eligible, Hydra.Release.View.display, Hydra.Release.current, Hydra.Release.published")
+Fix a source invocation, a policy and one destination observation. The policy supplies an independent inventory of required jobs, a test for fatal diagnostics and the realization requests and admissible evidence for each job. A proposed finite manifest accounts for the inventory when the names match exactly. A diagnostic at a required job or a covered absence of that job blocks release. A missing report outside coverage leaves the job unknown.
+
+An eligible release chooses one accepted answer per required member and has no blocking failure. Each job can use its own realization witness. Constraints across jobs must be fixed in the shared context before making these choices. A current query retains all eligible selections at the greatest eligible rank under a supplied preorder. Ties can return multiple contexts. Incomparable ranks can leave no greatest one.
 :::
 
-:::theorem "aggregate-judgments" (parent := "standing-policies") (uses := "ci-judgments-and-releases, finite-jobset-verdict, absence-requires-coverage") (tags := "open-obligation")
-*Open obligation.* Relate accepted reports, realization receipts and destination observations to the premises of the release policy. Justify the completeness of the required set and compatibility of its cited evidence. Specify when merging two families of observations preserves that interpretation. Test a subtree error after an early success and two individually available artifacts that were never available together. State how incomplete discovery and conflicts affect the displayed verdict and release eligibility.
+:::theorem "aggregate-judgments" (parent := "standing-policies") (uses := "ci-judgments-and-releases, finite-jobset-verdict, absence-requires-coverage") (lean := "Hydra.Release.View.display_succeeded_iff, Hydra.Release.View.pending_of_open, Hydra.Release.current_nonempty_iff, Hydra.Release.usable_iUnion, Hydra.Release.mem_published_iff, Hydra.Release.fatal_diagnostic, Hydra.Release.omitted_member, Hydra.Release.separate_destinations")
+The aggregate displays success exactly when an eligible selection exists. For the publication policy this means that the manifest equals the inventory, no fatal diagnostic occurs and every required job has a positive report in the recorded invocation and an admissible realization supplying the chosen answer. The union of all selected roots must be usable in the same destination observation. Checking each member’s roots in that same observation is equivalent. Completeness refers to the supplied inventory. Other jobs can be present, and the policy requires no seal once every member qualifies and no fatal diagnostic is recorded.
+
+Suppose the first of two jobs passes. Treating that one job as the entire requirement yields success. Checking the shortened manifest against both requirements leaves it pending without a definite failure. A fatal subtree diagnostic rules out release even after individual successes. For the full manifest, the verdict becomes failure if the second answer is still missing. If discovery accounting and all answers also have support, the display reports inconsistency. Two artifacts can each be usable in a separate observation and never usable together, even with no references.
+:::
+
+:::theorem "merge-release-evidence" (parent := "standing-policies") (uses := "aggregate-judgments") (lean := "Hydra.Release.View.merge, Hydra.Release.View.premises_merge, Hydra.Release.View.SupportedBy, Hydra.Release.View.merge_supportedBy_iff, Hydra.Release.View.eligible_merge_iff, Hydra.Release.View.SupportedBy.eligible_iff, Hydra.Release.incompatible_cuts")
+The merged premises are the union of the two batches’ projected premises. One reference context supports every claim and actual answer in the merge exactly when it supports both batches. An eligible selection from the first batch survives the merge exactly when the second supplies no blocking failure. Transferring that selection into a supporting reference also requires checking for blocking failures there. The merge operation itself does not check the context. Pooling two pending observations that each support a different member can manufacture success.
+:::
+
+:::theorem "release-policy-correspondence" (parent := "standing-policies") (uses := "merge-release-evidence") (tags := "open-obligation")
+*Open obligation.* Establish the inventory independently of recorded constituent edges. Justify the accepted history, coverage, diagnostic policy, realization receipts, rank and common destination view from the running service. Verify that merging uses one compatible context and that any additional constraints on combinations of witnesses hold for the selected release.
 :::
 
 :::definition "standing-evaluation-evidence" (parent := "standing-policies") (uses := "evidence-demand, discovery-observation") (lean := "Hydra.StandingDemand.discharged, Hydra.StandingDemand.outstanding")

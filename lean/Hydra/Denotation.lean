@@ -48,10 +48,12 @@ public import Hydra.Denotation.PreparedPlacement
 public import Hydra.Denotation.ProposalRetirement
 public import Hydra.Denotation.Publication
 public import Hydra.Denotation.PublicationCompletion
+public import Hydra.Denotation.PublishedRelease
 public import Hydra.Denotation.Realization
 public import Hydra.Denotation.RealizationAcceptance
 public import Hydra.Denotation.RealizationHandoff
 public import Hydra.Denotation.RealizationRegistration
+public import Hydra.Denotation.Release
 public import Hydra.Denotation.ReportReordering
 public import Hydra.Denotation.RequestResolution
 public import Hydra.Denotation.Reservation
