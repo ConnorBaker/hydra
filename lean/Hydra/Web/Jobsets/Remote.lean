@@ -260,13 +260,14 @@ private structure RunObservation where
   reportConflict : Option String := none
 
 private structure AccountingSnapshot where
+  grant : Option NamedQueue.EvaluationGrant
   attempt : Attempt
   source : ByteArray
   marker : Terminal EvaluationOutcome
   retained : Array (SelectedIntent × Key)
 
 private def AccountingSnapshot.agrees (left right : AccountingSnapshot) : Bool :=
-  left.attempt == right.attempt && left.source.data == right.source.data &&
+  left.grant == right.grant && left.attempt == right.attempt && left.source.data == right.source.data &&
     left.marker.reportCount == right.marker.reportCount && left.marker.outcome == right.marker.outcome &&
     decide (left.retained = right.retained)
 
@@ -451,7 +452,7 @@ private def RemoteService.recordAccounting (service : RemoteService) (run : Dura
       if let .checking task := work then
         if !(← IO.hasFinished task) then return
     let ordered := retained.qsort (fun left right => left.2.request < right.2.request)
-    let snapshot := ⟨run.attempt, source, marker, ordered⟩
+    let snapshot := ⟨none, run.attempt, source, marker, ordered⟩
     set (recorded.insert run.scope (snapshot, .checked .accounted))
 
 private def awaitBuilds (tasks : Array (Task (Except IO.Error Bool))) (evaluation : Except IO.Error Unit) : IO Bool := do
@@ -533,7 +534,8 @@ private def RemoteService.list (service : RemoteService) : IO (Array Summary) :=
     let latest ← service.durable.latest (jobset.project, jobset.name)
     return ⟨jobset.project, jobset.name, jobset.enabled, latest.map (·.attempt.invocation.toNat)⟩
 
-private def RemoteService.evaluation (service : RemoteService) (run : DurableReceipt) :
+private def RemoteService.evaluation (service : RemoteService) (run : DurableReceipt)
+    (grant : Option NamedQueue.EvaluationGrant) :
     IO (EvaluationStatus × Option (Terminal EvaluationOutcome × DurableEvaluator.Session ByteArray)) := do
   if run.binding.producer.shards.isSome then
     let some (sqlite, database) := service.shardDatabase
@@ -542,7 +544,14 @@ private def RemoteService.evaluation (service : RemoteService) (run : DurableRec
     | .ok observation => return (observation, none)
     | .error cause => return (⟨.pending, some s!"Cannot observe the retained shard parent: {cause}"⟩, none)
   let result ← (do
-    let session ← service.evaluator.open run
+    let resolver := match grant with
+      | none => service.evaluator
+      | some winner =>
+        let routes : Array RemoteEvaluator := service.remote.evaluator.toList.toArray ++ service.remote.retainedEvaluators
+        DurableEvaluator.Resolver.combine <| routes.map fun (route : RemoteEvaluator) =>
+          IetsDurableEvaluator.observer route.authority route.endpoint winner.authority
+            (fun job _ => WorkEvidence.encode job.drvPath job.outputs)
+    let session ← resolver.open run
     return (session, ← session.observe)).toBaseIO
   match result with
   | .ok (session, .ok (.sealed terminal)) =>
@@ -569,10 +578,11 @@ private def checkReportAccounting (session : DurableEvaluator.Session ByteArray)
   session.account registry 32 marker retained.size
 
 private def RemoteService.readAccounting (service : RemoteService) (receipt : DurableReceipt)
+    (grant : Option NamedQueue.EvaluationGrant)
     (session : DurableEvaluator.Session ByteArray) (marker : Terminal EvaluationOutcome)
     (retained : Array (SelectedIntent × Key)) : BaseIO Accounting := service.accounting.atomically do
   let recorded ← get
-  let expected : AccountingSnapshot := ⟨receipt.attempt, session.source, marker, retained⟩
+  let expected : AccountingSnapshot := ⟨grant, receipt.attempt, session.source, marker, retained⟩
   let checking : Accounting := .pending (some "Checking the retained evaluator reports")
   let mut pending := checking
   if let some (snapshot, work) := recorded[receipt.scope]? then
@@ -651,13 +661,19 @@ private def RemoteService.readRun (service : RemoteService) (receipt : DurableRe
     IO (DurableService.Displayed receipt) := do
   let observed ← service.observations.atomically do
     return ((← get)[receipt.scope]?).filter (·.attempt == receipt.attempt)
-  let (evaluation, marker) ← service.evaluation receipt
+  let placement ← match service.scheduled with
+    | none => pure none
+    | some scheduled => scheduled.evaluation receipt
+  let grant := placement.map Prod.fst
+  let (evaluation, marker) ← if service.scheduled.isSome && grant.isNone then
+      pure (⟨.pending, some "Awaiting an evaluator grant"⟩, none)
+    else service.evaluation receipt grant
   let sharded := receipt.binding.producer.shards.isSome
   let evaluation := if sharded && evaluation.status == .pending then
     { evaluation with message := (observed.bind (·.message)).or evaluation.message }
   else evaluation
   let selected ← match service.scheduled with
-    | some scheduled => scheduled.selected receipt
+    | some _ => pure ((placement.map Prod.snd).getD #[])
     | none => pure ((← service.stores.intents.observe).filter (·.1.origin.attempt == receipt.attempt))
   let started ← IO.monoMsNow
   let builds ← selected.mapM fun (intent, key) => service.readBuild observed started intent key
@@ -666,7 +682,7 @@ private def RemoteService.readRun (service : RemoteService) (receipt : DurableRe
         else .pending evaluation.message)
     else match marker, observed.bind (·.reportConflict) with
       | some _, some message => pure (.rejected message)
-      | some (terminal, session), none => service.readAccounting receipt session terminal selected
+      | some (terminal, session), none => service.readAccounting receipt grant session terminal selected
       | none, message => pure (.pending message)
   let missing := builds.size != receipt.binding.selections.size
   let unfinished := builds.any fun build => build.status == .pending || build.status == .running
@@ -738,7 +754,14 @@ private def configureRemoteService (config : Config) (remote : RemoteConfig) : I
       let some (_, workerIets) := single
         | throw (IO.userError "a non-sharded jobset requires a configured evaluator")
       let profile ← configuredProfile remote jobset
-      discard <| IetsDurableEvaluator.binding profile workerIets
+      let expected ← IetsDurableEvaluator.binding profile workerIets
+      if let some alternatives := remote.namedQueue.bind (·.evaluationPlacements) then
+        for placement in alternatives do
+          let some route := routes.find? (·.authority == placement.authority)
+            | throw (IO.userError "missing scheduled evaluator route")
+          let binding ← IetsDurableEvaluator.binding profile (route.iets.getD config.tools.iets)
+          unless binding == expected do
+            throw (IO.userError "scheduled evaluator routes require the same profile binding")
   if let some reservations := remote.reservations then
     unless !reservations.pool.trimAscii.isEmpty && 0 < reservations.slots &&
         reservations.slots < UInt64.size do
@@ -768,7 +791,7 @@ private def configureRemoteService (config : Config) (remote : RemoteConfig) : I
     | some (_, _, registry) => { stores with triggers := registry }
   let scheduled ← remote.namedQueue.mapM fun queue => do
     let some (sqlite, database) := shardDatabase | throw (IO.userError "no SQLite queue source")
-    NamedQueue.openSQLite sqlite database queue WorkEvidence.encode
+    NamedQueue.openSQLite sqlite database queue stores.triggers WorkEvidence.encode
   let evaluator := DurableEvaluator.Resolver.combine <| routes.map fun route =>
     IetsDurableEvaluator.resolver route.authority route.endpoint stores.evaluation
       (fun job _ => WorkEvidence.encode job.drvPath job.outputs)
@@ -786,7 +809,7 @@ private def configureRemoteService (config : Config) (remote : RemoteConfig) : I
     return {
       profile := profile.key
       journalSource := ← IetsDurableEvaluator.binding profile workerIets
-      authority := some evaluator.authority
+      authority := if remote.namedQueue.any (·.evaluationPlacements.isSome) then none else some evaluator.authority
       operation := some operation
     }
   let durable := scheduled.elim durable (·.enroll durable)

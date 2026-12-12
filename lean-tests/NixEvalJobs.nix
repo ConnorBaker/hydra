@@ -63,4 +63,11 @@ pkgs.runCommand "hydra-evaluator-comparison" { } ''
     ${leanLibrary}/bin/hydra-web-gateway ${leanLibrary}/bin/hydra-lean-evaluator \
     ${leanLibrary}/bin/hydra-trigger-registry ${pkgs.sqlite.bin}/bin/sqlite3 \
     ${nix-eval-jobs}/bin/nix-eval-jobs ${pkgs.lib.getExe iets}
+  ${pkgs.coreutils}/bin/timeout --kill-after=5s 120s \
+    ${pkgs.python3}/bin/python3 ${./NamedQueueCompetition.py} \
+    ${./NamedQueueGateway.py} ${./NativeWorkerGateway.py} \
+    ${leanLibrary}/bin/hydra-web-gateway ${leanLibrary}/bin/hydra-lean-evaluator \
+    ${leanLibrary}/bin/hydra-scheduler ${leanLibrary}/bin/hydra-worker ${pkgs.sqlite.bin}/bin/sqlite3 \
+    ${pkgs.lib.getExe iets} ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store ${pkgs.bash}/bin/bash \
+    ${pkgs.stdenv.hostPlatform.system} ${nix-eval-jobs}/bin/nix-eval-jobs "$TMPDIR"
 ''

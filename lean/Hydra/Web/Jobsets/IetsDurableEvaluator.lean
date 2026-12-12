@@ -61,16 +61,25 @@ private def journal (provider : String) (raw : Reader ByteArray ByteArray ByteAr
       let terminal := page.terminal.map fun marker => ⟨marker.reportCount, outcome provider marker.outcome⟩
       return .page ⟨page.attempt, page.source, page.start, page.reports, terminal⟩⟩
 
-/-- Attach only receipts for this configured journal authority. Recovery
-reconstructs the original profile and operation before admitting an attempt. -/
-def resolver (authority : String) (endpoint : Grpc.Endpoint) (pool : Option EvaluationAdmission.Pool)
+/-- Ordinary runs name their journal in the registered binding. Scheduled
+alternatives leave that name unset until a grant selects a protected journal.
+An explicit retained authority must still agree with the grant. -/
+private def accepts (authority : String) (granted retained : Option String) : Bool :=
+  match granted with
+  | none => retained == some authority
+  | some winner => winner == authority && match retained with
+    | none => JournalAuthority.valid authority
+    | some original => original == authority
+
+private def journalResolver (authority : String) (endpoint : Grpc.Endpoint)
+    (pool : Option EvaluationAdmission.Pool) (granted : Option String)
     (encodeWork : Iets.Job → String → ByteArray) : DurableEvaluator.Resolver ByteArray where
   available := fun run =>
     let retained := run.binding.producer
-    retained.shards.isNone && retained.authority == some authority && retained.operation.isSome
+    retained.shards.isNone && accepts authority granted retained.authority && retained.operation.isSome
   connect := fun run => do
     let retained := run.binding.producer
-    unless retained.shards.isNone && retained.authority == some authority do
+    unless retained.shards.isNone && accepts authority granted retained.authority do
       throw (IO.userError "The retained evaluator authority is unavailable")
     let some operation := retained.operation
       | throw (IO.userError "The retained run has no evaluator operation token")
@@ -90,6 +99,7 @@ def resolver (authority : String) (endpoint : Grpc.Endpoint) (pool : Option Eval
       outputs := fun job => job.outputs.map Prod.fst
       evidence := fun report selection => encodeWork report.job selection
       start := do
+        if granted.isSome then throw (IO.userError "the scheduled gateway cannot start an evaluator")
         let started ← match reserved with
           | some producer => producer.start
           | none => route.start ⟨run.attempt, profile.key⟩ retained.journalSource operation
@@ -101,5 +111,34 @@ def resolver (authority : String) (endpoint : Grpc.Endpoint) (pool : Option Eval
           unless ← producer.observeTerminal do throw (IO.userError "The evaluator terminal marker remains unconfirmed")
     }
     return DurableEvaluator.session run evaluator
+
+/-- Start and recover a directly registered evaluator. -/
+def resolver (authority : String) (endpoint : Grpc.Endpoint) (pool : Option EvaluationAdmission.Pool)
+    (encodeWork : Iets.Job → String → ByteArray) : DurableEvaluator.Resolver ByteArray :=
+  journalResolver authority endpoint pool none encodeWork
+
+/-- Observe the selected evaluator without changing the registered receipt
+or granting the browser a Start path. The caller supplies the exact grant. -/
+def observer (authority : String) (endpoint : Grpc.Endpoint) (winner : String)
+    (encodeWork : Iets.Job → String → ByteArray) : DurableEvaluator.Resolver ByteArray :=
+  journalResolver authority endpoint none (some winner) encodeWork
+
+/-- A receipt with no registered authority cannot select a direct route. -/
+theorem no_default (authority endpoint pool encode) (run : DurableReceipt)
+    (pending : run.binding.producer.authority = none) :
+    (resolver authority endpoint pool encode).available run = false := by
+  simp [resolver, journalResolver, accepts, pending]
+
+/-- The scheduled reader requires the winning authority. For a roster
+receipt the journal must be provisioned. An existing single-owner
+registration instead requires the exact original name. -/
+theorem observer_available (authority endpoint winner encode) (run : DurableReceipt) :
+    (observer authority endpoint winner encode).available run ↔
+      run.binding.producer.shards = none ∧ winner = authority ∧
+      (run.binding.producer.authority = some authority ∨
+        (run.binding.producer.authority = none ∧ JournalAuthority.valid authority)) ∧
+      run.binding.producer.operation.isSome := by
+  cases h : run.binding.producer.authority <;>
+    simp [observer, journalResolver, accepts, h, and_assoc]
 
 end Hydra.Web.Jobsets.IetsDurableEvaluator

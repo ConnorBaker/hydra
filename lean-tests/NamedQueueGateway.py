@@ -12,7 +12,8 @@ import subprocess
 import sys
 
 
-def fixture(helpers, gateway, evaluator, scheduler, worker, sqlite, iets, nix, nix_store, bash, system, directory, native=False):
+def fixture(helpers, gateway, evaluator, scheduler, worker, sqlite, iets, nix, nix_store, bash, system, directory,
+            native=False, *, competition=None, alternate=None):
     common = runpy.run_path(helpers)
     stop, wait_for, request = common["stop"], common["wait_for"], common["request"]
     work = Path(directory).resolve(strict=True)
@@ -34,7 +35,7 @@ def fixture(helpers, gateway, evaluator, scheduler, worker, sqlite, iets, nix, n
         return True
 
     source = work / "job.nix"
-    source.write_text(f"""
+    gated = f"""
       let job = derivation {{
         name = "scheduled-early";
         system = {json.dumps(system)};
@@ -52,25 +53,36 @@ def fixture(helpers, gateway, evaluator, scheduler, worker, sqlite, iets, nix, n
         inherit job;
         tail = assert import {json.dumps(str(tail))}; job;
       }}
-    """)
-    # Provision only the derivation in the isolated local store. Iets must
-    # independently report exactly this path while the sibling stays blocked.
+    """
+    if competition:
+        env["NIX_REMOTE"] = store
+        source.write_text(f"""{{ job = derivation {{
+          name = "placed";
+          system = {json.dumps(system)};
+          builder = {json.dumps(bash)};
+          args = [ "-c" "printf realized > $out" ];
+        }}; }}""")
+    else:
+        source.write_text(gated)
+    # Provision only the derivation. The evaluator must report this exact path.
     drv = subprocess.check_output([Path(nix).with_name("nix-instantiate"), "--store", store,
                                    "--eval-store", store, "-A", "job", source], env=env, text=True, timeout=15).strip()
     output = Path(subprocess.check_output([nix_store, "--store", store, "-q", "--outputs", drv],
                                           env=env, text=True, timeout=15).strip())
     assert not output.exists()
     with ExitStack() as stack:
-        sockets = [stack.enter_context(socket.socket()) for _ in range(4)]
+        sockets = [stack.enter_context(socket.socket()) for _ in range(6 if competition else 4)]
         for listener in sockets:
             listener.bind(("127.0.0.1", 0))
-        web, replacement, producer, builder = [listener.getsockname()[1] for listener in sockets]
+        web, replacement, producer, builder, *extra = [listener.getsockname()[1] for listener in sockets]
     inputs = {"source": str(source), "evaluationArgs": ["--impure", "--workers", "1", "--no-instantiate"]}
     journal, ledger, registrations = work / "journal.sqlite", work / "ledger.sqlite", work / "registrations.sqlite"
     shared = {"pool": "queue", "resourceLimits": [{"name": "eval", "maximum": 1}, {"name": "build", "maximum": 1}]}
     def evaluator_settings(database, protected):
-        settings = {"iets": iets, "sqlite": sqlite, "journal": str(database),
-                    "profiles": [inputs | {"key": "jobs"}]}
+        profile = inputs | {"key": "jobs"}
+        if alternate:
+            profile = profile | {"bindingDescriptor": {"nixEvalJobs": alternate}}
+        settings = {"iets": iets, "sqlite": sqlite, "journal": str(database), "profiles": [profile]}
         if protected:
             path = database.with_suffix(".json")
             path.write_text(json.dumps(settings))
@@ -82,7 +94,7 @@ def fixture(helpers, gateway, evaluator, scheduler, worker, sqlite, iets, nix, n
     authority = primary.get("prelaunchAuthority", "journal")
     route = {"host": "127.0.0.1", "port": producer, "authority": authority}
     selection = {"name": ["job"], "output": "out"}
-    scheduled = shared | {"ledger": str(ledger), "evaluationPlacement": {
+    scheduled: dict = shared | {"ledger": str(ledger), "evaluationPlacement": {
         "worker": "evaluator", "claimant": "7", "operation": "17", "demand": [{"name": "eval", "units": 1}]}}
     config = {
         "tools": {"iets": iets, "nix": nix, "nixStore": nix_store, "store": store, "storeDir": str(root)},
@@ -94,7 +106,7 @@ def fixture(helpers, gateway, evaluator, scheduler, worker, sqlite, iets, nix, n
             "namedQueue": scheduled,
         },
     }
-    queue = shared | {
+    queue: dict = shared | {
         "sqlite": sqlite, "ledger": str(ledger), "registrations": str(registrations),
         "evaluationScopes": ['["demo","native"]'],
         "evaluators": [route | {"claimant": "7", "trustDirectSuccess": True, "enablePrelaunch": not native}],
@@ -104,6 +116,12 @@ def fixture(helpers, gateway, evaluator, scheduler, worker, sqlite, iets, nix, n
                             "profile": "builder", "targetStore": store, "demand": [{"name": "build", "units": 1}]}]}]},
         "realizationWorkers": [{"host": "127.0.0.1", "port": builder, "claimant": "19"}],
     }
+    if competition:
+        backup = evaluator_settings(work / "backup.sqlite", True)
+        if alternate:
+            config["remote"]["profiles"][0]["nixEvalJobs"] = alternate
+        configure, exercise = competition
+        configure(config, queue, backup["prelaunchAuthority"], *extra)
     schedule = work / "queue.json"
     schedule.write_text(json.dumps(queue))
 
@@ -205,6 +223,26 @@ def fixture(helpers, gateway, evaluator, scheduler, worker, sqlite, iets, nix, n
             assert rows(registrations, retirement) == [("retired-claimed", 1)]
             return
 
+        worker_settings = {
+            "nix": nix, "nixStore": nix_store,
+            "ledger": shared | {"backend": "named-sqlite", "database": str(ledger), "executable": sqlite,
+                                "durableLaunches": True, "claimant": "19", "trustDirectSuccess": True},
+            "launchScopes": [{"key": "builder", "originStore": store, "targetStore": store,
+                              "storeDir": str(root), "systems": [system]}],
+        }
+        if competition:
+            start(evaluator, backup, extra[0], "backup-evaluator", env | {"NIX_STORE_DIR": str(root)})
+            start(gateway, config, web, "gateway")
+            agents = {}
+            for worker_route in queue["realizationWorkers"]:
+                claimant = worker_route["claimant"]
+                settings = worker_settings | {"ledger": worker_settings["ledger"] | {"claimant": claimant}}
+                agents[claimant] = start(worker, settings, worker_route["port"], f"worker-{claimant}")
+            exercise(config, queue, [journal, work / "backup.sqlite"], drv, output, rows, once, wait_for,
+                     lambda token=None: request(web, token), lambda claimant: stop(agents[claimant]))
+            assert agents["19"].poll() is None
+            return
+
         # This scheduler wakes on a pristine source before a gateway pins it.
         # A cached startup check must not authorize later enrollments.
         stray = work / "stray.sqlite"
@@ -218,13 +256,6 @@ def fixture(helpers, gateway, evaluator, scheduler, worker, sqlite, iets, nix, n
                  "SELECT name FROM sqlite_schema WHERE name='hydra_resource_worker_launch_authority'"),
                  "scheduler opened before gateway")
         first = start(gateway, config, web, "gateway")
-        worker_settings = {
-            "nix": nix, "nixStore": nix_store,
-            "ledger": shared | {"backend": "named-sqlite", "database": str(ledger), "executable": sqlite,
-                                "durableLaunches": True, "claimant": "19", "trustDirectSuccess": True},
-            "launchScopes": [{"key": "builder", "originStore": store, "targetStore": store,
-                              "storeDir": str(root), "systems": [system]}],
-        }
         agent = start(worker, worker_settings, builder, "worker")
 
         def registrations_snapshot():

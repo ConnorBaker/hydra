@@ -205,7 +205,7 @@ private def checkHeadless (config : Config) (sqlite : System.FilePath) (key : Ke
     let some text := String.fromUTF8? run.binding
       | throw (IO.userError "invalid retained evaluation enrollment")
     let fields ← IO.ofExcept (Json.parse text >>= Json.getObj?)
-    if fields.contains "evaluationPlacement" || fields.contains "selections" then
+    if fields.contains "evaluationPlacement" || fields.contains "evaluationPlacements" || fields.contains "selections" then
       throw (IO.userError "cannot replace an evaluation with retained browser selections")
 
 /-- Authorize one fresh attempt on the linked headless ledger, or return

@@ -3,7 +3,7 @@ module
 public import Hydra.Denotation.GrantProposal
 public import Hydra.Evaluator.JournalAuthority
 public import Hydra.Evaluator.Profiles.Binding
-public import Hydra.Evaluator.IetsInventoryProfile.Binding
+import Hydra.Evaluator.IetsInventoryProfile.Binding
 
 /-! Canonical bytes for the evaluation work accepted by a grant. Check
 the original profile, attempt and any inventory partition without invoking
@@ -32,22 +32,57 @@ public structure Descriptor where
   requiresAuthority : Bool
   deriving DecidableEq
 
-/-- Validate an original producer binding before offering it to the planner. -/
-public def Descriptor.create (attempt : Attempt) (authority profile : String)
-    (binding operation : ByteArray) (requiresAuthority := false) : Except String Descriptor := do
+-- Interpret provider-specific partition metadata at the existing descriptor
+-- boundary. The scheduling caller only needs to know whether the report
+-- format fixes the journal. Ordinary profiles have no such constraint.
+private def Descriptor.bindingInfo (binding : ByteArray) : Except String (String × Option String) := do
+  let some text := String.fromUTF8? binding
+    | throw "evaluation profile binding is not UTF-8"
+  let mode ← IetsInventoryProfile.ofBinding text
+  return (text, mode.map (·.authority))
+
+private def Descriptor.build (attempt : Attempt) (authority profile : String)
+    (binding : String × Option String) (operation : ByteArray) (requiresAuthority : Bool) :
+    Except String Descriptor := do
   unless !authority.trimAscii.isEmpty && Profiles.validKey profile do
     throw "evaluation placement requires a journal authority and valid profile"
   let requiresAuthority := requiresAuthority || authority.startsWith JournalAuthority.marker
   if requiresAuthority && !JournalAuthority.valid authority then
     throw "protected evaluation requires a provisioned journal authority"
-  let some profileBinding := String.fromUTF8? binding
-    | throw "evaluation profile binding is not UTF-8"
-  unless !profileBinding.isEmpty && Profiles.validOperation operation do
+  unless !binding.1.isEmpty && Profiles.validOperation operation do
     throw "evaluation placement requires a profile binding and operation token"
-  let mode ← IetsInventoryProfile.ofBinding profileBinding
-  unless mode.all (·.authority == authority) do
+  unless binding.2.all (· == authority) do
     throw "mixed evaluation profile belongs to a different journal authority"
-  return ⟨attempt, authority, profile, profileBinding, operation, requiresAuthority⟩
+  return ⟨attempt, authority, profile, binding.1, operation, requiresAuthority⟩
+
+/-- Validate an original producer binding before offering it to the planner. -/
+public def Descriptor.create (attempt : Attempt) (authority profile : String)
+    (binding operation : ByteArray) (requiresAuthority := false) : Except String Descriptor := do
+  build attempt authority profile (← bindingInfo binding) operation requiresAuthority
+
+/-- Decode shared inputs once for a roster of alternative journals. Ordinary
+report encoding is required even when the roster contains just one entry.
+Each constructed option still checks its provisioned authority. -/
+public def Descriptor.forRoster (attempt : Attempt) (profile : String)
+    (binding operation : ByteArray) : Except String (String → Except String Descriptor) := do
+  let checked ← bindingInfo binding
+  if checked.2.isSome then throw "evaluator alternatives require ordinary reports"
+  return fun authority => build attempt authority profile checked operation true
+
+private theorem Descriptor.bindingInfo_bytes {binding : ByteArray} {info : String × Option String}
+    (ok : bindingInfo binding = .ok info) : info.1.toUTF8 = binding := by
+  unfold bindingInfo at ok
+  split at ok
+  case h_2 => cases ok
+  rename_i text utf
+  cases parsed : IetsInventoryProfile.ofBinding text with
+  | error why => rw [parsed] at ok; cases ok
+  | ok mode =>
+    rw [parsed] at ok
+    cases ok
+    unfold String.fromUTF8? at utf
+    split at utf <;> cases utf
+    simp
 
 /-- The expected report source incorporates the exact immutable operation. -/
 public def Descriptor.source (descriptor : Descriptor) : ByteArray :=

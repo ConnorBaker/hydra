@@ -165,7 +165,7 @@ private def checkSelections (sqlite registrations : System.FilePath) (grant : Re
     | throw (IO.userError "the retained evaluator binding is not UTF-8")
   let fields ← IO.ofExcept (Json.parse text >>= Json.getObj?)
   let some selected := fields.get? "selections" | do
-    if fields.contains "evaluationPlacement" then
+    if fields.contains "evaluationPlacement" || fields.contains "evaluationPlacements" then
       throw (IO.userError "scheduled evaluator enrollment omitted its selections")
     return
   let requested : Array Selection ← IO.ofExcept (Lean.fromJson? selected)

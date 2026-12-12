@@ -4,8 +4,8 @@ import Hydra.Completion.ResourceReservedSQLite
 import Hydra.Controller.DurableQueue
 import Hydra.Controller.DurableQueue.SQLiteIdentity
 import Hydra.Controller.EvaluationEnrollment
+import Hydra.Controller.EvaluationEnrollment.Selection
 import Hydra.Controller.SQLiteGrantProposalJournal
-import Hydra.Controller.SQLiteJobsetRunRegistry
 import Hydra.Controller.SQLiteRealizationRegistration
 import Hydra.Web.Jobsets.Durable
 import Hydra.Web.Jobsets.SQLiteMode
@@ -27,15 +27,39 @@ structure Config where
   ledger : System.FilePath
   pool : String
   resourceLimits : Array ResourceReservation.Limit
-  evaluationPlacement : EvaluationEnrollment.Placement
+  evaluation : EvaluationEnrollment.Schedule
   /-- Optional read-only routes for historical observations of successful realizations. -/
   resultWorkers : Option (Array NamedRealizationConsumer.Route) := none
-  deriving FromJson
+
+instance : FromJson Config where
+  fromJson? json := do
+    return {
+      ledger := ← json.getObjValAs? System.FilePath "ledger"
+      pool := ← json.getObjValAs? String "pool"
+      resourceLimits := ← json.getObjValAs? (Array ResourceReservation.Limit) "resourceLimits"
+      evaluation := ← EvaluationEnrollment.Schedule.decode json
+      resultWorkers := ← json.getObjValAs? (Option (Array NamedRealizationConsumer.Route)) "resultWorkers" }
+
+/-- Candidate authorities to check against configured routes at startup.
+A legacy placement continues to use its original single producer. -/
+def Config.evaluationPlacements (config : Config) : Option (Array EvaluationEnrollment.Alternative) :=
+  match config.evaluation with
+  | .single _ => none
+  | .alternatives first others => some (#[first] ++ others)
+
+/-- One original evaluation assignment. Include all three fields when
+reusing accounting results across requests. -/
+structure EvaluationGrant where
+  authority : String
+  operation : UInt64
+  assignment : Nat
+  deriving BEq
 
 /-- The gateway receives just the registration and observation operations. -/
 structure Gateway where
   enroll : DurableService → DurableService
-  selected : DurableReceipt → IO (Array (SelectedIntent × Key))
+  /-- Select the journal and its cited reports using the same granted assignment. -/
+  evaluation : DurableReceipt → IO (Option (EvaluationGrant × Array (SelectedIntent × Key)))
   /-- Keep the winning assignment and outcome together in the authority's entry.
   The optional message describes launch progress while a decision is pending. -/
   progress : Key → IO (Authorized.Entry × Option String)
@@ -45,21 +69,44 @@ private def parse (bytes : ByteArray) : Except String Json := do
   let some text := String.fromUTF8? bytes | throw "invalid scheduled work binding"
   Json.parse text
 
-private def offer (config : Config) (json : Json) (attempt : Evaluator.Journal.Attempt) :
-    Except String (UInt64 × GrantRecovery.Request UInt64 String) := do
+private def offers (config : Config) (json : Json) (attempt : Evaluator.Journal.Attempt) :
+    Except String (Array EvaluationEnrollment.GrantOffer) := do
+  let fields ← json.getObj?
+  unless fields.contains "evaluationPlacement" || fields.contains "evaluationPlacements" do
+    throw "missing scheduled evaluator enrollment"
   let expanded ← EvaluationEnrollment.expand json attempt
-  let #[offer] ← expanded.getObjValAs? (Array Json) "placements"
-    | throw "expected one scheduled evaluator"
-  let descriptor ← (DurableQueue.Capacity.Mode.named config.resourceLimits).descriptor offer
-  return (← offer.getObjValAs? UInt64 "operation",
-    ⟨← offer.getObjValAs? UInt64 "claimant", none, descriptor⟩)
+  let rows ← expanded.getObjValAs? (Array Json) "placements"
+  rows.mapM fun offer => do
+    let descriptor ← (DurableQueue.Capacity.Mode.named config.resourceLimits).descriptor offer
+    EvaluationEnrollment.grantOffer (← offer.getObjValAs? UInt64 "operation")
+      (← offer.getObjValAs? UInt64 "claimant") descriptor
 
-/-- Check the largest possible invocation before committing to a trigger. -/
+/-- Check every offer at the largest possible invocation before registration. -/
 def enroll (config : Config) (service : DurableService) : DurableService :=
-  service.withField "evaluationPlacement" (toJson config.evaluationPlacement) fun json => do
-    discard <| offer config json ⟨DurableQueue.firstRealization - 1, 0⟩
+  let (field, value) := config.evaluation.field
+  service.withField field value fun json => do
+    discard <| offers config json ⟨DurableQueue.firstRealization - 1, 0⟩
 
-private def citation (run : DurableReceipt) (operation : UInt64) (assignment : Nat)
+/-- Recover the original grant from the committed roster, independent of
+current policy and whether its reservation is still held. No grant means
+there is no journal to read yet. -/
+def winner (registry : JobsetRunRegistry.Registry ByteArray ByteArray ByteArray ByteArray)
+    (config : Config) (store : ReservedStore) (run : DurableReceipt) :
+    IO (Option (String × UInt64 × Nat)) := do
+  let some registered ← registry.lookup (toJson run.scope).compress.toUTF8 run.triggerId.toUTF8
+    | throw (IO.userError "missing scheduled evaluator enrollment")
+  let json ← IO.ofExcept (parse registered.binding)
+  let retained : LaunchBinding ← IO.ofExcept (fromJson? json)
+  unless registered.attempt == run.attempt && registered.request == (toJson run.force).compress.toUTF8 &&
+      retained == run.binding do
+    throw (IO.userError "scheduled registration does not match this trigger")
+  let key : Key := ⟨run.attempt.invocation, run.attempt.number⟩
+  let enrolled ← IO.ofExcept (offers config json run.attempt)
+  let reads ← enrolled.mapM fun (authority, operation, request) => do
+    return (authority, operation, ← store.lookupGrantReceipt key operation request)
+  IO.ofExcept (EvaluationEnrollment.selectGrant reads.toList)
+
+private def citation (run : DurableReceipt) (authority : String) (operation : UInt64) (assignment : Nat)
     (encode : String → Array (String × Option String) → ByteArray) (intent : SelectedIntent) :
     Except String SelectedIntent := do
   let reference ← (← parse intent.evidence).getObjVal? "headlessReport"
@@ -67,7 +114,7 @@ private def citation (run : DurableReceipt) (operation : UInt64) (assignment : N
   let producer := run.binding.producer
   let name ← reference.getObjValAs? (List String) "name"
   let output ← field "output"
-  unless producer.authority == some (← field "authority") &&
+  unless authority == (← field "authority") &&
       (← field "invocation") == toString run.attempt.invocation &&
       (← field "attempt") == toString run.attempt.number &&
       (← field "binding") == Sql.encodeBlob producer.reportSource &&
@@ -79,19 +126,13 @@ private def citation (run : DurableReceipt) (operation : UInt64) (assignment : N
   unless outputs.any (·.1 == output) do throw "the scheduled report lacks the selected output"
   return { intent with evidence := encode (← field "derivation") outputs }
 
-private def selected (sqlite database : System.FilePath) (config : Config) (store : ReservedStore)
-    (encode : String → Array (String × Option String) → ByteArray) (run : DurableReceipt) :
+private def selected (sqlite database : System.FilePath)
+    (encode : String → Array (String × Option String) → ByteArray) (run : DurableReceipt)
+    (authority : String) (operation : UInt64) (assignment : Nat) :
     IO (Array (SelectedIntent × Key)) := do
   let rows ← SQLiteRealizationRegistration.byAttempt sqlite database run.attempt
-  if rows.isEmpty then return #[]
-  let some (_, registered) ← SQLiteJobsetRunRegistry.byInvocation sqlite database run.attempt.invocation
-    | throw (IO.userError "missing scheduled evaluator enrollment")
-  let (operation, request) ← IO.ofExcept (do offer config (← parse registered.binding) run.attempt)
-  let key : Key := ⟨run.attempt.invocation, run.attempt.number⟩
-  let some (.recorded (.granted assignment)) ← store.lookupGrantReceipt key operation request
-    | throw (IO.userError "missing original scheduled evaluator grant")
   rows.mapM fun (intent, key) => do
-    return (← IO.ofExcept (citation run operation assignment encode intent), key)
+    return (← IO.ofExcept (citation run authority operation assignment encode intent), key)
 
 private def progress (store : ReservedStore) (launches : Agent.Recovery.Journal UInt64 UInt64 String)
     (key : Key) : IO (Authorized.Entry × Option String) := do
@@ -134,13 +175,17 @@ private def openResults (sqlite database : System.FilePath) (store : ReservedSto
 configured completion authority. Jobsets share this single named ledger.
 Each deployment preserves both histories, including their identity binding. -/
 def openSQLite (sqlite database : System.FilePath) (config : Config)
+    (registry : JobsetRunRegistry.Registry ByteArray ByteArray ByteArray ByteArray)
     (encode : String → Array (String × Option String) → ByteArray) : IO Gateway := do
   unless config.ledger.isAbsolute do throw (IO.userError "expected an absolute named queue ledger path")
   let mode := DurableQueue.Capacity.Mode.named config.resourceLimits
   IO.ofExcept (mode.validate config.pool)
-  for charge in config.evaluationPlacement.demand do
-    unless config.resourceLimits.any (fun limit => limit.name == charge.name && charge.units ≤ limit.maximum) do
-      throw (IO.userError "the evaluator demand does not fit this queue")
+  IO.ofExcept config.evaluation.validate
+  for placement in config.evaluation.placements do
+    discard <| IO.ofExcept (ResourceReservation.Binding.encode ⟨"", placement.demand⟩)
+    for charge in placement.demand do
+      unless config.resourceLimits.any (fun limit => limit.name == charge.name && charge.units ≤ limit.maximum) do
+        throw (IO.userError "the evaluator demand does not fit this queue")
   discard <| SQLiteGrantProposalJournal.openJournal sqlite config.ledger config.pool
   mode.bind sqlite config.ledger
   let store ← ResourceReservedSQLite.openStore sqlite config.ledger config.pool config.resourceLimits
@@ -152,7 +197,11 @@ def openSQLite (sqlite database : System.FilePath) (config : Config)
   DurableQueue.SQLiteIdentity.pin sqlite database identity
   let launches ← Agent.Recovery.openNamedSQLite sqlite config.ledger
   let results ← openResults sqlite config.ledger store.authority identity (config.resultWorkers.getD #[])
-  return ⟨enroll config, selected sqlite database config store.authority encode,
-    progress store.authority launches, results⟩
+  let evaluation := fun (run : DurableReceipt) => do
+    let some (authority, operation, assignment) ← winner registry config store.authority run
+      | return none
+    let reports ← selected sqlite database encode run authority operation assignment
+    return some (EvaluationGrant.mk authority operation assignment, reports)
+  return ⟨enroll config, evaluation, progress store.authority launches, results⟩
 
 end Hydra.Web.Jobsets.NamedQueue
