@@ -232,6 +232,7 @@ public import Hydra.Protocol.Progress
 public import Hydra.Protocol.RangeSession
 public import Hydra.Protocol.RangeSession.Global
 public import Hydra.Protocol.ReceiptHandoff
+public import Hydra.Protocol.ReceiptHandoff.Retention
 public import Hydra.Protocol.Reconciliation
 public import Hydra.Protocol.ReportMaterialization
 public import Hydra.Protocol.ReportMaterialization.Ordered
@@ -273,6 +274,7 @@ public import Hydra.Store.DerivationReplica.Advertised
 public import Hydra.Store.DerivationReplica.SQLite
 public import Hydra.Store.NamedReceipt
 public import Hydra.Store.NamedReceipt.Handoff
+public import Hydra.Store.NamedReceipt.Recovery
 public import Hydra.Store.Nix
 public import Hydra.Store.PublicationEvidence
 public import Hydra.Store.PublicationEvidence.Capture
