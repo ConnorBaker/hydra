@@ -144,9 +144,11 @@ public import Hydra.Protocol.EvaluationShard
 public import Hydra.Protocol.JobsetGateway
 public import Hydra.Protocol.JobsetRegistration
 public import Hydra.Protocol.JobsetRegistryRead
+public import Hydra.Protocol.JobsetRegistryRead.Registration
 public import Hydra.Protocol.PagedReportDelivery
 public import Hydra.Protocol.Placement
 public import Hydra.Protocol.Placement.Scope
+public import Hydra.Protocol.Placement.Service
 public import Hydra.Protocol.PlacementUpload
 public import Hydra.Protocol.Progress
 public import Hydra.Protocol.Reconciliation
