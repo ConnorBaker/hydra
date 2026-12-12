@@ -71,6 +71,7 @@ public import Hydra.Controller.RemoteEvaluationWork
 public import Hydra.Controller.RemoteEvaluationWork.NamedCapacity
 public import Hydra.Controller.RemoteJobset
 public import Hydra.Controller.ReportMaterialization
+public import Hydra.Controller.ReportMaterialization.History
 public import Hydra.Controller.ReportMaterialization.Interrupted
 public import Hydra.Controller.ReportMaterialization.LostReply
 public import Hydra.Controller.ReportMaterialization.Ordered
