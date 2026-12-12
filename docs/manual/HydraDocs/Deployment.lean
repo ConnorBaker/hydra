@@ -376,6 +376,8 @@ Use the pinned SQLite shell for every participant, including detached executors.
 
 For {bpref "managed-local-nix-execution"}[managed local realization], provision a private persistent parent on a Linux systemd host and run `nix run .#hydra-realization-worker -- --init-managed-nix /var/lib/hydra/executions` once. Set `managedNix.directory` to that directory and `ledger.durableLaunches` to true. The app supplies pinned local Nix and `systemd-run` executables, and `managedNix.systemdRun` accepts an absolute path override. The worker needs permission to start system services. Configure the `nixbld` group and use `local` for both store selectors. By default, prepare the derivations and required inputs in `/nix/store` before admission. Preserve the boundary directory and profile bindings across worker replacement. Each boundary describes the local executor on its own host. Builds run without external delegation.
 
+Keep every worker and delayed executor for a dispatch on one {bpref "managed-nix-retirement"}[decision history]. Two paths to the same protected directory can share that history. Copying the identity files into a second directory can let one worker record prevention while another executor enters the original directory. Preserve the journal and boundary together and fence old launch routes before moving them.
+
 For floating content-addressed outputs, enable `ca-derivations` in the Nix configurations used to evaluate, transfer and inspect those derivations on both hosts. On NixOS, add `"ca-derivations"` to `nix.settings.experimental-features`. The worker must be able to inspect the selected declaration before building. Its {bpref "managed-nix-floating-selection"}[managed helper] enables `nix-command ca-derivations` for a checked floating declaration and only `nix-command` otherwise. A missing path alone cannot select this mode. Keep the original report unchanged and use the joined build result to identify the learned path.
 
 Only a managed `named-sqlite` worker can protect the selected result from garbage collection until {ref "named-retention-deployment"}[local retention] takes over. To opt in, drain old workers, upgrade the worker and detached helpers together and set `managedNix.retentionDirectory` to the absolute path of a private, persistent registry before launch.
@@ -760,7 +762,7 @@ A deployment with two controllers can use a shared backend for conditional assig
 
 ## Failure domains in the current deployments
 
-The local bundle colocates orchestration and durable state. Gateways using the shared PostgreSQL registry can recover exact trigger identities and jobset invocations while its authority remains reachable. Their recovery sweep can rebuild its local scan position from registered work. A routed gateway and detached worker can consult the same {bpref "postgres-route-authority"}[independent PostgreSQL route authority] from separate hosts. Preserving the route service across host loss remains a deployment obligation. A cooperative data-writer handoff needs the old close and its protected cutoff on the successor. The separate partition fixture exercises an independent fence and an independently retained cutoff under its stated premises.
+The local bundle colocates orchestration and durable state. Gateways using the shared PostgreSQL registry can recover exact trigger identities and jobset invocations while its authority remains reachable. Their recovery sweep can rebuild its local scan position from registered work. For {bpref "gateway-read-after-retry"}[retry and detail reads] after a writer change, protect the original registration and serve both lookups from applied histories covering it. A latest read can show a newer invocation for that jobset. Frontend readiness alone cannot establish this lower bound. A routed gateway and detached worker can consult the same {bpref "postgres-route-authority"}[independent PostgreSQL route authority] from separate hosts. Preserving the route service across host loss remains a deployment obligation. A cooperative data-writer handoff needs the old close and its protected cutoff on the successor. The separate partition fixture exercises an independent fence and an independently retained cutoff under its stated premises.
 
 The evaluation endpoint in the packaged app owns a local SQLite journal. Trigger and execution records on shared PostgreSQL can retain a selected producer identity, while observing that producer's accepted prefix still depends on journal availability. The headless admission queue uses local SQLite for its cursor and grant proposals. Its planner RPC computes advice from a supplied snapshot and can run on any eligible replica. The managed worker can recover grants and capacity holds through routed PostgreSQL, while the physical execution and quiescence evidence depend on its launch boundary. Retained gateway publication uses a local evidence ledger and retention root in the current composition.
 
@@ -783,6 +785,8 @@ A local deployment can put the browser frontend, gateway, evaluator, realization
 ## Running a headless admission queue
 
 Run `nix run .#hydra-scheduler -- reconcile ./queue.json` for one {bpref "durable-queue-admission"}[durable admission scope]. Add `--once` for a single reconciliation. Nix supplies SQLite.
+
+For a continuous reconciler on a local filesystem with bounded metadata reads, set `"wakeOnRegistrationChange": true` in `queue.json` to let a change in the registration file’s modification time {bpref "registration-wake-bound"}[skip one wait]. The default is off. Single passes and equal registration and ledger path strings disable the check. The reconciler can miss or combine changes and never skips two consecutive waits in one run. Keep the regular polling interval and the separate worker loops.
 
 ```
 {
@@ -973,7 +977,14 @@ nix run .#hydra-realization-worker -- --observe-received \
   "$registry" retained.json "$workerRef" "$destinationRef"
 ```
 
-This checks the current registration and closure locally without restoring a missing root. Protect the receiving registry, root and store together. A single successful check cannot establish continuous retention or independence from worker failure. Neither command changes job completion or releases the worker's root.
+This checks the current registration and closure locally without restoring a missing root. To {bpref "saved-receipt-recheck"}[check the saved receiving report] as well, use the complete file in place of the extracted reference.
+
+```
+nix run .#hydra-realization-worker -- --recheck-received \
+  "$registry" retained.json "$workerRef" received.json
+```
+
+The command checks the decoded report against the worker evidence and registry directory, then observes the same reference locally. It returns a current observation. A different nonempty tag can pass the saved report check. Authenticate the original replies separately. Protect the receiving registry, root and store together. A single successful check cannot establish continuous retention or independence from worker failure. None of these commands changes job completion or releases the worker's root.
 
 ### Forecasts from evaluation and realization phases
 
