@@ -18,6 +18,8 @@ private def boundary := "shared 'execution':\n|\x00"
 private def original : Attempt := ⟨⟨1, 1⟩, ⟨1, 9, 0, descriptor⟩⟩
 private def racing : Attempt := ⟨⟨2, 1⟩, original.dispatch⟩
 private def abandoned : Attempt := ⟨⟨3, 1⟩, original.dispatch⟩
+private def left : Attempt := ⟨⟨4, 1⟩, ⟨11, 41, 0, "left"⟩⟩
+private def right : Attempt := ⟨⟨5, 1⟩, ⟨12, 52, 0, "right"⟩⟩
 
 private def identity (attempt : Attempt) : ExecutionIdentity :=
   ⟨boundary, s!"{attempt.key.request}:{attempt.key.generation}:{attempt.dispatch.assignment}"⟩
@@ -50,6 +52,83 @@ private def race (store : ReservedStore) (journal : Hydra.Agent.Recovery.Journal
   let current ← journal'.retireUnsettled racing.key racing.dispatch (identity racing)
   require (current = false) "background recovery retired a current unrevoked grant"
 
+private def request (a : Attempt) : GrantRecovery.Request UInt64 String :=
+  ⟨a.dispatch.claimant, none, a.dispatch.descriptor⟩
+
+private def submit (store : ReservedStore) (a : Attempt) :=
+  store.grant a.key a.dispatch.operation (request a)
+
+private def receipt (store : ReservedStore) (a : Attempt) :=
+  store.lookupGrantReceipt a.key a.dispatch.operation (request a)
+
+-- An EXCLUSIVE table lock blocks both SELECT FOR UPDATE calls directly.
+-- Observe each fresh request at the pool, independently of task scheduling.
+private def waitAtPool (psql : System.FilePath) (pid : Nat) (expected : String) : IO Unit := do
+  let deadline := (← IO.monoMsNow) + 15000
+  repeat
+    let blocked ← IO.Process.run { cmd := psql.toString, args := #["-XqAtw", "-c", s!"
+      SELECT string_agg(key, ',' ORDER BY key) FROM (
+        SELECT substring(a.query FROM 'reserve_slot_grant[(][[:space:]]*([0-9]+),') AS key
+          FROM pg_locks l JOIN pg_stat_activity a USING (pid)
+         WHERE l.relation = 'hydra_reserved_launch_completion.slot_pool'::regclass
+           AND NOT l.granted AND l.mode = 'RowShareLock' AND {pid} = ANY(pg_blocking_pids(a.pid))
+      ) AS waiting"] }
+    if blocked.trimAscii == expected then return
+    if (← IO.monoMsNow) ≥ deadline then
+      throw (IO.userError s!"expected blocked grant requests {expected}, observed {blocked}")
+    IO.sleep 25
+
+private def lastSlot (psql : System.FilePath) (store : ReservedStore) : IO Unit := do
+  let (peer, _) ← Hydra.Agent.RecoveryPostgres.openStore psql pool slots
+  store.reserve left.key
+  peer.reserve right.key
+  let baseline ← store.held
+  require (baseline.size = 2 ∧ baseline.contains (original.key, 0) ∧ baseline.contains (racing.key, 0))
+    "expected exactly the two original holds"
+  let holder ← IO.Process.spawn {
+    cmd := psql.toString, args := #["-XqAtw", "-v", "ON_ERROR_STOP=1"]
+    stdin := .piped, stdout := .piped }
+  let (first, second) ← try
+    holder.stdin.putStrLn "BEGIN; LOCK TABLE hydra_reserved_launch_completion.slot_pool IN EXCLUSIVE MODE;
+      SELECT pg_backend_pid();"
+    holder.stdin.flush
+    let some pid := (← holder.stdout.getLine).trimAscii.toString.toNat?
+      | throw (IO.userError "could not block the shared slot pool")
+    let first ← IO.asTask (prio := .dedicated) (submit store left)
+    waitAtPool psql pid "4"
+    let second ← IO.asTask (prio := .dedicated) (submit peer right)
+    waitAtPool psql pid "4,5"
+    for a in [left, right] do
+      require ((← store.authority a.key) = .pending none ∧ (← receipt peer a) = none)
+        "contender already had an assignment or grant receipt"
+    pure (first, second)
+  finally
+    holder.stdin.putStrLn "ROLLBACK;\n\\q"
+    holder.stdin.flush
+    require ((← holder.wait) = 0) "could not release the pool barrier"
+  let replies ← (·, ·) <$> IO.ofExcept (← IO.wait first) <*> IO.ofExcept (← IO.wait second)
+  let (winner, loser) ← match replies with
+    | (.grant (.recorded (.granted 0)), .reservationRefused) => pure (left, right)
+    | (.reservationRefused, .grant (.recorded (.granted 0))) => pure (right, left)
+    | _ => throw (IO.userError "expected one fresh grant and one capacity refusal")
+  let (reopened, journal) ← Hydra.Agent.RecoveryPostgres.openStore psql pool slots
+  let checkAndRetire := fun (a : Attempt) => do
+    require ((← receipt peer a) = some (.recorded (.granted 0))) "missing original grant receipt"
+    require ((← submit reopened a) = .grant (.recorded (.granted 0)) ∧
+      (← reopened.dispatch a.key) = some a.dispatch) "exact replay lost the dispatch"
+    let held ← peer.held
+    require (held.size = 3 ∧ held.contains (a.key, 0) ∧ baseline.all held.contains)
+      "the grant changed another hold or exceeded the last slot"
+    require ((← journal.retire a.key a.dispatch) = .unused) "unused winner did not retire"
+    require (← store.release a.key 0) "unused winner did not release its slot"
+  require ((← receipt store loser) = none ∧ (← submit reopened loser) = .reservationRefused ∧
+    (← receipt peer loser) = none ∧
+    (← peer.authority loser.key) = .pending none) "capacity refusal changed the losing request"
+  checkAndRetire winner
+  require ((← submit reopened loser) = .grant (.recorded (.granted 0)))
+    "the refused operation could not take the released slot"
+  checkAndRetire loser
+
 private def seed (executable : System.FilePath) : IO Unit := do
   let (store, journal) ← Hydra.Agent.RecoveryPostgres.openStore executable pool slots
   let plain ← ReservedPostgres.openStore executable pool slots
@@ -74,6 +153,7 @@ private def seed (executable : System.FilePath) : IO Unit := do
   require ((← journal'.claim abandoned.key abandoned.dispatch (identity abandoned)) = .refused)
     "a delayed claim stepped around the retirement tombstone"
   require (← store.release abandoned.key abandoned.dispatch.assignment) "unused hold did not settle"
+  lastSlot executable store
 
 private def loseReply (executable : System.FilePath) : IO Unit := do
   let (_, journal) ← Hydra.Agent.RecoveryPostgres.openStore executable pool slots
@@ -83,6 +163,9 @@ private def loseReply (executable : System.FilePath) : IO Unit := do
 
 private def recover (executable : System.FilePath) : IO Unit := do
   let (store, journal) ← Hydra.Agent.RecoveryPostgres.openStore executable pool slots
+  for a in [left, right] do
+    require ((← receipt store a) = some (.recorded (.granted 0)) ∧ (← store.dispatch a.key) = none)
+      "restart lost the grant history or revived a settled contender"
   let journal' ← managed journal
   let exact := identity original
   let receipt : Quiescence := ⟨exact, "checked closed and drained:\n|\x00"⟩
