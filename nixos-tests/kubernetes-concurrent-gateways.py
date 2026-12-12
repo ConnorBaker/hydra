@@ -18,7 +18,7 @@ with subtest("Open two gateways on one database, evaluator and managed worker"):
     database_ip = cluster_ip(observer, "hydra-db-rw")
     options = "\n".join(settings["pgTimeouts"]) if lose_writer else "connect_timeout=5"
     profile = seeded["profiles"][0]
-    lane = {
+    lane: dict = {
         "name": "first", "output": ["ci", "first"], "realization": profile, "evaluator": settings["profiles"][0],
         "worker": worker, "workerIP": cluster_ip(observer, worker), "workerPort": settings["port"],
         "pool": worker, "database": "hydra_a", "hostname": "first.hydra.test",
@@ -160,19 +160,25 @@ def claim():
     return grant, execution, slot, launch
 
 
-def original_history():
-    # Scalar subqueries reject duplicates. Check each relation independently
-    # so an inner join cannot conceal an orphan or a missing claim.
-    recovering, *rows = json.loads(sql("""
+def history_tables():
+    # An inner join could conceal an orphan or a missing claim.
+    recovering, *tables = json.loads(sql("""
         SELECT json_build_array(pg_is_in_recovery(),
-          (SELECT row_to_json(r) FROM hydra_jobset_run_registry.runs r),
-          (SELECT row_to_json(b) FROM hydra_realization_registration.bindings b),
-          (SELECT row_to_json(r) FROM hydra_reserved_launch_completion.recoverable_requests r),
-          (SELECT row_to_json(g) FROM hydra_reserved_launch_completion.recoverable_grants g),
-          (SELECT row_to_json(s) FROM hydra_reserved_launch_completion.slot_grants s),
-          (SELECT row_to_json(l) FROM hydra_reserved_launch_completion.launches l))
+          (SELECT json_agg(r ORDER BY invocation) FROM hydra_jobset_run_registry.runs r),
+          (SELECT json_agg(b ORDER BY invocation) FROM hydra_realization_registration.bindings b),
+          (SELECT json_agg(r ORDER BY request_id) FROM hydra_reserved_launch_completion.recoverable_requests r),
+          (SELECT json_agg(g ORDER BY request_id) FROM hydra_reserved_launch_completion.recoverable_grants g),
+          (SELECT json_agg(s ORDER BY request_id) FROM hydra_reserved_launch_completion.slot_grants s),
+          (SELECT json_agg(l ORDER BY request_id) FROM hydra_reserved_launch_completion.launches l))
     """))
-    assert recovering is False and all(rows)
+    assert recovering is False and all(tables)
+    return tables
+
+
+def original_history():
+    tables = history_tables()
+    assert all(len(table) == 1 for table in tables)
+    rows = [table[0] for table in tables]
     run, binding, pending, granted, slot, launch = rows
     assert run["invocation"] == binding["invocation"] == receipt["invocation"]
     assert all(row["request_id"] == intent["request"] for row in rows[1:])
@@ -205,11 +211,15 @@ def gateway_identity(pod):
     return pod["metadata"]["uid"], containers
 
 
-def check_survivor():
+def check_ingress():
     assert routes() == original_routes and ready_uids() == {uids[survivor]}
     assert gateway_identity(web.pod(survivor)) == gateway_identity(pods[survivor])
     assert web.kubectl("get", f"deployment/hydra-web-{answering}", "-o", "jsonpath={.spec.replicas}").strip() == "0"
     assert web.query(lane, "SELECT host(inet_server_addr()) WHERE NOT pg_is_in_recovery()") == promoted
+
+
+def check_survivor():
+    check_ingress()
     assert descendant() == original_descendant
 
 
@@ -262,7 +272,7 @@ if lose_writer:
         assert check_evaluator_journal(kube4, seeded["profiles"]) == attempt
 
 
-def replay_original():
+def replay_receipt(trigger, expected):
     # The redirect alone is indistinguishable from acceptance of a new run.
     # Follow it with the same cookie jar and check the replayed run ID.
     marker = ["--header", "X-Hydra-Probe: replay"] if lose_writer else []
@@ -270,10 +280,15 @@ def replay_original():
         "--cookie", "", "--location", "--max-redirs", "1", "--header", "Accept: text/html",
         "--retry", "3", "--retry-max-time", "30",
         "--header", f"Origin: {browser.origin}", "--referer", browser.url,
-        "--data-urlencode", body, browser.action,
+        "--data-urlencode", f"triggerId={trigger}", browser.action,
     ]))
-    assert f"This request was already registered as run {receipt['invocation']}." in page, page
-    assert by_token(token) == receipt and claim() == held
+    assert f"This request was already registered as run {expected['invocation']}." in page, page
+    assert by_token(trigger) == expected
+
+
+def replay_original():
+    replay_receipt(token, receipt)
+    assert claim() == held
 
 
 with subtest("Recover the same receipt and admit a new trigger through the original ingress"):
@@ -316,3 +331,155 @@ with subtest("Recover the same receipt and admit a new trigger through the origi
         check_survivor()
         postgres_eventually(lambda: f"triggerId={fresh}" in trace(survivor), "fresh trigger on the survivor")
     print(f"gateway {uids[survivor]} retained trigger {token} and admitted {fresh} under one held execution")
+
+
+def check_citations(*, sealed):
+    statement = """
+      SELECT invocation, number, hex(source) AS source, CAST(outcome AS TEXT) AS outcome
+      FROM hydra_eval_attempts ORDER BY CAST(invocation AS INTEGER)
+    """
+    sqlite = [settings["sqlite"], "-readonly", "-cmd", ".timeout 5000", settings["evaluatorJournal"]]
+    attempts = json.loads(kube4.succeed(join(sqlite + ["-json", statement])))
+    assert len(attempts) == 2
+    for run, binding, row in zip(runs, bindings_by_run, attempts):
+        producer = json.loads(bytes.fromhex(run["binding"][2:]))["producer"]
+        operation = bytes(producer["operation"])
+        first_run = run["invocation"] == receipt["invocation"]
+        assert (operation.hex() == attempt["operation"]) == first_run
+        assert len(operation) == 32 and bytes(producer["journalSource"]).decode() == attempt["source"]
+        assert producer["profile"] == lane["evaluator"]["key"] and producer["authority"] == AUTHORITY
+        assert bytes.fromhex(row["source"]) == b"\0hydra.jobset-operation.v1" + operation + bytes(producer["journalSource"])
+        assert int(row["invocation"]) == binding["invocation"] == run["invocation"]
+        assert int(row["number"]) == binding["attempt"]
+        closed = sealed or first_run
+        assert row["outcome"] == ('"completed"' if closed else None)
+        report = json.loads(kube4.succeed(join(sqlite + [
+            "SELECT CAST(report AS TEXT) FROM hydra_eval_reports "
+            f"WHERE invocation='{run['invocation']}' AND number='{binding['attempt']}' "
+            f"AND ordinal='{int(binding['ordinal'])}'",
+        ])))
+        assert report["attrPath"] == lane["output"] == json.loads(bytes.fromhex(binding["name"][2:]))
+        assert bytes.fromhex(binding["selection"][2:]) == b"out"
+        assert (report["drvPath"], report["outputs"]["out"]) == (derivation, output)
+        assert json.loads(bytes.fromhex(binding["evidence"][2:])) == {
+            "derivationPath": report["drvPath"], "outputs": [["out", report["outputs"]["out"]]],
+        }
+
+
+def settled_rows(rows):
+    request, grant, slot, launch = rows
+    return [
+        request | {"state": "succeeded"}, grant, slot | {"held": False},
+        launch | {"state": "retired-claimed", "quiet_evidence": "\\x" + b"whole-action-joined".hex()},
+    ]
+
+
+def executions():
+    observed_runs, observed_bindings, *tables = history_tables()
+    assert (observed_runs, observed_bindings) == (runs, bindings_by_run)
+    assert all(len(rows) == 2 for rows in tables)
+    pairs = [{row["request_id"]: row for row in rows} for rows in tables]
+    assert all(set(pair) == {intent["request"], int(key)} for pair in pairs)
+    return [pair[int(key)] for pair in pairs], [pair[intent["request"]] for pair in pairs]
+
+
+def check_join(rows):
+    _, grant, _, launch = rows
+    occurrence = bytes.fromhex(launch["occurrence"][2:]).decode()
+    decision, transcript = builder_join(builder, settings, occurrence)
+    expected = {field: str(grant[field]) for field in ("generation", "operation", "claimant", "assignment")}
+    assert decision == expected | {
+        "request": str(grant["request_id"]), "descriptor": bytes.fromhex(grant["descriptor"][2:]).decode(),
+        "decision": "admitted-bound-join",
+    }
+    work = json.loads(transcript)["work"]
+    assert (work["derivationPath"], work["output"], work["expectedPath"]) == (derivation, "out", output)
+    return decision, transcript
+
+
+def release_descendant():
+    # The next command can start immediately after release. Count launches
+    # while the gate is held, and again after both settlements.
+    builder.succeed(f"printf '%s\\n' release > {state}/descendant-release", timeout=timeout)
+    builder.wait_until_succeeds(f"test -s {state}/descendant-joined", timeout=timeout)
+
+
+def check_artifact():
+    assert not _worker_invalid(builder, settings, derivation, output)
+    assert builder.succeed(join(["cat", output])) == "first Kubernetes Hydra artifact\n"
+
+
+if lose_writer:
+    with subtest("Observe and remove the original output before its descendant releases the slot"):
+        state = settings["state"]
+        derivation, output = profile["derivationPath"], profile["outputPath"]
+        runs, bindings_by_run, *charged = history_tables()
+        assert len(runs) == len(bindings_by_run) == 2
+        assert runs[0] == original_rows[0] and bindings_by_run[0] == original_rows[1]
+        assert runs[1]["invocation"] == second["invocation"] and bindings_by_run[1]["request_id"] == int(key)
+        assert all([row for row in table if row["request_id"] == intent["request"]] == [original]
+                   for table, original in zip(charged, original_rows[2:]))
+        waiting = [row for row in charged[0] if row["request_id"] != intent["request"]]
+        assert not waiting or waiting == [{
+            "request_id": int(key), "generation": 0, "state": "pending", "winning_operation": None,
+        }]
+        assert [len(table) for table in charged[1:]] == [1, 1, 1]
+        check_citations(sealed=False)
+        assert claim() == held and descendant() == original_descendant
+        # The Nix main process has exited. The unrooted output is present
+        # now, but a later successful join only attests historical execution.
+        check_artifact()
+        builder.succeed(join([settings["nixStore"], "--store", "local", "--delete", output]))
+        assert _worker_invalid(builder, settings, derivation, output) == {output}
+        builder.succeed(f"test ! -e {quote(output)} && test ! -L {quote(output)}")
+        assert claim() == held and descendant() == original_descendant
+        builder.succeed(f"mv {state}/descendant {state}/first-descendant")
+        release_descendant()
+
+    with subtest("Settle the original and observe the rebuilt output while the second occurrence is charged"):
+        builder.wait_until_succeeds(f"test -s {state}/descendant && test -f {quote(output)}", timeout=timeout)
+        fresh_rows, original_final = executions()
+        assert original_final == settled_rows(original_rows[2:])
+        original_join = check_join(original_final)
+        pending, granted, slot, launch = fresh_rows
+        assert pending["generation"] == granted["generation"] == slot["generation"] == launch["generation"] == 0
+        assert pending["state"] == "pending" and pending["winning_operation"] == granted["operation"] == slot["operation"]
+        assert granted["assignment"] == launch["assignment"] and slot["held"]
+        assert launch["state"] == "claimed" and launch["quiet_evidence"] is None
+        occurrence = "-".join(str(granted[field]) for field in ("request_id", "generation", "assignment"))
+        assert occurrence != held[1]["occurrence"] and bytes.fromhex(launch["occurrence"][2:]).decode() == occurrence
+        scope = wait_builder_gate(builder, settings, occurrence, timeout)
+        assert scope == bytes.fromhex(launch["boundary"][2:]).decode() == bytes.fromhex(held[1]["boundary"]).decode()
+        assert descendant() != original_descendant
+        commands = builder.succeed(f"cat {state}/build-invocations").splitlines()
+        assert len(commands) == 2 and commands[0] == held[3]
+        check_artifact()
+        latest = browser.latest()
+        assert latest["id"] == second["invocation"] and latest["status"] == latest["evaluation"]["status"] == "pending"
+        (building,) = latest["builds"]
+        assert building["status"] in ("pending", "running") and building.get("outputPath") is None, latest
+        assert building["selection"] == {"name": lane["output"], "output": "out"}, latest
+        assert building["derivationPath"] == derivation, latest
+        check_ingress()
+        assert executions() == (fresh_rows, original_final)
+        builder.succeed(f"mv {state}/descendant-joined {state}/first-descendant-joined")
+        release_descendant()
+
+    with subtest("Complete the second build before evaluation seals and replay both triggers on the survivor"):
+        browser.wait_for_result(second["invocation"], evaluation="pending")
+        final = (settled_rows(fresh_rows), original_final)
+        postgres_eventually(lambda: executions() == final, "both joined launches and released slots")
+        fresh_join = check_join(fresh_rows)
+        check_citations(sealed=False)
+        release_evaluator(kube4, timeout)
+        browser.wait_for_result(second["invocation"], evaluation="succeeded")
+        for trigger, expected in [(token, receipt), (fresh, second)]:
+            replay_receipt(trigger, expected)
+            browser.wait_for_result(second["invocation"], evaluation="succeeded")
+            assert executions() == final
+            assert builder.succeed(f"cat {state}/build-invocations").splitlines() == commands
+        assert check_join(original_final) == original_join and check_join(fresh_rows) == fresh_join
+        check_citations(sealed=True)
+        check_artifact()
+        check_ingress()
+        assert postgres_writer(observer) == writer
