@@ -395,17 +395,19 @@ class Browser:
             (build,) = run["builds"]
             assert build["status"] in ("pending", "running", "succeeded"), run
             assert run["status"] in ("pending", evaluation), run
-            if build["status"] != "succeeded" or run["evaluation"]["status"] != evaluation:
+            if run["status"] == "succeeded":
+                assert build["status"] == run["evaluation"]["status"] == "succeeded", run
+            if build["status"] != "succeeded":
                 return None
-            assert run["status"] == evaluation, run
+            expected = self.lane["realization"]
+            assert build["worker"] == self.lane["worker"] and build["selection"] == {
+                "name": self.lane["output"], "output": "out",
+            }, run
+            assert (build["derivationPath"], build["outputPath"]) == (expected["derivationPath"], expected["outputPath"]), run
+            # After evaluation seals, the run can still be checking retained
+            # reports. Keep polling until its aggregate status catches up.
+            if run["evaluation"]["status"] != evaluation or run["status"] != evaluation:
+                return None
             return run
 
-        # Validate the very response that met the completion condition.
-        run = postgres_eventually(completed, f"build result for run {invocation}", self.timeout.total_seconds())
-        (build,) = run["builds"]
-        expected = self.lane["realization"]
-        assert build["worker"] == self.lane["worker"] and build["selection"] == {
-            "name": self.lane["output"], "output": "out",
-        }, run
-        assert (build["derivationPath"], build["outputPath"]) == (expected["derivationPath"], expected["outputPath"]), run
-        return run
+        return postgres_eventually(completed, f"build result for run {invocation}", self.timeout.total_seconds())
