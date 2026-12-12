@@ -180,7 +180,9 @@ in
   };
 
   scheduled-evaluator-comparison.x86_64-linux = scheduledEvaluatorComparison { };
-  scheduled-evaluator-comparison-overlap.x86_64-linux = scheduledEvaluatorComparison { overlap = true; };
+  scheduled-evaluator-comparison-overlap.x86_64-linux = scheduledEvaluatorComparison {
+    overlap = true;
+  };
   scheduled-evaluator-comparison-live.x86_64-linux = scheduledEvaluatorComparison { live = true; };
 
   scheduler-measurement.x86_64-linux = import ./scheduler-measurement.nix {
