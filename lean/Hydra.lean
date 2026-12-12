@@ -53,6 +53,7 @@ public import Hydra.Controller.JobsetRunRegistry.Allocation
 public import Hydra.Controller.JobsetRunRegistry.Recovery
 public import Hydra.Controller.LiveAdmission
 public import Hydra.Controller.ManagedPublication
+public import Hydra.Controller.ManagedPublication.Reclaim
 public import Hydra.Controller.NamedEvaluationConsumer
 public import Hydra.Controller.NamedEvaluationConsumer.SQLite
 public import Hydra.Controller.NamedEvaluationMaterialization.OpenPrefix
@@ -77,6 +78,8 @@ public import Hydra.Controller.ReconciliationTrace
 public import Hydra.Controller.Recoverable
 public import Hydra.Controller.RemoteEvaluationWork
 public import Hydra.Controller.RemoteEvaluationWork.NamedCapacity
+public import Hydra.Controller.RemoteEvaluationWork.NamedCapacity.Restart
+public import Hydra.Controller.RemoteEvaluationWork.NamedCapacity.StartObservation
 public import Hydra.Controller.RemoteJobset
 public import Hydra.Controller.ReportMaterialization
 public import Hydra.Controller.ReportMaterialization.History
@@ -88,6 +91,7 @@ public import Hydra.Controller.ReportMaterialization.Recovery
 public import Hydra.Controller.ReportMaterialization.Resumed
 public import Hydra.Controller.ReportMaterialization.Runtime
 public import Hydra.Controller.ReportMaterialization.Streaming
+public import Hydra.Controller.ReportMaterialization.Streaming.Pass
 public import Hydra.Controller.ReportMaterializationRefinement
 public import Hydra.Controller.ReservationGrantTrace
 public import Hydra.Controller.RetainedPublication
@@ -96,6 +100,7 @@ public import Hydra.Controller.SharedRealization
 public import Hydra.Controller.ShardAuthority.IetsCoverage
 public import Hydra.Controller.ShardAuthority.IetsRun
 public import Hydra.Controller.ShardAuthority.Materialize
+public import Hydra.Controller.ShardAuthority.Refinement
 public import Hydra.Controller.ShardAuthority.Replacement
 public import Hydra.Controller.ShardAuthority.Sealing
 public import Hydra.Controller.ShardAuthority.SQLite
@@ -141,6 +146,7 @@ public import Hydra.Evaluator.NixEvalJobs
 public import Hydra.Evaluator.PhaseTelemetry
 public import Hydra.Evaluator.PostgresJournal
 public import Hydra.Evaluator.Prelaunch
+public import Hydra.Evaluator.Profiles.ManagedObservation
 public import Hydra.Evaluator.Remote
 public import Hydra.Evaluator.ReportDelivery
 public import Hydra.Evaluator.ReportStream
@@ -162,6 +168,7 @@ public import Hydra.Protocol.EvaluationSweeps
 public import Hydra.Protocol.EvaluationShard
 public import Hydra.Protocol.JobsetGateway
 public import Hydra.Protocol.JobsetRegistration
+public import Hydra.Protocol.JobsetRegistration.AllocationHistory
 public import Hydra.Protocol.JobsetRegistration.Promotion
 public import Hydra.Protocol.JobsetRegistration.Service
 public import Hydra.Protocol.JobsetRegistryRead
@@ -213,4 +220,5 @@ public import Hydra.Usage.PhaseAccounting
 public import Hydra.Usage.PhaseAlignment
 public import Hydra.Usage.PhaseProjection
 public import Hydra.Usage.PhaseRecording
+public import Hydra.Usage.ProfileCharge
 public import Hydra.Usage.SystemdTelemetry
