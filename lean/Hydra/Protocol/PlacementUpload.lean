@@ -81,6 +81,42 @@ public theorem assemble_exact {header : Header} {pages : List Page} {snapshot : 
     obtain ⟨ordered, counted⟩ := collect_exact received
     exact ⟨rfl, rfl, congrArg List.toArray ordered, by simpa using counted⟩
 
+private theorem collect_member {total offset : Nat} {pages : List Page}
+    {requests : List Snapshot.Request} {page : Page}
+    (accepted : collect total offset pages = some requests) (found : page ∈ pages) :
+    ∃ start rest, page.offset = offset + start ∧ page.requests ++ rest = requests.drop start := by
+  induction pages generalizing offset requests with
+  | nil => contradiction
+  | cons head tail ih =>
+    simp only [collect] at accepted
+    split at accepted
+    · rename_i bounds
+      cases collected : collect total (offset + head.requests.length) tail with
+      | none => simp [collected] at accepted
+      | some rows =>
+        have eq : head.requests ++ rows = requests := by simpa [collected] using accepted
+        subst requests
+        rcases List.mem_cons.mp found with rfl | found
+        · exact ⟨0, rows, by simpa using bounds.1, by simp⟩
+        · obtain ⟨n, rest, atPos, suffix⟩ := ih collected found
+          exact ⟨head.requests.length + n, rest, by simpa [Nat.add_assoc] using atPos,
+            by simpa using suffix⟩
+    · contradiction
+
+/-- Each page in an assembled upload supplies the ordered slice at its
+own offset. This also permits an empty page in the abstract assembler. -/
+public theorem assemble_page {header : Header} {pages : List Page} {snapshot : Snapshot}
+    {page : Page} (assembled : assemble header pages = some snapshot) (found : page ∈ pages) :
+    page.requests <+: snapshot.requests.toList.drop page.offset := by
+  unfold assemble at assembled
+  cases accepted : collect header.requestCount 0 pages with
+  | none => simp [accepted] at assembled
+  | some rows =>
+    simp [accepted] at assembled
+    subst snapshot
+    obtain ⟨n, rest, pos, eq⟩ := collect_member accepted found
+    exact ⟨rest, by simpa [pos] using eq⟩
+
 private def positioned (offset : Nat) : List (List Snapshot.Request) → List Page
   | [] => []
   | page :: tail => ⟨offset, page⟩ :: positioned (offset + page.length) tail

@@ -49,6 +49,26 @@ def Calls (endpoint : Endpoint) (deadline : Nat) (snapshot : Snapshot)
     Cleanup endpoint deadline token last after
 
 /-- Fix one accepted submission and its Read and cleanup boundaries.
+Expose the exact ordered input partition alongside its caller session. -/
+theorem Submitted.ordered {endpoint : Endpoint} {deadline : Nat} {startRead last : World}
+    {pages : List Response.Page}
+    (submitted : Submitted (endpoint deadline) snapshot before token extent startRead)
+    (reads : Read.Trace (endpoint deadline) token snapshot 0 startRead pages last)
+    (decoded : Response.reconstruct token snapshot extent pages = .ok plan)
+    (cleanup : Cleanup endpoint deadline token last after) :
+    ∃ inputs, inputs.flatten = snapshot.requests.toList ∧
+      Calls endpoint deadline snapshot before token extent inputs pages after ∧
+      (Session.caller snapshot).MTr .ready
+        (Session.history snapshot token extent inputs (pages.map (·.rows.toList)) plan)
+        (.done plan) := by
+  obtain ⟨_, bound, opened, sealed, inputs, started, appends, assembled, closed⟩ := submitted
+  obtain ⟨aligned, ordered, count, id, valid⟩ := Response.reconstruct_exact decoded
+  exact ⟨inputs, Session.input_order assembled,
+    ⟨opened, sealed, startRead, last, started, appends, closed, reads, cleanup⟩,
+    Session.history_trace assembled appends.positive bound (reads_positive aligned)
+      (by simpa only [List.flatMap_def] using ordered) count id valid⟩
+
+/-- Fix one accepted submission and its Read and cleanup boundaries.
 The same input and response partitions yield the caller session. -/
 theorem Submitted.session {endpoint : Endpoint} {deadline : Nat} {startRead last : World}
     {pages : List Response.Page}
@@ -60,12 +80,8 @@ theorem Submitted.session {endpoint : Endpoint} {deadline : Nat} {startRead last
       (Session.caller snapshot).MTr .ready
         (Session.history snapshot token extent inputs (pages.map (·.rows.toList)) plan)
         (.done plan) := by
-  obtain ⟨_, bound, opened, sealed, inputs, started, appends, assembled, closed⟩ := submitted
-  obtain ⟨aligned, ordered, count, id, valid⟩ := Response.reconstruct_exact decoded
-  exact ⟨inputs,
-    ⟨opened, sealed, startRead, last, started, appends, closed, reads, cleanup⟩,
-    Session.history_trace assembled appends.positive bound (reads_positive aligned)
-      (by simpa only [List.flatMap_def] using ordered) count id valid⟩
+  obtain ⟨inputs, _, calls, trace⟩ := submitted.ordered reads decoded cleanup
+  exact ⟨inputs, calls, trace⟩
 
 /-- One successful native invocation realizes the upload session on its
 actual ordered request and result pages. Even an empty declaration has a
