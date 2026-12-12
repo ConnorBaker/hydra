@@ -1,8 +1,14 @@
 # Tribuchet transfer benchmark
 
-This opt-in Linux benchmark builds a driver inside the pinned Tribuchet Cargo workspace. It uses the upstream NAR serializer, FastCDC chunker, and disk chunk cache. Nix resolves the upstream dependencies and Cargo lockfile from Hydra's Tribuchet flake input.
+How many compressed bytes can a local chunk cache reuse after a tree changes?
+This opt-in Linux benchmark compares Tribuchet’s chunker with whole-archive compression.
+For Hydra’s standalone pack and restore commands, see [Hydra NAR transfer](../../subprojects/nar-transfer/README.md).
 
-Run from Hydra's checkout, with a local Tribuchet clone containing its integration history.
+## Run the benchmark
+
+From the Hydra checkout, point the command at a local Tribuchet clone containing the four commits in [`REVISIONS`](./run.py).
+The clone supplies the input trees.
+Hydra’s pinned Tribuchet flake input supplies the Cargo workspace, lockfile, NAR serializer, FastCDC chunker and disk cache.
 
 ```sh
 mkdir -p .lake/tmp _out
@@ -10,8 +16,20 @@ export TMPDIR="$PWD/.lake/tmp"
 nix run .#tribuchet-transfer-benchmark -- ../tribuchet > _out/tribuchet-transfer.jsonl
 ```
 
-Each trial starts with an empty 128 MiB chunk cache, encodes a base tree, repeats it, encodes the changed tree, then repeats the changed tree. The cases are a small change across adjacent Tribuchet revisions, a larger change from the upstream common ancestor, and a generated rename and insertion in an 8 MiB file.
+## Read the results
 
-The pinned `nix-store --dump` supplies independent reference bytes. The benchmark checks that both methods reconstruct those bytes exactly and that exact replay sends zero chunk payload. It reports raw, whole-NAR compressed, cached, and newly required compressed bytes, plus median process CPU and elapsed microseconds over five trials.
+Each JSON line identifies a fixture and a sample.
+The fixtures cover adjacent revisions (`adjacent`), a larger change from the upstream common ancestor (`distant`) and a generated rename and edits to an 8 MiB file (`shift`).
+Each trial starts with an empty 128 MiB cache and runs `initial`, `repeated`, `changed` and `repeated-change` in order.
 
-Both methods use zstd level 3. Whole-NAR timings include compression and decompression of the reference NAR in memory. Chunk timings include packing, hashing, disk cache access, frame compression or read, and verified reconstruction. Payload counts compressed frame bytes. The measurement stops at local reconstruction, before any network exchange or Nix daemon import. A store that already has the exact path can skip a replay with either method.
+For `changed`, compare `missing_zstd` (new compressed frames) with `whole_zstd` (the entire compressed NAR).
+Both use zstd level 3.
+`raw` is the NAR length, `missing_raw` is the uncompressed length of missed chunks and `cached_zstd` counts compressed bytes read from the cache.
+The [probe](./probe.rs) checks both reconstructions against the pinned `nix-store --dump`.
+The driver requires zero missing frame bytes on both exact replays and consistent byte counts across five trials.
+
+Timing fields ending in `_us` report median elapsed or process CPU microseconds.
+Whole-NAR timings cover in-memory compression and decompression of the reference bytes.
+Chunk timings include packing, hashing, cache access, frame compression or retrieval and verified reconstruction.
+Neither includes network exchange or daemon import.
+A store that already has the exact path can skip a replay with either method.

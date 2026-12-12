@@ -1,15 +1,22 @@
 # Build a greeting with local Hydra
 
-Use a Linux checkout with flakes enabled and a running Nix daemon that
-allows your user to build in the standard `/nix/store`.
+Use the web UI to evaluate one jobset and build a file in the local Nix
+store. You need Linux, flakes and a running Nix daemon that lets you build
+in `/nix/store`. This run needs no separate database, scheduler, worker
+service or systemd privileges.
 
-From the checkout root, run the following as your regular user.
+## Start Hydra
+
+Run the [local deployment](deployment.json) from the checkout root as
+your regular user. Leave this terminal open.
 
 ```sh
 mkdir -p .lake/tmp
 export TMPDIR="$PWD/.lake/tmp"
 nix run .#hydra -- ./examples/local/deployment.json
 ```
+
+## Check the result
 
 1. Open [local/hello](http://127.0.0.1:3000/jobset/local/hello) and click
    **Evaluate jobset**.
@@ -18,18 +25,19 @@ nix run .#hydra -- ./examples/local/deployment.json
 3. Copy the output directory path from the table. Run `cat` on
    `greeting.txt` inside that directory to see `Hello from Hydra!`.
 
-Press Ctrl+C in the launch terminal to stop Hydra. The web UI and gateway
-listen on loopback ports 3000 and 8089. The launcher keeps private web
-state in `_out/local-hydra` under the checkout. Run status lives in the
-gateway process and resets on restart. Nix can reuse the realized output.
-
 The gateway runs the packaged Iets evaluator on [jobs.nix](jobs.nix)
 and asks the Nix daemon to realize the selected output directly. Nix’s
 `builtin:buildenv` links [greeting.txt](files/greeting.txt) into the output
 directory without a shell or a package download for the job.
 
-This example needs no separate database, scheduler, worker service or systemd
-privileges. It does not demonstrate managed execution or durable scheduling.
+## Stop or run again
+
+Press Ctrl+C in the launch terminal to free loopback ports 3000 (web UI)
+and 8089 (gateway). The launcher keeps private web state in
+`_out/local-hydra`. Run status lives in the gateway process and resets
+on restart. Nix can reuse the output.
 
 For the same job with two selectable evaluator profiles, see the
 [Iets and nix-eval-jobs comparison](../evaluator-comparison/README.md).
+
+To queue a build without the UI, try the [headless example](../headless/README.md).
