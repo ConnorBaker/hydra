@@ -4,9 +4,10 @@ import Hydra.Agent.ExecutionBoundary
 import Hydra.Agent.LaunchDescriptor.NamedCapacity
 import Hydra.Agent.NixExecutionBoundary.Result
 import Hydra.Agent.NixExecutionBoundary.OutputRoot
+import Hydra.Store.VerifiedTransfer
 
 /-! A protected, synthetic joined report in a real named SQLite history.
-Use a private local Nix store. Only the production adapter installs roots. -/
+Use two private local Nix stores. Only the production adapter installs roots. -/
 
 open Hydra.Agent Hydra.Completion Hydra.Controller Hydra.Store
 
@@ -23,6 +24,76 @@ private def run (cmd : System.FilePath) (store : String) (args : Array String) :
     args := #["--store", store, "--option", "plugin-files", "", "--option", "substitute", "false"] ++ args }
   require (result.exitCode == 0) result.stderr
   return result.stdout
+
+private def expectCollected (client : Nix.Client) (output dependency : String) : IO Unit := do
+  discard <| run client.executable client.store #["--gc"]
+  let deleted ← run client.executable client.store
+    #["--check-validity", "--print-invalid", "--", output, dependency]
+  let paths := deleted.trimAscii.toString.splitOn "\n"
+  require (paths.contains output && paths.contains dependency)
+    s!"expected collection of both paths in {client.store}"
+
+private def withReceiver (dir : System.FilePath) (source : Retention.Registry)
+    (first : Retention.Retained) (dependency : String) (releaseSource : IO Unit) : IO Unit := do
+  let #[root] := first.observation.roots | throw (IO.userError "expected one selected output")
+  let key := first.handle.key
+  let dest : Nix.Client := ⟨source.client.executable, "local?root=" ++ (dir / "receiver").toString⟩
+  let openReceiver := Retention.openLocal source.nix dest (dir / "receiver-pins") "receiver" source.storeDir
+  let (receiver, _) ← openReceiver
+  let copy := fun tag => do
+    let copied ← VerifiedTransfer.copyArtifact source.nix source.client
+      ⟨source.destination, tag, source.storeDir⟩ dest ⟨receiver.destination, tag, receiver.storeDir⟩ root
+    require (PublicationEvidence.sameMetadata first.original copied.origin.table)
+      "the current source differs from the worker's retained closure"
+    return copied.destination
+
+  -- A preparation survives collection of the as yet unpinned copy.
+  let prepared ← receiver.reserve key (← copy "first")
+  let .pending ← receiver.observe prepared "before-pin"
+    | throw (IO.userError "a manifest alone supplied retention")
+  expectCollected dest root.path dependency
+  discard <| receiver.ensure key (← copy "retry")
+
+  -- Lose the ensure reply. Reopen in this process with the pre-existing
+  -- reference and observe without reinstalling any roots.
+  let observe := fun tag => do
+    let (fresh, _) ← openReceiver
+    let some bytes ← fresh.lookupReference key | throw (IO.userError "missing receiver binding")
+    require (bytes == prepared.reference && (← fresh.matchesReference key bytes #[root]))
+      "receiver binding changed"
+    let .retained live ← fresh.observeReference bytes tag
+      | throw (IO.userError "expected live receiver retention")
+    require (PublicationEvidence.sameMetadata first.original live.observation.table)
+      "receiver closure differs from the retained worker closure"
+    return (fresh, live)
+  let (ack, verified) ← observe "before-source-release"
+  let .retained original ← source.observe first.handle "source-still-active"
+    | throw (IO.userError "source retention lost before acknowledgement")
+  require (PublicationEvidence.sameMetadata first.original original.observation.table) "source drift"
+  ack.withRetained key verified releaseSource
+  expectCollected source.client root.path dependency
+  discard <| run dest.executable dest.store #["--gc"]
+  discard <| observe "source-gone"
+
+  -- A private-store symlink may be dangling in the host namespace.
+  -- Remove only the root and check the directory entry directly.
+  let name := key ++ ".root-0"
+  let pin := receiver.directory / name
+  let .symlink := (← pin.symlinkMetadata).type | throw (IO.userError "missing receiver symlink")
+  IO.FS.removeFile pin
+  let (lost, cleanup) ← openReceiver
+  let pending := fun tag => do
+    require (← lost.matchesReference key prepared.reference #[root]) "lost historical binding"
+    let .pending ← lost.observeReference prepared.reference tag
+      | throw (IO.userError "unprotected receiver supplied retention")
+    require ((← lost.directory.readDir).all (·.fileName != name)) "observation reinstalled a root"
+  pending "root-removed"
+  discard <| run dest.executable dest.store #["--verify-path", root.path, dependency]
+  expectCollected dest root.path dependency
+  pending "receiver-collected"
+  require (← cleanup.release prepared) "receiver release lost its binding"
+  let .released ← lost.observeReference prepared.reference "released"
+    | throw (IO.userError "receiver release was not observable")
 
 private def drv := "/nix/store/selected.drv"
 
@@ -134,16 +205,13 @@ def main (args : List String) : IO Unit := do
   handoff live.handle.key
   require (← handed.get) "live binding did not permit handoff"
   handed.set false
-  require (← release.release first.handle) "lost retention operation"
-  refuses (handoff live.handle.key) "retention key has been released"
-  require (!(← handed.get)) "released binding ran the handoff"
-  refuses (handover (some bytes)) "missing active retention after provisional root removal"
-  refuses (retry (some bytes)) "missing or released"
-  refuses (retry none) "retention key has been released"
-  discard <| run storeCmd uri #["--gc"]
-  let deleted ← run storeCmd uri #["--check-validity", "--print-invalid", "--", output, dependency]
-  let paths := deleted.trimAscii.toString.splitOn "\n"
-  require (paths.contains output && paths.contains dependency) "release failed to unpin the closure"
+  withReceiver dir registry first dependency do
+    require (← release.release first.handle) "lost retention operation"
+    refuses (handoff live.handle.key) "retention key has been released"
+    require (!(← handed.get)) "released binding ran the handoff"
+    refuses (handover (some bytes)) "missing active retention after provisional root removal"
+    refuses (retry (some bytes)) "missing or released"
+    refuses (retry none) "retention key has been released"
   require ((← store.authority.held).isEmpty) "retention reacquired capacity"
   let .terminal 1 .succeeded ← store.authority.authority call.key
     | throw (IO.userError "retention changed historical success")

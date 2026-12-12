@@ -420,7 +420,10 @@ pkgs.runCommand "hydra-lean-laws" { } ''
       ${leanLibrary}/bin/hydra-worker ${pkgs.sqlite.bin}/bin/sqlite3 \
       ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store ${pkgs.bash}/bin/bash \
       ${pkgs.stdenv.hostPlatform.system} "$TMPDIR/native-worker-scope"
-    NIX_CONFIG="$retention_nix_config" check_lean --run ${./NamedRetention.lean} \
+    # Repeated collection in both stores can scan the host process table
+    # when the builder does not provide an isolated PID namespace.
+    NIX_CONFIG="$retention_nix_config" ${pkgs.coreutils}/bin/timeout --kill-after=5s 240s \
+      ${leanLibrary}/bin/hydra-lean -DwarningAsError=true --run ${./NamedRetention.lean} \
       ${pkgs.sqlite.bin}/bin/sqlite3 ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store "$TMPDIR/named-retention"
     for mode in prepare recover release replace; do
       NIX_CONFIG="$retention_nix_config" check_lean --run ${./StoreRetention.lean} "$mode" \
