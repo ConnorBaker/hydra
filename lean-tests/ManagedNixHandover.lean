@@ -21,7 +21,9 @@ private def checked (cmd : System.FilePath) (store : String) (args : Array Strin
 -- running under the outer sandbox. This fixture never contacts a daemon.
 private def launcher (root : System.FilePath) (nix bash store : String) : IO System.FilePath := do
   let tool := root / "private-nix"
-  IO.FS.writeFile tool <| s!"#!{bash}\nset -eu\n" ++
+  -- runBuildCommand retains the exit code and stdout. Save stderr for
+  -- just this invocation so the control build cannot mask a later failure.
+  IO.FS.writeFile tool <| s!"#!{bash}\nexec 2>\"$0.stderr\"\nset -eu\n" ++
     "test \"$1\" = --store && test \"$2\" = local || exit 2\n" ++
     "shift 2\nwhile test \"$1\" = --option; do shift 3; done\n" ++
     "test \"$1\" = build\n" ++ s!"exec '{nix}' --store '{store}' \"$@\"\n"
@@ -39,7 +41,11 @@ private def build (nix tool : System.FilePath) (store bash system : String)
   let drv ← checked nix store #["eval", "--eval-store", store, "--raw", "--expr",
     (expr.replace "BASH" bash).replace "SYSTEM" system]
   let result ← IO.ofExcept <| Json.parse (← runBuildCommand tool "test.service" (drv ++ "^dev") .floating link)
-  require ((← IO.ofExcept (result.getObjValAs? Nat "exitCode")) == 0) "private Nix build failed"
+  let code ← IO.ofExcept (result.getObjValAs? Nat "exitCode")
+  unless code == 0 do
+    let mode := if link.isSome then "--out-link" else "--no-link"
+    let diagnostics ← IO.FS.readFile (tool.addExtension "stderr")
+    throw (IO.userError s!"private Nix build {mode} {drv}^dev exited with code {code}\n{diagnostics}")
   let report ← IO.ofExcept (result.getObjValAs? String "report")
   let #[row] ← IO.ofExcept ((Json.parse report).bind Json.getArr?)
     | throw (IO.userError "expected one realized derivation")
