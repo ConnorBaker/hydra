@@ -4,7 +4,11 @@ import Hydra.Evaluator.Prelaunch
 public import Hydra.Protocol.CompletionRecovery
 public import Hydra.Protocol.Discovery
 import Hydra.Protocol.EvaluationRecovery
+import Hydra.Protocol.JobsetRegistration.Service
+import Hydra.Protocol.JobsetRegistryRead
+import Hydra.Protocol.Placement.Service
 import Hydra.Protocol.ShardDelegation
+import Hydra.Protocol.WorkerControl.Exchange
 
 /-! Communication arrows computed from the finite CSLib choreographies in the manual. -/
 
@@ -21,6 +25,7 @@ private def messages (role : Role → String) (expression : Expr Var Val Fun →
   | .nil => pure []
   | .pre (.com sender value receiver _) rest => do
     return (role sender, role receiver, expression value) :: (← messages role expression signal rest)
+  | .pre (.assign ..) rest => messages role expression signal rest
   | .pre (.sel sender receiver label) rest => do
     return (role sender, role receiver, signal label) :: (← messages role expression signal rest)
   | _ => throw "The choreography diagram requires a straight-line exchange"
@@ -41,17 +46,53 @@ public def discovery : Except String (List Arrow) :=
     (fun | .finished => "finished")
     (Hydra.Protocol.Discovery.admitBeforeFinish Unit)
 
-/-- The two roles in the synchronous prelaunch exchange use the shared
-request and response choreography with the evaluator's own payload types. -/
-public def prelaunch : Except String (List Arrow) :=
+/-- Render the shared request and reply choreography at the caller's payload types. -/
+private def requestReply (Request Reply : Type) (caller service request operation : String) :
+    Except String (List Arrow) :=
   messages
-    (fun | .worker => "Caller" | .parent => "Evaluator")
-    (renderExpr (fun _ => "request")
-      (fun | .request _ => "request" | .response .. => "response")
-      (fun _ => "reply"))
+    (fun | .worker => caller | .parent => service)
+    (renderExpr (fun _ => request)
+      (fun | .request _ => request | .response .. => "response")
+      (fun _ => operation))
     Empty.elim
-    (Hydra.Protocol.ShardDelegation.exchange
-      Hydra.Evaluator.Prelaunch.Request Hydra.Evaluator.Journal.PrelaunchResult)
+    (Hydra.Protocol.ShardDelegation.exchange Request Reply)
+
+/-- One prelaunch exchange between caller and evaluator. -/
+public def prelaunch : Except String (List Arrow) :=
+  requestReply Hydra.Evaluator.Prelaunch.Request Hydra.Evaluator.Journal.PrelaunchResult
+    "Caller" "Evaluator" "request" "reply"
+
+/-- One successful planner invocation with the complete retained snapshot. -/
+public def placement : Except String (List Arrow) :=
+  requestReply Hydra.Scheduler.Snapshot Hydra.Scheduler.Snapshot.Plan
+    "Client" "Planner" "snapshot" "checkedPlan"
+
+/-- Two independently projected calls shown in caller order. Use opaque
+bytes for the scope, trigger, submission and input binding. -/
+public def registry : Except String (List Arrow) := do
+  let register ← requestReply
+    (Hydra.Protocol.JobsetRegistration.Service.Command (ByteArray × ByteArray) ByteArray ByteArray)
+    (Hydra.Controller.JobsetRunRegistry.Registration ByteArray ByteArray)
+    "Caller" "Registry" "register(call, candidate)" "result"
+  let read ← requestReply
+    (Hydra.Protocol.JobsetRegistryRead.Command ByteArray ByteArray)
+    (Σ q : Hydra.Protocol.JobsetRegistryRead.Command ByteArray ByteArray,
+      Hydra.Protocol.JobsetRegistryRead.Reply ByteArray ByteArray q)
+    "Caller" "Registry" "scoped query" "observation"
+  return register ++ read
+
+/-- Communications for a single matched Observe. The representative origin
+is hidden in the labels. The worker's local assignment sends no message. -/
+public def workerObserve : Except String (List Arrow) :=
+  let origin : Hydra.Protocol.WorkerControl.Scoped.Origin :=
+    ("ledger", ⟨⟨1, 1⟩, ⟨1, 1, 1, "work"⟩⟩)
+  messages
+    (fun | .controller => "Controller" | .worker => "Worker")
+    (renderExpr (fun | .request => "request" | .state => "phase observation")
+      (fun | .request _ .observe => "observe(origin)" | .request .. => "request" | .state .. => "state")
+      (fun _ => "step"))
+    Empty.elim
+    (Hydra.Protocol.WorkerControl.Exchange.exchange origin [.observe])
 
 /-- Concatenate the arrows of the grant and Start calls for an uninterrupted
 replacement. The controller plays the planner and caller respectively. The

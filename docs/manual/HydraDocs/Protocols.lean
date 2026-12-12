@@ -652,6 +652,8 @@ A named ledger and scoped transport supply a client. Suppose its `Client.advance
 Supply a relation between caller and worker IO boundaries. Assume each such successful Observe send returning this snapshot has a related worker call for the same handle and phase. The activated route guard must permit that call for the intended ledger history. Then the worker's pinned lineage, activation and allowed claimant agree with the ledger history, submitted scope and grant claimant. The related call’s locked cache read contains the handle and reported phase together. The projected endpoints admit a single Observe exchange at that origin with the phase unchanged.
 :::
 
+{choreography_sequence HydraDocs.ChoreographyDiagramData.workerObserve "One matched Observe at a single worker cache. Between the messages the worker reads its phase without changing it. The diagram shows only communications."}
+
 A relation that ignores its arguments permits reuse of an earlier observation. The adapter must justify delivery, the result payload and the link to any earlier Start or later completion proposal. The phase can change before the reply arrives. A transport cut need not reveal a phase at all.
 
 The caller must still choose a trustworthy store and the corresponding worker scope. The {bpref "headless-named-realization-consumer"}[named realization consumer] sends the descriptor, including its resource demand, to the worker. The worker interprets the enclosed selection to check which derivation and output to realize. A fresh launch requires a current held assignment, matching charge rows and a successful single-use claim. A recovered receipt alone cannot authorize a new start.
@@ -712,6 +714,8 @@ An exchange delivering a particular plan exists for every initial planner cell e
 
 For the reference planner, delivery is equivalent to returning that plan from `Snapshot.plan`. Suppose it selects at least one request. On the same snapshot a producer that selects nothing can deliver an empty plan the caller accepts. The reference planner cannot have supplied that answer.
 :::
+
+{choreography_sequence HydraDocs.ChoreographyDiagramData.placement "One completed placement exchange. The snapshot includes the supplied offers and held charges. Individual upload calls are omitted."}
 
 The reply label cites the whole snapshot. The transport must establish that correlation. The producer can be partial or nondeterministic. The exchange guarantees neither a response nor optimality.
 
@@ -889,6 +893,8 @@ In a single snapshot, lookup returns a particular run exactly when inventory con
 
 Suppose a scope contains just two receipts. After the first invocation, a page of size one returns the second receipt. The second receipt also has a positive invocation and fits the one-row limit. The model rejects it as the page after cursor zero because it skips the first receipt.
 :::
+
+{choreography_sequence HydraDocs.ChoreographyDiagramData.registry "Two separate registry calls in an illustrative order. Register supplies the current candidate. On replay the result carries the original binding. The read needs its own snapshot."}
 
 The logical reply identifies the entire command. The {bpref "native-trigger-registry"}[gRPC reply] carries the registry authority, scope, result and entries. The original call identifies the method and supplies the cursor and limit for a page. Checking the cursor and count alone cannot establish completeness.
 
