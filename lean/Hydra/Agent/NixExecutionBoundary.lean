@@ -1,5 +1,6 @@
 module
 
+public import Hydra.Agent.ExecutionAuthority
 public import Hydra.Agent.ExecutionBoundary
 public import Hydra.Agent.NixExecutionBoundary.OutputRoot
 public import Hydra.Agent.RecoveryPostgres

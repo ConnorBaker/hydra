@@ -1,6 +1,7 @@
 module
 
-public import Hydra.Evaluator.Profiles
+public import Hydra.Evaluator.Profiles.Binding
+public import Hydra.Evaluator.IetsJournal.Terminal
 
 /-! Prevent admission of one exact attributed evaluation. The deployment
 selects the journal authority and authorizes the caller and profile. The

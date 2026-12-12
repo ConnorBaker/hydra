@@ -2,7 +2,7 @@ module
 public import Hydra.Agent.ExecutionAuthority.Launch
 import Hydra.EST
 import all Hydra.Agent.ExecutionAuthority.Launch
-import all Hydra.Agent.ExecutionAuthority
+import all Hydra.Agent.ExecutionAuthority.Core
 import all Init.System.ST
 import all Init.System.IO
 import all Init.Control.StateRef

@@ -1,6 +1,6 @@
 module
 
-public import Hydra.Completion.ResourceReservation
+public import Hydra.Controller.RemoteEvaluationWork.NamedCapacity.Binding
 public import Hydra.Controller.RemoteEvaluationWork
 import all Hydra.Controller.RemoteEvaluationWork
 
@@ -10,12 +10,7 @@ resource envelope. -/
 
 namespace Hydra.Controller.RemoteEvaluationWork.NamedCapacity
 
-open Hydra.Completion.ResourceReservation (Binding Store)
-
-/-- Interpret the work inside a canonical resource binding. The binding
-remains the identifier accepted by the reservation and dispatch authority. -/
-public def interpret : DescriptorInterpreter :=
-  fun encoded => Binding.decode encoded >>= (Descriptor.decode ∘ Binding.work)
+open Hydra.Completion.ResourceReservation (Store)
 
 /-- Recover the original evaluator work and assignment for an exact grant.
 The attributed journal remains readable after physical settlement. -/

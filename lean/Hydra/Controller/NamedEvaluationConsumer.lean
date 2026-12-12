@@ -23,13 +23,6 @@ public def advance (store : ResourceReservation.Store) (endpoint : Endpoint Star
   | .ok (.awaitingQuiescence _) | .ok (.settled ..) => pure ()
   | .error _ => throw (IO.userError "could not observe the exact granted evaluator terminal")
 
-/-- A replacement preserves the provisioned inputs and moves to a higher
-attempt in the same invocation, with distinct token and grant operation. -/
-@[expose] public def validReplacement (old next : Descriptor) (operation nextOperation : UInt64) : Bool :=
-  old.attempt.invocation == next.attempt.invocation && old.attempt.number < next.attempt.number &&
-  old.operation != next.operation && operation != nextOperation && old.profile == next.profile &&
-  old.profileBinding == next.profileBinding && old.authority == next.authority && next.requiresAuthority
-
 private def granted (assignment : Authorized.Assignment) (result : GrantRecovery.Result) :
     IO Authorized.Assignment := do
   let .recorded (.granted successor) := result

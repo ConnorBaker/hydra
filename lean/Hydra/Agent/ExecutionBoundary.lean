@@ -1,6 +1,6 @@
 module
 
-public import Hydra.Agent.ExecutionAuthority
+public import Hydra.Agent.ExecutionAuthority.Core
 import Lean.Data.Json
 
 /-!

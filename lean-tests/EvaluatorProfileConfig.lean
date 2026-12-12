@@ -1,11 +1,45 @@
-import Hydra.Evaluator.Profiles
+import Lean.Meta.Basic
+import Hydra.Protocol.EvaluationPrelaunch
+import Hydra.Protocol.EvaluationRecovery
 
-open Lean Hydra.Evaluator.Profiles
+open Lean Hydra.Evaluator Hydra.Evaluator.Profiles
+open Hydra.Controller.RemoteEvaluationWork (Descriptor)
+
+-- Check private imports too. The protocols and retained inputs should be
+-- usable with a different producer and no local process or store adapter.
+run_meta do
+  let loaded := (← getEnv).header.moduleNames
+  let providers := [`Hydra.Evaluator.Profiles, `Hydra.Evaluator.Iets, `Hydra.Evaluator.IetsInventoryLive,
+    `Hydra.Evaluator.NixEvalJobs, `Hydra.Evaluator.InputStaging, `Hydra.Store.Nix]
+  let found := providers.filter (loaded.contains ·)
+  unless found.isEmpty do throwError "Evaluation protocols imported producers: {found}"
+
+-- Bytes from a retained ordinary grant and prelaunch operation before
+-- separating the profile contract from the producer implementations.
+private def checkRetained : IO Unit := do
+  let profile : Profile := ⟨"p", "./jobs.nix", #["--argstr", "α"], some (Json.mkObj [("chunk", 1)])⟩
+  let binding := r#"{"bindingDescriptor":{"chunk":1},"evaluationArgs":["--argstr","α"],"executable":"/tool","profile":"p","source":"./jobs.nix"}"#.toUTF8
+  let work ← IO.ofExcept (Descriptor.decode r#"{"attempt":"4","authority":"ordinary","invocation":"31","operation":[9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9],"profile":"p","profileBinding":"{\"bindingDescriptor\":{\"chunk\":1},\"evaluationArgs\":[\"--argstr\",\"α\"],\"executable\":\"/tool\",\"profile\":\"p\",\"source\":\"./jobs.nix\"}"}"#)
+  let token := ByteArray.mk (Array.replicate 32 9)
+  let source := ByteArray.empty.push 0 ++ "hydra.jobset-operation.v1".toUTF8 ++ token ++ binding
+  unless profile.binding "/tool" == binding && work.source == source &&
+      journalBinding binding none == binding do
+    throw (IO.userError "retained profile or operation binding changed")
+  let request : Prelaunch.Request := ⟨work.attempt, profile.key, binding, token⟩
+  let commit : Journal.Prelaunch ByteArray ByteArray := fun attempt actual outcome => do
+    unless attempt == work.attempt && actual == source && outcome == r#"{"prelaunchRejected":{"diagnostic":"Evaluation cancelled before journal admission"}}"#.toUTF8 do
+      throw (IO.userError "prelaunch changed the retained journal operation")
+    return .created
+  let .created ← Prelaunch.apply commit request | throw (IO.userError "unexpected prelaunch decision")
+  if { request with profile := "other" }.validate.isOk ||
+      { request with operation := token.extract 0 31 }.validate.isOk then
+    throw (IO.userError "prelaunch accepted a different profile or a truncated token")
 
 private def readProfile (input : String) : Except String Profile :=
   (Json.parse input).bind fromJson?
 
 def main : IO Unit := do
+  checkRetained
   let defaulted ← IO.ofExcept <| readProfile r#"{"key":"p","source":"./jobs.nix"}"#
   let explicit ← IO.ofExcept <| readProfile
     r#"{"key":"p","source":"./jobs.nix","evaluationArgs":[],"bindingDescriptor":null}"#

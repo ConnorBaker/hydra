@@ -5,7 +5,7 @@ public import Hydra.Evaluator.Profiles.ManagedObservation
 public import Hydra.Protocol.EvaluationRecovery
 public import Hydra.Denotation.Prelaunch
 import all Hydra.Protocol.EvaluationStart
-import all Hydra.Controller.RemoteEvaluationWork
+import all Hydra.Controller.RemoteEvaluationWork.Descriptor
 
 /-! After a controller restart, a retained admission forces the next
 successful retry to report replay. Call ordinals below are

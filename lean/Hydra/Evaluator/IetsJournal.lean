@@ -1,8 +1,10 @@
 module
 
+public import Hydra.Evaluator.IetsJournal.Terminal
 public import Hydra.Evaluator.Capture
 public import Hydra.Evaluator.Iets
 public import Hydra.Evaluator.Remote
+import all Hydra.Evaluator.IetsJournal.Terminal
 import all Hydra.Denotation.Evaluation
 import all Hydra.Denotation.EvaluationIngestion
 import all Hydra.Evaluator.ReportStream
@@ -13,41 +15,6 @@ supplies the source binding and chooses the store used to retain observations. -
 namespace Hydra.Evaluator.IetsJournal
 
 open Lean Journal
-
-/-- Evidence that the evaluator never started or a record of its exit. The outcome
-supplies no coverage of job names. -/
-public inductive TerminalOutcome where
-  /-- The evaluator never started. Preparation failure and a successful
-  prelaunch request can produce identical diagnostics. -/
-  | prelaunchRejected (diagnostic : String)
-  | completed
-  | commandFailed (exitCode : UInt32) (stderr : String)
-  deriving DecidableEq, BEq, Repr
-
-private inductive TerminalJson where
-  | prelaunchRejected (diagnostic : String)
-  | completed
-  | commandFailed (exitCode : Nat) (stderr : String)
-  deriving FromJson, ToJson
-
-/-- Encode the terminal observation as UTF-8 JSON. -/
-public def encodeTerminal (outcome : TerminalOutcome) : ByteArray :=
-  let value : TerminalJson := match outcome with
-    | .prelaunchRejected diagnostic => .prelaunchRejected diagnostic
-    | .completed => .completed
-    | .commandFailed code stderr => .commandFailed code.toNat stderr
-  (toJson value).compress.toUTF8
-
-/-- Interpret the stored terminal observation. A process exit failure must
-carry a nonzero exit code. -/
-private def decodeOutcome (json : Json) : Except String TerminalOutcome := do
-  let value : TerminalJson ← fromJson? json
-  match value with
-  | .prelaunchRejected diagnostic => return .prelaunchRejected diagnostic
-  | .completed => return .completed
-  | .commandFailed code stderr =>
-    unless 0 < code && code < UInt32.size do throw "invalid process exit code"
-    return .commandFailed (UInt32.ofNat code) stderr
 
 private structure JoinedJson where
   managedIets : Nat

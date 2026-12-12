@@ -1,6 +1,6 @@
 module
 
-public import Hydra.Agent.LaunchDescriptor
+public import Hydra.Agent.LaunchDescriptor.Core
 import Hydra.Completion.ResourceReservation
 
 /-! Interpret a named reservation's work at the execution adapter. The

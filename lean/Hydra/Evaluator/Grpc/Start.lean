@@ -1,6 +1,7 @@
 import Hydra.Evaluator.Grpc.Endpoint
 import Hydra.Evaluator.Grpc.StartWire
 import Hydra.Evaluator.Prelaunch
+import Hydra.Evaluator.Profiles
 import Hydra.Evaluator.JournalAuthority.Wire
 
 /-! Native unary transport for the static evaluator start service. Reports and

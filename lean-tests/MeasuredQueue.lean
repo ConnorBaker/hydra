@@ -2,7 +2,9 @@ import Hydra.Agent.Recovery
 import Hydra.Usage.SystemdTelemetry
 import Hydra.Agent.ExecutionBoundary
 import Hydra.Agent.ExecutionAuthority
+import Hydra.Agent.LaunchDescriptor
 import Hydra.Agent.LaunchDescriptor.NamedCapacity
+import Hydra.Evaluator.Profiles
 import Hydra.Evaluator.SQLiteJournal
 import Hydra.Controller.RemoteEvaluationWork.NamedCapacity
 import Hydra.Controller.DurableQueue

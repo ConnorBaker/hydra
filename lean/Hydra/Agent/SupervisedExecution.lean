@@ -1,6 +1,6 @@
 module
 
-public import Hydra.Agent.ExecutionAuthority
+public import Hydra.Agent.ExecutionAuthority.Core
 public import Hydra.Denotation.RoutedQuiescence
 
 /-! Adapt an independently supervised executor to managed worker recovery.

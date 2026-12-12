@@ -1,5 +1,6 @@
 import Hydra.Completion.ReservedSQLite
 import Hydra.Controller.RemoteEvaluationWork
+import Hydra.Evaluator.Profiles
 import Hydra.Evaluator.SQLiteJournal
 
 open Lean Hydra.Completion Hydra.Evaluator

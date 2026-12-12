@@ -1,6 +1,6 @@
 module
 
-public import Hydra.Controller.NamedEvaluationConsumer
+public import Hydra.Controller.RemoteEvaluationWork.NamedCapacity.Binding
 public import Hydra.Evaluator.JournalAuthority
 public import Hydra.Protocol.ReservationGrant
 public import Hydra.Protocol.AsyncEvaluationStart

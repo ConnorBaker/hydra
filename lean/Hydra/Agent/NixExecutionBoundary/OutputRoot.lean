@@ -1,6 +1,7 @@
 module
 
 public import Hydra.Agent.ExecutionBoundary
+public import Hydra.Store.Nix
 
 /-!
 A fresh directory under the protected execution authority belongs to one
