@@ -933,6 +933,27 @@ In a new `queue.json`, set `registrations` to the gateway's absolute registry pa
 "realizationWorkers": [{"claimant":"19","host":"127.0.0.1","port":50070}]
 ```
 
+To withhold incompatible realization offers before placement, add `realizationEligibility` to a named queue's configuration. Include one entry per `realizationWorkers` route and match its claimant, host and port. Use distinct endpoints. Copy the profile key, origin and target store selectors, logical store directory and supported systems from the worker's launch scope. For example, a queue with one worker can use
+
+```
+"realizationEligibility": {
+  "nix": "/run/current-system/sw/bin/nix",
+  "nixStore": "/run/current-system/sw/bin/nix-store",
+  "workers": [{
+    "claimant": "19", "host": "127.0.0.1", "port": 50070,
+    "launchScopes": [{
+      "key": "builder", "originStore": "local", "targetStore": "local",
+      "storeDir": "/nix/store", "systems": ["x86_64-linux"],
+      "metadataStore": "daemon"
+    }]
+  }]
+}
+```
+
+Supply absolute tool paths on the scheduler host. Each `metadataStore` must provide a trusted view of the selected derivation through `nix derivation show`. Omitting it or setting it to null uses the scope's origin selector from the scheduler host. Identical selectors such as `local` on two hosts can name different stores. If the scheduler cannot see a worker's private origin, point it at a replica with the same derivation. This check never stages inputs.
+
+Enable the policy on every issuer before relying on it. Older binaries can ignore the setting. A failed query or an unsupported system withholds the affected offer. The {bpref "named-realization-eligibility"}[system check] does not replace the worker's own preparation or identify an interchangeable worker after a grant.
+
 To see the {bpref "scheduled-worker-result"}[worker's result] for a successful build, optionally copy the `realizationWorkers` array into the gateway's `remote.namedQueue` under the name `resultWorkers`. Add this field alongside the evaluator placement or roster.
 
 ```
@@ -1068,7 +1089,7 @@ nix run .#hydra-realization-worker -- --receive-named \
   mv received.tmp received.json
 ```
 
-For a new or pending binding, the receiver verifies the cache closure, copies the selected artifact and its dependencies, and compares the receiving closure with both the cache evidence and the worker receipt. The {bpref "named-receipt-transfer"}[check] covers each path's NAR hash, size and direct references before retention. Failure can leave unrooted paths. Retry an uncertain reply with the same inputs. An active binding can be recovered without contacting the cache. A missing root leaves a pending binding that the receive command can repair through the cache. A released binding fails. Preserve registry history, since losing a binding can make a retry look like a new import.
+For a new or pending binding, the receiver compares the advertised closure with the authenticated worker evidence and checks Nix trust. Nix can reuse local paths and fetch missing ones. The receiver verifies the entire local closure, including reused paths. A successful receipt does not show that all remote archives remain readable. The {bpref "named-receipt-transfer"}[check] covers each path's NAR hash, size and direct references before retention. Failure can leave unrooted paths. Retry an uncertain reply with the same inputs. An active binding can be recovered without contacting the cache. A missing root leaves a pending binding that the receive command can repair through the cache. A released binding fails. Preserve registry history, since losing a binding can make a retry look like a new import.
 
 Keep the receiving reference from `received.json`. To check live retention even with the worker and cache offline, supply both references and the original worker receipt.
 

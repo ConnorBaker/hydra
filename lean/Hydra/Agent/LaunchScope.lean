@@ -105,25 +105,33 @@ public theorem Launch.same_work {first second : Scope} {expected : Expected}
   have directory := (Option.some.inj (left.route.2.2.2.symm.trans right.route.2.2.2))
   exact ⟨toOrigin, toTarget, congrArg System.FilePath.mk directory, rfl, rfl⟩
 
-/-- The exact launch and the origin's checked evidence of an eligible system. -/
-public structure Prepared (scope : Scope) (expected : Expected) where
+/-- The exact launch and a checked derivation for an eligible system.
+The scheduler may consult a provisioned replica before placement. -/
+public structure Prepared (scope : Scope) (expected : Expected)
+    (source : Store.Nix.Client := scope.origin) where
   private mk ::
   /-- The selected route and work. -/
   launch : Launch scope expected
-  /-- The exact graph observed by the provisioned origin client. -/
-  observed : Agent.ObservedDerivation scope.origin launch.request
+  /-- The exact graph observed by the provisioned metadata client. -/
+  observed : Agent.ObservedDerivation source launch.request
   /-- The graph's required system is in the scope's configured allowlist. -/
   eligible : observed.observation.derivation.system ∈ scope.systems
+
+/-- Check the derivation and required system in a selected metadata store.
+Identifying its observation with the worker origin requires separate evidence. -/
+public def Launch.inspect {scope : Scope} {expected : Expected} (launch : Launch scope expected)
+    (nix : System.FilePath) (source : Store.Nix.Client) : IO (Prepared scope expected source) := do
+  let observed ← Agent.observeDerivation nix source launch.request
+  if eligible : observed.observation.derivation.system ∈ scope.systems then
+    return ⟨launch, observed, eligible⟩
+  else
+    throw (IO.userError s!"the worker does not support {observed.observation.derivation.system}")
 
 /-- Check a fresh launch against the provisioned origin before consuming a
 launch permit. The eventual launch still requires the exact current grant.
 Historical result recovery uses the recorded descriptor and retained evidence. -/
 public def Launch.prepare {scope : Scope} {expected : Expected} (launch : Launch scope expected)
-    (nix : System.FilePath) : IO (Prepared scope expected) := do
-  let observed ← Agent.observeDerivation nix scope.origin launch.request
-  if eligible : observed.observation.derivation.system ∈ scope.systems then
-    return ⟨launch, observed, eligible⟩
-  else
-    throw (IO.userError s!"the worker does not support {observed.observation.derivation.system}")
+    (nix : System.FilePath) : IO (Prepared scope expected) :=
+  launch.inspect nix scope.origin
 
 end Hydra.Agent.LaunchScope

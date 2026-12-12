@@ -360,10 +360,7 @@ private def prepareLaunch (scope : ProvisionedScope) (descriptor : String)
       ⟨cache, ⟨s!"{route.profile}/cache", occurrence, route.storeDir⟩⟩
     let target : Store.DerivationReplica.Endpoint :=
       ⟨route.origin, ⟨s!"{route.profile}/local", occurrence, route.storeDir⟩⟩
-    let origin ← Store.DerivationReplica.observe nix source launch.request
-    if let .error failures ← Store.DerivationReplica.stage origin nix #[source] target then
-      let reason := failures[0]?.map (fun failure => failure.error.toString)
-      throw (IO.userError s!"failed to stage the reported derivation: {reason.getD "cache unavailable"}")
+    discard <| Store.DerivationReplica.observeAndStage nix source target launch.request
   discard <| launch.prepare nix
 
 private def checkLaunches

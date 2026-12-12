@@ -426,7 +426,7 @@ pkgs.runCommand "hydra-lean-laws" { } ''
     echo "Checking provisioned worker scopes for successive derivations"
     NIX_CONFIG="$retention_nix_config"$'extra-experimental-features = ca-derivations\n' check_lean --run ${./LaunchScope.lean} \
       ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store ${pkgs.stdenv.hostPlatform.system} \
-      "$TMPDIR/launch-scope-store"
+      "$TMPDIR/launch-scope-store" ${pkgs.sqlite.bin}/bin/sqlite3
     mkdir "$TMPDIR/native-worker-scope"
     scope_nix_config=$'experimental-features = nix-command\nsandbox = false\nuse-cgroups = false\nrequire-drop-supplementary-groups = false\nmax-jobs = 1\nbuild-users-group =\nbuilders =\nsubstituters =\nplugin-files =\nrequire-sigs = false\n'
     mkdir "$TMPDIR/measured-queue"
@@ -448,6 +448,9 @@ pkgs.runCommand "hydra-lean-laws" { } ''
     NIX_CONFIG="$retention_nix_config" ${pkgs.coreutils}/bin/timeout --kill-after=5s 240s \
       ${leanLibrary}/bin/hydra-lean -DwarningAsError=true --run ${./NamedRetention.lean} \
       ${pkgs.sqlite.bin}/bin/sqlite3 ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store "$TMPDIR/named-retention"
+    NIX_CONFIG="$retention_nix_config" ${pkgs.coreutils}/bin/timeout --kill-after=5s 240s \
+      ${pkgs.python3}/bin/python3 ${./NamedDelivery.py} ${leanLibrary}/bin/hydra-lean \
+      ${./NamedDelivery.lean} ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store "$TMPDIR/named-delivery"
     for mode in prepare recover release replace; do
       NIX_CONFIG="$retention_nix_config" check_lean --run ${./StoreRetention.lean} "$mode" \
         ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store "$TMPDIR/store-retention"

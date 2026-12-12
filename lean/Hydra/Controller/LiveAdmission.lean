@@ -94,14 +94,16 @@ private def unitCapacity (authority : ReservedStore OperationId Claimant Descrip
   return ⟨#[⟨resource, limit, (← authority.held).size⟩], fun _ => .ok #[1]⟩
 
 /-- Form a planning observation from the supplied capacity view and the
-original offered descriptors. Skip unavailable offers, work with a pending
+original offered descriptors. Consult eligibility only for unassigned work.
+Skip unavailable offers, work with a pending
 proposal, and work that already has an assignment or decision. These reads
 are advisory and may come from different states. The grant checks current
 capacity and assignment in its own transaction. -/
 public def observeOffersUsing (journal : Journal OperationId Claimant Descriptor)
     (authority : ReservedStore OperationId Claimant Descriptor)
     (capacity : IO (CapacityView Descriptor)) (inventory : Inventory OperationId Claimant Descriptor)
-    (available : Call OperationId Claimant Descriptor → Bool := fun _ => true) :
+    (available : Call OperationId Claimant Descriptor → Bool := fun _ => true)
+    (eligible : Option (Call OperationId Claimant Descriptor → IO Bool) := none) :
     IO (Planning.Offers OperationId Claimant Descriptor) := do
   let view ← capacity
   let pending : Std.HashSet (UInt64 × UInt64) :=
@@ -114,6 +116,10 @@ public def observeOffersUsing (journal : Journal OperationId Claimant Descriptor
     match ← authority.authority work.key with
     | .pending (some _) | .terminal .. => continue
     | .unknown | .pending none => pure ()
+    let placements ← match eligible with
+      | none => pure placements
+      | some check => placements.filterM (fun offer => check (call work.key offer))
+    if placements.isEmpty then continue
     let alternatives ← placements.mapM fun offer => do
       let charges ← IO.ofExcept (view.charge offer.descriptor)
       return (⟨⟨offer.id, offer.worker, charges⟩, call work.key offer, rfl⟩ :
@@ -146,7 +152,8 @@ public def runUsing [DecidableEq OperationId] [DecidableEq Claimant] [DecidableE
     (authorize : AdmissionLoop.Authorize OperationId Claimant Descriptor) (waitNext : IO AdmissionLoop.Next)
     (observe : Array (AdmissionLoop.Observation OperationId Claimant Descriptor) → IO Unit)
     (observePlanning : Option (Planning.Observer OperationId Claimant Descriptor String) := none)
-    (refine : Option (Planning.OfferedRefinement OperationId Claimant Descriptor) := none) :
+    (refine : Option (Planning.OfferedRefinement OperationId Claimant Descriptor) := none)
+    (eligible : Option (Call OperationId Claimant Descriptor → IO Bool) := none) :
     IO AdmissionLoop.Exit := do
   let grantAfterReserve := { authority with grant := fun key operation request => do
     authority.reserve key
@@ -158,7 +165,7 @@ public def runUsing [DecidableEq OperationId] [DecidableEq Claimant] [DecidableE
     return ⟨offersCount + 1, fun batch unavailable declined => do
       let id := s!"{frame.id.length}/{frame.id}/{batch}"
       let offers ← observeOffersUsing journal authority capacity { frame with id }
-        (fun call => !unavailable call.key && !declined.contains call)
+        (fun call => !unavailable call.key && !declined.contains call) eligible
       if batch != 0 && offers.snapshot.requests.isEmpty then return #[]
       match ← Planning.candidates offers planner observePlanning refine with
       | .ok calls => return calls

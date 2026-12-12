@@ -222,6 +222,17 @@ private def readCapture (nix : System.FilePath) (client : Nix.Client) (scope : S
     throw (IO.userError "expected absolute roots in the named Nix store directory")
   readPaths nix client scope paths
 
+/-- Check the supplying store's advertised closure and trust against
+independent evidence. This does not read its NAR contents and cannot
+supply a receipt. The receiver must verify the actual contents locally. -/
+public def checkAdvertisement (nix : System.FilePath) (client : Nix.Client) (scope : Scope)
+    (roots : Array Artifact) (expected : Table) : IO Unit := do
+  let advertised ← readCapture nix client scope (roots.map Artifact.path)
+  unless checkClosure advertised roots && sameMetadata expected advertised do
+    throw (IO.userError "advertised Nix closure differs from the expected exact closure")
+  let paths := String.intercalate "\n" (advertised.toList.map Prod.fst) ++ "\n"
+  discard <| invoke nix client #["store", "verify", "--no-contents", "--stdin"] (some paths)
+
 private def verifyCaptured (nix : System.FilePath) (client : Nix.Client) (scope : Scope)
     (roots : Array Artifact) (before : Table) : IO Receipt := do
   if checked : checkClosure before roots = true then

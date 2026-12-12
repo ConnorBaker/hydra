@@ -1,6 +1,7 @@
 module
 
 public import Hydra.Controller.LiveAdmission
+public import Hydra.Controller.DurableQueue.RealizationEligibility
 public import Hydra.Controller.DurableQueue.Capacity
 public import Hydra.Controller.DurableQueue.SQLiteCursor
 public import Hydra.Scheduler.ForecastGuard
@@ -89,6 +90,8 @@ public structure Config where
   slots : Nat := 0
   /-- Immutable named capacity bounds, in place of `slots`. -/
   resourceLimits : Option (Array Hydra.Completion.ResourceReservation.Limit) := none
+  /-- Optional system check at proposal and submission for named realizations. -/
+  realizationEligibility : Option RealizationEligibility.Policy := none
   /-- UTF-8 encodings of the evaluation registration scopes served here. -/
   evaluationScopes : Array String
   /-- Optional maximum registrations per fresh sweep from one cyclic source. -/
@@ -127,6 +130,7 @@ public instance : FromJson Config where
       pool := ← json.getObjValAs? String "pool"
       slots := slots.getD 0
       resourceLimits
+      realizationEligibility := ← RealizationEligibility.read json
       evaluationScopes := ← json.getObjValAs? (Array String) "evaluationScopes"
       registrationPageSize := ← json.getObjValAs? (Option Nat) "registrationPageSize"
       forecast := ← json.getObjValAs? (Option System.FilePath) "forecast"
@@ -463,6 +467,9 @@ public def run (config : Config) (once : Bool)
     throw (IO.userError "configure a positive uint32 polling interval")
   if config.resourceLimits.isSome && (config.slots != 0 || config.withdrawals.isSome) then
     throw (IO.userError "named capacity requires a queue without unit slots or retirement policy")
+  if config.realizationEligibility.isSome && config.resourceLimits.isNone then
+    throw (IO.userError "realizationEligibility requires a named capacity queue")
+  let eligible := config.realizationEligibility.map (·.allows firstRealization)
   let mode := config.resourceLimits.elim (.unit config.slots) Capacity.Mode.named
   IO.ofExcept (mode.validate config.pool)
   unless (config.evaluationScopes.toList.eraseDups.length == config.evaluationScopes.size) do
@@ -590,6 +597,8 @@ public def run (config : Config) (once : Bool)
   let authorize : AdmissionLoop.Authorize UInt64 UInt64 String := fun call submit => do
     if ← withdraws (withdrawals.getD {}) call then return none
     unless ← enrolled call do return none
+    if let some check := eligible then
+      unless ← check call do return none
     if ledgerIdentity.isSome then SQLiteIdentity.checkLedger sqlite config.registrations ledgerIdentity
     some <$> submit
   let waitNext : IO AdmissionLoop.Next := do
@@ -610,7 +619,7 @@ public def run (config : Config) (once : Bool)
       match vector with
       | some store =>
         LiveAdmission.runUsing journal authority (Capacity.observeNamed store) inventory planner
-          authorize waitNext observe observePlanning (some (refine authority.lineage))
+          authorize waitNext observe observePlanning (some (refine authority.lineage)) eligible
       | none =>
         requireOrdinary sqlite config.ledger
         LiveAdmission.run journal authority config.pool config.slots inventory planner

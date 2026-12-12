@@ -48,20 +48,25 @@ private def Origin.restore {storeDir : System.FilePath} {job : Iets.Job} {name :
     else
       throw "the recorded derivation references do not form a closed origin table"
 
+private def observeSource (nix : System.FilePath) (endpoint : Endpoint)
+    {storeDir : System.FilePath} {job : Iets.Job} {name : String}
+    (selected : DerivationEvidence.Request storeDir job name) : IO (Origin selected × PublicationEvidence.Receipt) := do
+  unless endpoint.scope.storeDir == storeDir do
+    throw (IO.userError "the origin and reported derivation use different store namespaces")
+  let (root, observation) ← captureAt nix endpoint.client endpoint.scope job.drvPath
+  if checked : root.path = job.drvPath ∧ observation.roots = #[root] then
+    return (⟨root, observation.scope, observation.selector, observation.table, checked.1,
+      checked.2 ▸ observation.checked⟩, observation)
+  else
+    throw (IO.userError "the verified origin did not confirm the reported derivation")
+
 /-- Capture the registered derivation and its verified closure while the
 provisioned evaluation origin is accessible. The returned value can be
 retained independently of that Nix endpoint. -/
 public def observe (nix : System.FilePath) (endpoint : Endpoint)
     {storeDir : System.FilePath} {job : Iets.Job} {name : String}
     (selected : DerivationEvidence.Request storeDir job name) : IO (Origin selected) := do
-  unless endpoint.scope.storeDir == storeDir do
-    throw (IO.userError "the origin and reported derivation use different store namespaces")
-  let (root, observation) ← captureAt nix endpoint.client endpoint.scope job.drvPath
-  if checked : root.path = job.drvPath ∧ observation.roots = #[root] then
-    return ⟨root, observation.scope, observation.selector, observation.table, checked.1,
-      checked.2 ▸ observation.checked⟩
-  else
-    throw (IO.userError "the verified origin did not confirm the reported derivation")
+  return (← observeSource nix endpoint selected).1
 
 /-- The successful source and worker agreed with the entire origin closure.
 The destination observation was verified after Nix completed the copy. -/
@@ -100,14 +105,12 @@ public theorem Receipt.confirms {storeDir : System.FilePath} {job : Iets.Job} {n
     simp only [receipt.destinationRoots, Array.mem_singleton, Set.mem_singleton_iff]
   exact sameRoots ▸ receipt.destination.usable coherent
 
-private def copy {storeDir : System.FilePath} {job : Iets.Job} {name : String}
+private def receive {storeDir : System.FilePath} {job : Iets.Job} {name : String}
     {selected : DerivationEvidence.Request storeDir job name} (origin : Origin selected)
-    (nix : System.FilePath) (source destination : Endpoint) : IO (Receipt origin) := do
-  unless source.scope.storeDir == storeDir do
-    throw (IO.userError "the source and reported derivation use different store namespaces")
+    (nix : System.FilePath) (source destination : Endpoint)
+    (supplying : PublicationEvidence.Receipt) : IO (Receipt origin) := do
   let roots := #[origin.root]
   let expected := origin.table
-  let supplying ← capture nix source.client source.scope roots (some expected)
   unless source.client.store == destination.client.store do
     source.client.copyDerivationTo nix destination.client job.drvPath
   let receiving ← capture nix destination.client destination.scope roots (some expected)
@@ -116,6 +119,32 @@ private def copy {storeDir : System.FilePath} {job : Iets.Job} {name : String}
     return ⟨supplying, receiving, checked.1, checked.2.1, checked.2.2⟩
   else
     throw (IO.userError "the verified transfer did not preserve the observed derivation closure")
+
+private def copy {storeDir : System.FilePath} {job : Iets.Job} {name : String}
+    {selected : DerivationEvidence.Request storeDir job name} (origin : Origin selected)
+    (nix : System.FilePath) (source destination : Endpoint) : IO (Receipt origin) := do
+  unless source.scope.storeDir == storeDir do
+    throw (IO.userError "the source and reported derivation use different store namespaces")
+  let roots := #[origin.root]
+  let expected := origin.table
+  let supplying ← capture nix source.client source.scope roots (some expected)
+  receive origin nix source destination supplying
+
+/-- Stage directly from the provisioned origin. Use the fresh verified source
+receipt for this one transfer, then independently verify the receiving store
+against that exact closure. There is no lease on the source. Use `stage` for
+historical evidence or alternative replicas. -/
+public def observeAndStage (nix : System.FilePath) (source destination : Endpoint)
+    {storeDir : System.FilePath} {job : Iets.Job} {name : String}
+    (selected : DerivationEvidence.Request storeDir job name) :
+    IO ((origin : Origin selected) × Receipt origin) := do
+  let (origin, supplying) ← observeSource nix source selected
+  unless destination.scope.storeDir == storeDir do
+    throw (IO.userError "the worker and reported derivation use different store namespaces")
+  try
+    return ⟨origin, ← receive origin nix source destination supplying⟩
+  catch error =>
+    throw (IO.userError s!"failed to stage the reported derivation: {error}")
 
 /-- One unsuccessful provisioned source observation or transfer. -/
 public structure Failure where

@@ -203,6 +203,22 @@ def main (args : List String) : IO Unit := do
     | throw (IO.userError "the healthy replica hid conflicting bytes already present at the worker")
   require (rejectedWorker.map (·.source) == #["replica"]) "expected the worker observation to reject"
 
+  -- Fresh staging verifies both endpoints even when Nix can reuse the entire closure.
+  let fresh := configured "fresh-worker"
+  let ⟨current, staged⟩ ← DerivationReplica.observeAndStage nix replica fresh selected
+  require (PublicationEvidence.sameMetadata witness.table current.table &&
+    PublicationEvidence.sameMetadata current.table staged.destination.table &&
+    staged.source.selector == replica.client.store && staged.destination.selector == fresh.client.store &&
+    (← IO.FS.readFile (root / "fresh-worker" / "nix" / "store" / dependencyBase)) == "replicated payload\n")
+    "fresh staging changed the selected closure"
+  discard <| DerivationReplica.observeAndStage nix replica fresh selected
+  for (source, target) in #[(damaged, fresh), (replica, dirtyWorker)] do
+    let rejected ← try
+        discard <| DerivationReplica.observeAndStage nix source target selected
+        pure false
+      catch _ => pure true
+    require rejected "fresh staging accepted a corrupt source or receiver"
+
   let .ok (transfer, failures, bundle) ←
       Hydra.Agent.realizeFromReplicas nix selected witness #[primary, damaged, replica] worker
     | throw (IO.userError "failed over candidates did not produce a worker realization")
