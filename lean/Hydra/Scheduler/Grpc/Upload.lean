@@ -2,7 +2,7 @@ import Hydra.Scheduler.Grpc.Upload.Client
 import Hydra.Protocol.PlacementUpload
 import Hydra.Scheduler.Grpc
 import Hydra.Scheduler.Grpc.UploadGenerated
-import Hydra.Scheduler.Grpc.Upload.Server
+import Hydra.Scheduler.Grpc.Upload.Table
 import Hydra.Completion.Sql
 import Std.Sync.Mutex
 
@@ -11,40 +11,30 @@ planner sees one sealed snapshot. The caller accepts only a complete plan. -/
 
 namespace Hydra.Scheduler.Grpc.Upload
 
-open Hydra.Protocol.Placement.Upload (Header Page)
+open Hydra.Protocol.Placement.Upload (Header)
 open Hydra.Scheduler (Snapshot)
 open Hydra.Scheduler.Envelope (Limits)
 open hydra_scheduler_v1 (UploadHeader UploadInputPage UploadPosition UploadAck UploadOutputPage UploadId)
 open Proto.Wire (WireType)
 
-/-- An in-memory upload endpoint's retained-state policy. Byte accounting
-charges serialized input messages and retained encoded selections. -/
-structure Policy where
-  /-- Maximum active uploads, including a solver still running after a cut. -/
-  active : Nat := 8
-  /-- Maximum charged byte total per upload. -/
-  retainedBytes : Nat
-  /-- Idle states can expire once this many monotonic milliseconds pass. -/
-  idleMs : Nat := 60000
-
 private abbrev Status := _root_.Grpc.Status
 private abbrev Transfer := ExceptT Status IO
 
 open Lifetime (Close Entries)
-open Server (entry failedPrecondition position ack)
+open Server (position ack)
 
 private structure State where
   policy : Policy
   entries : Std.Mutex Entries
   planner : Server.Planner
 
-private def edit (state : State) (operation : Nat → Entries → Except Status (α × Entries)) :
+private def edit (state : State) (operation : Edit α) :
     Transfer α := ExceptT.mk do
   state.entries.atomically do
     let now ← IO.monoMsNow
     let entries := Lifetime.sweep (← get) now state.policy.idleMs
     set entries
-    match operation now entries with
+    match operation.run state.policy now entries with
     | .error error => return .error error
     | .ok (result, next) =>
       set next
@@ -59,41 +49,14 @@ private def begin (state : State) (wire : UploadHeader) (bytes : Nat) : Transfer
     throw (.invalidArgument cause)
   let header : Header := ⟨header.id, header.resources, count⟩
   let token := Hydra.Completion.Sql.encodeBlob (← IO.getRandomBytes 32)
-  edit state fun now entries => do
-    if entries.size ≥ state.policy.active || bytes > state.policy.retainedBytes then
-      throw (.resourceExhausted "placement upload retention limit")
-    if entries.contains token then throw (.internal "placement upload identity collision")
-    return (ack token header 0 count, entries.insert token ⟨header, now, .receiving bytes 0 #[]⟩)
+  edit state (.begin token header bytes)
 
 private def append (state : State) (wire : UploadInputPage) (bytes : Nat) : Transfer UploadAck :=
-  edit state fun now entries => do
-    let upload ← entry entries wire.upload_id
-    let offset ← position wire.offset
-    let .receiving charged next pages := upload.phase
-      | throw (failedPrecondition "placement upload is sealed")
-    let requests ← (Grpc.decodeRequestBatch upload.header.resources wire.requests).mapError fun cause =>
-      .invalidArgument cause
-    if requests.isEmpty then throw (.invalidArgument "placement upload page cannot be empty")
-    let page : Page := ⟨offset, requests.toList⟩
-    let endAt := offset + requests.size
-    let response := ack wire.upload_id upload.header endAt upload.header.requestCount
-    if offset < next then
-      unless (pages.find? (·.offset == offset)).any (fun prior => decide (prior = page)) do
-        throw (failedPrecondition "placement upload replay changed an accepted page")
-      return (response, entries.insert wire.upload_id { upload with touched := now })
-    unless offset == next && endAt ≤ upload.header.requestCount do
-      throw (failedPrecondition "placement upload page is outside its contiguous extent")
-    if charged + bytes > state.policy.retainedBytes then
-      throw (.resourceExhausted "placement upload retention limit")
-    let phase := .receiving (charged + bytes) endAt (pages.push page)
-    return (response, entries.insert wire.upload_id { upload with phase, touched := now })
+  edit state (.append wire bytes)
 
 private def close (state : State) (wire : UploadPosition) :
     Transfer (Header × Close) :=
-  edit state fun now entries => do
-    let upload ← entry entries wire.upload_id
-    let (action, updated) ← Lifetime.finish now (← position wire.position) upload
-    return ((upload.header, action), entries.insert wire.upload_id updated)
+  edit state (.close wire)
 
 private def finish (state : State) (wire : UploadPosition) : Transfer UploadAck := do
   let (header, action) ← close state wire
@@ -102,23 +65,17 @@ private def finish (state : State) (wire : UploadPosition) : Transfer UploadAck 
     | .compute pages => do
       let result ← liftM (m := IO)
         (Server.solve state.planner state.policy.retainedBytes header pages)
-      edit state fun now entries => do
-        let upload ← entry entries wire.upload_id
-        let finished ← Lifetime.complete now upload result
-        return (result, entries.insert wire.upload_id finished)
+      edit state (.publish wire.upload_id result)
   let rows ← ExceptT.mk (pure result)
   return ack wire.upload_id header 0 rows.size
 
 private def read (state : State) (limits : Limits) (wire : UploadPosition) : Transfer UploadOutputPage := do
-  let view ← edit state (Server.lookup wire)
+  let view ← edit state (.read wire)
   let (_, reply) ← ExceptT.mk (pure (Server.render wire.upload_id limits.replyBytes view))
   return reply
 
 private def release (state : State) (wire : UploadId) : Transfer UploadAck :=
-  edit state fun _ entries => do
-    let upload ← entry entries wire.upload_id
-    Lifetime.release upload
-    return (ack wire.upload_id upload.header 0 0, entries.erase wire.upload_id)
+  edit state (.release wire.upload_id)
 
 private def text : WireType × Bool := (.lengthDelimited, true)
 private def nested : WireType × Bool := (.lengthDelimited, false)
