@@ -190,6 +190,7 @@ in
   kubernetes-hydra-evaluator-loss.x86_64-linux = kubernetesHydra "evaluator";
   kubernetes-hydra-builder-loss.x86_64-linux = kubernetesHydra "builder";
   kubernetes-concurrent-gateways.x86_64-linux = kubernetesHydra "gateways";
+  kubernetes-concurrent-gateways-writer-loss.x86_64-linux = kubernetesHydra "gateways-writer";
 
   kubernetes-gateway-api.x86_64-linux = import ./kubernetes-gateway-api.nix {
     inherit nixpkgs;

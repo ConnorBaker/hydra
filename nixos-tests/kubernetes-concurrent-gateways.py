@@ -2,6 +2,7 @@
 
 start_kubernetes(parallel=True)
 timeout = timedelta(seconds=180)
+lose_writer = settings["loss"] == "gateways-writer"
 with subtest("Open two gateways on one database, evaluator and managed worker"):
     postgres_install(kube1, settings["operatorManifest"], settings["resources"])
     seeded = prepare_evaluator(kube4, timeout)
@@ -9,27 +10,45 @@ with subtest("Open two gateways on one database, evaluator and managed worker"):
     kube1.succeed("k3s kubectl apply --server-side -f " + settings["manifest"])
     kube1.succeed("k3s kubectl -n hydra rollout status deploy/hydra-evaluator --timeout=120s")
     writer = postgres_protect(kube1)
+    servers = {"kube1": kube1, "kube2": kube2, "kube3": kube3}
+    hosts = [name for name in servers if name != writer[1]] if lose_writer else ["kube2", "kube3"]
+    ingress_node = hosts[0] if lose_writer else "kube1"
+    observer = servers[ingress_node]
+    worker, builder = ("builder-b", kube3) if lose_writer and writer[1] == "kube1" else ("builder-a", kube1)
+    database_ip = cluster_ip(observer, "hydra-db-rw")
+    options = "\n".join(settings["pgTimeouts"]) if lose_writer else "connect_timeout=5"
     profile = seeded["profiles"][0]
     lane = {
         "name": "first", "output": ["ci", "first"], "realization": profile, "evaluator": settings["profiles"][0],
-        "worker": "builder-a", "workerIP": cluster_ip(kube1, "builder-a"), "workerPort": settings["port"],
-        "pool": "builder-a", "database": "hydra_a", "hostname": "first.hydra.test",
+        "worker": worker, "workerIP": cluster_ip(observer, worker), "workerPort": settings["port"],
+        "pool": worker, "database": "hydra_a", "hostname": "first.hydra.test",
         "authority": f"first.hydra.test:{settings['gatewayPort']}",
     }
     service_file = "/run/kube-pg-service.conf"
-    entry = (f"[hydra_a]\nhost={cluster_ip(kube1, 'hydra-db-rw')}\ndbname=hydra_a\nuser=hydra\n"
-             "password=fixture-hydra-postgres\ntarget_session_attrs=read-write\nconnect_timeout=5\n")
-    kube1.succeed("umask 077 && " + join(["printf", "%s", entry]) + " > " + service_file)
+    entry = (f"[hydra_a]\nhost={database_ip}\ndbname=hydra_a\nuser=hydra\n"
+             f"password=fixture-hydra-postgres\ntarget_session_attrs=read-write\n{options}\n")
+    builder.succeed("umask 077 && " + join(["printf", "%s", entry]) + " > " + service_file)
     ledger = {
         "backend": "postgres", "pool": lane["pool"], "slots": 1,
         "postgres": {"service": lane["database"], "serviceFile": service_file},
     }
     cache = f"http://{settings['address']}:{settings['cachePort']}"
-    prepare_builder(kube1, settings, profile, ledger, cache, seeded["publicKey"], timeout, gate=True)
-    web = WebDeployment(kube1, timeout)
-    web.install([lane], cluster_ip(kube1, "hydra-evaluator"), "hydra", concurrent=True)
+    prepare_builder(builder, settings, profile, ledger, cache, seeded["publicKey"], timeout, gate=True)
+    web = WebDeployment(observer, timeout)
+    web.install([lane], cluster_ip(observer, "hydra-evaluator"), "hydra", hosts=hosts, concurrent=True)
     web.kubectl("wait", "--for=condition=Programmed", "gateway/hydra", "--timeout=120s")
-    ingress = settings["nodeAddresses"]["kube1"]
+    if lose_writer:
+        selector = "gateway.envoyproxy.io/owning-gateway-name=hydra"
+        proxies = "k3s kubectl -n envoy-gateway-system"
+        observer.succeed(f"{proxies} wait pod -l {selector} --for=condition=Ready --timeout=120s", timeout=timeout)
+        nodes = observer.succeed(f"{proxies} get pods -l {selector} --no-headers "
+                                 "-o custom-columns=NODE:.spec.nodeName").splitlines()
+        assert len(nodes) == len(set(nodes)) == 2 and "<none>" not in nodes, nodes
+        services = json.loads(observer.succeed(f"{proxies} get services -o json"))["items"]
+        (entrypoint,) = [item["spec"] for item in services
+                         if any(port.get("nodePort") == settings["gatewayPort"] for port in item["spec"]["ports"])]
+        assert entrypoint["externalTrafficPolicy"] == "Cluster"
+    ingress = settings["nodeAddresses"][ingress_node]
     browser = Browser(kube4, ingress, settings["gatewayPort"], lane, timeout)
     browser.wait_ready()
 
@@ -42,7 +61,7 @@ def routes():
 
 
 def ready_uids():
-    slices = postgres_objects(kube1, "endpointslices", "-l", "kubernetes.io/service-name=hydra-web-first")
+    slices = postgres_objects(observer, "endpointslices", "-l", "kubernetes.io/service-name=hydra-web-first")
     return {endpoint["targetRef"]["uid"] for item in slices["items"] for endpoint in (item.get("endpoints") or [])
             if endpoint["conditions"].get("ready")}
 
@@ -51,12 +70,12 @@ def trace(replica):
     # Keep HTML responses off the test driver's serial channel.
     pod = pods[replica]["metadata"]["name"]
     command = join(["k3s", "kubectl", "-n", NAMESPACE, "logs", pod, "-c", "proxy-first"])
-    return kube1.succeed(command + r" | sed -nE '/X-Hydra-Probe:|triggerId=|HTTP\/1.[01] (200|303)|Location:/Ip'")
+    return observer.succeed(command + r" | sed -nE '/X-Hydra-Probe:|triggerId=|HTTP\/1.[01] (200|303)|Location:/Ip'")
 
 
 def sql(statement):
-    # Query the original writer independently of both frontends.
-    value = postgres_sql(kube1, writer[0], statement, "hydra_a", direct=True)
+    # Query the current writer independently of both frontends.
+    value = postgres_sql(observer, writer[0], statement, "hydra_a", direct=True)
     assert value is not None, statement
     return value
 
@@ -73,7 +92,7 @@ def by_token(token):
 with subtest("Both pod identities serve requests through the unchanged public route"):
     original_routes = routes()
     pods = {replica: web.pod(replica) for replica in REPLICAS}
-    assert {pod["spec"]["nodeName"] for pod in pods.values()} == {"kube2", "kube3"}
+    assert {pod["spec"]["nodeName"] for pod in pods.values()} == set(hosts)
     uids = {replica: pod["metadata"]["uid"] for replica, pod in pods.items()}
     assert len(set(uids.values())) == 2
     postgres_eventually(lambda: ready_uids() == set(uids.values()), "both gateways in the ready endpoint set")
@@ -98,7 +117,7 @@ with subtest("Leave the only POST reply unread and identify the pod returning it
     # never reads it, even if the entire reply reaches the kernel buffer.
     request = r"\r\n".join(headers)
     silent = (f"exec 3<>/dev/tcp/{ingress}/{settings['gatewayPort']}; "
-              f"printf {quote(request)} >&3; exec /run/current-system/sw/bin/sleep 300")
+              f"printf {quote(request)} >&3; exec /run/current-system/sw/bin/sleep {600 if lose_writer else 300}")
     kube4.succeed(join(["systemd-run", "--unit=unread-trigger", "/run/current-system/sw/bin/bash", "-eu", "-c", silent]))
     postgres_eventually(lambda: sql("SELECT count(*) FROM hydra_jobset_run_registry.runs") == "1", "committed trigger")
     receipt = by_token(token)
@@ -116,8 +135,10 @@ with subtest("Leave the only POST reply unread and identify the pod returning it
     (survivor,) = [name for name in REPLICAS if name != answering]
     sent = trace(answering)
     assert sent.count(body) == 1 and sent.count(" 303 ") == 1 and "location: " + browser.url in sent.lower(), sent
-    assert body not in trace(survivor) and " 303 " not in trace(survivor)
-    kube4.succeed("systemctl is-active --quiet unread-trigger && systemctl stop unread-trigger")
+    untouched = trace(survivor)
+    assert "x-hydra-probe: serving" in untouched.lower() and body not in untouched and " 303 " not in untouched
+    if not lose_writer:
+        kube4.succeed("systemctl is-active --quiet unread-trigger && systemctl stop unread-trigger")
     print(f"unread response at {uids[answering]}, remaining gateway {uids[survivor]}")
 
 
@@ -133,14 +154,67 @@ def claim():
     occurrence = "-".join(str(grant[key]) for key in ("request", "generation", "assignment"))
     assert execution["occurrence"] == occurrence and execution["state"] == "claimed", execution
     assert execution["held"] and execution["quiescence"] is None
-    boundary = wait_builder_gate(kube1, settings, occurrence, timeout)
+    boundary = wait_builder_gate(builder, settings, occurrence, timeout)
     assert bytes.fromhex(execution["boundary"]).decode() == boundary
-    (launch,) = kube1.succeed(f"cat {settings['state']}/build-invocations").splitlines()
+    (launch,) = builder.succeed(f"cat {settings['state']}/build-invocations").splitlines()
     return grant, execution, slot, launch
 
 
+def original_history():
+    # Scalar subqueries reject duplicates. Check each relation independently
+    # so an inner join cannot conceal an orphan or a missing claim.
+    recovering, *rows = json.loads(sql("""
+        SELECT json_build_array(pg_is_in_recovery(),
+          (SELECT row_to_json(r) FROM hydra_jobset_run_registry.runs r),
+          (SELECT row_to_json(b) FROM hydra_realization_registration.bindings b),
+          (SELECT row_to_json(r) FROM hydra_reserved_launch_completion.recoverable_requests r),
+          (SELECT row_to_json(g) FROM hydra_reserved_launch_completion.recoverable_grants g),
+          (SELECT row_to_json(s) FROM hydra_reserved_launch_completion.slot_grants s),
+          (SELECT row_to_json(l) FROM hydra_reserved_launch_completion.launches l))
+    """))
+    assert recovering is False and all(rows)
+    run, binding, pending, granted, slot, launch = rows
+    assert run["invocation"] == binding["invocation"] == receipt["invocation"]
+    assert all(row["request_id"] == intent["request"] for row in rows[1:])
+    assert pending["state"] == "pending" and pending["winning_operation"] == granted["operation"] == slot["operation"]
+    assert granted["assignment"] == launch["assignment"] and slot["held"]
+    assert launch["state"] == "claimed" and launch["quiet_evidence"] is None
+    return rows
+
+
+def descendant():
+    state = settings["state"]
+    return builder.succeed(
+        f'cat /proc/sys/kernel/random/boot_id {state}/descendant && '
+        f'cut -d " " -f 22 /proc/$(cat {state}/descendant)/stat'
+    )
+
+
+def unread_socket():
+    return kube4.succeed(
+        "systemctl is-active --quiet unread-trigger && "
+        "pid=$(systemctl show --property=MainPID --value unread-trigger) && "
+        "test -S /proc/$pid/fd/3 && readlink /proc/$pid/fd/3"
+    )
+
+
+def gateway_identity(pod):
+    containers = {item["name"]: (item["containerID"], item["restartCount"])
+                  for item in pod["status"]["containerStatuses"]}
+    assert set(containers) == {"proxy-first", "web-first"}
+    return pod["metadata"]["uid"], containers
+
+
+def check_survivor():
+    assert routes() == original_routes and ready_uids() == {uids[survivor]}
+    assert gateway_identity(web.pod(survivor)) == gateway_identity(pods[survivor])
+    assert web.kubectl("get", f"deployment/hydra-web-{answering}", "-o", "jsonpath={.spec.replicas}").strip() == "0"
+    assert web.query(lane, "SELECT host(inet_server_addr()) WHERE NOT pg_is_in_recovery()") == promoted
+    assert descendant() == original_descendant
+
+
 with subtest("Remove only the answering gateway with the original execution charged"):
-    kube1.wait_until_succeeds(f"test -s {settings['state']}/descendant", timeout=timeout)
+    builder.wait_until_succeeds(f"test -s {settings['state']}/descendant", timeout=timeout)
     assert ready_uids() == set(uids.values())
     attempt = check_evaluator_journal(kube4, seeded["profiles"])
     assert attempt["invocation"] == str(receipt["invocation"])
@@ -152,19 +226,47 @@ with subtest("Remove only the answering gateway with the original execution char
                        f"WHERE request_id = {intent['request']}")
     original_bytes = sql(original_intent)
     assert original_bytes
+    if lose_writer:
+        original_ip = postgres_writer_ip(observer, writer)
+        original_rows = original_history()
+        original_descendant = descendant()
+        socket_id = unread_socket()
+        assert postgres_quorum_ready(observer) == writer
     web.kubectl("scale", f"deployment/hydra-web-{answering}", "--replicas=0")
     web.kubectl("wait", "--for=delete", "pod/" + pods[answering]["metadata"]["name"], "--timeout=120s")
     postgres_eventually(lambda: ready_uids() == {uids[survivor]}, "original surviving gateway only")
     assert routes() == original_routes
-    assert postgres_writer(kube1) == writer
+    assert postgres_writer(observer) == writer
     assert by_token(token) == receipt and claim() == held and web.registration(lane) == intent
     assert check_evaluator_journal(kube4, seeded["profiles"]) == attempt
+
+
+if lose_writer:
+    with subtest("Promote a different writer while the answering gateway is absent and the reply unread"):
+        assert postgres_quorum_ready(observer) == writer
+        before = writer
+        servers[before[1]].crash()
+        writer = postgres_recover(observer, before)
+        promoted = postgres_writer_ip(observer, writer)
+        assert promoted != original_ip and cluster_ip(observer, "hydra-db-rw") == database_ip
+        # Read the promoted pod directly before any browser retry. The warm
+        # survivor may have observed this work through its own recovery loop.
+        assert original_history() == original_rows
+        assert unread_socket() == socket_id
+        kube4.succeed("systemctl stop unread-trigger")
+        postgres_eventually(lambda: ready_uids() == {uids[survivor]}, "original survivor after promotion")
+        check_survivor()
+        log = trace(survivor)
+        assert "x-hydra-probe: serving" in log.lower() and body not in log and " 303 " not in log
+        assert by_token(token) == receipt and claim() == held and web.registration(lane) == intent
+        assert check_evaluator_journal(kube4, seeded["profiles"]) == attempt
 
 
 def replay_original():
     # The redirect alone is indistinguishable from acceptance of a new run.
     # Follow it with the same cookie jar and check the replayed run ID.
-    page = kube4.succeed(join(browser.curl + [
+    marker = ["--header", "X-Hydra-Probe: replay"] if lose_writer else []
+    page = kube4.succeed(join(browser.curl + marker + [
         "--cookie", "", "--location", "--max-redirs", "1", "--header", "Accept: text/html",
         "--retry", "3", "--retry-max-time", "30",
         "--header", f"Origin: {browser.origin}", "--referer", browser.url,
@@ -177,6 +279,14 @@ def replay_original():
 with subtest("Recover the same receipt and admit a new trigger through the original ingress"):
     browser.wait_ready()
     replay_original()
+    if lose_writer:
+        def replay_seen():
+            log = trace(survivor)
+            return "x-hydra-probe: replay" in log.lower() and body in log and " 303 " in log
+
+        postgres_eventually(replay_seen, "marked original token replay on the survivor")
+        assert original_history() == original_rows
+        check_survivor()
     assert web.receipt(lane) == receipt and web.registration(lane) == intent
     assert check_evaluator_journal(kube4, seeded["profiles"]) == attempt
     release_evaluator(kube4, timeout)
@@ -201,5 +311,8 @@ with subtest("Recover the same receipt and admit a new trigger through the origi
     invocation, key = fresh_row.split("|")
     assert int(invocation) == second["invocation"] and int(key) != intent["request"]
     assert routes() == original_routes and ready_uids() == {uids[survivor]}
-    assert postgres_writer(kube1) == writer
+    assert postgres_writer(observer) == writer
+    if lose_writer:
+        check_survivor()
+        postgres_eventually(lambda: f"triggerId={fresh}" in trace(survivor), "fresh trigger on the survivor")
     print(f"gateway {uids[survivor]} retained trigger {token} and admitted {fresh} under one held execution")

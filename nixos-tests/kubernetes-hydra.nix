@@ -10,6 +10,8 @@
 let
   pkgs = nixpkgs.legacyPackages.${system};
   inherit (pkgs) lib;
+  concurrent = loss == "gateways" || loss == "gateways-writer";
+  writerLoss = loss == "writer" || loss == "gateways-writer";
   scenario = {
     writer = ./kubernetes-hydra-writer-loss.py;
     evaluator = ./kubernetes-hydra-evaluator-loss.py;
@@ -19,7 +21,7 @@ let
   pgTimeouts = [
     "connect_timeout=5"
   ]
-  ++ lib.optionals (loss == "writer") [
+  ++ lib.optionals writerLoss [
     "keepalives=1"
     "keepalives_idle=3"
     "keepalives_interval=2"
@@ -83,8 +85,8 @@ let
 in
 (import (nixpkgs + "/nixos/lib/testing-python.nix") { inherit system; }).simpleTest {
   name =
-    if loss == "gateways" then
-      "hydra-kubernetes-concurrent-gateways"
+    if concurrent then
+      "hydra-kubernetes-concurrent-gateways" + lib.optionalString writerLoss "-writer-loss"
     else
       "hydra-kubernetes-hydra" + lib.optionalString (loss != "writer") "-${loss}-loss";
   nodes = lib.mapAttrs (name: node: {
@@ -133,7 +135,7 @@ in
               ++ endpoint "builder-b" "kube3";
           };
         }
-        // lib.optionalAttrs (loss == "writer") {
+        // lib.optionalAttrs writerLoss {
           inherit pgTimeouts;
           bash = lib.getExe pkgs.bash;
         }
@@ -154,7 +156,7 @@ in
       settings: dict = ${builtins.toJSON settings}
     ''
     + (
-      if loss == "gateways" then
+      if concurrent then
         builtins.readFile ./kubernetes-concurrent-gateways.py
       else
         builtins.replaceStrings [ "@pgTimeouts@" ] [ (lib.concatStringsSep "\\n" pgTimeouts) ] (
