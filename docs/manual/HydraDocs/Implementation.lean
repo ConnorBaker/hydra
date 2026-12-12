@@ -7,6 +7,7 @@ import Hydra.Agent.LaunchDescriptor
 import Hydra.Agent.NativeResult
 import Hydra.Agent.NixExecutionBoundary
 import Hydra.Agent.NixExecutionBoundary.Result
+import Hydra.Agent.NixExecutionBoundary.OutputRoot
 import Hydra.Agent.RealizationTelemetry
 import Hydra.Agent.Recovery
 import Hydra.Agent.RecoveryPostgres
@@ -91,6 +92,7 @@ import Hydra.Evaluator.IetsInventory.Agreement
 import Hydra.Evaluator.IetsInventoryJournal
 import Hydra.Evaluator.IetsInventoryLive
 import Hydra.Evaluator.IetsInventoryProfile
+import Hydra.Evaluator.InputStaging
 import Hydra.Evaluator.Ingestion
 import Hydra.Evaluator.NixEvalJobs
 import Hydra.Evaluator.PostgresJournal
@@ -232,7 +234,7 @@ From the accepted job select one reported output. The agent queries the configur
 
 ## Source placement
 
-The Iets process reads its root expression on the evaluator host. The {ref "verification"}[Nixpkgs release VM fixture] fetches two fixed-output source snapshots by Git revision and hash and stages their store paths in the evaluator guest. The harness invokes `eval-jobs` in that guest on the staged `pkgs/top-level/release.nix`. It supplies the source path and revision metadata to the jobset, selects two package jobs for the guest's system and the tarball job, and binds each capture to its own source and selection.
+The Iets process reads its root expression on the evaluator host. A configured worker can {bpref "evaluator-input-staging"}[stage an exact input artifact] before spawning the producer. The {ref "verification"}[Nixpkgs release VM fixture] fetches two fixed-output source snapshots by Git revision and hash and stages their store paths in the evaluator guest. The harness invokes `eval-jobs` in that guest on the staged `pkgs/top-level/release.nix`. It supplies the source path and revision metadata to the jobset, selects two package jobs for the guest's system and the tarball job, and binds each capture to its own source and selection.
 
 For `eval-jobs --flake` at the current Iets pin, stage a remote root first and supply its local path with a matching, complete lock for its declared inputs. A local `git+file:` reference at an explicit revision can also provide the root. Iets can fetch remote locked dependencies after it opens that root. The tested release path uses a classic expression. [Root and lock rules](https://github.com/numtide/iets/blob/1e5aae36bbc046f0d4086df95aea6ef60da50c3a/docs/reference/flakes.md#L11-L74) [Command mode selection](https://github.com/numtide/iets/blob/1e5aae36bbc046f0d4086df95aea6ef60da50c3a/src/cli/jobs.rs#L274-L301)
 
@@ -467,9 +469,17 @@ The durable gateway retains an operation token with the configured profile bindi
 :::definition "durable-jobset-evaluator-adapter" (parent := "journal-evaluator-implementation") (uses := "durable-evaluation-operation-attribution, iets-report-materialization") (lean := "Hydra.Web.Jobsets.DurableEvaluator, Hydra.Web.Jobsets.DurableEvaluator.Resolver.open, Hydra.Web.Jobsets.DurableEvaluator.session, Hydra.Web.Jobsets.IetsDurableEvaluator.resolver, Hydra.Web.Jobsets.DurableEvaluator.Resolver.combine, Hydra.Web.Jobsets.IetsDurableEvaluator.bindingDescriptor, Hydra.Web.Jobsets.IetsDurableEvaluator.binding, Hydra.Evaluator.Profiles.nixEvalJobsDescriptor, Hydra.Evaluator.Profiles.Profile.nixEvalJobs, Hydra.Evaluator.Profiles.Profile.launchBinding, Hydra.Evaluator.Profiles.Service.start, Hydra.Evaluator.NixEvalJobs.backend")
 An ordinary durable jobset uses one current evaluator route for new triggers. The gateway can retain other authorities for older runs. Exactly one provider must recognize the committed receipt. Opening its session checks the entire receipt and attributed report source. Launch, status observation and report accounting use that session. Recovery reconstructs the original profile and arguments and compares the profile bytes before using the route.
 
-Iets and `nix-eval-jobs` share a typed report format for jobs and diagnostics. Each supports direct or {bpref "managed-local-evaluator-join"}[managed execution]. A profile selects `nix-eval-jobs` by absolute executable path and may also specify the managed boundary. It cannot combine that provider with Iets context or inventory settings. The worker and gateway derive the binding from the profile key, selected executable, source, arguments and descriptor. The gateway checks the configured single-evaluator binding at startup.
+Iets and `nix-eval-jobs` share a typed report format for jobs and diagnostics. Each supports direct or {bpref "managed-local-evaluator-join"}[managed execution]. A profile selects `nix-eval-jobs` by absolute executable path and may also specify the managed boundary. It cannot combine that provider with Iets context or inventory settings. The worker and gateway derive the binding from the profile key, selected executable, source, arguments and descriptor, including any expected input artifact. The gateway checks the configured single-evaluator binding at startup.
 
 Resuming an unstarted attempt requires its original worker profile and a route to its authority. A shared admission pool fixes its authority roster. The deployment must preserve the meaning of executable paths, inputs and journal routes. A byte comparison alone cannot establish executable identity or agreement between evaluators.
+:::
+
+:::definition "evaluator-input-staging" (parent := "journal-evaluator-implementation") (uses := "durable-jobset-evaluator-adapter, nix-publication-capture") (lean := "Hydra.Evaluator.InputStaging.Artifact, Hydra.Evaluator.InputStaging.Artifact.validate, Hydra.Evaluator.InputStaging.Route, Hydra.Evaluator.InputStaging.Route.stage, Hydra.Evaluator.Profiles.Profile.inputArtifact?, Hydra.Evaluator.Profiles.Profile.prepareInput, Hydra.Evaluator.Profiles.openService, Hydra.Evaluator.Profiles.Service.start, Hydra.Evaluator.ManagedIets.capture, Hydra.Evaluator.ManagedIets.Detached.execute, Hydra.Store.VerifiedTransfer.copyArtifact, Hydra.Store.VerifiedTransfer.ArtifactReceipt")
+The source must name one exact `/nix/store` root. The gateway's `inputArtifact` and the worker profile's matching descriptor bind the expected SHA-256 NAR hash and positive byte size alongside that path. The worker selects one cache route and its Nix tools for this profile through `inputStaging`. These transport choices stay outside the journal binding. This option covers direct and managed single-producer profiles for Iets and `nix-eval-jobs`.
+
+Staging requires a Start with the expected binding and operation token. Only a fresh journal begin authorizes the transfer. Before spawning the producer, the adapter checks the root and its reference closure at the cache, asks Nix to copy it to the evaluator daemon and verifies the receiving closure against the source metadata. Even with a warm destination the adapter checks the configured source. A failed transfer can leave files behind. A recorded preparation rejection has zero reports. Replaying that attempt does not retry the transfer. A new transfer needs a new attempt.
+
+Upgrade all evaluator endpoints and helpers first. Older Iets adapters can ignore the artifact field. The operator must trust the cache's account of dependencies, use the receiving daemon for evaluation, keep the staged paths readable through evaluation and supply any additional inputs. This step does not resolve a revision or establish coverage of the evaluator's observations.
 :::
 
 :::theorem "attributed-evaluation-binding-injective" (parent := "journal-evaluator-implementation") (uses := "durable-evaluation-operation-attribution") (lean := "Hydra.Evaluator.Profiles.journalBinding_attributed_eq")
@@ -1583,7 +1593,15 @@ Held scans wrap on exhaustion. Continuous growth can delay a revisit. The {bpref
 :::definition "named-worker-retention" (parent := "retained-publication-implementation") (uses := "headless-named-realization-consumer, managed-nix-result-recovery, nix-retention-registry") (lean := "Hydra.Completion.ResourceReservedSQLite.recordedGrant, Hydra.Controller.NamedRetention.retain")
 The worker’s `--retain-named` command checks the winning named SQLite grant, its successful terminal assignment and a retired, quiescent claim at the original execution boundary. It relies on that trusted boundary to recover the joined result, checks the selected output and verifies its current local closure. The registry binds an indirect root to the ledger history, request and generation. A retry can require the same reference.
 
-The first closure observation can occur after completion. Loss or replacement before that observation is outside the guarantee. Preserve the ledger, execution boundary, store and private registry together. Reserve the registry’s named key namespace for this adapter. A successful check establishes local retention under that registry’s rules. It neither settles a charge nor publishes the output to a browser or another store.
+By default, collection can remove the output before this command runs. A successful check establishes local retention under the registry's rules. It neither settles a charge nor publishes the output to a browser or another store.
+:::
+
+:::definition "named-output-handover" (parent := "retained-publication-implementation") (uses := "named-worker-retention, managed-local-nix-execution") (lean := "Hydra.Agent.NixExecutionBoundary.OutputRoot.reserve, Hydra.Agent.NixExecutionBoundary.OutputRoot.check, Hydra.Agent.NixExecutionBoundary.OutputRoot.present, Hydra.Agent.NixExecutionBoundary.OutputRoot.release, Hydra.Store.Retention.Registry.withRetained, Hydra.Store.Retention.Registry.observeReference, Hydra.Controller.NamedRetention.retain")
+A named SQLite worker can set `managedNix.retentionDirectory` to the absolute path of its retention registry. In this mode, after admission and successful derivation inspection, the executor reserves a separate fresh directory for that occurrence under the execution boundary. The build uses `--out-link` there. A protected success requires the selected output's link to be registered with Nix for the learned path. The retained success records the protection mode. Recovery requires that same mode.
+
+The `--retain-named` command requires the configured registry path. It verifies the closure and installs or recovers the registry root. Under the lock shared with registry release, it checks the exact binding and active roots again before removing the provisional link. An interruption can leave both roots in place. If the provisional link is already absent, a retry needs the exact active registry binding. A manifest alone cannot supply it.
+
+Keep one fixed, operator-controlled registry history and local store per execution boundary. Preserve the ledger, boundary, reserved directories and registry across restarts. Protection begins when Nix registers the provisional root. It relies on Nix honoring registered roots and on exclusive control of the links. An uncertain build can leave a link behind. The first NAR observation can still follow completion. This mechanism does not detect earlier replacement or protect against storage loss.
 :::
 
 :::definition "remote-planning-windows" (parent := "placement-implementation") (uses := "grpc-snapshot-planner, snapshot-restricted-placements") (lean := "Hydra.Scheduler.Grpc.selectWindow, Hydra.Scheduler.Grpc.planRemoteBefore")

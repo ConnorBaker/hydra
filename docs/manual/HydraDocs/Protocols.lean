@@ -2,6 +2,7 @@ import Cslib.Languages.Mech.Choreography.Basic
 import Hydra.Controller.ReconciliationTrace
 import Hydra.Controller.ReportMaterialization.Interrupted
 import Hydra.Controller.ReportMaterialization.LostReply
+import Hydra.Controller.ReportMaterialization.Resumed
 import Hydra.Controller.ReportMaterialization.Runtime
 import Hydra.Controller.ReservationGrantTrace
 import Hydra.Denotation.Delivery
@@ -185,6 +186,8 @@ In the shared CSLib choreography the caller plays the worker role and the evalua
 {choreography_sequence HydraDocs.ChoreographyDiagramData.prelaunch "One delivered prelaunch exchange generated from the CSLib choreography"}
 
 The {bpref "prelaunch-omissions"}[zero-report counterexample] explains why reading a terminal cannot identify the winner. An ordinary producer can record the same marker after acquiring permission. An ordinary {bpref "evaluation-start-refusal"}[Start refusal] preserves the binding and can leave an unused attempt available. A prelaunch refusal before arbitration also supplies no exclusion receipt. A live adapter must justify the modeled ordering for racing calls and late deliveries, correlate each reply with its physical call and protect winners across replacement. If ordinary begin won, {bpref "evaluation-settlement-evidence"}[settlement] still needs evidence covering that producer.
+
+For example, an evaluator can accept Start and then fail to {bpref "evaluator-input-staging"}[stage the input] before launching the evaluation command. A `prelaunchRejected` terminal from that path belongs to the ordinary begin. Repeating Start with the same binding observes the existing attempt. Retrying the transfer needs a fresh attempt. Losing the owner before it seals the failure can instead leave the journal open.
 
 ### Replacing an interrupted evaluation
 
@@ -419,6 +422,18 @@ There is a registry state represented just before the failed call whose bindings
 
 The ordinal alone cannot recover the prefix. Select one output twice from a single row. Losing the first reply or the second can give the same error and leave the same key in the registry. In the second case a receipt callback has already returned. Replaying both occurrences can invoke that callback twice more.
 
+:::theorem "ordered-runtime-resumed" (parent := "report-registration-protocol") (uses := "ordered-runtime-lost-reply, ordered-runtime-page") (lean := "Hydra.Controller.ReportMaterialization.Runtime.Unanswered.request_prefix, Hydra.Controller.ReportMaterialization.Runtime.Keeps.binding_at_entry, Hydra.Controller.ReportMaterialization.Runtime.Unanswered.resumed")
+After an unanswered registration, suppose `Core.step` succeeds from the same checkpoint. Keep the interpretation, job observation, selection and evidence functions fixed. The new poll must repeat the fresh rows through the interrupted row. Later rows and terminal observations may differ. Both passes must satisfy the registry representation and preservation conditions above. For each registry state represented immediately before the failed call, the new poll must leave a represented state that retains all its bindings.
+
+The retry repeats the confirmed intent and key pairs in order, including repeated occurrences. The unanswered intent comes next, followed by the remaining selections of its row. The receipt callbacks return in this order, even if the reader, registry, callback or poll limit changed.
+
+There is such a model state after the new poll in which the unanswered intent's origin was either unbound or already bound to the exact intent and returned key. The final model records that pair. At every allocation limit the model after polling admits unchanged replay of the confirmed prefix. That replay can include the next pair exactly when the origin was already bound there.
+:::
+
+Suppose a three-row page loses a reply on its second row. A one-row retry can succeed without reaching that request. A successful retry with the same first two rows reaches it even if the omitted third row would conflict. The final page notification can still fail.
+
+The preservation premise covers bindings from before the failed call. A binding created during that call could be lost. Finding a binding after retry still leaves the writer unknown. Another client could have registered the intent while a repeated callback was running.
+
 :::theorem "ordered-runtime-retry" (parent := "report-registration-protocol") (uses := "ordered-runtime-page, ordered-registration-retry") (lean := "Hydra.Controller.ReportMaterialization.Runtime.Keeps, Hydra.Controller.ReportMaterialization.Runtime.Reflects, Hydra.Controller.ReportMaterialization.Runtime.Rounds.retained, Hydra.Controller.ReportMaterialization.Runtime.model_retry, Hydra.Controller.ReportMaterialization.Runtime.interrupted")
 Suppose `Core.step` succeeds and the final page notification fails. Assume the state after polling represents a registry. Each positive registration reply followed by a normal receipt callback return must leave a represented registry that preserves all previous bindings and records the exact intent and key.
 
@@ -565,6 +580,8 @@ The {bpref "worker-ledger-continuity"}[worker interpreter] must establish who su
 The {bpref "controller-worker-dispatch"}[controller] can recover the exact operation, claimant, assignment and descriptor from a historical grant receipt. The {bpref "headless-named-realization-consumer"}[named realization consumer] sends the descriptor, including its resource demand, to the worker. The worker interprets the enclosed selection to check which derivation and output to realize. A fresh launch requires a current held assignment, matching charge rows and a successful single-use claim. A recovered receipt alone cannot authorize a new start.
 
 A checked output can support logical success while the session remains in `active`. Revocation can leave it in `stopping`, with every named charge still held. The {bpref "worker-control-live-without-quiescence"}[live trace theorem] explains this case. An unused permission can instead be fenced before any launch. With a consumed permission the deployment must account for the entire attempt, including delegated work, before release. Even a lost reply after a committed claim can leave a charge that a replacement cannot safely release.
+
+The worker can also protect the selected output from garbage collection with a provisional Nix root. The {bpref "named-output-handover"}[retention adapter] checks the registry's protection before removing that root. A cut can leave both roots in place. This handoff lies outside the worker control session. A root supplies no evidence that the execution has stopped, and settling a charge says nothing about which roots still protect the output.
 
 The {bpref "controller-worker-trace-refinement"}[native trace correspondence] remains open. It must relate the durable claim, observed control replies, accepted result and eventual release, if any, to the same dispatch and execution occurrence. The generated diagram describes the worker's local phase changes. It does not establish that the observed command joined every physical action.
 

@@ -316,6 +316,17 @@ For {bpref "managed-local-nix-execution"}[managed local realization], provision 
 
 For floating content-addressed outputs, enable `ca-derivations` in the Nix configurations used to evaluate, transfer and inspect those derivations on both hosts. On NixOS, add `"ca-derivations"` to `nix.settings.experimental-features`. The worker must be able to inspect the selected declaration before building. Its {bpref "managed-nix-floating-selection"}[managed helper] enables `nix-command ca-derivations` for a checked floating declaration and only `nix-command` otherwise. A missing path alone cannot select this mode. Keep the original report unchanged and use the joined build result to identify the learned path.
 
+Only a managed `named-sqlite` worker can protect the selected result from garbage collection until {ref "named-retention-deployment"}[local retention] takes over. To opt in, drain old workers, upgrade the worker and detached helpers together and set `managedNix.retentionDirectory` to the absolute path of a private, persistent registry before launch.
+
+```
+"managedNix": {
+  "directory": "/var/lib/hydra/executions",
+  "retentionDirectory": "/var/lib/hydra/retention"
+}
+```
+
+Omit `retentionDirectory` for the original unprotected mode. The worker rejects a null path and unknown fields in `managedNix`. Recovery requires the same protection setting that recorded the success. Preserve the local Nix tools and both directories across restarts.
+
 The managed worker creates `ledger.json` by hard link on first binding. Preserve it alongside `boundary.json`, the decisions and the quiescence records. For SQLite it binds the directory to the reservation namespace and history. A detached executor can only verify an existing binding. A directory with `.decision` or `.quiescence` records but no `ledger.json` cannot be adopted. For an upgrade from that layout, drain and reconcile prior work under the original deployment, fence old executors and provision a fresh boundary for new work. Keep the original records. Never fabricate a binding for old decisions.
 
 For jobsets with fresh derivations, a managed worker can stage inputs on demand. Set `derivationCache` on the worker's `launchScopes` entry, for example `"derivationCache":"https://cache.example.org"`. The cache URL must begin with `https://`, `http://` or `file://` and omit query options and fragments. Keep both store selectors set to `local` and `storeDir` set to `/nix/store`. Configure Nix on the worker to trust the cache signer. Use the {ref "producer-cache-deployment"}[managed evaluator publisher] or arrange a separate signed copy of the reported derivation and its closure with `nix copy --derivation`.
@@ -393,7 +404,7 @@ tag := "remote-evaluator-deployment"
 
 Run `nix run .#hydra-evaluator-worker -- ./evaluator.json` on the evaluation host. The worker listens on `127.0.0.1:50060` by default. An optional IPv4 `HOST:PORT` selects its bind address. The configuration supplies a SQLite `journal` path and `profiles` with `key`, `source`, and `evaluationArgs`. The launcher supplies pinned Iets and SQLite executables. The worker reads the configured source and options for the requested profile. A controller supplies the profile key and attempt identity through the native gRPC start operation and reads committed pages by attempt and ordinal. The current app uses h2c with a trusted controller.
 
-Iets is the default. For direct `nix-eval-jobs`, provision the pinned executable on the evaluator host with `nix build .#nix-eval-jobs --out-link ./pinned-evaluator`. Keep that GC root and obtain the absolute path with `realpath ./pinned-evaluator/bin/nix-eval-jobs`. Put that path in the worker profile's `bindingDescriptor` as its only field, `{"nixEvalJobs":"/absolute/path/to/nix-eval-jobs"}`. Set `nixEvalJobs` on the corresponding gateway `remote.profiles` entry to the same path. The launcher still provides Iets. Each direct producer receives `evaluationArgs` followed by `source`. Use arguments supported by that producer and allow instantiation when workers need the resulting derivations. Controlled Iets contexts and branch inventories remain specific to Iets.
+Iets is the default. For direct `nix-eval-jobs`, provision the pinned executable on the evaluator host with `nix build .#nix-eval-jobs --out-link ./pinned-evaluator`. Keep that GC root and obtain the absolute path with `realpath ./pinned-evaluator/bin/nix-eval-jobs`. Set the worker profile's `bindingDescriptor` to `{"nixEvalJobs":"/absolute/path/to/nix-eval-jobs"}`. Set `nixEvalJobs` on the corresponding gateway `remote.profiles` entry to the same path. The launcher still provides Iets. Each direct producer receives `evaluationArgs` followed by `source`. Use arguments supported by that producer and allow instantiation when workers need the resulting derivations. Controlled Iets contexts and branch inventories remain specific to Iets.
 
 The worker records the profile, source, arguments, and evaluator executable with each attempt. The controller checks that binding against its expected profile before accepting the journal view. The operator supplies the stable input and evaluator environment for the judgment being made. An exact replay observes the existing binding without launching another producer. A restarted evaluator can serve its retained pages when it reopens the journal. Replacement of an abandoned producer needs a new authorized attempt.
 
@@ -401,7 +412,7 @@ The `evaluator-start` two-guest VM passed with an independent protobuf client. I
 
 For {bpref "managed-local-evaluator-join"}[managed local evaluation], provision a private persistent `managedIets.directory` on a Linux systemd host and give the evaluator authority to create transient services. Set a profile's `bindingDescriptor` to `{"managedExecution":"systemd-cgroup-v2"}`. Set `managedExecution: true` on the matching `remote.profiles` entry in the gateway and use either its SQLite evaluator quota in an unused registry or the {ref "named-queue-deployment"}[named queue]. This opt-in applies to single-producer profile mappings. The Linux app supplies the pinned `systemd-run` executable. An explicit absolute `managedIets.systemdRun` can override it.
 
-Keep the configured evaluator executable trusted, its state directory private, and the journal at the same protected absolute path. The managed launcher disables import-from-derivation and uses the local Nix daemon for store operations. The private network and protected cgroup cover the evaluator process tree on that host. Prepare sources before admitting evaluation. The {bpref "detached-managed-evaluator-capture"}[capture owner] remains active if the evaluator's gRPC process is replaced. Loss of the independent capture owner after begin can leave the attempt open and its hold charged. Remote execution, daemon resource usage, and permanent host loss require their own evidence.
+Keep the configured evaluator executable trusted, its state directory private, and the journal at the same protected absolute path. The managed launcher disables import-from-derivation and uses the local Nix daemon for store operations. The private network and protected cgroup cover the evaluator process tree on that host. Prepare sources before admission or configure {ref "evaluator-input-staging-deployment"}[source staging]. The {bpref "detached-managed-evaluator-capture"}[capture owner] remains active if the evaluator's gRPC process is replaced. Loss of the independent capture owner after begin can leave the attempt open and its hold charged. Remote execution, daemon resource usage, and permanent host loss require their own evidence.
 
 To run `nix-eval-jobs` under the same supervision, keep `managedIets` and the default Iets tool. Use the following worker profile in `profiles`. Replace the example path with the absolute executable path obtained above. Use the same source and arguments in the jobset.
 
@@ -429,6 +440,37 @@ Set the corresponding entry in the gateway's `remote.profiles` array as follows.
 The helper supplies `eval-jobs` only for Iets. For either producer it appends `--eval-store daemon --option allow-import-from-derivation false --max-jobs 0` and the source after the configured arguments. Omit `--` and allow instantiation when staging derivations.
 
 Upgrade the gateway, evaluator and detached helpers together before selecting a managed alternate. The private handoff format changed. Let pending commands and captures finish with their original helpers. Preserve the original profile, executable and journal for outstanding starts and retries. Changing from direct to managed admission requires a fresh registry. For scheduled runs, include the new profile in the {ref "named-queue-deployment"}[selection rules] before first use.
+
+### Staging an evaluator source
+%%%
+tag := "evaluator-input-staging-deployment"
+%%%
+
+For a single producer, the evaluator can {bpref "evaluator-input-staging"}[copy a source closure] from a Nix cache before launch. Before installing a staged profile, drain old launches and upgrade every gateway, evaluator listener and detached helper serving that profile. Older Iets listeners can accept the descriptor without staging the input.
+
+Use the same `/nix/store/<hash>-<name>` path in the jobset and the evaluator profile's `source`. Choose a store name containing only ASCII letters, digits and the characters `+-._?=`. Quote the path so the shell treats `?` literally. A subpath, a flake reference or a branch inventory cannot select this mode.
+
+On the trusted origin, set `source` to that path and `store` to the origin store selector. Extract the root's NAR identity before publishing its closure to the cache.
+
+```
+nix --store "$store" path-info --recursive --json --json-format 2 -- "$source" |
+  jq -e --arg root "${source##*/}" '.info[$root] | select(.) | {narHash, narSize}'
+```
+
+Copy this object, with its SHA-256 SRI hash and positive byte count, into both `remote.profiles[].inputArtifact` on the gateway and `profiles[].bindingDescriptor.inputArtifact` on the evaluator. Keep the provider and managed execution fields alongside it. This works with direct or managed Iets and `nix-eval-jobs`. Give a changed source a new profile key and keep the old mapping for outstanding starts.
+
+Add one entry per staged profile to the top-level `inputStaging` array in `evaluator.json`. Supply absolute paths to trusted tools on the evaluator host. Choose a cache whose reference metadata you trust and configure Nix to accept its signatures.
+
+```
+"inputStaging": [{
+  "profile": "main-alternate",
+  "nix": "/run/current-system/sw/bin/nix",
+  "nixStore": "/run/current-system/sw/bin/nix-store",
+  "cache": "https://inputs.example.org"
+}]
+```
+
+Staging requires an attributed Start with the expected profile binding and operation token. Only a fresh journal entry starts a transfer. The evaluator checks the cache even if the local daemon already has the input, then verifies the destination closure against that observation. Keep the cache available through staging, retain the daemon's copy through evaluation and supply any inputs outside that closure. A failed copy can leave partial inputs. A recorded staging refusal leaves the producer unlaunched. After repairing the cache, submit a new trigger. An exact retry reads the original attempt without repeating the transfer.
 
 ### Provisioning a protected evaluator journal
 %%%
@@ -800,7 +842,7 @@ By default a managed worker can release capacity after a verified failed command
 tag := "named-retention-deployment"
 %%%
 
-After a successful managed realization with a retired, quiescent claim, run {bpref "named-worker-retention"}[local retention] on the worker host under the worker account. Use the original `named-sqlite` worker configuration with `managedNix`, durable launches and an absolute `ledger.database` path. Keep the same execution boundary, local store and Nix trust settings. Reserve a private absolute registry directory for this purpose.
+After a successful managed realization with a retired, quiescent claim, run {bpref "named-worker-retention"}[local retention] on the worker host under the worker account. Use the original `named-sqlite` worker configuration with `managedNix`, durable launches and an absolute `ledger.database` path. Keep the same execution boundary, local store and Nix trust settings. Use one registry per execution boundary. Every caller of `--retain-named`, including concurrent retries, must supply the same absolute path. For protected builds this must match `managedNix.retentionDirectory`.
 
 Prepare `grant.json` with exactly six string fields. Copy the winning grant's `request`, `generation`, `operation` and `assignment` as decimal strings. For `history` and `scope`, read `lower(hex(identity))` from the `singleton = 1` rows in the trusted ledger's `hydra_resource_reserved_lineage` and `hydra_resource_worker_scope` tables respectively.
 
@@ -815,7 +857,9 @@ Retry the same command after a lost reply. Once the reference is known, require 
 nix run .#hydra-realization-worker -- --retain-named ./worker.json /var/lib/hydra/retention ./grant.json "$(jq -r .reference retained.json)"
 ```
 
-The result describes the selected roots and their locally verified closure. Preserve the registry and its indirect root alongside the ledger and boundary. The command does not establish availability before the first check, release a hold or publish a path to the web UI.
+When `retentionDirectory` is configured, protection starts when Nix registers a provisional GC root under the execution directory during the build. Keep that directory and its links intact. An uncertain build can leave a root behind. The {bpref "named-output-handover"}[handover] removes the provisional link only after verifying the registry's replacement root for the same output. An interrupted handover can leave both roots. If the provisional link is gone, retry requires the exact active retention. Without protection, garbage collection can remove the output between build success and the first retention check.
+
+The returned JSON describes the selected roots and their locally verified closure. Preserve one protected registry and its indirect root alongside the ledger and boundary through every retry. A recovered success alone cannot confirm current availability. This command leaves the grant unchanged. Publishing a path to the web UI or retaining a copy at another destination requires a separate operation.
 
 ### Forecasts from evaluation and realization phases
 
