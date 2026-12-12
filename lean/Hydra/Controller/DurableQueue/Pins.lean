@@ -15,10 +15,6 @@ namespace Hydra.Controller.DurableQueue.Pins
 
 open Hydra.Completion Hydra.Agent.ReservationScope Lean
 
-private def query (sqlite file : System.FilePath) (sql : String) : IO String :=
-  Sql.runInput sqlite #["-batch", "-bail", "-init", "/dev/null", "-noheader", "-list",
-    "-cmd", ".timeout 5000", "-ifexists", "-readonly", "--", file.toString] sql (rejectStderr := true)
-
 -- An unpinned registration source is legal. A malformed pin is not.
 private def source : String := "
   SELECT lower(hex(s.evaluation)) || ':' || lower(hex(s.realization)) || ':' ||
@@ -100,8 +96,8 @@ public def read (config : Config) : IO NamedRealizationConsumer.Identity := do
   unless [sqlite, config.registrations, config.ledger].all
       (fun path => path.isAbsolute && !path.toString.contains '\x00') do
     throw (IO.userError "expected absolute SQLite, registrations and ledger paths")
-  let registrations ← query sqlite config.registrations source
-  let observation ← query sqlite config.ledger (← ledger config.pool limits)
+  let registrations ← Sql.readOnlySQLite sqlite config.registrations source
+  let observation ← Sql.readOnlySQLite sqlite config.ledger (← ledger config.pool limits)
   let some identity := decode registrations observation
     | throw (IO.userError "uninitialized or inconsistent named queue, limits or registration history")
   return identity

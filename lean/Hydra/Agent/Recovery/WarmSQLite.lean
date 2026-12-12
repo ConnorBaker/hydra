@@ -28,18 +28,21 @@ private def decodeBinding (value : String) : IO (Option WorkerInstance) := do
     | throw (IO.userError "invalid SQLite worker instance bytes")
   return some (← IO.ofExcept (WorkerInstance.parse text))
 
--- A legacy open flag has no lifetime. Refuse both legacy and mixed
--- schemas before enrolling a scaler or exposing a warm listener.
-private def checkGates (query : String → IO String) (scope : String) (claimants : Array UInt64) : IO Unit := do
-  unless (← query s!"BEGIN IMMEDIATE;
-    {schema}
+private def gateShape := "
     SELECT EXISTS (SELECT 1 FROM pragma_table_list
       WHERE schema = 'main' AND name = 'hydra_resource_worker_gate' AND strict = 1)
       AND count(*) = 3 AND sum(
       (name = 'claimant' AND type = 'TEXT' AND pk = 1 AND [notnull] = 1)
       OR (name = 'scope' AND type = 'BLOB' AND [notnull] = 1)
       OR (name = 'instance' AND type = 'BLOB' AND [notnull] = 0)
-    ) = 3 FROM pragma_table_xinfo('hydra_resource_worker_gate');
+    ) = 3 FROM pragma_table_xinfo('hydra_resource_worker_gate')"
+
+-- A legacy open flag has no lifetime. Refuse both legacy and mixed
+-- schemas before enrolling a scaler or exposing a warm listener.
+private def checkGates (query : String → IO String) (scope : String) (claimants : Array UInt64) : IO Unit := do
+  unless (← query s!"BEGIN IMMEDIATE;
+    {schema}
+    {gateShape};
     COMMIT;") == "1" do
     throw (IO.userError "expected worker instance gates, migrate legacy gates offline")
   let keys := String.intercalate "," (claimants.toList.map fun who => s!"'{who}'")
@@ -128,8 +131,10 @@ private def selected (scope : String) (who : UInt64) (owner : Nat) := s!"
 -- Successful assignments remain in the grant inventory after release.
 -- The count therefore detects even a whole claim and release between
 -- idle observations, without changing the grant writer.
-private def generation (who : UInt64) := s!"(SELECT count(*)
-  FROM hydra_resource_reserved_grants WHERE claimant = '{who}' AND assignment IS NOT NULL)"
+private def generationFor (who : String) := s!"(SELECT count(*)
+  FROM hydra_resource_reserved_grants WHERE claimant = {who} AND assignment IS NOT NULL)"
+
+private def generation (who : UInt64) := generationFor s!"'{who}'"
 
 private def observe (scope : String) (who : UInt64) (owner : Nat) : String := s!"
   SELECT {charged s!"'{who}'"} || ':' || {binding} || ':' || {generation who}

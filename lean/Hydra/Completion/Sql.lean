@@ -157,5 +157,11 @@ public def runInput (executable : System.FilePath) (args : Array String) (input 
     (rejectStderr : Bool := false) : IO String :=
   runConfiguredInput { cmd := executable.toString, args } input rejectStderr
 
+/-- Run a read-only SQLite batch against an existing database. Ignore the
+user's startup file and reject warnings as well as unsuccessful exits. -/
+public def readOnlySQLite (sqlite file : System.FilePath) (sql : String) : IO String :=
+  Sql.runInput sqlite #["-batch", "-bail", "-init", "/dev/null", "-noheader", "-list",
+    "-cmd", ".timeout 5000", "-ifexists", "-readonly", "--", file.toString] sql (rejectStderr := true)
+
 end Sql
 end Hydra.Completion
