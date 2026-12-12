@@ -61,6 +61,7 @@ import Hydra.Protocol.ReservationGrant
 import Hydra.Protocol.ShardDelegation
 import Hydra.Controller.WarmPool.PressureTrace
 import Hydra.Protocol.WarmPool
+import Hydra.Protocol.WarmPool.Fleet
 import Hydra.Protocol.WorkerControl
 import Hydra.Protocol.WorkerControl.ColdResult
 import Hydra.Protocol.WorkerControl.Exchange
@@ -858,7 +859,7 @@ A typed call that ignores the route can still return a matching constructor. The
 {choreography_sequence HydraDocs.ChoreographyDiagramData.contractWorker "Worker 7 has no charge. Grant count 3 guards closure and provider version v5 guards the write. The local clock read is hidden."}
 
 :::theorem "warm-pool-projection" (parent := "worker-control-protocol") (uses := "mech-syntax") (lean := "Hydra.Protocol.WarmPool.Message, Hydra.Protocol.WarmPool.exchange, Hydra.Protocol.WarmPool.project, Hydra.Protocol.WarmPool.endpoint, Hydra.Protocol.WarmPool.endpoint_projection, Hydra.Protocol.WarmPool.network, Hydra.Protocol.WarmPool.trace, Hydra.Protocol.WarmPool.residual, Hydra.Protocol.WarmPool.completed_trace")
-The scaler, ledger and provider project the same list of messages. The scaler participates in every communication. Each synchronous run consumes a prefix in order and leaves exactly the programs for the suffix. Any supplied list admits a terminating run from arbitrary local stores. A terminating run exchanges the entire list.
+For a single turn the scaler, ledger and provider project the same list of messages. The scaler participates in every communication. Each synchronous run consumes a prefix in order and leaves exactly the programs for the suffix. Any supplied list admits a terminating run from arbitrary local stores. A terminating run exchanges the entire list.
 :::
 
 :::theorem "warm-pool-contraction" (parent := "worker-control-protocol") (uses := "warm-pool-projection, warm-pool-turns") (lean := "Hydra.Protocol.WarmPool.contraction, Hydra.Protocol.WarmPool.scaledDown_trace, Hydra.Protocol.WarmPool.refused_close")
@@ -884,6 +885,20 @@ The projected activation still addresses the standby. Its conditional write is f
 :::
 
 The source charge need not span the sample. The interval measures a population and cannot identify which job consumed CPU. The operator must bind the meter to the source and preserve its clock, the file contents and the per-rule watermark. The projected exchange starts at reconciliation. The preceding telemetry reads are local IO observations.
+
+:::theorem "warm-pool-lane-projection" (parent := "worker-control-protocol") (uses := "warm-pool-projection, warm-pool-lanes") (lean := "Hydra.Protocol.WarmPool.Fleet.inLane, Hydra.Protocol.WarmPool.Fleet.parallel, Hydra.Protocol.WarmPool.Fleet.initial, Hydra.Protocol.WarmPool.Fleet.run_iff, Hydra.Protocol.WarmPool.Fleet.lane_prefix, Hydra.Protocol.WarmPool.Fleet.complete_iff, Hydra.Protocol.WarmPool.Fleet.crossed_closes")
+Give each serial lane its own ordered transcript. Tag each rendezvous with the lane whose task observed it. These tags record provenance in the model. They add no wire fields.
+
+An interleaved recording follows the projected networks exactly when each lane’s subsequence follows its own network. Every prefix leaves each lane with the programs for its remaining messages. All roles can finish on that recording exactly when every lane has its full transcript in order.
+
+Two lanes can ask to close gates for claimants 19 and 20. The replies carry only a Boolean. Swapping which lane receives the positive reply leaves the untagged messages unchanged but breaks the original projection.
+:::
+
+:::theorem "warm-pool-fleet-turn" (parent := "worker-control-protocol") (uses := "warm-pool-lane-projection, warm-pool-activation, warm-pool-contraction") (lean := "Hydra.Controller.WarmPool.Fleet.turn, Hydra.Protocol.WarmPool.Fleet.turn_result, Hydra.Protocol.WarmPool.Fleet.Alone, Hydra.Protocol.WarmPool.Fleet.activation_alone")
+A returned turn preserves its worker descriptor. It carries forward the watermark returned by the supplied pressure check, or the previous watermark when there is no rule. It exposes the reconciliation result for the effective worker. A returned reconciliation error discards idle evidence. A pressure callback that throws before reconciliation falls outside this result. On activation the controller uses the instance confirmed by the second provider read. That turn’s projected activation can finish with every other lane still at its initial program.
+
+The argument assumes correct attribution and ordered transcripts within each lane. A pressure check can read a source assigned to another lane before reconciliation. The projection alone gives no independence of ledger effects, response-time bound or guarantee that the runtime will schedule a particular interleaving.
+:::
 
 These IO equations describe the supplied operations. A provider that ignores the write and returns a different version can satisfy the observation checks. To interpret the transcripts as physical actions, establish exclusive control of each worker, atomic exclusion of competing launches, version checks on a stable identity and accurate readiness reads that reflect completed writes. Include delayed writes and lost replies in that argument.
 

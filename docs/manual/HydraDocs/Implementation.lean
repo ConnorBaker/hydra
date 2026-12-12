@@ -108,6 +108,7 @@ import Hydra.Controller.SQLiteRealizationRegistration
 import Hydra.Controller.StandingEvaluation
 import Hydra.Controller.SweepWake
 import Hydra.Controller.WarmPool.Command
+import Hydra.Controller.WarmPool.Fleet
 import Hydra.Controller.WarmPool.History
 import Hydra.Controller.WarmPool.Kubernetes
 import Hydra.Controller.WarmPool.Kubernetes.Incarnation
@@ -2388,7 +2389,7 @@ Before submission, the queue checks the complete plan for the current snapshot a
 A scheduler can grant an output to a worker with no running Pod. Who brings that worker up, and when can it be taken down? Keep the identities stable and vary the number of running workers. Grant decisions belong to the scheduler. The scaling controller follows those decisions. An optional pressure rule can also prepare a standby before it gets a grant.
 
 :::definition "warm-pool-controller" (parent := "placement-implementation") (uses := "headless-named-realization-consumer") (lean := "Hydra.Controller.WarmPool.Worker, Hydra.Controller.WarmPool.Demand, Hydra.Controller.WarmPool.Ledger, Hydra.Controller.WarmPool.View, Hydra.Controller.WarmPool.Provider, Hydra.Controller.WarmPool.Idle, Hydra.Controller.WarmPool.Action, Hydra.Controller.WarmPool.reconcile")
-A serial controller reconciles a fixed set of worker identities. It targets one replica for each baseline worker and for every worker with a charged assignment, including an obsolete assignment still awaiting settlement. Other workers can return to zero after an idle interval. A new grant can arrive while launches are closed. Its charge creates demand for the next turn. The controller never settles an assignment. For each claimant, the ledger identifies the instance admitted to launch work, if any. The provider separately identifies the instance observed ready to serve.
+One controller serializes turns for each worker in a fixed roster. It requests one replica for each baseline worker and for every worker with a charged assignment, including an obsolete assignment still awaiting settlement. Other workers can return to zero after an idle interval. A new grant can arrive while launches are closed. Its charge creates demand for the next turn. The controller never settles an assignment. For each claimant, the ledger identifies the instance admitted to launch work, if any. The provider separately identifies the instance observed ready to serve.
 :::
 
 :::theorem "warm-pool-turns" (parent := "placement-implementation") (uses := "warm-pool-controller") (lean := "Hydra.Controller.WarmPool.running, Hydra.Controller.WarmPool.scaledDown, Hydra.Controller.WarmPool.activated, Hydra.Controller.WarmPool.lostDown")
@@ -2433,6 +2434,12 @@ A slow manager response after the final reading must not renew that reading. The
 Each configured rule can raise the target for one compatible standby to one replica for a turn. The finite standby roster bounds the extra targets. The source must have a charge when queried. An independent meter reports CPU consumed by a dedicated population over an interval. This measurement may include other work, and a charge may have begun after the interval. Neither observation identifies a busy job. Operators must choose scopes that actually measure relevant load, including work delegated to another host.
 :::
 
+:::theorem "warm-pool-lanes" (parent := "placement-implementation") (uses := "warm-pool-controller, warm-pool-pressure") (lean := "Hydra.Controller.WarmPool.Fleet.Descriptor, Hydra.Controller.WarmPool.Fleet.State, Hydra.Controller.WarmPool.Fleet.lanes, Hydra.Controller.WarmPool.Fleet.lanes_count, Hydra.Controller.WarmPool.Fleet.lanes_balanced, Hydra.Controller.WarmPool.Fleet.lanes_preserve, Hydra.Controller.WarmPool.Fleet.lanes_disjoint")
+With a positive limit, the scaler partitions its roster into as many lanes as the smaller of the limit and the roster size. Each lane has at least one worker and their sizes differ by at most one. Concatenating them recovers the workers and their names in order with their original providers and pressure rules, empty idle histories and zero watermarks. Distinct claimant IDs ensure each claimant occurs in exactly one lane and only once there.
+
+For a roster of two named workers sharing one claimant, a limit of two puts that claimant in both lanes. The configuration check excludes this case. A standby may still read another lane’s charge as a pressure input.
+:::
+
 :::theorem "warm-pool-pressure-evidence" (parent := "placement-implementation") (uses := "warm-pool-pressure, metered-recording-cut") (lean := "Hydra.Controller.WarmPool.Pressure.Accepted, Hydra.Controller.WarmPool.Pressure.accepted_iff, Hydra.Controller.WarmPool.Pressure.consumed, Hydra.Controller.WarmPool.Pressure.replay")
 Given a pair and the caller’s authoritative observation of the configured source claimant, the policy supplies a value exactly for a distinct configured standby, at least one held source assignment, matching identified meter and valid CPU interval whose rounded-up average reaches the positive threshold. The interval must meet the minimum duration. Its end must advance beyond the retained elapsed reading. At the decision cut the pair must already have ended, with first and last ages separately within their inclusive limits. New intervals can overlap.
 
@@ -2443,7 +2450,9 @@ Retaining the end reading excludes replay at every subsequent cut. Forgetting it
 With an extra warm target every successful turn returns running, warming or activated and discards any idle interval. Without a signal the original controller runs unchanged. The original worker's idle invariant therefore persists across changing signals, with an empty history after each positive turn. Loss of pressure cannot revive old grace or remove a charge. A later contraction still requires the independent authority close.
 :::
 
-:::definition "warm-pool-pressure-command" (parent := "placement-implementation") (uses := "warm-pool-pressure-evidence, warm-pool-pressure-grace, kubernetes-warm-worker-scaling") (lean := "Hydra.Controller.WarmPool.checkPressure, Hydra.Controller.WarmPool.runFile")
+:::definition "warm-pool-pressure-command" (parent := "placement-implementation") (uses := "warm-pool-fleet-turn, warm-pool-pressure-evidence, warm-pool-pressure-grace, kubernetes-warm-worker-scaling") (lean := "Hydra.Controller.WarmPool.checkPressure, Hydra.Controller.WarmPool.runFile")
+The command prepares the roster and enrolls all claimants before polling. It supplies the pressure check with the shared ledger and startup time. Each continuous lane owns a consecutive group and starts its next pass after its own sleep. Extra workers go one apiece to the first lanes. A reconciliation error clears only that worker’s idle evidence. The lane reports the error and continues. The command holds one lock through each output write and flush. If a lane exits unexpectedly, the supervisor requests cancellation and joins all launched tasks before returning. Cancellation is cooperative between workers and during sleep. An outstanding call can block the join indefinitely.
+
 A standby has at most one configured source. The controller checks the sample against its own startup time, observes charges for that source and reads UTC again for the decision cut. A missing sample or source observation leaves the ordinary demand rule in effect. The controller retains the elapsed watermark even if the provider call fails. A previously accepted pair therefore cannot keep a standby warm by appearing again on every turn. This relies on continuous meter identity and trustworthy UTC across restarts. The file reader needs protected, bounded local access. The command cannot verify how a provider attributes its CPU or align two hosts' clocks.
 :::
 
@@ -2507,10 +2516,10 @@ Suppose a pending or live attempt still depends on its serving instance when an 
 The same gate and template history leaves three possibilities open. An old connection could receive permission, the new worker could inherit a deleted name, or the deletion could choose its target from the current population. A rollout marker alone cannot distinguish replacements within one rollout.
 :::
 
-:::theorem "warm-pool-correspondence" (parent := "placement-implementation") (uses := "warm-pool-contraction, baseline-published-poll, warm-pool-delayed-deletion, named-replacement-bind, named-staged-start, worker-execution-refinement") (tags := "open-obligation")
+:::theorem "warm-pool-correspondence" (parent := "placement-implementation") (uses := "warm-pool-fleet-turn, baseline-published-poll, warm-pool-delayed-deletion, named-replacement-bind, named-staged-start, worker-execution-refinement") (tags := "open-obligation")
 *Open obligation.* Show how the {bpref "warm-pool-projection"}[projected turns], SQLite enrollments, launch claims and provider writes give the ordered histories above, including uncertain outcomes and restarts. Establish that every pending permission and live attempt remains charged. Justify the provider’s version and readiness observations. Show that every committed update preserves the template history, that a delayed deletion can target only the intended old instance and that each launch permission goes to the current worker. Relate the reported instance to the actual caller and the SQL transaction to one protected history. A delayed call can still reach an earlier listener. Account for a competing claim between the permission and current-dispatch reads of a {bpref "named-replacement-bind"}[replacement worker]. The service must preserve worker identity from issue through use of the permission. Bind imported and reused inputs to the publisher and preserve them through execution. Account for repeated staging and imports by a superseded Pod even when its claim fails. A lost worker can leave a build running at its daemon.
 
-For pressure rules, justify the measured population, clock alignment and continuity across restarts. Establish network pairing and which file replacement a particular read observed. Account for failed publication, stale reads and loss of replay state. Prove service separately under explicit assumptions on provider availability, routing, retry and settlement.
+Identify which concurrent turn issued each request and received its reply. For pressure rules, justify the measured population, clock alignment and continuity across restarts. Establish network pairing and which file replacement a particular read observed. Account for failed publication, stale reads and loss of replay state. Prove service separately under explicit assumptions on provider availability, routing, retry and settlement.
 :::
 
 ## Placement inputs and alternatives
