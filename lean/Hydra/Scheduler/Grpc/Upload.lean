@@ -2,8 +2,7 @@ import Hydra.Scheduler.Grpc.Upload.Client
 import Hydra.Protocol.PlacementUpload
 import Hydra.Scheduler.Grpc
 import Hydra.Scheduler.Grpc.UploadGenerated
-import Hydra.Scheduler.Grpc.Upload.Table
-import Hydra.Completion.Sql
+import Hydra.Scheduler.Grpc.Upload.Transaction
 import Std.Sync.Mutex
 
 /-! Positional placement upload over bounded native unary exchanges. The
@@ -32,13 +31,9 @@ private def edit (state : State) (operation : Edit α) :
     Transfer α := ExceptT.mk do
   state.entries.atomically do
     let now ← IO.monoMsNow
-    let entries := Lifetime.sweep (← get) now state.policy.idleMs
-    set entries
-    match operation.run state.policy now entries with
-    | .error error => return .error error
-    | .ok (result, next) =>
-      set next
-      return .ok result
+    let (response, next) := operation.commit state.policy now (← get)
+    set next
+    return response
 
 private def begin (state : State) (wire : UploadHeader) (bytes : Nat) : Transfer UploadAck := do
   let count ← ExceptT.mk (pure (position wire.request_count))
@@ -48,7 +43,7 @@ private def begin (state : State) (wire : UploadHeader) (bytes : Nat) : Transfer
   if let .error cause := Snapshot.validate header ⟨header.id, #[]⟩ then
     throw (.invalidArgument cause)
   let header : Header := ⟨header.id, header.resources, count⟩
-  let token := Hydra.Completion.Sql.encodeBlob (← IO.getRandomBytes 32)
+  let token ← Server.draw
   edit state (.begin token header bytes)
 
 private def append (state : State) (wire : UploadInputPage) (bytes : Nat) : Transfer UploadAck :=
