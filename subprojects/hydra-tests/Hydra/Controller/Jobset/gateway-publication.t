@@ -29,6 +29,7 @@ sub render {
 
 my %build = (
     selection => {name => ['ci', 'job'], output => 'out'},
+    derivationPath => '/nix/store/job<1>.drv', reportedPath => '/nix/store/reported<1>',
     worker => 'builder-2', status => 'succeeded', outputPath => '/nix/store/fixture-output',
 );
 my $html = render({%build, publication => {destination => 'cache<2>', retained => JSON::PP::true}});
@@ -44,10 +45,28 @@ $html = render({%build, publication => {
 like($html, qr/succeeded \(recorded\)/, 'an unconfirmed observation preserves the recorded success');
 like($html, qr/Publication destination <strong>cache&lt;2&gt;<\/strong>/, 'the destination stays visible');
 like($html, qr/Current retention is unconfirmed/, 'an unconfirmed observation has its own status');
-unlike($html, qr/fixture-output|Current retention verified/, 'an unverified path stays hidden');
+unlike($html, qr/fixture-output|reported|job&lt;1|Current retention verified/, 'an unverified path stays hidden');
 
 $html = render(\%build);
 like($html, qr/<code>\/nix\/store\/fixture-output<\/code>/, 'ordinary realization still displays a path');
 unlike($html, qr/\(recorded\)|Publication destination/, 'ordinary realization has no publication claim');
+
+unlike($html, qr/reported|job&lt;1/, 'the observed result takes precedence');
+
+my %scheduled = (%build, outputPath => undef, worker => undef);
+$html = render(\%scheduled);
+like($html, qr/Evaluator-reported path <code>\/nix\/store\/reported&lt;1&gt;<\/code>/,
+    'escape the reported path and identify its origin');
+like($html, qr/Current availability and retention are unverified/, 'make the observation limit explicit');
+unlike($html, qr/Publication destination|Current retention verified/, 'a reported path is not a publication');
+
+$html = render({%scheduled, reportedPath => undef});
+like($html, qr/Derivation <code>\/nix\/store\/job&lt;1&gt;\.drv<\/code>/, 'identify the floating derivation');
+unlike($html, qr/reported/, 'no inferred result path');
+
+for my $status (qw(pending failed)) {
+    $html = render({%scheduled, status => $status});
+    unlike($html, qr/reported/, "no reported result for $status");
+}
 
 done_testing;

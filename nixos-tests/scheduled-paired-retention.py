@@ -8,10 +8,14 @@ class RetainedBuild(NamedTuple):
     command: list[str]
     output: str
     closure: dict
-    reference: str
+    receipt: str
     controls: set[str]
     provisional: str
     permanent: str
+
+    @property
+    def reference(self) -> str:
+        return json.loads(self.receipt)["reference"]
 
 
 def sole_root(machine, output):
@@ -29,7 +33,8 @@ def check_handover(machine, row):
 
 def retain_selected(machine, command, output, expected, reference=None):
     args = command if reference is None else [*command, reference]
-    receipt = json.loads(machine.succeed(shlex.join(args), timeout=timeout))
+    raw = machine.succeed(shlex.join(args), timeout=timeout).strip()
+    receipt = json.loads(raw)
     assert isinstance(receipt["reference"], str) and receipt["reference"]
     assert isinstance(receipt["tag"], str) and receipt["tag"]
     if reference is not None:
@@ -39,7 +44,7 @@ def retain_selected(machine, command, output, expected, reference=None):
     observed = {path: (info["narHash"], info["narSize"], sorted(info["references"]))
                 for path, info in receipt["closure"].items()}
     assert observed == expected, receipt
-    return receipt["reference"]
+    return raw
 
 
 def retain_build(machine, request, drv, outputs, shared, first):
@@ -80,9 +85,9 @@ def retain_build(machine, request, drv, outputs, shared, first):
         check_absent(machine, outputs["out"])
     assert selected_closure(machine, output) == expected
     configure(machine, target, grant)
-    reference = retain_selected(machine, command, output, expected)
+    receipt = retain_selected(machine, command, output, expected)
     permanent = f"{state}/retained/named-{history}-{request}-0.root-0"
-    row = RetainedBuild(command, output, expected, reference, controls, provisional, permanent)
+    row = RetainedBuild(command, output, expected, receipt, controls, provisional, permanent)
     check_handover(machine, row)
     after = set(machine.succeed(dead, timeout=timeout).splitlines())
     assert after.isdisjoint(expected) and drv in after
@@ -111,3 +116,113 @@ def check_retention(machine, retained):
         retain_selected(machine, row.command, row.output, row.closure, row.reference)
         check_handover(machine, row)
         print(f"Retained {row.output} and its selected closure through garbage collection", flush=True)
+
+
+class Delivery(NamedTuple):
+    build: RetainedBuild
+    observe: list[str]
+    token: str
+    root: str
+    tag: str
+
+
+def refused(machine, args, reason):
+    status, message = machine.execute(shlex.join(args) + " 2>&1", timeout=timeout)
+    assert status != 0 and reason in message, (status, message)
+
+
+def expose_outputs(host, retained, paths):
+    # Test-provisioned signed cache on the worker. Only the production
+    # receiver transfers into the destination or establishes a root there.
+    secret = f"{state}/output.key"
+    cache = f"{state}/outputs"
+    host.succeed(f"umask 077; {nix} key generate-secret --key-name outputs > {secret}")
+    public = host.succeed(f"{nix} key convert-secret-to-public < {secret}").strip()
+    host.succeed(shlex.join([nix, "copy", "--from", "local", "--to", f"file://{cache}?secret-key={secret}",
+                             "--", *(row.output for row in retained)]), timeout=timeout)
+    host.succeed(f"unlink {secret}")
+    for path in paths:
+        info = f"{cache}/{narinfo(path)}"
+        host.succeed(f"grep -Fx 'StorePath: {path}' {info} && grep '^Sig: outputs:' {info}")
+    host.succeed("systemctl start scheduled-outputs")
+    return public
+
+
+def output_url(client):
+    return f"http://{client}:{tools['cachePort']}"
+
+
+def receive_outputs(host, dest, client, retained):
+    dest.start()
+    dest.wait_for_unit("multi-user.target", timeout=timeout)
+    dest.succeed(f"install -d -m 0700 {state}")
+    assert not dest.succeed(f"{nix} config show substituters").strip()
+    paths = {path for row in retained for path in row.closure}
+    controls = {path for row in retained for path in row.controls}
+    check_absent(dest, *paths, *controls)
+    public = expose_outputs(host, retained, paths)
+    source = output_url(client)
+    dest.wait_until_succeeds(input_probe(source), timeout=timeout)
+    # Floating roots can be self-authenticating. The shared input-addressed
+    # prerequisite must fail without our independently pinned cache signer.
+    common = next(path for path in paths if path.endswith("-scheduled-common-one"))
+    refused(dest, [nix, "--store", source, "store", "verify", common], "is untrusted")
+    worker = ["env", f"NIX_CONFIG=extra-trusted-public-keys = {public}", tools["worker"]]
+    directory = f"{state}/receiver"
+    delivered = []
+    for index, row in enumerate(retained):
+        target = f"{state}/receipt-{index}.json"
+        dest.succeed(shlex.join(["printf", "%s", row.receipt]) + f" > {target}")
+        assert dest.succeed(f"cat {target}").strip() == row.receipt
+        receive = [*worker, "--receive-named", directory, source, target]
+        if index == 0:
+            refused(dest, [*receive, retained[1].reference], "worker retention reference mismatch")
+            check_absent(dest, *paths)
+        command = [*receive, row.reference]
+        receipt = json.loads(retain_selected(dest, command, row.output, row.closure))
+        token = receipt["reference"]
+        assert token != row.reference
+        root = f"{directory}/received-{json.loads(row.reference)['key']}.root-0"
+        assert sole_root(dest, row.output) == root
+        observe = [*worker, "--observe-received", directory, target, row.reference]
+        delivered.append(Delivery(row, observe, token, root, receipt["tag"]))
+        print(f"Receiver retained {row.output} with exact closure before worker shutdown", flush=True)
+    check_absent(dest, *controls)
+    assert len({delivery.token for delivery in delivered}) == len(retained)
+    return delivered
+
+
+def check_received(dest, client, delivered):
+    assert dest.execute(input_probe(output_url(client)))[0] in (7, 28)
+    # Collection must actually delete something. No worker, evaluator,
+    # cache endpoint, test-supplied roots or repair pass can rescue a path.
+    garbage = dest.succeed(f"cat /proc/sys/kernel/random/uuid > /run/unrooted && "
+                           f"{nix} --store local store add-file /run/unrooted").strip()
+    assert garbage.endswith("-unrooted") and not _worker_invalid(dest, builder, garbage)
+    dest.succeed(shlex.join([nix_store, "--store", "local", "--gc"]), timeout=timeout)
+    check_absent(dest, garbage, *(path for delivery in delivered for path in delivery.build.controls))
+    for row, _, _, root, _ in delivered:
+        assert sole_root(dest, row.output) == root
+        assert selected_closure(dest, row.output) == row.closure
+    refused(dest, [*delivered[0].observe, delivered[1].token], "destination retention reference mismatch")
+    original = delivered[0]
+    tampered = json.loads(original.build.receipt)
+    shared = next(path for path in tampered["closure"] if path.endswith("-scheduled-common-one"))
+    tampered["closure"][shared]["narSize"] += 1
+    wrong = f"{state}/wrong-dependency.json"
+    configure(dest, wrong, tampered)
+    refused(dest, [*original.observe[:-2], wrong, original.build.reference, original.token],
+            "worker retention closure mismatch")
+    for row, observe, token, _, tag in delivered:
+        fresh = json.loads(retain_selected(dest, observe, row.output, row.closure, token))
+        assert fresh["tag"] != tag
+        print(f"Receiver rechecked {row.output} and all references offline after collection", flush=True)
+    # Inject receiver root loss only after all independent reads succeeded.
+    # Neither historical evidence nor bytes still on disk establish a live pin.
+    binding = original.root.removesuffix(".root-0") + ".json"
+    previous = dest.succeed(shlex.join(["cat", binding]))
+    dest.succeed(shlex.join(["unlink", original.root]))
+    assert selected_closure(dest, original.build.output) == original.build.closure
+    refused(dest, [*original.observe, original.token], "destination retention is not active")
+    dest.succeed(f"test ! -L {original.root} && test ! -e {original.root}")
+    assert dest.succeed(shlex.join(["cat", binding])) == previous

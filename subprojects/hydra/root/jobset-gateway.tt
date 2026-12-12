@@ -50,6 +50,12 @@
                   [% END %]
                 [% ELSIF build.outputPath %]
                   <code>[% HTML.escape(build.outputPath) %]</code>
+                [% ELSIF build.status == 'succeeded' && build.derivationPath %]
+                  [% IF build.reportedPath %]
+                    <div>Evaluator-reported path <code>[% HTML.escape(build.reportedPath) %]</code></div>
+                    <div>Current availability and retention are unverified.</div>
+                  [% END %]
+                  <div>Derivation <code>[% HTML.escape(build.derivationPath) %]</code></div>
                 [% END %]
               </td>
             </tr>

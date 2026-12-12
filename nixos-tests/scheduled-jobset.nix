@@ -81,6 +81,10 @@ let
       keep-outputs = false;
     };
     systemd.services.${builder.settings.unit}.serviceConfig.EnvironmentFile = "${state}/cache.env";
+    networking.firewall.allowedTCPPorts = lib.optional paired cachePort;
+    systemd.services.scheduled-outputs = lib.mkIf paired {
+      serviceConfig.ExecStart = "${lib.getExe pkgs.python3} -m http.server --bind 0.0.0.0 --directory ${state}/outputs ${toString cachePort}";
+    };
     systemd.services.scheduled-web = {
       environment.HYDRA_WEB_STATE_DIR = state;
       serviceConfig = {
@@ -88,6 +92,27 @@ let
         ExecStart = "${lib.getExe web} ${state}/gateway.json 3000 8089";
       };
     };
+  };
+  receiver = {
+    virtualisation = {
+      memorySize = 1536;
+      writableStore = true;
+    };
+    nix.package = pkgs.nix;
+    nix.distributedBuilds = false;
+    nix.settings = {
+      experimental-features = [ "nix-command" ] ++ extraFeatures;
+      substitute = false;
+      require-sigs = true;
+      max-jobs = 0;
+      substituters = lib.mkForce [ ];
+      keep-derivations = false;
+      keep-outputs = false;
+    };
+    system.extraDependencies = [
+      worker
+      pkgs.curl
+    ];
   };
   producer = {
     boot.kernel.sysctl = {
@@ -135,6 +160,8 @@ in
     inherit controller producer;
   }
   // lib.optionalAttrs paired {
+    inherit receiver;
+    alternatereceiver = receiver;
     alternatecontroller = controller;
     alternateproducer = producer;
     inputcache = support.inputCache snapshots;

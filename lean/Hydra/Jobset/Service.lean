@@ -67,7 +67,37 @@ public structure Build where
   worker : Option String := none
   /-- The current publication observation when the service requires retention. -/
   publication : Option Publication := none
+  /-- A literal path in the admitted report, without a current store observation. -/
+  reportedPath : Option String := none
   deriving ToJson
+
+/-- Combine a scheduled decision with its selected report. A floating output
+remains unresolved. The report alone supplies neither realization evidence nor
+a current publication observation. -/
+public def Build.scheduled (selection : Selection) (status : Status) (derivationPath : String)
+    (outputs : Array (String × Option String)) (message : Option String) : Build :=
+  let reportedPath := match status, (outputs.filter (·.1 == selection.output)).toList.map Prod.snd with
+    | .succeeded, [some path] => if (System.FilePath.mk path).isAbsolute then some path else none
+    | _, _ => none
+  { selection, status, derivationPath, message, reportedPath }
+
+/-- Exactly one matching absolute literal can be shown after success. Its provenance
+stays separate from the observed result and publication fields. -/
+public theorem Build.scheduled_path (selection status drv outputs message) (path : String) :
+    let build := scheduled selection status drv outputs message
+    (build.reportedPath = some path ↔ status = .succeeded ∧
+      (outputs.filter (·.1 == selection.output)).toList.map Prod.snd = [some path] ∧
+      (System.FilePath.mk path).isAbsolute) ∧
+    build.outputPath = none ∧ build.publication = none := by
+  simp only [scheduled, and_true]
+  generalize (outputs.filter (·.1 == selection.output)).toList.map Prod.snd = paths
+  cases status <;> simp
+  split <;> simp_all
+  constructor
+  · rintro ⟨valid, rfl⟩
+    exact ⟨rfl, valid⟩
+  · rintro ⟨rfl, valid⟩
+    exact ⟨valid, rfl⟩
 
 /-- One invocation as observed in the service's scope. -/
 public structure Run where

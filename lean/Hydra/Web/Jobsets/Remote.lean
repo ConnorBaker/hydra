@@ -637,8 +637,8 @@ private def RemoteService.readBuild (service : RemoteService) (observed : Option
   if let some scheduled := service.scheduled then
     let (status, message) ← scheduled.progress key
     let evidence ← WorkEvidence.decode intent
-    return { selection := ⟨intent.origin.name, intent.origin.selection⟩,
-             derivationPath := evidence.derivationPath, status, message }
+    return Build.scheduled ⟨intent.origin.name, intent.origin.selection⟩ status
+      evidence.derivationPath evidence.outputs message
   service.readUnreserved observed intent key
 
 private def RemoteService.readRun (service : RemoteService) (receipt : DurableReceipt) : IO Run := do

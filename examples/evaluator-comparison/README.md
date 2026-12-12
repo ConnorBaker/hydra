@@ -52,10 +52,16 @@ Open [Iets](http://127.0.0.1:3002/jobset/compare/iets) and
 [nix-eval-jobs](http://127.0.0.1:3002/jobset/compare/nix-eval-jobs).
 Click **Evaluate jobset** on each. Keep [jobs.nix](../local/jobs.nix)
 and its files unchanged until both finish. Refresh until both runs and
-both `greeting` builds show `succeeded`. This route reports build status
-without publishing an output path. In another terminal at the checkout
-root, use curl and jq to read each selected derivation. Query the daemon
-for its single output and compare the actual file with the input.
+both `greeting` builds show `succeeded`. Compare the **Evaluator-reported
+path** on each page. This address comes from the admitted report for that
+selection. It says nothing about current availability or retention. For
+an output whose path is unknown at evaluation time, the page shows only
+the derivation. Each page follows its latest run, so check the run IDs
+if another trigger arrives.
+
+In another terminal at the checkout root, use curl and jq to read each
+selected derivation. Query the daemon for its single output and compare
+the actual file with the input.
 
 ```sh
 (
@@ -66,6 +72,7 @@ for its single output and compare the actual file with the input.
       jq -ec '.latest | select(.status == "succeeded")')
     drv=$(printf '%s' "$run" | jq -er '.builds[0].derivationPath')
     out=$(nix-store --store daemon --query --outputs "$drv")
+    test "$out" = "$(printf '%s' "$run" | jq -er '.builds[0].reportedPath')"
     printf '%s run %s\n%s\n%s\n' "$job" "$(printf '%s' "$run" | jq .id)" "$drv" "$out"
     cmp examples/local/files/greeting.txt "$out/greeting.txt"
     cat "$out/greeting.txt"

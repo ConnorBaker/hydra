@@ -87,9 +87,11 @@ def check_builds(latest, invocation, facts, status="succeeded"):
     assert latest["id"] == invocation, latest
     builds = latest["builds"]
     assert len(builds) == len(facts)
-    for name, (drv, _) in facts.items():
+    for name, (drv, outputs) in facts.items():
         (build,) = [b for b in builds if b["selection"] == {"name": list(name), "output": "dev"}]
         assert build["derivationPath"] == drv and build["status"] == status, build
+        assert build["reportedPath"] == (outputs["dev"] if status == "succeeded" else None), build
+        assert build["outputPath"] is None and build["publication"] is None, build
 
 
 def charge(machine, request, operation):
@@ -420,6 +422,12 @@ def run_revision(machine, producer, provider, client, revision, invocation, sett
     assert final["id"] == invocation and final["status"] == final["evaluation"]["status"] == "succeeded", final
     assert final["source"] == snapshots[revision]
     check_builds(final, invocation, facts)
+    page = machine.succeed(shlex.join(curl + ["-H", "Accept: text/html"]))
+    assert f"<h3>Run {invocation}</h3>" in page
+    assert page.count("Evaluator-reported path") == 1 and "Current retention verified" not in page
+    for name, (drv, outputs) in facts.items():
+        assert drv in page and realized[name]["out"] not in page
+        assert (realized[name]["dev"] in page) == (outputs["dev"] is not None)
     stored = replay_snapshot(machine, producer)
     assert machine.succeed(post) == f"303 {url}"
     for command in ("reconcile", "execute-evaluations", "execute-realizations"):
@@ -443,9 +451,10 @@ def run_revision(machine, producer, provider, client, revision, invocation, sett
 
 
 results = {}
-for host, remote, name, address, client in (
-    (controller, producer, "iets", tools["producer"], tools["controller"]),
-    (alternatecontroller, alternateproducer, "nix-eval-jobs", tools["alternateProducer"], tools["alternateController"]),
+for host, remote, destination, name, address, client in (
+    (controller, producer, receiver, "iets", tools["producer"], tools["controller"]),
+    (alternatecontroller, alternateproducer, alternatereceiver, "nix-eval-jobs",
+     tools["alternateProducer"], tools["alternateController"]),
 ):
     with subtest(f"Provision separate {name} evaluator and controller stores"):
         settings = prepare(host, remote, name, address)
@@ -466,7 +475,14 @@ for host, remote, name, address, client in (
         assert replay_snapshot(host, remote) == replay[-1]
         for revision in revisions:
             staging.cold(host, revision)
-    host.shutdown()
+    # Each provider has its own empty destination. The two evaluator
+    # guests also built these paths independently for the direct comparison.
     remote.shutdown()
+    with subtest(f"{name} delivers selected closures to a cold receiver"):
+        deliveries = receive_outputs(host, destination, client, targets)
+    host.shutdown()
+    with subtest(f"{name} receiver verifies retained closures after worker shutdown and collection"):
+        check_received(destination, client, deliveries)
+    destination.shutdown()
 
 compare(results)
