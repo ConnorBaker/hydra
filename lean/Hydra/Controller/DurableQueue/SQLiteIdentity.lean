@@ -1,5 +1,6 @@
 module
 
+import Hydra.Agent.ReservationScope
 import Hydra.Completion.SQLiteHistory
 import Hydra.Completion.Sql
 
@@ -27,6 +28,10 @@ private def sourceIdentity (sqlite registrations : System.FilePath) :
   let answer ← SQLiteHistory.query sqlite registrations s!"
     BEGIN IMMEDIATE;
     {schema "hydra_queue_registration_identity"}
+    CREATE TABLE IF NOT EXISTS hydra_queue_ledger_pin (
+      singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+      identity BLOB NOT NULL CHECK (length(identity) = 32)
+    ) STRICT;
     INSERT INTO hydra_queue_registration_identity (singleton, evaluation, realization)
     VALUES (1, X'{evaluation}', X'{realization}') ON CONFLICT DO NOTHING;
     SELECT lower(hex(evaluation)) || ':' || lower(hex(realization))
@@ -39,6 +44,28 @@ private def sourceIdentity (sqlite registrations : System.FilePath) :
   unless evaluation.size == 32 && realization.size == 32 && evaluation != realization do throw invalid
   return (evaluation, realization)
 
+/-- A dedicated source may opt in to exactly one named ledger before its
+first enrollment. Other sources retain their original deployment policy. -/
+public def pin (sqlite registrations : System.FilePath) (identity : String) : IO Unit := do
+  unless Agent.ReservationScope.valid identity do throw (IO.userError "invalid named queue identity")
+  let status ← SQLiteHistory.query sqlite registrations s!"
+    BEGIN IMMEDIATE;
+    INSERT INTO hydra_queue_ledger_pin SELECT 1, X'{identity}'
+      WHERE NOT EXISTS (SELECT 1 FROM hydra_jobset_runs)
+        AND NOT EXISTS (SELECT 1 FROM hydra_realization_intents)
+    ON CONFLICT DO NOTHING;
+    SELECT lower(hex(identity)) FROM hydra_queue_ledger_pin WHERE singleton = 1;
+    COMMIT;"
+  unless status == identity do throw (IO.userError "cannot change the registration source's named ledger")
+
+/-- Recheck after reading the enrollment. This also fences a scheduler that
+opened an empty, unpinned source before another process activated the pin. -/
+public def checkLedger (sqlite registrations : System.FilePath) (identity : Option String) : IO Unit := do
+  let pinned ← SQLiteHistory.query sqlite registrations
+    "SELECT lower(hex(identity)) FROM hydra_queue_ledger_pin WHERE singleton = 1;"
+  unless pinned.isEmpty || identity == some pinned do
+    throw (IO.userError "the registration source requires a different named ledger")
+
 /-- Bind the initialized reserved ledger and proposal journal to the two
 registration roles in this initialized source. Check and install the binding
 in one transaction on the ledger before enabling queue admission. An unbound
@@ -46,6 +73,11 @@ ledger with previous requests or proposals needs an explicit migration. The
 deployment keeps one protected writable registration history per identity. -/
 public def bind (sqlite registrations ledger : System.FilePath) (vector := false) : IO Unit := do
   let (evaluation, realization) ← sourceIdentity sqlite registrations
+  let identity ← if vector then do
+      Agent.ReservationScope.openNamedSQLite sqlite ledger
+      some <$> Agent.ReservationScope.readNamedSQLite sqlite ledger
+    else pure none
+  checkLedger sqlite registrations identity
   let evaluation := Sql.encodeBlob evaluation
   let realization := Sql.encodeBlob realization
   let requests := if vector then "hydra_resource_reserved_requests" else "hydra_reserved_requests"

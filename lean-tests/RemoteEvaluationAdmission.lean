@@ -1,12 +1,16 @@
 import Hydra.Completion.ReservedSQLite
 import Hydra.Completion.ResourceReservedSQLite
+import Hydra.Controller.DurableQueue
 import Hydra.Controller.PreparedGrant
 import Hydra.Controller.RemoteEvaluationWork.Grpc
 import Hydra.Controller.RemoteEvaluationWork.NamedCapacity
 import Hydra.Controller.SQLiteGrantProposalJournal
+import Hydra.Controller.SQLiteJobsetRunRegistry
+import Hydra.Controller.SQLiteRealizationRegistration
 
 open Hydra.Completion Hydra.Controller Hydra.Evaluator
 open Hydra.Controller.RemoteEvaluationWork
+open Lean (Json toJson)
 
 private abbrev AdmissionStore := ReservedStore UInt64 UInt64 String
 
@@ -31,7 +35,7 @@ private def noExecutable (_ : Profiles.Request) (_ _ : ByteArray) :
     IO (Except Grpc.Start.Error Profiles.Admission) :=
   throw (IO.userError "a refused or stale dispatch reached the evaluator")
 
-private def recoverEarly (endpoint : Endpoint Grpc.Start.Error) (descriptor : Descriptor) : IO Unit := do
+private def recoverEarly (endpoint : Legacy Grpc.Start.Error) (descriptor : Descriptor) : IO Unit := do
   let cursor : Remote.Cursor ByteArray (Iets.Report × String) IetsJournal.TerminalOutcome :=
     .initial descriptor.attempt descriptor.source
   for _ in [:100] do
@@ -50,10 +54,10 @@ private def checkAttestation (call : GrantCall) (descriptor : Descriptor) (evide
     "the boundary did not receive the original grant and its exact terminal marker"
   return true
 
-private def start (admission : Admission) (endpoint : Endpoint Grpc.Start.Error)
+private def start (admission : Admission) (endpoint : Legacy Grpc.Start.Error)
     (journal : GrantProposalJournal.Journal UInt64 UInt64 String) (call : GrantCall) : IO Unit := do
   let store := admission.store
-  let .error .unconfirmedGrant ← admission.begin { endpoint with start := noExecutable } call
+  let .error .unconfirmedGrant ← admission.begin (.legacy { endpoint with start := noExecutable }) call
     | throw (IO.userError "ungranted work reached Start")
   store.reserve call.key
   let cut := { store with grant := fun key operation request => do
@@ -64,40 +68,40 @@ private def start (admission : Admission) (endpoint : Endpoint Grpc.Start.Error)
     | throw (IO.userError "grant delivery cut did not leave a pending exact call")
   let .error _ := run.result | throw (IO.userError "fixture exposed the lost grant reply")
   ensure ((← store.held) == #[(call.key, 0)]) "a committed grant with lost reply did not charge capacity"
-  let cut : Endpoint Grpc.Start.Error := { endpoint with start := fun request binding operation => do
+  let cut : Legacy Grpc.Start.Error := { endpoint with start := fun request binding operation => do
     let .ok .admitted ← endpoint.start request binding operation
       | throw (IO.userError "the original authorized native Start was not admitted")
     return .error (.transport (IO.userError "lost original Start reply")) }
-  let .error (.start (.transport _)) ← admission.begin cut call
+  let .error (.start (.transport _)) ← admission.begin (.legacy cut) call
     | throw (IO.userError "attempting Start exposed the withheld reply")
   ensure ((← store.held) == #[(call.key, 0)]) "an uncertain Start released capacity"
 
-private def reopen (admission : Admission) (endpoint : Endpoint Grpc.Start.Error)
+private def reopen (admission : Admission) (endpoint : Legacy Grpc.Start.Error)
     (journal : GrantProposalJournal.Journal UInt64 UInt64 String) (call rival : GrantCall)
     (descriptor : Descriptor) : IO Unit := do
   let store := admission.store
   let .lookedUp (.ok (some (.recorded (.granted 0)))) (some (.ok .settled)) ←
       PreparedGrant.recoverReceipt journal store call
     | throw (IO.userError "the replacement did not recover the exact first grant and settle its own journal")
-  let .error .wrongEndpoint ← admission.begin { endpoint with claimant := claimant + 1, start := noExecutable } call
+  let .error .wrongEndpoint ← admission.begin (.legacy { endpoint with claimant := claimant + 1, start := noExecutable }) call
     | throw (IO.userError "an unrelated principal used the held grant")
-  let .error .unconfirmedGrant ← admission.begin { endpoint with start := noExecutable }
+  let .error .unconfirmedGrant ← admission.begin (.legacy { endpoint with start := noExecutable })
     { call with request := { call.request with expected := some 0 } }
     | throw (IO.userError "launch accepted a different original grant call")
-  let .ok .existing ← admission.begin endpoint call
+  let .ok .existing ← admission.begin (.legacy endpoint) call
     | throw (IO.userError "replacement Start did not replay the original binding")
   recoverEarly endpoint descriptor
-  let .ok .open ← admission.settle endpoint call (fun _ => throw (IO.userError "open journal cannot attest"))
+  let .ok .open ← admission.settle (.legacy endpoint) call (fun _ => throw (IO.userError "open journal cannot attest"))
     | throw (IO.userError "an open evaluation attempted settlement")
   store.reserve rival.key
   let .reservationRefused ← store.grant rival.key rival.operation rival.request
     | throw (IO.userError "a separate gateway could overbook the shared evaluator")
 
-private def close (admission : Admission) (endpoint : Endpoint Grpc.Start.Error)
+private def close (admission : Admission) (endpoint : Legacy Grpc.Start.Error)
     (call rival : GrantCall) (descriptor : Descriptor) : IO Unit := do
   let store := admission.store
   for _ in [:100] do
-    match ← admission.settle endpoint call (fun _ => pure false) with
+    match ← admission.settle (.legacy endpoint) call (fun _ => pure false) with
     | .ok .open => IO.sleep 25
     | .ok (.awaitingQuiescence observed) =>
       discard (checkAttestation call descriptor observed)
@@ -108,15 +112,15 @@ private def close (admission : Admission) (endpoint : Endpoint Grpc.Start.Error)
         let .page page ← endpoint.reader.readPage attempt offset limit
           | throw (IO.userError "fixture could not read the sealed page")
         return .page { page with source := "unrelated operation".toUTF8 }⟩ }
-      let .error (.journal .wrongSource) ← admission.settle wrongSource call
+      let .error (.journal .wrongSource) ← admission.settle (.legacy wrongSource) call
           (fun _ => throw (IO.userError "a misattributed seal reached attestation"))
         | throw (IO.userError "settlement accepted a journal with the wrong operation token")
-      let .ok (.settled _ .committed true) ← admission.settle endpoint call (checkAttestation call descriptor)
+      let .ok (.settled _ .committed true) ← admission.settle (.legacy endpoint) call (checkAttestation call descriptor)
         | throw (IO.userError "a verified terminal did not settle the original grant")
-      let .ok (.settled _ .alreadyCommitted false) ← admission.settle endpoint call
+      let .ok (.settled _ .alreadyCommitted false) ← admission.settle (.legacy endpoint) call
         (checkAttestation call descriptor)
         | throw (IO.userError "replaying exact settlement changed the original allocation")
-      let .error .notDispatched ← admission.begin { endpoint with start := noExecutable } call
+      let .error .notDispatched ← admission.begin (.legacy { endpoint with start := noExecutable }) call
         | throw (IO.userError "settled work was started again")
       let .grant (.recorded (.granted 0)) ← store.grant rival.key rival.operation rival.request
         | throw (IO.userError "the competing gateway could not use the released slot")
@@ -125,7 +129,7 @@ private def close (admission : Admission) (endpoint : Endpoint Grpc.Start.Error)
   throw (IO.userError "the evaluator never recorded its terminal marker")
 
 private def superseded (sqlite : System.FilePath) (database : System.FilePath)
-    (endpoint : Endpoint Grpc.Start.Error) (call : GrantCall) (descriptor : Descriptor) : IO Unit := do
+    (endpoint : Legacy Grpc.Start.Error) (call : GrantCall) (descriptor : Descriptor) : IO Unit := do
   let store ← ReservedSQLite.openStore sqlite database "replacement evaluator pool" 2
   store.reserve call.key
   let .grant (.recorded (.granted 0)) ← store.grant call.key call.operation call.request
@@ -135,19 +139,19 @@ private def superseded (sqlite : System.FilePath) (database : System.FilePath)
   let successor : GrantCall := ⟨call.key, call.operation + 1, ⟨claimant, some 0, replacement.encode⟩⟩
   let .grant (.recorded (.granted 1)) ← store.grant successor.key successor.operation successor.request
     | throw (IO.userError "failed to replace the original assignment")
-  let .error .notDispatched ← begin store { endpoint with start := noExecutable } call
+  let .error .notDispatched ← begin store (.legacy { endpoint with start := noExecutable }) call
     | throw (IO.userError "a superseded grant was sent to Start")
   let siblingSource := { endpoint with reader := ⟨fun attempt offset limit => do
     let .page page ← endpoint.reader.readPage attempt offset limit
       | throw (IO.userError "fixture could not read the original terminal page")
     return .page { page with source := replacement.source }⟩ }
-  let .error (.journal .wrongSource) ← settle store siblingSource call
+  let .error (.journal .wrongSource) ← settle store (.legacy siblingSource) call
       (fun _ => throw (IO.userError "a sibling's binding reached original attestation"))
     | throw (IO.userError "the original hold accepted a terminal attributed to its successor")
   let held ← store.held
   ensure (held.size == 2 && held.contains (call.key, 0) && held.contains (successor.key, 1))
     "a misattributed terminal released a hold"
-  let .ok (.settled _ .stale true) ← settle store endpoint call (checkAttestation call descriptor)
+  let .ok (.settled _ .stale true) ← settle store (.legacy endpoint) call (checkAttestation call descriptor)
     | throw (IO.userError "the old attempt could not safely release its own hold")
   ensure ((← store.held) == #[(successor.key, 1)]) "old settlement changed the successor allocation"
 
@@ -158,7 +162,7 @@ private def expectLoad (store : ResourceReservation.Store) (cpuA cpuB shared : N
     "the evaluator grant observed different named capacity charges"
 
 private def named (phase : String) (sqlite directory executable : System.FilePath)
-    (endpoint : Endpoint Grpc.Start.Error) : IO Unit := do
+    (endpoint : Legacy Grpc.Start.Error) : IO Unit := do
   let store ← ResourceReservedSQLite.openStore sqlite (directory / "named-capacity.sqlite")
     "named evaluation fixture" #[⟨"cpu-a", 2⟩, ⟨"cpu-b", 3⟩, ⟨"shared", 1⟩]
   let journal ← SQLiteGrantProposalJournal.openJournal sqlite (directory / "named-proposals.sqlite")
@@ -192,21 +196,74 @@ private def named (phase : String) (sqlite directory executable : System.FilePat
     start admission guarded journal call
     expectLoad store 2 0 1
   | "named-reopen" => do
-    let .error .unconfirmedGrant ← admission.begin noStart forged
+    let .error .unconfirmedGrant ← admission.begin (.legacy noStart) forged
       | throw (IO.userError "the same decoded work authorized a changed demand at Start")
     let changedAuthority := { store.authority with dispatch := fun key => do
       return (← store.authority.dispatch key).map fun live => { live with descriptor := forged.request.descriptor } }
-    let .error .notDispatched ← NamedCapacity.begin { store with authority := changedAuthority } noStart call
+    let .error .notDispatched ← NamedCapacity.begin { store with authority := changedAuthority } (.legacy noStart) call
       | throw (IO.userError "the exact receipt did not require the exact current charged dispatch")
     reopen admission endpoint journal call rival descriptor
     expectLoad store 2 0 1
   | "named-settle" => do
-    let .error .unconfirmedGrant ← admission.settle endpoint forged neverAttest
+    let .error .unconfirmedGrant ← admission.settle (.legacy endpoint) forged neverAttest
       | throw (IO.userError "the same decoded work authorized settlement with changed demand")
     expectLoad store 2 0 1
     close admission endpoint call rival descriptor
     expectLoad store 0 3 1
   | _ => throw (IO.userError "expected named-start, named-reopen, or named-settle")
+
+private def queueCase (phase : String) (sqlite directory executable : System.FilePath)
+    (endpoint : Legacy Grpc.Start.Error) : IO Unit := do
+  let profile : Profiles.Profile := ⟨"queue", "queue-fixture", #[], none⟩
+  let binding := profile.binding executable.toString
+  let producer ← IO.ofExcept (Descriptor.create ⟨55, 1⟩ authority profile.key binding token)
+  match phase with
+  | "queue-enroll" => do
+    let blocked ← IO.ofExcept (Descriptor.create ⟨56, 1⟩ "unchecked-evaluator" profile.key binding token)
+    let source := directory / "queue-registrations.sqlite"
+    let registry ← SQLiteJobsetRunRegistry.openRegistry sqlite source
+    let realizations ← SQLiteRealizationRegistration.openRegistration sqlite source
+      DurableQueue.firstRealization DurableQueue.lastRealization
+    let enroll (operation owner : UInt64) (work resource : String) : ByteArray :=
+      let offer := Json.mkObj [("id", toJson (toString operation)), ("worker", toJson resource),
+        ("operation", toJson (toString operation)), ("claimant", toJson (toString owner)),
+        ("descriptor", toJson work), ("demand", toJson (#[⟨resource, 1⟩] : Array ResourceReservation.Charge))]
+      (Json.mkObj [("placements", toJson #[offer])]).compress.toUTF8
+    let .accepted _ ← registry.ensure "headless".toUTF8 "blocked".toUTF8 ByteArray.empty
+      (enroll 31 (claimant + 1) blocked.encode "unrouted")
+      | throw (IO.userError "fixture could not register unreachable evaluation")
+    let .accepted run ← registry.ensure "headless".toUTF8 "produce".toUTF8 ByteArray.empty
+      (enroll 32 claimant producer.encode "producer")
+      | throw (IO.userError "fixture could not register runnable evaluation")
+    let .registered _ ← realizations.ensure
+      ⟨⟨run.attempt, ["fixture"], "out"⟩, 0, enroll 33 (claimant + 2) "realization work" "realization"⟩
+      | throw (IO.userError "fixture could not register distinct realization work")
+  | "queue-observe" => recoverEarly endpoint producer
+  | "queue-seal" => do
+    for _ in [:100] do
+      let observed ← EvaluationWork.observe (IetsJournal.executionReader endpoint.reader)
+        ⟨producer.attempt, producer.source⟩
+      if let .ok (.sealed evidence) := observed then
+        ensure (evidence.terminal.reportCount == 1 && evidence.terminal.outcome.outcome == .completed)
+          "the exact headless evaluator seal changed"
+        return
+      IO.sleep 25
+    throw (IO.userError "the headless evaluator did not seal its original attempt")
+  | _ => throw (IO.userError "expected queue-enroll, queue-observe, or queue-seal")
+
+private def enrollStream (sqlite directory executable : System.FilePath) : IO Unit := do
+  let profile : Profiles.Profile := ⟨"stream", "stream-fixture", #[], none⟩
+  let work ← IO.ofExcept (Descriptor.create ⟨57, 1⟩ authority profile.key (profile.binding executable.toString) token)
+  let source := directory / "headless-reports" / "registrations.sqlite"
+  let registry ← SQLiteJobsetRunRegistry.openRegistry sqlite source
+  let offer := Json.mkObj [("id", toJson "evaluate"), ("worker", toJson "evaluator"),
+    ("operation", toJson "41"), ("claimant", toJson (toString claimant)), ("descriptor", toJson work.encode),
+    ("demand", toJson (#[⟨"producer", 1⟩] : Array ResourceReservation.Charge))]
+  let selections := #["ready", "late", "absent"].map fun name =>
+    Json.mkObj [("name", toJson #[name]), ("output", toJson "out")]
+  let enrollment := (Json.mkObj [("placements", toJson #[offer]), ("selections", toJson selections)]).compress.toUTF8
+  let .accepted _ ← registry.ensure "stream".toUTF8 "selected-reports".toUTF8 ByteArray.empty enrollment
+    | throw (IO.userError "fixture could not register the streaming evaluation")
 
 def main (args : List String) : IO Unit := do
   let [mode, sqlite, location, portText, executable] := args
@@ -214,9 +271,14 @@ def main (args : List String) : IO Unit := do
   let some port := portText.toNat? | throw (IO.userError "invalid evaluator port")
   let sqlite := System.FilePath.mk sqlite
   let directory := System.FilePath.mk location
-  let endpoint := Endpoint.grpc authority claimant ⟨"127.0.0.1", port.toUInt16, 5000⟩
+  let .legacy endpoint := Endpoint.grpc authority claimant ⟨"127.0.0.1", port.toUInt16, 5000⟩
+    | throw (IO.userError "expected an ordinary evaluator fixture")
   if mode.startsWith "named-" then
     return ← named mode sqlite directory executable endpoint
+  if mode.startsWith "queue-" then
+    return ← queueCase mode sqlite directory executable endpoint
+  if mode == "stream-enroll" then
+    return ← enrollStream sqlite directory executable
   let store ← ReservedSQLite.openStore sqlite (directory / "capacity.sqlite") "fixture evaluator pool" 1
   let admission : Admission := ⟨store, begin store, settle store⟩
   let journal ← SQLiteGrantProposalJournal.openJournal sqlite (directory / "proposals.sqlite") "test coordinator"

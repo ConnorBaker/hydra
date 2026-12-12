@@ -3,7 +3,10 @@ module
 public import Hydra.Agent.ExecutionBoundary
 public import Hydra.Agent.RecoveryPostgres
 public import Hydra.Agent.RecoveryPostgres.SQLiteRoute
+import Hydra.Completion.SQLiteHistory
 import Hydra.Agent.LaunchDescriptor
+import Hydra.Agent.LaunchDescriptor.NamedCapacity
+import Hydra.Agent.NixExecutionBoundary.Result
 
 /-!
 A Linux execution boundary for a prepared local Nix store. The worker hands an
@@ -17,36 +20,57 @@ namespace Hydra.Agent.NixExecutionBoundary
 
 open Lean Hydra.Completion
 open Hydra.Agent.ExecutionAuthority Hydra.Agent.ExecutionBoundary
+open Hydra.Protocol.WorkerControl.ColdResult (Request)
 
 /-- The exact journal the detached executor uses to confirm a managed claim. -/
 public inductive LaunchLedger where
   | sqlite (executable database : System.FilePath)
   | sqliteEvidence (executable database : System.FilePath)
+  | sqliteNamed (executable database : System.FilePath)
   | postgres (service : RecoveryPostgres.Service) (pool : String) (slots : UInt64)
   | postgresRouted (target : RecoveryPostgres.SQLiteRoute.Target) (pool : String) (slots : UInt64)
   | postgresRoutedAuthority (target : RecoveryPostgres.Routing.Target) (pool : String) (slots : UInt64)
   deriving FromJson, ToJson
 
 private def LaunchLedger.validate : LaunchLedger → IO Unit
-  | .sqlite executable database | .sqliteEvidence executable database =>
+  | .sqlite executable database | .sqliteEvidence executable database | .sqliteNamed executable database =>
     unless executable.isAbsolute && database.isAbsolute do
       throw (IO.userError "managed SQLite requires absolute executable and database paths")
   | .postgres service _ _ => service.validate
   | .postgresRouted target _ _ => target.validate
   | .postgresRoutedAuthority target _ _ => target.validate
 
-/-- Check the held launch identity at the detached executor's authority. -/
-public def LaunchLedger.readClaim (ledger : LaunchLedger) (grant : Handle UInt64 UInt64 String) :
-    IO (Option Recovery.ManagedPermission) := do
+private def LaunchLedger.domain : LaunchLedger → Option String
+  | .sqlite .. => some "hydra_reserved"
+  | .sqliteEvidence .. => some "hydra_reserved_evidenced"
+  | .sqliteNamed .. => some "hydra_resource_reserved"
+  | _ => none
+
+private def LaunchLedger.checkOrigin (ledger : LaunchLedger) (origin : Option (String × String)) :
+    IO Unit := do
+  unless ledger.domain == origin.map Prod.fst do
+    throw (IO.userError "managed Nix execution requires the configured launch ledger domain")
+
+private def LaunchLedger.pin (ledger : LaunchLedger) (boundary : Boundary)
+    (lineage : Option LedgerLineage) : IO Unit := do
+  ledger.checkOrigin (lineage.map fun l => (l.domain, l.identity))
   match ledger with
-  | .sqlite executable database =>
-    let journal ← Recovery.openSQLite executable database
-    let some managed := journal.managed | throw (IO.userError "managed Nix launch journal missing")
-    managed.read grant.key grant.dispatch
-  | .sqliteEvidence executable database =>
-    let journal ← Recovery.openEvidenceSQLite executable database
-    let some managed := journal.managed | throw (IO.userError "managed Nix launch journal missing")
-    managed.read grant.key grant.dispatch
+  | .sqlite executable database | .sqliteEvidence executable database | .sqliteNamed executable database =>
+    let some expected := lineage | throw (IO.userError "missing SQLite ledger binding")
+    discard <| SQLiteHistory.queryPinned expected executable database "SELECT 1;"
+  | _ => pure ()
+  boundary.pinLedger lineage
+
+/-- Check the held launch identity at the detached executor's authority.
+SQLite reads require the original worker lineage in the claim transaction.
+They cannot provision or rebind the launch journal. -/
+public def LaunchLedger.readClaim (ledger : LaunchLedger) (grant : Handle UInt64 UInt64 String)
+    (origin : Option (String × String) := none) : IO (Option Recovery.ManagedPermission) := do
+  ledger.checkOrigin origin
+  match ledger with
+  | .sqlite executable database | .sqliteEvidence executable database | .sqliteNamed executable database =>
+    let some (domain, identity) := origin | throw (IO.userError "missing SQLite ledger binding")
+    Recovery.readManagedSQLiteAt domain identity executable database grant.key grant.dispatch
   | .postgres service pool slots =>
     RecoveryPostgres.readClaim service pool slots grant.key grant.dispatch
   | .postgresRouted target pool slots =>
@@ -59,13 +83,19 @@ private def LaunchLedger.routed? : LaunchLedger → Option (RecoveryPostgres.Rou
   | .postgresRoutedAuthority target pool slots => some (target, pool, slots)
   | _ => none
 
+private def LaunchLedger.workDescriptor (ledger : LaunchLedger) (descriptor : String) : Except String String :=
+  match ledger with
+  | .sqliteNamed .. => (·.1) <$> LaunchDescriptor.NamedCapacity.interpret descriptor
+  | _ => pure descriptor
+
 private inductive ClaimObservation where
   | observed (claim : Option Recovery.ManagedPermission)
   | routeStillPending
 
-private def LaunchLedger.observeClaim (ledger : LaunchLedger) (grant : Handle UInt64 UInt64 String) :
-    IO ClaimObservation := do
-  let some (target, pool, slots) := ledger.routed? | return .observed (← ledger.readClaim grant)
+private def LaunchLedger.observeClaim (ledger : LaunchLedger) (grant : Handle UInt64 UInt64 String)
+    (origin : Option (String × String)) : IO ClaimObservation := do
+  ledger.checkOrigin origin
+  let some (target, pool, slots) := ledger.routed? | return .observed (← ledger.readClaim grant origin)
   let deadline := (← IO.monoMsNow) + 60000
   repeat
     if ← IO.checkCanceled then throw (IO.userError "managed Nix claim observation canceled")
@@ -107,7 +137,7 @@ private structure Work where
   derivationPath : String
   output : String
   expectedPath : Option String
-  deriving BEq, FromJson, ToJson
+  deriving DecidableEq, FromJson, ToJson
 
 private def Work.ofSelection (selection : NixSelection) : Work :=
   ⟨selection.origin.store, selection.target.store, selection.storeDir, selection.job.drvPath,
@@ -146,6 +176,7 @@ private def decodeRetained (encoded : String) : Option RetainedCommand := do
 private structure Handoff where
   configuration : Configuration
   scope : String
+  origin : Option (String × String)
   request : UInt64
   generation : UInt64
   operation : UInt64
@@ -257,17 +288,19 @@ public def execute (request : String) : IO ExecutionDisposition := do
   let boundary ← Boundary.reopen config.directory
   unless boundary.name == handoff.scope do
     throw (IO.userError "managed Nix execution scope changed")
+  boundary.requireLedger handoff.origin
   let grant := handoff.handle
   let binding : Binding := ⟨grant.key, grant.dispatch⟩
   let selected := handoff.work.selection config.nix
   unless supports selected do
     throw (IO.userError "managed Nix execution requires the prepared local store")
-  unless (LaunchDescriptor.resolve (fun _ => some selected) handoff.descriptor).isSome do
+  let work ← IO.ofExcept (config.launches.workDescriptor handoff.descriptor)
+  unless (LaunchDescriptor.resolve (fun _ => some selected) work).isSome do
     throw (IO.userError "the executor selection differs from the exact launch descriptor")
   let installable ← Agent.selectedInstallable selected.storeDir selected.job selected.output
   let request ← IO.ofExcept (Evaluator.DerivationEvidence.request
     selected.storeDir selected.job selected.output)
-  let .observed claim ← config.launches.observeClaim grant | return .retryPendingRoute
+  let .observed claim ← config.launches.observeClaim grant handoff.origin | return .retryPendingRoute
   let some claim := claim | throw (IO.userError "managed Nix launch permission missing or ineligible")
   unless claim.identity = boundary.identity binding do
     throw (IO.userError "managed Nix launch permission belongs to another execution boundary")
@@ -304,19 +337,24 @@ public def openExecution (config : Configuration) (resolve : String → IO NixSe
     boundary.managed fun _ => throw (IO.userError "managed Nix requires a detached executor")
   let recoverResult := fun expected (handle : Handle UInt64 UInt64 String) => do
     unless expected = adapter.identity handle do return none
+    discard boundary.ledger
     let some encoded ← boundary.recoverResult ⟨handle.key, handle.dispatch⟩ | return none
     let some (.succeeded transcript) := decodeRetained encoded | return none
     let selected ← resolve handle.dispatch.descriptor
-    unless supports selected && transcript.work == Work.ofSelection selected do return none
-    return (Agent.interpretRealization selected.target selected.storeDir selected.job selected.output
-      transcript.derivation transcript.report).toOption
+    unless supports selected do return none
+    let request : Request Recovery.ExecutionIdentity Work := ⟨adapter.identity handle, Work.ofSelection selected⟩
+    let payload : Result.Payload := ⟨transcript.derivation, transcript.report⟩
+    -- The protected lookup supplies the binding for the decoded result.
+    return request.checkTranscript ⟨expected, transcript.work, payload⟩ (·.interpret selected)
   let recoverJoinedFailure := fun expected (handle : Handle UInt64 UInt64 String) => do
     unless expected = adapter.identity handle do return false
+    discard boundary.ledger
     let some encoded ← boundary.recoverResult ⟨handle.key, handle.dispatch⟩ | return false
     let some (.joinedFailure failure) := decodeRetained encoded | return false
     let selected ← resolve handle.dispatch.descriptor
-    return supports selected && failure.work == Work.ofSelection selected
+    return supports selected && decide (failure.work = Work.ofSelection selected)
   return { adapter with
+    pinLedger := config.launches.pin boundary
     recoverResult := some recoverResult
     recoverJoinedFailure := some recoverJoinedFailure
     execute := fun expected handle => do
@@ -325,7 +363,8 @@ public def openExecution (config : Configuration) (resolve : String → IO NixSe
         throw (IO.userError "managed Nix execution requires the prepared local store")
       unless expected = adapter.identity handle do
         throw (IO.userError "managed Nix handoff selected a different occurrence")
-      let handoff : Handoff := ⟨config, expected.boundary, handle.key.request, handle.key.generation,
+      let handoff : Handoff := ⟨config, expected.boundary, ← boundary.ledger,
+        handle.key.request, handle.key.generation,
         handle.dispatch.operation, handle.dispatch.claimant, handle.dispatch.assignment,
         handle.dispatch.descriptor, Work.ofSelection selected⟩
       let options := #["--property=UnsetEnvironment=PGPASSWORD"] ++ config.launches.executorOptions

@@ -1,0 +1,236 @@
+"""Recover a browser trigger through two native listeners of one SQLite writer."""
+
+from contextlib import ExitStack
+from copy import deepcopy
+import json
+import os
+from pathlib import Path
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
+
+
+def ports(count):
+    with ExitStack() as stack:
+        sockets = [stack.enter_context(socket.socket()) for _ in range(count)]
+        for listener in sockets:
+            listener.bind(("127.0.0.1", 0))
+        return [listener.getsockname()[1] for listener in sockets]
+
+
+def until(observe, note):
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        try:
+            if result := observe():
+                return result
+        except (OSError, KeyError, TypeError):
+            pass
+        time.sleep(0.05)
+    raise RuntimeError(note)
+
+
+def ready(process, port):
+    def probe():
+        if process.poll() is not None:
+            raise AssertionError("listener exited before accepting connections")
+        with socket.create_connection(("127.0.0.1", port), timeout=0.25):
+            return True
+
+    until(probe, f"listener at {port} never became ready")
+
+
+def stop(process):
+    if process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=3)
+
+
+def run(gateway, evaluator, registry, sqlite, nix_eval_jobs=None, iets=None):
+    directory = Path(tempfile.mkdtemp(prefix="trigger-gateway-", dir=os.environ["TMPDIR"])).resolve()
+    print(f"Trigger registry gateway fixture: {directory}", flush=True)
+    database = directory / "gateway.sqlite"
+    launches = directory / "launches"
+    source_file = directory / "input.nix"
+    source_file.write_text(
+        '{ "one.job" = derivation { name = "test"; system = "x86_64-linux"; builder = "/bin/sh"; }; }'
+    )
+    source = str(source_file)
+    options = ["--workers", "1", "--no-instantiate"]
+
+    def instrument(name, executable, arguments):
+        sample = json.dumps({"attrPath": ["one.job"], "drvPath": "test.drv", "outputs": {"out": None}})
+        program = directory / name
+        program.write_text(
+            f"#!{sys.executable}\n"
+            "import os, sys\n"
+            f"assert sys.argv[1:] == {arguments!r}\n"
+            f"with open({str(launches)!r}, 'a') as log:\n"
+            f"    print({name!r}, file=log)\n"
+            f"executable = {executable!r}\n"
+            "if executable:\n"
+            "    os.execv(executable, [executable, *sys.argv[1:]])\n"
+            f"print({sample!r})\n"
+        )
+        program.chmod(0o700)
+        return str(program)
+
+    producer = instrument("iets", iets, ["eval-jobs", *options, source])
+    replacement = instrument("nix-eval-jobs", nix_eval_jobs, [*options, source])
+    primary, secondary, unrelated, web, evaluation, new_evaluation, invalid_web = ports(7)
+    authority = "configured-shared-trigger-journal"
+    label = "demo"
+    trigger = "exact retry"
+    config = {
+        "tools": {"iets": producer, "nix": producer, "nixStore": producer,
+                  "store": "daemon", "storeDir": "/nix/store"},
+        "jobsets": [{"project": label, "name": "jobs", "enabled": True, "source": source, "evaluationArgs": options,
+                     "selections": [{"name": ["unreported"], "output": "out"}]}],
+        "remote": {
+            "registry": {"backend": "sqlite", "database": str(database), "executable": sqlite},
+            "triggerRegistry": {"authority": authority, "listeners": [{"port": primary}, {"port": secondary}]},
+            "evaluator": {"authority": "fixture-evaluator", "host": "127.0.0.1", "port": evaluation,
+                          "iets": producer},
+            "retainedEvaluators": [{"authority": "next-evaluator", "host": "127.0.0.1", "port": new_evaluation}],
+            "profiles": [{"project": label, "jobset": "jobs", "profile": "jobs"}],
+            "evaluationAdmission": {"pool": "keep-this-policy", "slots": 1},
+        },
+    }
+
+    def request(token=None):
+        url = f"http://127.0.0.1:{web}/api/v1/jobsets/{label}/jobs"
+        body = None
+        if token is not None:
+            url += "/trigger"
+            body = json.dumps({"triggerId": token, "force": False}).encode()
+        with urlopen(Request(url, body, {"Content-Type": "application/json"}), timeout=5) as response:
+            return json.load(response)
+
+    def rows(path=database):
+        return subprocess.check_output(
+            [sqlite, "-readonly", "-cmd", ".timeout 1000", path,
+             "SELECT invocation || ':' || lower(hex(binding)) FROM hydra_jobset_runs ORDER BY invocation"],
+            text=True, timeout=3,
+        ).splitlines()
+
+    def hit_eval(invocation):
+        latest = request()["jobset"]["latest"]
+        return latest["id"] == invocation and latest["evaluation"]["status"] == "succeeded"
+
+    with ExitStack() as stack:
+        def launch(executable, settings, bind, name):
+            file = directory / f"{name}.json"
+            file.write_text(json.dumps(settings))
+            log = stack.enter_context((directory / f"{name}.log").open("w"))
+            process = subprocess.Popen([executable, file, str(bind)], stdout=log, stderr=subprocess.STDOUT)
+            stack.callback(stop, process)
+            return process
+
+        def listener(name, port, storage=database):
+            settings = {"backend": "sqlite", "authority": authority, "executable": sqlite,
+                        "database": str(storage), "colocatedGateway": True}
+            process = launch(registry, settings, f"127.0.0.1:{port}", name)
+            ready(process, port)
+            return process
+
+        def refused(settings, name, diagnostic):
+            process = launch(gateway, settings, invalid_web, name)
+            assert process.wait(timeout=8) != 0, f"{name} unexpectedly served requests"
+            assert diagnostic in (directory / f"{name}.log").read_text()
+
+        first = listener("primary", primary)
+        second = listener("secondary", secondary)
+        original = launch(gateway, config, web, "gateway-first")
+        ready(original, web)
+        created = request(trigger)
+        assert created["accepted"] and not created["replayed"], created
+        retained = rows()
+        assert len(retained) == 1 and retained[0].startswith("1:"), retained
+
+        stop(first)
+        retried = request(trigger)
+        assert retried["accepted"] and retried["replayed"] and rows() == retained
+        stop(second)
+        try:
+            reply = request("cannot bypass disconnected registry")
+        except HTTPError as cause:
+            assert cause.code >= 500
+        except URLError as cause:
+            raise AssertionError("gateway itself stopped serving") from cause
+        else:
+            assert not reply.get("accepted", False), reply
+        assert rows() == retained, "the gateway fell back to direct SQLite registration"
+        stop(original)
+
+        other_database = directory / "copy-of-gateway.sqlite"
+        subprocess.run([sqlite, database, f".backup '{other_database}'"], check=True, timeout=3)
+        listener("unrelated", unrelated, other_database)
+        wrong = deepcopy(config)
+        wrong["remote"]["triggerRegistry"]["listeners"] = [{"port": unrelated}]
+        refused(wrong, "different-database", "different trigger registry authority")
+        assert rows(other_database) == retained, "startup against a different history changed registrations"
+        unsupported = deepcopy(config)
+        unsupported["remote"]["registry"] = {"backend": "postgres"}
+        refused(unsupported, "postgres", "requires the gateway's colocated SQLite registry")
+
+        listener("secondary-reopened", secondary)
+        wrong_policy = deepcopy(config)
+        wrong_policy["remote"]["evaluationAdmission"]["slots"] = 2
+        refused(wrong_policy, "changed-evaluator-policy", "cannot change its evaluator admission policy")
+        # Rotate the current provider without changing the pool roster.
+        changed = deepcopy(config)
+        remote = changed["remote"]
+        remote["evaluator"], remote["retainedEvaluators"][0] = remote["retainedEvaluators"][0], remote["evaluator"]
+        remote["profiles"][0]["nixEvalJobs"] = replacement
+        incompatible = deepcopy(changed)
+        incompatible["remote"]["profiles"][0]["managedExecution"] = True
+        refused(incompatible, "managed-alternate", "managed execution is only available for Iets")
+        ambiguous = deepcopy(changed)
+        ambiguous["remote"]["retainedEvaluators"].append(remote["evaluator"])
+        refused(ambiguous, "ambiguous", "one endpoint per evaluator authority")
+        cold = launch(gateway, changed, web, "gateway-cold")
+        ready(cold, web)
+        next_journal = directory / "next.sqlite"
+        current = launch(evaluator, {"iets": producer, "sqlite": sqlite, "journal": str(next_journal),
+                         "profiles": [{"key": "jobs", "source": source, "evaluationArgs": options,
+                                       "bindingDescriptor": {"nixEvalJobs": replacement}}]},
+                         f"127.0.0.1:{new_evaluation}", "next-evaluator")
+        ready(current, new_evaluation)
+        worker = launch(evaluator, {"iets": producer, "sqlite": sqlite,
+                        "journal": str(directory / "evaluator.sqlite"),
+                        "profiles": [{"key": "jobs", "source": source, "evaluationArgs": options}]},
+                        f"127.0.0.1:{evaluation}", "evaluator")
+        ready(worker, evaluation)
+        until(lambda: hit_eval(1), "cold gateway did not recover the original accepted trigger")
+        assert launches.read_text().splitlines() == ["iets"]
+        assert request(trigger)["replayed"] and rows() == retained
+        assert request("fresh trigger")["accepted"]
+        until(lambda: hit_eval(2), "fresh run did not use the next invocation from the same allocator")
+        assert launches.read_text().splitlines() == ["iets", "nix-eval-jobs"]
+        assert rows()[0] == retained[0] and len(rows()) == 2
+
+        def report(path, invocation):
+            result = subprocess.check_output(
+                [sqlite, "-readonly", "-cmd", ".timeout 1000", path,
+                 "SELECT invocation, report FROM hydra_eval_reports"], text=True, timeout=3,
+            ).strip().split("|", 1)
+            assert result[0] == str(invocation), result
+            job = json.loads(result[1])
+            assert job["attrPath"] == ["one.job"] and "out" in job["outputs"], job
+            return job["drvPath"]
+
+        assert report(directory / "evaluator.sqlite", 1) == report(next_journal, 2)
+        assert request(trigger)["replayed"] and rows()[0] == retained[0]
+    print("Web trigger recovery survived registry listener and gateway replacement on one SQLite history")
+
+
+if __name__ == "__main__":
+    run(*sys.argv[1:])

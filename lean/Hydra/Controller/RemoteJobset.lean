@@ -67,15 +67,7 @@ public def Endpoint.begin (endpoint : Endpoint StartFailure) (registeredProfile 
   return (← endpoint.start checkpoint.cursor.attempt).mapError .call
 
 /-- A local failure to consume a page or continue polling. -/
-public inductive ReadError where
-  /-- The checkpoint has a different source binding. -/
-  | wrongBinding
-  /-- The page or a realization registration could not be accepted. -/
-  | materialization (cause : ReportMaterialization.Error)
-  /-- The caller cancelled or exhausted its idle polling budget. -/
-  | polling (cause : Remote.Error)
-  /-- Reading a page, pacing polls, or notifying the caller raised an I/O error. -/
-  | io (cause : IO.Error)
+public abbrev ReadError := ReportMaterialization.Core.ReadError
 
 /-- Apply one bounded page using the original jobset selection and evidence
 policy. Each selected positive report is registered before the checkpoint
@@ -105,31 +97,8 @@ public def Endpoint.consume (endpoint : Endpoint StartFailure) (initial : Checkp
     (onRegistered : (Progress Selection Evidence) → IO Unit := fun _ => pure ())
     (onReceipt : Intent Attempt (List String) Selection Evidence → Hydra.Completion.Key → IO Unit :=
       fun _ _ => pure ()) :
-    BaseIO (Checkpoint × Except ReadError IetsJournal.TerminalOutcome) := do
-  let mut checkpoint := initial
-  let mut idle := 0
-  repeat
-    let observed ← (do
-      if ← polling.cancelled then return .error (.polling .cancelled)
-      let progress ← endpoint.step checkpoint registry limit select evidence onReceipt
-      if let .ok page := progress then
-        unless page.registrations.isEmpty do onRegistered page
-      return progress : IO (Except ReadError (Progress Selection Evidence))).toBaseIO
-    let page ← match observed with
-      | .error cause => return (checkpoint, .error (.io cause))
-      | .ok (.error cause) => return (checkpoint, .error cause)
-      | .ok (.ok page) => pure page
-    let advanced := checkpoint.cursor.next < page.state.cursor.next
-    checkpoint := page.state
-    if let some outcome := checkpoint.cursor.outcome then return (checkpoint, .ok outcome)
-    if advanced then
-      idle := 0
-    else
-      if idle == polling.maxIdlePolls then
-        return (checkpoint, .error (.polling .idleBudgetExhausted))
-      idle := idle + 1
-      if let .error cause ← polling.wait.toBaseIO then
-        return (checkpoint, .error (.io cause))
-  return (checkpoint, .error (.polling .cancelled))
+    BaseIO (Checkpoint × Except ReadError IetsJournal.TerminalOutcome) :=
+  ReportMaterialization.Core.consume initial
+    (fun checkpoint => endpoint.step checkpoint registry limit select evidence onReceipt) polling onRegistered
 
 end Hydra.Controller.RemoteJobset

@@ -37,6 +37,8 @@ in
       // {
         meta.description = "Hydra evaluator JSON fixture";
       };
-    rejected = throw (if releaseGate == null then "Intentional Hydra evaluator fixture error" else import releaseGate);
+    rejected = throw (
+      if releaseGate == null then "Intentional Hydra evaluator fixture error" else import releaseGate
+    );
   };
 }

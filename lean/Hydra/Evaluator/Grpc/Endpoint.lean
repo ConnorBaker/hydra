@@ -29,4 +29,22 @@ def Endpoint.callBefore (endpoint : Endpoint) (deadline : Nat) (service method :
     (fun connection => _root_.Grpc.Client.unaryCallAsync connection service method endpoint.host request)
     maxReceivedWireBytes
 
+/-- Wire bound for a provisioned journal name, in UTF-8 bytes. -/
+def maxJournalLabelBytes := 1024
+
+/-- Check the wire representation. Journal provisioning separately establishes identity. -/
+def validJournalLabel (label : String) : Bool :=
+  !label.trimAscii.isEmpty && label.utf8ByteSize ≤ maxJournalLabelBytes
+
+/-- Obtain the complete HTTP/2 response for an authority-qualified unary
+operation. The adapter checks its status and all frames before accepting it. -/
+def Endpoint.responseBefore (endpoint : Endpoint) (deadline : Nat) (service method : String)
+    (request : ByteArray) (maxReceivedWireBytes : Nat) : IO H2.Response := do
+  let some address := Hydra.Transport.Grpc.ipv4Address? endpoint.host
+    | throw (IO.userError "expected an IPv4 evaluator address")
+  Hydra.Transport.Grpc.withConnectionBefore ⟨address, endpoint.port⟩ deadline
+    (maxReceivedWireBytes := some maxReceivedWireBytes) fun connection => do
+      let (stream, timeout) ← _root_.Grpc.Client.startUnaryAsync connection service method endpoint.host request
+      H2.Client.awaitUnaryAsync connection stream timeout
+
 end Hydra.Evaluator.Grpc

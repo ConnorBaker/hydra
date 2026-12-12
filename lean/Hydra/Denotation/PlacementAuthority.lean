@@ -1,7 +1,7 @@
 module
 
 public import Hydra.Denotation.GrantProposal
-public import Hydra.Scheduler.Placement
+public import Hydra.Denotation.Placement
 import all Hydra.Denotation.AuthorizedCompletion
 import all Hydra.Denotation.GrantProposal
 import all Hydra.Denotation.GrantRecovery
@@ -42,22 +42,21 @@ variable (authorized eligible :
   Reservation.State Allocation Context → Reservation.Proposal Allocation (Key × Claimant × Claim) → Prop)
 variable [DecidableRel authorized] [DecidableRel eligible]
 
-/-- A validated singleton choice supplies the reservation premise of a fresh
-grant when validation uses the authority's current reservation state and the
+/-- A valid singleton choice supplies the reservation premise of a fresh
+grant when feasibility uses the authority's current reservation state and the
 assignment comparison succeeds there. -/
-public theorem fresh_grant_of_validated_choice
+public theorem fresh_grant_of_valid_choice
     (state : State Allocation Context OperationId Claimant Claim Descriptor)
     (call : Call OperationId Claimant (Placement Allocation Claim Descriptor))
     (offers : List (Scheduler.Placement.WorkItem Key Allocation (Key × Claimant × Claim)))
     (simulated : Reservation.State Allocation Context)
     (assignment : Authorized.Assignment)
-    (validated : Scheduler.Placement.validate limit charge authorized eligible state.reservation offers
-      [(call.key, State.reservationProposal call.key call.request)] = some simulated)
+    (valid : Scheduler.Placement.Valid limit charge authorized eligible offers state.reservation
+      ⟨[(call.key, State.reservationProposal call.key call.request)], simulated⟩)
     (fresh : state.completion.records (call.key, call.operation) = none)
     (assigned : (state.completion.authority.assign call.key call.request.expected).1 = some assignment) :
     (state.reserveGrant limit charge authorized eligible call.key call.operation call.request).1 =
       .grant (.recorded (.granted assignment)) := by
-  have valid := (Scheduler.Placement.validate_iff limit charge authorized eligible _ _ _ _).mp validated
   have admissible := valid.feasible
   cases admissible with
   | cons allowed _ =>
@@ -116,8 +115,8 @@ public theorem competing_grant_refused_of_overload
 
 end Authority
 
-/-- Two distinct prepared calls can independently pass executable validation
-against the same empty unit pool. In either order, the first submission wins.
+/-- Two distinct prepared calls can independently be valid against the same
+empty unit pool. In either order, the first submission wins.
 It can recover its receipt after a lost reply, and the other call stays
 available for exact retry after its unrecorded refusal. -/
 public theorem independent_last_slot_plans :
@@ -135,8 +134,8 @@ public theorem independent_last_slot_plans :
       state.reserveGrant limit charge allowed allowed submission.key submission.operation submission.request
     let prepare := fun side =>
       GrantProposal.State.unprepared.advance (.prepare (call side))
-    (∀ side, Scheduler.Placement.validate limit charge allowed allowed before.reservation (offers side)
-      [((call side).key, proposal side)] = some ⟨{side}, ()⟩) ∧
+    (∀ side, Scheduler.Placement.Valid limit charge allowed allowed (offers side) before.reservation
+      ⟨[((call side).key, proposal side)], ⟨{side}, ()⟩⟩) ∧
     ∀ winner : Bool,
       let first := call winner
       let second := call (!winner)
@@ -149,10 +148,9 @@ public theorem independent_last_slot_plans :
       ((prepare (!winner)).advance (.response second (some refused.1))).retry = some second := by
   intro call before limit charge allowed proposal offers adjudicate prepare
   obtain ⟨falseFits, trueFits, together⟩ := Capacity.shared_last_slot_counterexample
-  have validates : ∀ side, Scheduler.Placement.validate limit charge allowed allowed before.reservation
-      (offers side) [((call side).key, proposal side)] = some ⟨{side}, ()⟩ := by
+  have valid : ∀ side, Scheduler.Placement.Valid limit charge allowed allowed (offers side)
+      before.reservation ⟨[((call side).key, proposal side)], ⟨{side}, ()⟩⟩ := by
     intro side
-    apply (Scheduler.Placement.validate_iff limit charge allowed allowed _ _ _ _).mpr
     have permitted : before.reservation.admissible limit charge allowed allowed (proposal side) := by
       cases side
       · simpa [Reservation.State.admissible, before, proposal, call, State.reservationProposal,
@@ -164,7 +162,7 @@ public theorem independent_last_slot_plans :
     have only : choice = ((call side).key, proposal side) := List.mem_singleton.mp member
     cases only
     exact ⟨⟨(call side).key, [proposal side]⟩, List.mem_cons_self, rfl, List.mem_cons_self⟩
-  refine ⟨validates, ?_⟩
+  refine ⟨valid, ?_⟩
   intro winner first second won refused
   have fresh (side : Bool) : before.completion.records ((call side).key, (call side).operation) = none := rfl
   have assignment : (before.completion.authority.assign first.key first.request.expected).1 = some 0 := by
@@ -172,8 +170,8 @@ public theorem independent_last_slot_plans :
       simp [first, call, before, GrantRecovery.State.reserve, GrantRecovery.State.empty,
         Authorized.State.reserve, Authorized.State.empty, Authorized.State.assign, Function.update]
   have committed : won.1 = .grant (.recorded (.granted 0)) :=
-    fresh_grant_of_validated_choice limit charge allowed allowed before first (offers winner) _ 0
-      (validates winner) (fresh winner) assignment
+    fresh_grant_of_valid_choice limit charge allowed allowed before first (offers winner) _ 0
+      (valid winner) (fresh winner) assignment
   have distinct : (second.key, second.operation) ≠ (first.key, first.operation) := by
     cases winner <;> decide
   have overloaded : ¬ Capacity.withinCapacity (limit before.reservation.context)

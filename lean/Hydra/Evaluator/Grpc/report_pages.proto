@@ -9,6 +9,8 @@ package hydra.evaluator.v1;
 service ReportPages {
   rpc ReadPage(PageRequest) returns (PageReply);
   rpc ReadReportChunk(ReportChunkRequest) returns (ReportChunkReply);
+  rpc ReadPageAtAuthority(AuthorityPageRequest) returns (AuthorityPageReply);
+  rpc ReadReportChunkAtAuthority(AuthorityChunkRequest) returns (AuthorityChunkReply);
 }
 
 // Identifiers and ordinals are canonical unsigned decimal strings.
@@ -71,4 +73,24 @@ message ReportChunkReply {
   bytes source = 6;
   bytes payload = 7;
   Terminal terminal = 8; // Presence records producer termination.
+}
+
+// Guarded reads keep the original page and chunk formats inside distinct
+// envelopes. Use the generated encoding throughout, including nested
+// messages. Both fields are required even for an unknown attempt.
+message AuthorityPageRequest {
+  string authority = 9;
+  PageRequest request = 10;
+}
+message AuthorityPageReply {
+  string authority = 9;
+  PageReply reply = 11;
+}
+message AuthorityChunkRequest {
+  string authority = 9;
+  ReportChunkRequest request = 12;
+}
+message AuthorityChunkReply {
+  string authority = 9;
+  ReportChunkReply reply = 13;
 }

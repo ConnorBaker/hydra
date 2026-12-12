@@ -75,7 +75,7 @@ public structure RetainedProfile where
   execution : Execution
   /-- Consecutive measured intervals in the producer's clock. -/
   points : Array Point
-  /-- Clock basis. Older native files without a basis use their running clock. -/
+  /-- The recording's clock basis, if it was recorded. -/
   clock : Option Clock := none
   /-- Provider and measurement scope. Older records may omit this description. -/
   scope : Option Scope := none

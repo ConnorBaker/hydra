@@ -65,6 +65,136 @@ def StartReply.decode (b : ByteArray) : Except String StartReply := do
     operation := (Proto.Wire.fieldBytes? fields 5).getD ByteArray.empty
   }
 
+structure PrelaunchRequest where
+  invocation : String := ""
+  attempt : String := ""
+  profile : String := ""
+  expected_binding : ByteArray := ByteArray.empty
+  operation : ByteArray := ByteArray.empty
+  authority : String := ""
+  deriving Inhabited
+
+def PrelaunchRequest.encode (m : PrelaunchRequest) : ByteArray :=
+  Id.run do
+    let mut acc := ByteArray.empty
+    if !m.invocation.isEmpty then acc := Proto.Wire.encodeString acc 1 m.invocation
+    if !m.attempt.isEmpty then acc := Proto.Wire.encodeString acc 2 m.attempt
+    if !m.profile.isEmpty then acc := Proto.Wire.encodeString acc 3 m.profile
+    if !m.expected_binding.isEmpty then acc := Proto.Wire.encodeBytes acc 4 m.expected_binding
+    if !m.operation.isEmpty then acc := Proto.Wire.encodeBytes acc 5 m.operation
+    if !m.authority.isEmpty then acc := Proto.Wire.encodeString acc 6 m.authority
+    return acc
+
+def PrelaunchRequest.decode (b : ByteArray) : Except String PrelaunchRequest := do
+  let fields ← Proto.Wire.decodeFields (Bytes.Slice.ofByteArray b)
+  return {
+    invocation := (Proto.Wire.fieldString? fields 1).getD ""
+    attempt := (Proto.Wire.fieldString? fields 2).getD ""
+    profile := (Proto.Wire.fieldString? fields 3).getD ""
+    expected_binding := (Proto.Wire.fieldBytes? fields 4).getD ByteArray.empty
+    operation := (Proto.Wire.fieldBytes? fields 5).getD ByteArray.empty
+    authority := (Proto.Wire.fieldString? fields 6).getD ""
+  }
+
+structure PrelaunchReply where
+  invocation : String := ""
+  attempt : String := ""
+  profile : String := ""
+  expected_binding : ByteArray := ByteArray.empty
+  operation : ByteArray := ByteArray.empty
+  disposition : UInt32 := 0
+  authority : String := ""
+  deriving Inhabited
+
+def PrelaunchReply.encode (m : PrelaunchReply) : ByteArray :=
+  Id.run do
+    let mut acc := ByteArray.empty
+    if !m.invocation.isEmpty then acc := Proto.Wire.encodeString acc 1 m.invocation
+    if !m.attempt.isEmpty then acc := Proto.Wire.encodeString acc 2 m.attempt
+    if !m.profile.isEmpty then acc := Proto.Wire.encodeString acc 3 m.profile
+    if !m.expected_binding.isEmpty then acc := Proto.Wire.encodeBytes acc 4 m.expected_binding
+    if !m.operation.isEmpty then acc := Proto.Wire.encodeBytes acc 5 m.operation
+    if m.disposition != 0 then acc := Proto.Wire.encodeUInt32 acc 6 m.disposition
+    if !m.authority.isEmpty then acc := Proto.Wire.encodeString acc 7 m.authority
+    return acc
+
+def PrelaunchReply.decode (b : ByteArray) : Except String PrelaunchReply := do
+  let fields ← Proto.Wire.decodeFields (Bytes.Slice.ofByteArray b)
+  return {
+    invocation := (Proto.Wire.fieldString? fields 1).getD ""
+    attempt := (Proto.Wire.fieldString? fields 2).getD ""
+    profile := (Proto.Wire.fieldString? fields 3).getD ""
+    expected_binding := (Proto.Wire.fieldBytes? fields 4).getD ByteArray.empty
+    operation := (Proto.Wire.fieldBytes? fields 5).getD ByteArray.empty
+    disposition := (Proto.Wire.fieldUInt32? fields 6).getD 0
+    authority := (Proto.Wire.fieldString? fields 7).getD ""
+  }
+
+structure StartAtAuthorityRequest where
+  invocation : String := ""
+  attempt : String := ""
+  profile : String := ""
+  expected_binding : ByteArray := ByteArray.empty
+  operation : ByteArray := ByteArray.empty
+  authority : String := ""
+  deriving Inhabited
+
+def StartAtAuthorityRequest.encode (m : StartAtAuthorityRequest) : ByteArray :=
+  Id.run do
+    let mut acc := ByteArray.empty
+    if !m.invocation.isEmpty then acc := Proto.Wire.encodeString acc 1 m.invocation
+    if !m.attempt.isEmpty then acc := Proto.Wire.encodeString acc 2 m.attempt
+    if !m.profile.isEmpty then acc := Proto.Wire.encodeString acc 3 m.profile
+    if !m.expected_binding.isEmpty then acc := Proto.Wire.encodeBytes acc 4 m.expected_binding
+    if !m.operation.isEmpty then acc := Proto.Wire.encodeBytes acc 5 m.operation
+    if !m.authority.isEmpty then acc := Proto.Wire.encodeString acc 8 m.authority
+    return acc
+
+def StartAtAuthorityRequest.decode (b : ByteArray) : Except String StartAtAuthorityRequest := do
+  let fields ← Proto.Wire.decodeFields (Bytes.Slice.ofByteArray b)
+  return {
+    invocation := (Proto.Wire.fieldString? fields 1).getD ""
+    attempt := (Proto.Wire.fieldString? fields 2).getD ""
+    profile := (Proto.Wire.fieldString? fields 3).getD ""
+    expected_binding := (Proto.Wire.fieldBytes? fields 4).getD ByteArray.empty
+    operation := (Proto.Wire.fieldBytes? fields 5).getD ByteArray.empty
+    authority := (Proto.Wire.fieldString? fields 8).getD ""
+  }
+
+structure StartAtAuthorityReply where
+  invocation : String := ""
+  attempt : String := ""
+  profile : String := ""
+  expected_binding : ByteArray := ByteArray.empty
+  operation : ByteArray := ByteArray.empty
+  authority : String := ""
+  admission : UInt32 := 0
+  deriving Inhabited
+
+def StartAtAuthorityReply.encode (m : StartAtAuthorityReply) : ByteArray :=
+  Id.run do
+    let mut acc := ByteArray.empty
+    if !m.invocation.isEmpty then acc := Proto.Wire.encodeString acc 1 m.invocation
+    if !m.attempt.isEmpty then acc := Proto.Wire.encodeString acc 2 m.attempt
+    if !m.profile.isEmpty then acc := Proto.Wire.encodeString acc 3 m.profile
+    if !m.expected_binding.isEmpty then acc := Proto.Wire.encodeBytes acc 4 m.expected_binding
+    if !m.operation.isEmpty then acc := Proto.Wire.encodeBytes acc 5 m.operation
+    if !m.authority.isEmpty then acc := Proto.Wire.encodeString acc 8 m.authority
+    if m.admission != 0 then acc := Proto.Wire.encodeUInt32 acc 9 m.admission
+    return acc
+
+def StartAtAuthorityReply.decode (b : ByteArray) : Except String StartAtAuthorityReply := do
+  let fields ← Proto.Wire.decodeFields (Bytes.Slice.ofByteArray b)
+  return {
+    invocation := (Proto.Wire.fieldString? fields 1).getD ""
+    attempt := (Proto.Wire.fieldString? fields 2).getD ""
+    profile := (Proto.Wire.fieldString? fields 3).getD ""
+    expected_binding := (Proto.Wire.fieldBytes? fields 4).getD ByteArray.empty
+    operation := (Proto.Wire.fieldBytes? fields 5).getD ByteArray.empty
+    authority := (Proto.Wire.fieldString? fields 8).getD ""
+    admission := (Proto.Wire.fieldUInt32? fields 9).getD 0
+  }
+
 /-- Service `JobsetEvaluation` client stub (typed). -/
 structure JobsetEvaluationStub where
   channel : Grpc.Channel
@@ -76,6 +206,18 @@ def Start (self : JobsetEvaluationStub) (req : StartRequest) : IO (Except String
   let res ← Grpc.Channel.unary self.channel "hydra.evaluator.v1.JobsetEvaluation" "Start" (StartRequest.encode req)
   if res.status.code != .ok then return .error res.status.message
   return StartReply.decode res.message
+
+/-- Unary `StartAtAuthority`: `StartAtAuthorityRequest` → `StartAtAuthorityReply`. -/
+def StartAtAuthority (self : JobsetEvaluationStub) (req : StartAtAuthorityRequest) : IO (Except String StartAtAuthorityReply) := do
+  let res ← Grpc.Channel.unary self.channel "hydra.evaluator.v1.JobsetEvaluation" "StartAtAuthority" (StartAtAuthorityRequest.encode req)
+  if res.status.code != .ok then return .error res.status.message
+  return StartAtAuthorityReply.decode res.message
+
+/-- Unary `Prelaunch`: `PrelaunchRequest` → `PrelaunchReply`. -/
+def Prelaunch (self : JobsetEvaluationStub) (req : PrelaunchRequest) : IO (Except String PrelaunchReply) := do
+  let res ← Grpc.Channel.unary self.channel "hydra.evaluator.v1.JobsetEvaluation" "Prelaunch" (PrelaunchRequest.encode req)
+  if res.status.code != .ok then return .error res.status.message
+  return PrelaunchReply.decode res.message
 
 end JobsetEvaluationStub
 
@@ -94,5 +236,37 @@ def registerJobsetEvaluationStartWithContext (s : Grpc.Server)
     (h : Grpc.ServerCallContext → StartRequest → IO (StartReply × Grpc.Status)) : Grpc.Server :=
   Grpc.Server.registerTypedWithContext s "hydra.evaluator.v1.JobsetEvaluation" "Start"
     StartRequest.decode StartReply.encode h
+
+/-- Register a typed unary handler for `JobsetEvaluation/StartAtAuthority`. -/
+def registerJobsetEvaluationStartAtAuthority (s : Grpc.Server)
+    (h : StartAtAuthorityRequest → IO (StartAtAuthorityReply × Grpc.Status)) : Grpc.Server :=
+  Grpc.Server.register s "hydra.evaluator.v1.JobsetEvaluation" "StartAtAuthority" fun reqBytes => do
+    match StartAtAuthorityRequest.decode reqBytes with
+    | .error e => return (ByteArray.empty, Grpc.Status.invalidArgument e)
+    | .ok req =>
+      let (resp, st) ← h req
+      return (StartAtAuthorityReply.encode resp, st)
+
+/-- Register a typed unary handler with `ServerCallContext` for `JobsetEvaluation/StartAtAuthority`. -/
+def registerJobsetEvaluationStartAtAuthorityWithContext (s : Grpc.Server)
+    (h : Grpc.ServerCallContext → StartAtAuthorityRequest → IO (StartAtAuthorityReply × Grpc.Status)) : Grpc.Server :=
+  Grpc.Server.registerTypedWithContext s "hydra.evaluator.v1.JobsetEvaluation" "StartAtAuthority"
+    StartAtAuthorityRequest.decode StartAtAuthorityReply.encode h
+
+/-- Register a typed unary handler for `JobsetEvaluation/Prelaunch`. -/
+def registerJobsetEvaluationPrelaunch (s : Grpc.Server)
+    (h : PrelaunchRequest → IO (PrelaunchReply × Grpc.Status)) : Grpc.Server :=
+  Grpc.Server.register s "hydra.evaluator.v1.JobsetEvaluation" "Prelaunch" fun reqBytes => do
+    match PrelaunchRequest.decode reqBytes with
+    | .error e => return (ByteArray.empty, Grpc.Status.invalidArgument e)
+    | .ok req =>
+      let (resp, st) ← h req
+      return (PrelaunchReply.encode resp, st)
+
+/-- Register a typed unary handler with `ServerCallContext` for `JobsetEvaluation/Prelaunch`. -/
+def registerJobsetEvaluationPrelaunchWithContext (s : Grpc.Server)
+    (h : Grpc.ServerCallContext → PrelaunchRequest → IO (PrelaunchReply × Grpc.Status)) : Grpc.Server :=
+  Grpc.Server.registerTypedWithContext s "hydra.evaluator.v1.JobsetEvaluation" "Prelaunch"
+    PrelaunchRequest.decode PrelaunchReply.encode h
 
 end hydra_evaluator_v1

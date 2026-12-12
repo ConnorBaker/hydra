@@ -180,6 +180,7 @@
           inherit nixpkgs nixosModules tribuchet;
           forEachSystem = forEachLinuxSystem;
           ietsFor = system: iets.packages.${system}.default;
+          nixEvalJobsFor = system: packages.${system}.nix-eval-jobs;
           ietsInventoryFor = system: packages.${system}.iets-with-branch-inventory;
           leanLibraryFor = system: packages.${system}.hydra-lean-runtime.lean;
           leanFixturesFor = system: packages.${system}.hydra-lean-runtime.fixtures;
@@ -248,6 +249,8 @@
           stock-nix-distribution = hydraJobs.nixosTests.stock-nix-distribution.${system};
           envoy-ingress-recovery = hydraJobs.nixosTests.envoy-ingress-recovery.${system};
           kubernetes-ingress-recovery = hydraJobs.nixosTests.kubernetes-ingress-recovery.${system};
+          kubernetes-managed-builders = hydraJobs.nixosTests.kubernetes-managed-builders.${system};
+          kubernetes-cluster = hydraJobs.nixosTests.kubernetes-cluster.${system};
           native-ingress-recovery = hydraJobs.nixosTests.native-ingress-recovery.${system};
           native-ingress-recovery-container =
             hydraJobs.nixosTests.native-ingress-recovery-container.${system};
@@ -255,6 +258,13 @@
           lean-laws = import ./lean-tests {
             inherit pkgs;
             leanLibrary = packages.${system}.hydra-lean-runtime.lean;
+            iets = iets.packages.${system}.default;
+          };
+          evaluator-comparison = import ./lean-tests/NixEvalJobs.nix {
+            inherit pkgs;
+            leanLibrary = packages.${system}.hydra-lean-runtime.lean;
+            iets = iets.packages.${system}.default;
+            nix-eval-jobs = packages.${system}.nix-eval-jobs;
           };
           iets-inventory-journal = import ./lean-tests/iets-inventory-journal.nix {
             inherit pkgs;
@@ -262,6 +272,7 @@
             iets = packages.${system}.iets-with-branch-inventory;
           };
           managed-nix-worker = hydraJobs.nixosTests.managed-nix-worker.${system};
+          managed-nix-evidence = hydraJobs.nixosTests.managed-nix-evidence.${system};
           nar-transfer = packages.${system}.hydra-nar-transfer;
           nixpkgs-release-journal = hydraJobs.nixosTests.nixpkgs-release-journal.${system};
           postgres-native-worker-gateway = hydraJobs.nixosTests.postgres-native-worker-gateway.${system};
@@ -279,6 +290,7 @@
             inherit pkgs;
             leanLibrary = packages.${system}.hydra-lean-runtime.lean;
           };
+          tribuchet-agent-protocol = packages.${system}.tribuchet-agent-protocol;
           validate-openapi = hydraJobs.nixosTests.validate-openapi.${system};
           worker-admission = hydraJobs.nixosTests.worker-admission.${system};
           worker-recovery = hydraJobs.nixosTests.worker-recovery.${system};
@@ -346,7 +358,7 @@
               export NIX_CONFIG="''${NIX_CONFIG:-}"$'\n'"extra-experimental-features = nix-command flakes"
               export NIX_SSL_CERT_FILE="''${NIX_SSL_CERT_FILE:-${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt}"
               export IETS_NIX_FALLBACK="''${IETS_NIX_FALLBACK:-never}"
-              exec ${leanRuntime}/bin/hydra-evaluator "$@"
+              exec ${leanRuntime}/bin/hydra-lean-evaluator "$@"
             '';
           };
           hydra-realization-worker = import ./packaging/lean-realization-worker.nix {
@@ -368,6 +380,9 @@
           iets-with-branch-inventory = iets.packages.${system}.default.overrideAttrs (old: {
             patches = (old.patches or [ ]) ++ [ ./packaging/patches/iets-branch-inventory.patch ];
           });
+          tribuchet-agent-protocol = import ./subprojects/tribuchet-agent-protocol {
+            inherit tribuchet system;
+          };
           tribuchet-transfer-benchmark = import ./benchmarks/tribuchet-transfer {
             inherit pkgs;
             tribuchet = tribuchet.packages.${system}.default;

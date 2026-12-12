@@ -1,7 +1,10 @@
 module
 
+import Hydra.Evaluator.Prelaunch
 public import Hydra.Protocol.CompletionRecovery
 public import Hydra.Protocol.Discovery
+import Hydra.Protocol.EvaluationRecovery
+import Hydra.Protocol.ShardDelegation
 
 /-! Communication arrows computed from the finite CSLib choreographies in the manual. -/
 
@@ -37,6 +40,38 @@ public def discovery : Except String (List Arrow) :=
     (renderExpr (fun | .job => "job") (fun _ => "job value") Empty.elim)
     (fun | .finished => "finished")
     (Hydra.Protocol.Discovery.admitBeforeFinish Unit)
+
+/-- The two roles in the synchronous prelaunch exchange use the shared
+request and response choreography with the evaluator's own payload types. -/
+public def prelaunch : Except String (List Arrow) :=
+  messages
+    (fun | .worker => "Caller" | .parent => "Evaluator")
+    (renderExpr (fun _ => "request")
+      (fun | .request _ => "request" | .response .. => "response")
+      (fun _ => "reply"))
+    Empty.elim
+    (Hydra.Protocol.ShardDelegation.exchange
+      Hydra.Evaluator.Prelaunch.Request Hydra.Evaluator.Journal.PrelaunchResult)
+
+/-- Concatenate the arrows of the grant and Start calls for an uninterrupted
+replacement. The controller plays the planner and caller respectively. The
+order across calls is supplied by the recovery session. -/
+public def recovery : Except String (List Arrow) := do
+  let grant ← messages
+    (fun | .planner => "Controller" | .authority => "Grant authority")
+    (renderExpr (fun _ => "proposal")
+      (fun | .proposal _ => "proposal" | .response _ => "result")
+      (fun | .reserveGrant => "reserveGrant"))
+    Empty.elim
+    (Hydra.Protocol.ReservationGrant.exchange Hydra.Controller.RemoteEvaluationWork.GrantCall)
+  let start ← messages
+    (fun | .caller => "Controller" | .evaluator => "Evaluator")
+    (renderExpr (fun _ => "request")
+      (fun | .request _ => "request" | .reply _ => "reply")
+      (fun _ => "begin"))
+    Empty.elim
+    (Hydra.Protocol.EvaluationStart.exchange Hydra.Protocol.EvaluationRecovery.Profile ByteArray)
+  return grant ++ start
 
 private def completion (wake : Bool) : Except String (List Arrow) :=
   messages

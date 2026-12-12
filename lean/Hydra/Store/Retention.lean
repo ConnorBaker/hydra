@@ -350,6 +350,16 @@ public def Registry.lookupReference (registry : Registry) (key : String) : IO (O
   registry.withLock do
     return (← readBinding registry key).map fun binding => binding.handle.reference
 
+/-- Compare a committed reference to the canonical bytes and original
+roots in this registry, including the receiving selector and store namespace.
+No live root is required or installed. A released binding remains history. -/
+public def Registry.matchesReference (registry : Registry) (key : String) (reference : ByteArray)
+    (roots : Array Artifact) : IO Bool := do
+  requireKey key
+  registry.withLock do
+    let some binding ← readBinding registry key | return false
+    return binding.handle.reference == reference && (← binding.roots) == roots
+
 /-- Observe an existing root and verify its exact closure. Never creates a
 root or infers a live guarantee from a historical binding alone. -/
 public def Registry.observe (registry : Registry) (handle : Handle) (observation : String) :
@@ -369,13 +379,15 @@ public def Registry.observeReference (registry : Registry) (reference : ByteArra
 /-- Continue an interrupted preparation from its immutable binding. Only
 authorized preparers use this path, since it can install missing roots. -/
 public def Registry.resumeReference (registry : Registry) (reference : ByteArray)
-    (observation : String) : IO Observation := do
+    (observation : String) (expectedRoots : Option (Array Artifact) := none) : IO Observation := do
   let handle ← IO.ofExcept (Handle.decodeReference reference)
   registry.checkHandle handle
   registry.withLock do
     let some binding ← readForHandle registry handle | return .missing
     if ← released registry handle.key then return .released
     let before ← capture registry binding observation
+    unless expectedRoots.all (· == before.roots) do
+      throw (IO.userError "the prepared retention roots differ from the expected artifacts")
     return .retained (← finish registry handle binding before)
 
 /-- End a known operation and reserve its former root names. The tombstone

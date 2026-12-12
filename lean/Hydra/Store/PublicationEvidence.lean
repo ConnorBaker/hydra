@@ -35,7 +35,7 @@ public structure Metadata where
   narSize : Nat
   /-- The declared references in the same store namespace. -/
   references : Array String
-  deriving BEq, DecidableEq, Repr
+  deriving BEq, DecidableEq, Repr, Lean.FromJson, Lean.ToJson
 
 /-- Restore the artifact identity carried by a path and its metadata. -/
 public def Metadata.artifact (metadata : Metadata) (path : String) : Artifact :=

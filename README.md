@@ -1,6 +1,6 @@
 # Hydra
 
-Hydra is a continuous integration service for Nix projects. This branch includes the Perl web UI and Lean orchestration, separate evaluator and realization workers backed by pinned `iets` and Nix, and standalone reference and HiGHS planners. Independent tools collect and project worker telemetry and verify artifact transfers.
+Hydra is a continuous integration service for Nix projects. This branch connects the Perl web UI to Lean orchestration, evaluator workers running `iets` or `nix-eval-jobs`, and realization workers running Nix. Standalone reference and HiGHS planners advise on placement. Independent tools collect worker telemetry, forecast demand and verify artifact transfers.
 
 ## Goals
 

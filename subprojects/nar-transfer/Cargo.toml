@@ -1,5 +1,5 @@
 [package]
-name = "hydra-nar-transfer"
+name    = "hydra-nar-transfer"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
@@ -7,9 +7,9 @@ license = "MIT"
 [workspace]
 
 [dependencies]
-blake3 = "1"
-fastcdc = "5"
-hex = "0.4"
-sha2 = "0.11"
+blake3   = "1"
+fastcdc  = "5"
+hex      = "0.4"
+sha2     = "0.11"
 tempfile = "3"
-zstd = "0.14"
+zstd     = "0.14"

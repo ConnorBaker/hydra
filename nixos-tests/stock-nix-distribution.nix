@@ -15,9 +15,9 @@ let
   state = "/var/lib/${name}";
   database = "hydra_stock_distribution";
   cacheKeyName = "hydra-stock-distribution-fixture";
-  evaluatorPort = 50060;
-  workerPort = 50070;
-  cachePort = 50080;
+  evaluatorPort = 25060;
+  workerPort = 25070;
+  cachePort = 25080;
   pgService = pkgs.writeText "hydra-stock-distribution.pg_service.conf" ''
     [${database}]
     host=controller

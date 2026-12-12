@@ -2,7 +2,7 @@ import Hydra.Web.Jobsets.Durable
 import Hydra.Web.Jobsets.EvaluationAdmission
 import Hydra.Controller.ShardAuthority.IetsCoverage
 import Hydra.Controller.ShardAuthority.IetsRun
-import Hydra.Controller.ParallelEvaluation.Grpc
+import Hydra.Evaluator.Grpc
 
 /-! Run a fixed partition from a retained web trigger. The named positives
 of that trigger determine which work can enter realization. -/
@@ -40,7 +40,13 @@ private def chunkFor (geometry : ShardPlanner.Geometry) (obligation : SQLite.Obl
 private def producerAttempt (run : DurableReceipt) (chunk : Nat) : Attempt :=
   ⟨run.attempt.invocation, (chunk + 1).toUInt64⟩
 
-private def connect (run : DurableReceipt) (plan : ShardConfig.Plan)
+private def observeExisting (reader : Journal.Reader ByteArray ByteArray ByteArray)
+    (attempt : Attempt) (source : ByteArray) : IO (Except Grpc.Start.Error Profiles.Admission) := do
+  match ← Remote.poll reader (Remote.Cursor.initial attempt source) 1 with
+  | .ok _ => return .ok .existing
+  | .error cause => return .error (.invalidReply s!"Relocated evaluator did not serve the original journal ({repr cause})")
+
+private def connect (run : DurableReceipt) (plan : ShardConfig.Plan) (live : Option ShardConfig.Plan)
     (geometry : ShardPlanner.Geometry) (operation : ByteArray) (pool : Option EvaluationAdmission.Pool)
     (identity : JournalBinding.Identity) : IO (Option (ParallelEvaluation.Calls Grpc.Start.Error)) := do
   let input := inputFor run plan
@@ -51,23 +57,33 @@ private def connect (run : DurableReceipt) (plan : ShardConfig.Plan)
   let origin := ParallelEvaluation.attributionFor input index attempt worker.profile worker.authority worker.originStore
   let exact := JournalBinding.Identity.ofAttempt origin.authority origin.attempt origin.originStore origin.binding
   unless identity == exact do return none
-  let endpoint : Grpc.Endpoint := ⟨worker.host, worker.port.toUInt16, 10000⟩
-  let calls := ParallelEvaluation.Calls.grpc endpoint
-  let directStart := fun request binding => Grpc.Start.startAttributedOn endpoint request binding operation
-  let some pool := pool | return some { calls with start := directStart }
+  let some current := live.bind (·.resolve worker) | return none
+  let moved := current.host != worker.host || current.port != worker.port
+  let endpoint : Grpc.Endpoint := ⟨current.host, current.port.toUInt16, 10000⟩
+  let route ← EvaluationAdmission.endpointFor worker.authority endpoint
   let some expected := input.profileBindingFrom origin.binding | return none
   let request : Profiles.Request := ⟨attempt, worker.profile⟩
+  let directStart := fun supplied binding => do
+    unless supplied == request && binding == expected do
+      return .error (.invalidRequest "the shard Start differs from its retained attempt")
+    if moved then observeExisting route.reader attempt origin.binding
+    else route.start request binding operation
+  let calls : ParallelEvaluation.Calls Grpc.Start.Error := ⟨directStart, route.reader, some Grpc.maxPageReports⟩
+  let some pool := pool | return some calls
   let reserved ← pool.producer worker.authority endpoint request expected operation
   let awaitingTerminal ← IO.mkRef false
   return some { calls with
     start := fun supplied binding => do
       unless supplied == request && binding == expected do
         return .error (.invalidRequest "the shard Start differs from its reserved attempt")
-      let result ← reserved.start
+      let result ← if moved then do
+          reserved.checkOpen
+          observeExisting route.reader attempt origin.binding
+        else reserved.start
       if result.isOk then awaitingTerminal.set true
       return result
     reader := ⟨fun requested offset limit => do
-      let result ← calls.reader.readPage requested offset limit
+      let result ← route.reader.readPage requested offset limit
       if let .page page := result then
         if (← awaitingTerminal.get) && page.terminal.isSome && page.attempt == attempt && page.source == origin.binding then
           unless ← reserved.observeTerminal do throw (IO.userError "The original shard terminal marker remains unconfirmed")
@@ -86,7 +102,8 @@ private def manifestFor (run : DurableReceipt) : Except String IetsCoverage.Mani
 
 private def openRun (sqlite database : System.FilePath) (realizations : Materialize.RegistrationRegistry)
     (run : DurableReceipt) (pool : Option EvaluationAdmission.Pool := none)
-    (replayBudget : Option Nat := none) : IO (IetsRun.Service Grpc.Start.Error) := do
+    (replayBudget : Option Nat := none) (live : Option ShardConfig.Plan := none) :
+    IO (IetsRun.Service Grpc.Start.Error) := do
   let some plan := run.binding.producer.shards | throw (IO.userError "run has no retained shard plan")
   let some operation := run.binding.producer.operation
     | throw (IO.userError "run has no retained shard operation identity")
@@ -103,14 +120,14 @@ private def openRun (sqlite database : System.FilePath) (realizations : Material
     geometry
     initialScopes := some (geometry.chunks.map (scope geometry))
     chunkFor := chunkFor geometry
-    connect := connect run plan geometry operation pool
-    select := run.selectedOutputs
+    connect := connect run plan live geometry operation pool
+    select := fun name job => run.selectedOutputs name (job.outputs.map Prod.fst)
     settle := checkSettlement geometry
     complete := manifest.complete
     certify := fun observation => pure (manifest.certify observation)
     failedSelection := fun observation => (manifest.unsatisfied observation).map fun name =>
       s!"Required job {(toJson name).compress} was not satisfied"
-    parallelism := plan.parallelism
+    parallelism := min geometry.count ((live.map (·.parallelism)).getD 1)
     pageReports := 32
     replayReports
     incrementalManifest := if plan.inventoryRowLimit.isNone && replayReports > 0 then some manifest else none
@@ -155,11 +172,12 @@ private def terminalEntry (service : IetsRun.Service Grpc.Start.Error) (assignme
   | _ => throw (IO.userError "the retained shard terminal observation could not be recorded")
 
 /-- Recover registered realizations and then consume the assigned journals.
-The sink observes each receipt as it commits, before the other shards seal. -/
+The sink observes each receipt as it commits. A moved listener must already
+serve the retained attempt before active processing can resume there. -/
 def coordinate (sqlite database : System.FilePath) (realizations : Materialize.RegistrationRegistry)
     (run : DurableReceipt) (pool : Option EvaluationAdmission.Pool) (replayBudget : Option Nat)
-    (onIntent : IntentSink) : IO Unit := do
-  let service ← openRun sqlite database realizations run pool replayBudget
+    (live : Option ShardConfig.Plan) (onIntent : IntentSink) : IO Unit := do
+  let service ← openRun sqlite database realizations run pool replayBudget live
   let emitted ← Std.Mutex.new ({} : Std.HashSet (UInt64 × UInt64))
   let deliver : IntentSink := fun intent key => do
     let previous ← emitted.atomically (modifyGet fun seen => seen.containsThenInsert (key.request, key.generation))

@@ -31,8 +31,7 @@ private structure Sweep where
 
 private def run (sqlite database : System.FilePath) : IO Unit := do
   let registry ← SQLiteJobsetRunRegistry.openRegistry sqlite database
-  let reader : Reader ByteArray ByteArray ByteArray := ⟨fun _ _ _ => pure .unknown⟩
-  let durable ← openDurable #[configured busy, configured waiting] registry reader fun _ =>
+  let durable ← openDurable #[configured busy, configured waiting] registry fun _ =>
     pure { profile := "fixture", journalSource := "retained-source".toUTF8 }
   let pressure ← (List.range 4).mapM fun index => register durable busy s!"pressure-{index}"
   -- Fill the first page without asking for a fifth coordinator slot yet.

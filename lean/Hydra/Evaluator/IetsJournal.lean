@@ -14,10 +14,11 @@ namespace Hydra.Evaluator.IetsJournal
 
 open Lean Journal
 
-/-- A known preparation refusal or an observed evaluator exit. The outcome
+/-- Evidence that the evaluator never started or a record of its exit. The outcome
 supplies no coverage of job names. -/
 public inductive TerminalOutcome where
-  /-- Input preparation ended before attempting to spawn Iets. -/
+  /-- The evaluator never started. Preparation failure and a successful
+  prelaunch request can produce identical diagnostics. -/
   | prelaunchRejected (diagnostic : String)
   | completed
   | commandFailed (exitCode : UInt32) (stderr : String)
@@ -141,13 +142,13 @@ public theorem observeTerminal_process_error (cause : IO.Error) :
     observeTerminal (.error (.processFailed cause)) = none := by
   simp [observeTerminal]
 
-/-- Preparation can stop a launch only before any report has been produced. -/
+/-- An evaluator that never started cannot have produced reports. -/
 public def TerminalOutcome.validReportCount (outcome : TerminalOutcome) (reportCount : Nat) : Bool :=
   match outcome with
   | .prelaunchRejected _ => reportCount == 0
   | _ => true
 
-/-- The zero-report preparation terminal leaves every name unknown under the
+/-- The zero-report prelaunch marker leaves every name unknown under the
 delivery semantics, which require an independent certificate for absence. -/
 public theorem prelaunch_lookup_unknown {Id Key Provenance : Type*}
     (source : Hydra.Evaluation.InputObservation Id Key Provenance) (diagnostic : String) (name : List String) :

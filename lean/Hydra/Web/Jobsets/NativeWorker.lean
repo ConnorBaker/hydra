@@ -1,8 +1,8 @@
 import Hydra.Agent.RecoveryPostgres
 import Hydra.Agent.LaunchScope
-import Hydra.Agent.NativeResult
 import Hydra.Completion.ReservedSQLite
-import Hydra.Controller.WorkerDispatch
+import Hydra.Controller.NativePublication.SQLite
+import Hydra.Controller.WorkerDispatch.Grpc
 import Hydra.Evaluator.Grpc.Endpoint
 import Hydra.Web.Jobsets
 import Hydra.Web.Jobsets.SQLiteMode
@@ -17,6 +17,7 @@ namespace Hydra.Web.Jobsets.NativeWorker
 open Lean Hydra.Completion Hydra.Controller.WorkerDispatch
 open Hydra.Evaluator
 open Hydra.Agent
+open Hydra.Controller
 
 structure Profile where
   key : String
@@ -47,6 +48,7 @@ structure Config where
   movableEndpoint : Option Bool := none
   previousEndpoint : Option Endpoint := none
   dynamicScope : Option DynamicScope := none
+  publication : Option NativePublication.Config := none
   deriving ToJson
 
 instance : FromJson Config where
@@ -59,7 +61,9 @@ instance : FromJson Config where
       profiles := (← (fields.get? "profiles").mapM fromJson?).getD #[]
       movableEndpoint := (← (fields.get? "movableEndpoint").mapM (fromJson? (α := Option Bool))).join
       previousEndpoint := (← (fields.get? "previousEndpoint").mapM (fromJson? (α := Option Endpoint))).join
-      dynamicScope := (← (fields.get? "dynamicScope").mapM (fromJson? (α := Option DynamicScope))).join }
+      dynamicScope := (← (fields.get? "dynamicScope").mapM (fromJson? (α := Option DynamicScope))).join
+      publication := (← (fields.get? "publication").mapM
+        (fromJson? (α := Option NativePublication.Config))).join }
 
 private def Config.orderedProfiles (config : Config) : Array Profile :=
   config.profiles.qsort (fun left right => left.key < right.key)
@@ -86,13 +90,15 @@ def Config.movableBinding (config : Config) (tools : Tools) (pool : String) (slo
   ]).compress.toUTF8
 
 /-- Keep the evidenced SQLite policy fixed for every gateway sharing the registry. -/
-def Config.evidenceBinding (config : Config) (tools : Tools) (pool : String) (slots : UInt64) : ByteArray :=
-  (Json.mkObj [
+def Config.evidenceBinding (config : Config) (tools : Tools) (pool : String) (slots : UInt64)
+    (publication : Option String := none) : ByteArray :=
+  let route := [
     ("version", toJson (3 : Nat)), ("name", toJson config.name),
     ("host", toJson config.host), ("port", toJson config.port), ("scope", toJson config.dynamicScope),
     ("storeDir", toJson tools.storeDir.toString), ("pool", toJson pool),
     ("slots", toJson (toString slots)), ("claimant", toJson (0 : Nat))
-  ]).compress.toUTF8
+  ]
+  (Json.mkObj (route ++ (publication.map fun binding => ("publication", toJson binding)).toList)).compress.toUTF8
 
 private def Endpoint.valid (endpoint : Endpoint) : Bool :=
   (Std.Net.IPv4Addr.ofString endpoint.host).isSome && 0 < endpoint.port && endpoint.port < UInt16.size
@@ -120,6 +126,8 @@ def Config.validate (config : Config) (tools : Tools) : IO Unit := do
         scope.systems.all (fun system => !system.trimAscii.isEmpty) do
       throw (IO.userError "configure a valid dynamicScope key, evaluation store, target store, and supported systems")
     return ()
+  unless config.publication.isNone do
+    throw (IO.userError "native retained publication requires dynamicScope")
   if config.profiles.isEmpty then throw (IO.userError "configure realization worker profiles or dynamicScope")
   if let some previous := config.previousEndpoint then
     unless config.movableEndpoint == some true && previous.valid do
@@ -164,12 +172,17 @@ private def Config.expected (config : Config) (tools : Tools) (job : Iets.Job) (
 
 private abbrev EvidenceStore := ReservedEvidenceStore UInt64 UInt64 String ByteArray
 
+private structure Publication where
+  journal : NativePublication.Journal
+  destination : NativePublication.Destination
+
 structure Pool where
   private mk ::
   private store : Sum ReservedStore EvidenceStore
   private config : Config
   private tools : Tools
   private client : Client
+  private publication : Option Publication
 
 /-- Use a supplied transport to the worker that owns this reservation scope.
 The reservation store and the worker handle each enforce their own guarded
@@ -179,16 +192,13 @@ def openWithClient (store : ReservedStore) (config : Config) (tools : Tools) (cl
   config.validate tools
   if config.dynamicScope.isSome then
     throw (IO.userError "dynamicScope requires the evidenced SQLite realization authority")
-  return ⟨.inl store, config, tools, client⟩
+  return ⟨.inl store, config, tools, client, none⟩
 
 private def clientFor (config : Config) (scope : Option String) : Client :=
   let endpoint : Hydra.Evaluator.Grpc.Endpoint := ⟨config.host, config.port.toUInt16, 5000⟩
-  ⟨fun handle command => do
+  Client.viaGrpc (fun service method payload => do
     let deadline ← endpoint.deadline
-    match ← (Hydra.Agent.Grpc.callVia (endpoint.callBefore deadline) ⟨handle, command⟩
-      (scope.getD "")).toBaseIO with
-    | .error failure => return .error (.transport failure)
-    | .ok reply => return reply⟩
+    endpoint.callBefore deadline service method payload) (scope.getD "")
 
 /-- Connect one status-only reservation authority to the configured native
 worker. The worker and gateway must observe the same pool. Only the worker
@@ -207,8 +217,12 @@ def openSQLite (sqlite database : System.FilePath) (pool : String) (slots : UInt
   if config.dynamicScope.isSome then
     let store ← ReservedSQLite.openEvidenceStore sqlite database pool slots
     discard <| Hydra.Agent.Recovery.openEvidenceSQLite sqlite database
-    let scope ← SQLiteMode.bindEvidencedWorker sqlite database (config.evidenceBinding tools pool slots)
-    return ⟨.inr store, config, tools, clientFor config (some scope)⟩
+    let destination ← config.publication.mapM (NativePublication.openDestination tools.nix tools.nixStore tools.storeDir)
+    let scope ← SQLiteMode.bindEvidencedWorker sqlite database
+      (config.evidenceBinding tools pool slots (destination.map NativePublication.Destination.binding))
+    let publication ← destination.mapM fun receiving => do
+      return (⟨← NativePublication.SQLite.openJournal sqlite database, receiving⟩ : Publication)
+    return ⟨.inr store, config, tools, clientFor config (some scope), publication⟩
   let store ← ReservedSQLite.openStore sqlite database pool slots
   discard <| Hydra.Agent.Recovery.openSQLite sqlite database
   if config.movableEndpoint == some true then
@@ -230,7 +244,7 @@ private def grantCall (expected : LaunchDescriptor.Expected) (key : Key) :
     Except String (Hydra.GrantProposal.Call UInt64 UInt64 String) := do
   return ⟨key, 0, ⟨0, none, ← LaunchDescriptor.encode expected⟩⟩
 
-private def acceptsResult (expected : LaunchDescriptor.Expected) (reported : Hydra.Agent.Grpc.Evidence) : Bool :=
+private def acceptsResult (expected : LaunchDescriptor.Expected) (reported : Hydra.Agent.Control.Evidence) : Bool :=
   reported.derivationPath == expected.derivationPath && reported.outputName == expected.outputName &&
     expected.outputPath.all (· == reported.outputPath)
 
@@ -282,6 +296,11 @@ private def winningGrant (store : ReservedStore UInt64 UInt64 String Decision Re
   let .granted grant ← recover store call | return none
   return if grant.handle.dispatch.assignment = assignment then some grant else none
 
+private def Pool.completed (pool : Pool) (store : EvidenceStore) (key : Key) (job : Iets.Job)
+    (output : String) : IO (Observation × Option NativePublication.Completed) := do
+  let .ok expected := pool.config.expected pool.tools job output | return (← store.readStatus key, none)
+  NativePublication.readCompleted store (← IO.ofExcept (grantCall expected key))
+
 /-- Read historical success from the exact winning grant. The fixed-profile
 mode knows the path before launch. The evidenced mode reads the actual
 selected path committed with the terminal decision. -/
@@ -297,15 +316,29 @@ def Pool.observe (pool : Pool) (key : Key) (job : Iets.Job) (output : String) :
     let some _ ← winningGrant store call assignment | return (status, none)
     return (status, expected.outputPath.map (⟨·, some pool.config.name⟩))
   | .inr store =>
-    let authority ← store.authority key
-    let status := authority.observe
-    let .terminal assignment .succeeded := authority | return (status, none)
-    let .terminal (.succeeded bytes) ← store.read key | return (status, none)
-    let .ok expected := pool.config.expected pool.tools job output | return (status, none)
-    let call ← IO.ofExcept (grantCall expected key)
-    let some grant ← winningGrant store call assignment | return (status, none)
-    let some receipt := NativeResult.read grant.handle bytes | return (status, none)
-    return (status, some ⟨receipt.result.path, some pool.config.name⟩)
+    let (status, result) ← pool.completed store key job output
+    return (status, result.map fun completed => ⟨completed.receipt.result.path, some pool.config.name⟩)
+
+/-- Read a historical worker result and any separately verified publication
+at the configured destination. Current retention failure preserves history. -/
+def Pool.observePublication (pool : Pool) (key : Key) (job : Iets.Job) (output : String) :
+    IO (Observation × Option Realized × Option (Hydra.Jobset.Publication × Option String)) := do
+  let (.inr store, some publication) := (pool.store, pool.publication) | do
+    let (status, result) ← pool.observe key job output
+    return (status, result, none)
+  let (history, completed) ← pool.completed store key job output
+  let .terminal .succeeded := history | return (history, none, none)
+  let result := completed.map fun fact => (⟨fact.receipt.result.path, some pool.config.name⟩ : Realized)
+  let current ← (do
+    let some completed := completed | return none
+    let observed ← NativePublication.observe publication.journal publication.destination completed
+    return observed.bind fun checked => checked.retained.observation.roots[0]?.map (·.path) :
+      IO (Option String)).toBaseIO
+  let (root, message) := match current with
+    | .ok (some path) => (some path, none)
+    | .ok _ => (none, some "Current retention is unconfirmed")
+    | .error _ => (none, some "Current retention verification failed")
+  return (history, result, some (⟨publication.destination.name, root.isSome, message⟩, root))
 
 /-- Advance the exact current held grant and re-read it before proposing a
 worker result. A committed successor or terminal decision permits seeking
@@ -329,12 +362,13 @@ private def advanceWith (pool : Pool) (store : ReservedStore UInt64 UInt64 Strin
   if ← currentGrant store grant then
     let observed ← pool.client.advance grant fun evidence =>
       if acceptsResult expected evidence then currentGrant store grant else pure false
-    if let .error (.command .bind (.status status)) := observed then
+    let rejection := match observed with
+      | .error (.command .bind .launchRejected) => some "The native worker rejected the exact launch descriptor"
+      | .error (.command .bind .scopeRejected) => some "The native worker rejected the reservation scope or claimant"
+      | _ => none
+    if let some message := rejection then
       if ← currentGrant store grant then
-        if status.code == .notFound then
-          throw (IO.userError "The native worker rejected the exact launch descriptor")
-        if status.code == .failedPrecondition then
-          throw (IO.userError "The native worker rejected the reservation scope or claimant")
+        throw (IO.userError message)
   let assignment := grant.handle.dispatch.assignment
   let authority ← store.authority key
   unless permitsRetirement assignment authority do return false
@@ -350,6 +384,13 @@ private def advanceWith (pool : Pool) (store : ReservedStore UInt64 UInt64 Strin
 def Pool.advance (pool : Pool) (key : Key) (job : Iets.Job) (output : String) : IO Bool :=
   match pool.store with
   | .inl store => advanceWith pool store key job output
-  | .inr store => advanceWith pool store key job output
+  | .inr store => do
+    let result ← advanceWith pool store key job output
+    let some publication := pool.publication | return result
+    let (history, completed) ← pool.completed store key job output
+    let .terminal .succeeded := history | return result
+    let some completed := completed | throw (IO.userError "The exact historical worker result is unconfirmed")
+    unless ← NativePublication.publish publication.journal publication.destination completed do return false
+    return result
 
 end Hydra.Web.Jobsets.NativeWorker

@@ -63,10 +63,74 @@ private def materialize (raw : String) : IO (ReportMaterialization.State String 
     | throw (IO.userError "the attributed positive observation did not materialize")
   return progress.state
 
+private structure CliFixture where
+  executable : String
+  nix : String
+  nixStore : String
+  sqlite : String
+  database : System.FilePath
+  primary : Endpoint
+
+private def CliFixture.send (cli : CliFixture) (args : Array String) (input : String) :
+    IO IO.Process.Output :=
+  IO.Process.output { cmd := cli.executable, args } (some input)
+
+private def CliFixture.schedule (cli : CliFixture) (report id : String) : IO String := do
+  let report ← IO.ofExcept (Lean.Json.parse report)
+  let request := Lean.Json.mkObj [
+    ("source", Lean.Json.mkObj [("id", .str id), ("effectiveInputs", .str input.effectiveInputs),
+      ("provenance", .str input.provenance)]),
+    ("selection", Lean.Json.mkObj [("name", Lean.toJson name), ("output", .str "out")]),
+    ("reports", .arr #[report])]
+  let scheduled ← cli.send #["schedule"] request.compress
+  require (scheduled.exitCode == 0) scheduled.stdout
+  return scheduled.stdout
+
+private def CliFixture.record (cli : CliFixture) (scheduled key origin : String) :
+    IO IO.Process.Output :=
+  cli.send #["agent", "record-origin", cli.nix, cli.nixStore, origin, "/nix/store",
+    cli.sqlite, cli.database.toString, key] scheduled
+
+private def CliFixture.realize (cli : CliFixture) (scheduled key : String) (worker : Endpoint)
+    (replicas : Array String) : IO IO.Process.Output :=
+  cli.send (#["agent", "from-replicas", cli.nix, cli.nixStore, worker.client.store, "/nix/store",
+    cli.sqlite, cli.database.toString, key, cli.primary.client.store] ++ replicas) scheduled
+
+private def CliFixture.snapshot (cli : CliFixture) : IO String :=
+  checked cli.sqlite #["-batch", "-bail", "-init", "/dev/null", "--", cli.database.toString,
+    "SELECT hex(attribution), hex(selection), hex(metadata) FROM hydra_derivation_origin_witnesses;"]
+
+private def checkCliRecovery (cli : CliFixture) (scheduled changed snapshot : String)
+    (worker damaged replica : Endpoint) (drv output : String) : IO Unit := do
+  let choices := #[damaged.client.store, replica.client.store]
+  require ((← cli.realize scheduled "missing" worker choices).exitCode == 1)
+    "a replica supplied a derivation without a protected origin witness"
+  require ((← cli.realize changed "job" worker choices).exitCode == 1)
+    "a different input attribution reused the original derivation witness"
+  require ((← cli.record scheduled "replacement" replica.client.store).exitCode == 2)
+    "recording reassigned the registry to a replica after the primary disappeared"
+  require ((← cli.record scheduled "missing" cli.primary.client.store).exitCode == 2)
+    "recording supplied missing evidence after the primary disappeared"
+  require ((← cli.record scheduled "job" cli.primary.client.store).exitCode == 0)
+    "an exact recording replay required the unavailable primary"
+  require ((← cli.realize scheduled "job" worker #[damaged.client.store]).exitCode == 1 &&
+    !(← valid worker drv) && (← cli.snapshot) == snapshot)
+    "a failed lookup or corrupt source changed the witness or the worker store"
+  let realized ← cli.realize scheduled "job" worker choices
+  require (realized.exitCode == 0 && (← valid worker output) && (← cli.snapshot) == snapshot)
+    realized.stdout
+  let response ← IO.ofExcept (Lean.Json.parse realized.stdout)
+  let work ← IO.ofExcept (response.getObjVal? "work")
+  let actual ← IO.ofExcept (work.getObjVal? "realization")
+  let outputs ← IO.ofExcept (actual.getObjVal? "outputs")
+  require ((actual.getObjValAs? String "drvPath").toOption == some drv &&
+    (outputs.getObjValAs? String "out").toOption == some output)
+    "the restarted agent changed the selected derivation or output"
+
 def main (args : List String) : IO Unit := do
-  let [nix, nixStore, system, builder, chmod, key, root] := args
-    | throw (IO.userError "expected NIX NIX-STORE SYSTEM BUILDER CHMOD SIGNING-KEY DIRECTORY")
-  let nix := System.FilePath.mk nix
+  let [nixArg, nixStore, system, builder, chmod, key, root, hydraRun, sqlite] := args
+    | throw (IO.userError "expected NIX NIX-STORE SYSTEM BUILDER CHMOD SIGNING-KEY DIRECTORY HYDRA-RUN SQLITE")
+  let nix := System.FilePath.mk nixArg
   let root := System.FilePath.mk root
   let configured := endpoint nixStore root
   let primary := configured "primary"
@@ -74,7 +138,10 @@ def main (args : List String) : IO Unit := do
   let replica := configured "replica"
   let dirtyWorker := configured "dirty-worker"
   let worker := configured "worker"
+  let cliWorker := configured "cli-worker"
+  let cli : CliFixture := ⟨hydraRun, nixArg, nixStore, sqlite, root / "witness.sqlite3", primary⟩
   let transcript := root / "attributed-report.json"
+  let admission := root / "admission.json"
   IO.FS.writeFile transcript (← namedJob nix primary system builder)
   let state ← materialize (← IO.FS.readFile transcript)
   let some citation := PositiveDiscovery.check state attempt binding 0 name
@@ -87,11 +154,17 @@ def main (args : List String) : IO Unit := do
     "--key-file", key, "--", drv]
   let ⟨selected, _⟩ ← citation.queryDerivation nix primary.client storeDir "out"
   let witness ← DerivationReplica.observe nix primary selected
-  let some (dependency, _) := witness.observation.table.toList.find? (·.1.endsWith "-hydra-replica-input")
+  let scheduled ← cli.schedule (← IO.FS.readFile transcript) "accepted-invocation"
+  IO.FS.writeFile admission scheduled
+  let recorded ← cli.record scheduled "job" primary.client.store
+  require (recorded.exitCode == 0) recorded.stdout
+  let before ← cli.snapshot
+  require (!before.isEmpty) "record-origin did not retain the admitted closure"
+  let some (dependency, _) := witness.table.toList.find? (·.1.endsWith "-hydra-replica-input")
     | throw (IO.userError "expected the transferred payload in the verified origin closure")
   let some dependencyBase := (System.FilePath.mk dependency).fileName
     | throw (IO.userError "expected a dependency basename")
-  require (witness.observation.table.size == 3) "expected a derivation plus two prerequisites"
+  require (witness.table.size == 3) "expected a derivation plus two prerequisites"
   require (!(← valid primary outputPath)) "the origin fixture already realized the output"
 
   for replica in #[damaged, replica, dirtyWorker] do
@@ -101,8 +174,10 @@ def main (args : List String) : IO Unit := do
   let damagedMetadata ← checked nix #["--store", damaged.client.store, "path-info", "--recursive",
     "--json", "--json-format", "2", "--", drv]
   let damagedTable ← IO.ofExcept ((PublicationEvidence.readMetadata storeDir damagedMetadata).mapError IO.userError)
-  require (PublicationEvidence.sameMetadata witness.observation.table damagedTable)
+  require (PublicationEvidence.sameMetadata witness.table damagedTable)
     "the corruption ablation must preserve the same root and registration metadata"
+  require ((← cli.realize scheduled "job" cliWorker #[damaged.client.store]).exitCode == 1 &&
+    !(← valid cliWorker drv)) "a healthy primary bypassed the explicitly approved candidate list"
 
   IO.FS.rename (root / "primary") (root / "lost-primary")
   IO.FS.writeFile (root / "primary") "primary unavailable"
@@ -113,6 +188,8 @@ def main (args : List String) : IO Unit := do
     | throw (IO.userError "the origin outage erased the retained attribution")
   require (recoveredCitation.line == citation.line && decide (recoveredCitation.job = citation.job))
     "recovering the report changed its derivation or attributed bytes"
+  let changed ← cli.schedule (← IO.FS.readFile transcript) "different-invocation"
+  checkCliRecovery cli (← IO.FS.readFile admission) changed before cliWorker damaged replica drv outputPath
 
   let .error badSources ← DerivationReplica.stage witness nix #[primary, damaged] worker
     | throw (IO.userError "unavailable and corrupt sources produced a staging receipt")
@@ -132,7 +209,7 @@ def main (args : List String) : IO Unit := do
   require (failures.map (·.source) == #["primary", "damaged"] &&
     transfer.source.selector == replica.client.store && transfer.destination.selector == worker.client.store)
     "the transfer did not use the independently provisioned healthy replica"
-  require (PublicationEvidence.sameMetadata witness.observation.table transfer.destination.table &&
+  require (PublicationEvidence.sameMetadata witness.table transfer.destination.table &&
     bundle.client.store == worker.client.store && bundle.derivationPath == drv &&
     bundle.outputs == #[("out", outputPath)])
     "the realization changed the reported derivation, selected output or verified destination closure"

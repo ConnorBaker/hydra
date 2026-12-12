@@ -2,6 +2,7 @@ package Hydra::Plugin::InfluxDBNotification;
 
 use strict;
 use warnings;
+use feature 'state';
 use parent 'Hydra::Plugin';
 use HTTP::Request;
 use LWP::UserAgent;
@@ -67,11 +68,6 @@ sub toBuildStatusClass {
     }
 }
 
-# Get the hostname. If we can't, we swallow the exception from hostname.
-my $hostname = eval {
-    hostname_long;
-};
-
 # Syntax
 # build_status,job=my-job status=failed,result=dependency-failed duration=123i
 #   |    -------------------- --------------  |
@@ -86,7 +82,8 @@ sub createLine {
     foreach my $tag (sort keys %$tagSet) {
         push @tags, "$tag=$tagSet->{$tag}";
     }
-    # we add host tag to all outputs
+    # Resolve only for the first measurement. Cache failures too.
+    state $hostname = eval { hostname_long };
     push @tags, "host=$hostname" if defined $hostname;
     my @fields = ();
     foreach my $field (sort keys %$fieldSet) {

@@ -1,0 +1,120 @@
+{
+  pkgs,
+  system,
+  name,
+  state,
+  port,
+  workerBin,
+  nix,
+  sqlite,
+  systemdRun,
+  scopedNix,
+  job,
+  locateBuilder,
+  gatedInventorySqlite,
+  leanLibrary,
+}:
+
+''
+  import json
+  import shlex
+  from datetime import timedelta
+  from pathlib import PurePosixPath
+
+  machine.start()
+  timeout = timedelta(seconds=70)
+  name = "${name}"
+  state = "${state}"
+  port = ${toString port}
+  database = f"{state}/pool.sqlite"
+  boundary = f"{state}/boundary"
+  receipt_path = f"{state}/native-receipt.json"
+  machine.succeed(f"install -d -m 0700 {state}")
+  machine.succeed(f"${workerBin} --init-managed-nix {boundary}")
+  machine.succeed(f"mkfifo -m 0600 {state}/descendant-release")
+
+  drv = machine.succeed("${pkgs.nix}/bin/nix-instantiate --store local ${job}").strip()
+  graph = json.loads(machine.succeed(shlex.join([
+      "${nix}", "--store", "local", "derivation", "show", "--", drv,
+  ])))
+  declaration = graph["derivations"][PurePosixPath(drv).name]["outputs"]["out"]
+  assert declaration.get("path") is None, declaration
+
+  config = {
+      "nix": "${scopedNix}", "nixStore": "${pkgs.nix}/bin/nix-store",
+      "ledger": {"executable": "${gatedInventorySqlite}", "database": database,
+                 "pool": name, "slots": 1, "durableLaunches": True, "evidencedResults": True},
+      "managedNix": {"directory": boundary, "systemdRun": "${systemdRun}"},
+      "launchScopes": [{"key": "dynamic-managed", "originStore": "local",
+                        "targetStore": "local", "systems": ["${system}"]}],
+  }
+  machine.succeed(f"printf '%s\n' {shlex.quote(json.dumps(config))} > {state}/worker.json")
+  scope = "-".join(str(byte) for byte in json.loads(machine.succeed(f"cat {boundary}/boundary.json")))
+  build_unit = f"hydra-build-{scope}-11-0-0.service"
+  executor_unit = f"hydra-executor-{scope}-11-0-0.service"
+
+  def control(mode, output=""):
+      machine.succeed(shlex.join([
+          "${leanLibrary}/bin/hydra-check-managed-nix-evidence", mode, str(port),
+          "${sqlite}", database, name, drv, output, receipt_path, "${system}",
+          "${nix}", "${pkgs.nix}/bin/nix-store",
+      ]), timeout=timeout)
+
+  def start_worker():
+      machine.succeed(f"systemctl start {name}.service", timeout=timeout)
+      machine.wait_for_open_port(port, addr="127.0.0.1", timeout=timeout)
+      return machine.succeed(f"systemctl show --property=MainPID --value {name}.service").strip()
+
+  def replace_worker(previous):
+      machine.succeed(f"systemctl kill --kill-whom=main --signal=SIGKILL {name}.service", timeout=timeout)
+      machine.wait_until_succeeds(f"systemctl is-failed --quiet {name}.service", timeout=timeout)
+      fresh = start_worker()
+      assert fresh != previous and fresh != "0", fresh
+      return fresh
+
+  control("seed")
+  original = start_worker()
+  control("start")
+  machine.wait_until_succeeds(f"${locateBuilder} {build_unit}", timeout=timeout)
+  builder = machine.succeed(f"${locateBuilder} {build_unit}").strip()
+  machine.succeed(f"printf 'release\n' > /proc/{builder}/root/build/release", timeout=timeout)
+  machine.wait_until_succeeds(
+      f'test "$(systemctl show --property=MainPID --value {build_unit})" = 0 && '
+      f'test -s {state}/descendant-started && test -s {state}/nix-report.json', timeout=timeout,
+  )
+  report, = json.loads(machine.succeed(f"cat {state}/nix-report.json"))
+  assert report["drvPath"] == drv, report
+  output = report["outputs"]["out"]
+  quoted = shlex.quote(output)
+  assert machine.succeed(f"cat {quoted}") == "completed by the original managed Nix executor\n"
+
+  with subtest("A learned output is visible but cannot complete while the build cgroup is live"):
+      machine.succeed(f"systemctl is-active --quiet {executor_unit} && systemctl is-active --quiet {build_unit}")
+      machine.fail(f"test -e {boundary}/11-0-0.quiescence")
+      replacement = replace_worker(original)
+      machine.succeed(f"systemctl is-active --quiet {executor_unit} && systemctl is-active --quiet {build_unit}")
+      control("active", output)
+
+  with subtest("The exact evidenced decision survives losing the committing supervisor"):
+      # Keep capacity release independent of the committing process. Explicit
+      # settlement will recover the whole-attempt evidence after restart.
+      machine.succeed(f"touch {state}/inventory-unavailable")
+      machine.wait_until_succeeds(f"test -s {state}/inventory-attempts", timeout=timeout)
+      machine.succeed(f"printf 'release\n' > {state}/descendant-release", timeout=timeout)
+      machine.wait_until_succeeds(f"test -e {boundary}/11-0-0.quiescence", timeout=timeout)
+      machine.succeed(f"test -s {state}/descendant-joined")
+      machine.fail(f"systemctl is-active --quiet {build_unit}")
+      control("complete", output)
+      historical = json.loads(machine.succeed(f"cat {receipt_path}"))
+      current = json.loads(machine.succeed(shlex.join([
+          "${nix}", "--store", "local", "path-info", "--json", "--", output,
+      ])))[output]
+      assert historical["result"]["path"] == output, historical
+      assert historical["result"]["narHash"] == current["narHash"], historical
+      assert historical["result"]["narSize"] == current["narSize"], historical
+      machine.succeed(shlex.join(["${nix}", "--store", "local", "store", "delete", "--", output]))
+      machine.fail(f"test -e {quoted}")
+      replace_worker(replacement)
+      control("replay", output)
+      assert len(machine.succeed(f"cat {state}/build-invocations").splitlines()) == 1
+''

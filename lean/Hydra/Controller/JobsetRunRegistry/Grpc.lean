@@ -19,11 +19,7 @@ private def maxReplyBytes := 17 * 1024 * 1024
 private def maxReceivedWireBytes := 20 * 1024 * 1024
 
 /-- One physical listener for the configured registry authority. -/
-structure Endpoint where
-  host : String
-  port : UInt16
-  timeoutMs : Nat := 10000
-  deriving Inhabited
+abbrev Endpoint := Hydra.Transport.Grpc.Endpoint
 
 private inductive Method
   | register | lookup | latest | page | inventory
@@ -191,7 +187,7 @@ def register (server : _root_.Grpc.Server) (authority : ByteArray) (registry : B
 complete gRPC frame before handing the request to a unary operation. -/
 def serveH2c (server : _root_.Grpc.Server) (config : H2.ServerConfig) : IO Unit :=
   let handler : H2.StreamHandler := server.handlerFor
-  H2.Server.listen config <| Hydra.Transport.Grpc.limitUnaryRequest maxRequestBytes fun stream headers data ended sent => do
+  Hydra.Transport.Grpc.listenH2c config <| Hydra.Transport.Grpc.limitUnaryRequest maxRequestBytes fun stream headers data ended sent => do
     if ended then
       let frame := Bytes.Slice.ofByteArray data
       unless (Bytes.BE.readU32 frame 1).any (fun size => size.toNat + 5 == data.size) && frame.get! 0 ≤ 1 do
@@ -199,55 +195,18 @@ def serveH2c (server : _root_.Grpc.Server) (config : H2.ServerConfig) : IO Unit 
         return { headers := _root_.Grpc.Metadata.trailersOnly status }
     handler stream headers data ended sent
 
-private def headerValues (headers : Array Hpack.HeaderField) (name : String) : Array ByteArray :=
-  let name := _root_.Grpc.Metadata.ascii name
-  headers.filterMap fun field => if field.name == name then some field.value else none
-
-private def unaryBody (response : H2.Response) : IO ByteArray := do
-  let status := _root_.Grpc.Client.statusFromHeaders response.headers response.trailers
-  unless status.code == .ok do
-    throw (IO.userError s!"trigger registry observation unconfirmed: {status.code.toUInt32} {status.message}")
-  let envelope : Except String _root_.Grpc.Compression.Algorithm := do
-    unless headerValues response.headers ":status" == #[_root_.Grpc.Metadata.ascii "200"] &&
-      (headerValues response.trailers ":status").isEmpty &&
-      (headerValues response.headers "grpc-status").isEmpty &&
-      headerValues response.trailers "grpc-status" == #[_root_.Grpc.Metadata.ascii "0"] do
-      throw "trigger registry reply requires HTTP 200 and a successful grpc-status trailer"
-    let #[content] := headerValues response.headers "content-type"
-      | throw "trigger registry reply requires one gRPC protobuf content type"
-    let some content := String.fromUTF8? content | throw "trigger registry content type is not UTF-8"
-    let media := (content.takeWhile (· != ';')).trimAscii.toString.toLower
-    unless media == "application/grpc" || media == "application/grpc+proto" do
-      throw "trigger registry reply requires a gRPC protobuf content type"
-    match headerValues response.headers "grpc-encoding" with
-    | #[] => return _root_.Grpc.Compression.Algorithm.identity
-    | #[value] =>
-      let some encoding := String.fromUTF8? value >>= _root_.Grpc.Compression.Algorithm.parse?
-        | throw "unsupported trigger registry response encoding"
-      return encoding
-    | _ => throw "multiple trigger registry response encodings"
-  let encoding ← IO.ofExcept envelope
-  let frame := Bytes.Slice.ofByteArray response.data
-  unless !frame.isEmpty && frame.get! 0 ≤ 1 && (frame.get! 0 == 0 || encoding != .identity) do
-    throw (IO.userError "invalid trigger registry response compression flag")
-  let (payload, trailing) ← IO.ofExcept (← _root_.Grpc.Message.decodeOneIO frame true encoding maxReplyBytes)
-  unless trailing.isEmpty do throw (IO.userError "trigger registry requires one unary reply")
-  return payload
-
-private def call (authority : ByteArray) (endpoint : IO Endpoint) (scope : ByteArray) (command : Command) :
+private def call (authority : ByteArray) (endpoint : IO Endpoint) (resolve : Hydra.Transport.Grpc.AddressResolver)
+    (scope : ByteArray) (command : Command) :
     IO (Result × Array Entry) := do
   let request := encodeCommand authority scope command
   unless !authority.isEmpty && request.size ≤ maxRequestBytes do
     throw (IO.userError "empty trigger registry authority or oversized request")
   let ep ← endpoint
-  let some address := Hydra.Transport.Grpc.ipv4Address? ep.host
-    | throw (IO.userError "expected an IPv4 trigger registry address")
-  let deadline := (← IO.monoMsNow) + ep.timeoutMs
-  let response ← Hydra.Transport.Grpc.withConnectionBefore ⟨address, ep.port⟩ deadline
-    (maxReceivedWireBytes := some maxReceivedWireBytes) fun connection => do
-      let (stream, timeout) ← _root_.Grpc.Client.startUnaryAsync connection service command.method.name ep.host request
+  let response ← ep.withConnectionBefore (← ep.deadline)
+    (maxReceivedWireBytes := some maxReceivedWireBytes) (resolve := resolve) fun connection => do
+      let (stream, timeout) ← _root_.Grpc.Client.startUnaryAsync connection service command.method.name ep.authority request
       let response ← H2.Client.awaitUnaryAsync connection stream timeout
-      unaryBody response
+      Hydra.Transport.Grpc.unaryBody "trigger registry" maxReplyBytes response
   IO.ofExcept (decodeReply authority scope response)
 
 private def validRegistration (trigger submission : ByteArray) (entry : Entry) : IO Unit := do
@@ -268,8 +227,9 @@ private def single (call : IO (Result × Array Entry)) : IO (Option Entry) := do
 resolver chooses a physical listener of one trusted logical authority for
 each call. Preserve that history across endpoint changes. An exception
 supplies no registration result. Repeat the exact trigger to recover it. -/
-def client (authority : ByteArray) (endpoint : IO Endpoint) : ByteRegistry :=
-  let request := call authority endpoint
+def client (authority : ByteArray) (endpoint : IO Endpoint)
+    (resolve : Hydra.Transport.Grpc.AddressResolver := Hydra.Transport.Grpc.systemResolve) : ByteRegistry :=
+  let request := call authority endpoint resolve
   {
     ensure := fun scope trigger submission candidate => do
       match ← request scope (.register trigger submission candidate) with

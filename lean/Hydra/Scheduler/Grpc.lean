@@ -210,14 +210,15 @@ Report requests that cannot fit individually and preserve the parent's order
 among the requests sent in this window. The current resource vector is shared
 with the parent snapshot. -/
 def selectWindow (snapshot : Snapshot) (windowId : String) (after : Option String)
-    (windowBytes : Nat := maxRequestBytes) :
+    (windowBytes : Nat := maxRequestBytes) (orderedPage : Bool := false) :
     Except String Window := do
   let empty := { snapshot with id := windowId, requests := #[] }
   let envelope := (encodeRequest empty).size
   if envelope > windowBytes then throw "scheduler snapshot metadata is too large"
   let fits (packed : Nat) := envelope + fieldBytes 4 packed ≤ windowBytes
-  let ordered := snapshot.requests.qsort fun left right => decide (left.id < right.id)
-  let split := match after with
+  let ordered := if orderedPage then snapshot.requests else
+    snapshot.requests.qsort fun left right => decide (left.id < right.id)
+  let split := match if orderedPage then none else after with
     | none => 0
     | some cursor => (ordered.findIdx? fun request => decide (cursor < request.id)).getD ordered.size
   let names := snapshot.resources.map (·.name)

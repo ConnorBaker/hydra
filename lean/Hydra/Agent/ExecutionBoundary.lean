@@ -63,6 +63,7 @@ public structure Boundary where
   private directory : System.FilePath
   /-- A retained token distinguishing this authority from another directory. -/
   name : String
+  private pinned : IO.Ref (Option (Option (String × String)))
 
 private def readIfPresent (file : System.FilePath) : IO (Option ByteArray) := do
   try
@@ -93,7 +94,7 @@ public def Boundary.reopen (directory : System.FilePath) : IO Boundary := do
   unless parsed.toOption.any (fun nonce =>
       nonce.size == 16 && nonce.all (· < 256) && (toJson nonce).compress == name) do
     throw (IO.userError "invalid execution boundary scope record")
-  return ⟨directory, name⟩
+  return ⟨directory, name, ← IO.mkRef none⟩
 
 /-- Provision a new authority inside an existing protected parent. Operators
 reopen this same directory when a controller or executor is replaced. -/
@@ -104,12 +105,6 @@ public def Boundary.openNew (directory : System.FilePath) : IO Boundary := do
   IO.FS.createDir directory
   writeRecord (directory / "boundary.json") name
   Boundary.reopen directory
-
-private def Boundary.decisionFile (boundary : Boundary) (binding : Binding) :
-    IO System.FilePath := do
-  unless (← IO.FS.readBinFile (boundary.directory / "boundary.json")) == boundary.name.toUTF8 do
-    throw (IO.userError "execution boundary scope identity changed")
-  return boundary.directory / s!"{binding.occurrence}.decision"
 
 private def linkIfAbsent (staging file : System.FilePath) : IO Bool := do
   try
@@ -130,6 +125,50 @@ private def Boundary.decide (boundary : Boundary) (file : System.FilePath)
     linkIfAbsent staging file
   finally
     IO.FS.removeFile staging
+
+private def Boundary.checkScope (boundary : Boundary) : IO Unit := do
+  unless (← IO.FS.readBinFile (boundary.directory / "boundary.json")) == boundary.name.toUTF8 do
+    throw (IO.userError "execution boundary scope identity changed")
+
+-- Recording even the absence of lineage prevents crossing between a
+-- lineage-aware ledger and an adapter with external fencing.
+private def Boundary.record (boundary : Boundary) (origin : Option (String × String)) : ByteArray :=
+  (toJson (boundary.name, origin)).compress.toUTF8
+
+/-- Reopen the existing reservation binding. A detached executor cannot
+provision it from a delayed handoff. -/
+public def Boundary.requireLedger (boundary : Boundary) (origin : Option (String × String)) : IO Unit := do
+  boundary.checkScope
+  unless (← IO.FS.readBinFile (boundary.directory / "ledger.json")) == boundary.record origin do
+    throw (IO.userError "execution boundary belongs to another ledger")
+  if let some prior ← boundary.pinned.get then
+    unless prior == origin do throw (IO.userError "execution boundary ledger changed")
+  else boundary.pinned.set (some origin)
+
+/-- Publish the ledger identity once by hard link before a worker can use
+the directory. Never adopt earlier decisions with no recorded owner. -/
+public def Boundary.pinLedger (boundary : Boundary) (ledger : Option LedgerLineage) : IO Unit := do
+  let origin := ledger.map fun l => (l.domain, l.identity)
+  boundary.checkScope
+  let file := boundary.directory / "ledger.json"
+  if (← readIfPresent file).isNone then
+    if (← boundary.pinned.get).isSome || (← boundary.directory.readDir).any (fun entry =>
+        entry.fileName.endsWith ".decision" || entry.fileName.endsWith ".quiescence") then
+      throw (IO.userError "execution boundary missing ledger binding")
+    discard <| boundary.decide file (boundary.record origin)
+  boundary.requireLedger origin
+
+/-- Supply the worker's immutable binding for a detached handoff. -/
+public def Boundary.ledger (boundary : Boundary) : IO (Option (String × String)) := do
+  let some origin ← boundary.pinned.get | throw (IO.userError "execution boundary not pinned")
+  boundary.requireLedger origin
+  return origin
+
+private def Boundary.decisionFile (boundary : Boundary) (binding : Binding) :
+    IO System.FilePath := do
+  if let some origin ← boundary.pinned.get then boundary.requireLedger origin
+  else boundary.checkScope
+  return boundary.directory / s!"{binding.occurrence}.decision"
 
 /-- The stable identity that the worker binds in its durable launch claim. -/
 public def Boundary.identity (boundary : Boundary) (binding : Binding) :
@@ -152,6 +191,7 @@ public def Boundary.runRetaining (boundary : Boundary) (binding : Binding)
   let admission := binding.admission
   unless ← boundary.decide decision admission.toUTF8 do return none
   let (output, retained) ← joinWholeAction
+  discard <| boundary.decisionFile binding
   let record : JoinedRecord := ⟨2, boundary.name, admission, retained⟩
   writeRecord (decision.withExtension "quiescence") (toJson record).compress
   return some output
@@ -213,8 +253,10 @@ public def Boundary.managed (boundary : Boundary)
     (joinWholeAction : Handle UInt64 UInt64 String → IO Output) :
     ManagedExecution UInt64 UInt64 String Output where
   scope := boundary.name
+  pinLedger := boundary.pinLedger
   occurrence handle := (bindingOf handle).occurrence
   execute expected handle := do
+    discard boundary.ledger
     let binding := bindingOf handle
     unless expected = boundary.identity binding do
       throw (IO.userError "managed launch identity does not match the execution boundary")
@@ -222,6 +264,7 @@ public def Boundary.managed (boundary : Boundary)
       | throw (IO.userError "the execution handoff was already reserved or retired")
     return output
   quiesce expected handle := do
+    discard boundary.ledger
     let binding := bindingOf handle
     if expected = boundary.identity binding then boundary.retire binding else pure none
 

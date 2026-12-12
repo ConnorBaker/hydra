@@ -1,6 +1,8 @@
 module
 
 public import Hydra.Evaluator.Profiles
+public import Hydra.Evaluator.JournalAuthority
+public import Hydra.Evaluator.DerivationPublication
 import Hydra.Evaluator.SQLiteJournal
 
 /-! The transient capture service owns both the journal begin and the report
@@ -32,6 +34,8 @@ private structure Handoff where
   executable : String
   operation : Array Nat
   nonce : String
+  publication : Option DerivationPublication.Config := none
+  journalAuthority : Option String := none
   deriving FromJson, ToJson
 
 private def Handoff.attempt (request : Handoff) : Attempt :=
@@ -107,7 +111,13 @@ public def execute (file : String) : IO (Attempt × Profiles.CaptureResult) := d
   unless request.file == file do throw (IO.userError "managed capture handoff path mismatch")
   IO.FS.removeFile file
   let authority := request.authority
-  let journal ← SQLiteJournal.openJournal authority.sqlite authority.database
+  let journal ← match request.journalAuthority with
+    | none => SQLiteJournal.openJournal authority.sqlite authority.database
+    | some raw => do
+      let id ← IO.ofExcept (JournalAuthority.parse raw)
+      pure (← SQLiteJournal.openProtected authority.sqlite authority.database id).store
+  let journal := request.publication.elim journal fun publication =>
+    DerivationPublication.onAppend publication request.profile.key journal
   let acknowledging := { journal with begin := fun attempt source => do
     let result ← journal.begin attempt source
     try request.acknowledge wire result catch error =>
@@ -121,10 +131,12 @@ public def execute (file : String) : IO (Attempt × Profiles.CaptureResult) := d
 wait for its authoritative begin reply. No journal mutation precedes the
 handoff. A wait failure leaves that service and its possible effect intact. -/
 public def Authority.start (authority : Authority)
-    (reader : Reader ByteArray ByteArray ByteArray) : Profiles.ManagedStart :=
+    (reader : Reader ByteArray ByteArray ByteArray)
+    (publication : Option DerivationPublication.Config := none)
+    (journalAuthority : Option JournalAuthority.Id := none) : Profiles.ManagedStart :=
   fun attempt profile executable operation => do
     let request : Handoff := ⟨authority, attempt.invocation, attempt.number, profile,
-      executable, operation.data.map UInt8.toNat, ← freshNonce⟩
+      executable, operation.data.map UInt8.toNat, ← freshNonce, publication, journalAuthority.map Subtype.val⟩
     match ← reader.readPage attempt 0 1 with
     | .page page =>
       unless page.attempt == attempt do throw (IO.userError "managed capture journal returned another attempt")

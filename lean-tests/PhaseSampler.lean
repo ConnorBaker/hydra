@@ -40,15 +40,47 @@ def main (args : List String) : IO Unit := do
     second.cpuUsec.isNone && second.memoryBytes == some 0 && second.runnableMilli.isNone)
     "portable observations must retain zero, unknown and sampled readings distinctly"
   IO.FS.writeFile path (toJson #[profile]).compress
-  let offer : Offer := ⟨"9/0", "worker-a", false, profile.citation⟩
-  let grid : Grid := ⟨profile.citation.recordedAtMs, 10, 1, #[⟨"worker-a", .cpuMilli, 1000, #[some 0]⟩]⟩
+  let offer : Offer := ⟨"9/0", "worker-a", false, profile.citation, none⟩
+  let grid : Grid := ⟨profile.citation.recordedAtMs, 10, 1,
+    #[⟨"worker-a", .cpuMilli, 1000, #[some 0], some ⟨.ownedProcesses, none⟩⟩], some .running⟩
   let config : Config := ⟨none, none, some path, "fixture", grid, #[offer]⟩
   let accepted ← generate none config
   expect ((accepted.offers[0]?.map (·.charges)) == some #[0] &&
     (accepted.observed[0]?.bind (·.scope)) == some scope)
     "portable CPU telemetry should be projected with its attributed scope"
-  let memory ← generate none { config with grid :=
-    { grid with series := #[⟨"worker-a", .memoryBytes, 1000, #[some 0]⟩] } }
-  expect (memory.offers.isEmpty &&
-    (memory.issues[0]?.map (·.reason)) == some "profile supplies no charged memory measurement")
-    "sampled footprint bytes must not stand in for a charged-memory dimension"
+  let footprint := { grid with series :=
+    #[⟨"worker-a", .memoryBytes, 1000, #[some 0], some ⟨.ownedProcesses, some .physicalFootprint⟩⟩] }
+  let forecast ← generate none { config with grid := footprint }
+  expect (forecast.issues.isEmpty && (forecast.offers[0]?.map (·.charges)) == some #[17])
+    "a declared footprint grid should accept footprint readings"
+  let differentMemory := { grid with series :=
+    #[⟨"worker-a", .memoryBytes, 1000, #[some 0], some ⟨.ownedProcesses, some .charged⟩⟩] }
+  let rejected ← generate none { config with grid := differentMemory }
+  expect (rejected.offers.isEmpty &&
+    (rejected.issues[0]?.map (·.reason)) == some "profile memory basis is incompatible with the grid")
+    "equal byte units do not make footprint bytes compatible with charged memory"
+  let differentDomain := { grid with series :=
+    #[⟨"worker-a", .cpuMilli, 1000, #[some 0], some ⟨.process, none⟩⟩] }
+  let rejected ← generate none { config with grid := differentDomain }
+  expect (rejected.offers.isEmpty &&
+    (rejected.issues[0]?.map (·.reason)) == some "profile measurement domain is incompatible with the grid")
+    "whole owned-process measurements must not supply an individual-process series"
+  next.set 0
+  let otherScope : Scope := { scope with provider := "another-provider", identity := "other-scope" }
+  let captured ← collect { source with scope := otherScope } 8 (pure ())
+  let some other := captured.profile | throw (IO.userError "expected alternate-provider profile")
+  let elapsed := { other with clock := some .elapsed, citation :=
+    { other.citation with build := "elapsed-history", recordedAtMs := profile.citation.recordedAtMs } }
+  IO.FS.writeFile path (toJson #[other, elapsed]).compress
+  let runningOffer := { offer with profile := other.citation }
+  let elapsedOffer := { offer with request := "10/0", profile := elapsed.citation }
+  let sharedGrid := { footprint with originMs := other.citation.recordedAtMs }
+  let forecast ← generate none { config with
+    grid := sharedGrid
+    offers := #[runningOffer, elapsedOffer] }
+  expect (forecast.offers.size == 1 && (forecast.offers[0]?.map (·.charges)) == some #[17] &&
+    (forecast.observed[0]?.bind (·.scope)) == some otherScope)
+    "a distinct provider with the same measurement basis should yield the same vector"
+  expect (forecast.issues.size == 1 &&
+    (forecast.issues[0]?.map (·.reason)) == some "profile clock is incompatible with the grid")
+    "a second offer on the same grid must retain its own clock basis"

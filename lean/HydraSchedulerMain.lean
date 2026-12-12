@@ -1,6 +1,11 @@
 import Hydra.Scheduler.Grpc
 import Hydra.Scheduler.Grpc.Upload
 import Hydra.Controller.DurableQueue
+import Hydra.Controller.NamedEvaluationConsumer.SQLite
+import Hydra.Controller.NamedRealizationConsumer.SQLite
+import Hydra.Controller.WorkerDispatch.Grpc
+import Hydra.Controller.RemoteEvaluationWork.Grpc
+import Hydra.Transport.Grpc
 
 open Hydra.Controller.DurableQueue (OpenRemotePlanner)
 open Hydra.Scheduler (Snapshot)
@@ -21,13 +26,13 @@ private def openRemotePlanner : OpenRemotePlanner := fun remote windowBytes => d
           fun cause => s!"remote planner: {cause.message}"
       if let some selected ← sent.get then
         return ← plan { snapshot with id, requests := snapshot.requests.filter (selected.contains ·.id) }
-      let .ok window := Hydra.Scheduler.Grpc.selectWindow snapshot id cursor.after windowBytes
+      let .ok window := Hydra.Scheduler.Grpc.selectWindow snapshot id cursor.after windowBytes cursor.orderedPage
         | return .error "remote planner: scheduler snapshot metadata is too large"
       for oversized in window.oversized do
         IO.eprintln s!"hydra-scheduler: remote planner: generation {oversized} exceeds its {windowBytes}-byte planning window"
       let advice ← plan window.snapshot
       if let .ok _ := advice then
-        unless window.snapshot.requests.isEmpty do
+        if cursor.orderedPage || !window.snapshot.requests.isEmpty then
           if let some last := window.lastConsidered then
             discard <| cursor.advance last
         let ids := window.snapshot.requests.foldl (fun (ids : Std.HashSet String) request =>
@@ -56,10 +61,33 @@ private def serve (address : String) (options : List String) : IO UInt32 := do
   return 0
 
 private def usage :=
-  "usage: hydra-scheduler HOST:PORT [--request-bytes N] [--reply-bytes N] [--upload-bytes N] | reconcile CONFIG [--once]"
+  "usage: hydra-scheduler HOST:PORT [--request-bytes N] [--reply-bytes N] [--upload-bytes N] | reconcile CONFIG [--once] | execute-evaluations CONFIG [--once] | replace-evaluation CONFIG REQUEST | execute-realizations CONFIG [--once]"
 
 private def reconcile (file : String) (once : Bool) : IO UInt32 := do
   discard <| Hydra.Controller.DurableQueue.runFile file once (some openRemotePlanner)
+  return 0
+
+private def evaluatorEndpoint (route : Hydra.Controller.NamedEvaluationConsumer.Route) :
+    Except String (Hydra.Controller.RemoteEvaluationWork.Endpoint Hydra.Evaluator.Grpc.Start.Error) := do
+  unless (Hydra.Transport.Grpc.ipv4Address? route.host).isSome do
+    throw "expected an IPv4 evaluator address"
+  let transport : Hydra.Evaluator.Grpc.Endpoint := ⟨route.host, route.port.toUInt16, route.timeoutMs.getD 5000⟩
+  if route.enablePrelaunch.getD false then
+    let id ← Hydra.Evaluator.JournalAuthority.parse route.authority
+    return Hydra.Controller.RemoteEvaluationWork.Endpoint.grpcProtected id route.claimant transport
+  return Hydra.Controller.RemoteEvaluationWork.Endpoint.grpc route.authority route.claimant transport
+
+private def executeEvaluations (file : String) (once : Bool) : IO UInt32 := do
+  Hydra.Controller.NamedEvaluationConsumer.runFile file (Hydra.Controller.DurableQueue.firstRealization - 1) once
+    evaluatorEndpoint
+  return 0
+
+private def executeRealizations (file : String) (once : Bool) : IO UInt32 := do
+  Hydra.Controller.NamedRealizationConsumer.runFile file Hydra.Controller.DurableQueue.firstRealization
+    Hydra.Controller.DurableQueue.lastRealization once fun route =>
+      let endpoint : Hydra.Transport.Grpc.Endpoint := ⟨route.host, route.port.toUInt16, route.timeoutMs.getD 5000⟩
+      Hydra.Controller.WorkerDispatch.ScopedTransport.viaGrpc (fun service method request => do
+        endpoint.callBefore (← endpoint.deadline) service method request)
   return 0
 
 def main : List String → IO UInt32
@@ -67,5 +95,17 @@ def main : List String → IO UInt32
   | ["reconcile", file] => reconcile file false
   | ["reconcile", file, "--once"] => reconcile file true
   | "reconcile" :: _ => throw (IO.userError usage)
+  | ["execute-evaluations", file] => executeEvaluations file false
+  | ["execute-evaluations", file, "--once"] => executeEvaluations file true
+  | "execute-evaluations" :: _ => throw (IO.userError usage)
+  | ["replace-evaluation", file, request] => do
+    let assignment ← Hydra.Controller.NamedEvaluationConsumer.replaceFile file request
+      (Hydra.Controller.DurableQueue.firstRealization - 1) evaluatorEndpoint
+    IO.println assignment
+    return 0
+  | "replace-evaluation" :: _ => throw (IO.userError usage)
+  | ["execute-realizations", file] => executeRealizations file false
+  | ["execute-realizations", file, "--once"] => executeRealizations file true
+  | "execute-realizations" :: _ => throw (IO.userError usage)
   | address :: options => serve address options
   | _ => throw (IO.userError usage)

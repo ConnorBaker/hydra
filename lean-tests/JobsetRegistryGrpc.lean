@@ -1,4 +1,5 @@
 import Hydra.Agent.RecoveryPostgres
+import Hydra.Controller.JobsetRunRegistry.ColocatedSQLite
 import Hydra.Controller.JobsetRunRegistry.Grpc
 import Hydra.Controller.PostgresJobsetRunRegistry
 import Hydra.Controller.SQLiteJobsetRunRegistry
@@ -49,12 +50,17 @@ private def serveCut (backend : String) (executable locator marker : System.File
   let listener := JobsetRunRegistry.Grpc.register Grpc.Server.empty authority.toUTF8 cut
   JobsetRunRegistry.Grpc.serveH2c listener { host := "127.0.0.1", port }
 
-private def freePort : IO UInt16 := do
+private def localhost (port : UInt16) : SocketAddress :=
+  .v4 ⟨IPv4Addr.ofParts 127 0 0 1, port⟩
+
+private def localhost6 (port : UInt16) : SocketAddress :=
+  .v6 ⟨IPv6Addr.ofParts 0 0 0 0 0 0 0 1, port⟩
+
+private def freePort (address := localhost 0) : IO UInt16 := do
   let socket ← TCP.Socket.Server.mk
   try
-    socket.bind (.v4 ⟨IPv4Addr.ofParts 127 0 0 1, 0⟩)
-    let .v4 address ← socket.getSockName | throw (IO.userError "expected IPv4 fixture address")
-    return address.port
+    socket.bind address
+    return (← socket.getSockName).port
   finally
     socket.close
 
@@ -89,6 +95,40 @@ private def configFor (backend : String) (executable locator : System.FilePath) 
   Json.mkObj ([("authority", toJson authority), ("backend", toJson backend),
     ("executable", toJson executable)] ++ backendFields)
 
+private def endpointProbe (port : UInt16) (executable config directory : System.FilePath) : IO Unit := do
+  let endpoint : Endpoint := ⟨"localhost", port, 5000⟩
+  let named := JobsetRunRegistry.Grpc.client authority.toUTF8 (pure endpoint)
+  require (← (named.lookup scope trigger).map Option.isNone) "system hostname lookup failed"
+  let v6 : Endpoint := ⟨"::1", port, 5000⟩
+  require (v6.authority == s!"[::1]:{port}" && endpoint.authority == s!"localhost:{port}")
+    "gRPC authority did not preserve the requested host and port"
+  require ((← (Hydra.Transport.Grpc.systemResolve v6.host port).block) == #[localhost6 port])
+    "IPv6 literal changed in resolution"
+  let delayed := JobsetRunRegistry.Grpc.client authority.toUTF8 (pure { endpoint with timeoutMs := 30 })
+    fun _ _ => do
+      Std.Async.sleep (.ofNat 150)
+      return #[localhost port]
+  let .error (.timeExpired ..) ← (delayed.lookup scope trigger).toBaseIO
+    | throw (IO.userError "address resolution escaped the call deadline")
+  let unattached := directory / "local-only.json"
+  IO.FS.writeFile unattached (Json.mkObj [("authority", toJson authority),
+    ("backend", toJson "sqlite"), ("colocatedGateway", toJson true)]).compress
+  for bind in ["0.0.0.0:50080", "[::]:50080", "[::1]:50080"] do
+    let result ← IO.Process.output { cmd := executable.toString, args := #[unattached.toString, bind] }
+    require (result.exitCode != 0 && result.stderr.contains "requires a loopback bind address")
+      s!"expected colocated IPv4 loopback rejection at {bind}, got {result.stderr}"
+  let .ok port6 ← (freePort (localhost6 0)).toBaseIO
+    | return ← IO.println "IPv6 loopback unavailable, skipping native IPv6 listener"
+  let listener ← IO.Process.spawn {
+    cmd := executable.toString
+    args := #[config.toString, s!"[::1]:{port6}"] }
+  try
+    let client := JobsetRunRegistry.Grpc.client authority.toUTF8 (pure { v6 with port := port6 })
+    waitFor "opening the IPv6 listener" ((·.isNone) <$> client.lookup scope trigger)
+  finally
+    stop listener
+  IO.println "Native registry resolved localhost and reached a numeric IPv6 listener"
+
 private def race (first second : RPC) : IO Unit := do
   let left ← IO.asTask (prio := .dedicated) (first.ensure scope trigger submission binding)
   let right ← IO.asTask (prio := .dedicated) (second.ensure scope trigger submission binding)
@@ -121,16 +161,31 @@ private def exercise (backend : String) (tool locator executable interpreter fix
       let second := openAt secondPort
       waitFor "opening the first listener" ((·.isNone) <$> first.lookup scope trigger)
       waitFor "opening the second listener" ((·.isNone) <$> second.lookup scope trigger)
+      endpointProbe secondPort executable config directory
       race first second
-      let route ← IO.mkRef (⟨"127.0.0.1", firstPort, 5000⟩ : Endpoint)
-      let client := JobsetRunRegistry.Grpc.client authority.toUTF8 route.get
+      -- Both addresses are live. Resending after losing the first reply
+      -- would silently turn the failed observation into an exact replay.
+      let answers ← IO.mkRef #[localhost firstPort, localhost secondPort]
+      let route := pure (⟨"registry.example", firstPort, 5000⟩ : Endpoint)
+      let client := JobsetRunRegistry.Grpc.client authority.toUTF8 route fun host port => do
+        unless host == "registry.example" && port == firstPort do
+          throw (IO.userError "resolver lost the configured endpoint")
+        answers.get
       let unconfirmed ← IO.asTask (prio := .dedicated) (client.ensure scope cutTrigger submission binding)
       waitFor "waiting for the backend to commit before its reply" marker.pathExists
       let some durable ← second.lookup scope cutTrigger
         | throw (IO.userError "concurrent replica could not see the committed trigger")
       stop faulted
       require ((← IO.wait unconfirmed) matches .error _) "lost reply supplied a registration result"
-      route.set ⟨"127.0.0.1", secondPort, 5000⟩
+      -- The caller retries explicitly. A refused TCP connection can now
+      -- fall through to the survivor without sending the request twice.
+      let some visible ← client.lookup scope cutTrigger
+        | throw (IO.userError "refused connection did not fall through to the second address")
+      require (visible.attempt == durable.attempt) "address fallback changed the committed receipt"
+      answers.set #[]
+      require ((← (client.lookup scope cutTrigger).toBaseIO) matches .error _)
+        "empty resolution reused an earlier address or supplied an observation"
+      answers.set #[localhost secondPort]
       let .replayed recovered ← client.ensure scope cutTrigger submission candidate
         | throw (IO.userError "retry through the surviving listener did not recover the original")
       require (recovered.attempt == durable.attempt && recovered.binding == binding)
@@ -152,7 +207,7 @@ private def exercise (backend : String) (tool locator executable interpreter fix
         "tail page, zero limit or inventory changed the observation"
       let some (last, latest) ← client.latest scope | throw (IO.userError "scope lost its latest run")
       require (last == cutTrigger && latest.attempt == recovered.attempt) "latest crossed the scope"
-      let wrong := JobsetRunRegistry.Grpc.client "wrong authority".toUTF8 route.get
+      let wrong := JobsetRunRegistry.Grpc.client "wrong authority".toUTF8 (pure ⟨"127.0.0.1", secondPort, 5000⟩)
       require ((← (wrong.lookup scope trigger).toBaseIO) matches .error _)
         "registry served an observation under another logical authority"
       let huge := ByteArray.mk (Array.replicate (64 * 1024) 1)
@@ -226,6 +281,41 @@ private def volumeProbe (interpreter fixture : System.FilePath) : IO Unit := do
     stop peer
   IO.println "Native registry reads complete replies above 4 MiB and rejects oversized or multiframe observations"
 
+private def attachmentProbe (sqlite directory : System.FilePath) : IO Unit := do
+  let database := directory / "guarded-registry.sqlite"
+  let retired := directory / "guarded-registry-before.sqlite"
+  let (prior, bindingBefore) ← SQLiteJobsetRunRegistry.openAttachedRegistry sqlite database authority.toUTF8
+  let history : JobsetRunRegistry.ColocatedSQLite.History := ⟨prior, bindingBefore⟩
+  for host in ["127.0.0.2", "::1", "0.0.0.0"] do
+    let route : JobsetRunRegistry.ColocatedSQLite.Route :=
+      { authority, listeners := #[{ host := some host, port := 50080 }] }
+    let .error cause ← (route.open history).toBaseIO
+      | throw (IO.userError s!"attached trigger route accepted {host}")
+    require (cause.toString.contains "require a loopback address")
+      s!"attached trigger route attempted a connection to {host}"
+  let .accepted original ← prior.ensure scope trigger submission binding
+    | throw (IO.userError "guarded SQLite registration failed")
+  let (reopened, exact) ← SQLiteJobsetRunRegistry.openAttachedRegistry sqlite database authority.toUTF8
+  require (bindingBefore.identity == exact.identity) "reattachment changed the original SQLite history binding"
+  let .replayed replayed ← reopened.ensure scope trigger submission candidate
+    | throw (IO.userError "guarded SQLite reopening did not recover the original invocation")
+  require (replayed.attempt == original.attempt && replayed.binding == binding)
+    "guarded SQLite reopening changed attribution"
+  require ((← (SQLiteJobsetRunRegistry.openAttachedRegistry sqlite database "another name".toUTF8).toBaseIO)
+    matches .error _) "reattachment renamed the retained logical authority"
+  IO.FS.rename database retired
+  let (substitute, different) ← SQLiteJobsetRunRegistry.openAttachedRegistry sqlite database authority.toUTF8
+  require (different.identity != exact.identity) "the replacement file reused the retired registry's identity"
+  require ((← (prior.ensure scope cutTrigger submission candidate).toBaseIO) matches .error _)
+    "an already open attachment wrote to a replacement file at the same path"
+  require ((← (prior.lookup scope trigger).toBaseIO) matches .error _)
+    "an already open attachment read absence from another registry"
+  require (← (substitute.inventory scope).map Array.isEmpty) "the mismatched attachment changed the replacement history"
+  let (retained, _) ← SQLiteJobsetRunRegistry.openAttachedRegistry sqlite retired authority.toUTF8
+  let some recovered ← retained.lookup scope trigger | throw (IO.userError "the original registration disappeared")
+  require (recovered.attempt == original.attempt && recovered.binding == original.binding)
+    "the failed operation modified the original registry"
+
 def main : List String → IO Unit
   | ["cut", backend, executable, locator, marker, port] => do
     let some parsed := port.toNat? | throw (IO.userError "expected numeric fixture port")
@@ -238,4 +328,5 @@ def main : List String → IO Unit
       serveVolume parsed.toUInt16 (multiframe := mode == "serve-multiframe")
     else throw (IO.userError "expected a volume fixture server mode")
   | ["volume", interpreter, fixture] => volumeProbe ⟨interpreter⟩ ⟨fixture⟩
+  | ["attachment", sqlite, directory] => attachmentProbe ⟨sqlite⟩ ⟨directory⟩
   | _ => throw (IO.userError "expected cut or exercise with private registry fixture paths")

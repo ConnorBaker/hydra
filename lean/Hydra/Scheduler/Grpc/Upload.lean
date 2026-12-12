@@ -54,8 +54,8 @@ private def retain (now idle : Nat) (entry : Entry) : Bool :=
 
 private def edit (state : State) (operation : Nat → Entries → Except Status (α × Entries)) :
     Transfer α := ExceptT.mk do
-  let now ← IO.monoMsNow
   state.entries.atomically do
+    let now ← IO.monoMsNow
     let entries := (← get).filter fun _ entry => retain now state.policy.idleMs entry
     set entries
     match operation now entries with
@@ -214,7 +214,7 @@ private def registerMethod (server : _root_.Grpc.Server) (limits : Limits) (name
         return (response, .ok)
 
 /-- Add an in-memory positional upload service to an existing native listener.
-Use the scheduler listener's encoded request guard for every exchange. -/
+Use `handler` for the parser and encoded request guard. -/
 def register (server : _root_.Grpc.Server) (policy : Policy) (limits : Limits)
     (planner : Snapshot → IO (Except Status Snapshot.Plan)) : IO _root_.Grpc.Server := do
   unless policy.active > 0 && policy.retainedBytes > 0 && policy.idleMs > 0 do

@@ -13,6 +13,8 @@ namespace Hydra.Web.Jobsets.SQLiteMode
 public inductive Mode where
   | ordinary
   | shared
+  /-- The durable queue owns realization grants and their completion observations. -/
+  | namedQueue (authority : ByteArray)
   /-- Direct shared completion retains the observed result with its decision. -/
   | sharedResult (authority : ByteArray)
   /-- A shared reservation pool with a distinct, immutable worker route binding. -/
@@ -22,13 +24,13 @@ public inductive Mode where
 
 private def Mode.code : Mode → String
   | .ordinary => "ordinary"
-  | .shared | .sharedResult _ => "shared"
+  | .shared | .namedQueue _ | .sharedResult _ => "shared"
   | .nativeWorker _ => "shared"
   | .retained _ => "retained"
   | .reservedRetained _ => "reserved-retained"
 
 private def Mode.binding : Mode → ByteArray
-  | .sharedResult authority | .nativeWorker authority | .retained authority | .reservedRetained authority => authority
+  | .namedQueue authority | .sharedResult authority | .nativeWorker authority | .retained authority | .reservedRetained authority => authority
   | _ => ByteArray.empty
 
 private structure WorkerScope where

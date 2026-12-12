@@ -174,6 +174,82 @@ def ReportChunkReply.decode (b : ByteArray) : Except String ReportChunkReply := 
     terminal := (Proto.Wire.fieldBytes? fields 8).getD ByteArray.empty
   }
 
+structure AuthorityPageRequest where
+  authority : String := ""
+  request : ByteArray := ByteArray.empty
+  deriving Inhabited
+
+def AuthorityPageRequest.encode (m : AuthorityPageRequest) : ByteArray :=
+  Id.run do
+    let mut acc := ByteArray.empty
+    if !m.authority.isEmpty then acc := Proto.Wire.encodeString acc 9 m.authority
+    if !m.request.isEmpty then acc := Proto.Wire.encodeBytes acc 10 m.request
+    return acc
+
+def AuthorityPageRequest.decode (b : ByteArray) : Except String AuthorityPageRequest := do
+  let fields ← Proto.Wire.decodeFields (Bytes.Slice.ofByteArray b)
+  return {
+    authority := (Proto.Wire.fieldString? fields 9).getD ""
+    request := (Proto.Wire.fieldBytes? fields 10).getD ByteArray.empty
+  }
+
+structure AuthorityPageReply where
+  authority : String := ""
+  reply : ByteArray := ByteArray.empty
+  deriving Inhabited
+
+def AuthorityPageReply.encode (m : AuthorityPageReply) : ByteArray :=
+  Id.run do
+    let mut acc := ByteArray.empty
+    if !m.authority.isEmpty then acc := Proto.Wire.encodeString acc 9 m.authority
+    if !m.reply.isEmpty then acc := Proto.Wire.encodeBytes acc 11 m.reply
+    return acc
+
+def AuthorityPageReply.decode (b : ByteArray) : Except String AuthorityPageReply := do
+  let fields ← Proto.Wire.decodeFields (Bytes.Slice.ofByteArray b)
+  return {
+    authority := (Proto.Wire.fieldString? fields 9).getD ""
+    reply := (Proto.Wire.fieldBytes? fields 11).getD ByteArray.empty
+  }
+
+structure AuthorityChunkRequest where
+  authority : String := ""
+  request : ByteArray := ByteArray.empty
+  deriving Inhabited
+
+def AuthorityChunkRequest.encode (m : AuthorityChunkRequest) : ByteArray :=
+  Id.run do
+    let mut acc := ByteArray.empty
+    if !m.authority.isEmpty then acc := Proto.Wire.encodeString acc 9 m.authority
+    if !m.request.isEmpty then acc := Proto.Wire.encodeBytes acc 12 m.request
+    return acc
+
+def AuthorityChunkRequest.decode (b : ByteArray) : Except String AuthorityChunkRequest := do
+  let fields ← Proto.Wire.decodeFields (Bytes.Slice.ofByteArray b)
+  return {
+    authority := (Proto.Wire.fieldString? fields 9).getD ""
+    request := (Proto.Wire.fieldBytes? fields 12).getD ByteArray.empty
+  }
+
+structure AuthorityChunkReply where
+  authority : String := ""
+  reply : ByteArray := ByteArray.empty
+  deriving Inhabited
+
+def AuthorityChunkReply.encode (m : AuthorityChunkReply) : ByteArray :=
+  Id.run do
+    let mut acc := ByteArray.empty
+    if !m.authority.isEmpty then acc := Proto.Wire.encodeString acc 9 m.authority
+    if !m.reply.isEmpty then acc := Proto.Wire.encodeBytes acc 13 m.reply
+    return acc
+
+def AuthorityChunkReply.decode (b : ByteArray) : Except String AuthorityChunkReply := do
+  let fields ← Proto.Wire.decodeFields (Bytes.Slice.ofByteArray b)
+  return {
+    authority := (Proto.Wire.fieldString? fields 9).getD ""
+    reply := (Proto.Wire.fieldBytes? fields 13).getD ByteArray.empty
+  }
+
 /-- Service `ReportPages` client stub (typed). -/
 structure ReportPagesStub where
   channel : Grpc.Channel
@@ -191,6 +267,18 @@ def ReadReportChunk (self : ReportPagesStub) (req : ReportChunkRequest) : IO (Ex
   let res ← Grpc.Channel.unary self.channel "hydra.evaluator.v1.ReportPages" "ReadReportChunk" (ReportChunkRequest.encode req)
   if res.status.code != .ok then return .error res.status.message
   return ReportChunkReply.decode res.message
+
+/-- Unary `ReadPageAtAuthority`: `AuthorityPageRequest` → `AuthorityPageReply`. -/
+def ReadPageAtAuthority (self : ReportPagesStub) (req : AuthorityPageRequest) : IO (Except String AuthorityPageReply) := do
+  let res ← Grpc.Channel.unary self.channel "hydra.evaluator.v1.ReportPages" "ReadPageAtAuthority" (AuthorityPageRequest.encode req)
+  if res.status.code != .ok then return .error res.status.message
+  return AuthorityPageReply.decode res.message
+
+/-- Unary `ReadReportChunkAtAuthority`: `AuthorityChunkRequest` → `AuthorityChunkReply`. -/
+def ReadReportChunkAtAuthority (self : ReportPagesStub) (req : AuthorityChunkRequest) : IO (Except String AuthorityChunkReply) := do
+  let res ← Grpc.Channel.unary self.channel "hydra.evaluator.v1.ReportPages" "ReadReportChunkAtAuthority" (AuthorityChunkRequest.encode req)
+  if res.status.code != .ok then return .error res.status.message
+  return AuthorityChunkReply.decode res.message
 
 end ReportPagesStub
 
@@ -225,5 +313,37 @@ def registerReportPagesReadReportChunkWithContext (s : Grpc.Server)
     (h : Grpc.ServerCallContext → ReportChunkRequest → IO (ReportChunkReply × Grpc.Status)) : Grpc.Server :=
   Grpc.Server.registerTypedWithContext s "hydra.evaluator.v1.ReportPages" "ReadReportChunk"
     ReportChunkRequest.decode ReportChunkReply.encode h
+
+/-- Register a typed unary handler for `ReportPages/ReadPageAtAuthority`. -/
+def registerReportPagesReadPageAtAuthority (s : Grpc.Server)
+    (h : AuthorityPageRequest → IO (AuthorityPageReply × Grpc.Status)) : Grpc.Server :=
+  Grpc.Server.register s "hydra.evaluator.v1.ReportPages" "ReadPageAtAuthority" fun reqBytes => do
+    match AuthorityPageRequest.decode reqBytes with
+    | .error e => return (ByteArray.empty, Grpc.Status.invalidArgument e)
+    | .ok req =>
+      let (resp, st) ← h req
+      return (AuthorityPageReply.encode resp, st)
+
+/-- Register a typed unary handler with `ServerCallContext` for `ReportPages/ReadPageAtAuthority`. -/
+def registerReportPagesReadPageAtAuthorityWithContext (s : Grpc.Server)
+    (h : Grpc.ServerCallContext → AuthorityPageRequest → IO (AuthorityPageReply × Grpc.Status)) : Grpc.Server :=
+  Grpc.Server.registerTypedWithContext s "hydra.evaluator.v1.ReportPages" "ReadPageAtAuthority"
+    AuthorityPageRequest.decode AuthorityPageReply.encode h
+
+/-- Register a typed unary handler for `ReportPages/ReadReportChunkAtAuthority`. -/
+def registerReportPagesReadReportChunkAtAuthority (s : Grpc.Server)
+    (h : AuthorityChunkRequest → IO (AuthorityChunkReply × Grpc.Status)) : Grpc.Server :=
+  Grpc.Server.register s "hydra.evaluator.v1.ReportPages" "ReadReportChunkAtAuthority" fun reqBytes => do
+    match AuthorityChunkRequest.decode reqBytes with
+    | .error e => return (ByteArray.empty, Grpc.Status.invalidArgument e)
+    | .ok req =>
+      let (resp, st) ← h req
+      return (AuthorityChunkReply.encode resp, st)
+
+/-- Register a typed unary handler with `ServerCallContext` for `ReportPages/ReadReportChunkAtAuthority`. -/
+def registerReportPagesReadReportChunkAtAuthorityWithContext (s : Grpc.Server)
+    (h : Grpc.ServerCallContext → AuthorityChunkRequest → IO (AuthorityChunkReply × Grpc.Status)) : Grpc.Server :=
+  Grpc.Server.registerTypedWithContext s "hydra.evaluator.v1.ReportPages" "ReadReportChunkAtAuthority"
+    AuthorityChunkRequest.decode AuthorityChunkReply.encode h
 
 end hydra_evaluator_v1

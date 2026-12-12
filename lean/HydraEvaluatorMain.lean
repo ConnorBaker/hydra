@@ -1,7 +1,9 @@
+import Hydra.Evaluator.DerivationPublication.Repair
 import Hydra.Evaluator.Grpc
 import Hydra.Evaluator.Grpc.Start
 import Hydra.Evaluator.ManagedIets.Detached
 import Hydra.Evaluator.SQLiteJournal
+import Hydra.Evaluator.JournalAuthority.SQLite
 import Grpc.Health
 
 open Lean Hydra.Evaluator
@@ -18,9 +20,13 @@ private structure Config where
   profiles : Array Profiles.Profile
   controlledScratch : Option System.FilePath := none
   managedIets : Option ManagedConfig := none
+  derivationPublication : Option DerivationPublication.Config := none
+  prelaunchAuthority : Option String := none
   deriving FromJson
 
-private def usage := "usage: hydra-evaluator CONFIG [HOST:PORT] (default 127.0.0.1:50060)"
+private def usage := "usage: hydra-lean-evaluator CONFIG [HOST:PORT] (default 127.0.0.1:50060)\n" ++
+  "       hydra-lean-evaluator --provision-journal CONFIG\n" ++
+  "       hydra-lean-evaluator --repair-publication CONFIG CITATION.json"
 
 private def tool (configured : Option String) (envName : String) : IO String := do
   let some path ← (match configured with | some path => pure (some path) | none => IO.getEnv envName)
@@ -49,25 +55,71 @@ private def reportCapture (attempt : Journal.Attempt) (result : Profiles.Capture
   | .error (.sealRejected count rejection) => pure s!"terminal marker at {count} rejected: {repr rejection}"
   discard (IO.eprintln s!"evaluation {attempt.invocation}/{attempt.number}: {detail}").toBaseIO
 
-private def serve (file bind : String) : IO Unit := do
-  let (host, port) ← address bind
+private def readConfig (file : String) : IO (Config × System.FilePath) := do
   let config : Config ← IO.ofExcept ((Json.parse (← IO.FS.readFile file)).bind fromJson?)
   let sqlite ← tool config.sqlite "HYDRA_EVALUATOR_SQLITE"
+  return (config, sqlite)
+
+private def provision (file : String) : IO Unit := do
+  let (config, sqlite) ← readConfig file
+  if config.prelaunchAuthority.isSome then
+    throw (IO.userError "provision a new journal before setting prelaunchAuthority")
+  IO.println (← JournalAuthority.SQLite.provision sqlite config.journal).val
+
+private def publicationProfile (config : Config) (publication : DerivationPublication.Config) :
+    IO Profiles.Profile := do
+  if config.managedIets.isNone then throw (IO.userError "derivationPublication requires managedIets")
+  publication.validate
+  let #[profile] := config.profiles.filter (·.key == publication.profile)
+    | throw (IO.userError "derivationPublication requires a unique configured profile")
+  unless ← IO.ofExcept (ManagedIets.enabled profile.bindingDescriptor) do
+    throw (IO.userError "derivationPublication requires a managed profile")
+  return profile
+
+private def repair (file citation : String) : IO Unit := do
+  let (config, sqlite) ← readConfig file
+  let some authority := config.prelaunchAuthority
+    | throw (IO.userError "publication repair requires a provisioned prelaunchAuthority")
+  let some publication := config.derivationPublication
+    | throw (IO.userError "publication repair requires derivationPublication")
+  let profile ← publicationProfile config publication
   let iets ← tool config.iets "HYDRA_EVALUATOR_IETS"
-  let journal ← SQLiteJournal.openJournal sqlite config.journal
+  let id ← IO.ofExcept (JournalAuthority.parse authority)
+  let reader ← SQLiteJournal.openReader sqlite config.journal id
+  DerivationPublication.Repair.runFile publication iets profile reader citation
+
+private def serve (file bind : String) : IO Unit := do
+  let (host, port) ← address bind
+  let (config, sqlite) ← readConfig file
+  let iets ← tool config.iets "HYDRA_EVALUATOR_IETS"
+  if let some publication := config.derivationPublication then
+    discard <| publicationProfile config publication
+  let identity ← config.prelaunchAuthority.mapM fun raw => IO.ofExcept (JournalAuthority.parse raw)
+  let (journal, chunks, prelaunch) ← match identity with
+    | none => do
+      let journal ← SQLiteJournal.openJournal sqlite config.journal
+      pure (journal, SQLiteJournal.reportChunks sqlite config.journal, none)
+    | some id => do
+      let handle ← SQLiteJournal.openProtected sqlite config.journal id
+      pure (handle.store, handle.reportChunks, some (id, handle.prelaunch))
   let managedIets ← config.managedIets.mapM fun settings => do
     let systemdRun ← tool settings.systemdRun "HYDRA_EVALUATOR_SYSTEMD_RUN"
     let authority : ManagedIets.Detached.Authority :=
-      ⟨⟨settings.directory, ⟨systemdRun⟩, ← IO.appPath⟩, ⟨sqlite⟩, config.journal⟩
+      ⟨⟨settings.directory, ⟨systemdRun⟩, ← IO.appPath⟩, sqlite, config.journal⟩
     authority.validate
-    pure (authority.start journal.reader)
+    pure (authority.start journal.reader (publication := config.derivationPublication)
+      (journalAuthority := identity))
   let worker ← Profiles.openService journal iets config.profiles reportCapture
     (controlledScratch := config.controlledScratch) (managedIets := managedIets)
-  let server := Hydra.Evaluator.Grpc.register (_root_.Grpc.Health.register _root_.Grpc.Server.empty) journal.reader
-  let server := Hydra.Evaluator.Grpc.registerChunks server (SQLiteJournal.reportChunks sqlite config.journal)
-  _root_.Grpc.Server.serveH2c (Hydra.Evaluator.Grpc.Start.register server worker) { host, port }
+  let server := Hydra.Evaluator.Grpc.register (_root_.Grpc.Health.register _root_.Grpc.Server.empty)
+    journal.reader (authority := identity)
+  let server := Hydra.Evaluator.Grpc.registerChunks server chunks (authority := identity)
+  let server := Hydra.Evaluator.Grpc.Start.register server worker prelaunch
+  H2.Server.listen { host, port } (Hydra.Evaluator.Grpc.Start.handlerFor server)
 
 def main : List String → IO Unit
+  | ["--repair-publication", file, citation] => repair file citation
+  | ["--provision-journal", file] => provision file
   | ["--help"] | ["-h"] => IO.println usage
   | ["--execute-managed-iets", handoff] => ManagedIets.execute handoff
   | ["--capture-managed-iets", handoff] => do

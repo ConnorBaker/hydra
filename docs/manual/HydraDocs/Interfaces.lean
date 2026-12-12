@@ -9,8 +9,10 @@ import Hydra.Controller.JobsetRunRegistry
 import Hydra.Controller.Notifications
 import Hydra.Controller.RealizationHandoff
 import Hydra.Controller.ReportMaterializationRefinement
+import Hydra.Controller.WorkerDispatch
 import Hydra.Denotation.BackendSubstitution
 import Hydra.Denotation.InvocationNamespace
+import Hydra.Denotation.ScopedCompletionObservations
 import Hydra.Evaluator.Backend
 import Hydra.Evaluator.Journal
 import Hydra.Scheduler.Snapshot
@@ -162,6 +164,16 @@ A measurement source attaches to one exact execution and returns time-stamped re
 The sampler keeps a finite prefix and ends it if the incarnation changes or the source becomes unavailable. An ordered pair of readings yields a CPU increment when both cumulative values are present and the counter has not decreased. Readings may describe a single process, a supervised process population, or a resource group. Whole-attempt coverage requires an account of all measured work. Launch and settlement use separate observations.
 :::
 
+## Worker control
+
+:::group "dispatch-contracts"
+Worker dispatch interfaces
+:::
+
+:::definition "worker-control-port" (parent := "dispatch-contracts") (uses := "worker-control-session") (lean := "Hydra.Controller.WorkerDispatch.Client, Hydra.Agent.Control.Reply, Hydra.Agent.Control.Failure")
+One callable route submits a command on an exact held dispatch to its worker authority. A delivered reply records the worker's observation for that operation. Launch selection and scope refusals describe checks before the worker acts. An unobserved result can conceal an applied command. A replacement route must reach the same reservation ledger and protecting execution scope. The {bpref "worker-control-session"}[worker session] describes the legal sequence of commands and physical observations. The named-output evidence in this port serves the existing Nix workers.
+:::
+
 ## Realization registration
 %%%
 tag := "realization-registration-interface"
@@ -302,6 +314,16 @@ Open refinement obligation. For a deterministic operation, interpreting its resu
 
 :::theorem "finite-backend-substitution" (parent := "backend-correctness") (lean := "Hydra.BackendSubstitution.observes_iff_erases, Hydra.BackendSubstitution.observations_connect_eq, Hydra.BackendSubstitution.projected_observations_connect_mono, Hydra.BackendSubstitution.protected_completion_reads, Hydra.BackendSubstitution.changed_completion_read_distinguished")
 For a finite synchronized client and backend, a visible client trace is possible exactly when its shared actions match a backend trace after erasing private steps. Inclusion of backend traces is preserved by composition with the client and further projection. Within a protected terminal-read scope, a covered completion promotion preserves every such read client's finite traces. One read can distinguish a changed in-scope outcome.
+:::
+
+:::theorem "scoped-completion-substitution" (parent := "backend-correctness") (uses := "finite-backend-substitution, recoverable-completion-store") (lean := "Hydra.BackendSubstitution.querySnapshot_observations_eq_iff, Hydra.Completion.ScopedObservations.lookup_agrees_of_record, Hydra.Completion.ScopedObservations.replace")
+At a fixed authoritative cut, a client can read an exact generation entry or look up a particular first grant receipt. The scope check uses the query's generation. Two snapshots supply the same finite query language exactly when they offer the same queries and return the same answers. Equality in the promised scope preserves every connected read client's finite traces. A retained first record fixes both the exact replay answer and the classification of changed claimant or request parameters. An available query reporting an absent record is a distinct observation from an unavailable query.
+
+The serving-availability premise applies to the covered queries at the cut. Excluding former writers and establishing progress through an outage are separate deployment obligations. Changing state after the cut requires a history refinement for the operations that change it.
+:::
+
+:::theorem "scoped-completion-ablations" (parent := "backend-correctness") (uses := "scoped-completion-substitution") (lean := "Hydra.Completion.ScopedObservations.compacted_journal_indistinguishable, Hydra.Completion.ScopedObservations.omitted_receipt_distinguished")
+A shorter journal can consolidate an exact retry and reorder an unrelated reservation while giving every scoped read client the same observations. The original journal cannot be a prefix of that successor. In another history the successor preserves the exact terminal entry and omits one rejected first receipt. One query for that receipt distinguishes the snapshots.
 :::
 
 :::theorem "backend-substitution" (parent := "backend-correctness") (uses := "backend-refinement, finite-backend-substitution")

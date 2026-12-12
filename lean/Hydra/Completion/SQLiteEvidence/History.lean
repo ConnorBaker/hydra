@@ -33,7 +33,7 @@ private def referenceLiteral : Evidenced.Decision ByteArray → IO String
 
 /-- Guard a terminal decision in one transaction, checking exact evidence on replay.
 The supplied prefix names the adapter's fixed completion tables. -/
-public def resolveAt (executable database : System.FilePath) (tablePrefix : String) (key : Key)
+public def resolveAtUsing (execute : String → IO String) (tablePrefix : String) (key : Key)
     (claimant : UInt64) (assignment : Authorized.Assignment)
     (decision : Evidenced.Decision ByteArray) : IO Authorized.ResolveResult := do
   let outcome := Sql.outcomeName decision.status
@@ -55,7 +55,12 @@ public def resolveAt (executable database : System.FilePath) (tablePrefix : Stri
       WHERE {keyCondition key "r."}
     ), 'unknown') END;
     COMMIT;"
-  Sql.parseAuthorizedResolveResult (← query executable database sql)
+  Sql.parseAuthorizedResolveResult (← execute sql)
+
+public def resolveAt (executable database : System.FilePath) (tablePrefix : String) (key : Key)
+    (claimant : UInt64) (assignment : Authorized.Assignment)
+    (decision : Evidenced.Decision ByteArray) : IO Authorized.ResolveResult :=
+  resolveAtUsing (fun sql => query executable database sql) tablePrefix key claimant assignment decision
 
 private def parseObservation (answer : String) : IO (Evidenced.Observation ByteArray) :=
   let invalid := IO.userError "unexpected evidenced completion observation from SQLite"
@@ -71,13 +76,17 @@ private def parseObservation (answer : String) : IO (Evidenced.Observation ByteA
   | _ => throw invalid
 
 /-- Read history including an exact success reference under the adapter's fixed prefix. -/
-public def readAt (executable database : System.FilePath) (tablePrefix : String) (key : Key) :
+public def readAtUsing (execute : String → IO String) (tablePrefix : String) (key : Key) :
     IO (Evidenced.Observation ByteArray) := do
-  parseObservation (← query executable database s!"
+  parseObservation (← execute s!"
     SELECT COALESCE((
       SELECT CASE WHEN state = 'succeeded' AND success_reference IS NOT NULL
         THEN state || ':' || lower(hex(success_reference)) ELSE state END
       FROM {tablePrefix}_requests WHERE {keyCondition key}
     ), 'unknown');")
+
+public def readAt (executable database : System.FilePath) (tablePrefix : String) (key : Key) :
+    IO (Evidenced.Observation ByteArray) :=
+  readAtUsing (fun sql => query executable database sql) tablePrefix key
 
 end Hydra.Completion.SQLiteEvidence.History

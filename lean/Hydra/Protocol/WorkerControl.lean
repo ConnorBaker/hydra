@@ -54,6 +54,10 @@ at the execution boundary. -/
 public inductive Step (Confirmed : Prop) : Phase → Command → Phase → Prop where
   /-- Arm the exact launch identity. -/
   | bound : Step Confirmed .held .bind (Phase.held.advance (.begin : Event Unit))
+  /-- Recover the exact binding of this live worker without arming it again. -/
+  | rebound (phase : Phase) (boundAlready : phase ≠ .held) : Step Confirmed phase .bind phase
+  /-- A failed eligibility check declined the launch before any claim. -/
+  | preflightRefused : Step Confirmed .pending .start .pending
   /-- Apply the reference start operation for this identity. -/
   | started (phase : Phase) : Step Confirmed phase .start phase.start.2
   /-- Read the current execution phase and result. -/
@@ -64,6 +68,9 @@ public inductive Step (Confirmed : Prop) : Phase → Command → Phase → Prop 
   /-- Disable future starts and retain any active execution. -/
   | revoked (phase : Phase) :
     Step Confirmed phase .revoke (phase.advance (.revoke : Event Unit))
+  /-- A managed claim can outlive a retirement request. The handoff
+  still needs a whole-attempt observation at the execution boundary. -/
+  | revokeDeferred : Step Confirmed .active .revoke .active
   /-- A quiescence query supplies no positive observation. -/
   | waiting (phase : Phase) : Step Confirmed phase .confirmQuiescence phase
   /-- A trusted positive observation establishes quiescence. -/
@@ -98,7 +105,7 @@ private theorem Step.keeps_live_without_quiescence {before after : Phase} {comma
   cases step with
   | bound => simp [Phase.live] at live
   | started => cases before <;> simp_all [Phase.live, Phase.start]
-  | observed | waiting | retained => exact live
+  | observed | waiting | retained | rebound | preflightRefused | revokeDeferred => exact live
   | completed phase evidence =>
     rw [Phase.completion_keeps_phase]
     exact live
@@ -118,6 +125,123 @@ public theorem live_without_quiescence {before after : Phase} {commands : List C
 
 /-- The command-labelled view of one held execution. -/
 public def session (Confirmed : Prop) : Cslib.LTS Phase Command := ⟨Step Confirmed⟩
+
+section Replay
+
+variable {Confirmed : Prop} {before after : Phase} {commands : List Command}
+
+/-- The first bind arms the held reservation. Every other exact bind at
+this worker recovers the same phase, including the settled tombstone. -/
+public theorem bind_iff :
+    Step Confirmed before .bind after ↔ after = before.advance (.begin : Event Unit) := by
+  constructor
+  · intro step
+    cases step with
+    | bound => rfl
+    | rebound _ boundAlready => cases before <;> simp_all [Phase.advance]
+  · rintro rfl
+    cases before
+    · exact .bound
+    all_goals exact .rebound _ (by decide)
+
+/-- A live rebind preserves both the next start response and the capacity
+charge. The phase rules here assume one exact handle and one authority. -/
+public theorem rebind_stutters (bound : before ≠ .held) (step : Step Confirmed before .bind after) :
+    after = before ∧ after.start = before.start ∧ (after.holds ↔ before.holds) := by
+  cases step with
+  | bound => contradiction
+  | rebound => exact ⟨rfl, rfl, Iff.rfl⟩
+
+/-- The launch guard is evaluated at the pending permission. A refusal here
+is known to precede consumption. A transport cut cannot establish that fact. -/
+@[expose] public def pendingStart (admitted : Bool) : StartResult × Phase :=
+  if admitted then Phase.pending.start else (.unavailable, .pending)
+
+/-- Both outcomes of a pending Start and only those outcomes occur in the
+command projection. Only the accepted branch exercises the permission. -/
+public theorem pending_start_iff :
+    Step Confirmed .pending .start after ↔ ∃ admitted, after = (pendingStart admitted).2 := by
+  constructor
+  · intro step
+    cases step with
+    | preflightRefused => exact ⟨false, rfl⟩
+    | started => exact ⟨true, rfl⟩
+  · rintro ⟨(_ | _), rfl⟩
+    · exact .preflightRefused
+    · exact .started _
+
+/-- Preflight refusal leaves a charged, exercisable permission. It is
+neither evidence of quiescence nor an exercise of the permission. -/
+public theorem refusal_preserves_permission :
+    let refused := pendingStart false
+    refused.1 = .unavailable ∧ refused.2.holds ∧ refused.2.outstanding ∧
+      refused.2.start = (.started, .active) ∧ ¬ Step Confirmed refused.2 .settle .settled := by
+  refine ⟨rfl, Phase.outstanding_holds (.inr rfl), .inr rfl, rfl, ?_⟩
+  intro released
+  change Step Confirmed .pending .settle .settled at released
+  cases released
+
+/-- The same command sequence can leave a permission pending or consumed.
+Dropping the Start outcome and phase observations loses this distinction. -/
+public theorem advance_outcomes :
+    let commands := [Command.bind, .observe, .start, .observe]
+    Trace Confirmed .held commands .pending ∧ Trace Confirmed .held commands .active ∧
+      Phase.pending.start.1 ≠ Phase.active.start.1 := by
+  exact ⟨.cons .bound (.cons (.observed _) (.cons .preflightRefused
+      (.cons (.observed _) (.nil _)))),
+    .cons .bound (.cons (.observed _) (.cons (.started _) (.cons (.observed _) (.nil _)))),
+    by decide⟩
+
+/-- Retry after refusal can start the same permission. Another advance
+recovers only the active observation. Retirement rebinds once more and
+keeps the managed claim charged without a positive boundary observation. -/
+public theorem retry_and_defer :
+    Trace False .held [.bind, .observe, .start, .observe,
+      .bind, .observe, .start, .observe, .bind, .observe,
+      .bind, .revoke, .confirmQuiescence] .active ∧ Phase.active.holds := by
+  refine ⟨?_, Phase.outstanding_holds (.inl trivial)⟩
+  exact .cons .bound (.cons (.observed _) (.cons .preflightRefused (.cons (.observed _)
+    (.cons (.rebound _ (by decide)) (.cons (.observed _) (.cons (.started _)
+      (.cons (.observed _) (.cons (.rebound _ (by decide)) (.cons (.observed _)
+        (.cons (.rebound _ (by decide)) (.cons .revokeDeferred
+          (.cons (.waiting _) (.nil _)))))))))))))
+
+/-- Recover the physical effects of a command prefix. A refusal or replay
+can contribute no event. The witness is not inferred from command names. -/
+public theorem Trace.effects (trace : Trace Confirmed before commands after) :
+    ∃ events : List (Event Unit), events.foldl Phase.advance before = after := by
+  induction trace with
+  | nil => exact ⟨[], rfl⟩
+  | @cons phase _ _ _ _ step _ ih =>
+    obtain ⟨events, effects⟩ := ih
+    cases step with
+    | bound => exact ⟨.begin :: events, effects⟩
+    | started =>
+      refine ⟨.start :: events, ?_⟩
+      cases phase <;> exact effects
+    | completed =>
+      rw [Phase.completion_keeps_phase] at effects
+      exact ⟨events, effects⟩
+    | revoked => exact ⟨.revoke :: events, effects⟩
+    | confirmed => exact ⟨.confirmQuiescence :: events, effects⟩
+    | released => exact ⟨.settle :: events, effects⟩
+    | _ => exact ⟨events, effects⟩
+
+/-- Even with arbitrarily many intervening rebinds, an already consumed
+launch cannot start again. -/
+public theorem no_second_start (trace : Trace Confirmed .active commands after) :
+    after.start.1 ≠ .started := by
+  obtain ⟨events, rfl⟩ := trace.effects
+  exact Phase.no_second_start .pending events rfl
+
+/-- Delayed retries cannot rearm a retired identity, even after settlement. -/
+public theorem retired_stays_disabled (trace : Trace Confirmed before commands after)
+    (closed : before.retired) : after.start = (.unavailable, after) := by
+  obtain ⟨events, reached⟩ := trace.effects
+  have retired : after.retired := reached ▸ Phase.retired_through_events events closed
+  cases after <;> simp_all [Phase.start, Phase.retired]
+
+end Replay
 
 namespace Managed
 

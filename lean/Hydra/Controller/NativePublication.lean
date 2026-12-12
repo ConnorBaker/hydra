@@ -1,0 +1,205 @@
+module
+
+public import Hydra.Agent.NativeResult
+public import Hydra.Completion.ReservedEvidence
+public import Hydra.Controller.RetainedPublication
+public import Hydra.Controller.WorkerDispatch
+import Hydra.Store.VerifiedTransfer
+
+/-! Publish an already completed native realization while preserving its
+historical result. Current artifact retention requires a separate check. -/
+
+namespace Hydra.Controller.NativePublication
+
+open Lean Hydra.Agent Hydra.Completion Hydra.Store
+open Hydra.Completion.GrantRecovery (Dispatch)
+
+-- A private constructor by itself is accessible to the constructor tactic.
+-- Keep creation of these capabilities local to this module and its adapters.
+private structure Box (α : Type) where
+  carrier : Type
+  wrap : α → carrier
+  get : carrier → α
+
+private opaque box (α : Type) : Box α := ⟨α, id, id⟩
+
+private structure Success where
+  lineage : Option LedgerLineage
+  handle : NativeResult.Dispatch
+  receipt : NativeResult.Receipt handle
+
+/-- A native result read from the terminal assignment and exact original grant.
+This observation alone cannot authorize retention in another ledger. -/
+public def Completed := (box Success).carrier
+
+/-- The original launch accepted by the reservation authority. -/
+public def Completed.handle (completed : Completed) : NativeResult.Dispatch :=
+  ((box Success).get completed).handle
+
+/-- The receipt the authority committed for this launch. -/
+public def Completed.receipt (completed : Completed) : NativeResult.Receipt completed.handle :=
+  ((box Success).get completed).receipt
+
+/-- Recover an exact historical success before performing any destination work.
+Only the assignment from the original proposal can supply the receipt. -/
+public def readCompleted (store : ReservedEvidenceStore UInt64 UInt64 String ByteArray)
+    (call : Hydra.GrantProposal.Call UInt64 UInt64 String) : IO (Completion.Observation × Option Completed) := do
+  let authority ← store.authority call.key
+  let status := authority.observe
+  let .terminal assignment .succeeded := authority | return (status, none)
+  let .terminal (.succeeded bytes) ← store.read call.key | return (status, none)
+  let .granted grant ← WorkerDispatch.recover store call | return (status, none)
+  unless grant.handle.dispatch.assignment == assignment do return (status, none)
+  let some receipt := NativeResult.read grant.handle bytes | return (status, none)
+  return (status, some ((box Success).wrap ⟨store.lineage, grant.handle, receipt⟩))
+
+private structure Adapter where
+  lineage : LedgerLineage
+  read : Completed → IO (Option ByteArray)
+  commit : Completed → ByteArray → IO Bool
+
+/-- An adapter to the same protected history as the original reservation.
+Only a verified publication may submit a reference for commitment. -/
+public def Journal := (box Adapter).carrier
+
+private def Journal.openAdapter (lineage : LedgerLineage) (read : Completed → IO (Option ByteArray))
+    (commit : Completed → ByteArray → IO Bool) : Journal :=
+  (box Adapter).wrap ⟨lineage, read, commit⟩
+
+/-- Observe a committed reference only after confirming the exact original
+terminal receipt and grant in this ledger. Missing history is an error.
+Only an existing terminal success without a publication returns none. -/
+public def Journal.read (journal : Journal) (result : Completed) : IO (Option ByteArray) := do
+  let adapter := (box Adapter).get journal
+  let some original := ((box Success).get result).lineage
+    | throw (IO.userError "native publication requires a pinned completion ledger")
+  unless original.domain == adapter.lineage.domain && original.identity == adapter.lineage.identity do
+    throw (IO.userError "native publication belongs to another completion ledger")
+  adapter.read result
+
+/-- Deployment-selected origin route and colocated retaining store. -/
+public structure Config where
+  /-- The gateway-accessible route to the selected worker's realized artifacts. -/
+  sourceStore : String
+  /-- Logical identity reported for the receiving store. -/
+  destination : String
+  /-- The retaining Nix store selector. -/
+  store : String
+  /-- Persistent directory for the destination's indirect roots and bindings. -/
+  rootDirectory : System.FilePath
+  /-- Unique namespace among native publication authorities using this directory. -/
+  authority : Nat
+  deriving FromJson, ToJson
+
+private structure Receiving where
+  config : Config
+  registry : Retention.Registry
+
+/-- Supply verified transfer and retention, without release authority. -/
+public def Destination := (box Receiving).carrier
+
+private def Destination.data (destination : Destination) : Receiving :=
+  (box Receiving).get destination
+
+/-- Open the configured retaining destination. The source selector must
+reach the worker's result store or a trusted replica of its exact artifacts. -/
+public def openDestination (nix nixStore storeDir : System.FilePath) (config : Config) : IO Destination := do
+  unless !config.sourceStore.trimAscii.isEmpty && config.authority < UInt64.size do
+    throw (IO.userError "native publication requires an origin route and a uint64 authority namespace")
+  let (registry, _) ← Retention.openLocal nix ⟨nixStore, config.store⟩ config.rootDirectory
+    config.destination storeDir
+  let config := { config with rootDirectory := registry.directory }
+  return (box Receiving).wrap ⟨config, registry⟩
+
+/-- The identifier an observer sees for the receiving store. -/
+public def Destination.name (destination : Destination) : String := destination.data.config.destination
+
+/-- Bind this policy before handing out native publication operations. -/
+public def Destination.binding (destination : Destination) : String := (toJson destination.data.config).compress
+
+private def Destination.operationKey (destination : Destination) (result : Completed) : String :=
+  s!"native-{RetainedPublication.nixKey destination.data.config.authority.toUInt64
+    result.handle.key result.handle.dispatch.operation}"
+
+private def observation : IO String := do
+  return (toJson ((← IO.getRandomBytes 16).data.map UInt8.toNat)).compress
+
+private structure Checked (destination : Destination) (result : Completed) where
+  retained : Retention.Retained
+  exactRoot : retained.observation.roots = #[result.receipt.result.artifact]
+
+/-- A live retained observation for this destination and completed result.
+Another dispatch may have produced the same artifact without retaining it. -/
+public def Current (destination : Destination) (result : Completed) :=
+  (box (Checked destination result)).carrier
+
+/-- The read of the original retained binding at this destination. -/
+public def Current.retained {destination : Destination} {result : Completed}
+    (current : Current destination result) : Retention.Retained :=
+  ((box (Checked destination result)).get current).retained
+
+/-- The observation checked the exact root path, NAR hash and size. -/
+public theorem Current.exactRoot {destination : Destination} {result : Completed}
+    (current : Current destination result) :
+    current.retained.observation.roots = #[result.receipt.result.artifact] :=
+  ((box (Checked destination result)).get current).exactRoot
+
+private def Destination.checkNamespace (destination : Destination) (result : Completed) : IO Unit := do
+  unless result.receipt.result.storeDir == destination.data.registry.storeDir.toString do
+    throw (IO.userError "native result uses a different store directory")
+
+private def Destination.observeReference (destination : Destination) (result : Completed)
+    (reference : ByteArray) : IO (Option (Current destination result)) := do
+  let handle ← IO.ofExcept (Retention.Handle.decodeReference reference)
+  unless handle.reference == reference && handle.key == destination.operationKey result do
+    throw (IO.userError "publication reference belongs to a different native dispatch")
+  let .retained retained ← destination.data.registry.observe handle (← observation) | return none
+  if exactRoot : retained.observation.roots = #[result.receipt.result.artifact] then
+    return some ((box (Checked destination result)).wrap ⟨retained, exactRoot⟩)
+  throw (IO.userError "retained closure differs from the native result")
+
+private def Destination.transfer (destination : Destination) (result : Completed) : IO PublicationEvidence.Receipt := do
+  let historical := result.receipt.result
+  let registry := destination.data.registry
+  let tag ← observation
+  let origin : PublicationEvidence.Scope := ⟨historical.targetStore, tag, registry.storeDir⟩
+  let receiving : PublicationEvidence.Scope := ⟨destination.name, tag, registry.storeDir⟩
+  let copied ← VerifiedTransfer.copyArtifact registry.nix
+    ⟨registry.client.executable, destination.data.config.sourceStore⟩ origin registry.client receiving historical.artifact
+  return copied.destination
+
+/-- Finish a publication or replay its previously committed link. A lost reply
+may leave a prepared root or the committed link. Replaying after a committed
+link checks its immutable binding and receiving store policy without requiring
+a live GC root, reaching the source store, or installing a replacement root. -/
+public def publish (journal : Journal) (destination : Destination) (result : Completed) : IO Bool := do
+  destination.checkNamespace result
+  let key := destination.operationKey result
+  if let some committed ← journal.read result then
+    unless ← destination.data.registry.matchesReference key committed #[result.receipt.result.artifact] do
+      throw (IO.userError "native publication differs from the historical retention binding")
+    return true
+  let retention : RetainedPublication.Retention (Dispatch UInt64 UInt64 String)
+      PublicationEvidence.Receipt ByteArray (Current destination result) := {
+    prepared := fun _ _ => do
+      let some reference ← destination.data.registry.lookupReference key | return none
+      let _ ← destination.data.registry.resumeReference reference (← observation) (some #[result.receipt.result.artifact])
+      return some reference
+    prepare := fun _ _ publication => do
+      let retained ← destination.data.registry.ensure key publication
+      return retained.handle.reference
+    observe := destination.observeReference result }
+  let some (.succeeded reference) ←
+    RetainedPublication.propose retention result.handle.key result.handle.dispatch (some <$> destination.transfer result)
+    | return false
+  ((box Adapter).get journal).commit result reference
+
+/-- Read-only check for current retention. An unavailable destination or
+unregistered indirect root leaves the first native result intact. -/
+public def observe (journal : Journal) (destination : Destination) (result : Completed) :
+    IO (Option (Current destination result)) := do
+  destination.checkNamespace result
+  let some reference ← journal.read result | return none
+  destination.observeReference result reference
+
+end Hydra.Controller.NativePublication

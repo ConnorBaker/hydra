@@ -24,6 +24,14 @@ public inductive Metric where
   | memoryBytes
   deriving DecidableEq, BEq, Hashable, FromJson, ToJson
 
+/-- A measurement basis shared by independently identified providers. -/
+public structure Measurement where
+  /-- The population over which the requested series is measured. -/
+  domain : Domain
+  /-- The memory basis for a byte series. Other series need only the domain. -/
+  memoryBasis : Option MemoryBasis
+  deriving FromJson, ToJson
+
 /-- An acquired history record. The Tribuchet archive supplies a result row
 identity. A native profile supplies its physical execution binding. -/
 public structure Profile where
@@ -32,7 +40,7 @@ public structure Profile where
   execution : Option Execution
   acquiredAtMs : Nat
   points : Array Point
-  clock : Clock
+  clock : Option Clock
   scope : Option Scope
 
 private structure ArchiveRow where
@@ -63,7 +71,7 @@ private def ArchiveRow.profile (row : ArchiveRow) (citation : Citation) (acquire
   let sampled (value : Nat) := if value == 0 then none else some value
   let points : Array Point := running.mapIdx fun index usec =>
     ⟨usec, some cpu[index]!, sampled runnable[index]!, sampled memory[index]!⟩
-  return ⟨citation, some row.resultRow, none, acquiredAtMs, points, .running, none⟩
+  return ⟨citation, some row.resultRow, none, acquiredAtMs, points, some .running, none⟩
 
 private def literal (value : String) : String :=
   s!"CAST(X'{Hydra.Completion.Sql.encodeBlob value.toUTF8}' AS TEXT)"
@@ -95,7 +103,9 @@ public structure Series where
   metric : Metric
   limit : Nat
   held : Array (Option Nat)
-  deriving FromJson
+  /-- The common basis of this series's held values, limit, and projected readings. -/
+  measurement : Option Measurement := none
+  deriving FromJson, ToJson
 
 /-- All slot offsets are relative to the planning origin given by the caller. -/
 public structure Grid where
@@ -103,6 +113,8 @@ public structure Grid where
   slotUsec : Nat
   slots : Nat
   series : Array Series
+  /-- One time axis for all series. An omitted axis leaves projection unavailable. -/
+  clock : Option Clock := none
   deriving FromJson
 
 /-- The explicit mapping from a planning offer to one historical control run. -/
@@ -113,6 +125,9 @@ public structure Offer where
   the archived tracked span. Without it, cells beyond that span are missing. -/
   assumeFinished : Bool
   profile : Citation
+  /-- A caller's interpretation of a legacy archive record whose measured scope
+  was not stored. Native records keep their producer-supplied scope. -/
+  archiveMeasurement : Option Measurement := none
   deriving FromJson, ToJson
 
 /-- Read a native profile file or optionally import from one SQLite archive. -/
@@ -152,7 +167,7 @@ public structure Observed where
   execution : Option Execution
   acquiredAtMs : Nat
   trackedUsec : Nat
-  clock : Clock
+  clock : Option Clock
   scope : Option Scope
   deriving ToJson
 
@@ -163,6 +178,8 @@ public structure Report where
   originMs : Nat
   slotUsec : Nat
   slots : Nat
+  clock : Option Clock
+  series : Array Series
   resources : Array Snapshot.Resource
   offers : Array Charges
   observed : Array Observed
@@ -172,6 +189,7 @@ public instance : ToJson Report where
   toJson report := Json.mkObj [
     ("history", toJson report.history), ("originMs", toJson report.originMs),
     ("slotUsec", toJson report.slotUsec), ("slots", toJson report.slots),
+    ("clock", toJson report.clock), ("series", toJson report.series),
     ("resources", toJson (report.resources.map fun resource => Json.mkObj [
       ("name", toJson resource.name), ("limit", toJson resource.limit), ("held", toJson resource.held)])),
     ("offers", toJson report.offers), ("observed", toJson report.observed), ("issues", toJson report.issues)]
@@ -210,9 +228,25 @@ private def estimate (offer : Offer) (metric : Metric) (beginUsec endUsec profil
 private def issue (offer : Offer) (dimension : Option String) (reason : String) : Issue :=
   ⟨some offer.request, some offer.alternative, dimension, reason⟩
 
+private def checkMeasurement (clock : Option Clock) (series : Series) (offer : Offer)
+    (profile : Profile) : Except String Unit := do
+  let some expectedClock := clock | throw "grid clock is unavailable"
+  let some profileClock := profile.clock | throw "profile clock is unavailable"
+  unless profileClock == expectedClock do throw "profile clock is incompatible with the grid"
+  let some expected := series.measurement | throw "grid measurement domain is unavailable"
+  let actual := match profile.scope with
+    | some scope => some ({ domain := scope.domain, memoryBasis := scope.memoryBasis } : Measurement)
+    | none => if profile.resultRow.isSome then offer.archiveMeasurement else none
+  let some actual := actual | throw "profile measurement domain is unavailable"
+  unless actual.domain == expected.domain do throw "profile measurement domain is incompatible with the grid"
+  if series.metric == .memoryBytes then
+    let some expectedMemory := expected.memoryBasis | throw "grid memory basis is unavailable"
+    let some actualMemory := actual.memoryBasis | throw "profile memory basis is unavailable"
+    unless actualMemory == expectedMemory do throw "profile memory basis is incompatible with the grid"
+
 /-- Build the finite placement feed. Worker dimensions outside an offer's
-destination contribute zero. Missing readings at its destination omit the
-complete vector and identify the affected dimensions. -/
+destination contribute zero. Destination readings use the grid clock and
+series measurement basis, with omissions reported per affected dimension. -/
 public def project (history : String) (grid : Grid)
     (offers : Array (Offer × Except String Profile)) : Except String Report := do
   unless !history.trimAscii.isEmpty && grid.slotUsec > 0 && grid.slots > 0 && !grid.series.isEmpty do
@@ -262,12 +296,11 @@ public def project (history : String) (grid : Grid)
       ⟨offer, profile.resultRow, profile.execution, profile.acquiredAtMs, profileEnd, profile.clock, profile.scope⟩
     let mut charges := #[]
     for series in grid.series do
+      let compatibility := checkMeasurement grid.clock series offer profile
       for index in Array.range grid.slots do
         let start := grid.slotUsec * index
         let estimated := if series.worker != offer.profile.worker then .ok 0
-          else if series.metric == .memoryBytes && profile.scope.any (·.memoryBasis != some .charged) then
-            .error "profile supplies no charged memory measurement"
-          else estimate offer series.metric start (start + grid.slotUsec) profileEnd span
+          else compatibility *> estimate offer series.metric start (start + grid.slotUsec) profileEnd span
         match estimated with
         | .ok value => charges := charges.push value
         | .error reason => issues := issues.push (issue offer (some (name series.worker series.metric index)) reason)
@@ -278,7 +311,7 @@ public def project (history : String) (grid : Grid)
         machine := offer.profile.worker
         charges
       }
-  return ⟨history, grid.originMs, grid.slotUsec, grid.slots,
+  return ⟨history, grid.originMs, grid.slotUsec, grid.slots, grid.clock, grid.series,
     if baselineComplete then resources else #[], complete, observed, issues⟩
 
 private def readProfiles (file : System.FilePath) (offers : Array Offer) :
@@ -290,7 +323,7 @@ private def readProfiles (file : System.FilePath) (offers : Array Offer) :
     let binding := row.execution
     unless !binding.authority.trimAscii.isEmpty && !binding.attempt.trimAscii.isEmpty &&
         !binding.occurrence.trimAscii.isEmpty do throw "native profile lacks an exact execution binding"
-    return ⟨row.citation, none, some binding, acquiredAtMs, row.points, row.clock.getD .running, row.scope⟩)
+    return ⟨row.citation, none, some binding, acquiredAtMs, row.points, row.clock, row.scope⟩)
 
 /-- Read one history observation, report missing profiles, and emit aligned
 advice compatible with the headless queue. The native file needs only Lean's

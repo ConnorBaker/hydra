@@ -1,153 +1,165 @@
-name = "hydra"
-defaultTargets = ["Hydra"]
+defaultTargets = [ "Hydra" ]
+name           = "hydra"
 
 [leanOptions]
 warningAsError = true
 
 [[require]]
+git  = "https://github.com/leanprover-community/mathlib4.git"
 name = "mathlib"
-git = "https://github.com/leanprover-community/mathlib4.git"
-rev = "v4.37.0-rc1"
+rev  = "v4.37.0-rc1"
 
 [[require]]
+git  = "https://github.com/leanprover/cslib.git"
 name = "cslib"
-git = "https://github.com/leanprover/cslib.git"
-rev = "v4.37.0-rc1"
+rev  = "v4.37.0-rc1"
 
 [[require]]
+git  = "https://github.com/leanprover-community/repl"
 name = "repl"
-git = "https://github.com/leanprover-community/repl"
-rev = "v4.37.0-rc1"
+rev  = "v4.37.0-rc1"
 
 [[require]]
+git  = "https://github.com/nomeata/loogle.git"
 name = "loogle"
-git = "https://github.com/nomeata/loogle.git"
-rev = "9f11169aaebf1ed1e7dcc4077f2aafe0fcf66fd0"
+rev  = "9f11169aaebf1ed1e7dcc4077f2aafe0fcf66fd0"
 
 [[require]]
+git  = "https://github.com/leanprover/verso"
 name = "verso"
-git = "https://github.com/leanprover/verso"
-rev = "c0fce8ca212d6a33d010c3be09bec07dfa3b9ed4"
+rev  = "c0fce8ca212d6a33d010c3be09bec07dfa3b9ed4"
 
 [[require]]
+git  = "https://github.com/leanprover/verso-blueprint"
 name = "VersoBlueprint"
-git = "https://github.com/leanprover/verso-blueprint"
-rev = "1b9f303ce0bd8adcc3d092c35204ce528e2e0820"
+rev  = "1b9f303ce0bd8adcc3d092c35204ce528e2e0820"
 
 [[require]]
+git  = "https://github.com/RileyBetts/lean-grpc.git"
 name = "lean-grpc"
-git = "https://github.com/RileyBetts/lean-grpc.git"
-rev = "2e7712ae2f43a26a03790b573e2d788616cef655"
+rev  = "2e7712ae2f43a26a03790b573e2d788616cef655"
 
 [[lean_lib]]
-name = "Hydra"
+name   = "Hydra"
 srcDir = "lean"
 
 [[lean_lib]]
+moreLeanArgs = [
+    "-Dweak.verso.blueprint.externalCode.sourceLinkTemplate=-verso-data/source/{module}.html#L{line}",
+]
 name = "HydraDocs"
 srcDir = "docs/manual"
-moreLeanArgs = ["-Dweak.verso.blueprint.externalCode.sourceLinkTemplate=-verso-data/source/{module}.html#L{line}"]
 
 [[lean_lib]]
-name = "HydraCompletionSession"
+name   = "HydraCompletionSession"
 srcDir = "nixos-tests"
 
 [[lean_exe]]
-name = "hydra-check-iets-reports"
-root = "IetsReports"
+name   = "hydra-check-iets-reports"
+root   = "IetsReports"
 srcDir = "nixos-tests"
 
 [[lean_exe]]
-name = "hydra-check-nix-store"
-root = "NixStoreObservations"
+name   = "hydra-check-nix-store"
+root   = "NixStoreObservations"
 srcDir = "nixos-tests"
 
 [[lean_exe]]
-name = "hydra-check-completion-history"
-root = "CompletionHistory"
+name   = "hydra-check-completion-history"
+root   = "CompletionHistory"
 srcDir = "nixos-tests"
 
 [[lean_exe]]
-name = "hydra-check-evaluator-journal"
-root = "EvaluatorJournal"
+name   = "hydra-check-evaluator-journal"
+root   = "EvaluatorJournal"
 srcDir = "nixos-tests"
 
 [[lean_exe]]
-name = "hydra-check-evaluator-registration"
-root = "EvaluatorRegistration"
+name   = "hydra-check-evaluator-registration"
+root   = "EvaluatorRegistration"
 srcDir = "nixos-tests"
 
 [[lean_exe]]
-name = "hydra-check-nixpkgs-release-journal"
-root = "NixpkgsReleaseJournal"
+name   = "hydra-check-nixpkgs-release-journal"
+root   = "NixpkgsReleaseJournal"
 srcDir = "nixos-tests"
 
 [[lean_exe]]
-name = "hydra-check-reserved-grants"
-root = "ReservedGrants"
+name   = "hydra-check-reserved-grants"
+root   = "ReservedGrants"
 srcDir = "nixos-tests"
 
 [[lean_exe]]
-name = "hydra-check-scheduler-composition"
-root = "SchedulerGrantComposition"
+name   = "hydra-check-scheduler-composition"
+root   = "SchedulerGrantComposition"
 srcDir = "nixos-tests"
 
 [[lean_exe]]
-name = "hydra-check-worker-admission"
-root = "WorkerAdmission"
+name   = "hydra-check-worker-admission"
+root   = "WorkerAdmission"
 srcDir = "nixos-tests"
 
 [[lean_exe]]
-name = "hydra-lean-grpc-server"
-root = "HydraCompletionServer"
+name   = "hydra-check-kubernetes-builder"
+root   = "KubernetesBuilder"
 srcDir = "nixos-tests"
 
 [[lean_exe]]
-name = "hydra-run"
-root = "HydraMain"
+name   = "hydra-check-managed-nix-evidence"
+root   = "ManagedNixEvidence"
+srcDir = "nixos-tests"
+
+[[lean_exe]]
+name   = "hydra-lean-grpc-server"
+root   = "HydraCompletionServer"
+srcDir = "nixos-tests"
+
+[[lean_exe]]
+name   = "hydra-run"
+root   = "HydraMain"
 srcDir = "lean"
 
 [[lean_exe]]
-name = "hydra-scheduler"
-root = "HydraSchedulerMain"
+name   = "hydra-scheduler"
+root   = "HydraSchedulerMain"
 srcDir = "lean"
 
 [[lean_exe]]
-name = "hydra-phase-forecast"
-root = "HydraPhaseForecastMain"
+name   = "hydra-phase-forecast"
+root   = "HydraPhaseForecastMain"
 srcDir = "lean"
 
 [[lean_exe]]
-name = "hydra-phase-collect"
-root = "HydraPhaseCollectMain"
+name   = "hydra-phase-collect"
+root   = "HydraPhaseCollectMain"
 srcDir = "lean"
 
 [[lean_exe]]
-name = "hydra-scheduler-highs"
-root = "HydraSchedulerHighsMain"
+name   = "hydra-scheduler-highs"
+root   = "HydraSchedulerHighsMain"
 srcDir = "lean"
 
 [[lean_exe]]
-name = "hydra-postgres-promote"
-root = "HydraPostgresPromotionMain"
+name   = "hydra-postgres-promote"
+root   = "HydraPostgresPromotionMain"
 srcDir = "lean"
 
 [[lean_exe]]
-name = "hydra-trigger-registry"
-root = "HydraTriggerRegistryMain"
+name   = "hydra-trigger-registry"
+root   = "HydraTriggerRegistryMain"
 srcDir = "lean"
 
 [[lean_exe]]
-name = "hydra-web-gateway"
-root = "HydraWebMain"
+name   = "hydra-web-gateway"
+root   = "HydraWebMain"
 srcDir = "lean"
 
 [[lean_exe]]
-name = "hydra-evaluator"
-root = "HydraEvaluatorMain"
+name   = "hydra-lean-evaluator"
+root   = "HydraEvaluatorMain"
 srcDir = "lean"
 
 [[lean_exe]]
-name = "hydra-worker"
-root = "HydraWorkerMain"
+name   = "hydra-worker"
+root   = "HydraWorkerMain"
 srcDir = "lean"

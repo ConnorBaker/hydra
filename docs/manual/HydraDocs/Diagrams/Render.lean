@@ -230,7 +230,7 @@ private theorem workerTransitions_cover {confirmed source command target}
   cases step with
   | bound => decide
   | started | revoked | confirmed => cases source <;> decide
-  | observed | waiting | retained => exact (changed rfl).elim
+  | observed | waiting | retained | rebound | preflightRefused | revokeDeferred => exact (changed rfl).elim
   | completed => exact (changed (Phase.completion_keeps_phase source _).symm).elim
   | released => subst source; decide
 

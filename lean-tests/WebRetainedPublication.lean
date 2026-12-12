@@ -127,7 +127,6 @@ private def other : Key := ⟨43, 0⟩
 private def registerWork (sqlite database : System.FilePath) (admission : Admission) : IO Unit := do
   let registrations ← SQLiteJobsetRunRegistry.openRegistry sqlite database
   let service ← openDurable #[jobset] registrations
-    ⟨fun _ _ _ => throw (IO.userError "this observation fixture has no evaluator")⟩
     (fun _ => pure { profile := "fixture", journalSource := .empty })
   let .accepted run false ← service.register (jobset.project, jobset.name) "fixture-trigger" false
     | throw (IO.userError "fixture trigger registration failed")

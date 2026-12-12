@@ -6,7 +6,15 @@ package hydra.evaluator.v1;
 // Put the generated codec in StartWire.lean and use the package namespace as
 // its final scope name, as for the report-pages codec.
 service JobsetEvaluation {
+  // Only available without a provisioned journal authority.
   rpc Start(StartRequest) returns (StartReply);
+  // A provisioned listener serves StartAtAuthority instead of Start. Use
+  // the same strict unary framing and generated wire order as Prelaunch.
+  rpc StartAtAuthority(StartAtAuthorityRequest) returns (StartAtAuthorityReply);
+  // Opt-in bind and seal if unused. Use one uncompressed request. Both
+  // messages require ascending field order, minimal varints and each field
+  // exactly once, matching the generated codecs.
+  rpc Prelaunch(PrelaunchRequest) returns (PrelaunchReply);
 }
 
 message StartRequest {
@@ -39,4 +47,58 @@ message StartReply {
   StartAdmission admission = 4;
   // Echoed only for an attributed successful begin.
   bytes operation = 5;
+}
+
+// All fields are required. The authority is a provisioned journal label,
+// distinct from a physical server address.
+message PrelaunchRequest {
+  string invocation = 1;
+  string attempt = 2;
+  string profile = 3;
+  bytes expected_binding = 4;
+  bytes operation = 5;
+  string authority = 6;
+}
+
+// Only CREATED or REPLAYED identify the dedicated zero-report seal.
+enum PrelaunchDisposition {
+  PRELAUNCH_DISPOSITION_UNSPECIFIED = 0;
+  CREATED = 1;
+  REPLAYED = 2;
+  OCCUPIED = 3;
+  CONFLICT = 4;
+}
+
+message PrelaunchReply {
+  // Echo the exact attributed request, including its full profile binding.
+  string invocation = 1;
+  string attempt = 2;
+  string profile = 3;
+  bytes expected_binding = 4;
+  bytes operation = 5;
+  PrelaunchDisposition disposition = 6;
+  string authority = 7;
+}
+
+// Require a distinct authority tag from Prelaunch so neither mutation can
+// be decoded as the other even if the request is routed to the wrong method.
+message StartAtAuthorityRequest {
+  string invocation = 1;
+  string attempt = 2;
+  string profile = 3;
+  bytes expected_binding = 4;
+  bytes operation = 5;
+  reserved 6, 7;
+  string authority = 8;
+}
+
+message StartAtAuthorityReply {
+  string invocation = 1;
+  string attempt = 2;
+  string profile = 3;
+  bytes expected_binding = 4;
+  bytes operation = 5;
+  reserved 6, 7;
+  string authority = 8;
+  StartAdmission admission = 9;
 }

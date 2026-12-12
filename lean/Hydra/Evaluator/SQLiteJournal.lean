@@ -1,6 +1,9 @@
 module
 
 public import Hydra.Evaluator.Journal
+public import Hydra.Evaluator.JournalAuthority
+import all Hydra.Evaluator.JournalAuthority
+import Hydra.Evaluator.JournalAuthority.SQLite
 
 /-! Store attributed evaluator reports and the terminal marker in a local
 SQLite file. Report positions are contiguous within each attempt. A page's
@@ -9,42 +12,6 @@ source, reports, and terminal observation come from one read transaction. -/
 namespace Hydra.Evaluator.SQLiteJournal
 
 open Journal
-
-private def schema : String := r#"
-PRAGMA journal_mode = DELETE;
-BEGIN IMMEDIATE;
-CREATE TABLE IF NOT EXISTS hydra_eval_attempts (
-  invocation TEXT NOT NULL,
-  number TEXT NOT NULL,
-  source BLOB NOT NULL,
-  next_ordinal TEXT NOT NULL DEFAULT '0',
-  outcome BLOB,
-  PRIMARY KEY (invocation, number)
-) STRICT;
-CREATE TABLE IF NOT EXISTS hydra_eval_reports (
-  invocation TEXT NOT NULL,
-  number TEXT NOT NULL,
-  ordinal TEXT NOT NULL,
-  report BLOB NOT NULL,
-  PRIMARY KEY (invocation, number, ordinal),
-  FOREIGN KEY (invocation, number) REFERENCES hydra_eval_attempts (invocation, number)
-) STRICT;
-CREATE INDEX IF NOT EXISTS hydra_eval_reports_page
-  ON hydra_eval_reports (invocation, number, length(ordinal), ordinal);
-COMMIT;
-"#
-
-private def query (executable database : System.FilePath) (sql : String)
-    (create := false) : IO String := do
-  let args := #["-batch", "-bail", "-init", "/dev/null", "-noheader", "-list",
-    "-cmd", ".timeout 5000"]
-  let args := if create then args else args.push "-ifexists"
-  let args := args ++ #["--", database.toString]
-  let input := "PRAGMA synchronous = EXTRA; PRAGMA foreign_keys = ON;\n" ++ sql ++ "\n"
-  let result ← IO.Process.output { cmd := executable.toString, args } (some input)
-  unless result.exitCode == 0 && result.stderr.trimAscii.isEmpty do
-    throw (IO.userError s!"SQLite evaluation journal command failed (status {result.exitCode})\n{result.stderr}")
-  return result.stdout.trimAscii.toString
 
 private def attemptCondition (attempt : Attempt) (qualifier := "") : String :=
   s!"{qualifier}invocation = '{attempt.invocation}' AND {qualifier}number = '{attempt.number}'"
@@ -80,29 +47,64 @@ private def parseOrdinal (digits : String) : IO Nat :=
   | some ordinal => pure ordinal
   | none => throw (IO.userError "invalid ordinal from SQLite evaluation journal")
 
-private def beginAttempt (executable database : System.FilePath) (attempt : Attempt)
+private def beginAttempt (executable database : System.FilePath) (authority : Option JournalAuthority.Id)
+    (attempt : Attempt)
     (source : ByteArray) : IO BeginResult := do
   let source := hexLiteral source
   let sql := s!"
-    BEGIN IMMEDIATE;
     INSERT INTO hydra_eval_attempts (invocation, number, source)
     VALUES ('{attempt.invocation}', '{attempt.number}', {source})
     ON CONFLICT (invocation, number) DO NOTHING;
     SELECT CASE WHEN changes() = 1 THEN 'created' WHEN source = {source}
       THEN 'replayed' ELSE 'conflict' END
-    FROM hydra_eval_attempts WHERE {attemptCondition attempt};
-    COMMIT;"
-  match ← query executable database sql with
+    FROM hydra_eval_attempts WHERE {attemptCondition attempt};"
+  match ← JournalAuthority.SQLite.transaction executable database authority sql (write := true) with
   | "created" => return .created
   | "replayed" => return .replayed
   | "conflict" => return .conflict
   | _ => throw (IO.userError "invalid begin receipt from SQLite evaluation journal")
 
-private def appendReport (executable database : System.FilePath) (attempt : Attempt)
+/-- On an initialized journal, compete with ordinary begin for the unused
+attempt. Bind the source, seal at zero and record prelaunch provenance in a
+single writer transaction. An ordinary begin always occupies the attempt,
+even if it later seals with exactly the same bytes. Existing journals need
+no backfill because every attempt without provenance is ordinary. -/
+private def prelaunchAt (executable database : System.FilePath) (authority : Option JournalAuthority.Id) :
+    Prelaunch ByteArray ByteArray := fun attempt source outcome => do
+  let source := hexLiteral source
+  let outcome := hexLiteral outcome
+  -- The second insert runs only when this transaction created the attempt.
+  -- Its change count then distinguishes creation from an exact retry.
+  let sql := s!"
+    INSERT INTO hydra_eval_attempts (invocation, number, source, outcome)
+    VALUES ('{attempt.invocation}', '{attempt.number}', {source}, {outcome})
+    ON CONFLICT (invocation, number) DO NOTHING;
+    INSERT INTO hydra_eval_prelaunch (invocation, number)
+    SELECT '{attempt.invocation}', '{attempt.number}' WHERE changes() = 1;
+    SELECT CASE
+      WHEN source <> {source} THEN 'conflict'
+      WHEN NOT EXISTS (SELECT 1 FROM hydra_eval_prelaunch WHERE {attemptCondition attempt})
+        THEN 'occupied'
+      WHEN next_ordinal <> '0' OR outcome IS NOT {outcome} THEN 'conflict'
+      WHEN changes() = 1 THEN 'created'
+      ELSE 'replayed' END
+    FROM hydra_eval_attempts WHERE {attemptCondition attempt};"
+  match ← JournalAuthority.SQLite.transaction executable database authority sql (write := true) with
+  | "created" => return .created
+  | "replayed" => return .replayed
+  | "occupied" => return .occupied
+  | "conflict" => return .conflict
+  | _ => throw (IO.userError "invalid prelaunch receipt from SQLite evaluation journal")
+
+/-- Prelaunch for a local journal without a provisioned wire authority. -/
+public def prelaunch (executable database : System.FilePath) : Prelaunch ByteArray ByteArray :=
+  prelaunchAt executable database none
+
+private def appendReport (executable database : System.FilePath) (authority : Option JournalAuthority.Id)
+    (attempt : Attempt)
     (ordinal : Nat) (report : ByteArray) : IO AppendResult := do
   let report := hexLiteral report
   let sql := s!"
-    BEGIN IMMEDIATE;
     INSERT INTO hydra_eval_reports (invocation, number, ordinal, report)
     SELECT invocation, number, '{ordinal}', {report}
     FROM hydra_eval_attempts
@@ -121,9 +123,8 @@ private def appendReport (executable database : System.FilePath) (attempt : Atte
       LEFT JOIN hydra_eval_reports AS r
         ON (r.invocation, r.number, r.ordinal) = (a.invocation, a.number, '{ordinal}')
       WHERE {attemptCondition attempt "a."}
-    ), 'unknown') END;
-    COMMIT;"
-  match (← query executable database sql).splitOn ":" with
+    ), 'unknown') END;"
+  match (← JournalAuthority.SQLite.transaction executable database authority sql (write := true)).splitOn ":" with
   | ["appended"] => return .appended
   | ["replayed"] => return .replayed
   | ["conflict"] => return .conflict
@@ -132,12 +133,12 @@ private def appendReport (executable database : System.FilePath) (attempt : Atte
   | ["ahead", next] => return .offsetAhead (← parseOrdinal next)
   | _ => throw (IO.userError "invalid append receipt from SQLite evaluation journal")
 
-private def sealAttempt (executable database : System.FilePath) (attempt : Attempt)
+private def sealAttempt (executable database : System.FilePath) (authority : Option JournalAuthority.Id)
+    (attempt : Attempt)
     (terminal : Terminal ByteArray) : IO SealResult := do
   let outcome := hexLiteral terminal.outcome
   let count := terminal.reportCount
   let sql := s!"
-    BEGIN IMMEDIATE;
     UPDATE hydra_eval_attempts SET outcome = {outcome}
     WHERE {attemptCondition attempt} AND outcome IS NULL AND next_ordinal = '{count}';
     SELECT CASE WHEN changes() = 1 THEN 'sealed' ELSE COALESCE((
@@ -146,9 +147,8 @@ private def sealAttempt (executable database : System.FilePath) (attempt : Attem
             THEN 'replayed' ELSE 'conflict' END
         ELSE 'count-mismatch:' || next_ordinal END
       FROM hydra_eval_attempts WHERE {attemptCondition attempt}
-    ), 'unknown') END;
-    COMMIT;"
-  match (← query executable database sql).splitOn ":" with
+    ), 'unknown') END;"
+  match (← JournalAuthority.SQLite.transaction executable database authority sql (write := true)).splitOn ":" with
   | ["sealed"] => return .sealed
   | ["replayed"] => return .replayed
   | ["conflict"] => return .conflict
@@ -168,7 +168,8 @@ private def parsePageRows (rows : List String) (start maxCount : Nat) :
     reports := reports.push ⟨ordinal, ← parseHex encoded⟩
   return reports
 
-private def readPage (executable database : System.FilePath) (attempt : Attempt)
+private def readPage (executable database : System.FilePath) (authority : Option JournalAuthority.Id) (readOnly : Bool)
+    (attempt : Attempt)
     (start maxCount : Nat) : IO (ReadResult ByteArray ByteArray ByteArray) := do
   if maxCount == 0 then
     throw (IO.userError "SQLite evaluation page size must be positive")
@@ -176,7 +177,6 @@ private def readPage (executable database : System.FilePath) (attempt : Attempt)
   -- rows than its database can address.
   let limit := min maxCount 9223372036854775807
   let sql := s!"
-    BEGIN;
     SELECT COALESCE((
       SELECT CASE WHEN (length(next_ordinal), next_ordinal) < (length('{start}'), '{start}')
           THEN 'ahead:' || next_ordinal
@@ -188,10 +188,10 @@ private def readPage (executable database : System.FilePath) (attempt : Attempt)
     SELECT ordinal || ':' || lower(hex(report))
     FROM hydra_eval_reports
     WHERE {attemptCondition attempt} AND (length(ordinal), ordinal) >= (length('{start}'), '{start}')
-    ORDER BY length(ordinal), ordinal LIMIT {limit};
-    COMMIT;"
+    ORDER BY length(ordinal), ordinal LIMIT {limit};"
   let invalid := IO.userError "invalid snapshot from SQLite evaluation journal"
-  let header :: rows := (← query executable database sql).splitOn "\n" | throw invalid
+  let result ← JournalAuthority.SQLite.transaction executable database authority sql (readOnly := readOnly)
+  let header :: rows := result.splitOn "\n" | throw invalid
   match header.splitOn ":", rows with
   | ["unknown"], [] => return .unknown
   | ["ahead", next], [] => return .offsetAhead (← parseOrdinal next)
@@ -204,7 +204,7 @@ private def readPage (executable database : System.FilePath) (attempt : Attempt)
 
 /-- Read one immutable report range and its metadata from a single SQLite
 statement. Slice the BLOB before encoding it for the process boundary. -/
-public def reportChunks (executable database : System.FilePath) :
+private def reportChunksAt (executable database : System.FilePath) (authority : Option JournalAuthority.Id) :
     ReportChunks ByteArray ByteArray := fun attempt ordinal offset limit metadataLimit => do
   let invalid := IO.userError "invalid report chunk from SQLite evaluation journal"
   unless 0 < limit && offset + limit < 9223372036854775807 do throw invalid
@@ -227,7 +227,7 @@ public def reportChunks (executable database : System.FilePath) :
     let bytes ← parseHex encoded
     unless offset ≤ size && bytes.size == min limit (size - offset) do throw invalid
     return .chunk ⟨attempt, ordinal, offset, size, ← parseHex source, terminal, bytes⟩
-  match (← query executable database sql).splitOn ":" with
+  match (← JournalAuthority.SQLite.transaction executable database authority sql).splitOn ":" with
   | ["absent"] => return .absent
   | ["metadata-too-large"] => return .metadataTooLarge
   | [source, size, bytes, "running"] => makeChunk source size bytes none
@@ -235,21 +235,66 @@ public def reportChunks (executable database : System.FilePath) :
     makeChunk source size bytes (some ⟨← parseOrdinal count, ← parseHex outcome⟩)
   | _ => throw invalid
 
-/-- Open the local journal on storage that supports SQLite's rollback journal
-and EXTRA synchronization. Reports and markers are retained for the database's
-lifetime. Trusted callers supply the original source and authenticate attempts
-before writing. Each successful receipt follows commit. -/
+/-- Report ranges for an unqualified local journal. -/
+public def reportChunks (executable database : System.FilePath) : ReportChunks ByteArray ByteArray :=
+  reportChunksAt executable database none
+
+/-- Reopen a protected evaluator history for observation only. Both the
+initial check and each subsequent page use a read-only SQLite connection. -/
+public def openReader (executable database : System.FilePath) (id : JournalAuthority.Id) :
+    IO (JournalAuthority.Reader id) := do
+  JournalAuthority.SQLite.openDatabase executable database (some id) (readOnly := true)
+  return JournalAuthority.Reader.mk ⟨readPage executable database (some id) true⟩
+
+private def openAt (executable database : System.FilePath) (authority : Option JournalAuthority.Id) :
+    IO (Journal.Store ByteArray ByteArray ByteArray) := do
+  JournalAuthority.SQLite.openDatabase executable database authority
+  return {
+    «begin» := beginAttempt executable database authority
+    append := appendReport executable database authority
+    «seal» := sealAttempt executable database authority
+    reader := ⟨readPage executable database authority false⟩
+  }
+
+/-- Open an ordinary local journal. This mode creates missing databases
+but refuses a journal provisioned for a named authority. -/
 public def openJournal (executable database : System.FilePath) :
     IO (Journal.Store ByteArray ByteArray ByteArray) := do
-  let database ← if database.isAbsolute then pure database else
-    pure ((← IO.currentDir) / database)
-  unless (← query executable database schema (create := true)) == "delete" do
-    throw (IO.userError "SQLite evaluation journal requires DELETE journal mode")
-  return {
-    «begin» := beginAttempt executable database
-    append := appendReport executable database
-    «seal» := sealAttempt executable database
-    reader := ⟨readPage executable database⟩
-  }
+  let database ← if database.isAbsolute then pure database else pure ((← IO.currentDir) / database)
+  openAt executable database none
+
+private structure Operations where
+  journal : Store ByteArray ByteArray ByteArray
+  reject : Prelaunch ByteArray ByteArray
+  chunks : ReportChunks ByteArray ByteArray
+
+private opaque operationsBox (_id : JournalAuthority.Id) : JournalAuthority.Box Operations :=
+  ⟨_, id, id⟩
+
+/-- A service handle to one provisioned journal. Every operation checks
+that identity within its own transaction, even after a pathname changes. -/
+public def Protected (id : JournalAuthority.Id) := (operationsBox id).carrier
+
+variable {id : JournalAuthority.Id}
+
+/-- Producer operations in this protected history. -/
+public def Protected.store (handle : Protected id) : Store ByteArray ByteArray ByteArray :=
+  Operations.journal ((operationsBox id).get handle)
+
+/-- The operation competing with begin on this same protected journal. -/
+public def Protected.prelaunch (handle : Protected id) : Prelaunch ByteArray ByteArray :=
+  Operations.reject ((operationsBox id).get handle)
+
+/-- Large report slices in this protected history. -/
+public def Protected.reportChunks (handle : Protected id) : ReportChunks ByteArray ByteArray :=
+  Operations.chunks ((operationsBox id).get handle)
+
+/-- Open a previously provisioned service without creating missing storage.
+A writable connection lets SQLite recover interrupted transactions. -/
+public def openProtected (executable database : System.FilePath) (id : JournalAuthority.Id) :
+    IO (Protected id) := do
+  let journal ← openAt executable database (some id)
+  return (operationsBox id).wrap
+    ⟨journal, prelaunchAt executable database (some id), reportChunksAt executable database (some id)⟩
 
 end Hydra.Evaluator.SQLiteJournal

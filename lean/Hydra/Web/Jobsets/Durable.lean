@@ -3,7 +3,6 @@ module
 public import Hydra.Web.Jobsets
 public import Hydra.Web.Jobsets.ShardConfig
 public import Hydra.Controller.JobsetRunRegistry
-public import Hydra.Controller.ReportMaterialization
 public import Hydra.Evaluator.Profiles
 
 /-! Registration of an exact jobset trigger and observation of its evaluator
@@ -13,7 +12,7 @@ Executing that obligation requires current producer authority. -/
 namespace Hydra.Web.Jobsets
 
 open Lean Hydra.Controller Hydra.Jobset Hydra.Evaluator
-open Hydra.Evaluator.Journal (Attempt Reader Terminal)
+open Hydra.Evaluator.Journal (Attempt)
 
 /-- A project and jobset in one configured control scope. -/
 public abbrev Scope := String × String
@@ -30,6 +29,7 @@ public structure ProducerBinding where
   operation : Option ByteArray := none
   /-- A fixed producer inventory when the parent has several journals. -/
   shards : Option ShardConfig.Plan := none
+  deriving BEq
 
 /-- The exact attributed source that must appear in authoritative report pages. -/
 public def ProducerBinding.reportSource (binding : ProducerBinding) : ByteArray :=
@@ -62,7 +62,7 @@ public structure LaunchBinding where
   arguments : Array String
   selections : Array Selection
   producer : ProducerBinding
-  deriving FromJson, ToJson
+  deriving FromJson, ToJson, BEq
 
 /-- The exact committed trigger and attempt returned by the registry. -/
 public structure DurableReceipt where
@@ -72,6 +72,7 @@ public structure DurableReceipt where
   force : Bool
   attempt : Attempt
   binding : LaunchBinding
+  deriving BEq
 
 /-- Outcomes of attempting to register one explicit trigger identity. -/
 public inductive DurableRegistration where
@@ -81,21 +82,11 @@ public inductive DurableRegistration where
   | exhausted
   | accepted (receipt : DurableReceipt) (replayed : Bool)
 
-/-- Observations of the authoritative journal for a previously registered invocation. -/
-public inductive DurableEvaluation where
-  /-- A registry binding exists and the report journal has no binding for it. -/
-  | registered
-  /-- The journal has the expected binding and has no observed terminal marker. -/
-  | boundOpen
-  /-- The expected journal binding has a retained producer exit and record count. -/
-  | sealed (terminal : Terminal IetsJournal.TerminalOutcome)
-
-/-- An explicit-trigger service with separate registration and report authorities. -/
+/-- The durable registration authority for explicit jobset triggers. -/
 public structure DurableService where
   private mk ::
   private jobsets : Array Jobset
   private registry : JobsetRunRegistry.Registry ByteArray ByteArray ByteArray ByteArray
-  private reports : Reader ByteArray (Iets.Report × String) IetsJournal.TerminalOutcome
   private resolve : Jobset → IO ProducerBinding
 
 private def encode [ToJson α] (value : α) : ByteArray := (toJson value).compress.toUTF8
@@ -119,9 +110,9 @@ supplies the chosen worker profile and its expected journal binding for each fre
 trigger. It never runs on an exact retry that already has a committed receipt. -/
 public def openDurable (jobsets : Array Jobset)
     (registry : JobsetRunRegistry.Registry ByteArray ByteArray ByteArray ByteArray)
-    (reader : Reader ByteArray ByteArray ByteArray) (resolve : Jobset → IO ProducerBinding) : IO DurableService := do
+    (resolve : Jobset → IO ProducerBinding) : IO DurableService := do
   validateJobsets jobsets
-  return ⟨jobsets, registry, IetsJournal.reader reader, resolve⟩
+  return ⟨jobsets, registry, resolve⟩
 
 /-- Register under a caller-supplied retry identity. Replay preserves the
 original launch binding. A changed request at that identity conflicts, even
@@ -167,34 +158,10 @@ public def DurableService.inventoryPage (service : DurableService) (scope : Scop
 public def DurableService.latest (service : DurableService) (scope : Scope) : IO (Option DurableReceipt) := do
   (← service.registry.latest (encode scope)).mapM (readReceipt scope)
 
-/-- Read a bound producer observation. A transport failure or mismatched
-source cannot stand in for an absent binding or a terminal observation. -/
-public def DurableService.observe (service : DurableService) (run : DurableReceipt) :
-    IO (Except Remote.Error DurableEvaluation) := do
-  let producer := run.binding.producer
-  if producer.shards.isSome then return .error .wrongSource
-  if producer.authority.isSome && producer.operation.isNone then return .error .wrongSource
-  match ← EvaluationWork.observe service.reports ⟨run.attempt, producer.reportSource⟩ with
-  | .error .unknownAttempt => return .ok .registered
-  | .error cause => return .error cause
-  | .ok .pending => return .ok .boundOpen
-  | .ok (.sealed evidence) => return .ok (.sealed evidence.terminal)
-
-/-- A typed reader for report materialization on an explicitly registered receipt. -/
-public def DurableService.reportReader (service : DurableService) :
-    Reader ByteArray (Iets.Report × String) IetsJournal.TerminalOutcome := service.reports
-
-/-- Reconstruct the beginning of the original invocation for durable realization
-registration. Its caller may replay from here, or use its retained state. -/
-public def DurableReceipt.initialMaterialization (run : DurableReceipt) :
-    ReportMaterialization.State ByteArray Nat String (Array String) :=
-  let source : Invocation := ⟨run.attempt.invocation.toNat, run.binding.source, run.binding.arguments⟩
-  ReportMaterialization.State.initial run.attempt source (fun _ => run.binding.producer.reportSource)
-
-/-- The configured outputs that a positive binding for this name can justify. -/
-public def DurableReceipt.selectedOutputs (run : DurableReceipt) (name : List String) (job : Iets.Job) :
+/-- The configured outputs that a positive report with these output names can justify. -/
+public def DurableReceipt.selectedOutputs (run : DurableReceipt) (name : List String) (outputs : Array String) :
     Array String :=
   (run.binding.selections.filter fun selection => selection.name == name &&
-    job.outputs.any (·.1 == selection.output)).map (·.output)
+    outputs.contains selection.output).map (·.output)
 
 end Hydra.Web.Jobsets

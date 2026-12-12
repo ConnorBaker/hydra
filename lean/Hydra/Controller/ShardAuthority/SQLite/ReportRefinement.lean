@@ -16,10 +16,10 @@ the authority operation at its effect, independently of a response reaching
 the caller.
 -/
 
-namespace Hydra.Protocol.ShardReportHandoff
+namespace Hydra.Controller.ShardAuthority.SQLite.ReportRefinement
 
 open Cslib
-open Hydra.Controller.ShardAuthority
+open Hydra.Controller.ShardAuthority Hydra.Protocol
 open Hydra.Evaluation
 
 public abbrev Citation := ShardReportIdentity.Report SQLite.Parent (List String)
@@ -166,4 +166,4 @@ public theorem replacement_across_cut (contract : Contract) (ledger : Ledger) (s
       (.stepL (deliver replaced (ShardReportIdentity.Reply.unauthorized : Reply) ⟨replaced, replaced, fenced⟩)
         .refl)))))
 
-end Hydra.Protocol.ShardReportHandoff
+end Hydra.Controller.ShardAuthority.SQLite.ReportRefinement

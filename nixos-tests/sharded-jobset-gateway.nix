@@ -28,7 +28,7 @@ in
     machine.succeed(shlex.join([
         "${pkgs.coreutils}/bin/env", "TMPDIR=/run/hydra-shards",
         "${pkgs.python3}/bin/python3", "${../lean-tests/ShardedGateway.py}",
-        "${leanRuntime}/bin/hydra-web-gateway", "${leanRuntime}/bin/hydra-evaluator",
+        "${leanRuntime}/bin/hydra-web-gateway", "${leanRuntime}/bin/hydra-lean-evaluator",
         "${pkgs.lib.getExe iets}", "${pkgs.sqlite.bin}/bin/sqlite3",
         "${pkgs.nix}/bin/nix", "${pkgs.nix}/bin/nix-store", "${pkgs.bash}/bin/bash", "${system}",
         "${if inventory then "mixed" else "ordinary"}",

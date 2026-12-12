@@ -1,10 +1,13 @@
 import Hydra.Agent.Grpc
+import Hydra.Agent.LaunchDescriptor.NamedCapacity
+import Hydra.Completion.ResourceReservedSQLite
 import Hydra.Agent.ReservationScope
 import Hydra.Agent.LaunchScope
 import Hydra.Agent.NixExecutionBoundary
 import Hydra.Agent.RecoveryPostgres.RouteConfig
 import Hydra.Completion.ReservedPostgres
 import Hydra.Completion.ReservedSQLite
+import Hydra.Store.DerivationReplica
 import Grpc.Health
 import Std.Data.HashMap
 
@@ -16,7 +19,13 @@ private structure LedgerConfig where
   executable : Option String := none
   database : Option String := none
   pool : String
-  slots : Nat
+  slots : Option Nat := none
+  resourceLimits : Option (Array ResourceReservation.Limit) := none
+  claimant : Option UInt64 := none
+  trustDirectSuccess : Option Bool := none
+  /-- Treat a retained joined nonzero build command as terminal for
+  this named claimant. Other worker errors leave the decision open. -/
+  terminalJoinedFailure : Option Bool := none
   durableLaunches : Option Bool := none
   evidencedResults : Option Bool := none
   postgres : Option Agent.RecoveryPostgres.Target := none
@@ -39,6 +48,9 @@ private structure ScopeConfig where
   targetStore : String
   storeDir : Option String := none
   systems : Array String
+  /-- Operator-provisioned binary cache for staging the reported derivation
+  into a managed local store. Nix controls signature and trust policy. -/
+  derivationCache : Option String := none
   deriving FromJson
 
 private structure ManagedNixConfig where
@@ -78,9 +90,28 @@ private abbrev Launches :=
 
 private def openLedger (config : LedgerConfig) (managed : Bool) :
     IO (ReservedStore × Option Launches × Option Agent.Grpc.RouteAuthority) := do
-  unless 0 < config.slots && config.slots < UInt64.size do
+  if config.backend == some "named-sqlite" then
+    unless config.slots.isNone && config.durableLaunches == some true &&
+        config.postgres.isNone && config.postgresRoute.isNone do
+      throw (IO.userError "named-sqlite requires durable launches without scalar slots or PostgreSQL")
+    let some limits := config.resourceLimits | throw (IO.userError "configure named resourceLimits")
+    let some claimant := config.claimant | throw (IO.userError "configure the named worker claimant")
+    let executable ← absoluteTool config.executable "HYDRA_WORKER_SQLITE"
+    let some path := config.database | throw (IO.userError "configure a named worker database")
+    let database := System.FilePath.mk path
+    unless database.isAbsolute do throw (IO.userError "expected an absolute ledger database path")
+    let store ← ResourceReservedSQLite.openStore executable database config.pool limits
+    let some lineage := store.authority.lineage
+      | throw (IO.userError "missing SQLite worker ledger identity")
+    let journal ← Agent.Recovery.openNamedSQLite executable database (some lineage)
+    Agent.ReservationScope.prepareSQLite executable database .named lineage
+    let authority : Agent.Grpc.RouteAuthority := {
+      claimant, read := Agent.ReservationScope.observeSQLite executable database .named }
+    return (store.authority, some (journal, .sqliteNamed executable database), some authority)
+  let slots := config.slots.getD 0
+  unless 0 < slots && slots < UInt64.size do
     throw (IO.userError "worker ledger slots must be a positive uint64")
-  let slots := config.slots.toUInt64
+  let slots := slots.toUInt64
   let durableLaunches := config.durableLaunches.getD false
   unless config.postgresRoute.isNone || (config.backend == some "postgres" && config.postgres.isNone &&
       durableLaunches && managed) do
@@ -92,18 +123,20 @@ private def openLedger (config : LedgerConfig) (managed : Bool) :
     let database := System.FilePath.mk path
     unless database.isAbsolute do throw (IO.userError "expected an absolute ledger database path")
     let store ← ReservedSQLite.openStore executable database config.pool slots
-    let readScope ← Agent.ReservationScope.openSQLite executable database
+    let some lineage := store.lineage
+      | throw (IO.userError "missing SQLite worker ledger identity")
+    Agent.ReservationScope.prepareSQLite executable database .scalar lineage
     let authority : Agent.Grpc.RouteAuthority := {
       claimant := 0
       read := do
-        let retained ← readScope
-        if retained.isSome && !durableLaunches then
+        let observed ← Agent.ReservationScope.observeSQLite executable database .scalar
+        if observed.2.isSome && !durableLaunches then
           throw (IO.userError "a scoped worker requires durable launch tracking")
-        return retained }
+        return observed }
     if durableLaunches then
-      let journal ← Agent.Recovery.openSQLite executable database
+      let journal ← Agent.Recovery.openSQLite executable database (some lineage)
       return (store, some (journal, .sqlite executable database), some authority)
-    if ← Agent.Recovery.isEnabledSQLite executable database then
+    if ← Agent.Recovery.isEnabledSQLite executable database (some lineage) then
       throw (IO.userError "the ledger requires durable worker launch tracking")
     return (store, none, some authority)
   | "postgres" =>
@@ -130,20 +163,21 @@ private def openEvidenceLedger (config : LedgerConfig) :
   unless config.backend.getD "sqlite" == "sqlite" && config.durableLaunches == some true &&
       config.postgres.isNone && config.postgresRoute.isNone do
     throw (IO.userError "evidenced native results require a durable SQLite worker ledger")
-  unless 0 < config.slots && config.slots < UInt64.size do
+  let slots := config.slots.getD 0
+  unless 0 < slots && slots < UInt64.size do
     throw (IO.userError "worker ledger slots must be a positive uint64")
   let executable ← absoluteTool config.executable "HYDRA_WORKER_SQLITE"
   let some path := config.database | throw (IO.userError "SQLite requires a ledger database path")
   let database := System.FilePath.mk path
   unless database.isAbsolute do throw (IO.userError "expected an absolute ledger database path")
-  let ledger ← ReservedSQLite.openEvidenceStore executable database config.pool config.slots.toUInt64
-  let journal ← Agent.Recovery.openEvidenceSQLite executable database
-  let readScope ← Agent.ReservationScope.openEvidencedSQLite executable database
+  let ledger ← ReservedSQLite.openEvidenceStore executable database config.pool slots.toUInt64
+  let some lineage := ledger.lineage
+    | throw (IO.userError "missing SQLite worker ledger identity")
+  let journal ← Agent.Recovery.openEvidenceSQLite executable database (some lineage)
+  Agent.ReservationScope.prepareSQLite executable database .evidenced lineage
   let authority : Agent.Grpc.RouteAuthority := {
     claimant := 0
-    read := do
-      let some identity ← readScope | throw (IO.userError "evidenced native route is not activated")
-      return some identity
+    read := Agent.ReservationScope.observeSQLite executable database .evidenced
   }
   return (ledger, (journal, .sqliteEvidence executable database), authority)
 
@@ -175,9 +209,13 @@ private def selections (profiles : Array Profile) (nixStore : System.FilePath) :
         directory, job, profile.outputName⟩
   return result
 
+private structure ProvisionedScope where
+  launch : Agent.LaunchScope.Scope
+  cache : Option Store.Nix.Client
+
 private def launchScopes (configured : Array ScopeConfig) (nixStore : System.FilePath)
-    (profiles : Std.HashMap String NixSelection) : IO (Std.HashMap String Agent.LaunchScope.Scope) := do
-  let mut scopes : Std.HashMap String Agent.LaunchScope.Scope := {}
+    (profiles : Std.HashMap String NixSelection) : IO (Std.HashMap String ProvisionedScope) := do
+  let mut scopes : Std.HashMap String ProvisionedScope := {}
   for policy in configured do
     unless Agent.Grpc.validProfile policy.key && !profiles.contains policy.key &&
         !scopes.contains policy.key do
@@ -186,12 +224,18 @@ private def launchScopes (configured : Array ScopeConfig) (nixStore : System.Fil
     unless supportedStore policy.originStore && supportedStore policy.targetStore && directory.isAbsolute &&
         !policy.systems.isEmpty && policy.systems.all (fun system => !system.trimAscii.isEmpty) do
       throw (IO.userError s!"invalid route or eligible systems for worker launch scope {repr policy.key}")
-    scopes := scopes.insert policy.key ⟨policy.key, ⟨nixStore, policy.originStore⟩,
-      ⟨nixStore, policy.targetStore⟩, directory, policy.systems⟩
+    let cache ← policy.derivationCache.mapM fun selector => do
+      unless ["https://", "http://", "file://"].any (fun scheme =>
+          selector.startsWith scheme && selector.length > scheme.length) &&
+          !selector.contains '?' && !selector.contains '#' do
+        throw (IO.userError "expected a binary cache URL without store options in derivationCache")
+      pure ({ executable := nixStore, store := selector } : Store.Nix.Client)
+    scopes := scopes.insert policy.key ⟨⟨policy.key, ⟨nixStore, policy.originStore⟩,
+      ⟨nixStore, policy.targetStore⟩, directory, policy.systems⟩, cache⟩
   return scopes
 
-private def scopeFor (scopes : Std.HashMap String Agent.LaunchScope.Scope) (descriptor : String) :
-    Option Agent.LaunchScope.Scope :=
+private def scopeFor (scopes : Std.HashMap String ProvisionedScope) (descriptor : String) :
+    Option ProvisionedScope :=
   if scopes.isEmpty then none else do
     let .exact expected ← (Agent.LaunchDescriptor.decode descriptor).toOption | none
     scopes[expected.profile]?
@@ -210,13 +254,34 @@ private def reconcileManaged
       IO.eprintln s!"managed reconciliation: {error}"
     IO.sleep 1500
 
+/-- The operator vouches that the provisioned cache serves the selected
+profile's derivations. A fresh cache observation supplies the origin table
+for this transfer. Evaluator attribution is a separate premise. Concurrent
+checks may repeat the copy. The guarded claim remains the launch authority. -/
+private def prepareLaunch (scope : ProvisionedScope) (descriptor : String)
+    (nix : System.FilePath) (handle : Handle UInt64 UInt64 String) : IO Unit := do
+  let ⟨_, launch⟩ ← IO.ofExcept (Agent.LaunchScope.resolve scope.launch descriptor)
+  if let some cache := scope.cache then
+    let route := scope.launch
+    let occurrence := s!"{handle.key.request}-{handle.key.generation}-{handle.dispatch.assignment}"
+    let source : Store.DerivationReplica.Endpoint :=
+      ⟨cache, ⟨s!"{route.profile}/cache", occurrence, route.storeDir⟩⟩
+    let target : Store.DerivationReplica.Endpoint :=
+      ⟨route.origin, ⟨s!"{route.profile}/local", occurrence, route.storeDir⟩⟩
+    let origin ← Store.DerivationReplica.observe nix source launch.request
+    if let .error failures ← Store.DerivationReplica.stage origin nix #[source] target then
+      let reason := failures[0]?.map (fun failure => failure.error.toString)
+      throw (IO.userError s!"failed to stage the reported derivation: {reason.getD "cache unavailable"}")
+  discard <| launch.prepare nix
+
 private def configuredWorker
     (ledger : ReservedStore UInt64 UInt64 String Decision Read) (launches : Option Launches)
     (managedNix : Option ManagedNixConfig) (nix : System.FilePath) (resolve : String → IO NixSelection)
-    (scopes : Std.HashMap String Agent.LaunchScope.Scope) :
+    (scopes : Std.HashMap String ProvisionedScope)
+    (work : String → Except String String) (trustDirectSuccess : Bool) :
     IO (Worker UInt64 UInt64 String Store.Realization.Bundle Decision) := do
   let worker ← match managedNix with
-    | none => openNix ledger nix resolve (fun _ => pure false) (launches.map Prod.fst)
+    | none => openNix ledger nix resolve (fun _ => pure false) (launches.map Prod.fst) trustDirectSuccess
     | some managed => do
       let some (journal, claimReader) := launches
         | throw (IO.userError "managed Nix launch journal missing")
@@ -226,10 +291,9 @@ private def configuredWorker
       openManagedWorker ledger journal authority
   if scopes.isEmpty then return worker
   return worker.withLaunchCheck fun handle => do
-    let descriptor := handle.dispatch.descriptor
+    let descriptor ← IO.ofExcept (work handle.dispatch.descriptor)
     let some scope := scopeFor scopes descriptor | return true
-    let ⟨_, launch⟩ ← IO.ofExcept (Agent.LaunchScope.resolve scope descriptor)
-    discard <| launch.prepare nix
+    prepareLaunch scope descriptor nix handle
     return true
 
 private def serveWorker (host : String) (port : UInt16) (managed : Bool)
@@ -261,13 +325,29 @@ private def serve (file bind : String) : IO Unit := do
     for (_, selection) in profiles do
       unless Agent.NixExecutionBoundary.supports selection do
         throw (IO.userError "managed Nix profiles require a prepared local store")
-    for (_, scope) in scopes do
+    for (_, provisioned) in scopes do
+      let scope := provisioned.launch
       unless scope.origin.store == "local" && scope.target.store == "local" &&
           scope.storeDir == ("/nix/store" : System.FilePath) do
         throw (IO.userError "managed Nix launch scopes require a prepared local store")
-  let selection := fun descriptor =>
+  else
+    for (_, scope) in scopes do
+      if scope.cache.isSome then throw (IO.userError "derivationCache requires managed Nix execution")
+  let named := config.ledger.backend == some "named-sqlite"
+  let trust := config.ledger.trustDirectSuccess.getD false
+  let terminal := config.ledger.terminalJoinedFailure.getD false
+  if terminal && !(named && config.managedNix.isSome) then
+    throw (IO.userError "terminalJoinedFailure requires a named-sqlite worker with managedNix")
+  unless named || (config.ledger.resourceLimits.isNone && config.ledger.claimant.isNone && !trust) do
+    throw (IO.userError "named worker options require ledger.backend named-sqlite")
+  if trust && config.managedNix.isSome then
+    throw (IO.userError "managed Nix requires independent quiescence evidence")
+  let work : String → Except String String := fun descriptor =>
+    if named then (·.1) <$> Agent.LaunchDescriptor.NamedCapacity.interpret descriptor else pure descriptor
+  let selection := fun encoded => do
+    let descriptor ← (work encoded).toOption
     if let some scope := scopeFor scopes descriptor then
-      (Agent.LaunchScope.resolve scope descriptor).toOption.map fun resolved => resolved.2.selection
+      (Agent.LaunchScope.resolve scope.launch descriptor).toOption.map fun resolved => resolved.2.selection
     else
       Agent.LaunchDescriptor.resolve (fun profile => profiles[profile]?) descriptor
   let resolve := fun descriptor => do
@@ -280,12 +360,17 @@ private def serve (file bind : String) : IO Unit := do
     unless profiles.isEmpty && !scopes.isEmpty do
       throw (IO.userError "evidenced native results require launch scopes without fixed profiles")
     let (ledger, launches, authority) ← openEvidenceLedger config.ledger
-    let worker ← configuredWorker ledger (some launches) config.managedNix nix resolve scopes
+    let worker ← configuredWorker ledger (some launches) config.managedNix nix resolve scopes work trust
     let server := Agent.Grpc.registerEvidenced base worker ledger.read nix accepts (some authority)
     serveWorker host port config.managedNix.isSome worker server
   else
     let (ledger, launches, authority) ← openLedger config.ledger config.managedNix.isSome
-    let worker ← configuredWorker ledger launches config.managedNix nix resolve scopes
+    let worker ← configuredWorker ledger launches config.managedNix nix resolve scopes work trust
+    let worker ← if terminal then do
+      let some claimant := config.ledger.claimant
+        | throw (IO.userError "terminalJoinedFailure requires an exact named claimant")
+      pure (worker.withTerminalJoinedFailure claimant)
+    else pure worker
     let server := Agent.Grpc.register base worker accepts authority
     serveWorker host port config.managedNix.isSome worker server
 

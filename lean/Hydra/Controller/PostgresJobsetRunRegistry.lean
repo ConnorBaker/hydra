@@ -2,6 +2,7 @@ module
 
 public import Hydra.Completion.Postgres
 public import Hydra.Controller.JobsetRunRegistry
+public import Hydra.Controller.JobsetRunRegistry.Allocation
 import Hydra.Controller.JobsetRunRegistrySql
 import Hydra.Controller.RegistrationSql
 
@@ -9,15 +10,16 @@ import Hydra.Controller.RegistrationSql
 # Jobset run registration in PostgreSQL
 
 Registration compares an existing trigger and inserts a fresh binding under
-one transaction scoped to the jobset. A sequence gives fresh invocation
-identities across scopes. Readers observe committed bindings in one snapshot.
+one transaction scoped to the jobset. A dedicated registry uses a sequence.
+A partitioned registry locks its allocation for fresh identities across scopes.
+Readers observe committed bindings in one snapshot.
 -/
 
 namespace Hydra.Controller.PostgresJobsetRunRegistry
 
 open JobsetRunRegistry JobsetRunRegistrySql
 open RegistrationSql (encodeHex)
-open Hydra.Completion.Postgres (Transaction)
+open Hydra.Completion.Postgres (Transaction transactionOn)
 
 private def schema : String := r#"
 SELECT pg_advisory_xact_lock(hashtext('hydra_jobset_run_registry.schema'));
@@ -36,13 +38,34 @@ CREATE INDEX IF NOT EXISTS jobset_runs_trigger
 CREATE INDEX IF NOT EXISTS jobset_runs_latest
   ON hydra_jobset_run_registry.runs (md5(scope), invocation);
 
+CREATE TABLE IF NOT EXISTS hydra_jobset_run_registry.allocation (
+  singleton boolean PRIMARY KEY CHECK (singleton),
+  manifest bytea NOT NULL,
+  lower_bound bigint NOT NULL CHECK (lower_bound > 0),
+  upper_bound bigint NOT NULL CHECK (upper_bound >= lower_bound)
+);
+
+CREATE OR REPLACE FUNCTION hydra_jobset_run_registry.check_allocation(expected bytea)
+RETURNS void LANGUAGE plpgsql VOLATILE SET search_path = pg_catalog, pg_temp AS $guard$
+BEGIN
+  -- A previously opened dedicated handle cannot race the first range pin.
+  PERFORM pg_advisory_xact_lock_shared(hashtext('hydra_jobset_run_registry.schema'));
+  IF (SELECT manifest FROM hydra_jobset_run_registry.allocation) IS DISTINCT FROM expected THEN
+    RAISE EXCEPTION 'Jobset registry invocation assignment differs';
+  END IF;
+END;
+$guard$;
+
 CREATE OR REPLACE FUNCTION hydra_jobset_run_registry.register_run(
-  input_scope bytea, input_trigger bytea, input_submission bytea, input_binding bytea
+  input_scope bytea, input_trigger bytea, input_submission bytea, input_binding bytea,
+  expected bytea
 ) RETURNS text LANGUAGE plpgsql VOLATILE SET search_path = pg_catalog, pg_temp AS $register$
 DECLARE
   original hydra_jobset_run_registry.runs%ROWTYPE;
   next_run bigint;
+  assigned hydra_jobset_run_registry.allocation%ROWTYPE;
 BEGIN
+  PERFORM hydra_jobset_run_registry.check_allocation(expected);
   -- A collision only serializes independent jobsets. All comparisons use the original bytes.
   PERFORM pg_advisory_xact_lock(874258192, hashtext(encode(input_scope, 'hex')));
   SELECT * INTO original FROM hydra_jobset_run_registry.runs
@@ -54,32 +77,34 @@ BEGIN
       ':', encode(original.binding, 'hex'));
   END IF;
 
-  BEGIN
-    next_run := nextval('hydra_jobset_run_registry.invocations'::regclass);
-  EXCEPTION WHEN SQLSTATE '2200H' THEN
-    RETURN 'exhausted';
-  END;
-  INSERT INTO hydra_jobset_run_registry.runs (invocation, scope, trigger_id, submission, binding)
-  VALUES (next_run, input_scope, input_trigger, input_submission, input_binding);
+  IF expected IS NULL THEN
+    BEGIN
+      next_run := nextval('hydra_jobset_run_registry.invocations'::regclass);
+    EXCEPTION WHEN SQLSTATE '2200H' THEN
+      RETURN 'exhausted';
+    END;
+    INSERT INTO hydra_jobset_run_registry.runs (invocation, scope, trigger_id, submission, binding)
+    VALUES (next_run, input_scope, input_trigger, input_submission, input_binding);
+  ELSE
+    -- Only fresh registrations need the allocation lock. The following
+    -- statement sees the preceding holder's commit at READ COMMITTED.
+    SELECT * INTO STRICT assigned FROM hydra_jobset_run_registry.allocation FOR UPDATE;
+    SELECT max(invocation) INTO next_run FROM hydra_jobset_run_registry.runs;
+    IF next_run >= assigned.upper_bound THEN RETURN 'exhausted'; END IF;
+    next_run := COALESCE(next_run + 1, assigned.lower_bound);
+    INSERT INTO hydra_jobset_run_registry.runs (invocation, scope, trigger_id, submission, binding, allocated)
+    VALUES (next_run, input_scope, input_trigger, input_submission, input_binding, true);
+  END IF;
   RETURN concat('accepted:', next_run, ':', encode(input_submission, 'hex'), ':', encode(input_binding, 'hex'));
 END;
 $register$;
-"#
 
-private def transaction (executable : System.FilePath) (sql : String) (readOnly := false) : IO String := do
-  let access := if readOnly then "READ ONLY" else "READ WRITE"
-  let input := s!"SET client_min_messages = warning;
-BEGIN ISOLATION LEVEL READ COMMITTED {access};
-SET LOCAL search_path = pg_catalog, pg_temp;
-SET LOCAL synchronous_commit = on;
-{sql}
-COMMIT;\n"
-  let args := #["--no-psqlrc", "--no-password", "--quiet", "--no-align", "--tuples-only",
-    "--set", "ON_ERROR_STOP=1", "--file", "-"]
-  let result ← IO.Process.output { cmd := executable.toString, args } (some input)
-  unless result.exitCode == 0 && result.stderr.trimAscii.isEmpty do
-    throw (IO.userError s!"PostgreSQL jobset run registry operation uncertain (status {result.exitCode})\n{result.stderr}")
-  return result.stdout.trimAscii.toString
+CREATE OR REPLACE FUNCTION hydra_jobset_run_registry.register_run(
+  input_scope bytea, input_trigger bytea, input_submission bytea, input_binding bytea
+) RETURNS text LANGUAGE sql VOLATILE AS $legacy$
+  SELECT hydra_jobset_run_registry.register_run($1, $2, $3, $4, NULL);
+$legacy$;
+"#
 
 private def blob (value : ByteArray) : String := s!"decode('{encodeHex value}', 'hex')"
 
@@ -91,10 +116,10 @@ private def runColumns := "concat(invocation, ':', encode(submission, 'hex'), ':
 
 private def entryColumns := "encode(trigger_id, 'hex') || ':' || " ++ runColumns
 
-private def ensure (execute : Transaction) (scope trigger submission binding : ByteArray) :
+private def ensure (execute : Transaction) (expected : String) (scope trigger submission binding : ByteArray) :
     IO (Registration ByteArray ByteArray) := do
   let sql := s!"SELECT hydra_jobset_run_registry.register_run(
-    {blob scope}, {blob trigger}, {blob submission}, {blob binding});"
+    {blob scope}, {blob trigger}, {blob submission}, {blob binding}, {expected});"
   parseRegistration (← execute sql false)
 
 private def lookup (execute : Transaction) (scope trigger : ByteArray) :
@@ -123,24 +148,64 @@ private def page (execute : Transaction) (scope : ByteArray) (after : UInt64) (l
     ORDER BY invocation LIMIT {min limit maxPageSize};"
   parseInventory (← execute sql true)
 
-/-- Open the registry through the configured PostgreSQL transaction port. Registration
-returns the receipt after the transaction succeeds. Deployment supplies one
-invocation namespace shared with the evaluator journal, appropriately fenced
-writers, and the promised write durability and read visibility. The registry
-role must be able to initialize and use its schema. -/
-public def openWith (execute : Transaction) : IO (Registry ByteArray ByteArray ByteArray ByteArray) := do
-  unless (← execute schema false).isEmpty do
+-- The schema lock serializes initializers. The table lock also orders the
+-- migration against an older writer that does not yet take the shared lock.
+private def pin (allocation : Allocation) : String := s!"
+DO $pin$
+BEGIN
+  IF NOT EXISTS (SELECT FROM hydra_jobset_run_registry.allocation) THEN
+    LOCK TABLE hydra_jobset_run_registry.runs IN ACCESS EXCLUSIVE MODE;
+    IF EXISTS (SELECT FROM hydra_jobset_run_registry.runs) OR
+       (SELECT is_called FROM hydra_jobset_run_registry.invocations) THEN
+      RAISE EXCEPTION 'Cannot assign an invocation range to a used registry';
+    END IF;
+    INSERT INTO hydra_jobset_run_registry.allocation VALUES
+      (true, {blob allocation.binding}, {allocation.first}, {allocation.last});
+    -- No default: a legacy INSERT omitting the allocation cannot bypass the pin.
+    ALTER TABLE hydra_jobset_run_registry.runs
+      ADD COLUMN allocated boolean NOT NULL REFERENCES hydra_jobset_run_registry.allocation (singleton),
+      ADD CHECK (invocation BETWEEN {allocation.first} AND {allocation.last});
+  END IF;
+END;
+$pin$;"
+
+private def openConfigured (execute : Transaction) (allocation : Option Allocation) :
+    IO (Registry ByteArray ByteArray ByteArray ByteArray) := do
+  let expected := (allocation.map fun a => blob a.binding).getD "NULL"
+  let verify := s!"DO $$ BEGIN PERFORM hydra_jobset_run_registry.check_allocation({expected}); END $$;"
+  unless (← execute (schema ++ (allocation.map pin).getD "" ++ verify) false).isEmpty do
     throw (IO.userError "invalid schema reply from PostgreSQL jobset run registry")
+  let checked : Transaction := fun sql readOnly => execute (verify ++ sql) readOnly
   return {
-    ensure := ensure execute
-    lookup := lookup execute
-    latest := latest execute
-    inventory := inventory execute
-    page := page execute
+    ensure := ensure execute expected
+    lookup := lookup checked
+    latest := latest checked
+    inventory := inventory checked
+    page := page checked
   }
+
+/-- Open a dedicated invocation namespace through the PostgreSQL transaction
+port. The registry role initializes its schema. Deployment supplies fenced
+writers, durable commits, and one retained append-only history. -/
+public def openWith (execute : Transaction) : IO (Registry ByteArray ByteArray ByteArray ByteArray) :=
+  openConfigured execute none
+
+/-- Pin a checked invocation assignment on an empty registry with an unused
+sequence. Reopening requires the original owner and manifest. Independent
+registries sharing a journal must use the same assignment with one retained,
+append-only history per owner. The transaction port must supply READ COMMITTED
+on the fenced writer and acknowledge only after commit. -/
+public def openWithRange (execute : Transaction) (allocation : Allocation) :
+    IO (Registry ByteArray ByteArray ByteArray ByteArray) :=
+  openConfigured execute (some allocation)
 
 /-- Use the PostgreSQL writer selected by libpq's ambient configuration. -/
 public def openRegistry (executable : System.FilePath) : IO (Registry ByteArray ByteArray ByteArray ByteArray) :=
-  openWith (fun sql readOnly => transaction executable sql readOnly)
+  openWith (transactionOn { cmd := executable.toString })
+
+/-- Open a partitioned namespace on the writer selected by libpq. -/
+public def openRegistryWithRange (executable : System.FilePath) (allocation : Allocation) :
+    IO (Registry ByteArray ByteArray ByteArray ByteArray) :=
+  openWithRange (transactionOn { cmd := executable.toString }) allocation
 
 end Hydra.Controller.PostgresJobsetRunRegistry

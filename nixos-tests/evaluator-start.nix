@@ -101,7 +101,7 @@ in
         TMPDIR = runtime;
       };
       serviceConfig = {
-        ExecStart = "${leanRuntime}/bin/hydra-evaluator ${activeConfig} 0.0.0.0:${toString port}";
+        ExecStart = "${leanRuntime}/bin/hydra-lean-evaluator ${activeConfig} 0.0.0.0:${toString port}";
         Type = "exec";
       };
     };

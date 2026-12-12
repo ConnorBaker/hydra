@@ -110,8 +110,14 @@ sub begin :Private {
         my $address = $c->req->address // '';
         my $host = lc($c->req->uri->host // '');
         accessDenied($c, 'This Hydra interface is available only on loopback.')
-            unless ($address eq '127.0.0.1' || $address eq '::1')
-                && ($host eq '127.0.0.1' || $host eq '::1' || $host eq 'localhost');
+            unless $address eq '127.0.0.1' || $address eq '::1';
+        # An explicitly configured origin permits a local reverse proxy to
+        # preserve the browser's Host header. Never infer it from proxy headers.
+        my $origin = $ENV{HYDRA_WEB_PUBLIC_ORIGIN};
+        accessDenied($c, 'Unexpected jobset web origin.')
+            unless defined $origin
+                ? $c->req->base->as_string eq "$origin/"
+                : ($host eq '127.0.0.1' || $host eq '::1' || $host eq 'localhost');
         my $path = $c->req->path;
         notFound($c, 'This page is unavailable in jobset gateway mode.')
             unless $path eq '' || $path =~ m{\A(?:jobset/[^/]+/[^/]+|static/.+)\z};

@@ -1,6 +1,7 @@
 module
 
 public import Hydra.Agent
+public import Hydra.Agent.Control
 public import Hydra.Agent.ExecutionAuthority
 public import Hydra.Agent.ExecutionBoundary
 public import Hydra.Agent.LaunchDescriptor
@@ -40,9 +41,15 @@ public import Hydra.Controller.EvaluationWork
 public import Hydra.Controller.GrantProposalJournal
 public import Hydra.Controller.JobsetDispatch
 public import Hydra.Controller.JobsetRunRegistry
+public import Hydra.Controller.JobsetRunRegistry.Allocation
 public import Hydra.Controller.JobsetRunRegistry.Recovery
 public import Hydra.Controller.LiveAdmission
 public import Hydra.Controller.ManagedPublication
+public import Hydra.Controller.NamedEvaluationConsumer
+public import Hydra.Controller.NamedEvaluationConsumer.SQLite
+public import Hydra.Controller.NamedEvaluationMaterialization.OpenPrefix
+public import Hydra.Controller.NamedEvaluationMaterialization.Refinement
+public import Hydra.Controller.NamedRealizationConsumer.SQLite
 public import Hydra.Controller.Notifications
 public import Hydra.Controller.Notifications.Refinement
 public import Hydra.Controller.ParallelEvaluation
@@ -71,15 +78,19 @@ public import Hydra.Controller.ShardAuthority.Materialize
 public import Hydra.Controller.ShardAuthority.Replacement
 public import Hydra.Controller.ShardAuthority.Sealing
 public import Hydra.Controller.ShardAuthority.SQLite
+public import Hydra.Controller.ShardAuthority.SQLite.ReportRefinement
 public import Hydra.Controller.SQLiteGrantProposalJournal
 public import Hydra.Controller.SQLiteJobsetRunRegistry
 public import Hydra.Controller.SQLiteRealizationRegistration
 public import Hydra.Controller.StandingEvaluation
+public import Hydra.Controller.WorkerDispatch
 public import Hydra.Denotation
 public import Hydra.Evaluator.Backend
 public import Hydra.Evaluator.Capture
 public import Hydra.Evaluator.DerivationEvidence
 public import Hydra.Evaluator.DerivationJson
+public import Hydra.Evaluator.DerivationPublication
+public import Hydra.Evaluator.DerivationPublication.Repair
 public import Hydra.Evaluator.Iets
 public import Hydra.Evaluator.IetsContext
 public import Hydra.Evaluator.IetsInventory
@@ -91,7 +102,11 @@ public import Hydra.Evaluator.IetsJournal
 public import Hydra.Evaluator.IetsStats
 public import Hydra.Evaluator.Ingestion
 public import Hydra.Evaluator.Journal
+public import Hydra.Evaluator.JournalAuthority
+public import Hydra.Evaluator.JournalAuthority.SQLite
+public import Hydra.Evaluator.NixEvalJobs
 public import Hydra.Evaluator.PostgresJournal
+public import Hydra.Evaluator.Prelaunch
 public import Hydra.Evaluator.Remote
 public import Hydra.Evaluator.ReportDelivery
 public import Hydra.Evaluator.ReportStream
@@ -104,7 +119,10 @@ public import Hydra.Protocol.CompletionSession
 public import Hydra.Protocol.Discovery
 public import Hydra.Protocol.DiscoveryProjection
 public import Hydra.Protocol.EvaluationPages
+public import Hydra.Protocol.EvaluationPrelaunch
+public import Hydra.Protocol.EvaluationRecovery
 public import Hydra.Protocol.EvaluationSettlement
+public import Hydra.Protocol.EvaluationSweeps
 public import Hydra.Protocol.EvaluationShard
 public import Hydra.Protocol.JobsetGateway
 public import Hydra.Protocol.JobsetRegistration
@@ -116,16 +134,19 @@ public import Hydra.Protocol.Reconciliation
 public import Hydra.Protocol.ReportMaterialization
 public import Hydra.Protocol.ReservationGrant
 public import Hydra.Protocol.ShardDelegation
-public import Hydra.Protocol.ShardReportHandoff
 public import Hydra.Protocol.WorkerControl.ColdResult
+public import Hydra.Protocol.WorkerControl.Scoped
 public import Hydra.Scheduler
 public import Hydra.Scheduler.BudgetSelection
 public import Hydra.Scheduler.PhaseAdvice
 public import Hydra.Scheduler.PhaseTelemetry
 public import Hydra.Scheduler.Placement
+public import Hydra.Scheduler.PlacementComposition
+public import Hydra.Scheduler.Placement.Refinement
 public import Hydra.Scheduler.Snapshot
 public import Hydra.Store.Capabilities
 public import Hydra.Store.DerivationReplica
+public import Hydra.Store.DerivationReplica.SQLite
 public import Hydra.Store.Nix
 public import Hydra.Store.PublicationEvidence
 public import Hydra.Store.PublicationRefinement

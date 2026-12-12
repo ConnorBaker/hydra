@@ -11,6 +11,20 @@ namespace Hydra.Store.VerifiedTransfer
 
 open PublicationEvidence
 
+/-- The two checked views of one exact artifact after a copy. -/
+public structure ArtifactReceipt (root : Artifact) where
+  private mk ::
+  /-- Checked source metadata, obtained before the copy. -/
+  origin : PublicationEvidence.Receipt
+  /-- Checked receiving metadata, obtained after the copy. -/
+  destination : PublicationEvidence.Receipt
+  /-- The source observed the expected exact artifact. -/
+  originRoots : origin.roots = #[root]
+  /-- The recipient observed the expected exact artifact. -/
+  destinationRoots : destination.roots = #[root]
+  /-- Each reported prerequisite and direct reference agrees. -/
+  exactMetadata : sameMetadata origin.table destination.table = true
+
 /-- A confirmed transfer names the selected output and records the verified
 origin and destination metadata for its exact closure. -/
 public structure Receipt (bundle : Realization.Bundle) (name : String) (root : Artifact) where
@@ -52,17 +66,35 @@ public theorem Receipt.confirms {bundle : Realization.Bundle} {name : String}
     simp only [receipt.destinationRoots, Array.mem_singleton, Set.mem_singleton_iff]
   exact sameRoots ▸ receipt.destination.usable coherent
 
+private def transferCaptured (root : Artifact) (nix : System.FilePath)
+    (origin : PublicationEvidence.Receipt) (destination : Nix.Client)
+    (destinationScope : Scope) (transfer : IO Unit) : IO (ArtifactReceipt root) := do
+  transfer
+  let received ← PublicationEvidence.capture nix destination destinationScope #[root] (some origin.table)
+  if checked : origin.roots = #[root] ∧ received.roots = #[root] ∧
+      sameMetadata origin.table received.table = true then
+    return ⟨origin, received, checked.1, checked.2.1, checked.2.2⟩
+  else
+    throw (IO.userError "verified transfer receipts differ from the requested exact closure")
+
 private def copyCaptured (bundle : Realization.Bundle) (name : String) (root : Artifact)
     (reported : bundle.output? name = some root.path) (nix : System.FilePath)
     (origin : PublicationEvidence.Receipt) (destination : Nix.Client)
     (destinationScope : Scope) : IO (Receipt bundle name root) := do
-  bundle.copyTo nix destination name
-  let received ← PublicationEvidence.capture nix destination destinationScope #[root] (some origin.table)
-  if checked : origin.roots = #[root] ∧ received.roots = #[root] ∧
-      sameMetadata origin.table received.table = true then
-    return ⟨reported, origin, received, checked.1, checked.2.1, checked.2.2⟩
-  else
-    throw (IO.userError "verified transfer receipts differ from the requested exact closure")
+  let received ← transferCaptured root nix origin destination destinationScope (bundle.copyTo nix destination name)
+  return ⟨reported, received.origin, received.destination, received.originRoots,
+    received.destinationRoots, received.exactMetadata⟩
+
+/-- Copy an independently attested exact artifact. The supplied source may
+be a gateway-accessible route to the worker store. Capture its current
+closure before copying and verify the same closure at the destination. -/
+public def copyArtifact (nix : System.FilePath) (origin : Nix.Client) (originScope : Scope)
+    (destination : Nix.Client) (destinationScope : Scope) (root : Artifact) :
+    IO (ArtifactReceipt root) := do
+  unless originScope.storeDir == destinationScope.storeDir do
+    throw (IO.userError "verified transfer requires a shared Nix store namespace")
+  let captured ← PublicationEvidence.capture nix origin originScope #[root]
+  transferCaptured root nix captured destination destinationScope (origin.copyTo nix destination root.path)
 
 /-- Verify the expected artifact of an admitted realization bundle, copy its
 closure, and check the destination against the captured exact origin closure.

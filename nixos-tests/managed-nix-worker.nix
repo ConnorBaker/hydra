@@ -3,11 +3,12 @@
   nixpkgs,
   worker,
   leanLibrary,
+  evidenced ? false,
 }:
 
 let
   pkgs = nixpkgs.legacyPackages.${system};
-  name = "hydra-managed-nix-worker";
+  name = if evidenced then "hydra-managed-nix-evidence" else "hydra-managed-nix-worker";
   state = "/var/lib/${name}";
   port = 50070;
   workerBin = pkgs.lib.getExe worker;
@@ -29,7 +30,8 @@ let
   gatedInventorySqlite = pkgs.writeShellScript "sqlite-with-gated-worker-inventory" ''
     for argument in "$@"; do
       case "$argument" in
-        *"JOIN hydra_worker_executions AS e USING (request_id, generation, assignment)"*"ORDER BY g.request_id, g.generation, g.assignment"*)
+        *"JOIN hydra_worker_executions AS e USING (request_id, generation, assignment)"*"ORDER BY g.request_id, g.generation, g.assignment"*|\
+        *"JOIN hydra_evidenced_worker_executions AS e USING (request_id, generation, assignment)"*"ORDER BY g.request_id, g.generation, g.assignment"*)
           if test -e "${state}/inventory-unavailable"; then
             printf '%s\n' unavailable >> "${state}/inventory-attempts"
             exit 1
@@ -39,13 +41,25 @@ let
     done
     exec ${sqlite} "$@"
   '';
-  reportProducer = scenario: pkgs.writeShellScript "managed-nix-${scenario}-report" ''
-    exec ${pkgs.coreutils}/bin/cat "${state}/${scenario}-report.json"
-  '';
+  reportProducer =
+    scenario:
+    pkgs.writeShellScript "managed-nix-${scenario}-report" ''
+      exec ${pkgs.coreutils}/bin/cat "${state}/${scenario}-report.json"
+    '';
   webReport = reportProducer "web";
   recoveryReport = reportProducer "web-recovery";
   scopedNix = pkgs.writeShellScript "nix-with-gated-descendant" ''
     set -eu
+    args=("$@")
+    ${pkgs.lib.optionalString evidenced ''
+      # The managed command fixes its features explicitly. This fixture opts
+      # its pinned Nix client into floating content-addressed derivations.
+      for ((index = 0; index + 2 < ''${#args[@]}; index++)); do
+        if [[ "''${args[index]}" = --option && "''${args[index + 1]}" = experimental-features ]]; then
+          args[index + 2]="nix-command ca-derivations"
+        fi
+      done
+    ''}
     for argument in "$@"; do
       if test "$argument" = build; then
         printf '%s\n' "$BASHPID" >> "${state}/build-invocations"
@@ -58,10 +72,14 @@ let
           test "$release" = release
           printf '%s\n' joined > "${state}/descendant-joined"
         ) &
+        ${pkgs.lib.optionalString evidenced ''
+          ${nix} "''${args[@]}" > "${state}/nix-report.json"
+          exec ${pkgs.coreutils}/bin/cat "${state}/nix-report.json"
+        ''}
         break
       fi
     done
-    exec ${nix} "$@"
+    exec ${nix} "''${args[@]}"
   '';
   job = pkgs.writeText "managed-nix-worker-job.nix" ''
     { name ? "managed-nix-worker-output", fail ? false }:
@@ -71,6 +89,11 @@ let
       builder = builtins.storePath "${pkgs.bash}" + "/bin/bash";
       coreutils = builtins.storePath "${pkgs.coreutils}";
       allowSubstitutes = false;
+      ${pkgs.lib.optionalString evidenced ''
+        __contentAddressed = true;
+        outputHashMode = "recursive";
+        outputHashAlgo = "sha256";
+      ''}
       args = [ "-c" ${builtins.toJSON ''
         set -eu
         "$coreutils/bin/mkfifo" "$PWD/release"
@@ -114,7 +137,7 @@ in
     nix.package = pkgs.nix;
     nix.distributedBuilds = false;
     nix.settings = {
-      experimental-features = [ "nix-command" ];
+      experimental-features = [ "nix-command" ] ++ pkgs.lib.optional evidenced "ca-derivations";
       sandbox = true;
       substitute = false;
       sandbox-build-dir = "/build";
@@ -128,310 +151,331 @@ in
     };
   };
 
-  testScript = ''
-    import json
-    import shlex
-    from datetime import timedelta
+  testScript =
+    if evidenced then
+      import ./managed-nix-evidence-script.nix {
+        inherit
+          pkgs
+          system
+          name
+          state
+          port
+          workerBin
+          nix
+          sqlite
+          systemdRun
+          scopedNix
+          job
+          locateBuilder
+          gatedInventorySqlite
+          leanLibrary
+          ;
+      }
+    else
+      ''
+        import json
+        import shlex
+        from datetime import timedelta
 
-    machine.start()
-    timeout = timedelta(seconds=70)
-    name = "${name}"
-    state = "${state}"
-    database = f"{state}/pool.sqlite"
-    port = ${toString port}
-    boundary = f"{state}/boundary"
-    machine.succeed(f"install -d -m 0700 {state}")
-    machine.succeed(f"${workerBin} --init-managed-nix {boundary}")
-    machine.succeed(f"mkfifo -m 0600 {state}/descendant-release")
+        machine.start()
+        timeout = timedelta(seconds=70)
+        name = "${name}"
+        state = "${state}"
+        database = f"{state}/pool.sqlite"
+        port = ${toString port}
+        boundary = f"{state}/boundary"
+        machine.succeed(f"install -d -m 0700 {state}")
+        machine.succeed(f"${workerBin} --init-managed-nix {boundary}")
+        machine.succeed(f"mkfifo -m 0600 {state}/descendant-release")
 
-    drv = machine.succeed("${pkgs.nix}/bin/nix-instantiate --store local ${job}").strip()
-    output = machine.succeed(f"${pkgs.nix}/bin/nix-store --store local --query --outputs {shlex.quote(drv)}").strip()
-    output_file = shlex.quote(output)
-    machine.fail(f"test -e {output_file}")
-    ledger = {
-        "executable": "${sqlite}", "database": database,
-        "pool": name, "slots": 1, "durableLaunches": True,
-    }
-    managed_nix = {"directory": boundary, "systemdRun": "${systemdRun}"}
-    config = {
-        "nix": "${scopedNix}",
-        "nixStore": "${pkgs.nix}/bin/nix-store",
-        "ledger": ledger,
-        "managedNix": managed_nix,
-        "profiles": [{
-            "key": "gated", "originStore": "local", "targetStore": "local",
-            "derivationPath": drv, "outputName": "out", "outputPath": output,
-        }],
-    }
-
-    def write_config(file, settings):
-        machine.succeed(f"printf '%s\n' {shlex.quote(json.dumps(settings))} > {state}/{file}")
-
-    config["profiles"][0]["targetStore"] = "daemon"
-    write_config("unsupported.json", config)
-    machine.succeed(
-        f"! ${workerBin} {state}/unsupported.json 127.0.0.1:{port} 2>{state}/unsupported.log "
-        f"&& grep -F 'managed Nix profiles require a prepared local store' {state}/unsupported.log",
-        timeout=timeout,
-    )
-    config["profiles"][0]["targetStore"] = "local"
-    write_config("worker.json", config | {"ledger": ledger | {"executable": "${gatedInventorySqlite}"}})
-
-    def control(mode, ledger_path=database):
-        args = [mode, str(port), "${sqlite}", ledger_path, name]
-        machine.succeed(f"${driver} {shlex.join(args)}", timeout=timeout)
-
-    def start_worker():
-        machine.succeed(f"systemctl start {name}.service")
-        machine.wait_for_open_port(port, timeout=timeout)
-        return int(machine.succeed(f"systemctl show --property=MainPID --value {name}.service").strip())
-
-    def unit_scope(directory):
-        return "-".join(str(byte) for byte in json.loads(machine.succeed(f"cat {directory}/boundary.json")))
-
-    scope = unit_scope(boundary)
-    executor = f"hydra-executor-{scope}-11-0-0.service"
-    build_unit = f"hydra-build-{scope}-11-0-0.service"
-    original = start_worker()
-    assert original > 0
-    control("start")
-    machine.wait_until_succeeds(f"${locateBuilder} {build_unit}", timeout=timeout)
-    builder = machine.succeed(f"${locateBuilder} {build_unit}").strip()
-    machine.succeed(f"systemctl is-active --quiet {executor} && systemctl is-active --quiet {build_unit}")
-    control("retire-active")
-
-    machine.succeed(f"systemctl kill --kill-whom=main --signal=SIGKILL {name}.service")
-    machine.wait_until_succeeds(f"systemctl is-failed --quiet {name}.service", timeout=timeout)
-    machine.succeed(f"systemctl is-active --quiet {executor} && systemctl is-active --quiet {build_unit}")
-    assert machine.succeed(f"${locateBuilder} {build_unit}").strip() == builder
-    replacement = start_worker()
-    assert replacement > 0 and replacement != original
-    control("live")
-    machine.fail(f"test -e {boundary}/11-0-0.quiescence")
-    machine.fail(f"test -e {output_file}")
-
-    machine.succeed(f"printf 'release\n' > /proc/{builder}/root/build/release", timeout=timeout)
-    machine.wait_until_succeeds(f"test -f {output_file} && test -s {state}/descendant-started", timeout=timeout)
-    machine.wait_until_succeeds(
-        f'test "$(systemctl show --property=MainPID --value {build_unit})" = 0',
-        timeout=timeout,
-    )
-    machine.succeed(f"systemctl is-active --quiet {build_unit}")
-    machine.fail(f"test -e {boundary}/11-0-0.quiescence")
-    control("live")
-    with subtest("Retired successful work settles when periodic inventory becomes available"):
-        machine.succeed(f"touch {state}/inventory-unavailable")
-        machine.wait_until_succeeds(f"test -s {state}/inventory-attempts", timeout=timeout)
-        machine.succeed(f"printf 'release\n' > {state}/descendant-release", timeout=timeout)
-        machine.wait_until_succeeds(f"test -e {boundary}/11-0-0.quiescence", timeout=timeout)
-        machine.fail(f"systemctl is-active --quiet {build_unit}")
-        machine.succeed(f"test -s {state}/descendant-joined")
-        assert machine.succeed(f"cat {output_file}") == "completed by the original managed Nix executor\n"
-
-        count = f"${pkgs.coreutils}/bin/wc -l < {state}/inventory-attempts"
-        blocked = int(machine.succeed(count))
-        machine.wait_until_succeeds(f'test "$({count})" -gt {blocked}', timeout=timeout)
-        slot = shlex.join(["${sqlite}", "-readonly", "-batch", "-noheader", "-cmd", ".timeout 5000",
-                           database, "SELECT slot_held FROM hydra_reserved_grants"])
-        assert machine.succeed(slot).strip() == "1"
-        machine.succeed(f"rm {state}/inventory-unavailable")
-        machine.wait_until_succeeds(f"{slot} | grep -x 0", timeout=timeout)
-        control("joined")
-
-    def exercise_web_realization(scenario, producer, replace_supervisor):
-        machine.succeed(f"systemctl stop {name}.service")
-        machine.succeed(f"rm {state}/descendant-started {state}/descendant-joined")
-        before = machine.succeed(f"cat {state}/build-invocations").splitlines()
-        web_database = f"{state}/{scenario}.sqlite"
-        web_boundary = f"{state}/{scenario}-boundary"
-        machine.succeed(f"${workerBin} --init-managed-nix {web_boundary}")
-        web_drv = machine.succeed(
-            f"${pkgs.nix}/bin/nix-instantiate --store local ${job} --argstr name managed-nix-{scenario}-output"
-        ).strip()
-        web_output = machine.succeed(
-            f"${pkgs.nix}/bin/nix-store --store local --query --outputs {shlex.quote(web_drv)}"
-        ).strip()
-        web_output_file = shlex.quote(web_output)
-        assert web_drv != drv and web_output != output
-        machine.fail(f"test -e {web_output_file}")
-        worker_profile = {
-            "key": "web-managed", "originStore": "local", "targetStore": "local",
-            "derivationPath": web_drv, "outputName": "out", "outputPath": web_output,
+        drv = machine.succeed("${pkgs.nix}/bin/nix-instantiate --store local ${job}").strip()
+        output = machine.succeed(f"${pkgs.nix}/bin/nix-store --store local --query --outputs {shlex.quote(drv)}").strip()
+        output_file = shlex.quote(output)
+        machine.fail(f"test -e {output_file}")
+        ledger = {
+            "executable": "${sqlite}", "database": database,
+            "pool": name, "slots": 1, "durableLaunches": True,
         }
-        write_config("worker.json", config | {
-            "ledger": ledger | {"database": web_database},
-            "managedNix": managed_nix | {"directory": web_boundary},
-            "profiles": [worker_profile],
-        })
-        web_worker = start_worker()
+        managed_nix = {"directory": boundary, "systemdRun": "${systemdRun}"}
+        config = {
+            "nix": "${scopedNix}",
+            "nixStore": "${pkgs.nix}/bin/nix-store",
+            "ledger": ledger,
+            "managedNix": managed_nix,
+            "profiles": [{
+                "key": "gated", "originStore": "local", "targetStore": "local",
+                "derivationPath": drv, "outputName": "out", "outputPath": output,
+            }],
+        }
 
-        evaluator_port, gateway_port = 50071, 8089
-        write_config(f"{scenario}-report.json", {"attrPath": ["job"], "drvPath": web_drv, "outputs": {"out": web_output}})
-        write_config(f"{scenario}-evaluator.json", {
-            "iets": producer, "sqlite": "${sqlite}", "journal": f"{state}/{scenario}-reports.sqlite",
-            "profiles": [{"key": "web-evaluation", "source": "${job}"}],
-        })
-        write_config(f"{scenario}-gateway.json", {
-            "tools": {"iets": producer, "nix": "${nix}", "nixStore": "${pkgs.nix}/bin/nix-store",
-                      "store": "local", "storeDir": "/nix/store"},
-            "jobsets": [{"project": "managed", "name": scenario, "source": "${job}",
-                         "selections": [{"name": ["job"], "output": "out"}]}],
-            "remote": {
-                "evaluator": {"authority": f"{scenario}-evaluator", "host": "127.0.0.1", "port": evaluator_port},
-                "profiles": [{"project": "managed", "jobset": scenario, "profile": "web-evaluation"}],
-                "registry": {"backend": "sqlite", "executable": "${sqlite}", "database": web_database},
-                "reservations": {"pool": name, "slots": 1},
-                "realizationWorker": {"name": "managed", "host": "127.0.0.1", "port": port,
-                                      "profiles": [worker_profile]},
-            },
-        })
+        def write_config(file, settings):
+            machine.succeed(f"printf '%s\n' {shlex.quote(json.dumps(settings))} > {state}/{file}")
 
-        def start_service(label, program, address, probe_port):
-            machine.succeed(shlex.join([
-                "${systemdRun}", "--unit", label, "--property=Type=exec", f"--setenv=TMPDIR={state}",
-                f"${leanLibrary}/bin/{program}", f"{state}/{label}.json", str(address),
-            ]), timeout=timeout)
-            machine.wait_for_open_port(probe_port, addr="127.0.0.1", timeout=timeout)
-
-        start_service(f"{scenario}-evaluator", "hydra-evaluator", f"127.0.0.1:{evaluator_port}", evaluator_port)
-        start_service(f"{scenario}-gateway", "hydra-web-gateway", gateway_port, gateway_port)
-        url = f"http://127.0.0.1:{gateway_port}/api/v1/jobsets/managed/{scenario}"
-        curl = ["${pkgs.curl}/bin/curl", "--fail-with-body", "--silent", "--show-error", "--max-time", "5"]
-        trigger = shlex.join([*curl, "--header", "Content-Type: application/json", "--data",
-                              json.dumps({"force": False, "triggerId": "web-realization"}), url + "/trigger"])
-        receipt = json.loads(machine.succeed(trigger, timeout=timeout))
-        assert receipt["durable"] and not receipt["replayed"], receipt
-
-        def ledger_query(statement):
-            return shlex.join(["${sqlite}", "-readonly", "-batch", "-noheader", "-cmd", ".timeout 5000",
-                               web_database, statement])
-
-        occurrence_query = ledger_query("SELECT CAST(occurrence AS TEXT) FROM hydra_worker_executions")
-        machine.wait_until_succeeds(f"{occurrence_query} | grep -Ex '[0-9]+-[0-9]+-[0-9]+'", timeout=timeout)
-        occurrence = machine.succeed(occurrence_query, timeout=timeout).strip()
-        web_unit = f"hydra-build-{unit_scope(web_boundary)}-{occurrence}.service"
-        machine.wait_until_succeeds(f"${locateBuilder} {web_unit}", timeout=timeout)
-        web_builder = machine.succeed(f"${locateBuilder} {web_unit}").strip()
-        started = machine.succeed(f"cat {state}/build-invocations").splitlines()
-        assert len(started) == len(before) + 1 and started[:-1] == before, started
-        held_and_evidence = ledger_query(
-            "SELECT g.slot_held, COALESCE(CAST(e.quiet_evidence AS TEXT), 'unconfirmed') "
-            "FROM hydra_reserved_grants AS g JOIN hydra_worker_executions AS e "
-            "USING (request_id, generation, assignment)"
-        )
-        assert machine.succeed(held_and_evidence).strip() == "1|unconfirmed"
-
-        if replace_supervisor:
-            machine.succeed(f"systemctl kill --kill-whom=main --signal=SIGKILL {name}.service")
-            machine.wait_until_succeeds(f"systemctl is-failed --quiet {name}.service", timeout=timeout)
-            assert machine.succeed(f"${locateBuilder} {web_unit}").strip() == web_builder
-            replacement_worker = start_worker()
-            assert replacement_worker > 0 and replacement_worker != web_worker
-            assert machine.succeed(f"${locateBuilder} {web_unit}").strip() == web_builder
-            assert machine.succeed(held_and_evidence).strip() == "1|unconfirmed"
-
-        machine.succeed(f"printf 'release\n' > /proc/{web_builder}/root/build/release", timeout=timeout)
-        machine.wait_until_succeeds(f"test -f {web_output_file} && test -s {state}/descendant-started", timeout=timeout)
-        machine.wait_until_succeeds(
-            f'test "$(systemctl show --property=MainPID --value {web_unit})" = 0', timeout=timeout,
-        )
-        machine.succeed(f"systemctl is-active --quiet {web_unit}")
-        machine.fail(f"test -e {web_boundary}/{occurrence}.quiescence")
-        assert machine.succeed(held_and_evidence).strip() == "1|unconfirmed"
-
-        machine.succeed(f"printf 'release\n' > {state}/descendant-release", timeout=timeout)
-        machine.wait_until_succeeds(f"test -f {web_boundary}/{occurrence}.quiescence", timeout=timeout)
-        machine.wait_until_succeeds(f"{held_and_evidence} | grep -Fx '0|whole-action-joined'", timeout=timeout)
-        machine.succeed(f"test -s {state}/descendant-joined")
-        machine.fail(f"systemctl is-active --quiet {web_unit}")
-        read = shlex.join([*curl, url])
-        complete = shlex.join(["${pkgs.jq}/bin/jq", "-e", '.jobset.latest.status == "succeeded"'])
-        machine.wait_until_succeeds(f"{read} | {complete}", timeout=timeout)
-        run = json.loads(machine.succeed(read, timeout=timeout))["jobset"]["latest"]
-        assert run["id"] == receipt["runId"], run
-        build, = run["builds"]
-        assert build["status"] == "succeeded" and build["outputPath"] == web_output and build["worker"] == "managed", build
-        assert machine.succeed(held_and_evidence).strip() == "0|whole-action-joined"
-        assert machine.succeed(f"cat {state}/build-invocations").splitlines() == started
-        assert machine.succeed(f"cat {web_output_file}") == "completed by the original managed Nix executor\n"
-        machine.succeed(f"systemctl stop {scenario}-gateway.service {scenario}-evaluator.service", timeout=timeout)
-
-    with subtest("Web native realization releases capacity after the whole build cgroup closes"):
-        exercise_web_realization("web", "${webReport}", False)
-
-    with subtest("Web recovers the selected result and releases capacity after managed supervisor loss"):
-        exercise_web_realization("web-recovery", "${recoveryReport}", True)
-
-    with subtest("Managed recovery reaps a joined failed command while its logical outcome stays pending"):
-        machine.succeed(f"systemctl stop {name}.service")
-        machine.succeed(f"rm {state}/descendant-started {state}/descendant-joined")
-        before = machine.succeed(f"cat {state}/build-invocations").splitlines()
-        failure_database = f"{state}/failure.sqlite"
-        failure_boundary = f"{state}/failure-boundary"
-        machine.succeed(f"${workerBin} --init-managed-nix {failure_boundary}")
-        failed_drv = machine.succeed(
-            "${pkgs.nix}/bin/nix-instantiate --store local ${job} "
-            "--argstr name managed-nix-worker-failed-output --arg fail true"
-        ).strip()
-        failed_output = machine.succeed(
-            f"${pkgs.nix}/bin/nix-store --store local --query --outputs {shlex.quote(failed_drv)}"
-        ).strip()
-        write_config("worker.json", config | {
-            "ledger": ledger | {"database": failure_database},
-            "managedNix": managed_nix | {"directory": failure_boundary},
-            "profiles": [config["profiles"][0] | {"derivationPath": failed_drv, "outputPath": failed_output}],
-        })
-        old = start_worker()
-        control("start", failure_database)
-        failure_unit = f"hydra-build-{unit_scope(failure_boundary)}-11-0-0.service"
-        machine.wait_until_succeeds(f"${locateBuilder} {failure_unit}", timeout=timeout)
-        failure_builder = machine.succeed(f"${locateBuilder} {failure_unit}").strip()
-        machine.succeed(f"printf 'release\n' > /proc/{failure_builder}/root/build/release", timeout=timeout)
-        machine.wait_until_succeeds(
-            f'test "$(systemctl show --property=MainPID --value {failure_unit})" = 0',
+        config["profiles"][0]["targetStore"] = "daemon"
+        write_config("unsupported.json", config)
+        machine.succeed(
+            f"! ${workerBin} {state}/unsupported.json 127.0.0.1:{port} 2>{state}/unsupported.log "
+            f"&& grep -F 'managed Nix profiles require a prepared local store' {state}/unsupported.log",
             timeout=timeout,
         )
-        machine.succeed(f"systemctl is-active --quiet {failure_unit}")
-        machine.fail(f"test -e {shlex.quote(failed_output)}")
-        machine.succeed(f"systemctl kill --kill-whom=main --signal=SIGKILL {name}.service")
-        machine.wait_until_succeeds(f"systemctl is-failed --quiet {name}.service", timeout=timeout)
-        assert start_worker() != old
-        machine.succeed(f"systemctl is-active --quiet {failure_unit}")
-        control("failed-running", failure_database)
-        receipt_file = f"{failure_boundary}/11-0-0.quiescence"
-        machine.fail(f"test -e {receipt_file}")
-        machine.succeed(f"printf 'release\n' > {state}/descendant-release", timeout=timeout)
-        machine.wait_until_succeeds(f"test -e {receipt_file}", timeout=timeout)
-        machine.succeed(f"test -s {state}/descendant-joined")
-        sealed = json.loads(json.loads(machine.succeed(f"cat {receipt_file}"))["result"])
-        assert sealed["exitCode"] > 0 and sealed["work"]["derivationPath"] == failed_drv, sealed
-        released = shlex.join(["${sqlite}", "-readonly", "-batch", "-noheader", "-cmd", ".timeout 5000",
-                               failure_database, "SELECT slot_held FROM hydra_reserved_grants"])
-        machine.wait_until_succeeds(f"{released} | grep -x 0", timeout=timeout)
-        control("failed-reaped", failure_database)
-        machine.fail(f"test -e {shlex.quote(failed_output)}")
-        assert machine.succeed(f"cat {state}/build-invocations").splitlines()[:-1] == before
+        config["profiles"][0]["targetStore"] = "local"
+        write_config("worker.json", config | {"ledger": ledger | {"executable": "${gatedInventorySqlite}"}})
 
-    with subtest("An unconfirmed build service call keeps the exact capacity hold"):
-        machine.succeed(f"systemctl stop {name}.service")
-        before = machine.succeed(f"cat {state}/build-invocations").splitlines()
-        rejected_database = f"{state}/manager-rejected.sqlite"
-        rejected_boundary = f"{state}/manager-rejected-boundary"
-        machine.succeed(f"${workerBin} --init-managed-nix {rejected_boundary}")
-        write_config("worker.json", config | {
-            "ledger": ledger | {"database": rejected_database},
-            "managedNix": {"directory": rejected_boundary, "systemdRun": "${rejectBuildUnit}"},
-            "profiles": [config["profiles"][0] | {"derivationPath": failed_drv, "outputPath": failed_output}],
-        })
-        old = start_worker()
-        control("start", rejected_database)
-        machine.wait_until_succeeds(f"test -s {state}/manager-rejected", timeout=timeout)
-        machine.succeed(f"test -e {rejected_boundary}/11-0-0.decision")
+        def control(mode, ledger_path=database):
+            args = [mode, str(port), "${sqlite}", ledger_path, name]
+            machine.succeed(f"${driver} {shlex.join(args)}", timeout=timeout)
+
+        def start_worker():
+            machine.succeed(f"systemctl start {name}.service")
+            machine.wait_for_open_port(port, timeout=timeout)
+            return int(machine.succeed(f"systemctl show --property=MainPID --value {name}.service").strip())
+
+        def unit_scope(directory):
+            return "-".join(str(byte) for byte in json.loads(machine.succeed(f"cat {directory}/boundary.json")))
+
+        scope = unit_scope(boundary)
+        executor = f"hydra-executor-{scope}-11-0-0.service"
+        build_unit = f"hydra-build-{scope}-11-0-0.service"
+        original = start_worker()
+        assert original > 0
+        control("start")
+        machine.wait_until_succeeds(f"${locateBuilder} {build_unit}", timeout=timeout)
+        builder = machine.succeed(f"${locateBuilder} {build_unit}").strip()
+        machine.succeed(f"systemctl is-active --quiet {executor} && systemctl is-active --quiet {build_unit}")
+        control("retire-active")
+
         machine.succeed(f"systemctl kill --kill-whom=main --signal=SIGKILL {name}.service")
         machine.wait_until_succeeds(f"systemctl is-failed --quiet {name}.service", timeout=timeout)
-        assert start_worker() != old
-        control("failed-running", rejected_database)
-        machine.fail(f"test -e {rejected_boundary}/11-0-0.quiescence")
-        assert machine.succeed(f"cat {state}/build-invocations").splitlines() == before
-  '';
+        machine.succeed(f"systemctl is-active --quiet {executor} && systemctl is-active --quiet {build_unit}")
+        assert machine.succeed(f"${locateBuilder} {build_unit}").strip() == builder
+        replacement = start_worker()
+        assert replacement > 0 and replacement != original
+        control("live")
+        machine.fail(f"test -e {boundary}/11-0-0.quiescence")
+        machine.fail(f"test -e {output_file}")
+
+        machine.succeed(f"printf 'release\n' > /proc/{builder}/root/build/release", timeout=timeout)
+        machine.wait_until_succeeds(f"test -f {output_file} && test -s {state}/descendant-started", timeout=timeout)
+        machine.wait_until_succeeds(
+            f'test "$(systemctl show --property=MainPID --value {build_unit})" = 0',
+            timeout=timeout,
+        )
+        machine.succeed(f"systemctl is-active --quiet {build_unit}")
+        machine.fail(f"test -e {boundary}/11-0-0.quiescence")
+        control("live")
+        with subtest("Retired successful work settles when periodic inventory becomes available"):
+            machine.succeed(f"touch {state}/inventory-unavailable")
+            machine.wait_until_succeeds(f"test -s {state}/inventory-attempts", timeout=timeout)
+            machine.succeed(f"printf 'release\n' > {state}/descendant-release", timeout=timeout)
+            machine.wait_until_succeeds(f"test -e {boundary}/11-0-0.quiescence", timeout=timeout)
+            machine.fail(f"systemctl is-active --quiet {build_unit}")
+            machine.succeed(f"test -s {state}/descendant-joined")
+            assert machine.succeed(f"cat {output_file}") == "completed by the original managed Nix executor\n"
+
+            count = f"${pkgs.coreutils}/bin/wc -l < {state}/inventory-attempts"
+            blocked = int(machine.succeed(count))
+            machine.wait_until_succeeds(f'test "$({count})" -gt {blocked}', timeout=timeout)
+            slot = shlex.join(["${sqlite}", "-readonly", "-batch", "-noheader", "-cmd", ".timeout 5000",
+                               database, "SELECT slot_held FROM hydra_reserved_grants"])
+            assert machine.succeed(slot).strip() == "1"
+            machine.succeed(f"rm {state}/inventory-unavailable")
+            machine.wait_until_succeeds(f"{slot} | grep -x 0", timeout=timeout)
+            control("joined")
+
+        def exercise_web_realization(scenario, producer, replace_supervisor):
+            machine.succeed(f"systemctl stop {name}.service")
+            machine.succeed(f"rm {state}/descendant-started {state}/descendant-joined")
+            before = machine.succeed(f"cat {state}/build-invocations").splitlines()
+            web_database = f"{state}/{scenario}.sqlite"
+            web_boundary = f"{state}/{scenario}-boundary"
+            machine.succeed(f"${workerBin} --init-managed-nix {web_boundary}")
+            web_drv = machine.succeed(
+                f"${pkgs.nix}/bin/nix-instantiate --store local ${job} --argstr name managed-nix-{scenario}-output"
+            ).strip()
+            web_output = machine.succeed(
+                f"${pkgs.nix}/bin/nix-store --store local --query --outputs {shlex.quote(web_drv)}"
+            ).strip()
+            web_output_file = shlex.quote(web_output)
+            assert web_drv != drv and web_output != output
+            machine.fail(f"test -e {web_output_file}")
+            worker_profile = {
+                "key": "web-managed", "originStore": "local", "targetStore": "local",
+                "derivationPath": web_drv, "outputName": "out", "outputPath": web_output,
+            }
+            write_config("worker.json", config | {
+                "ledger": ledger | {"database": web_database},
+                "managedNix": managed_nix | {"directory": web_boundary},
+                "profiles": [worker_profile],
+            })
+            web_worker = start_worker()
+
+            evaluator_port, gateway_port = 50071, 8089
+            write_config(f"{scenario}-report.json", {"attrPath": ["job"], "drvPath": web_drv, "outputs": {"out": web_output}})
+            write_config(f"{scenario}-evaluator.json", {
+                "iets": producer, "sqlite": "${sqlite}", "journal": f"{state}/{scenario}-reports.sqlite",
+                "profiles": [{"key": "web-evaluation", "source": "${job}"}],
+            })
+            write_config(f"{scenario}-gateway.json", {
+                "tools": {"iets": producer, "nix": "${nix}", "nixStore": "${pkgs.nix}/bin/nix-store",
+                          "store": "local", "storeDir": "/nix/store"},
+                "jobsets": [{"project": "managed", "name": scenario, "source": "${job}",
+                             "selections": [{"name": ["job"], "output": "out"}]}],
+                "remote": {
+                    "evaluator": {"authority": f"{scenario}-evaluator", "host": "127.0.0.1", "port": evaluator_port},
+                    "profiles": [{"project": "managed", "jobset": scenario, "profile": "web-evaluation"}],
+                    "registry": {"backend": "sqlite", "executable": "${sqlite}", "database": web_database},
+                    "reservations": {"pool": name, "slots": 1},
+                    "realizationWorker": {"name": "managed", "host": "127.0.0.1", "port": port,
+                                          "profiles": [worker_profile]},
+                },
+            })
+
+            def start_service(label, program, address, probe_port):
+                machine.succeed(shlex.join([
+                    "${systemdRun}", "--unit", label, "--property=Type=exec", f"--setenv=TMPDIR={state}",
+                    f"${leanLibrary}/bin/{program}", f"{state}/{label}.json", str(address),
+                ]), timeout=timeout)
+                machine.wait_for_open_port(probe_port, addr="127.0.0.1", timeout=timeout)
+
+            start_service(f"{scenario}-evaluator", "hydra-lean-evaluator", f"127.0.0.1:{evaluator_port}", evaluator_port)
+            start_service(f"{scenario}-gateway", "hydra-web-gateway", gateway_port, gateway_port)
+            url = f"http://127.0.0.1:{gateway_port}/api/v1/jobsets/managed/{scenario}"
+            curl = ["${pkgs.curl}/bin/curl", "--fail-with-body", "--silent", "--show-error", "--max-time", "5"]
+            trigger = shlex.join([*curl, "--header", "Content-Type: application/json", "--data",
+                                  json.dumps({"force": False, "triggerId": "web-realization"}), url + "/trigger"])
+            receipt = json.loads(machine.succeed(trigger, timeout=timeout))
+            assert receipt["durable"] and not receipt["replayed"], receipt
+
+            def ledger_query(statement):
+                return shlex.join(["${sqlite}", "-readonly", "-batch", "-noheader", "-cmd", ".timeout 5000",
+                                   web_database, statement])
+
+            occurrence_query = ledger_query("SELECT CAST(occurrence AS TEXT) FROM hydra_worker_executions")
+            machine.wait_until_succeeds(f"{occurrence_query} | grep -Ex '[0-9]+-[0-9]+-[0-9]+'", timeout=timeout)
+            occurrence = machine.succeed(occurrence_query, timeout=timeout).strip()
+            web_unit = f"hydra-build-{unit_scope(web_boundary)}-{occurrence}.service"
+            machine.wait_until_succeeds(f"${locateBuilder} {web_unit}", timeout=timeout)
+            web_builder = machine.succeed(f"${locateBuilder} {web_unit}").strip()
+            started = machine.succeed(f"cat {state}/build-invocations").splitlines()
+            assert len(started) == len(before) + 1 and started[:-1] == before, started
+            held_and_evidence = ledger_query(
+                "SELECT g.slot_held, COALESCE(CAST(e.quiet_evidence AS TEXT), 'unconfirmed') "
+                "FROM hydra_reserved_grants AS g JOIN hydra_worker_executions AS e "
+                "USING (request_id, generation, assignment)"
+            )
+            assert machine.succeed(held_and_evidence).strip() == "1|unconfirmed"
+
+            if replace_supervisor:
+                machine.succeed(f"systemctl kill --kill-whom=main --signal=SIGKILL {name}.service")
+                machine.wait_until_succeeds(f"systemctl is-failed --quiet {name}.service", timeout=timeout)
+                assert machine.succeed(f"${locateBuilder} {web_unit}").strip() == web_builder
+                replacement_worker = start_worker()
+                assert replacement_worker > 0 and replacement_worker != web_worker
+                assert machine.succeed(f"${locateBuilder} {web_unit}").strip() == web_builder
+                assert machine.succeed(held_and_evidence).strip() == "1|unconfirmed"
+
+            machine.succeed(f"printf 'release\n' > /proc/{web_builder}/root/build/release", timeout=timeout)
+            machine.wait_until_succeeds(f"test -f {web_output_file} && test -s {state}/descendant-started", timeout=timeout)
+            machine.wait_until_succeeds(
+                f'test "$(systemctl show --property=MainPID --value {web_unit})" = 0', timeout=timeout,
+            )
+            machine.succeed(f"systemctl is-active --quiet {web_unit}")
+            machine.fail(f"test -e {web_boundary}/{occurrence}.quiescence")
+            assert machine.succeed(held_and_evidence).strip() == "1|unconfirmed"
+
+            machine.succeed(f"printf 'release\n' > {state}/descendant-release", timeout=timeout)
+            machine.wait_until_succeeds(f"test -f {web_boundary}/{occurrence}.quiescence", timeout=timeout)
+            machine.wait_until_succeeds(f"{held_and_evidence} | grep -Fx '0|whole-action-joined'", timeout=timeout)
+            machine.succeed(f"test -s {state}/descendant-joined")
+            machine.fail(f"systemctl is-active --quiet {web_unit}")
+            read = shlex.join([*curl, url])
+            complete = shlex.join(["${pkgs.jq}/bin/jq", "-e", '.jobset.latest.status == "succeeded"'])
+            machine.wait_until_succeeds(f"{read} | {complete}", timeout=timeout)
+            run = json.loads(machine.succeed(read, timeout=timeout))["jobset"]["latest"]
+            assert run["id"] == receipt["runId"], run
+            build, = run["builds"]
+            assert build["status"] == "succeeded" and build["outputPath"] == web_output and build["worker"] == "managed", build
+            assert machine.succeed(held_and_evidence).strip() == "0|whole-action-joined"
+            assert machine.succeed(f"cat {state}/build-invocations").splitlines() == started
+            assert machine.succeed(f"cat {web_output_file}") == "completed by the original managed Nix executor\n"
+            machine.succeed(f"systemctl stop {scenario}-gateway.service {scenario}-evaluator.service", timeout=timeout)
+
+        with subtest("Web native realization releases capacity after the whole build cgroup closes"):
+            exercise_web_realization("web", "${webReport}", False)
+
+        with subtest("Web recovers the selected result and releases capacity after managed supervisor loss"):
+            exercise_web_realization("web-recovery", "${recoveryReport}", True)
+
+        with subtest("Managed recovery reaps a joined failed command while its logical outcome stays pending"):
+            machine.succeed(f"systemctl stop {name}.service")
+            machine.succeed(f"rm {state}/descendant-started {state}/descendant-joined")
+            before = machine.succeed(f"cat {state}/build-invocations").splitlines()
+            failure_database = f"{state}/failure.sqlite"
+            failure_boundary = f"{state}/failure-boundary"
+            machine.succeed(f"${workerBin} --init-managed-nix {failure_boundary}")
+            failed_drv = machine.succeed(
+                "${pkgs.nix}/bin/nix-instantiate --store local ${job} "
+                "--argstr name managed-nix-worker-failed-output --arg fail true"
+            ).strip()
+            failed_output = machine.succeed(
+                f"${pkgs.nix}/bin/nix-store --store local --query --outputs {shlex.quote(failed_drv)}"
+            ).strip()
+            write_config("worker.json", config | {
+                "ledger": ledger | {"database": failure_database},
+                "managedNix": managed_nix | {"directory": failure_boundary},
+                "profiles": [config["profiles"][0] | {"derivationPath": failed_drv, "outputPath": failed_output}],
+            })
+            old = start_worker()
+            control("start", failure_database)
+            failure_unit = f"hydra-build-{unit_scope(failure_boundary)}-11-0-0.service"
+            machine.wait_until_succeeds(f"${locateBuilder} {failure_unit}", timeout=timeout)
+            failure_builder = machine.succeed(f"${locateBuilder} {failure_unit}").strip()
+            machine.succeed(f"printf 'release\n' > /proc/{failure_builder}/root/build/release", timeout=timeout)
+            machine.wait_until_succeeds(
+                f'test "$(systemctl show --property=MainPID --value {failure_unit})" = 0',
+                timeout=timeout,
+            )
+            machine.succeed(f"systemctl is-active --quiet {failure_unit}")
+            machine.fail(f"test -e {shlex.quote(failed_output)}")
+            machine.succeed(f"systemctl kill --kill-whom=main --signal=SIGKILL {name}.service")
+            machine.wait_until_succeeds(f"systemctl is-failed --quiet {name}.service", timeout=timeout)
+            assert start_worker() != old
+            machine.succeed(f"systemctl is-active --quiet {failure_unit}")
+            control("failed-running", failure_database)
+            receipt_file = f"{failure_boundary}/11-0-0.quiescence"
+            machine.fail(f"test -e {receipt_file}")
+            machine.succeed(f"printf 'release\n' > {state}/descendant-release", timeout=timeout)
+            machine.wait_until_succeeds(f"test -e {receipt_file}", timeout=timeout)
+            machine.succeed(f"test -s {state}/descendant-joined")
+            sealed = json.loads(json.loads(machine.succeed(f"cat {receipt_file}"))["result"])
+            assert sealed["exitCode"] > 0 and sealed["work"]["derivationPath"] == failed_drv, sealed
+            released = shlex.join(["${sqlite}", "-readonly", "-batch", "-noheader", "-cmd", ".timeout 5000",
+                                   failure_database, "SELECT slot_held FROM hydra_reserved_grants"])
+            machine.wait_until_succeeds(f"{released} | grep -x 0", timeout=timeout)
+            control("failed-reaped", failure_database)
+            machine.fail(f"test -e {shlex.quote(failed_output)}")
+            assert machine.succeed(f"cat {state}/build-invocations").splitlines()[:-1] == before
+
+        with subtest("An unconfirmed build service call keeps the exact capacity hold"):
+            machine.succeed(f"systemctl stop {name}.service")
+            before = machine.succeed(f"cat {state}/build-invocations").splitlines()
+            rejected_database = f"{state}/manager-rejected.sqlite"
+            rejected_boundary = f"{state}/manager-rejected-boundary"
+            machine.succeed(f"${workerBin} --init-managed-nix {rejected_boundary}")
+            write_config("worker.json", config | {
+                "ledger": ledger | {"database": rejected_database},
+                "managedNix": {"directory": rejected_boundary, "systemdRun": "${rejectBuildUnit}"},
+                "profiles": [config["profiles"][0] | {"derivationPath": failed_drv, "outputPath": failed_output}],
+            })
+            old = start_worker()
+            control("start", rejected_database)
+            machine.wait_until_succeeds(f"test -s {state}/manager-rejected", timeout=timeout)
+            machine.succeed(f"test -e {rejected_boundary}/11-0-0.decision")
+            machine.succeed(f"systemctl kill --kill-whom=main --signal=SIGKILL {name}.service")
+            machine.wait_until_succeeds(f"systemctl is-failed --quiet {name}.service", timeout=timeout)
+            assert start_worker() != old
+            control("failed-running", rejected_database)
+            machine.fail(f"test -e {rejected_boundary}/11-0-0.quiescence")
+            assert machine.succeed(f"cat {state}/build-invocations").splitlines() == before
+      '';
 }

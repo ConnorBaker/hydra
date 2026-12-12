@@ -11,6 +11,20 @@ set_option verso.blueprint.project "HydraDocs"
 tag := "design-review"
 %%%
 
+# Parallel work and independent review
+%%%
+tag := "parallel-review"
+%%%
+
+Start with a claim a caller could refute. For example, an eligible build can start while evaluation is open. Let one job arrive and leave its sibling pending until the first build starts. Repeat with the evaluator holding the only slot. Check that the build stays pending, let the evaluator release the slot and require the build to start. The two runs distinguish an accidental barrier from a real capacity constraint.
+
+1. *Divide the work.* Give each change an owner and an independent reviewer, including the work that joins components. Record the claim, affected paths, dependencies, acceptance checks and reviewers in a shared work register. Assign one writer per file. The integrator coordinates changes to imports, build targets and the manual.
+2. *Challenge the claim.* The reviewer derives an observable failure from the contract before inspecting the implementation. Try another backend or execution order, remove a premise and construct a counterexample. Check that a satisfying example exists. For a progress claim, include an execution where the expected event never happens. A promise about already prepared work can hold forever if nothing is prepared.
+3. *Check the repair.* Record the failing case, its owner and the scope of the fix. The reviewer reruns the case and a positive control on the revised code. If the reviewer helped write the fix, assign a fresh reviewer. Keep unresolved findings and untested assumptions visible in the {ref "completion-plan"}[completion plan] or the affected Blueprint entry.
+4. *Check the composition.* Build the libraries, applications, standalone drivers and manual from the same revision. Reuse the shared development environment and run the {ref "verification"}[packaged checks] together. Record which revision, providers, failure and observations each check covers. A theorem about a journal, a test of its adapter and a deployment's failover guarantee each need their own evidence.
+
+Repeat an independent project review at the initial survey, when a shared interface changes, after integration and before each milestone. Rotate reviewers across components. Cover the meaning of observations, library reuse and proof strength, session projections and concurrent executions, backend substitution and portability, file layout and naming, and the correspondence between documentation and tests. Trace a concept from its glossary entry through the Lean imports, adapters, launch configuration and user-visible result. Check the dependency graph and open prose alongside the linked declarations. Assign each finding for correction or record the assumption that limits the claim.
+
 # Responsibilities in today's Hydra
 
 Treat each role by what its caller can observe. Coordinate where concurrent actions could violate a shared invariant. A process boundary can move if the same observations and guarantees survive.

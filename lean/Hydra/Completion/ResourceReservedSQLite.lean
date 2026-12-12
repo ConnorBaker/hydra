@@ -1,6 +1,7 @@
 module
 
 public import Hydra.Completion.ResourceReservation
+public import Hydra.Denotation.GrantProposal
 import all Hydra.Completion.ReservedSQLite
 import Hydra.Completion.SQLiteHistory
 import Hydra.Completion.Sql
@@ -44,6 +45,8 @@ private def schema : String :=
       REFERENCES {tablePrefix}_grants (request_id, generation, operation)
   ) STRICT;
   CREATE INDEX IF NOT EXISTS {tablePrefix}_charges_resource ON {tablePrefix}_charges (resource);
+  CREATE INDEX IF NOT EXISTS {tablePrefix}_held_cursor ON
+    {tablePrefix}_grants(length(request_id), request_id, generation, operation) WHERE slot_held = 1;
   COMMIT;"
 
 private def pairs (rows : Array (String × Nat)) : String :=
@@ -51,12 +54,27 @@ private def pairs (rows : Array (String × Nat)) : String :=
   else "VALUES " ++ String.intercalate ", " (rows.toList.map fun (name, amount) =>
     s!"(X'{Sql.encodeBlob name.toUTF8}', {amount})")
 
-private def configure (executable database : System.FilePath) (pool : String)
+/-- SQLite guard for the named launch journal's grant alias `g`. Compare
+the full demand to the original charge rows in the claiming transaction.
+Missing, additional or altered charges all prevent consumption. -/
+public def exactCharges (descriptor : String) : String := Id.run do
+  let .ok binding := Binding.decode descriptor | return "0"
+  unless binding.demand.all (·.units ≤ integerMax) do return "0"
+  let rows := pairs (binding.demand.map fun charge => (charge.name, charge.units))
+  return s!"(
+    WITH demand(resource, units) AS ({rows}),
+         charged AS (
+           SELECT c.resource, c.units FROM {tablePrefix}_charges AS c
+           WHERE (c.request_id, c.generation, c.operation) = (g.request_id, g.generation, g.operation))
+    SELECT NOT EXISTS (SELECT * FROM demand EXCEPT SELECT * FROM charged)
+       AND NOT EXISTS (SELECT * FROM charged EXCEPT SELECT * FROM demand))"
+
+private def configure (execute : String → IO String) (pool : String)
     (limits : Array Limit) : IO Unit := do
   let name ← Sql.encodeDispatchDescriptor pool
   let rows := pairs (limits.map fun limit => (limit.name, limit.maximum))
   let configured := s!"WITH configured(name, capacity) AS ({rows})"
-  let answer ← query executable database s!"
+  let answer ← execute s!"
     BEGIN IMMEDIATE;
     INSERT INTO {tablePrefix}_scope VALUES (1, X'{name}') ON CONFLICT DO NOTHING;
     {configured}
@@ -88,7 +106,7 @@ private def fits : String := s!"
     WHERE l.name IS NULL OR d.units > l.capacity - ({heldUnits "d.name"})
   )"
 
-private def grant (executable database : System.FilePath) (resources : Std.HashSet String)
+private def grant (execute : String → IO String) (resources : Std.HashSet String)
     (key : Key) (operation : UInt64) (request : GrantRecovery.Request UInt64 String) :
     IO ReservedGrant.Result := do
   let binding ← IO.ofExcept (Binding.decode request.descriptor)
@@ -101,7 +119,7 @@ private def grant (executable database : System.FilePath) (resources : Std.HashS
   let receipt := ReservedSQLite.grantReceiptQuery tablePrefix key operation request descriptor
   let expected := Sql.assignmentLiteral request.expected
   let next := request.expected.elim 0 Nat.succ
-  let answer ← query executable database s!"
+  let answer ← execute s!"
     BEGIN IMMEDIATE;
     {demand}
     INSERT INTO {tablePrefix}_requests (request_id, generation, state)
@@ -128,8 +146,8 @@ private def grant (executable database : System.FilePath) (resources : Std.HashS
   if answer == "reservation-refused" then return .reservationRefused
   return .grant (← Sql.parseGrantResult answer)
 
-private def capacity (executable database : System.FilePath) : IO (Array Load) := do
-  let answer ← query executable database s!"
+private def capacity (execute : String → IO String) : IO (Array Load) := do
+  let answer ← execute s!"
     SELECT json_array(CAST(l.name AS TEXT), CAST(l.capacity AS TEXT),
       CAST(({heldUnits "l.name"}) AS TEXT))
     FROM {tablePrefix}_limits AS l ORDER BY l.name;"
@@ -153,24 +171,133 @@ public def validateLimits (pool : String) (limits : Array Limit) : Except String
       limits.all (fun limit => !limit.name.trimAscii.isEmpty && limit.maximum ≤ integerMax) do
     throw "configure a named pool with distinct resources and signed 64-bit limits"
 
+/-- Check the original exact hold and read its generation's winner in
+one snapshot, including after the winner's own release. The immutable
+comparison inputs are checked separately by exact grant receipt lookup. -/
+public def winnerWhileHeldUsing (execute : String → IO String) (key : Key)
+    (held : GrantRecovery.Dispatch UInt64 UInt64 String) :
+    IO (Option (GrantRecovery.Dispatch UInt64 UInt64 String)) := do
+  let descriptor ← Sql.encodeDispatchDescriptor held.descriptor
+  let answer ← execute s!"
+    SELECT COALESCE((
+      SELECT w.operation || ':' || w.claimant || ':' || w.assignment || ':' || lower(hex(w.descriptor))
+      FROM {tablePrefix}_grants AS g
+      JOIN {tablePrefix}_requests AS r USING (request_id, generation)
+      JOIN {tablePrefix}_grants AS w ON (w.request_id, w.generation, w.operation) =
+        (r.request_id, r.generation, r.winning_operation)
+      WHERE {keyCondition key "g."} AND g.operation = '{held.operation}'
+        AND g.claimant = '{held.claimant}' AND g.assignment = '{held.assignment}'
+        AND g.descriptor = X'{descriptor}' AND g.slot_held = 1 AND {exactCharges held.descriptor}
+    ), 'none');"
+  Sql.parseDispatch answer
+
+public def winnerWhileHeld (executable database : System.FilePath) (key : Key)
+    (held : GrantRecovery.Dispatch UInt64 UInt64 String) :
+    IO (Option (GrantRecovery.Dispatch UInt64 UInt64 String)) :=
+  winnerWhileHeldUsing (fun sql => query executable database sql) key held
+
+/-- Reopen an existing named pool under the lineage observed at startup.
+Even the configuration transaction checks this original identity. -/
+public def openPinnedStore (executable database : System.FilePath) (pool : String) (limits : Array Limit)
+    (lineage : LedgerLineage) : IO ResourceReservation.Store := do
+  unless lineage.domain == tablePrefix do throw (IO.userError "expected the named reservation ledger")
+  IO.ofExcept (validateLimits pool limits)
+  let names := limits.map (·.name)
+  let database ← absoluteDatabasePath database
+  let execute := queryPinned lineage executable database
+  -- The caller observed this identity before opening the store. Verify
+  -- the store's own path even when it names an alias of that observation.
+  let lineage := atIdentity lineage.domain lineage.identity executable database
+  configure execute pool limits
+  return ⟨{
+      lineage := some lineage
+      reserve := reserveRecoverableUsing execute tablePrefix
+      grant := grant execute (Std.HashSet.ofList names.toList)
+      lookupGrantReceipt := ReservedSQLite.lookupGrantReceipt execute tablePrefix
+      dispatch := fun key => dispatchRecoverableUsing execute tablePrefix key " AND g.slot_held = 1"
+      discover := ReservedSQLite.discover execute tablePrefix
+      authority := ReservedSQLite.authority execute tablePrefix
+      resolve := resolveRecoverableUsing execute tablePrefix
+      read := readFromUsing execute s!"{tablePrefix}_requests"
+      release := ReservedSQLite.release execute tablePrefix
+      held := ReservedSQLite.held execute tablePrefix
+    }, capacity execute, winnerWhileHeldUsing execute⟩
+
 /-- Open the local writer for one immutable configuration of named limits. -/
 public def openStore (executable database : System.FilePath) (pool : String) (limits : Array Limit) :
     IO ResourceReservation.Store := do
   IO.ofExcept (validateLimits pool limits)
-  let names := limits.map (·.name)
   let database ← initializeStore executable database schema
-  configure executable database pool limits
-  return ⟨{
-      reserve := reserveRecoverable executable database tablePrefix
-      grant := grant executable database (Std.HashSet.ofList names.toList)
-      lookupGrantReceipt := ReservedSQLite.lookupGrantReceipt executable database tablePrefix
-      dispatch := fun key => dispatchRecoverable executable database tablePrefix key " AND g.slot_held = 1"
-      discover := ReservedSQLite.discover executable database tablePrefix
-      authority := ReservedSQLite.authority executable database tablePrefix
-      resolve := resolveRecoverable executable database tablePrefix
-      read := readFrom executable database s!"{tablePrefix}_requests"
-      release := ReservedSQLite.release executable database tablePrefix
-      held := ReservedSQLite.held executable database tablePrefix
-    }, capacity executable database⟩
+  openPinnedStore executable database pool limits (← pin executable database tablePrefix)
+
+/-- The original call and assignment in a committed grant inventory.
+This observation does not authorize a fresh start. -/
+public structure RecordedGrant where
+  /-- The exact request, operation and inputs of the original comparison. -/
+  call : Hydra.GrantProposal.Call UInt64 UInt64 String
+  /-- The assignment recorded at the comparison. -/
+  assignment : Authorized.Assignment
+
+/-- In the held inventory this observation was restricted to charged grants. -/
+public abbrev HeldGrant := RecordedGrant
+
+/-- Position in the held inventory, including the operation. Reuse the
+opaque value within one authority and request range. -/
+public def RecordedGrant.anchor (grant : RecordedGrant) : String :=
+  s!"{grant.call.key.request}:{grant.call.key.generation}:{grant.call.operation}"
+
+private def tuple (key : Key) (operation : UInt64) : String :=
+  s!"({(toString key.request).length}, '{key.request}', '{key.generation}', '{operation}')"
+
+private def afterCondition (after : Option String) : IO String := do
+  let some anchor := after | return ""
+  let [request, generation, operation] := anchor.splitOn ":"
+    | throw (IO.userError "malformed named reservation inventory anchor")
+  let key : Key := ⟨← ReservedSQLite.decodeUInt64 request, ← ReservedSQLite.decodeUInt64 generation⟩
+  let operation ← ReservedSQLite.decodeUInt64 operation
+  return s!"AND (length(request_id), request_id, generation, operation) > {tuple key operation}"
+
+private def decodeRecordedGrant (line : String) : IO RecordedGrant := do
+  let invalid := IO.userError "unexpected named reservation inventory row"
+  let row ← IO.ofExcept (Json.parse line >>= Json.getArr?)
+  let #[request, generation, operation, claimant, expected, descriptor, assignment] := row | throw invalid
+  let key : Key := ⟨← ReservedSQLite.decodeUInt64 (← IO.ofExcept (fromJson? request)),
+    ← ReservedSQLite.decodeUInt64 (← IO.ofExcept (fromJson? generation))⟩
+  let operation ← ReservedSQLite.decodeUInt64 (← IO.ofExcept (fromJson? operation))
+  let claimant ← ReservedSQLite.decodeUInt64 (← IO.ofExcept (fromJson? claimant))
+  let expected : Option String ← IO.ofExcept (fromJson? expected)
+  let expected ← expected.mapM fun digits => do
+    let some expected := digits.toNat? | throw invalid
+    return expected
+  let some descriptor := Sql.decodeBlob (← IO.ofExcept (fromJson? descriptor)) >>= String.fromUTF8?
+    | throw invalid
+  let assignment : String ← IO.ofExcept (fromJson? assignment)
+  let some assignment := assignment.toNat? | throw invalid
+  return ⟨⟨key, operation, ⟨claimant, expected, descriptor⟩⟩, assignment⟩
+
+/-- Read one ordered, bounded page of still-charged allocations in the
+supplied request range. Include superseded and logically terminal holds.
+The cursor orders request identities numerically, then generation and
+operation text. A consumer rechecks each exact grant before acting. -/
+public def heldPage (executable database : System.FilePath) (maximumRequest : UInt64)
+    (after : Option String) (limit : Nat) (minimumRequest : UInt64 := 0)
+    (lineage : Option LedgerLineage := none) : IO (Array HeldGrant) := do
+  unless 0 < limit && limit ≤ 1024 do
+    throw (IO.userError "named reservation inventory limit must be in 1 through 1024")
+  let after ← afterCondition after
+  let minimum := toString minimumRequest
+  let maximum := toString maximumRequest
+  let execute := match lineage with
+    | some pin => queryPinned pin executable database
+    | none => fun sql => query executable database sql
+  let rows ← execute s!"
+    SELECT json_array(request_id, generation, operation, claimant, expected, lower(hex(descriptor)), assignment)
+    FROM {tablePrefix}_grants
+    WHERE slot_held = 1 AND (length(request_id), request_id) <= ({maximum.length}, '{maximum}')
+      AND (length(request_id), request_id) >= ({minimum.length}, '{minimum}')
+      {after}
+    ORDER BY length(request_id), request_id, generation, operation LIMIT {limit};"
+  if rows.isEmpty then return #[]
+  (rows.splitOn "\n").toArray.mapM decodeRecordedGrant
 
 end Hydra.Completion.ResourceReservedSQLite

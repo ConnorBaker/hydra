@@ -208,23 +208,35 @@ public theorem plan_valid (snapshot : Snapshot) (result : Plan)
     have correlation : (interpret snapshot).snapshotId = snapshot.id := rfl
     simp [validate, schema, correlation, replay]
 
-private theorem validated_placement (snapshot : Snapshot) (result : Plan)
-    (accepted : validate snapshot result = .ok ()) :
+/-- The finite representation is well formed, the reply names the observation,
+and the selected offers have a valid replay in the reservation model. -/
+public def Valid (snapshot : Snapshot) (result : Plan) : Prop :=
     check snapshot = .ok () ∧ result.snapshotId = snapshot.id ∧
     ∃ final, Placement.Valid (limit snapshot) (charge snapshot) offered offered
-      (items snapshot) initial ⟨choices result, final⟩ := by
-  cases schema : check snapshot with
-  | error message => simp [validate, schema, Bind.bind, Except.bind] at accepted
-  | ok response =>
-    cases response
-    by_cases identity : result.snapshotId = snapshot.id
-    · cases replay : Placement.validate (limit snapshot) (charge snapshot) offered offered initial
-          (items snapshot) (choices result) with
-      | none => simp [validate, schema, identity, replay, Bind.bind, Except.bind, throw] at accepted
-      | some final =>
-        exact ⟨rfl, identity, final, (Placement.validate_iff (limit snapshot) (charge snapshot)
-          offered offered initial final (items snapshot) (choices result)).mp replay⟩
-    · simp [validate, schema, identity, Bind.bind, Except.bind, throw] at accepted
+      (items snapshot) initial ⟨choices result, final⟩
+
+/-- The executable snapshot check accepts exactly the replies interpreted by
+the snapshot's placement contract. -/
+public theorem validate_iff (snapshot : Snapshot) (result : Plan) :
+    validate snapshot result = .ok () ↔ Valid snapshot result := by
+  constructor
+  · intro accepted
+    cases schema : check snapshot with
+    | error message => simp [validate, schema, Bind.bind, Except.bind] at accepted
+    | ok response =>
+      cases response
+      by_cases identity : result.snapshotId = snapshot.id
+      · cases replay : Placement.validate (limit snapshot) (charge snapshot) offered offered initial
+            (items snapshot) (choices result) with
+        | none => simp [validate, schema, identity, replay, Bind.bind, Except.bind, throw] at accepted
+        | some final =>
+          exact ⟨schema, identity, final, (Placement.validate_iff (limit snapshot) (charge snapshot)
+            offered offered initial final (items snapshot) (choices result)).mp replay⟩
+      · simp [validate, schema, identity, Bind.bind, Except.bind, throw] at accepted
+  · rintro ⟨schema, identity, final, valid⟩
+    have replay := (Placement.validate_iff (limit snapshot) (charge snapshot) offered offered initial
+      final (items snapshot) (choices result)).mpr valid
+    simp [validate, schema, identity, replay]
 
 /-- A valid placement for a subset of the original requests can be lifted to
 the original snapshot. Each retained request includes all its original offers,
@@ -236,8 +248,8 @@ public theorem validate_of_restriction (snapshot : Snapshot) (requests : Array R
     (included : requests.toList ⊆ snapshot.requests.toList)
     (accepted : validate { snapshot with id, requests } result = .ok ()) :
     validate snapshot { result with snapshotId := snapshot.id } = .ok () := by
-  obtain ⟨schema, _, _⟩ := validated_placement snapshot _ original
-  obtain ⟨_, _, final, valid⟩ := validated_placement { snapshot with id, requests } result accepted
+  obtain ⟨schema, _, _⟩ := (validate_iff snapshot _).mp original
+  obtain ⟨_, _, final, valid⟩ := (validate_iff { snapshot with id, requests } result).mp accepted
   have lifted : Placement.Valid (limit snapshot) (charge snapshot) offered offered
       (items snapshot) initial ⟨choices result, final⟩ := by
     refine ⟨valid.feasible, valid.unique, ?_⟩
@@ -259,7 +271,7 @@ public theorem validate_selections (snapshot : Snapshot) (result : Plan)
       ∀ selection ∈ result.selected.toList, ∃ request ∈ snapshot.requests.toList,
         request.id = selection.requestId ∧ request.kind = selection.kind ∧
           selection.alternative ∈ request.alternatives.toList := by
-  obtain ⟨_, identity, _, valid⟩ := validated_placement snapshot result accepted
+  obtain ⟨_, identity, _, valid⟩ := (validate_iff snapshot result).mp accepted
   refine ⟨identity, ?_, ?_⟩
   · simpa [choices, List.map_map, Function.comp_def] using valid.unique
   · intro selection member
@@ -345,7 +357,7 @@ public theorem validate_capacity (snapshot : Snapshot) (result : Plan)
     resource.held + (result.selected.toList.map fun selection =>
       selection.alternative.charges[dimension.val]?.getD (resource.limit + 1)).sum ≤
         resource.limit := by
-  obtain ⟨schema, _, final, valid⟩ := validated_placement snapshot result accepted
+  obtain ⟨schema, _, final, valid⟩ := (validate_iff snapshot result).mp accepted
   have initiallyWithin : Capacity.withinCapacity (limit snapshot ()) (charge snapshot ())
       initial.held := by
     intro index

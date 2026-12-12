@@ -5,6 +5,17 @@ public import Hydra.Completion.Execution
 
 namespace Hydra.Completion
 
+/-- The history to which a reservation handle is bound. A reopened handle
+can share this identity only while it serves the same protected history.
+Verifying the handle alone cannot authorize a later effect. -/
+public structure LedgerLineage where
+  /-- The reservation namespace in this authority. -/
+  domain : String
+  /-- The stable identity of this instance of that namespace. -/
+  identity : String
+  /-- Refuse an observation if the handle now reaches another history. -/
+  verify : IO Unit
+
 /-- Completion and dispatch in one configured pool in which each accepted
 grant holds one slot. The calling protocol authenticates claimants and
 settlement of physical attempts. Each fresh grant has one implicit allocation
@@ -43,6 +54,9 @@ public structure ReservedStore (OperationId : Type := UInt64) (Claimant : Type :
   /-- Read all held slots from one committed snapshot, including assignments
   that have been replaced or whose generation has resolved. -/
   held : IO (Array (Key × Authorized.Assignment))
+  /-- Optional stable handle identity shared with the launch journal. When
+  present the adapter rechecks it in each operation's own transaction. -/
+  lineage : Option LedgerLineage := none
 
 /-- Run the held-filtered dispatch and guarded resolution through the common
 execution interface. Physical settlement remains a separate operation. -/

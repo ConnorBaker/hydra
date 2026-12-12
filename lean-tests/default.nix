@@ -1,14 +1,33 @@
-{ pkgs, leanLibrary }:
+{
+  pkgs,
+  leanLibrary,
+  iets,
+}:
 
 let
-  dropLaunchReply = pkgs.writeShellScript "drop-postgres-launch-reply" ''
-    response=$(${pkgs.postgresql_17}/bin/psql "$@") || exit $?
-    if [ "$response" = acquired ]; then
-      printf '%s\n' 'injected lost PostgreSQL launch reply after commit' >&2
-      exit 24
-    fi
-    printf '%s\n' "$response"
+  boundedRegistrationReads = pkgs.writeShellScript "bounded-registration-reads" ''
+    input="$(${pkgs.coreutils}/bin/cat)"
+    case "$input" in
+      *"FROM hydra_jobset_runs WHERE scope = "*"ORDER BY invocation;"*|\
+      *"FROM hydra_realization_intents ORDER BY request_id;"*)
+        printf '%s\n' 'fixture rejected an unbounded registration read' >&2
+        exit 27
+        ;;
+    esac
+    exec ${pkgs.sqlite.bin}/bin/sqlite3 "$@" <<<"$input"
   '';
+  dropPostgresReply =
+    expected:
+    pkgs.writeShellScript "drop-postgres-${expected}-reply" ''
+      response=$(${pkgs.postgresql_17}/bin/psql "$@") || exit $?
+      if [ "$response" = '${expected}' ]; then
+        printf '%s\n' 'injected lost PostgreSQL ${expected} reply after commit' >&2
+        exit 24
+      fi
+      printf '%s\n' "$response"
+    '';
+  dropLaunchReply = dropPostgresReply "acquired";
+  dropPrelaunchReply = dropPostgresReply "created";
   managedWorkerSystemd = pkgs.writeShellScript "managed-worker-test-systemd" ''
     test -z "''${PGPASSWORD+x}" || exit 30
     while [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done
@@ -38,6 +57,8 @@ pkgs.runCommand "hydra-lean-laws" { } ''
     ${pkgs.coreutils}/bin/timeout --kill-after=5s 60s \
       ${leanLibrary}/bin/hydra-lean -DwarningAsError=true "$@"
   }
+  echo "Checking SQLite transaction rollback after a batch error"
+  ${pkgs.python3}/bin/python3 ${./SQLiteTransactions.py} ${pkgs.sqlite.bin}/bin/sqlite3
   echo "Checking Lean denotation, reconciliation, and placement"
   ${pkgs.coreutils}/bin/timeout --kill-after=5s 60s \
     ${leanLibrary}/bin/hydra-lean -DwarningAsError=true --stdin < ${./denotation.lean}
@@ -50,7 +71,16 @@ pkgs.runCommand "hydra-lean-laws" { } ''
   check_lean --run ${./EvaluatorGrpcDeadline.lean}
   check_lean --run ${./GrpcReceiveBudget.lean}
   check_lean --run ${./PlacementUpload.lean}
+  check_lean ${./PlacementBoundary.lean}
   check_lean --run ${./EvaluatorReportChunks.lean} ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/report-chunks.sqlite3"
+  echo "Checking Start against an atomic seal of an unused attempt"
+  check_lean ${./JournalAuthorityTypes.lean}
+  mkdir "$TMPDIR/journal-authority"
+  check_lean --run ${./JournalAuthority.lean} ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/journal-authority"
+  mkdir "$TMPDIR/sqlite-lineage"
+  check_lean --run ${./SQLiteLineage.lean} ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/sqlite-lineage"
+  check_lean --run ${./SQLitePrelaunch.lean} ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/unused.sqlite3"
+  check_lean --run ${./Prelaunch.lean} ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/unused-profile.sqlite3"
   echo "Checking optional and attributed evaluation metrics"
   mkdir "$TMPDIR/usage"
   ${pkgs.coreutils}/bin/timeout --kill-after=5s 60s \
@@ -78,6 +108,11 @@ pkgs.runCommand "hydra-lean-laws" { } ''
     ${leanLibrary}/bin/hydra-lean -DwarningAsError=true --run ${./JobsetRunRegistry.lean} \
     recover ${pkgs.sqlite.bin}/bin/sqlite3 "$PWD/jobset-runs.sqlite3"
   check_lean --run ${./JobsetRecovery.lean} ${pkgs.sqlite.bin}/bin/sqlite3 "$PWD/jobset-recovery.sqlite3"
+  echo "Checking separate invocation ranges on a shared journal"
+  mkdir "$TMPDIR/invocation-ranges"
+  check_lean --run ${./InvocationRanges.lean} ${pkgs.sqlite.bin}/bin/sqlite3 \
+    "$TMPDIR/invocation-ranges" ${leanLibrary}/bin/hydra-trigger-registry
+  check_lean --run ${./DurableEvaluator.lean} ${pkgs.sqlite.bin}/bin/sqlite3 "$PWD/durable-evaluator.sqlite3"
   mkdir "$TMPDIR/sqlite-trigger-registry"
   check_lean --run ${./JobsetRegistryGrpc.lean} exercise sqlite ${pkgs.sqlite.bin}/bin/sqlite3 \
     "$TMPDIR/sqlite-trigger-registry/registry.sqlite3" \
@@ -85,7 +120,17 @@ pkgs.runCommand "hydra-lean-laws" { } ''
     ${./JobsetRegistryGrpc.lean} "$TMPDIR/sqlite-trigger-registry"
   check_lean --run ${./JobsetRegistryGrpc.lean} volume \
     ${leanLibrary}/bin/hydra-lean ${./JobsetRegistryGrpc.lean}
+  check_lean --run ${./JobsetRegistryGrpc.lean} attachment ${pkgs.sqlite.bin}/bin/sqlite3 \
+    "$TMPDIR/sqlite-trigger-registry"
+  ${pkgs.coreutils}/bin/timeout --kill-after=5s 90s \
+    ${pkgs.python3}/bin/python3 ${./TriggerRegistryGateway.py} \
+    ${leanLibrary}/bin/hydra-web-gateway ${leanLibrary}/bin/hydra-lean-evaluator \
+    ${leanLibrary}/bin/hydra-trigger-registry ${pkgs.sqlite.bin}/bin/sqlite3
   ${pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
+    echo "Checking both journal winners after PostgreSQL promotion"
+    ${pkgs.coreutils}/bin/timeout --kill-after=5s 120s \
+      ${pkgs.python3}/bin/python3 ${./PostgresPrelaunchPromotion.py} ${./PostgresPromotion.py} \
+      ${leanLibrary}/bin/hydra-lean ${./PostgresPrelaunch.lean} ${pkgs.postgresql_17}/bin ${dropPrelaunchReply}
     echo "Checking promotion with an applied WAL watermark and persistent writer fence"
     ${pkgs.coreutils}/bin/timeout --kill-after=5s 90s \
       ${pkgs.python3}/bin/python3 ${./PostgresPromotion.py} \
@@ -144,9 +189,21 @@ pkgs.runCommand "hydra-lean-laws" { } ''
     echo "Checking exact PostgreSQL worker launch recovery"
     check_lean --run ${./PostgresLaunchRecovery.lean} seed "$pg_bin/psql"
     check_lean --run ${./PostgresLaunchRecovery.lean} lose-reply ${dropLaunchReply}
+    echo "Checking PostgreSQL evaluation journal recovery after a lost reply"
+    "$pg_bin/createdb" evaluation_prelaunch
+    PGDATABASE=evaluation_prelaunch check_lean --run ${./PostgresPrelaunch.lean} seed "$pg_bin/psql"
+    PGDATABASE=evaluation_prelaunch check_lean --run ${./PostgresPrelaunch.lean} lose-reply ${dropPrelaunchReply}
+    echo "Checking disjoint SQLite and PostgreSQL registry allocations across restart"
+    "$pg_bin/createdb" invocation_ranges_used
+    "$pg_bin/createdb" invocation_ranges
+    PGDATABASE=invocation_ranges check_lean --run ${./PostgresInvocationRanges.lean} seed \
+      "$pg_bin/psql" ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/ranges.sqlite"
     ${pkgs.coreutils}/bin/timeout --kill-after=5s 30s "$pg_bin/pg_ctl" \
       -w -m immediate -l "$TMPDIR/postgres.log" restart
     check_lean --run ${./PostgresLaunchRecovery.lean} recover "$pg_bin/psql"
+    PGDATABASE=evaluation_prelaunch check_lean --run ${./PostgresPrelaunch.lean} recover "$pg_bin/psql"
+    PGDATABASE=invocation_ranges check_lean --run ${./PostgresInvocationRanges.lean} recover \
+      "$pg_bin/psql" ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/ranges.sqlite"
     echo "Checking the configured detached PostgreSQL worker"
     "$pg_bin/psql" --no-psqlrc --set ON_ERROR_STOP=1 \
       --command "CREATE ROLE launch_worker LOGIN PASSWORD 'fixture-passfile-secret'" \
@@ -199,6 +256,10 @@ pkgs.runCommand "hydra-lean-laws" { } ''
   check_lean --run ${./AdmissionReport.lean} \
     ${leanLibrary}/bin/hydra-scheduler ${pkgs.sqlite.bin}/bin/sqlite3
   mkdir "$TMPDIR/durable-queue-identity"
+  mkdir "$TMPDIR/registration-pages"
+  check_lean --run ${./RegistrationPages.lean} \
+    ${leanLibrary}/bin/hydra-scheduler ${pkgs.sqlite.bin}/bin/sqlite3 \
+    ${boundedRegistrationReads} "$TMPDIR/registration-pages"
   check_lean --run ${./DurableQueueIdentity.lean} \
     ${leanLibrary}/bin/hydra-scheduler ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/durable-queue-identity"
   mkdir "$TMPDIR/shared-realization"
@@ -247,6 +308,7 @@ pkgs.runCommand "hydra-lean-laws" { } ''
   for mode in seed claim recover; do
     check_lean --run ${./WorkerRecovery.lean} "$mode" ${pkgs.sqlite.bin}/bin/sqlite3 "$PWD/worker.sqlite3"
   done
+  check_lean --run ${./NamedFailure.lean} ${pkgs.sqlite.bin}/bin/sqlite3 "$PWD/named-failure.sqlite3"
   for mode in seed claim confirm settle; do
     check_lean --run ${./ManagedWorkerRecovery.lean} "$mode" ${pkgs.sqlite.bin}/bin/sqlite3 "$PWD/worker-managed.sqlite3"
   done
@@ -258,32 +320,74 @@ pkgs.runCommand "hydra-lean-laws" { } ''
     "$PWD/worker-pools.sqlite3"
   check_lean --run ${./WorkerDispatch.lean} ${pkgs.sqlite.bin}/bin/sqlite3 \
     "$PWD/controller-worker.sqlite3"
+  check_lean --run ${./WorkerCompletionEcho.lean}
+  check_lean --run ${./NamedRealizationScope.lean} ${pkgs.sqlite.bin}/bin/sqlite3 \
+    ${pkgs.bash}/bin/bash ${pkgs.coreutils}/bin/ln "$TMPDIR/realization-scope"
   check_lean --run ${./JobsetPlacement.lean}
   check_lean --run ${./NativeWorkerAuthority.lean} ${pkgs.sqlite.bin}/bin/sqlite3 \
     "$PWD/native-worker-authority.sqlite3"
   ${pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
     mkdir "$TMPDIR/store-retention" "$TMPDIR/retained-publication"
+    mkdir "$TMPDIR/named-queue-gateway"
+    ${pkgs.coreutils}/bin/timeout --kill-after=5s 120s \
+      ${pkgs.python3}/bin/python3 ${./WorkerStartup.py} \
+      ${leanLibrary}/bin/hydra-worker ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/worker-startup"
+    ${pkgs.coreutils}/bin/timeout --kill-after=5s 120s \
+      ${pkgs.python3}/bin/python3 ${./NamedQueueGateway.py} ${./NativeWorkerGateway.py} \
+      ${leanLibrary}/bin/hydra-web-gateway ${leanLibrary}/bin/hydra-lean-evaluator \
+      ${leanLibrary}/bin/hydra-scheduler \
+      ${leanLibrary}/bin/hydra-worker ${pkgs.sqlite.bin}/bin/sqlite3 \
+      ${pkgs.lib.getExe iets} ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store ${pkgs.bash}/bin/bash \
+      ${pkgs.stdenv.hostPlatform.system} "$TMPDIR/named-queue-gateway"
+    mkdir "$TMPDIR/named-realization"
+    ${pkgs.coreutils}/bin/timeout --kill-after=5s 120s \
+      ${pkgs.python3}/bin/python3 ${./NamedRealization.py} \
+      ${leanLibrary}/bin/hydra-scheduler \
+      ${leanLibrary}/bin/hydra-worker ${pkgs.sqlite.bin}/bin/sqlite3 \
+      ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store ${pkgs.bash}/bin/bash \
+      ${pkgs.stdenv.hostPlatform.system} "$TMPDIR/named-realization"
     mkdir "$TMPDIR/native-worker-web"
     ${pkgs.coreutils}/bin/timeout --kill-after=5s 120s \
       ${pkgs.python3}/bin/python3 ${./NativeWorkerGateway.py} \
-      ${leanLibrary}/bin/hydra-web-gateway ${leanLibrary}/bin/hydra-evaluator \
+      ${leanLibrary}/bin/hydra-web-gateway ${leanLibrary}/bin/hydra-lean-evaluator \
       ${leanLibrary}/bin/hydra-worker ${pkgs.sqlite.bin}/bin/sqlite3 \
       ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store ${pkgs.bash}/bin/bash \
       ${pkgs.stdenv.hostPlatform.system} "$TMPDIR/native-worker-web"
-    mkdir "$TMPDIR/native-worker-dynamic-web"
-    ${pkgs.coreutils}/bin/timeout --kill-after=5s 120s \
-      ${pkgs.python3}/bin/python3 ${./NativeWorkerGateway.py} --dynamic \
-      ${leanLibrary}/bin/hydra-web-gateway ${leanLibrary}/bin/hydra-evaluator \
-      ${leanLibrary}/bin/hydra-worker ${pkgs.sqlite.bin}/bin/sqlite3 \
-      ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store ${pkgs.bash}/bin/bash \
-      ${pkgs.stdenv.hostPlatform.system} "$TMPDIR/native-worker-dynamic-web"
+    for mode in dynamic published; do
+      mkdir "$TMPDIR/native-worker-$mode-web"
+      ${pkgs.coreutils}/bin/timeout --kill-after=5s 120s \
+        ${pkgs.python3}/bin/python3 ${./NativeWorkerGateway.py} "--$mode" \
+        ${leanLibrary}/bin/hydra-web-gateway ${leanLibrary}/bin/hydra-lean-evaluator \
+        ${leanLibrary}/bin/hydra-worker ${pkgs.sqlite.bin}/bin/sqlite3 \
+        ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store ${pkgs.bash}/bin/bash \
+        ${pkgs.stdenv.hostPlatform.system} "$TMPDIR/native-worker-$mode-web"
+    done
     mkdir "$TMPDIR/remote-evaluation-admission"
     ${pkgs.coreutils}/bin/timeout --kill-after=5s 120s \
       ${pkgs.python3}/bin/python3 ${./RemoteEvaluationAdmission.py} \
-      ${leanLibrary}/bin/hydra-lean ${./RemoteEvaluationAdmission.lean} ${leanLibrary}/bin/hydra-evaluator \
+      ${leanLibrary}/bin/hydra-lean ${./RemoteEvaluationAdmission.lean} ${leanLibrary}/bin/hydra-lean-evaluator \
       ${pkgs.sqlite.bin}/bin/sqlite3 ${pkgs.bash}/bin/bash "$TMPDIR/remote-evaluation-admission" \
-      ${leanLibrary}/bin/hydra-web-gateway
+      ${leanLibrary}/bin/hydra-web-gateway ${leanLibrary}/bin/hydra-scheduler
+    echo "Checking superseded evaluation recovery over native gRPC"
+    ${pkgs.coreutils}/bin/timeout --kill-after=5s 120s \
+      ${pkgs.python3}/bin/python3 ${./EvaluationPrelaunch.py} ${./RemoteEvaluationAdmission.py} \
+      ${leanLibrary}/bin/hydra-lean ${./EvaluationPrelaunch.lean} ${leanLibrary}/bin/hydra-lean-evaluator \
+      ${pkgs.sqlite.bin}/bin/sqlite3 ${pkgs.bash}/bin/bash ${leanLibrary}/bin/hydra-scheduler
+    echo "Checking guarded replacement after evaluator interruption"
+    ${pkgs.coreutils}/bin/timeout --kill-after=5s 120s \
+      ${pkgs.python3}/bin/python3 ${./EvaluationRecovery.py} ${./RemoteEvaluationAdmission.py} \
+      ${leanLibrary}/bin/hydra-lean ${./EvaluationRecovery.lean} ${leanLibrary}/bin/hydra-lean-evaluator \
+      ${pkgs.sqlite.bin}/bin/sqlite3 ${pkgs.bash}/bin/bash ${leanLibrary}/bin/hydra-scheduler \
+      ${./EvaluationPrelaunch.py}
     retention_nix_config=$'experimental-features = nix-command\nplugin-files =\nsubstitute = false\n'
+    echo "Checking evaluation-side derivation publication"
+    mkdir "$TMPDIR/derivation-publication"
+    NIX_CONFIG="$retention_nix_config" check_lean --run ${./DerivationPublication.lean} \
+      ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store ${pkgs.stdenv.hostPlatform.system} "$TMPDIR/derivation-publication"
+    mkdir "$TMPDIR/publication-repair"
+    NIX_CONFIG="$retention_nix_config" check_lean --run ${./PublicationRepair.lean} \
+      ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store ${pkgs.stdenv.hostPlatform.system} \
+      ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/publication-repair"
     echo "Checking provisioned worker scopes for successive derivations"
     NIX_CONFIG="$retention_nix_config" check_lean --run ${./LaunchScope.lean} \
       ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store ${pkgs.stdenv.hostPlatform.system} \
@@ -310,10 +414,15 @@ pkgs.runCommand "hydra-lean-laws" { } ''
       check_lean --run ${./DerivationReplica.lean} \
         ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store ${pkgs.stdenv.hostPlatform.system} \
         ${pkgs.pkgsStatic.bashNonInteractive}/bin/bash ${pkgs.coreutils}/bin/chmod \
-        "$replica_dir/key" "$replica_dir"
+        "$replica_dir/key" "$replica_dir" ${leanLibrary}/bin/hydra-run ${pkgs.sqlite.bin}/bin/sqlite3
     )
     NIX_CONFIG="$retention_nix_config" check_lean --run ${./RetainedPublication.lean} nix \
       ${pkgs.sqlite.bin}/bin/sqlite3 ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store "$TMPDIR/retained-publication"
+    mkdir "$TMPDIR/native-publication"
+    for mode in seed prepare commit verify; do
+      NIX_CONFIG="$retention_nix_config" check_lean --run ${./NativePublication.lean} "$mode" \
+        ${pkgs.sqlite.bin}/bin/sqlite3 ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store "$TMPDIR/native-publication"
+    done
     mkdir "$TMPDIR/reserved-evidence"
     NIX_CONFIG="$retention_nix_config" check_lean --run ${./ReservedEvidence.lean} nix \
       ${pkgs.sqlite.bin}/bin/sqlite3 ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store "$TMPDIR/reserved-evidence"

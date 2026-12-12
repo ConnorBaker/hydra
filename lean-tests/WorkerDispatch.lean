@@ -1,11 +1,11 @@
 import Hydra.Agent.Grpc
 import Hydra.Completion.ReservedSQLite
 import Hydra.Controller.SQLiteGrantProposalJournal
-import Hydra.Controller.WorkerDispatch
+import Hydra.Controller.WorkerDispatch.Grpc
 
 open Hydra.Agent.ExecutionAuthority Hydra.Completion
 open Hydra.Controller.WorkerDispatch
-open Hydra.Agent.Grpc (Command Evidence)
+open Hydra.Agent.Control (Command Evidence Reply)
 open Std.Async Std.Net
 
 private def require (test : Bool) (message : String) : IO Unit := do
@@ -46,16 +46,19 @@ private def withServer (server : _root_.Grpc.Server) (exercise : UInt16 → IO U
   finally
     listener.close
 
-private def withClient (port : UInt16) (exercise : Client → IO α) : IO α := do
+private def withChannel (port : UInt16) (exercise : _root_.Grpc.Channel → IO α) : IO α := do
   let channel ← _root_.Grpc.Channel.connectH2c "127.0.0.1" port
-  try exercise (.onChannel channel) finally _root_.Grpc.Channel.close channel
+  try exercise channel finally _root_.Grpc.Channel.close channel
+
+private def withClient (port : UInt16) (exercise : Client → IO α) : IO α :=
+  withChannel port fun channel => exercise (.onChannel channel)
 
 private def cutAfter (client : Client) (operation : Command)
-    (delivered : Hydra.Agent.Grpc.Reply → Bool) : Client where
+    (delivered : Reply → Bool) : Client where
   send handle command := do
     let result ← client.send handle command
     if command == operation && result.toOption.any delivered then
-      return .error (.transport (IO.userError "fixture discarded the exact native reply"))
+      return .error (.unobserved (IO.userError "fixture discarded the exact native reply"))
     return result
 
 private def waitingReport (client : Client) (grant : Grant) : IO Unit := do
@@ -99,14 +102,45 @@ private def exercise (sqlite database : System.FilePath) : IO Unit := do
     launchesObserved.modify (· + 1)
     IO.wait release.result!
     testBundle) (fun _ => trustedDrain.get) (some launches)
+  let eligible ← IO.mkRef false
+  let checks ← IO.mkRef (0 : Nat)
+  let worker := worker.withLaunchCheck fun _ => do
+    checks.modify (· + 1)
+    eligible.get
   let server := Hydra.Agent.Grpc.register _root_.Grpc.Server.empty worker
     (· == proposal.request.descriptor)
   try
     withServer server fun port => do
       let some initial ← current store proposal.key | throw (IO.userError "expected current held grant")
+      withChannel port fun channel => do
+        let wrongScope := String.ofList (List.replicate 64 'a')
+        let wrongScopeClient := Client.viaGrpc (_root_.Grpc.Channel.unary channel) wrongScope
+        let .error .scopeRejected ← wrongScopeClient.send initial.handle .bind
+          | throw (IO.userError "scope refusal lost its logical outcome")
+      withClient port fun client => do
+        let mismatched := { initial.handle with dispatch := { initial.handle.dispatch with descriptor := "different" } }
+        let .error .launchRejected ← client.send mismatched .bind
+          | throw (IO.userError "launch refusal lost its logical outcome")
+        let .ok (.observed (some ⟨.pending, none⟩) (some .unavailable) none) ←
+            client.advance initial (fun _ => pure true)
+          | throw (IO.userError "failed launch preflight advanced a pending permission")
+        let handle := initial.handle
+        let other := { handle with dispatch := { handle.dispatch with claimant := handle.dispatch.claimant + 1 } }
+        let .ok (.binding .conflict) ← client.send other .bind
+          | throw (IO.userError "a different claimant recovered the live binding")
+        let .ok (.start .unavailable) ← client.send other .start
+          | throw (IO.userError "a different claimant could exercise the pending permission")
+        require ((← checks.get) == 1 && (← launchesObserved.get) == 0)
+          "refusal or mismatched binding performed unexpected work"
+        require ((← store.held).contains (handle.key, handle.dispatch.assignment))
+          "preflight refusal discharged the reservation"
+        let .unrecorded ← launches.read handle.key handle.dispatch
+          | throw (IO.userError "preflight refusal consumed or retired the durable launch permission")
+      let (_, retry) ← reopen sqlite database
+      eligible.set true
       withClient port fun client => do
         let interrupted := cutAfter client .start (· == .start .started)
-        let .error (.command .start (.transport _)) ← interrupted.advance initial (fun _ => pure false)
+        let .error (.command .start (.unobserved _)) ← interrupted.advance retry (fun _ => pure false)
           | throw (IO.userError "start did not expose a lost reply")
 
       let (_, replacement) ← reopen sqlite database
@@ -115,10 +149,14 @@ private def exercise (sqlite database : System.FilePath) : IO Unit := do
         let .ok (.observed (some ⟨.active, none⟩) none none) ←
             client.advance replacement (fun _ => pure true)
           | throw (IO.userError "replacement did not observe the already accepted launch")
+        let .ok (.start .existing) ← client.send replacement.handle .start
+          | throw (IO.userError "exact replay did not observe the active launch")
+        let .claimed ← launches.read replacement.handle.key replacement.handle.dispatch
+          | throw (IO.userError "lost start reply did not leave a consumed permission")
         release.resolve ()
         waitingReport client replacement
         let interrupted := cutAfter client (.complete evidence) (· == .completion (.decided .committed))
-        let .error (.command (.complete _) (.transport _)) ←
+        let .error (.command (.complete _) (.unobserved _)) ←
             interrupted.advance replacement (fun actual => pure (actual == evidence))
           | throw (IO.userError "completion did not expose a lost reply")
 
@@ -140,18 +178,125 @@ private def exercise (sqlite database : System.FilePath) : IO Unit := do
           "the unconfirmed grant released its hold"
         trustedDrain.set true
         let interrupted := cutAfter client .settle (· == .settlement (.settled true))
-        let .error (.command .settle (.transport _)) ← interrupted.retire terminal
+        let .error (.command .settle (.unobserved _)) ← interrupted.retire terminal
           | throw (IO.userError "settlement did not expose a lost reply")
       let (reopened, settled) ← reopen sqlite database
       withClient port fun client => do
         let .ok (.settlement (.settled false)) ← client.retire settled
           | throw (IO.userError "settlement replay did not confirm the release")
+        let .ok (.binding .bound) ← client.send settled.handle .bind
+          | throw (IO.userError "the settled binding could not be recovered")
+        let .ok (.start .unavailable) ← client.send settled.handle .start
+          | throw (IO.userError "rebinding a settled dispatch rearmed its launch")
+      require ((← checks.get) == 2) "launch checks ran outside fresh attempts"
       require ((← reopened.held).isEmpty) "the confirmed retirement kept the exact hold charged"
       require ((← launchesObserved.get) == 1) "more than one physical action started"
   finally
     release.resolve ()
   IO.println "Native worker dispatch recovered lost start, completion, and settlement replies"
 
+private def scopedLedger (sqlite database : System.FilePath) :
+    IO (ReservedStore × Hydra.Agent.Recovery.Journal UInt64 UInt64 String) := do
+  let store ← ReservedSQLite.openStore sqlite database "worker-controller" 1
+  let some lineage := store.lineage | throw (IO.userError "missing SQLite ledger identity")
+  Hydra.Agent.ReservationScope.prepareSQLite sqlite database .scalar lineage
+  let launches ← Hydra.Agent.Recovery.openSQLite sqlite database (some lineage)
+  store.reserve proposal.key
+  let .grant (.recorded (.granted 0)) ← store.grant proposal.key proposal.operation proposal.request
+    | throw (IO.userError "could not grant the scoped test dispatch")
+  return (store, launches)
+
+private def activate (sqlite database : System.FilePath) : IO String := do
+  discard <| SQLiteHistory.query sqlite database
+    "INSERT INTO hydra_native_worker_scope VALUES (1, randomblob(32));"
+  let some scope ← Hydra.Agent.ReservationScope.readSQLite sqlite database
+    | throw (IO.userError "missing activated worker scope")
+  return scope
+
+-- Two ledgers have identical dispatches. A revoked an unused permission,
+-- while B is still running. Switch A's path during the actual release, then
+-- issue commands under both wire identities against A's live cache.
+private def switchedLedger (sqlite root : System.FilePath) : IO Unit := do
+  let a := root / "a"
+  let b := root / "b"
+  let db := a / "ledger"
+  IO.FS.createDirAll a
+  IO.FS.createDirAll b
+  let (store, journal) ← scopedLedger sqlite db
+  let (other, otherJournal) ← scopedLedger sqlite (b / "ledger")
+  let scopeB ← activate sqlite (b / "ledger")
+  let some grant ← current store proposal.key | throw (IO.userError "missing scoped dispatch")
+  let handle := grant.handle
+  require ((← other.dispatch proposal.key) == some handle.dispatch) "fixture dispatches differ"
+  let some lineage := store.lineage | throw (IO.userError "missing first ledger identity")
+  let wrongMode ← (Hydra.Agent.Recovery.isEnabledSQLite sqlite (b / "ledger") (some lineage)).toBaseIO
+  require (!wrongMode.isOk) "another ledger supplied the durable launch mode"
+  let mixed ← (openWorker store (fun _ => testBundle) (fun _ => pure false) (some otherJournal)).toBaseIO
+  require (!mixed.isOk) "worker opened with another ledger's journal"
+  let switched ← IO.mkRef false
+  let switching := { store with release := fun key assignment => do
+    unless ← switched.get do
+      IO.FS.rename a (root / "saved")
+      IO.FS.rename b a
+      switched.set true
+    store.release key assignment }
+  let worker ← openWorker switching (fun _ => testBundle) (fun _ => pure false) (some journal)
+  let server := Hydra.Agent.Grpc.register _root_.Grpc.Server.empty worker
+    (· == proposal.request.descriptor)
+    (some ⟨Hydra.Agent.ReservationScope.observeSQLite sqlite db .scalar, proposal.request.claimant⟩)
+  let release ← IO.Promise.new (α := Unit)
+  let started ← IO.Promise.new (α := Unit)
+  let running ← openWorker other (fun _ => do
+    started.resolve ()
+    IO.wait release.result!
+    testBundle) (fun _ => pure false) (some otherJournal)
+  try
+    withServer server fun port => withChannel port fun channel => do
+      let .ok (.binding .bound) ← (Client.onChannel channel).send handle .bind
+        | throw (IO.userError "legacy worker did not bind before route activation")
+      let scopeA ← activate sqlite db
+      require (scopeA != scopeB) "fixture route tokens unexpectedly identical"
+      let routeA := Client.viaGrpc (_root_.Grpc.Channel.unary channel) scopeA
+      let routeB := Client.viaGrpc (_root_.Grpc.Channel.unary channel) scopeB
+      let .error .scopeRejected ← routeB.send handle .bind
+        | throw (IO.userError "worker accepted a foreign scope before substitution")
+      let .ok (.phase (some .quiescent)) ← routeA.send handle .revoke
+        | throw (IO.userError "same-ledger activation lost the original binding")
+      let .bound ← running.bind handle | throw (IO.userError "B bind failed")
+      let .started ← running.start handle | throw (IO.userError "B start failed")
+      IO.wait started.result!
+      let .error (.unobserved _) ← routeA.send handle .settle
+        | throw (IO.userError "release followed a path change after authorization")
+      require (← switched.get) "the settlement request never reached the release operation"
+      let commands : List Command := [.bind, .start, .observe, .revoke, .confirmQuiescence, .complete evidence, .settle]
+      for route in [routeA, routeB] do
+        for command in commands do
+          let .error .scopeRejected ← route.send handle command
+            | throw (IO.userError "worker served a substituted reservation ledger")
+      require (!(← (worker.observe handle).toBaseIO).isOk) "local cache followed a ledger change"
+      let reached ← ReservedSQLite.openStore sqlite db "worker-controller" 1
+      let reachedJournal ← Hydra.Agent.Recovery.openSQLite sqlite db
+      require ((← reached.held).contains (handle.key, handle.dispatch.assignment))
+        "a live action lost its hold to another worker's quiescence"
+      let .claimed ← reachedJournal.read handle.key handle.dispatch
+        | throw (IO.userError "a live claim was retired on the substituted ledger")
+      IO.FS.rename a b
+      IO.FS.rename (root / "saved") a
+      let .ok (.observation (some ⟨.quiescent, none⟩)) ← routeA.send handle .observe
+        | throw (IO.userError "original ledger did not recover after restoration")
+      let .ok (.settlement (.settled true)) ← routeA.send handle .settle
+        | throw (IO.userError "settlement did not recover on the restored ledger")
+      let .ok (.settlement (.settled false)) ← routeA.send handle .settle
+        | throw (IO.userError "settlement replay released another hold")
+      require (← store.held).isEmpty "the original hold remained charged"
+      let some ⟨.active, none⟩ ← running.observe handle | throw (IO.userError "B no longer active")
+      require ((← other.held) == #[(handle.key, handle.dispatch.assignment)])
+        "settlement of the original ledger released the live dispatch on the other ledger"
+  finally release.resolve ()
+  IO.println "Worker refused scope substitution before observation and during release"
+
 def main : List String → IO Unit
-  | [sqlite, database] => exercise sqlite database
+  | [sqlite, database] => do
+    exercise sqlite database
+    switchedLedger sqlite (database ++ ".worker-swap")
   | _ => throw (IO.userError "expected SQLITE DATABASE")

@@ -314,12 +314,223 @@ def sharded_scenario(gateway, evaluator, work, sqlite):
     print("sharded evaluation quota, cross-jobset identities, and release-before-settlement recovery passed")
 
 
-def main(lean, test, evaluator, sqlite, bash, location, gateway=None):
+def queue_scenario(scheduler, phase, work, sqlite, port, launches, gate):
+    ledger = work / "queue-ledger.sqlite"
+    config = work / "queue.json"
+    route = {"authority": "fixture-evaluator-journal", "claimant": "23", "host": "127.0.0.1", "port": port}
+    settings = {
+        "sqlite": sqlite, "ledger": str(ledger), "pool": "headless evaluations",
+        "registrations": str(work / "queue-registrations.sqlite"), "evaluationScopes": ["headless"],
+        "resourceLimits": [{"name": name, "maximum": 1} for name in ("unrouted", "producer", "realization")],
+        "evaluators": [route], "evaluationBatch": 1, "interval": 10000,
+    }
+
+    def write_config():
+        config.write_text(json.dumps(settings))
+
+    def consume(error=None):
+        result = subprocess.run([scheduler, "execute-evaluations", config, "--once"], capture_output=True,
+                                text=True, timeout=15)
+        if error is None:
+            assert result.returncode == 0, result
+        else:
+            assert result.returncode != 0 and error in result.stderr, result
+
+    def sql(statement):
+        return subprocess.check_output([sqlite, "-bail", "-cmd", ".timeout 2000", ledger, statement],
+                                       text=True, timeout=5).strip()
+
+    requests = "hydra_resource_reserved_requests"
+    grants = "hydra_resource_reserved_grants"
+    states = (f"SELECT g.operation || ':' || r.state || ':' || g.slot_held FROM {grants} AS g "
+              f"JOIN {requests} AS r USING (request_id, generation) ORDER BY g.operation;")
+    missing_route = "the granted evaluator authority has no configured route"
+    phase("queue-enroll")
+    write_config()
+    subprocess.run([scheduler, "reconcile", config, "--once"], check=True, timeout=15, capture_output=True)
+    assert sql(states) == "31:pending:1\n32:pending:1\n33:pending:1"
+    consume(missing_route)
+    with (work / "queue-consumer.log").open("w") as log:
+        active = subprocess.Popen([scheduler, "execute-evaluations", config], stdout=log, stderr=subprocess.STDOUT)
+        try:
+            await_observation(
+                lambda: sql("SELECT CAST(anchor AS TEXT) FROM hydra_queue_window_cursor;").endswith(":32"),
+                "headless evaluator advanced its bounded page",
+            )
+            phase("queue-observe")
+        finally:
+            stop(active)
+    consume(missing_route)
+    consume()
+    assert sql(states) == "31:pending:1\n32:pending:1\n33:pending:1"
+    unblock(gate)
+    phase("queue-seal")
+    consume(missing_route)
+    consume()
+    assert sql(states) == "31:pending:1\n32:pending:1\n33:pending:1", "a seal alone released capacity"
+    route["trustDirectSuccess"] = True
+    write_config()
+    sql(f"CREATE TRIGGER fail_consumer_release BEFORE UPDATE OF slot_held ON {grants} WHEN NEW.operation = '32' "
+        "BEGIN SELECT RAISE(ABORT, 'injected cut before named release'); END;")
+    consume(missing_route)
+    consume("injected cut before named release")
+    assert sql(states) == "31:pending:1\n32:succeeded:1\n33:pending:1"
+    sql("DROP TRIGGER fail_consumer_release;")
+    consume(missing_route)
+    consume()
+    assert sql(states) == "31:pending:1\n32:succeeded:0\n33:pending:1"
+    started = [line.split()[0] for line in launches.read_text().splitlines()]
+    assert started.count("queue-fixture") == 1, "headless replacement restarted an existing producer"
+    print("headless evaluator consumes a bounded named grant, streams before exit, and recovers exact release")
+
+
+def report_scenario(scheduler, phase, root, sqlite, port, launches, gate):
+    work = root / "headless-reports"
+    work.mkdir()
+    registrations = work / "registrations.sqlite"
+    ledger = work / "ledger.sqlite"
+    config = work / "queue.json"
+    placement = {"id": "realizer", "worker": "builder", "operation": "42", "claimant": "24", "profile": "build",
+                 "targetStore": "daemon", "demand": [{"name": "builder", "units": 1}]}
+    settings = {
+        "sqlite": sqlite, "ledger": str(ledger), "pool": "streamed evaluation", "registrations": str(registrations),
+        "evaluationScopes": ["stream"], "resourceLimits": [
+            {"name": "producer", "maximum": 1}, {"name": "builder", "maximum": 1}],
+        "evaluators": [{"authority": "fixture-evaluator-journal", "claimant": "23",
+                        "host": "127.0.0.1", "port": port, "trustDirectSuccess": True}],
+        "evaluationBatch": 1, "interval": 30, "materialization": {
+            "reportPage": 1, "selections": [
+                {"authority": "fixture-evaluator-journal", "profile": "stream", "name": [name],
+                 "output": "out", "originStore": "daemon", "storeDir": "/nix/store", "placements": [placement]}
+                for name in ("ready", "late", "absent")]},
+    }
+
+    def once(command, error=None):
+        result = subprocess.run([scheduler, command, config, "--once"], capture_output=True, text=True, timeout=15)
+        if error:
+            assert result.returncode != 0 and error in result.stderr, result
+        else:
+            assert result.returncode == 0, result
+
+    def sql(database, statement):
+        return subprocess.check_output([sqlite, "-bail", "-cmd", ".timeout 2000", database, statement],
+                                       text=True, timeout=5).strip()
+
+    # Drop the first committed registration reply before Lean can confirm
+    # the receipt or advance the durable prefix.
+    wrapper = work / "lose-receipt"
+    wrapper.write_text(f"""#!{sys.executable}
+import os, subprocess, sys
+from pathlib import Path
+sqlite = {sqlite!r}
+args = [sqlite, *sys.argv[1:]]
+if args[-1] != {str(registrations)!r}:
+    os.execv(sqlite, args)
+batch = sys.stdin.buffer.read()
+answer = subprocess.run(args, input=batch, stdout=subprocess.PIPE, check=True)
+cut = Path({str(work / "lost")!r})
+if b"INSERT INTO hydra_realization_intents" in batch and not cut.exists():
+    cut.touch()
+    sys.exit("lost registration reply")
+sys.stdout.buffer.write(answer.stdout)
+""")
+    wrapper.chmod(0o700)
+    journal = root / "reports.sqlite"
+    frontier = "SELECT next_ordinal FROM hydra_queue_report_cursor;"
+    marker = "SELECT report_count, CAST(outcome AS TEXT) FROM hydra_queue_report_cursor;"
+    producer = "FROM hydra_eval_attempts WHERE invocation = '57' AND number = '1'"
+    rows = "SELECT CAST(evidence AS TEXT) FROM hydra_realization_intents ORDER BY request_id;"
+    checkpoints = "SELECT observation FROM hydra_queue_materialized_grants;"
+    held = "SELECT slot_held FROM hydra_resource_reserved_grants WHERE operation = '41';"
+    phase("stream-enroll")
+    config.write_text(json.dumps(settings))
+    once("reconcile")
+    once("execute-evaluations")
+    await_observation(lambda: sql(journal, f"SELECT next_ordinal {producer}") == "3", "open producer prefix")
+    if not sql(ledger, frontier):
+        once("execute-evaluations")
+    assert sql(ledger, frontier) == "1" and not sql(registrations, rows)
+    # A policy that covers the wrong names must fail before registration.
+    binding = sql(registrations, "SELECT hex(binding) FROM hydra_jobset_runs")
+    changed = bytes.fromhex(binding).replace(b'"ready"', b'"other"').hex()
+    sql(registrations, f"UPDATE hydra_jobset_runs SET binding = X'{changed}'")
+    once("execute-evaluations", "does not match the retained evaluation selections")
+    assert not sql(registrations, rows) and sql(ledger, frontier) == "1"
+    sql(registrations, f"UPDATE hydra_jobset_runs SET binding = X'{binding}'")
+    settings["sqlite"] = str(wrapper)
+    config.write_text(json.dumps(settings))
+    once("execute-evaluations", "lost registration reply")
+    settings["sqlite"] = sqlite
+    config.write_text(json.dumps(settings))
+    assert sql(ledger, frontier) == "1", "advanced despite a lost registration reply"
+    first = sql(registrations, rows)
+    keys = "SELECT request_id FROM hydra_realization_intents ORDER BY request_id;"
+    first_key = sql(registrations, keys)
+    once("execute-evaluations")
+    assert sql(ledger, frontier) == "2", "fresh consumer missed the selected second report"
+    assert sql(registrations, rows) == first and sql(registrations, keys) == first_key
+    evidence = json.loads(first)
+    citation = evidence["headlessReport"]
+    assert (citation["authority"], citation["invocation"], citation["attempt"], citation["ordinal"]) == (
+        "fixture-evaluator-journal", "57", "1", "1")
+    assert citation["name"] == ["ready"] and citation["output"] == "out"
+    offer = evidence["placements"][0]
+    descriptor = json.loads(offer["descriptor"].removeprefix("hydra-realization:1:"))
+    assert descriptor["derivationPath"] == citation["derivation"] and offer["demand"] == placement["demand"]
+    assert sql(registrations, "SELECT invocation FROM hydra_realization_intents;") == "1"
+    once("reconcile")
+    assert sql(ledger, held) == "1"
+    assert sql(ledger, "SELECT slot_held FROM hydra_resource_reserved_grants WHERE operation = '42';") == "1"
+    assert sql(ledger, checkpoints) == "", "the producer sealed before its realization grant"
+
+    unblock(gate)
+
+    await_observation(lambda: sql(journal, f"SELECT outcome IS NOT NULL {producer}") == "1", "producer seal")
+    # Offer a changed answer under the same name on page three. Even an
+    # unselected name from the first page must still be remembered.
+    third = "invocation = '57' AND number = '1' AND ordinal = '2'"
+    original = sql(journal, f"SELECT hex(report) FROM hydra_eval_reports WHERE {third}")
+    conflict = bytes.fromhex(original).replace(b'"ready"', b'"noise"').hex()
+    sql(journal, f"UPDATE hydra_eval_reports SET report = X'{conflict}' WHERE {third}")
+    once("execute-evaluations", "conflicting evaluator binding at ordinal 2")
+    assert sql(ledger, held) == "0" and sql(ledger, frontier) == "2"
+    sql(journal, f"UPDATE hydra_eval_reports SET report = X'{original}' WHERE {third}")
+    once("execute-evaluations")
+    assert sql(ledger, frontier) == "3" and sql(ledger, marker) == '4|"completed"'
+    assert sql(registrations, rows) == first and sql(ledger, checkpoints) == ""
+    original_marker = sql(journal, f"SELECT hex(outcome) {producer}")
+    changed_marker = json.dumps({"commandFailed": {"exitCode": 2, "stderr": "late"}}).encode().hex()
+    change = "UPDATE hydra_eval_attempts SET outcome = {} WHERE invocation = '57' AND number = '1'"
+    sql(journal, change.format(f"X'{changed_marker}'"))
+    once("execute-evaluations", "conflictingTerminal")
+    assert sql(ledger, frontier) == "3" and sql(ledger, marker) == '4|"completed"'
+    sql(journal, change.format("NULL"))
+    once("execute-evaluations")
+    assert sql(ledger, marker) == '4|"completed"', "a snapshot without a seal erased the first terminal"
+    assert sql(ledger, checkpoints) == "4" and sql(ledger, frontier) == "4"
+    sql(journal, change.format(f"X'{original_marker}'"))
+    retained = sql(ledger, "SELECT ordinal, hex(report) FROM hydra_queue_report_rows ORDER BY ordinal")
+    assert retained == sql(journal, "SELECT ordinal, hex(report) FROM hydra_eval_reports "
+                                   "WHERE invocation = '57' AND number = '1' ORDER BY ordinal")
+    once("execute-evaluations")
+    early, late = sql(registrations, rows).splitlines()
+    assert early == first, "cold replay changed the original intent evidence"
+    assert json.loads(late)["headlessReport"]["name"] == ["late"]
+    assert [line.split()[0] for line in launches.read_text().splitlines()].count("stream-fixture") == 1
+    settings["materialization"]["selections"][0]["placements"][0]["targetStore"] = "local"
+    config.write_text(json.dumps(settings))
+    once("execute-evaluations", "different report selection policy")
+    print("headless report registration grants a realization before evaluator exit and replays after release")
+
+
+def main(lean, test, evaluator, sqlite, bash, location, gateway=None, scheduler=None):
     work = Path(location).resolve(strict=True)
     gate = work / "ci-fixture"
     named_gate = work / "named-fixture"
+    queue_gate = work / "queue-fixture"
+    stream_gate = work / "stream-fixture"
     launches = work / "launches"
-    for name in ("ci-fixture", "named-fixture", "first", "second", "detached"):
+    for name in ("ci-fixture", "named-fixture", "queue-fixture", "stream-fixture", "first", "second", "detached"):
         os.mkfifo(work / name)
     producer = work / "producer"
     producer.write_text(
@@ -333,13 +544,22 @@ def main(lean, test, evaluator, sqlite, bash, location, gateway=None):
         '  exit 0\n'
         'fi\n'
         'printf "%s %s\\n" "$source" "$$" >> "$HYDRA_FIXTURE_LAUNCHES"\n'
-        'printf "%s\\n" \'{"attrPath":["ready"],"drvPath":"ready.drv","outputs":{"out":null}}\'\n'
+        'if [[ $source == stream-fixture ]]; then\n'
+        '  printf "%s\\n" \'{"attrPath":["noise"],"drvPath":"/nix/store/fixture-noise.drv","outputs":{"out":null}}\'\n'
+        '  printf "%s\\n" \'{"attrPath":["ready"],"drvPath":"/nix/store/fixture-ready.drv","outputs":{"out":null}}\'\n'
+        '  printf "%s\\n" \'{"drvPath":"/nix/store/fixture-ready.drv","attrPath":["ready"],"outputs":{"out":null}}\'\n'
+        'else\n'
+        '  printf "%s\\n" \'{"attrPath":["ready"],"drvPath":"ready.drv","outputs":{"out":null}}\'\n'
+        'fi\n'
         'if [[ $source == first && -e "$HYDRA_FIXTURE_GATES/detach-first" ]]; then\n'
         '  "$0" detached </dev/null >/dev/null 2>&1 &\n'
         '  exit 79\n'
         'fi\n'
         'exec 3<> "$HYDRA_FIXTURE_GATES/$source"\n'
         'IFS= read -r -t 45 _ <&3\n'
+        'if [[ $source == stream-fixture ]]; then\n'
+        '  printf "%s\\n" \'{"attrPath":["late"],"drvPath":"/nix/store/fixture-late.drv","outputs":{"out":null}}\'\n'
+        'fi\n'
     )
     producer.chmod(0o700)
     config = work / "evaluator.json"
@@ -349,6 +569,8 @@ def main(lean, test, evaluator, sqlite, bash, location, gateway=None):
         "journal": str(work / "reports.sqlite"),
         "profiles": [{"key": "pinned", "source": "ci-fixture"},
                      {"key": "named", "source": "named-fixture"},
+                     {"key": "queue", "source": "queue-fixture"},
+                     {"key": "stream", "source": "stream-fixture"},
                      {"key": "first", "source": "first"}, {"key": "second", "source": "second"}],
     }))
     port = allocate_port()
@@ -378,8 +600,11 @@ def main(lean, test, evaluator, sqlite, bash, location, gateway=None):
             phase("named-settle")
             started = [line.split()[0] for line in launches.read_text().splitlines()]
             assert started.count("named-fixture") == 1, "named capacity recovery started a second producer"
+            if scheduler is not None:
+                queue_scenario(scheduler, phase, work, sqlite, port, launches, queue_gate)
+                report_scenario(scheduler, phase, work, sqlite, port, launches, stream_gate)
         finally:
-            for producer_gate in (gate, named_gate):
+            for producer_gate in (gate, named_gate, queue_gate, stream_gate):
                 with contextlib.suppress(OSError):
                     release(producer_gate)
             stop(process)

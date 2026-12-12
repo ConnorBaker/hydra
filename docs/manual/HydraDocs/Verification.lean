@@ -15,6 +15,21 @@ Lean checks the definitions and theorems attached to each Blueprint card. The st
 
 # Evaluation, realization, and transfer
 
+## Two evaluators on the same snapshots
+%%%
+tag := "evaluator-comparison-check"
+%%%
+
+`evaluator-comparison` runs the pinned `iets eval-jobs` and `nix-eval-jobs` on two immutable source revisions. It uses one worker per invocation, the same memory option and `--no-instantiate`. Each revision has four positive reports and one nonfatal diagnostic. The literal name `early.job` and the two segments `early`, `job` must remain distinct. Compare the system, derivation and output mapping by name, including a content-addressed output with an unresolved path. Only the literal dotted job changes on the second revision. Preserve each diagnostic's text while comparing its location, severity and cause.
+
+For each revision, the test runs Iets then nix-eval-jobs, then repeats in reverse order. All eight timed invocations run serially and share an initially fresh test store and XDG cache. The fixture disables the Iets cache, substitution and import from derivation. Run `nix build --no-link -L .#checks.x86_64-linux.evaluator-comparison` and add `--rebuild` for fresh samples after a cached build.
+
+After the comparisons succeed, each timed invocation contributes one `evaluator-sample` JSON record on standard error. The monotonic timer includes startup, parsing and callbacks. For newly accepted `x86_64-linux` jobs with nonempty derivation and output paths, `firstKnownOutNs` measures time to the first known `out` and `selectedDevNs` measures time to the literal `early.job` job's `dev`. The field `elapsedNs` measures time through process exit and stream draining. These samples exclude handoff and realization. The test sets no speed threshold, measures neither CPU time nor peak memory and makes no assumption of a cold system cache.
+
+In a separate case the gateway acknowledges a trigger before either evaluator is available. The replacement gateway selects a different provider for new work. Both authorities remain configured. The old operation reaches the original provider once, and a fresh operation reaches the replacement once. The ordinary `lean-laws` case uses controlled reports. The comparison check runs both pinned executables. These cases establish finite observations and route recovery. They leave source transfer, certified coverage and comparative cost open.
+
+## Starting work from an open producer
+
 The `iets-evaluator` check runs the {bpref "single-job-controller"}[one-shot controller] with native `iets`. A report for `ci.job` starts a worker that realizes `out` in the daemon store. The worker compares the report with the recursive derivation document and checks the output's closure, including its requested `dev` dependency, before releasing the pipe that holds the next evaluation report. A separate comparison checks that `hydra-run controller` preserves the supplied source and selection and returns the same derivation and named output as a direct request in that store.
 
 In the {bpref "nix-derivation-handoff"}[separate-store handoff], `iets` reports an admitted derivation registered in the evaluation store. At admission, the isolated build store has neither the derivation nor its selected output, and the evaluation store has not realized that output. The worker stages the derivation and realizes `out` only in the build store. Before releasing evaluation, the fixture compares the staged derivation's bytes and reported requisite paths, checks the output's reference to `dev`, and reads the contents of both output objects. The fixture uses two local stores in the same namespace with substitutions and remote builders disabled.
@@ -47,13 +62,54 @@ The `lean-laws` {bpref "grpc-evaluation-report-chunks"}[report-range fixture] re
 
 The `lean-laws` localhost fixture exercises {bpref "grpc-evaluator-deadlines"}[evaluator deadlines]. A peer reads the report client's HTTP/2 preface and sends no SETTINGS. The client reports a timeout and closes its socket. A second peer records a Start request and withholds its reply until the caller times out. The exact retry obtains the existing admission on a fresh connection after the first reply was released.
 
+## Checking journal identity
+
+The `lean-laws` fixtures check {bpref "journal-authority-binding"}[journal identity] at two boundaries. The {bpref "authority-indexed-evaluator"}[type checks] in `JournalAuthorityTypes.lean` ask Lean to accept a change of endpoint at the same authority and reject substitutions across authorities. The fixture tries exchanging the reader, Start, Prelaunch, a receipt and a publication citation. It also tries to replace an evaluation through an ordinary endpoint. These are elaboration checks. They run no database or network operations. The adapter still has to associate a handle with the right physical journal.
+
+`JournalAuthority.lean` changes the SQLite file behind an open handle. Operations against the wrong history must fail. It also kills a writer with an uncommitted insert on disk. The read-only repair path must refuse the read until a writable connection rolls back the insert. Page reads, chunk reads and reopening the journal each exercise recovery. The earlier committed report must survive. A copied identity cannot distinguish two forks of the same history. The operator still has to fence stale writers.
+
+The {bpref "protected-evaluator-rpcs"}[native RPC checks] in `EvaluationPrelaunch.py` provision two distinct journals with the same executable and profile, plus an ordinary listener. A misdirected Start must leave the other journals untouched. The controls then run matching producers on both alternative listeners. Each has a successful terminal for the same attempt and attributed source while the original producer remains blocked. Neither rerouting the scheduler nor disabling the protected calls may let those foreign successes release a charge.
+
+## Sealing an unused evaluation
+%%%
+tag := "prelaunch-checks"
+%%%
+
+The {bpref "prelaunch-journals"}[SQLite and PostgreSQL adapters] race a producer's first binding against a seal of the unused attempt. The checks cover both winners, rollback, conflicting bindings, restarts and lost replies. An ordinary zero-report terminal can have the same bytes as a cancellation. In `DurableEvaluator.lean` the two attempts have distinct identities, but both terminal observations contain zero reports and give the same web diagnostic. Only an exact retry at the authority distinguishes the winning operation.
+
+The PostgreSQL promotion fixture pauses standby replay, discards each winning reply and verifies the difference between receiving and applying the log. It excludes the old journal role, stops the writer and checks replay through the protected position before promotion. Both original decisions must survive. After the former server restarts its journal role must remain excluded. The test controls writer access and changes the endpoint explicitly. The Start fixture stops at journal admission, before running a physical producer.
+
+The {bpref "prelaunch-dispatch"}[headless scheduler check] delays an authorized Start, installs a successor and discards the successful seal reply at the controller boundary. After evaluator restart the scheduler must recover the original decision, release only the old grant and prevent the delayed request from launching. A second case creates the seal through the scheduler itself. An ordinary identical marker and a successor sharing the old attempt both retain their charges. When Start wins, the test counts one launch on the original listener and requires separate evidence for release.
+
+## Replacing an interrupted producer
+
+`EvaluationRecovery.py` seeds one charged headless grant, starts a controlled producer and kills the evaluator listener after a report commits. The producer stays blocked. Restarting the listener and retrying Start must preserve the open prefix without another launch. A request to {bpref "evaluation-replacement-command"}[replace the evaluation] must fail before the original begin, while the listener is unreachable, with a changed predecessor or with reused attempt, operation or token.
+
+Each attempt demands two CPU units. A pool of two must refuse replacement without changing the first grant. With four, two concurrent submissions of the same request must recover one new assignment. The scheduler starts a second producer. The test observes its first report while both holds remain charged, then unblocks the original producer separately. It trusts direct success for the new attempt. Only that charge may be released. Repeating the request after completion must return the same assignment. The first journal stays open. This checks explicit headless replacement, without transferring a browser citation or proving the old producer quiescent.
+
 # Durable registration and split-store realization
 
 The `evaluator-registration` fixture runs a native Iets evaluator, a replaceable controller, and a worker in separate guests. After the first two reports, the third job's expression imports a FIFO, which blocks the evaluator itself. The controller commits two SQLite registrations and is killed before the second receipt or cursor advance. A new process enumerates the ungranted intents, recovers the exact keys through replay, and grants work. The test driver relays assignments and results as JSON. The worker stages each derivation from a signed HTTP cache into its separate local store and builds `ci.first^out` and `ci.second^debug`. The fixture checks the selected bytes and reference closure, confirms neither output exists in the evaluator's store, and commits both guarded decisions before writing to the FIFO. Releasing the evaluator produces a late per-job diagnostic, and the test recovers the original registrations and receipts.
 
 The integrated three-guest NixOS fixture passed. An earlier two-guest VM probe independently exercised the signed-cache handoff while evaluation remained open. These executions cover the registration fault and worker handoff at the configured authority and store boundaries.
 
+## Repeating a missed publication
+
+`PublicationRepair.lean` withholds the signing key while a positive report commits. The {bpref "producer-publication-repair"}[repair] must still fail until the key is restored. Two SQLite histories carry the same report at the same attempt. Substituting the other history after opening the reader must fail. Other cases change the token, executable, derivation or output, supply a diagnostic or a mismatched page, or add an origin store override to the citation.
+
+With the key restored, the fixture requires a signed derivation and dependency from an open journal. It then records a failed producer exit and repeats the repair. The signed metadata and retained journal must survive the retry unchanged. This local check assumes a protected origin and cache. The {ref "scheduled-web-checks"}[scheduled web cases] exercise the worker's independent import.
+
 # Jobset triggers and remote execution
+
+## Allocating invocations across registries
+
+`InvocationRanges.lean` starts two `hydra-trigger-registry` listeners backed by separate SQLite files. Each registers the same local trigger near the signed 64-bit limit. The driver presents both allocated attempts to one evaluator journal and requires two distinct fresh bindings. It exhausts the inclusive {bpref "registry-invocation-ranges"}[ranges] and restarts the listeners. Reordering the assignment must preserve the original receipt. Changed input must still conflict and a new trigger must remain exhausted.
+
+The SQLite checks reject overlapping intervals, duplicate owners and a changed peer range. Exactly one of two owners racing to bind one database may succeed. The scheduler reader must see the registration without gaining permission to allocate.
+
+`PostgresInvocationRanges.lean` exercises the SQLite and PostgreSQL adapters separately. An aborted PostgreSQL reservation must leave the first identifier available. Two clients compete for each final identifier. After a PostgreSQL restart, the checks reopen both registries, recover the last allocation by page and retry the winning trigger. The tests require one shared allocation plan and exclusive histories. A registry cannot detect another installation using a conflicting plan.
+
+## Browser commands and recovery
 
 The packaged `jobset-gateway` VM passes a browser trigger through the Perl UI to the {bpref "jobset-web-gateway"}[Lean gateway]. With native Iets held at an evaluation gate, the UI reports the named output's successful local build. The same run ID remains visible after evaluation closes. A second configured jobset gets its own run and artifact. The guest uses a local Nix daemon and neither a legacy evaluator nor PostgreSQL.
 
@@ -77,6 +133,8 @@ The Linux {bpref "shared-gateway-evaluation"}[evaluation quota] case runs separa
 
 The {bpref "named-capacity-evaluator-dispatch"}[named evaluator] case uses the same native evaluator and a fresh producer attempt. Independent caller processes keep both the CPU and shared charges through lost grant and Start replies. Changing only the demand in the retained descriptor prevents both launch and settlement. The original report arrives before producer exit, and the seal keeps the charge while quiescence is unavailable. Exact release lets the waiting call acquire the shared resource and its own distinct CPU charge. The evaluator launches the original producer once.
 
+The {bpref "headless-named-evaluation-consumer"}[headless consumer] case registers evaluations and a realization, then uses the packaged scheduler to grant them. An unavailable evaluator route occupies the first one-entry scan. Another CLI process starts the next evaluation and its journal delivers a positive report while the producer stays active. Further passes replay the same Start and leave the realization alone. The seal retains capacity until the route supplies a trusted direct-exit policy. An injected release failure leaves logical success and the original hold intact. The next scan recovers that terminal grant and releases only its own allocation.
+
 The PostgreSQL evaluation-pool fixture checks that compatible gateways can provision the same policy concurrently and that ordinary and pooled startup select one mode. A failed bootstrap rolls back both policies and the pool schema. Existing trigger history blocks enabling a quota. After a committed grant reply is withheld, a new adapter recovers the exact attempt, journal authority, and operation while a rival still waits for the only slot. Changes to the journal roster, capacity, producer policy, or writer scope fail the startup comparison. A separate routed run closes the real PostgreSQL gate and verifies that the previously opened adapter can neither read the grant nor retry Start through the old writer. All four cases passed against pinned PostgreSQL 17 without starting evaluator processes.
 
 A focused Linux probe ran pinned Iets in its memory-restart mode with a collector and a separate worker. With inherited stderr open, the journal stayed open after the collector was killed, and the gateway kept its slot charged until the worker exited. A launcher with separate streams reproduced early release in the former failure path while its Iets process stayed live. The quota fixture now runs a wrapper that exits with a known error while an owned descendant is gated on separate streams. The gateway publishes the exact failure and a later trigger still waits for the charged slot. {bpref "managed-evaluator-execution-boundary"}[Whole-attempt evaluator settlement] needs positive evidence for all charged processes.
@@ -99,13 +157,50 @@ The {bpref "native-trigger-registry"}[native trigger registry] fixture races an 
 
 The three-guest `native-ingress-recovery` check runs Lean listeners behind Nixpkgs HAProxy over HTTP/2, with one reachable PostgreSQL writer. The first listener's SQL client pauses after committing a trigger and before returning the receipt. The replacement listener observes the committed binding independently before the test kills the first listener. The same client channel and ingress address then recover that exact receipt. The client also checks a changed submission, distinct bindings for the same trigger in separate scopes, and refusal of another logical authority. This passed in KVM with the listener built incrementally using the pinned Lean toolchain. The failure exercised here is loss of a listener process while the proxy and database remain available.
 
-The opt-in `native-ingress-recovery-container` check runs the same scenario through the NixOS nspawn driver on a Linux builder with the `uid-range` feature. The container probe passed with distinct systemd unit names for the listeners. With identical unit names, the all-member signal sent to the first unit also killed the replacement in that test environment. HAProxy returned an unavailable observation when both listeners were gone.
+Run `nix build --no-link .#checks.x86_64-linux.native-ingress-recovery-container` to exercise the same scenario through the NixOS nspawn driver on a Linux builder with the `uid-range` feature. The container run passed with the incrementally built listener and distinct systemd unit names. With identical unit names, the all-member signal sent to the first unit also killed the replacement in that test environment. HAProxy returned an unavailable observation when both listeners were gone.
 
 The four-guest `envoy-ingress-recovery` check places Envoy, the PostgreSQL authority, and both native Lean registry listeners on separate guests. Envoy uses plaintext HTTP/2 on both hops, active gRPC health checks, and a lower-priority replacement. The test crashes the initial guest after PostgreSQL commits the trigger and before its receipt reaches the client. The same client channel retries through Envoy and recovers the exact binding already observed at the replacement. Losing the remaining listener process produces `UNAVAILABLE`. Restarting it restores health and the original binding. Stopping Envoy interrupts ingress while the replacement still reads the original binding directly. The restarted proxy exposes the same receipt. The PostgreSQL guest stays up throughout. [Envoy upstream HTTP/2](https://www.envoyproxy.io/docs/envoy/v1.40.2/api-v3/extensions/upstreams/http/v3/http_protocol_options.proto) [Envoy gRPC health checks](https://www.envoyproxy.io/docs/envoy/v1.40.2/api-v3/config/core/v3/health_check.proto)
 
+An earlier cold run received the first registration reply before the preferred listener recorded its commit marker. The fixture now checks Envoy's per-request upstream log for a successful preferred lookup while both listeners are healthy. It pauses the replacement and checks the preferred listener again before submitting the registration. After the commit marker, the replacement returns and reads the original receipt directly before the preferred guest is cut.
+
+The two-guest `kubernetes-ingress-recovery` check runs pinned K3s and a NodePort Service with locally imported images. The harness waits for a named ready node, the default service account, and the imported registry and pause images before creating pods. A separate guest hosts the PostgreSQL writer and client. PostgreSQL commits the first pod's registration while its reply is held, and the replacement pod independently reads the original receipt. The pending call loses its reply after the first pod is deleted. Once Kubernetes lists only the replacement as a ready Service endpoint, an independent gRPC call through the original NodePort must return the byte-identical receipt. The fixture also checks exact replay, changed inputs, scope isolation, and refusal of a foreign authority. The check passed using the packaged registry with a guest disk sized for both the image blobs and unpacked layers. The Kubernetes control plane and PostgreSQL writer remain reachable during pod replacement.
+
+The opt-in `kubernetes-gateway-api` fixture installs Envoy Gateway 1.10.1 and its Gateway API resources on pinned K3s. Nix preloads the controller and Envoy images. The controller programs a `GatewayClass`, a `Gateway`, and a `GRPCRoute` to the ClusterIP service for Hydra's native SQLite registry. The independent protobuf caller reaches the controller-created Envoy service, registers and replays an exact trigger, and observes an unlisted method being refused. A later route revision removes `Lookup`. After reconciliation, `Lookup` returns `UNIMPLEMENTED` through that endpoint and `Register` still replays the committed trigger. The two-guest test passed with the registry built incrementally using pinned Lean. [Envoy Gateway release installation](https://gateway.envoyproxy.io/docs/install/install-yaml/) [Gateway API gRPC routing](https://kubernetes.io/docs/concepts/services-networking/gateway/#grpcroute)
+
 A separate volume probe reads a complete recovery page and inventory above 4 MiB. An inventory beyond the configured byte limit returns an error, and bounded pages over the same history remain readable. A peer sending two frames for one unary reply supplies no observation.
 
+The {bpref "web-native-trigger-registration"}[gateway trigger fixture] accepts an HTTP trigger through two native listeners while its evaluator is unavailable. It removes the first listener, replays through the second, and then removes both. The gateway cannot register a fresh run during that outage. After reopening a listener and replacing the gateway, periodic recovery runs the original evaluation without another browser trigger. Exact retry keeps its receipt and a fresh trigger uses the next invocation. Startup refuses a listener on a copied database and a changed evaluator quota. A separate SQLite probe replaces the file at the same pathname and checks that an already attached handle refuses reads and writes against the substitute.
+
 # Evaluation across hosts
+
+## A scheduled web submission
+%%%
+tag := "scheduled-web-checks"
+%%%
+
+The `scheduled-jobset` KVM test reads and submits the Perl form with `curl`. The first guest runs the gateway, scheduler, SQLite authority and managed Nix worker. The second runs managed `iets`. A blocked sibling keeps discovery open. The evaluator must wait for its grant. After the first report the {bpref "producer-derivation-publication"}[managed producer] publishes the selected derivation's closure. The test checks each signed path and the producer's verification result before exposing the cache over HTTP. The fixture provisions trust for the preinstalled shell on each guest. Only the worker imports the derivation into its cold store.
+
+With independent resources the worker receives an HTTP 404 while the published directory is hidden. The charge remains intact and the launch is unconsumed. The same grant then imports the closure and produces a successful output while discovery is still open. The `scheduled-jobset-shared-slot` control requires the build to compete with evaluation for one slot. There must be no cache fetch, grant or output before the evaluator joins and releases the resource. Both cases replay the form token and recover the original run. These controls delay visibility of an existing export.
+
+The `scheduled-jobset-repair` variant serves the real cache throughout and withholds the signing key. The producer must log an unconfirmed export while its first report remains committed. The test restarts only the evaluator API. The capture and managed evaluator units must retain their systemd invocation IDs and main process IDs. A real HTTP 404 must leave both grants charged and launch permission unused.
+
+After restoring the key, the driver calls `--repair-publication` on the evaluator host. A wrong authority, missing ordinal, changed operation token or unprotected configuration must leave the cache without any `.narinfo` entries. Two exact submissions must verify the same export with unchanged journal contents, citation, grants and charges. The worker then imports the signed closure and builds while discovery remains open. The test supplies the retry and retains the origin, journal and key. It covers neither automatic repair nor evaluator host loss.
+
+The faster `lean-tests/NamedQueueGateway.py` regression submits the HTTP API command directly. It provisions the derivation in a private store, uses loopback gRPC and explicitly trusts direct worker success. Changing the configured placement after acceptance must preserve the original grant. Two competing ledgers, including one already open before enrollment, must issue no grants. This case assumes stable file targets while processes are live and one writable history for each retained identity.
+
+A second run of the HTTP fixture exercises the ordinary native worker. Before the correction, a pending first reply left the gateway waiting for the end of evaluation even after Nix wrote its output. The gateway now revisits the same intent while the producer remains open. It observes success with one launch. That direct worker lacks a whole-attempt quiescence witness, so its retired claim remains charged even after the seal.
+
+## Comparing scheduled builds from both evaluators
+
+The opt-in `scheduled-evaluator-comparison` VM test gives Iets and `nix-eval-jobs` separate guests. Each guest uses its own queue and writable Nix store across the same two buildable revisions. These inputs differ from the {ref "evaluator-comparison-check"}[timing inputs]. For each revision the driver submits the Perl form with `curl`, retries the same token and checks that the evaluator starts only after a grant. The scheduler must cite the actual ordinal in that guest's journal for the literal name `early.job` when selecting `dev`. The two segments `early`, `job` name a different job whose output must remain absent.
+
+The driver checks the producer command for each revision and verifies that none of the reported derivations or outputs appeared in the guest's initial store inventory. Just before dispatch, the selected derivation must be valid in the store and both of its outputs must be absent.
+
+The paired run passed. The evaluators agreed on the system, derivation and named output paths for each job on each revision. The sibling stayed unchanged. The selected derivation and `dev` path changed together. The driver verified the selected output with `nix-store --verify-path` on each guest and read `one` then `two`, each followed by a newline. Replaying the form after success preserved one run, one realization intent and one recorded worker claim per revision. The web API reported the selected build as successful.
+
+The driver waits for the terminal journal entry before checking the citation and granting the build. The paired run therefore cannot compare build starts during open evaluation or establish general equivalence or relative performance. Within each guest the evaluator and worker share a store, so this comparison exercises no transfer between hosts. The managed worker releases its slot after joining. The direct evaluators supply no quiescence evidence and both evaluation charges remain held on each guest.
+
+## Evaluation shards
 
 The two-guest `evaluation-shards` fixture starts two pinned Iets chunks over native evaluator gRPC using one store-resident source. An independent protobuf client checks their exact bindings. The fixture checks each reported derivation against both daemon stores. Nix realizes the left shard's selected `debug` output on the producing evaluator while the right shard remains open. The test kills the right evaluator and checks exact replay of its unsealed prefix after restart, then directly starts a fresh configured attempt. It compares segmented names, derivations, named outputs, systems, and the expected diagnostic with an unsplit run. Both jobs and diagnostics carry advisory Iets readings.
 
@@ -121,6 +216,8 @@ The `sharded-jobset-gateway` fixture runs the web gateway and two native Iets ev
 
 The ordinary gateway fixture starts with a replay budget of zero. After both producers finish, HTTP still reports a pending evaluation and identifies the blocked replay. SQLite contains no parent seal. A restarted gateway closes the same run with a budget of one row per pass even though one child has two rows. The original two producer launches and final checkpoints are observable. A three-process SQLite fixture also resumes successive one-row ranges, checks equality with whole replay, and refuses changed sources, terminal counts, policy versions, and mismatches with frozen reports. An expired or unavailable journal supplies no child witness even from a finished checkpoint.
 
+Both sharded gateway modes stop a listener while the parent remains open and configure a new port. An empty replacement journal with the exact configured producer profile records zero attempts while the other shard settles. The controller then reconnects at the new port to the original SQLite journal, keeps the run and early realization identities, and seals without another producer launch. The mixed mode also exercises reattachment with an existing shared evaluator grant. A fresh trigger uses the updated route.
+
 The standalone shard registry check recovers the exact frontier across independent Lean processes and SQLite connections. It races two claims, replaces a child during certificate verification, and checks that the old settlement cannot commit. A separate fixture pauses the real SQLite transaction immediately before commit and kills the writer. A concurrent reader and a reopened process both see the original obligation and early realization key. An exact retry installs both successor obligations and its receipt together. The fixture starts with the early intent already registered.
 
 The {bpref "numbered-iets-replacement"}[numbered replacement] case uses separate Lean processes and SQLite producer journals. An old report has already been read and verified when another assignment commits. Resuming that admission refuses the old report. A compatible successor preserves the exact first realization key and origin. Returning to the original worker selects a third distinct journal attempt. The controller can recover the final seal and first report receipt after all evaluator routes become unavailable.
@@ -131,7 +228,7 @@ Additional SQLite cases race exact and conflicting positive reports, preserve th
 
 The same fixture exercises a finite request with no eligible result. A missing replay witness, unresolved route, or insufficient replay bound leaves the request open. With the exact report sequence within its bound, the controller retains the reason for the unmet request and its replay citation. An independent process replays that receipt with the checker unavailable. The unreported requested name remains unknown.
 
-The `tribuchet-realization` comparison exercised Tribuchet's static external-builder path with the pinned Nix daemon. It checked a cold input on the worker, the selected `debug` bytes at the initiating daemon, and the recorded worker result. The {ref "distribution-study"}[component study] uses those observations to identify extraction boundaries.
+The `tribuchet-realization` comparison exercised Tribuchet's static external-builder path with the pinned Nix daemon. It checked a cold input on the worker, the selected `debug` bytes at the initiating daemon, and the recorded worker result. The {ref "distribution-study"}[component study] uses those observations to identify extraction boundaries. Reproduce this opt-in comparison with `nix build -L --no-link .#hydraJobs.nixosTests.tribuchet-realization.x86_64-linux`.
 
 # Consecutive Nixpkgs revisions
 
@@ -182,6 +279,55 @@ The fixture supervisor commits an exact restart hold, stops the designated old p
 
 The focused run passed with pinned PostgreSQL, SQLite and Lean. The old process and both registries belong to the same private test harness. The {bpref "partition-promotion-provider-refinement"}[deployment obligation] covers independent availability of the witnesses and resource fencing in the configured failure model.
 
+## Integrated Kubernetes failure checks
+%%%
+tag := "kubernetes-failure-checks"
+%%%
+
+The `kubernetes-managed-builders` fixture exercises two {bpref "kubernetes-managed-builder-endpoints"}[managed worker endpoints] on different K3s guests. Each has its own SQLite authority and a preassigned grant. A Pod probes both Services. A native client tries each grant through the wrong Service and checks refusal before sending it through the intended Service.
+
+In the focused run, both host workers staged signed derivation closures from a third guest. Each invoked `nix build` once and produced its output only in the intended store. The charge stayed intact after Nix exited while a gated descendant remained in the build cgroup. The test checked the join record and release of the exact slot after the cgroup drained. This run used matching binaries built in the pinned development environment with the production worker wrapper.
+
+The three-guest `kubernetes-postgres-component` check follows an acknowledged SQL receipt through a writer crash. The focused KVM run observed synchronous replication with one required acknowledgement and two streaming replicas. The Lease, writer Service and SQL peer agreed on the primary. After its guest stopped, a different member returned the original receipt and committed a second one. The former host rejoined as a standby, replayed both rows and rejected a direct write with SQLSTATE `25006`. This checks two receipts across one power loss. A partition requires separate exclusion evidence.
+
+The four-guest scenarios put the Perl form behind Envoy Gateway and use CloudNativePG. The driver checks that the generated NodePort Service uses `externalTrafficPolicy` set to `Cluster`. With `Local`, an external connection to a node without a proxy can time out even when both replicas are ready. Each jobset has a fixed worker and a separate allocation range in a shared evaluator journal. All three scenarios first replace the frontend and kill one worker daemon while a descendant of its Nix build remains live. This process restart must show a closed listener, an unchanged physical process, the same held slot and one launch. The independent execution unit stays up during this initial restart.
+
+In `kubernetes-hydra` the driver checks the identity of the serving writer immediately before cutting power to its guest. One build settles during open evaluation. The other worker's main Nix process has exited, but a live descendant still holds its charge. The promoted writer must accept a new transaction and preserve both jobsets' receipts, citations and grants. Check the retained occurrence before resubmitting any command that could recreate it. The original worker settles the held attempt before the old writer restarts. The former writer must rejoin as a read-only standby.
+
+In `kubernetes-hydra-evaluator-loss` a `curl` client submits the Perl form from one surviving server through another server that has no local Envoy replica when the route is selected. The driver then crashes the evaluator guest with one completed and one open journal. After a new boot the test compares every report and binding on the retained disk and replaces the gateways. The completed evaluation must remain closed. The outstanding build can still settle, but the interrupted producer's journal must stay open. The driver distinguishes this observation from an unreachable evaluator. This case preserves the journal disk and does not start a replacement producer.
+
+`kubernetes-hydra-builder-loss` powers off the active builder on a guest separate from the database writer. Nix has verified the output but a descendant is still live and there is no whole-execution join. The driver syncs the disk before the crash. While the worker is unreachable, the other jobset must still report its earlier success and the affected evaluation must seal. The affected run must stay pending without a reported output path.
+
+The driver checks a new boot ID, restores the PostgreSQL connection settings and restarts the worker on the retained disk. It replaces the frontend and retries the original trigger. The worker's `OBSERVE` call must report the same dispatch as `ACTIVE` without a result. That answer means execution could be outstanding. It cannot prove a process survived the reboot. The test requires the original receipt, citation, claimed occurrence and held slot, one recorded launch and no join. It does not demonstrate resumption, reclamation of the charge or recovery after disk loss.
+
+Use an independent caller and observe each service through its normal interface. Gate progress on committed observations. Endpoint readiness permits the client probe to begin. A direct read from the replacement proves it can see the receipt, and a separate read through the original ingress checks routing to that receipt. The existing checks exercise individual boundaries. The integrated scenario must relate them to the same trigger, evaluator report, and realization grant.
+
+:::table +header
+* * Failure cut
+  * Existing evidence
+  * Integrated acceptance check
+* * Kubernetes node or listener loss
+  * `kubernetes-ingress-recovery` replays one native registry receipt after pod deletion. Its sole control-plane node and database stay up.
+  * Power off one control-plane guest. Observe API writes on a surviving member and issue a client request through surviving ingress. Check recovery of the original request independently of endpoint readiness.
+* * Lost trigger reply
+  * The PostgreSQL native gateway fixture drops an HTTP reply after commit and recovers the run through another gateway.
+  * Observe the committed run through an independent database client before removing the replying pod. Replay through the same logical ingress and compare the original invocation and binding. A changed submission must leave that binding intact.
+* * Evaluation stays open
+  * `evaluator-registration` and `sharded-jobset-gateway` start selected builds from accepted reports while a producer remains gated. A focused K3s run used a preloaded image with pinned Iets, Hydra's native evaluator, and the node's stock Nix daemon. A protobuf client read both selected reports and the exact attributed binding before releasing the producer. The journal then recorded the late report and a completed seal.
+  * Read the exact attempt and report ordinal, confirm the producer remains gated and unsealed, and observe that the selected build starts at a separate worker using the cited derivation.
+* * PostgreSQL primary loss
+  * `completion-failover` powers off the writer and promotes a caught-up standby manually. The routed worker fixture separately exercises a cooperative close and stale-route refusal.
+  * Establish the provider's protected history before powering off the actual primary. Recover the same receipt through the writer Service after a different instance becomes primary. If the former instance rejoins, query it directly and check that it refuses writes. Partition fencing remains a {bpref "partition-promotion-provider-refinement"}[provider obligation].
+* * Build settlement after failover
+  * The routed worker fixture preserves a consumed launch and settles it after the original builder joins.
+  * Follow the same request, generation, assignment, and physical occurrence across failover. Observe the hold while its original process lives, then observe exact settlement and the winning worker's output bytes. Check that no second launch or hold was created.
+* * Origin store loss
+  * The {bpref "nix-verified-derivation-replica"}[replica fixture] stages through a checked pre-loss witness and rejects corrupt closures. The currently packaged managed worker consumes prepared local inputs.
+  * Stage a replica and retain the exact origin witness before losing the primary source. Keep the original report citation and check the receiving closure before launch. This tests artifact recovery. Recovering a producer whose own journal or host was lost requires separate evidence.
+:::
+
+These are finite execution checks. Each covered deployment still needs the assumptions and correspondence stated in {bpref "replicated-web-jobset-publication"}[replicated jobset publication].
+
 # Bounded dispatch reconciliation
 
 The {bpref "bounded-dispatch-reconciliation"}[bounded reconciliation] `#eval` in `lean-tests/denotation.lean` runs one pass with injected discovery, an in-memory grant model, and caller-supplied work and evidence checks. A duplicate generation receives one dispatch lookup, and results preserve first occurrence order. Two workers overlap under a bound of two. A third starts when one slot opens while the first worker is still gated.
@@ -191,6 +337,24 @@ The first worker fails. The second observes a grant whose replacement during wor
 The {bpref "dispatch-reconciliation-observations"}[runtime trace bridge] observes the same fixture calls. The test requires distinct typed paths for stale resolution, a committed decision, an absent dispatch, and a successful empty inventory. A separate pinned SQLite probe exercises the bridge at the callable adapter boundary, including a lost reply after a real commit.
 
 ## Atomic reservation and grant
+
+The SQLite adapter requires a failed command batch to leave earlier writes in the same transaction uncommitted. The `lean-laws` check runs `lean-tests/SQLiteTransactions.py` against the pinned client. It verifies a successful control transaction, then induces a uniqueness error after writing a second row and printing a tentative result. A fresh process must see only the control row. The check uses both a command argument and a single line on standard input.
+
+Two Nix-provided shells returned an error for this probe. The tested 3.54.1 build rolled back both batches. The tested 3.53.1 build retained the second row in both cases. Splitting the statements over several input lines hid the problem. Run `python3 lean-tests/SQLiteTransactions.py /absolute/path/to/sqlite3` in the pinned development environment before substituting a different client. The runtime accepts an explicit executable without running this probe.
+
+The {bpref "worker-ledger-continuity"}[ledger checks] give two SQLite files identical grants. `SQLiteLineage.lean` replaces the file behind open handles for unit slots, named capacity, scoped reservations and reservations with evidence. Reads, decisions, releases and retirement through the old handles must fail. In a second case the controller has already read one evaluator's seal when the quiescence callback switches ledgers. The other ledger has the same key, assignment and claimant but a different operation and journal. Its request must remain pending and charged. Restoring the first file permits the original settlement.
+
+The `NamedRealization.py` regression runs a real Nix build across scheduler restarts. A changed scope and a missing charge must prevent a fresh worker claim. Under the default direct worker policy a completed job can still hold its capacity. An explicit whole-attempt success assumption permits a second full-demand assignment. In the managed case, the join observation must include descendants.
+
+The {bpref "managed-nix-joined-failure"}[managed failure policy] regression supplies retained command records to the file-backed worker and uses real SQLite. It checks that uncertain or unrelated observations cannot decide a current request. With the policy enabled, a lost resolution reply permits recovery of the same failed decision. Even then, releasing the charge requires separate quiescence evidence. The test exercises a prior revocation and the default policy as controls. The fixture supplies the command records, so it leaves correspondence with the operating system open.
+
+In `NamedFailure.lean`, a second ledger records the same grant and launch claim. Its worker must refuse the first ledger's execution directory. The detached reader must reject the foreign claim, and the running worker must refuse a join after the directory loses its ledger binding. The other request stays pending with its charge intact.
+
+`NativePublication.lean` checks {bpref "native-retained-publication"}[historical publication] with an unsigned two-path closure created by `builtins.toFile` in a private Nix store. The fixture supplies the build report and launches no worker. After losing a completion reply it recovers the original receipt. A pending copy of the ledger and a different ledger with identical terminal bytes must both fail before creating the receiving store or any roots. A SQLite trigger then aborts the publication commit after retention. A fresh process completes the prepared publication without the source and discards the reply.
+
+The next process must verify the root and its dependency at the destination. Adding a leading space to the recorded reference must invalidate both current observation and replay. After restoring the reference, the test removes the root. This leaves the artifact bytes in place but withdraws the current retention observation. Replay must reject a changed destination, authority, store selector, namespace or root directory, a missing or altered binding, and a malformed reference. Exact replay recovers the historical publication without reinstalling the root. Lean also checks that a current observation for one completion and destination cannot serve another pair. The deployment must protect the ledger and root registry and preserve the origin dependencies through transfer.
+
+The one-slot fixture requires explicit settlement before a second grant can reuse the slot. The separate unmanaged HTTP case observes both charges still held.
 
 The `reserved-grants` fixture exercises the same {bpref "unit-reserved-completion-store"}[unit-slot interface] with SQLite and PostgreSQL. Two calls for different requests contend for the last slot. The fixture settles the winning hold, retries the earlier capacity refusal, and kills that caller after the grant commit and before its reply. A fresh caller recovers the exact receipt and current hold. A separate case checks that a settled pending assignment keeps its stamp available to a fresh planner. An old grant replay creates no new hold, while a new proposal using that stamp can install a successor.
 
@@ -204,11 +368,11 @@ The receipt lookup cases passed on both engines. An operation refused for capaci
 
 The `lean-laws` placement fixture offers two forecasts with quiet intervals preceding a resource burst. Overlapping both bursts exceeds CPU and memory limits. A staggered placement satisfies the supplied limits and passes the exact validator. The example concerns the given forecasts and capacity snapshot.
 
-The {bpref "phase-forecast-feed"}[phase feed] fixture loads committed profiles in the Tribuchet archive schema and verifies that the generated JSON changes the durable queue's placement under CPU and memory estimates. It checks baseline fallback for missing quantities, worker and kind mismatches, and support for existing untagged forecast files. An independent native profile file exercises exact execution attribution, measured zero memory, and time grids that extend past a recorded profile.
+The {bpref "phase-forecast-feed"}[phase feed] fixture loads committed profiles in the Tribuchet archive schema with explicit measurement assumptions and checks that the generated JSON changes the durable queue's placement under CPU and memory estimates. It checks baseline fallback for missing quantities, worker and kind mismatches, and support for existing untagged forecast files. An independent native profile file exercises exact execution attribution, measured zero memory, and time grids that extend past a recorded profile. Missing clock and population declarations decode and leave advice unavailable. A running archive profile is incompatible with an elapsed grid.
 
 The {bpref "managed-realization-cgroup-telemetry"}[realization collector] fixture uses the file-backed managed admission gate and a deterministic systemd view. Wrong grants cannot attach. Zero readings, an unavailable gauge, and a resetting cumulative CPU counter retain distinct interpretations. A new invocation at the same unit path ends the old observation. The whole action still returns its original result and the boundary retains its own quiescence observation.
 
-A fake owned-process provider exercises the {bpref "phase-measurement-source"}[common sampler] without platform services. It retains execution identity, memory basis, clock, zero readings, and unavailable quantities. The prefix ends when the provider reports a replacement. Its profile supplies CPU advice and leaves the charged-memory forecast unavailable for a footprint reading. A macOS runtime check remains open.
+Fake owned-process providers exercise the {bpref "phase-measurement-source"}[common sampler] without platform services. They retain execution identity, memory basis, clock, zero readings, and unavailable quantities. The prefix ends when a provider reports a replacement. Different providers on the same measurement basis produce matching forecasts. The fixture distinguishes footprint from charged measurements, whole owned-process from single-process measurements, and running from elapsed intervals. A macOS runtime check remains open.
 
 ## Standalone gRPC placement
 
@@ -228,7 +392,11 @@ The bounded-window case registers a backlog larger than the protobuf payload lim
 
 The same queue fixture increases its window and independently varies the client and server payload limits. A smaller server request limit, a smaller server reply limit, and a smaller client reply limit all refuse the oversized generation without a grant. With a 400,000-byte window and payload limits at both endpoints, the generation obtains its exact original grant.
 
+The {bpref "bounded-registration-pages"}[registration paging] fixture reopens the scheduler in independent processes. It demonstrates rotation through two evaluation scopes and the realization registry, recovery of a pending proposal outside the current page, and observation of later registrations. The fixture's SQLite wrapper rejects the old unbounded read. Under continuous appends, the scheduler previously granted a newer operation after capacity returned. With an upper bound fixed per pass, it revisits the older deferred operation. This requires append-only histories, successful cursor advances and writers that preserve the bound. The remote case uses a byte budget that can fit only one of two registered offers. It verifies that the numeric prefix is considered first and that a later process resumes at the unsent offer.
+
 The {bpref "native-placement-upload"}[placement upload] loopback fixture sends a logical snapshot and result larger than one default message. It checks the exact snapshot received by the planner and the complete returned plan. It also exercises the active-session limit, a two-frame unary request, a gap, changed page replay, a premature or wrong close, retained replies, and release. The incomplete exchanges never call the planner.
+
+An independent client generated from the protobuf schema exercised the opt-in scheduler CLI with a 4,722,955-byte logical snapshot. Each message used the default 256 KiB envelope. The service returned 96 exact placements across bounded result pages.
 
 A composition scenario obtains two valid proposals over independent native gRPC channels against the same last slot. It durably prepares both, then submits them concurrently to one SQLite reservation authority. One caller reads the exact winning receipt from its settled local journal. The capacity refusal leaves the other call pending with its original arguments, and a lookup at the authority finds no receipt for that call.
 
@@ -260,7 +428,15 @@ The bounded SQLite fixture advances past a failed boundary observation, settles 
 
 The launch-journal fixture also gives the status-only pool and the evidence-retaining pool identical grant records in one SQLite file. Activation, consumption, resolution, and release in one pool leave the other pool's authority and hold intact.
 
+`WorkerStartup.py` runs the worker executable with two SQLite ledgers, only one of which has durable launch tracking enabled. A wrapper redirects just one startup operation to the other file. The cases cover scope setup, activation, discovery of the launch authority and reading its enabled flag. Each mismatch must stop the worker before it serves requests and leave both database dumps unchanged. The test then starts both workers with their own settings. This checks startup against independently initialized histories. It does not establish safe activation alongside untracked launchers or distinguish writable copies of one database.
+
+`NamedRealizationScope.lean` supplies two identical dispatches in different histories and resolves one of them. Pairing a store with the other launch journal, changing the assignment or switching the ledger path immediately after reading the scope must prevent dispatch. The matching control records the same scope on Bind and Observe. Changing it after Bind must block Observe and local retirement. With the original binding, the controller can retire the unused permission in the terminal history alone. This fixture supplies a controlled transport.
+
 The {bpref "controller-worker-dispatch"}[native controller fixture] uses distinct loopback gRPC channels and reopens a SQLite grant ledger and caller journal. It discards validated replies after start, logical completion, and settlement. Reopening recovers the original grant and replays completion and settlement while the worker launches once. A completed local report with no quiescence evidence produces no settlement command and leaves the hold charged. The fixture supplies a controlled local result and a separate trusted quiescence observation.
+
+A second `WorkerDispatch.lean` case revokes an unused permission in one ledger while an identical dispatch runs in another. It swaps the database path during release. The worker must refuse commands under both scopes and withhold its cached observation. Restoring the original ledger must allow exactly one release. The second dispatch must remain active and charged.
+
+`WorkerCompletionEcho.lean` injects protobuf replies for each completion status, with and without a reservation scope. The client must require the exact submitted derivation, output name and path in the reply. Changing the claimant or scope, omitting the evidence or overflowing the status encoding must leave the result unconfirmed. A 32768-byte request must fit and one extra byte must fail. This checks the client codec. A worker and controller that disagree about the evidence echo can lose confirmation even after a decision commits. Deploy matching versions and reconcile the original command.
 
 The {bpref "web-native-worker-realization"}[native web dispatch fixture] submits an HTTP trigger, journals a fixed evaluator report, and holds the native worker handshake open without replying. The gateway keeps one reservation charged with no launch claim and rejects a direct-mode replica on the same registry. A worker with the same profile alias and a different prepared derivation refuses the exact descriptor before claiming or building it.
 
@@ -277,6 +453,8 @@ Copying a terminal record with or without a result to a different admitted occur
 The `managed-nix-worker` fixture exercises {bpref "managed-local-nix-execution"}[managed local realization] with a sandboxed build on one Linux guest. It gates the builder through a FIFO in its sandbox, records retirement, and kills the supervisor after the detached executor starts the build service. The replacement refuses a duplicate start and keeps the hold while the builder lives. An independent descendant closes the inherited service pipes and remains in the cgroup after Nix exits with the output available. The fixture gates the inventory client through the final descendant's exit. The hold stays charged while those reads fail. Restoring the route lets the same worker record the exact quiescence evidence and release capacity without a controller settlement call. The logical request remains pending and an exact settlement retry is inert. This case passed with a warm native worker built using pinned Lean. A daemon-selected profile is refused.
 
 A second case in that guest drives the packaged web gateway and an evaluator serving one fixture report. The gateway acquires the only slot in a fresh pool and dispatches the exact prepared output to the managed worker over native gRPC. The slot stays charged after the output exists while the descendant remains in the build cgroup. Once the descendant joins, the fixture verifies whole-attempt evidence and capacity release in the exact ledger row and reads the successful output through HTTP.
+
+For the two-worker case with separate stores and Service routing, see the {ref "kubernetes-failure-checks"}[Kubernetes checks].
 
 The `postgres-native-worker-gateway` fixture uses two native gateways, one Iets evaluator, one managed Nix worker, and a fixed PostgreSQL writer. It interrupts the original gateway after the client sends a trigger without reading its reply and PostgreSQL commits the registration. While a real sandboxed build waits at a FIFO, the peer and reopened gateway recover the same receipt. The fixture requires both gateways to report the same terminal result, one evaluator launch, one Nix build invocation, one grant and launch claim, and release after whole-attempt evidence. The single-guest VM passed with native binaries built incrementally using the pinned Lean toolchain.
 
@@ -306,9 +484,11 @@ The durable scenario uses the {bpref "postgres-recoverable-grants"}[PostgreSQL g
 
 A focused Lean run of the {bpref "controller-with-evaluator"}[backend-driven controller] uses an alternate typed evaluator. It starts work from an accepted report before allowing the invocation to finish. The run checks suppression of duplicate dispatch, retention of diagnostics and accepted reports across late failure, and separate evaluation and work outcomes.
 
+`lean-tests/DurableEvaluator.lean` registers a trigger in SQLite and attaches a typed provider through the {bpref "durable-jobset-evaluator-adapter"}[ordinary jobset evaluator session]. The fixture withholds its seal until a realization has been registered. It checks that equal logical reports and unselected reports add no registrations, and that the evaluation's late failure leaves the first request visible. A reopened trigger registry and session recover the exact key without restarting the producer. A journal with a different source binding cannot supply the run's status.
+
 A focused Lean run of the {bpref "recoverable-generation-runner"}[recoverable runner] uses an in-memory instance of the grant model, including a structured work descriptor. It exercises missing or rejected evidence, worker and checker errors, replacement during execution, and a lost reply after a simulated commit. This checks the control path with the supplied evidence policy. The SQL scenarios above exercise persistence directly through the store interface.
 
-The `lean-laws` check runs the {bpref "realization-registration-recovery"}[registration reference test] in `lean-tests/RealizationHandoff.lean`. It loses a wakeup and a registration reply, then recovers the same citation and generation. Model-backed realization succeeds while the evaluator remains open and stays recorded after the evaluator fails. `lean-tests/ReportMaterialization.lean` checks that exact replay recovers the same keys after a lost registration reply, notifies dispatch of the recovered receipt, and advances the cursor once. Moving a contradictory report across a page boundary preserves the earlier receipt notifications and rejects report accounting with either page size.
+The `lean-laws` check runs the {bpref "realization-registration-recovery"}[registration reference test] in `lean-tests/RealizationHandoff.lean`. It loses a wakeup and a registration reply, then recovers the same citation and generation. Model-backed realization succeeds while the evaluator remains open and stays recorded after the evaluator fails. `lean-tests/ReportMaterialization.lean` checks that exact replay recovers the same keys after a lost registration reply, notifies dispatch of the recovered receipt, and advances the cursor once. Moving a contradictory report across a page boundary preserves the earlier receipt notifications and rejects report accounting with either page size. A later report may permute the entries of the same output mapping. Changing an output path or changing the retained record at an existing ordinal still fails. The same materializer also consumes a typed journal fixture without Iets records.
 
 The evidenced completion check drives the runner against pinned SQLite and loses the reply after committing a success reference. An independent process recovers the exact bytes. Competing evidence and assignment replacement races admit legal outcomes. The live admission check uses separate work classes and one real slot pool. It recovers an uncertain grant, rechecks capacity after a competitor claims the last slot, and later retries the exact prepared operation.
 
@@ -334,56 +514,45 @@ The notification check reconciles a complete injected inventory with duplicate a
 
 In a focused pinned Nix probe the verified transfer accepts a signed closure copied into an empty store. A second destination already has the same selected path and root NAR but a dependency with different bytes. Nix copy can leave the destination's existing dependency in place. The checker rejects that receiving closure when the request requires the exact origin identities.
 
-The Linux `lean-laws` {bpref "nix-verified-derivation-replica"}[replica fixture] records an attributed job from stock Nix evaluation and verifies its signed derivation closure while the primary store is available. It moves the primary directory away and prevents its selector from reopening before staging begins. The report replays with its original attempt, binding, ordinal, and name. A replica with an unchanged registration table and corrupted dependency bytes is rejected before copy. The destination check also rejects a worker with corrupted bytes already registered there. The clean worker verifies the closure from a healthy replica and realizes the selected output while the original selector remains unavailable. The fixture keeps the checked origin witness in the test process. The stores have isolated roots on one host, and the deployment still needs to supply witness persistence and protection against collection.
+The Linux `lean-laws` {bpref "nix-verified-derivation-replica"}[replica fixture] records an attributed job from stock Nix evaluation and verifies its signed derivation closure while the primary store is available. It moves the primary directory away and prevents its selector from reopening before staging begins. The report replays with its original attempt, binding, ordinal, and name. A replica with an unchanged registration table and corrupted dependency bytes is rejected before copy. The destination check also rejects a worker with corrupted bytes already registered there. The clean worker verifies the closure from a healthy replica and realizes the selected output while the original selector remains unavailable.
+
+The same fixture uses distinct `hydra-run` processes to exercise the {bpref "nix-durable-derivation-origin"}[SQLite origin witness]. The first process stores the checked closure from the primary with an attributed admission. After losing the primary, later processes refuse a missing witness, a different invocation with the same derivation and output, and reassignment of the protected registry to a replica. An exact recording retry leaves the original witness intact. A cold worker rejects a corrupt candidate and realizes the selected output through a healthy replica. The stored metadata and admission are byte-for-byte unchanged. The stores have isolated roots on one host. The deployment supplies storage durability and protection against collection.
 
 A gated evaluation in `nixos-tests/lean-denotation.lean` makes its first committed report readable while the producer waits. An open retry starts no second producer. After its SQLite seal commits and the test drops the receipt, a reopened reader recovers the exact seal. The injected completion authority rejects a proposal from the superseded assignment, and the replacement resolves with a fresh attempt. In the failure cases, the caller can abstain, a stale assignment cannot commit its classified failure, and a current failure can commit while the runner reports an uncertain receipt. The fixture observes the journal seal and the guarded completion decision separately.
 
 # Reproduce the checks
 
-The Linux test workflow validates the Verso Blueprint package, then runs the standalone and NixOS checks below. The VM job requires accessible KVM. Run the same x86-64 Linux checks together to reuse the pinned runtime build. The standalone checks live in `lean-tests/` and `subprojects/nar-transfer/`, and the VM definitions live in `nixos-tests/`. Runtime programs build separately from the manual. Checks that execute Lean source use the compiler and modules in `hydra-lean-runtime.lean`.
+The Linux workflow builds the Verso Blueprint, then runs the same grouped x86-64 checks as the command below. Run from the repository root with Nix and access to KVM. The runner sets a repository-local temporary directory and snapshots the Git flake once. It evaluates small groups of guests separately to limit memory use. All groups share the same packaged runtime. A single build job can still start several guests concurrently. Allow space for the host in addition to 12 GiB of guest memory for `kubernetes-cluster` or 8 GiB for `kubernetes-managed-builders`.
 
 ```
 mkdir -p .lake/tmp
 export TMPDIR="$PWD/.lake/tmp"
-nix build -L --no-link --keep-going --max-jobs 1 \
-  .#checks.x86_64-linux.lean-laws \
-  .#checks.x86_64-linux.nar-transfer \
-  .#checks.x86_64-linux.iets-inventory-journal \
-  .#checks.x86_64-linux.lean-denotation \
-  .#checks.x86_64-linux.iets-evaluator \
-  .#checks.x86_64-linux.evaluator-journal \
-  .#checks.x86_64-linux.evaluator-registration \
-  .#checks.x86_64-linux.evaluator-start \
-  .#checks.x86_64-linux.managed-iets-evaluator \
-  .#checks.x86_64-linux.evaluation-shards \
-  .#checks.x86_64-linux.nixpkgs-release-journal \
-  .#checks.x86_64-linux.jobset-gateway \
-  .#checks.x86_64-linux.local-hydra \
-  .#checks.x86_64-linux.stock-nix-distribution \
-  .#checks.x86_64-linux.native-ingress-recovery \
-  .#checks.x86_64-linux.envoy-ingress-recovery \
-  .#checks.x86_64-linux.kubernetes-ingress-recovery \
-  .#checks.x86_64-linux.jobset-distribution \
-  .#checks.x86_64-linux.remote-jobset-gateway \
-  .#checks.x86_64-linux.realization-worker-grpc \
-  .#checks.x86_64-linux.completion-history \
-  .#checks.x86_64-linux.completion-failover \
-  .#checks.x86_64-linux.reserved-grants \
-  .#checks.x86_64-linux.scheduler-grpc \
-  .#checks.x86_64-linux.scheduler-highs \
-  .#checks.x86_64-linux.worker-admission \
-  .#checks.x86_64-linux.worker-recovery \
-  .#checks.x86_64-linux.managed-nix-worker \
-  .#checks.x86_64-linux.postgres-native-worker-gateway \
-  .#checks.x86_64-linux.postgres-routed-worker-gateway \
-  .#checks.x86_64-linux.postgres-routed-worker-first-read \
-  .#checks.x86_64-linux.sharded-jobset-gateway \
-  .#checks.x86_64-linux.sharded-inventory-gateway
+nix build -L --no-link .#hydra-design-manual
+bash scripts/test-lean-linux.sh
 ```
+
+The runner lists the standalone and VM checks in one place. The standalone checks live in `lean-tests/` and `subprojects/nar-transfer/`. VM definitions live in `nixos-tests/`. Interpreted Lean fixtures use the compiler and modules from `hydra-lean-runtime.lean`.
+
+The manual package runs the native Blueprint checker, then `scripts/check-blueprint-graph.cjs` against the generated site. The second check follows every claim to its local anchor, verifies the preview association and rejects cycles or missing graph nodes. A valid graph can still contain open specifications. Inspect the prose backlog and the prerequisite frontier of the guarantee under review.
 
 To build the production executables independently, run `nix build -L --no-link .#hydra-lean-runtime.production`. That target skips the fixture executables and interpreted fixture modules.
 
-To run the collector and mixed-journal check on its own, use `nix build -L --no-link .#checks.x86_64-linux.iets-inventory-journal`.
+Run `nix build -L --no-link .#checks.x86_64-linux.lean-laws` for the standalone journal, recovery, allocation and publication checks. To run the collector and mixed-journal check on its own, use `nix build -L --no-link .#checks.x86_64-linux.iets-inventory-journal`.
+
+Run `nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-gateway-api.x86_64-linux` for the opt-in Envoy Gateway reconciliation test.
+
+The following eight opt-in checks run separately from the grouped suite. Each four-guest scenario allocates 16 GiB of guest memory and four 20 GiB virtual disks. Allow additional memory and disk space for the host and image layers.
+
+```
+nix build -L --no-link .#hydraJobs.nixosTests.scheduled-jobset.x86_64-linux
+nix build -L --no-link .#hydraJobs.nixosTests.scheduled-jobset-shared-slot.x86_64-linux
+nix build -L --no-link .#hydraJobs.nixosTests.scheduled-jobset-repair.x86_64-linux
+nix build -L --no-link .#hydraJobs.nixosTests.scheduled-evaluator-comparison.x86_64-linux
+nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-postgres-component.x86_64-linux
+nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-hydra.x86_64-linux
+nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-hydra-evaluator-loss.x86_64-linux
+nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-hydra-builder-loss.x86_64-linux
+```
 
 The unfiltered release traversal is opt-in. Its result includes `summary.json` with both revisions' report counts, runtimes, and selected derivations.
 

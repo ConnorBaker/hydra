@@ -3,11 +3,12 @@ module
 public import Hydra.Evaluator.IetsJournal
 public import Hydra.Evaluator.ManagedIets
 public import Hydra.Evaluator.IetsInventoryProfile
+import Hydra.Evaluator.NixEvalJobs
 import Std.Data.HashMap
 import Std.Sync.Mutex
 
 /-! Static evaluation profiles for a trusted worker. A request selects a named
-profile and an attempt identity. Configuration supplies every Iets argument. -/
+profile and an attempt identity. Configuration supplies every evaluator argument. -/
 
 namespace Hydra.Evaluator.Profiles
 
@@ -35,6 +36,23 @@ public instance : FromJson Profile where
       source := ← json.getObjValAs? String "source"
       evaluationArgs := evaluationArgs.getD #[]
       bindingDescriptor }
+
+/-- A direct nix-eval-jobs invocation uses the shared JSONL journal. Its
+executable is configured on the worker, never supplied by a start request.
+Reject combinations with policies that only apply to Iets launches. -/
+public def nixEvalJobsDescriptor (executable : String) : Except String Json := do
+  unless (System.FilePath.mk executable).isAbsolute && !executable.contains '\x00' do
+    throw "expected an absolute nix-eval-jobs executable"
+  return Json.mkObj [("nixEvalJobs", toJson executable)]
+
+/-- Legacy profiles without this descriptor continue to use Iets. -/
+public def Profile.nixEvalJobs (profile : Profile) : Except String (Option String) := do
+  let some descriptor := profile.bindingDescriptor | return none
+  let .ok value := descriptor.getObjVal? "nixEvalJobs" | return none
+  let executable ← value.getStr?
+  unless descriptor == (← nixEvalJobsDescriptor executable) do
+    throw "nix-eval-jobs cannot be combined with another profile descriptor"
+  return some executable
 
 /-- The configured profile values recorded by the journal and available through
 report pages. The operator supplies a stable executable, source, and evaluation
@@ -146,6 +164,7 @@ public def openService (journal : Store ByteArray ByteArray ByteArray) (executab
     if byKey.contains profile.key then
       throw (IO.userError s!"duplicate evaluation profile {repr profile.key}")
     byKey := byKey.insert profile.key profile
+    if (← IO.ofExcept profile.nixEvalJobs).isSome then continue
     if let some launch ← IO.ofExcept (IetsContext.fromDescriptor profile.bindingDescriptor profile.source
         executable profile.evaluationArgs controlledScratch) then
       controlled := controlled.insert profile.key launch
@@ -165,6 +184,17 @@ public def openService (journal : Store ByteArray ByteArray ByteArray) (executab
       throw (IO.userError "Iets branch inventory requires a bound profile descriptor")
   return ⟨byKey, controlled, managed, mixed, executable, journal, ← Std.Mutex.new #[], observeCapture⟩
 
+private def Profile.launchBinding (profile : Profile) (executable : String) :
+    Except String (Option String × ByteArray) := do
+  let nixEvalJobs ← profile.nixEvalJobs
+  return (nixEvalJobs, profile.binding (nixEvalJobs.getD executable))
+
+/-- Look up the same immutable bytes checked by Start without beginning a
+capture. A missing profile cannot authorize a new journal operation. -/
+public def Service.profileBinding? (service : Service) (key : String) : Except String (Option ByteArray) := do
+  let some profile := service.profiles[key]? | return none
+  return some (← profile.launchBinding service.executable).2
+
 /-- Check any expected binding against the configured profile before touching
 the journal, then confirm a local or independently owned begin. Capture starts
 a producer only upon `.created`. An exact prior begin supplies no evidence that
@@ -178,7 +208,7 @@ public def Service.start (service : Service) (request : Request)
   let managed := service.managed[request.profile]?
   let mixed := service.mixed[request.profile]?
   if (controlled.isSome || managed.isSome || mixed.isSome) && operation.isNone then return .error .invalidOperation
-  let profileBinding := profile.binding service.executable
+  let (nixEvalJobs, profileBinding) ← IO.ofExcept (profile.launchBinding service.executable)
   if expectedBinding.any (· != profileBinding) then return .error .bindingMismatch
   if let some token := operation then
     unless expectedBinding.isSome && validOperation token do return .error .invalidOperation
@@ -200,7 +230,11 @@ public def Service.start (service : Service) (request : Request)
         profile.command.capture journal invocation.producer profile.mode.rowLimit
       | none =>
         let arguments := profile.evaluationArgs.push profile.source
-        IetsJournal.capture journal request.attempt binding service.executable arguments controlled
+        match nixEvalJobs with
+        | some executable =>
+          Capture.run journal request.attempt binding (NixEvalJobs.backend executable arguments)
+            IetsJournal.encodeReport IetsJournal.observeTerminal
+        | none => IetsJournal.capture journal request.attempt binding service.executable arguments controlled
     service.observeCapture request.attempt result
   service.active.atomically do
     let stillRunning ← (← get).filterM (fun active => return !(← IO.hasFinished active))

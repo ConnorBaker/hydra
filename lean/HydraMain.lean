@@ -1,5 +1,6 @@
 import Hydra.Agent
 import Hydra.Controller
+import Hydra.Store.DerivationReplica.SQLite
 
 open Lean
 open Hydra
@@ -122,17 +123,66 @@ private def schedule : IO UInt32 := do
   let admission := (Scheduler.admit request.selection.namedOutput table).map Admission.ofJob
   reply (Json.mkObj [("admission", toJson admission)])
 
-private def agent (worker : Worker) : IO UInt32 := do
+private def readAdmission : IO (Option Admission) := do
   let input ← readRequest
-  let admission ← IO.ofExcept (input.getObjValAs? (Option Admission) "admission")
+  IO.ofExcept (input.getObjValAs? (Option Admission) "admission")
+
+private def agent (realize : Admission → JobAdmission → IO Store.Realization.Bundle) : IO UInt32 := do
+  let admission ← readAdmission
   let some admission := admission | reply (Json.mkObj [("work", .null)])
   let accepted ← IO.ofExcept admission.validate
   let outcome ← try
-    pure (.ok (← worker.realize accepted))
+    pure (.ok (← realize admission accepted))
   catch cause =>
     pure (.error cause)
   reply (Json.mkObj [("work", workResult (some (accepted, outcome)))])
     (if outcome.isOk then 0 else 1)
+
+private structure ReplicaAuthority where
+  sqlite : System.FilePath
+  database : System.FilePath
+  key : String
+  primary : String
+
+private def ReplicaAuthority.endpoint (authority : ReplicaAuthority) (worker : Worker)
+    (name selector : String) : Store.DerivationReplica.Endpoint :=
+  ⟨⟨worker.client.executable, selector⟩, ⟨name, authority.key, worker.storeDir⟩⟩
+
+private def ReplicaAuthority.openRegistry (authority : ReplicaAuthority) (worker : Worker)
+    (provision := false) : IO Store.DerivationReplica.SQLite.Registry :=
+  Store.DerivationReplica.SQLite.openRegistry authority.sqlite authority.database
+    (authority.endpoint worker "primary" authority.primary) provision
+
+private def Worker.select (worker : Worker) (accepted : JobAdmission) :
+    IO (Evaluator.DerivationEvidence.Request worker.storeDir accepted.job accepted.selection.output) :=
+  IO.ofExcept ((Evaluator.DerivationEvidence.request worker.storeDir accepted.job accepted.selection.output)
+    |>.mapError IO.userError)
+
+private def recordOrigin (worker : Worker) (authority : ReplicaAuthority) : IO UInt32 := do
+  let some admission ← readAdmission | throw (IO.userError "record-origin requires an accepted admission")
+  let accepted ← IO.ofExcept admission.validate
+  let selected ← worker.select accepted
+  let registry ← authority.openRegistry worker (provision := true)
+  let witness ← registry.record authority.key (toJson admission).compress.toUTF8 worker.nix selected
+  reply (Json.mkObj [("status", toJson "recorded"), ("drvPath", toJson witness.root.path)])
+
+private def replicaAgent (worker : Worker) (authority : ReplicaAuthority)
+    (replicas : List String) : IO UInt32 :=
+  agent fun admission accepted => do
+    let selected ← worker.select accepted
+    let registry ← authority.openRegistry worker
+    let some witness ← registry.load authority.key (toJson admission).compress.toUTF8 selected
+      | throw (IO.userError "no verified origin witness was recorded for this admission")
+    let sources := if replicas.isEmpty then
+      #[authority.endpoint worker "primary" authority.primary]
+    else
+      replicas.toArray.mapIdx fun index store =>
+        authority.endpoint worker s!"replica {index + 1}" store
+    let destination := authority.endpoint worker "worker" worker.client.store
+    match ← Agent.realizeFromReplicas worker.nix selected witness sources destination with
+    | .ok (_, _, bundle) => return bundle
+    | .error attempts =>
+      throw (IO.userError s!"no provisioned store supplied the verified derivation closure ({attempts.size} attempts)")
 
 private def controller (evaluator : String) (worker : Worker) (args : List String) : IO UInt32 := do
   let request : Request ← IO.ofExcept (fromJson? (← readRequest))
@@ -150,6 +200,8 @@ private def usage : String := r#"
 Usage:
   hydra-run schedule
   hydra-run agent NIX NIX-STORE STORE STORE-DIR
+  hydra-run agent record-origin NIX NIX-STORE ORIGIN STORE-DIR SQLITE DATABASE KEY
+  hydra-run agent from-replicas NIX NIX-STORE WORKER STORE-DIR SQLITE DATABASE KEY ORIGIN [REPLICA ...]
   hydra-run controller IETS NIX NIX-STORE STORE STORE-DIR -- IETS-ARG ...
 
 Each subcommand reads one JSON object on stdin and writes one on stdout.
@@ -160,6 +212,9 @@ The source is the caller's attribution. The controller reports the actual execut
 For schedule, add "reports" with an array of native Iets reports for the source invocation.
 Pipe the schedule response to agent. A null admission means no eligible job in the supplied reports.
 The agent observes one named output at STORE. The controller reports evaluation and work separately.
+The replica commands both consume the same schedule response. Record at the provisioned
+origin while it is available. Recover using the same database, key, and origin with
+operator-provisioned replica selectors. Protect the database and retain the store closure.
 Exit status 1 indicates an execution failure. Exit status 2 indicates a command or input error.
 "#
 
@@ -169,7 +224,12 @@ def main (args : List String) : IO UInt32 := do
     | ["--help"] | ["-h"] => IO.println usage *> pure 0
     | ["schedule"] => schedule
     | ["agent", nix, nixStore, store, storeDir] =>
-      agent ⟨nix, ⟨nixStore, store⟩, storeDir⟩
+      agent fun _ accepted => (Worker.mk nix ⟨nixStore, store⟩ storeDir).realize accepted
+    | ["agent", "record-origin", nix, nixStore, origin, storeDir, sqlite, database, key] =>
+      recordOrigin ⟨nix, ⟨nixStore, origin⟩, storeDir⟩ ⟨sqlite, database, key, origin⟩
+    | "agent" :: "from-replicas" :: nix :: nixStore :: worker :: storeDir :: sqlite :: database ::
+        key :: origin :: replicas =>
+      replicaAgent ⟨nix, ⟨nixStore, worker⟩, storeDir⟩ ⟨sqlite, database, key, origin⟩ replicas
     | "controller" :: evaluator :: nix :: nixStore :: store :: storeDir :: "--" :: evalArgs =>
       controller evaluator ⟨nix, ⟨nixStore, store⟩, storeDir⟩ evalArgs
     | _ =>

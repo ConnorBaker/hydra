@@ -1,0 +1,25 @@
+module
+
+public import Hydra.Evaluator.JournalAuthority
+import all Hydra.Evaluator.JournalAuthority
+
+/-! Trusted transport adapters only. The caller obtains the echoed identity
+and reply together from a trusted journal endpoint. These functions
+do not authenticate the endpoint. They are also visible transitively
+when importing the non-module gRPC adapter. -/
+
+namespace Hydra.Evaluator.JournalAuthority
+
+/-- Compare the identity returned with the observation. The adapter is
+responsible for obtaining both from the same trusted operation. -/
+public def Wire.checked (id : Id) (echo : String) {α : Type} (value : α) :
+    Except String (Receipt id α) :=
+  if echo == id.val then .ok ((box id α).wrap value) else .error "evaluator journal authority mismatch"
+
+/-- A remote adapter must check each returned page against this authority. -/
+public def Wire.ofChecked (id : Id)
+    (read : Journal.Attempt → Nat → Nat →
+      IO (Receipt id (Journal.ReadResult ByteArray ByteArray ByteArray))) : Reader id :=
+  Reader.mk ⟨fun attempt start limit => do return (← read attempt start limit).value⟩
+
+end Hydra.Evaluator.JournalAuthority

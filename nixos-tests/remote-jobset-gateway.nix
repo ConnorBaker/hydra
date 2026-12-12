@@ -251,7 +251,7 @@ in
       };
       serviceConfig = {
         Type = "exec";
-        ExecStart = "${leanRuntime}/bin/hydra-evaluator ${evaluatorConfig} 0.0.0.0:${toString evaluatorPort}";
+        ExecStart = "${leanRuntime}/bin/hydra-lean-evaluator ${evaluatorConfig} 0.0.0.0:${toString evaluatorPort}";
       };
     };
   };

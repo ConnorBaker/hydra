@@ -1,6 +1,7 @@
 module
 
 public import Hydra.Agent
+public import Hydra.Agent.Control
 public import Hydra.Agent.Recovery
 public import Hydra.Completion.Reserved
 public import Hydra.Denotation.WorkerExecution
@@ -27,24 +28,6 @@ namespace Hydra.Agent.ExecutionAuthority
 open Hydra.Completion Hydra.WorkerExecution
 open Hydra.Completion.GrantRecovery (Dispatch)
 
-/-- The exact association of a logical generation with one held dispatch. -/
-public structure Handle (OperationId Claimant Descriptor : Type) where
-  /-- The generation in the configured ledger. -/
-  key : Key
-  /-- The immutable operation, claimant, assignment and work supplied by the ledger. -/
-  dispatch : Dispatch OperationId Claimant Descriptor
-  deriving DecidableEq
-
-/-- The outcome of binding an exact handle to this live worker. -/
-public inductive BindResult where
-  /-- This binding exists, including when recovered after a lost reply. -/
-  | bound
-  /-- The current held dispatch could not authorize a new binding. -/
-  | unavailable
-  /-- The generation and assignment already bind a different submission. -/
-  | conflict
-  deriving DecidableEq, Repr
-
 /-- The worker's phase and the optional local action reply. -/
 public structure Observation (Output : Type) where
   /-- The worker state, with an accepted local action counted as active. -/
@@ -62,16 +45,6 @@ public inductive CompletionResult (Decision : Type := Outcome) where
   | abstained
   /-- The guarded command and its observed receipt or uncertain I/O result. -/
   | proposed (outcome : Decision) (receipt : Except IO.Error Authorized.ResolveResult)
-
-/-- The observed settlement of an exact hold within this worker. -/
-public inductive Settlement where
-  /-- This live worker has no exact binding for the handle. -/
-  | unknown
-  /-- The worker lacks confirmed quiescence. -/
-  | busy
-  /-- The hold was released or was already absent on an exact retry. -/
-  | settled (releasedNow : Bool)
-  deriving DecidableEq, Repr
 
 private structure Entry (OperationId Claimant Descriptor Output : Type) where
   handle : Handle OperationId Claimant Descriptor
@@ -101,19 +74,24 @@ public structure ManagedExecution (OperationId Claimant Descriptor Output : Type
   logical outcome. The observation itself must never fence an in-flight launch. -/
   recoverJoinedFailure : Option (Recovery.ExecutionIdentity →
     Handle OperationId Claimant Descriptor → IO Bool) := none
+  /-- Bind retained execution evidence to the worker's checked launch authority
+  before any execution or recovery can use this boundary. -/
+  pinLedger : Option LedgerLineage → IO Unit := fun _ => pure ()
 
 /-- A scoped execution authority for one live worker. -/
 public structure Worker (OperationId Claimant Descriptor Output : Type) (Decision : Type := Outcome) where
   private mk ::
+  private lineage : Option LedgerLineage
   private execution : Execution OperationId Claimant Descriptor Decision
   private release : Key → Authorized.Assignment → IO Bool
   private execute : Handle OperationId Claimant Descriptor → IO Output
-  private attestQuiescence : Handle OperationId Claimant Descriptor → IO Bool
+  private attestQuiescence : Handle OperationId Claimant Descriptor → Bool → IO Bool
   private launches : Option (Recovery.Journal OperationId Claimant Descriptor)
   private managed : Option (Recovery.ManagedJournal OperationId Claimant Descriptor ×
     ManagedExecution OperationId Claimant Descriptor Output)
   private entries : Std.Mutex (Array (Entry OperationId Claimant Descriptor Output))
   private launchCheck : Option (Handle OperationId Claimant Descriptor → IO Bool)
+  private terminalFailure : Option (Claimant × Decision)
 
 variable {OperationId Claimant Descriptor Output Decision Read : Type}
 
@@ -121,6 +99,24 @@ variable {OperationId Claimant Descriptor Output Decision Read : Type}
 public def ManagedExecution.identity (boundary : ManagedExecution OperationId Claimant Descriptor Output)
     (handle : Handle OperationId Claimant Descriptor) : Recovery.ExecutionIdentity :=
   ⟨boundary.scope, boundary.occurrence handle⟩
+
+/-- The cache is private to one ledger for the lifetime of this worker.
+A mutable route address cannot change this identity. -/
+public def Worker.ledgerIdentity (worker : Worker OperationId Claimant Descriptor Output Decision) :
+    Option String :=
+  worker.lineage.map (·.identity)
+
+private def Worker.verify (worker : Worker OperationId Claimant Descriptor Output Decision) : IO Unit :=
+  worker.lineage.forM (·.verify)
+
+private def checkLedger (ledger : Option LedgerLineage)
+    (launches : Option (Recovery.Journal OperationId Claimant Descriptor)) : IO Unit := do
+  if let some journal := launches then
+    let origin := fun p : LedgerLineage => (p.domain, p.identity)
+    unless ledger.map origin == journal.lineage.map origin do
+      throw (IO.userError "worker launch journal and reservation histories differ")
+    journal.lineage.forM (·.verify)
+  ledger.forM (·.verify)
 
 /-- Create the live worker. The action executes the supplied handle's work.
 Quiescence evidence covers all physical work for exactly that handle, including
@@ -130,8 +126,9 @@ public def openWorker (ledger : ReservedStore OperationId Claimant Descriptor De
     (execute : Handle OperationId Claimant Descriptor → IO Output)
     (attestQuiescence : Handle OperationId Claimant Descriptor → IO Bool)
     (launches : Option (Recovery.Journal OperationId Claimant Descriptor) := none) :
-    BaseIO (Worker OperationId Claimant Descriptor Output Decision) := do
-  return ⟨ledger.execution, ledger.release, execute, attestQuiescence, launches, none, ← Std.Mutex.new #[], none⟩
+    IO (Worker OperationId Claimant Descriptor Output Decision) := do
+  checkLedger ledger.lineage launches
+  return ⟨ledger.lineage, ledger.execution, ledger.release, execute, (fun handle _ => attestQuiescence handle), launches, none, ← Std.Mutex.new #[], none, none⟩
 
 /-- Create a worker whose exact execution occurrences survive supervisor
 replacement. The journal and the boundary must be shared by every managed
@@ -140,10 +137,12 @@ public def openManagedWorker (ledger : ReservedStore OperationId Claimant Descri
     (launches : Recovery.Journal OperationId Claimant Descriptor)
     (boundary : ManagedExecution OperationId Claimant Descriptor Output) :
     IO (Worker OperationId Claimant Descriptor Output Decision) := do
+  checkLedger ledger.lineage (some launches)
   let some journal := launches.managed
     | throw (IO.userError "worker launch journal does not support managed execution")
-  return ⟨ledger.execution, ledger.release, (fun handle => boundary.execute (boundary.identity handle) handle),
-    (fun _ => pure false), some launches, some (journal, boundary), ← Std.Mutex.new #[], none⟩
+  boundary.pinLedger ledger.lineage
+  return ⟨ledger.lineage, ledger.execution, ledger.release, (fun handle => boundary.execute (boundary.identity handle) handle),
+    (fun _ _ => pure false), some launches, some (journal, boundary), ← Std.Mutex.new #[], none, none⟩
 
 /-- Check work-specific eligibility before a fresh launch consumes its exact
 permission. The check can observe metadata and may decline or fail. Replays
@@ -152,6 +151,14 @@ public def Worker.withLaunchCheck (worker : Worker OperationId Claimant Descript
     (check : Handle OperationId Claimant Descriptor → IO Bool) :
     Worker OperationId Claimant Descriptor Output Decision :=
   { worker with launchCheck := some check }
+
+/-- Authorize the bounded managed sweep to propose failure for this
+claimant's current dispatch on positive retained joined-command evidence.
+All workers serving the protected boundary must agree on this policy.
+A local action error or transport failure alone supplies no such evidence. -/
+public def Worker.withTerminalJoinedFailure (worker : Worker OperationId Claimant Descriptor Output)
+    (claimant : Claimant) : Worker OperationId Claimant Descriptor Output :=
+  { worker with terminalFailure := some (claimant, .failed) }
 
 private def findEntry (entries : Array (Entry OperationId Claimant Descriptor Output))
     (handle : Handle OperationId Claimant Descriptor) :
@@ -190,6 +197,7 @@ quiescent binding. A result can be observed separately when the execution
 boundary implements recovery. -/
 public def bind (worker : Worker OperationId Claimant Descriptor Output Decision)
     (handle : Handle OperationId Claimant Descriptor) : IO BindResult := worker.entries.atomically do
+  worker.verify
   let entries ← get
   if let some (_, row) := findEntry entries handle then
     return if row.handle = handle then .bound else .conflict
@@ -226,6 +234,7 @@ A duplicate start observes the recorded action. An uncertain claim supplies
 no authority to launch. -/
 public def start (worker : Worker OperationId Claimant Descriptor Output Decision)
     (handle : Handle OperationId Claimant Descriptor) : IO StartResult := do
+  worker.verify
   let ready ← checkFreshLaunch worker handle
   worker.entries.atomically do
     let entries ← get
@@ -258,7 +267,8 @@ private def observeLocal (worker : Worker OperationId Claimant Descriptor Output
 boundary, an unavailable local success can be recovered from the exact
 retained occurrence. The execution phase is observed independently. -/
 public def observe (worker : Worker OperationId Claimant Descriptor Output Decision)
-    (handle : Handle OperationId Claimant Descriptor) : BaseIO (Option (Observation Output)) := do
+    (handle : Handle OperationId Claimant Descriptor) : IO (Option (Observation Output)) := do
+  worker.verify
   let some observed ← worker.observeLocal handle | return none
   if observed.reply.any (·.isOk) || observed.phase == .pending || observed.phase == .held then
     return some observed
@@ -274,7 +284,8 @@ public def observe (worker : Worker OperationId Claimant Descriptor Output Decis
 /-- Recover the live worker's unsettled bindings without remembered handles.
 The inventory includes bindings whose logical request has already completed. -/
 public def inventory (worker : Worker OperationId Claimant Descriptor Output Decision) :
-    BaseIO (Array (Handle OperationId Claimant Descriptor × Observation Output)) :=
+    IO (Array (Handle OperationId Claimant Descriptor × Observation Output)) := do
+  worker.verify
   worker.entries.atomically do
     let entries ← get
     (entries.filter (fun row => decide (row.phase ≠ .settled))).mapM fun row =>
@@ -285,6 +296,7 @@ binding can certify quiescence only when durable retirement finds no prior
 claim. A different worker's claim may still account for execution. -/
 public def revoke (worker : Worker OperationId Claimant Descriptor Output Decision)
     (handle : Handle OperationId Claimant Descriptor) : IO (Option Phase) := worker.entries.atomically do
+  worker.verify
   let entries ← get
   let some (index, row) := findExact entries handle | return none
   if let some journal := worker.launches then
@@ -325,12 +337,13 @@ evidence for the exact immutable occurrence without observing a local reply.
 They retain it before reaching the phase that authorizes capacity release. -/
 public def confirmQuiescence (worker : Worker OperationId Claimant Descriptor Output Decision)
     (handle : Handle OperationId Claimant Descriptor) : IO (Option Phase) := do
+  worker.verify
   let some observed ← worker.observeLocal handle | return none
   if let some (journal, boundary) := worker.managed then
     return ← confirmManaged worker handle journal boundary observed.phase
   match observed.phase, observed.reply with
-  | .active, some _ | .stopping, some _ =>
-    unless ← worker.attestQuiescence handle do return some observed.phase
+  | .active, some result | .stopping, some result =>
+    unless ← worker.attestQuiescence handle result.isOk do return some observed.phase
     worker.entries.atomically do
       let entries ← get
       let some (index, row) := findExact entries handle | return none
@@ -356,11 +369,20 @@ public def complete (worker : Worker OperationId Claimant Descriptor Output Deci
 an uncertain release, so a retry can settle without permitting a new launch. -/
 public def settle (worker : Worker OperationId Claimant Descriptor Output Decision)
     (handle : Handle OperationId Claimant Descriptor) : IO Settlement := worker.entries.atomically do
+  worker.verify
   let entries ← get
   let some (index, row) := findExact entries handle | return .unknown
   match row.phase with
   | .settled => return .settled false
   | .quiescent =>
+    -- A concurrent retirement command must not remove the only wake for
+    -- a current consumed claim before the terminal sweep can decide it.
+    -- A fenced unused permission has no physical command to classify.
+    if let some (claimant, _) := worker.terminalFailure then
+      unless handle.dispatch.claimant = claimant do return .unknown
+      if (← worker.execution.dispatch handle.key) = some handle.dispatch then
+        let some launches := worker.launches | return .busy
+        unless (← launches.read handle.key handle.dispatch) = .retiredUnused do return .busy
     let released ← worker.release handle.key handle.dispatch.assignment
     let next := row.phase.advance (.settle : Event Unit)
     set (entries.set! index { row with phase := next })
@@ -382,7 +404,20 @@ private def recoverBinding (worker : Worker OperationId Claimant Descriptor Outp
   let result : IO Settlement := do
     let execution := boundary.identity handle
     unless binding.occurrence = execution.occurrence do return .unknown
+    if let some (claimant, failure) := worker.terminalFailure then
+      unless handle.dispatch.claimant = claimant do return .unknown
+      -- Even a retired launch permission can still be the logical winner.
+      -- Keep its held row discoverable until the decision is accounted for.
+      if (← worker.execution.dispatch handle.key) = some handle.dispatch then
+        unless joinedFailures do return .busy
+        let some recover := boundary.recoverJoinedFailure | return .busy
+        unless (← managedPermission journal boundary handle).isSome do return .unknown
+        unless ← recover execution handle do return .busy
+        match ← worker.execution.resolve handle.key claimant handle.dispatch.assignment failure with
+        | .committed | .alreadyCommitted => pure ()
+        | _ => return .unknown
     unless ← journal.retireUnsettled handle.key handle.dispatch execution do
+      if worker.terminalFailure.isSome then return .busy
       unless joinedFailures do return .busy
       let some recover := boundary.recoverJoinedFailure | return .busy
       unless ← recover execution handle do return .busy
@@ -404,8 +439,10 @@ public def recoverUnsettled (worker : Worker OperationId Claimant Descriptor Out
 /-- Revisit one bounded page throughout the worker's lifetime. The journal
 authorizes retirement of already retired, resolved or superseded dispatches.
 A current unretired dispatch needs a verified joined command failure to become
-eligible. Each row can fail independently. A short page wraps the next sweep
-to the beginning of the scope. -/
+eligible. With the terminal policy enabled, a current dispatch also requires
+guarded resolution before retirement, even when a prior revoke was recorded.
+An uncertain decision leaves the hold for retry. Each row can fail independently.
+A short page wraps the next sweep to the beginning of the scope. -/
 public def reconcileManagedPage (worker : Worker OperationId Claimant Descriptor Output Decision)
     (after : Option Recovery.ManagedCursor) (limit : Nat) :
     IO (Option Recovery.ManagedCursor × Array (Handle OperationId Claimant Descriptor × Except IO.Error Settlement)) := do
@@ -455,16 +492,21 @@ public structure NixSelection where
   output : String
 
 /-- Run typed external Nix realization in one live worker scope. Whole-attempt
-quiescence is supplied independently of the checked realization bundle. -/
+quiescence is supplied independently of the checked realization bundle.
+Only a deployment that guarantees successful return joins all physical
+work may explicitly enable direct success as its attestation. -/
 public def openNix (ledger : ReservedStore OperationId Claimant Descriptor Decision Read)
     (nix : System.FilePath)
     (resolve : Descriptor → IO NixSelection)
     (attestQuiescence : Handle OperationId Claimant Descriptor → IO Bool)
-    (launches : Option (Recovery.Journal OperationId Claimant Descriptor) := none) :
-    BaseIO (Worker OperationId Claimant Descriptor Store.Realization.Bundle Decision) :=
-  openWorker ledger (fun handle => do
+    (launches : Option (Recovery.Journal OperationId Claimant Descriptor) := none)
+    (trustDirectSuccess := false) :
+    IO (Worker OperationId Claimant Descriptor Store.Realization.Bundle Decision) := do
+  let worker ← openWorker ledger (fun handle => do
     let selected ← resolve handle.dispatch.descriptor
     Hydra.Agent.realizeFrom nix selected.origin selected.target selected.storeDir selected.job selected.output)
     attestQuiescence launches
+  return { worker with attestQuiescence := fun handle succeeded =>
+    if trustDirectSuccess && succeeded then pure true else attestQuiescence handle }
 
 end Hydra.Agent.ExecutionAuthority

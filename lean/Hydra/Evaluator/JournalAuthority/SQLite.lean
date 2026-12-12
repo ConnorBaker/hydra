@@ -1,0 +1,119 @@
+module
+
+public import Hydra.Evaluator.JournalAuthority
+
+/-! SQLite evaluator journal provisioning. An authority identifies one
+protected history across process restarts and address changes. The
+operator must preserve that history and exclude forks and stale writers.
+An identifier copied with a backup cannot distinguish the two copies. -/
+
+namespace Hydra.Evaluator.JournalAuthority.SQLite
+
+private def schema : String := r#"
+CREATE TABLE IF NOT EXISTS hydra_eval_attempts (
+  invocation TEXT NOT NULL,
+  number TEXT NOT NULL,
+  source BLOB NOT NULL,
+  next_ordinal TEXT NOT NULL DEFAULT '0',
+  outcome BLOB,
+  PRIMARY KEY (invocation, number)
+) STRICT;
+CREATE TABLE IF NOT EXISTS hydra_eval_prelaunch (
+  invocation TEXT NOT NULL,
+  number TEXT NOT NULL,
+  PRIMARY KEY (invocation, number),
+  FOREIGN KEY (invocation, number) REFERENCES hydra_eval_attempts (invocation, number)
+) STRICT;
+CREATE TABLE IF NOT EXISTS hydra_eval_reports (
+  invocation TEXT NOT NULL,
+  number TEXT NOT NULL,
+  ordinal TEXT NOT NULL,
+  report BLOB NOT NULL,
+  PRIMARY KEY (invocation, number, ordinal),
+  FOREIGN KEY (invocation, number) REFERENCES hydra_eval_attempts (invocation, number)
+) STRICT;
+CREATE INDEX IF NOT EXISTS hydra_eval_reports_page
+  ON hydra_eval_reports (invocation, number, length(ordinal), ordinal);
+"#
+
+private def query (executable database : System.FilePath) (sql : String)
+    (create := false) (readOnly := false) : IO String := do
+  let args := #["-batch", "-bail", "-init", "/dev/null", "-noheader", "-list",
+    "-cmd", ".timeout 5000"]
+  let args := if create then args else args.push "-ifexists"
+  let args := if readOnly then args.push "-readonly" else args
+  let args := args ++ #["--", database.toString]
+  let input := "PRAGMA synchronous = EXTRA; PRAGMA foreign_keys = ON;\n" ++ sql ++ "\n"
+  let result ← IO.Process.output { cmd := executable.toString, args } (some input)
+  unless result.exitCode == 0 && result.stderr.trimAscii.isEmpty do
+    throw (IO.userError s!"SQLite evaluation journal command failed (status {result.exitCode})\n{result.stderr}")
+  return result.stdout.trimAscii.toString
+
+private def identityTable := "hydra_eval_authority"
+
+-- A constraint violation stops the batch before any journal operation.
+-- A missing identity table on a protected open must also abort the batch.
+private def requireCondition (condition : String) : String := s!"
+  CREATE TEMP TABLE require_evaluator_authority (
+    verified INTEGER NOT NULL CONSTRAINT journal_authority_mismatch CHECK (verified = 1)
+  ) STRICT;
+  INSERT INTO require_evaluator_authority VALUES ({condition});
+"
+
+private def guardHistory (authority : Option JournalAuthority.Id) : String :=
+  match authority with
+  | none =>
+    requireCondition s!"NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = '{identityTable}')"
+  | some expected =>
+    requireCondition s!"(SELECT count(*) FROM {identityTable}) = 1
+      AND EXISTS (SELECT 1 FROM {identityTable} WHERE singleton = 1 AND authority = '{expected.val}')
+      AND (SELECT count(*) FROM sqlite_schema WHERE type = 'table'
+        AND name IN ('hydra_eval_attempts', 'hydra_eval_reports', 'hydra_eval_prelaunch')) = 3"
+
+/-- Create a new journal identity exclusively. Never adopt or relabel an
+existing file. A failed provisioning may leave an unusable file, which
+requires operator inspection. Keep the returned identity with the routes. -/
+public def provision (executable database : System.FilePath) : IO JournalAuthority.Id := do
+  unless database.isAbsolute do throw (IO.userError "provisioning requires an absolute journal path")
+  let id ← fresh
+  discard <| IO.FS.Handle.mk database .writeNew
+  let sql := s!"
+    PRAGMA journal_mode = DELETE;
+    BEGIN IMMEDIATE;
+    {requireCondition "NOT EXISTS (SELECT 1 FROM sqlite_schema)"}
+    {schema}
+    CREATE TABLE {identityTable} (
+      singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+      authority TEXT NOT NULL
+    ) STRICT;
+    INSERT INTO {identityTable} VALUES (1, '{id.val}');
+    COMMIT;"
+  unless (← query executable database sql) == "delete" do
+    throw (IO.userError "SQLite evaluator journal provisioning requires DELETE mode")
+  return id
+
+/-- Preserve ordinary journal creation only for unqualified deployments.
+A protected restart checks the existing database without creating any
+missing tables or repairing an incomplete enrollment. A normal service
+connection lets SQLite roll back an interrupted transaction. A read-only
+repair must wait for the service to recover the journal. -/
+public def openDatabase (executable database : System.FilePath) (authority : Option JournalAuthority.Id)
+    (readOnly := false) : IO Unit := do
+  if authority.isSome && !database.isAbsolute then
+    throw (IO.userError "prelaunch requires an absolute journal path")
+  let check := guardHistory authority
+  let sql := match authority with
+    | none => s!"PRAGMA journal_mode = DELETE; BEGIN IMMEDIATE; {check} {schema} COMMIT;"
+    | some _ => s!"BEGIN; {check} PRAGMA journal_mode; COMMIT;"
+  unless (← query executable database sql (create := authority.isNone) (readOnly := readOnly)) == "delete" do
+    throw (IO.userError "SQLite evaluation journal requires DELETE journal mode")
+
+/-- Check the selected history in the transaction that reads or changes it.
+All accesses after initialization require an existing file. -/
+public def transaction (executable database : System.FilePath) (authority : Option JournalAuthority.Id)
+    (sql : String) (write := false) (readOnly := false) : IO String := do
+  let check := guardHistory authority
+  let start := if write then "BEGIN IMMEDIATE;" else "BEGIN;"
+  query executable database s!"{start} {check} {sql} COMMIT;" (readOnly := readOnly)
+
+end Hydra.Evaluator.JournalAuthority.SQLite

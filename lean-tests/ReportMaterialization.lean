@@ -95,9 +95,66 @@ private def checkContradictoryPage : IO Unit := do
           #[(attempt, 0, ("first.drv", "out")), (attempt, 0, ("first.drv", "debug"))])
       check "replaying a contradictory page allocated another key" ((← model.get).next == 103)
 
+private def checkOutputOrder : IO Unit := do
+  let name := ["ci", "first"]
+  let first : Iets.Report := ⟨name, .ok ⟨"first.drv", #[("out", some "result"), ("debug", none)]⟩⟩
+  let reordered : Iets.Report := ⟨name, .ok ⟨"first.drv", #[("debug", none), ("out", some "result")]⟩⟩
+  let changed : Iets.Report := ⟨name, .ok ⟨"first.drv", #[("debug", none), ("out", some "other")]⟩⟩
+  let rows := #[(first, "original row"), (reordered, "reordered row"), (changed, "changed result path")]
+  let source := manifest original
+  let reader : Reader String (Iets.Report × String) IetsJournal.TerminalOutcome :=
+    ⟨fun _ start limit => pure (.page ⟨attempt, source, start,
+      (rows.extract start (start + limit)).mapIdx (fun index report => ⟨start + index, report⟩), none⟩)⟩
+  let attempts ← IO.mkRef (#[] : Array Selected)
+  let registry : Registry Attempt (List String) String Evidence := {
+    ensure := fun intent => do
+      attempts.modify (·.push intent)
+      return .registered ⟨101, 0⟩
+    observe := pure #[]
+  }
+  let apply := fun state limit => step reader registry state limit (fun _ => #["out"])
+    (fun report _ => (report.job.drvPath, ",".intercalate (report.job.outputs.map Prod.fst).toList))
+  let .ok progress ← apply (State.initial attempt original manifest) 2
+    | throw (IO.userError "the same output mapping in a different order blocked materialization")
+  check "reordering changed the first report or registered it twice"
+    (progress.state.cursor.next == 2 && decide (progress.state.table.reports[name]? = some first.result) &&
+      (← attempts.get).map (fun intent => (intent.ordinal, intent.evidence)) ==
+        #[(0, ("first.drv", "out,debug"))])
+  let .error (.conflictingReport 2 _) ← apply progress.state 1
+    | throw (IO.userError "a different output path was accepted as a logical duplicate")
+
+  let page : Journal.Page String (Iets.Report × String) IetsJournal.TerminalOutcome :=
+    ⟨attempt, source, 0, #[⟨0, (first, "original row")⟩], none⟩
+  let .ok overlap := progress.state.cursor.acceptPage page 1
+    | throw (IO.userError "exact overlap was rejected")
+  check "exact overlap emitted a fresh report" overlap.reports.isEmpty
+  let changed := { page with reports := #[⟨0, (first, "changed original row")⟩] }
+  let .error (.conflictingReport 0) := progress.state.cursor.acceptPage changed 1
+    | throw (IO.userError "the cursor accepted changed retained contents at the same ordinal")
+
+private def checkTypedProvider : IO Unit := do
+  let event := Sum (List String × Nat) (String × Nat)
+  let rows : Array (Journal.ReportAt event) := #[⟨0, .inl (["fixture"], 7)⟩, ⟨1, .inr ("fixture", 7)⟩]
+  let reader : Reader Unit event Unit := ⟨fun _ start _ => pure (.page ⟨attempt, (), start, rows, none⟩)⟩
+  let interpret : event → List String × Except Unit Nat
+    | .inl (name, job) => (name, .ok job)
+    | .inr (name, job) => ([name], .ok job)
+  let registry : Registry Attempt (List String) Unit Nat := {
+    ensure := fun _ => pure (.registered ⟨101, 0⟩)
+    observe := pure #[]
+  }
+  let state := Core.State.initial attempt original (fun _ => ())
+  let .ok progress ← Core.step reader interpret id registry state 2 (fun _ => #[()]) (fun report _ => report.job)
+    | throw (IO.userError "the shared materializer rejected a typed report provider")
+  check "equivalent typed events created distinct registrations"
+    (progress.state.cursor.next == 2 && progress.registrations.map (fun (intent, _) =>
+      (intent.ordinal, intent.evidence)) == #[(0, 7)])
+
 def main : IO Unit := do
   checkReadBounds
   checkContradictoryPage
+  checkOutputOrder
+  checkTypedProvider
   let cursors ← IO.mkRef (#[] : Array Nat)
   let rawReader : Reader String ByteArray ByteArray := ⟨fun requested start limit => do
     cursors.modify (·.push start)

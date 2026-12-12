@@ -4,6 +4,8 @@ import Hydra.Completion.ReservedPostgres
 import Hydra.Completion.SQLiteHistory
 import Hydra.Completion.Sql
 import Hydra.Controller.RemoteEvaluationWork.Grpc
+import Hydra.Controller.RemoteEvaluationWork.Quiescence
+import Hydra.Evaluator.JournalAuthority
 import Hydra.Web.Jobsets.Durable
 
 /-! One durable pool for direct producers at the configured evaluators. The
@@ -147,6 +149,15 @@ def openPostgres (execute : Postgres.Transaction) (policy : PostgresPolicy) (ext
   let store ← ReservedPostgres.openEvaluationWith execute policy.binding configured.slots bootstrap
   return some ⟨store, configured.authorities⟩
 
+/-- Choose Start and reads together from the retained identity. A malformed
+provisioned identity cannot select legacy calls. Web admission uses the
+original producer only and never requests its cancellation. -/
+def endpointFor (authority : String) (transport : Grpc.Endpoint) : IO (Endpoint Grpc.Start.Error) := do
+  if authority.startsWith JournalAuthority.marker then
+    let id ← IO.ofExcept (JournalAuthority.parse authority)
+    return Endpoint.grpcProtected id claimant transport
+  return Endpoint.grpc authority claimant transport
+
 /-- Construct the same grant independently of current gateway state. The
 caller supplies the original attempt, profile bytes, and retained operation. -/
 def Pool.producer (pool : Pool) (authority : String) (transport : Grpc.Endpoint) (request : Profiles.Request)
@@ -156,7 +167,7 @@ def Pool.producer (pool : Pool) (authority : String) (transport : Grpc.Endpoint)
   let descriptor ← IO.ofExcept (Descriptor.create request.attempt authority request.profile profileBinding operation)
   let call : GrantCall :=
     ⟨⟨request.attempt.invocation, request.attempt.number⟩, 0, ⟨claimant, none, descriptor.encode⟩⟩
-  return ⟨pool.store, Endpoint.grpc authority claimant transport, call⟩
+  return ⟨pool.store, ← endpointFor authority transport, call⟩
 
 /-- Interpret the single-evaluator route retained by a trigger. -/
 def Pool.forRun (pool : Pool) (authority : String) (transport : Grpc.Endpoint) (run : DurableReceipt) : IO Producer := do
@@ -176,16 +187,9 @@ def Producer.checkOpen (producer : Producer) : IO Unit := do
 /-- Return whether the exact journal has a terminal marker. A managed command
 exit needs separate whole-cgroup evidence for either outcome. The legacy direct
 route trusts an ordinary successful exit for the directly configured process.
-A verified preparation refusal accounts for an attempt that never launched. -/
+A verified prelaunch marker accounts for a producer that never started. -/
 def Producer.observeTerminal (producer : Producer) : IO Bool := do
-  let quiescent : Hydra.Controller.RemoteEvaluationWork.Seal → IO Bool := fun evidence => do
-    let profile ← IO.ofExcept (Json.parse evidence.descriptor.profileBinding)
-    let managed ← IO.ofExcept (ManagedIets.enabled (profile.getObjVal? "bindingDescriptor").toOption)
-    return match evidence.terminal.outcome with
-    | .prelaunchRejected _ => true
-    | .completed => !managed || evidence.joined.isSome
-    | .commandFailed .. => managed && evidence.joined.isSome
-  match ← settle producer.store producer.endpoint producer.call quiescent with
+  match ← settle producer.store producer.endpoint producer.call (·.quiescent true) with
   | .ok .open => pure false
   | .ok (.awaitingQuiescence _) | .ok (.settled ..) => pure true
   | _ => throw (IO.userError "Could not verify the original evaluator terminal observation")

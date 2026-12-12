@@ -70,6 +70,13 @@ private def race (sqlite database : System.FilePath) : IO Unit := do
     | throw (IO.userError "takeover released the predecessor's shared resource")
   expect ((← amount rightStore "io") == 1 && (← rightStore.authority.held).size == 2)
     "the predecessor and successor did not keep distinct charges"
+  let #[first] ← ResourceReservedSQLite.heldPage sqlite database winner.key.request none 1
+    | throw (IO.userError "the bounded inventory did not return the superseded hold")
+  let #[second] ← ResourceReservedSQLite.heldPage sqlite database winner.key.request (some first.anchor) 1
+    | throw (IO.userError "the bounded inventory did not reach the original successor")
+  expect (decide (first.call = winner ∧ second.call = next) &&
+    first.assignment == 0 && second.assignment == 1)
+    "the held inventory changed the predecessor or successor comparison"
   expect (← rightStore.authority.release winner.key 0) "the original assignment's vector could not settle"
   expect (!(← leftStore.authority.release winner.key 0) && (← amount leftStore "io") == 0 &&
     (← leftStore.authority.held) == #[(winner.key, 1)]) "repeated release affected another assignment"

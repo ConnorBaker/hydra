@@ -62,6 +62,7 @@ let
       registryFiles
     ];
   };
+  imageRef = "${image.imageName}:${image.imageTag}";
   pod = name: databaseAddress: {
     apiVersion = "v1";
     kind = "Pod";
@@ -85,7 +86,7 @@ let
       containers = [
         {
           name = "registry";
-          image = "${image.imageName}:${image.imageTag}";
+          image = imageRef;
           imagePullPolicy = "Never";
           command = [
             (lib.getExe triggerRegistry)
@@ -186,7 +187,8 @@ in
       virtualisation = {
         memorySize = 4096;
         cores = 2;
-        diskSize = 4096;
+        # Allow containerd to keep the packaged image blobs and unpacked layers.
+        diskSize = 8192;
       };
       services.k3s = {
         enable = true;
@@ -246,6 +248,12 @@ in
           "k3s kubectl wait --for=condition=Ready node/server --timeout=5s", timeout=startup
       )
       server.wait_until_succeeds("k3s kubectl get serviceaccount default", timeout=timeout)
+      server.wait_until_succeeds(
+          "k3s ctr images list --quiet | grep -Fx docker.io/library/${imageRef}", timeout=startup
+      )
+      server.wait_until_succeeds(
+          "k3s ctr images list --quiet | grep -F docker.io/rancher/mirrored-pause:", timeout=startup
+      )
       server.succeed("k3s kubectl apply -f ${manifest nodes.caller.networking.primaryIPAddress}")
       server.succeed("k3s kubectl wait --for=condition=Ready pod/initial --timeout=120s")
 

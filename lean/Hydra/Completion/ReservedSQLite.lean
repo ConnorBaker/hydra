@@ -28,7 +28,7 @@ CREATE INDEX IF NOT EXISTS {tablePrefix}_held
   ON {tablePrefix}_grants (slot_held) WHERE slot_held = 1;
 "
 
-private def checkPool (executable database : System.FilePath)
+private def checkPool (execute : String → IO String)
     (tablePrefix pool : String) (slots : UInt64) : IO Unit := do
   let name ← Sql.encodeDispatchDescriptor pool
   let sql := s!"
@@ -39,7 +39,7 @@ private def checkPool (executable database : System.FilePath)
     SELECT CASE WHEN name = X'{name}' AND capacity = '{slots}' THEN 'ready' ELSE 'mismatch' END
     FROM {tablePrefix}_pool WHERE singleton = 1;
     COMMIT;"
-  unless (← query executable database sql) == "ready" do
+  unless (← execute sql) == "ready" do
     throw (IO.userError "SQLite reservation pool name or capacity changed")
 
 -- Compare the exact decimal values without narrowing UInt64 to SQLite INTEGER.
@@ -58,12 +58,12 @@ private def grantReceiptQuery (tablePrefix : String) (key : Key) (operation : UI
   FROM {tablePrefix}_grants
   WHERE {keyCondition key} AND operation = '{operation}'"
 
-private def lookupGrantReceipt (executable database : System.FilePath) (tablePrefix : String) (key : Key)
+private def lookupGrantReceipt (execute : String → IO String) (tablePrefix : String) (key : Key)
     (operation : UInt64) (request : GrantRecovery.Request UInt64 String) :
     IO (Option GrantRecovery.Result) := do
   let descriptor ← Sql.encodeDispatchDescriptor request.descriptor
   let receipt := grantReceiptQuery tablePrefix key operation request descriptor
-  Sql.parseGrantReceiptLookup (← query executable database s!"SELECT COALESCE(({receipt}), 'unrecorded');")
+  Sql.parseGrantReceiptLookup (← execute s!"SELECT COALESCE(({receipt}), 'unrecorded');")
 
 private def unrecordedGrant (tablePrefix : String) (key : Key) (operation : UInt64) : String :=
   s!"NOT EXISTS (SELECT 1 FROM {tablePrefix}_grants
@@ -95,17 +95,17 @@ private def grantTransaction (tablePrefix : String) (key : Key) (operation : UIn
     ));
     COMMIT;"
 
-private def grant (executable database : System.FilePath) (tablePrefix : String) (key : Key) (operation : UInt64)
+private def grant (execute : String → IO String) (tablePrefix : String) (key : Key) (operation : UInt64)
     (request : GrantRecovery.Request UInt64 String) : IO ReservedGrant.Result := do
   let descriptor ← Sql.encodeDispatchDescriptor request.descriptor
   let receipt := grantReceiptQuery tablePrefix key operation request descriptor
   let sql := grantTransaction tablePrefix key operation request descriptor
     (unrecordedGrant tablePrefix key operation) s!"({receipt})"
-  let answer ← query executable database sql
+  let answer ← execute sql
   if answer == "reservation-refused" then return .reservationRefused
   return .grant (← Sql.parseGrantResult answer)
 
-private def release (executable database : System.FilePath) (tablePrefix : String) (key : Key)
+private def release (execute : String → IO String) (tablePrefix : String) (key : Key)
     (assignment : Authorized.Assignment) : IO Bool := do
   let sql := s!"
     BEGIN IMMEDIATE;
@@ -113,18 +113,18 @@ private def release (executable database : System.FilePath) (tablePrefix : Strin
     WHERE {keyCondition key} AND assignment = '{assignment}' AND slot_held = 1;
     SELECT changes();
     COMMIT;"
-  match ← query executable database sql with
+  match ← execute sql with
   | "1" => return true
   | "0" => return false
   | _ => throw (IO.userError "unexpected settlement result from SQLite")
 
-private def discover (executable database : System.FilePath) (tablePrefix : String) : IO (Array Key) := do
+private def discover (execute : String → IO String) (tablePrefix : String) : IO (Array Key) := do
   let sql := s!"SELECT r.request_id || ':' || r.generation
     FROM {tablePrefix}_requests AS r {winningGrantJoin tablePrefix}
     WHERE r.state = 'pending' AND g.slot_held = 1;"
-  Sql.parseDispatchKeys (← query executable database sql)
+  Sql.parseDispatchKeys (← execute sql)
 
-private def authority (executable database : System.FilePath) (tablePrefix : String) (key : Key) :
+private def authority (execute : String → IO String) (tablePrefix : String) (key : Key) :
     IO Authorized.Entry := do
   let sql := s!"SELECT COALESCE((
     SELECT CASE
@@ -134,7 +134,7 @@ private def authority (executable database : System.FilePath) (tablePrefix : Str
     FROM {tablePrefix}_requests AS r {winningGrantJoin tablePrefix}
     WHERE {keyCondition key "r."}
   ), 'unknown');"
-  Sql.parseAuthorityEntry (← query executable database sql)
+  Sql.parseAuthorityEntry (← execute sql)
 
 private def decodeUInt64 (text : String) : IO UInt64 := do
   let error := IO.userError "invalid completion key in SQLite held slots"
@@ -142,11 +142,11 @@ private def decodeUInt64 (text : String) : IO UInt64 := do
   if fits : value < UInt64.size then return UInt64.ofNatLT value fits
   throw error
 
-private def held (executable database : System.FilePath) (tablePrefix : String) :
+private def held (execute : String → IO String) (tablePrefix : String) :
     IO (Array (Key × Authorized.Assignment)) := do
   let sql := s!"SELECT request_id || ':' || generation || ':' || assignment
     FROM {tablePrefix}_grants WHERE slot_held = 1;"
-  let answer ← query executable database sql
+  let answer ← execute sql
   if answer.isEmpty then return #[]
   (answer.splitOn "\n").toArray.mapM fun row => do
     let error := IO.userError "invalid held slot from SQLite"
@@ -156,30 +156,33 @@ private def held (executable database : System.FilePath) (tablePrefix : String) 
 
 private def openAt (executable database : System.FilePath) (pool tablePrefix : String)
     (slots : UInt64) (requestColumns : String)
-    (resolve : System.FilePath → Key → UInt64 → Authorized.Assignment → Decision →
+    (resolve : (String → IO String) → Key → UInt64 → Authorized.Assignment → Decision →
       IO Authorized.ResolveResult)
-    (read : System.FilePath → Key → IO Read) :
+    (read : (String → IO String) → Key → IO Read) :
     IO (ReservedStore UInt64 UInt64 String Decision Read) := do
   let database ← initializeStore executable database (schema tablePrefix requestColumns)
-  checkPool executable database tablePrefix pool slots
+  let lineage ← pin executable database tablePrefix
+  let execute := queryPinned lineage executable database
+  checkPool execute tablePrefix pool slots
   return {
-    reserve := reserveRecoverable executable database tablePrefix
-    grant := grant executable database tablePrefix
-    lookupGrantReceipt := lookupGrantReceipt executable database tablePrefix
-    dispatch := fun key => dispatchRecoverable executable database tablePrefix key " AND g.slot_held = 1"
-    discover := discover executable database tablePrefix
-    authority := authority executable database tablePrefix
-    resolve := resolve database
-    read := read database
-    release := release executable database tablePrefix
-    held := held executable database tablePrefix
+    lineage := some lineage
+    reserve := reserveRecoverableUsing execute tablePrefix
+    grant := grant execute tablePrefix
+    lookupGrantReceipt := lookupGrantReceipt execute tablePrefix
+    dispatch := fun key => dispatchRecoverableUsing execute tablePrefix key " AND g.slot_held = 1"
+    discover := discover execute tablePrefix
+    authority := authority execute tablePrefix
+    resolve := resolve execute
+    read := read execute
+    release := release execute tablePrefix
+    held := held execute tablePrefix
   }
 
 private def openStatusAt (executable database : System.FilePath) (pool tablePrefix : String)
     (slots : UInt64) : IO ReservedStore :=
   openAt executable database pool tablePrefix slots ""
-    (fun db => resolveRecoverable executable db tablePrefix)
-    (fun db => readFrom executable db s!"{tablePrefix}_requests")
+    (fun execute => resolveRecoverableUsing execute tablePrefix)
+    (fun execute => readFromUsing execute s!"{tablePrefix}_requests")
 
 /-- Open a named pool with an immutable unit-slot limit. The configured SQLite
 file must keep designating this ledger during use. Trusted callers authenticate
@@ -208,7 +211,7 @@ public def openEvidenceStore (executable database : System.FilePath) (pool : Str
     (slots : UInt64) : IO (ReservedEvidenceStore UInt64 UInt64 String ByteArray) := do
   let tablePrefix := "hydra_reserved_evidenced"
   openAt executable database pool tablePrefix slots SQLiteEvidence.History.requestColumns
-    (fun db => SQLiteEvidence.History.resolveAt executable db tablePrefix)
-    (fun db => SQLiteEvidence.History.readAt executable db tablePrefix)
+    (fun execute => SQLiteEvidence.History.resolveAtUsing execute tablePrefix)
+    (fun execute => SQLiteEvidence.History.readAtUsing execute tablePrefix)
 
 end Hydra.Completion.ReservedSQLite

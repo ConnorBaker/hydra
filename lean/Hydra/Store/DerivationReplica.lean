@@ -24,12 +24,29 @@ public structure Origin {storeDir : System.FilePath} {job : Iets.Job} {name : St
   private mk ::
   /-- The registered derivation at the root of the captured closure. -/
   root : Artifact
-  /-- The retained store observation for the complete origin closure. -/
-  observation : PublicationEvidence.Receipt
+  /-- The scope of the historical origin observation. -/
+  scope : Scope
+  /-- The Nix selector through which the origin was observed. -/
+  selector : String
+  /-- The exact registered contents and references of the origin closure. -/
+  table : Table
   /-- The root has the derivation path named in the evaluation report. -/
   reported : root.path = job.drvPath
-  /-- The origin observation starts from exactly this root. -/
-  roots : observation.roots = #[root]
+  /-- The captured metadata resolves the root and all its references. -/
+  checked : checkClosure table #[root] = true
+
+/-- Interpret a historical table only after the witness authority has
+authenticated the original observation binding. -/
+private def Origin.restore {storeDir : System.FilePath} {job : Iets.Job} {name : String}
+    {selected : DerivationEvidence.Request storeDir job name}
+    (scope : Scope) (selector : String) (table : Table) : Except String (Origin selected) := do
+  match resolved : resolve table job.drvPath with
+  | none => throw "the origin table does not contain the reported derivation"
+  | some root =>
+    if checked : checkClosure table #[root] = true then
+      return ⟨root, scope, selector, table, resolve_path resolved, checked⟩
+    else
+      throw "the recorded derivation references do not form a closed origin table"
 
 /-- Capture the registered derivation and its verified closure while the
 provisioned evaluation origin is accessible. The returned value can be
@@ -41,7 +58,8 @@ public def observe (nix : System.FilePath) (endpoint : Endpoint)
     throw (IO.userError "the origin and reported derivation use different store namespaces")
   let (root, observation) ← captureAt nix endpoint.client endpoint.scope job.drvPath
   if checked : root.path = job.drvPath ∧ observation.roots = #[root] then
-    return ⟨root, observation, checked.1, checked.2⟩
+    return ⟨root, observation.scope, observation.selector, observation.table, checked.1,
+      checked.2 ▸ observation.checked⟩
   else
     throw (IO.userError "the verified origin did not confirm the reported derivation")
 
@@ -52,8 +70,8 @@ public structure Receipt {storeDir : System.FilePath} {job : Iets.Job} {name : S
   private mk ::
   source : PublicationEvidence.Receipt
   destination : PublicationEvidence.Receipt
-  sourceAgrees : sameMetadata origin.observation.table source.table = true
-  destinationAgrees : sameMetadata origin.observation.table destination.table = true
+  sourceAgrees : sameMetadata origin.table source.table = true
+  destinationAgrees : sameMetadata origin.table destination.table = true
   destinationRoots : destination.roots = #[origin.root]
 
 /-- Every address at the destination has the same registration metadata as
@@ -61,7 +79,7 @@ in the origin observation, including dependencies other than the root. -/
 public theorem Receipt.metadata_eq {storeDir : System.FilePath} {job : Iets.Job} {name : String}
     {selected : DerivationEvidence.Request storeDir job name} {origin : Origin selected}
     (receipt : Receipt origin) (address : String) :
-    origin.observation.table[address]? = receipt.destination.table[address]? :=
+    origin.table[address]? = receipt.destination.table[address]? :=
   sameMetadata_lookup receipt.destinationAgrees
 
 /-- The derivation named by the report has a usable exact closure in a view
@@ -88,7 +106,7 @@ private def copy {storeDir : System.FilePath} {job : Iets.Job} {name : String}
   unless source.scope.storeDir == storeDir do
     throw (IO.userError "the source and reported derivation use different store namespaces")
   let roots := #[origin.root]
-  let expected := origin.observation.table
+  let expected := origin.table
   let supplying ← capture nix source.client source.scope roots (some expected)
   unless source.client.store == destination.client.store do
     source.client.copyDerivationTo nix destination.client job.drvPath

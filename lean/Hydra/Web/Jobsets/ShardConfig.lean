@@ -82,4 +82,23 @@ public def Plan.validate (plan : Plan) : Except String Unit := do
         throw "one shard evaluator endpoint may not designate multiple journal authorities"
     previous := previous.push worker
 
+private def sameProducer (retained candidate : Worker) : Bool :=
+  candidate.authority == retained.authority && candidate.profile == retained.profile &&
+    candidate.originStore == retained.originStore
+
+/-- Resolve the current listener for the exact retained producer. Worker
+indices, addresses, and reader limits are routing policy for this lookup. -/
+public def Plan.resolve (live : Plan) (retained : Worker) : Option Worker :=
+  live.workers.find? (sameProducer retained)
+
+/-- Relocation preserves the logical journal, selected profile, and the
+origin of any artifacts produced by that worker. -/
+public theorem Plan.resolve_preserves_producer {live : Plan} {retained current : Worker}
+    (resolved : live.resolve retained = some current) :
+    current.authority = retained.authority ∧ current.profile = retained.profile ∧
+      current.originStore = retained.originStore := by
+  have exact := Array.find?_some resolved
+  simp only [sameProducer, Bool.and_eq_true_iff, beq_iff_eq] at exact
+  exact ⟨exact.1.1, exact.1.2, exact.2⟩
+
 end Hydra.Web.Jobsets.ShardConfig

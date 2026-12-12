@@ -1,8 +1,11 @@
-import Hydra.Agent.Grpc
-import Hydra.Controller.GrantProposalJournal
+module
+
+public import Hydra.Agent.Control
+public import Hydra.Completion.Reserved
+public import Hydra.Denotation.GrantProposal
 
 /-!
-Drive an exact reservation through the native worker control interface. The
+Drive an exact reservation through the worker control interface. The
 worker owns launch and settlement. The controller can reconstruct the handle
 from a current dispatch or the authoritative receipt for a retained grant
 proposal. Recovery observes the same worker authority, including a replacement
@@ -15,7 +18,7 @@ open Hydra.Agent.ExecutionAuthority (BindResult Settlement)
 open Hydra.Completion (Key ReservedStore)
 open Hydra.Completion.GrantRecovery (Result)
 open Hydra.WorkerExecution (Phase StartResult)
-open Hydra.Agent.Grpc (Command CompletionReply DispatchHandle Evidence Reply Snapshot)
+open Hydra.Agent.Control (Command CompletionReply DispatchHandle Evidence Failure Reply Snapshot)
 
 /-- The exact handle observed at the reservation authority. A historical
 grant is identity evidence. The worker checks the current launch permission. -/
@@ -53,22 +56,23 @@ public def recover (authority : ReservedStore UInt64 UInt64 String Decision Read
     return .granted ⟨⟨call.key, ⟨call.operation, call.request.claimant, assignment, call.request.descriptor⟩⟩⟩
   | some receipt => return .refused receipt
 
-/-- One transport to the configured authority for the exact grant. Route
-selection connects the same reservation ledger and protecting worker scope. -/
+/-- One callable route to the configured authority for the exact grant. Its
+adapter must reach the same reservation ledger and protecting worker scope. -/
 public structure Client where
-  send : DispatchHandle → Command → BaseIO (Except Hydra.Agent.Grpc.Error Reply)
+  /-- Submit a logical command or return the adapter's observed failure. -/
+  send : DispatchHandle → Command → BaseIO (Except Failure Reply)
 
-/-- Use native gRPC, retaining errors that leave a command's effect uncertain. -/
-public def Client.onChannel (channel : _root_.Grpc.Channel) : Client where
-  send handle command := do
-    match ← (Hydra.Agent.Grpc.callOn channel ⟨handle, command⟩).toBaseIO with
-    | .ok reply => return reply
-    | .error cause => return .error (.transport cause)
+/-- An unbound worker transport. A named consumer supplies the checked
+reservation scope with each command. A client already bound to an unrelated
+ledger cannot stand in for this interface. -/
+public structure ScopedTransport where
+  /-- Send and correlate the reply under the exact supplied scope. -/
+  send : String → DispatchHandle → Command → BaseIO (Except Failure Reply)
 
 /-- A cut may occur before or after the worker's effect. -/
 public inductive Error where
   /-- The command result was unavailable or could not be validated. -/
-  | command (sent : Command) (failure : Hydra.Agent.Grpc.Error)
+  | command (sent : Command) (failure : Failure)
   /-- A client adapter supplied a reply for a different operation. -/
   | unexpectedReply (sent : Command) (reply : Reply)
   /-- The caller's evidence policy raised an error before issuing completion. -/

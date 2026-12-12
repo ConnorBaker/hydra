@@ -13,7 +13,7 @@ An insertion guard also covers previously opened stock grant callers. -/
 
 namespace Hydra.Completion.ReservedSQLite.Retirement
 
-open Hydra.Completion.SQLiteHistory (absoluteDatabasePath keyCondition query)
+open Hydra.Completion.SQLiteHistory (absoluteDatabasePath keyCondition queryPinned)
 open Hydra.ProposalRetirement (Submission)
 
 /-- The full first-grant operation in this reserved SQLite ledger. -/
@@ -75,19 +75,19 @@ private def readKnown (answer : String) : IO Hydra.ProposalRetirement.Observatio
   | "retirement-conflict" => pure .conflict
   | _ => .comparison <$> Sql.parseGrantResult answer
 
-private def observe (executable database : System.FilePath) (call : Call) :
+private def observe (execute : String → IO String) (call : Call) :
     IO (Option Hydra.ProposalRetirement.Observation) := do
   let descriptor ← Sql.encodeDispatchDescriptor call.request.descriptor
-  let answer ← query executable database s!"SELECT COALESCE({known call descriptor}, 'unrecorded');"
+  let answer ← execute s!"SELECT COALESCE({known call descriptor}, 'unrecorded');"
   if answer == "unrecorded" then return none
   some <$> readKnown answer
 
-private def retire (executable database : System.FilePath) (call : Call) (permitted : Bool) :
+private def retire (execute : String → IO String) (call : Call) (permitted : Bool) :
     IO Hydra.ProposalRetirement.Retirement := do
   let descriptor ← Sql.encodeDispatchDescriptor call.request.descriptor
   let expected := Sql.assignmentLiteral call.request.expected
   let permission := if permitted then "1" else "0"
-  let answer ← query executable database s!"
+  let answer ← execute s!"
     BEGIN IMMEDIATE;
     INSERT INTO {tablePrefix}_retirements (request_id, generation, operation, claimant, expected, descriptor)
     SELECT '{call.key.request}', '{call.key.generation}', '{call.operation}', '{call.request.claimant}',
@@ -99,11 +99,11 @@ private def retire (executable database : System.FilePath) (call : Call) (permit
   if answer == "declined" then return .declined
   return .observed (← readKnown answer)
 
-private def submit (executable database : System.FilePath) (call : Call) : IO Submission := do
+private def submit (execute : String → IO String) (call : Call) : IO Submission := do
   let descriptor ← Sql.encodeDispatchDescriptor call.request.descriptor
   let fresh := s!"{unrecordedGrant tablePrefix call.key call.operation}
     AND NOT EXISTS (SELECT 1 FROM {tablePrefix}_retirements WHERE {address call})"
-  let answer ← query executable database
+  let answer ← execute
     (grantTransaction tablePrefix call.key call.operation call.request descriptor fresh (known call descriptor))
   if answer == "reservation-refused" then return .grant .reservationRefused
   match ← readKnown answer with
@@ -119,7 +119,9 @@ public def openStore (executable database : System.FilePath) (pool : String) (sl
     IO Ledger := do
   let database ← absoluteDatabasePath database
   let history ← ReservedSQLite.openStore executable database pool slots
-  discard <| query executable database install
-  return ⟨history, observe executable database, retire executable database, submit executable database⟩
+  let some lineage := history.lineage | throw (IO.userError "missing SQLite retirement ledger identity")
+  let execute := queryPinned lineage executable database
+  discard <| execute install
+  return ⟨history, observe execute, retire execute, submit execute⟩
 
 end Hydra.Completion.ReservedSQLite.Retirement

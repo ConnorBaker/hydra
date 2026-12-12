@@ -67,5 +67,11 @@ public structure Store where
   authority : ReservedStore
   /-- Every configured resource and its charged load from one committed read. -/
   capacity : IO (Array Load)
+  /-- Observe the generation's winning assignment and original work only
+  while the supplied exact grant is still charged. This single snapshot
+  includes a winner that has already resolved or settled. A missing result
+  conveys no evidence of replacement or permission to act. -/
+  winnerWhileHeld : Key → GrantRecovery.Dispatch UInt64 UInt64 String →
+    IO (Option (GrantRecovery.Dispatch UInt64 UInt64 String))
 
 end Hydra.Completion.ResourceReservation

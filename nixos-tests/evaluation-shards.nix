@@ -12,7 +12,7 @@ let
   activeConfig = "${state}/config.json";
   gate = "${state}/release.nix";
   port = 50060;
-  evaluator = "${leanRuntime}/bin/hydra-evaluator";
+  evaluator = "${leanRuntime}/bin/hydra-lean-evaluator";
   ietsBin = pkgs.lib.getExe iets;
   nix = "${pkgs.nix}/bin/nix";
   nixStore = "${pkgs.nix}/bin/nix-store";

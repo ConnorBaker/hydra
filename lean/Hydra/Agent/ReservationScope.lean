@@ -1,6 +1,7 @@
 module
 
 public import Init.System.IO
+public import Hydra.Completion.Reserved
 import Hydra.Completion.SQLiteHistory
 import Hydra.Completion.Sql
 
@@ -27,6 +28,18 @@ public theorem permits_scoped_iff {identity submitted : String} {allowed actual 
     permits (some identity) allowed actual submitted = true ↔
       identity = submitted ∧ allowed = actual := by
   simp [permits]
+
+/-- A worker cache belongs to the reservation history opened with it.
+Route activation can add a correlation token within that same history. -/
+public def permitsWorker (pinned observed retained : Option String)
+    (allowed actual : UInt64) (submitted : String) : Bool :=
+  pinned == observed && permits retained allowed actual submitted
+
+public theorem permitsWorker_iff {pinned observed retained : Option String}
+    {allowed actual : UInt64} {submitted : String} :
+    permitsWorker pinned observed retained allowed actual submitted = true ↔
+      pinned = observed ∧ permits retained allowed actual submitted = true := by
+  simp [permitsWorker]
 
 /-- The scope row is provisioned only by the registry's activation transaction. -/
 private def schema (table : String) : String := s!"
@@ -62,5 +75,65 @@ public def openSQLite (sqlite database : System.FilePath) : IO (IO (Option Strin
 public def openEvidencedSQLite (sqlite database : System.FilePath) : IO (IO (Option String)) := do
   discard <| Hydra.Completion.SQLiteHistory.query sqlite database evidencedSQLiteSchema
   return readFrom sqlite database "hydra_native_worker_evidenced_scope"
+
+private def namedSQLiteSchema : String := s!"
+    BEGIN IMMEDIATE;
+    {schema "hydra_resource_worker_scope"}
+    INSERT INTO hydra_resource_worker_scope VALUES (1, randomblob(32)) ON CONFLICT DO NOTHING;
+    COMMIT;"
+
+/-- Provision the named launch ledger's own correlation identity once,
+independent of registration sources and scalar pools. The deployment
+protects this ledger and retains one writable history. -/
+public def openNamedSQLite (sqlite database : System.FilePath) : IO Unit := do
+  discard <| Hydra.Completion.SQLiteHistory.query sqlite database namedSQLiteSchema
+
+/-- Named worker commands always require a retained scope. -/
+public def readNamedSQLite (sqlite database : System.FilePath) : IO String := do
+  let some identity ← readFrom sqlite database "hydra_resource_worker_scope"
+    | throw (IO.userError "missing named worker ledger identity")
+  return identity
+
+/-- The ledger family selects both the stable lineage and the independently
+activated route identity. Their values must come from one snapshot. -/
+public inductive Family where
+  | scalar
+  | evidenced
+  | named
+
+private def Family.tables : Family → String × String
+  | .scalar => ("hydra_reserved", "hydra_native_worker_scope")
+  | .evidenced => ("hydra_reserved_evidenced", "hydra_native_worker_evidenced_scope")
+  | .named => ("hydra_resource_reserved", "hydra_resource_worker_scope")
+
+/-- Prepare the route of the already opened worker ledger. A different
+history at its path may neither gain a route nor supply activation state. -/
+public def prepareSQLite (sqlite database : System.FilePath) (family : Family)
+    (lineage : Hydra.Completion.LedgerLineage) : IO Unit := do
+  unless lineage.domain == family.tables.1 do
+    throw (IO.userError "unexpected SQLite worker route family")
+  let sql := match family with
+    | .scalar => sqliteSchema
+    | .evidenced => evidencedSQLiteSchema
+    | .named => namedSQLiteSchema
+  discard <| Hydra.Completion.SQLiteHistory.queryPinned lineage sqlite database sql
+
+/-- Observe the authority of a worker command. Legacy scalar deployments
+can activate their route after startup without changing their ledger. -/
+public def observeSQLite (sqlite database : System.FilePath) (family : Family) :
+    IO (String × Option String) := do
+  let (pool, route) := family.tables
+  let row ← Hydra.Completion.SQLiteHistory.query sqlite database s!"
+    SELECT lower(hex(l.identity)) || ':' || lower(hex(r.identity))
+    FROM {pool}_lineage AS l LEFT JOIN {route} AS r ON r.singleton = l.singleton
+    WHERE l.singleton = 1;"
+  let [identity, activation] := row.splitOn ":"
+    | throw (IO.userError "missing worker reservation lineage")
+  unless valid identity do throw (IO.userError "malformed worker reservation lineage")
+  if activation.isEmpty then
+    let .scalar := family | throw (IO.userError "worker route is not activated")
+    return (identity, none)
+  unless valid activation do throw (IO.userError "malformed worker route identity")
+  return (identity, some activation)
 
 end Hydra.Agent.ReservationScope

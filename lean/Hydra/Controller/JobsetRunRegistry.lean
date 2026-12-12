@@ -10,13 +10,13 @@ an evaluator can independently recover and execute. -/
 namespace Hydra.Controller.JobsetRunRegistry
 
 /-- The durable reply for a dedicated evaluation trigger. -/
-public structure Run (Request Binding : Type) where
+public structure Run (Request Binding : Type) (Attempt : Type := Evaluator.Journal.Attempt) where
   /-- Immutable submission, including the caller's policy parameters. -/
   request : Request
   /-- Effective input attribution and immutable evaluation parameters. -/
   binding : Binding
   /-- The assigned invocation and its initial attempt. -/
-  attempt : Evaluator.Journal.Attempt
+  attempt : Attempt
   deriving Repr
 
 /-- Use the original input binding with the evaluator's report journal. -/
@@ -25,11 +25,11 @@ public def Run.descriptor {Request Binding : Type} (run : Run Request Binding) :
 
 /-- Registration can allocate a new run, recover the original, or refuse a
 request whose identity is already taken. -/
-public inductive Registration (Request Binding : Type) where
+public inductive Registration (Request Binding : Type) (Attempt : Type := Evaluator.Journal.Attempt) where
   /-- This registration created the original binding. -/
-  | accepted (run : Run Request Binding)
+  | accepted (run : Run Request Binding Attempt)
   /-- This registration recovered the binding of an exact retry. -/
-  | replayed (run : Run Request Binding)
+  | replayed (run : Run Request Binding Attempt)
   /-- The trigger identity carries a different accepted request. -/
   | conflict
   /-- The registry cannot assign another invocation identity. -/

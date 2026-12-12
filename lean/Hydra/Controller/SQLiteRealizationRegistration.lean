@@ -12,6 +12,10 @@ namespace Hydra.Controller.SQLiteRealizationRegistration
 
 open Hydra.Controller.RegistrationSql
 
+/-- The accepted realization enrollment recovered from this registry. -/
+public abbrev SelectedIntent :=
+  Hydra.Realization.Registration.Intent Hydra.Evaluator.Journal.Attempt (List String) String ByteArray
+
 private def schema : String := r#"
 PRAGMA journal_mode = DELETE;
 BEGIN IMMEDIATE;
@@ -90,13 +94,43 @@ private def ensure (executable database : System.FilePath) (intent : SelectedInt
     COMMIT;"
   decodeResult decodeRequest (← query executable database sql)
 
-private def observe (executable database : System.FilePath) :
-    IO (Array (SelectedIntent × Hydra.Completion.Key)) := do
-  let sql := "
+private def selectionRows : String := "
     SELECT invocation || ':' || attempt_number || ':' || lower(hex(job_name)) || ':'
       || lower(hex(selection)) || ':' || ordinal || ':' || lower(hex(evidence)) || ':' || request_id
-    FROM hydra_realization_intents ORDER BY request_id;"
-  decodeInventory decodeRequest (← query executable database sql)
+    FROM hydra_realization_intents"
+
+private def readRows (executable database : System.FilePath) (suffix : String) :
+    IO (Array (SelectedIntent × Hydra.Completion.Key)) := do
+  decodeInventory decodeRequest (← query executable database (selectionRows ++ suffix))
+
+/-- The last committed key at this snapshot, without loading the intent's evidence. -/
+public def lastRequest (executable database : System.FilePath) : IO (Option UInt64) := do
+  let row ← query executable database
+    "SELECT request_id FROM hydra_realization_intents ORDER BY request_id DESC LIMIT 1;"
+  if row.isEmpty then return none
+  some <$> decodeRequest row
+
+/-- Read up to one indexed keyset page of realization registrations. The
+private signed representation preserves the ordering of the original IDs. -/
+public def page (executable database : System.FilePath) (after : Option UInt64) (limit : Nat) :
+    IO (Array (SelectedIntent × Hydra.Completion.Key)) := do
+  let suffix := after.elim "" fun request => s!" WHERE request_id > {encodeRequest request}"
+  readRows executable database (suffix ++ s!" ORDER BY request_id LIMIT {min limit 256};")
+
+/-- Observe the selected intents attributed to this evaluation attempt in
+registration order, independently of any admission or dispatch decisions. -/
+public def byAttempt (executable database : System.FilePath) (attempt : Hydra.Evaluator.Journal.Attempt) :
+    IO (Array (SelectedIntent × Hydra.Completion.Key)) :=
+  readRows executable database s!"
+    WHERE invocation = '{attempt.invocation}' AND attempt_number = '{attempt.number}'
+    ORDER BY request_id;"
+
+/-- Recover the exact original registration for an already prepared key. -/
+public def byKey (executable database : System.FilePath) (key : Hydra.Completion.Key) :
+    IO (Option SelectedIntent) := do
+  if key.generation != 0 then return none
+  let rows ← readRows executable database s!" WHERE request_id = {encodeRequest key.request};"
+  return rows[0]?.map Prod.fst
 
 /-- Open the registry with an inclusive request-ID interval and generation
 zero for new intents. The caller owns that interval exclusively in the
@@ -132,7 +166,7 @@ public def openRegistration (executable database : System.FilePath)
     throw (IO.userError "SQLite realization registry journal mode or request-ID interval changed")
   return {
     ensure := ensure executable database
-    observe := observe executable database
+    observe := readRows executable database " ORDER BY request_id;"
   }
 
 end Hydra.Controller.SQLiteRealizationRegistration

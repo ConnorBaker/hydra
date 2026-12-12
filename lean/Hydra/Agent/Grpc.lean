@@ -17,37 +17,18 @@ open hydra_worker_v1 (HeldDispatch ControlRequest ControlReply)
 
 /-- The exact held dispatch for the configured ledger, including the
 immutable launch descriptor. -/
-abbrev DispatchHandle := Handle UInt64 UInt64 String
+abbrev DispatchHandle := Control.DispatchHandle
 
-abbrev Evidence := Hydra.Protocol.WorkerControl.Evidence
-abbrev Command := Hydra.Protocol.WorkerControl.Command
+abbrev Evidence := Control.Evidence
+abbrev Command := Control.Command
 
 structure Request where
   handle : DispatchHandle
   command : Command
 
-/-- The worker phase and its optional local action reply. A local failure
-reports the observation without disclosing the Nix client's diagnostics. -/
-structure Snapshot where
-  phase : Phase
-  localReply : Option (Except Unit Evidence)
-  deriving DecidableEq, Repr
-
-inductive CompletionReply where
-  | unknown
-  | noReply
-  | abstained
-  | decided (receipt : Authorized.ResolveResult)
-  deriving DecidableEq, Repr
-
-inductive Reply where
-  | binding (result : BindResult)
-  | start (result : StartResult)
-  | observation (result : Option Snapshot)
-  | phase (result : Option Phase)
-  | completion (result : CompletionReply)
-  | settlement (result : Settlement)
-  deriving DecidableEq, Repr
+abbrev Snapshot := Control.Snapshot
+abbrev CompletionReply := Control.CompletionReply
+abbrev Reply := Control.Reply
 
 /-- Failed observations, including ambiguous transport or server errors. -/
 inductive Error where
@@ -58,15 +39,17 @@ inductive Error where
 
 private def serviceName := "hydra.worker.v1.RealizationWorker"
 private def methodName := "Control"
-private def maxMessageBytes := 16384
+private def maxDescriptorBytes := 16384
+private def maxMessageBytes := 32768
 
 /-- Profile keys are opaque, bounded text selected by the grant. -/
 def validProfile (value : String) : Bool :=
   LaunchDescriptor.validProfile value
 
-private def checkShape (bytes : ByteArray) (required : Nat) (types : Array WireType) :
+private def checkShape (bytes : ByteArray) (required : Nat) (types : Array WireType)
+    (limit := maxMessageBytes) :
     Except String Unit := do
-  unless bytes.size ≤ maxMessageBytes do throw "worker control message exceeds its size limit"
+  unless bytes.size ≤ limit do throw "worker control message exceeds its size limit"
   let fields ← Proto.Wire.decodeFields (Bytes.Slice.ofByteArray bytes)
   let mut seen := Array.replicate types.size false
   for field in fields do
@@ -100,7 +83,8 @@ private def encodeHandle (handle : DispatchHandle) : ByteArray :=
 private def decodeHandle (bytes : ByteArray) : Except String DispatchHandle := do
   checkShape bytes 6 (Array.replicate 6 .lengthDelimited)
   let wire ← HeldDispatch.decode bytes
-  discard <| LaunchDescriptor.decode wire.profile
+  unless !wire.profile.trimAscii.isEmpty && wire.profile.utf8ByteSize ≤ maxDescriptorBytes do
+    throw "invalid worker dispatch descriptor size"
   return ⟨⟨← uint64 wire.request, ← uint64 wire.generation⟩,
     ⟨← uint64 wire.operation, ← uint64 wire.claimant, ← canonicalNat wire.assignment, wire.profile⟩⟩
 
@@ -146,7 +130,11 @@ private def decodeRequest (bytes : ByteArray) : Except String (Request × String
     | 6 => Hydra.Protocol.WorkerControl.Command.complete <$> decodeEvidence wire.evidence
     | 7 => pure .settle
     | _ => throw "unknown worker command"
-  return (⟨handle, command⟩, wire.reservation_scope)
+  let request : Request := ⟨handle, command⟩
+  if let .complete _ := command then
+    unless bytes == encodeRequest request wire.reservation_scope do
+      throw "noncanonical worker completion request"
+  return (request, wire.reservation_scope)
 
 private def statusReplies : Command → Array (UInt32 × Reply)
   | .bind => #[(1, .binding .bound), (2, .binding .unavailable), (3, .binding .conflict)]
@@ -185,7 +173,7 @@ private def encodeReply (request : Request) (reply : Reply) (scope : String) : E
     operation := request.command.code
     reservation_scope := scope }
   if let some (code, _) := (statusReplies request.command).find? (fun entry => decide (entry.2 = reply)) then
-    return ControlReply.encode { wire with result := code }
+    return ControlReply.encode { wire with result := code, evidence := request.command.data }
   match request.command, reply with
   | .observe, .observation (some snapshot) =>
     let observed := { wire with result := 6, phase := phaseCode snapshot.phase }
@@ -199,8 +187,13 @@ private def encodeReply (request : Request) (reply : Reply) (scope : String) : E
   | _, _ => throw "worker response does not match the request"
 
 private def decodeReply (request : Request) (bytes : ByteArray) (scope : String) : Except String Reply := do
+  -- A completion echoes all request fields plus a one-byte result tag and
+  -- one-byte code. A maximum-sized request must still have a readable reply.
+  let limit := match request.command with
+    | .complete _ => maxMessageBytes + 2
+    | _ => maxMessageBytes
   checkShape bytes 3 #[.lengthDelimited, .varint, .varint, .varint, .varint, .lengthDelimited,
-    .lengthDelimited]
+    .lengthDelimited] limit
   let wire ← ControlReply.decode bytes
   let handle ← decodeHandle wire.dispatch
   unless handle = request.handle ∧ wire.operation = request.command.code do
@@ -222,10 +215,16 @@ private def decodeReply (request : Request) (bytes : ByteArray) (scope : String)
       return .phase (some phase)
     | _ => throw "worker command does not return a phase"
   else
-    unless wire.phase == 0 && wire.local_result == 0 && wire.evidence.isEmpty do
-      throw "worker status carried an unexpected observation"
     let some (_, response) := (statusReplies request.command).find? (fun entry => entry.1 == wire.result)
       | throw "invalid worker response code for this command"
+    if let .complete _ := request.command then
+      -- Reconstruct the entire generated reply from the caller's command.
+      -- An omitted echo or a wrapped result varint cannot confirm completion.
+      unless bytes == (← encodeReply request response scope) do
+        throw "worker completion does not match the submitted evidence and canonical reply"
+    else
+      unless wire.phase == 0 && wire.local_result == 0 && wire.evidence.isEmpty do
+        throw "worker status carried an unexpected observation"
     return response
 
 private abbrev NixWorker (Decision : Type := Outcome) :=
@@ -261,8 +260,8 @@ private def interpret (worker : NixWorker Decision)
 
 /-- Observe a scoped route from the worker's own reservation authority. -/
 structure RouteAuthority where
-  /-- Read the retained scope, or the ledger's legacy unscoped mode. -/
-  read : IO (Option String)
+  /-- Observe the reservation lineage and optional route activation together. -/
+  read : IO (String × Option String)
   /-- The exact dispatch claimant allowed to use this scoped route. -/
   claimant : UInt64
 
@@ -272,10 +271,14 @@ private def registerCommands (server : _root_.Grpc.Server) (worker : NixWorker D
   _root_.Grpc.Server.register server serviceName methodName fun bytes => do
     let .ok (request, scope) := decodeRequest bytes
       | return (ByteArray.empty, .invalidArgument "invalid worker control request")
-    let .ok retained ← (authority.elim (pure none) (·.read)).toBaseIO
-      | return (ByteArray.empty, .unavailable "worker reservation scope could not be read")
-    unless ReservationScope.permits retained (authority.elim 0 (·.claimant))
-        request.handle.dispatch.claimant scope do
+    let (observed, retained) ← match authority with
+      | none => pure (worker.ledgerIdentity, none)
+      | some route => do
+        let .ok (identity, activation) ← route.read.toBaseIO
+          | return (ByteArray.empty, .unavailable "worker reservation scope could not be read")
+        pure (some identity, activation)
+    unless ReservationScope.permitsWorker worker.ledgerIdentity observed retained
+        (authority.elim 0 (·.claimant)) request.handle.dispatch.claimant scope do
       return (ByteArray.empty,
         { code := .failedPrecondition, message := "worker reservation scope or claimant did not match" })
     unless launchAllowed request.handle.dispatch.descriptor do
@@ -341,7 +344,8 @@ def callVia (call : String → String → ByteArray → IO _root_.Grpc.CallResul
     return (decodeReply request result.message scope).mapError .invalidReply
 
 /-- Submit the exact worker command on the supplied channel. Replies match
-its dispatch and operation. -/
+its dispatch and operation. Every completion status must also echo the
+submitted output evidence in the generated encoding. -/
 def callOn (channel : _root_.Grpc.Channel) (request : Request) : IO (Except Error Reply) :=
   callVia (_root_.Grpc.Channel.unary channel) request
 

@@ -103,6 +103,15 @@ let
                       "type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager";
                     stat_prefix = "trigger_ingress";
                     codec_type = "HTTP2";
+                    access_log = [
+                      {
+                        name = "envoy.access_loggers.stdout";
+                        typed_config = {
+                          "@type" = "type.googleapis.com/envoy.extensions.access_loggers.stream.v3.StdoutAccessLog";
+                          log_format.text_format_source.inline_string = "hydra-ingress %REQ(:PATH)% %UPSTREAM_HOST%\n";
+                        };
+                      }
+                    ];
                     route_config = {
                       name = "registry_routes";
                       virtual_hosts = [
@@ -118,7 +127,7 @@ let
                                 };
                                 route = {
                                   cluster = "registry";
-                                  timeout = "12s";
+                                  timeout = "30s";
                                 };
                               })
                               [
@@ -211,35 +220,60 @@ in
     };
   };
 
-  testScript = ''
+  testScript = { nodes, ... }: ''
+    import json
     import shlex
     from datetime import timedelta
 
     timeout = timedelta(seconds=40)
     ingress = "${ingressEndpoint}"
+    preferred = "${registryEndpoint nodes.initial.networking.primaryIPAddress}"
     state = "${clientState}"
     client = "${client}"
     health = "${lib.getExe pkgs.grpc-health-probe} -addr=" + ingress
+    jq = "${lib.getExe pkgs.jq}"
     stat = "cluster.registry.membership_healthy"
     stats = "${lib.getExe pkgs.curl} -fsS 'http://127.0.0.1:${toString adminPort}/stats?format=json&filter=" + stat + "'"
+    lookup_hosts = "journalctl --no-pager -u envoy.service -o cat | " + shlex.join([
+        jq, "-R", 'select(startswith("hydra-ingress /hydra.registry.v1.JobsetRunRegistry/Lookup ")) '
+        '| split(" ") | last',
+    ])
 
     def healthy_backends(count):
         match = f'.stats[] | select(.name == "{stat}") | .value == {count}'
-        proxy.wait_until_succeeds(stats + " | ${lib.getExe pkgs.jq} -e " + shlex.quote(match), timeout=timeout)
+        proxy.wait_until_succeeds(stats + " | " + shlex.join([jq, "-e", match]), timeout=timeout)
+
+    def selected_lookup(ordinal, upstream):
+        match = f'length > {ordinal} and .[{ordinal}] == {json.dumps(upstream)}'
+        proxy.wait_until_succeeds(lookup_hosts + " | " + shlex.join([jq, "-se", match]), timeout=timeout)
 
     start_all()
     history.wait_for_unit("postgresql-setup.service", timeout=timeout)
     proxy.wait_for_unit("envoy.service", timeout=timeout)
-    for replica in (initial, replacement):
-        replica.succeed("systemctl start ${unit}.service")
-    healthy_backends(2)
+    initial.succeed("systemctl start ${unit}.service")
+    healthy_backends(1)
     history.wait_until_succeeds(health, timeout=timeout)
+
+    replacement.succeed("systemctl start ${unit}.service")
+    healthy_backends(2)
+    history.succeed(f"{client} ready {ingress} {state}", timeout=timeout)
+    selected_lookup(0, preferred)
+
+    # Arm the cut with only the verified preferred listener able to accept this Register.
+    replacement.succeed("systemctl stop ${unit}.service")
+    healthy_backends(1)
+    history.wait_until_succeeds(health, timeout=timeout)
+    history.succeed(f"{client} ready {ingress} {state}", timeout=timeout)
+    selected_lookup(1, preferred)
 
     with subtest("an accepted registration survives loss of the selected listener guest"):
         history.succeed(f"systemd-run --unit=${name}-client {client} exercise {ingress} {state}")
         try:
             initial.wait_until_succeeds("test -s ${listenerState}/committed", timeout=timeout)
-            history.succeed(f"{client} observe ${registryEndpoint "replacement"} {state}/original")
+            replacement.succeed("systemctl start ${unit}.service")
+            history.wait_until_succeeds(
+                f"{client} observe ${registryEndpoint "replacement"} {state}/original", timeout=timeout,
+            )
             history.fail(f"test -e {state}/lost-reply")
 
             initial.crash()

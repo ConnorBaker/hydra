@@ -1,6 +1,6 @@
 module
 
-public import Init.System.IO
+public import Hydra.Completion.Reserved
 import Hydra.Completion.SQLiteHistory
 import Hydra.Completion.Sql
 import Lean.Data.Json
@@ -17,6 +17,8 @@ public structure WindowCursor where
   after : Option String
   /-- Advance from this observation. A newer revision leaves the cursor unchanged. -/
   advance : String → IO Bool
+  /-- Visit requests in their supplied order when the source is an indexed page. -/
+  orderedPage : Bool := false
 
 namespace SQLiteCursor
 
@@ -31,10 +33,10 @@ CREATE TABLE IF NOT EXISTS hydra_queue_window_cursor (
     REFERENCES hydra_queue_registration_binding(singleton)
 ) STRICT;"
 
-private def advance (sqlite ledger : System.FilePath) (scope : String) (revision : Nat)
+private def advance (execute : String → IO String) (scope : String) (revision : Nat)
     (anchor : String) : IO Bool := do
   let encoded := Sql.encodeBlob anchor.toUTF8
-  match ← SQLiteHistory.query sqlite ledger s!"
+  match ← execute s!"
     BEGIN IMMEDIATE;
     UPDATE hydra_queue_window_cursor SET revision = revision + 1, anchor = X'{encoded}'
       WHERE scope = {scope} AND revision = {revision};
@@ -44,8 +46,8 @@ private def advance (sqlite ledger : System.FilePath) (scope : String) (revision
   | "0" => return false
   | _ => throw (IO.userError "unexpected selection cursor comparison result")
 
-private def observe (sqlite ledger : System.FilePath) (scope : String) : IO WindowCursor := do
-  let row ← SQLiteHistory.query sqlite ledger s!"
+private def observe (execute : String → IO String) (scope : String) : IO WindowCursor := do
+  let row ← execute s!"
     SELECT revision || ':' || lower(hex(anchor)) FROM hydra_queue_window_cursor
       WHERE scope = {scope};"
   let invalid := IO.userError "unexpected SQLite selection cursor observation"
@@ -54,22 +56,49 @@ private def observe (sqlite ledger : System.FilePath) (scope : String) : IO Wind
   let after ← if anchor.isEmpty then pure none else do
     let some id := Sql.decodeBlob anchor >>= String.fromUTF8? | throw invalid
     pure (some id)
-  return ⟨after, advance sqlite ledger scope revision⟩
+  return { after, advance := advance execute scope revision }
 
-/-- Open one cursor in the already-bound queue ledger. The set of included
-evaluation scopes matters here, and reordering that set preserves the cursor.
-The ledger fixes the registration roles and reservation pool. -/
-public def openScope (sqlite ledger : System.FilePath) (evaluationScopes : Array String) :
-    IO (IO WindowCursor) := do
-  let scope := Lean.toJson ("lexical-v1", evaluationScopes.qsort (fun x y => decide (x < y)))
+private def openCursor (sqlite ledger : System.FilePath) (scope : Lean.Json)
+    (lineage : Option LedgerLineage := none) : IO (IO WindowCursor) := do
+  let execute := match lineage with
+    | some pin => SQLiteHistory.queryPinned pin sqlite ledger
+    | none => fun sql => SQLiteHistory.query sqlite ledger sql
   let scope := s!"X'{Sql.encodeBlob scope.compress.toUTF8}'"
-  discard <| SQLiteHistory.query sqlite ledger s!"
+  discard <| execute s!"
     BEGIN IMMEDIATE;
     {schema}
     INSERT INTO hydra_queue_window_cursor (scope, revision) VALUES ({scope}, 0)
       ON CONFLICT (scope) DO NOTHING;
     COMMIT;"
-  return observe sqlite ledger scope
+  return observe execute scope
+
+/-- Open one cursor in the already-bound queue ledger. The set of included
+evaluation scopes matters here, and reordering that set preserves the cursor.
+The ledger fixes the registration roles and reservation pool. -/
+public def openScope (sqlite ledger : System.FilePath) (evaluationScopes : Array String) :
+    IO (IO WindowCursor) :=
+  openCursor sqlite ledger (Lean.toJson ("lexical-v1", evaluationScopes.qsort (· < ·)))
+
+/-- Open the independent keyset-enrollment scan for a canonically ordered
+set of evaluation scopes and the realization registry. -/
+public def openRegistrationPages (sqlite ledger : System.FilePath) (evaluationScopes : Array String) :
+    IO (IO WindowCursor) :=
+  openCursor sqlite ledger (Lean.toJson ("registrations-v1", evaluationScopes.qsort (· < ·)))
+
+/-- Open a held-evaluation scan cursor distinct from planning cursors. The
+scope consists of a roster's stable route names and principals. -/
+public def openEvaluationSweep (sqlite ledger : System.FilePath) (roster : Array (String × String)) :
+    IO (IO WindowCursor) :=
+  openCursor sqlite ledger (Lean.toJson ("held-evaluation-v1", roster.qsort (fun left right => left.1 < right.1)))
+
+/-- Open a held-realization scan for a stable set of worker principals. -/
+public def openRealizationSweep (sqlite ledger : System.FilePath) (claimants : Array UInt64)
+    (lineage : LedgerLineage) : IO (IO WindowCursor) :=
+  openCursor sqlite ledger (Lean.toJson ("held-realization-v1", claimants.qsort (· < ·))) (some lineage)
+
+/-- Open the independent report scan under this ledger's fixed selection policy. -/
+public def openReportSweep (sqlite ledger : System.FilePath) : IO (IO WindowCursor) :=
+  openCursor sqlite ledger (Lean.toJson "headless-selected-reports-v1")
 
 end SQLiteCursor
 end Hydra.Controller.DurableQueue

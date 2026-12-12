@@ -23,17 +23,21 @@ private def binding : Binding := ⟨handle.key, handle.dispatch⟩
 
 private def openReplay (directory : System.FilePath) :
     IO (ManagedExecution UInt64 UInt64 String Hydra.Store.Realization.Bundle) := do
-  -- Historical replay uses the transcript and never invokes configured tools.
+  -- Use an externally fenced ledger here. Historical replay uses only the
+  -- transcript and the retained boundary binding, never the configured tools.
   let unused : System.FilePath := directory / "must-not-be-executed"
   let client : Hydra.Store.Nix.Client := ⟨unused, "local"⟩
-  NixExecutionBoundary.openExecution {
+  let adapter ← NixExecutionBoundary.openExecution {
     directory, nix := unused, systemdRun := unused, worker := unused,
-    launches := .sqlite unused unused } fun _ =>
+    launches := .postgres ⟨unused, unused, "fixture"⟩ "pool" 1 } fun _ =>
     pure ⟨client, client, "/nix/store", ⟨"/nix/store/selected.drv", #[("out", some "/nix/store/expected")]⟩, "out"⟩
+  adapter.pinLedger none
+  return adapter
 
 private def exercise (root : System.FilePath) : IO Unit := do
   let directory := root / "nix-result"
   let boundary ← Boundary.openNew directory
+  boundary.pinLedger none
   let some () ← boundary.runRetaining binding (pure ((), some (transcript work report)))
     | throw (IO.userError "could not record the fixture's joined result")
   let adapter ← openReplay directory
@@ -44,6 +48,11 @@ private def exercise (root : System.FilePath) : IO Unit := do
   require (result.derivationPath == "/nix/store/selected.drv" && result.output? "out" == some "/nix/store/expected")
     "replay lost the exact selected output"
   require (!(← recoverFailure identity handle)) "a successful result supplied a failed-command observation"
+  require ((← recover { identity with occurrence := "another-occurrence" } handle).isNone)
+    "an unrelated execution occurrence recovered the retained result"
+  let otherClaimant := { handle with dispatch := { handle.dispatch with claimant := 8 } }
+  require (adapter.identity otherClaimant == identity) "different claimant did not exercise the same occurrence key"
+  require ((← recover identity otherClaimant).isNone) "a different claimant recovered the retained result"
 
   let terminal := directory / s!"{binding.occurrence}.quiescence"
   let exact ← IO.FS.readFile terminal
@@ -72,6 +81,7 @@ private def exercise (root : System.FilePath) : IO Unit := do
 
   let foreign := root / "foreign-nix-result"
   let foreignBoundary ← Boundary.openNew foreign
+  foreignBoundary.pinLedger none
   let some () ← foreignBoundary.runRetaining binding (pure ((), some (transcript work report)))
     | throw (IO.userError "could not record the comparison authority's result")
   -- Preserve this authority's exact admission and replace only its terminal record.

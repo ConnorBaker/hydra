@@ -66,6 +66,7 @@ message Evidence {
   string output_path = 3;
 }
 
+// COMPLETE uses the canonical generated encoding for both messages.
 message ControlRequest {
   HeldDispatch dispatch = 1;
   Operation operation = 2;
@@ -80,6 +81,9 @@ message ControlReply {
   Result result = 3;
   Phase phase = 4;
   LocalResult local_result = 5;
+  // OBSERVE with REALIZED carries the observed output. Every COMPLETE
+  // response echoes the submitted evidence, including negative responses.
+  // A completion echo identifies the request, not the outcome of its effect.
   Evidence evidence = 6;
   string reservation_scope = 7;
 }

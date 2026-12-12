@@ -4,6 +4,7 @@
   nixosModules,
   tribuchet,
   ietsFor,
+  nixEvalJobsFor,
   ietsInventoryFor,
   leanFixturesFor,
   leanLibraryFor,
@@ -21,13 +22,40 @@
 
 let
   common = import ./common.nix { inherit nixosModules; };
-  nativeIngressRecovery = nspawn: forEachSystem (
-    system:
-    import ./native-ingress-recovery.nix {
-      inherit system nixpkgs nspawn;
-      triggerRegistry = triggerRegistryFor system;
-    }
-  );
+  kubernetesHydra =
+    loss:
+    import ./kubernetes-hydra.nix {
+      inherit nixpkgs loss;
+      system = "x86_64-linux";
+      web = webFor "x86_64-linux";
+      evaluator = evaluatorWorkerFor "x86_64-linux";
+      worker = realizationWorkerFor "x86_64-linux";
+    };
+
+  scheduledJobset =
+    {
+      sharedSlot ? false,
+      repair ? false,
+    }:
+    import ./scheduled-jobset.nix {
+      inherit nixpkgs sharedSlot repair;
+      system = "x86_64-linux";
+      leanRuntime = leanRuntimeFor "x86_64-linux";
+      web = webFor "x86_64-linux";
+      evaluator = evaluatorWorkerFor "x86_64-linux";
+      worker = realizationWorkerFor "x86_64-linux";
+      iets = ietsFor "x86_64-linux";
+    };
+
+  nativeIngressRecovery =
+    nspawn:
+    forEachSystem (
+      system:
+      import ./native-ingress-recovery.nix {
+        inherit system nixpkgs nspawn;
+        triggerRegistry = triggerRegistryFor system;
+      }
+    );
 in
 
 {
@@ -92,6 +120,53 @@ in
     }
   );
 
+  kubernetes-managed-builders = forEachSystem (
+    system:
+    import ./kubernetes-managed-builders.nix {
+      inherit system nixpkgs;
+      worker = realizationWorkerFor system;
+      leanFixtures = leanFixturesFor system;
+    }
+  );
+
+  kubernetes-cluster = forEachSystem (
+    system: import ./kubernetes-cluster.nix { inherit system nixpkgs; }
+  );
+
+  scheduled-jobset.x86_64-linux = scheduledJobset { };
+  scheduled-jobset-shared-slot.x86_64-linux = scheduledJobset { sharedSlot = true; };
+  scheduled-jobset-repair.x86_64-linux = scheduledJobset { repair = true; };
+
+  scheduled-evaluator-comparison.x86_64-linux =
+    let
+      system = "x86_64-linux";
+    in
+    import ./scheduled-evaluator-comparison.nix {
+      inherit system nixpkgs;
+      leanRuntime = leanRuntimeFor system;
+      web = webFor system;
+      evaluator = evaluatorWorkerFor system;
+      worker = realizationWorkerFor system;
+      iets = ietsFor system;
+      nix-eval-jobs = nixEvalJobsFor system;
+      snapshots = import ./scheduled-evaluator-inputs.nix { pkgs = nixpkgs.legacyPackages.${system}; };
+    };
+
+  kubernetes-postgres-component.x86_64-linux = import ./kubernetes-postgres-component.nix {
+    inherit nixpkgs;
+    system = "x86_64-linux";
+  };
+
+  kubernetes-hydra.x86_64-linux = kubernetesHydra "writer";
+  kubernetes-hydra-evaluator-loss.x86_64-linux = kubernetesHydra "evaluator";
+  kubernetes-hydra-builder-loss.x86_64-linux = kubernetesHydra "builder";
+
+  kubernetes-gateway-api.x86_64-linux = import ./kubernetes-gateway-api.nix {
+    inherit nixpkgs;
+    system = "x86_64-linux";
+    triggerRegistry = triggerRegistryFor "x86_64-linux";
+  };
+
   sharded-jobset-gateway = forEachSystem (
     system:
     import ./sharded-jobset-gateway.nix {
@@ -148,6 +223,16 @@ in
       inherit system nixpkgs;
       worker = realizationWorkerFor system;
       leanLibrary = leanLibraryFor system;
+    }
+  );
+
+  managed-nix-evidence = forEachSystem (
+    system:
+    import ./managed-nix-worker.nix {
+      inherit system nixpkgs;
+      worker = realizationWorkerFor system;
+      leanLibrary = leanFixturesFor system;
+      evidenced = true;
     }
   );
 

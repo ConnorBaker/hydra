@@ -22,6 +22,22 @@ CREATE TABLE IF NOT EXISTS hydra_evaluation_journal.attempts (
   outcome bytea,
   PRIMARY KEY (invocation, number)
 );
+-- Only the migration needs an exclusive table lock. Initializers already
+-- hold the schema advisory lock. Legacy seals represent ordinary begins.
+DO $migration$
+BEGIN
+  IF NOT EXISTS (
+    SELECT FROM pg_attribute
+    WHERE attrelid = 'hydra_evaluation_journal.attempts'::regclass
+      AND attname = 'prelaunch' AND NOT attisdropped
+  ) THEN
+    ALTER TABLE hydra_evaluation_journal.attempts
+      ADD COLUMN prelaunch boolean NOT NULL DEFAULT false
+      CHECK (NOT prelaunch OR (next_ordinal = 0 AND outcome IS NOT NULL));
+  END IF;
+END;
+$migration$;
+
 CREATE TABLE IF NOT EXISTS hydra_evaluation_journal.reports (
   invocation numeric(20, 0) NOT NULL,
   number numeric(20, 0) NOT NULL,
@@ -49,6 +65,33 @@ BEGIN
   RETURN CASE WHEN bound_source = input_source THEN 'replayed' ELSE 'conflict' END;
 END;
 $begin$;
+
+CREATE OR REPLACE FUNCTION hydra_evaluation_journal.prelaunch_attempt(
+  input_invocation numeric, input_number numeric, input_source bytea, input_outcome bytea
+) RETURNS text LANGUAGE plpgsql VOLATILE AS $prelaunch$
+DECLARE
+  bound hydra_evaluation_journal.attempts%ROWTYPE;
+BEGIN
+  -- Compete on the same unique key as begin_attempt. Only a fresh insert
+  -- can establish prelaunch provenance.
+  INSERT INTO hydra_evaluation_journal.attempts (invocation, number, source, outcome, prelaunch)
+  VALUES (input_invocation, input_number, input_source, input_outcome, true)
+  ON CONFLICT (invocation, number) DO NOTHING;
+  IF FOUND THEN
+    RETURN 'created';
+  END IF;
+
+  -- A separate READ COMMITTED statement sees a concurrent winner even
+  -- if it committed after our INSERT acquired its snapshot.
+  SELECT * INTO STRICT bound FROM hydra_evaluation_journal.attempts
+  WHERE invocation = input_invocation AND number = input_number FOR UPDATE;
+  RETURN CASE
+    WHEN bound.source <> input_source THEN 'conflict'
+    WHEN NOT bound.prelaunch THEN 'occupied'
+    WHEN bound.outcome = input_outcome THEN 'replayed'
+    ELSE 'conflict' END;
+END;
+$prelaunch$;
 
 CREATE OR REPLACE FUNCTION hydra_evaluation_journal.append_report(
   input_invocation numeric, input_number numeric, input_ordinal numeric, input_report bytea
@@ -168,6 +211,20 @@ private def beginAttempt (executable : System.FilePath) (attempt : Attempt) (sou
   | "replayed" => return .replayed
   | "conflict" => return .conflict
   | _ => throw (IO.userError "invalid begin receipt from PostgreSQL evaluation journal")
+
+/-- Bind and seal an unused attempt on the same initialized writer as
+`openJournal`. An ordinary begin, even followed by an identical zero-report
+seal, never grants this receipt. Retry the exact request after an I/O error. -/
+public def prelaunch (executable : System.FilePath) : Prelaunch ByteArray ByteArray :=
+  fun attempt source outcome => do
+    let command := s!"SELECT hydra_evaluation_journal.prelaunch_attempt(
+      {attempt.invocation}, {attempt.number}, {bytea source}, {bytea outcome});"
+    match ← transaction executable command with
+    | "created" => return .created
+    | "replayed" => return .replayed
+    | "occupied" => return .occupied
+    | "conflict" => return .conflict
+    | _ => throw (IO.userError "invalid prelaunch receipt from PostgreSQL evaluation journal")
 
 private def appendReport (executable : System.FilePath) (attempt : Attempt)
     (ordinal : Nat) (report : ByteArray) : IO AppendResult := do

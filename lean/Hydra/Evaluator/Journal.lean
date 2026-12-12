@@ -114,6 +114,32 @@ public inductive BeginResult where
   | conflict
   deriving DecidableEq, BEq, Repr
 
+/-- The result of trying to prevent a producer from acquiring an unused
+attempt. Only creation and exact replay attest that this operation won. -/
+public inductive PrelaunchResult where
+  /-- The attempt was unused. Binding and zero-report seal committed together. -/
+  | created
+  /-- This exact binding and outcome previously won the same operation. -/
+  | replayed
+  /-- An ordinary begin won for this binding, even if it has no reports. -/
+  | occupied
+  /-- The source differs, or the winning prelaunch outcome differs. -/
+  | conflict
+  deriving DecidableEq, BEq, Repr
+
+/-- Optional authority to bind and seal an unused attempt in one transition
+competing with `Store.begin`. A successful creation installs the source, the
+zero-report terminal with the supplied outcome and the provenance of this
+operation. A subsequent ordinary begin for the same binding replays and
+cannot admit a producer. No existing attempt is modified. An ordinary
+begin followed by an identical zero-report seal is still occupied.
+
+Use the same durable authority as the producer and retain this distinction
+across recovery. A failed I/O call leaves the result uncertain. Retry the
+exact request. Reading a terminal cannot substitute for that retry. -/
+public abbrev Prelaunch (Source Outcome : Type) :=
+  Attempt → Source → Outcome → IO PrelaunchResult
+
 /-- The result of appending a report at its declared ordinal. -/
 public inductive AppendResult where
   | appended

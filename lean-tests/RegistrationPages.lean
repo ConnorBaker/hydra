@@ -1,0 +1,202 @@
+import Hydra.Controller.DurableQueue
+import Hydra.Controller.DurableQueue.SQLiteIdentity
+import Hydra.Controller.SQLiteGrantProposalJournal
+import Hydra.Controller.SQLiteJobsetRunRegistry
+import Hydra.Controller.SQLiteRealizationRegistration
+import Hydra.Completion.ReservedSQLite
+import Hydra.Scheduler.Grpc
+
+open Hydra.Controller Hydra.Completion
+open Lean (Json toJson)
+open Std.Async Std.Net
+
+private def expect (condition : Bool) (message : String) : IO Unit :=
+  unless condition do throw (IO.userError message)
+
+private def enrollment (operation : UInt64) (worker : String := "worker") : ByteArray :=
+  (Json.mkObj [("placements", toJson #[Json.mkObj [
+    ("id", toJson "offer"), ("worker", toJson worker), ("operation", toJson (toString operation)),
+    ("claimant", toJson "9"), ("descriptor", toJson s!"payload {operation}")]])]).compress.toUTF8
+
+private def launch (scheduler : String) (config : System.FilePath) : IO IO.Process.Output :=
+  IO.Process.output { cmd := scheduler, args := #["reconcile", config.toString, "--once"] }
+
+private def invoke (scheduler : String) (file : System.FilePath) : IO Unit := do
+  let outcome ← launch scheduler file
+  expect (outcome.exitCode == 0) s!"scheduler process failed: {outcome.stderr}"
+
+private def paging (scheduler : String) (sqlite guard dir : System.FilePath) : IO Unit := do
+  IO.FS.createDirAll dir
+  let registrations := dir / "runs.sqlite"
+  let ledger := dir / "ledger.sqlite"
+  let file := dir / "queue.json"
+  let pool := "bounded"
+  let fields := Json.mkObj [("sqlite", toJson guard), ("registrations", toJson registrations),
+    ("ledger", toJson ledger), ("pool", toJson pool), ("slots", toJson (16 : Nat)),
+    ("evaluationScopes", toJson #["beta", "alpha"])]
+  let evals ← SQLiteJobsetRunRegistry.openRegistry sqlite registrations
+  let reals ← SQLiteRealizationRegistration.openRegistration sqlite registrations
+    DurableQueue.firstRealization DurableQueue.lastRealization
+  let register := fun (scope : String) (n : UInt64) => do
+    let .accepted run ← evals.ensure scope.toUTF8 (toString n).toUTF8 ByteArray.empty (enrollment n)
+      | throw (IO.userError "evaluation registration was not fresh")
+    return (⟨run.attempt.invocation, run.attempt.number⟩ : Key)
+  let a ← register "alpha" 31
+  let b ← register "alpha" 32
+  let c ← register "alpha" 33
+  let old ← register "alpha" 34
+  let d ← register "beta" 35
+  let realize := fun (n : UInt64) => do
+    let .registered key ← reals.ensure
+      ⟨⟨⟨a.request, a.generation⟩, [toString n], "out"⟩, 0, enrollment n⟩
+      | throw (IO.userError "realization registration was not fresh")
+    return key
+  let r₁ ← realize 41
+  let r₂ ← realize 42
+  let r₃ ← realize 43
+  IO.FS.writeFile file fields.compress
+  let unbounded ← launch scheduler file
+  expect (unbounded.exitCode != 0 && unbounded.stderr.contains "fixture rejected an unbounded registration read")
+    "the no-page ablation did not hit the old full read"
+
+  let store ← ReservedSQLite.openStore sqlite ledger pool 16
+  let journal ← SQLiteGrantProposalJournal.openJournal sqlite ledger pool
+  let prior : Hydra.GrantProposal.Call UInt64 UInt64 String := ⟨old, 34, ⟨9, none, "payload 34"⟩⟩
+  let .pending ← journal.prepare prior | throw (IO.userError "could not retain the out-of-page proposal")
+  let configured := fields.setObjVal! "registrationPageSize" (toJson (2 : Nat))
+  let recorded := fun (key : Key) (operation : UInt64) => do
+    let some job ← store.dispatch key | throw (IO.userError s!"missing dispatch for {key.request}")
+    expect (job.operation == operation && job.claimant == 9 && job.descriptor == s!"payload {operation}")
+      "page acquisition or recovery changed the exact retained grant call"
+  IO.FS.writeFile file configured.compress
+  invoke scheduler file
+  recorded a 31
+  recorded b 32
+  recorded old 34
+  expect ((← journal.pending).isEmpty && (← store.dispatch c).isNone && (← store.dispatch d).isNone)
+    "pending recovery depended on the fresh page, or the first page grabbed another source"
+  let reordered := configured.setObjVal! "evaluationScopes" (toJson #["alpha", "beta"])
+  IO.FS.writeFile file reordered.compress
+  invoke scheduler file
+  recorded d 35
+  invoke scheduler file
+  recorded r₁ 41
+  recorded r₂ 42
+  expect ((← store.dispatch r₃).isNone && (← store.dispatch c).isNone)
+    "the realization page exceeded its row limit"
+  let later ← register "alpha" 36
+  invoke scheduler file
+  recorded c 33
+  expect ((← store.dispatch later).isNone) "a later append changed the retained page's limit"
+  invoke scheduler file
+  invoke scheduler file
+  recorded r₃ 43
+  invoke scheduler file
+  expect (← store.dispatch later).isNone "an append extended the first alpha round"
+  -- A new round starts at a, b and revisits c, old before reaching later.
+  for _ in [:6] do invoke scheduler file
+  recorded later 36
+  expect ((← store.held).size == 9) "repeated cold launches overcharged or dropped a grant"
+
+-- A held evaluation defers the first realization. Keep the source nonempty
+-- after every one-row visit, even across process replacement.
+private def appendWhileDeferred (scheduler : String) (sqlite guard dir : System.FilePath) : IO Unit := do
+  IO.FS.createDirAll dir
+  let registrations := dir / "runs.sqlite"
+  let ledger := dir / "ledger.sqlite"
+  let file := dir / "queue.json"
+  let pool := "append"
+  let evals ← SQLiteJobsetRunRegistry.openRegistry sqlite registrations
+  let .accepted run ← evals.ensure "jobs".toUTF8 "first".toUTF8 ByteArray.empty (enrollment 1)
+    | throw (IO.userError "expected fresh evaluation")
+  let blocker : Key := ⟨run.attempt.invocation, run.attempt.number⟩
+  let reals ← SQLiteRealizationRegistration.openRegistration sqlite registrations
+    DurableQueue.firstRealization DurableQueue.lastRealization
+  let append := fun (n : UInt64) => do
+    let .registered key ← reals.ensure ⟨⟨run.attempt, [toString n], "out"⟩, 0, enrollment n⟩
+      | throw (IO.userError "expected fresh realization")
+    return key
+  let old ← append 2
+  discard <| append 3
+  IO.FS.writeFile file (Json.mkObj [("sqlite", toJson guard), ("registrations", toJson registrations),
+    ("ledger", toJson ledger), ("pool", toJson pool), ("slots", toJson (1 : Nat)),
+    ("evaluationScopes", toJson #["jobs"]), ("registrationPageSize", toJson (1 : Nat))]).compress
+  let store ← ReservedSQLite.openStore sqlite ledger pool 1
+  let cycle := invoke scheduler file *> invoke scheduler file
+  cycle
+  let some grant ← store.dispatch blocker | throw (IO.userError "missing capacity blocker")
+  expect (← store.dispatch old).isNone "deferred realization bypassed capacity"
+  let firstAppend ← append 4
+  cycle
+  discard <| append 5
+  let .committed ← store.resolve blocker grant.claimant grant.assignment .succeeded
+    | throw (IO.userError "could not resolve capacity blocker")
+  expect (← store.release blocker grant.assignment) "could not release capacity blocker"
+  cycle
+  expect ((← store.dispatch old).any (·.operation == 2) && (← store.dispatch firstAppend).isNone)
+    "ongoing appends displaced the deferred realization after capacity returned"
+
+private def wirePrefix (scheduler : String) (sqlite guard dir : System.FilePath) : IO Unit := do
+  IO.FS.createDirAll dir
+  let registrations := dir / "runs.sqlite"
+  let ledger := dir / "ledger.sqlite"
+  let file := dir / "queue.json"
+  let pool := "bounded-remote"
+  let evals ← SQLiteJobsetRunRegistry.openRegistry sqlite registrations
+  for i in [:8] do
+    discard <| evals.ensure "excluded".toUTF8 (toString i).toUTF8 ByteArray.empty (enrollment i.toUInt64)
+  let longWorker := String.ofList (List.replicate (140 * 1024) 'w')
+  let register := fun (n : UInt64) => do
+    let .accepted run ← evals.ensure "jobs".toUTF8 (toString n).toUTF8 ByteArray.empty (enrollment n longWorker)
+      | throw (IO.userError "expected fresh remote enrollment")
+    return (⟨run.attempt.invocation, run.attempt.number⟩ : Key)
+  let a ← register 91
+  let b ← register 92
+  expect (a.request == 9 && b.request == 10) "the input did not distinguish numeric and lexical order"
+  let store ← ReservedSQLite.openStore sqlite ledger pool 2
+  let listener ← TCP.Socket.Server.mk
+  try
+    listener.bind (.v4 ⟨IPv4Addr.ofParts 127 0 0 1, 0⟩)
+    listener.listen 4
+    let .v4 address ← listener.getSockName | throw (IO.userError "expected an IPv4 planner listener")
+    let handler : H2.StreamHandler := (Hydra.Scheduler.Grpc.register Grpc.Server.empty).handlerFor
+    let peer ← IO.asTask (prio := .dedicated) do
+      for _ in [:2] do
+        let socket ← listener.accept.block
+        try (H2.serveTransportAsync (H2.tcpTransportAsync socket) handler).block
+        finally socket.close
+    IO.FS.writeFile file (Json.mkObj [("sqlite", toJson guard), ("registrations", toJson registrations),
+      ("ledger", toJson ledger), ("pool", toJson pool), ("slots", toJson (2 : Nat)),
+      ("evaluationScopes", toJson #["jobs"]), ("registrationPageSize", toJson (2 : Nat)),
+      ("remotePlanner", Json.mkObj [("host", toJson "127.0.0.1"), ("port", toJson address.port.toNat)])]).compress
+    invoke scheduler file
+    expect ((← store.dispatch a).any (·.operation == 91) && (← store.dispatch b).isNone)
+      "the first wire window started out of numeric order or consumed the unsent suffix"
+    -- Reproduce an older scheduler's durable anchor after its first partial page.
+    let observe ← DurableQueue.SQLiteCursor.openRegistrationPages sqlite ledger #["jobs"]
+    let cursor ← observe
+    let some anchor := cursor.after | throw (IO.userError "missing wire cursor")
+    let retained ← IO.ofExcept (Json.parse anchor)
+    let anchors ← IO.ofExcept (retained.getObjValAs? (Array UInt64) "after")
+    expect (anchors == #[a.request, 0]) "wire cursor skipped the unsent registration"
+    let legacy := Json.mkObj [("nextSource", toJson (1 : Nat)), ("after", toJson anchors)]
+    expect (← cursor.advance legacy.compress) "failed to install a legacy cursor"
+    -- If upgrading resets the anchor to zero, only a is visible on the next turn.
+    let queue ← IO.ofExcept (Json.parse (← IO.FS.readFile file))
+    IO.FS.writeFile file (queue.setObjVal! "registrationPageSize" (toJson (1 : Nat))).compress
+    invoke scheduler file
+    expect ((← store.dispatch b).isNone) "the empty realization source did not get its turn"
+    invoke scheduler file
+    expect ((← store.dispatch b).any (·.operation == 92)) "fresh resume skipped the unsent registered suffix"
+    IO.ofExcept (← IO.wait peer)
+  finally
+    listener.close
+
+def main (args : List String) : IO Unit := do
+  let [scheduler, sqlite, guard, dir] := args
+    | throw (IO.userError "expected scheduler, SQLite, guarded SQLite and scratch directory")
+  let dir := System.FilePath.mk dir
+  appendWhileDeferred scheduler (System.FilePath.mk sqlite) (System.FilePath.mk guard) (dir / "append")
+  paging scheduler (System.FilePath.mk sqlite) (System.FilePath.mk guard) (dir / "paging")
+  wirePrefix scheduler (System.FilePath.mk sqlite) (System.FilePath.mk guard) (dir / "wire")
+  IO.println "bounded registration rounds, deferred revisit, legacy resume, exact proposal and wire prefix passed"

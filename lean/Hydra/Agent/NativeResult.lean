@@ -121,9 +121,25 @@ public theorem Receipt.known_output {handle : Dispatch} (receipt : Receipt handl
   exact agrees.symm
 
 /-- Extract the one named output from a checked worker bundle. -/
-public def evidenceOf (bundle : Store.Realization.Bundle) : Option Evidence := do
-  let #[(name, path)] := bundle.outputs | none
-  return ⟨bundle.derivationPath, name, path⟩
+public def evidenceOf (bundle : Store.Realization.Bundle) : Option Evidence :=
+  if singleton : bundle.outputs.size = 1 then
+    let (name, path) := bundle.outputs[0]'(by simp [singleton])
+    some ⟨bundle.derivationPath, name, path⟩
+  else none
+
+/-- Named evidence comes from the sole output of the checked bundle. -/
+public theorem evidenceOf_exact {bundle : Store.Realization.Bundle} {evidence : Evidence}
+    (observed : evidenceOf bundle = some evidence) :
+    bundle.derivationPath = evidence.derivationPath ∧
+      bundle.outputs.toList = [(evidence.outputName, evidence.outputPath)] := by
+  unfold evidenceOf at observed
+  split at observed
+  · rename_i singleton
+    obtain ⟨⟨name, path⟩, outputs⟩ := Array.size_eq_one_iff.mp singleton
+    simp [outputs] at observed
+    cases observed
+    exact ⟨rfl, congrArg Array.toList outputs⟩
+  · contradiction
 
 /-- Form the evidence-bearing success after receiving the exact result.
 Ask Nix to verify the named artifact and its closure while reading its NAR

@@ -200,7 +200,7 @@ in
       fixture = shlex.join([
           "${pkgs.coreutils}/bin/env", "TMPDIR=${state}",
           "${pkgs.python3}/bin/python3", "${../lean-tests/PostgresNativeWorkerGateway.py}",
-          "${leanRuntime}/bin/hydra-web-gateway", "${leanRuntime}/bin/hydra-evaluator",
+          "${leanRuntime}/bin/hydra-web-gateway", "${leanRuntime}/bin/hydra-lean-evaluator",
           "${leanRuntime}/bin/hydra-worker", "${pkgs.lib.getExe iets}",
           "${postgres}/bin/psql", "${pkgs.sqlite.bin}/bin/sqlite3",
           "${pkgs.nix}/bin/nix", "${pkgs.nix}/bin/nix-store", "${pkgs.bash}/bin/bash",

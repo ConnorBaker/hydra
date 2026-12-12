@@ -5,11 +5,14 @@ public import Hydra.Controller.DurableQueue.Capacity
 public import Hydra.Controller.DurableQueue.SQLiteCursor
 public import Hydra.Scheduler.PhaseAdvice
 public import Hydra.Scheduler.RemotePlanner
+import Hydra.Agent.Recovery
+import Hydra.Agent.ReservationScope
 import Hydra.Completion.ReservedSQLite
 import Hydra.Completion.ResourceReservedSQLite
 import Hydra.Completion.SQLiteHistory
 import Hydra.Controller.AdmissionReport
 import Hydra.Controller.DurableQueue.SQLiteIdentity
+import Hydra.Controller.EvaluationEnrollment
 import Hydra.Controller.RetiringAdmission
 import Hydra.Controller.SQLiteGrantProposalJournal
 import Hydra.Controller.SQLiteJobsetRunRegistry
@@ -83,6 +86,8 @@ public structure Config where
   resourceLimits : Option (Array Hydra.Completion.ResourceReservation.Limit) := none
   /-- UTF-8 encodings of the evaluation registration scopes served here. -/
   evaluationScopes : Array String
+  /-- Optional maximum registrations per fresh sweep from one cyclic source. -/
+  registrationPageSize : Option Nat := none
   /-- Optional file supplying fresh placement estimates on each planning pass. -/
   forecast : Option System.FilePath := none
   /-- Optional remote placement service in place of the inline planner. -/
@@ -112,6 +117,7 @@ public instance : FromJson Config where
       slots := slots.getD 0
       resourceLimits
       evaluationScopes := ← json.getObjValAs? (Array String) "evaluationScopes"
+      registrationPageSize := ← json.getObjValAs? (Option Nat) "registrationPageSize"
       forecast := ← json.getObjValAs? (Option System.FilePath) "forecast"
       remotePlanner := ← json.getObjValAs? (Option RemotePlanner) "remotePlanner"
       plannerWindowBytes := ← json.getObjValAs? (Option Nat) "plannerWindowBytes"
@@ -189,10 +195,12 @@ private def selectRemote (config : Config) (openRemote : Option OpenRemotePlanne
     throw (IO.userError "plannerWindowBytes must be positive and within the client request limit")
   some <$> openPlanner remote windowBytes
 
-private def placements (mode : Capacity.Mode) (kind : String) (binding : ByteArray) : IO (Array Placement) := do
+private def placements (mode : Capacity.Mode) (binding : ByteArray)
+    (evaluation : Option Hydra.Evaluator.Journal.Attempt := none) : IO (Array Placement) := do
   let decoded : Except String (Array Placement) := do
     let some text := String.fromUTF8? binding | throw "expected UTF-8 enrollment"
     let json ← Json.parse text
+    let json ← evaluation.elim (.ok json) (EvaluationEnrollment.expand json)
     let rows ← (← json.getObjValAs? (Array Json) "placements").mapM (parsePlacement mode)
     unless rows.all (fun row => !row.id.trimAscii.isEmpty && !row.worker.trimAscii.isEmpty) do
       throw "expected named worker alternatives"
@@ -203,14 +211,88 @@ private def placements (mode : Capacity.Mode) (kind : String) (binding : ByteArr
   match decoded with
   | .ok decoded => return decoded
   | .error reason =>
+    let kind := if evaluation.isSome then "evaluation" else "realization"
     IO.eprintln s!"hydra-scheduler: ignored {kind} enrollment: {reason}"
     return #[]
 
+private def hasExactOffer (offers : Array Placement) (call : QueuedCall) : Bool :=
+  call.request.expected.isNone && offers.any (fun offer =>
+    offer.operation == call.operation && offer.claimant == call.request.claimant &&
+    offer.descriptor == call.request.descriptor)
+
 private def bound (inventory : Inventory) (call : QueuedCall) : Bool :=
-  inventory.work.any fun work => work.key == call.key && call.request.expected.isNone &&
-    work.placements.any fun offer =>
-      offer.operation == call.operation && offer.claimant == call.request.claimant &&
-      offer.descriptor == call.request.descriptor
+  inventory.work.any fun work => work.key == call.key && hasExactOffer work.placements call
+
+private abbrev Work := LiveAdmission.Work UInt64 UInt64 String
+
+private structure PagePosition where
+  nextSource : Nat
+  after : Array UInt64
+  -- Legacy cursors retain every anchor but have no cuts yet. Zero means
+  -- that a source has not started a round or had no rows at its last turn.
+  through : Option (Array UInt64)
+  deriving FromJson, ToJson
+
+private structure RegistrationSource where
+  latest : IO (Option UInt64)
+  readPage : (after through : UInt64) → IO (Array Work)
+
+private structure RegistrationPage where
+  cursor : WindowCursor
+  position : PagePosition
+  work : Array Work
+
+private def registrationPage (observe : IO WindowCursor)
+    (sources : Array RegistrationSource) : IO RegistrationPage := do
+  let cursor ← observe
+  let position ← match cursor.after with
+    | none => pure (⟨0, Array.replicate sources.size 0, none⟩ : PagePosition)
+    | some encoded => IO.ofExcept (Json.parse encoded >>= fromJson?)
+  let cuts := position.through.getD (Array.replicate sources.size 0)
+  let i := position.nextSource
+  unless position.after.size == sources.size && cuts.size == sources.size && i < sources.size do
+    throw (IO.userError "invalid retained registration scan position")
+  let some source := sources[i]? | throw (IO.userError "missing registration source")
+  let previous := position.after[i]!
+  -- Anchor the round once, then let only consideration advance the cursor.
+  -- On upgrade, finish any suffix above the old anchor before wrapping.
+  let retained := cuts[i]!
+  let cut ← if retained == 0 || previous == retained then
+      pure ((← source.latest).getD 0)
+    else pure retained
+  if previous > cut then throw (IO.userError "registration history behind retained cursor")
+  let after := if previous == retained || previous == cut then 0 else previous
+  let work ← if cut == 0 then pure #[] else source.readPage after cut
+  if work.isEmpty && after < cut then throw (IO.userError "missing retained registration suffix")
+  return ⟨cursor, { position with through := some (cuts.set! i cut) }, work⟩
+
+private def advancePage (page : RegistrationPage) (snapshot : Snapshot) (remote : Bool)
+    (reportedEnd : Option String) : IO Unit := do
+  let ready := snapshot.requests.map (·.id)
+  let count ← if !remote || ready.isEmpty then pure ready.size else do
+    let some i := reportedEnd.bind (fun last => ready.findIdx? (· == last))
+      | throw (IO.userError "remote planner did not report the considered registration prefix")
+    pure (i + 1)
+  let unconsidered := Std.HashSet.ofList (ready.extract count).toList
+  let mut after := (0 : UInt64)
+  for row in page.work do
+    if unconsidered.contains (Planning.requestId row.key) then break
+    after := row.key.request
+  let source := page.position.nextSource
+  let marker := { page.position with
+    nextSource := (source + 1) % page.position.after.size
+    after := page.position.after.set! source after }
+  discard <| page.cursor.advance (toJson marker).compress
+
+private def boundByKey (sqlite database : System.FilePath) (scopes : Array String) (mode : Capacity.Mode)
+    (call : QueuedCall) : IO Bool := do
+  if call.key.request < firstRealization then
+    let some (scope, run) ← SQLiteJobsetRunRegistry.byInvocation sqlite database call.key.request
+      | return false
+    unless scopes.any (·.toUTF8 == scope) && run.attempt.number == call.key.generation do return false
+    return hasExactOffer (← placements mode run.binding (some run.attempt)) call
+  let some intent ← SQLiteRealizationRegistration.byKey sqlite database call.key | return false
+  return hasExactOffer (← placements mode intent.evidence) call
 
 private abbrev Address := UInt64 × UInt64 × UInt64
 
@@ -303,11 +385,13 @@ public def run (config : Config) (once : Bool)
   IO.ofExcept (mode.validate config.pool)
   unless (config.evaluationScopes.toList.eraseDups.length == config.evaluationScopes.size) do
     throw (IO.userError "configure each evaluation registration scope once")
+  if config.registrationPageSize.any (fun limit => limit == 0 || limit > 256) then
+    throw (IO.userError "registrationPageSize must be in 1 through 256")
   if config.reportAuthority.any (·.trimAscii.isEmpty) then
     throw (IO.userError "reportAuthority requires a nonempty logical authority label")
   let remote ← selectRemote config openRemote
   let withdrawals ← config.withdrawals.mapM withdrawalIndex
-  let evaluator ← SQLiteJobsetRunRegistry.openRegistry sqlite config.registrations
+  let evaluator ← SQLiteJobsetRunRegistry.openReader sqlite config.registrations
   let realizations ← SQLiteRealizationRegistration.openRegistration sqlite config.registrations
     firstRealization lastRealization
   let journal ← SQLiteGrantProposalJournal.openJournal sqlite config.ledger config.pool
@@ -318,10 +402,39 @@ public def run (config : Config) (once : Bool)
     | none => Hydra.Completion.ReservedSQLite.openStore sqlite config.ledger config.pool config.slots.toUInt64
     | some store => pure store.authority
   SQLiteIdentity.bind sqlite config.registrations config.ledger vector.isSome
+  let ledgerIdentity ← vector.mapM fun _ => do
+    Hydra.Agent.Recovery.prepareNamedSQLite sqlite config.ledger
+    Hydra.Agent.ReservationScope.readNamedSQLite sqlite config.ledger
+  let paged ← config.registrationPageSize.mapM fun limit => do
+    let cursor ← SQLiteCursor.openRegistrationPages sqlite config.ledger config.evaluationScopes
+    let sources : Array RegistrationSource :=
+      (config.evaluationScopes.qsort (· < ·)).map fun scope => {
+        latest := SQLiteJobsetRunRegistry.latestInvocation sqlite config.registrations scope.toUTF8
+        readPage := fun after through => do
+          let rows ← evaluator.page scope.toUTF8 after limit
+          (rows.takeWhile (·.2.attempt.invocation ≤ through)).mapM fun (_, run) => do
+            return ⟨⟨run.attempt.invocation, run.attempt.number⟩, .evaluation,
+              ← placements mode run.binding (some run.attempt)⟩ }
+    let realizationSource : RegistrationSource := {
+      latest := SQLiteRealizationRegistration.lastRequest sqlite config.registrations
+      readPage := fun after through => do
+        let rows ← SQLiteRealizationRegistration.page sqlite config.registrations
+          (if after == 0 then none else some after) limit
+        (rows.takeWhile (·.2.request ≤ through)).mapM fun (intent, key) => do
+          return ⟨key, .realization, ← placements mode intent.evidence⟩ }
+    pure (registrationPage cursor (sources.push realizationSource))
+  let page ← IO.mkRef (none : Option RegistrationPage)
+  let pageAdvanced ← IO.mkRef false
+  let reportedEnd ← IO.mkRef (none : Option String)
   let openSweep ← match remote with
     | none => pure <| pure (planLocal config.forecast)
     | some remote => do
-      let observe ← SQLiteCursor.openScope sqlite config.ledger config.evaluationScopes
+      let observe ← if paged.isSome then
+        pure (pure {
+          after := none
+          advance := fun last => reportedEnd.set (some last) *> pure true
+          orderedPage := true })
+        else SQLiteCursor.openScope sqlite config.ledger config.evaluationScopes
       pure (remote observe)
   let tick ← IO.mkRef (0 : Nat)
   let report ← match config.reportAuthority with
@@ -346,30 +459,50 @@ public def run (config : Config) (once : Bool)
         let current ← openSweep
         sweepPlanner.set (some current)
         pure current
-    current snapshot
+    let result ← current snapshot
+    if let (.ok plan, some page) := (result, ← page.get) then
+      unless ← pageAdvanced.get do
+        IO.ofExcept (Snapshot.validate snapshot plan)
+        advancePage page snapshot remote.isSome (← reportedEnd.get)
+        pageAdvanced.set true
+    return result
   let inventory : IO Inventory := do
     if let some frame ← observed.get then return frame
+    if let some observe := paged then
+      let current ← observe
+      let frame := ⟨toString (← tick.get), current.work⟩
+      page.set (some current)
+      observed.set (some frame)
+      return frame
     let mut evaluations := #[]
     for scope in config.evaluationScopes do
       let rows ← LiveAdmission.evaluations evaluator scope.toUTF8
         (fun _ run => ⟨run.attempt.invocation, run.attempt.number⟩)
-        (fun _ run => placements mode "evaluation" run.binding)
+        (fun _ run => placements mode run.binding (some run.attempt))
       evaluations := evaluations ++ rows
     let realizations ← LiveAdmission.realizations realizations (fun intent =>
-      placements mode "realization" intent.evidence)
+      placements mode intent.evidence)
     let iteration ← tick.get
     let (first, second) := if iteration % 2 == 0 then (evaluations, realizations) else (realizations, evaluations)
     let work := (first.toList.zipWithAll (fun left right => left.toList ++ right.toList) second.toList).flatten
     let frame := ⟨toString iteration, work.toArray⟩
     observed.set (some frame)
     return frame
+  let enrolled := fun call =>
+    if paged.isSome then boundByKey sqlite config.registrations config.evaluationScopes mode call
+    else return bound (← inventory) call
   let authorize : AdmissionLoop.Authorize UInt64 UInt64 String := fun call submit => do
     if ← withdraws (withdrawals.getD {}) call then return none
-    if bound (← inventory) call then some <$> submit else pure none
+    unless ← enrolled call do return none
+    if ledgerIdentity.isSome then SQLiteIdentity.checkLedger sqlite config.registrations ledgerIdentity
+    some <$> submit
   let waitNext : IO AdmissionLoop.Next := do
     if once then return .stop
     observed.set none
     sweepPlanner.set none
+    page.set none
+    pageAdvanced.set false
+    reportedEnd.set none
     tick.modify (· + 1)
     IO.sleep interval.toUInt32
     return .reconcile
@@ -392,7 +525,7 @@ public def run (config : Config) (once : Bool)
       RetiringAdmission.run journal retirement config.pool config.slots inventory planner
         (fun call => do
           if ← withdraws index call then return .withdraw
-          if bound (← inventory) call then return .retry
+          if ← enrolled call then return .retry
           return .wait)
         authorize waitNext (fun sweep => do
           if let some session := report then session.finish (← tick.get) sweep.admission sweep.retirement

@@ -103,7 +103,7 @@ let
     timeout = "${pkgs.coreutils}/bin/timeout";
     nix = "${pkgs.nix}/bin/nix";
     nixStore = "${pkgs.nix}/bin/nix-store";
-    evaluator = "${leanRuntime}/bin/hydra-evaluator";
+    evaluator = "${leanRuntime}/bin/hydra-lean-evaluator";
     gateway = "${leanRuntime}/bin/hydra-web-gateway";
     launcher = toString launcher;
     delayFirstBegin = toString delayFirstBegin;

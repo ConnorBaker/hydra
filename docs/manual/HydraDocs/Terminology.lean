@@ -19,7 +19,9 @@ tag := "terminology"
 * {deftech}[Publication] establishes that all selected outputs and their {tech}[reference closure] are usable together in one destination observation. See {bpref "resolved-store-observation"}[destination observations] and {bpref "store-retention-versus-closure"}[retention].
 * A {deftech}[request generation] is the unit of completion. Reads, commits, and retries address a pair consisting of the request identity and its generation. See the {bpref "sequential-completion-history"}[completion model].
 * An {deftech}[assignment] grants authority scoped to one pending {tech}[request generation] in the guarded workflow. A worker proposing the first terminal decision needs the current assignment. See {bpref "guarded-completion-history"}[guarded completion].
-* An {deftech}[attempt] is one execution of work. Retried dispatch may cause another attempt for the same assignment. See the {bpref "dispatch-obligation"}[dispatch obligation] and {bpref "usage-conservation"}[usage accounting].
+* A physical {deftech}[attempt] is one execution of work. Retried dispatch may cause another attempt for the same assignment. See the {bpref "dispatch-obligation"}[dispatch obligation] and {bpref "usage-conservation"}[usage accounting].
+* An evaluator {tech}[attempt] identifies a possible run in the journal. The journal can record this identity before any producer starts.
+* A {deftech}[prelaunch receipt] records the result of a {bpref "prelaunch-receipt"}[request to prevent an evaluator from starting]. Creation or exact replay confirms that the request won the race with ordinary admission. A preparation failure after admission can leave an {bpref "prelaunch-omissions"}[identical journal marker].
 
 # Hydra vocabulary
 

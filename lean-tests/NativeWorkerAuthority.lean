@@ -1,6 +1,6 @@
 import Hydra.Web.Jobsets.NativeWorker
 
-open Hydra.Agent.Grpc (Command DispatchHandle Evidence Reply)
+open Hydra.Agent.Control (Command DispatchHandle Evidence Reply)
 open Hydra.Completion
 open Hydra.Controller.WorkerDispatch (Client)
 open Hydra.Web.Jobsets
@@ -61,7 +61,7 @@ private def exercise (sqlite database : System.FilePath) : IO Unit := do
   let quiescent ← IO.mkRef false
   let client : Client := ⟨fun handle command => do
     commands.modify (·.push command)
-    return (← (reply authority quiescent handle command).toBaseIO).mapError .transport⟩
+    return (← (reply authority quiescent handle command).toBaseIO).mapError .unobserved⟩
   let gateway ← NativeWorker.openWithClient authority worker tools client
   require (!(← gateway.advance key job "out")) "the old result settled the logical generation"
   let issued ← commands.get

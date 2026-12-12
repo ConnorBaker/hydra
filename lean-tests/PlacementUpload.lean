@@ -30,6 +30,7 @@ private def refused (rpc : Rpc) (method : String) (data : ByteArray)
 
 private def serve (listener : TCP.Socket.Server) (handler : H2.StreamHandler) : IO Unit := do
   repeat
+    if ← IO.checkCanceled then return
     let socket ← listener.accept.block
     try
       (H2.serveTransportAsync (H2.tcpTransportAsync socket) handler).block
@@ -54,7 +55,7 @@ private def check (address : SocketAddressV4) (calls : IO.Ref Nat) : IO Unit := 
   let snapshot := fixtureSnapshot
   expect ((Hydra.Scheduler.Grpc.encodeRequest snapshot).size > Hydra.Scheduler.Grpc.maxRequestBytes)
     "the logical upload did not exceed the unary envelope"
-  let deadline := (← IO.monoMsNow) + 30000
+  let deadline := (← IO.monoMsNow) + 20000
   let rpc := Hydra.Scheduler.Grpc.unaryPayloadBefore "127.0.0.1" address deadline .default
     Hydra.Scheduler.Grpc.Upload.service
   let begin : UploadHeader := ⟨Hydra.Scheduler.Grpc.encodeRequest { snapshot with requests := #[] }, "8"⟩
@@ -69,15 +70,16 @@ private def check (address : SocketAddressV4) (calls : IO.Ref Nat) : IO Unit := 
       (snapshot.requests.extract start stop)⟩
   let close (extent : String) : UploadPosition := ⟨token, extent⟩
   refused rpc "Append" (chunk 1 2).encode .failedPrecondition
-  let first ← call rpc "Append" (chunk 0 5).encode UploadAck.decode
-  let replay ← call rpc "Append" (chunk 0 5).encode UploadAck.decode
-  expect (first.position == "5" && replay.position == first.position) "lost append reply did not replay"
-  refused rpc "Append" (chunk 0 4).encode .failedPrecondition
+  let first ← call rpc "Append" (chunk 0 1).encode UploadAck.decode
+  let replay ← call rpc "Append" (chunk 0 1).encode UploadAck.decode
+  expect (first.position == "1" && replay.position == first.position) "lost append reply did not replay"
+  refused rpc "Append" (chunk 0 2).encode .failedPrecondition
   refused rpc "Finish" (close "8").encode .failedPrecondition
   refused rpc "Read" (close "0").encode .failedPrecondition
   expect ((← calls.get) == 0) "incomplete upload invoked the planner"
-  let second ← call rpc "Append" (chunk 5 8).encode UploadAck.decode
-  expect (second.position == "8") "final append changed the extent"
+  let second ← call rpc "Append" (chunk 1 6).encode UploadAck.decode
+  let final ← call rpc "Append" (chunk 6 8).encode UploadAck.decode
+  expect (second.position == "6" && final.position == "8") "remaining appends changed the extent"
   refused rpc "Finish" (close "7").encode .failedPrecondition
   let done ← call rpc "Finish" (close "8").encode UploadAck.decode
   let recovered ← call rpc "Finish" (close "8").encode UploadAck.decode
@@ -93,8 +95,10 @@ private def check (address : SocketAddressV4) (calls : IO.Ref Nat) : IO Unit := 
   discard <| call rpc "Release" (UploadId.encode ⟨token⟩) UploadAck.decode
   refused rpc "Read" (close "0").encode .notFound
 
-  let planned ← Hydra.Scheduler.Grpc.Upload.planBefore "127.0.0.1" address deadline snapshot
-  let .ok plan := planned | throw (IO.userError "the bounded native upload client did not recover a plan")
+  let deadline := (← IO.monoMsNow) + 20000
+  let plan ← match ← Hydra.Scheduler.Grpc.Upload.planBefore "127.0.0.1" address deadline snapshot with
+    | .ok plan => pure plan
+    | .error cause => throw (IO.userError s!"owned placement upload: {cause.message}")
   expect (decide (plan = reference) && (← calls.get) == 2)
     "the native client did not validate a single exact logical result"
 

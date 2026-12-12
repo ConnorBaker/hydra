@@ -53,6 +53,11 @@ def ports():
         return [candidate.getsockname()[1] for candidate in reserved]
 
 
+def listening(port):
+    with socket.create_connection(("127.0.0.1", port), timeout=1):
+        return True
+
+
 def fixture(gateway, evaluator, iets, sqlite, nix, nix_store, bash, system, mode="ordinary"):
     assert mode in ("ordinary", "mixed"), mode
     mixed = mode == "mixed"
@@ -148,6 +153,8 @@ def fixture(gateway, evaluator, iets, sqlite, nix, nix_store, bash, system, mode
             cleanup.callback(stop, process)
             return process
 
+        evaluator_processes = []
+        evaluator_configs = []
         for index, worker in enumerate(workers):
             daemon_socket = work / f"store-{index}.sock"
             with (work / f"daemon-{index}.log").open("w") as daemon_log:
@@ -176,7 +183,10 @@ def fixture(gateway, evaluator, iets, sqlite, nix, nix_store, bash, system, mode
                 profile["evaluationArgs"] += ["--chunks", "2", "--chunk", str(index), "--chunk-depth", "1"]
             worker_config = {"iets": str(producer), "sqlite": sqlite, "journal": str(work / f"journal-{index}.sqlite"),
                              "profiles": [profile]}
-            start(evaluator, worker_config, f"127.0.0.1:{worker['port']}", f"evaluator-{index}", daemon_socket)
+            evaluator_configs.append(worker_config)
+            evaluator_processes.append(
+                start(evaluator, worker_config, f"127.0.0.1:{worker['port']}", f"evaluator-{index}", daemon_socket)
+            )
         cleanup.callback(gate.touch)
         gateway_config = {
             "tools": {"iets": str(producer), "nix": nix, "nixStore": nix_store,
@@ -243,6 +253,18 @@ def fixture(gateway, evaluator, iets, sqlite, nix, nix_store, bash, system, mode
             assert first_row["kind"] == "branchInventory", first_row
         wait_for(lambda: sorted(launches.read_text().splitlines()) == ["0", "1"], "both shards did not start")
         stop(original)
+        wait_for(lambda: rows(work / "journal-0.sqlite",
+                              "SELECT count(*) FROM hydra_eval_attempts WHERE outcome IS NOT NULL") == [1],
+                 "the left journal did not finish before its listener moved")
+        stop(evaluator_processes[0])
+        moved_port = next(port for port in ports() if port != left_port)
+        workers[0]["port"] = moved_port
+        gateway_config["remote"]["shards"][0]["plan"]["parallelism"] = 1
+        empty_path = work / "empty-relocation.sqlite"
+        empty_config = evaluator_configs[0] | {"journal": str(empty_path)}
+        empty_listener = start(evaluator, empty_config, f"127.0.0.1:{moved_port}", "evaluator-empty-route",
+                               work / "store-0.sock")
+        wait_for(lambda: listening(moved_port), "the empty replacement listener did not open")
         replacement = start(gateway, gateway_config, gateway_port, "gateway-replacement")
         wait_for(lambda: query(gateway_port), "replacement gateway did not open")
         recovered_left = wait_for(early, "replacement gateway lost the committed left realization")
@@ -250,6 +272,24 @@ def fixture(gateway, evaluator, iets, sqlite, nix, nix_store, bash, system, mode
         assert recovered_left["outputPath"] == first_left["outputPath"], recovered_left
         assert recovered_left.get("publication") is None, recovered_left
         gate.touch()
+        wait_for(lambda: rows(work / "gateway.sqlite", """
+            SELECT count(*) FROM hydra_shard_obligations
+            WHERE shard = X'223122' AND terminal IS NOT NULL
+        """) == [1], "the right producer did not settle while the moved listener was empty")
+        wait_for(lambda: any(build["selection"]["name"] == ["right", "job"] and build["status"] == "succeeded"
+                             for build in latest()["builds"]),
+                 "right realization did not finish while the moved listener was empty")
+        assert latest()["evaluation"]["status"] == "pending", latest()
+        assert rows(empty_path, "SELECT count(*) FROM hydra_eval_attempts") == [0]
+        assert sorted(launches.read_text().splitlines()) == ["0", "1"], "relocation restarted the original attempt"
+        stop(replacement)
+        stop(empty_listener)
+        start(evaluator, evaluator_configs[0], f"127.0.0.1:{moved_port}", "evaluator-original-journal",
+              work / "store-0.sock")
+        wait_for(lambda: listening(moved_port), "the moved original journal did not open")
+        replacement = start(gateway, gateway_config, gateway_port, "gateway-moved-journal")
+        wait_for(lambda: query(gateway_port), "the gateway using the moved journal did not open")
+
         if not mixed:
             def replay_blocked():
                 result = latest()

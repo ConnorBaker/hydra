@@ -44,6 +44,7 @@ pkgs.stdenv.mkDerivation {
     ${setupLake}
     lake exe vbp build
     lake exe vbp check --site _out/site/html-multi
+    node ${../scripts/check-blueprint-graph.cjs} _out/site/html-multi
     runHook postBuild
   '';
 
