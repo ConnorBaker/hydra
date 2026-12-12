@@ -27,6 +27,12 @@ private def PlannerMode.name : PlannerMode → String
   | .forecastConfigured => "forecastConfigured"
   | .remote => "remote"
 
+private def effectName : Hydra.Scheduler.PhaseAdvice.Effect → String
+  | .unavailable => "unavailable"
+  | .declined => "declined"
+  | .preserved => "preserved"
+  | .changed => "changed"
+
 private def kindName : Snapshot.Kind → String
   | .evaluation => "evaluation"
   | .realization => "realization"
@@ -144,7 +150,9 @@ private def resourceRow (resource : Snapshot.Resource) : Json :=
 /-- Queue a diagnostic after checking the advice against the original offers.
 An empty selection is valid advice. A rejected or unavailable reply carries
 no selections, and a remote parent snapshot can contain work outside the
-planner's window. Elapsed time covers the planner call and local validation. -/
+planner's window. Elapsed time includes any comparison and local validation.
+Phase advice describes the proposed batch only. A change can select another
+offer on the same machine and does not establish a grant or a speedup. -/
 public def Session.observePlanning (session : Session) (sweep : BaseIO Nat) :
     Planning.Observer UInt64 UInt64 String String := fun observed => do
   let snapshot := observed.snapshot
@@ -152,7 +160,9 @@ public def Session.observePlanning (session : Session) (sweep : BaseIO Nat) :
     ("readyRequests", toJson snapshot.requests.size),
     ("elapsedMs", toJson observed.elapsedMilliseconds), ("resources", toJson (snapshot.resources.map resourceRow))]
   let outcome := match observed.result with
-    | .ok selections => status "proposed" ++ [("selections", toJson (selections.map selectionRow))]
+    | .ok selections =>
+      status "proposed" ++ [("selections", toJson (selections.map selectionRow))] ++
+        observed.phaseAdvice.toList.map (fun effect => ("phaseAdvice", toJson (effectName effect)))
     | .error (.plannerIO _) => status "plannerUnavailable"
     | .error (.plannerRejected _) => status "plannerError"
     | .error (.invalidPlan _) => status "invalidPlan"

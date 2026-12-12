@@ -75,21 +75,29 @@ private def projectedBuild : Snapshot.Selection :=
 private def projectedEvaluation : Snapshot.Selection :=
   ⟨"evaluate", .evaluation, { evaluate with charges := #[1, 0, 1, 1, 1, 7, 0, 0, 0, 0] }⟩
 
-private def advise (reply : Snapshot.Plan → Option Snapshot.Plan) : Except String Snapshot.Plan := do
+private def advise (reply : Snapshot.Plan → Option Snapshot.Plan) (validReply := false) :
+    Except String (Snapshot.Plan × PhaseAdvice.Effect) := do
   let comparison ← PhaseAdvice.prepare hard remote forecast
   let some projection := comparison.projection | throw "missing phase comparison"
   unless projection.id != hard.id && projection.requests.map (·.id) == #["build", "evaluate"] do
     throw "projection lost correlation or incumbent order"
   let valid : Snapshot.Plan := ⟨projection.id, #[projectedBuild, projectedEvaluation]⟩
   projection.validate valid
-  return PhaseAdvice.finish comparison (reply valid)
+  let proposed := reply valid
+  if validReply then
+    let some plan := proposed | throw "missing expected comparison reply"
+    projection.validate plan
+  return PhaseAdvice.finishObserved comparison proposed
 
 #guard hard.validate remote = .ok ()
-#guard advise some = .ok { recommended with selected := recommended.selected.reverse }
-#guard advise (fun _ => none) = .ok remote
-#guard advise (fun p => some { p with snapshotId := hard.id }) = .ok remote
-#guard advise (fun p => some { p with selected := p.selected.reverse }) = .ok remote
-#guard advise (fun p => some { p with selected := #[projectedBuild] }) = .ok remote
+#guard advise some = .ok ({ recommended with selected := recommended.selected.reverse }, .changed)
+#guard advise (fun _ => none) = .ok (remote, .unavailable)
+#guard advise (fun p => some { p with snapshotId := hard.id }) = .ok (remote, .declined)
+
+-- These replies pass projected validation, yet lose work or reorder it.
+#guard advise (fun p => some { p with selected := p.selected.reverse }) true = .ok (remote, .declined)
+#guard advise (fun p => some { p with selected := #[projectedBuild] }) true = .ok (remote, .declined)
+#guard advise (fun p => some { p with selected := #[] }) true = .ok (remote, .declined)
 
 -- Erasing either charge would still leave an offer that fits. Accepting it
 -- by name and then reconstructing the original offer would hide the forgery.
@@ -98,15 +106,48 @@ private def undercharge (i : Nat) (p : Snapshot.Plan) : Option Snapshot.Plan :=
   let changed := { projectedBuild with alternative.charges := offer.charges.set! i 0 }
   some { p with selected := #[changed, projectedEvaluation] }
 
-#guard advise (undercharge 1) = .ok remote
-#guard advise (undercharge 9) = .ok remote
+#guard advise (undercharge 1) = .ok (remote, .declined)
+#guard advise (undercharge 9) = .ok (remote, .declined)
 #guard (PhaseAdvice.prepare newHold recommended forecast).isOk = false
 
 private def skipComparison (input : PhaseAdvice.Forecast) : Bool := Id.run do
   let .ok comparison := PhaseAdvice.prepare hard remote input | return false
-  return comparison.projection.isNone && PhaseAdvice.finish comparison none == remote
+  return comparison.projection.isNone &&
+    PhaseAdvice.finishObserved comparison none == (remote, .unavailable) &&
+    PhaseAdvice.finishObserved comparison (some recommended) == (remote, .unavailable)
 
 #guard skipComparison unavailable
 #guard skipComparison truncated
 #guard skipComparison { forecast with snapshotId := "stale" }
 #guard skipComparison { forecast with dimensions := forecast.dimensions.set! 0 ⟨"worker-a slots", 8, 0⟩ }
+
+-- Every projected plan differs from the hard plan before restoration.
+private def compareForecast (input : PhaseAdvice.Forecast) :
+    Except String (Snapshot.Plan × PhaseAdvice.Effect) := do
+  let comparison ← PhaseAdvice.prepare hard incumbent input
+  let some projection := comparison.projection | throw "missing usable projection"
+  let proposed ← projection.plan
+  if proposed == incumbent then throw "comparison did not include forecast data"
+  return PhaseAdvice.finishObserved comparison (some proposed)
+
+#guard compareForecast forecast = .ok (recommended, .changed)
+#guard compareForecast averages = .ok (incumbent, .preserved)
+#guard compareForecast bothLate = .ok (incumbent, .declined)
+
+-- A planner can change the offer without changing the machine, even on
+-- an all-zero forecast. The effect records only the final choice.
+private def sameMachine : Except String PhaseAdvice.Effect := do
+  let other := { evaluate with id := "eval-a-other" }
+  let snapshot := { hard with requests := #[⟨"evaluate", .evaluation, #[evaluate, other]⟩] }
+  let comparison ← PhaseAdvice.prepare snapshot (← snapshot.plan) {
+    snapshotId := snapshot.id
+    dimensions := #[⟨"cpu", 1, 0⟩]
+    charge := fun _ _ => some #[0] }
+  let some projection := comparison.projection | throw "missing same-machine projection"
+  let selected : Snapshot.Selection := ⟨"evaluate", .evaluation, other⟩
+  let proposed := { selected with alternative.charges := other.charges.push 0 }
+  let (plan, effect) := PhaseAdvice.finishObserved comparison (some ⟨projection.id, #[proposed]⟩)
+  unless plan == ⟨snapshot.id, #[selected]⟩ do throw "changed offer was not restored"
+  return effect
+
+#guard sameMachine = .ok .changed

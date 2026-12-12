@@ -56,6 +56,7 @@ private def queueFixture (scheduler : String) (sqlite directory : System.FilePat
     !original.stdout.contains secret && !original.stdout.contains "receipt write unavailable")
     "a reporting failure appeared successful or exposed protected data"
   expect ((← text plan "event") == "planning" && (← text plan "status") == "proposed" &&
+    (← text plan "mode") == "inline" && !(plan.getObjVal? "phaseAdvice").isOk &&
     (← text plan "authority") == "fixture authority" && (← text plan "pool") == pool)
     "planning advice lost its authoritative scope labels"
   let #[choice] ← IO.ofExcept (plan.getObjValAs? (Array Json) "selections")
@@ -100,8 +101,10 @@ private def invalidAdviceFixture : IO Unit := do
   let offers ← IO.ofExcept (Planning.Offers.capture "ready-example" #[]
     (#[] : Array (Planning.OfferedRequest UInt64 UInt64 String)))
   let observe := session.observePlanning (pure 9)
+  -- A malformed hard plan must fail before consulting a forecast.
+  let unexpected : Planning.Refinement := fun _ _ => throw (IO.userError "compared invalid incumbent")
   let .error (.invalidPlan _) ← Planning.candidates offers
-    (fun _ => pure (.ok ⟨"other-snapshot", #[]⟩ : Except String _)) (some observe)
+    (fun _ => pure (.ok ⟨"other-snapshot", #[]⟩ : Except String _)) (some observe) (some unexpected)
     | throw (IO.userError "a reply with an unrelated identity became a proposal")
   let .error (.plannerRejected _) ← Planning.candidates offers
     (fun _ => pure (.error "private peer details" : Except String _)) (some observe)
@@ -115,7 +118,7 @@ private def invalidAdviceFixture : IO Unit := do
   let lines ← raw.mapM (IO.ofExcept ∘ Json.parse)
   expect ((← lines.mapM (text · "status")) == #["invalidPlan", "plannerError", "plannerUnavailable"] &&
     (← lines.mapM (fun line => IO.ofExcept (line.getObjValAs? Nat "batch"))) == #[0, 1, 2] &&
-    (lines.all fun line => (line.getObjVal? "selections").isOk == false) &&
+    (lines.all fun line => !(line.getObjVal? "selections").isOk && !(line.getObjVal? "phaseAdvice").isOk) &&
     raw.all (fun line => !line.contains "private"))
     "invalid, rejected, and unavailable replies must be distinguishable from empty advice"
   let triedSink ← IO.mkRef false

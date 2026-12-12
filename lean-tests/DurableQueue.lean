@@ -409,8 +409,84 @@ private def remoteFixture (scheduler : String) (sqlite directory : System.FilePa
     (← authority.held).size == 2 && (← authority.dispatch evaluation).isNone)
     "the queue did not admit exactly the selected remote alternative under the shared quota"
 
+private def reportLines (output : String) : IO (List Json) :=
+  (output.splitOn "\n").filter (!·.isEmpty) |>.mapM (IO.ofExcept ∘ Json.parse)
+
+private def field (row : Json) (key : String) : IO String :=
+  IO.ofExcept (row.getObjValAs? String key)
+
+-- Both modes must report just the checked hard plan, including when a
+-- different operation subsequently wins the slot.
+private def checkProposal (plan : Json) (key : Key) (pool mode : String)
+    (effect : Option String) (id machine op : String) : IO Unit := do
+  let resource := Json.mkObj [("name", toJson pool), ("limit", toJson "1"), ("held", toJson "0")]
+  let selection := Json.mkObj [
+    ("request", toJson (toString key.request)), ("generation", toJson (toString key.generation)),
+    ("operation", toJson op), ("kind", toJson "evaluation"), ("alternative", toJson id),
+    ("machine", toJson machine), ("charges", toJson #["1"])]
+  let adviceMatches := match effect with
+    | none => !(plan.getObjVal? "phaseAdvice").isOk
+    | some value => (plan.getObjVal? "phaseAdvice").toOption == some (toJson value)
+  expect ((← field plan "event") == "planning" && (← field plan "status") == "proposed" &&
+    (← field plan "mode") == mode && adviceMatches &&
+    (← IO.ofExcept (plan.getObjVal? "resources")) == toJson #[resource] &&
+    (← IO.ofExcept (plan.getObjVal? "selections")) == toJson #[selection])
+    s!"wrong {mode} forecast diagnostic for {repr effect}: {plan.compress}"
+
+-- The same worker offers two alternatives. A changed placement therefore
+-- cannot be diagnosed by comparing just the machine names.
+private def localForecast (scheduler : String) (sqlite : System.FilePath) (effect : String)
+    (report : Bool) (directory : System.FilePath) : IO Nat := do
+  let source := directory / "jobs.sqlite"
+  let ledger := directory / "ledger.sqlite"
+  let forecast := directory / "forecast.json"
+  let config := directory / "queue.json"
+  let pool := "slots"
+  let fields := Json.mkObj [
+    ("sqlite", toJson sqlite), ("registrations", toJson source), ("ledger", toJson ledger),
+    ("pool", toJson pool), ("slots", toJson (1 : Nat)), ("evaluationScopes", toJson #["jobs"]),
+    ("forecast", toJson forecast)]
+  IO.FS.writeFile config (if report then fields.setObjVal! "reportAuthority" (toJson pool) else fields).compress
+  let registry ← SQLiteJobsetRunRegistry.openRegistry sqlite source
+  let .accepted run ← registry.ensure "jobs".toUTF8 "run".toUTF8 ByteArray.empty
+    (enrollment #[alternative "a" "w" 10 11 "private-a", alternative "b" "w" 20 11 "private-b"])
+    | throw (IO.userError "missing forecast fixture evaluation")
+  let key : Key := ⟨run.attempt.invocation, run.attempt.number⟩
+  if effect != "unavailable" then
+    let charges := #[evaluationCharge key "a" #[if effect == "preserved" then 1 else 2],
+      evaluationCharge key "b" #[if effect == "declined" then 2 else 1]]
+    IO.FS.writeFile forecast (Json.mkObj [
+      ("resources", toJson #[dimension "cpu" 7]), ("offers", toJson charges)]).compress
+  let result ← launch scheduler config
+  expect (result.exitCode == 0 && result.stderr.isEmpty) s!"local forecast {effect}: {result.stderr}"
+  let id := if effect == "changed" then "b" else "a"
+  let op : UInt64 := if effect == "changed" then 20 else 10
+  let store ← ReservedSQLite.openStore sqlite ledger pool 1
+  let some grant ← store.dispatch key | throw (IO.userError "missing local forecast grant")
+  let journal ← SQLiteGrantProposalJournal.openJournal sqlite ledger pool
+  let .settled call (.granted assignment) ← journal.lookup key op
+    | throw (IO.userError "missing exact proposal receipt")
+  expect (grant.operation == op && grant.descriptor == "private-" ++ id && grant.claimant == 11 &&
+    grant.assignment == assignment && (← store.held) == #[(key, assignment)] &&
+    call == ⟨key, op, ⟨11, none, grant.descriptor⟩⟩) s!"local forecast {effect} changed hard admission"
+  if !report then
+    expect (!result.stdout.contains "phaseAdvice") "disabled reporting exposed diagnostics"
+    return assignment
+  let [plan, submitted] ← reportLines result.stdout | throw (IO.userError result.stdout)
+  checkProposal plan key pool "forecastConfigured" (some effect) id "w" (toString op)
+  expect ((← field submitted "status") == "grantReceipt" && (← field submitted "operation") == toString op &&
+    (← field submitted "assignment") == toString assignment && !(submitted.getObjVal? "phaseAdvice").isOk)
+    "local forecast report lost the grant receipt"
+  let retry ← launch scheduler config
+  let [empty] ← reportLines retry.stdout | throw (IO.userError retry.stdout)
+  expect (retry.exitCode == 0 && (← field empty "status") == "proposed" &&
+    (← IO.ofExcept (empty.getObjValAs? (Array Json) "selections")).isEmpty &&
+    !(empty.getObjVal? "phaseAdvice").isOk) "empty incumbent acquired a forecast diagnosis"
+  return assignment
+
 private inductive ForecastCase where
-  | missing | malformed | untyped | wrongKind | tooLarge | failed | incomplete | changed | competing
+  | missing | malformed | untyped | wrongKind | tooLarge | failed | incomplete
+  | preserved | changed | competing | withdrawn | disabled
   deriving BEq, Repr
 
 -- The local planner prefers A. The remote incumbent places just one request
@@ -440,7 +516,8 @@ private def remoteForecast (scheduler : String) (sqlite directory : System.FileP
     | .untyped => charge job "c" #[1]
     | .wrongKind => (charge job "c" #[1]).setObjVal! "kind" (toJson "realization")
     | _ => evaluationCharge job "c" #[1]
-  let offers := #[evaluationCharge job "a" #[2], evaluationCharge job "b" #[2],
+  let loadB := if scenario == .preserved then 1 else 2
+  let offers := #[evaluationCharge job "a" #[2], evaluationCharge job "b" #[loadB],
     third.setObjVal! "machine" (toJson "C")]
   match scenario with
   | .missing => pure ()
@@ -449,13 +526,17 @@ private def remoteForecast (scheduler : String) (sqlite directory : System.FileP
       ("resources", toJson #[dimension name 7]), ("offers", toJson offers)]).compress
 
   let calls ← IO.mkRef (#[] : Array PlanRequest)
-  withPlannerSocket true fun listener port => do
-    IO.FS.writeFile config (Json.mkObj [
+  let output ← withPlannerSocket true fun listener port => do
+    let fields := Json.mkObj [("reportAuthority", toJson pool),
       ("sqlite", toJson sqlite), ("registrations", toJson source), ("ledger", toJson ledger),
       ("pool", toJson pool), ("slots", toJson (1 : Nat)), ("evaluationScopes", toJson #["jobs"]),
-      ("forecast", toJson forecast), ("plannerWindowBytes", toJson (1024 : Nat)),
+      ("plannerWindowBytes", toJson (1024 : Nat)),
       ("remotePlanner", Json.mkObj [("host", toJson "localhost"), ("port", toJson port.toNat),
-        ("timeoutMs", toJson (4000 : Nat))])]).compress
+        ("timeoutMs", toJson (4000 : Nat))])]
+    let fields := if scenario == .disabled then fields else fields.setObjVal! "forecast" (toJson forecast)
+    let fields := if scenario == .withdrawn then
+      fields.setObjVal! "withdrawals" (toJson #[withdrawal ⟨job, 30, ⟨31, none, "advised"⟩⟩]) else fields
+    IO.FS.writeFile config fields.compress
     -- Close the observation interval with a separate RPC to count skipped
     -- comparisons without relying on a short socket timeout.
     let done ← IO.mkRef false
@@ -467,7 +548,10 @@ private def remoteForecast (scheduler : String) (sqlite directory : System.FileP
             return #[replyFor request #[]]
           calls.modify (·.push request)
           if (← calls.get).size == 1 then return #[replyFor request #[incumbent]]
+          -- Withdrawing C forces a second batch in this same sweep.
+          if scenario == .withdrawn && (← calls.get).size == 3 then return #[]
           match scenario with
+          | .preserved => return #[replyFor request #[incumbent]]
           | .failed => return #[]
           | .incomplete => return #[replyFor request #[]]
           | .competing =>
@@ -480,12 +564,15 @@ private def remoteForecast (scheduler : String) (sqlite directory : System.FileP
     let endResult ← Hydra.Scheduler.Grpc.planRemote "127.0.0.1"
       ⟨IPv4Addr.ofParts 127 0 0 1, port⟩ 4000 ⟨"done", #[], #[]⟩
     IO.ofExcept (← IO.wait peer)
-    expect (result.exitCode == 0 && result.stderr.isEmpty && endResult.isOk)
-      s!"remote comparison {repr scenario} failed: {result.stderr}"
+    let ok := if scenario == .withdrawn then result.exitCode != 0 && result.stderr.contains "remote planner:"
+      else result.exitCode == 0 && result.stderr.isEmpty
+    expect (ok && endResult.isOk) s!"remote comparison {repr scenario} failed: {result.stderr} {result.stdout}"
+    return result.stdout
 
   let seen ← calls.get
-  let skip := #[ForecastCase.missing, .malformed, .untyped, .wrongKind, .tooLarge].contains scenario
-  expect (seen.size == (if skip then 1 else 2)) s!"unexpected RPC count for {repr scenario}"
+  let skip := #[ForecastCase.missing, .malformed, .untyped, .wrongKind, .tooLarge, .disabled].contains scenario
+  let expectedCalls := if skip then 1 else if scenario == .withdrawn then 3 else 2
+  expect (seen.size == expectedCalls) s!"unexpected RPC count for {repr scenario}"
   let hard ← IO.ofExcept (Hydra.Scheduler.Grpc.decodeRequest seen[0]!.encode)
   -- Even a missing forecast must not bypass the baseline check on a custom planner.
   let stale : DurableQueue.Planner := fun _ => pure (.ok ⟨"wrong-window", #[]⟩)
@@ -498,7 +585,7 @@ private def remoteForecast (scheduler : String) (sqlite directory : System.FileP
     expect (phase.id == (hard.id.dropEnd "/remote-window".length).toString ++ "/forecast/remote-window" &&
       phase.resources == #[⟨pool, 1, 0⟩, ⟨"cpu", 8, 7⟩] &&
       phase.requests == #[⟨jobId, .evaluation, #[
-        ⟨"a", "A", #[1, 2]⟩, ⟨"b", "B", #[1, 2]⟩, ⟨"c", "C", #[1, 1]⟩]⟩])
+        ⟨"a", "A", #[1, 2]⟩, ⟨"b", "B", #[1, loadB]⟩, ⟨"c", "C", #[1, 1]⟩]⟩])
       "comparison changed hard charges or included unselected work"
   if scenario == .failed then
     -- An in-process backend can raise an exception instead of returning
@@ -512,9 +599,39 @@ private def remoteForecast (scheduler : String) (sqlite directory : System.FileP
       throw (IO.userError "comparison interrupted")
     let result ← DurableQueue.withForecast (some forecast) interrupted hard
     expect ((← threw.get) && result == .ok baseline) "comparison exception lost the checked incumbent"
+  let plan :: rest ← reportLines output | throw (IO.userError "missing forecast report")
+  let effect := match scenario with
+    | .disabled => none
+    | .incomplete => some "declined"
+    | .preserved => some "preserved"
+    | .changed | .competing | .withdrawn => some "changed"
+    | _ => some "unavailable"
+  let (id, worker, op) := if effect == some "changed" then ("c", "C", "30") else ("b", "B", "20")
+  checkProposal plan job pool "remote" effect id worker op
+  expect (rest.all (fun line => !(line.getObjVal? "phaseAdvice").isOk))
+    "a phase diagnosis leaked into a subsequent planning or admission event"
+  if scenario == .withdrawn then
+    let [failed, denied, unavailable] := rest | throw (IO.userError output)
+    expect ((← field failed "event") == "planning" && (← field failed "status") == "plannerError" &&
+      (← field failed "session") == (← field plan "session") && (← field failed "sweep") == (← field plan "sweep") &&
+      (← IO.ofExcept (plan.getObjValAs? Nat "batch")) == 0 && (← IO.ofExcept (failed.getObjValAs? Nat "batch")) == 1 &&
+      !(failed.getObjVal? "selections").isOk && (← field denied "status") == "deferred" &&
+      (← field denied "stage") == "authorization" && (← field denied "reason") == "policy" &&
+      (← field denied "operation") == op && (← field unavailable "status") == "candidatesUnavailable" &&
+      (← authority.held).isEmpty && (← authority.dispatch job).isNone) output
+    let journal ← SQLiteGrantProposalJournal.openJournal sqlite ledger pool
+    let .unprepared ← journal.lookup job 30 | throw (IO.userError "withdrew C after preparing it")
+    return
+  let [admission] := rest | throw (IO.userError output)
+  let status := if scenario == .competing then "capacityRefused" else "grantReceipt"
+  expect ((← field admission "event") == "admission" && (← field admission "status") == status &&
+    (← field admission "operation") == op && (← field admission "stage") == "submission") output
   expect ((← authority.held).size == 1) "remote forecast failed to preserve the shared slot"
   if scenario == .competing then
-    expect ((← authority.dispatch job).isNone && (← authority.dispatch other).any (·.operation == 40))
+    let journal ← SQLiteGrantProposalJournal.openJournal sqlite ledger pool
+    expect (!(admission.getObjVal? "assignment").isOk &&
+      (← journal.pending) == #[⟨job, 30, ⟨31, none, "advised"⟩⟩] &&
+      (← authority.dispatch job).isNone && (← authority.dispatch other).any (·.operation == 40))
       "a stale phase placement displaced a concurrent grant"
   else
     let some selected ← authority.dispatch job | throw (IO.userError "missing incumbent work")
@@ -896,8 +1013,12 @@ def main (args : List String) : IO Unit := do
   fixture scheduler sqlite directory
   retirementFixture scheduler sqlite (directory / "retirement")
   remoteFixture scheduler sqlite (directory / "remote")
+  for effect in ["unavailable", "declined", "preserved", "changed"] do
+    let observed ← IO.FS.withTempDir (localForecast scheduler sqlite effect true)
+    let silent ← IO.FS.withTempDir (localForecast scheduler sqlite effect false)
+    expect (observed == silent) s!"reporting changed the {effect} assignment"
   let scenarios := #[ForecastCase.missing, .malformed, .untyped, .wrongKind, .tooLarge,
-      .failed, .incomplete, .changed, .competing]
+      .failed, .incomplete, .preserved, .changed, .competing, .withdrawn, .disabled]
   for scenario in scenarios, i in [:scenarios.size] do
     remoteForecast scheduler sqlite (directory / s!"phase-{i}") scenario
   windowFixture scheduler sqlite (directory / "remote-window")

@@ -106,6 +106,7 @@ public import Hydra.Evaluator.Ingestion
 public import Hydra.Evaluator.Journal
 public import Hydra.Evaluator.JournalAuthority
 public import Hydra.Evaluator.JournalAuthority.SQLite
+public import Hydra.Evaluator.ManagedIets.Telemetry
 public import Hydra.Evaluator.NixEvalJobs
 public import Hydra.Evaluator.PhaseTelemetry
 public import Hydra.Evaluator.PostgresJournal
@@ -158,3 +159,5 @@ public import Hydra.Store.Realization
 public import Hydra.Store.RealizationRefinement
 public import Hydra.Store.Retention
 public import Hydra.Store.VerifiedTransfer
+public import Hydra.Usage.PhaseAccounting
+public import Hydra.Usage.SystemdTelemetry

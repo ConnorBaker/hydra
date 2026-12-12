@@ -13,6 +13,24 @@ let
   sqlite = "${pkgs.sqlite}/bin/sqlite3";
   systemdRun = "${pkgs.systemd}/bin/systemd-run";
   gatedSource = "${./iets-jobs.nix}";
+  # Force work inside Iets after the public evaluator restart. The second
+  # FIFO keeps that same process alive through the end of the recording.
+  burst = pkgs.writeText "managed-iets-burst.nix" ''
+    let
+      step = hash: _: builtins.hashString "sha256" hash;
+      digest = builtins.foldl' step "seed" (builtins.genList (i: i) 200000);
+    in
+    builtins.seq digest (import "${state}/finish.nix")
+  '';
+  # Bracket the observer's meter reads without charging the command cgroup.
+  meterSystemctl = pkgs.writeShellScript "managed-iets-meter-systemctl" ''
+    set -eu
+    response=$(${pkgs.coreutils}/bin/timeout --kill-after=1s 2s ${pkgs.systemd}/bin/systemctl "$@")
+    group=$(printf '%s\n' "$response" | ${pkgs.gnused}/bin/sed -n 's/^ControlGroup=//p')
+    ${pkgs.gawk}/bin/awk -v group="$group" '$1 == "usage_usec" {print group, $2}' \
+      "/sys/fs/cgroup$group/cpu.stat" >> ${state}/meter-reads
+    printf '%s\n' "$response"
+  '';
   fastSource = pkgs.writeText "managed-evaluation-empty.nix" "{}";
   largeSource = pkgs.writeText "managed-evaluation-large.nix" ''
     { long }:
@@ -106,6 +124,8 @@ let
     evaluator = "${leanRuntime}/bin/hydra-lean-evaluator";
     gateway = "${leanRuntime}/bin/hydra-web-gateway";
     launcher = toString launcher;
+    burst = toString burst;
+    meterSystemctl = toString meterSystemctl;
     delayFirstBegin = toString delayFirstBegin;
     holdFirstSubmission = toString holdFirstSubmission;
     inherit gatedSource;

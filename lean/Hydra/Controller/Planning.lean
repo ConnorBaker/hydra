@@ -1,7 +1,7 @@
 module
 
 public import Hydra.Denotation.GrantProposal
-public import Hydra.Scheduler.Snapshot
+public import Hydra.Scheduler.PhaseAdvice
 public import Init.System.IO
 import Std.Data.DHashMap.Basic
 
@@ -12,6 +12,7 @@ namespace Hydra.Controller.Planning
 open Hydra.Completion (Key)
 open Hydra.GrantProposal (Call)
 open Hydra.Scheduler (Snapshot)
+open Hydra.Scheduler.PhaseAdvice (Advice Effect)
 
 /-- The planner-facing identity of a request generation in the local authority. -/
 public def requestId (key : Key) : String := s!"{key.request}/{key.generation}"
@@ -97,9 +98,28 @@ public structure Observation (OperationId Claimant Descriptor PlannerError : Typ
   /-- Either the checked choices with their exact calls in reply order, or the
   reason no candidate batch was recovered. -/
   result : Except (Error PlannerError) (Array (BoundSelection OperationId Claimant Descriptor))
+  /-- Outcome of an optional placement comparison for these bound selections.
+  No observation is published on failure or for an empty batch. -/
+  phaseAdvice : Option Effect
 
 public abbrev Observer (OperationId Claimant Descriptor PlannerError : Type) :=
   Observation OperationId Claimant Descriptor PlannerError → BaseIO Unit
+
+/-- Optional placement comparison for a validated first reply. The callback
+can supply a second answer for this snapshot and incumbent. The comparison
+determines both the final plan and its reported effect. -/
+public abbrev Refinement :=
+  (snapshot : Snapshot) → (incumbent : Snapshot.Plan) → IO (Advice snapshot incumbent)
+
+private def invoke {PlannerError : Type} (snapshot : Snapshot)
+    (request : Snapshot → IO (Except PlannerError Snapshot.Plan)) (refine : Option Refinement) :
+    IO (Except (Error PlannerError) (Snapshot.Plan × Option Effect)) := do
+  match ← request snapshot with
+  | .error cause => return .error (.plannerRejected cause)
+  | .ok incumbent =>
+    let some compare := refine | return .ok (incumbent, none)
+    if let .error reason := snapshot.validate incumbent then return .error (.invalidPlan reason)
+    return .ok (← compare snapshot incumbent).result
 
 /-- Send one observed snapshot, validate the whole reply against it, and return
 the corresponding original calls in reply order. Admission still applies the
@@ -108,22 +128,24 @@ observer can enqueue a diagnostic about the checked reply. -/
 public def candidates {OperationId Claimant Descriptor PlannerError : Type}
     (offers : Offers OperationId Claimant Descriptor)
     (request : Snapshot → IO (Except PlannerError Snapshot.Plan))
-    (observe : Option (Observer OperationId Claimant Descriptor PlannerError) := none) :
+    (observe : Option (Observer OperationId Claimant Descriptor PlannerError) := none)
+    (refine : Option Refinement := none) :
     BaseIO (Except (Error PlannerError) (Array (Call OperationId Claimant Descriptor))) := do
   let started ← if observe.isSome then IO.monoMsNow else pure 0
-  let reply ← (request offers.snapshot).toBaseIO
-  let interpreted : Except (Error PlannerError) (Array (BoundSelection OperationId Claimant Descriptor)) := match reply with
-    | .error cause => .error (.plannerIO cause)
-    | .ok (.error cause) => .error (.plannerRejected cause)
-    | .ok (.ok plan) => do
-      (Snapshot.validate offers.snapshot plan).mapError .invalidPlan
-      plan.selected.mapM fun selection =>
-        match offers.callFor selection.requestId selection.alternative.id with
-        | none => .error (.missingBinding selection.requestId selection.alternative.id)
-        | some call => .ok ⟨selection, call.val, call.property⟩
+  let reply := (← (invoke offers.snapshot request refine).toBaseIO).mapError Error.plannerIO |>.bind id
+  let interpreted : Except (Error PlannerError) (Array (BoundSelection OperationId Claimant Descriptor)) := do
+    let (plan, _) ← reply
+    (Snapshot.validate offers.snapshot plan).mapError .invalidPlan
+    plan.selected.mapM fun selection =>
+      match offers.callFor selection.requestId selection.alternative.id with
+      | none => .error (.missingBinding selection.requestId selection.alternative.id)
+      | some call => .ok ⟨selection, call.val, call.property⟩
   if let some observer := observe then
     let elapsed := (← IO.monoMsNow) - started
-    observer ⟨offers.snapshot, elapsed, interpreted⟩
+    let effect := match interpreted with
+      | .ok bound => if bound.isEmpty then none else reply.toOption.bind Prod.snd
+      | .error _ => none
+    observer ⟨offers.snapshot, elapsed, interpreted, effect⟩
   return interpreted.map (·.map BoundSelection.call)
 
 end Hydra.Controller.Planning

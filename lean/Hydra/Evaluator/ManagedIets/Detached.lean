@@ -36,6 +36,7 @@ private structure Handoff where
   nonce : String
   publication : Option DerivationPublication.Config := none
   journalAuthority : Option String := none
+  telemetry : Option Telemetry.Config := none
   deriving FromJson, ToJson
 
 private def Handoff.attempt (request : Handoff) : Attempt :=
@@ -54,6 +55,10 @@ private def Handoff.check (request : Handoff) : IO Unit := do
       request.operation.all (· < 256) && request.nonce.length == 32 &&
       request.nonce.toList.all ("0123456789abcdef".contains ·) do
     throw (IO.userError "invalid detached evaluator capture handoff")
+  if let some telemetry := request.telemetry then
+    telemetry.check
+    unless telemetry.profile == request.profile.key do
+      throw (IO.userError "managed telemetry profile differs from the capture profile")
 
 private def Handoff.acknowledgement (request : Handoff) : System.FilePath :=
   request.authority.execution.directory / s!"{request.nonce}.begin.json"
@@ -102,7 +107,9 @@ private def Handoff.observe (request : Handoff) (wire : String) : IO (Option Beg
     | .conflict => .conflict
 
 /-- Enter in the independent systemd service. Losing the begin reply does not
-undo a committed admission or interrupt a capture that owns it. -/
+undo a committed admission or interrupt a capture that owns it. A telemetry
+attachment takes its identity from the protected open in this process.
+The fresh begin inside capture determines whether a command can be sampled. -/
 public def execute (file : String) : IO (Attempt × Profiles.CaptureResult) := do
   let file : System.FilePath := ⟨file⟩
   let wire ← IO.FS.readFile file
@@ -111,11 +118,16 @@ public def execute (file : String) : IO (Attempt × Profiles.CaptureResult) := d
   unless request.file == file do throw (IO.userError "managed capture handoff path mismatch")
   IO.FS.removeFile file
   let authority := request.authority
-  let journal ← match request.journalAuthority with
-    | none => SQLiteJournal.openJournal authority.sqlite authority.database
+  let (journal, telemetry) ← match request.journalAuthority with
+    | none => do
+      if request.telemetry.isSome then
+        throw (IO.userError "managed telemetry requires a protected capture journal")
+      pure (← SQLiteJournal.openJournal authority.sqlite authority.database, none)
     | some raw => do
       let id ← IO.ofExcept (JournalAuthority.parse raw)
-      pure (← SQLiteJournal.openProtected authority.sqlite authority.database id).store
+      let handle ← SQLiteJournal.openProtected authority.sqlite authority.database id
+      let attachment := request.telemetry.map fun config => (⟨config, id⟩ : Telemetry.Attachment)
+      pure (handle.store, attachment)
   let journal := request.publication.elim journal fun publication =>
     DerivationPublication.onAppend publication request.profile.key journal
   let acknowledging := { journal with begin := fun attempt source => do
@@ -124,19 +136,27 @@ public def execute (file : String) : IO (Attempt × Profiles.CaptureResult) := d
       discard (IO.eprintln s!"unable to acknowledge managed capture: {error}").toBaseIO
     return result }
   let result ← ManagedIets.capture authority.execution acknowledging request.attempt request.source
-    request.executable (request.profile.evaluationArgs.push request.profile.source)
+    request.executable (request.profile.evaluationArgs.push request.profile.source) (telemetry := telemetry)
   return (request.attempt, result)
 
 /-- Confirm an exact existing binding, or submit a fresh transient owner and
 wait for its authoritative begin reply. No journal mutation precedes the
-handoff. A wait failure leaves that service and its possible effect intact. -/
+handoff. A wait failure leaves that service and its possible effect intact.
+The operator can observe one managed profile on a protected journal.
+Observation settings travel only in the private handoff and play no part
+in the source binding or a decision to replay an existing attempt. -/
 public def Authority.start (authority : Authority)
     (reader : Reader ByteArray ByteArray ByteArray)
     (publication : Option DerivationPublication.Config := none)
-    (journalAuthority : Option JournalAuthority.Id := none) : Profiles.ManagedStart :=
+    (journalAuthority : Option JournalAuthority.Id := none)
+    (telemetry : Option Telemetry.Config := none) : Profiles.ManagedStart :=
   fun attempt profile executable operation => do
+    let selected := telemetry.filter (·.profile == profile.key)
+    if selected.isSome && journalAuthority.isNone then
+      throw (IO.userError "managed telemetry requires a protected capture journal")
     let request : Handoff := ⟨authority, attempt.invocation, attempt.number, profile,
-      executable, operation.data.map UInt8.toNat, ← freshNonce, publication, journalAuthority.map Subtype.val⟩
+      executable, operation.data.map UInt8.toNat, ← freshNonce, publication,
+      journalAuthority.map Subtype.val, selected⟩
     match ← reader.readPage attempt 0 1 with
     | .page page =>
       unless page.attempt == attempt do throw (IO.userError "managed capture journal returned another attempt")

@@ -364,7 +364,7 @@ Keep the configured evaluator executable trusted, its state directory private, a
 tag := "journal-provisioning"
 %%%
 
-For guarded recovery or publication repair, provision the {bpref "journal-authority-binding"}[journal identity] before admitting work. Choose an absolute `journal` path in a protected directory. The file must not exist. Supply the usual `profiles` in `evaluator.json` and omit `prelaunchAuthority` for this first command.
+For guarded recovery, publication repair or managed evaluation telemetry, provision the {bpref "journal-authority-binding"}[journal identity] before admitting work. Choose an absolute `journal` path in a protected directory. The file must not exist. Supply the usual `profiles` in `evaluator.json` and omit `prelaunchAuthority` for this first command.
 
 ```
 nix run .#hydra-evaluator-worker -- --provision-journal ./evaluator.json
@@ -377,6 +377,48 @@ The {bpref "protected-evaluator-rpcs"}[protected route] checks the journal ident
 Restrict listener access to trusted controllers. The identity does not authenticate a caller. A client with access to Prelaunch can seal any matching provisioned profile without presenting the scheduler's grant history. Preserve one writable history across address changes. Fence old writers and exclude divergent copies. A backup carries the same identity even when it lacks later decisions.
 
 Provisioning cannot adopt or relabel an existing journal. Inspect any file left by failed provisioning. Route fresh work to a new journal and keep the previous deployment available for outstanding attempts. A protected restart needs the existing file and matching identity. Ordinary mode refuses a provisioned database. Reopening the journal restores observations without restarting a producer that already acquired permission.
+
+### Recording managed evaluation phases
+%%%
+tag := "managed-evaluation-telemetry"
+%%%
+
+On a Linux systemd host with cgroup v2, add `managedIets.telemetry` to sample one managed profile. Omitting it disables sampling. For a new deployment, prepare the local jobset source and create private, writable directories for the journal, managed state and telemetry output. This example uses NixOS paths. Save it as `evaluator.json`.
+
+```
+{
+  "journal": "/var/lib/hydra-evaluator/journal.sqlite",
+  "profiles": [{
+    "key": "main",
+    "source": "/srv/hydra/jobs.nix",
+    "evaluationArgs": ["--workers", "1"],
+    "bindingDescriptor": {"managedExecution":"systemd-cgroup-v2"}
+  }],
+  "managedIets": {
+    "directory": "/var/lib/hydra-evaluator/managed",
+    "telemetry": {
+      "profile": "main",
+      "directory": "/var/lib/hydra-evaluator/measurements",
+      "systemctl": "/run/current-system/sw/bin/systemctl",
+      "cgroupRoot": "/sys/fs/cgroup",
+      "worker": "worker-a",
+      "workKey": "ci-evaluation",
+      "intervalMs": 500,
+      "intervals": 64
+    }
+  }
+}
+```
+
+Follow the {ref "journal-provisioning"}[journal provisioning steps] above. Set `prelaunchAuthority` to the returned identity before running `nix run .#hydra-evaluator-worker -- ./evaluator.json`. Use the same protected identity on the controller. An existing protected deployment keeps its original journal and identity.
+
+All telemetry fields are required. Choose a unique managed profile key, the scheduler's worker name and a work key for comparable evaluations. Use absolute paths on the evaluator host. Use local directories supporting hard links for the managed state and recordings. If the recording directory is absent, evaluation can proceed without saving samples. Give the detached service access to the same system manager and cgroup mount. Set `intervalMs` from 1 through 60000 and `intervals` from 1 through 65536.
+
+The {bpref "managed-evaluation-phase-observer"}[observer] runs in the detached capture service for a fresh start. It attaches after the helper reports spawning Iets and checks the systemd invocation ID and cgroup path around each reading. It measures elapsed intervals, CPU consumption and sampled charged memory for the command helper and its descendants. The capture service and separate Nix daemon are outside that group. Runnable demand is unavailable. The monitoring settings travel with the detached service and do not change the journal binding. Restarting the public evaluator or replaying Start cannot recover missed samples. A stalled manager query can delay capture service exit. To bound it, point `systemctl` at a trusted wrapper that enforces a timeout.
+
+Look for `<command-nonce>.json` in the telemetry directory. Publication requires at least one complete interval and never overwrites an existing recording. A short execution, late start marker, lost attachment or write failure can leave no file. Inspect the command `unit`, native `profile`, initial delay `offsetUsec` and stop reason `stopped` together. The offset measures time from the helper's timestamp just after spawning Iets to the first successful reading. The observer stops at `sampleLimit`, `sourceUnavailable` or `clockStalled`. The capture owner can cancel sampling when journal capture ends. Use the journal and execution authority to check completion and capacity release.
+
+Keep this record intact. The forecast generator takes an array of profiles and aligns the first interval at slot zero. Extracting a late profile silently shifts its samples earlier. Withhold it from a launch-aligned forecast unless you can justify the alignment. Leave `assumeFinished` false for a partial recording. The collector does not update the queue's forecast.
 
 ### Publishing derivations from a managed evaluator
 %%%
@@ -734,7 +776,7 @@ Save the following settings as `forecast-config.json`. Run `nix run .#hydra-phas
 
 The example produces `[250,750,1048576,2097152]` in series order, with two slots per series. To include builds, add their native recordings to the same array and corresponding offers with `"kind":"realization"`. Each kind needs its own recording even when the citations coincide. Multiple recordings with the same kind and citation make that lookup ambiguous.
 
-Supply evaluation measurements through a trusted external provider. A Lean integration can attach the {bpref "evaluation-phase-source"}[evaluation source] with `Hydra.Evaluator.PhaseTelemetry.source` and call `Hydra.Usage.PhaseSampler.collect`. The provider identifies the journal authority, invocation and attempt number, physical start, meter incarnation, measured population and clock. It must keep the meter attached to that occurrence. The packaged evaluator does not collect these intervals automatically. A final CPU total, a memory peak or the time of a discovery report cannot reconstruct them.
+Alongside {ref "managed-evaluation-telemetry"}[managed Iets telemetry], a Lean integration can attach the {bpref "evaluation-phase-source"}[evaluation source] with `Hydra.Evaluator.PhaseTelemetry.source` and call `Hydra.Usage.PhaseSampler.collect`. The provider identifies the journal authority, invocation and attempt number, physical start, meter incarnation, measured population and clock. It must keep the meter attached to that occurrence. A final CPU total, a memory peak or the time of a discovery report cannot reconstruct them.
 
 Each point supplies its interval length `runningUsec` in the declared clock. Optional readings include CPU consumed during that interval in `cpuUsec`, sampled runnable demand in `runnableMilli`, and sampled memory in `memoryBytes`. Use `null` for an unknown reading. A numeric zero is an observed reading. The producer supplies a nonempty provider name and scope identity. Keep the recording's `execution` and `citation` with the samples.
 
@@ -787,6 +829,15 @@ Keep one protected writable registration history for the ledger. On first use th
 ### Scheduler reports
 
 Set `reportAuthority` to a nonempty label for the logical grant authority to stream {bpref "scheduler-admission-reporting"}[placement and admission events]. This mode replaces the compact grant lines on stdout with versioned JSON Lines. Diagnostics remain on stderr. Keep the authority label stable across schedulers sharing the ledger. Join events by `authority`, `pool`, `request`, `generation`, and `operation`. Each scheduler process also labels its session, sweeps, and planning batches within a sweep. Events omit the raw worker descriptors, claimant identities, and error messages.
+
+With a configured `forecast`, a version 1 `planning` event can include the {bpref "phase-advice-effect"}[comparison result] in `phaseAdvice`. Look for `status` equal to `proposed` and a nonempty `selections` array. The field is absent for an empty selection, failed planning or failed binding, and when no forecast is configured. For local planning, `mode` is `inline` or `forecastConfigured`. The `remote` mode covers external planning with or without a forecast.
+
+* `unavailable` means the queue lacked a usable comparison input or second plan. This includes a missing file, incomplete estimates, a timeout or a reply rejected by the transport adapter.
+* `declined` means a second plan reached the comparison and failed its checks, for example by changing the order of work.
+* `preserved` means the accepted comparison restored the same placement after removing forecast charges.
+* `changed` means the accepted comparison changed at least one placement. A different alternative on the same machine counts.
+
+The field describes the batch. The event's `elapsedMs` covers planning, any comparison and local validation. The reported selections carry the final proposed placements and original hard charges. Check separate `admission` events for actual grants. A change alone cannot establish that the forecast caused it or that execution became faster.
 
 ## HiGHS placement service
 

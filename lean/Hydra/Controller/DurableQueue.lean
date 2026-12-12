@@ -176,27 +176,35 @@ private def readForecast (file : System.FilePath) (snapshot : Snapshot) :
 /-- A placement advisory backend, checked against the offered snapshot before any grant. -/
 public abbrev Planner := Snapshot → IO (Except String Snapshot.Plan)
 
+/-- Compare placements only for a checked, nonempty incumbent with a
+configured forecast. A missing file or failed second call leaves the
+incumbent intact. The returned advice belongs to the supplied inputs. -/
+public def refineForecast (path : Option System.FilePath) (planner : Planner) : Planning.Refinement :=
+  fun snapshot incumbent => do
+    let some file := path | return .disabled
+    if incumbent.selected.isEmpty then return .disabled
+    let some forecast ← readForecast file snapshot | return .unavailable
+    match prepared : Hydra.Scheduler.PhaseAdvice.prepare snapshot incumbent forecast with
+    | .error _ => return .unavailable
+    | .ok comparison =>
+      let some projected := comparison.projection | return .unavailable
+      let reply ← (planner projected).toBaseIO
+      return .compared comparison ⟨forecast, prepared⟩ (reply.toOption.bind Except.toOption)
+
 /-- Run the chosen planner on hard capacity first. Optional phase estimates
 can change the placement of that same ordered work. A failed comparison
 leaves the checked first answer available, including for a remote planner. -/
 public def withForecast (path : Option System.FilePath) (planner : Planner) : Planner := fun snapshot => do
   let original ← planner snapshot
   let .ok incumbent := original | return original
-  let supplied ← match path with
-    | none => pure none
-    | some file => readForecast file snapshot
-  let some forecast := supplied
-    | return (snapshot.validate incumbent).map fun _ => incumbent
-  match Hydra.Scheduler.PhaseAdvice.prepare snapshot incumbent forecast with
-  | .error reason => return .error reason
-  | .ok comparison =>
-    let some projected := comparison.projection | return .ok comparison.incumbent
-    let reply ← (planner projected).toBaseIO
-    return .ok (Hydra.Scheduler.PhaseAdvice.finish comparison (reply.toOption.bind Except.toOption))
+  if let .error reason := snapshot.validate incumbent then return .error reason
+  return .ok (← refineForecast path planner snapshot incumbent).result.1
+
+private def inlinePlanner : Planner := fun snapshot => pure snapshot.plan
 
 /-- The inline planner uses the same optional comparison as remote planners. -/
 public def planLocal (path : Option System.FilePath) : Planner :=
-  withForecast path (fun snapshot => pure snapshot.plan)
+  withForecast path inlinePlanner
 
 /-- Open a planner at the first fresh planning batch of each sweep. All
 policy-deferral retries in that sweep use the opened planner. -/
@@ -451,7 +459,7 @@ public def run (config : Config) (once : Bool)
   let pageAdvanced ← IO.mkRef false
   let reportedEnd ← IO.mkRef (none : Option String)
   let openSweep ← match remote with
-    | none => pure <| pure (planLocal config.forecast)
+    | none => pure <| pure inlinePlanner
     | some remote => do
       let observe ← if paged.isSome then
         pure (pure {
@@ -459,11 +467,7 @@ public def run (config : Config) (once : Bool)
           advance := fun last => reportedEnd.set (some last) *> pure true
           orderedPage := true })
         else SQLiteCursor.openScope sqlite config.ledger config.evaluationScopes
-      -- A comparison belongs to the opened sweep. Reopening it would give
-      -- the second call a new deadline and could advance the cursor twice.
-      pure (do
-        let planner ← remote observe
-        return withForecast config.forecast planner)
+      pure (remote observe)
   let tick ← IO.mkRef (0 : Nat)
   let report ← match config.reportAuthority with
     | none => pure none
@@ -487,13 +491,17 @@ public def run (config : Config) (once : Bool)
         let current ← openSweep
         sweepPlanner.set (some current)
         pure current
-    let result ← current snapshot
-    if let (.ok plan, some page) := (result, ← page.get) then
+    current snapshot
+  -- Reuse the opened sweep for both calls. Planning checked the incumbent
+  -- before entering this callback. Advice.result_refines preserves that
+  -- validation, so the same page advances once even on comparison failure.
+  let refine : Planning.Refinement := fun snapshot incumbent => do
+    let advice ← refineForecast config.forecast planner snapshot incumbent
+    if let some page ← page.get then
       unless ← pageAdvanced.get do
-        IO.ofExcept (Snapshot.validate snapshot plan)
         advancePage page snapshot remote.isSome (← reportedEnd.get)
         pageAdvanced.set true
-    return result
+    return advice
   let inventory : IO Inventory := do
     if let some frame ← observed.get then return frame
     if let some observe := paged then
@@ -542,11 +550,11 @@ public def run (config : Config) (once : Bool)
       match vector with
       | some store =>
         LiveAdmission.runUsing journal authority (Capacity.observeNamed store) inventory planner
-          authorize waitNext observe observePlanning
+          authorize waitNext observe observePlanning (some refine)
       | none =>
         requireOrdinary sqlite config.ledger
         LiveAdmission.run journal authority config.pool config.slots inventory planner
-          authorize waitNext observe observePlanning
+          authorize waitNext observe observePlanning (some refine)
     | some index => do
       let retirement ← Hydra.Completion.ReservedSQLite.Retirement.openStore sqlite config.ledger
         config.pool config.slots.toUInt64
@@ -557,7 +565,7 @@ public def run (config : Config) (once : Bool)
           return .wait)
         authorize waitNext (fun sweep => do
           if let some session := report then session.finish (← tick.get) sweep.admission sweep.retirement
-          failed.set (← logRetiring sweep config.reportAuthority.isNone)) observePlanning
+          failed.set (← logRetiring sweep config.reportAuthority.isNone)) observePlanning (some refine)
   if once && (← failed.get) then throw (IO.userError "the admission pass had unavailable observations")
   return exit
 

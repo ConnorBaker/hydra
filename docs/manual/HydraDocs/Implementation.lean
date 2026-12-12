@@ -70,6 +70,7 @@ import Hydra.Controller.SQLiteGrantProposalJournal
 import Hydra.Controller.SQLiteRealizationRegistration
 import Hydra.Controller.StandingEvaluation
 import Hydra.Evaluator.ManagedIets.Detached
+import Hydra.Evaluator.ManagedIets.Telemetry
 import Hydra.Controller.WorkerDispatch.Grpc
 import Hydra.Denotation.CompletionJournal
 import Hydra.Evaluator.DerivationEvidence
@@ -104,6 +105,8 @@ import Hydra.Store.DerivationReplica.SQLite
 import Hydra.Store.Nix
 import Hydra.Store.PublicationEvidence
 import Hydra.Transport.Grpc
+import Hydra.Usage.PhaseAccounting
+import Hydra.Usage.SystemdTelemetry
 import Hydra.Web.Jobsets.DurableEvaluator
 import Hydra.Web.Jobsets.IetsDurableEvaluator
 import Hydra.Store.PublicationRefinement
@@ -1292,16 +1295,54 @@ The capacity bound concerns the original hard limits, held load and offer charge
 After preparation, the exact first placement survives a missing comparison reply. If no comparison snapshot exists, even an unsolicited reply leaves that placement unchanged. If the comparison validator rejects a reply, restoring the original charges cannot rescue it.
 :::
 
+:::theorem "phase-advice-effect" (parent := "placement-implementation") (uses := "phase-advice-fallback") (lean := "Hydra.Scheduler.PhaseAdvice.Effect, Hydra.Scheduler.PhaseAdvice.finishObserved, Hydra.Scheduler.PhaseAdvice.finishObserved_changed_iff, Hydra.Scheduler.PhaseAdvice.Advice, Hydra.Scheduler.PhaseAdvice.Advice.result, Hydra.Scheduler.PhaseAdvice.Advice.result_refines, Hydra.Scheduler.PhaseAdvice.Advice.changed_iff, Hydra.Scheduler.PhaseAdvice.Advice.omitted_iff")
+The advice is indexed by the input snapshot and the first plan. If that plan passes hard validation, the final plan preserves its ordered request identifiers and passes the same validator. The result omits its effect exactly when the first selection is empty or comparison is disabled.
+
+The effect is `changed` exactly when the final proposed plan differs from the first plan. The comparison uses complete offers after restoring the hard charges. An accepted comparison that restores the same plan yields `preserved`.
+
+For a nonempty selection with comparison enabled, a missing forecast, unusable projection or absent second plan gives `unavailable`. A second plan that fails validation, restoration or the ordered work check yields `declined`. Both outcomes retain the first plan.
+:::
+
+The controls in `lean-tests/PhaseAdvice.lean` separate these observations. A valid reply to the projected snapshot can still reverse the selected requests and be declined. With all forecast charges zero, the planner can choose a different offer on the same machine and report a change. A change alone establishes neither its cause nor an improvement in execution time.
+
 :::definition "evaluation-phase-source" (parent := "placement-implementation") (uses := "phase-measurement-source") (lean := "Hydra.Evaluator.PhaseTelemetry.source, Hydra.Usage.PhaseProfile.Kind, Hydra.Usage.PhaseProfile.validateAttribution, Hydra.Usage.PhaseProfile.RetainedProfile.validate")
 A provider can supply live readings for one evaluation. The adapter binds the journal authority, invocation, attempt number and physical execution identifier. The provider supplies the meter incarnation, worker, work key, clock and measurement scope. The sampler retains the work kind with the measured intervals. Attribution checks require nonblank names for the execution, incarnation, worker and work key, and for the provider and identity of a supplied scope.
 
 An unavailable reading, an I/O error while reading or a change of meter incarnation ends observation. The sampler retains only complete intervals. An error in the caller's wait action still propagates. Historical Iets wall time and arena allocation alone cannot supply the intervals.
 :::
 
-:::theorem "managed-evaluation-phase-attachment" (parent := "placement-implementation") (uses := "evaluation-phase-source, detached-managed-evaluator-capture, evaluator-cgroup-usage") (tags := "open-obligation")
-*Open adapter correspondence.* Each interval attributed to a managed evaluation must belong to the same physical producer launch, including across retries of its start request. A journal receipt can precede a failed launch. A restarted evaluator service can observe an existing producer. Neither event alone identifies the process whose resource use we want to measure.
+:::theorem "consecutive-phase-accounting" (parent := "placement-implementation") (uses := "phase-measurement-source") (lean := "Hydra.Usage.PhaseAccounting.Chain, Hydra.Usage.PhaseAccounting.Chain.append, Hydra.Usage.PhaseAccounting.Chain.comparable, Hydra.Usage.PhaseAccounting.exists_chain_iff, Hydra.Usage.PhaseAccounting.Chain.elapsed, Hydra.Usage.PhaseAccounting.Advances, Hydra.Usage.PhaseAccounting.cpuTotal, Hydra.Usage.PhaseAccounting.Chain.cpu_exact, Hydra.Usage.PhaseAccounting.Chain.cpu_delta, Hydra.Usage.PhaseAccounting.cpuTotal_append, Hydra.Usage.PhaseAccounting.Chain.cpu_gap")
+A nonempty list of readings forms a chain of sampler intervals exactly when each adjacent pair has the same incarnation and a strictly advancing clock. One reading yields no interval. Two such chains compose at a shared boundary reading. The sum of the interval durations equals the difference between the final and initial clock readings, even if a CPU reading is missing.
 
-For managed Iets, bind the command occurrence to evidence that its child started. Check the producer unit's invocation and cgroup on both sides of every reading. A new invocation at the same path must end the recording even if the counters increase. Keep the delay from launch to the first reading and the reason sampling stopped. A late start leaves an unknown initial interval. A truncated recording supplies no evidence of subsequent idle time or capacity release.
+A CPU total exists exactly when there is at least one interval and the cumulative counters are present and nondecreasing throughout. The total then agrees with the {bpref "scoped-cpu-accounting"}[CPU delta] of any meter matching the endpoint readings. For two nonempty segments the totals add, and either missing total makes the combined total unavailable. These laws assume one interpretation of the clock and counters throughout the chain.
+:::
+
+:::theorem "phase-counter-gap" (parent := "placement-implementation") (uses := "consecutive-phase-accounting") (lean := "Hydra.Usage.PhaseAccounting.gap_not_zero, Hydra.Usage.PhaseAccounting.unequal_boundary")
+Three samples one microsecond apart have first and last CPU readings of 3 and 5 microseconds. A middle reading of 3 gives measured increments of 0 and 2. If the middle reading is absent, both increments are unknown. A middle reading of 2 leaves the first increment unknown and gives 3 for the second. The elapsed time is the same in all three traces. Only the first supplies a CPU total.
+
+Matching timestamps alone cannot join two recordings. Suppose the CPU counter advances from 3 to 5 in the first interval and from 4 to 6 in the next. The two increments sum to 4. No chain with outer readings 3 and 6 can justify those increments.
+:::
+
+:::definition "linux-phase-meter" (parent := "placement-implementation") (uses := "phase-measurement-source") (lean := "Hydra.Usage.SystemdTelemetry.Attachment, Hydra.Usage.SystemdTelemetry.Attachment.scope, Hydra.Usage.SystemdTelemetry.attach")
+The Linux adapter attaches to one systemd service and can require an independently observed invocation identifier. It reads the manager's invocation and cgroup path before and after sampling the cgroup v2 counters. Both observations must match the attachment. Replacing a service at the same path invalidates the reading even when its CPU counter is higher.
+
+The meter supplies a monotonic elapsed timestamp, cumulative CPU use and current charged memory for the service group including descendants. An unavailable counter leaves that metric unknown. A measured zero remains zero. There is no runnable demand reading. Attribution relies on a trusted manager and cgroup mount, a fresh identifier per invocation and a stable cgroup for its lifetime.
+:::
+
+:::definition "managed-evaluation-phase-observer" (parent := "placement-implementation") (uses := "evaluation-phase-source, linux-phase-meter, consecutive-phase-accounting, detached-managed-evaluator-capture") (lean := "Hydra.Evaluator.ManagedIets.validNonce, Hydra.Evaluator.ManagedIets.commandUnit, Hydra.Evaluator.ManagedIets.Telemetry.Config, Hydra.Evaluator.ManagedIets.Telemetry.Config.check, Hydra.Evaluator.ManagedIets.Telemetry.Attachment, Hydra.Evaluator.ManagedIets.Detached.Authority.start, Hydra.Evaluator.ManagedIets.Detached.execute, Hydra.Evaluator.ManagedIets.capture, Hydra.Evaluator.ManagedIets.execute, Hydra.Evaluator.ManagedIets.Telemetry.markStarted, Hydra.Evaluator.ManagedIets.Telemetry.observe")
+An evaluator with a protected journal can enable telemetry for one managed profile. The detached capture opens that journal under the expected authority. The observation settings travel with the private handoff and leave the journal source unchanged. Replaying an existing begin starts no observer.
+
+After spawning Iets, the helper can publish a marker containing the command nonce, the producer unit's invocation and a monotonic timestamp. A separate task in the capture service waits for that marker, derives the unit name from the same nonce and asks the meter for that invocation. The execution identity combines the journal authority, invocation and attempt number with the command nonce. The meter follows the systemd invocation of the producer service, including the helper and its descendants.
+
+With at least one complete interval, the observer can publish a recording containing the unit, profile, stop reason and offset from the helper's post-spawn timestamp to the first reading. This offset omits any time before that timestamp. Using the profile on a forecast grid requires accounting for the unmeasured start and any missing tail. A sample limit or lost meter gives no evidence of idle time or capacity release.
+
+Capture requests cancellation after processing the journal outcome. An interrupted observation can still leave a measured prefix. Report delivery and sealing require no observer result. Timely shutdown assumes responsive local storage and bounded calls to the trusted manager.
+:::
+
+:::theorem "managed-evaluation-phase-attachment" (parent := "placement-implementation") (uses := "managed-evaluation-phase-observer, evaluator-cgroup-usage") (tags := "open-obligation")
+*Open adapter correspondence.* Relate every retained interval to one physical producer launch across retries and service replacement. A journal begin can precede a failed spawn. An evaluator can restart while an earlier producer runs. An invocation identifier reused at the same path could hide a replacement even if the counters increase.
+
+Establish the integrity of the private marker and recording, the manager's invocation identity, the cgroup membership and the meter's clock and counter semantics. Account separately for work outside the service, including work delegated to the Nix daemon. The interval laws alone cannot establish these physical observations.
 :::
 
 :::definition "phase-forecast-feed" (parent := "placement-implementation") (uses := "phase-advice-preserves-hard-plan, conservative-phase-envelope, phase-measurement-source, evaluation-phase-source") (lean := "Hydra.Usage.PhaseProfile.Kind.fromObject, Hydra.Scheduler.PhaseTelemetry.Measurement, Hydra.Scheduler.PhaseTelemetry.Offer, Hydra.Scheduler.PhaseTelemetry.readTribuchet, Hydra.Scheduler.PhaseTelemetry.project, Hydra.Scheduler.PhaseTelemetry.generate, Hydra.Scheduler.PhaseTelemetry.Report.forecast")
@@ -1318,10 +1359,8 @@ The caller supplies one clock for the future grid and a measurement population f
 An unknown held value leaves the whole forecast unavailable. The generated offers carry the worker and work kind through to the snapshot comparison. Choosing the historical runs and supplying a current fleet baseline remain the caller's responsibility.
 :::
 
-:::definition "managed-realization-cgroup-telemetry" (parent := "placement-implementation") (uses := "phase-measurement-source, phase-forecast-feed, managed-worker-recovery") (lean := "Hydra.Agent.ExecutionBoundary.Boundary.observesUnjoinedAdmission, Hydra.Agent.NixExecutionBoundary.buildUnitName, Hydra.Agent.RealizationTelemetry.Target.openAdmitted, Hydra.Agent.RealizationTelemetry.openSystemd")
-An optional Linux observer verifies the exact admitted assignment before a join is recorded and derives the existing managed build unit. Managed executors own these unit names. The observer checks the trusted manager's invocation and cgroup path before and after each meter read. Replacement or loss of the source ends this observation. The observer keeps the already sampled prefix and runs outside the build cgroup. It issues no launch, settlement, or result commands.
-
-CPU is the difference of consecutive cumulative readings within one cgroup. A missing or decreasing counter leaves that interval's CPU unavailable. Memory is the sampled current charge, and an observed zero remains zero. The adapter has no runnable demand meter. Intervals use a local monotonic elapsed clock, including pauses. The exported profile names the exact boundary occurrence and systemd invocation. It covers the observed prefix, which can start after launch and stop before the end of execution.
+:::definition "managed-realization-cgroup-telemetry" (parent := "placement-implementation") (uses := "linux-phase-meter, phase-forecast-feed, managed-worker-recovery") (lean := "Hydra.Agent.ExecutionBoundary.Boundary.observesUnjoinedAdmission, Hydra.Agent.NixExecutionBoundary.buildUnitName, Hydra.Agent.RealizationTelemetry.Target.openAdmitted, Hydra.Agent.RealizationTelemetry.openSystemd")
+The realization observer verifies the exact admitted assignment before a join is recorded and derives the build unit name from that occurrence. The managed executor owns the name. Run the observer outside the build cgroup. It pins the first invocation it sees at attachment. The exported prefix identifies both the boundary occurrence and that invocation. Observation can begin after launch and end before the build finishes. The observer issues no launch, settlement or result commands.
 :::
 
 :::theorem "macos-realization-telemetry" (parent := "placement-implementation") (uses := "phase-measurement-source, phase-forecast-feed") (tags := "open-obligation")
@@ -1364,8 +1403,10 @@ One reconciliation reads the pending proposal inventory and recovers the exact r
 A conflicting receipt or claimant mismatch leaves the prepared proposal pending. The {bpref "prepared-placement-policy-change"}[caller recovery model] distinguishes temporary ineligibility from a request to retire the exact operation. The {bpref "retiring-live-admission"}[retirement-aware adapter] can use the authority's retained decision to reconsider an alternative. A worker's started execution continues to require its own settlement evidence.
 :::
 
-:::definition "scheduler-admission-reporting" (parent := "placement-implementation") (uses := "validated-placement-candidates, scoped-grant-admission-loop") (lean := "Hydra.Controller.Planning.BoundSelection, Hydra.Controller.Planning.Observation, Hydra.Controller.AdmissionReport.Session.observePlanning, Hydra.Controller.AdmissionReport.Session.finish")
-Placement reports record the captured hard resource limits and holds, elapsed planning and validation time, and the exact proposals recovered from a checked reply. The ready count describes the parent snapshot. A remote exchange can see a smaller window, and omission from the proposals alone establishes no eligibility or progress claim. For inline planning, `forecastConfigured` records that a forecast was configured. The queue reports `remote` for an external planner whether or not a forecast is configured. Neither mode establishes that the comparison changed the placement.
+:::definition "scheduler-admission-reporting" (parent := "placement-implementation") (uses := "validated-placement-candidates, scoped-grant-admission-loop, phase-advice-effect") (lean := "Hydra.Controller.Planning.Refinement, Hydra.Controller.Planning.candidates, Hydra.Controller.Planning.BoundSelection, Hydra.Controller.Planning.Observation, Hydra.Controller.Planning.Observation.phaseAdvice, Hydra.Controller.AdmissionReport.Session.observePlanning, Hydra.Controller.AdmissionReport.Session.finish")
+Placement reports record the hard limits and holds, elapsed time through planning, any comparison and local validation, and the proposals bound to the checked selections. The ready count describes the parent snapshot. A remote exchange can see a smaller window. Omission from a proposal establishes no eligibility or progress claim.
+
+For inline planning, `forecastConfigured` records the configuration. The external planner mode remains `remote` with or without a forecast. The queue checks the first plan against the hard snapshot before running a comparison. For either mode, a configured comparison adds `phaseAdvice` to a proposed batch only after the controller validates a nonempty selection and binds every offer to its original grant call. Empty batches and errors omit the field. A transport failure that leaves no second plan for comparison gives `unavailable`, even if the peer sent a malformed reply.
 
 Admission reports separately record the authority's disposition and the caller journal's receipt settlement. A recovered receipt can describe an earlier sweep. An exact work operation joins a proposal to its submission and to later recovery across scheduler restarts. Reports can be lost on output failure, and dispatch, execution, and physical release require their own observations.
 :::
@@ -1382,7 +1423,7 @@ This opt-in controller reads the exact history for each pending preparation. A s
 A comparison returned by retirement goes through the existing caller receipt settlement, including when an original grant won concurrently. Its assignment and hold remain authoritative. The adapter retains retired preparations in the original journal and rereads their tombstones each sweep. The scan includes retired history until the journal can archive a typed retirement. The pinned SQLite fixture exercises temporary deferral, a lost retirement reply, two pending operations in one generation, and a grant that wins between lookup and retirement.
 :::
 
-:::definition "durable-queue-admission" (parent := "placement-implementation") (uses := "live-first-grant-admission, retiring-live-admission, phase-advice-fallback, phase-forecast-feed") (lean := "Hydra.Controller.DurableQueue.withForecast, Hydra.Controller.DurableQueue.planLocal, Hydra.Controller.DurableQueue.run, Hydra.Controller.DurableQueue.runFile, Hydra.Controller.DurableQueue.SQLiteIdentity.bind")
+:::definition "durable-queue-admission" (parent := "placement-implementation") (uses := "live-first-grant-admission, retiring-live-admission, phase-advice-fallback, phase-forecast-feed") (lean := "Hydra.Controller.DurableQueue.refineForecast, Hydra.Controller.DurableQueue.withForecast, Hydra.Controller.DurableQueue.planLocal, Hydra.Controller.DurableQueue.run, Hydra.Controller.DurableQueue.runFile, Hydra.Controller.DurableQueue.SQLiteIdentity.bind")
 The headless scheduler reads registered evaluation and realization work from existing durable registries. The configured enrollment binds the eligible worker alternatives and exact grant inputs. The finite inventory interleaves both work classes and changes the first class after each wake. Replay checks the exact request still belongs to this scope before preparing or submitting it.
 
 The SQLite adapter binds the ledger to both registration role identities before admission. The identity checks use retained values, so moving the same registration database preserves access. An independent registration database with the same numeric keys is refused, including after it replaces the file at the original path. A ledger with unbound requests or preparations requires an explicit migration.

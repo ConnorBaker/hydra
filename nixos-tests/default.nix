@@ -155,6 +155,13 @@ in
   scheduled-evaluator-comparison.x86_64-linux = scheduledEvaluatorComparison false;
   scheduled-evaluator-comparison-overlap.x86_64-linux = scheduledEvaluatorComparison true;
 
+  scheduler-measurement.x86_64-linux = import ./scheduler-measurement.nix {
+    inherit nixpkgs;
+    system = "x86_64-linux";
+    leanLibrary = leanLibraryFor "x86_64-linux";
+    iets = ietsFor "x86_64-linux";
+  };
+
   kubernetes-postgres-component.x86_64-linux = import ./kubernetes-postgres-component.nix {
     inherit nixpkgs;
     system = "x86_64-linux";

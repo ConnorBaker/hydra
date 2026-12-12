@@ -1,4 +1,5 @@
 import json
+import re
 import shlex
 from datetime import timedelta
 
@@ -7,8 +8,14 @@ timeout = timedelta(seconds=60)
 state = settings["state"]
 gate = f"{state}/release.nix"
 begin_gate = f"{state}/begin-reply"
+finish_gate = f"{state}/finish.nix"
+managed = f"{state}/whole-cgroup-authority"
+recordings = f"{state}/recordings"
+meter = f"{state}/meter-reads"
+intervals = 24
+interval_ms = 400
 machine.succeed(f"install -d -m 0700 {state}")
-machine.succeed(f"mkfifo -m 0600 {gate} {begin_gate}")
+machine.succeed(f"mkfifo -m 0600 {gate} {begin_gate} {finish_gate}")
 args = [
     "--impure", "--workers", "1", "--force-recurse",
     "--argstr", "system", settings["system"],
@@ -35,19 +42,36 @@ def start_service(unit, role, config):
     machine.wait_for_open_port(probe, addr="127.0.0.1", timeout=timeout)
 
 
-def configure(tag, systemd_run, selected, evaluator_sqlite=None):
+def configure(tag, systemd_run, selected, evaluator_sqlite=None, measure=False):
     reports, registry = f"{state}/{tag}-reports.sqlite", f"{state}/{tag}-registry.sqlite"
     authority = f"{state}/{tag}-authority"
     machine.succeed(f"install -d -m 0700 {authority}")
     evaluator_config = f"{state}/{tag}-evaluator.json"
     gateway_config = f"{state}/{tag}-gateway.json"
-    write_config(evaluator_config, {
+    evaluator = {
         "iets": settings["launcher"], "sqlite": evaluator_sqlite or settings["sqlite"], "journal": reports,
         "managedIets": {"directory": authority, "systemdRun": systemd_run},
         "profiles": [{"key": key, "source": source, "evaluationArgs": options,
                       "bindingDescriptor": {"managedExecution": "systemd-cgroup-v2"}}
                      for key, source, options in selected],
-    })
+    }
+    write_config(evaluator_config, evaluator)
+    journal_id = tag
+    if measure:
+        machine.succeed(f"install -d -m 0700 {recordings}")
+        journal_id = machine.succeed(shlex.join([
+            settings["evaluator"], "--provision-journal", evaluator_config,
+        ])).strip()
+        assert re.fullmatch("hydra-journal-v1:[0-9a-f]{64}", journal_id), journal_id
+        telemetry = {
+            "profile": "gated", "directory": recordings, "systemctl": settings["meterSystemctl"],
+            "cgroupRoot": "/sys/fs/cgroup", "worker": "managed-worker", "workKey": "gated-work",
+            "intervalMs": interval_ms, "intervals": intervals,
+        }
+        write_config(evaluator_config, evaluator | {
+            "prelaunchAuthority": journal_id,
+            "managedIets": {"directory": authority, "systemdRun": systemd_run, "telemetry": telemetry},
+        })
     write_config(gateway_config, {
         "tools": {"iets": settings["launcher"], "nix": settings["nix"],
                   "nixStore": settings["nixStore"], "store": "daemon", "storeDir": "/nix/store"},
@@ -55,7 +79,7 @@ def configure(tag, systemd_run, selected, evaluator_sqlite=None):
                      "selections": [{"name": ["unselected"], "output": "out"}]}
                     for key, source, options in selected],
         "remote": {
-            "evaluator": {"authority": tag, "host": "127.0.0.1", "port": 50060},
+            "evaluator": {"authority": journal_id, "host": "127.0.0.1", "port": 50060},
             "profiles": [{"project": "managed", "jobset": key, "profile": key, "managedExecution": True}
                          for key, _, _ in selected],
             "registry": {"backend": "sqlite", "executable": settings["sqlite"], "database": registry},
@@ -64,7 +88,7 @@ def configure(tag, systemd_run, selected, evaluator_sqlite=None):
     })
     start_service(f"{tag}-evaluator", "evaluator", evaluator_config)
     start_service(f"{tag}-gateway", "gateway", gateway_config)
-    return reports, registry
+    return reports, registry, journal_id
 
 
 def query(database, sql):
@@ -108,14 +132,79 @@ def replace_evaluator(old, replacement):
     assert service_process(replacement) != pid
 
 
+def before_launch():
+    machine.succeed(f"test ! -e {meter} && test ! -e {state}/producer-launches")
+    assert not machine.succeed(f"find {managed} -name '*.started.json'; ls -A {recordings}")
+
+
+def producer(capture_unit, wrapper, child):
+    marker = json.loads(machine.succeed(f"cat {managed}/*.started.json"))
+    command = marker["nonce"]
+    unit = f"hydra-iets-{command}.service"
+    assert capture_unit != f"hydra-iets-capture-{command}.service"
+    assert machine.succeed(f"echo {managed}/*.started.json").strip() == f"{managed}/{command}.started.json"
+    assert marker["startedUsec"] > 0, marker
+    invocation = machine.succeed(f"systemctl show --value --property=InvocationID {unit}").strip()
+    assert re.fullmatch("[a-f0-9]{32}", invocation) and int(invocation, 16), invocation
+    assert marker["invocationId"] == invocation, marker
+    group = machine.succeed(f"systemctl show --value --property=ControlGroup {unit}").strip()
+    assert group.startswith("/") and group.endswith("/" + unit), group
+    for pid in (wrapper, child):
+        assert machine.succeed(f"cat /proc/{pid}/cgroup").strip() == "0::" + group
+    assert machine.succeed(f"cat {state}/producer-launches").splitlines() == [str(child)]
+    return marker, group
+
+
+def recording(command):
+    assert machine.succeed(f"ls -A {recordings}").splitlines() == [command + ".json"]
+    return machine.succeed(f"cat {recordings}/{command}.json")
+
+
+def check_profile(raw, marker, group, authority, attempt, reads, burst_cpu):
+    record = json.loads(raw)
+    assert record["unit"] == f"hydra-iets-{marker['nonce']}.service", record
+    assert record["stopped"] == "sampleLimit" and record["offsetUsec"] >= 0, record
+    profile = record["profile"]
+    assert profile["kind"] == "evaluation" and profile["clock"] == "elapsed", profile
+    assert profile["execution"] == {
+        "authority": authority, "attempt": attempt, "occurrence": marker["nonce"],
+    }, profile
+    citation = profile["citation"]
+    assert citation["build"] == marker["invocationId"] and citation["recordedAtMs"] > 0, citation
+    assert citation["worker"] == "managed-worker" and citation["key"] == "gated-work", citation
+    assert profile["scope"] == {
+        "provider": "linux-cgroup-v2", "identity": group[1:], "domain": "resourceGroup",
+        "memoryBasis": "charged",
+    }, profile
+    points = profile["points"]
+    assert len(points) == intervals, points
+    # One attachment, then a manager check either side of each reading.
+    rows = [line.split() for line in reads.splitlines()]
+    assert len(rows) == 1 + 2 * (intervals + 1) and all(path == group for path, _ in rows), rows
+    bounds = [int(value) for _, value in rows[1:]]
+    for i, point in enumerate(points):
+        assert point["runningUsec"] >= (interval_ms - 1) * 1000, point
+        assert point["memoryBytes"] > 0 and point["runnableMilli"] is None, point
+        low, high, next_low, next_high = bounds[2 * i:2 * i + 4]
+        assert next_low - high <= point["cpuUsec"] <= next_high - low, (point, rows)
+    bracket = int(rows[-1][1]) - int(rows[0][1])
+    measured = sum(point["cpuUsec"] for point in points)
+    assert 10000 <= burst_cpu <= measured <= bracket, (burst_cpu, measured, bracket, points)
+
+
 with subtest("Stream actual Iets and wait for its detached process before releasing capacity"):
-    reports, registry = configure("whole-cgroup", settings["holdFirstSubmission"], specs,
-                                  settings["delayFirstBegin"])
+    reports, registry, journal_id = configure("whole-cgroup", settings["holdFirstSubmission"], specs,
+                                               settings["delayFirstBegin"], measure=True)
     original = trigger("gated")
     machine.wait_until_succeeds(f"test -s {state}/first-submission-withheld", timeout=timeout)
     withheld = int(machine.succeed(f"cat {state}/first-submission-withheld"))
     attempts = query(reports, "SELECT count(*) FROM hydra_eval_attempts")
     assert machine.succeed(attempts).strip() == "0"
+    before_launch()
+    grant = query(registry, "SELECT request_id, generation, hex(operation), hex(assignment), hex(descriptor) "
+                  "FROM hydra_scoped_reserved_evaluation_grants WHERE slot_held=1")
+    held = machine.succeed(grant).splitlines()
+    assert len(held) == 1
     replace_evaluator("whole-cgroup-evaluator", "submitted-evaluator")
     machine.wait_until_succeeds(f"test ! -e /proc/{withheld}", timeout=timeout)
     machine.succeed(f"touch {state}/allow-submission")
@@ -127,12 +216,14 @@ with subtest("Stream actual Iets and wait for its detached process before releas
     owner = service_process(capture_unit)
     assert owner > 0
     assert machine.succeed(attempts).strip() == "1"
-    machine.fail(f"test -e {state}/producer-launches")
+    before_launch()
+    assert machine.succeed(grant).splitlines() == held
     assert not machine.succeed(outcome(reports, 1)).strip()
     nonce = capture_unit.removeprefix("hydra-iets-capture-").removesuffix(".service")
     machine.succeed(f"mkdir {state}/whole-cgroup-authority/{nonce}.begin.json")
     replace_evaluator("submitted-evaluator", "observed-begin-evaluator")
     assert service_process(capture_unit) == owner
+    before_launch()
     machine.succeed(f"printf 'continue' > {begin_gate}", timeout=timeout)
     report = query(reports, "SELECT CAST(report AS TEXT) FROM hydra_eval_reports")
     try:
@@ -149,7 +240,28 @@ with subtest("Stream actual Iets and wait for its detached process before releas
     assert observed["outputs"]["out"] in outputs.splitlines(), observed
     child = int(machine.succeed(f"cat {state}/iets"))
     wrapper = int(machine.succeed(f"cat {state}/launcher"))
+    machine.wait_until_succeeds(f"test $(wc -l < {meter}) -ge 3", timeout=timeout)
+    marker, group = producer(capture_unit, wrapper, child)
     replace_evaluator("observed-begin-evaluator", "observed-report-evaluator")
+    retried = trigger("gated")
+    assert retried["replayed"] and retried["runId"] == original["runId"], retried
+    assert producer(capture_unit, wrapper, child) == (marker, group)
+    assert machine.succeed(grant).splitlines() == held
+    assert not machine.succeed(f"ls -A {recordings}")
+
+    # The detached observer must still bracket fresh work after restart.
+    usage = f"awk '$1 == \"usage_usec\" {{print $2}}' /sys/fs/cgroup{group}/cpu.stat"
+    baseline = int(machine.succeed(usage))
+    machine.succeed(f"cat {settings['burst']} > {gate}", timeout=timeout)
+    machine.wait_until_succeeds(f"test $({usage}) -ge {baseline + 10000}", timeout=timeout)
+    burst_cpu = int(machine.succeed(usage)) - baseline
+    command = marker["nonce"]
+    machine.wait_until_succeeds(f"test -s {recordings}/{command}.json", timeout=timeout)
+    raw = recording(command)
+    attempt = machine.succeed(query(reports, "SELECT invocation || '/' || number FROM hydra_eval_attempts")).strip()
+    check_profile(raw, marker, group, journal_id, attempt, machine.succeed(f"cat {meter}"), burst_cpu)
+    assert producer(capture_unit, wrapper, child) == (marker, group)
+    assert machine.succeed(grant).splitlines() == held
     assert service_process(capture_unit) == owner
     machine.succeed(f"test -e /proc/{child} && test -e /proc/{wrapper}")
     assert json.loads(machine.succeed(report)) == observed
@@ -173,7 +285,7 @@ with subtest("Stream actual Iets and wait for its detached process before releas
     ]), timeout=timeout)
     machine.wait_for_open_port(8090, addr="127.0.0.1", timeout=timeout)
     plain_policy = query(ordinary_db, "SELECT CAST(binding AS TEXT) FROM hydra_web_evaluator_pool")
-    assert machine.succeed(plain_policy).strip() == '{"authority":"whole-cgroup","pool":"whole-cgroup","slots":1}'
+    assert json.loads(machine.succeed(plain_policy)) == {"authority": journal_id, "pool": "whole-cgroup", "slots": 1}
     machine.succeed("systemctl stop ordinary-gateway")
 
     trigger("waiting")
@@ -188,7 +300,7 @@ with subtest("Stream actual Iets and wait for its detached process before releas
     assert not machine.succeed(outcome(reports, 1)).strip()
     assert machine.succeed(holds(registry)).strip() == "1"
     assert not machine.succeed(outcome(reports, 2)).strip()
-    machine.succeed(f"printf '\"release\"\n' > {gate}", timeout=timeout)
+    machine.succeed(f"printf '\"release\"\n' > {finish_gate}", timeout=timeout)
     machine.wait_until_succeeds(f"test ! -e /proc/{child}", timeout=timeout)
     for invocation, result in [(1, "commandFailed"), (2, "completed")]:
         terminal = outcome(reports, invocation)
@@ -202,11 +314,12 @@ with subtest("Stream actual Iets and wait for its detached process before releas
     replace_evaluator("observed-report-evaluator", "observed-join-evaluator")
     replayed = trigger("gated")
     assert replayed["replayed"] and replayed["runId"] == original["runId"], replayed
+    assert recording(command) == raw
     assert machine.succeed(f"cat {state}/producer-launches").splitlines() == [str(child)]
     machine.succeed("systemctl stop whole-cgroup-gateway observed-join-evaluator")
 
 with subtest("A lost manager reply preserves exact logical closure and keeps the hold"):
-    reports, registry = configure("manager-reply", settings["loseManagerReply"], specs[1:])
+    reports, registry, _ = configure("manager-reply", settings["loseManagerReply"], specs[1:])
     trigger("waiting")
     terminal = outcome(reports, 1)
     machine.wait_until_succeeds(f"{terminal} | grep -F completed", timeout=timeout)
@@ -216,7 +329,7 @@ with subtest("A lost manager reply preserves exact logical closure and keeps the
 
 with subtest("A truncated report prefix cannot become a logical terminal"):
     selected = [("truncated", settings["reportSource"], ["--workers", "1", "--no-instantiate"])]
-    reports, registry = configure("truncated-stream", settings["truncateManagedStream"], selected)
+    reports, registry, _ = configure("truncated-stream", settings["truncateManagedStream"], selected)
     trigger("truncated")
     machine.wait_until_succeeds(
         "journalctl --unit 'hydra-iets-capture-*.service' --no-pager --output cat "

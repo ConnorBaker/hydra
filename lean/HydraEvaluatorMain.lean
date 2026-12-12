@@ -11,6 +11,7 @@ open Lean Hydra.Evaluator
 private structure ManagedConfig where
   directory : System.FilePath
   systemdRun : Option String := none
+  telemetry : Option ManagedIets.Telemetry.Config := none
   deriving FromJson
 
 private structure Config where
@@ -66,15 +67,18 @@ private def provision (file : String) : IO Unit := do
     throw (IO.userError "provision a new journal before setting prelaunchAuthority")
   IO.println (← JournalAuthority.SQLite.provision sqlite config.journal).val
 
+private def managedProfile (config : Config) (setting key : String) : IO Profiles.Profile := do
+  let #[profile] := config.profiles.filter (·.key == key)
+    | throw (IO.userError s!"{setting} requires a unique configured profile")
+  unless ← IO.ofExcept (ManagedIets.enabled profile.bindingDescriptor) do
+    throw (IO.userError s!"{setting} requires a managed profile")
+  return profile
+
 private def publicationProfile (config : Config) (publication : DerivationPublication.Config) :
     IO Profiles.Profile := do
   if config.managedIets.isNone then throw (IO.userError "derivationPublication requires managedIets")
   publication.validate
-  let #[profile] := config.profiles.filter (·.key == publication.profile)
-    | throw (IO.userError "derivationPublication requires a unique configured profile")
-  unless ← IO.ofExcept (ManagedIets.enabled profile.bindingDescriptor) do
-    throw (IO.userError "derivationPublication requires a managed profile")
-  return profile
+  managedProfile config "derivationPublication" publication.profile
 
 private def repair (file citation : String) : IO Unit := do
   let (config, sqlite) ← readConfig file
@@ -95,6 +99,11 @@ private def serve (file bind : String) : IO Unit := do
   if let some publication := config.derivationPublication then
     discard <| publicationProfile config publication
   let identity ← config.prelaunchAuthority.mapM fun raw => IO.ofExcept (JournalAuthority.parse raw)
+  if let some telemetry := config.managedIets.bind (·.telemetry) then
+    unless identity.isSome do
+      throw (IO.userError "managedIets.telemetry requires a provisioned prelaunchAuthority")
+    telemetry.check
+    discard <| managedProfile config "managedIets.telemetry" telemetry.profile
   let (journal, chunks, prelaunch) ← match identity with
     | none => do
       let journal ← SQLiteJournal.openJournal sqlite config.journal
@@ -108,7 +117,7 @@ private def serve (file bind : String) : IO Unit := do
       ⟨⟨settings.directory, ⟨systemdRun⟩, ← IO.appPath⟩, sqlite, config.journal⟩
     authority.validate
     pure (authority.start journal.reader (publication := config.derivationPublication)
-      (journalAuthority := identity))
+      (journalAuthority := identity) (telemetry := settings.telemetry))
   let worker ← Profiles.openService journal iets config.profiles reportCapture
     (controlledScratch := config.controlledScratch) (managedIets := managedIets)
   let server := Hydra.Evaluator.Grpc.register (_root_.Grpc.Health.register _root_.Grpc.Server.empty)

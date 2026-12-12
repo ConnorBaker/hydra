@@ -1,6 +1,7 @@
 module
 
 public import Hydra.Evaluator.IetsJournal
+public import Hydra.Evaluator.ManagedIets.Telemetry
 
 /-! A Linux systemd execution boundary for a local Iets process tree.
 The manager supplies the whole-cgroup observation. Iets owns its report
@@ -61,10 +62,10 @@ private structure Command where
   deriving BEq, FromJson, ToJson
 
 private def Command.valid (command : Command) : Bool :=
-  command.nonce.length == 32 && command.nonce.toList.all ("0123456789abcdef".contains ·) &&
+  validNonce command.nonce &&
     command.directory.isAbsolute && command.executable.isAbsolute
 
-private def Command.unit (command : Command) : String := s!"hydra-iets-{command.nonce}.service"
+private def Command.unit (command : Command) : String := commandUnit command.nonce
 
 private def Command.receipt (command : Command) : System.FilePath :=
   command.directory / s!"{command.nonce}.exit.json"
@@ -100,6 +101,7 @@ public def execute (handoff : String) : IO Unit := do
     ]
     inheritEnv := false
   }
+  Telemetry.markStarted command.directory command.nonce
   let stdout ← IO.getStdout
   let mut reports := 0
   repeat
@@ -122,20 +124,23 @@ private def Command.observe (command : Command) (reports : Nat) : IO UInt32 := d
     throw (IO.userError "invalid managed evaluator command receipt")
   return record.exitCode.toUInt32
 
-private def Configuration.launch (config : Configuration) (command : Command) : IO.Process.SpawnArgs :=
+private def Configuration.launch (config : Configuration) (command : Command) (observe : Bool) :
+    IO.Process.SpawnArgs :=
+  let observation := if observe then #[s!"--setenv=HYDRA_IETS_TELEMETRY={command.nonce}"] else #[]
   { cmd := config.systemdRun.toString
     args := #["--quiet", "--wait", "--pipe", "--collect",
       s!"--unit={command.unit}", "--property=Type=exec", "--property=ExitType=cgroup",
       "--property=KillMode=control-group", "--property=ProtectControlGroups=yes",
       "--property=PrivateNetwork=yes", "--property=NoNewPrivileges=yes",
-      "--property=InaccessiblePaths=-/run/dbus/system_bus_socket",
+      "--property=InaccessiblePaths=-/run/dbus/system_bus_socket"] ++ observation ++ #[
       "--", config.worker.toString, "--execute-managed-iets", command.handoff.toString]
     setsid := true }
 
 private abbrev RunResult := Except Iets.RunError Unit
 
 private def Configuration.run (config : Configuration) (attempt : Attempt) (source : ByteArray)
-    (executable : String) (arguments : Array String) (emit : Iets.Report × String → IO Unit) :
+    (executable : String) (arguments : Array String) (telemetry : Option Telemetry.Attachment)
+    (observer : IO.Ref (Option (Task (Except IO.Error Unit)))) (emit : Iets.Report × String → IO Unit) :
     IO (RunResult × Option String) := do
   let some input := arguments.back?
     | return (.error (.prelaunchRejected (IO.userError "managed evaluator requires a local input")), none)
@@ -149,7 +154,10 @@ private def Configuration.run (config : Configuration) (attempt : Attempt) (sour
   writeHandoff command.handoff (toJson command).compress
   let joined ← IO.mkRef (none : Option String)
   let reports ← IO.mkRef 0
-  let pending ← Iets.runCommand (config.launch command) (fun code => do
+  if let some attachment := telemetry then
+    observer.set (some (← IO.asTask (prio := .dedicated)
+      (Telemetry.observe attachment config.directory attempt command.nonce)))
+  let pending ← Iets.runCommand (config.launch command telemetry.isSome) (fun code => do
     let observed ← command.observe (← reports.get)
     if code == 0 then joined.set (some command.unit)
     return observed) fun report line => do
@@ -161,16 +169,20 @@ private def Configuration.run (config : Configuration) (attempt : Attempt) (sour
 matching command receipt and a positive manager reply supply a joined marker.
 A matching observed command exit can still supply the logical marker by itself. -/
 public def capture (config : Configuration) (store : Store ByteArray ByteArray ByteArray)
-    (attempt : Attempt) (source : ByteArray) (executable : String) (arguments : Array String) :
+    (attempt : Attempt) (source : ByteArray) (executable : String) (arguments : Array String)
+    (telemetry : Option Telemetry.Attachment := none) :
     BaseIO (Except Capture.Error (Capture.Result (Except Iets.RunError Unit))) := do
+  let observer ← IO.mkRef none
   let backend : Backend (Iets.Report × String) Iets.Job Iets.Diagnostic (RunResult × Option String) := {
     interpret := fun (report, _) => (report.name, report.result)
-    run := config.run attempt source executable arguments }
+    run := config.run attempt source executable arguments telemetry observer }
   let result ← Capture.run store attempt source backend IetsJournal.encodeReport fun (outcome, joined) => do
     let marker ← IetsJournal.observeTerminal outcome
     match joined with
     | none => some marker
     | some unit => IetsJournal.encodeJoined attempt source unit marker
+  -- No observer result can gate report delivery, terminal evidence or capacity release.
+  if let some task ← observer.get then IO.cancel task
   return result.map fun
     | .existing => .existing
     | .sealed count (outcome, _) => .sealed count outcome

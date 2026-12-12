@@ -145,7 +145,8 @@ public def runUsing [DecidableEq OperationId] [DecidableEq Claimant] [DecidableE
     (planner : Snapshot → IO (Except String Snapshot.Plan))
     (authorize : AdmissionLoop.Authorize OperationId Claimant Descriptor) (waitNext : IO AdmissionLoop.Next)
     (observe : Array (AdmissionLoop.Observation OperationId Claimant Descriptor) → IO Unit)
-    (observePlanning : Option (Planning.Observer OperationId Claimant Descriptor String) := none) :
+    (observePlanning : Option (Planning.Observer OperationId Claimant Descriptor String) := none)
+    (refine : Option Planning.Refinement := none) :
     IO AdmissionLoop.Exit := do
   let grantAfterReserve := { authority with grant := fun key operation request => do
     authority.reserve key
@@ -159,7 +160,7 @@ public def runUsing [DecidableEq OperationId] [DecidableEq Claimant] [DecidableE
       let offers ← observeOffersUsing journal authority capacity { frame with id }
         (fun call => !unavailable call.key && !declined.contains call)
       if batch != 0 && offers.snapshot.requests.isEmpty then return #[]
-      match ← Planning.candidates offers planner observePlanning with
+      match ← Planning.candidates offers planner observePlanning refine with
       | .ok calls => return calls
       | .error (.plannerIO cause) => throw cause
       | .error (.plannerRejected message) | .error (.invalidPlan message) =>
@@ -176,9 +177,10 @@ public def run [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Des
     (planner : Snapshot → IO (Except String Snapshot.Plan))
     (authorize : AdmissionLoop.Authorize OperationId Claimant Descriptor) (waitNext : IO AdmissionLoop.Next)
     (observe : Array (AdmissionLoop.Observation OperationId Claimant Descriptor) → IO Unit)
-    (observePlanning : Option (Planning.Observer OperationId Claimant Descriptor String) := none) :
+    (observePlanning : Option (Planning.Observer OperationId Claimant Descriptor String) := none)
+    (refine : Option Planning.Refinement := none) :
     IO AdmissionLoop.Exit :=
   runUsing journal authority (unitCapacity authority resource limit) inventory planner authorize waitNext
-    observe observePlanning
+    observe observePlanning refine
 
 end Hydra.Controller.LiveAdmission

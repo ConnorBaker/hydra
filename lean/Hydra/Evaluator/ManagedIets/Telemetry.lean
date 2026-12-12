@@ -1,0 +1,145 @@
+module
+
+public import Hydra.Evaluator.JournalAuthority
+public import Hydra.Evaluator.PhaseTelemetry
+import Hydra.Usage.SystemdTelemetry
+
+/-! Observe the transient Iets service from its separate capture owner.
+The trusted operator supplies responsive private local directories, the same host's
+cgroup mount and a bounded systemctl command. Samples give no evidence of
+successful evaluation, service exit or resource release. -/
+
+namespace Hydra.Evaluator.ManagedIets
+
+/-- A fresh command nonce can safely name a private handoff and recording. -/
+public def validNonce (nonce : String) : Bool :=
+  nonce.length == 32 && nonce.toList.all ("0123456789abcdef".contains ·)
+
+/-- The helper, manager and external observer refer to the same producer unit. -/
+public def commandUnit (nonce : String) : String := s!"hydra-iets-{nonce}.service"
+
+namespace Telemetry
+
+open Lean
+open Hydra.Usage
+
+/-- Opt in one managed profile to finite live observation. -/
+public structure Config where
+  /-- Existing private local directory for recordings. -/
+  directory : System.FilePath
+  /-- Trusted systemctl or a wrapper with a time limit. -/
+  systemctl : System.FilePath
+  /-- Local cgroup v2 mount. -/
+  cgroupRoot : System.FilePath
+  /-- Machine identifier used by the scheduler. -/
+  worker : String
+  /-- Operator-supplied class of comparable workloads. -/
+  workKey : String
+  /-- Evaluator profile to observe. -/
+  profile : String
+  /-- Delay between observations in milliseconds. -/
+  intervalMs : Nat
+  /-- Maximum number of intervals to retain. -/
+  intervals : Nat
+  deriving FromJson, ToJson
+
+/-- Check the handoff without depending on the availability of the meter. -/
+public def Config.check (config : Config) : IO Unit := do
+  unless [config.directory, config.systemctl, config.cgroupRoot].all System.FilePath.isAbsolute &&
+      [config.worker, config.workKey, config.profile].all (!·.trimAscii.isEmpty) do
+    throw (IO.userError "managed telemetry requires absolute paths and nonblank worker, work key and profile")
+  unless 0 < config.intervalMs && config.intervalMs ≤ 60000 &&
+      0 < config.intervals && config.intervals ≤ 65536 do
+    throw (IO.userError "managed telemetry requires 1–60000 ms and 1–65536 intervals")
+
+/-- The attachment uses the authority checked when opening the protected journal. -/
+public structure Attachment where
+  /-- Settings for the selected profile. -/
+  config : Config
+  /-- Identity checked by the detached capture owner. -/
+  authority : JournalAuthority.Id
+
+private structure Started where
+  nonce : String
+  invocationId : String
+  startedUsec : Nat
+  deriving FromJson, ToJson
+
+private def marker (directory : System.FilePath) (nonce : String) : System.FilePath :=
+  directory / s!"{nonce}.started.json"
+
+-- One local producer per nonce. Refuse overwrites, including a preexisting
+-- staging file. A reader may observe absence, never a partially written file.
+private def publish (path : System.FilePath) (value : Json) : IO Unit := do
+  let staging := path.withExtension "pending"
+  let output ← IO.FS.Handle.mk staging .writeNew
+  try
+    output.putStr value.compress
+    output.flush
+    IO.FS.hardLink staging path
+  finally
+    IO.FS.removeFile staging
+
+/-- Called only in the managed helper after a successful producer spawn.
+The timestamp is a post-spawn observation, not a process creation time.
+The start marker belongs to the private command directory. -/
+public def markStarted (directory : System.FilePath) (nonce : String) : BaseIO Unit := do
+  let startedUsec := (← IO.monoNanosNow) / 1000
+  unless validNonce nonce && (← IO.getEnv "HYDRA_IETS_TELEMETRY") == some nonce do return
+  let some invocationId ← IO.getEnv "INVOCATION_ID" | return
+  let record : Started := ⟨nonce, invocationId, startedUsec⟩
+  discard <| IO.asTask (prio := .dedicated) (publish (marker directory nonce) (toJson record))
+
+private def awaitStart (directory : System.FilePath) (nonce : String) : IO (Option Started) := do
+  let path := marker directory nonce
+  for _ in [:400] do
+    if ← IO.checkCanceled then return none
+    if ← path.pathExists then
+      let record : Started ← IO.ofExcept (Json.parse (← IO.FS.readFile path) >>= fromJson?)
+      return if record.nonce == nonce then some record else none
+    IO.sleep 25
+  return none
+
+private def delay (ms : Nat) : IO Unit := do
+  let deadline := (← IO.monoMsNow) + ms
+  repeat
+    let now ← IO.monoMsNow
+    if now ≥ deadline || (← IO.checkCanceled) then return
+    IO.sleep (min 25 (deadline - now)).toUInt32
+
+private def stopped : PhaseSampler.Stop → String
+  | .sampleLimit => "sampleLimit"
+  | .sourceUnavailable => "sourceUnavailable"
+  | .clockStalled => "clockStalled"
+
+/-- Observe from a dedicated task in the detached capture process. A successful
+first reading establishes the offset. Keep the offset and termination reason
+outside the native profile, in a recording envelope distinct from an array of
+launch-aligned profiles. Loss before a complete interval supplies no file. -/
+public def observe (attachment : Attachment) (directory : System.FilePath)
+    (attempt : Journal.Attempt) (nonce : String) : IO Unit := do
+  unless validNonce nonce do return
+  let config := attachment.config
+  config.check
+  let some start ← awaitStart directory nonce | return
+  let unit := commandUnit nonce
+  let some meter ← SystemdTelemetry.attach config.systemctl config.cgroupRoot unit (some start.invocationId)
+    | return
+  let offset ← IO.mkRef (none : Option Nat)
+  let source := PhaseTelemetry.source ⟨attachment.authority.val, attempt, nonce⟩
+    meter.invocation config.worker config.workKey meter.scope .elapsed do
+      if ← IO.checkCanceled then return none
+      let some reading ← meter.read | return none
+      if reading.clockUsec < start.startedUsec then return none
+      if (← offset.get).isNone then offset.set (some (reading.clockUsec - start.startedUsec))
+      return some reading
+  let captured ← PhaseSampler.collect source config.intervals (delay config.intervalMs)
+  let some profile := captured.profile | return
+  let some offsetUsec ← offset.get | return
+  publish (config.directory / s!"{nonce}.json") (Json.mkObj [
+    ("unit", toJson unit), ("profile", toJson profile), ("offsetUsec", toJson offsetUsec),
+    ("stopped", toJson (stopped captured.stopped))])
+
+end Telemetry
+
+end Hydra.Evaluator.ManagedIets
