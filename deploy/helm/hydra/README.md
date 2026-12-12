@@ -1,10 +1,10 @@
 # Hydra on Kubernetes
 
-The NixOS tests install this chart on offline K3s guests. Nix supplies the images, executable paths and job profiles. The driver checks application readiness, submits browser requests and injects failures.
+The NixOS tests install this chart on offline K3s guests. Nix supplies the images, executable paths and job profiles. The browser scenarios check application readiness, submit jobset requests and inject failures.
 
 ## Try the chart
 
-From the repository root, check both example profiles with Nix. The second command builds the integrated browser and writer failure scenario on x86-64 Linux with KVM. Allow 16 GiB of guest memory plus space for the host and images.
+From the repository root, check the example profiles with Nix. The second command builds the integrated browser and writer failure scenario on x86-64 Linux with KVM. Allow 16 GiB of guest memory plus space for the host and images.
 
 ```sh
 mkdir -p .lake/tmp
@@ -22,9 +22,9 @@ helm template hydra-web "$chart" -n hydra -f "$chart/examples/web.yaml"
 helm template hydra-web "$chart" -n hydra -f "$chart/examples/web.yaml" --set web.concurrent=true
 ```
 
-By default `evaluator.enabled` and `web.enabled` are false and `builders` is empty. Select at least one role. Names are fixed. Install each role once per namespace.
+By default `evaluator.enabled` and `web.enabled` are false and both `builders` and `workers` are empty. Select at least one role. Names are fixed. Install each role once per namespace.
 
-## Prepare the two releases
+## Prepare the browser and backend releases
 
 Use a disposable test cluster with the `hydra` namespace. Preload images on the selected hosts for `imagePullPolicy: Never`. Prepare Gateway API resources, Envoy Gateway, the CloudNativePG cluster, writer Service and application Secret separately. The Secret named by `web.databaseSecret` must have `username` and `password` keys. Keep credentials out of values files.
 
@@ -47,3 +47,17 @@ Provision disjoint invocation ranges before submitting work when separate regist
 The web example starts the primary and leaves the replacement at zero replicas. The driver explicitly scales the Deployments and switches Service selectors. With `web.concurrent=true`, both hosts serve the same routes and the proxies log browser traffic for the test. Use synthetic data. Neither mode installs a HorizontalPodAutoscaler.
 
 The evaluator requests one replica on one host. A rolling update can overlap Pods. The tests cover fresh installs and recovery on the original journal disk. Upgrades, fencing competing producers and recovery after losing that disk remain open.
+
+## Scale reusable realization workers
+
+The optional `workers` profile gives each direct realization worker a ConfigMap, a Recreate Deployment and a stable gRPC Service. It leaves the existing `builders` endpoints under host management. Inspect the profile and build the separate three-guest test from the repository root.
+
+```sh
+chart=deploy/helm/hydra
+helm template hydra-workers "$chart" -n hydra -f "$chart/examples/workers.yaml"
+nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-warm-pool.x86_64-linux
+```
+
+Prepare the named host’s Nix store, daemon socket, image and tool paths. Match each worker to a distinct claimant and authority address with the correct ledger history, scope and allowed builds. The example assumes trusted synchronous builds. The worker can invoke the host daemon.
+
+Helm’s `warm` sets the initial replica count to one or zero. A separate Lean scheduler command maintains the baseline and activates workers on held grants. It runs on the ledger host. Enroll the workers before admitting work and keep the scaler as the only replica writer. Drain the pool and stop the scaler before changing or removing the release. See [Autoscaling direct realization workers](../../../docs/manual/HydraDocs/Deployment.lean) for authority setup, Deployment UIDs and the `warm-pool` command.

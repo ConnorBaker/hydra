@@ -1,0 +1,37 @@
+# Offline example for a single scheduler pool. Replace the image, node labels,
+# tools and authority routes, including both pins from the initialized ledger.
+# Only synchronous test builders on a trusted network use trustDirectSuccess.
+workers:
+  - &worker
+    name: hydra-worker-a
+    warm: true
+    hostname: kube1
+    port: 20070
+    image: hydra-worker:fixture
+    executable: /bin/hydra-worker
+    config: &config
+      nix: /bin/nix
+      nixStore: /bin/nix-store
+      namedAuthority: &authority
+        host: 192.0.2.2
+        port: 50075
+        claimant: "19"
+        history: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+        scope: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+        trustDirectSuccess: true
+      launchScopes:
+        - key: builder
+          originStore: daemon
+          targetStore: daemon
+          storeDir: /nix/store
+          systems: [x86_64-linux]
+  - <<: *worker
+    name: hydra-worker-b
+    warm: false
+    hostname: kube3
+    config:
+      <<: *config
+      namedAuthority:
+        <<: *authority
+        claimant: "20"
+        port: 50076

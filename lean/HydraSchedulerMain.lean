@@ -2,6 +2,7 @@ import Grpc.Health
 import Hydra.Scheduler.Grpc
 import Hydra.Scheduler.Grpc.Upload
 import Hydra.Controller.DurableQueue
+import Hydra.Controller.WarmPool.Command
 import Hydra.Controller.NamedEvaluationConsumer.SQLite
 import Hydra.Controller.NamedRealizationConsumer.SQLite
 import Hydra.Controller.WorkerDispatch.Grpc
@@ -66,7 +67,7 @@ private def serve (address : String) (options : List String) : IO UInt32 := do
   return 0
 
 private def usage :=
-  "usage: hydra-scheduler HOST:PORT [--request-bytes N] [--reply-bytes N] [--upload-bytes N] | reconcile CONFIG [--once] | execute-evaluations CONFIG [--once] | replace-evaluation CONFIG REQUEST | execute-realizations CONFIG [--once]"
+  "usage: hydra-scheduler HOST:PORT [--request-bytes N] [--reply-bytes N] [--upload-bytes N] | reconcile CONFIG [--once] | execute-evaluations CONFIG [--once] | replace-evaluation CONFIG REQUEST | execute-realizations CONFIG [--once] | warm-pool CONFIG [--once]"
 
 private def reconcile (file : String) (once : Bool) : IO UInt32 := do
   discard <| Hydra.Controller.DurableQueue.runFile file once (some openRemotePlanner)
@@ -97,6 +98,9 @@ private def executeRealizations (file : String) (once : Bool) : IO UInt32 := do
 
 def main : List String → IO UInt32
   | ["--help"] | ["-h"] => IO.println usage *> pure 0
+  | ["warm-pool", file] => Hydra.Controller.WarmPool.runFile file false
+  | ["warm-pool", file, "--once"] => Hydra.Controller.WarmPool.runFile file true
+  | "warm-pool" :: _ => throw (IO.userError usage)
   | ["reconcile", file] => reconcile file false
   | ["reconcile", file, "--once"] => reconcile file true
   | "reconcile" :: _ => throw (IO.userError usage)

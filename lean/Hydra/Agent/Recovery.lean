@@ -2,6 +2,7 @@ module
 
 public import Hydra.Agent.Recovery.Core
 import all Hydra.Agent.Recovery.Core
+import all Hydra.Agent.Recovery.WarmSQLite
 import Hydra.Completion.ResourceReservedSQLite
 import Hydra.Completion.SQLiteHistory
 import Hydra.Completion.Sql
@@ -18,13 +19,15 @@ private structure Tables where
   pool : String
   worker : String
   directScope : Option ByteArray
+  warmClaimant : Option UInt64
 
-private def statusTables : Tables := ⟨"hydra_reserved", "hydra_worker", none⟩
-private def evidenceTables : Tables := ⟨"hydra_reserved_evidenced", "hydra_evidenced_worker", none⟩
-private def namedTables : Tables := ⟨"hydra_resource_reserved", "hydra_resource_worker", none⟩
+private def statusTables : Tables := ⟨"hydra_reserved", "hydra_worker", none, none⟩
+private def evidenceTables : Tables := ⟨"hydra_reserved_evidenced", "hydra_evidenced_worker", none, none⟩
+private def namedTables : Tables := ⟨"hydra_resource_reserved", "hydra_resource_worker", none, none⟩
 
 private def schema (tables : Tables) : String := s!"
   BEGIN IMMEDIATE;
+  {if tables.pool == namedTables.pool then WarmSQLite.schema else ""}
   CREATE TABLE IF NOT EXISTS {tables.worker}_launch_authority (
     enabled INTEGER PRIMARY KEY CHECK (enabled = 1)
   ) STRICT;
@@ -136,6 +139,8 @@ private def claimSQLite (tables : Tables) (lineage : LedgerLineage) (executable 
   let exact := exactGrant tables key dispatch (← Sql.encodeDispatchDescriptor dispatch.descriptor)
   let charged := if tables.pool == namedTables.pool then
     ResourceReservedSQLite.exactCharges dispatch.descriptor else "1"
+  let permitted := if tables.pool == namedTables.pool then
+    WarmSQLite.permits tables.directScope tables.warmClaimant else "1"
   let bindExecution ← match identity with
     | none => pure ""
     | some identity => do
@@ -151,7 +156,7 @@ private def claimSQLite (tables : Tables) (lineage : LedgerLineage) (executable 
     SELECT g.request_id, g.generation, g.assignment, 'claimed'
     FROM {tables.pool}_requests AS r JOIN {tables.pool}_grants AS g
       ON (r.request_id, r.generation, r.winning_operation) = (g.request_id, g.generation, g.operation)
-    WHERE r.state = 'pending' AND g.slot_held = 1 AND {exact} AND {charged}
+    WHERE r.state = 'pending' AND g.slot_held = 1 AND {exact} AND {charged} AND {permitted}
     ON CONFLICT (request_id, generation, assignment) DO NOTHING;
     SELECT CASE WHEN changes() = 1 THEN 'acquired' ELSE ({permission tables exact}) END;
     {bindExecution}
@@ -363,12 +368,14 @@ public def openNamedSQLite (executable database : System.FilePath)
   openAt namedTables executable database expected retirementScope
 
 /-- Expose only direct permissions on the retained route. A managed
-occurrence removes its assignment from the direct journal's view. -/
+occurrence removes its assignment from the direct journal's view.
+A warm listener must name its claimant. Fresh claims then require an open
+gate in the same transaction, even before the first enrollment. -/
 public def openDirectNamedSQLite (executable database : System.FilePath)
-    (expected : LedgerLineage) (scope : String) : IO DirectJournal := do
+    (expected : LedgerLineage) (scope : String) (warmClaimant : Option UInt64 := none) : IO DirectJournal := do
   let some bytes := Sql.decodeBlob scope | throw (IO.userError "invalid named worker scope")
   unless bytes.size == 32 do throw (IO.userError "invalid named worker scope")
-  let journal ← openAt { namedTables with directScope := some bytes } executable database
+  let journal ← openAt { namedTables with directScope := some bytes, warmClaimant } executable database
     (some expected) (some scope)
   return directRepresentation.2 (scope, { journal with managed := none })
 

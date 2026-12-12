@@ -1,0 +1,104 @@
+{{- range .Values.workers }}
+{{- $route := .config.namedAuthority }}
+{{- $labels := dict "hydra.io/worker" .name "hydra.io/claimant" $route.claimant "hydra.io/autoscale" "true" }}
+{{- $config := mustToJson .config }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .name | quote }}
+  namespace: {{ $.Release.Namespace | quote }}
+data:
+  worker.json: |-
+    {{ $config }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .name | quote }}
+  namespace: {{ $.Release.Namespace | quote }}
+  labels: {{- $labels | toYaml | nindent 4 }}
+  annotations:
+    hydra.io/history: {{ $route.history | quote }}
+    hydra.io/scope: {{ $route.scope | quote }}
+spec:
+  replicas: {{ ternary 1 0 .warm }}
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: {{- $labels | toYaml | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- $labels | toYaml | nindent 8 }}
+      annotations:
+        checksum/config: {{ $config | sha256sum | quote }}
+    spec:
+      nodeSelector:
+        kubernetes.io/hostname: {{ .hostname | quote }}
+      automountServiceAccountToken: false
+      containers:
+        - name: worker
+          image: {{ .image | quote }}
+          imagePullPolicy: Never
+          command:
+            - {{ .executable | quote }}
+            - /etc/hydra/worker.json
+            - "0.0.0.0:{{ .port }}"
+          ports:
+            - name: grpc
+              containerPort: {{ .port }}
+          readinessProbe:
+            grpc:
+              port: {{ .port }}
+            periodSeconds: 1
+          env:
+            - name: HOME
+              value: /tmp
+            - name: TMPDIR
+              value: /tmp
+            - name: NIX_REMOTE
+              value: daemon
+            - name: NIX_CONFIG
+              value: |-
+                experimental-features = nix-command
+                substitute = false
+          volumeMounts:
+            - name: config
+              mountPath: /etc/hydra
+              readOnly: true
+            - name: store
+              mountPath: /nix/store
+              readOnly: true
+            - name: daemon
+              mountPath: /nix/var/nix/daemon-socket
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: config
+          configMap:
+            name: {{ .name | quote }}
+        - name: store
+          hostPath:
+            path: /nix/store
+            type: Directory
+        - name: daemon
+          hostPath:
+            path: /nix/var/nix/daemon-socket
+            type: Directory
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .name | quote }}
+  namespace: {{ $.Release.Namespace | quote }}
+spec:
+  selector: {{- $labels | toYaml | nindent 4 }}
+  ports:
+    - name: grpc
+      port: {{ .port }}
+      targetPort: grpc
+      appProtocol: kubernetes.io/h2c
+{{- end }}

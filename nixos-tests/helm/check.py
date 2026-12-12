@@ -1,5 +1,6 @@
 """Check the chart offline, including the exact resources of each release."""
 
+import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -66,6 +67,45 @@ def check_backend(resources, values, *, builders_only=False):
     assert not resources, resources.keys()
 
 
+def check_workers(resources, workers):
+    assert {w["warm"] for w in workers} == {True, False}
+    for worker in workers:
+        name, config, port = worker["name"], worker["config"], worker["port"]
+        deployment = resources["Deployment", name]
+        labels, spec = pod(resources, name, worker["hostname"], int(worker["warm"]))
+        assert labels == deployment["metadata"]["labels"] == {
+            "hydra.io/worker": name, "hydra.io/autoscale": "true",
+            "hydra.io/claimant": config["namedAuthority"]["claimant"],
+        }
+        assert deployment["metadata"]["annotations"] == {
+            "hydra.io/history": config["namedAuthority"]["history"],
+            "hydra.io/scope": config["namedAuthority"]["scope"],
+        }
+        assert deployment["spec"]["strategy"] == {"type": "Recreate"}
+        service = resources.pop(("Service", name))["spec"]
+        assert service["selector"] == labels
+        assert service["ports"] == [{
+            "name": "grpc", "port": port, "targetPort": "grpc", "appProtocol": "kubernetes.io/h2c",
+        }]
+        container, = spec["containers"]
+        assert container["image"] == worker["image"]
+        assert container["command"] == [worker["executable"], "/etc/hydra/worker.json", f"0.0.0.0:{port}"]
+        assert container["readinessProbe"]["grpc"]["port"] == port
+        assert container["ports"] == [{"name": "grpc", "containerPort": port}]
+        volumes = {v["name"]: v for v in spec["volumes"]}
+        mounts = {m["name"]: m for m in container["volumeMounts"]}
+        assert volumes["config"]["configMap"] == {"name": name}
+        assert mounts["config"]["mountPath"] == "/etc/hydra" and mounts["config"]["readOnly"]
+        raw = resources.pop(("ConfigMap", name))["data"]["worker.json"]
+        assert json.loads(raw) == config
+        annotations = deployment["spec"]["template"]["metadata"]["annotations"]
+        assert annotations["checksum/config"] == hashlib.sha256(raw.encode()).hexdigest()
+        for key, path in [("daemon", "/nix/var/nix/daemon-socket"), ("store", "/nix/store")]:
+            assert volumes[key]["hostPath"]["path"] == mounts[key]["mountPath"] == path
+            assert mounts[key]["readOnly"]
+    assert not resources, resources.keys()
+
+
 def check_web(resources, web, *, concurrent):
     configs = resources.pop(("ConfigMap", "hydra-web"))["data"]
     for replica, host in web["hosts"].items():
@@ -129,8 +169,8 @@ def reject(package, values, reason):
 
 
 def check(chart, directory):
-    backend, web = (chart / "examples" / name for name in ("backend.yaml", "web.yaml"))
-    for profile in (backend, web):
+    backend, web, fleet = (chart / "examples" / name for name in ("backend.yaml", "web.yaml", "workers.yaml"))
+    for profile in (backend, web, fleet):
         subprocess.run(["helm", "lint", "--strict", chart, "-f", profile], check=True)
     subprocess.run(["helm", "package", chart, "--destination", directory], check=True)
     package, = Path(directory).glob("hydra-*.tgz")
@@ -158,6 +198,29 @@ def check(chart, directory):
     reject(package, {"web": frontend | {"lanes": lanes}}, "Duplicate web lane database")
     hosts = frontend["hosts"] | {"replacement": frontend["hosts"]["primary"]}
     reject(package, {"web": frontend | {"hosts": hosts}}, "Web hosts must be distinct")
+
+    workers = yaml.safe_load(fleet.read_text())["workers"]
+    check_workers(render(package, "workers", fleet), workers)
+    warm, cold = workers
+    reject(package, {"workers": [warm | {"replicas": 2}]}, "replicas")
+    reject(package, {"workers": [warm], "builders": [first | {"name": warm["name"]}]}, "Duplicate worker Service")
+    config = warm["config"]
+    repeated = config | {"launchScopes": config["launchScopes"] * 2}
+    reject(package, {"workers": [warm | {"config": repeated}]}, "duplicate worker launch scope")
+    route = cold["config"]["namedAuthority"]
+    # Vary one worker's pins to detect accidental reuse of its peer's identity.
+    pins = {"history": "1" * 64, "scope": "0" * 64}
+    changed = cold | {"config": cold["config"] | {"namedAuthority": route | pins}}
+    flags = [f"workers[1].config.namedAuthority.{key}={value}" for key, value in pins.items()]
+    check_workers(render(package, "workers", fleet, "--set-string", ",".join(flags)), [warm, changed])
+    for override, reason in [
+        ({"claimant": "019"}, "claimant"), ({"claimant": "18446744073709551616"}, "UInt64"),
+        ({"claimant": warm["config"]["namedAuthority"]["claimant"]}, "Duplicate worker claimant"),
+        ({"port": warm["config"]["namedAuthority"]["port"]}, "Duplicate worker claimant"),
+        ({"scope": ""}, "scope"),
+    ]:
+        config = cold["config"] | {"namedAuthority": route | override}
+        reject(package, {"workers": [warm, cold | {"config": config}]}, reason)
 
 
 with TemporaryDirectory() as directory:

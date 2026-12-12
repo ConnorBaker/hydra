@@ -77,6 +77,7 @@ public import Hydra.Controller.ParallelEvaluation
 public import Hydra.Controller.Planning
 public import Hydra.Controller.Planning.Baseline
 public import Hydra.Controller.Planning.Measured
+public import Hydra.Controller.Planning.LocalityFile
 public import Hydra.Controller.Planning.RecordingFile
 public import Hydra.Controller.Planning.Scope
 public import Hydra.Controller.PositiveDiscovery
@@ -121,6 +122,9 @@ public import Hydra.Controller.SQLiteGrantProposalJournal
 public import Hydra.Controller.SQLiteJobsetRunRegistry
 public import Hydra.Controller.SQLiteRealizationRegistration
 public import Hydra.Controller.StandingEvaluation
+public import Hydra.Controller.WarmPool.Command
+public import Hydra.Controller.WarmPool.SQLite
+public import Hydra.Controller.WarmPool.Verified
 public import Hydra.Controller.WorkerDispatch
 public import Hydra.Controller.WorkerDispatch.Projected
 public import Hydra.Denotation
@@ -204,6 +208,7 @@ public import Hydra.Protocol.ReportMaterialization.Ordered
 public import Hydra.Protocol.RequestReply
 public import Hydra.Protocol.ReservationGrant
 public import Hydra.Protocol.ShardDelegation
+public import Hydra.Protocol.WarmPool
 public import Hydra.Protocol.WorkerControl.ColdResult
 public import Hydra.Protocol.WorkerControl.Exchange
 public import Hydra.Protocol.WorkerControl.Scoped
@@ -213,6 +218,7 @@ public import Hydra.Scheduler.BudgetSelection
 public import Hydra.Scheduler.CommonDimensions
 public import Hydra.Scheduler.ForecastGuard
 public import Hydra.Scheduler.HeldLoad
+public import Hydra.Scheduler.Locality
 public import Hydra.Scheduler.PhaseAdvice
 public import Hydra.Scheduler.PhaseTelemetry
 public import Hydra.Scheduler.Placement
@@ -237,6 +243,7 @@ public import Hydra.Store.Realization
 public import Hydra.Store.RealizationRefinement
 public import Hydra.Store.Retention
 public import Hydra.Store.VerifiedTransfer
+public import Hydra.Usage.Pause
 public import Hydra.Usage.PhaseAccounting
 public import Hydra.Usage.PhaseAlignment
 public import Hydra.Usage.PhaseProjection

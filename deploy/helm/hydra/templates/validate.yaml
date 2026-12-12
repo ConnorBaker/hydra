@@ -1,5 +1,5 @@
-{{- if not (or .Values.evaluator.enabled .Values.builders .Values.web.enabled) }}
-  {{- fail "Enable the evaluator, configure builders or enable web" }}
+{{- if not (or .Values.evaluator.enabled .Values.builders .Values.workers .Values.web.enabled) }}
+  {{- fail "Enable the evaluator, configure builders or workers or enable web" }}
 {{- end }}
 {{- $services := dict }}
 {{- range $builder := .Values.builders }}
@@ -26,5 +26,32 @@
       {{- end }}
       {{- $_ := set $seen $key true }}
     {{- end }}
+  {{- end }}
+{{- end }}
+{{- $routes := dict }}
+{{- range .Values.workers }}
+  {{- if or (eq .name "hydra-evaluator" "hydra-web") (hasPrefix "hydra-web-" .name) }}
+    {{- fail (printf "Reserved worker name %s" .name) }}
+  {{- end }}
+  {{- if hasKey $services .name }}
+    {{- fail (printf "Duplicate worker Service %s" .name) }}
+  {{- end }}
+  {{- $_ := set $services .name true }}
+  {{- $scopes := dict }}
+  {{- range .config.launchScopes }}
+    {{- if or (hasKey $scopes .key) (hasPrefix "hydra-realization:" .key) (gt (len .key) 256) }}
+      {{- fail "Invalid or duplicate worker launch scope" }}
+    {{- end }}
+    {{- $_ := set $scopes .key true }}
+  {{- end }}
+  {{- $route := .config.namedAuthority }}
+  {{- if and (eq (len $route.claimant) 20) (gt $route.claimant "18446744073709551615") }}
+    {{- fail "Worker claimant exceeds UInt64" }}
+  {{- end }}
+  {{- range $key := list $route.claimant (printf "%s:%d" $route.host (int $route.port)) }}
+    {{- if hasKey $routes $key }}
+      {{- fail (printf "Duplicate worker claimant or authority %s" $key) }}
+    {{- end }}
+    {{- $_ := set $routes $key true }}
   {{- end }}
 {{- end }}

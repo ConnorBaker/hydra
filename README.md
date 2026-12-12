@@ -17,9 +17,11 @@ These candidate deployments illustrate the choices the interfaces should support
 | Web and gRPC ingress | Local listeners | Application Load Balancer | Envoy Gateway or HAProxy |
 | Triggers, grants, and outcomes | SQLite | RDS PostgreSQL Multi-AZ | PostgreSQL with Patroni or CloudNativePG |
 | Wake-ups and workflow supervision | Periodic reconciliation | SQS, Lambda, or Step Functions | NATS JetStream or Temporal |
-| Evaluation and realization | Local `iets` and Nix | EC2 worker pools | VM pools or Kubernetes Jobs |
+| Evaluation and realization | Local `iets` and Nix | EC2 worker pools | VM pools or warm Kubernetes workers |
 
 The [Verso Blueprint](./docs/manual/HydraDocs.lean) records the semantics, proofs, adapter status, and open obligations. See [Deployment and failover](./docs/manual/HydraDocs/Deployment.lean) for the guarantees each deployment needs and the scenarios tested so far.
+
+The [Helm chart](./deploy/helm/hydra/README.md) includes separate profiles for replicated web gateways, evaluator and builder routes, and a pool of reusable realization workers. The pool can keep a warm baseline and start additional workers as the scheduler assigns work.
 
 ## Run the web UI
 

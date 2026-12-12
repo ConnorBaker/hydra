@@ -151,7 +151,9 @@ private def remoteConfig (json : Json) : Except String RemoteConfig := do
 private def serveNamedAuthority (file bind : String) : IO Unit := do
   let (host, port) ← listenAddress bind
   let json ← IO.ofExcept (Json.parse (← IO.FS.readFile file))
-  IO.ofExcept (onlyFields json ["ledger", "history", "scope"])
+  IO.ofExcept (onlyFields json ["ledger", "history", "scope", "warmPool"])
+  let fields ← IO.ofExcept json.getObj?
+  let warm ← IO.ofExcept (fromJson? (α := Bool) (fields.getD "warmPool" (toJson false)))
   let raw ← IO.ofExcept (json.getObjVal? "ledger")
   IO.ofExcept (onlyFields raw ["backend", "executable", "database", "pool", "resourceLimits",
     "claimant", "durableLaunches"])
@@ -171,6 +173,7 @@ private def serveNamedAuthority (file bind : String) : IO Unit := do
     throw (IO.userError "named authority history or scope mismatch")
   let store ← ResourceReservedSQLite.openPinnedStore sqlite database ledger.pool limits lineage
   let journal ← Agent.Recovery.openDirectNamedSQLite sqlite database lineage route.scope
+    (if warm then some claimant else none)
   Agent.NamedAuthority.Grpc.serve host port
     (Agent.NamedAuthority.serve route inspect store.authority journal)
 

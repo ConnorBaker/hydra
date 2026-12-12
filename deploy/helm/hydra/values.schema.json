@@ -2,8 +2,25 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "type": "object",
   "additionalProperties": false,
-  "required": ["evaluator", "builders", "web"],
+  "required": ["evaluator", "builders", "web", "workers"],
   "properties": {
+    "workers": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "warm", "image", "executable", "hostname", "port", "config"],
+        "properties": {
+          "name": {"$ref": "#/definitions/service"},
+          "warm": {"type": "boolean"},
+          "image": {"$ref": "#/definitions/text"},
+          "executable": {"$ref": "#/definitions/path"},
+          "hostname": {"$ref": "#/definitions/nodeLabel"},
+          "port": {"$ref": "#/definitions/port"},
+          "config": {"$ref": "#/definitions/workerConfig"}
+        }
+      }
+    },
     "evaluator": {
       "type": "object",
       "additionalProperties": false,
@@ -92,6 +109,46 @@
     }
   },
   "definitions": {
+    "nonblank": {"type": "string", "pattern": "\\S"},
+    "pin": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "workerConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["nix", "nixStore", "namedAuthority", "launchScopes"],
+      "properties": {
+        "nix": {"$ref": "#/definitions/path"},
+        "nixStore": {"$ref": "#/definitions/path"},
+        "namedAuthority": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["host", "port", "claimant", "history", "scope", "trustDirectSuccess"],
+          "properties": {
+            "host": {"$ref": "#/definitions/ip"},
+            "port": {"$ref": "#/definitions/port"},
+            "claimant": {"type": "string", "pattern": "^(0|[1-9][0-9]{0,19})$"},
+            "history": {"$ref": "#/definitions/pin"},
+            "scope": {"$ref": "#/definitions/pin"},
+            "trustDirectSuccess": {"type": "boolean"}
+          }
+        },
+        "launchScopes": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["key", "originStore", "targetStore", "storeDir", "systems"],
+            "properties": {
+              "key": {"$ref": "#/definitions/nonblank"},
+              "originStore": {"const": "daemon"},
+              "targetStore": {"const": "daemon"},
+              "storeDir": {"const": "/nix/store"},
+              "systems": {"type": "array", "minItems": 1, "items": {"$ref": "#/definitions/nonblank"}}
+            }
+          }
+        }
+      }
+    },
     "text": {"type": "string", "minLength": 1},
     "path": {"type": "string", "pattern": "^/[^\\s]+$"},
     "host": {"type": "string", "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$", "maxLength": 253},

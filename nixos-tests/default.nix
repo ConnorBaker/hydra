@@ -206,6 +206,13 @@ in
     system = "x86_64-linux";
   };
 
+  kubernetes-warm-pool.x86_64-linux = import ./kubernetes-warm-pool.nix {
+    inherit nixpkgs;
+    system = "x86_64-linux";
+    leanRuntime = leanRuntimeFor "x86_64-linux";
+    worker = realizationWorkerFor "x86_64-linux";
+  };
+
   kubernetes-postgres-component.x86_64-linux = import ./kubernetes-postgres-component.nix {
     inherit nixpkgs;
     system = "x86_64-linux";
