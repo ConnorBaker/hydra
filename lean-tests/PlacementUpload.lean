@@ -45,6 +45,29 @@ private def checkResults : IO Unit := do
     expect (!(push "handle" snapshot 2 first.rows last.range (fun _ => .ok rows)).isOk)
       "accepted a nonadvancing or overflowing result page"
 
+-- Build an external reply directly so the test exercises the validator
+-- independently of the reference planner's construction cost.
+private def checkLargePlan : IO Unit := do
+  let n := 2048
+  let offer : Snapshot.Alternative := ⟨"slot", "A", #[1]⟩
+  let other : Snapshot.Alternative := ⟨"other", "B", #[1]⟩
+  let requests := (Array.range n).map fun i =>
+    (⟨toString i, if i % 2 == 0 then .evaluation else .realization, #[offer, other]⟩ : Snapshot.Request)
+  let snapshot : Snapshot := ⟨"large", #[⟨"cpu", n + 1, 1⟩], requests⟩
+  let rows := requests.reverse.map fun r => (⟨r.id, r.kind, offer⟩ : Snapshot.Selection)
+  let plan : Snapshot.Plan := ⟨snapshot.id, rows⟩
+  IO.ofExcept (snapshot.validate plan)
+  let tight := { snapshot with resources := #[⟨"cpu", n + 1, 2⟩] }
+  expect (!(tight.validate plan).isOk) "ignored the extra held unit"
+  let some last := rows.back? | throw (IO.userError "missing last selection")
+  let some first := rows[0]? | throw (IO.userError "missing first selection")
+  -- A different offer for an already selected request is still a duplicate.
+  -- The remaining edits preserve both identifiers and fit the budget.
+  for bad in [{ first with alternative := other }, { last with kind := .realization },
+      { last with alternative.machine := "B" }, { last with alternative.charges := #[0] }] do
+    expect (!(snapshot.validate ⟨snapshot.id, rows.pop.push bad⟩).isOk)
+      "accepted a duplicate request or a changed offer"
+
 -- Model a lost Finish reply using the handler's own transitions and idle
 -- filter. All times are explicit, including the exact eviction boundary.
 open Hydra.Scheduler.Grpc.Upload.Lifetime in
@@ -167,6 +190,7 @@ private def check (address : SocketAddressV4) (calls : IO.Ref Nat) : IO Unit := 
 def main : IO Unit := do
   checkResults
   checkLifetime
+  checkLargePlan
   let calls ← IO.mkRef (0 : Nat)
   let server ← Hydra.Scheduler.Grpc.Upload.register Grpc.Server.empty
     { active := 1, retainedBytes := 1024 * 1024 } .default fun snapshot => do
