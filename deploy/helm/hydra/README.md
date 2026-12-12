@@ -98,7 +98,7 @@ Run one continuous scaler on the ledger host from the checkout. To let B poll wh
 nix run .#hydra-scheduler -- warm-pool ./pool.json
 ```
 
-With the original baseline settings, wait for `activated` or `running` for claimant `"19"` and `cold` for `"20"` before admitting work. Use the logs for status. Even a failed `--once` can supersede the running scaler for those claimants.
+With the original baseline settings, wait for `activated` or `running` for claimant `"19"` and `cold` for `"20"` before admitting work. On the ledger host, use `nix run .#hydra-scheduler -- warm-pool ./pool.json --inspect` to compare enrolled gates with observed Pods. See **Inspecting the warm pool** in the walkthrough. Even a failed `--once` can supersede the running scaler for those claimants.
 
 The optional `pressure` setting in the scheduler’s `pool.json` can prepare a standby before its first grant. It needs a charge on a configured source and a fresh CPU reading from the dedicated allocation. The Pod’s counters do not capture builds delegated to the host daemon.
 

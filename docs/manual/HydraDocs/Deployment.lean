@@ -1067,6 +1067,8 @@ tag := "warm-worker-deployment"
 
 Each {bpref "warm-pool-controller"}[warm pool] claimant has one Deployment and stable Service. A committed grant can wake a cold worker. A pending request without a grant cannot. An optional {ref "warm-pressure-deployment"}[pressure rule] can prepare a standby before its first grant. Readiness and available capacity are separate observations.
 
+Reserve distinct claimant numbers on the ledger for each worker and for unrelated evaluators. Check retained grants before reusing a number. The scaler sees every held assignment for that claimant. An evaluator grant can wake a builder with the same number even when it uses none of the builder’s slots. Different resource names do not isolate those charges.
+
 #### Prepare the worker image
 
 Use x86-64 Linux, an existing private cluster, Bash, Nix with flakes, GNU tar, jq, Helm and kubectl. The ledger host must reach the Service IPs. The Pods must reach its {ref "named-authority-deployment"}[protected listeners]. Replace `192.0.2.2` and the node labels `kube1` and `kube3` throughout. Use trusted nodes and images. A worker with daemon socket access can request host builds.
@@ -1280,7 +1282,7 @@ New gates start closed. Existing gates survive restart. With the original baseli
 
 Each {bpref "warm-pool-lanes"}[polling lane] visits its workers in order, then sleeps for `intervalMs` without waiting for the other lanes. The scaler splits the roster into consecutive groups, up to one lane per worker. Allow for concurrent API calls and keep the output streams draining. Track each claimant’s JSON lines separately. A blocked call delays its lane. Shared SQLite, provider or output bottlenecks can stall all lanes. Keep SQLite constraints enabled and preserve released assignments.
 
-Even with parallelism configured, `--once` makes one serial pass and reports failure if any turn fails. It can displace the running scaler for the supplied claimants even if the command then fails on a stale Deployment UID. Enrollment precedes the provider read. For status, read the scaler’s logs and use `kubectl get deployments,pods` in the worker namespace. Repeated one-shot processes cannot accumulate {bpref "warm-pool-idle"}[idle time].
+Even with parallelism configured, `--once` makes one serial pass and reports failure if any turn fails. It can displace the running scaler for the supplied claimants even if the command then fails on a stale Deployment UID. Enrollment precedes the provider read. For status, use the {ref "warm-worker-inspection"}[inspection command] and the scaler’s logs. Repeated one-shot processes cannot accumulate {bpref "warm-pool-idle"}[idle time].
 
 After a failed request for zero replicas, check the Deployment and gate again. A lost reply can leave zero desired replicas without a `scaledDown` report. A `cold` report alone does not establish drain. Before requesting a transition from zero to one, the scaler requires current zero counts and an empty Pod list. An initially warm worker may lack the activation label but still needs a verified Ready Pod. Each ready Deployment observation, including during steady service, adds a client command to list Pods and ReplicaSets. The API reads each resource type separately.
 
@@ -1297,6 +1299,27 @@ After losing a direct worker, keep the same protected ledger and authority route
 An empty worker cache can {bpref "named-replacement-bind"}[bind the current dispatch] while the permission is still unused. The permission and dispatch checks are separate reads. Another worker can claim between them. Preparation may repeat and only a fresh successful claim permits submission. If the authority reports a consumed permission, a new direct worker cannot recover the action. Keep unresolved work charged. Neither a failed RPC nor a missing input proves that the permission remains unused or that the daemon has stopped.
 
 The {ref "warm-jobset-checks"}[browser test] supplies the same derivation independently on each worker host. The test fixes its placement lists and orders submissions so that each eligible host already has the derivation when needed. The scheduler does not discover the hosts’ store contents in this setup. A worker starting from zero replicas can use its host’s populated store. Route `resultWorkers` to the corresponding Services if the gateway should request {bpref "scheduled-worker-result"}[worker observations]. After contraction the evaluator’s report can remain visible without a live worker reply.
+
+#### Inspecting the warm pool
+%%%
+tag := "warm-worker-inspection"
+%%%
+
+On the ledger host, use the existing configuration for an enrolled pool. The scaler can keep running. Supply absolute paths for SQLite and the ledger. Use trusted clients and a trusted kubeconfig. Allow `get` on Deployments and `list` on Pods and ReplicaSets. Inspection needs no `patch` permission.
+
+```
+nix run .#hydra-scheduler -- warm-pool ./pool.json --inspect
+```
+
+This {bpref "warm-pool-inspection"}[inspection] makes no enrollment, gate or replica changes. It reads workers serially in configured order, even with parallel polling. A blocked provider can delay later rows. Each JSON line identifies a worker by `claimant` and `name`.
+
+Read the ledger fields first. `epoch` records enrollment for that claimant. It can differ between workers and gives no evidence of scaler liveness. `generation` counts assignments, including released ones. `charged` indicates at least one held assignment. To identify the work, check the claimant’s grants. `admitted` gives the gate’s Pod UID or `null` for a closed gate.
+
+`provider.version` is the Deployment’s resource version. `provider.desired` is true for one requested replica and false for zero. Check `provider.ready` for observed readiness. Compare `admitted` with `provider.serving`. After Pod replacement, a Ready Pod may have a different UID. Check the next scaler turn in the logs. A true {bpref "warm-pool-inspection-match"}[`provider.matched`] means one replica was desired and the two reads named the same Pod. The reads can describe different instants. A match grants no launch permission. Zero desired replicas do not prove drain.
+
+Check the full roster and exit status. A configuration or ledger error stops inspection before any rows. A provider error gives `provider: null` for that worker, a diagnostic and exit status 1 after the pass. A cold worker or a mismatch alone does not cause failure.
+
+With a pressure rule, `pressure.source` identifies the source claimant. For a missing or unusable measurement, `pressure.observation` is `null`. Otherwise the observation includes the sample endpoint `clockUsec`, the rate `cpuMilli` and a `candidate` flag. This flag ignores the running scaler’s startup cutoff and prior watermark. It cannot predict an activation.
 
 #### Replacing a scaler
 

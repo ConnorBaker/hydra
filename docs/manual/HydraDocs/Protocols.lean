@@ -62,6 +62,7 @@ import Hydra.Protocol.ShardDelegation
 import Hydra.Controller.WarmPool.PressureTrace
 import Hydra.Protocol.WarmPool
 import Hydra.Protocol.WarmPool.Fleet
+import Hydra.Protocol.WarmPool.Inspection
 import Hydra.Protocol.WorkerControl
 import Hydra.Protocol.WorkerControl.ColdResult
 import Hydra.Protocol.WorkerControl.Exchange
@@ -901,6 +902,16 @@ The argument assumes correct attribution and ordered transcripts within each lan
 :::
 
 These IO equations describe the supplied operations. A provider that ignores the write and returns a different version can satisfy the observation checks. To interpret the transcripts as physical actions, establish exclusive control of each worker, atomic exclusion of competing launches, version checks on a stable identity and accurate readiness reads that reflect completed writes. Include delayed writes and lost replies in that argument.
+
+:::theorem "warm-pool-inspection-match" (parent := "worker-control-protocol") (uses := "warm-pool-inspection, warm-pool-projection, warm-pool-turns") (lean := "Hydra.Protocol.WarmPool.Inspection.matched_iff, Hydra.Protocol.WarmPool.Inspection.observed_iff, Hydra.Protocol.WarmPool.Inspection.unavailable_iff, Hydra.Protocol.WarmPool.Inspection.provider_trace, Hydra.Protocol.WarmPool.Inspection.running_iff, Hydra.Protocol.WarmPool.Inspection.separate_cuts, Hydra.Protocol.WarmPool.Inspection.signal_iff")
+A successful provider read determines the two projected messages `inspect` and `inspected` in order. A read error gives no view. The ledger observation is a separate input. The gate matches exactly when one replica is desired and both observations name the same instance. Two absent identities never match.
+
+Suppose reconciliation for the same worker reads the same demand and view and its clock succeeds. It returns `running` with no idle sample exactly when the identities match as above and the worker has an effective baseline or a charge.
+
+For the same rule, worker, source charge, sample pair and time, the pressure predicate signals a rate exactly when inspection marks that rate as a candidate and the last sample is newer than the watermark. The scaler separately checks its startup cutoff.
+:::
+
+First the gate admits a Pod but no instance is serving. Later the gate is closed and that Pod is serving. The first gate and second provider view match even though neither simultaneous pair does.
 
 ### Polling the latest baseline
 
