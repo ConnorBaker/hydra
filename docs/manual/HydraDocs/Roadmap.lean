@@ -25,6 +25,7 @@ Hydra can schedule a build from an early evaluation report, recover a committed 
 # Current implementation
 %%%
 tag := "roadmap-running"
+htmlSplit := .never
 %%%
 
 On Linux with flakes and a running Nix daemon, run `nix run .#hydra -- ./examples/local/deployment.json` from the checkout. Trigger `local/hello` and read `greeting.txt` at the displayed output path. This {ref "local-hydra-deployment"}[launcher] configuration keeps run history in memory and clears it on restart. To test recovery, choose the {ref "local-scheduled-comparison"}[scheduled configuration] with persistent state.
@@ -41,7 +42,7 @@ After a successful build, the job page can show a {bpref "scheduled-report-path"
 
 For a single selection, `hydra-run schedule` reads supplied reports, `hydra-run agent` delegates admitted work to Nix and `hydra-run controller` starts eligible work as Iets reports arrive. Evaluation and work outcomes remain separate.
 
-For a {ref "headless-admission-deployment"}[queue without a browser], the {bpref "durable-queue-admission"}[admission loop] reads registrations for both work classes. It can use an inline planner or a {bpref "remote-queue-placement"}[gRPC planner]. The reference planner and {bpref "highs-snapshot-advice"}[HiGHS] accept the same finite problem. A {bpref "phase-forecast-feed"}[forecast] can change the proposed placement within the original limits. Check the {bpref "scheduler-admission-reporting"}[grant decision] to see what the authority accepted.
+For a {ref "headless-admission-deployment"}[queue without a browser], the {bpref "durable-queue-admission"}[admission loop] reads registrations for both work classes. It can use an inline planner or a {bpref "remote-queue-placement"}[gRPC planner]. The reference planner takes the first fitting offers. Within its numeric limits, {bpref "highs-snapshot-advice"}[HiGHS] seeks the largest feasible count. A {bpref "phase-forecast-feed"}[forecast] can change the proposed placement within the original limits. Check the {bpref "scheduler-admission-reporting"}[grant decision] to see what the authority accepted.
 
 On Kubernetes the {ref "warm-worker-deployment"}[warm worker example] can activate a standby on a grant or under measured pressure. The {ref "warm-worker-checks"}[worker checks] exercise configured claimants. Safety across interruption still depends on the {bpref "warm-pool-correspondence"}[relationship between the serving worker, the gate and the provider's actions].
 
@@ -55,13 +56,14 @@ The {bpref "web-shard-orchestration"}[static sharded route] records the plan wit
 
 Choose the check by the evidence you need.
 
-* *Did the build finish?* The {bpref "web-native-worker-realization"}[status route] records completion. A managed build can succeed while a descendant still holds the slot. The {bpref "managed-local-nix-execution"}[execution boundary] checks quiescence before settlement.
+* *Did the build finish?* The {bpref "web-native-worker-realization"}[status route] records completion. Nix can exit successfully while a descendant still holds the slot. The {bpref "managed-local-nix-execution"}[execution boundary] checks quiescence before settlement.
 * *Can the gateway recover the output?* The {ref "managed-publication-checks"}[test with a managed evaluator and direct worker] replaces the gateway and publishes the recorded worker result to another store on the same guest. The gateway and direct worker share SQLite state.
 * *Can a separate receiver use it?* The {ref "scheduled-receiver-checks"}[cross-host tests] verify a closure after transfer. The driver arranges the signed cache and supplies the trusted receipt and reference separately. The {ref "named-retention-deployment"}[worker retention command] protects a local result. The operator must preserve the journal and selected bytes through the first verified capture.
 
 # Checked models and open specifications
 %%%
 tag := "roadmap-evidence"
+htmlSplit := .never
 %%%
 
 A Blueprint declaration establishes a claim under its stated premises. A fixture exercises particular adapters. Connecting those adapters to the premises is a separate proof obligation.
@@ -95,6 +97,7 @@ A shared label cannot establish simultaneous availability. The deployment must a
 # First end-to-end workflow
 %%%
 tag := "roadmap-workflow"
+htmlSplit := .never
 %%%
 
 Start with one job selected by name at one revision. Compare its result with a direct build of the same selection. Then ask what the receiver can read and how long it may rely on that answer.
@@ -150,6 +153,7 @@ Authenticate the winning dispatch behind a {bpref "scheduled-worker-result"}[wor
 # Completion plan
 %%%
 tag := "completion-plan"
+htmlSplit := .never
 %%%
 
 Use one jobset with two successive source revisions. Include an early job, a delayed sibling, a shared prerequisite and an output whose path becomes known only during realization. Keep this workload fixed when changing one component.
@@ -164,7 +168,7 @@ Use one jobset with two successive source revisions. Include an early job, a del
 
 The {ref "scheduled-cross-host-checks"}[cross-host comparisons] connect two evaluators to scheduled builds. For each provider the tests change the source and profile between runs of the same jobset. The gated variants drop the first trigger response after commit and restart the gateway with the registry intact. Replaying that token after the second run must recover the original binding and leave the second run visible as the latest.
 
-The next milestone is to automate the {bpref "named-receipt-handoff"}[handoff to an independent receiver]. Authenticate the worker receipt for the selected job and assignment. Keep the source protected until the receiver acknowledges a verified closure. Interrupt the transfer, lose the acknowledgement and retry. After source collection, recheck the destination independently. Then remove its protection to distinguish historical success from current availability.
+The next milestone is to automate the {bpref "named-receipt-handoff"}[handoff to an independent receiver]. Authenticate the worker receipt for the selected job and assignment. Keep the source protected until the receiver acknowledges a verified closure. Interrupt the {bpref "named-output-handover"}[local handover] and account for provisional roots on restart. Compare a signed cache with bounded direct transfer between Nix daemons. Interrupt the transfer, lose the acknowledgement and retry. After source collection, recheck the destination independently. Then remove its protection to distinguish historical success from current availability.
 
 ## Integration checks
 
@@ -187,7 +191,7 @@ Run both provider orders. Vary cache warmth and worker budget separately. Record
 
 *Test admission under contention.* Give both planners the {bpref "placement-snapshot-interface"}[same offers]. Change eligibility after planning, race two controllers for the last unit and lose a grant reply. Check current eligibility and capacity at grant time. Recover the original grant without a second launch. Revisit an older deferred request during continuous arrivals.
 
-*Measure placement.* Compare placement with and without forecasts under the same hard limits. Reverse background load without changing offers. Replace a meter between readings and check fallback. Compare {ref "worker-locality-deployment"}[input estimates] with actual traffic when several jobs share inputs. Measure planning, validation, waiting and execution separately.
+*Measure placement.* Compare placement with and without forecasts under the same hard limits. Reverse background load without changing offers. Replace a meter between readings and check fallback. Compare {ref "worker-locality-deployment"}[input estimates] with actual traffic when several jobs share inputs. Vary store contents between probes and dispatch. For both planners, measure planning, validation, waiting and execution separately as offers, selections and resources grow.
 
 ## Make the local workflow repeatable
 
@@ -207,15 +211,16 @@ The scheduled comparison can use fixed eligible workers. Develop fleet discovery
 
 ## Establish the evidence for each claim
 
-For each operation identify the observation, the authority that coordinates concurrent callers and the choices an adapter can vary. Relate the {ref "protocols"}[projected sessions] to the actual local and remote calls under retry, disconnection and restart. Include a positive execution and a counterexample with one premise removed. Test progress separately under explicit service assumptions.
+For each operation identify the observation, the authority that coordinates concurrent callers and the choices an adapter can vary. Relate the {ref "protocols"}[projected sessions] to the actual local and remote calls under retry, disconnection and restart. Include a positive execution and a counterexample with one premise removed. Test progress separately under explicit service assumptions. For {bpref "controller-worker-trace-refinement"}[worker control], split identical replies across different reads within one byte budget and deadline. Preserve refusals and recover uncertain operations by identity.
 
 ## Review and release
 
-Use the {ref "parallel-review"}[independent review process] for each change and the assembled workflow. Run the {ref "verification"}[packaged checks] and the applicable opt-in comparisons and failure scenarios on the same revision. Record the exact failures exercised, recovery times and untested premises. Rebuild the manual and inspect declaration links, generated diagrams and open prerequisites for the release claims.
+Use the {ref "parallel-review"}[independent review process] for each change and the assembled workflow. On the same revision run the {ref "verification"}[packaged checks], {ref "check-jobset-commands"}[scheduled jobset cases including competition and repair] and {ref "check-comparison-commands"}[evaluator and cross-host comparisons]. For continued service add {ref "check-loss-commands"}[writer, evaluator and builder loss and both concurrent gateway cases]. Record the exact failures exercised, recovery times and untested premises. Rebuild the manual and inspect declaration links, generated diagrams and open prerequisites for the release claims.
 
 # Next refinements
 %%%
 tag := "roadmap-failures"
+htmlSplit := .never
 %%%
 
 Choose a recovery case by the authority that can still answer. Each step needs stronger evidence about who may write and which decisions survived.
@@ -242,7 +247,7 @@ Repeat the workflow through stable ingress. Lose each authority, worker, source 
 
 The {bpref "finite-backend-substitution"}[finite composition result] covers a modeled client. Compare deployed alternatives under the same failures, including effects whose replies were lost. Replace notification hints while keeping authoritative reads and receipts fixed. Verify that reconciliation still progresses with every hint missing.
 
-Keep Lean orchestration independent of platform-specific supervision, telemetry and transport. The {ref "distribution-study"}[distribution study] identifies candidates for separate checks. Record Darwin results on a real Darwin host and state which capabilities require a remote provider.
+Keep Lean orchestration independent of platform-specific supervision, telemetry and transport. The {ref "distribution-study"}[distribution study] identifies candidates for separate checks. Repeat the same provider checks on a real Darwin host, including missing measurements, and state which capabilities require a remote provider.
 
 ## Safety and progress
 

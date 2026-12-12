@@ -58,6 +58,7 @@ import Hydra.Protocol.RangeSession.Global
 import Hydra.Protocol.ReportMaterialization
 import Hydra.Protocol.ReportMaterialization.Ordered
 import Hydra.Protocol.ReceiptHandoff
+import Hydra.Protocol.ReceiptHandoff.Retention
 import Hydra.Protocol.RequestReply
 import Hydra.Protocol.ReservationGrant
 import Hydra.Protocol.ShardDelegation
@@ -204,8 +205,8 @@ For every decoded command and service answer, the projected endpoints admit a te
 
 The check establishes no authority to force a trigger and supplies no record of the registration. The {bpref "jobset-registration-protected-replay"}[replay law] explains which retained submission can justify the result.
 
-:::theorem "jobset-gateway-transport-refinement" (parent := "jobset-gateway-protocol") (uses := "http-gateway-dispatch, jobset-registration-protected-replay")
-*Open correspondence.* Relate the HTTP request and response bytes to the {bpref "http-gateway-dispatch"}[decoded handler exchange] and justify the caller's authorization for a forced trigger. The handler proof establishes neither delivery nor reply order. A retry can reach its caller before the original reply. A gRPC adapter would need its own correspondence for the same observations. In the process-local service, retrying an anonymous trigger after a lost reply can coalesce with an active run or start a new run. The durable service requires a trigger identity. Recovery uses that same identity and exact request. Recovering run observations across service restart depends on the service's persistence contract.
+:::theorem "jobset-gateway-transport-refinement" (parent := "jobset-gateway-protocol") (uses := "http-gateway-dispatch, jobset-registration-protected-replay") (tags := "open-obligation")
+*Open obligation.* Relate the HTTP request and response bytes to the {bpref "http-gateway-dispatch"}[decoded handler exchange] and justify the caller's authorization for a forced trigger. The handler proof establishes neither delivery nor reply order. A retry can reach its caller before the original reply. A gRPC adapter would need its own correspondence for the same observations. In the process-local service, retrying an anonymous trigger after a lost reply can coalesce with an active run or start a new run. The durable service requires a trigger identity. Recovery uses that same identity and exact request. Recovering run observations across service restart depends on the service's persistence contract.
 :::
 
 ## Registering a trigger and retrying it
@@ -268,8 +269,8 @@ Protect the full prefix immediately after an append. These are separate steps. A
 Why require a replica prefix? A higher-epoch writer could retain the whole old log and add an invented row. The general protection check permits promotion and service of that log. If no matching command is associated with that attempt, no served prefix in this registration model contains the row.
 :::
 
-:::theorem "native-trigger-registry-refinement" (parent := "jobset-gateway-protocol") (uses := "native-trigger-registry, invoked-registration-history, registration-order-fork, jobset-recovery-no-skip")
-*Open correspondence.* Relate the {bpref "native-registration-handler"}[registration handler] and the native reads to one committed history per scope. Identify the physical invocation preceding each append and justify its association with the backend attempt, even when the caller lost its reply. With {bpref "reserved-registration-history"}[reserved ranges], establish a common assignment and one committed allocation order across all scopes at each owner. The {bpref "registration-order-fork"}[two-call example] rules out using unrelated explanations at successive cuts. Justify serialization, fencing and protection before launch. Establish when the writer protects the ordered prefix and which applied snapshot supports each read after a route change. The model requires no common read snapshot across scopes. Show that a delayed reply, an unavailable authority or an oversized response supplies no conflicting observation or false empty page.
+:::theorem "native-trigger-registry-refinement" (parent := "jobset-gateway-protocol") (uses := "native-trigger-registry, invoked-registration-history, registration-order-fork, jobset-recovery-no-skip") (tags := "open-obligation")
+*Open obligation.* Relate the {bpref "native-registration-handler"}[registration handler] and the native reads to one committed history per scope. Identify the physical invocation preceding each append and justify its association with the backend attempt, even when the caller lost its reply. With {bpref "reserved-registration-history"}[reserved ranges], establish a common assignment and one committed allocation order across all scopes at each owner. The {bpref "registration-order-fork"}[two-call example] rules out using unrelated explanations at successive cuts. Justify serialization, fencing and protection before launch. Establish when the writer protects the ordered prefix and which applied snapshot supports each read after a route change. The model requires no common read snapshot across scopes. Show that a delayed reply, an unavailable authority or an oversized response supplies no conflicting observation or false empty page.
 :::
 
 # Discovery and early dispatch
@@ -318,8 +319,8 @@ In this history, position one arrives first, then the terminal marker, then a re
 
 ## Discovery session refinement
 
-:::theorem "discovery-session-refinement" (parent := "protocols") (uses := "early-job-admission, accepted-report-prefix, causal-policy")
-*Open refinement.* Relate reports, terminal observations, and recovered endpoint state to the producer invocation and its evaluation evidence. Establish that the composition with admission and worker endpoints preserves the permitted discovery and dispatch observations across retries, reordering, and disconnections.
+:::theorem "discovery-session-refinement" (parent := "protocols") (uses := "early-job-admission, accepted-report-prefix, causal-policy") (tags := "open-obligation")
+*Open obligation.* Relate reports, terminal observations, and recovered endpoint state to the producer invocation and its evaluation evidence. Establish that the composition with admission and worker endpoints preserves the permitted discovery and dispatch observations across retries, reordering, and disconnections.
 Each dispatch must cite membership and satisfy the policy at its decision point. Where controllers contend for capacity or assignment authority, connect a dispatch to the transition that consumes or transfers that authority. A progress proof needs eligibility, available realization workers, and fair scheduling.
 :::
 
@@ -854,8 +855,8 @@ For each such service path from ready, including an unfinished one, project the 
 The client checks the initial handle format and verifies the handle, snapshot identity and positions on Begin, Append, Finish and result pages. It reads the declared result in consecutive pages and validates the combined selections against the original snapshot before exposing advice. These calls share one deadline. On ordinary return after obtaining a well-formed handle, the client attempts Release with at most 250 milliseconds of the remaining budget. It discards the returned result of that call. Authorization and grant remain separate exchanges.
 :::
 
-:::theorem "grpc-placement-session-refinement" (parent := "placement-protocol") (uses := "snapshot-placement-service, grpc-snapshot-planner, placement-upload-handler, placement-upload-recovery, placement-upload-table, placement-upload-input")
-*Open correspondence.* Relate native preflight, refusal and transport cuts to the caller session. Correlate a successful unary reply with the producer and the full request. For {bpref "placement-upload-delivery"}[paged delivery], match Begin to its allocation and each Append to the edit for the exact page. The {bpref "placement-upload-input"}[input proof] needs one generation and faithful decoding. Matching acknowledgments alone can conceal a different request order.
+:::theorem "grpc-placement-session-refinement" (parent := "placement-protocol") (uses := "snapshot-placement-service, grpc-snapshot-planner, placement-upload-handler, placement-upload-recovery, placement-upload-table, placement-upload-input") (tags := "open-obligation")
+*Open obligation.* Relate native preflight, refusal and transport cuts to the caller session. Correlate a successful unary reply with the producer and the full request. For {bpref "placement-upload-delivery"}[paged delivery], match Begin to its allocation and each Append to the edit for the exact page. The {bpref "placement-upload-input"}[input proof] needs one generation and faithful decoding. Matching acknowledgments alone can conceal a different request order.
 
 Identify the solve for the assembled snapshot, including when Finish returns a retained answer. The {bpref "placement-upload-table"}[table proof] assumes a serialized history without reallocation at that key. Pair each decoded Read with its copy in that history and preserve the validated selections through decoding. For {bpref "placement-upload-recovery"}[recovery], justify a zero count independently. A false zero can hide nonempty advice without a Read. A copy taken before Release can still arrive later. Verify cleanup separately and account for delayed releases against a reused key.
 
@@ -947,8 +948,8 @@ Suppose the first proposal commits. A later proposal for the same generation lea
 Different operations and descriptors can have the same guard identity. Check the full handle separately. The model does not authenticate the worker or establish which effects survived a lost reply.
 :::
 
-:::theorem "completion-session-refinement" (parent := "protocols") (uses := "completion-read-trace, worker-completion-paths, worker-report-replay, guarded-outcome-refinement, assignment-grant-recovery")
-*Open refinement.* Relate authenticated runtime calls and replies to the request and result history across disconnects, retries, conflicting reports, and replacement assignments. Account for correlation between each call and its interpreted identity and receipt. Establish that recovery can retrieve the original durable grant and terminal answer under the persistence, notification, and transport assumptions. Establish eventual dispatch and response separately under assumptions on the live services and retrying participants.
+:::theorem "completion-session-refinement" (parent := "protocols") (uses := "completion-read-trace, worker-completion-paths, worker-report-replay, guarded-outcome-refinement, assignment-grant-recovery") (tags := "open-obligation")
+*Open obligation.* Relate authenticated runtime calls and replies to the request and result history across disconnects, retries, conflicting reports, and replacement assignments. Account for correlation between each call and its interpreted identity and receipt. Establish that recovery can retrieve the original durable grant and terminal answer under the persistence, notification, and transport assumptions. Establish eventual dispatch and response separately under assumptions on the live services and retrying participants.
 :::
 
 :::proof "completion-session-refinement" (uses := "recover-committed-completion")
@@ -1173,13 +1174,17 @@ A successful observation carries the interpreted evidence from the joined record
 tag := "worker-scaling-protocol"
 %%%
 
+:::group "warm-pool-sessions"
+Worker pool sessions
+:::
+
 {choreography_sequence HydraDocs.ChoreographyDiagramData.contractWorker "Worker 7 has no charge. Grant count 3 guards closure and provider version v5 guards the write. The local clock read is hidden."}
 
-:::theorem "warm-pool-projection" (parent := "worker-control-protocol") (uses := "mech-syntax") (lean := "Hydra.Protocol.WarmPool.Message, Hydra.Protocol.WarmPool.exchange, Hydra.Protocol.WarmPool.project, Hydra.Protocol.WarmPool.endpoint, Hydra.Protocol.WarmPool.endpoint_projection, Hydra.Protocol.WarmPool.network, Hydra.Protocol.WarmPool.trace, Hydra.Protocol.WarmPool.residual, Hydra.Protocol.WarmPool.completed_trace")
+:::theorem "warm-pool-projection" (parent := "warm-pool-sessions") (uses := "mech-syntax") (lean := "Hydra.Protocol.WarmPool.Message, Hydra.Protocol.WarmPool.exchange, Hydra.Protocol.WarmPool.project, Hydra.Protocol.WarmPool.endpoint, Hydra.Protocol.WarmPool.endpoint_projection, Hydra.Protocol.WarmPool.network, Hydra.Protocol.WarmPool.trace, Hydra.Protocol.WarmPool.residual, Hydra.Protocol.WarmPool.completed_trace")
 For a single turn the scaler, ledger and provider project the same list of messages. The scaler participates in every communication. Each synchronous run consumes a prefix in order and leaves exactly the programs for the suffix. Any supplied list admits a terminating run from arbitrary local stores. A terminating run exchanges the entire list.
 :::
 
-:::theorem "warm-pool-contraction" (parent := "worker-control-protocol") (uses := "warm-pool-projection, warm-pool-turns") (lean := "Hydra.Protocol.WarmPool.contraction, Hydra.Protocol.WarmPool.scaledDown_trace, Hydra.Protocol.WarmPool.refused_close")
+:::theorem "warm-pool-contraction" (parent := "warm-pool-sessions") (uses := "warm-pool-projection, warm-pool-turns") (lean := "Hydra.Protocol.WarmPool.contraction, Hydra.Protocol.WarmPool.scaledDown_trace, Hydra.Protocol.WarmPool.refused_close")
 A reconciliation returning `scaledDown` supplies a transcript for one claimant. The ledger observation precedes a local clock sample and the provider read. The ledger accepts closure against the observed grant count. The provider accepts zero desired replicas against the observed version. The Lean IO equations thread the intermediate states through those calls.
 
 Omit the closure check and the projected roles can exchange a refusal followed by a write and acknowledgment. With that same demand read, clock sample, provider read and refused close, no output state gives this reconciliation a `scaledDown` result.
@@ -1189,13 +1194,13 @@ The acknowledgment can concern a worker already at zero desired replicas. Conver
 
 {choreography_sequence HydraDocs.ChoreographyDiagramData.activateWorker "A fourth grant needs worker 7. The scaler requests one replica, observes a changed version with instance B ready and reopens launches for B."}
 
-:::theorem "warm-pool-activation" (parent := "worker-control-protocol") (uses := "warm-pool-projection, warm-pool-turns") (lean := "Hydra.Protocol.WarmPool.activation, Hydra.Protocol.WarmPool.activated_trace, Hydra.Protocol.WarmPool.wrong_instance")
+:::theorem "warm-pool-activation" (parent := "warm-pool-sessions") (uses := "warm-pool-projection, warm-pool-turns") (lean := "Hydra.Protocol.WarmPool.activation, Hydra.Protocol.WarmPool.activated_trace, Hydra.Protocol.WarmPool.wrong_instance")
 A reconciliation returning `activated` supplies a transcript for a worker requested warm for that turn or one with a charge. After the conditional write, the provider reports one desired replica, a serving instance and a version different from the first read. The ledger reopens the gate for that claimant and exactly that instance. A changed version can still name the same instance.
 
 A transcript that reopens for a different instance still admits a terminating projection. It differs from every activation transcript that binds the instance supplied by its second read.
 :::
 
-:::theorem "warm-pressure-activation" (parent := "worker-control-protocol") (uses := "warm-pool-pressure-evidence, warm-pool-activation") (lean := "Hydra.Controller.WarmPool.Sampled, Hydra.Controller.WarmPool.prewarmed_trace, Hydra.Controller.WarmPool.stale_ready")
+:::theorem "warm-pressure-activation" (parent := "warm-pool-sessions") (uses := "warm-pool-pressure-evidence, warm-pool-activation") (lean := "Hydra.Controller.WarmPool.Sampled, Hydra.Controller.WarmPool.prewarmed_trace, Hydra.Controller.WarmPool.stale_ready")
 Consider a standby outside the warm floor whose own ledger observation shows no charge. Feed the scheduler’s pressure check result into reconciliation at the returned IO state. If reconciliation reports `activated`, the configured sample ended after the supplied startup time. The check read that pair, observed the source claimant and took the UTC cut in order. The pair and source observation satisfy the pressure rule.
 
 The projected activation still addresses the standby. Its conditional write is followed by a second read showing a changed version, one desired replica and a serving instance, then the ledger reopens that standby’s gate for the observed instance. For a closed standby, let a provider acknowledge the write and return the same ready version twice. Even with a warm signal the controller reports `warming`.
@@ -1205,7 +1210,7 @@ The source charge need not span the sample. The interval measures a population a
 
 ## Interleaving scaling decisions
 
-:::theorem "warm-pool-lane-projection" (parent := "worker-control-protocol") (uses := "warm-pool-projection, warm-pool-lanes") (lean := "Hydra.Protocol.WarmPool.Fleet.inLane, Hydra.Protocol.WarmPool.Fleet.parallel, Hydra.Protocol.WarmPool.Fleet.initial, Hydra.Protocol.WarmPool.Fleet.run_iff, Hydra.Protocol.WarmPool.Fleet.lane_prefix, Hydra.Protocol.WarmPool.Fleet.complete_iff, Hydra.Protocol.WarmPool.Fleet.crossed_closes")
+:::theorem "warm-pool-lane-projection" (parent := "warm-pool-sessions") (uses := "warm-pool-projection, warm-pool-lanes") (lean := "Hydra.Protocol.WarmPool.Fleet.inLane, Hydra.Protocol.WarmPool.Fleet.parallel, Hydra.Protocol.WarmPool.Fleet.initial, Hydra.Protocol.WarmPool.Fleet.run_iff, Hydra.Protocol.WarmPool.Fleet.lane_prefix, Hydra.Protocol.WarmPool.Fleet.complete_iff, Hydra.Protocol.WarmPool.Fleet.crossed_closes")
 Give each serial lane its own ordered transcript. Tag each rendezvous with the lane whose task observed it. These tags record provenance in the model. They add no wire fields.
 
 An interleaved recording follows the projected networks exactly when each lane’s subsequence follows its own network. Every prefix leaves each lane with the programs for its remaining messages. All roles can finish on that recording exactly when every lane has its full transcript in order.
@@ -1213,7 +1218,7 @@ An interleaved recording follows the projected networks exactly when each lane�
 Two lanes can ask to close gates for claimants 19 and 20. The replies carry only a Boolean. Swapping which lane receives the positive reply leaves the untagged messages unchanged but breaks the original projection.
 :::
 
-:::theorem "warm-pool-fleet-turn" (parent := "worker-control-protocol") (uses := "warm-pool-lane-projection, warm-pool-activation, warm-pool-contraction") (lean := "Hydra.Controller.WarmPool.Fleet.turn, Hydra.Protocol.WarmPool.Fleet.turn_result, Hydra.Protocol.WarmPool.Fleet.Alone, Hydra.Protocol.WarmPool.Fleet.activation_alone")
+:::theorem "warm-pool-fleet-turn" (parent := "warm-pool-sessions") (uses := "warm-pool-lane-projection, warm-pool-activation, warm-pool-contraction") (lean := "Hydra.Controller.WarmPool.Fleet.turn, Hydra.Protocol.WarmPool.Fleet.turn_result, Hydra.Protocol.WarmPool.Fleet.Alone, Hydra.Protocol.WarmPool.Fleet.activation_alone")
 A returned turn preserves its worker descriptor. It carries forward the watermark returned by the supplied pressure check, or the previous watermark when there is no rule. It exposes the reconciliation result for the effective worker. A returned reconciliation error discards idle evidence. A pressure callback that throws before reconciliation falls outside this result. On activation the controller uses the instance confirmed by the second provider read. That turn’s projected activation can finish with every other lane still at its initial program.
 
 The argument assumes correct attribution and ordered transcripts within each lane. A pressure check can read a source assigned to another lane before reconciliation. The projection alone gives no independence of ledger effects, response-time bound or guarantee that the runtime will schedule a particular interleaving.
@@ -1223,7 +1228,7 @@ These IO equations describe the supplied operations. A provider that ignores the
 
 ## Does an inspection establish readiness?
 
-:::theorem "warm-pool-inspection-match" (parent := "worker-control-protocol") (uses := "warm-pool-inspection, warm-pool-projection, warm-pool-turns") (lean := "Hydra.Protocol.WarmPool.Inspection.matched_iff, Hydra.Protocol.WarmPool.Inspection.observed_iff, Hydra.Protocol.WarmPool.Inspection.unavailable_iff, Hydra.Protocol.WarmPool.Inspection.provider_trace, Hydra.Protocol.WarmPool.Inspection.running_iff, Hydra.Protocol.WarmPool.Inspection.separate_cuts, Hydra.Protocol.WarmPool.Inspection.signal_iff")
+:::theorem "warm-pool-inspection-match" (parent := "warm-pool-sessions") (uses := "warm-pool-inspection, warm-pool-projection, warm-pool-turns") (lean := "Hydra.Protocol.WarmPool.Inspection.matched_iff, Hydra.Protocol.WarmPool.Inspection.observed_iff, Hydra.Protocol.WarmPool.Inspection.unavailable_iff, Hydra.Protocol.WarmPool.Inspection.provider_trace, Hydra.Protocol.WarmPool.Inspection.running_iff, Hydra.Protocol.WarmPool.Inspection.separate_cuts, Hydra.Protocol.WarmPool.Inspection.signal_iff")
 A successful provider read determines the two projected messages `inspect` and `inspected` in order. A read error gives no view. The ledger observation is a separate input. The gate matches exactly when one replica is desired and both observations name the same instance. Two absent identities never match.
 
 Suppose reconciliation for the same worker reads the same demand and view and its clock succeeds. It returns `running` with no idle sample exactly when the identities match as above and the worker has an effective baseline or a charge.
@@ -1237,13 +1242,13 @@ First the gate admits a Pod but no instance is serving. Later the gate is closed
 
 {choreography_sequence HydraDocs.ChoreographyDiagramData.baselinePoll "One successful poll. A new challenge can return the same interval as an earlier poll."}
 
-:::theorem "baseline-latest-exchange" (parent := "worker-control-protocol") (uses := "authority-call-exchange, baseline-rpc-body") (lean := "Hydra.Controller.Planning.Baseline.Grpc.handle_ok, Hydra.Controller.Planning.Baseline.Grpc.network, Hydra.Controller.Planning.Baseline.Grpc.exchange_trace, Hydra.Controller.Planning.Baseline.Grpc.completed_trace")
+:::theorem "baseline-latest-exchange" (parent := "warm-pool-sessions") (uses := "authority-call-exchange, baseline-rpc-body") (lean := "Hydra.Controller.Planning.Baseline.Grpc.handle_ok, Hydra.Controller.Planning.Baseline.Grpc.network, Hydra.Controller.Planning.Baseline.Grpc.exchange_trace, Hydra.Controller.Planning.Baseline.Grpc.completed_trace")
 Use the gRPC handler’s successful returns as the service relation for the request and reply bodies. Each return admits a terminating exchange from any initial service cell. Every terminating projection delivers the original request and a response for its challenge. The latest-value read at the handler’s IO boundaries returned a pair. Decoding the reply with that challenge returns the same pair, including its meter identity and timestamps.
 :::
 
 An empty cell or a failed read cannot support this successful exchange. The projection assumes the relay receives the handler’s actual response. A sender that knows the challenge can encode a different pair. The operator must protect the route and bind the producer to the intended population.
 
-:::theorem "baseline-paired-poll" (parent := "worker-control-protocol") (uses := "baseline-latest-exchange, baseline-rpc-body") (lean := "Hydra.Controller.Planning.Baseline.Grpc.fetch, Hydra.Controller.Planning.Baseline.Grpc.same_nonce, Hydra.Controller.Planning.Baseline.Grpc.read_ok, Hydra.Controller.Planning.Baseline.Grpc.Correlation, Hydra.Controller.Planning.Baseline.Grpc.Paired, Hydra.Controller.Planning.Baseline.Grpc.Delivered, Hydra.Controller.Planning.Baseline.Grpc.read_trace, Hydra.Controller.Planning.Baseline.Grpc.expired, Hydra.Controller.Planning.Baseline.Grpc.old_reply")
+:::theorem "baseline-paired-poll" (parent := "warm-pool-sessions") (uses := "baseline-latest-exchange, baseline-rpc-body") (lean := "Hydra.Controller.Planning.Baseline.Grpc.fetch, Hydra.Controller.Planning.Baseline.Grpc.same_nonce, Hydra.Controller.Planning.Baseline.Grpc.read_ok, Hydra.Controller.Planning.Baseline.Grpc.Correlation, Hydra.Controller.Planning.Baseline.Grpc.Paired, Hydra.Controller.Planning.Baseline.Grpc.Delivered, Hydra.Controller.Planning.Baseline.Grpc.read_trace, Hydra.Controller.Planning.Baseline.Grpc.expired, Hydra.Controller.Planning.Baseline.Grpc.old_reply")
 A successful client poll draws a challenge, fetches the response to the encoded request and decodes the pair. Its final monotonic clock sample is strictly before the client deadline. Even a valid body cannot rescue a poll at the deadline.
 
 Assume every successful fetch at this endpoint has a related invocation of the configured handler with the same request, the same response and a successful status. The relation records the endpoint, deadline, both bodies and both calls’ IO boundaries. Then the handler decoded the very 32 bytes the client drew. Its latest-value read returned the client’s pair, and the projected sessions terminate with those bodies.
@@ -1251,11 +1256,11 @@ Assume every successful fetch at this endpoint has a related invocation of the c
 
 The deployment must supply that pairing. A previous response still decodes if the challenge repeats, even when the current source has changed and the handler cannot give that response now. Matching bytes alone cannot establish which invocation served the poll. The random draw does not prove uniqueness or sample freshness.
 
-:::theorem "baseline-published-poll" (parent := "worker-control-protocol") (uses := "baseline-paired-poll, baseline-publication-trace") (lean := "Hydra.Controller.Planning.Baseline.Grpc.published_trace")
+:::theorem "baseline-published-poll" (parent := "warm-pool-sessions") (uses := "baseline-paired-poll, baseline-publication-trace") (lean := "Hydra.Controller.Planning.Baseline.Grpc.published_trace")
 Apply the pairing assumption to the client at the relay’s configured host, port and timeout. When one relay turn returns a published pair, its poll and publication share the same pair and the same poll boundaries. The handler read that pair and the relay staged its encoded bytes before renaming the file.
 :::
 
-:::theorem "baseline-relay-replay" (parent := "worker-control-protocol") (uses := "baseline-latest-exchange, warm-pool-pressure-evidence") (lean := "Hydra.Controller.Planning.Baseline.Grpc.advances, Hydra.Controller.Planning.Baseline.Grpc.eligible, Hydra.Controller.Planning.Baseline.Grpc.repeated_read")
+:::theorem "baseline-relay-replay" (parent := "warm-pool-sessions") (uses := "baseline-latest-exchange, warm-pool-pressure-evidence") (lean := "Hydra.Controller.Planning.Baseline.Grpc.advances, Hydra.Controller.Planning.Baseline.Grpc.eligible, Hydra.Controller.Planning.Baseline.Grpc.repeated_read")
 When a relay has a retained pair, acceptance requires the same meter, a strictly later elapsed endpoint and a UTC endpoint no earlier than before. Without a retained pair, a pair that produces a positive pressure signal passes `Relay.accepts` for the same policy at the same cut.
 
 Suppose another successful poll reads that same pair. Even with a new challenge, the response decodes to the old observation. Keeping the previous file rules out accepting it again at any cut. Keeping the scheduler’s elapsed watermark independently rules out a second positive signal for that rule, even if demand changes. Remove both records and the checks can pass again at the original cut.
@@ -1314,8 +1319,8 @@ Interpret occurrence and acknowledgment records as the explicit pending set of u
 
 Acknowledging an unrecorded occurrence leaves the journal's acknowledgment set unchanged. A protocol that receives an acknowledgment early can preserve it until the occurrence is visible or recover it by retry. Under a per-occurrence delivery contract, evidence of partial batch success can discharge each occurrence it covers. An atomic batch can discharge them together when its acknowledgment covers every occurrence.
 
-:::theorem "replay-unacknowledged-delivery" (parent := "protocol-delivery-recovery") (uses := "notification-contract, recoverable-dispatch, delivery-record-refinement")
-*Open refinement.* State which occurrence and acknowledgment records survive the covered failures. A claim can record a durable occurrence identity or commit durable information that determines it. Show that recovery returns the same outstanding occurrences and acknowledgments as the model, including when a crash occurs between applying the external effect and recording its acknowledgment.
+:::theorem "replay-unacknowledged-delivery" (parent := "protocol-delivery-recovery") (uses := "notification-contract, recoverable-dispatch, delivery-record-refinement") (tags := "open-obligation")
+*Open obligation.* State which occurrence and acknowledgment records survive the covered failures. A claim can record a durable occurrence identity or commit durable information that determines it. Show that recovery returns the same outstanding occurrences and acknowledgments as the model, including when a crash occurs between applying the external effect and recording its acknowledgment.
 The {bpref "exactly-once-recovery-counterexample"}[recovery counterexample] shows that a pending obligation is compatible with either an unapplied effect or an applied effect whose acknowledgment was lost. If the destination must apply each effect once, relate the retry key to its deduplication state and specify the failures that state survives.
 Reassignment changes dispatch eligibility. Acknowledgments still need evidence of the corresponding effect. Progress applies to outstanding obligations that remain owed and eligible.
 :::
@@ -1336,6 +1341,18 @@ The caller sees the same interrupted trace before and after installation. If the
 :::
 
 A {bpref "named-receipt-handoff"}[successful Lean receive or observe call] supplies a possible exchange. To rely on it, identify the receiving authority and match the reply to the current request. Protecting a result through collection requires additional evidence about the lifetime of the receiving roots.
+
+:::definition "receipt-retention-phase" (parent := "protocols") (uses := "receipt-handoff-session") (lean := "Hydra.Protocol.ReceiptHandoff.Retention.Phase, Hydra.Protocol.ReceiptHandoff.Retention.history, Hydra.Protocol.ReceiptHandoff.Retention.attempt, Hydra.Protocol.ReceiptHandoff.Retention.Change, Hydra.Protocol.ReceiptHandoff.Retention.handle, Hydra.Protocol.ReceiptHandoff.Retention.session")
+Can a caller retry after losing the reply that installed its roots? Fix one receiving registry and one binding. Its subject and reference describe a possible installation until prepared, then identify that immutable binding. A lookup finds the reference even after release. A receive can install, repair or replay. A check using a known reference can only observe an active binding.
+
+This extension of the {bpref "receipt-handoff-retry"}[retry session] allows preparation, root loss, repair and authorized release while disconnected. A supplied tag stands for an independently successful store check for that attempt. An absent tag or a refusal gives no positive evidence. The tag text alone cannot establish that a check occurred.
+:::
+
+:::theorem "receipt-retention-retry" (parent := "protocols") (uses := "receipt-retention-phase, authority-call-retry") (lean := "Hydra.Protocol.ReceiptHandoff.Retention.observe_iff, Hydra.Protocol.ReceiptHandoff.Retention.repair, Hydra.Protocol.ReceiptHandoff.Retention.projected, Hydra.Protocol.ReceiptHandoff.Retention.answered, Hydra.Protocol.ReceiptHandoff.Retention.closed, Hydra.Protocol.ReceiptHandoff.Retention.after_release, Hydra.Protocol.ReceiptHandoff.Retention.distinguish, Hydra.Protocol.ReceiptHandoff.Retention.lost_reply, Hydra.Protocol.ReceiptHandoff.Retention.rollback")
+With successful checks available, lookup and the two requests distinguish all four phases. After the same installation and lost reply, loss of a root permits repair under the original reference. Release instead prevents repair. Every trace prefix from a tombstone preserves it, even when the operation ended before its first root was installed. No new call or disconnected retry then yields a positive answer. Each positive answer from a fresh call or retry projects to the caller session and describes an active binding at the decision.
+
+An earlier acknowledgement can still match the request. Restoring an earlier pending snapshot can even allow a repair with the same reference. Preserve the registry history without rollback or forks. The session models decisions and changes between attempts. It leaves delayed delivery after release outside the model. The {bpref "named-receipt-active-retry"}[adapter checks] concern separate reads. Neither an atomic receive nor permission to release the source follows.
+:::
 
 ## Observing a selection together
 %%%

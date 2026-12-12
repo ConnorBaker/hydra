@@ -1,0 +1,50 @@
+main table.tabular {
+  display: block;
+  max-inline-size: 100%;
+  overflow-x: auto;
+  border-collapse: collapse;
+  margin-block: 1.1rem;
+}
+main table.tabular :is(th, td) {
+  padding: .65rem .85rem;
+  text-align: left;
+  vertical-align: top;
+  border-block-end: 1px solid #cbd5e1;
+}
+main table.tabular th { background-color: #eff4fa; }
+main table.tabular :is(th, td) p { margin-block: 0; }
+
+/* Leave highlighted Lean source and its hover targets to Verso. */
+main pre:not([class]) {
+  padding: .85rem 1rem;
+  overflow: auto;
+  background: #f3f6fa;
+  color: #172338;
+  border-radius: .35rem;
+  font: .95rem/1.5 ui-monospace, "DejaVu Sans Mono", monospace;
+}
+
+@media (max-width: 48rem) {
+  .header-title h1 {
+    max-inline-size: calc(50vw - 4rem);
+    font-size: clamp(.75rem, 3vw, 1.15rem);
+    line-height: 1.14;
+    text-wrap: balance;
+  }
+  main h1 { font-size: 1.7rem; line-height: 1.25; }
+  main :is(a, code), main pre:not([class]) { overflow-wrap: anywhere; }
+  main pre:not([class]) { white-space: pre-wrap; }
+  main table.tabular { overflow-wrap: anywhere; }
+  /* Keep the two comparisons side by side below each row’s subject. */
+  main table.tabular :is(thead, tbody) { display: block; }
+  main table.tabular tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  main table.tabular tr:has(> :nth-child(3)) > :first-child {
+    grid-column: 1 / -1;
+    font-weight: bold;
+    background-color: #eff4fa;
+  }
+  main table.tabular :is(td, th) { padding: .5rem; }
+}

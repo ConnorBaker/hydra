@@ -47,8 +47,10 @@ worker. This example enables `trustDirectSuccess` because the foreground
 command finishes all charged work before returning. Only enable it if
 your own worker can guarantee that too.
 
-See [Running a headless admission queue](../../docs/manual/HydraDocs/Deployment.lean)
-for other entry points.
+For a browser trigger, try the [scheduled comparison](../evaluator-comparison/README.md#run-the-comparison-through-the-scheduler).
+For a separate Kubernetes deployment, see the [Helm examples](../../deploy/helm/hydra/README.md#example-setups).
+The [deployment guide](../../docs/manual/HydraDocs/Deployment.lean)
+covers other entry points.
 
 ## Proposed gRPC submission
 

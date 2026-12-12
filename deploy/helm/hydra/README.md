@@ -95,7 +95,12 @@ helm install hydra-web "$chart" -n hydra -f web.yaml
 kubectl -n hydra get deployments,httproutes
 ```
 
-Provision disjoint invocation ranges before submitting work when separate registries share an evaluator journal. Check each route through its public hostname and port.
+When separate registries share an evaluator journal, provision disjoint
+invocation ranges before submitting work. Point each lane’s hostname at
+the Gateway and check its jobset page for **Evaluate jobset**. With the
+sample hostnames, public port and project, open
+`http://first.hydra.test:30082/jobset/cluster/first` and
+`http://second.hydra.test:30082/jobset/cluster/second`.
 
 By default only the primary starts. The test driver explicitly scales
 the Deployments and switches Service selectors for failover. In concurrent

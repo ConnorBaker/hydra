@@ -153,6 +153,9 @@ stopping the bundle or changing the deployment. These examples provide no
 automatic recovery of interrupted direct launches or protection from
 garbage collection.
 
+To queue a fixed build without the browser, try the separate
+[headless example](../headless/README.md).
+
 ## Compare full Nixpkgs releases
 
 On x86-64 Linux the following command runs both providers twice on each

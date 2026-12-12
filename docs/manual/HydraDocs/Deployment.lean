@@ -242,7 +242,7 @@ The scheduled comparison plans inline by default. To try a separate gRPC planner
 
 For a named queue, match the planner to the queue’s `remotePlanner`. Without a scheduler, use a direct gateway with a nonempty `workers` list and match `realizationPlanner`. Both entries must specify `127.0.0.1` and the same port, distinct from all other listeners. The launcher passes the caller’s optional `requestBytes` and `replyBytes` to the listener. Each must be between 1 and 4,194,304 bytes. Omitting `planner` leaves any configured caller endpoint in effect. Remove the endpoint too to return to inline planning.
 
-The supervisor sends `grpc.health.v1.Health/Check` with an empty service name. Both planners ignore the name. A serving reply shows that the listener answers the probe. Test an actual plan as well. A snapshot can fail validation and the HiGHS solver can be unavailable while the listener still answers.
+The supervisor sends `grpc.health.v1.Health/Check` with an empty service name. Both planners ignore the name. A serving reply shows that the listener answers the probe. Test an {ref "check-planner"}[actual plan] as well. A snapshot can fail validation and the HiGHS solver can be unavailable while the listener still answers. For a separate service, see {ref "placement-inputs-deployment"}[placement and scheduling inputs].
 
 ## Host capabilities
 %%%
@@ -291,7 +291,17 @@ tag := "headless-admission-deployment"
 
 If CI evaluates your flake, choose who owns the build. The Lean scheduler CLI has no general submission command.
 
-On Linux, run `nix run .#hydra-headless-example` for a fixed greeting. In `examples/headless/`, the driver evaluates the derivation with Nix and `Register.lean` enrolls it. A separate planner, authority and worker communicate over loopback gRPC. The driver verifies the output and checks that retrying the same request leaves the slot free. This example uses a single temporary store and a trusted foreground build. A worker on another host also needs access to the inputs and a way to deliver the output.
+Try the fixed greeting as a regular user on a trusted `x86_64-linux` or `aarch64-linux` host. The worker builds *without sandboxing* in a private Nix store. Run from the checkout root with flakes and IPv4 loopback available. Use a writable temporary directory that allows execution and has no `#` or `^` in its path.
+
+```
+mkdir -p .lake/tmp
+export TMPDIR="$PWD/.lake/tmp"
+nix run .#hydra-headless-example
+```
+
+In `examples/headless/`, the driver evaluates the derivation with Nix and `Register.lean` enrolls it. A separate planner, authority and worker communicate over loopback gRPC. The example trusts the foreground build to finish all charged work before returning. The driver verifies the output and checks that retrying the same request leaves the slot free. On normal exit it removes the store and SQLite files.
+
+A worker on another host also needs access to the inputs and a way to deliver the output. Hydra does not serve the {ref "external-realization-ingress"}[proposed gRPC submission interface].
 
 For an existing queue, go to {ref "reconciliation-deployment"}[reconciliation settings], {ref "named-queue-deployment"}[scheduled jobsets], {ref "scheduler-reports-deployment"}[planning and admission reports] or {ref "named-build-output"}[output delivery].
 
@@ -1152,8 +1162,8 @@ The {bpref "single-job-controller"}[one-shot Lean controller] coordinates one ev
 
 The receiver can close a discovery once it has accounted for the occurrences promised by the delivery interface. An adapter for reordered delivery can identify occurrences by invocation and ordinal and close after accounting for the declared final range. If the adapter acknowledges a resumable cursor, its committed prefix must survive the covered failures at that cursor. A terminal message can arrive while the only valid report for job `b` is still in transit. The receiver must keep `b` unknown at that point and accept the report when it arrives under the same authority. A coverage certificate then specifies the scope in which a missing report establishes absence. Process exit and delivery accounting establish separate facts.
 
-:::theorem "remote-discovery-refinement" (parent := "deployment-refinement") (uses := "accepted-report-prefix, job-membership, reference-closure, report-delivery-refinement")
-Relate an execution with reordered, replayed, or interrupted report delivery to the accepted prefix for the assigned observation. Repeated delivery of one occurrence leaves its accepted answer unchanged. Reports that have lost authority for that invocation leave the accepted view unchanged. Show that the delivery evidence suffices to apply the abstract close with any independently justified coverage, and that dispatch of a known job can use the prefix while it remains open. Establish derivation closure usability at the store where the worker consumes it.
+:::theorem "remote-discovery-refinement" (parent := "deployment-refinement") (uses := "accepted-report-prefix, job-membership, reference-closure, report-delivery-refinement") (tags := "open-obligation")
+*Open obligation.* Relate an execution with reordered, replayed, or interrupted report delivery to the accepted prefix for the assigned observation. Repeated delivery of one occurrence leaves its accepted answer unchanged. Reports that have lost authority for that invocation leave the accepted view unchanged. Show that the delivery evidence suffices to apply the abstract close with any independently justified coverage, and that dispatch of a known job can use the prefix while it remains open. Establish derivation closure usability at the store where the worker consumes it.
 :::
 
 :::proof "remote-discovery-refinement" (uses := "accepted-report-preservation")
@@ -1217,17 +1227,17 @@ For evaluations and realizations, the queue first plans against hard limits and 
   * Keep the hard plan unless you supply a separate estimate.
   * The queue has no built-in duration predictor. Elapsed time alone cannot locate CPU bursts.
 * * Current load only
-  * A fresh CPU interval on a charged source can trigger a warm pool pressure rule.
+  * A fresh CPU interval on a charged source can trigger a {ref "warm-pressure-deployment"}[warm pool pressure rule].
   * A standby can start before it receives a grant. The reading alone supplies no estimate for a new job.
 * * Comparable traces and background load
-  * Set `recordingForecast` for aligned recordings or `forecast` for a prepared grid.
+  * Set `recordingForecast` for {ref "recording-forecast-deployment"}[a queue recording manifest] or `forecast` for a {ref "prepared-forecast-deployment"}[prepared grid].
   * Compare placements by worker and time slot. Aligned recordings keep only metrics and slots with complete coverage across alternatives.
 * * Input locality
-  * Supply `localityForecast` or probe workers with `workerLocality`.
+  * Supply `localityForecast` or {ref "worker-locality-deployment"}[probe workers] with `workerLocality`.
   * Compare estimated missing NAR bytes. With `workerLocality.accounting` set to `perStore`, a move must also reduce the estimate counting each path once per receiving store. This assumes stable inventories and one claimant per independent store.
 :::
 
-Choose at most one of the four comparison inputs. If the queue cannot make a usable comparison, it keeps the validated first plan.
+Choose at most one of the four comparison inputs. If a comparison lacks usable data, the queue keeps its validated first plan. If the {ref "remote-placement-deployment"}[first remote call fails], fresh offers wait. Inspect the {ref "scheduler-reports-deployment"}[planning and admission events] separately. The pressure rule runs in the scaler independently of placement.
 
 In `lean-tests/PhaseAdvice.lean`, an evaluation and a build each need `[1, 1, 1, 7]` cores across four slots. Rounded averages fit both on A, but the last slot needs 14 cores against a budget of 8. The slot forecast moves the build to B, whose background use is `[7, 1, 1, 1]`.
 
@@ -1383,6 +1393,9 @@ From that directory, run `nix run .#hydra-phase-forecast -- aligned.json > align
 * Before installing the file as `forecast`, replace the example snapshot and times. The queue checks the exact parent `snapshotId` and the interval from `originMs` inclusive to `validUntilMs` exclusive before and after comparison. The cutoff alone imposes no expiry. Original placement eligibility and capacity checks still apply.
 
 ## Compare placements with current worker load
+%%%
+tag := "recording-forecast-deployment"
+%%%
 
 For {bpref "queue-recording-forecast"}[recordings bound to a queue], set `recordingForecast` in `queue.json` to the path of a protected manifest. Omit `forecast`, `localityForecast` and `workerLocality`. Start with {ref "aligned-recordings-deployment"}[`aligned.json`] and update its times, recordings and offers for the actual planning window.
 
@@ -2032,22 +2045,22 @@ A verified applied cut for the closing epoch defines the fenced state. An exact 
 One physical writer switch affects every authority scope on that writer. Check pre-activation evidence against the frozen inventory of affected scopes. Each scope must occur once with its exact request, fence, and applied candidate observation. If these cuts denote closed scopes and applied journal prefixes, every scope has the journal precondition for promotion. An omitted scope can retain a valid old route and have a protected prefix absent from the candidate, even when another scope is ready.
 :::
 
-:::theorem "shared-writer-deployment-refinement" (parent := "deployment-refinement") (uses := "shared-writer-promotion-cut")
-A deployment with a shared writer must retain the inventory and bind it to one physical promotion and candidate. It freezes membership through activation, excludes all old commits and newly authorized replies in that inventory, and verifies coverage against the same successor. Independent scopes can publish their routes separately once the shared writer switches. A cross-scope observation needs protection at its own authority scope.
+:::theorem "shared-writer-deployment-refinement" (parent := "deployment-refinement") (uses := "shared-writer-promotion-cut") (tags := "open-obligation")
+*Open obligation.* A deployment with a shared writer must retain the inventory and bind it to one physical promotion and candidate. It freezes membership through activation, excludes all old commits and newly authorized replies in that inventory, and verifies coverage against the same successor. Independent scopes can publish their routes separately once the shared writer switches. A cross-scope observation needs protection at its own authority scope.
 :::
 
 :::theorem "partition-promotion-cut" (parent := "authority-promotion") (uses := "fenced-route-refinement") (lean := "Hydra.Completion.Promotion.PartitionFence.Acknowledgements.close_freezes, Hydra.Completion.Promotion.PartitionFence.Acknowledgements.cut_covers_authorized, Hydra.Completion.Promotion.PartitionFence.Sources.fence, Hydra.Completion.Promotion.PartitionFence.missing_exclusion, Hydra.Completion.Promotion.PartitionFence.verified_promotion_covers_authorized")
 An acknowledgement authority retained away from the writer protects the position of each authoritative reply before delivery. Closing it freezes an exact cut that covers every earlier authorized reply, including an observation still in flight. The coordinator also requires independent, durable exclusion of the exact old incarnation. Successful activation covers the frozen cut on the applied successor. A missing exclusion leaves promotion unconfirmed.
 :::
 
-:::theorem "partition-promotion-provider-refinement" (parent := "deployment-refinement") (uses := "partition-promotion-cut, database-failover-refinement")
-The deployment must implement the durable acknowledgement gate for every authoritative read and write, validate its reported positions against replayable data retained off the old writer, and bind the execution fence to the exact incarnation across restarts. The successor has to prove applied coverage independently of both witnesses. The current direct PostgreSQL adapter requires an applied cooperative close marker from the old writer. A separate partition adapter needs the independent witnesses at its activation boundary.
+:::theorem "partition-promotion-provider-refinement" (parent := "deployment-refinement") (uses := "partition-promotion-cut, database-failover-refinement") (tags := "open-obligation")
+*Open obligation.* The deployment must implement the durable acknowledgement gate for every authoritative read and write, validate its reported positions against replayable data retained off the old writer, and bind the execution fence to the exact incarnation across restarts. The successor has to prove applied coverage independently of both witnesses. The current direct PostgreSQL adapter requires an applied cooperative close marker from the old writer. A separate partition adapter needs the independent witnesses at its activation boundary.
 
 The {ref "partition-fence-fixture"}[static pair fixture] exercises the partition boundary with a separate acknowledgement register and exclusive process supervisor. A deployment still has to establish the same observations under its own failure model.
 :::
 
-:::theorem "database-failover-refinement" (parent := "deployment-refinement") (uses := "persistence-contract, backend-refinement, recover-committed-completion, fenced-route-refinement")
-Fix the failures covered by the persistence contract. Interpret successful reserve, resolve, and authoritative read operations across a change of authority as a legal history of the generation-keyed interface, respecting real-time order. Exclude new authoritative writes by the replaced authority. Preserve each decision already exposed by an authoritative read, including a decision whose resolution reply was lost. A read of success followed by a read of pending for the same generation after failover violates the history. Retrying an interrupted resolution of a reserved generation can commit the still-pending decision, confirm an existing matching decision, or report a conflict.
+:::theorem "database-failover-refinement" (parent := "deployment-refinement") (uses := "persistence-contract, backend-refinement, recover-committed-completion, fenced-route-refinement") (tags := "open-obligation")
+*Open obligation.* Fix the failures covered by the persistence contract. Interpret successful reserve, resolve, and authoritative read operations across a change of authority as a legal history of the generation-keyed interface, respecting real-time order. Exclude new authoritative writes by the replaced authority. Preserve each decision already exposed by an authoritative read, including a decision whose resolution reply was lost. A read of success followed by a read of pending for the same generation after failover violates the history. Retrying an interrupted resolution of a reserved generation can commit the still-pending decision, confirm an existing matching decision, or report a conflict.
 :::
 
 ## PostgreSQL as one implementation
@@ -2070,8 +2083,8 @@ The reusable transaction port resolves a writer for each call and checks that in
 Separate gateway or coordinator clients can call a shared route authority. This implementation locks the scope for reservation and publication, checks the full operation identity, and returns the first publication receipt after commit. Each route transaction checks the configured system identifier and database and rejects read replicas. The supplied transaction provider must itself preserve acknowledged route history and admit at most one authority writer across its covered failures. Keep that service available independently of the data writer being promoted.
 :::
 
-:::theorem "postgres-route-provider-refinement" (parent := "deployment-refinement") (uses := "postgres-route-authority, promotion-route-history, fenced-route-refinement")
-Relate each scope's committed PostgreSQL transactions to the route history, including overlapping clients, missing responses, and any covered loss of the route service's writer. Recover the same pending reservation or first installed receipt after a lost reply. Preserve route withdrawal and predecessor comparison across that service's own failovers. Interpreting the ensuing publication as a valid data-writer change still requires the data writer's independent fence and applied-prefix evidence.
+:::theorem "postgres-route-provider-refinement" (parent := "deployment-refinement") (uses := "postgres-route-authority, promotion-route-history, fenced-route-refinement") (tags := "open-obligation")
+*Open obligation.* Relate each scope's committed PostgreSQL transactions to the route history, including overlapping clients, missing responses, and any covered loss of the route service's writer. Recover the same pending reservation or first installed receipt after a lost reply. Preserve route withdrawal and predecessor comparison across that service's own failovers. Interpreting the ensuing publication as a valid data-writer change still requires the data writer's independent fence and applied-prefix evidence.
 :::
 
 :::definition "postgres-direct-promotion" (parent := "authority-promotion") (uses := "postgres-transaction-gate, promotion-coordinator-guard, promotion-route-authority") (lean := "Hydra.Completion.Postgres.Promotion.backend, Hydra.Completion.Postgres.Promotion.directFork?, Hydra.Completion.Postgres.Promotion.release, Hydra.Completion.Postgres.Gate.cutoffQuery, Hydra.Completion.Postgres.Gate.stageCandidate")
@@ -2126,8 +2139,8 @@ The current Lean sweep reads one inventory of already granted generations, reche
 
 A decision based on an attempt report must check the report's authority at the decision transition. A transition that incurs a dispatch or delivery obligation must leave enough durable evidence to recover that obligation after a covered failure. If a controller records an assignment without enough information to dispatch it and crashes before a separate enqueue, its replacement can leave the request stuck. An outbox committed with the assignment can preserve the obligation. Polling a committed assignment with the requisite work parameters and settlement evidence can recover the same obligation.
 
-:::theorem "recoverable-dispatch-refinement" (parent := "deployment-refinement") (uses := "recoverable-dispatch, replay-unacknowledged-delivery, authority-and-capacity")
-Relate a successful claim to one authoritative transition that incurs a recoverable dispatch obligation. Reconstruct outstanding dispatches from the durable projection after a covered failure, including a crash before the first send. Retrying one obligation preserves its authorized scope and its logical capacity reservation where promised. If an effect can succeed before its acknowledgment is recorded, establish that replay preserves the promised effect observation. Show eventual dispatch under explicit assumptions about authority availability, worker readiness, and fair retry.
+:::theorem "recoverable-dispatch-refinement" (parent := "deployment-refinement") (uses := "recoverable-dispatch, replay-unacknowledged-delivery, authority-and-capacity") (tags := "open-obligation")
+*Open obligation.* Relate a successful claim to one authoritative transition that incurs a recoverable dispatch obligation. Reconstruct outstanding dispatches from the durable projection after a covered failure, including a crash before the first send. Retrying one obligation preserves its authorized scope and its logical capacity reservation where promised. If an effect can succeed before its acknowledgment is recorded, establish that replay preserves the promised effect observation. Show eventual dispatch under explicit assumptions about authority availability, worker readiness, and fair retry.
 :::
 
 ### Fence stale publication attempts
@@ -2149,14 +2162,14 @@ Once a destination installs an epoch, a publication with an older epoch leaves i
 An earlier check can authorize an old assignment. After a successor installs its epoch and publishes a different value, the old assignment's delayed unconditional write can change the observed value. Applying that write through the destination's guard preserves the current state.
 :::
 
-:::theorem "mutable-publication-refinement" (parent := "deployment-refinement") (uses := "destination-publication-authority, precheck-does-not-fence, publication-acknowledgment-refinement")
-Relate a mutable name update to the authoritative observation at its commit point. The update must preserve the destination's epoch and release-order policy. If a required artifact becomes unusable between validation and the name update, the acknowledgment must still justify the specific publication observation it promises.
+:::theorem "mutable-publication-refinement" (parent := "deployment-refinement") (uses := "destination-publication-authority, precheck-does-not-fence, publication-acknowledgment-refinement") (tags := "open-obligation")
+*Open obligation.* Relate a mutable name update to the authoritative observation at its commit point. The update must preserve the destination's epoch and release-order policy. If a required artifact becomes unusable between validation and the name update, the acknowledgment must still justify the specific publication observation it promises.
 :::
 
 ### Check the combined recovery argument
 
-:::theorem "replicated-controller-refinement" (parent := "deployment-refinement") (uses := "guarded-outcome-refinement, recoverable-dispatch-refinement, completion-session-refinement, mutable-publication-refinement")
-Interpret the observations made through replicas as legal request histories and destination observations at their declared scopes. After a replacement assignment takes effect, a delayed report from the old assignment leaves terminal decisions unchanged. Once a successor's fence is installed at an external destination, delayed publication under the old fence leaves the current published value unchanged. Check any additional shared invariant across those scopes. Progress requires an available authority and destination, reconnection, and fair retry or polling. A deployment that survives replacement of the persistence authority additionally needs the {bpref "database-failover-refinement"}[authority promotion refinement].
+:::theorem "replicated-controller-refinement" (parent := "deployment-refinement") (uses := "guarded-outcome-refinement, recoverable-dispatch-refinement, completion-session-refinement, mutable-publication-refinement") (tags := "open-obligation")
+*Open obligation.* Interpret the observations made through replicas as legal request histories and destination observations at their declared scopes. After a replacement assignment takes effect, a delayed report from the old assignment leaves terminal decisions unchanged. Once a successor's fence is installed at an external destination, delayed publication under the old fence leaves the current published value unchanged. Check any additional shared invariant across those scopes. Progress requires an available authority and destination, reconnection, and fair retry or polling. A deployment that survives replacement of the persistence authority additionally needs the {bpref "database-failover-refinement"}[authority promotion refinement].
 :::
 
 :::proof "replicated-controller-refinement" (uses := "stale-publication-preserves-state, guarded-completion-preserves-decisions")

@@ -64,7 +64,8 @@ These candidate deployments illustrate the choices the interfaces should support
 ## Develop
 
 Build the [Verso Blueprint](./docs/manual/HydraDocs.lean) with `nix build .#hydra-design-manual`.
-Follow a request across components, inspect a claim’s checked declarations or open obligations, and find the [verification fixtures](./docs/manual/HydraDocs/Verification.lean).
+To read it locally, run `python3 -m http.server --bind 127.0.0.1 --directory result 8000` in the [Lean shell](./AGENTS.md) and open [Follow a request](http://127.0.0.1:8000/Request/).
+Use **Contracts** for the design, semantics, interfaces and protocols, **Implementations** for available adapters and **Verification** for the [test fixtures](./docs/manual/HydraDocs/Verification.lean).
 
 Follow [AGENTS.md](./AGENTS.md) for the pinned Lean environment and checks.
 Start at [Hydra.lean](./lean/Hydra.lean) for the Lean modules.

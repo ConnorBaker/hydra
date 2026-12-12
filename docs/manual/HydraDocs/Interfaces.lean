@@ -44,10 +44,10 @@ set_option verso.blueprint.externalCode.strictResolve true
 tag := "interfaces"
 %%%
 
-Choose the observation your caller needs. A Lean signature tells you which operations to call. The {ref "design"}[request semantics] explain what their answers mean. Each adapter must justify those answers under its own failure assumptions.
+Choose the observation your caller needs. A Lean signature tells you which operations to call. The {ref "semantics"}[request semantics] explain what their answers mean. Each adapter must justify those answers under its own failure assumptions.
 
 * *Which work was requested?* Follow an {ref "evaluation-interface"}[evaluation report] to the {ref "realization-registration-interface"}[registry] that assigns a key to selected work. For an external evaluator, see the {ref "external-realization-ingress"}[submission proposal].
-* *Who may act?* Check {ref "admission-interface"}[admission and dispatch] for eligibility and {ref "completion-interfaces"}[completion authority] for the current assignment and any terminal decision.
+* *Who may act?* Check {ref "admission-interface"}[admission and dispatch] for eligibility and {ref "completion-interfaces"}[completion authority] for the current {tech}[assignment] and any terminal decision.
 * *Can I use the result?* Identify the {ref "realization-interface"}[named outputs], then check {ref "artifact-store-interface"}[availability at the destination]. A {ref "delivery-interfaces"}[notification] has its own acknowledgement and recovery rules.
 
 Use {ref "protocols"}[Protocols and sessions] for legal exchanges and {ref "implementations"}[Implementations] for concrete adapters. The {ref "backend-conformance"}[conformance obligations] identify what remains to justify when replacing an adapter.
@@ -57,7 +57,7 @@ Use {ref "protocols"}[Protocols and sessions] for legal exchanges and {ref "impl
 tag := "evaluation-interface"
 %%%
 
-An evaluation invocation supplies named reports attributed to the inputs it uses. A caller may use an accepted report while the invocation continues. An earlier discovery can supply evidence when the caller's input and freshness policy accepts it. The cited observation retains its original invocation and provenance, and any coverage certificate remains scoped to the claims it certifies.
+An {tech}[evaluation invocation] supplies named reports attributed to its {tech}[input observation]. A caller may use an accepted report while the invocation continues. An earlier discovery can supply evidence when the caller's input and freshness policy accepts it. The cited observation retains its original invocation and provenance, and any coverage certificate remains scoped to the claims it certifies.
 
 Terminal status records how evaluation ended. A missing report establishes absence only within certified coverage. See the {bpref "discovery-observation"}[discovery model], {bpref "evaluation-reuse"}[evidence reuse], {bpref "accepted-report-prefix"}[prefix operations], and {bpref "absence-requires-coverage"}[absence law].
 
@@ -154,7 +154,9 @@ Conversely, a successful session justified by the final registry admits an exact
 
 ### Recovering after an interrupted page
 
-:::theorem "report-materialization-runtime" (parent := "report-materialization-refinement") (uses := "ordered-registration-correspondence, report-receipt-checkpoint-counterexample, selection-from-open-prefix, ordered-runtime-retry, ordered-runtime-lost-reply, ordered-runtime-resumed, ordered-runtime-selection, open-report-pass, named-report-visit, named-sqlite-replay")
+:::theorem "report-materialization-runtime" (parent := "report-materialization-refinement") (uses := "ordered-registration-correspondence, report-receipt-checkpoint-counterexample, selection-from-open-prefix, ordered-runtime-retry, ordered-runtime-lost-reply, ordered-runtime-resumed, ordered-runtime-selection, open-report-pass, named-report-visit, named-sqlite-replay") (tags := "open-obligation")
+*Open obligation.* Show that the same citations and keys survive interruptions, duplicate observations, page boundary changes and sealing.
+
 The {bpref "ordered-runtime-page"}[successful page step] relates a checkpoint proposal to its poll, classification and ordered registration rounds in Lean for the caller's registration policy. The {bpref "ordered-runtime-selection"}[named selection law] identifies requests at the first occurrence of a name when the reported job provides the requested output.
 
 After a failed page notification, the {bpref "ordered-runtime-retry"}[page retry law] gives the same ordered intents and keys on a second successful step from the old checkpoint. This requires the same fresh rows, interpretation, job observations, selection and evidence functions. Each successful registration and callback must preserve earlier bindings and record the returned pair. The bindings must survive the interruption and the next poll.
@@ -167,7 +169,7 @@ The retry recovers the confirmed pairs in order and returns a key for the interr
 
 The {bpref "open-report-pass"}[pass from zero] reconstructs local checkpoints over successful single-report pulls whose first ranges observe an open journal. The {bpref "named-report-visit"}[named consumer] registers the due requests in order before appending a page. A successful classification with fixed policy, work and ordinals gives the same requests across page splits when the relevant prior names agree. For {bpref "named-sqlite-replay"}[replay from a durable journal], justify each first-answer query against the retained prefix at that visit.
 
-Authenticate the producer, polled prefix and prior answers. Show that the same citations and keys survive interruptions, duplicate observations, page boundary changes and sealing. Determine which append took effect before resuming. A callback can perform an effect and then fail. Any promise of unique delivery needs evidence beyond exact registration replay.
+Authenticate the producer, polled prefix and prior answers. Determine which append took effect before resuming. A callback can perform an effect and then fail. Any promise of unique delivery needs evidence beyond exact registration replay.
 :::
 
 # Realization
@@ -179,7 +181,7 @@ A realization request selects named outputs of a derivation in an acceptance con
 
 A report can name an output before its path is known. The {bpref "ordered-runtime-selection"}[selection rule] can cite that output immediately. A missing name supplies no such citation. When the report gives a path, check the result against that path in the same store namespace. When the path is deferred, bind the learned path to the original derivation and output name. In either case a publication claim also needs evidence of usability at the requested destination.
 
-An accepted witness may come from new work or earlier evidence, including an import or a cache entry. Both routes must justify the same requested names and the caller's acceptance conditions. A policy that demands a fresh attempt supplies its own freshness condition.
+An accepted witness may come from new work or earlier evidence, including an import or a cache entry. Both routes must justify the same requested names and the caller's acceptance conditions. A policy that demands a fresh {tech}[attempt] supplies its own freshness condition.
 
 The Lean lookup and witness models start from supplied interpretations and an admissibility policy. The {bpref "joint-artifact-capabilities"}[callable capabilities] can pass these observations to the controller. Concrete realizers still need to establish the witness and explain what an unsuccessful or uncertain response says about performed work. See the {bpref "realization-witness"}[witness model] and {bpref "realization-acceptance-policy"}[acceptance obligation].
 
@@ -190,9 +192,9 @@ tag := "artifact-store-interface"
 
 A store observation belongs to a named logical destination. An endpoint and path locate a possible object in a namespace. The request's artifact identity and trust requirements determine which objects it accepts there.
 
-Index metadata can identify a candidate object or reference. Evidence of usability also needs readable artifacts and complete reference resolution in the same observation. A known reference remains part of the closure even when its target is unavailable. Independently named destinations have separate observations. Several endpoints may serve one logical destination if their evidence supports one coherent interpretation of accepted artifacts and references.
+Index metadata can identify a candidate object or reference. Evidence of usability also needs readable artifacts and complete reference resolution in the same observation. A known reference remains part of the {tech}[reference closure] even when its target is unavailable. Independently named destinations have separate observations. Several endpoints may serve one logical destination if their evidence supports one coherent interpretation of accepted artifacts and references.
 
-Publication requires usable roots for all selected names in one destination observation. Retention requires usable selected roots at every promised observation. A policy may additionally promise that the resolved closure keeps the same exact artifact identities throughout the interval.
+{tech}[Publication] requires usable roots for all selected names in one destination observation. {tech}[Retention] requires usable selected roots at every promised observation. A policy may additionally promise that the resolved closure keeps the same exact artifact identities throughout the interval.
 
 Lean checks these conditions for a supplied observation. A concrete destination reader still needs to join reference resolution with availability, including when it performs separate reads. See the {bpref "resolved-store-observation"}[destination observation], {bpref "reference-closure-certificate"}[closure certificate], and {bpref "store-retention-versus-closure"}[retention and exact closure].
 
@@ -330,7 +332,7 @@ Completion history and authority
 
 The {bpref "request-resolution"}[request outcome policy] determines which evidence and principals may propose a terminal decision for each generation. A scheduler applies its own policy for choosing work and allocating resources. Where the outcome policy can revoke or replace the authority used by a worker, a conforming resolution must check that authority at the decision effect.
 
-After a lost grant reply, ask two separate questions. The {bpref "grant-proposal-journal-interface"}[prepared proposal] identifies which comparison to recover. A {bpref "recoverable-completion-store"}[current dispatch query] checks which assignment is still pending at the time of the read. A replayed grant can name an assignment that has already been replaced.
+After a lost grant reply, ask two separate questions. The {bpref "grant-proposal-journal-interface"}[prepared proposal] identifies which comparison to recover. A {bpref "recoverable-completion-store"}[current dispatch query] checks which assignment is still pending at the time of the read. A replayed grant can name an assignment that has already been replaced. Check the current {tech}[dispatch] before acting.
 
 ## Reading the decision and current assignment
 
@@ -475,8 +477,8 @@ The provider must associate the runtime calls with the selected occurrences, aut
 
 ## Open obligations for grants and terminal decisions
 
-:::theorem "assignment-grant-recovery" (parent := "completion-contracts") (uses := "recoverable-completion-store, dispatch-obligation, persistence-contract")
-Open refinement obligation. Once a grant call records a receipt, repeating the same request and operation identity as the same authenticated claimant must return the original result. This applies to receipts for successful grants and refused comparisons, including when authority has advanced. Recovering a historical receipt preserves current authority.
+:::theorem "assignment-grant-recovery" (parent := "completion-contracts") (uses := "recoverable-completion-store, dispatch-obligation, persistence-contract") (tags := "open-obligation")
+*Open obligation.* Once a grant call records a receipt, repeating the same request and operation identity as the same authenticated claimant must return the original result. This applies to receipts for successful grants and refused comparisons, including when authority has advanced. Recovering a historical receipt preserves current authority.
 
 A dispatch query for a pending generation with a current held assignment recovers its current grant and the corresponding work descriptor. Without a current hold, the caller must withhold dispatch. Show that these observations survive concurrent calls and the covered failures.
 :::
@@ -485,8 +487,8 @@ A dispatch query for a pending generation with a current held assignment recover
 For {bpref "prepared-grant-recovery"}[recovery after an uncertain call], identify the actual reserve and any comparison in the serving history. An error during reserve can leave no comparison to recover. Authenticate the pending proposal and justify the lookup and settlement effects. Explain current assignment and held capacity at one cut before dispatch. The {bpref "uninvoked-promotion"}[promotion counterexample] shows why the caller needs evidence for the commands added by a successor. Extend this interpretation to concurrent histories and the persistence failures in scope.
 :::
 
-:::theorem "guarded-outcome-refinement" (parent := "completion-contracts") (uses := "guarded-completion-store, request-policy-refinement, persistence-contract")
-Open refinement obligation for requests with revocable assignment authority. Interpret authenticated worker reports under their generation and assignment. The controller proposes terminal decisions allowed by the request outcome policy. Validating the applicable authority and recording a decision must correspond to one legal transition. Show that overlapping replacement and resolution admit an order that preserves the sequential meanings, and relate the resulting receipts and decisions to authoritative observations across the covered failures.
+:::theorem "guarded-outcome-refinement" (parent := "completion-contracts") (uses := "guarded-completion-store, request-policy-refinement, persistence-contract") (tags := "open-obligation")
+*Open obligation.* For requests with revocable assignment authority, interpret authenticated worker reports under their generation and assignment. The controller proposes terminal decisions allowed by the request outcome policy. Validating the applicable authority and recording a decision must correspond to one legal transition. Show that overlapping replacement and resolution admit an order that preserves the sequential meanings, and relate the resulting receipts and decisions to authoritative observations across the covered failures.
 :::
 
 :::proof "guarded-outcome-refinement" (uses := "guarded-completion-preserves-decisions, worker-report-replay")
@@ -554,14 +556,14 @@ Suppose both entries are pending and the sender commits one exact acknowledgemen
 The caller registers the intended subscriptions, keeps each inbox separate from the sender, preserves the logical routes and histories and runs another sweep. An event key alone cannot distinguish the two obligations. A fresh inbox can admit an already delivered occurrence again.
 :::
 
-:::theorem "notification-backend-refinement" (parent := "backend-correctness") (uses := "notification-replacement-sweep, notification-inbox-replay, notification-subscriber-recovery, notification-hint-journal-refinement")
-*Open refinement.* Show that an adapter preserves the scoped pending inventory and the first exact acknowledgement through replacement. Relate a recipient's repeatable effect or evidence read to the acknowledgement when the original reply is lost. State which accepted work remains discoverable during an outage and which delivery progress depends on the recipient.
+:::theorem "notification-backend-refinement" (parent := "backend-correctness") (uses := "notification-replacement-sweep, notification-inbox-replay, notification-subscriber-recovery, notification-hint-journal-refinement") (tags := "open-obligation")
+*Open obligation.* Show that an adapter preserves the scoped pending inventory and the first exact acknowledgement through replacement. Relate a recipient's repeatable effect or evidence read to the acknowledgement when the original reply is lost. State which accepted work remains discoverable during an outage and which delivery progress depends on the recipient.
 :::
 
 ## Replacing a backend under a fixed client
 
-:::theorem "backend-refinement" (parent := "backend-correctness")
-Open refinement obligation. For a deterministic operation, interpreting its result after execution must agree with applying the specified operation to the interpreted arguments and state. For concurrent or failure-dependent operations, the interpretation must take each covered execution to an allowed observable history. State the failures, visibility, and progress assumptions used by the proof.
+:::theorem "backend-refinement" (parent := "backend-correctness") (tags := "open-obligation")
+*Open obligation.* For a deterministic operation, interpreting its result after execution must agree with applying the specified operation to the interpreted arguments and state. For concurrent or failure-dependent operations, the interpretation must take each covered execution to an allowed observable history. State the failures, visibility, and progress assumptions used by the proof.
 :::
 
 :::theorem "finite-backend-substitution" (parent := "backend-correctness") (lean := "Hydra.BackendSubstitution.observes_iff_erases, Hydra.BackendSubstitution.observations_connect_eq, Hydra.BackendSubstitution.projected_observations_connect_mono, Hydra.BackendSubstitution.protected_completion_reads, Hydra.BackendSubstitution.changed_completion_read_distinguished")
@@ -590,6 +592,6 @@ The serving-availability premise applies to the covered queries at the cut. Excl
 A shorter journal can consolidate an exact retry and reorder an unrelated reservation while giving every scoped read client the same observations. The original journal cannot be a prefix of that successor. In another history the successor preserves the exact terminal entry and omits one rejected first receipt. One query for that receipt distinguishes the snapshots.
 :::
 
-:::theorem "backend-substitution" (parent := "backend-correctness") (uses := "backend-refinement, completion-context-substitution, scoped-completion-substitution")
-*Open deployment obligation.* Establish that deployed adapters and their asynchronous composition meet the modeled trace contract under the covered faults. The basic completion law omits grants, guards and evidence receipts. The fixed snapshot law does not cover later writes. Justify the histories and fault coverage for each deployed operation. Establish promised progress on admissible maximal executions under the same environmental assumptions.
+:::theorem "backend-substitution" (parent := "backend-correctness") (uses := "backend-refinement, completion-context-substitution, scoped-completion-substitution") (tags := "open-obligation")
+*Open obligation.* Establish that deployed adapters and their asynchronous composition meet the modeled trace contract under the covered faults. The basic completion law omits grants, guards and evidence receipts. The fixed snapshot law does not cover later writes. Justify the histories and fault coverage for each deployed operation. Establish promised progress on admissible maximal executions under the same environmental assumptions.
 :::

@@ -41,6 +41,8 @@ The upstream runner combines [graph admission](https://github.com/NixOS/hydra/bl
 
 Shared limits matter even when every machine passes its local test. The {bpref "scoped-capacity-composition"}[capacity law] combines disjoint loads against one baseline. {bpref "capacity-projection-counterexamples"}[Separate peaks] can hide simultaneous demand or a common quota.
 
+Test {bpref "configuration-edit-composition"}[configuration changes] by removing a worker while another administrator raises its limit. The edits touch different settings. Can the limit outlive the worker? Check which settings the administrator may delegate and whether omitting a setting preserves it or deletes it.
+
 ## Withdrawal and physical execution
 
 The upstream [web command](https://github.com/NixOS/hydra/blob/2485b9e7dee7fc9664166f2c9bfb4887562eec97/subprojects/hydra/lib/Hydra/Helper/Nix.pm#L527-L540) cancels a logical build. Its [queue runner](https://github.com/NixOS/hydra/blob/2485b9e7dee7fc9664166f2c9bfb4887562eec97/subprojects/hydra-queue-runner/src/state/queue.rs#L278-L321) checks for other live dependents before trying to abort a shared step. A second request may still need it. A [worker](https://github.com/NixOS/hydra/blob/2485b9e7dee7fc9664166f2c9bfb4887562eec97/subprojects/hydra-builder/src/state.rs#L393-L673) may also finish before its reply is lost.
@@ -52,6 +54,8 @@ Try cancelling during a poll. The Lean coordinator signals its readers to stop. 
 The upstream scheduler combines [recent elapsed time and shares](https://github.com/NixOS/hydra/blob/2485b9e7dee7fc9664166f2c9bfb4887562eec97/subprojects/hydra-queue-runner/src/state/jobset.rs#L71-L109) with other [ranking signals](https://github.com/NixOS/hydra/blob/2485b9e7dee7fc9664166f2c9bfb4887562eec97/subprojects/hydra-queue-runner/src/state/step_info.rs#L202-L213). Test its [accumulator](https://github.com/NixOS/hydra/blob/2485b9e7dee7fc9664166f2c9bfb4887562eec97/subprojects/hydra-queue-runner/src/state/jobset.rs#L92-L108) with two attempts starting at the same time. Adding 10 and 20 seconds records 30 in total and retains 20 under the shared timestamp. Expiration leaves 10 charged.
 
 With distinct attempt keys and fixed charges, {bpref "usage-history-conservation"}[replay] agrees with rebuilding the window. The {bpref "usage-provider-conservation"}[physical accounting law] needs complete history, matching windows and classes, faithful readings and charges that sum to each reading. Establishing those premises and each owner’s share remains {bpref "usage-conservation"}[open].
+
+Suppose a shared build inherits the highest priority among its callers. Who benefits, who pays and how long can another eligible job wait? A scheduler can visit every roster entry while an earlier request waits outside the roster. Start the {bpref "scheduler-progress"}[progress check] at submission.
 
 # What can a downstream user install?
 
@@ -99,4 +103,4 @@ tag := "parallel-review"
 1. *State the claim.* In a shared register, give each change and its integration an owner, an independent reviewer and an observable acceptance check. For the opening question, hold back the second job until the first starts. In a separate run, let the evaluator hold the last slot. Check that the build is pending. Let evaluation finish, release the slot and check that the build starts.
 2. *Challenge it independently.* Before reading the implementation, vary the backend or execution order. Remove a premise. Check a positive example and a run with no response. A promise about prepared work can hold forever if nothing is prepared.
 3. *Recheck the repair.* Record the failure and rerun both controls. Assign a fresh reviewer if the reviewer helped implement the fix. Keep unresolved assumptions in the affected Blueprint entry or the {ref "completion-plan"}[completion plan].
-4. *Check the composition.* Build the libraries, applications, drivers and manual from one revision. Run the {ref "verification"}[packaged checks] together. Record providers, failures and observations. Repeat at shared interface changes, integration and release. Trace the caller’s claim through the Lean imports, protocol, adapter, launch configuration and user-visible result.
+4. *Check the composition.* Build the libraries, applications, drivers and manual from one revision. Run the {ref "verification"}[packaged checks] together. Record providers, failures and observations. Review the whole project at baseline, on shared interface changes, after integration and before each milestone. Rotate reviewers across components. Check naming and layout across languages and confirm the documentation matches the tests. Trace the caller’s claim through the Lean imports, protocol, adapter, launch configuration and user-visible result.

@@ -46,6 +46,7 @@ srcDir = "lean"
 
 [[lean_lib]]
 moreLeanArgs = [
+    "-Dweak.verso.blueprint.foldCodeBlocks=true",
     "-Dweak.verso.blueprint.externalCode.sourceLinkTemplate=-verso-data/source/{module}.html#L{line}",
 ]
 name = "HydraDocs"
