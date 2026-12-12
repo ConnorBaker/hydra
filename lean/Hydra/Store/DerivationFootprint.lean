@@ -4,7 +4,7 @@ public import Hydra.Store.PublicationEvidence
 import all Hydra.Store.PublicationEvidence
 import Std.Data.TreeSet
 
-/-! Estimate the uncompressed NAR bytes of a derivation's reference closure
+/-! Estimate the uncompressed NAR bytes of a union of derivation reference closures
 missing from a worker's local store. This samples metadata, not archive
 traffic, artifact integrity, continued availability or build requirements. -/
 
@@ -92,6 +92,7 @@ private def decode (dir : System.FilePath) (paths : Array String) (raw : String)
   return parsed
 
 private def maxPaths := 256
+private def maxPathBytes := 267
 
 private def readReply (handle : IO.FS.Handle) : IO String := do
   let mut data := ByteArray.empty
@@ -106,7 +107,7 @@ private def readReply (handle : IO.FS.Handle) : IO String := do
 private def query (nix : System.FilePath) (store : Nix.Client) (dir : System.FilePath)
     (paths : Array String) (allowMissing : Bool) (deadline : Nat) : IO Table := do
   unless !paths.isEmpty && paths.size ≤ maxPaths &&
-      paths.all (fun path => path.utf8ByteSize ≤ 267 && validPath dir path) &&
+      paths.all (fun path => path.utf8ByteSize ≤ maxPathBytes && validPath dir path) &&
       (← IO.monoMsNow) < deadline do throw (IO.userError "invalid or expired query")
   let child ← IO.Process.spawn {
     cmd := nix.toString
@@ -130,9 +131,9 @@ private def query (nix : System.FilePath) (store : Nix.Client) (dir : System.Fil
 -- Query only fresh direct references, at most 16 frontiers in total.
 -- Even a very large graph cannot induce an unbounded recursive query.
 private def closure (nix : System.FilePath) (source : Nix.Client) (dir : System.FilePath)
-    (drv : String) (deadline : Nat) : IO Table := do
-  let mut todo := #[drv]
-  let mut seen : Std.TreeSet String := {drv}
+    (drvs : Array String) (deadline : Nat) : IO Table := do
+  let mut seen := Std.TreeSet.ofArray drvs
+  let mut todo := seen.toArray
   let mut table : Table := {}
   for _ in [:16] do
     let rows ← query nix source dir todo false deadline
@@ -147,22 +148,31 @@ private def closure (nix : System.FilePath) (source : Nix.Client) (dir : System.
     if todo.isEmpty then return table
   throw (IO.userError "derivation closure too deep")
 
-/-- Query only the provisioned derivation's reference closure and the local
-registrations at those same addresses. The caller pins the stores and
-attributes the source to the offered derivation. Metadata queries can contact a cache.
-They neither fetch nor verify the NAR contents. Null denotes local absence only in a complete successful
-response from this Nix adapter. The observations need not be simultaneous. -/
-public def estimate (nix : System.FilePath) (source target : Nix.Client)
-    (dir : System.FilePath) (drv : String) : IO (Option Nat) := do
+/-- Measure the union of the provisioned derivations' reference closures
+under one query budget. Both the input array and the distinct closure
+are bounded by 256. Distinct jobs can name the same derivation. The
+caller binds all roots to the same source, target and logical store.
+Interpreting the result as one snapshot requires stable registrations.
+Queries may contact a cache but do not fetch or verify NAR contents.
+Only explicit nulls in a complete local reply denote missing paths. -/
+public def estimateGroup (nix : System.FilePath) (source target : Nix.Client)
+    (dir : System.FilePath) (drvs : Array String) : IO (Option Nat) := do
   try
-    unless dir.toString == "/nix/store" && drv.endsWith ".drv" do return none
     let deadline := (← IO.monoMsNow) + 2000
-    let expected ← closure nix source dir drv deadline
+    unless dir.toString == "/nix/store" && !drvs.isEmpty && drvs.size ≤ maxPaths &&
+        drvs.all (fun root => root.utf8ByteSize ≤ maxPathBytes && root.endsWith ".drv") do return none
+    let expected ← closure nix source dir drvs deadline
     let rows := expected.toList
     let actual ← query nix target dir (rows.map Prod.fst).toArray true deadline
     unless actual.toList.all (fun (_, m) => m.references.all (actual.contains ·)) do return none
     let some bytes := missing actual rows | return none
     return if bytes < UInt64.size && (← IO.monoMsNow) < deadline then some bytes else none
   catch _ => return none
+
+/-- Measure a single provisioned derivation under the same registration
+and budget conditions as a group. -/
+public def estimate (nix : System.FilePath) (source target : Nix.Client)
+    (dir : System.FilePath) (drv : String) : IO (Option Nat) :=
+  estimateGroup nix source target dir #[drv]
 
 end Hydra.Store.DerivationFootprint

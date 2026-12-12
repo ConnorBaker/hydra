@@ -95,6 +95,18 @@ never invokes staging, realization or a permission operation. -/
     Store.DerivationFootprint.estimate nix (route.cache.getD route.launch.origin)
       route.launch.target route.launch.storeDir expected.derivationPath
 
+/-- Resolve the entire group before any metadata read. The exact profile
+selects a single provisioned route, including the cache. Separate proposals
+can name the same derivation. The RPC checks the proposal identities. -/
+public def footprintGroup (nix : System.FilePath) (scopes : Std.HashMap String ProvisionedScope)
+    (encoded : Array String) : IO (Option Nat) := do
+  unless encoded.size ≥ 2 do return none
+  let some selected := encoded.mapM (footprintSelection scopes) | return none
+  let some (route, first) := selected[0]? | return none
+  unless selected.all (fun (_, job) => job.profile == first.profile) do return none
+  Store.DerivationFootprint.estimateGroup nix (route.cache.getD route.launch.origin)
+    route.launch.target route.launch.storeDir (selected.map (·.2.derivationPath))
+
 /-- Label the transfer observation with the request, generation and assignment. -/
 public def endpoints (route : Scope) (cache : Store.Nix.Client) (handle : DispatchHandle) :
     Store.DerivationReplica.Endpoint × Store.DerivationReplica.Endpoint :=
