@@ -322,8 +322,25 @@ class Browser:
     def wait_ready(self):
         self.guest.wait_until_succeeds(self.detail_command(), timeout=self.timeout)
 
+    def _get_once(self, accept):
+        # Ingress can return 502 between successful reads during promotion.
+        # Keep transient GET failures inside the caller's single polling budget.
+        code, output = self.guest.execute(join(self.curl + [
+            "--no-fail-with-body", "--header", f"Accept: {accept}", "--write-out", r"\n%{http_code}", self.url,
+        ]))
+        body, separator, status = output.rstrip("\r\n").rpartition("\n")
+        if code in (7, 28, 52, 55, 56) and status == "000":
+            print(f"Retrying GET {self.url} after curl exit {code}", flush=True)
+            return None
+        assert code == 0 and separator, (code, output)
+        if status in ("502", "503", "504"):
+            print(f"Retrying GET {self.url} after HTTP {status}", flush=True)
+            return None
+        assert status == "200" and body, (status, body)
+        return body
+
     def form(self):
-        html = self.guest.succeed(join(self.curl + ["--header", "Accept: text/html", self.url]))
+        html = postgres_eventually(lambda: self._get_once("text/html"), "evaluation form", self.timeout.total_seconds())
         parser = EvaluationForm()
         parser.feed(html)
         ((action, token),) = parser.triggers
@@ -348,18 +365,44 @@ class Browser:
         ]))
         assert result.strip() == "303 " + self.url, result
 
+    def _latest_once(self):
+        body = self._get_once("application/json")
+        if body is None:
+            return None
+        run = json.loads(body)["latest"]
+        assert isinstance(run, dict) and type(run["id"]) is int, run
+        return run
+
     def latest(self):
-        return json.loads(self.guest.succeed(self.detail_command()))["latest"]
+        return postgres_eventually(self._latest_once, "latest run", self.timeout.total_seconds())
+
+    def wait_for_evaluation(self, invocation):
+        def sealed():
+            run = self._latest_once()
+            if run is None:
+                return False
+            assert run["id"] == invocation and run["evaluation"]["status"] in ("pending", "succeeded"), run
+            return run["evaluation"]["status"] == "succeeded"
+
+        postgres_eventually(sealed, f"evaluation seal for run {invocation}")
 
     def wait_for_result(self, invocation, *, evaluation):
-        status = json.dumps(evaluation)
-        check = f".latest.id == {invocation} and .latest.status == {status} and .latest.evaluation.status == {status} and "
-        check += '(.latest.builds | length == 1 and .[0].status == "succeeded")'
-        self.guest.wait_until_succeeds(self.detail_command() + " | " + join(["@jq@", "-e", check]), timeout=self.timeout)
-        run = self.latest()
-        assert run["id"] == invocation and run["status"] == run["evaluation"]["status"] == evaluation, run
+        def completed():
+            run = self._latest_once()
+            if run is None:
+                return None
+            assert run["id"] == invocation and run["evaluation"]["status"] in ("pending", evaluation), run
+            (build,) = run["builds"]
+            assert build["status"] in ("pending", "running", "succeeded"), run
+            assert run["status"] in ("pending", evaluation), run
+            if build["status"] != "succeeded" or run["evaluation"]["status"] != evaluation:
+                return None
+            assert run["status"] == evaluation, run
+            return run
+
+        # Validate the very response that met the completion condition.
+        run = postgres_eventually(completed, f"build result for run {invocation}", self.timeout.total_seconds())
         (build,) = run["builds"]
-        assert build["status"] == "succeeded", run
         expected = self.lane["realization"]
         assert build["worker"] == self.lane["worker"] and build["selection"] == {
             "name": self.lane["output"], "output": "out",

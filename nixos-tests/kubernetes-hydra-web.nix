@@ -25,7 +25,6 @@ let
     bash = lib.getExe pkgs.bash;
     psql = "${pkgs.postgresql_17}/bin/psql";
     socat = lib.getExe pkgs.socat;
-    jq = lib.getExe pkgs.jq;
     imageRef = "${image.imageName}:${image.imageTag}";
   };
 in

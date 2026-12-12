@@ -85,8 +85,7 @@ with subtest("Finish evaluation on the survivor without accepting the lost build
     finished["browser"].wait_for_result(finished["early"][0]["invocation"], evaluation="succeeded")
     assert check_evaluator_journal(kube4, seeded["profiles"], live["name"]) == attempt
     release_evaluator(kube4, timeout, live["name"])
-    postgres_eventually(lambda: live["browser"].latest()["evaluation"]["status"] == "succeeded",
-                        "sealed evaluation while builder is unavailable")
+    live["browser"].wait_for_evaluation(receipt["invocation"])
     closed = check_evaluator_journal(kube4, seeded["profiles"], live["name"], terminal=True)
     assert all(closed[key] == attempt[key] for key in ("invocation", "number", "operation", "binding"))
     check_pending_build()

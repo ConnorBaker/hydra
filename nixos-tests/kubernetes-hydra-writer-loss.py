@@ -176,7 +176,7 @@ with subtest("Admit a fresh selection on the promoted writer with the settled wo
     assert all(new[key] == old[key] for key in ("name", "selection", "evidence"))
     check_fresh_report(second, new, terminal=False)
     release_evaluator(kube4, timeout, live["name"])
-    postgres_eventually(lambda: browser.latest()["evaluation"]["status"] == "succeeded", "fresh evaluation seal")
+    browser.wait_for_evaluation(second["invocation"])
     check_fresh_report(second, new, terminal=True)
     replay_admissions()
 

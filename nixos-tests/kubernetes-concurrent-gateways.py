@@ -180,7 +180,7 @@ with subtest("Recover the same receipt and admit a new trigger through the origi
     assert web.receipt(lane) == receipt and web.registration(lane) == intent
     assert check_evaluator_journal(kube4, seeded["profiles"]) == attempt
     release_evaluator(kube4, timeout)
-    postgres_eventually(lambda: browser.latest()["evaluation"]["status"] == "succeeded", "first evaluation seal")
+    browser.wait_for_evaluation(receipt["invocation"])
     check_evaluator_journal(kube4, seeded["profiles"], terminal=True)
     fresh = browser.form()
     assert fresh != token
