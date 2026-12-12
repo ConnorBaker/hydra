@@ -6,6 +6,7 @@ public import Hydra.Controller.DurableQueue.SQLiteCursor
 public import Hydra.Scheduler.ForecastGuard
 public import Hydra.Scheduler.PhaseAdvice
 public import Hydra.Scheduler.RemotePlanner
+import Hydra.Controller.Planning.RecordingFile
 import Hydra.Usage.PhaseProfile
 import Hydra.Agent.Recovery
 import Hydra.Agent.ReservationScope
@@ -93,6 +94,9 @@ public structure Config where
   registrationPageSize : Option Nat := none
   /-- Optional file supplying fresh placement estimates on each planning pass. -/
   forecast : Option System.FilePath := none
+  /-- Protected recording forecast manifest with local grant bindings.
+  Its reader has the same file access as the queue. -/
+  recordingForecast : Option System.FilePath := none
   /-- Optional remote placement service in place of the inline planner. -/
   remotePlanner : Option RemotePlanner := none
   /-- Optional protobuf window size for the remote queue, within the client request limit. -/
@@ -122,6 +126,7 @@ public instance : FromJson Config where
       evaluationScopes := ← json.getObjValAs? (Array String) "evaluationScopes"
       registrationPageSize := ← json.getObjValAs? (Option Nat) "registrationPageSize"
       forecast := ← json.getObjValAs? (Option System.FilePath) "forecast"
+      recordingForecast := ← json.getObjValAs? (Option System.FilePath) "recordingForecast"
       remotePlanner := ← json.getObjValAs? (Option RemotePlanner) "remotePlanner"
       plannerWindowBytes := ← json.getObjValAs? (Option Nat) "plannerWindowBytes"
       interval := ← json.getObjValAs? (Option Nat) "interval"
@@ -212,13 +217,15 @@ public def refineForecastAt (clock : IO Nat) (path : Option System.FilePath) (pl
       unless ← applicable applicability snapshot clock do return .unavailable
       return .compared comparison ⟨forecast, prepared⟩ (reply.toOption.bind Except.toOption)
 
+private def clockMs : IO Nat := do
+  let .ofNat ms := (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.val
+    | throw (IO.userError "clock precedes the Unix epoch")
+  return ms
+
 /-- Compare placements for a checked, nonempty incumbent. Only explicit
 expiry requires a wall clock. An origin alone retains offline semantics. -/
 public def refineForecast (path : Option System.FilePath) (planner : Planner) : Planning.Refinement :=
-  refineForecastAt (do
-    let .ofNat ms := (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.val
-      | throw (IO.userError "clock precedes the Unix epoch")
-    return ms) path planner
+  refineForecastAt clockMs path planner
 
 /-- Run the chosen planner on hard capacity first. Optional phase estimates
 can change the placement of that same ordered work. A failed comparison
@@ -435,8 +442,11 @@ nonempty plans. A failed comparison retains the first proposal. -/
 public def run (config : Config) (once : Bool)
     (openRemote : Option OpenRemotePlanner := none)
     (live : Option LiveComparison := none) : IO AdmissionLoop.Exit := do
+  if live.isSome && config.recordingForecast.isSome then
+    throw (IO.userError "configure either a recording forecast or a live comparison")
+  let live := live <|> config.recordingForecast.map (Planning.RecordingFile.refine clockMs)
   if live.isSome && config.forecast.isSome then
-    throw (IO.userError "configure either a manual forecast or a live comparison")
+    throw (IO.userError "configure only one forecast or live comparison")
   let some sqlite ← (match config.sqlite with
     | some file => pure (some file)
     | none => return (← IO.getEnv "HYDRA_SCHEDULER_SQLITE").map System.FilePath.mk)

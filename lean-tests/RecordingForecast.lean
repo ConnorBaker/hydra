@@ -1,3 +1,4 @@
+import Hydra.Controller.Planning.RecordingFile
 import Hydra.Controller.DurableQueue
 import Hydra.Scheduler.RecordingForecast
 
@@ -137,8 +138,49 @@ private def rejectionCases (input : Json) : IO Unit := do
   -- Each worker supports a cell, but no common slot remains.
   reject "disjoint cells" (baseline #[seriesA, cpu "B" #[some 0, none, some 0, none, some 0]])
 
+open Hydra.Controller.Planning in
+private def checkCalls (directory : System.FilePath) (input : Json) : IO Unit := do
+  let path := directory / "manifest.json"
+  let key : Hydra.Completion.Key := ⟨1, 0⟩
+  let a : Hydra.GrantProposal.Call UInt64 UInt64 String := ⟨key, 1, ⟨11, none, "A inputs"⟩⟩
+  let b : Hydra.GrantProposal.Call UInt64 UInt64 String := ⟨key, 2, ⟨12, none, "B inputs"⟩⟩
+  let bind := fun (offer : Json) (call : Hydra.GrantProposal.Call UInt64 UInt64 String) =>
+    offer.setObjVal! "operation" (toJson (toString call.operation))
+      |>.setObjVal! "claimant" (toJson (toString call.request.claimant))
+      |>.setObjVal! "descriptor" (toJson call.request.descriptor)
+  let one := bind onA a
+  let two := bind onB b
+  let raw := input.setObjVal! "domain" (toJson "reserved")
+    |>.setObjVal! "ledger" (toJson "instance")
+    |>.setObjVal! "pool" (toJson "pool")
+    |>.setObjVal! "offers" (toJson #[one, two])
+  let lineage : Hydra.Completion.LedgerLineage := ⟨"reserved", "instance", pure ()⟩
+  let check (manifest : Json) (descriptor : String) (changed : Bool) : IO Unit := do
+    IO.FS.writeFile path manifest.compress
+    let second := { b with request := { b.request with descriptor } }
+    let capture ← IO.ofExcept (Offers.capture hard.id hard.resources #[⟨key, .evaluation,
+      #[⟨⟨"a", "A", #[1]⟩, a, rfl⟩, ⟨⟨"b", "B", #[1]⟩, second, rfl⟩]⟩])
+    expect (capture.snapshot == hard) "grant inputs escaped into the planner snapshot"
+    let calls ← IO.mkRef 0
+    let plan : DurableQueue.Planner := fun snapshot => do
+      calls.modify (· + 1)
+      pure snapshot.plan
+    let refine := RecordingFile.refine (pure 120) path (some lineage) "pool" plan
+    let .ok #[selected] ← candidates capture plan none (some refine)
+      | throw (IO.userError "recording comparison lost the checked plan")
+    expect (selected == (if changed then b else a) && (← calls.get) == (if changed then 2 else 1))
+      "recording comparison ignored the local binding or missed a supported placement"
+  check raw "B inputs" true
+  check raw "other inputs" false
+  check (raw.setObjVal! "offers" (toJson #[one])) "B inputs" false
+  check (raw.setObjVal! "ledger" (toJson "older")) "B inputs" false
+  check (raw.setObjVal! "offers" (toJson #[one, two.setObjVal! "claimant" (toJson "13")])) "B inputs" false
+  check (raw.setObjVal! "validUntilMs" (toJson 120)) "B inputs" false
+  check (raw.setObjVal! "recordings" (toJson #[directory / "a.json"])) "B inputs" false
+
 private def fixture (exe : String) (directory : System.FilePath) : IO Unit := do
   let input ← inputs directory
+  checkCalls directory input
   let config : RecordingForecast.Config ← IO.ofExcept (fromJson? input)
   let result ← IO.ofExcept (RecordingForecast.project config #[right, left] 120)
   let report := result.report

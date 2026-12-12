@@ -52,6 +52,27 @@ private def targets (policy : Policy OperationId Claimant Descriptor)
       selected := selected.push target
   return some selected
 
+/-- Compare a projected report under the same lineage, deadline and
+monotone clock checks for both fresh samples and local recording files.
+The caller verifies scope before acquisition and catches IO failures. -/
+public def compareReport (clock : IO Nat) (authority : LedgerLineage)
+    (planner : Snapshot → IO (Except String Snapshot.Plan))
+    (snapshot : Snapshot) (incumbent : Snapshot.Plan) (report : PhaseTelemetry.Report)
+    (acquired : Nat) : IO (PhaseAdvice.Advice snapshot incumbent) := do
+  let forecast := report.forecast snapshot.id (some acquired)
+  match prepared : PhaseAdvice.prepare snapshot incumbent forecast with
+  | .error _ => return .unavailable
+  | .ok comparison =>
+    let some projected := comparison.projection | return .unavailable
+    let valid := report.forecastGuard.accepts snapshot.id
+    let before ← clock
+    unless acquired ≤ before && valid before do return .unavailable
+    let reply ← planner projected
+    authority.verify
+    let after ← clock
+    unless before ≤ after && valid after do return .unavailable
+    return .compared comparison ⟨forecast, prepared⟩ reply.toOption
+
 /-- Compare every alternative of the incumbent work using the same planner.
 Each comparison draws its own challenge, even on retry or replica handoff.
 Challenge uniqueness is assumed. Failure of this optional step leaves the
@@ -75,19 +96,7 @@ public def refine (policy : Policy OperationId Claimant Descriptor)
     let some samples := capture.check echo raw | return .unavailable
     let acquired ← policy.clock
     let .ok feed := HeldLoad.project config samples history acquired | return .unavailable
-    let forecast := feed.report.forecast snapshot.id (some acquired)
-    match prepared : PhaseAdvice.prepare snapshot incumbent forecast with
-    | .error _ => return .unavailable
-    | .ok comparison =>
-      let some projected := comparison.projection | return .unavailable
-      let valid := feed.report.forecastGuard.accepts snapshot.id
-      let before ← policy.clock
-      unless acquired ≤ before && valid before do return .unavailable
-      let reply ← planner projected
-      authority.verify
-      let after ← policy.clock
-      unless before ≤ after && valid after do return .unavailable
-      return .compared comparison ⟨forecast, prepared⟩ reply.toOption
+    compareReport policy.clock authority planner snapshot incumbent feed.report acquired
   catch _ => return .unavailable
 
 end Hydra.Controller.Planning.Measured
