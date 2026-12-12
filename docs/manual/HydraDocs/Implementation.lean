@@ -123,6 +123,7 @@ import Hydra.Usage.PhaseRecording
 import Hydra.Usage.SystemdTelemetry
 import Hydra.Web.Jobsets.DurableEvaluator
 import Hydra.Web.Jobsets.IetsDurableEvaluator
+import Hydra.Store.PublicationRecovery
 import Hydra.Store.PublicationRefinement
 import Hydra.Store.Realization
 import Hydra.Store.RealizationRefinement
@@ -600,6 +601,12 @@ Retained publication
 
 :::definition "nix-retention-registry" (parent := "retained-publication-implementation") (uses := "nix-publication-capture") (lean := "Hydra.Store.Retention.openLocal, Hydra.Store.Retention.Retained.usable")
 The local Nix adapter binds a verified closure to an immutable operation, installs its GC roots, and checks registration and the exact closure again. Process restart recovers unfinished preparations when filesystem state survives. A tombstone prevents new retention for a released operation, and reserved root names exclude delayed installation. The deployment must preserve the registry and its tombstones, protect the root namespace, and supply the same local store and trust configuration. Persistence across power or storage loss requires a further guarantee. Collection before root installation requires exact rematerialization.
+:::
+
+:::theorem "nix-publication-recovery" (parent := "retained-publication-implementation") (uses := "nix-exact-publication-selection, nix-retention-registry, artifact-publication, completion-without-publication, store-retention-release") (lean := "Hydra.Store.PublicationRecovery.checkRecovery, Hydra.Store.PublicationRecovery.checkRecovery_destination, Hydra.Store.PublicationRecovery.usable_after_collection_iff, Hydra.Store.PublicationRecovery.endpoint_checks_allow_gap")
+Suppose the destination check passed for a selection but the reply was lost. Preserve the receiving capture, operation key and reference under a stable authority. Recovery checks that key and reference, the destination, store namespace, selector, requested observation tag, ordered root paths and receiving metadata. A matching retention observation passes the destination check for the original selection with the requested tag, even if the origin is now offline.
+
+Given a coherent receiving view with fixed declarations and resolutions, removing artifacts preserves usability of the selected outputs exactly when removal misses their joint transitive closure. The proof exhibits a gap in usability by making the accepted set empty between two observations with the same accepted artifacts. The checks establish neither observation timing nor permission to release the source.
 :::
 
 :::definition "nix-retained-publication-composition" (parent := "retained-publication-implementation") (uses := "retained-publication-runner, nix-retention-registry, sqlite-evidenced-completion") (lean := "Hydra.Controller.RetainedPublication.nixRetention")

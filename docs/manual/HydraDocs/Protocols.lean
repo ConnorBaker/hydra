@@ -2,6 +2,7 @@ import Cslib.Languages.Mech.Choreography.Basic
 import Hydra.Controller.ReconciliationTrace
 import Hydra.Controller.ReportMaterialization.History
 import Hydra.Controller.ReportMaterialization.Interrupted
+import Hydra.Controller.ReportMaterialization.Inventory
 import Hydra.Controller.ReportMaterialization.LostReply
 import Hydra.Controller.ReportMaterialization.Resumed
 import Hydra.Controller.ReportMaterialization.Runtime
@@ -442,6 +443,24 @@ Take the same interrupted pass and successful retry as in the {bpref "ordered-ru
 :::
 
 The successful registration in this history could be a replay by another client. The {ref "verification"}[SQLite fork test] shows that a replacement can agree on every confirmed receipt and the last allocated request number while assigning a different key to the unanswered intent. Proving that a particular database supplies the required history across failures remains part of the {bpref "report-materialization-runtime"}[runtime correspondence].
+
+The {bpref "selection-registration-interface"}[registry interface] supplies one row per binding in a complete observation. The {bpref "sql-realization-registry"}[SQL adapters] return rows in increasing request order. The following check uses this order, which the generic interface leaves unspecified. Repeated calls can return the same key many times. Its binding appears once in the inventory.
+
+:::theorem "ordered-runtime-inventory" (parent := "report-registration-protocol") (uses := "selection-registration-interface, ordered-runtime-hidden-receipt") (lean := "Hydra.Controller.ReportMaterialization.Inventory.check, Hydra.Controller.ReportMaterialization.Inventory.check_valid, Hydra.Controller.ReportMaterialization.Inventory.check_exact, Hydra.Controller.ReportMaterialization.Inventory.continues, Hydra.Controller.ReportMaterialization.Inventory.continues_history, Hydra.Controller.ReportMaterialization.Inventory.explains_receipt, Hydra.Controller.ReportMaterialization.Inventory.confirm, Hydra.Controller.ReportMaterialization.Inventory.confirm_result")
+Fix an inclusive request range. Starting with an empty reference registry, `check` requires each row to introduce a fresh origin and supply the exact key allocated by the model. On success, origins and keys are unique. The next request number equals the first number plus the row count and is at most one past the upper bound. The reconstructed registry records an intent and key exactly when that pair occurs in the inventory, including the report ordinal and evidence.
+
+`continues` checks both inventories under the same bounds and requires the entire earlier inventory as an exact prefix of the later one. On success, registering the added rows in order takes the earlier model to the later model. Any pair in the later inventory can then be recovered by a final replay without changing that model.
+
+If the diagnostic `confirm` returns `some rows`, the registry's `observe` operation returned exactly those rows. They pass the comparison with the supplied earlier inventory and contain the requested pair. This gives a possible reference history ending with that receipt.
+:::
+
+:::theorem "ordered-runtime-observations" (parent := "report-registration-protocol") (uses := "ordered-runtime-inventory, ordered-runtime-retry") (lean := "Hydra.Controller.ReportMaterialization.Inventory.Observed, Hydra.Controller.ReportMaterialization.Inventory.reflects_of_observations")
+Supply a relation that associates inventories with states of the Lean IO computation. A state represents a registry when one of its associated inventories reconstructs that registry. Consider each positive registration reply followed by a normal receipt callback return, including repeated registrations. For every inventory associated with the state before the call, require an inventory at callback return that passes `continues` against it and contains the returned intent and key. Then the callback law holds for this representation. Earlier bindings survive and the returned pair is recorded.
+:::
+
+Using this law requires an initial observation. The {bpref "report-materialization-runtime"}[adapter correspondence] must justify the supplied observations at the required points. Calling `confirm` later cannot establish which bindings were visible when a callback returned.
+
+Two observations can agree even when the registry changed in between. Suppose request 3 names `out`. A temporary replacement binds 3 to `other`. Restoring the original registry and adding `debug` at 4 gives a valid extension of the first observation. Comparing either endpoint with the intervening inventory would expose the substitution. The endpoint comparison alone cannot establish continuous retention.
 
 :::theorem "ordered-runtime-retry" (parent := "report-registration-protocol") (uses := "ordered-runtime-page, ordered-registration-retry") (lean := "Hydra.Controller.ReportMaterialization.Runtime.Keeps, Hydra.Controller.ReportMaterialization.Runtime.Reflects, Hydra.Controller.ReportMaterialization.Runtime.Rounds.retained, Hydra.Controller.ReportMaterialization.Runtime.model_retry, Hydra.Controller.ReportMaterialization.Runtime.interrupted")
 Suppose `Core.step` succeeds and the final page notification fails. Assume the state after polling represents a registry. Each positive registration reply followed by a normal receipt callback return must leave a represented registry that preserves all previous bindings and records the exact intent and key.

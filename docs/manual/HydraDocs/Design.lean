@@ -12,6 +12,7 @@ import Hydra.Denotation.PreparedPlacement
 import Hydra.Denotation.RealizationRegistration
 import Hydra.Denotation.ReservedEvidence
 import Hydra.Denotation.ReportReordering
+import Hydra.Denotation.UsageRefresh
 import Hydra.Denotation.UsageWindow
 import Hydra.Denotation.WorkerExecution
 import Hydra.Scheduler.BudgetSelection
@@ -476,7 +477,7 @@ For a given destination view, a one-time publication observation supplies one al
 :::
 
 :::theorem "publication-acknowledgment-refinement" (parent := "availability") (uses := "artifact-publication")
-Interpret a successful publication command as its selected answer under the one-time publication observation. Establish how the command binds the view to the requested destination and work, what it guarantees about the time of that view, and what a recovered receipt exposes when the live destination has changed. Separate store reads need enough coherence to justify one accepted view of the entire closure.
+Interpret a successful publication command as its selected answer under the one-time publication observation. Establish how the command binds the view to the requested destination and work, what it guarantees about the time of that view, and what a recovered receipt exposes when the live destination has changed. Separate store reads need enough coherence to justify one accepted view of the entire closure. The {bpref "nix-publication-recovery"}[Nix recovery check] illustrates what a matching later observation can establish for the original selection.
 :::
 
 :::definition "publication-retention-contract" (parent := "retention-and-reclamation") (uses := "artifact-publication, store-retention-versus-closure, publication-without-retention") (tags := "open-specification")
@@ -941,8 +942,16 @@ With fixed costs and the {bpref "usage-window-identity"}[required incoming obser
 Choose finite sets of charge keys and owners. Let costs form a module over the semiring of weights. Charge each owner the sum of its weighted costs. If the owners' weights sum to one for each key, the sum of their charges equals the total cost of those keys. The identity imposes no positivity condition and cannot establish that the right owner was charged.
 :::
 
-:::theorem "usage-conservation" (parent := "administration") (uses := "usage-window-balance, usage-owner-conservation") (tags := "open-obligation")
+:::theorem "usage-window-refresh" (parent := "administration") (uses := "usage-window-balance, usage-owner-conservation") (lean := "Hydra.UsageWindow.refresh, Hydra.UsageWindow.refresh_empty, Hydra.UsageWindow.refresh_iff, Hydra.UsageWindow.Snapshot, Hydra.UsageWindow.Snapshot.Covers, Hydra.UsageWindow.replayUpdates, Hydra.UsageWindow.replayUpdates_exact, Hydra.UsageWindow.replayUpdates_restart, Hydra.UsageWindow.replayUpdates_conserve, Hydra.UsageWindow.owner_change")
+For one owner, start with the exact old charge. Subtract the old charges of departing keys and any continuing keys chosen for refresh. Add the new charges of arriving and refreshed keys. With natural number charges, the result agrees with reconstruction exactly when the other continuing keys have the same total charge for that owner.
+
+For a finite sequence of windows, start with exact owner totals and flag every continuing key whose charge to any owner changes. The updated totals agree with reconstruction. Rebuilding after any such prefix and processing the same remaining updates preserves the incremental result. If the final shares of the owners being counted sum to one for each final key, their charges sum to recorded use.
+
+Suppose two attempts cost 10 and 20 units. Their costs change to 17 and 13 and they exchange owners. Without revision notices, the old bills still sum to 30. Refreshing both keys corrects the bills to 13 and 17.
+:::
+
+:::theorem "usage-conservation" (parent := "administration") (uses := "usage-window-refresh") (tags := "open-obligation")
 *Open obligation.* Fix an additive physical measure, the interval boundaries and the charging rule for attempts spanning a boundary. Show that the recorded identities cover precisely the contributing physical attempts, counting a retry that starts new work separately and a repeated observation of the same work once. Justify the measured costs and the owners' shares from that history.
 
-Prove that incremental updates agree with reconstruction from the same history across concurrent changes and recovery. Account for any change in the total cost of continuing keys. The reported owner charges must sum to the measured use, including attempts with identical timestamps.
+Show that concurrent updates and recovery supply a coherent sequence of windows with exact initial charges and a sufficient refresh at each step. Distinguish attempts even when their timestamps coincide.
 :::
