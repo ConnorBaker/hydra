@@ -1,25 +1,47 @@
 # Hydra on Kubernetes
 
-The NixOS tests install this chart on offline K3s guests. Nix supplies the images, executable paths and job profiles. The browser scenarios check application readiness, submit jobset requests and inject failures.
+## Example setups
+
+[Render the examples locally](#try-the-chart) before choosing a setup. The values files contain placeholders. The [NixOS tests](../../../nixos-tests/default.nix) supply matching images, paths and profiles on offline K3s guests.
+
+| Setup and values | Helm creates | You provide | NixOS test |
+| --- | --- | --- | --- |
+| Fixed backend · [backend.yaml](examples/backend.yaml) | Evaluator Deployment and Service, plus Services and EndpointSlices for host builders | Evaluator state, host Nix daemon and managed builders | `kubernetes-hydra` |
+| Web gateways · [web.yaml](examples/web.yaml) | Primary and replacement web Deployments, a ConfigMap, Services and HTTPRoutes | Backend addresses, Envoy Gateway, CloudNativePG writer and Secret | `kubernetes-hydra`, or `kubernetes-concurrent-gateways` with `web.concurrent=true` |
+| Reusable workers · [workers.yaml](examples/workers.yaml) | ConfigMap, Deployment and Service per direct worker | Host Nix daemons, named ledger, authority listeners, scaler and optional pressure feed | `kubernetes-warm-pool`, `kubernetes-warm-pressure` |
+
+[Install the fixed backend before the web gateways](#prepare-the-browser-and-backend-releases) to obtain the Service addresses. [Reusable workers](#scale-reusable-realization-workers) use a separate release. In `kubernetes-warm-jobset`, Helm deploys only those workers. The test runs the browser UI, gateway, scheduler and evaluators on the hosts.
 
 ## Try the chart
 
-From the repository root, check the example profiles with Nix. The second command builds the integrated browser and writer failure scenario on x86-64 Linux with KVM. Allow 16 GiB of guest memory plus space for the host and images.
+From the repository root, use Nix to inspect the tested manifests without installing Helm or connecting to a cluster.
 
 ```sh
 mkdir -p .lake/tmp
 export TMPDIR="$PWD/.lake/tmp"
-nix build -L --no-link .#checks.x86_64-linux.helm-chart
-nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-hydra.x86_64-linux
+examples=$(nix build --no-link --print-out-paths .#hydra-helm-examples)
+ls "$examples"
+cat "$examples/web-concurrent.yaml"
 ```
 
-To inspect the manifests with Helm, render the releases separately. These examples use placeholder image tags, paths, addresses and profiles.
+The output contains `backend.yaml`, `web.yaml`, `web-concurrent.yaml` and `workers.yaml`. These are rendered resources with example settings. Edit the [values files](examples/) before installing. The two web manifests are alternatives for the same release.
+
+With Helm available, render individual profiles from your checkout.
 
 ```sh
 chart=deploy/helm/hydra
 helm template hydra-backend "$chart" -n hydra -f "$chart/examples/backend.yaml"
 helm template hydra-web "$chart" -n hydra -f "$chart/examples/web.yaml"
 helm template hydra-web "$chart" -n hydra -f "$chart/examples/web.yaml" --set web.concurrent=true
+helm template hydra-workers "$chart" -n hydra -f "$chart/examples/workers.yaml"
+```
+
+The Linux `helm-chart` check builds the same examples. To exercise the integrated browser and writer failure scenario on x86-64 Linux with KVM, allow 16 GiB of guest memory plus space for the host and images.
+
+```sh
+mkdir -p .lake/tmp
+export TMPDIR="$PWD/.lake/tmp"
+nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-hydra.x86_64-linux
 ```
 
 By default `evaluator.enabled` and `web.enabled` are false and both `builders` and `workers` are empty. Select at least one role. Names are fixed. Install each role once per namespace.
@@ -50,18 +72,19 @@ The evaluator requests one replica on one host. A rolling update can overlap Pod
 
 ## Scale reusable realization workers
 
-The optional `workers` profile gives each direct realization worker a ConfigMap, a Recreate Deployment and a stable gRPC Service. It leaves the existing `builders` endpoints under host management. Inspect the profile and run the three-guest tests separately from the repository root.
+The `workers` profile uses Recreate Deployments and leaves the existing `builders` endpoints under host management. Run the three-guest tests separately from the repository root.
 
 ```sh
-chart=deploy/helm/hydra
-helm template hydra-workers "$chart" -n hydra -f "$chart/examples/workers.yaml"
 nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-warm-pool.x86_64-linux
+nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-warm-pressure.x86_64-linux
 nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-warm-jobset.x86_64-linux
 ```
 
 ### Prepare the pool
 
-Follow **Autoscaling direct realization workers** in the [deployment walkthrough](../../../docs/manual/HydraDocs/Deployment.lean) for the complete setup. Build the x86-64 Linux image from the checkout.
+The scaler requests zero or one Pod per configured claimant. To run jobs on an additional standby, include the worker in the chart, scaler roster and eligible queue placements. See [Autoscaling direct realization workers](../../../docs/manual/HydraDocs/Deployment.lean) for the separate controls on placement, queue capacity and host builds.
+
+Build the x86-64 Linux image from the checkout.
 
 ```sh
 mkdir -p .lake/tmp

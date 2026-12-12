@@ -800,19 +800,41 @@ For the combined gateway and writer outage, the {ref "kubernetes-failure-checks"
 
 Replace the last warm frontend with a pod at a new IP address. Retry the original trigger through the unchanged ingress. A successful retry before replacement could miss a stale route. Check the same request and assignment across failures so a new successful run cannot stand in for recovery of an accepted one.
 
-## Deploying the test services with Helm
+## Example setups with the Hydra Helm chart
 %%%
 tag := "kubernetes-helm-deployment"
 %%%
 
-The NixOS fixtures use Kubernetes through K3s. The chart in `deploy/helm/hydra` separates the evaluator, existing builder endpoints and web tier. All roles start disabled. The chart’s README shows how to render each profile. The integrated tests use two releases in the `hydra` namespace.
+The chart in `deploy/helm/hydra` supplies three example values files. For a browser deployment with host builders, use *Fixed backend* followed by *Web gateways*. For direct worker Pods that can scale to zero, start with *Reusable workers* separately.
 
-1. Install `hydra-backend`. The evaluator Deployment requests one Pod on a named host with a local journal, Nix store and daemon socket. Each managed builder runs under systemd on its own host. Its Service and EndpointSlice direct gRPC calls to the configured IPv4 address. A declared ready endpoint can still point to a stopped worker.
-2. Read the assigned Service addresses and install `hydra-web`. Each jobset has a hostname, HTTPRoute, Service and configured evaluator and realization profiles. The Perl UI and Lean gateway run together. Separate jobset registries sharing an evaluator need disjoint invocation ranges. The fixtures supply a PostgreSQL writer Service, application Secret and Envoy Gateway listener separately.
+All roles default to disabled. To inspect the four tested manifests without a cluster, run the following from the repository root.
 
-The primary serves alone in the web example. The test driver can start the replacement and change the Service selectors. With `web.concurrent=true`, both frontends serve the same jobset routes on distinct hosts. The {ref "kubernetes-failure-checks"}[failure checks] follow a committed trigger through replacement. Neither mode provides horizontal autoscaling. Adding a frontend leaves worker capacity unchanged.
+```
+mkdir -p .lake/tmp
+export TMPDIR="$PWD/.lake/tmp"
+examples=$(nix build --no-link --print-out-paths .#hydra-helm-examples)
+ls "$examples"
+```
 
-One desired evaluator replica cannot exclude a second producer during a rolling update. Recovery on a retained host disk leaves journal loss, cross-host producer fencing and upgrades open. A surviving PostgreSQL trigger alone cannot recover an unavailable report prefix. See {bpref "replicated-jobset-service"}[continued service after host loss].
+The output contains rendered Kubernetes resources. Compare `web.yaml` with `web-concurrent.yaml` to see how the replica counts and routing change. To try your own values, render the corresponding release with Helm.
+
+```
+chart=deploy/helm/hydra
+helm template hydra-backend "$chart" -n hydra -f "$chart/examples/backend.yaml"
+helm template hydra-web "$chart" -n hydra -f "$chart/examples/web.yaml"
+helm template hydra-web "$chart" -n hydra -f "$chart/examples/web.yaml" --set web.concurrent=true
+helm template hydra-workers "$chart" -n hydra -f "$chart/examples/workers.yaml"
+```
+
+Replace placeholder images, node names, addresses, profiles and authority pins before installing. See `deploy/helm/hydra/README.md` for backend and web installation commands.
+
+* *Fixed backend* (`examples/backend.yaml`) — The evaluator Deployment requests one Pod on a named host with a local journal, Nix store and daemon socket. Run the {bpref "kubernetes-managed-builder-endpoints"}[managed builders] under systemd on their hosts. Each `builders` entry creates a Service and EndpointSlice for a configured IPv4 address. Probe each worker separately because its endpoint declares readiness even when the process is down.
+* *Web gateways* (`examples/web.yaml`) — In the `hydra` namespace, install `hydra-backend` first and supply its assigned Service addresses to `hydra-web`. Provide Envoy Gateway, its listener, the CloudNativePG cluster, writer Service and application Secret separately. Each jobset has a hostname, HTTPRoute and Service. The Perl UI and Lean gateway run together. Separate registries sharing an evaluator journal need disjoint invocation ranges. The primary serves alone by default. The test driver starts the replacement and switches Service selectors. Set `web.concurrent=true` to serve both frontends on separate hosts.
+* *Reusable workers* (`examples/workers.yaml`) — Each `workers` entry creates a ConfigMap, Deployment and Service for a direct worker using the host Nix daemon. The example starts A with one Pod and B at zero. Follow the {ref "warm-worker-deployment"}[installation walkthrough] to configure the separate named queue, {ref "named-authority-deployment"}[authority listeners] and {bpref "kubernetes-warm-worker-scaling"}[scaler] on one protected SQLite ledger. The walkthrough disables the example’s `trustDirectSuccess` setting on both workers. Enable it only if success proves that all work charged to the attempt has stopped, including descendants.
+
+The K3s tests use their own values. See `nixos-tests/kubernetes-hydra.nix` for the {ref "kubernetes-failure-checks"}[browser and failure scenarios] and `nixos-tests/kubernetes-warm-pool.nix` for {ref "warm-worker-checks"}[worker scaling] and {ref "warm-jobset-checks"}[jobset submission with worker Pods].
+
+Neither web mode autoscales. Adding a frontend leaves worker capacity unchanged. One desired evaluator replica cannot exclude a second producer during an update. The tests retain the original journal disk. A surviving PostgreSQL trigger alone cannot recover lost reports. See {bpref "replicated-jobset-service"}[continued service after host loss] for the open obligations.
 
 ## Scheduling and service boundaries
 
@@ -1011,6 +1033,8 @@ Run `nix run .#hydra-scheduler -- reconcile ./queue.json`. After the first valid
 
 With `perStore`, only a proposed change that strictly lowers the per-offer sum triggers the {bpref "worker-locality-grouped"}[additional check]. It compares both plans at the destinations whose groups changed. A singleton reuses its score. Two or more jobs need a group reading, even for identical derivations. Keep one launch profile per destination across both plans. Older workers can serve single offers. If a required group call fails or the combined sum does not strictly decrease, the queue keeps the first placement.
 
+The {bpref "worker-locality-grouped-cost"}[whole-plan decrease] requires accurate totals from distinct, stable stores. A saving for the full proposal need not hold for the subset that wins grants. Registrations can also change before launch.
+
 The shared monotonic deadline includes the single offers, second plan and any group probes. Prior eligibility checks are separate. A worker route’s `timeoutMs` can shorten its call and defaults to 5000. Each query shares one two-second budget across up to 256 distinct paths in at most 16 source batches including all roots and one local batch, with at most 1 MiB of JSON per command. These bounds govern acceptance. Cleanup can take longer.
 
 Configure `reportAuthority` to check `phaseAdvice` in the {bpref "scheduler-admission-reporting"}[planning report], then inspect the independent grant receipts. The `execute-realizations` consumer follows the committed assignment. Staging and verification remain the worker’s responsibility. Test {ref "worker-locality-checks"}[input reuse] and measure {ref "warm-transfer-checks"}[cache responses] separately. Extra metadata can outweigh an avoided archive.
@@ -1074,6 +1098,10 @@ tag := "warm-worker-deployment"
 %%%
 
 Each {bpref "warm-pool-controller"}[warm pool] claimant has one Deployment and stable Service. A committed grant can wake a cold worker. A pending request without a grant cannot. An optional {ref "warm-pressure-deployment"}[pressure rule] can prepare a standby before its first grant. Readiness and available capacity are separate observations.
+
+The scaler requests zero or one replica per configured claimant. The optional {ref "highs-placement-deployment"}[HiGHS planner] proposes placements. The queue checks and charges its own resource limits. Neither step sets Pod resource limits or changes the host Nix daemon’s settings.
+
+On each host, configure `max-jobs` for concurrent local builds and `cores` for the parallelism hint passed to each builder as `NIX_BUILD_CORES`. Pod limits do not constrain work delegated to the host daemon. The separate {ref "cpu-arbitration-deployment"}[freeze and thaw controls] require isolated managed builds and exclude these daemon builds.
 
 Reserve distinct claimant numbers on the ledger for each worker and for unrelated evaluators. Check retained grants before reusing a number. The scaler sees every held assignment for that claimant. An evaluator grant can wake a builder with the same number even when it uses none of the builder’s slots. Different resource names do not isolate those charges.
 
@@ -1804,6 +1832,9 @@ A version 1 `planning` event can include the {bpref "phase-advice-effect"}[compa
 The field describes the batch. The event's `elapsedMs` covers planning, any comparison and local validation. The reported selections carry the final proposed placements and original hard charges. Check separate `admission` events for actual grants. A change alone cannot establish that the forecast caused it or that execution became faster.
 
 ## HiGHS placement service
+%%%
+tag := "highs-placement-deployment"
+%%%
 
 Run `nix run .#hydra-scheduler-highs -- 127.0.0.1:50080` and configure that address as the queue's `remotePlanner`. The service uses the pinned HiGHS executable and the same scheduler protobuf protocol. It seeks to place the most ready requests whose offered charges fit the supplied snapshot. Set `--time-limit-ms` to change the default 1,000 ms solve budget. The process has one solver thread and a one-second allowance to write its result before an outer timeout sends a termination signal. Set the caller's deadline with room for transport and this process budget.
 

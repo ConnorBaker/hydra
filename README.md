@@ -21,7 +21,16 @@ These candidate deployments illustrate the choices the interfaces should support
 
 The [Verso Blueprint](./docs/manual/HydraDocs.lean) records the semantics, proofs, adapter status, and open obligations. See [Deployment and failover](./docs/manual/HydraDocs/Deployment.lean) for the guarantees each deployment needs and the scenarios tested so far.
 
-The [Helm chart](./deploy/helm/hydra/README.md) includes separate profiles for replicated web gateways, evaluator and builder routes, and a pool of reusable realization workers. With one protected ledger, the pool can keep a warm baseline, wake workers on grants, prewarm on CPU pressure and fetch missing inputs on demand.
+## Kubernetes examples
+
+Run `nix build .#hydra-helm-examples` to inspect the rendered manifests in `result/` without a cluster. The [Helm guide](./deploy/helm/hydra/README.md#example-setups) pairs each setup with its prerequisites and NixOS tests.
+
+The browser setup uses two releases.
+
+- [Fixed backend](./deploy/helm/hydra/examples/backend.yaml) runs one evaluator and routes builds to two host-managed workers.
+- [Web gateways](./deploy/helm/hydra/examples/web.yaml) use separately provisioned Envoy Gateway and CloudNativePG. Set `web.concurrent=true` to run both web replicas.
+
+[Reusable workers](./deploy/helm/hydra/examples/workers.yaml) form a separate pool with one warm worker and one standby at zero replicas. An external scaler uses one protected ledger to wake the standby on a grant or prewarm it under CPU pressure from a charged worker. With a configured cache, workers can fetch missing inputs on demand.
 
 ## Run the web UI
 
