@@ -138,11 +138,13 @@ public import Hydra.Controller.StandingEvaluation
 public import Hydra.Controller.WarmPool.Command
 public import Hydra.Controller.WarmPool.Fleet
 public import Hydra.Controller.WarmPool.History
+public import Hydra.Controller.WarmPool.Inspection
 public import Hydra.Controller.WarmPool.Kubernetes.Incarnation
 public import Hydra.Controller.WarmPool.Pressure
 public import Hydra.Controller.WarmPool.Pressure.Verified
 public import Hydra.Controller.WarmPool.PressureTrace
 public import Hydra.Controller.WarmPool.SQLite
+public import Hydra.Controller.WarmPool.SQLite.Inspection
 public import Hydra.Controller.WarmPool.Verified
 public import Hydra.Controller.WorkerDispatch
 public import Hydra.Controller.WorkerDispatch.Projected
@@ -231,6 +233,7 @@ public import Hydra.Protocol.ReservationGrant
 public import Hydra.Protocol.ShardDelegation
 public import Hydra.Protocol.WarmPool
 public import Hydra.Protocol.WarmPool.Fleet
+public import Hydra.Protocol.WarmPool.Inspection
 public import Hydra.Protocol.WorkerControl.ColdResult
 public import Hydra.Protocol.WorkerControl.Exchange
 public import Hydra.Protocol.WorkerControl.Scoped
