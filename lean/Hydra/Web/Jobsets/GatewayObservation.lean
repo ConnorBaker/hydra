@@ -107,6 +107,22 @@ public def Resolved (service : DurableService) (scope : Scope) (binding : Launch
     service.resolve jobset s = .ok producer t ∧
     binding = ⟨jobset.source, jobset.arguments, jobset.selections, producer⟩
 
+/-- Build the resolution premise from the exact jobset and resolver supplied at open. -/
+public theorem opened_resolved {jobsets registry resolve scope jobset producer} {u v : Token}
+    (opened : openDurable jobsets registry resolve s = .ok service t)
+    (chosen : jobsets.find? (fun j => (j.project, j.name) == scope) = some jobset)
+    (resolved : resolve jobset u = .ok producer v) :
+    service.Resolved scope ⟨jobset.source, jobset.arguments, jobset.selections, producer⟩ u v := by
+  unfold openDurable at opened
+  obtain ⟨_, _, _, created⟩ := Hydra.EST.bind_ok.mp opened
+  cases created
+  exact ⟨_, _, chosen, resolved, rfl⟩
+
+/-- An extension does not change which jobset or resolver supplies the launch binding. -/
+public theorem Resolved.withField {scope binding} (resolved : service.Resolved scope binding s t)
+    (name value validate) : (service.withField name value validate).Resolved scope binding s t :=
+  resolved
+
 open Lean in
 /-- A candidate on a configured service adds exactly one disjoint field,
 passes preflight on that object, and uses its entire encoding. -/
@@ -119,7 +135,11 @@ public theorem Candidate.withField {name value validate scope bytes}
       validate enriched = .ok () ∧ bytes = enriched.compress.toUTF8 := by
   obtain ⟨jobset, producer, chosen, resolved, ok⟩ := prepared
   have configured : (service.withField name value validate).extension = some (name, value, validate) := rfl
-  simp only [candidate, configured, bind, Except.bind] at ok
+  have valid : producer.operation.all Evaluator.Profiles.validOperation = true := by
+    by_contra bad
+    simp [candidate, bad] at ok
+    cases ok
+  simp only [candidate, valid, ↓reduceIte, configured, bind, Except.bind] at ok
   split at ok
   · cases ok
   · rename_i fields original
@@ -133,6 +153,33 @@ public theorem Candidate.withField {name value validate scope bytes}
         cases ok
         exact ⟨_, fields, ⟨jobset, producer, chosen, resolved, rfl⟩, original,
           by simpa using disjoint, checked, rfl⟩
+
+/-- Registration refuses malformed operation tokens before submission, including
+on extended services. The resolver itself is trusted to leave registration alone.
+A disabled jobset can also stop before resolution. -/
+public theorem invalid_operation {scope : Scope} {registry binding operation} {u v : Token}
+    (uses : service.Uses registry) (valid : ¬ token.trimAscii.isEmpty = true)
+    (miss : registry.lookup (scopeBytes scope) token.toUTF8 s = .ok none u)
+    (resolved : service.Resolved scope binding u v)
+    (given : binding.producer.operation = some operation)
+    (malformed : Evaluator.Profiles.validOperation operation = false) :
+    service.register scope token force s = .ok .disabled u ∨
+    ∃ cause, service.register scope token force s = .error cause v := by
+  cases uses
+  obtain ⟨jobset, producer, found, resolved, rfl⟩ := resolved
+  change producer.operation = _ at given
+  unfold scopeBytes at miss
+  simp only [register, valid, Bool.false_eq_true, ↓reduceIte]
+  erw [Hydra.EST.bind_of_ok _ miss]
+  simp only [found]
+  split
+  · left; rfl
+  · right
+    erw [Hydra.EST.bind_of_ok _ resolved]
+    split
+    · exact ⟨_, rfl⟩
+    · simp [given, candidate, malformed, IO.ofExcept]
+      exact ⟨_, rfl⟩
 
 /-- A positive trigger obtained its run by a scoped lookup or a scoped
 Ensure after an empty lookup. Fresh replies must return the actual candidate.

@@ -1,9 +1,9 @@
 module
 
-public import Hydra.Web.Jobsets
+public import Hydra.Web.Jobsets.Definition
 public import Hydra.Web.Jobsets.ShardConfig
 public import Hydra.Controller.JobsetRunRegistry
-public import Hydra.Evaluator.Profiles
+public import Hydra.Evaluator.Profiles.Binding
 
 /-! Registration of an exact jobset trigger and observation of its evaluator
 journal. A registration identifies an obligation that a scheduler can recover.
@@ -125,6 +125,8 @@ public def DurableService.withField (service : DurableService) (name : String) (
 The original registry still receives and compares the exact submitted bytes. -/
 public def DurableService.candidate (service : DurableService) (binding : LaunchBinding) :
     Except String ByteArray := do
+  unless binding.producer.operation.all Profiles.validOperation do
+    throw "invalid retained evaluation operation token"
   let some (name, value, validate) := service.extension | return encode binding
   let fields ← (toJson binding).getObj?
   if fields.contains name then throw "registration field overlaps the launch binding"

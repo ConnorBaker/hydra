@@ -33,6 +33,16 @@ private def run (sqlite database : System.FilePath) : IO Unit := do
   let registry ← SQLiteJobsetRunRegistry.openRegistry sqlite database
   let durable ← openDurable #[configured busy, configured waiting] registry fun _ =>
     pure { profile := "fixture", journalSource := "retained-source".toUTF8 }
+  -- A malformed fresh candidate must not leave an unreadable registration.
+  let malformed ← openDurable #[configured busy] registry fun _ =>
+    pure {
+      profile := "fixture"
+      journalSource := "retained-source".toUTF8
+      operation := some ⟨Array.replicate 31 0⟩ }
+  let .error _ ← (malformed.register busy "pressure-0" false).toBaseIO
+    | throw (IO.userError "accepted a malformed operation token")
+  unless (← durable.latest busy).isNone do
+    throw (IO.userError "invalid operation consumed a registration")
   let pressure ← (List.range 4).mapM fun index => register durable busy s!"pressure-{index}"
   -- Fill the first page without asking for a fifth coordinator slot yet.
   let accounted ← (List.range 4).mapM fun index => register durable busy s!"accounted-{index}"
