@@ -64,7 +64,11 @@ def reports_at(machine, attempt, source, sealed):
     return reports
 
 
-def facts_of(machine, reports):
+def known_paths(outputs):
+    return {path for path in outputs.values() if path is not None}
+
+
+def facts_of(machine, reports, revision):
     facts = {}
     for raw in reports.values():
         report = json.loads(raw)
@@ -72,22 +76,29 @@ def facts_of(machine, reports):
         name = tuple(report["attrPath"])
         assert name not in facts and name in names.values()
         outputs = report["outputs"]
-        assert set(outputs) == {"out", "dev"} and outputs["out"] != outputs["dev"]
-        facts[name] = (report["drvPath"], report["outputs"])
-        for path in [report["drvPath"], *report["outputs"].values()]:
+        # Alternate the content-addressed job without prescribing traversal order.
+        floating = names["two"] if revision == "one" else names["one"]
+        if name == floating:
+            assert outputs == {"dev": None, "out": None}, report
+        else:
+            assert set(outputs) == {"out", "dev"} and len(known_paths(outputs)) == 2, report
+        facts[name] = (report["drvPath"], outputs)
+        for path in [report["drvPath"], *known_paths(outputs)]:
             assert machine.execute(shlex.join(["grep", "-Fx", path, f"{state}/baseline"]))[0] == 1, path
     return facts
 
 
 def compare(results):
-    # Providers may enumerate siblings in different orders. Compare exact
-    # structured names and paths after each producer has sealed its journal.
+    # Compare by structured name, keeping the original unresolved paths
+    # separate from the worker and direct-build observations.
     for revision in ("one", "two"):
-        facts = results["iets", revision]
-        assert set(facts) == set(names.values())
-        assert facts == results["nix-eval-jobs", revision], results
+        result = results["iets", revision]
+        for key in ("reports", "realized", "closures"):
+            assert set(result[key]) == set(names.values())
+        assert result == results["nix-eval-jobs", revision], results
     before, after = (results["iets", revision] for revision in ("one", "two"))
+    assert before["prerequisite"] != after["prerequisite"]
     for name in names.values():
-        assert before[name][0] != after[name][0]
+        assert before["reports"][name][0] != after["reports"][name][0]
         for output in ("out", "dev"):
-            assert before[name][1][output] != after[name][1][output]
+            assert before["realized"][name][output] != after["realized"][name][output]

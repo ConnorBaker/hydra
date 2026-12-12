@@ -204,7 +204,7 @@ if not shared_slot:
         producer.wait_until_succeeds(cache_requests(drv) + " | grep -F ' 404 '", timeout=timeout)
 
 if repair:
-    with subtest("Repair rejects changed citations and replays the original without reevaluation"):
+    with subtest("Manual repair rejects changed citations before any copy"):
         producer.succeed(f"mv {key}.offline {key}")
         request = {field: citation[field] for field in (
             "authority", "invocation", "attempt", "ordinal", "binding", "name", "output", "derivation", "outputs",
@@ -227,6 +227,22 @@ if repair:
         configure(producer, ordinary, evaluator_settings)
         producer.fail(shlex.join([tools["evaluator"], "--repair-publication", ordinary, request_file]), timeout=timeout)
         producer.succeed(empty_cache)
+    with subtest("Startup discovers the original report and repairs the cold cache without reevaluation"):
+        configure(producer, evaluator_config, evaluator_settings | {
+            "prelaunchAuthority": authority, "repairPublicationOnStartup": True,
+        })
+        producer.succeed("systemctl restart scheduled-evaluator")
+        producer.wait_for_open_port(tools["evaluatorPort"], timeout=timeout)
+        restarted = producer.succeed(daemon).strip()
+        assert restarted and restarted != current
+        service_log = f"journalctl _SYSTEMD_INVOCATION_ID={restarted} --no-pager -o cat"
+        producer.wait_until_succeeds(service_log + " | grep -Fx " + shlex.quote(verified), timeout=timeout)
+        producer.succeed(f"grep -Fx {shlex.quote('StorePath: ' + drv)} {published}/{narinfo(drv)}")
+        assert producer.succeed(journal_rows) == history and active_evaluation() == original_units
+        assert read(ledger, charge_rows) == held and read(ledger, grants) == before_restart
+        assert read(ledger, claims) == "17|1\n29|1" and read(ledger, no_launch) == "0"
+        assert json.loads(read(registry, row)) == intent
+    with subtest("Manual retry can reverify the warm cache without reevaluation"):
         for _ in range(2):
             confirmation = producer.succeed(command, timeout=timeout).strip()
             assert confirmation == verified, confirmation

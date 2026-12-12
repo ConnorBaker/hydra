@@ -1,4 +1,5 @@
-args = ["--impure", "--workers", "1", "--max-memory-size", "1024"]
+args = ["--impure", "--workers", "1", "--max-memory-size", "1024",
+        "--option", "extra-experimental-features", "ca-derivations"]
 names = {"one": ("early.job",), "two": ("early", "job")}
 selections = [{"name": list(names[label]), "output": "dev"} for label in names]
 revisions = ("one", "two")
@@ -13,13 +14,18 @@ def descriptor(provider):
     return {"managedExecution": "systemd-cgroup-v2"} | nej
 
 
+def inventory(host, path):
+    host.succeed(f"{nix} --store local path-info --all > {path} && "
+                 f'grep -Fx "$(readlink -f /run/current-system)" {path}', timeout=timeout)
+
+
 def prepare(machine, producer, provider, address):
     machine.start()
     producer.start()
     setup_cache(machine, producer, delayed=False)
     machine.succeed(f"install -d -m 0700 {boundary} && touch {state}/builds")
-    producer.succeed(f"touch {state}/producers && {nix} --store local path-info --all > {state}/baseline && "
-                     f'grep -Fx "$(readlink -f /run/current-system)" {state}/baseline', timeout=timeout)
+    producer.succeed(f"touch {state}/producers")
+    inventory(producer, f"{state}/baseline")
     inputs = {rev: {"source": snapshots[rev], "evaluationArgs": args} for rev in revisions}
     config = {
         "journal": journal, "iets": tools["iets"], "sqlite": sqlite,
@@ -113,9 +119,12 @@ def inspect_report(machine, producer, authority, invocation, source, ordinal, ra
     }, citation
     (offer,) = intent["placements"]
     assert all(offer[key] == placement[key] for key in ("id", "worker", "operation", "claimant", "demand")), offer
+    assert offer["descriptor"].startswith("hydra-realization:1:")
     expected_work = json.loads(offer["descriptor"].removeprefix("hydra-realization:1:"))
-    assert expected_work["derivationPath"] == drv and expected_work["outputPath"] == output
-    assert expected_work["outputName"] == "dev"
+    assert expected_work == {
+        "derivationPath": drv, "outputName": "dev", "outputPath": output, "profile": placement["profile"],
+        "originStore": "local", "targetStore": placement["targetStore"], "storeDir": "/nix/store",
+    }, expected_work
 
     capture = "journalctl -u 'hydra-iets-capture-*.service' --no-pager -o cat"
     message = f"verified derivation publication for {invocation}/0 report {ordinal}"
@@ -127,11 +136,11 @@ def inspect_report(machine, producer, authority, invocation, source, ordinal, ra
     for path in refs:
         info = shlex.quote(f"{published}/{narinfo(path)}")
         producer.succeed(f"grep -Fx {shlex.quote('StorePath: ' + path)} {info} && grep -q '^Sig: scheduled:' {info}")
-    for path in outputs.values():
+    for path in known_paths(outputs):
         producer.fail(f"test -e {shlex.quote(published + '/' + narinfo(path))}")
-    cold = {drv, dependency, *outputs.values()}
-    check_absent(machine, *cold)
-    assert _worker_invalid(producer, builder, *outputs.values()) == set(outputs.values())
+    check_absent(machine, drv, dependency, *known_paths(outputs))
+    if known_paths(outputs):
+        check_absent(producer, *known_paths(outputs))
     return request, row, (ordinal, report, offer["descriptor"], refs, dependency)
 
 
@@ -144,7 +153,7 @@ def check_blocked(machine, producer, client, invocation, request, fact):
     for table in ("reserved_grants", "worker_launches", "worker_executions"):
         assert read(machine, ledger, f"SELECT count(*) FROM hydra_resource_{table} WHERE request_id='{request}'") == "0"
     assert len(machine.succeed(f"cat {state}/builds").splitlines()) == 2 * (invocation - 1)
-    assert _worker_invalid(machine, builder, drv, *outputs.values()) == {drv, *outputs.values()}
+    check_absent(machine, drv, *known_paths(outputs))
     producer.fail(cache_requests(client, drv))
 
 
@@ -157,8 +166,7 @@ def build_next(machine, producer, client, provider, revision, waiting, count, pr
     assert request in waiting, (request, list(waiting))
     ordinal, report, descriptor, refs, dependency = waiting.pop(request)
     drv, outputs = report["drvPath"], report["outputs"]
-    output = outputs["dev"]
-    cold = {drv, dependency, *outputs.values()}
+    cold = {drv, dependency, *known_paths(outputs)}
     refs_command = shlex.join([nix_store, "--store", "local", "-qR", drv])
     assert charge(machine, request, "29") == f"{build_resource}|1"
     grant = read(machine, ledger, "SELECT CAST(descriptor AS TEXT) FROM hydra_resource_reserved_grants "
@@ -175,15 +183,30 @@ def build_next(machine, producer, client, provider, revision, waiting, count, pr
         check_absent(machine, common, shared)
     else:
         assert not _worker_invalid(machine, builder, common, shared)
+    # The floating result is still unknown. Record the worker's valid paths
+    # now so we can test for a pre-existing result once its name is known.
+    floating = outputs["dev"] is None
+    if floating:
+        inventory(machine, f"{state}/before")
     result = query(ledger, f"SELECT state FROM hydra_resource_reserved_requests WHERE request_id='{request}'")
     machine.wait_until_succeeds(scheduler("execute-realizations") + " && " + result + " | grep -Fx succeeded",
                                 timeout=timeout)
     admission, transcript = builder_join(machine, builder, f"{request}-0-0")
     assert admission["descriptor"] == grant and admission["operation"] == "29" and admission["claimant"] == "19"
     (built,) = json.loads(json.loads(transcript)["report"])
-    assert built["drvPath"] == drv and built["outputs"]["dev"] == output
-    assert not _worker_invalid(machine, builder, *cold)
-    assert _worker_invalid(producer, builder, *outputs.values()) == set(outputs.values())
+    assert built["drvPath"] == drv and set(built["outputs"]) == {"dev"}, built
+    output = built["outputs"]["dev"]
+    if floating:
+        # The selected result comes from the joined command. Separately
+        # recover both outputs from Nix without changing the report citation.
+        outputs = floating_outputs(machine, drv)
+        for path in outputs.values():
+            assert machine.execute(shlex.join(["grep", "-Fx", path, f"{state}/before"]))[0] == 1, path
+            assert producer.execute(shlex.join(["grep", "-Fx", path, f"{state}/baseline"]))[0] == 1, path
+            producer.fail(f"test -e {shlex.quote(published + '/' + narinfo(path))}")
+    assert outputs["dev"] == output and output != outputs["out"], built
+    assert not _worker_invalid(machine, builder, drv, dependency, *outputs.values())
+    check_absent(producer, *outputs.values())
     assert set(machine.succeed(refs_command).splitlines()) == refs
     machine.succeed(shlex.join([nix_store, "--store", "local", "--verify-path", *refs, *outputs.values()]))
     check_common(machine, prerequisite)
@@ -193,16 +216,19 @@ def build_next(machine, producer, client, provider, revision, waiting, count, pr
     value = revision if early else "sibling-" + revision
     expected = "scheduled-" + ("early-" if early else "sibling-") + revision
     assert machine.succeed(shlex.join(["cat", dependency])) == expected + "\n"
-    log = machine.succeed(shlex.join([nix_store, "--store", "local", "-l", drv]))
+    log = machine.succeed(shlex.join([nix_store, "--store", "local", "-l", output]))
     assert "built " + expected in log.splitlines(), log
     calls = machine.succeed(f"cat {state}/builds").splitlines()
     assert len(calls) == count and calls[-1].endswith(f" -- {drv}^dev"), calls
+    features = "nix-command ca-derivations" if floating else "nix-command"
+    assert f"--option experimental-features {features} --option" in calls[-1], calls[-1]
     assert machine.succeed(shlex.join(["cat", outputs["out"]])) == "out\n"
     contents = machine.succeed(shlex.join(["cat", output]))
     assert contents == f"{value}\n{dependency}\n{shared}\n"
     released = query(ledger, f"SELECT slot_held FROM hydra_resource_reserved_grants WHERE request_id='{request}'")
     machine.wait_until_succeeds(released + " | grep -Fx 0", timeout=timeout)
     print(f"{provider} {revision} report {ordinal} built {drv} dev {output} containing {contents!r}", flush=True)
+    return tuple(report["attrPath"]), drv, outputs, request
 
 
 def run_revision(machine, producer, provider, client, revision, invocation, settings, previous):
@@ -297,7 +323,7 @@ def run_revision(machine, producer, provider, client, revision, invocation, sett
     assert {first, second} == set(names)
     reader = check_gate(producer, gate)
     prefix = reports_at(producer, attempt, source, sealed=False)
-    early = facts_of(producer, prefix)
+    early = facts_of(producer, prefix, revision)
     assert set(early) == {names[first]}
     assert launches(producer) == expected_calls
     machine.succeed(scheduler("execute-evaluations"), timeout=timeout)
@@ -307,12 +333,22 @@ def run_revision(machine, producer, provider, client, revision, invocation, sett
     check_absent(producer, shared)
     producer.fail(f"test -e {shlex.quote(published + '/' + narinfo(shared))}")
     waiting = {request: inspected}
+    realized = {}
+    retained = {}
+
+    def build():
+        count = 2 * (invocation - 1) + len(realized) + 1
+        name, drv, paths, key = build_next(machine, producer, client, provider, revision, waiting, count, prerequisite)
+        assert name not in realized
+        realized[name] = paths
+        retained[name] = retain_build(machine, key, drv, paths, shared, not retained)
+
     if shared_slot:
         check_blocked(machine, producer, client, invocation, request, early[names[first]])
         check_absent(machine, common, shared)
         producer.fail(cache_requests(client, common))
     else:
-        build_next(machine, producer, client, provider, revision, waiting, 2 * invocation - 1, prerequisite)
+        build()
     pending = json.loads(machine.succeed(detail))["latest"]
     assert pending["status"] == pending["evaluation"]["status"] == "pending", pending
     check_builds(pending, invocation, early, "pending" if shared_slot else "succeeded")
@@ -326,7 +362,7 @@ def run_revision(machine, producer, provider, client, revision, invocation, sett
     print(f"{provider} {revision} request {request} {status} while reader {reader} waited on {second}", flush=True)
     release_gate(producer, gate)
     reports = reports_at(producer, attempt, source, sealed=True)
-    facts = facts_of(producer, reports)
+    facts = facts_of(producer, reports, revision)
     assert set(facts) == set(names.values()) and launches(producer) == expected_calls
     machine.succeed(scheduler("execute-evaluations"), timeout=timeout)
     check_exit(producer, provider, revision, invocation, source, attempt, reader[1])
@@ -342,7 +378,8 @@ def run_revision(machine, producer, provider, client, revision, invocation, sett
     producer.fail(f"test -e {shlex.quote(published + '/' + narinfo(shared))}")
     waiting[sibling] = inspected
     while waiting:
-        build_next(machine, producer, client, provider, revision, waiting, 2 * invocation - len(waiting) + 1, prerequisite)
+        build()
+    assert set(realized) == set(facts)
     # The gateway accounts for retained reports asynchronously on read.
     deadline = time.monotonic() + timeout.total_seconds()
     final = json.loads(machine.succeed(detail))["latest"]
@@ -368,8 +405,10 @@ def run_revision(machine, producer, provider, client, revision, invocation, sett
     assert replay_snapshot(machine, producer) == stored
     assert reports_at(producer, attempt, source, sealed=True) == reports
     assert read(producer, journal, "SELECT count(*) FROM hydra_eval_attempts") == str(invocation)
-    check_direct_outputs(machine, producer, facts, prerequisite)
-    return facts, (post, url, detail, final, stored)
+    closures = check_direct_outputs(machine, producer, facts, prerequisite, realized)
+    result = {"reports": facts, "realized": realized, "closures": closures, "prerequisite": prerequisite}
+    assert all(retained[name].closure == closure for name, closure in closures.items())
+    return result, (post, url, detail, final, stored), list(retained.values())
 
 
 results = {}
@@ -380,13 +419,18 @@ for host, remote, name, address, client in (
     with subtest(f"Provision separate {name} evaluator and controller stores"):
         settings = prepare(host, remote, name, address)
     first = None
+    targets = []
     for index, revision in enumerate(revisions, 1):
         mode = "one shared slot" if shared_slot else "spare build capacity"
         with subtest(f"{name} exports revision {revision} and builds both selections with {mode}"):
-            results[name, revision], replay = run_revision(host, remote, name, client, revision, index, settings, first)
+            results[name, revision], replay, batch = run_revision(host, remote, name, client, revision, index, settings, first)
+            targets.extend(batch)
             if index == 1:
                 first = replay
     replay_original(host, remote, first, replay)
+    with subtest(f"{name} retains selected closures across real worker garbage collection"):
+        check_retention(host, targets)
+        assert replay_snapshot(host, remote) == replay[-1]
     host.shutdown()
     remote.shutdown()
 

@@ -27,10 +27,14 @@ let
           args = [ "-e" "-c" "echo built \"$name\" >&2; echo \"$name\" > \"$out\"" ];
         };
       '';
+      # Exercise both structured names as floating jobs, without relying
+      # on evaluation order to select the first report.
+      floating = if revision == "one" then "scheduled-sibling-one" else "scheduled-early-two";
       command =
         if coldInput then
           ''
             inherit shared;
+            __contentAddressed = name == "${floating}";
             input = builtins.toFile "hydra-scheduled-input" (name + "\n");
             args = [ "-e" "-c" (
               "IFS= read -r common < \"$shared\"; test \"$common\" = scheduled-common-${revision}; "

@@ -22,6 +22,7 @@ let
   state = "/var/lib/hydra-scheduled";
   evaluatorPort = 50060;
   cachePort = 50080;
+  extraFeatures = lib.optional paired "ca-derivations";
   builder = import ./kubernetes/managed-builder.nix { inherit pkgs worker; };
   jobs = pkgs.writeText "scheduled-jobs.nix" ''
     let input = builtins.toFile "hydra-scheduled-input" "from the evaluator\n";
@@ -62,8 +63,21 @@ let
   controller = {
     imports = [ builder.node ];
     virtualisation.memorySize = 3072;
-    # The first missing narinfo must be retried when the HTTP view catches up.
-    nix.settings.narinfo-cache-negative-ttl = 0;
+    # Keep tools needed after collection in the system closure. The
+    # scheduled derivations and outputs enter the guest only at runtime.
+    system.extraDependencies = lib.optionals paired [
+      logBuilder
+      pkgs.sqlite.bin
+    ];
+    nix.settings = {
+      # Retry the first missing narinfo when the HTTP view catches up.
+      narinfo-cache-negative-ttl = 0;
+      experimental-features = extraFeatures;
+    }
+    // lib.optionalAttrs paired {
+      keep-derivations = false;
+      keep-outputs = false;
+    };
     systemd.services.${builder.settings.unit}.serviceConfig.EnvironmentFile = "${state}/cache.env";
     systemd.services.scheduled-web = {
       environment.HYDRA_WEB_STATE_DIR = state;
@@ -92,7 +106,7 @@ let
     # The detached Iets capture also needs the producer's local trust policy.
     nix.extraOptions = "!include ${state}/store-trust.conf";
     nix.settings = {
-      experimental-features = [ "nix-command" ];
+      experimental-features = [ "nix-command" ] ++ extraFeatures;
       substitute = false;
       sandbox = true;
     };
@@ -149,6 +163,7 @@ in
         alternate = toString (logProducer "nix-eval-jobs" "${nix-eval-jobs}/bin/nix-eval-jobs");
         iets = toString (logProducer "iets" (lib.getExe iets));
         buildNix = toString logBuilder;
+        worker = lib.getExe worker;
         alternateController = nodes.alternatecontroller.networking.primaryIPAddress;
         alternateProducer = nodes.alternateproducer.networking.primaryIPAddress;
       };
@@ -181,6 +196,7 @@ in
             (builtins.readFile ./scheduled-paired-gate.py)
             (builtins.readFile ./scheduled-paired-replay.py)
             (builtins.readFile ./scheduled-paired-output.py)
+            (builtins.readFile ./scheduled-paired-retention.py)
             (builtins.readFile ./scheduled-jobset-comparison.py)
           ]
         else

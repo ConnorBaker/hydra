@@ -1,7 +1,3 @@
-# The sender discards the HTTP response unread. The independent registration
-# query establishes whether the trigger committed before replacing the service.
-
-
 def check_replay(machine, post, url, invocation):
     cookies = f"{state}/replay-cookies"
     machine.succeed(f"rm -f {cookies}")
@@ -14,30 +10,60 @@ def check_replay(machine, post, url, invocation):
 
 def submit_and_restart(machine, producer, post, url, detail, invocation, token):
     if invocation == 1:
-        send = """
-import http.client, select, sys
-origin, url, token = sys.argv[1:]
-client = http.client.HTTPConnection(origin.removeprefix("http://"), timeout=10)
-client.request("POST", url.removeprefix(origin), "triggerId=" + token, {
-    "Origin": origin, "Referer": url, "Accept": "text/html",
-    "Content-Type": "application/x-www-form-urlencoded",
-})
-# Avoid resetting an incomplete request. Never call getresponse or recv.
-assert select.select([client.sock], [], [], 10)[0]
-client.close()
+        records = "SELECT invocation,CAST(trigger AS TEXT),hex(scope),hex(submission),hex(binding) FROM hydra_jobset_runs"
+        send = r"""
+import http.client, socket, sqlite3, sys
+from urllib.parse import urljoin
+
+origin, url, token, database, query, invocation = sys.argv[1:]
+path = url.removeprefix(origin)
+form = "triggerId=" + token
+host = origin.removeprefix("http://")
+# One small POST can be sent in full before we accept it on loopback.
+with socket.create_server(("127.0.0.1", 0)) as listener:
+    client = http.client.HTTPConnection(*listener.getsockname(), timeout=10)
+    client.request("POST", path, form, {
+        "Host": host, "Origin": origin, "Referer": url, "Accept": "text/html",
+        "Content-Type": "application/x-www-form-urlencoded",
+    })
+    peer, _ = listener.accept()
+    with peer, peer.makefile("rb") as stream:
+        peer.settimeout(10)
+        assert stream.readline() == f"POST {path} HTTP/1.1\r\n".encode()
+        headers = http.client.parse_headers(stream)
+        body = stream.read(int(headers["Content-Length"]))
+        assert body == form.encode()
+        upstream = http.client.HTTPConnection(host, timeout=10)
+        upstream.request("POST", path, body, dict(headers))
+        with upstream.getresponse() as reply:
+            location = reply.getheader("Location")
+            assert reply.status == 303 and location and urljoin(url, location) == url
+            reply.read()
+        upstream.close()
+        db = sqlite3.connect(f"file:{database}?mode=ro", uri=True)
+        (row,) = db.execute(query).fetchall()
+        db.close()
+        assert row[:2] == (int(invocation), token)
+    # The peer closed without forwarding any part of the confirmed reply.
+    try:
+        client.getresponse()
+    except http.client.RemoteDisconnected:
+        print("|".join(map(str, row)))
+    else:
+        raise AssertionError("client received the dropped redirect")
 """
         instance = "systemctl show scheduled-web -p InvocationID --value"
         previous = machine.succeed(instance).strip()
-        machine.succeed(shlex.join([tools["python"], "-c", send, origin, url, token]))
-        records = "SELECT invocation,CAST(trigger AS TEXT),hex(scope),hex(submission),hex(binding) FROM hydra_jobset_runs"
-        original = read(machine, registry, records)
-        assert original.splitlines() == [original] and original.startswith(f"{invocation}|{token}|"), original
-        assert not launches(producer)
+        assert read(machine, registry, records) == ""
+        command = [tools["python"], "-c", send, origin, url, token, registry, records, str(invocation)]
+        original = machine.succeed(shlex.join(command), timeout=timeout).strip()
+        assert read(machine, registry, records) == original and not launches(producer)
         machine.succeed("systemctl restart scheduled-web", timeout=timeout)
         current = machine.succeed(instance).strip()
         assert previous and current and previous != current
         machine.wait_until_succeeds(detail, timeout=timeout)
         assert json.loads(machine.succeed(detail))["latest"]["id"] == invocation
+        assert read(machine, registry, records) == original
         check_replay(machine, post, url, invocation)
         assert read(machine, registry, records) == original and not launches(producer)
     else:

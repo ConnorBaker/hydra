@@ -311,7 +311,6 @@ def run_revision(machine, provider, revision, invocation, overlap):
     return facts
 
 
-start_all()
 results = {}
 for guest, name in ((primary, "iets"), (alternate, "nix-eval-jobs")):
     with subtest(f"Configure {name} with an independent store and queue"):

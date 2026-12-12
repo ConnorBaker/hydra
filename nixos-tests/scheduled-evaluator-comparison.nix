@@ -42,6 +42,10 @@ let
     inherit gateDirectory;
     python = "${pkgs.python3}/bin/python3";
     gateScript = "${./lease-gate.py}";
+  }
+  // lib.optionalAttrs (!overlap) {
+    lean = "${leanRuntime.lean}/bin/hydra-lean";
+    stage = "${./scheduled-evaluator-stage.lean}";
   };
   node = {
     imports = [ builder.node ];
@@ -78,13 +82,34 @@ in
   nodes = {
     primary = node;
     alternate = node;
+  }
+  // lib.optionalAttrs (!overlap) {
+    inputcache = {
+      virtualisation.writableStore = true;
+      nix.package = pkgs.nix;
+      nix.settings.experimental-features = [ "nix-command" ];
+      environment.etc = lib.mapAttrs' (
+        rev: path: lib.nameValuePair "comparison/${rev}.nix" { source = path; }
+      ) snapshots;
+      networking.firewall.allowedTCPPorts = [ 8000 ];
+      systemd.services.comparison-inputs.serviceConfig.ExecStart =
+        "${lib.getExe pkgs.python3} -m http.server 8000 --bind 0.0.0.0 --directory /var/cache/comparison";
+    };
   };
   testScript =
     builtins.readFile ./kubernetes/managed-builder.py
     + ''
       tools = ${builtins.toJSON tools}
-      snapshots = ${builtins.toJSON (builtins.mapAttrs (_: toString) snapshots)}
       builder = ${builtins.toJSON builder.settings}
+      start_all()
     ''
+    + (
+      if overlap then
+        ''
+          snapshots = ${builtins.toJSON (builtins.mapAttrs (_: toString) snapshots)}
+        ''
+      else
+        builtins.readFile ./scheduled-evaluator-stage.py
+    )
     + builtins.readFile ./scheduled-evaluator-comparison.py;
 }
