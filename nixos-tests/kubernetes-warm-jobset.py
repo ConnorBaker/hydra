@@ -71,12 +71,53 @@ with subtest("A remains occupied while the second evaluation supplies the same d
     assert cold() and identity(0) == baseline
     assert missing(kube1, drv, output) == missing(kube3, drv, output) == {output}
     assert missing(kube2, drv, output) == {drv, output}
+
+
+def consumer_identity():
+    props = kube2.succeed("systemctl show warm-consumer.service -p ActiveState -p MainPID -p InvocationID -p NRestarts")
+    unit = dict(line.split("=", 1) for line in props.splitlines())
+    assert unit["ActiveState"] == "active" and unit["NRestarts"] == "0", unit
+    assert int(unit["MainPID"]) > 0 and unit["InvocationID"], unit
+    return unit["MainPID"], unit["InvocationID"]
+
+
+def standby_endpoints():
+    service = get("service/" + names[1])
+    assert service["metadata"]["uid"] == service_ids[1] and service["spec"]["clusterIP"] == services[1]
+    assert [entry["port"] for entry in service["spec"]["ports"]] == [port]
+    slices = get("endpointslices", "-l", "kubernetes.io/service-name=" + names[1])
+    return [e["targetRef"]["uid"] if e["conditions"].get("ready") else None
+            for s in slices["items"] for e in (s.get("endpoints") or [])]
+
+
+with subtest("The same consumer retries B's cold Service and starts the original grant"):
+    # Hold the scaler back until the continuous consumer revisits this exact assignment.
+    assert not standby_endpoints()
+    assert json.loads(kube2.succeed("cat " + queue_file))["realizationWorkers"] == routes
+    kube2.succeed(shlex.join(["systemd-run", "--unit=warm-consumer", "--service-type=exec",
+                             tools["scheduler"], "execute-realizations", queue_file]))
+    consumer = consumer_identity()
+    anchor = f"{2**63 + 1}:0:{placements[1][1]['operation']}"
+    failure = f"hydra-scheduler: held realization {anchor}: unconfirmed realization worker command"
+
+    def retried():
+        events = kube2.succeed("journalctl -b --no-pager -o cat _SYSTEMD_INVOCATION_ID=" + consumer[1])
+        return events.splitlines().count(failure) >= 2
+
+    until(retried)
+    assert cold() and not standby_endpoints() and consumer_identity() == consumer
+    expect(0, "pending|1|claimed")
+    expect(1, "pending|1|")
+    assert sql("SELECT count(*) FROM hydra_resource_worker_launches") == "1"
+    kube3.succeed(f"test ! -s {gates}/started")
     kube2.succeed(shlex.join(["systemd-run", "--unit=scaler", *scaler]))
     until(lambda: ready(1))
     elastic = identity(1)
-    expect(1, "pending|1|")
-    kube3.succeed(f"test ! -s {gates}/started")
-    launch(1)
+    until(lambda: standby_endpoints() == [elastic[0]])
+    kube2.wait_for_open_port(port, addr=services[1], timeout=timeout)
+    kube3.wait_until_succeeds(f"grep -Fx job {gates}/started", timeout=timeout)
+    expect(1, "pending|1|claimed")
+    assert consumer_identity() == consumer
     open_first()
     expect(0, "pending|1|claimed")
     assert identity(0) == baseline and identity(1) == elastic
@@ -92,12 +133,24 @@ with subtest("Both outputs become visible through their own workers before B con
     until(sealed)
     for idx in range(2):
         assert journal(idx, attempt) == f"{idx+1}|0|1|0"
-    release(0, output)
+
+    # The continuous consumer is the only realization driver through settlement.
+    def finish(index):
+        agent = hosts[index]
+        agent.succeed(f"printf 'release\\n' > {gates}/job", timeout=timeout)
+        until(lambda: state(index).endswith("|succeeded|0|retired-claimed"))
+        expect(index, "succeeded|0|retired-claimed")
+        agent.succeed(shlex.join([tools["nixStore"], "--store", "daemon", "--verify-path", output]))
+        assert agent.succeed("cat " + quote(output)) == "job\n"
+
+    finish(0)
     assert missing(kube3, drv, output) == {output}
     expect(1, "pending|1|claimed")
     result(0, drv, output)
     before_release = float(kube2.succeed("cat /proc/uptime").split()[0])
-    release(1, output)
+    finish(1)
+    assert consumer_identity() == consumer
+    kube2.succeed("systemctl stop warm-consumer.service")
     result(1, drv, output)
     assert identity(0) == baseline and identity(1) == elastic
     assert missing(kube2, drv, output) == {drv, output}
