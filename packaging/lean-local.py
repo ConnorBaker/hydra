@@ -5,14 +5,15 @@ import fcntl
 import http.client
 import json
 import os
-from pathlib import Path
 import signal
 import socket
 import stat
 import subprocess
 import sys
 import time
-
+from contextlib import ExitStack
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 LOOPBACK = "127.0.0.1"
 STARTUP_SECONDS = 30
@@ -91,6 +92,23 @@ def named_capacity(config):
     return config.get("pool"), sorted(json.dumps(item, sort_keys=True) for item in limits)
 
 
+def resolve_databases(root, config, *fields):
+    # Role commands require absolute SQLite paths. Resolve relative references
+    # against the deployment, even when its role files are Nix store symlinks.
+    changed = False
+    for field in fields:
+        owner = config
+        *keys, leaf = field.split(".")
+        for key in keys:
+            owner = object_value(owner.get(key), field)
+        value = owner.get(leaf)
+        path = config_path(root, value, field)
+        if not Path(value).is_absolute():
+            owner[leaf] = str(path)
+            changed = True
+    return changed
+
+
 def check_scheduler(root, remote, queue, producer):
     registry = object_value(remote.get("registry"), "gateway remote.registry")
     named = object_value(remote.get("namedQueue"), "gateway remote.namedQueue")
@@ -121,8 +139,7 @@ def check_scheduler(root, remote, queue, producer):
     scheduler_routes(queue, "realizationWorkers")
 
 
-def worker_boundary(root, remote, path, allow_unsettled, queue):
-    config = read_config(path)
+def worker_boundary(root, remote, config, allow_unsettled, queue):
     ledger = object_value(config.get("ledger"), "worker ledger")
     worker_ledger = absolute_role_path(root, ledger.get("database"), "worker ledger.database")
     if queue is not None:
@@ -246,7 +263,33 @@ class Supervisor:
             pass
 
 
-def run(deployment, web, evaluator, worker, probe, scheduler):
+def planner_service(value, gateway, queue, scheduler, highs):
+    planner = object_value(value, "planner")
+    if set(planner) != {"backend", "host", "port"} or planner.get("backend") not in ("reference", "highs"):
+        raise DeploymentError("planner requires backend (reference or highs), host and port")
+    number = local_port(planner, "planner")
+    if queue is not None:
+        if "realizationPlanner" in gateway:
+            raise DeploymentError("a named queue uses scheduler remotePlanner, not gateway realizationPlanner")
+        target = object_value(queue.get("remotePlanner"), "scheduler remotePlanner")
+    else:
+        workers = gateway.get("workers")
+        if "remote" in gateway or not isinstance(workers, list) or not workers:
+            raise DeploymentError("without a scheduler, planner requires direct gateway workers")
+        target = object_value(gateway.get("realizationPlanner"), "gateway realizationPlanner")
+    if number != local_port(target, "planner caller"):
+        raise DeploymentError("the bundled planner and its caller must name the same endpoint")
+    executable = scheduler if planner["backend"] == "reference" else highs
+    command = [executable, f"{LOOPBACK}:{number}"]
+    for field, option in (("requestBytes", "--request-bytes"), ("replyBytes", "--reply-bytes")):
+        if field in target:
+            if type(target[field]) is not int or not 0 < target[field] <= 4194304:
+                raise DeploymentError(f"planner caller {field} requires an integer from 1 to 4194304")
+            command.extend([option, str(target[field])])
+    return command, number
+
+
+def run(deployment, web, evaluator, worker, probe, scheduler, highs):
     root = deployment.parent
     config = read_config(deployment)
     gateway = config_path(root, config.get("gateway"), "gateway")
@@ -262,16 +305,27 @@ def run(deployment, web, evaluator, worker, probe, scheduler):
         remote = object_value(gateway_config.get("remote"), "gateway remote")
     producer = read_config(evaluator_config) if evaluator_config else None
     queue = None
+    copies = {}
     if "scheduler" in config:
         queue_file = config_path(root, config["scheduler"], "scheduler")
         queue = read_config(queue_file)
+        if resolve_databases(root, queue, "ledger", "registrations"):
+            copies["scheduler"] = queue
+        if resolve_databases(root, remote, "registry.database", "namedQueue.ledger"):
+            copies["gateway"] = gateway_config
         check_scheduler(root, remote, queue, producer)
     if evaluator_config:
         evaluator_port = local_port(remote.get("evaluator"), "gateway remote.evaluator")
         ports.append(evaluator_port)
     if worker_config:
-        worker_port, boundary = worker_boundary(root, remote, worker_config, config.get("allowUnsettledWorker"), queue)
+        settings = read_config(worker_config)
+        if queue is not None and resolve_databases(root, settings, "ledger.database"):
+            copies["worker"] = settings
+        worker_port, boundary = worker_boundary(root, remote, settings, config.get("allowUnsettledWorker"), queue)
         ports.append(worker_port)
+    if "planner" in config:
+        planner_command, planner_port = planner_service(config["planner"], gateway_config, queue, scheduler, highs)
+        ports.append(planner_port)
     if len(set(ports)) != len(ports):
         raise DeploymentError("the bundled services require distinct loopback ports")
 
@@ -282,11 +336,22 @@ def run(deployment, web, evaluator, worker, probe, scheduler):
     if details.st_uid != os.getuid() or stat.S_IMODE(details.st_mode) & 0o077:
         raise DeploymentError(f"{state} must be private and owned by the launcher user")
     # Serialize launcher ownership of the state independently of port selection.
-    with os.fdopen(os.open(state / ".hydra.lock", os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600), "w") as lock:
+    flags = os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW
+    with os.fdopen(os.open(state / ".hydra.lock", flags, 0o600), "w") as lock, ExitStack() as files:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as error:
             raise DeploymentError(f"Hydra already owns {state}") from error
+        if copies:
+            directory = Path(files.enter_context(TemporaryDirectory(dir=state)))
+            for role, settings in copies.items():
+                (directory / role).write_text(json.dumps(settings))
+            if "scheduler" in copies:
+                queue_file = directory / "scheduler"
+            if "gateway" in copies:
+                gateway = directory / "gateway"
+            if "worker" in copies:
+                worker_config = directory / "worker"
         for number in ports:
             ensure_port_free(number)
         scratch = state / "tmp"
@@ -296,6 +361,11 @@ def run(deployment, web, evaluator, worker, probe, scheduler):
         signal.signal(signal.SIGINT, supervisor.request_stop)
         signal.signal(signal.SIGTERM, supervisor.request_stop)
         try:
+            if "planner" in config:
+                supervisor.start(
+                    "planner", planner_command,
+                    lambda: grpc_ready(probe, planner_port),
+                )
             if evaluator_config:
                 supervisor.start(
                     "evaluator", [evaluator, evaluator_config, f"{LOOPBACK}:{evaluator_port}"],
@@ -329,12 +399,12 @@ def run(deployment, web, evaluator, worker, probe, scheduler):
 
 
 def main():
-    web, evaluator, worker, probe, scheduler = sys.argv[1:6]
+    web, evaluator, worker, probe, scheduler, highs = sys.argv[1:7]
     parser = argparse.ArgumentParser(prog="hydra", description="Run the configured local Hydra services")
     parser.add_argument("deployment", type=Path, help="path to the deployment JSON file")
-    arguments = parser.parse_args(sys.argv[6:])
+    arguments = parser.parse_args(sys.argv[7:])
     try:
-        return run(arguments.deployment.resolve(strict=True), web, evaluator, worker, probe, scheduler)
+        return run(arguments.deployment.resolve(strict=True), web, evaluator, worker, probe, scheduler, highs)
     except (DeploymentError, OSError, ValueError, subprocess.TimeoutExpired) as error:
         print(f"hydra: {error}", file=sys.stderr)
         return 1

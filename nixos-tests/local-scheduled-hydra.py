@@ -48,13 +48,19 @@ def submit(token):
     assert machine.succeed(post).strip() == f"303 {url}"
 
 
-def scheduler_child(command):
+def scheduler_child(command, executable="hydra-scheduler"):
     leader = machine.succeed(f"systemctl show -p MainPID --value {unit}").strip()
     assert int(leader) > 0
-    lookup = shlex.join([tools["pgrep"], "-P", leader, "-f", f"/hydra-scheduler {command} "])
+    lookup = shlex.join([tools["pgrep"], "-P", leader, "-f", f"/{executable} {command} "])
     machine.wait_until_succeeds(lookup, timeout=timeout)
     (child,) = machine.succeed(lookup).splitlines()
     return child
+
+
+def unit_journal():
+    invocation = machine.succeed(f"systemctl show -p InvocationID --value {unit}").strip()
+    assert re.fullmatch("[0-9a-f]{32}", invocation), invocation
+    return f"journalctl _SYSTEMD_INVOCATION_ID={invocation} -o cat"
 
 
 def wait_stopped():
@@ -77,10 +83,11 @@ evaluation = {"worker": "producer", "claimant": "7", "operation": "17", "demand"
 selection = {"name": ["ci", "job"], "output": "out"}
 placement = {"id": "one", "worker": "native", "claimant": "19", "operation": "29", "profile": "builder",
              "targetStore": "local", "demand": [{"name": "build", "units": 1}]}
-configure("deployment", {
+endpoint = {"host": host, "port": 50080}
+deployment = {
     "stateDirectory": ".", "gateway": "gateway.json", "evaluator": "evaluator.json",
     "worker": "worker.json", "scheduler": "queue.json",
-})
+}
 configure("evaluator", {
     "journal": journal, "iets": tools["iets"], "sqlite": tools["sqlite"],
     "managedIets": {"directory": f"{state}/managed", "systemdRun": tools["systemdRun"]},
@@ -103,7 +110,7 @@ configure("gateway", {
         "namedQueue": pool | {"ledger": ledger, "evaluationPlacement": evaluation},
     },
 })
-configure("queue", pool | {
+queue = pool | {
     "sqlite": tools["sqlite"], "ledger": ledger, "registrations": registry,
     "evaluationScopes": ['["demo","scheduled"]'],
     "evaluators": [route | {"claimant": evaluation["claimant"]}],
@@ -112,7 +119,8 @@ configure("queue", pool | {
         "storeDir": "/nix/store", "placements": [placement],
     }]},
     "realizationWorkers": [{"host": host, "port": 50070, "claimant": placement["claimant"], "timeoutMs": 60000}],
-})
+}
+configure("queue", queue | {"remotePlanner": endpoint | {"timeoutMs": 4000, "requestBytes": 65536, "replyBytes": 4096}})
 
 claims = "SELECT operation, slot_held FROM hydra_resource_reserved_grants ORDER BY operation"
 attempts = "SELECT invocation, number, next_ordinal, outcome IS NULL FROM hydra_eval_attempts"
@@ -130,6 +138,18 @@ def wait_settlement(evaluation_held):
     )
 
 
+with subtest("A mismatched planner endpoint is rejected before any role starts"):
+    configure("deployment", deployment | {"planner": endpoint | {"backend": "highs", "port": 50081}})
+    machine.succeed(f"systemctl start {unit}")
+    machine.wait_until_succeeds(f"systemctl is-failed --quiet {unit}", timeout=timeout)
+    wait_stopped()
+    machine.wait_until_succeeds(
+        f"journalctl -u {unit} -o cat | grep -F 'the bundled planner and its caller must name the same endpoint'",
+        timeout=timeout,
+    )
+    machine.succeed(f"test ! -e {registry} && test ! -e {ledger} && test ! -e {journal}")
+
+configure("deployment", deployment | {"planner": endpoint | {"backend": "highs"}})
 with subtest("The packaged scheduler realizes the reported job while the evaluator is still open"):
     machine.succeed(f"systemctl start {unit}")
     assert wait_latest(".latest == null") is None
@@ -139,7 +159,17 @@ with subtest("The packaged scheduler realizes the reported job while the evaluat
     field = re.search(r'<input type="hidden" name="triggerId"\s+value="([0-9a-f-]{36})">', html)
     assert field is not None, html
     token = field[1]
-    submit(token)
+    planner = scheduler_child(".*127[.]0[.]0[.]1:50080", "hydra-scheduler-highs")
+    planner_log = unit_journal()
+    machine.succeed(f"kill -STOP {planner}")
+    try:
+        submit(token)
+        machine.wait_until_succeeds(
+            f"{planner_log} | grep -E 'remote planner:.*(deadline|time expired)'", timeout=timeout,
+        )
+        assert read(registry, runs) == f"1|{token}" and not read(ledger, claims)
+    finally:
+        machine.succeed(f"kill -CONT {planner}")
     early = wait_latest('.latest.builds[0].status == "succeeded"')
     assert early["id"] == 1 and early["status"] == early["evaluation"]["status"] == "pending", early
     assert read(journal, attempts) == "1|0|1|1"
@@ -149,6 +179,11 @@ with subtest("The packaged scheduler realizes the reported job while the evaluat
     output = report["outputs"]["out"]
     assert machine.succeed(shlex.join(["cat", output])) == "scheduled\n"
     wait_settlement(1)
+    decisions = [json.loads(line) for line in machine.succeed(planner_log).splitlines() if line.startswith('{"selected":')]
+    assert any(
+        type(row["selected"]) is int and row["selected"] == 1 and row["snapshot"].endswith("/remote-window")
+        for row in decisions
+    ), decisions
     receipt = read(ledger, execution)
     assert receipt == f"retired-claimed|{2**63}-0-0|whole-action-joined", receipt
 
@@ -164,7 +199,13 @@ with subtest("Losing a scheduler loop stops the bundle and a restart preserves t
     machine.succeed(f"kill -KILL {child}")
     machine.wait_until_succeeds(f"systemctl is-failed --quiet {unit}", timeout=timeout)
     wait_stopped()
+    machine.wait_until_succeeds(
+        f"{planner_log} | grep -F 'hydra: scheduler execute-realizations exited with signal 9'",
+        timeout=timeout,
+    )
+    configure("deployment", deployment | {"planner": endpoint | {"backend": "reference"}})
     machine.succeed(f"systemctl start {unit}")
+    reference = scheduler_child("127[.]0[.]0[.]1:50080")
     scheduler_child("execute-realizations")
     assert wait_latest('.latest.status == "succeeded"')["id"] == 1
     submit(token)
@@ -173,5 +214,21 @@ with subtest("Losing a scheduler loop stops the bundle and a restart preserves t
     assert read(journal, attempts) == "1|0|1|0"
     assert read(ledger, execution) == receipt
     assert read(ledger, claims) == "17|0\n29|0"
+    reference_log = unit_journal()
+    machine.succeed(f"kill -KILL {reference}")
+    machine.wait_until_succeeds(f"systemctl is-failed --quiet {unit}", timeout=timeout)
+    wait_stopped()
+    machine.wait_until_succeeds(
+        f"{reference_log} | grep -F 'hydra: planner exited with signal 9'",
+        timeout=timeout,
+    )
+
+with subtest("An inline restart after planner loss preserves the same settlement"):
+    configure("queue", queue)
+    configure("deployment", deployment)
+    machine.succeed(f"systemctl start {unit}")
+    scheduler_child("reconcile")
+    assert wait_latest('.latest.status == "succeeded"')["id"] == 1
+    assert read(registry, runs) == f"1|{token}" and read(ledger, execution) == receipt
     machine.succeed(f"systemctl stop {unit}")
     wait_stopped()

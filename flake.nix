@@ -374,6 +374,7 @@
             iets = iets.packages.${system}.default;
           };
           hydra-local = import ./packaging/lean-local.nix {
+            highsPlanner = packages.${system}.hydra-scheduler-highs;
             inherit pkgs leanRuntime;
             web = packages.${system}.hydra-web;
             evaluator = packages.${system}.hydra-evaluator-worker;
