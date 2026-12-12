@@ -301,8 +301,58 @@ private def switchedLedger (sqlite root : System.FilePath) : IO Unit := do
   finally release.resolve ()
   IO.println "Worker refused scope substitution before observation and during release"
 
+-- A shared launch journal fences duplicate starts but does not make two
+-- live workers share a cache. B binds before A consumes the permission.
+-- Recover the exact grant through B after losing A's positive Start reply.
+private def overlappingCaches (sqlite database : System.FilePath) : IO Unit := do
+  let (store, journal) ← scopedLedger sqlite database
+  let scope ← activate sqlite database
+  let some grant ← current store proposal.key | throw (IO.userError "missing overlapping grant")
+  let count ← IO.mkRef (0 : Nat)
+  let make := openWorker store (fun _ => do
+    count.modify (· + 1)
+    testBundle) (fun _ => pure false) (some journal)
+  let a ← make
+  let b ← make
+  require (a.ledgerIdentity.isSome && a.ledgerIdentity == b.ledgerIdentity) "different worker pins"
+  let serve := fun worker => Hydra.Agent.Grpc.register _root_.Grpc.Server.empty worker
+    (· == proposal.request.descriptor)
+    (some ⟨Hydra.Agent.ReservationScope.observeSQLite sqlite database .scalar, proposal.request.claimant⟩)
+  withServer (serve a) fun portA => withServer (serve b) fun portB =>
+    withChannel portA fun channelA => withChannel portB fun channelB => do
+      let first := Client.viaGrpc (_root_.Grpc.Channel.unary channelA) scope
+      let second := Client.viaGrpc (_root_.Grpc.Channel.unary channelB) scope
+      let .ok (.binding .bound) ← second.send grant.handle .bind
+        | throw (IO.userError "B did not bind the pending grant")
+      let cut := cutAfter first .start (· == .start .started)
+      let .error (.command .start (.unobserved _)) ← cut.advance grant (fun _ => pure false)
+        | throw (IO.userError "did not interrupt the first start")
+      waitingReport first grant
+      let .granted retry ← recover store proposal | throw (IO.userError "no grant after start")
+      require (retry.handle == grant.handle) "recovery changed dispatch"
+      let .ok (.observed (some ⟨.pending, none⟩) (some .unavailable) none) ←
+          second.advance retry (fun _ => pure false)
+        | throw (IO.userError "B did not retain its pending cache and refuse the consumed start")
+      let .ok (.observed (some ⟨.active, some (.ok _)⟩) none (some (.decided .committed))) ←
+          first.advance retry (fun result => pure (result == evidence))
+        | throw (IO.userError "A did not commit its exact result")
+      require ((← store.read proposal.key) == .terminal .succeeded) "missing logical resolution"
+      let .ok (.observation (some ⟨.pending, none⟩)) ← second.send retry.handle .observe
+        | throw (IO.userError "expected B's earlier cache even after A committed")
+      let .claimed ← journal.read retry.handle.key retry.handle.dispatch
+        | throw (IO.userError "the original consumed permission changed")
+      let .ok (.unconfirmed none) ← second.retire retry
+        | throw (IO.userError "B treated the consumed permission as unused")
+      let .ok (.settlement .busy) ← second.send retry.handle .settle
+        | throw (IO.userError "B could settle A's attempt without quiescence")
+      require ((← count.get) == 1) "overlapping bindings executed more than once"
+      require ((← store.held) == #[(retry.handle.key, retry.handle.dispatch.assignment)])
+        "the charge was lost without independent quiescence"
+  IO.println "Overlapping worker caches reported active and pending under one consumed grant"
+
 def main : List String → IO Unit
   | [sqlite, database] => do
     exercise sqlite database
     switchedLedger sqlite (database ++ ".worker-swap")
+    overlappingCaches sqlite (database ++ ".worker-overlap")
   | _ => throw (IO.userError "expected SQLITE DATABASE")
