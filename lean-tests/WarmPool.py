@@ -2,8 +2,10 @@
 
 from contextlib import closing
 import json
+import os
 from pathlib import Path
 import select
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -137,6 +139,87 @@ def pressure(directory, scheduler, charged):
         single(directory, scheduler, True, "repeat", "GS", "running", b"pod-builder-b-active-3")
 
 
+def parallel(directory, scheduler):
+    # B and C share the first lane. A has a real outstanding grant but
+    # starts cold, and cannot observe its Deployment until B is blocked.
+    config = directory / "config.json"
+    data = json.loads(config.read_text())
+    a, = data["workers"]
+    b = dict(name="builder-b", claimant="20", uid="standby", baseline=False)
+    c = dict(name="builder-c", claimant="21", uid="spare", baseline=False)
+    command = [scheduler, "warm-pool", config]
+    mode = directory / "case"
+    trace = directory / "trace"
+    trace.write_text("")
+    mode.write_text("ordered")
+    for worker in (a, b, c):
+        (directory / worker["name"]).write_text("")
+
+    def status(worker, action):
+        return dict(name=worker["name"], claimant=worker["claimant"], action=action)
+
+    def ownership(epoch, active=None):
+        with closing(sqlite3.connect(data["ledger"])) as conn:
+            check_inventory(conn, True)
+            owners = dict(conn.execute("SELECT claimant, epoch FROM hydra_resource_worker_scaler"))
+            assert owners == {"": epoch, "19": epoch if active else 1, "20": epoch, "21": epoch}, owners
+            gates = dict(conn.execute("SELECT claimant, instance FROM hydra_resource_worker_gate"))
+            assert gates == {"19": active, "20": None, "21": None}, gates
+
+    # Rejection must leave the seed epoch alone. One-shot remains serial.
+    data.update(workers=[b, c], intervalMs=100)
+    for value, reason in [(0, b"positive warm pool parallelism"), (None, b"Natural number expected")]:
+        config.write_text(json.dumps(data | {"parallelism": value}))
+        result = subprocess.run(command + ["--once"], capture_output=True, timeout=30)
+        assert result.returncode and reason in result.stderr, result
+    assert not trace.read_text()
+    config.write_text(json.dumps(data | {"parallelism": 99}))
+    rows = subprocess.check_output(command + ["--once"], timeout=30).splitlines()
+    assert list(map(json.loads, rows)) == [status(b, "waiting"), status(c, "waiting")]
+    assert trace.read_text() == "bbcc"
+    ownership(2)
+
+    config.write_text(json.dumps(data | {"workers": [b, c, a], "parallelism": 2}))
+    mode.write_text("lanes")
+    trace.write_text("")
+    release = directory / "release"
+    with subprocess.Popen(command, stdout=subprocess.PIPE, start_new_session=True) as process:
+        pending = b""
+        deadline = time.monotonic() + 30
+
+        def read():
+            nonlocal pending
+            while b"\n" not in pending:
+                assert select.select([process.stdout], [], [], max(0, deadline - time.monotonic()))[0], trace.read_text()
+                chunk = process.stdout.read1()
+                assert chunk, trace.read_text()
+                pending += chunk
+            line, pending = pending.split(b"\n", 1)
+            return json.loads(line)
+
+        try:
+            assert read() == status(a, "activated")
+            for _ in range(2):
+                assert read() == status(a, "running")
+            calls = trace.read_text()
+            assert calls.count("a") >= 9 and calls.replace("a", "") == "b", calls
+            ownership(3, b"pod-builder-a-active-1")
+            release.touch()
+            for action in ("waiting", "scaledDown"):
+                for worker in (b, c):
+                    row = read()
+                    while row == status(a, "running"):
+                        row = read()
+                    assert row == status(worker, action), row
+            ownership(3, b"pod-builder-a-active-1")
+            assert trace.read_text().replace("a", "").startswith("bbccbbbccc")
+            assert "!" not in trace.read_text()
+        finally:
+            release.touch()
+            if process.poll() is None:
+                os.killpg(process.pid, signal.SIGTERM)
+
+
 ACTIVATION = "hydra.io/activation"
 
 
@@ -146,7 +229,10 @@ def owner(kind, name, uid):
 
 def list_pods(directory, resource, flags, mode, trace, previous):
     workers = json.loads((directory / "config.json").read_text())["workers"]
-    target = workers[0] if previous.endswith("A") else workers[-1]
+    if mode in ("ordered", "lanes"):
+        target, = [w for w in workers if w["name"] == trace.name]
+    else:
+        target = workers[0] if previous.endswith("A") else workers[-1]
     name, claimant = target["name"], target["claimant"]
     selector = f"hydra.io/worker={name},hydra.io/claimant={claimant},hydra.io/autoscale=true"
     assert flags == ["-l", selector, "--chunk-size=0", "-o", "json"], flags
@@ -223,10 +309,42 @@ def kubectl(args):
     action, target, *flags = args[5:]
     mode = (directory / "case").read_text()
     trace = directory / "trace"
+    if mode in ("ordered", "lanes"):
+        name = target.split("/")[1] if target.startswith("deployment/") else flags[1].split(",")[0].split("=")[1]
+        # Mutual exclusion within each lane, including the stalled request.
+        lock = directory / ("lane-a" if name == "builder-a" else "lane-bc")
+        lock.mkdir()
+        try:
+            with trace.open("a") as output:
+                output.write(name[-1])
+            if mode == "lanes":
+                blocked = directory / "blocked"
+                if name == "builder-b" and not blocked.exists():
+                    blocked.touch()
+                    wait_for = directory / "release"
+                else:
+                    wait_for = blocked
+                deadline = time.monotonic() + 45
+                while not wait_for.exists():
+                    assert time.monotonic() < deadline
+                    time.sleep(0.01)
+            worker_trace = directory / name
+            respond(directory, action, target, flags, mode, worker_trace)
+            if name == "builder-a":
+                calls = worker_trace.read_text()
+                assert ("GLP" + "GS" * len(calls)).startswith(calls), calls
+            return
+        finally:
+            lock.rmdir()
+    return respond(directory, action, target, flags, mode, trace)
+
+
+def respond(directory, action, target, flags, mode, trace):
     previous = trace.read_text()
     if action == "get" and target in ("pods", "pods,replicasets"):
         return list_pods(directory, target, flags, mode, trace, previous)
-    assert target in ("deployment/builder-a", "deployment/builder-b") and flags[-2:] == ["-o", "json"]
+    assert target in ("deployment/builder-a", "deployment/builder-b", "deployment/builder-c")
+    assert flags[-2:] == ["-o", "json"]
     state = directory / (target.split("/")[1] + ".json")
     deployment = json.loads(state.read_text())
     meta, spec, status = (deployment[key] for key in ["metadata", "spec", "status"])
@@ -234,7 +352,8 @@ def kubectl(args):
     primary = mode == "pressure" and target == "deployment/builder-a"
     if action == "patch":
         assert not primary
-        replicas = 0 if mode == "pressure" and "P" in previous else 1
+        contract = (mode == "pressure" and "P" in previous) or (mode == "lanes" and target != "deployment/builder-a")
+        replicas = 0 if contract else 1
         if target == "deployment/builder-b":
             with closing(sqlite3.connect(directory / "ledger.sqlite")) as db:
                 assert db.execute("SELECT instance FROM hydra_resource_worker_gate WHERE claimant='20'").fetchone() == (
@@ -342,7 +461,7 @@ def single(directory, scheduler, charged, mode, calls, expected=None, instance=N
         check_inventory(conn, charged)
 
 
-def fixture(directory, lean, source, sqlite, scheduler, charged):
+def fixture(directory, lean, source, sqlite, scheduler, charged, lanes=False):
     db = directory / "ledger.sqlite"
     pin = json.loads(subprocess.check_output(
         [lean, "-DwarningAsError=true", "--run", source, sqlite, db, "seed" if charged else "empty"], timeout=60,
@@ -356,9 +475,12 @@ def fixture(directory, lean, source, sqlite, scheduler, charged):
         workers=[dict(name="builder-a", claimant="19", uid="original", baseline=not charged)],
         kubernetes=dict(kubectl=str(program), kubeconfig=str(directory / "cluster"), namespace="hydra"),
     )))
-    for name, claimant, uid in [("builder-a", "19", "original"), ("builder-b", "20", "standby")]:
+    deployments = [("builder-a", "19", "original"), ("builder-b", "20", "standby")]
+    if lanes:
+        deployments.append(("builder-c", "21", "spare"))
+    for name, claimant, uid in deployments:
         labels = {"hydra.io/worker": name, "hydra.io/claimant": claimant, "hydra.io/autoscale": "true"}
-        warm = name == "builder-a" and not charged
+        warm = name != "builder-a" if lanes else name == "builder-a" and not charged
         (directory / f"{name}.json").write_text(json.dumps(dict(
             apiVersion="apps/v1", kind="Deployment",
             metadata=dict(name=name, namespace="hydra", uid=uid, labels=labels,
@@ -367,6 +489,9 @@ def fixture(directory, lean, source, sqlite, scheduler, charged):
             spec=dict(template=dict(metadata=dict(labels=labels)), replicas=int(warm), strategy=dict(type="Recreate")),
             status=ready(1) if warm else dict(observedGeneration=1),
         )))
+
+    if lanes:
+        return parallel(directory, scheduler)
 
     def turn(mode, calls, expected=None, instance=None):
         single(directory, scheduler, charged, mode, calls, expected, instance)
@@ -416,3 +541,5 @@ if __name__ == "__main__":
         for charged in (True, False):
             with TemporaryDirectory() as tmp:
                 fixture(Path(tmp).resolve(), *sys.argv[1:], charged)
+        with TemporaryDirectory() as tmp:
+            fixture(Path(tmp).resolve(), *sys.argv[1:], charged=True, lanes=True)

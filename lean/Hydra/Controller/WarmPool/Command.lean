@@ -2,7 +2,8 @@ module
 
 import Hydra.Controller.WarmPool.Kubernetes
 import Hydra.Controller.WarmPool.SQLite
-public import Hydra.Controller.WarmPool.Pressure
+public import Hydra.Controller.WarmPool.Fleet
+import Std.Sync.Mutex
 import Std.Time
 import Hydra.Agent.ReservationScope.Core
 import Hydra.Completion.SQLiteHistory
@@ -18,6 +19,7 @@ private structure Config where
   ledger : System.FilePath
   history : String
   scope : String
+  parallelism : Nat
   intervalMs : Nat
   graceMs : Nat
   kubernetes : Kubernetes.Config
@@ -46,8 +48,8 @@ private def validateRule (workers : List Kubernetes.Target) (rule : Pressure.Rul
     throw "expected positive pressure threshold and windows covering the minimum interval"
 
 private def parseConfig (json : Json) : Except String Config := do
-  onlyFields json ["sqlite", "ledger", "history", "scope", "intervalMs", "graceMs", "kubernetes", "workers",
-    "pressure"]
+  onlyFields json ["sqlite", "ledger", "history", "scope", "parallelism", "intervalMs", "graceMs",
+    "kubernetes", "workers", "pressure"]
   onlyFields (← json.getObjVal? "kubernetes") ["k3s", "kubectl", "kubeconfig", "namespace"]
   for worker in ← json.getObjValAs? (Array Json) "workers" do
     onlyFields worker ["name", "uid", "claimant", "baseline"]
@@ -59,11 +61,13 @@ private def parseConfig (json : Json) : Except String Config := do
       let expected ← meter.getObjVal? "expected"
       onlyFields expected ["worker", "scope", "clockId", "incarnation"]
       onlyFields (← expected.getObjVal? "scope") ["provider", "identity", "domain", "memoryBasis"]
-  let config : Config ← fromJson? json
+  let config : Config ← fromJson? <|
+    if (← json.getObj?).contains "parallelism" then json else json.setObjVal! "parallelism" (toJson 1)
   unless Agent.ReservationScope.valid config.history && Agent.ReservationScope.valid config.scope do
     throw "expected retained warm pool history and scope"
   unless 0 < config.intervalMs && config.intervalMs < UInt32.size && 0 < config.graceMs do
     throw "expected a positive uint32 intervalMs and positive graceMs"
+  unless 0 < config.parallelism do throw "expected positive warm pool parallelism"
   let workers := config.workers.toList
   unless !workers.isEmpty && (workers.map (·.claimant)).Nodup &&
       (workers.map (·.name)).Nodup && (workers.map (·.uid)).Nodup do
@@ -113,6 +117,66 @@ public def checkPressure (ledger : Ledger) (rule : Pressure.Rule) (worker : Work
     return Pressure.evaluate rule worker source pair cut seen
   try acquire catch _ => pure noneAvailable
 
+private def report (state : Fleet.State) (signal : Option Nat) (action : Action) : String :=
+  let descriptor := state.descriptor
+  let pressure := descriptor.link.toList.map fun rule =>
+    -- Only a positive signal identifies an interval that contributed to this turn.
+    let endpoint := signal.toList.map fun _ => ("clockUsec", toJson state.seen)
+    ("pressure", Json.mkObj ([("source", toJson rule.source), ("cpuMilli", toJson signal)] ++ endpoint))
+  (Json.mkObj ([("claimant", toJson descriptor.worker.claimant), ("name", toJson descriptor.name),
+    ("action", toJson (actionName action))] ++ pressure)).compress
+
+-- Cancellation is cooperative. A long interval must not delay a join
+-- until the next scheduled sweep.
+private def pause (intervalMs : Nat) : BaseIO Unit := do
+  let mut remaining := intervalMs
+  while remaining > 0 && !(← IO.checkCanceled) do
+    let chunk := min remaining 100
+    IO.sleep chunk.toUInt32
+    remaining := remaining - chunk
+
+private def runLane (ledger : Ledger) (graceMs intervalMs : Nat) (started : Option Nat)
+    (write : Bool → String → IO Unit) (once : Bool) (lane : Array Fleet.State) : IO UInt32 := do
+  let check := fun rule worker => checkPressure ledger rule worker started
+  let mut progress := lane
+  repeat
+    let mut next := #[]
+    let mut failed := false
+    for state in progress do
+      if !once && (← IO.checkCanceled) then return 0
+      let (updated, signal, outcome) ← Fleet.turn ledger graceMs check state
+      match outcome with
+      | .error error =>
+        write true s!"hydra-scheduler: warm-pool {state.descriptor.name}: {error}"
+        failed := true
+      | .ok action => write false (report updated signal action)
+      next := next.push updated
+    if once then return if failed then 1 else 0
+    progress := next
+    pause intervalMs
+
+-- Each job is a continuous serial lane. Stop the others on an unexpected
+-- exit, including an output failure. Join even a partially started roster.
+private def supervise (jobs : Array (IO Unit)) : IO Unit := do
+  let running ← IO.mkRef (#[] : Array (Task (Except IO.Error Unit)))
+  try
+    for job in jobs do
+      if ← IO.checkCanceled then return
+      let task ← IO.asTask job .dedicated
+      running.modify (·.push task)
+    let tasks ← running.get
+    while !(← IO.checkCanceled) do
+      for task in tasks do
+        if ← IO.hasFinished task then
+          match ← IO.wait task with
+          | .error error => throw error
+          | .ok () => throw (IO.userError "warm pool lane exited unexpectedly")
+      IO.sleep 100
+  finally
+    let tasks ← running.get
+    for task in tasks do IO.cancel task
+    for task in tasks do discard <| IO.wait task
+
 /-- The operator preserves a single writer, the same route and worker
 bindings, and one continuous monotonic clock per process. Failed turns and
 restarts discard idle evidence. A single sweep never waits for convergence. -/
@@ -128,38 +192,24 @@ public def runFile (file : System.FilePath) (once : Bool) : IO UInt32 := do
   unless sqlite.isAbsolute && config.ledger.isAbsolute && !sqlite.toString.contains '\x00' &&
       !config.ledger.toString.contains '\x00' do
     throw (IO.userError "expected absolute sqlite and ledger paths")
-  let providers ← config.workers.mapM (Kubernetes.provider config.kubernetes config.history config.scope)
+  let rules := config.pressure.getD #[]
+  let roster ← config.workers.mapM fun target => do
+    let provider ← Kubernetes.provider config.kubernetes config.history config.scope target
+    let link := rules.find? (·.standby == target.claimant)
+    return (⟨⟨target.claimant, target.baseline⟩, target.name, provider, link⟩ : Fleet.Descriptor)
   let lineage := Completion.SQLiteHistory.atIdentity "hydra_resource_reserved" config.history sqlite config.ledger
   let ledger ← SQLite.openLedger sqlite config.ledger lineage config.scope (config.workers.map (·.claimant))
-  let rules := config.pressure.getD #[]
-  let links := config.workers.map fun target => rules.find? (·.standby == target.claimant)
-  let mut progress : Array (Option Idle × Nat) := Array.replicate config.workers.size (none, 0)
-  repeat
-    let mut next := #[]
-    let mut failed := false
-    for target in config.workers, provider in providers, link in links, (since, seen) in progress do
-      let worker : Worker := ⟨target.claimant, target.baseline⟩
-      let (watermark, signal) ← match link with
-        | some rule => checkPressure ledger rule worker started seen
-        | none => pure (seen, none)
-      let effective := Pressure.effective worker signal
-      match ← (reconcile ledger provider config.graceMs IO.monoMsNow effective since).toBaseIO with
-      | .error error =>
-        IO.eprintln s!"hydra-scheduler: warm-pool {target.name}: {error}"
-        failed := true
-        -- Forget idle evidence but never reuse a measurement on retry.
-        next := next.push (none, watermark)
-      | .ok (sample, action) =>
-        let pressure := link.toList.map fun rule =>
-          -- Only a positive signal identifies an interval that contributed to this turn.
-          let endpoint := signal.toList.map fun _ => ("clockUsec", toJson watermark)
-          ("pressure", Json.mkObj ([("source", toJson rule.source), ("cpuMilli", toJson signal)] ++ endpoint))
-        IO.println (Json.mkObj ([("claimant", toJson target.claimant), ("name", toJson target.name),
-          ("action", toJson (actionName action))] ++ pressure)).compress
-        next := next.push (sample, watermark)
-    (← IO.getStdout).flush
-    if once then return if failed then 1 else 0
-    progress := next
-    IO.sleep config.intervalMs.toUInt32
+  let out ← IO.getStdout
+  let err ← IO.getStderr
+  let lock ← Std.Mutex.new ()
+  let write := fun failed line => show IO Unit from lock.atomically do
+    let stream := if failed then err else out
+    stream.putStrLn line
+    stream.flush
+  let lanes := Fleet.lanes (if once then 1 else config.parallelism) roster
+  let run := runLane ledger config.graceMs config.intervalMs started write once
+  if let #[lane] := lanes then return ← run lane
+  supervise (lanes.map fun lane => discard (run lane))
+  return 0
 
 end Hydra.Controller.WarmPool
