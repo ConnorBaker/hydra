@@ -3,13 +3,24 @@
   nixpkgs,
   leanRuntime,
   worker,
+  pressure ? false,
 }:
 
 let
   pkgs = nixpkgs.legacyPackages.${system};
   inherit (pkgs) lib;
-  name = "hydra-kubernetes-warm-pool";
+  name = if pressure then "hydra-kubernetes-warm-pressure" else "hydra-kubernetes-warm-pool";
   gates = "/run/warm-builds";
+  pulse = lib.optionalString pressure ''
+    if test "$label" = base; then
+      IFS= read -r start < /hydra-gates/pulse
+      test "$start" = busy
+      end=$((SECONDS + 300))
+      while ! test -e /hydra-gates/stop; do
+        test "$SECONDS" -lt "$end" || exit 1
+      done
+    fi
+  '';
   jobs = pkgs.writeText "${name}-jobs.nix" ''
     { label }: derivation {
       inherit label;
@@ -19,7 +30,7 @@ let
       allowSubstitutes = false;
       args = [ "-ec" '''
         printf '%s\n' "$label" >> /hydra-gates/started
-        IFS= read -r release < "/hydra-gates/$label"
+        ${pulse}IFS= read -r release < "/hydra-gates/$label"
         test "$release" = release
         printf '%s\n' "$label" > "$out"
       ''' ];
@@ -73,6 +84,9 @@ in
 (import (nixpkgs + "/nixos/lib/testing-python.nix") { inherit system; }).simpleTest {
   inherit name;
   nodes = {
+    # The dedicated primary daemon keeps its sandboxed builder in the
+    # service cgroup observed by the collector.
+    kube1.nix.settings.use-cgroups = lib.mkIf pressure false;
     kube1.imports = [
       cluster.nodes.kube1
       agent
@@ -111,6 +125,10 @@ in
         nixStore = "${pkgs.nix}/bin/nix-store";
         instantiate = "${pkgs.nix}/bin/nix-instantiate";
         sqlite = lib.getExe pkgs.sqlite;
+      }
+      // lib.optionalAttrs pressure {
+        collector = "${leanRuntime}/bin/hydra-phase-collect";
+        systemctl = "${pkgs.systemd}/bin/systemctl";
       };
     in
     cluster.setup
@@ -124,5 +142,8 @@ in
       inherit pkgs;
       builders = [ ];
     }
-    + builtins.readFile ./kubernetes-warm-pool.py;
+    + builtins.readFile ./kubernetes-warm-pool.py
+    + builtins.readFile (
+      if pressure then ./kubernetes-warm-pressure.py else ./kubernetes-warm-demand.py
+    );
 }

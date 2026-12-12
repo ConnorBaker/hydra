@@ -25,7 +25,7 @@ private def grant (ledger : ReservedStore) (id : UInt64) : IO DispatchHandle := 
   let some dispatch ← ledger.dispatch key | throw (IO.userError "missing dispatch")
   return ⟨key, dispatch⟩
 
-private def exercise (sqlite db : System.FilePath) (seed : Bool) : IO Unit := do
+private def exercise (sqlite db : System.FilePath) (seed : Option Bool) : IO Unit := do
   let store ← ResourceReservedSQLite.openStore sqlite db "pool" #[⟨"cpu", 2⟩]
   let ledger := store.authority
   let some lineage := ledger.lineage | throw (IO.userError "missing lineage")
@@ -36,10 +36,11 @@ private def exercise (sqlite db : System.FilePath) (seed : Bool) : IO Unit := do
   let route : NamedAuthority.Route := ⟨history, scope, 19⟩
   let openGate := SQLite.openLedger sqlite db lineage
   let pool ← openGate scope #[19]
-  let initial ← grant ledger 1
-  if seed then
+  if let some charged := seed then
+    if charged then discard (grant ledger 1)
     IO.println (Lean.Json.mkObj [("history", .str history), ("scope", .str scope)]).compress
     return
+  let initial ← grant ledger 1
   let direct ← Recovery.openDirectNamedSQLite sqlite db lineage scope (some 19)
   let call := NamedAuthority.serve route inspect ledger direct route
   let demand := pool.observe 19
@@ -147,6 +148,7 @@ private def exercise (sqlite db : System.FilePath) (seed : Bool) : IO Unit := do
 
 def main (args : List String) : IO Unit := do
   match args with
-  | [sqlite, db] => exercise sqlite db false
-  | [sqlite, db, "seed"] => exercise sqlite db true
-  | _ => throw (IO.userError "expected SQLITE DATABASE [seed]")
+  | [sqlite, db] => exercise sqlite db none
+  | [sqlite, db, "seed"] => exercise sqlite db (some true)
+  | [sqlite, db, "empty"] => exercise sqlite db (some false)
+  | _ => throw (IO.userError "expected SQLITE DATABASE [seed|empty]")

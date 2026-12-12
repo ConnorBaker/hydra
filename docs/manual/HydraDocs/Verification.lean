@@ -631,6 +631,21 @@ Hold the baseline build open. Require a new grant to activate the second worker,
 
 Delete the active second worker Pod and restart the scaler. Its replacement must fail to recover the direct binding. Beyond the grace interval require the same pending claim and charge, a provisioned replacement and no duplicate launch. The final build remains unresolved. This scenario exercises the fixed roster separately from browser submission, evaluation and the timing probe below.
 
+## Warming a standby before the next grant
+%%%
+tag := "warm-pressure-checks"
+%%%
+
+The synthetic manager in `lean-tests/RealizationTelemetry.lean` supplies a measured zero CPU delta with unavailable memory, then a positive interval. The test decodes the exported pair and checks identity, boot and clock fields. Counter reset, disappearance and changed invocation fail. A delayed calibration subtracts the manager delay before rounding. This test uses private files and does not establish real host attribution or clock synchronization.
+
+`WarmPool.lean` seeds a protected named SQLite ledger with a charge or with none. `WarmPool.py` runs the ordinary warm-pool command continuously against each database with the same ready baseline and a single idle standby. The source Deployment read publishes one synthetic CPU sample per turn. A delta of 500001 μs over one second rounds up to the 501 milli-thread threshold. Only the charged source prewarms its standby. Replaying that same pair starts the standby's idle grace. On a later turn the gate closes before a request for zero replicas. The trace checks activation, waiting, contraction, and return to cold, with the original grant inventory unchanged and no standby grant. Missing, malformed, pre-start, too old, future, wrong-scope, wrong-clock, short, unknown, reset, zero, below-threshold and reused elapsed timestamps provide no signal. The old one-shot outputs omit pressure entirely. These checks exercise the real scheduler and SQLite with simulated `kubectl` and synthetic readings. They measure neither latency gains nor attribution of the CPU sample to the assigned work.
+
+The opt-in `kubernetes-warm-pressure` check of the {ref "warm-pressure-deployment"}[pressure rule] shares the three guests and grant path of `kubernetes-warm-pool`. Its first Nix build waits and then runs a bounded CPU loop in the primary host’s dedicated `nix-daemon.service`. The fixture disables Nix’s separate build cgroups on that host and checks the labelled builder is present in the service cgroup. The packaged `hydra-phase-collect --baseline` samples that allocation. These readings include the daemon and its descendants. Attributing the full rate to an individual job would require additional evidence.
+
+The driver pins the boot, unit invocation and population independently, then publishes observations by atomic replacement on the controller. With the first grant still held, missing, low and deliberately delayed high readings must leave the standby cold. Fresh observations at or above 100 milli-threads must activate the standby before the second registration exists. The driver checks the controller’s reason, gate, ready pod and exact first charge. The same pod and container must receive the next grant. After the new build settles, publications remain stopped. The standby must contract while the primary remains charged. The test assumes compatible clocks, a trusted relay and an isolated daemon. It does not measure a latency improvement.
+
+Run `nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-warm-pressure.x86_64-linux`. As with the grant-only check, allow 8 GiB guest RAM plus host overhead and three 20 GiB virtual disks.
+
 ## Timing a fresh Pod per request
 
 This opt-in experiment runs separately from the Helm scenarios. Run the following on x86-64 Linux with KVM. A cache hit reuses earlier measurements. Add `--rebuild` for fresh samples and inspect `HYDRA_POD_SAMPLE` and `HYDRA_POD_SUMMARY` in the live log.
@@ -895,13 +910,17 @@ For the two-worker case with separate stores and Service routing, see the {ref "
 
 The {ref "cpu-arbitration-deployment"}[CPU arbitration package] runs Tribuchet’s policy traces. `packaging/lean-cpu-policy-tests.rs` uses synthetic thread and cgroup files. The younger build should first qualify at five seconds despite reversed identifier order. A drop in leader demand or host memory must clear the hold recommendation. A gap, changed invocation, moved thread, pre-existing freeze or missing frozen-time counter must discard the comparison.
 
-`packaging/lean-cpu-arbitration-test.py` uses ordinary files, pipes and a simulated service manager. It tests deadline expiry, lost acknowledgements and ambiguous writes. Replacing the path after the freeze must leave its replacement untouched while the original file receives the thaw. A stale sample, missing owner lock or pre-existing freeze must permit no write.
+`packaging/lean-cpu-arbitration-test.py` uses ordinary files, pipes and a simulated service manager. It tests deadline expiry, lost acknowledgements and ambiguous writes. Replacing the path after the freeze must leave its replacement untouched while the original file receives the thaw. A stale sample, missing owner lock or pre-existing freeze must permit no write. A proposal already 500 ms old before the first manager query or reaching that age at the second query must leave the registration unspent.
 
 Run `nix build -L --no-link .#hydraJobs.nixosTests.managed-nix-cpu.x86_64-linux` for the isolated two-CPU guest. Three local managed builds share numeric request and assignment identifiers but have distinct execution scopes and SQLite ledgers. Only two opt in. Load from the ordinary build and the older participant must leave the idle younger build alone. After sustained demand from both participants, the test requires a pause of the younger one. Its memory and slot must remain charged. Over at least 50 ms its CPU counter must stay flat while both peers advance.
 
 After observing a pause, the guest kills the arbiter through a pinned process descriptor. Within five seconds of that cut the driver must observe thaw. It checks renewed CPU use, unchanged invocations, original holds and no premature join. All three builds must then return the expected bytes and settle their original grants. The watchdog remains independent. The observation cannot distinguish release on pipe closure from timer expiry. The five-second test deadline applies only to this guest. General kernel and scheduling bounds remain open.
 
-One run with two virtual CPUs recorded 61,994 microseconds of suspension. During the check the older build and the unrestricted control used 44,030 and 45,958 microseconds of CPU respectively. The paused build used zero. The guest observed thaw about 9 milliseconds after interrupting the decision service and verified all three outputs. Two earlier samples failed the combined identity and freshness check. These observations give no upper bound on physical response time.
+The second scenario repeats the workload with three fresh execution boundaries and outputs. It stalls only the decision process, leaving its pipe open and the independent watchdog running. Require the younger unit to be frozen after the stall, then observe thaw and increasing CPU time while the decision process remains stopped. For the two-second lease the test accepts at least 1.5 and less than 5 seconds of cumulative frozen time. It requires exactly one requested pause for the invocation with `reason=deadline` and `release=cleared`.
+
+Resume the same decision process. In each of two four-second windows, require CPU progress on all three builds and no further frozen time. More controller writes show activity but can include empty samples. Keep the younger registration spent and all slots charged until releasing the builders. Verify the three outputs and final settlements. In the guest log, `HYDRA_CPU_PAUSE` identifies the loss case and `HYDRA_CPU_EXPIRY` the stall case. The latter’s `proposalAgeMs` measures sample age on entry to the hold, independently of suspension time.
+
+An earlier run of the loss case with two virtual CPUs recorded 61,994 microseconds of suspension. During the check the older build and the unrestricted control used 44,030 and 45,958 microseconds of CPU respectively. The paused build used zero. The guest observed thaw about 9 milliseconds after interrupting the decision service and verified all three outputs. Two earlier samples failed the combined identity and freshness check. These observations give no upper bound on physical response time.
 
 The `postgres-native-worker-gateway` fixture uses two native gateways, one Iets evaluator, one managed Nix worker, and a fixed PostgreSQL writer. It interrupts the original gateway after the client sends a trigger without reading its reply and PostgreSQL commits the registration. While a real sandboxed build waits at a FIFO, the peer and reopened gateway recover the same receipt. The fixture requires both gateways to report the same terminal result, one evaluator launch, one Nix build invocation, one grant and launch claim, and release after whole-attempt evidence. The single-guest VM passed with native binaries built incrementally using the pinned Lean toolchain.
 
@@ -1036,6 +1055,7 @@ nix build -L --no-link --print-out-paths .#hydraJobs.nixosTests.scheduler-measur
 nix build -L --no-link .#hydraJobs.nixosTests.managed-nix-cpu.x86_64-linux
 nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-pod-overhead.x86_64-linux
 nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-warm-pool.x86_64-linux
+nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-warm-pressure.x86_64-linux
 nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-postgres-component.x86_64-linux
 nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-hydra.x86_64-linux
 nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-hydra-evaluator-loss.x86_64-linux

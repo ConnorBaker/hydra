@@ -1,4 +1,5 @@
 import Hydra.Agent.RealizationTelemetry
+import Hydra.Controller.Planning.SystemdBaseline
 
 open Lean Hydra.Agent.ExecutionBoundary Hydra.Agent.RealizationTelemetry
 
@@ -18,12 +19,39 @@ private structure Config where
   intervalMs : Nat
   deriving FromJson
 
+private def manager (path : Option System.FilePath) : IO System.FilePath := do
+  let configured := path.or ((← IO.getEnv "HYDRA_TELEMETRY_SYSTEMCTL").map System.FilePath.mk)
+  let some systemctl := configured | throw (IO.userError "configure systemctl or run the Nix app")
+  return systemctl
+
+private structure Population where
+  worker : String
+  unit : String
+  intervalMs : Nat
+  systemctl : Option System.FilePath
+  deriving FromJson
+
+private def baseline (file : String) : IO UInt32 := do
+  let raw ← IO.ofExcept (Json.parse (← IO.FS.readFile file))
+  for (key, _) in ← IO.ofExcept raw.getObj? do
+    unless ["worker", "unit", "intervalMs", "systemctl"].contains key do
+      throw (IO.userError s!"unexpected population field {key}")
+  let config : Population ← IO.ofExcept (fromJson? raw)
+  unless config.intervalMs > 0 && config.intervalMs < UInt32.size do
+    throw (IO.userError "configure a positive 32-bit intervalMs")
+  let systemctl ← manager config.systemctl
+  let some source ← Hydra.Usage.SystemdTelemetry.attach systemctl "/sys/fs/cgroup" config.unit
+    | throw (IO.userError "dedicated systemd population is unavailable")
+  let pair ← Hydra.Controller.Planning.SystemdBaseline.collect source config.worker
+    (IO.FS.readFile "/proc/sys/kernel/random/boot_id") (IO.sleep config.intervalMs.toUInt32)
+  IO.println (Hydra.Controller.Planning.SystemdBaseline.encode pair).compress
+  return 0
+
 private def run (file : String) (recording : Bool) : IO UInt32 := do
   let config : Config ← IO.ofExcept (Json.parse (← IO.FS.readFile file) >>= fromJson?)
   unless config.intervalMs > 0 && config.intervalMs < UInt32.size && config.intervals > 0 do
     throw (IO.userError "configure positive telemetry intervals and a 32-bit intervalMs")
-  let systemctl := config.systemctl.or ((← IO.getEnv "HYDRA_TELEMETRY_SYSTEMCTL").map System.FilePath.mk)
-  let some systemctl := systemctl | throw (IO.userError "configure systemctl or run the Nix app")
+  let systemctl ← manager config.systemctl
   let binding : Binding := ⟨⟨config.request, config.generation⟩,
     ⟨config.operation, config.claimant, config.assignment, config.descriptor⟩⟩
   let boundary ← Boundary.reopen config.boundary
@@ -45,11 +73,12 @@ private def run (file : String) (recording : Bool) : IO UInt32 := do
   IO.println (toJson captured.profile.toList.toArray).compress
   return 0
 
-private def usage := "usage: hydra-phase-collect [--recording] CONFIG"
+private def usage := "usage: hydra-phase-collect [--recording|--baseline] CONFIG"
 
 def main : List String → IO UInt32
   | ["--help"] | ["-h"] => IO.println usage *> pure 0
   | ["--recording", file] => run file true
-  | ["--recording"] => throw (IO.userError usage)
+  | ["--baseline", file] => baseline file
+  | ["--recording"] | ["--baseline"] => throw (IO.userError usage)
   | [file] => run file false
   | _ => throw (IO.userError usage)

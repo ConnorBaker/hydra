@@ -1033,7 +1033,7 @@ Set `namedAuthority.trustDirectSuccess` only under the whole-attempt assumption 
 tag := "warm-worker-deployment"
 %%%
 
-Each {bpref "warm-pool-controller"}[warm pool] claimant has its own Deployment and stable Service. A committed grant can wake a cold worker. A pending request without a grant cannot. Readiness and available capacity are separate observations.
+Each {bpref "warm-pool-controller"}[warm pool] claimant has its own Deployment and stable Service. A committed grant can wake a cold worker. A pending request without a grant cannot. An optional {ref "warm-pressure-deployment"}[pressure rule] can prepare a standby before its first grant. Readiness and available capacity are separate observations.
 
 1. Initialize the named queue without pending work. Upgrade every launch writer before enrollment. Drain each new claimant and start its {ref "named-authority-deployment"}[direct authority] with `"warmPool":true` at the top level of `authority.json`. Keep one writable ledger with all assignments and gate rows intact. The {bpref "warm-worker-launch-gate"}[gate] starts closed for new claimants. Existing gates survive restart.
 2. Adapt `deploy/helm/hydra/examples/workers.yaml` to the prepared hosts. Supply the image, tool paths, launch scopes, authority endpoints and the same history and scope pins. Only the isolated synchronous test builders assume `trustDirectSuccess`. Helm’s `warm` sets the initial count. Install the worker release and read the Deployment UIDs and Service addresses.
@@ -1063,6 +1063,63 @@ On the ledger host, route `realizationWorkers` to the Service ClusterIPs and por
 Run `nix run .#hydra-scheduler -- warm-pool ./pool.json` beside the ledger. The command needs an absolute `sqlite` executable path or `HYDRA_SCHEDULER_SQLITE`. Enroll the fleet before admitting work. Keep admission and realization dispatch running separately. A single `--once` sweep can request activation without waiting for readiness. Repeated one-shot processes cannot accumulate {bpref "warm-pool-idle"}[idle time]. The continuous process reports a failed turn on standard error, discards that worker’s idle evidence and retries on the next sweep.
 
 Give one scaler permission to read and patch these Deployments and exclusive control of the gates and replica counts. The {bpref "kubernetes-warm-worker-scaling"}[adapter] relies on ordered reads and conditional writes. Protect the Pod template, configuration and authority routes. Pause admission, drain all attempts and stop the scaler before changing the release. A replacement Pod cannot establish that an earlier daemon build stopped. The {ref "warm-worker-checks"}[worker loss scenario] requires the charge to survive.
+
+#### Warming a standby under load
+%%%
+tag := "warm-pressure-deployment"
+%%%
+
+Add this optional field to `pool.json` to {bpref "warm-pool-pressure-command"}[prewarm] claimant `"20"` when claimant `"19"` has a charge and its dedicated allocation reaches the configured average CPU rate over a measured interval. Choose compatible workers. Give each configured standby at most one rule and keep it outside the baseline. The listed standbys bound how many extra workers pressure can request. A grant can still wake any configured worker.
+
+```
+"pressure": [{
+  "source":"19", "standby":"20", "minIntervalUsec":1000000, "cpuMilli":800,
+  "meter":{
+    "sample":"/var/lib/hydra/meters/primary.json",
+    "maxAgeUsec":5000000, "persistUsec":3000000,
+    "expected":{
+      "worker":"hydra-worker-a", "clockId":"BOOT_ID", "incarnation":"INVOCATION_ID",
+      "scope":{"provider":"linux-cgroup-v2", "identity":"system.slice/nix-daemon.service",
+               "domain":"resourceGroup", "memoryBasis":"charged"}
+    }
+  }
+}]
+```
+
+Set `expected.worker` to the source Deployment name. Replace the boot and invocation placeholders using the {bpref "systemd-baseline-export"}[meter provider]. Here the interval must cover at least one second. The rounded-up average must reach 800 milli-threads. At the decision cut the first reading must be at most five seconds old and the last at most three seconds old. The charge need only exist at the separate source check. The sample does not identify which job consumed the CPU.
+
+Run `nix run .#hydra-scheduler -- warm-pool ./pool.json` continuously on the ledger host. Publish complete pairs by atomic replacement of a protected regular file of at most 64 KiB. Keep clocks synchronized and UTC nondecreasing across restarts. The pair may begin before startup but its `lastAtMs` must be strictly later than the controller's startup cut. A preexisting pair therefore normally cannot drive `--once`. A compatible interval with a valid CPU rate consumes its elapsed end time even if the source is uncharged or below threshold. Subsequent intervals may overlap but must advance that end time.
+
+The standby's JSON line includes `pressure.source` and `pressure.cpuMilli`. A number reports a positive reason to warm for this turn. A `null` means there is no positive signal. A measured zero, a low rate, an unavailable source, and missing, stale or repeated readings all give this result. Without a rule the field is absent. One positive reading can start a rollout before the replica is ready. Reopening a closed gate on a later turn requires fresh pressure evidence or a held assignment for that standby. When it ends, the ordinary idle grace and charge checks still apply. Only a grant and a successful guarded claim can authorize a build.
+
+#### Supplying a Linux allocation reading
+
+On the source host choose a unit containing the intended allocation. For a dedicated Nix daemon this can be `nix-daemon.service` only if the builds remain in that cgroup or its descendants and unrelated clients are excluded. The worker Pod’s counters miss CPU consumed by the host daemon’s builders. Use a protected configuration such as `/etc/hydra/primary.json`.
+
+```
+{"worker":"hydra-worker-a","unit":"nix-daemon.service","intervalMs":1000}
+```
+
+Run `nix run .#hydra-phase-collect -- --baseline /etc/hydra/primary.json` on Linux for one observation. The packaged binary also accepts an absolute `systemctl` field or `HYDRA_TELEMETRY_SYSTEMCTL`. The interval is a positive 32-bit wait in milliseconds. Use the actual elapsed timestamps for rates.
+
+Provision the consumer's expected meter independently. Match the configured source worker name and set `clockId` from `/proc/sys/kernel/random/boot_id` on that host. Obtain `incarnation` and the cgroup using `systemctl show -p InvocationID -p ControlGroup -- nix-daemon.service`. For `scope`, use `provider` equal to `linux-cgroup-v2`, `identity` equal to the cgroup without the leading slash, `domain` equal to `resourceGroup` and `memoryBasis` equal to `charged`. Recheck these bindings after restart or reboot before changing the trusted configuration.
+
+For example, provision a fixed, authenticated, read-only SSH command on `primary-meter` that runs the packaged collector with that configuration. After the consumer has started, run the following on its host in a protected directory, as the consumer's account. Repeat serially within the configured age and persistence limits.
+
+```
+set -eu
+umask 077
+dir=/var/lib/hydra/meters
+tmp=$(mktemp "$dir/.primary.XXXXXXXX")
+trap 'rm -f "$tmp"' EXIT
+timeout 10s ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes primary-meter >"$tmp"
+test -s "$tmp"
+mv -f "$tmp" "$dir/primary.json"
+```
+
+Keep the consumer’s directory private to the trusted writer and reader. Publish only successful complete output by same-directory replacement. A failed refresh leaves the previous observation subject to normal freshness and replay checks. With no usable pressure evidence the controller retains its ordinary demand and idle-grace rules.
+
+The {ref "warm-pressure-checks"}[K3s pressure scenario] uses a dedicated daemon. The {ref "cpu-arbitration-deployment"}[local arbiter] instead requires managed builds with separate execution boundaries. The scaler cannot pause them.
 
 ### Offering a choice of evaluator journals
 %%%
@@ -1369,6 +1426,8 @@ On each participating worker set `managedNix.systemdRun` to the package’s `bin
 Run the wrapper as root and keep `/run/hydra-cpu` private to root. The sampler targets 200 ms between observations. A gap outside 100–500 ms, inconsistent identity or missing required measurement clears the comparison. Exactly two registrations must exist and both must be live. An extra record disables the comparison. Never create or edit the records by hand. Remove stale records only after draining the workers and watchdogs.
 
 After opening the control file and rechecking both identities, the watchdog requires a sample less than 500 ms old. It spends one nonrenewable opportunity per registration and checks freshness again before acting. Its two-second monotonic timer sets the deadline for requesting thaw. Keep that service alive and independently scheduled with working kernel access. The {bpref "paused-resumption"}[resumption bound] additionally requires a response bound through physical thaw. A failed watchdog or a blocked kernel can leave the build suspended. Retain the charge until whole-attempt quiescence is established. To disable arbitration, stop the arbiter, verify thaw of the original invocations and restore the ordinary runner for future builds.
+
+The watchdog writes a best-effort `hydra-cpu-watchdog` record to standard error after rejection or cleanup. It includes the invocation, reason, request and release status and sample age. A stale proposal can consume its opportunity if it expires after the registration is marked. A record with `reason=deadline requested=1 release=cleared` confirms that the watchdog read back a cleared freezer request after its deadline. Check physical thaw and renewed CPU progress separately.
 
 ### External placement and restarts
 

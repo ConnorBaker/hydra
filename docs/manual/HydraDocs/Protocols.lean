@@ -56,6 +56,7 @@ import Hydra.Protocol.ReceiptHandoff
 import Hydra.Protocol.RequestReply
 import Hydra.Protocol.ReservationGrant
 import Hydra.Protocol.ShardDelegation
+import Hydra.Controller.WarmPool.PressureTrace
 import Hydra.Protocol.WarmPool
 import Hydra.Protocol.WorkerControl
 import Hydra.Protocol.WorkerControl.ColdResult
@@ -842,8 +843,16 @@ The acknowledgment can concern a worker already at zero desired replicas. It can
 {choreography_sequence HydraDocs.ChoreographyDiagramData.activateWorker "A fourth grant needs worker 7. The scaler requests one replica, reads a changed version with readiness and reopens launches."}
 
 :::theorem "warm-pool-activation" (parent := "worker-control-protocol") (uses := "warm-pool-projection, warm-pool-turns") (lean := "Hydra.Protocol.WarmPool.activation, Hydra.Protocol.WarmPool.activated_trace")
-A reconciliation returning `activated` supplies a transcript for a baseline worker or one with a charge. After the conditional write, a second read reports one desired replica, readiness and a version different from the first read. Only then does the transcript show reopening for that claimant.
+A reconciliation returning `activated` supplies a transcript for a worker requested warm for that turn or one with a charge. After the conditional write, a second read reports one desired replica, readiness and a version different from the first read. Only then does the transcript show reopening for that claimant.
 :::
+
+:::theorem "warm-pressure-activation" (parent := "worker-control-protocol") (uses := "warm-pool-pressure-evidence, warm-pool-activation") (lean := "Hydra.Controller.WarmPool.Sampled, Hydra.Controller.WarmPool.prewarmed_trace, Hydra.Controller.WarmPool.stale_ready")
+Consider a standby outside the warm floor whose own ledger observation shows no charge. Feed the scheduler’s pressure check result into reconciliation at the returned IO state. If reconciliation reports `activated`, the configured sample ended after the supplied startup time. The check read that pair, observed the source claimant and took the UTC cut in order. The pair and source observation satisfy the pressure rule.
+
+The projected activation still addresses the standby. Its conditional write is followed by a second read showing a changed version, one desired replica and readiness, then the ledger reopens that standby’s launch gate. For a closed standby, let a provider acknowledge the write and return the same ready version twice. Even with a warm signal the controller reports `warming`.
+:::
+
+The source charge need not span the sample. The interval measures a population and cannot identify which job consumed CPU. The operator must bind the meter to the source and preserve its clock, the file contents and the per-rule watermark. The projected exchange starts at reconciliation. The preceding telemetry reads are local IO observations.
 
 These IO equations describe the supplied operations. A provider that ignores the write and returns a different version can satisfy the observation checks. To interpret the transcripts as physical actions, establish exclusive control of each worker, atomic exclusion of competing launches, version checks on a stable identity and accurate readiness reads that reflect completed writes. Include delayed writes and lost replies in that argument.
 

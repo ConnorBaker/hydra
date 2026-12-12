@@ -520,7 +520,7 @@
                 exec ${packages.${system}.hydra-lean-runtime}/bin/hydra-phase-collect "$@"
               ''
             );
-            meta.description = "Read an admitted managed build's phase measurements";
+            meta.description = "Read a managed build profile or a dedicated Linux unit baseline";
           };
           hydra-realization-worker-grpc-store = {
             type = "app";

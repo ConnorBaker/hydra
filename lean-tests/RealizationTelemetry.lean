@@ -1,4 +1,7 @@
 import Hydra.Agent.RealizationTelemetry
+import Hydra.Controller.Planning.SystemdBaseline
+
+open Hydra.Controller.Planning
 
 open Lean Hydra.Agent.ExecutionBoundary Hydra.Agent.RealizationTelemetry
 open Hydra.Usage.SystemdTelemetry (attach)
@@ -69,6 +72,28 @@ private def checkAttachment (manager root : System.FilePath) : IO Unit := do
   let some current ← replacement.read | throw (IO.userError "no replacement reading")
   expect (current.incarnation == second && current.cpuUsec == some 350 && replacement.scope == bound.scope)
     "the same meter path and increasing counter can belong to a different physical start"
+  let boot := "2b7826bb-a6fa-4919-bd73-3a7c8dfc8223"
+  let sample := SystemdBaseline.collect replacement "primary" (pure boot)
+  let idle ← sample (pure ())
+  let pair : Baseline.Pair ← IO.ofExcept (fromJson? (SystemdBaseline.encode idle))
+  expect (pair.meter.scope == replacement.scope && pair.meter.incarnation == second &&
+    pair.meter.clockId == boot && pair.meter.worker == "primary" &&
+    pair.first.cpuUsec == some 350 && pair.last.cpuUsec == some 350 &&
+    pair.last.memoryBytes.isNone && pair.lastAtMs > 0)
+    "the baseline must preserve a measured idle population and its epoch"
+  let usage := fun (value : Nat) => IO.FS.writeFile (meter / "cpu.stat") s!"usage_usec {value}\n"
+  let busy ← sample (usage 650)
+  expect (busy.first.cpuUsec == some 350 && busy.last.cpuUsec == some 650 &&
+    busy.first.clockUsec < busy.last.clockUsec) "the populated interval must retain both readings"
+  expect (!(← (sample (usage 100)).toBaseIO).isOk) "counter reset became a reading"
+  expect (!(← (sample (IO.FS.removeFile (meter / "cpu.stat"))).toBaseIO).isOk)
+    "missing CPU became zero"
+  usage 100
+  expect (!(← (sample (view root first unit)).toBaseIO).isOk)
+    "a different service invocation completed the original pair"
+  expect (SystemdBaseline.endpointMs 1000999 9000 7000 == some 998 &&
+    (SystemdBaseline.endpointMs 1000999 7000 9000).isNone)
+    "late identity checks must not refresh the endpoint"
 
 private def checkCommands (root manager : System.FilePath) (collector forecast : String)
     (target : Target) (invocation : String) : IO Unit := do

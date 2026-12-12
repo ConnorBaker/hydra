@@ -60,6 +60,7 @@ import Hydra.Controller.Planning.Measured
 import Hydra.Controller.Planning.LocalityFile
 import Hydra.Controller.Planning.RecordingFile
 import Hydra.Controller.Planning.Scope
+import Hydra.Controller.Planning.SystemdBaseline
 import Hydra.Controller.ManagedPublication
 import Hydra.Controller.ManagedPublication.Reclaim
 import Hydra.Controller.Notifications
@@ -95,6 +96,7 @@ import Hydra.Controller.StandingEvaluation
 import Hydra.Controller.SweepWake
 import Hydra.Controller.WarmPool.Command
 import Hydra.Controller.WarmPool.Kubernetes
+import Hydra.Controller.WarmPool.Pressure.Verified
 import Hydra.Controller.WarmPool.SQLite
 import Hydra.Controller.WarmPool.Verified
 import Hydra.Evaluator.ManagedIets.Descriptor
@@ -1392,7 +1394,7 @@ The deployment must relate the journal and directory observations to one physica
 
 The {ref "cpu-arbitration-deployment"}[optional Linux arbiter] considers exactly two registered managed build services. A wrapper locks a private registration and puts its nonce in the unit description. The arbiter checks the invocation, monotonic start time and cgroup identity. It reads demand through a separate process that can suggest holding one follower or clearing a hold. A missing thread, a changed incarnation or ambiguous membership invalidates the pair’s sample history.
 
-The samples are successive observations. A peer can disappear after the final check. Existing elapsed profiles do not supply the aligned cumulative pause readings required by {bpref "paused-accounting"}[the duration split].
+A single `systemctl` call retrieves the two records by unit identifier. Duplicate or incomplete records invalidate the observation. The samples remain successive observations. A peer can disappear after the final check. Existing elapsed profiles do not supply the aligned cumulative pause readings required by {bpref "paused-accounting"}[the duration split].
 
 A separate transient service opens the follower’s freezer control file, checks both targets again and consumes that invocation’s opportunity before attempting a pause. On a clear decision, loss of the control pipe or expiry of its own timer, it requests thaw through the same open file. A new process at the old path must never become the target. Observing a cleared request does not prove that execution resumed.
 
@@ -2254,7 +2256,7 @@ Before submission, the queue checks the complete plan for the current snapshot a
 
 ### Scaling a pool of named workers
 
-A scheduler can grant an output to a worker with no running Pod. Who brings that worker up, and when can it be taken down? Keep the identities stable and vary the number of running workers. Grant decisions belong to the scheduler. The scaling controller follows those decisions.
+A scheduler can grant an output to a worker with no running Pod. Who brings that worker up, and when can it be taken down? Keep the identities stable and vary the number of running workers. Grant decisions belong to the scheduler. The scaling controller follows those decisions. An optional pressure rule can also prepare a standby before it gets a grant.
 
 :::definition "warm-pool-controller" (parent := "placement-implementation") (uses := "headless-named-realization-consumer") (lean := "Hydra.Controller.WarmPool.Worker, Hydra.Controller.WarmPool.Demand, Hydra.Controller.WarmPool.Ledger, Hydra.Controller.WarmPool.View, Hydra.Controller.WarmPool.Provider, Hydra.Controller.WarmPool.Idle, Hydra.Controller.WarmPool.Action, Hydra.Controller.WarmPool.reconcile")
 A serial controller reconciles a fixed set of worker identities. It targets one replica for each baseline worker and for every worker with a charged assignment, including an obsolete assignment still awaiting settlement. Other workers can return to zero after an idle interval. A new grant can arrive while launches are closed. Its charge creates demand for the next turn. The controller never settles an assignment.
@@ -2280,8 +2282,32 @@ Two empty reads can miss a grant and release between them. The named SQLite adap
 The Kubernetes adapter checks the pinned Deployment UID, history and scope annotations, and the worker and claimant labels on the Deployment and Pod template. Each replica change supplies the UID and observed `resourceVersion`. Even a request to keep one replica changes a Deployment label. Otherwise a delayed request for zero could still match after reopening. Activation checks that the revision survived a fresh read, that Kubernetes observed the current generation and that one updated replica is ready and available. The Service may still be unreachable.
 :::
 
-:::theorem "warm-pool-correspondence" (parent := "placement-implementation") (uses := "kubernetes-warm-worker-scaling, warm-pool-contraction, warm-pool-activation, worker-execution-refinement") (tags := "open-obligation")
-*Open obligation.* Relate the {bpref "warm-pool-projection"}[projected turns] to one durable grant and launch history and one ordered history of conditional writes per worker. Account for lost replies, restart and delayed writes. Show that contraction cannot interrupt an attempt still relying on this identity. A lost worker can leave a build running at its daemon. Prove service separately under explicit assumptions on provider availability, routing, retry and settlement.
+:::theorem "systemd-baseline-export" (parent := "placement-implementation") (uses := "linux-phase-meter, metered-recording-cut") (lean := "Hydra.Controller.Planning.SystemdBaseline.collect, Hydra.Controller.Planning.SystemdBaseline.encode, Hydra.Controller.Planning.SystemdBaseline.endpointMs, Hydra.Controller.Planning.SystemdBaseline.endpointMs_iff")
+The Linux collector exports a pair of readings for one unit's charged cgroup population, including descendants. It checks the invocation and cgroup around both reads and the boot ID across the pair. Measured zero survives. Missing or decreasing CPU or a nonadvancing elapsed clock prevents export. A hidden reset followed by catch-up remains undetectable.
+
+A slow manager response after the final reading must not renew that reading. The collector reads UTC, then the elapsed clock. It subtracts the elapsed delay since the last meter timestamp and rounds down to Unix milliseconds. The theorem characterizes the resulting millisecond interval exactly. A 200 ms delay consumes 200 ms of freshness when the clocks advance together. Clock synchronization, suspend, drift, the gap between counter reads and elapsed timestamps, and stable population membership require deployment checks. Neither a positive rate nor a simultaneous charge shows which job used that CPU or whether the charge spanned the observation.
+:::
+
+:::definition "warm-pool-pressure" (parent := "placement-implementation") (uses := "warm-pool-controller, phase-measurement-source") (lean := "Hydra.Controller.WarmPool.Pressure.Rule, Hydra.Controller.WarmPool.Pressure.identified, Hydra.Controller.WarmPool.Pressure.rate, Hydra.Controller.WarmPool.Pressure.evaluate, Hydra.Controller.WarmPool.Pressure.effective")
+Each configured rule can raise the target for one compatible standby to one replica for a turn. The finite standby roster bounds the extra targets. The source must have a charge when queried. An independent meter reports CPU consumed by a dedicated population over an interval. This measurement may include other work, and a charge may have begun after the interval. Neither observation identifies a busy job. Operators must choose scopes that actually measure relevant load, including work delegated to another host.
+:::
+
+:::theorem "warm-pool-pressure-evidence" (parent := "placement-implementation") (uses := "warm-pool-pressure, metered-recording-cut") (lean := "Hydra.Controller.WarmPool.Pressure.Accepted, Hydra.Controller.WarmPool.Pressure.accepted_iff, Hydra.Controller.WarmPool.Pressure.consumed, Hydra.Controller.WarmPool.Pressure.replay")
+Given a pair and the caller’s authoritative observation of the configured source claimant, the policy supplies a value exactly for a distinct configured standby, at least one held source assignment, matching identified meter and valid CPU interval whose rounded-up average reaches the positive threshold. The interval must meet the minimum duration. Its end must advance beyond the retained elapsed reading. At the decision cut the pair must already have ended, with first and last ages separately within their inclusive limits. New intervals can overlap.
+
+Retaining the end reading excludes replay at every subsequent cut. Forgetting it allows the same evidence again at the same cut. The command therefore requires a report ending after startup. This relies on truthful meter continuity and synchronized clocks with nondecreasing UTC cuts across restarts. A pair reporting 799001 microseconds of CPU in one second meets a threshold of 800 milli-threads. That says nothing about instantaneous or future saturation.
+:::
+
+:::theorem "warm-pool-pressure-grace" (parent := "placement-implementation") (uses := "warm-pool-pressure-evidence, warm-pool-idle") (lean := "Hydra.Controller.WarmPool.Pressure.warm, Hydra.Controller.WarmPool.Pressure.carries")
+With an extra warm target every successful turn returns running, warming or activated and discards any idle interval. Without a signal the original controller runs unchanged. The original worker's idle invariant therefore persists across changing signals, with an empty history after each positive turn. Loss of pressure cannot revive old grace or remove a charge. A later contraction still requires the independent authority close.
+:::
+
+:::definition "warm-pool-pressure-command" (parent := "placement-implementation") (uses := "warm-pool-pressure-evidence, warm-pool-pressure-grace, kubernetes-warm-worker-scaling") (lean := "Hydra.Controller.WarmPool.checkPressure, Hydra.Controller.WarmPool.runFile")
+A standby has at most one configured source. The controller checks the sample against its own startup time, observes charges for that source and reads UTC again for the decision cut. A missing sample or source observation leaves the ordinary demand rule in effect. The controller retains the elapsed watermark even if the provider call fails. A previously accepted pair therefore cannot keep a standby warm by appearing again on every turn. This relies on continuous meter identity and trustworthy UTC across restarts. The file reader needs protected, bounded local access. The command cannot verify how a provider attributes its CPU or align two hosts' clocks.
+:::
+
+:::theorem "warm-pool-correspondence" (parent := "placement-implementation") (uses := "kubernetes-warm-worker-scaling, warm-pool-contraction, warm-pool-activation, warm-pressure-activation, warm-pool-pressure-command, systemd-baseline-export, worker-execution-refinement") (tags := "open-obligation")
+*Open obligation.* Relate the {bpref "warm-pool-projection"}[projected turns] to one durable grant and launch history and one ordered history of conditional writes per worker. Account for lost replies, restart and delayed writes. For pressure rules, justify the measured population, clock alignment and continuity across restart. Show that contraction cannot interrupt an attempt still relying on this identity. A lost worker can leave a build running at its daemon. Prove service separately under explicit assumptions on provider availability, routing, retry and settlement.
 :::
 
 ## Placement inputs and alternatives

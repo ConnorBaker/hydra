@@ -80,6 +80,7 @@ public import Hydra.Controller.Planning.Measured
 public import Hydra.Controller.Planning.LocalityFile
 public import Hydra.Controller.Planning.RecordingFile
 public import Hydra.Controller.Planning.Scope
+public import Hydra.Controller.Planning.SystemdBaseline
 public import Hydra.Controller.PositiveDiscovery
 public import Hydra.Controller.PostgresJobsetRunRegistry
 public import Hydra.Controller.PostgresRealizationRegistration
@@ -123,6 +124,9 @@ public import Hydra.Controller.SQLiteJobsetRunRegistry
 public import Hydra.Controller.SQLiteRealizationRegistration
 public import Hydra.Controller.StandingEvaluation
 public import Hydra.Controller.WarmPool.Command
+public import Hydra.Controller.WarmPool.Pressure
+public import Hydra.Controller.WarmPool.Pressure.Verified
+public import Hydra.Controller.WarmPool.PressureTrace
 public import Hydra.Controller.WarmPool.SQLite
 public import Hydra.Controller.WarmPool.Verified
 public import Hydra.Controller.WorkerDispatch
