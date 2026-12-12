@@ -301,19 +301,30 @@ private def switchedLedger (sqlite root : System.FilePath) : IO Unit := do
   finally release.resolve ()
   IO.println "Worker refused scope substitution before observation and during release"
 
--- A shared launch journal fences duplicate starts but does not make two
--- live workers share a cache. B binds before A consumes the permission.
+-- Three workers share a launch journal. B and C bind before A consumes
+-- the permission. Their caches can still report pending after that start.
 -- Recover the exact grant through B after losing A's positive Start reply.
-private def overlappingCaches (sqlite database : System.FilePath) : IO Unit := do
+private def overlappingCaches (sqlite database : System.FilePath) (managed : Bool) : IO Unit := do
   let (store, journal) ← scopedLedger sqlite database
   let scope ← activate sqlite database
   let some grant ← current store proposal.key | throw (IO.userError "missing overlapping grant")
   let count ← IO.mkRef (0 : Nat)
-  let make := openWorker store (fun _ => do
+  let execute := fun (_ : Hydra.Agent.Control.DispatchHandle) => do
     count.modify (· + 1)
-    testBundle) (fun _ => pure false) (some journal)
+    testBundle
+  let reportDrain ← IO.mkRef false
+  let boundary : ManagedExecution UInt64 UInt64 String Hydra.Store.Realization.Bundle := {
+    scope := "managed-dispatch-fixture"
+    occurrence := fun h => s!"{h.key.request}:{h.key.generation}:{h.dispatch.assignment}"
+    execute := fun _ => execute
+    quiesce := fun id _ => do
+      return if ← reportDrain.get then some ⟨id, "fixture joined"⟩ else none }
+  let make := if managed then openManagedWorker store journal boundary
+    else openWorker store execute (fun _ => pure false) (some journal)
   let a ← make
   let b ← make
+  let c ← make
+  let .bound ← c.bind grant.handle | throw (IO.userError "C did not bind the pending grant")
   require (a.ledgerIdentity.isSome && a.ledgerIdentity == b.ledgerIdentity) "different worker pins"
   let serve := fun worker => Hydra.Agent.Grpc.register _root_.Grpc.Server.empty worker
     (· == proposal.request.descriptor)
@@ -341,18 +352,48 @@ private def overlappingCaches (sqlite database : System.FilePath) : IO Unit := d
         | throw (IO.userError "expected B's earlier cache even after A committed")
       let .claimed ← journal.read retry.handle.key retry.handle.dispatch
         | throw (IO.userError "the original consumed permission changed")
-      let .ok (.unconfirmed none) ← second.retire retry
-        | throw (IO.userError "B treated the consumed permission as unused")
+      if managed then
+        let .ok (.phase (some .pending)) ← second.send retry.handle .revoke
+          | throw (IO.userError "managed retirement changed B's stale pending phase")
+        let .retiredClaimed ← journal.read retry.handle.key retry.handle.dispatch
+          | throw (IO.userError "B's pending reply concealed a missing retirement")
+        let .ok (.unconfirmed (some .pending)) ← second.retire retry
+          | throw (IO.userError "B confirmed A's managed execution without boundary evidence")
+      else
+        let .ok (.unconfirmed none) ← second.retire retry
+          | throw (IO.userError "B treated the consumed permission as unused")
       let .ok (.settlement .busy) ← second.send retry.handle .settle
         | throw (IO.userError "B could settle A's attempt without quiescence")
       require ((← count.get) == 1) "overlapping bindings executed more than once"
       require ((← store.held) == #[(retry.handle.key, retry.handle.dispatch.assignment)])
         "the charge was lost without independent quiescence"
-  IO.println "Overlapping worker caches reported active and pending under one consumed grant"
+      if managed then
+        -- The only fixture action has returned. Supply its boundary observation
+        -- separately from the logical completion and inspect the retained proof.
+        reportDrain.set true
+        let h := retry.handle
+        let .ok (.phase (some .quiescent)) ← second.send h .confirmQuiescence
+          | throw (IO.userError "B could not confirm the exact claim from pending")
+        let some claims := journal.managed | throw (IO.userError "missing managed journal")
+        let some claim ← claims.read h.key h.dispatch | throw (IO.userError "missing managed claim")
+        require (claim.identity == boundary.identity h && claim.quiescence == some "fixture joined" &&
+          (← store.held) == #[(h.key, h.dispatch.assignment)]) "confirmation lost evidence or charge"
+        let .ok (.settlement (.settled true)) ← second.send h .settle
+          | throw (IO.userError "B did not release the confirmed hold")
+        require (← store.held).isEmpty "B reported a release without dropping the charge"
+        let some ⟨.pending, none⟩ ← c.observe h | throw (IO.userError "C's cache changed phase")
+        let .unavailable ← c.start h | throw (IO.userError "C rearmed the retired dispatch")
+        reportDrain.set false
+        let some .quiescent ← c.confirmQuiescence h | throw (IO.userError "lost retained evidence")
+        let .settled false ← c.settle h | throw (IO.userError "duplicate settlement")
+        require ((← store.held).isEmpty && (← count.get) == 1) "unexpected charge or duplicate action"
+  if managed then IO.println "Stale managed workers recovered one confirmed settlement without relaunching"
+  else IO.println "Overlapping worker caches reported active and pending under one consumed grant"
 
 def main : List String → IO Unit
   | [sqlite, database] => do
     exercise sqlite database
     switchedLedger sqlite (database ++ ".worker-swap")
-    overlappingCaches sqlite (database ++ ".worker-overlap")
+    overlappingCaches sqlite (database ++ ".worker-overlap") false
+    overlappingCaches sqlite (database ++ ".worker-managed") true
   | _ => throw (IO.userError "expected SQLITE DATABASE")

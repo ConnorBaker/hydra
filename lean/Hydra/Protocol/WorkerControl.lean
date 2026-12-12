@@ -11,7 +11,9 @@ import all Hydra.Denotation.WorkerRecovery
 # Worker control session
 
 These commands are scoped to one exact held dispatch. The local session
-records what the worker establishes at each operation. Observing a result or
+records one cache's observations. A pending cache may predate another
+worker's durable launch claim. Phase steps omit journal ownership, so
+their composition alone cannot authorize a new claim or settlement. Observing a result or
 committing logical completion leaves the execution phase alone. A positive
 quiescence step requires an observation from the execution boundary.
 -/
@@ -56,7 +58,8 @@ public inductive Step (Confirmed : Prop) : Phase → Command → Phase → Prop 
   | bound : Step Confirmed .held .bind (Phase.held.advance (.begin : Event Unit))
   /-- Recover the exact binding of this live worker without arming it again. -/
   | rebound (phase : Phase) (boundAlready : phase ≠ .held) : Step Confirmed phase .bind phase
-  /-- A failed eligibility check declined the launch before any claim. -/
+  /-- A refused start leaves this cache pending. The phase alone cannot
+  distinguish preflight failure from a lost race for a shared claim. -/
   | preflightRefused : Step Confirmed .pending .start .pending
   /-- Apply the reference start operation for this identity. -/
   | started (phase : Phase) : Step Confirmed phase .start phase.start.2
@@ -71,11 +74,18 @@ public inductive Step (Confirmed : Prop) : Phase → Command → Phase → Prop 
   /-- A managed claim can outlive a retirement request. The handoff
   still needs a whole-attempt observation at the execution boundary. -/
   | revokeDeferred : Step Confirmed .active .revoke .active
+  /-- A managed worker found a prior claim even though this cache
+  still shows the binding from before that claim. -/
+  | pendingRevokeDeferred : Step Confirmed .pending .revoke .pending
   /-- A quiescence query supplies no positive observation. -/
   | waiting (phase : Phase) : Step Confirmed phase .confirmQuiescence phase
   /-- A trusted positive observation establishes quiescence. -/
   | confirmed (phase : Phase) (observed : Confirmed) :
     Step Confirmed phase .confirmQuiescence (phase.advance (.confirmQuiescence : Event Unit))
+  /-- Whole-attempt evidence for a consumed managed claim can reach
+  the stale cache directly, without a local start or local reply. -/
+  | pendingConfirmed (observed : Confirmed) :
+    Step Confirmed .pending .confirmQuiescence .quiescent
   /-- The settlement command did not release a hold. -/
   | retained (phase : Phase) : Step Confirmed phase .settle phase
   /-- The exact hold is released in the quiescent phase. -/
@@ -105,7 +115,9 @@ private theorem Step.keeps_live_without_quiescence {before after : Phase} {comma
   cases step with
   | bound => simp [Phase.live] at live
   | started => cases before <;> simp_all [Phase.live, Phase.start]
-  | observed | waiting | retained | rebound | preflightRefused | revokeDeferred => exact live
+  | observed | waiting | retained | rebound | preflightRefused | revokeDeferred
+  | pendingRevokeDeferred => exact live
+  | pendingConfirmed impossible => exact impossible.elim
   | completed phase evidence =>
     rw [Phase.completion_keeps_phase]
     exact live
@@ -152,8 +164,8 @@ public theorem rebind_stutters (bound : before ≠ .held) (step : Step Confirmed
   | bound => contradiction
   | rebound => exact ⟨rfl, rfl, Iff.rfl⟩
 
-/-- The launch guard is evaluated at the pending permission. A refusal here
-is known to precede consumption. A transport cut cannot establish that fact. -/
+/-- Local result when the pending cache's launch guard allows or refuses
+a fresh start. A refusal does not establish global claim availability. -/
 @[expose] public def pendingStart (admitted : Bool) : StartResult × Phase :=
   if admitted then Phase.pending.start else (.unavailable, .pending)
 
@@ -170,8 +182,9 @@ public theorem pending_start_iff :
     · exact .preflightRefused
     · exact .started _
 
-/-- Preflight refusal leaves a charged, exercisable permission. It is
-neither evidence of quiescence nor an exercise of the permission. -/
+/-- A preflight refusal preserves the local pending phase and hold.
+The reference phase would admit a start. The actual worker must still
+acquire any required shared claim. -/
 public theorem refusal_preserves_permission :
     let refused := pendingStart false
     refused.1 = .unavailable ∧ refused.2.holds ∧ refused.2.outstanding ∧
@@ -206,8 +219,10 @@ public theorem retry_and_defer :
         (.cons (.rebound _ (by decide)) (.cons .revokeDeferred
           (.cons (.waiting _) (.nil _)))))))))))))
 
-/-- Recover the physical effects of a command prefix. A refusal or replay
-can contribute no event. The witness is not inferred from command names. -/
+/-- The final local phase is reachable in the reference phase machine.
+The witness does not reconstruct actual physical events. In particular,
+a confirmation from a stale pending cache can account for a start already
+consumed elsewhere. It does not exercise another permission. -/
 public theorem Trace.effects (trace : Trace Confirmed before commands after) :
     ∃ events : List (Event Unit), events.foldl Phase.advance before = after := by
   induction trace with
@@ -224,6 +239,7 @@ public theorem Trace.effects (trace : Trace Confirmed before commands after) :
       exact ⟨events, effects⟩
     | revoked => exact ⟨.revoke :: events, effects⟩
     | confirmed => exact ⟨.confirmQuiescence :: events, effects⟩
+    | pendingConfirmed => exact ⟨.start :: .confirmQuiescence :: events, effects⟩
     | released => exact ⟨.settle :: events, effects⟩
     | _ => exact ⟨events, effects⟩
 
@@ -478,6 +494,134 @@ public theorem project_trace {before after : State Attempt Occurrence} {labels}
     simpa [map, Language.Hom.lift_eq_flatMap] using project_step step
   simpa only [map, Language.Hom.lift_eq_flatMap] using LTS.mapHom_mTr.mp (simulation.sim_trace trace)
 
-end Managed
+namespace Stale
 
+/-!
+One cache bound before another worker consumed the shared claim. A cache
+can learn quiescence from fresh or retained evidence. Its view can lag
+the authority. All starts consult the same durable claim history.
+-/
+
+/-- This cache still displays pending until it learns the exact evidence. -/
+@[expose] public def phase : Retained (Quiescence Attempt Occurrence) → Phase
+  | .consumed => .pending
+  | .quiescent _ => .quiescent
+  | .settled _ => .settled
+
+/-- Local observations of one cache after the shared claim was consumed.
+The command projection alone cannot distinguish a claimed revoke from
+retirement of an unused permission. -/
+public inductive Step (binding : Binding Attempt Occurrence) (required : Set Occurrence)
+    (closed : Quiescence Attempt Occurrence → Prop) :
+    Retained (Quiescence Attempt Occurrence) → Command → Retained (Quiescence Attempt Occurrence) → Prop where
+  /-- Recover the binding in this cache. -/
+  | rebound (state) : Step binding required closed state .bind state
+  /-- A consumed claim cannot be awarded again. -/
+  | unavailable (state) : Step binding required closed state .start state
+  /-- Read the cached phase. -/
+  | observed (state) : Step binding required closed state .observe state
+  /-- The retirement authority found a prior claim. -/
+  | claimed (state) : Step binding required closed state .revoke state
+  /-- No new evidence became available to this cache. -/
+  | waiting (state) : Step binding required closed state .confirmQuiescence state
+  /-- Learn the exact retained evidence before reporting quiescence. -/
+  | confirmed (evidence) (exact : evidence.Exact binding required (closed evidence)) :
+      Step binding required closed .consumed .confirmQuiescence (.quiescent evidence)
+  /-- Settlement did not change the cached phase. -/
+  | retained (state) : Step binding required closed state .settle state
+  /-- A successful settlement keeps the evidence that authorized it. -/
+  | settled (evidence) :
+      Step binding required closed (.quiescent evidence) .settle (.settled evidence)
+
+/-- Retirement and replay on one stale cache. -/
+@[expose] public def session (binding : Binding Attempt Occurrence) (required : Set Occurrence)
+    (closed : Quiescence Attempt Occurrence → Prop) :
+    LTS (Retained (Quiescence Attempt Occurrence)) Command := ⟨Step binding required closed⟩
+
+variable {before after : Retained (Quiescence Attempt Occurrence)} {c : Command} {cs : List Command}
+
+/-- Projection keeps the pending reply to retirement and the subsequent
+positive confirmation as separate observations. -/
+public theorem Step.project (step : Step binding required closed before c after) :
+    WorkerControl.Step (∃ e : Quiescence Attempt Occurrence, e.Exact binding required (closed e))
+      (phase before) c (phase after) := by
+  cases step with
+  | rebound state => exact .rebound _ (by cases before <;> simp [phase])
+  | unavailable state =>
+    cases before
+    · exact .preflightRefused
+    · exact .started .quiescent
+    · exact .started .settled
+  | observed => exact .observed _
+  | claimed state =>
+    cases before
+    · exact .pendingRevokeDeferred
+    · exact .revoked .quiescent
+    · exact .revoked .settled
+  | waiting => exact .waiting _
+  | confirmed e exact => exact .pendingConfirmed ⟨e, exact⟩
+  | retained => exact .retained _
+  | settled => exact .released _ rfl
+
+/-- A stale cache establishes a legal phase sequence at every prefix. -/
+public theorem project_trace (trace : (session binding required closed).MTr before cs after) :
+    Trace (∃ e : Quiescence Attempt Occurrence, e.Exact binding required (closed e))
+      (phase before) cs (phase after) := by
+  induction trace with
+  | refl => exact .nil _
+  | stepL step _ ih => exact .cons (Step.project step) ih
+
+/-- On this cache, Start always stutters. The corresponding shared
+permission has already been consumed even while the cache is pending. -/
+public theorem no_launch (step : Step binding required closed before .start after) :
+    after = before ∧ phase after ≠ .active ∧ after.phase.start.1 ≠ .started := by
+  cases step
+  cases before <;> exact ⟨rfl, by simp [phase], by simp [Retained.phase, Phase.start]⟩
+
+/-- Without the exact retained evidence, repeated retirement and settlement
+attempts leave this cache pending. Other caches can be ahead of this one. -/
+public theorem exact_or_pending (trace : (session binding required closed).MTr .consumed cs after) :
+    after = .consumed ∨ ∃ e, after.evidence = some e ∧ e.Exact binding required (closed e) := by
+  let valid := fun state : Retained (Quiescence Attempt Occurrence) =>
+    state = .consumed ∨ ∃ e, state.evidence = some e ∧ e.Exact binding required (closed e)
+  suffices ∀ {a b cmds}, (session binding required closed).MTr a cmds b → valid a → valid b from
+    this trace (.inl rfl)
+  intro a b cmds steps
+  induction steps with
+  | refl => exact id
+  | stepL step _ ih =>
+    intro h
+    apply ih
+    change Step _ _ _ _ _ _ at step
+    cases step with
+    | confirmed e exact => exact .inr ⟨e, rfl, exact⟩
+    | settled e => exact .inr (h.resolve_left (by intro h; cases h))
+    | _ => exact h
+
+/-- A positive trace through the stale cache includes the pending reply
+to retirement and still needs a distinct confirmation to settle. -/
+public theorem retire (e : Quiescence Attempt Occurrence)
+    (exact : e.Exact binding required (closed e)) :
+    (session binding required closed).MTr .consumed
+      [.start, .revoke, .confirmQuiescence, .settle] (.settled e) := by
+  exact .stepL (.unavailable _) (.stepL (.claimed _) (.stepL (.confirmed e exact)
+    (.stepL (.settled _) .refl)))
+
+/-- Phase-only composition forgets the shared claim. It permits a later
+fresh launch or unused retirement after a deferred revoke. Neither is
+justified for this consumed claim. -/
+public theorem phase_only_ablation :
+    Trace False .pending [.revoke, .start] .active ∧
+    Trace False .pending [.revoke, .revoke, .settle] .settled ∧
+    ¬ WorkerControl.Step False .pending .confirmQuiescence .quiescent := by
+  refine ⟨.cons .pendingRevokeDeferred (.cons (.started .pending) (.nil _)),
+    .cons .pendingRevokeDeferred (.cons (.revoked .pending)
+      (.cons (.released .quiescent rfl) (.nil _))), ?_⟩
+  intro step
+  cases step with
+  | pendingConfirmed impossible => exact impossible
+
+end Stale
+
+end Managed
 end Hydra.Protocol.WorkerControl

@@ -3,7 +3,13 @@ module
 public import Hydra.Agent
 public import Hydra.Agent.Control
 public import Hydra.Agent.ExecutionAuthority
+public import Hydra.Agent.ExecutionAuthority.Caches
+public import Hydra.Agent.ExecutionAuthority.Completion
+public import Hydra.Agent.ExecutionAuthority.CompletionHistory
+public import Hydra.Agent.ExecutionAuthority.Launch
+public import Hydra.Agent.ExecutionAuthority.Retirement
 public import Hydra.Agent.ExecutionBoundary
+public import Hydra.Agent.Grpc.Completion
 public import Hydra.Agent.LaunchDescriptor
 public import Hydra.Agent.LaunchScope
 public import Hydra.Agent.NativeResult

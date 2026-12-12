@@ -109,6 +109,30 @@ private theorem singleton (verified : Scoped.Origin → Prop) (o : Scoped.Origin
     exact ⟨finish, run, complete⟩
   · simp at commands
 
+/-- Independent projected observations do not entail a single session.
+Two caches can share a ledger lineage and dispatch. If the first reports
+active, no intervening commands at aligned origins can account for a
+subsequent pending observation at the same origin, even with verification. -/
+public theorem overlapping_observations {accept : Scoped.Route → Prop}
+    (aligned : Scoped.Aligned accept) (verified : Scoped.Origin → Prop) (o : Scoped.Origin) :
+    (∀ phase : Phase, ∃ finish,
+      (Exchange.network verified).MTr (Exchange.initial o o phase [.observe])
+        (Exchange.labels o phase [(.observe, phase)]) finish ∧
+      Exchange.completed o phase finish) ∧
+    ¬ ∃ first last : Scoped.Route, ∃ s u v t events,
+      first.target = o ∧ last.target = o ∧
+      (Scoped.session accept verified).Tr s ⟨first, .observe, .active, .active⟩ u ∧
+      (Scoped.session accept verified).MTr u events v ∧
+      (Scoped.session accept verified).Tr v ⟨last, .observe, .pending, .pending⟩ t := by
+  refine ⟨singleton verified o, ?_⟩
+  rintro ⟨first, last, s, u, v, t, events, rfl, same, started, steps, pending⟩
+  have active : u first.target = .active := (Scoped.observed_at_target aligned started).2
+  have stale : v last.target = .pending := (Scoped.observed_at_target aligned pending).1
+  have trace := Scoped.project_trace aligned first.target steps
+  rw [same] at stale
+  rw [active, stale] at trace
+  exact no_second_start trace rfl
+
 /-- A positive advance using the named client has an exact final observation.
 The caller supplies a relation between the two IO boundaries and a matching
 worker observation under that relation. The corresponding cache read contains

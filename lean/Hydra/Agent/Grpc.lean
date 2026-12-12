@@ -1,3 +1,4 @@
+import Hydra.Agent.Grpc.Completion
 import Hydra.Agent.ExecutionAuthority
 import Hydra.Agent.LaunchDescriptor
 import Hydra.Agent.NativeResult
@@ -375,6 +376,74 @@ def registerEvidenced (server : _root_.Grpc.Server) (worker : NixWorker (Evidenc
     (read : Key → IO (Evidenced.Observation ByteArray)) (nix : System.FilePath)
     (launchAllowed : String → Bool) (authority : Option RouteAuthority := none) : _root_.Grpc.Server :=
   registerCommands server worker (completeEvidenced worker read nix) launchAllowed authority
+
+section Completion
+
+local notation "Token" => ST.Internal.Void IO.RealWorld
+local notation "Native" => Worker UInt64 UInt64 String Store.Realization.Bundle
+  (Evidenced.Decision ByteArray)
+
+/-- The interpreter returned a guard status for this exact request through
+the evidenced callback installed by `registerEvidenced`. The supplied read
+must observe the same history as the worker for a ledger interpretation. -/
+def InterpretedCompletion (worker : Native) (read : Key → IO (Evidenced.Observation ByteArray))
+    (nix : System.FilePath) (handle : DispatchHandle) (echo : Evidence)
+    (result : Authorized.ResolveResult) (s t : Token) : Prop :=
+  interpret worker (completeEvidenced worker read nix) ⟨handle, .complete echo⟩ s =
+    .ok (.completion (.decided result)) t
+
+private theorem run_bind {α β} {x : IO α} {k : α → IO β} {v : β} {s t : Token}
+    (called : (x >>= k) s = .ok v t) : ∃ a u, x s = .ok a u ∧ k a u = .ok v t := by
+  change EST.bind x k s = _ at called
+  unfold EST.bind at called
+  cases hx : x s with
+  | ok a u => exact ⟨a, u, rfl, by rw [hx] at called; exact called⟩
+  | error => simp [hx] at called
+
+/-- Historical success requires the exact canonical receipt and echoed
+evidence. A fresh proposal instead comes from this worker's observation,
+successful capture and guarded call. Either branch can report replay. -/
+theorem interpreted_completion {worker : Native}
+    {read : Key → IO (Evidenced.Observation ByteArray)}
+    {nix : System.FilePath} {handle : DispatchHandle} {echo : Evidence}
+    {result : Authorized.ResolveResult} {s t : Token}
+    (called : InterpretedCompletion worker read nix handle echo result s t)
+    (positive : result = .committed ∨ result = .alreadyCommitted) :
+    Completion.Source worker read nix handle echo result s t := by
+  simp only [InterpretedCompletion, interpret] at called
+  change (completeEvidenced worker read nix handle echo >>= fun x => pure (.completion x : Reply)) s =
+    .ok (.completion (.decided result)) t at called
+  obtain ⟨_, _, returned, ret⟩ := run_bind called
+  cases ret
+  unfold completeEvidenced at returned
+  obtain ⟨history, u, first, rest⟩ := run_bind returned
+  cases history
+  case' terminal decision =>
+    cases decision
+    case failed => cases rest
+    case succeeded bytes =>
+      cases decoded : NativeResult.read handle bytes with
+      | none => simp only [decoded] at rest; cases rest
+      | some receipt =>
+        simp only [decoded] at rest
+        split at rest
+        · rename_i same
+          cases rest
+          refine ⟨receipt, same, .inl ⟨rfl, ?_, ?_⟩⟩ <;>
+            rwa [Completion.read_encode decoded]
+        · cases rest; simp at positive
+  all_goals
+    obtain ⟨proposed, v, submitted, returned⟩ := run_bind rest
+    cases proposed with
+    | unknown | noReply | abstained => cases returned
+    | proposed decision receipt =>
+      cases receipt with
+      | error => cases returned
+      | ok result =>
+        cases returned
+        obtain ⟨checked, same, _, fresh⟩ := Completion.fresh_proposal submitted
+        exact ⟨checked, same, .inr ⟨_, _, first, by simp, fresh⟩⟩
+end Completion
 
 private def hasSuccessfulTrailers (result : _root_.Grpc.CallResult) : Bool :=
   let name := _root_.Grpc.Metadata.ascii "grpc-status"
