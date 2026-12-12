@@ -1,0 +1,185 @@
+"""Observe independent scheduler sweeps without holding a report or dispatch."""
+
+import hashlib
+
+
+drivers = ("reconcile", "execute-evaluations", "execute-realizations")
+interval = 50  # milliseconds between completed sweeps
+
+
+def submit_live(machine, producer, post, url, revision, invocation):
+    # The replica is online before submission. No wrapper waits for the driver.
+    staging.cold(machine, revision)
+    staging.after_grant(producer, revision)
+    inventory(machine, f"{state}/before")
+    if invocation == 1:
+        machine.succeed(scheduler("reconcile"), timeout=timeout)
+        for driver in drivers:
+            machine.succeed(shlex.join(["systemd-run", "--unit", f"live-{driver}", tools["scheduler"],
+                                        driver, f"{state}/queue.json"]))
+            machine.wait_for_unit(f"live-{driver}.service", timeout=timeout)
+    start = time.monotonic_ns()
+    assert machine.succeed(post) == f"303 {url}"
+    return start
+
+
+def journal_sample(producer, invocation, source):
+    # One fresh statement, issued AFTER the controller observations. A second
+    # report between this and an earlier query is a legitimate extension.
+    rows = read(producer, journal, "SELECT lower(hex(a.source)),a.outcome IS NULL,a.next_ordinal,"
+                "r.ordinal,hex(r.report) FROM hydra_eval_attempts a LEFT JOIN hydra_eval_reports r "
+                f"USING(invocation,number) WHERE a.invocation='{invocation}' AND a.number='0'")
+    if not rows:
+        return {}, "not-seen"
+    reports = {}
+    for row in rows.splitlines():
+        binding, opened, count, ordinal, raw = row.split("|")
+        assert binding == source
+        if ordinal:
+            assert int(ordinal) not in reports
+            reports[int(ordinal)] = bytes.fromhex(raw)
+    assert set(reports) == set(range(int(count))) and len(reports) <= len(selections)
+    if opened == "0":
+        return reports, "sealed"
+    if not reports:
+        return reports, "empty-open"
+    return reports, "both-open" if len(reports) == len(selections) else "prefix-open"
+
+
+def observe_live(machine, producer, provider, revision, invocation, source, start):
+    # Driver completion samples include observation overhead. Never compare
+    # clocks between guests. Resource units describe reservations only.
+    def elapsed():
+        return (time.monotonic_ns() - start) // 1000000
+
+    stage = {}
+    first_grant = {}
+    released = {}
+    evidence = {}
+    stages = {}
+    baseline = (invocation - 1) * len(selections)
+    calls = []
+    charges = {"eval": 0, "build": 0}
+    sql = ("SELECT g.request_id,g.operation,g.slot_held,r.state,CAST(c.resource AS TEXT),c.units "
+           "FROM hydra_resource_reserved_grants g JOIN hydra_resource_reserved_requests r "
+           "USING(request_id,generation) JOIN hydra_resource_reserved_charges c "
+           "USING(request_id,generation,operation)")
+    while elapsed() < 1000 * timeout.total_seconds():
+        grant_rows = read(machine, ledger, sql).splitlines()
+        grants = {}
+        usage = {"eval": 0, "build": 0}
+        for line in grant_rows:
+            request, operation, held, status, resource, units = line.split("|")
+            assert request not in grants and units == "1"
+            assert (operation, resource) in (("17", "eval"), ("29", "build"))
+            grants[request] = (status, held)
+            first_grant.setdefault(request, elapsed())
+            if held == "0":
+                released.setdefault(request, elapsed())
+            usage[resource] += int(held)
+        for resource, count in usage.items():
+            assert count <= 1
+            charges[resource] = max(charges[resource], count)
+        if all(usage.values()):
+            stage.setdefault("chargedTogether", elapsed())
+
+        observed_calls = machine.succeed(f"cat {state}/builds").splitlines()[baseline:]
+        assert observed_calls[:len(calls)] == calls
+        calls = observed_calls
+        observed = []
+        for call in calls:
+            match = re.search(r"/execution/output-([0-9]+)-0-0/result ", call)
+            assert match, call
+            request = match[1]
+            events = stages.setdefault(request, {})
+            if "wrapper" not in events:
+                observed.append((events, "wrapper", elapsed(), hashlib.sha256(call.encode()).hexdigest()))
+            joined = f"{boundary}/execution/{request}-0-0.quiescence"
+            if "joined" not in events:
+                code, digest = machine.execute(f"test -s {joined} && sha256sum {joined}")
+                if code == 0:
+                    observed.append((events, "joined", elapsed(), digest.split()[0]))
+        rows, status = journal_sample(producer, invocation, source)
+        at = elapsed()
+        assert "seal" not in stage or status == "sealed"
+        assert evidence.items() <= rows.items()
+        evidence = rows
+        for ordinal in rows:
+            stage.setdefault(f"report{ordinal}", at)
+        for events, label, stamp, digest in observed:
+            assert rows
+            events[label] = {"observedMs": stamp, "laterJournal": status, "checkedMs": at,
+                             "ordinals": sorted(rows), "sha256": digest}
+        if status == "sealed":
+            stage.setdefault("seal", at)
+            if (len(stages) == len(selections) and all("joined" in event for event in stages.values())
+                    and len(grants) == invocation * 3 and all(g == ("succeeded", "0") for g in grants.values())):
+                break
+        time.sleep(0.05)
+    else:
+        raise AssertionError((stage, stages, grants, calls))
+    for driver in drivers:
+        machine.succeed(f"systemctl is-active --quiet live-{driver}")
+    for request in stages:
+        stages[request].update(grantMs=first_grant[request], releasedMs=released[request])
+    stage.setdefault("chargedTogether", None)
+    record = {"bindingSha256": hashlib.sha256(bytes.fromhex(source)).hexdigest(),
+              "evaluatorGrantMs": first_grant[str(invocation)], "evaluatorReleasedMs": released[str(invocation)],
+              "provider": provider, "revision": revision, "invocation": invocation, "attempt": 0,
+              "source": snapshots[revision], "intervalMs": interval, "driverObservedMs": stage,
+              "sampledPeakHeldUnits": charges, "cpuUsec": None, "memoryBytes": None,
+              "sha256": {i: hashlib.sha256(raw).hexdigest() for i, raw in evidence.items()},
+              "requests": stages}
+    return evidence, record
+
+
+def live_jobs(machine, producer, provider, client, revision, invocation, authority, source, attempt, start):
+    observed, sample = observe_live(machine, producer, provider, revision, invocation, source, start)
+    reports = reports_at(producer, attempt, source, sealed=True)
+    assert reports == observed
+    terminal = read(producer, journal, f"SELECT CAST(outcome AS TEXT) FROM hydra_eval_attempts WHERE {attempt}")
+    check_exit(producer, provider, revision, invocation, source, attempt, json.loads(terminal)["unit"])
+    root, payload, expected = staging.inputs[revision]
+    for path in (root, payload):
+        input_access(staging.cache, path, 200)
+    staging.offline(producer)
+    verify_input(producer, "daemon", root, expected)
+    facts = facts_of(producer, reports, revision)
+    assert set(facts) == set(names.values())
+    (prerequisite,) = {shared_input(producer, drv, revision) for drv, _ in facts.values()}
+    common, shared = prerequisite
+    check_absent(producer, shared)
+    producer.fail(f"test -e {shlex.quote(published + '/' + narinfo(shared))}")
+    waiting = {}
+    for ordinal, raw in reports.items():
+        request, _, inspected = inspect_report(machine, producer, authority, invocation, source, ordinal, raw)
+        assert request not in waiting
+        waiting[request] = inspected
+        events = sample["requests"][request]
+        assert all(ordinal in events[k]["ordinals"] for k in ("wrapper", "joined"))
+        events["ordinal"] = ordinal
+    assert set(waiting) == set(sample["requests"])
+    realized = {}
+    retained = {}
+    for request, (ordinal, report, descriptor, refs, dependency) in waiting.items():
+        drv, outputs = report["drvPath"], report["outputs"]
+        for path in (drv, dependency, common, shared, *known_paths(outputs)):
+            assert machine.execute(shlex.join(["grep", "-Fx", path, f"{state}/before"]))[0] == 1, path
+        assert common in refs and shared not in refs
+        grant = checked_grant(machine, request, descriptor, 0)
+        name, _, paths, _ = check_join(machine, producer, client, provider, revision, request, grant,
+                                       waiting[request], prerequisite)
+        events = sample["requests"][request]
+        joined = f"{boundary}/execution/{request}-0-0.quiescence"
+        assert machine.succeed(f"sha256sum {joined}").split()[0] == events["joined"]["sha256"]
+        (call,) = [line for line in machine.succeed(f"cat {state}/builds").splitlines()
+                   if line.endswith(f" -- {drv}^dev")]
+        assert hashlib.sha256(call.encode()).hexdigest() == events["wrapper"]["sha256"]
+        assert name not in realized
+        realized[name] = paths
+        retained[name] = retain_build(machine, request, drv, paths, shared, not retained)
+        sample["requests"][request].update(dev=paths["dev"], drv=drv)
+    assert len(machine.succeed(f"cat {state}/builds").splitlines()) == invocation * len(selections)
+    sample.update(authority=authority, controller=client)
+    print("HYDRA_PAIRED_LIVE " + json.dumps(sample, sort_keys=True), flush=True)
+    return reports, facts, realized, retained, prerequisite

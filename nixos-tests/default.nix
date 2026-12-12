@@ -37,6 +37,7 @@ let
       sharedSlot ? false,
       repair ? false,
       paired ? false,
+      live ? false,
     }:
     import ./scheduled-jobset.nix {
       inherit
@@ -44,6 +45,7 @@ let
         sharedSlot
         repair
         paired
+        live
         ;
       system = "x86_64-linux";
       leanRuntime = leanRuntimeFor "x86_64-linux";
@@ -167,6 +169,10 @@ in
   scheduled-jobset-shared-slot.x86_64-linux = scheduledJobset { sharedSlot = true; };
   scheduled-jobset-repair.x86_64-linux = scheduledJobset { repair = true; };
   scheduled-jobset-comparison.x86_64-linux = scheduledJobset { paired = true; };
+  scheduled-jobset-comparison-live.x86_64-linux = scheduledJobset {
+    paired = true;
+    live = true;
+  };
   scheduled-jobset-comparison-shared-slot.x86_64-linux = scheduledJobset {
     paired = true;
     sharedSlot = true;

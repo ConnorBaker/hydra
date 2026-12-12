@@ -3,6 +3,9 @@ args = ["--impure", "--workers", "1", "--max-memory-size", "1024",
 names = {"one": ("early.job",), "two": ("early", "job")}
 selections = [{"name": list(names[label]), "output": "dev"} for label in names]
 revisions = ("one", "two")
+workers = [{"host": "127.0.0.1", "port": builder["port"], "claimant": placement["claimant"], "timeoutMs": 60000}]
+result_route = not shared_slot
+worker_message = "Worker-observed result. Current availability and retention are unverified."
 
 
 def read(machine, database, sql):
@@ -24,7 +27,9 @@ def prepare(machine, producer, provider, address):
     producer.start()
     setup_cache(machine, producer, delayed=False)
     machine.succeed(f"install -d -m 0700 {boundary} && touch {state}/builds")
-    producer.succeed(f"touch {state}/producers && mkfifo {state}/start")
+    producer.succeed(f"touch {state}/producers")
+    if not live:
+        producer.succeed(f"mkfifo {state}/start")
     for rev in revisions:
         staging.cold(machine, rev)
         staging.cold(producer, rev)
@@ -48,8 +53,8 @@ def prepare(machine, producer, provider, address):
             "authority": route["authority"], "profile": rev, "originStore": "local",
             "storeDir": "/nix/store", "placements": [placement],
         } for rev in revisions for selection in selections]},
-        "realizationWorkers": [{"host": "127.0.0.1", "port": builder["port"], "claimant": placement["claimant"],
-                                "timeoutMs": 60000}],
+        "realizationWorkers": workers,
+        **({"interval": interval} if live else {}),
     })
     configure_worker(machine, f"http://{address}:{tools['cachePort']}", tools["buildNix"], protect_output=True)
     return config | {"prelaunchAuthority": authority}, route
@@ -83,7 +88,18 @@ def check_exit(producer, provider, revision, invocation, source, attempt, servic
     assert command["argv"] == argv(provider, revision)
 
 
-def check_builds(latest, invocation, facts, status="succeeded"):
+def result_page(machine, command, count=2):
+    # A busy route can exhaust the optional read budget. Require a complete
+    # worker observation in one response, never merge across replies.
+    deadline = time.monotonic() + timeout.total_seconds()
+    page = machine.succeed(command)
+    while result_route and page.count(worker_message) < count and time.monotonic() < deadline:
+        time.sleep(0.2)
+        page = machine.succeed(command)
+    return page
+
+
+def check_builds(latest, invocation, facts, realized, status="succeeded", online=True):
     assert latest["id"] == invocation, latest
     builds = latest["builds"]
     assert len(builds) == len(facts)
@@ -91,7 +107,42 @@ def check_builds(latest, invocation, facts, status="succeeded"):
         (build,) = [b for b in builds if b["selection"] == {"name": list(name), "output": "dev"}]
         assert build["derivationPath"] == drv and build["status"] == status, build
         assert build["reportedPath"] == (outputs["dev"] if status == "succeeded" else None), build
-        assert build["outputPath"] is None and build["publication"] is None, build
+        assert build["publication"] is None, build
+        if result_route and online and status == "succeeded":
+            assert build["outputPath"] == realized[name]["dev"], build
+            assert build["worker"] == "claimant " + str(placement["claimant"]) and build["message"] == worker_message
+        else:
+            assert build["outputPath"] is None, build
+            if status == "succeeded":
+                assert build["worker"] is None and build["message"] is None, build
+
+
+def check_html(page, facts, realized, worker_results):
+    assert "Current retention verified" not in page
+    if worker_results:
+        assert page.count(worker_message) == 2 and "Evaluator-reported path" not in page
+        for name, (drv, _) in facts.items():
+            assert realized[name]["dev"] in page and drv not in page
+            assert realized[name]["out"] not in page
+        return
+    assert page.count("Evaluator-reported path") == 1
+    for name, (drv, outputs) in facts.items():
+        assert drv in page and realized[name]["out"] not in page
+        assert (realized[name]["dev"] in page) == (outputs["dev"] is not None)
+
+
+def check_unavailable(machine, producer, replay, result):
+    # Historical web success is independent of a live result route.
+    _, url, detail, before, history = replay
+    machine.succeed(f"systemctl stop {builder['unit']}", timeout=timeout)
+    machine.fail(f"systemctl is-active --quiet {builder['unit']}")
+    latest = json.loads(machine.succeed(detail))["latest"]
+    assert latest["status"] == "succeeded" and latest["source"] == before["source"]
+    check_builds(latest, before["id"], result["reports"], result["realized"], online=False)
+    page = machine.succeed(shlex.join([tools["curl"], "-fsS", "-H", "Accept: text/html", url]))
+    assert f"<h3>Run {before['id']}</h3>" in page
+    check_html(page, result["reports"], result["realized"], False)
+    assert replay_snapshot(machine, producer) == history
 
 
 def charge(machine, request, operation):
@@ -144,7 +195,8 @@ def inspect_report(machine, producer, authority, invocation, source, ordinal, ra
         producer.succeed(f"grep -Fx {shlex.quote('StorePath: ' + path)} {info} && grep -q '^Sig: scheduled:' {info}")
     for path in known_paths(outputs):
         producer.fail(f"test -e {shlex.quote(published + '/' + narinfo(path))}")
-    check_absent(machine, drv, dependency, *known_paths(outputs))
+    if not live:
+        check_absent(machine, drv, dependency, *known_paths(outputs))
     if known_paths(outputs):
         check_absent(producer, *known_paths(outputs))
     return request, row, (ordinal, report, offer["descriptor"], refs, dependency)
@@ -179,15 +231,11 @@ def build_next(machine, producer, client, provider, revision, waiting, count, pr
     request = read(machine, ledger, "SELECT request_id FROM hydra_resource_reserved_grants "
                    "WHERE operation='29' AND slot_held=1")
     assert request in waiting, (request, list(waiting))
-    ordinal, report, descriptor, refs, dependency = waiting.pop(request)
+    inspected = waiting.pop(request)
+    _, report, descriptor, refs, dependency = inspected
     drv, outputs = report["drvPath"], report["outputs"]
     cold = {drv, dependency, *known_paths(outputs)}
-    refs_command = shlex.join([nix_store, "--store", "local", "-qR", drv])
-    assert charge(machine, request, "29") == f"{build_resource}|1"
-    grant = read(machine, ledger, "SELECT CAST(descriptor AS TEXT) FROM hydra_resource_reserved_grants "
-                 f"WHERE request_id='{request}' AND operation='29' AND assignment='0' "
-                 "AND generation='0' AND claimant='19' AND slot_held=1")
-    assert json.loads(grant) == {"work": descriptor, "demand": placement["demand"]}
+    grant = checked_grant(machine, request, descriptor, 1)
     check_absent(machine, *cold)
     # Check the first actual grant, independent of report order. The
     # second selected job must find the shared result already available.
@@ -206,6 +254,24 @@ def build_next(machine, producer, client, provider, revision, waiting, count, pr
     result = query(ledger, f"SELECT state FROM hydra_resource_reserved_requests WHERE request_id='{request}'")
     machine.wait_until_succeeds(scheduler("execute-realizations") + " && " + result + " | grep -Fx succeeded",
                                 timeout=timeout)
+    return check_join(machine, producer, client, provider, revision, request, grant, inspected, prerequisite, count)
+
+
+def checked_grant(machine, request, descriptor, held):
+    assert charge(machine, request, "29") == f"{build_resource}|1"
+    grant = read(machine, ledger, "SELECT CAST(descriptor AS TEXT) FROM hydra_resource_reserved_grants "
+                 f"WHERE request_id='{request}' AND operation='29' AND assignment='0' "
+                 f"AND generation='0' AND claimant='19' AND slot_held={held}")
+    assert json.loads(grant) == {"work": descriptor, "demand": placement["demand"]}
+    return grant
+
+
+def check_join(machine, producer, client, provider, revision, request, grant, inspected, prerequisite, count=None):
+    ordinal, report, _, refs, dependency = inspected
+    drv, outputs = report["drvPath"], report["outputs"]
+    floating = outputs["dev"] is None
+    common, shared = prerequisite
+    refs_command = shlex.join([nix_store, "--store", "local", "-qR", drv])
     admission, transcript = builder_join(machine, builder, f"{request}-0-0")
     assert admission["descriptor"] == grant and admission["operation"] == "29" and admission["claimant"] == "19"
     result_record = json.loads(transcript)
@@ -236,11 +302,13 @@ def build_next(machine, producer, client, provider, revision, waiting, count, pr
     log = machine.succeed(shlex.join([nix_store, "--store", "local", "-l", output]))
     assert "built " + expected in log.splitlines(), log
     calls = machine.succeed(f"cat {state}/builds").splitlines()
-    assert len(calls) == count and calls[-1].endswith(f" -- {drv}^dev"), calls
-    assert f"--out-link {boundary}/execution/output-{request}-0-0/result " in calls[-1], calls[-1]
-    assert "--no-link" not in calls[-1].split()
+    (call,) = [line for line in calls if line.endswith(f" -- {drv}^dev")]
+    if count is not None:
+        assert len(calls) == count and calls[-1] == call
+    assert f"--out-link {boundary}/execution/output-{request}-0-0/result " in call, call
+    assert "--no-link" not in call.split()
     features = "nix-command ca-derivations" if floating else "nix-command"
-    assert f"--option experimental-features {features} --option" in calls[-1], calls[-1]
+    assert f"--option experimental-features {features} --option" in call, call
     assert machine.succeed(shlex.join(["cat", outputs["out"]])) == "out\n"
     contents = machine.succeed(shlex.join(["cat", output]))
     assert contents == f"{value}\n{dependency}\n{shared}\n"
@@ -250,96 +318,9 @@ def build_next(machine, producer, client, provider, revision, waiting, count, pr
     return tuple(report["attrPath"]), drv, outputs, request
 
 
-def run_revision(machine, producer, provider, client, revision, invocation, settings, previous):
-    config, route = settings
-    # Publication authorizes one deployed profile at a time. Rotate it
-    # between completed revisions, retaining the queue, journal and stores.
-    configure(producer, evaluator_config, config | {"derivationPublication": publication(revision, selections)})
-    producer.succeed("systemctl restart scheduled-evaluator")
-    producer.wait_for_open_port(tools["evaluatorPort"], timeout=timeout)
-    instance = "systemctl show scheduled-web -p InvocationID --value"
-    old = None
-    if previous:
-        old = machine.succeed(instance).strip()
-        machine.succeed("systemctl stop scheduled-web", timeout=timeout)
-    inputs = {"source": snapshots[revision], "evaluationArgs": args}
-    override = descriptor(provider, revision) | {"managedExecution": True}
-    configure(machine, f"{state}/gateway.json", {
-        "tools": {"store": "local"},
-        "jobsets": [inputs | {"project": "demo", "name": "main", "selections": selections}],
-        "remote": {
-            "evaluator": route | {"iets": tools["iets"]},
-            "profiles": [{"project": "demo", "jobset": "main", "profile": revision} | override],
-            "registry": {"backend": "sqlite", "database": registry, "executable": tools["sqlite"]},
-            "namedQueue": pool | {"ledger": ledger, "evaluationPlacement": evaluation},
-        },
-    })
-    machine.succeed("systemctl start scheduled-web")
-    machine.wait_for_open_port(3000, addr="127.0.0.1", timeout=timeout)
-    if previous:
-        current = machine.succeed(instance).strip()
-        assert old and current and old != current
-    else:
-        machine.succeed(f"systemctl start {builder['unit']}")
-        machine.wait_for_open_port(builder["port"], addr="127.0.0.1", timeout=timeout)
-    authority = config["prelaunchAuthority"]
-    url = f"{origin}/jobset/demo/main"
-    curl = [tools["curl"], "-fsS", "--max-time", "10", url]
-    detail = shlex.join(curl + ["-H", "Accept: application/json"])
-    machine.wait_until_succeeds(detail, timeout=timeout)
-    observed = json.loads(machine.succeed(detail))
-    assert observed["source"] == snapshots[revision], observed
-    if previous:
-        old_post, old_url, _, prior, retained_rows = previous
-        deadline = time.monotonic() + timeout.total_seconds()
-        while observed["latest"]["status"] == "pending" and time.monotonic() < deadline:
-            time.sleep(0.2)
-            observed = json.loads(machine.succeed(detail))
-        assert observed["latest"] == prior and prior["source"] == snapshots["one"], observed
-        page = check_replay(machine, old_post, old_url, prior["id"])
-        assert "<dt>Run source</dt>" in page and snapshots["one"] in page and snapshots["two"] in page
-        assert replay_snapshot(machine, producer) == retained_rows
-    else:
-        assert observed["latest"] is None
-    page = machine.succeed(shlex.join(curl + ["-H", "Accept: text/html"]))
-    form = re.search(r'<form method="post"\s+action="([^"]+)">', page)
-    field = re.search(r'<input type="hidden" name="triggerId"\s+value="([0-9a-f-]{36})">', page)
-    assert form and form[1] == url and field and "Evaluate jobset" in page, page
-    post = shlex.join(curl + [
-        "-H", "Accept: text/html", "-H", f"Origin: {origin}", "--referer", url,
-        "--data-urlencode", f"triggerId={field[1]}", "-o", "/dev/null", "-w", "%{http_code} %{redirect_url}",
-    ])
-    submit_and_restart(machine, producer, post, url, detail, invocation, field[1])
-    enrolled = read(machine, registry, "SELECT CAST(binding AS TEXT) FROM hydra_jobset_runs "
-                    f"WHERE invocation={invocation} AND CAST(trigger AS TEXT)='{field[1]}'")
-    assert read(machine, registry, "SELECT DISTINCT CAST(scope AS TEXT) FROM hydra_jobset_runs") == '["demo","main"]'
-    binding = json.loads(enrolled)
-    assert binding["arguments"] == [*args, snapshots[revision]] and binding["selections"] == selections
-    retained = binding["producer"]
-    assert retained["authority"] == authority and len(retained["operation"]) == 32
-    profile = bytes(retained["journalSource"])
-    executable = tools["iets"] if provider == "iets" else tools["alternate"]
-    expected = {"profile": revision, "source": snapshots[revision],
-                "evaluationArgs": args, "executable": executable}
-    expected["bindingDescriptor"] = descriptor(provider, revision)
-    assert json.loads(profile) == expected
-    source = (b"\0hydra.jobset-operation.v1" + bytes(retained["operation"]) + profile).hex()
-    assert read(producer, journal, "SELECT count(*) FROM hydra_eval_attempts") == str(invocation - 1)
-    assert read(machine, ledger, "SELECT count(*) FROM hydra_resource_reserved_grants") == str((1 + len(selections)) * (invocation - 1))
-    machine.succeed(scheduler("reconcile"), timeout=timeout)
-    assert read(machine, ledger, "SELECT operation,generation,assignment,claimant,slot_held "
-                f"FROM hydra_resource_reserved_grants WHERE request_id='{invocation}'") == "17|0|0|7|1"
-    grant = read(machine, ledger, "SELECT CAST(descriptor AS TEXT) FROM hydra_resource_reserved_grants "
-                 f"WHERE request_id='{invocation}'")
-    envelope = json.loads(grant)
-    assert envelope["demand"] == evaluation["demand"]
-    assert json.loads(envelope["work"]) == {
-        "invocation": str(invocation), "attempt": "0", "authority": authority, "requiresAuthority": True,
-        "profile": revision, "profileBinding": profile.decode(), "operation": retained["operation"],
-    }
-    expected_calls = [expected_launch(provider, rev) for rev in revisions[:invocation]]
+def controlled_jobs(machine, producer, provider, client, revision, invocation, authority,
+                    source, attempt, expected_calls, detail):
     assert launches(producer) == expected_calls[:-1]
-    attempt = f"invocation='{invocation}' AND number='0'"
     gate = arm(producer, revision)
     # With the original cache gone, only the replica can supply the pinned
     # source. Stop it again at the wrapper before either provider reads it.
@@ -381,9 +362,9 @@ def run_revision(machine, producer, provider, client, revision, invocation, sett
         producer.fail(cache_requests(client, common))
     else:
         build()
-    pending = json.loads(machine.succeed(detail))["latest"]
+    pending = json.loads(result_page(machine, detail, 1))["latest"]
     assert pending["status"] == pending["evaluation"]["status"] == "pending", pending
-    check_builds(pending, invocation, early, "pending" if shared_slot else "succeeded")
+    check_builds(pending, invocation, early, realized, "pending" if shared_slot else "succeeded")
     assert read(machine, ledger, "SELECT slot_held FROM hydra_resource_reserved_grants "
                 f"WHERE request_id='{invocation}'") == "1"
     assert read(machine, registry, f"SELECT count(*) FROM hydra_realization_intents WHERE invocation='{invocation}'") == "1"
@@ -411,28 +392,130 @@ def run_revision(machine, producer, provider, client, revision, invocation, sett
     waiting[sibling] = inspected
     while waiting:
         build()
+    return reports, facts, realized, retained, prerequisite
+
+
+def run_revision(machine, producer, provider, client, revision, invocation, settings, previous):
+    config, route = settings
+    # Publication authorizes one deployed profile at a time. Rotate it
+    # between completed revisions, retaining the queue, journal and stores.
+    configure(producer, evaluator_config, config | {"derivationPublication": publication(revision, selections)})
+    producer.succeed("systemctl restart scheduled-evaluator")
+    producer.wait_for_open_port(tools["evaluatorPort"], timeout=timeout)
+    instance = "systemctl show scheduled-web -p InvocationID --value"
+    old = None
+    if previous:
+        old = machine.succeed(instance).strip()
+        machine.succeed("systemctl stop scheduled-web", timeout=timeout)
+    inputs = {"source": snapshots[revision], "evaluationArgs": args}
+    override = descriptor(provider, revision) | {"managedExecution": True}
+    configure(machine, f"{state}/gateway.json", {
+        "tools": {"store": "local"},
+        "jobsets": [inputs | {"project": "demo", "name": "main", "selections": selections}],
+        "remote": {
+            "evaluator": route | {"iets": tools["iets"]},
+            "profiles": [{"project": "demo", "jobset": "main", "profile": revision} | override],
+            "registry": {"backend": "sqlite", "database": registry, "executable": tools["sqlite"]},
+            "namedQueue": pool | {"ledger": ledger, "evaluationPlacement": evaluation,
+                                  **({"resultWorkers": workers} if result_route else {})},
+        },
+    })
+    machine.succeed("systemctl start scheduled-web")
+    machine.wait_for_open_port(3000, addr="127.0.0.1", timeout=timeout)
+    if previous:
+        current = machine.succeed(instance).strip()
+        assert old and current and old != current
+    else:
+        machine.succeed(f"systemctl start {builder['unit']}")
+        machine.wait_for_open_port(builder["port"], addr="127.0.0.1", timeout=timeout)
+    authority = config["prelaunchAuthority"]
+    url = f"{origin}/jobset/demo/main"
+    curl = [tools["curl"], "-fsS", "--max-time", "10", url]
+    detail = shlex.join(curl + ["-H", "Accept: application/json"])
+    machine.wait_until_succeeds(detail, timeout=timeout)
+    observed = json.loads(result_page(machine, detail) if previous else machine.succeed(detail))
+    assert observed["source"] == snapshots[revision], observed
+    if previous:
+        old_post, old_url, _, prior, retained_rows = previous
+        deadline = time.monotonic() + timeout.total_seconds()
+        while observed["latest"]["status"] == "pending" and time.monotonic() < deadline:
+            time.sleep(0.2)
+            observed = json.loads(result_page(machine, detail))
+        assert observed["latest"] == prior and prior["source"] == snapshots["one"], observed
+        page = check_replay(machine, old_post, old_url, prior["id"])
+        assert "<dt>Run source</dt>" in page and snapshots["one"] in page and snapshots["two"] in page
+        assert replay_snapshot(machine, producer) == retained_rows
+    else:
+        assert observed["latest"] is None
+    page = machine.succeed(shlex.join(curl + ["-H", "Accept: text/html"]))
+    form = re.search(r'<form method="post"\s+action="([^"]+)">', page)
+    field = re.search(r'<input type="hidden" name="triggerId"\s+value="([0-9a-f-]{36})">', page)
+    assert form and form[1] == url and field and "Evaluate jobset" in page, page
+    post = shlex.join(curl + [
+        "-H", "Accept: text/html", "-H", f"Origin: {origin}", "--referer", url,
+        "--data-urlencode", f"triggerId={field[1]}", "-o", "/dev/null", "-w", "%{http_code} %{redirect_url}",
+    ])
+    start = None
+    if live:
+        start = submit_live(machine, producer, post, url, revision, invocation)
+    else:
+        submit_and_restart(machine, producer, post, url, detail, invocation, field[1])
+    enrolled = read(machine, registry, "SELECT CAST(binding AS TEXT) FROM hydra_jobset_runs "
+                    f"WHERE invocation={invocation} AND CAST(trigger AS TEXT)='{field[1]}'")
+    assert read(machine, registry, "SELECT DISTINCT CAST(scope AS TEXT) FROM hydra_jobset_runs") == '["demo","main"]'
+    binding = json.loads(enrolled)
+    assert binding["arguments"] == [*args, snapshots[revision]] and binding["selections"] == selections
+    retained = binding["producer"]
+    assert retained["authority"] == authority and len(retained["operation"]) == 32
+    profile = bytes(retained["journalSource"])
+    executable = tools["iets"] if provider == "iets" else tools["alternate"]
+    expected = {"profile": revision, "source": snapshots[revision],
+                "evaluationArgs": args, "executable": executable}
+    expected["bindingDescriptor"] = descriptor(provider, revision)
+    assert json.loads(profile) == expected
+    source = (b"\0hydra.jobset-operation.v1" + bytes(retained["operation"]) + profile).hex()
+    expected_calls = [expected_launch(provider, rev) for rev in revisions[:invocation]]
+    attempt = f"invocation='{invocation}' AND number='0'"
+    if start is not None:
+        data = live_jobs(machine, producer, provider, client, revision, invocation, authority, source, attempt, start)
+    else:
+        assert read(producer, journal, "SELECT count(*) FROM hydra_eval_attempts") == str(invocation - 1)
+        assert read(machine, ledger, "SELECT count(*) FROM hydra_resource_reserved_grants") == str((1 + len(selections)) * (invocation - 1))
+        machine.succeed(scheduler("reconcile"), timeout=timeout)
+    held = 0 if live else 1
+    assert read(machine, ledger, "SELECT operation,generation,assignment,claimant,slot_held "
+                f"FROM hydra_resource_reserved_grants WHERE request_id='{invocation}'") == f"17|0|0|7|{held}"
+    grant = read(machine, ledger, "SELECT CAST(descriptor AS TEXT) FROM hydra_resource_reserved_grants "
+                 f"WHERE request_id='{invocation}'")
+    envelope = json.loads(grant)
+    assert envelope["demand"] == evaluation["demand"]
+    assert json.loads(envelope["work"]) == {
+        "invocation": str(invocation), "attempt": "0", "authority": authority, "requiresAuthority": True,
+        "profile": revision, "profileBinding": profile.decode(), "operation": retained["operation"],
+    }
+    if start is None:
+        data = controlled_jobs(machine, producer, provider, client, revision, invocation, authority,
+                               source, attempt, expected_calls, detail)
+    reports, facts, realized, retained, prerequisite = data
     assert set(realized) == set(facts)
     check_input_separation(machine, producer, revision)
     # The gateway accounts for retained reports asynchronously on read.
     deadline = time.monotonic() + timeout.total_seconds()
-    final = json.loads(machine.succeed(detail))["latest"]
+    final = json.loads(result_page(machine, detail))["latest"]
     while final["status"] == "pending" and time.monotonic() < deadline:
         time.sleep(0.2)
-        final = json.loads(machine.succeed(detail))["latest"]
+        final = json.loads(result_page(machine, detail))["latest"]
     assert final["id"] == invocation and final["status"] == final["evaluation"]["status"] == "succeeded", final
     assert final["source"] == snapshots[revision]
-    check_builds(final, invocation, facts)
-    page = machine.succeed(shlex.join(curl + ["-H", "Accept: text/html"]))
+    check_builds(final, invocation, facts, realized)
+    page = result_page(machine, shlex.join(curl + ["-H", "Accept: text/html"]))
     assert f"<h3>Run {invocation}</h3>" in page
-    assert page.count("Evaluator-reported path") == 1 and "Current retention verified" not in page
-    for name, (drv, outputs) in facts.items():
-        assert drv in page and realized[name]["out"] not in page
-        assert (realized[name]["dev"] in page) == (outputs["dev"] is not None)
+    check_html(page, facts, realized, result_route)
     stored = replay_snapshot(machine, producer)
     assert machine.succeed(post) == f"303 {url}"
     for command in ("reconcile", "execute-evaluations", "execute-realizations"):
         machine.succeed(scheduler(command), timeout=timeout)
-    assert json.loads(machine.succeed(detail))["latest"] == final
+    assert json.loads(result_page(machine, detail))["latest"] == final
     assert launches(producer) == expected_calls
     builds = invocation * len(selections)
     assert read(machine, registry, "SELECT count(*) FROM hydra_jobset_runs") == str(invocation)
@@ -461,13 +544,17 @@ for host, remote, destination, name, address, client in (
     first = None
     targets = []
     for index, revision in enumerate(revisions, 1):
-        mode = "one shared slot" if shared_slot else "spare build capacity"
+        mode = "live scheduling" if live else ("one shared slot" if shared_slot else "spare build capacity")
         with subtest(f"{name} exports revision {revision} and builds both selections with {mode}"):
             results[name, revision], replay, batch = run_revision(host, remote, name, client, revision, index, settings, first)
             targets.extend(batch)
             if index == 1:
                 first = replay
+    if live:
+        host.succeed("systemctl stop " + " ".join(f"live-{driver}" for driver in drivers))
     replay_original(host, remote, first, replay)
+    if result_route:
+        check_unavailable(host, remote, replay, results[name, revisions[-1]])
     for revision in revisions:
         check_input_separation(host, remote, revision)
     with subtest(f"{name} retains selected closures across real worker garbage collection"):

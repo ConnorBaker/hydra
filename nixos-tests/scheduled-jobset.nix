@@ -11,10 +11,12 @@
   sharedSlot ? false,
   repair ? false,
   paired ? false,
+  live ? false,
   nix-eval-jobs ? null,
 }:
 
 assert !(repair && sharedSlot);
+assert !live || (paired && !sharedSlot);
 assert !paired || (nix-eval-jobs != null && !repair);
 let
   pkgs = nixpkgs.legacyPackages.${system};
@@ -41,7 +43,9 @@ let
   gateDirectory = "${state}/gate";
   support = import ./scheduled-evaluator-inputs-support.nix { inherit pkgs state; };
   snapshots = import ./scheduled-evaluator-inputs.nix {
-    inherit pkgs gateDirectory;
+    inherit pkgs;
+    gateDirectory = if live then null else gateDirectory;
+    hashBatches = if live then 500 else 0;
     coldInput = true;
   };
   logProducer =
@@ -49,7 +53,7 @@ let
     pkgs.writeShellScript "scheduled-managed-${name}" ''
       set -eu
       printf '%s %s\n' ${name} "$*" >> ${state}/producers
-      ${support.beforeExec}
+      ${lib.optionalString (!live) support.beforeExec}
       exec ${executable} "$@"
     '';
   logBuilder = pkgs.writeShellScript "scheduled-stock-nix" ''
@@ -118,7 +122,7 @@ let
     boot.kernel.sysctl = {
       "vm.overcommit_memory" = 1;
     }
-    // lib.optionalAttrs paired { "fs.lease-break-time" = 240; };
+    // lib.optionalAttrs (paired && !live) { "fs.lease-break-time" = 240; };
     virtualisation = {
       memorySize = 2048;
       writableStore = true;
@@ -155,6 +159,7 @@ in
     "hydra-scheduled-jobset"
     + lib.optionalString repair "-repair"
     + lib.optionalString paired "-comparison"
+    + lib.optionalString live "-live"
     + lib.optionalString sharedSlot "-shared-slot";
   nodes = {
     inherit controller producer;
@@ -224,6 +229,7 @@ in
             (builtins.readFile ./scheduled-evaluator-stage.py)
             (builtins.readFile ./scheduled-paired-input.py)
             ''
+              live = ${if live then "True" else "False"}
               staging = PairedInput(inputcache, inputreplica)
               snapshots = staging.snapshots
             ''
@@ -231,6 +237,7 @@ in
             (builtins.readFile ./scheduled-paired-replay.py)
             (builtins.readFile ./scheduled-paired-output.py)
             (builtins.readFile ./scheduled-paired-retention.py)
+            (builtins.readFile ./scheduled-paired-live.py)
             (builtins.readFile ./scheduled-jobset-comparison.py)
           ]
         else

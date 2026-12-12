@@ -108,6 +108,6 @@ def replay_original(machine, producer, first, second):
     assert f"<h3>Run {fresh['id']}</h3>" in page
     for command in ("reconcile", "execute-evaluations", "execute-realizations"):
         machine.succeed(scheduler(command), timeout=timeout)
-    observed = json.loads(machine.succeed(detail))
+    observed = json.loads(result_page(machine, detail))
     assert observed["latest"] == fresh and observed["source"] == fresh["source"]
     assert replay_snapshot(machine, producer) == after
