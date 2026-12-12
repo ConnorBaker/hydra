@@ -32,6 +32,8 @@ def provision(machine, address):
 
 def serve(index, machine, route, history, scope):
     # Trust successful returns only for these synchronous test builders.
+    systemd_run = str(builder["systemdRun"])
+    worker_program = str(tools["worker"])
     authority = {"ledger": capacity | {
         "backend": "named-sqlite", "database": ledger, "executable": sqlite,
         "claimant": route["claimant"], "durableLaunches": True,
@@ -40,7 +42,7 @@ def serve(index, machine, route, history, scope):
     path = f"{state}/authority-{index}.json"
     configure(controller, path, authority)
     controller.succeed(shlex.join([
-        builder["systemdRun"], f"--unit=authority-{index}", tools["worker"],
+        systemd_run, f"--unit=authority-{index}", worker_program,
         "--serve-named-authority", path, f"0.0.0.0:{port}",
     ]))
     controller.wait_for_open_port(port, timeout=timeout)
@@ -53,7 +55,7 @@ def serve(index, machine, route, history, scope):
     }
     configure(machine, f"{state}/worker.json", worker)
     machine.succeed(shlex.join([
-        builder["systemdRun"], "--unit=placed-worker", tools["worker"], f"{state}/worker.json",
+        systemd_run, "--unit=placed-worker", worker_program, f"{state}/worker.json",
         f"0.0.0.0:{route['port']}",
     ]))
     machine.wait_for_open_port(route["port"], timeout=timeout)
