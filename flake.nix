@@ -385,6 +385,9 @@
           };
         }
         // nixpkgs.lib.optionalAttrs (builtins.elem system linuxSystems) {
+          hydra-headless-example = import ./examples/headless {
+            inherit pkgs leanRuntime;
+          };
           hydra-cpu-arbitration = import ./packaging/lean-cpu-arbitration.nix {
             inherit pkgs leanRuntime tribuchet;
           };

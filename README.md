@@ -46,7 +46,7 @@ Open [local/hello](http://127.0.0.1:3000/jobset/local/hello) and choose **Evalua
 
 The [deployment guide](./docs/manual/HydraDocs/Deployment.lean) covers `nix run .#hydra-web -- ./jobsets.json`, supervised scheduling with durable grants, remote evaluators and standalone workers.
 
-[Compare Iets and `nix-eval-jobs` locally](./examples/evaluator-comparison/README.md) by checking whether both runs report the same output path for the greeting job.
+[Compare Iets and `nix-eval-jobs` locally](./examples/evaluator-comparison/README.md) or [queue a build without the web UI](./examples/headless/README.md).
 
 ## Develop
 
