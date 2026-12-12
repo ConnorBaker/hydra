@@ -33,6 +33,21 @@ let
       worker = realizationWorkerFor "x86_64-linux";
     };
 
+  kubernetesWarm =
+    options:
+    let
+      system = "x86_64-linux";
+    in
+    import ./kubernetes-warm-pool.nix (
+      {
+        inherit nixpkgs system;
+        image = realizationWorkerImageFor system;
+        leanRuntime = leanRuntimeFor system;
+        worker = realizationWorkerFor system;
+      }
+      // options
+    );
+
   scheduledJobset =
     {
       sharedSlot ? false,
@@ -207,21 +222,14 @@ in
     system = "x86_64-linux";
   };
 
-  kubernetes-warm-pool.x86_64-linux = import ./kubernetes-warm-pool.nix {
-    image = realizationWorkerImageFor "x86_64-linux";
-    inherit nixpkgs;
-    system = "x86_64-linux";
-    leanRuntime = leanRuntimeFor "x86_64-linux";
-    worker = realizationWorkerFor "x86_64-linux";
-  };
-
-  kubernetes-warm-pressure.x86_64-linux = import ./kubernetes-warm-pool.nix {
-    image = realizationWorkerImageFor "x86_64-linux";
-    inherit nixpkgs;
-    pressure = true;
-    system = "x86_64-linux";
-    leanRuntime = leanRuntimeFor "x86_64-linux";
-    worker = realizationWorkerFor "x86_64-linux";
+  kubernetes-warm-pool.x86_64-linux = kubernetesWarm { };
+  kubernetes-warm-pressure.x86_64-linux = kubernetesWarm { pressure = true; };
+  kubernetes-warm-jobset.x86_64-linux = kubernetesWarm {
+    jobset = {
+      web = webFor "x86_64-linux";
+      evaluator = evaluatorWorkerFor "x86_64-linux";
+      iets = ietsFor "x86_64-linux";
+    };
   };
 
   kubernetes-postgres-component.x86_64-linux = import ./kubernetes-postgres-component.nix {

@@ -1,4 +1,4 @@
-"""Exercise committed demand, reuse, idle retirement and lost worker evidence."""
+"""Bring up worker routes and verify dispatch against the committed grant."""
 
 from time import monotonic, sleep
 
@@ -9,14 +9,17 @@ ledger = "/var/lib/queue.sqlite"
 registrations = "/var/lib/registrations.sqlite"
 queue_file = "/run/queue.json"
 pool_file = "/run/pool.json"
-grace = 20
+browser = "evaluator" in tools
+grace = 35 if browser else 20
 hosts = (kube1, kube3)
 names = ("hydra-worker-a", "hydra-worker-b")
 claimants = ("19", "20")
 port = 20070
-capacity = {"pool": "build", "resourceLimits": [{"name": name, "maximum": 1} for name in names]}
+resources = (*names, "eval", "eval2") if browser else names
+scopes = ['["demo","first"]', '["demo","second"]'] if browser else []
+capacity = {"pool": "build", "resourceLimits": [{"name": name, "maximum": 1} for name in resources]}
 queue = capacity | {"sqlite": tools["sqlite"], "ledger": ledger, "registrations": registrations,
-                    "evaluationScopes": []}
+                    "evaluationScopes": scopes}
 # Keep the image's runtime in /nix/store. The daemon client reads node
 # derivations through the read-only physical store at the second mount.
 daemon = "daemon?real=/host/nix/store"
@@ -125,10 +128,11 @@ with subtest("Install a baseline worker and an elastic worker at zero on the sam
     service_ids = [item["metadata"]["uid"] for item in initial]
     services = [item["spec"]["clusterIP"] for item in initial]
     assert len(set(services)) == 2 and "None" not in services
-    config(queue_file, queue | {"realizationWorkers": [
+    routes = [
         {"host": ip, "port": port, "claimant": claimant, "timeoutMs": 30000}
         for ip, claimant in zip(services, claimants)
-    ]})
+    ]
+    config(queue_file, queue | {"realizationWorkers": routes})
     config(pool_file, pins | {
         "sqlite": tools["sqlite"], "ledger": ledger, "intervalMs": 1000, "graceMs": grace * 1000,
         "kubernetes": {"k3s": tools["k3s"], "kubeconfig": "/etc/rancher/k3s/k3s.yaml", "namespace": "hydra"},
@@ -145,37 +149,8 @@ with subtest("Install a baseline worker and an elastic worker at zero on the sam
     until(initialized)
     assert cold() and ready(0)
     baseline = identity(0)
-
-
-labels = ("base", "burst", "reuse", "lost")
-outputs = []
-placements = []
-
-
-def instantiate(guest, label):
-    drv = guest.succeed(shlex.join([tools["instantiate"], "--store", "daemon", "--argstr", "label",
-                                    label, tools["jobs"]])).strip()
-    output = guest.succeed(shlex.join([tools["nixStore"], "--store", "daemon", "-q", "--outputs", drv])).strip()
-    guest.fail("test -e " + quote(output))
-    return drv, output
-
-
-with subtest("Stage identical derivations with no realized outputs on either host"):
     for guest in hosts:
-        guest.succeed(f"mkdir {gates}; touch {gates}/started; chmod 0666 {gates}/started")
-        guest.succeed(shlex.join(["mkfifo", "-m", "0666", *(f"{gates}/{label}" for label in labels)]))
-    for label in labels:
-        drv, output = instantiate(kube1, label)
-        assert instantiate(kube3, label) == (drv, output)
-        outputs.append(output)
-        descriptor = "hydra-realization:1:" + json.dumps(selector | {
-            "profile": "builder", "derivationPath": drv, "outputName": "out", "outputPath": output,
-        }, separators=(",", ":"), sort_keys=True)
-        placements.append([{
-            "id": name, "worker": name, "operation": str(73 + i), "claimant": claimants[i],
-            "descriptor": descriptor, "demand": [{"name": name, "units": 1}],
-        } for i, name in enumerate(names)])
-    assert len(set(outputs)) == len(labels)
+        guest.succeed(f"mkdir {gates} && touch {gates}/started && chmod 0666 {gates}/started")
 
 
 def state(job):
@@ -186,7 +161,7 @@ def state(job):
         JOIN hydra_resource_reserved_requests r USING(request_id,generation)
         JOIN hydra_resource_reserved_charges c USING(request_id,generation,operation)
         LEFT JOIN hydra_resource_worker_launches l USING(request_id,generation,assignment)
-        WHERE g.request_id='{2**63 + job}' AND g.generation='0'
+        WHERE g.request_id='{2**63 + job}' AND g.generation='0' AND r.winning_operation=g.operation
     """)
     group, operation, assignment, descriptor = row.rsplit("|", 3)
     offered = placements[job][int(job != 0)]
@@ -201,21 +176,6 @@ def expect(job, status):
     assert actual == f"{claimants[i]}|{names[i]}|1|{status}", actual
 
 
-def admit(job):
-    # Seed only the same enrollment boundary as NamedRealization.py.
-    # All four registrations prefer A. Only committed capacity can force B.
-    evidence = json.dumps({"placements": placements[job]}).encode().hex()
-    sql(f"""
-        BEGIN IMMEDIATE;
-        INSERT INTO hydra_realization_intents VALUES ({job},'{job+1}','0',
-            CAST('["job"]' AS BLOB), CAST('out' AS BLOB), '0', X'{evidence}');
-        UPDATE hydra_realization_range SET next_request={job+1};
-        COMMIT;
-    """, registrations)
-    once()
-    expect(job, "pending|1|")
-
-
 def launch(job):
     i = int(job != 0)
     kube2.wait_for_open_port(port, addr=services[i], timeout=timeout)
@@ -224,7 +184,7 @@ def launch(job):
     expect(job, "pending|1|claimed")
 
 
-def finish(job):
+def release(job, output):
     i = int(job != 0)
     hosts[i].succeed(f"printf 'release\\n' > {gates}/{labels[job]}", timeout=timeout)
 
@@ -234,6 +194,5 @@ def finish(job):
 
     until(settled)
     expect(job, "succeeded|0|retired-claimed")
-    hosts[i].succeed(shlex.join([tools["nixStore"], "--store", "daemon", "--verify-path", outputs[job]]))
-    assert hosts[i].succeed("cat " + quote(outputs[job])) == labels[job] + "\n"
-    hosts[1-i].fail("test -e " + quote(outputs[job]))
+    hosts[i].succeed(shlex.join([tools["nixStore"], "--store", "daemon", "--verify-path", output]))
+    assert hosts[i].succeed("cat " + quote(output)) == labels[job] + "\n"

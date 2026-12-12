@@ -50,12 +50,13 @@ The evaluator requests one replica on one host. A rolling update can overlap Pod
 
 ## Scale reusable realization workers
 
-The optional `workers` profile gives each direct realization worker a ConfigMap, a Recreate Deployment and a stable gRPC Service. It leaves the existing `builders` endpoints under host management. Inspect the profile and build the separate three-guest test from the repository root.
+The optional `workers` profile gives each direct realization worker a ConfigMap, a Recreate Deployment and a stable gRPC Service. It leaves the existing `builders` endpoints under host management. Inspect the profile and run the three-guest tests separately from the repository root.
 
 ```sh
 chart=deploy/helm/hydra
 helm template hydra-workers "$chart" -n hydra -f "$chart/examples/workers.yaml"
 nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-warm-pool.x86_64-linux
+nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-warm-jobset.x86_64-linux
 ```
 
 For your own cluster, build the x86-64 Linux worker image once. The [deployment walkthrough](../../../docs/manual/HydraDocs/Deployment.lean) under **Autoscaling direct realization workers** covers offline K3s import, registry push, queue configuration and the two authority listeners.
@@ -69,7 +70,7 @@ tar -xOzf "$archive" manifest.json | jq -er '.[0].RepoTags[0]'
 
 Preload the exact image on each selected node for the default `imagePullPolicy: Never`. For a registry, set each worker's `image` to a published tag and `imagePullPolicy` to `IfNotPresent` or `Always`. Configure pull access separately. Replace the example nodes, authority addresses and pins. Each claimant needs a distinct protected listener on the ledger host. Enable `trustDirectSuccess` only when a successful return accounts for all delegated work.
 
-Chart 0.2.0 keeps the image runtime at `/nix/store`. Each trusted Pod can invoke the host daemon and reads the host store at `/host/nix/store`. Set the admission rule's `originStore` and each placement's `targetStore` to `daemon?real=/host/nix/store`, matching the worker scope. Keep `storeDir` at `/nix/store`. Stage each derivation closure on eligible hosts in advance. Drain and fence workers using older `daemon` bindings before migrating.
+Chart 0.2.0 keeps the image runtime at `/nix/store`. Each trusted Pod can invoke the host daemon and reads the host store at `/host/nix/store`. Set the admission rule's `originStore` and each placement's `targetStore` to `daemon?real=/host/nix/store`, matching the worker scope. Keep `storeDir` at `/nix/store`. Supply each eligible host with the derivation closure before dispatch. In the [jobset form test](../../../docs/manual/HydraDocs/Verification.lean), a host evaluator on each agent instantiates the same derivation. The second worker starts from zero replicas on a grant. The chart deploys only the workers for this test. Drain and fence workers using older `daemon` bindings before migrating.
 
 Helm’s `warm` sets the initial replica count to one or zero. A separate Lean scheduler command maintains the baseline and activates workers on held grants. It runs on the ledger host. The optional `pressure` setting in the scheduler’s `pool.json` can prepare a standby before its first grant. It needs a charge on a configured source and a fresh CPU reading from the dedicated allocation. The Pod’s counters do not capture builds delegated to the host daemon. Enroll the workers before admitting work and keep the scaler as the only replica writer. Drain the pool and stop the scaler before changing or removing the release. See [Autoscaling direct realization workers](../../../docs/manual/HydraDocs/Deployment.lean) for authority setup, Deployment UIDs and the `warm-pool` command.
 

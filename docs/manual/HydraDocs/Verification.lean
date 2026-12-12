@@ -652,6 +652,31 @@ The driver stops the source again during this build. Failed polls leave the last
 
 Run `nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-warm-pressure.x86_64-linux`. As with the grant-only check, allow 8 GiB guest RAM plus host overhead and three 20 GiB virtual disks.
 
+## From jobset forms to a second worker
+%%%
+tag := "warm-jobset-checks"
+%%%
+
+Run this opt-in check on x86-64 Linux with KVM. Allow 10 GiB of guest memory, three 20 GiB virtual disks and space for the host and images.
+
+```
+nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-warm-jobset.x86_64-linux
+```
+
+The K3s server hosts the Perl UI, Lean gateway, scheduler, registry, ledger, authority listeners and scaler. Each of the two agents hosts an Iets evaluator, its journal and a Nix daemon. Helm deploys only the {ref "warm-worker-deployment"}[realization workers]. Worker A starts with one Pod on the first agent. Worker B starts at zero on the second. Each has one build slot.
+
+The driver submits two HTML forms over local HTTP on the server and checks each redirect and recorded trigger token. It advances the scheduler commands with `--once`. The two jobsets share a source and offer the same two evaluators. Neither agent starts with the job’s derivation or output. Substitution is disabled.
+
+1. The first evaluator must report `["ci","job"]` while a sibling waits. Its selection offers only A. Require the `out` build to start before the journal seals. B’s daemon must still lack the derivation.
+2. Submit the second form while the first evaluator and A still hold their slots. The second evaluator must instantiate the same derivation in its own store. Its selection offers A then B. Check that B receives the grant while its launch gate is closed and it has zero desired replicas and no Pod.
+3. The driver uses one-shot sweeps for enrollment and starts the continuous {bpref "warm-pool-turns"}[scaler] only after observing this grant. Require B to become ready and its gate to open. Both sandboxed builders must check the evaluator-created input and signal their starts before either is released. The first journal must still be open.
+
+Release the sibling and wait for both journals to seal. Release A first. Its output must verify while B still lacks that output. Release B, verify its output and require all four grants to settle. Check the jobset pages for each worker’s result. The driver times the wait for contraction from just before releasing B’s builder. The configured grace is 35 seconds.
+
+Once B returns to zero, replay both form tokens and repeat the scheduler sweeps. The runs, realization intents, requests, grants, charges, launches and journals must remain unchanged. Both agents must still have the output and exactly one build start each. B’s run must retain success and the evaluator’s `reportedPath`. In the detail JSON, `worker` and `outputPath` must be `null`. The HTML must label the evaluator’s path. A must still supply its own worker observation.
+
+The test trusts successful direct returns for these synchronous builds. It uses configured alternatives and committed demand. It exercises neither cross-host derivation transfer nor pressure-based activation. The matching paths do not establish publication.
+
 ## Timing a fresh Pod per request
 
 This opt-in experiment runs separately from the Helm scenarios. Run the following on x86-64 Linux with KVM. A cache hit reuses earlier measurements. Add `--rebuild` for fresh samples and inspect `HYDRA_POD_SAMPLE` and `HYDRA_POD_SUMMARY` in the live log.
@@ -1075,6 +1100,7 @@ nix build -L --no-link .#hydraJobs.nixosTests.managed-nix-cpu.x86_64-linux
 nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-pod-overhead.x86_64-linux
 nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-warm-pool.x86_64-linux
 nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-warm-pressure.x86_64-linux
+nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-warm-jobset.x86_64-linux
 nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-postgres-component.x86_64-linux
 nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-hydra.x86_64-linux
 nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-hydra-evaluator-loss.x86_64-linux

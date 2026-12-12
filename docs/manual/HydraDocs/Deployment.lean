@@ -1094,7 +1094,7 @@ The image supplies `/bin/hydra-realization-worker`, `/bin/nix` and `/bin/nix-sto
 
 #### Prepare the queue and listeners
 
-Start with the single-selection `queue.json` from the {ref "named-queue-deployment"}[scheduled queue] example before initialization. Use fresh registry and ledger paths with no pending work, one writable history and current launch writers. This example adds one slot per worker to the shared `jobs` budget. Copy the resulting `resourceLimits` to the gateway's `remote.namedQueue` before starting it.
+Start with the single-selection `queue.json` from the {ref "named-queue-deployment"}[scheduled queue] example before initialization. Use fresh registry and ledger paths with no pending work, one writable history and current launch writers. Omit the optional `realizationEligibility` and `workerLocality` fields. Use fixed placements for the host daemons. This example adds one slot per worker to the shared `jobs` budget. Copy the resulting `resourceLimits` to the gateway's `remote.namedQueue` before starting it.
 
 ```
 jq --arg store 'daemon?real=/host/nix/store' '
@@ -1196,6 +1196,8 @@ nix run .#hydra-scheduler -- warm-pool ./pool.json
 New gates start closed. Existing gates survive restart. Before admitting work, wait for `activated` or `running` for claimant `"19"` and `cold` for `"20"`. A single `--once` sweep can request activation before readiness. Repeated one-shot processes cannot accumulate {bpref "warm-pool-idle"}[idle time]. A failed turn reports an error, discards that worker's idle evidence and retries on the next sweep.
 
 Run the three scheduler loops from the named queue example with `routed.json` under separate supervision. Provision the gateway and evaluation route separately. A held grant for `"20"` should bring up the second Pod. After settlement and the idle grace it can return to zero. The {bpref "kubernetes-warm-worker-scaling"}[adapter] relies on ordered reads and conditional writes. Protect templates, configuration and authority routes. Before a change, pause admission, drain all attempts, stop the scaler and fence old workers. Preserve outstanding bindings, including older `daemon` descriptors. A replacement Pod cannot establish that an earlier daemon build stopped. The {ref "warm-worker-checks"}[worker loss scenario] requires the charge to survive.
+
+The {ref "warm-jobset-checks"}[browser test] supplies the same derivation independently on each worker host. The test fixes its placement lists and orders submissions so that each eligible host already has the derivation when needed. The scheduler does not discover the hosts’ store contents in this setup. A worker starting from zero replicas can use its host’s populated store. Route `resultWorkers` to the corresponding Services if the gateway should request {bpref "scheduled-worker-result"}[worker observations]. After contraction the evaluator’s report can remain visible without a live worker reply.
 
 #### Warming a standby under load
 %%%
