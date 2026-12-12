@@ -149,6 +149,7 @@ public import Hydra.Protocol.EvaluationSweeps
 public import Hydra.Protocol.EvaluationShard
 public import Hydra.Protocol.JobsetGateway
 public import Hydra.Protocol.JobsetRegistration
+public import Hydra.Protocol.JobsetRegistration.Promotion
 public import Hydra.Protocol.JobsetRegistration.Service
 public import Hydra.Protocol.JobsetRegistryRead
 public import Hydra.Protocol.JobsetRegistryRead.Registration

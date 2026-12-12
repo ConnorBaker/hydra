@@ -74,6 +74,7 @@ pkgs.stdenv.mkDerivation (
             # Interpreted checks use these modules through hydra-lean.
             [
               "Hydra"
+              "Hydra.Controller.JobsetRunRegistry.GrpcObservation"
               "Hydra.Controller.ParallelEvaluation.Grpc"
               "Hydra.Controller.RemoteEvaluationWork.Grpc"
               "Hydra.Controller.WorkerDispatch"

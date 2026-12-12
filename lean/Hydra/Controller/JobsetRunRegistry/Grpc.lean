@@ -165,23 +165,91 @@ private def execute (registry : ByteRegistry) (scope : ByteArray) : Command → 
   | .inventory => return (.observed, ← registry.inventory scope)
   | .page after limit => return (.observed, ← registry.page scope after limit)
 
+private def handle (authority : ByteArray) (registry : ByteRegistry) (method : Method) :
+    _root_.Grpc.UnaryHandler := fun bytes => do
+  if bytes.size > maxRequestBytes then
+    return (ByteArray.empty, .resourceExhausted "trigger registry request is too large")
+  let .ok (requested, scope, command) := method.decode bytes
+    | return (ByteArray.empty, .invalidArgument "invalid trigger registry request")
+  unless !authority.isEmpty && requested == authority do
+    return (ByteArray.empty, { code := .failedPrecondition, message := "different trigger registry authority" })
+  match ← (execute registry scope command).toBaseIO with
+  | .error _ => return (ByteArray.empty, .unavailable "trigger registry operation could not be confirmed")
+  | .ok (result, entries) =>
+    match encodeReply authority scope result entries with
+    | .ok encoded => return (encoded, .ok)
+    | .error message => return (ByteArray.empty, .resourceExhausted message)
+
 /-- Serve the supplied registry without adding storage policy. Failed
 backend calls return an unavailable observation, including after an uncertain commit. -/
 def register (server : _root_.Grpc.Server) (authority : ByteArray) (registry : ByteRegistry) : _root_.Grpc.Server :=
   (#[Method.register, .lookup, .latest, .page, .inventory]).foldl (init := server) fun listener method =>
-    _root_.Grpc.Server.register listener service method.name fun bytes => do
-      if bytes.size > maxRequestBytes then
-        return (ByteArray.empty, .resourceExhausted "trigger registry request is too large")
-      let .ok (requested, scope, command) := method.decode bytes
-        | return (ByteArray.empty, .invalidArgument "invalid trigger registry request")
-      unless !authority.isEmpty && requested == authority do
-        return (ByteArray.empty, { code := .failedPrecondition, message := "different trigger registry authority" })
-      match ← (execute registry scope command).toBaseIO with
-      | .error _ => return (ByteArray.empty, .unavailable "trigger registry operation could not be confirmed")
-      | .ok (result, entries) =>
-        match encodeReply authority scope result entries with
-        | .ok encoded => return (encoded, .ok)
-        | .error message => return (ByteArray.empty, .resourceExhausted message)
+    _root_.Grpc.Server.register listener service method.name (handle authority registry method)
+
+/-- The Register entry installed on the native server. -/
+def registerHandler (authority : ByteArray) (registry : ByteRegistry) : _root_.Grpc.UnaryHandler :=
+  handle authority registry .register
+
+/-- The actual size, decoding and authority checks for a Register request.
+Identities here are bytes at the port, after wire decoding. -/
+def Admitted (authority bytes scope trigger submission candidate : ByteArray) : Prop :=
+  bytes.size ≤ maxRequestBytes ∧ authority.isEmpty = false ∧
+    Method.register.decode bytes = .ok (authority, scope, .register trigger submission candidate)
+
+/-- Encode one port observation with the scoped trigger that elicited it.
+A size refusal can occur after a successful registration. -/
+def encodeRegistration (authority scope trigger : ByteArray) :
+    Registration ByteArray ByteArray → Except String ByteArray
+  | .accepted run => encodeReply authority scope .accepted #[(trigger, run)]
+  | .replayed run => encodeReply authority scope .replayed #[(trigger, run)]
+  | .conflict => encodeReply authority scope .conflict #[]
+  | .exhausted => encodeReply authority scope .exhausted #[]
+
+/-- Failure to observe the port is distinct from each definitive receipt. -/
+def registrationResponse (authority scope trigger : ByteArray)
+    (answer : Except IO.Error (Registration ByteArray ByteArray)) : ByteArray × _root_.Grpc.Status :=
+  match answer with
+  | .error _ => (ByteArray.empty, .unavailable "trigger registry operation could not be confirmed")
+  | .ok receipt =>
+    match encodeRegistration authority scope trigger receipt with
+    | .ok encoded => (encoded, .ok)
+    | .error message => (ByteArray.empty, .resourceExhausted message)
+
+/-- The admitted native method performs exactly the requested port call.
+Capture its result before the wire response is considered. -/
+theorem registerHandler_eq (authority bytes scope trigger submission candidate : ByteArray)
+    (registry : ByteRegistry) (h : Admitted authority bytes scope trigger submission candidate) :
+    registerHandler authority registry bytes = (do
+      let answer ← (registry.ensure scope trigger submission candidate).toBaseIO
+      return registrationResponse authority scope trigger answer) := by
+  obtain ⟨size, named, decoded⟩ := h
+  simp only [registerHandler, handle, not_lt.mpr size, ite_false, decoded, named, beq_self_eq_true,
+    Bool.not_false, Bool.and_self, ite_true]
+  funext s
+  unfold execute
+  have runBind {α β} (x : IO α) (k : α → IO β) :
+      (x >>= k) s = match x s with
+        | .ok v t => k v t
+        | .error e t => .error e t := by
+    change EST.bind x k s = _
+    unfold EST.bind
+    cases x s <;> rfl
+  have runPure {α} (a : α) (t : ST.Internal.Void IO.RealWorld) : (pure a : IO α) t = .ok a t := rfl
+  have liftBind {α β} (x : BaseIO α) (k : α → IO β) :
+      (liftM x >>= k) s = k (x s).val (x s).state := rfl
+  simp only [liftBind, EIO.toBaseIO, runBind]
+  cases result : registry.ensure scope trigger submission candidate s with
+  | error e t => rfl
+  | ok answer t =>
+    cases answer <;> simp only [registrationResponse, encodeRegistration, runPure]
+    all_goals split <;> simp_all only
+
+/-- One admitted body chooses just one operation. -/
+theorem Admitted.unique {authority bytes scope trigger submission candidate s t r c : ByteArray}
+    (h : Admitted authority bytes scope trigger submission candidate)
+    (h' : Admitted authority bytes s t r c) :
+    scope = s ∧ trigger = t ∧ submission = r ∧ candidate = c := by
+  simpa using h.2.2.symm.trans h'.2.2
 
 /-- Apply the encoded receive budget before peer half-close, and require one
 complete gRPC frame before handing the request to a unary operation. -/
@@ -262,5 +330,60 @@ def client (authority : ByteArray) (endpoint : IO Endpoint)
         cursor := run.attempt.invocation
       return entries
   }
+
+/-- The unary adapter decoded a replay for this invocation. Correlating
+that reply with one server response needs separate transport evidence. -/
+def DecodedReplay (authority : ByteArray) (endpoint : IO Endpoint)
+    (resolve : Hydra.Transport.Grpc.AddressResolver)
+    (scope trigger submission candidate : ByteArray) (run : Run ByteArray ByteArray)
+    (s t : ST.Internal.Void IO.RealWorld) : Prop :=
+  call authority endpoint resolve scope (.register trigger submission candidate) s =
+    .ok (.replayed, #[(trigger, run)]) t
+
+/-- The client returns the recovered run intact. Its candidate can differ
+from the original binding. -/
+theorem client_replay {authority : ByteArray} {endpoint : IO Endpoint}
+    {resolve : Hydra.Transport.Grpc.AddressResolver}
+    {scope trigger submission candidate : ByteArray} {run : Run ByteArray ByteArray}
+    {s t : ST.Internal.Void IO.RealWorld}
+    (received : DecodedReplay authority endpoint resolve scope trigger submission candidate run s t)
+    (same : run.request = submission) :
+    (client authority endpoint resolve).ensure scope trigger submission candidate s = .ok (.replayed run) t := by
+  have bind_ok {α β} {x : IO α} {v : α} (k : α → IO β) (h : x s = .ok v t) :
+      (x >>= k) s = k v t := by
+    change EST.bind x k s = _
+    unfold EST.bind
+    rw [h]
+  unfold DecodedReplay at received
+  unfold client
+  dsimp only
+  rw [bind_ok _ received]
+  change (validRegistration trigger submission (trigger, run) >>= fun _ =>
+    pure (Registration.replayed run)) t = _
+  simp [validRegistration, same]
+  rfl
+
+/-- No definitive response was obtained from the native adapter. -/
+def Unanswered (authority : ByteArray) (endpoint : IO Endpoint)
+    (resolve : Hydra.Transport.Grpc.AddressResolver)
+    (scope trigger submission candidate : ByteArray) (s : ST.Internal.Void IO.RealWorld)
+    (e : IO.Error) (t : ST.Internal.Void IO.RealWorld) : Prop :=
+  call authority endpoint resolve scope (.register trigger submission candidate) s = .error e t
+
+/-- An interrupted call supplies no receipt. It need not have reached a listener. -/
+theorem client_uncertain {authority : ByteArray} {endpoint : IO Endpoint}
+    {resolve : Hydra.Transport.Grpc.AddressResolver}
+    {scope trigger submission candidate : ByteArray} {e : IO.Error}
+    {s t : ST.Internal.Void IO.RealWorld}
+    (failed : Unanswered authority endpoint resolve scope trigger submission candidate s e t) :
+    (client authority endpoint resolve).ensure scope trigger submission candidate s = .error e t := by
+  have bind_error {α β} {x : IO α} (k : α → IO β) (h : x s = .error e t) :
+      (x >>= k) s = .error e t := by
+    change EST.bind x k s = _
+    unfold EST.bind
+    rw [h]
+  unfold client
+  dsimp only
+  exact bind_error _ failed
 
 end Hydra.Controller.JobsetRunRegistry.Grpc
