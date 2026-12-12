@@ -2,6 +2,10 @@
 {{- $route := .config.namedAuthority }}
 {{- $labels := dict "hydra.io/worker" .name "hydra.io/claimant" $route.claimant "hydra.io/autoscale" "true" }}
 {{- $config := mustToJson .config }}
+{{- $cache := false }}
+{{- range .config.launchScopes }}
+  {{- if .derivationCache }}{{- $cache = true }}{{- end }}
+{{- end }}
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -67,6 +71,13 @@ spec:
               value: |-
                 experimental-features = nix-command
                 substitute = false
+                {{- if $cache }}
+                narinfo-cache-negative-ttl = 0
+                substituters =
+                {{- end }}
+                {{- with .trustedPublicKeys }}
+                extra-trusted-public-keys = {{ join " " . }}
+                {{- end }}
           volumeMounts:
             - name: config
               mountPath: /etc/hydra

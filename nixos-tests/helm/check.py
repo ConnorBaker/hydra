@@ -116,6 +116,12 @@ def check_workers(resources, workers):
             assert mounts[key] == {"name": key, "mountPath": target, "readOnly": True}
         remote = "daemon?real=/host/nix/store"
         assert [e["value"] for e in container["env"] if e["name"] == "NIX_REMOTE"] == [remote]
+        expected = ["experimental-features = nix-command", "substitute = false"]
+        if any("derivationCache" in scope for scope in config["launchScopes"]):
+            expected.extend(["narinfo-cache-negative-ttl = 0", "substituters ="])
+        if "trustedPublicKeys" in worker:
+            expected.append("extra-trusted-public-keys = " + " ".join(worker["trustedPublicKeys"]))
+        assert [e["value"] for e in container["env"] if e["name"] == "NIX_CONFIG"] == ["\n".join(expected)]
         for scope in config["launchScopes"]:
             assert scope["originStore"] == scope["targetStore"] == remote
             assert scope["storeDir"] == "/nix/store"
@@ -236,6 +242,24 @@ def check(chart, directory):
     reject(package, {"workers": [warm | {"replicas": 2}]}, "replicas")
     reject(package, {"workers": [warm], "builders": [first | {"name": warm["name"]}]}, "Duplicate worker Service")
     config = warm["config"]
+    # One worker has additional trust anchors, the other is unchanged.
+    test_fleet = Path(directory) / "cache.json"
+    keys = ["demo-1:" + "A" * 43 + "=", "guest_base:" + "B" * 42 + "8="]
+
+    def with_cache(url):
+        scope = config["launchScopes"][0] | {"derivationCache": url}
+        return warm | {"trustedPublicKeys": keys, "config": config | {"launchScopes": [scope]}}
+
+    for url in ("http://192.0.2.2:50061", "https://cache.example.org/ci/"):
+        selected = [with_cache(url), cold]
+        test_fleet.write_text(json.dumps({"workers": selected}))
+        check_workers(render(package, "workers", test_fleet), selected)
+    for url in ("file:///cache", "http://", "https://user@cache", "http://cache?trusted=1", "https://cache/#x"):
+        reject(package, {"workers": [with_cache(url)]}, "derivationCache")
+    for key in ("", "no-colon", "k:AAAA", keys[0][:-2] + "B=", keys[0] + "\nrequire-sigs = false"):
+        reject(package, {"workers": [warm | {"trustedPublicKeys": [key]}]}, "trustedPublicKeys")
+    clash = [keys[0], keys[1].replace("guest_base", "demo-1")]
+    reject(package, {"workers": [warm | {"trustedPublicKeys": clash}]}, "Duplicate worker public key name")
     repeated = config | {"launchScopes": config["launchScopes"] * 2}
     reject(package, {"workers": [warm | {"config": repeated}]}, "duplicate worker launch scope")
     route = cold["config"]["namedAuthority"]

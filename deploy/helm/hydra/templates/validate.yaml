@@ -44,6 +44,14 @@
     {{- end }}
     {{- $_ := set $scopes .key true }}
   {{- end }}
+  {{- $signers := dict }}
+  {{- range .trustedPublicKeys }}
+    {{- $signer := first (splitList ":" .) }}
+    {{- if hasKey $signers $signer }}
+      {{- fail "Duplicate worker public key name" }}
+    {{- end }}
+    {{- $_ := set $signers $signer true }}
+  {{- end }}
   {{- $route := .config.namedAuthority }}
   {{- if and (eq (len $route.claimant) 20) (gt $route.claimant "18446744073709551615") }}
     {{- fail "Worker claimant exceeds UInt64" }}

@@ -2,4 +2,4 @@ apiVersion: v2
 name: hydra
 description: Hydra gateway, evaluator, builder endpoints and named realization workers
 type: application
-version: 0.3.0
+version: 0.4.0

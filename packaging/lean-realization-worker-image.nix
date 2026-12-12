@@ -31,6 +31,7 @@ pkgs.dockerTools.buildLayeredImage {
       "HYDRA_WORKER_NIX=/bin/nix"
       "HYDRA_WORKER_NIX_STORE=/bin/nix-store"
       "NIX_REMOTE=daemon?real=/host/nix/store"
+      "NIX_SSL_CERT_FILE=${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt"
       "NIX_CONFIG=experimental-features = nix-command flakes"
     ];
   };
