@@ -1,0 +1,222 @@
+import Hydra.Controller.Planning.WorkerLocality.Grpc.Exchange
+import Hydra.Agent.Grpc.Footprint.Group
+import Hydra.Agent.LaunchScope.Preparation
+
+/-! One grouped footprint exchange. The wire carries the ordered proposals.
+Only the worker projects these to descriptors and then to derivation roots.
+Service delivery and the bounded reply codec are independent hypotheses. -/
+
+namespace Hydra.Controller.Planning.WorkerLocality.Grpc.Group
+
+open Hydra.Agent.Grpc.Footprint (Call decodeReply encodeReply)
+open Hydra.Agent.Grpc.Footprint.Group
+open Hydra.Agent.LaunchScope.Preparation
+open Hydra.Controller.NamedRealizationConsumer (Route)
+open Hydra.Protocol.AuthorityCall
+
+local notation "Token" => ST.Internal.Void IO.RealWorld
+local notation "Observer" => Array String → IO (Option Nat)
+
+variable {route : Route} {scope : String} {calls : Array Call}
+  {obs : Observer} {s t : Token} {n deadline : Nat}
+
+/-- Recover the ordered batch, actual fetch, and surrounding clock reads.
+The route and comparison deadlines both apply. -/
+theorem client_ok (ok : observeGroup route scope calls deadline s = .ok (some n) t) :
+    0 < route.port ∧ route.port < UInt16.size ∧
+    2 ≤ calls.size ∧ calls.size ≤ 256 ∧ (∀ c ∈ calls, c.request.claimant = route.claimant) ∧
+    ∃ limit u now z nonce w bytes y after,
+      (liftM (endpoint route).deadline : IO Nat) s = .ok limit u ∧
+      (liftM IO.monoMsNow : IO Nat) u = .ok now z ∧ now < min deadline limit ∧
+      IO.getRandomBytes 32 z = .ok nonce w ∧
+      decodeRequest route.claimant scope (encodeRequest nonce scope calls) = .ok calls ∧
+      fetch (endpoint route) (min deadline limit) (encodeRequest nonce scope calls) w = .ok bytes y ∧
+      (liftM IO.monoMsNow : IO Nat) y = .ok after t ∧ after < min deadline limit ∧
+      decodeReply (encodeRequest nonce scope calls) bytes = some n := by
+  unfold observeGroup at ok
+  split at ok
+  case isFalse => cases ok
+  rename_i port
+  unfold client at ok
+  change EST.tryCatch _ _ s = _ at ok
+  unfold EST.tryCatch at ok
+  split at ok
+  case h_2 => cases ok
+  rename_i raw
+  cases ok
+  obtain ⟨limit, u, pre, h⟩ := Hydra.EST.bind_ok.mp raw
+  dsimp only at h
+  obtain ⟨now, z, first, h⟩ := Hydra.EST.bind_ok.mp h
+  split at h
+  case isFalse => cases h
+  rename_i early
+  obtain ⟨nonce, w, draw, h⟩ := Hydra.EST.bind_ok.mp h
+  cases dec : decodeRequest route.claimant scope (encodeRequest nonce scope calls) with
+  | error => rw [dec] at h; cases h
+  | ok decoded =>
+    rw [dec] at h
+    dsimp only at h
+    split at h
+    case isFalse => cases h
+    subst decoded
+    obtain ⟨bytes, y, sent, h⟩ := Hydra.EST.bind_ok.mp h
+    obtain ⟨after, r, last, h⟩ := Hydra.EST.bind_ok.mp h
+    split at h
+    case isFalse => cases h
+    rename_i timely
+    simp only [Array.all_eq_true_iff_forall_mem, beq_iff_eq] at early
+    change EST.Out.ok (decodeReply (encodeRequest nonce scope calls) bytes) r = .ok (some n) t at h
+    obtain ⟨accepted, rfl⟩ := EST.Out.ok.inj h
+    exact ⟨port.1, port.2, early.1, early.2.1, early.2.2.2, limit, u, now, z, nonce,
+      w, bytes, y, after, pre, first, early.2.2.1, draw, dec, sent, last, timely, accepted⟩
+
+/-- An unsupported method or consistently failing transport leaves the
+group unknown. The client does not substitute a numeric answer. -/
+theorem unsupported
+    (missing : ∀ limit nonce u bytes v,
+      fetch (endpoint route) limit (encodeRequest nonce scope calls) u ≠ .ok bytes v) :
+    ∃ finish, observeGroup route scope calls deadline s = .ok none finish := by
+  cases result : observeGroup route scope calls deadline s with
+  | ok answer finish =>
+    cases answer with
+    | none => exact ⟨finish, rfl⟩
+    | some n =>
+      obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, sent, _⟩ := client_ok result
+      exact (missing _ _ _ _ _ sent).elim
+  | error =>
+    unfold observeGroup at result
+    split at result
+    case isFalse => cases result
+    unfold client at result
+    change EST.tryCatch _ _ s = _ at result
+    unfold EST.tryCatch at result
+    split at result <;> cases result
+
+/-- Invert an OK handler on the very request checked by the caller. Even
+zero requires an explicit count from the worker-side callback. -/
+theorem handler_ok {k : UInt64} {scope : String} {obs : Observer}
+    {request reply : ByteArray} {status : _root_.Grpc.Status} {s t : Token} {c : Array Call}
+    (dec : decodeRequest k scope request = .ok c)
+    (run : handle k scope obs request s = .ok (reply, status) t)
+    (good : status.code = .ok) :
+    ∃ measured, obs (c.map (·.request.descriptor)) s = .ok (some measured) t ∧
+      (toString measured).utf8ByteSize ≤ 64 ∧ reply = encodeReply request measured := by
+  unfold handle at run
+  rw [dec] at run
+  dsimp only at run
+  obtain ⟨out, u, raw, rest⟩ := Hydra.EST.bind_ok.mp run
+  let act := obs (c.map (·.request.descriptor))
+  change EST.Out.ok (act.toBaseIO s).val (act.toBaseIO s).state = _ at raw
+  cases measured : act s with
+  | error =>
+    simp [EIO.toBaseIO, measured] at raw
+    cases raw.1
+    cases rest
+    cases good
+  | ok answer =>
+    simp [EIO.toBaseIO, measured] at raw
+    cases raw.1
+    cases raw.2
+    cases answer with
+    | none => cases rest; cases good
+    | some value =>
+      dsimp only at rest
+      split at rest
+      · cases rest
+        exact ⟨value, measured, by assumption, rfl⟩
+      · cases rest; cases good
+
+/-- Retain every proposal even when several map to one derivation. -/
+structure Query where
+  /-- Worker provisioned on the route. -/
+  claimant : UInt64
+  /-- Store incarnation expected by the caller. -/
+  scope : String
+  /-- Challenge drawn for this invocation. -/
+  nonce : ByteArray
+  /-- Complete ordered grant proposals. -/
+  calls : Array Call
+
+/-- The observer is invoked on the exact descriptor projection. -/
+def answers (obs : Observer) (s t : Token) (q : Query) (n : Nat) : Prop :=
+  decodeRequest q.claimant q.scope (encodeRequest q.nonce q.scope q.calls) = .ok q.calls ∧
+  obs (q.calls.map (·.request.descriptor)) s = .ok (some n) t ∧ (toString n).utf8ByteSize ≤ 64
+
+/-- Complete the projected endpoints, leaving a response attributed to
+the supplied query, independently of the previous service cell. -/
+def Delivered (obs : Observer) (s t : Token) (sent heard : Query) (n : Nat) : Prop :=
+  ∀ old : Value Query Nat, ∃ events final,
+    (serviceLts (answers obs s t)).MTr (initial sent old) events final ∧
+    (∀ role, final.net role = .nil) ∧ final.store .client () = .response heard n
+
+/-- No change to proposal order is possible, even if every descriptor
+and the reported number would be unchanged. -/
+theorem exchange_iff {sent heard : Query} :
+    Delivered obs s t sent heard n ↔ sent = heard ∧ answers obs s t sent n := by
+  constructor
+  · intro delivered
+    obtain ⟨_, _, path, done, read⟩ := delivered (.request sent)
+    obtain ⟨_, _, stored, _, measured⟩ := service_completed_trace path done
+    cases stored.symm.trans read
+    exact ⟨rfl, measured⟩
+  · rintro ⟨rfl, measured⟩ old
+    obtain ⟨final, path, heard, done⟩ := service_trace measured old
+    exact ⟨_, final, path, done, heard⟩
+
+/-- A failed or absent callback cannot support even a zero answer. -/
+theorem unavailable {sent heard : Query}
+    (missing : ∀ value, obs (sent.calls.map (·.request.descriptor)) s ≠ .ok (some value) t) :
+    ¬ Delivered obs s t sent heard n :=
+  fun ok => missing n (exchange_iff.mp ok).2.2.1
+
+/-- For each successful body the pinned service ran the grouped handler
+on these exact bytes. This is a deployment assumption about delivery. -/
+def Paired (route : Route) (scope : String) (obs : Observer) : Prop :=
+  ∀ limit request u v reply batch, decodeRequest route.claimant scope request = .ok batch →
+    fetch (endpoint route) limit request u = .ok reply v →
+    ∃ p q status, handle route.claimant scope obs request p = .ok (reply, status) q ∧
+      status.code = .ok
+
+/-- The ordered descriptors select a single profile before the worker
+queries its configured source and target for the group of roots. -/
+theorem measured {nix : System.FilePath} {profiles : Std.HashMap String ProvisionedScope}
+    (codec : Exchange.Roundtrip) (paired : Paired route scope (footprintGroup nix profiles))
+    (ok : observeGroup route scope calls deadline s = .ok (some n) t) :
+    ∃ nonce u v selected worker first,
+      (let q : Query := ⟨route.claimant, scope, nonce, calls⟩
+       Delivered (footprintGroup nix profiles) u v q q n) ∧
+      (calls.map (·.request.descriptor)).mapM (footprintSelection profiles) = some selected ∧
+      selected[0]? = some (worker, first) ∧
+      (∀ x ∈ selected, x.2.profile = first.profile) ∧
+      Hydra.Store.DerivationFootprint.estimateGroup nix (worker.cache.getD worker.launch.origin)
+        worker.launch.target worker.launch.storeDir (selected.map (·.2.derivationPath)) u =
+          .ok (some n) v := by
+  obtain ⟨_, _, _, _, _, _, _, _, _, nonce, _, _, _, _, _, _, _, _, dec, sent, _, _, accepted⟩ :=
+    client_ok ok
+  obtain ⟨u, v, _, run, status⟩ := paired _ _ _ _ _ _ dec sent
+  obtain ⟨value, read, size, wire⟩ := handler_ok dec run status
+  rw [wire, codec _ _ size] at accepted
+  cases accepted
+  have invoked := read
+  unfold footprintGroup at read
+  split at read
+  case isFalse => cases read
+  cases found : (calls.map (·.request.descriptor)).mapM (footprintSelection profiles) with
+  | none => rw [found] at read; cases read
+  | some selected =>
+    rw [found] at read
+    dsimp only at read
+    cases head : selected[0]? with
+    | none => rw [head] at read; cases read
+    | some row =>
+      obtain ⟨worker, first⟩ := row
+      rw [head] at read
+      dsimp only at read
+      split at read
+      case isFalse => cases read
+      rename_i same
+      simp only [Array.all_eq_true_iff_forall_mem, beq_iff_eq] at same
+      exact ⟨nonce, u, v, selected, worker, first, exchange_iff.mpr ⟨rfl, dec, invoked, size⟩,
+        rfl, head, same, read⟩
+
+end Hydra.Controller.Planning.WorkerLocality.Grpc.Group
