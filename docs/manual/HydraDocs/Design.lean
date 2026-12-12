@@ -9,9 +9,11 @@ import Hydra.Denotation.JobsetRun
 import Hydra.Denotation.PlacementAuthority
 import Hydra.Denotation.Prelaunch
 import Hydra.Denotation.PreparedPlacement
+import Hydra.Denotation.RealizationAcceptance
 import Hydra.Denotation.RealizationRegistration
 import Hydra.Denotation.ReservedEvidence
 import Hydra.Denotation.ReportReordering
+import Hydra.Denotation.UsageHistory
 import Hydra.Denotation.UsageRefresh
 import Hydra.Denotation.UsageWindow
 import Hydra.Denotation.WorkerExecution
@@ -337,9 +339,23 @@ Named output bundles
 The caller's acceptance policy assigns a set of allowed interpretations to the accepted evidence. For a resolved root derivation, a chain of generated outputs, and a set of requested names, each answer comes from one allowed interpretation. The chain resolves to one terminal derivation, and that interpretation supplies all requested outputs from its bundle. An explicit chain request still resolves the chain when the requested name set is empty.
 :::
 
-:::definition "realization-acceptance-policy" (parent := "realization") (uses := "realization-witness") (tags := "open-specification")
-*Open specification.* State which interpretations the caller can accept from resolved inputs and observed realization evidence. An imported witness and a fresh attempt can answer the same demand when both meet its validity, trust, and freshness criteria. For example, an artifact supplied under an untrusted resolution of a store address cannot substitute for an accepted artifact merely because the printed address agrees.
+:::definition "realization-acceptance-policy" (parent := "realization") (uses := "realization-witness") (lean := "Hydra.Realization.Acceptance.Evidence, Hydra.Realization.Acceptance.Policy, Hydra.Realization.Acceptance.Accepts, Hydra.Realization.Acceptance.allowed, Hydra.Realization.Acceptance.Supplies")
+Fix the resolved input identity, root derivation and policy for one query. Each observation binds an input and root to an interpretation and its provenance. The caller decides what identifies the input, what evidence establishes a valid realization, which origins to trust and how fresh an observation must be. Provenance can record the authority that resolved a store address.
+
+Check the input, root and all three criteria on one observation before admitting its interpretation. An observation may combine several supporting records. Use the same root when resolving the chain of generated derivations.
 :::
+
+:::theorem "accepted-realization-substitution" (parent := "realization") (uses := "realization-acceptance-policy") (lean := "Hydra.Realization.Acceptance.answer_iff, Hydra.Realization.Acceptance.results_insert, Hydra.Realization.Acceptance.substitute")
+An answer is admissible exactly when one accepted observation resolves the chain and supplies every requested artifact. After adding such an observation, the answers are the union of the previous answers and this one. A fresh attempt and an import can therefore replace one another in that set if each qualifies and both supply the same selected artifacts. Their provenance and unrequested outputs may differ.
+:::
+
+This equality concerns only the selected answers under a fixed policy. A caller asking for provenance can distinguish the two. Publication also requires usability at the destination.
+
+:::theorem "same-address-insufficient" (parent := "realization") (uses := "accepted-realization-substitution") (lean := "Hydra.Realization.Acceptance.same_address_insufficient")
+Take the string `out` as the reported artifact and a Boolean as the caller's trust judgment about its resolution. Two observations for the requested input report that same address. One is trusted but stale. The other is fresh but untrusted. A third is trusted and fresh for a different input. Together they supply no acceptable answer. Adding a trusted, fresh observation for the requested input justifies the answer at that address.
+:::
+
+The adapter must still establish what the address resolved to and how the caller's checks apply.
 
 :::theorem "restrict-realization-witness" (parent := "realization") (uses := "realization-witness") (lean := "Hydra.Realization.restrict_admissibleResults, Hydra.Realization.mem_restrict_admissibleResults_iff")
 With the same policy, evidence, and chain, restricting each answer to fewer names preserves admissibility. A smaller answer arises as the restriction of a larger answer exactly when one allowed interpretation supplies that smaller answer and defines the outputs at all the larger selection's names.
@@ -950,8 +966,16 @@ For a finite sequence of windows, start with exact owner totals and flag every c
 Suppose two attempts cost 10 and 20 units. Their costs change to 17 and 13 and they exchange owners. Without revision notices, the old bills still sum to 30. Refreshing both keys corrects the bills to 13 and 17.
 :::
 
-:::theorem "usage-conservation" (parent := "administration") (uses := "usage-window-refresh") (tags := "open-obligation")
-*Open obligation.* Fix an additive physical measure, the interval boundaries and the charging rule for attempts spanning a boundary. Show that the recorded identities cover precisely the contributing physical attempts, counting a retry that starts new work separately and a repeated observation of the same work once. Justify the measured costs and the owners' shares from that history.
+:::theorem "usage-history-conservation" (parent := "administration") (uses := "usage-window-balance, usage-owner-conservation") (lean := "Hydra.UsageWindow.Batch, Hydra.UsageWindow.Batch.merge, Hydra.UsageWindow.Cache, Hydra.UsageWindow.rebuild, Hydra.UsageWindow.ingest, Hydra.UsageWindow.ingest_exact, Hydra.UsageWindow.ingest_perm, Hydra.UsageWindow.ingest_replay, Hydra.UsageWindow.ingest_conserve, Hydra.UsageWindow.missing_retry")
+Charge an attempt at one instant or give each disjoint increment its own key. Fix the timestamp and owner charges of each key. Each batch supplies keys and an inclusive lower cutoff. Keep the greatest cutoff seen so far. The history at the observation supplies the upper boundary.
 
-Show that concurrent updates and recovery supply a coherent sequence of windows with exact initial charges and a sufficient refresh at each step. Distinguish attempts even when their timestamps coincide.
+Starting from a rebuild, debit expired keys and credit new live keys. After any finite prefix, the retained keys and owner totals agree with filtering the union of all deliveries. Rebuilding there preserves the state for subsequent updates. Serializing the same batches in any order gives the same result. Repeating a batch is harmless even after expiration.
+
+Compare with independently timed physical events at that cut. Each live event must have a distinct delivered key that passes the cutoff, and every delivered key passing the cutoff must come from a live event. If each listed owner's charge for each live event agrees with its weighted physical cost, its bill equals its share of physical use. If those weights sum to one per live event, the bills sum to physical use.
+
+Suppose two attempts start at the cutoff. Observing the first twice and missing the retry yields 10 CPU units when the attempts use 10 and 20. A zero-cost retry would hide the same omission in the grand total.
+:::
+
+:::theorem "usage-conservation" (parent := "administration") (uses := "usage-history-conservation, usage-window-refresh") (tags := "open-obligation")
+*Open obligation.* Verify the meter, identity assignment and allocation policy against a physical history. Establish coverage and fidelity at each promised observation, including retries and attempts spanning a cutoff. Show that concurrent writers and recovery implement a coherent sequence without lost updates. For changes to continuing charges, establish sufficient revision notices under the {bpref "usage-window-refresh"}[refresh law].
 :::

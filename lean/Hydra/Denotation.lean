@@ -49,6 +49,7 @@ public import Hydra.Denotation.ProposalRetirement
 public import Hydra.Denotation.Publication
 public import Hydra.Denotation.PublicationCompletion
 public import Hydra.Denotation.Realization
+public import Hydra.Denotation.RealizationAcceptance
 public import Hydra.Denotation.RealizationHandoff
 public import Hydra.Denotation.RealizationRegistration
 public import Hydra.Denotation.ReportReordering
@@ -66,6 +67,7 @@ public import Hydra.Denotation.ShardReportIdentity
 public import Hydra.Denotation.StandingDemand
 public import Hydra.Denotation.StandingPolicy
 public import Hydra.Denotation.StoreObservation
+public import Hydra.Denotation.UsageHistory
 public import Hydra.Denotation.UsageRefresh
 public import Hydra.Denotation.UsageWindow
 public import Hydra.Denotation.WorkerExecution
