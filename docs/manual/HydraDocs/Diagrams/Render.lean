@@ -227,7 +227,7 @@ private def workerTransitions : List WorkerTransition :=
     workerPhases.flatMap (fun phase => [
       .ofStep false (.started phase), .ofStep false (.revoked phase),
       .ofStep true (.confirmed phase rfl)
-    ]) ++ [.ofStep false (.released .quiescent rfl)]
+    ]) ++ [.ofStep true (.pendingConfirmed rfl), .ofStep false (.released .quiescent rfl)]
 
 /-- Changes to the typed session must still cover every phase-changing step. -/
 private theorem workerTransitions_cover {confirmed source command target}
@@ -235,9 +235,10 @@ private theorem workerTransitions_cover {confirmed source command target}
     workerTransitions.any (fun row =>
       row.source == source && row.command == command && row.target == target) = true := by
   cases step with
-  | bound => decide
+  | bound | pendingConfirmed => decide
   | started | revoked | confirmed => cases source <;> decide
-  | observed | waiting | retained | rebound | preflightRefused | revokeDeferred => exact (changed rfl).elim
+  | observed | waiting | retained | rebound | preflightRefused | revokeDeferred
+  | pendingRevokeDeferred => exact (changed rfl).elim
   | completed => exact (changed (Phase.completion_keeps_phase source _).symm).elim
   | released => subst source; decide
 

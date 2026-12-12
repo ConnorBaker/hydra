@@ -1,9 +1,14 @@
 import Hydra.Agent
 import Hydra.Agent.ExecutionAuthority
+import Hydra.Agent.ExecutionAuthority.Completion
+import Hydra.Agent.ExecutionAuthority.CompletionHistory
+import Hydra.Agent.ExecutionAuthority.Launch
 import Hydra.Agent.ExecutionAuthority.Observation
+import Hydra.Agent.ExecutionAuthority.Retirement
 import Hydra.Agent.ExecutionBoundary
 import Hydra.Agent.LaunchScope
 import Hydra.Agent.Grpc
+import Hydra.Agent.Grpc.Completion
 import Hydra.Agent.LaunchDescriptor
 import Hydra.Agent.NativeResult
 import Hydra.Agent.NixExecutionBoundary
@@ -41,6 +46,7 @@ import Hydra.Controller.EvaluationWork
 import Hydra.Controller.JobsetDispatch
 import Hydra.Controller.JobsetRunRegistry.ColocatedSQLite
 import Hydra.Controller.JobsetRunRegistry.Grpc
+import Hydra.Controller.JobsetRunRegistry.GrpcObservation
 import Hydra.Controller.JobsetRunRegistry.Recovery
 import Hydra.Controller.LiveAdmission
 import Hydra.Controller.Planning.Measured
@@ -62,6 +68,7 @@ import Hydra.Controller.NamedEvaluationConsumer
 import Hydra.Controller.NamedEvaluationConsumer.SQLite
 import Hydra.Controller.RemoteEvaluationWork.Quiescence
 import Hydra.Controller.ReportMaterialization
+import Hydra.Controller.ReportMaterialization.Streaming
 import Hydra.Controller.RetainedPublication
 import Hydra.Controller.ShardAuthority.IetsCoverage
 import Hydra.Controller.ShardAuthority.IetsRun
@@ -109,6 +116,7 @@ import Hydra.Scheduler.Grpc.Upload.Delivery
 import Hydra.Scheduler.Grpc.Upload.Lifetime
 import Hydra.Scheduler.Grpc.Upload.Read
 import Hydra.Scheduler.Grpc.Upload.Response
+import Hydra.Scheduler.Grpc.Upload.Trace
 import Hydra.Scheduler.HeldLoad
 import Hydra.Scheduler.Highs
 import Hydra.Scheduler.PhaseAdvice
@@ -153,9 +161,11 @@ import Hydra.Controller.RealizationHandoff
 import Hydra.Evaluator.Capture
 import Hydra.Evaluator.Grpc
 import Hydra.Evaluator.Grpc.ReportRanges.History
+import Hydra.Evaluator.Grpc.ReportRanges.JournalPull
 import Hydra.Evaluator.Grpc.ReportRanges.Reader
 import Hydra.Evaluator.Grpc.ReportRanges.Refinement
 import Hydra.Evaluator.Grpc.ReportRanges.Seal
+import Hydra.Evaluator.Grpc.ReportRanges.SQLite
 import Hydra.Evaluator.Grpc.Start
 import Hydra.Evaluator.IetsJournal
 import Hydra.Evaluator.IetsStats
@@ -540,9 +550,21 @@ If a completed page carries a terminal marker, every accepted range carried that
 The list extends the protected report prefix and the page contains the requested report. Any returned marker agrees with the supplied seal. A pull that started open still returns an unmarked page. In either case a reader already holding that seal can accept the page at the requested ordinal.
 :::
 
-The deployment must relate the SQL reads to those snapshots and independently establish the complete report list and outcome for this attempt.
+:::theorem "protected-journal-pull" (parent := "journal-evaluator-implementation") (uses := "retained-report-chunk-calls, retained-report-seal") (lean := "Hydra.Evaluator.Grpc.ReportRanges.History.Snapshot, Hydra.Evaluator.Grpc.ReportRanges.History.Snapshot.terminal, Hydra.Evaluator.Grpc.ReportRanges.History.Applied, Hydra.Evaluator.Grpc.ReportRanges.History.Delivered, Hydra.Evaluator.Grpc.ReportRanges.History.Reads, Hydra.Evaluator.Grpc.ReportRanges.History.observed_ranges, Hydra.Evaluator.Grpc.ReportRanges.History.observed_seal, Hydra.Evaluator.Grpc.ReportRanges.History.protected_pull")
+Protect the source and reports through the requested ordinal. Suppose the chunk in each decoded success matches the result of some journal handler call at the requested position and limits. Each successful handler call must in turn agree with a permitted applied snapshot of that attempt, using the same snapshot for its metadata and bytes.
 
-:::theorem "grpc-evaluation-large-record-transport" (parent := "journal-evaluator-implementation") (uses := "retained-report-chunk-calls, retained-report-seal")
+The reader checks the authority echo separately. A successful pull then returns the expected echo and exactly the protected report. One such snapshot at byte zero accounts for the whole returned page, including the presence or absence of a seal. If sealed, its count covers every report in that snapshot. Later ranges may have different witnesses. When the page is sealed, every accepted range has a witness with that count and outcome.
+:::
+
+The deployment must justify which snapshots and outcomes are authentic. Matching bytes alone cannot identify the serving process or establish that a particular response reached the caller.
+
+:::theorem "sqlite-journal-range-reads" (parent := "journal-evaluator-implementation") (uses := "protected-journal-pull, sqlite-evaluation-journal") (lean := "Hydra.Evaluator.SQLiteJournal.Selected, Hydra.Evaluator.SQLiteJournal.Blob, Hydra.Evaluator.SQLiteJournal.TerminalFields, Hydra.Evaluator.SQLiteJournal.RangeRows, Hydra.Evaluator.SQLiteJournal.local_reads, Hydra.Evaluator.SQLiteJournal.protected_reads")
+For SQLite, assume each data row returned by the range query describes one permitted applied snapshot. Decoding its fields must recover the source, report length, exact byte slice and either an open status or a seal for the complete row count. Under this assumption both the local reader and the handler obtained by opening the protected journal satisfy the successful handler premise. The protected case uses the authority of that open.
+:::
+
+These checks still rely on SQLite's transaction, join and BLOB operations. A join on ordinal alone could return the right position from a different attempt.
+
+:::theorem "grpc-evaluation-large-record-transport" (parent := "journal-evaluator-implementation") (uses := "sqlite-journal-range-reads")
 Establish readability for every record the deployment accepts under its advertised transport bounds. The SQLite fallback covers one report within its reconstruction budget and with bounded metadata. Larger source bindings and terminal outcomes still need their own range reads or admission limits. The ordinary page adapter still observes its report rows before applying the wire budget. Bounding that backing read and retaining progress across interrupted reconstructions remain open.
 :::
 
@@ -868,6 +890,20 @@ The standalone native gRPC listener serves registration, point and latest reads,
 The server reports an unconfirmed operation when its backend raises an I/O error. It refuses an oversized reply as a whole, so a caller cannot mistake a partial page for the end of an inventory. A client can resolve a different physical listener for each call. The deployment keeps those listeners on the same durable writer or on a protected successor, and the backend still decides atomicity, recovery, and allocation.
 :::
 
+:::theorem "native-registration-handler" (parent := "jobset-web-implementation") (uses := "native-trigger-registry, invoked-registration-history") (lean := "Hydra.Controller.JobsetRunRegistry.Grpc.Admitted, Hydra.Controller.JobsetRunRegistry.Grpc.registerHandler_eq, Hydra.Controller.JobsetRunRegistry.Grpc.registrationResponse, Hydra.Controller.JobsetRunRegistry.GrpcObservation.installed, Hydra.Controller.JobsetRunRegistry.GrpcObservation.invoked, Hydra.Controller.JobsetRunRegistry.GrpcObservation.unavailable, Hydra.Controller.JobsetRunRegistry.GrpcObservation.Issued, Hydra.Controller.JobsetRunRegistry.GrpcObservation.incompatible, Hydra.Controller.JobsetRunRegistry.GrpcObservation.origin, Hydra.Controller.JobsetRunRegistry.GrpcObservation.Corresponds, Hydra.Controller.JobsetRunRegistry.GrpcObservation.replayed")
+For an admitted Register request, the installed handler calls the registry with the decoded scope, trigger, submission and candidate. That call accounts for the handler's response over the same IO boundaries. An unavailable status here requires a registry IO error.
+
+Take a promotion history whose appends cite supplied Register invocations. Each served row has a matching admitted invocation for its original binding. Its registry call either accepted that exact run or returned an IO error. A lone exhaustion, conflict, replay or acceptance of a different attempt cannot explain the append.
+
+After protection, retry the same submission at a replacement representing the active writer. Assume its definitive answers agree with the registration model. A confirmed registry call must replay the original run even if the candidate changes. Encoding that reply can still fail on size.
+:::
+
+:::theorem "native-registration-client" (parent := "jobset-web-implementation") (uses := "native-trigger-registry") (lean := "Hydra.Controller.JobsetRunRegistry.Grpc.DecodedReplay, Hydra.Controller.JobsetRunRegistry.Grpc.client_replay, Hydra.Controller.JobsetRunRegistry.Grpc.Unanswered, Hydra.Controller.JobsetRunRegistry.Grpc.client_uncertain")
+Given a decoded replay for the trigger with the same submission, the client returns that run intact. A call ending in an IO error passes the error to the caller without a receipt.
+:::
+
+The deployment must relate actual invocations to the supplied history, justify their timing and distinctness and establish any commit after an unconfirmed call. Linking a handler response to a decoded client reply remains part of the {bpref "native-trigger-registry-refinement"}[transport obligation].
+
 :::definition "web-native-trigger-registration" (parent := "jobset-web-implementation") (uses := "native-trigger-registry, remote-jobset-registration-recovery") (lean := "Hydra.Controller.SQLiteJobsetRunRegistry.openAttachedRegistry, Hydra.Controller.JobsetRunRegistry.ColocatedSQLite.Route.open, Hydra.Web.Jobsets.withRemoteService")
 The web gateway can use native listeners for its trigger registration, latest reads, and periodic recovery pages. Each listener opens the same SQLite registry as the gateway's direct completion and admission ports. The retained logical authority and correlation identity qualify the canonical local path. Each attached SQL operation compares that identity in the same transaction as its registration or read. Gateway startup still checks the original completion and evaluator admission policies against that database.
 
@@ -1028,12 +1064,48 @@ When the worker returns an observation, its verification call succeeded and its 
 When the scoped gRPC client returns a snapshot for Observe, the underlying unary adapter returns that snapshot for the same handle and scope with the same IO boundaries. Suppose each such call is linked to a server invocation that passes the activated route check and interprets Observe with that snapshot. The link then supplies the matching worker observation required for the projected step. Identical replies alone cannot identify the server invocation.
 :::
 
-:::theorem "controller-worker-trace-refinement" (parent := "worker-control-implementation") (uses := "worker-grpc-observation, worker-ledger-continuity, worker-scoped-trace, worker-control-exchange, managed-worker-recovery-traces, worker-execution-refinement") (tags := "open-obligation")
-Interpret native worker commands and replies, including committed commands with lost replies, as a trace at the same bound dispatch and execution occurrence. Relate reattachment to the retained scope across controller replacement. Establish that the cache origin and the destination of each accepted effect agree, so the scoped trace projects to a legal session at that origin. Show that positive quiescence observations cover physical work at settlement and that accepted logical reports do not advance that physical phase. Passing the observed cut fixtures leaves the general trace argument and endpoint selection open.
+:::theorem "worker-cache-start" (parent := "worker-control-implementation") (uses := "grpc-worker-control, durable-worker-launch-permission") (lean := "Hydra.Agent.ExecutionAuthority.Worker.Journaled, Hydra.Agent.ExecutionAuthority.Worker.opened, Hydra.Agent.ExecutionAuthority.Worker.openedManaged, Hydra.Agent.ExecutionAuthority.Worker.Attachment, Hydra.Agent.ExecutionAuthority.Worker.bind_attachment, Hydra.Agent.ExecutionAuthority.Worker.Missing, Hydra.Agent.ExecutionAuthority.Worker.start_read, Hydra.Agent.ExecutionAuthority.Worker.StartRead, Hydra.Agent.ExecutionAuthority.Worker.Handoff.pending, Hydra.Agent.ExecutionAuthority.Worker.Acquired, Hydra.Agent.ExecutionAuthority.Worker.Handoff, Hydra.Agent.ExecutionAuthority.Worker.start_handoff, Hydra.Agent.ExecutionAuthority.Worker.start_pending")
+A successful Bind finds the exact handle in this cache or inserts an entry in the pending, active or quiescent phase. A replacement can recover an existing managed claim directly into the active phase. Bind alone gives no evidence of a fresh launch. Start reads the cache again and reports unavailability if the handle is missing.
+
+Suppose a worker with a launch journal returns `started`. Verification and the fresh launch check succeeded. Under its cache lock the worker found the exact handle pending and acquired a claim for that dispatch. A managed claim also named the execution occurrence chosen by the boundary. The worker submitted the action to Lean's task runtime, recorded the task and active phase at the same entry, then released the lock.
+:::
+
+The reply can be lost after the worker returns. A queued task can still be waiting to run. To rule out duplicate launches the journal must enforce exclusion across every worker that can claim this dispatch.
+
+:::theorem "worker-guarded-completion" (parent := "worker-control-implementation") (uses := "worker-cache-observation") (lean := "Hydra.Agent.ExecutionAuthority.Worker.complete, Hydra.Agent.ExecutionAuthority.Worker.UsesExecution, Hydra.Agent.ExecutionAuthority.Worker.ordinary_uses_execution, Hydra.Agent.ExecutionAuthority.Worker.managed_uses_execution, Hydra.Agent.ExecutionAuthority.Worker.Guard, Hydra.Agent.ExecutionAuthority.Worker.Guard.call, Hydra.Agent.ExecutionAuthority.Worker.complete_proposed")
+Both ordinary and managed workers install the execution authority of the supplied ledger. Suppose the worker's completion proposal returns a receipt from its installed authority. The worker observed a local reply for the exact handle, its classifier chose the proposed decision for that reply, and the authority returned that receipt for the decision, request key, claimant and assignment. The phase came from the worker's locked cache read and can change before the decision.
+:::
+
+A classifier can choose a decision for a local error. The authority can also refuse a proposal, for example after another assignment superseded this one. A returned receipt alone establishes neither successful execution nor settlement of the hold.
+
+:::theorem "worker-native-completion" (parent := "worker-control-implementation") (uses := "worker-guarded-completion, native-evidenced-result") (lean := "Hydra.Agent.Grpc.Completion.read_encode, Hydra.Agent.Grpc.Completion.capture_echo, Hydra.Agent.Grpc.Completion.Fresh, Hydra.Agent.Grpc.Completion.Source, Hydra.Agent.Grpc.Completion.fresh_proposal, Hydra.Agent.Grpc.InterpretedCompletion, Hydra.Agent.Grpc.interpreted_completion")
+Suppose the native interpreter using the evidenced completion callback returns `committed` or `alreadyCommitted`. In either case the receipt for the exact handle matches the submitted evidence.
+
+A read of an existing success must supply the exact encoded receipt and yields `alreadyCommitted`. Otherwise the worker observed a successful bundle, captured a matching receipt and proposed its encoding through the guard. This second path can also return `alreadyCommitted`, for example if a concurrent proposal won.
+:::
+
+:::theorem "worker-completion-history" (parent := "worker-control-implementation") (uses := "worker-native-completion") (lean := "Hydra.Agent.ExecutionAuthority.CompletionHistory.Step, Hydra.Agent.ExecutionAuthority.CompletionHistory.retained, Hydra.Agent.ExecutionAuthority.CompletionHistory.positive_read, Hydra.Agent.ExecutionAuthority.CompletionHistory.unchecked_writer, Hydra.Agent.Grpc.Completion.Aligned, Hydra.Agent.Grpc.Completion.Source.agrees_with_commit")
+In the evidenced decision model, reservation, grant and resolution preserve an existing success and its exact bytes. Suppose the interpreter's read or guard and a successful commit for that key extend to a common state through these transitions. The receipt explaining a positive interpreter reply then encodes exactly the committed bytes.
+
+Identifying the writer needs more. Assignment one can supersede assignment zero for the same claimant and commit arbitrary bytes, even a receipt naming the older assignment. The older assignment's proposal then returns stale.
+:::
+
+Every writer must bind its evidence to its own grant to justify that attribution. Replaying a historical receipt can succeed after the store has collected the output.
+
+:::theorem "worker-retirement-observation" (parent := "worker-control-implementation") (uses := "worker-pending-retirement, managed-worker-recovery") (lean := "Hydra.Agent.ExecutionAuthority.Worker.DeferredRevoke, Hydra.Agent.ExecutionAuthority.Worker.revoke_pending, Hydra.Agent.ExecutionAuthority.Worker.PendingConfirmation, Hydra.Agent.ExecutionAuthority.Worker.QuietRead, Hydra.Agent.ExecutionAuthority.Worker.RetirementRoute, Hydra.Agent.ExecutionAuthority.Worker.confirm_pending_quiescent")
+When Revoke returns pending, the managed worker found the exact cache entry pending and its launch journal reported a claimed dispatch. That report alone supplies no quiescence evidence.
+
+If ConfirmQuiescence observes pending and returns quiescent, the managed permission names the execution identity configured for the handle. Either the journal already contained a quiescence record or retirement reported a claim, the boundary supplied evidence for that identity and the journal accepted it.
+:::
+
+The journal and execution boundary must preserve the same occurrence. Even a stored record needs an interpretation covering the whole execution before the worker can safely release its hold.
+
+:::theorem "controller-worker-trace-refinement" (parent := "worker-control-implementation") (uses := "worker-grpc-observation, worker-cache-traces, worker-shared-start, worker-retirement-observation, worker-completion-history, worker-ledger-continuity, worker-scoped-trace, worker-control-exchange, managed-worker-recovery-traces, worker-execution-refinement") (tags := "open-obligation")
+Interpret native worker commands and replies, including committed commands with lost replies, as a trace at the same bound dispatch and execution occurrence. Relate reattachment to the retained scope across controller replacement. Justify phase continuity within each cache and align every accepted effect with its destination. Relate the separate histories through one launch journal. Show that positive quiescence observations cover physical work at settlement and that accepted logical reports do not advance that physical phase. Passing the observed cut fixtures leaves the general trace argument and endpoint selection open.
 :::
 
 :::proof "controller-worker-trace-refinement" (uses := "managed-nix-result-recovery")
-The {bpref "worker-dispatch-observation"}[grant lookup] establishes which handle the store returned. Connect the {bpref "worker-advance-observation"}[controller's calls] to the serving worker's {bpref "worker-cache-observation"}[cache reads]. Show how intervening commands affect the observed phases. Account for a missing reply by considering whether the operation took effect before retry. A dispatch lookup alone cannot determine which case occurred.
+The {bpref "worker-dispatch-observation"}[grant lookup] establishes which handle the store returned. Connect the {bpref "worker-advance-observation"}[controller's calls] to the serving worker's {bpref "worker-cache-observation"}[cache reads]. Track each cache separately. Even with the same ledger and dispatch, a worker with a pending entry can answer after another worker has started. Account for each cache's initial phase and the commands that intervene between its observations. Account for a missing reply by considering whether the operation took effect before retry. A dispatch lookup alone cannot determine which case occurred.
 
 For the managed local Nix adapter, relate the retained transcript to a result of the original execution occurrence. Interpret its recovered output as a historical report at the exact binding and relate settlement to separately confirmed quiescence. Other executors need a {bpref "remote-execution-boundary"}[boundary covering their own work].
 :::
@@ -1363,6 +1435,14 @@ A successful step returns the advanced cursor and table after the registry confi
 The gateway can schedule each request as soon as the registry returns its exact receipt. A contradiction later in the same page leaves the checkpoint unchanged. An earlier confirmed request retains its attribution and remains eligible for guarded dispatch. Once the producer's terminal marker is observable, the contradiction rejects report accounting for the run independently of the producer's exit. General {bpref "jobset-gateway-transport-refinement"}[gateway correspondence] remains open.
 :::
 
+:::theorem "open-report-materialization" (parent := "recoverable-dispatch-implementation") (uses := "protected-journal-pull, iets-report-materialization, ordered-runtime-retry, ordered-runtime-selection") (lean := "Hydra.Controller.ReportMaterialization.Streaming.OpenPull, Hydra.Controller.ReportMaterialization.Streaming.OpenPull.poll, Hydra.Controller.ReportMaterialization.Streaming.recover, Hydra.Controller.ReportMaterialization.Streaming.receipt_at")
+Retry a one-report Iets step from the same open checkpoint with fixed selection rules and evidence function. Both raw reads must agree with successful unmarked pulls at the same authority setting, attempt and next ordinal. Assume the protected source matches the encoded input and the retained report decodes successfully. Each poll then appends that event and advances one position without a seal.
+
+Suppose a registration returns an IO error and the retry succeeds. The registry and callback observations must respect the registration model, with a positive registration of the interrupted intent and its key preserved through retry. The interrupted output belongs to a newly observed job matching a rule. The retry returns the preceding registration pairs in order, then that exact intent and key. The prefix locates the callback even if the same output appears again.
+:::
+
+The missing reply alone cannot establish whether this caller allocated the key. The proof assumes agreement between the raw reader and the pull. It leaves input identity, a durable checkpoint write, dispatch and the separate {bpref "named-report-checkpoint"}[named sweep] to their adapters.
+
 # Build placement and worker supervision
 %%%
 tag := "build-placement-and-supervision"
@@ -1398,7 +1478,11 @@ For every snapshot and candidate plan, the indexed validator returns exactly the
 After checking the snapshot and its identifier, the indexed validator uses hash sets to check that the selected request identifiers are distinct and each selection matches an entire offer. For each resource it adds all selected charges to the held load and checks the total against the limit. Since charges are nonnegative, this bound also holds for every prefix of the batch.
 :::
 
-The equality gives no bound on validation cost. The reference planner still constructs its choices in order. How planning and validation scale with the number of offers, selections and resource dimensions remains a separate question.
+:::theorem "snapshot-planner-equivalence" (parent := "placement-implementation") (uses := "snapshot-placement-validation") (lean := "Hydra.Scheduler.Snapshot.planFast, Hydra.Scheduler.Snapshot.plan_eq_fast")
+For every snapshot the indexed planner returns exactly the reference result, including error messages, skipped requests and the order of selected offers. It starts with the held load, tracks selected request identifiers and updates a running total for each resource after each placement. The first fitting offer still wins. Lean registers this equality as a compiler simplification.
+:::
+
+Both equalities preserve the snapshot semantics. The {bpref "greedy-placement-order"}[order example] still applies. Neither equality bounds the running time of the compiled program or establishes that the supplied loads are current.
 
 :::theorem "snapshot-restricted-placements" (parent := "placement-implementation") (uses := "snapshot-placement-validation") (lean := "Hydra.Scheduler.Snapshot.validate_of_restriction")
 Restricting a snapshot to some of its requests preserves every accepted placement for the restriction. Each included request retains its entire offer list, and both snapshots account for the same resource limits and held load. If the original snapshot is well formed, the same selections pass its validator once the correlation identity is restored. The law applies to one window at a time. Scheduling several windows can require new capacity observations.
@@ -1603,6 +1687,14 @@ For a positive count, the first Read must supply the retained selection count. I
 :::
 
 A false zero from Finish lets the loop accept an empty plan without a single Read, even when the reference planner selected work. In that case the result cannot be a delivery from that planner. The {bpref "grpc-placement-session-refinement"}[network correspondence] must account for the Finish reply.
+
+:::theorem "placement-upload-client" (parent := "placement-implementation") (uses := "placement-upload-delivery, placement-upload-preserves-snapshot") (lean := "Hydra.Scheduler.Grpc.Upload.Client.sendPages_trace, Hydra.Scheduler.Grpc.Upload.Client.Submitted, Hydra.Scheduler.Grpc.Upload.Client.Cleanup, Hydra.Scheduler.Grpc.Upload.Client.run_return, Hydra.Scheduler.Grpc.Upload.Client.run_success, Hydra.Scheduler.Grpc.Upload.Client.planBefore_trace, Hydra.Scheduler.Grpc.Upload.Client.Matches, Hydra.Scheduler.Grpc.Upload.Client.delivered")
+A successful `planBefore` gives an accepted caller trace. The client's IO calls include an acknowledged Begin, Append calls encoding a partition of the original requests in order, an acknowledged Finish, the reads that reconstruct the plan and a Release attempt. The number of selections declared at Finish cannot exceed the submitted request count.
+
+Once Begin supplies a well-formed handle, even an ordinary error result from the exchange goes through cleanup. Release uses the earlier of the original deadline and 250 milliseconds from the cleanup clock reading. Its returned status can indicate failure. Thrown IO exceptions fall outside this account of ordinary returns.
+:::
+
+To conclude delivery by the intended planner, each acknowledged submission must meet the {bpref "placement-upload-delivery"}[retained result and decoding assumptions], including the independent check on zero. A cleanup call alone gives no evidence that the server freed the handle.
 
 :::definition "direct-gateway-placement" (parent := "placement-implementation") (uses := "grpc-snapshot-planner, snapshot-placement-validation") (lean := "Hydra.Controller.JobsetDispatch.Pool.openWith, Hydra.Controller.JobsetDispatch.Pool.run, Hydra.Scheduler.Grpc.configuredPlanner")
 The process-local gateway supplies its trusted worker inventory to the realization dispatcher. For each selected output, the dispatcher's offers contain the workers eligible for its observed derivation system. The snapshot includes each worker's slot limit and the gateway's current charges. The dispatcher uses the finite planner by default and can instead ask the same advisory gRPC service used by other scheduling callers.

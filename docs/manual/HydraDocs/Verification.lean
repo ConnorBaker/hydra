@@ -456,13 +456,17 @@ After the original evaluation seals, a new trigger must produce a distinct regis
 
 In `kubernetes-concurrent-gateways-writer-loss` the driver removes the answering frontend and then powers off the writer's guest before the first replay. The original reply stays unread through promotion. A direct query on the new primary must recover the committed rows before the browser retries. At this point the driver must still see the original held occurrence and just one build invocation.
 
-Through the same ingress the surviving frontend must recover the original run ID and accept a second trigger for the same jobset. Both outages continue. The surviving frontend is warm and the worker stays up.
+Through the same ingress the warm survivor must recover the original run ID and accept a second trigger for the same jobset. The driver marks the survivor’s local state, stops it and waits until neither route has a ready frontend. The replacement on the same node must have a new pod UID, new container IDs and no local markers. Through the unchanged routes it must recover both receipts. This checks recovery after an interruption.
 
-After the first Nix process exits, the driver checks the output bytes and deletes the unrooted output while a descendant still holds the slot. The derivation must remain valid and the output must be absent. When the descendant joins, the first settlement records historical success without guaranteeing continued access to the output.
+While the first build holds its slot and the second evaluation stays open, the replacement must serve an unrelated jobset. Its worker starts without the output. The driver checks the resulting bytes, a single launch and settlement before that jobset’s evaluator seals. After the seal it replays the unrelated trigger and checks that the original hold persists.
 
-The same worker must rebuild the output under a distinct occurrence. The driver checks the bytes while the second build holds the slot. After both joins the promoted writer must show both settlements and the browser must show a successful second build with evaluation still open.
+The jobsets have dedicated workers and separate databases in one PostgreSQL cluster. The shared evaluator journal uses disjoint invocation ranges, 1–1000 and 1001–2000. Progress here relies on independent build capacity. The original writer and answering frontend stay down.
 
-The driver checks both citations against the evaluator journal before and after the second seal. Replaying each trigger must identify its own run, leave the newer success latest and keep the worker log at exactly two invocations.
+For the original jobset the driver checks the output bytes after Nix exits, then deletes the unrooted output while a descendant still holds the slot. The derivation must remain valid and the output must be absent. When the descendant joins, the first settlement records historical success without guaranteeing continued access to the output.
+
+The original worker must rebuild the output under a distinct occurrence. While the second build holds the slot, the driver checks the bytes on the worker and requires the browser to show no output path. After both joins the promoted writer must show both settlements and the browser must show a successful second build with evaluation still open.
+
+For the original jobset the driver checks both citations against the evaluator journal before and after the second seal. Replaying each trigger must identify its own run, leave the newer success latest and keep that worker's log at exactly two invocations.
 
 Use an independent caller and observe each service through its normal interface. Gate progress on committed observations. Endpoint readiness permits the client probe to begin. A direct read from the replacement proves it can see the receipt, and a separate read through the original ingress checks routing to that receipt. The existing checks exercise individual boundaries. The integrated scenario must relate them to the same trigger, evaluator report, and realization grant.
 
@@ -620,6 +624,10 @@ Separate checks feed decoded pages to the {bpref "placement-upload-reader"}[resu
 
 A peer can still declare zero selections when the reference planner chose two. The empty plan validates against the same snapshot. Feasibility alone cannot confirm that the peer returned the planner's complete result.
 
+To check {bpref "snapshot-validation-equivalence"}[validation] independently of planning, the fixture supplies 2,048 selections in reverse request order. The validator must accept them, then reject an extra held unit, a repeated request under a different offer and changes to the selected kind, machine or charge.
+
+A second loopback server takes 2,048 alternating evaluation and realization requests and one final request with zero charges. Given the held load, {bpref "snapshot-planner-equivalence"}[first fit] must choose the first offer 2,046 times, take one fallback, skip the next request and include the last. A duplicate identifier must produce the same error locally and at the upload client without another planner call.
+
 An independent client generated from the protobuf schema exercised the opt-in scheduler CLI with a 4,722,955-byte logical snapshot. Each message used the default 256 KiB envelope. The service returned 96 exact placements across bounded result pages.
 
 A composition scenario obtains two valid proposals over independent native gRPC channels against the same last slot. It durably prepares both, then submits them concurrently to one SQLite reservation authority. One caller reads the exact winning receipt from its settled local journal. The capacity refusal leaves the other call pending with its original arguments, and a lookup at the authority finds no receipt for that call.
@@ -678,9 +686,11 @@ The {bpref "controller-worker-dispatch"}[native controller fixture] uses distinc
 
 A second `WorkerDispatch.lean` case revokes an unused permission in one ledger while an identical dispatch runs in another. It swaps the database path during release. The worker must refuse commands under both scopes and withhold its cached observation. Restoring the original ledger must allow exactly one release. The second dispatch must remain active and charged.
 
-A third case runs two loopback gRPC workers in one process with separate caches but the same SQLite ledger, scope and launch journal. B binds the grant before A starts. After the controller discards A’s successful Start reply, it recovers the exact grant and retries through B. B reports pending and refuses to start the consumed grant.
+The overlap cases use three local workers with separate caches but the same SQLite ledger, scope and launch journal. The controller reaches A and B over loopback gRPC. B and C bind the grant before A starts. After the controller discards A’s successful Start reply, it recovers the exact grant and retries through B. B reports pending and refuses to start the consumed grant.
 
-A commits success and the ledger confirms it. B’s {bpref "worker-cache-observation"}[Observe] still returns pending. The fixture checks one execution and a consumed permission. B's retirement attempt leaves release unconfirmed. A direct settlement attempt returns busy and the charge stays held. Sharing the launch journal prevents a duplicate start in this case. It does not keep the workers’ cached phases in sync.
+A commits success through the {bpref "worker-guarded-completion"}[completion authority] and the ledger confirms it. B’s {bpref "worker-cache-observation"}[Observe] still returns pending. The fixture checks one execution and a consumed permission. B's retirement attempt leaves release unconfirmed. A direct settlement attempt returns busy and the charge stays held. Sharing the launch journal prevents a duplicate start in these cases. It does not keep the workers’ cached phases in sync.
+
+In the {bpref "worker-pending-retirement"}[managed case] B still reports pending after revocation even though the launch journal records `retiredClaimed`. The fixture supplies a join observation for the exact occurrence. B must record that evidence without dropping the charge, then release the hold on settlement. C still sees pending but cannot start the retired work. With the callback now returning no evidence, C must recover the retained evidence and settle without a second release. The check uses a synthetic action and join observation. It does not measure operating-system quiescence.
 
 `WorkerCompletionEcho.lean` injects protobuf replies for each completion status, with and without a reservation scope. The client must require the exact submitted derivation, output name and path in the reply. Changing the claimant or scope, omitting the evidence or overflowing the status encoding must leave the result unconfirmed. A 32768-byte request must fit and one extra byte must fail. This checks the client codec. A worker and controller that disagree about the evidence echo can lose confirmation even after a decision commits. Deploy matching versions and reconcile the original command.
 
