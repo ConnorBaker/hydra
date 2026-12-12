@@ -95,21 +95,40 @@ private def exercise (sqlite db : System.FilePath) (seed : Option Bool) : IO Uni
   view.modify fun v => { v with ready := true, version := v.version ++ "+" }
   let (none, .activated) ← reconcile pool provider 0 (pure 131) ⟨19, true⟩ none
     | throw (IO.userError "warm floor")
+
+  -- Only enrollment changes. The old idle close still matches the grant count.
+  require ((← demand) == ⟨false, true, 2⟩) "expected an open idle gate"
+  let retiring ← openGate scope #[19, 21]
+  rejected (pool.closeIdle 19 2)
+  require ((← retiring.observe 19) == ⟨false, true, 2⟩) "stale scaler closed idle worker"
   let pending ← IO.mkRef (none : Option (IO Unit))
   let delayed : Provider := { provider with set := fun c version desired => do
-    require (!desired && !(← demand).openForLaunch) "contraction without fence"
+    require (!desired && !(← retiring.observe 19).openForLaunch) "contraction without fence"
     pending.set (some (provider.set c version desired))
     throw (IO.userError "unobserved response") }
-  rejected (reconcile pool delayed 0 (pure 132) worker none)
+  rejected (reconcile retiring delayed 0 (pure 132) worker none)
   let some late ← pending.get | throw (IO.userError "no scale request")
   let queued ← grant ledger 3
   let .claim .refused ← call (.claim queued) | throw (IO.userError "unguarded restart")
   let restarted ← openGate scope #[19]
-  require (!(← restarted.observe 19).openForLaunch) "restart opened fence"
+  let current := restarted.observe 19
+  rejected demand
+  rejected (retiring.observe 19)
+  rejected (retiring.reopen 19)
+  require ((← current) == ⟨true, false, 3⟩) "stale activation or lost demand"
+  let .claim .refused ← call (.claim queued) | throw (IO.userError "stale activation enabled claim")
+
+  -- Replacing one claimant leaves its former peer under the same scaler.
+  retiring.reopen 21
+  require ((← retiring.observe 21) == ⟨false, true, 0⟩ && (← retiring.closeIdle 21 0))
+    "replacement disabled a disjoint worker"
+  require ((← retiring.observe 21) == ⟨false, false, 0⟩) "disjoint close lost"
   let (none, .activated) ← reconcile restarted provider 10 (pure 133) worker none
     | throw (IO.userError "activation after uncertain write")
   rejected late
-  require ((← view.get).desired && (← demand).openForLaunch) "late contraction"
+  require ((← view.get).desired && (← current) == ⟨true, true, 3⟩) "late contraction"
+  require ((← store.winnerWhileHeld queued.key queued.dispatch) == some queued.dispatch)
+    "restart changed the charged assignment"
   let legacy ← Recovery.openDirectNamedSQLite sqlite db lineage scope
   let .claim .refused ← NamedAuthority.serve route inspect ledger legacy route (.claim queued)
     | throw (IO.userError "legacy route bypassed enrollment")
@@ -122,9 +141,11 @@ private def exercise (sqlite db : System.FilePath) (seed : Option Bool) : IO Uni
     | throw (IO.userError "replacement reused launch")
   let .grant (.recorded (.granted 1)) ← ledger.grant queued.key 8 ⟨20, some 0, queued.dispatch.descriptor⟩
     | throw (IO.userError "successor")
-  let (none, .running) ← step 1000 none | throw (IO.userError "superseded worker drained")
-  require ((← demand) == ⟨true, true, 3⟩ && !(← pool.closeIdle 19 3)) "lost superseded charge"
-  rejected (openGate scope #[20])
+  let (none, .running) ← reconcile restarted provider 10 (pure 1000) worker none
+    | throw (IO.userError "superseded worker drained")
+  require ((← current) == ⟨true, true, 3⟩ && !(← restarted.closeIdle 19 3)) "lost superseded charge"
+  rejected (openGate scope #[19, 20])
+  require ((← current) == ⟨true, true, 3⟩) "failed fleet enrollment displaced scaler"
   let some successor ← ledger.dispatch queued.key | throw (IO.userError "missing replacement")
   let other := { route with claimant := 20 }
   let peer := NamedAuthority.serve other inspect ledger legacy other
@@ -133,7 +154,7 @@ private def exercise (sqlite db : System.FilePath) (seed : Option Bool) : IO Uni
   let .resolve .committed ← peer (.resolve ⟨queued.key, successor⟩ .succeeded)
     | throw (IO.userError "peer decision")
   let .release true ← peer (.release ⟨queued.key, successor⟩) | throw (IO.userError "peer release")
-  require ((← ledger.held).size == 1 && (← demand).charged && !(← pool.closeIdle 19 3))
+  require ((← ledger.held).size == 1 && (← current).charged && !(← restarted.closeIdle 19 3))
     "lone superseded charge ignored"
   rejected (openGate (if history == scope then scope ++ "0" else history) #[19])
 
@@ -141,8 +162,8 @@ private def exercise (sqlite db : System.FilePath) (seed : Option Bool) : IO Uni
   let fresh ← grant ledger 4
   discard <| IO.Process.run { cmd := sqlite.toString, args := #[db.toString,
     "DELETE FROM hydra_resource_worker_gate WHERE claimant='19'"] }
-  rejected demand
-  rejected (pool.reopen 19)
+  rejected current
+  rejected (restarted.reopen 19)
   rejected (openGate scope #[19])
   let .claim .refused ← call (.claim fresh) | throw (IO.userError "missing gate allowed launch")
 

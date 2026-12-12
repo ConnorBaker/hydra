@@ -14,8 +14,9 @@ open Hydra.Completion Hydra.Completion.SQLiteHistory
 open Hydra.Agent.Recovery.WarmSQLite
 
 /-- Enroll a fixed fleet on an activated route. Each new claimant must have
-no holds and starts closed. Existing gates retain their state. Keep the full
-grant history and serialize gate writers for this fleet. -/
+no holds and starts closed. Existing gates retain their state and
+replace their scaler. Keep the full history and stop the previous scaler
+before starting its successor. The fence covers delayed gate commands. -/
 public def openLedger (sqlite database : System.FilePath) (lineage : LedgerLineage)
     (scope : String) (claimants : Array UInt64) : IO Ledger := do
   unless lineage.domain == "hydra_resource_reserved" && Agent.ReservationScope.valid scope &&
@@ -23,25 +24,28 @@ public def openLedger (sqlite database : System.FilePath) (lineage : LedgerLinea
     throw (IO.userError "expected a named history, retained route and nonempty worker fleet")
   let database ← absoluteDatabasePath database
   let query := queryPinned lineage sqlite database
-  unless (← query (enroll scope claimants)) == "1" do
-    throw (IO.userError "inactive worker route or newly enrolled worker still has held grants")
+  let some prior := (← query previous).toNat?
+    | throw (IO.userError "missing or invalid scaler epoch")
+  unless (← query (enroll scope claimants prior)) == "1" do
+    throw (IO.userError "inactive route, held new worker or conflicting scaler enrollment")
+  let owner := prior + 1
   let run := fun (who : UInt64) (sql : String) => do
     unless claimants.contains who do throw (IO.userError "worker outside configured fleet")
     query sql
-  let invalid := IO.userError "missing or inconsistent warm worker gate"
+  let invalid := IO.userError "missing, inconsistent or superseded warm worker gate"
   return {
     observe := fun who => do
-      let [held, enabled, count] := (← run who (observe scope who)).splitOn ":" | throw invalid
+      let [held, enabled, count] := (← run who (observe scope who owner)).splitOn ":" | throw invalid
       let some generation := count.toNat? | throw invalid
       unless (held == "0" || held == "1") && (enabled == "0" || enabled == "1") do throw invalid
       return { charged := held == "1", openForLaunch := enabled == "1", generation }
     closeIdle := fun who count => do
-      match ← run who (closeIdle scope who count) with
+      match ← run who (closeIdle scope who count owner) with
       | "1" => return true
       | "0" => return false
       | _ => throw invalid
     reopen := fun who => do
-      unless (← run who (reopen scope who)) == "1" do throw invalid
+      unless (← run who (reopen scope who owner)) == "1" do throw invalid
   }
 
 end Hydra.Controller.WarmPool.SQLite
