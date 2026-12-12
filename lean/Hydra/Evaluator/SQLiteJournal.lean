@@ -202,13 +202,8 @@ private def readPage (executable database : System.FilePath) (authority : Option
     return .page ⟨attempt, ← parseHex source, start, ← parsePageRows rows start maxCount, terminal⟩
   | _, _ => throw invalid
 
-/-- Read one immutable report range and its metadata from a single SQLite
-statement. Slice the BLOB before encoding it for the process boundary. -/
-private def reportChunksAt (executable database : System.FilePath) (authority : Option JournalAuthority.Id) :
-    ReportChunks ByteArray ByteArray := fun attempt ordinal offset limit metadataLimit => do
-  let invalid := IO.userError "invalid report chunk from SQLite evaluation journal"
-  unless 0 < limit && offset + limit < 9223372036854775807 do throw invalid
-  let sql := s!"
+private def rangeQuery (attempt : Attempt) (ordinal offset limit metadataLimit : Nat) : String :=
+  s!"
     SELECT COALESCE((
       SELECT CASE WHEN length(a.source) + COALESCE(length(a.outcome), 0) > {metadataLimit}
           THEN 'metadata-too-large'
@@ -222,18 +217,32 @@ private def reportChunksAt (executable database : System.FilePath) (authority : 
       WHERE {attemptCondition attempt "a."} AND r.ordinal = '{ordinal}'
         AND {offset} <= length(r.report)
     ), 'absent');"
+
+private def rangeReply (attempt : Attempt) (ordinal offset limit : Nat) (fields : List String) :
+    IO (ReportChunkResult ByteArray ByteArray) := do
+  let invalid := IO.userError "invalid report chunk from SQLite evaluation journal"
   let makeChunk := fun (source digits encoded : String) terminal => do
     let size ← parseOrdinal digits
     let bytes ← parseHex encoded
     unless offset ≤ size && bytes.size == min limit (size - offset) do throw invalid
     return .chunk ⟨attempt, ordinal, offset, size, ← parseHex source, terminal, bytes⟩
-  match (← JournalAuthority.SQLite.transaction executable database authority sql).splitOn ":" with
+  match fields with
   | ["absent"] => return .absent
   | ["metadata-too-large"] => return .metadataTooLarge
   | [source, size, bytes, "running"] => makeChunk source size bytes none
   | [source, size, bytes, "sealed", count, outcome] =>
     makeChunk source size bytes (some ⟨← parseOrdinal count, ← parseHex outcome⟩)
   | _ => throw invalid
+
+/-- Read one immutable report range and its metadata from a single SQLite
+statement. Slice the BLOB before encoding it for the process boundary. -/
+private def reportChunksAt (executable database : System.FilePath) (authority : Option JournalAuthority.Id) :
+    ReportChunks ByteArray ByteArray := fun attempt ordinal offset limit metadataLimit => do
+  let invalid := IO.userError "invalid report chunk from SQLite evaluation journal"
+  unless 0 < limit && offset + limit < 9223372036854775807 do throw invalid
+  let row ← JournalAuthority.SQLite.transaction executable database authority
+    (rangeQuery attempt ordinal offset limit metadataLimit)
+  rangeReply attempt ordinal offset limit (row.splitOn ":")
 
 /-- Report ranges for an unqualified local journal. -/
 public def reportChunks (executable database : System.FilePath) : ReportChunks ByteArray ByteArray :=
@@ -268,33 +277,36 @@ private structure Operations where
   reject : Prelaunch ByteArray ByteArray
   chunks : ReportChunks ByteArray ByteArray
 
-private opaque operationsBox (_id : JournalAuthority.Id) : JournalAuthority.Box Operations :=
-  ⟨_, id, id⟩
+-- Keep the representation private while exposing the adapter's own round trip
+-- to proofs about the handle returned by openProtected.
+private opaque operationsBox (_id : JournalAuthority.Id) :
+    { box : JournalAuthority.Box Operations // ∀ ops, box.get (box.wrap ops) = ops } :=
+  ⟨⟨_, id, id⟩, fun _ => rfl⟩
 
 /-- A service handle to one provisioned journal. Every operation checks
 that identity within its own transaction, even after a pathname changes. -/
-public def Protected (id : JournalAuthority.Id) := (operationsBox id).carrier
+public def Protected (id : JournalAuthority.Id) := (operationsBox id).val.carrier
 
 variable {id : JournalAuthority.Id}
 
 /-- Producer operations in this protected history. -/
 public def Protected.store (handle : Protected id) : Store ByteArray ByteArray ByteArray :=
-  Operations.journal ((operationsBox id).get handle)
+  Operations.journal ((operationsBox id).val.get handle)
 
 /-- The operation competing with begin on this same protected journal. -/
 public def Protected.prelaunch (handle : Protected id) : Prelaunch ByteArray ByteArray :=
-  Operations.reject ((operationsBox id).get handle)
+  Operations.reject ((operationsBox id).val.get handle)
 
 /-- Large report slices in this protected history. -/
 public def Protected.reportChunks (handle : Protected id) : ReportChunks ByteArray ByteArray :=
-  Operations.chunks ((operationsBox id).get handle)
+  Operations.chunks ((operationsBox id).val.get handle)
 
 /-- Open a previously provisioned service without creating missing storage.
 A writable connection lets SQLite recover interrupted transactions. -/
 public def openProtected (executable database : System.FilePath) (id : JournalAuthority.Id) :
     IO (Protected id) := do
   let journal ← openAt executable database (some id)
-  return (operationsBox id).wrap
+  return (operationsBox id).val.wrap
     ⟨journal, prelaunchAt executable database (some id), reportChunksAt executable database (some id)⟩
 
 end Hydra.Evaluator.SQLiteJournal

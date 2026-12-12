@@ -106,7 +106,9 @@ public import Hydra.Evaluator.DerivationPublication
 public import Hydra.Evaluator.DerivationPublication.Repair
 public import Hydra.Evaluator.DerivationPublication.Repair.SQLite
 public import Hydra.Evaluator.Grpc.ReportRanges.History
+public import Hydra.Evaluator.Grpc.ReportRanges.JournalPull
 public import Hydra.Evaluator.Grpc.ReportRanges.Reader
+public import Hydra.Evaluator.Grpc.ReportRanges.SQLite
 public import Hydra.Evaluator.Grpc.ReportRanges.Seal
 public import Hydra.Evaluator.Iets
 public import Hydra.Evaluator.IetsContext
