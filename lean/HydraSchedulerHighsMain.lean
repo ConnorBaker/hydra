@@ -1,3 +1,4 @@
+import Grpc.Health
 import Hydra.Scheduler.Envelope
 import Hydra.Scheduler.Grpc
 import Hydra.Scheduler.Highs
@@ -46,7 +47,8 @@ private def serve (solver timeout address : String) (options : List String) : IO
   let config : Highs.Config := ⟨solver, timeout, solveTimeMs⟩
   unless config.solver.isAbsolute && config.timeout.isAbsolute && solveTimeMs > 0 do
     throw (IO.userError "expected absolute executable paths and a positive HiGHS time limit")
-  let server := Hydra.Scheduler.Grpc.registerWithPlanner Grpc.Server.empty (propose config) limits
+  let base := Grpc.Health.register Grpc.Server.empty
+  let server := Hydra.Scheduler.Grpc.registerWithPlanner base (propose config) limits
   Hydra.Scheduler.Grpc.serveH2c server { host, port := port.toUInt16 } limits
   return 0
 

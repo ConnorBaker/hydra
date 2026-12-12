@@ -1,3 +1,4 @@
+import Grpc.Health
 import Hydra.Scheduler.Grpc
 import Hydra.Scheduler.Grpc.Upload
 import Hydra.Controller.DurableQueue
@@ -51,7 +52,8 @@ private def serve (address : String) (options : List String) : IO UInt32 := do
   let (limits, remainder) ← IO.ofExcept (Limits.parseOptions options)
   let planner (snapshot : Snapshot) : IO (Except Grpc.Status Snapshot.Plan) :=
     pure (snapshot.plan.mapError fun cause => .invalidArgument cause)
-  let server := Hydra.Scheduler.Grpc.registerWithPlanner Grpc.Server.empty planner limits
+  let base := Grpc.Health.register Grpc.Server.empty
+  let server := Hydra.Scheduler.Grpc.registerWithPlanner base planner limits
   let config : H2.ServerConfig := { host, port := port.toUInt16 }
   match remainder with
     | [] => Hydra.Scheduler.Grpc.serveH2c server config limits

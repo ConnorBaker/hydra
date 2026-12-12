@@ -74,6 +74,20 @@ in
     planner.wait_for_unit(unit, timeout=timeout)
     planner.wait_for_open_port(${toString port}, timeout=timeout)
 
+    with subtest("Both planner listeners serve the supervisor health check"):
+        probe = "${pkgs.lib.getExe pkgs.grpc-health-probe} -connect-timeout=250ms -rpc-timeout=500ms"
+        client.wait_until_succeeds(f"{probe} -addr={address}", timeout=timeout)
+        highs = "127.0.0.1:50059"
+        planner.succeed(
+            "systemd-run --unit=planner-highs --property=Type=exec "
+            "${leanLibrary}/bin/hydra-scheduler-highs ${pkgs.highs}/bin/highs "
+            f"${pkgs.coreutils}/bin/timeout {highs}",
+            timeout=timeout,
+        )
+        planner.wait_until_succeeds(f"{probe} -addr={highs}", timeout=timeout)
+        planner.succeed("systemctl stop planner-highs.service", timeout=timeout)
+        planner.fail(f"{probe} -addr={highs}", timeout=timeout)
+
     def process_id():
         pid = int(planner.succeed(f"systemctl show --property=MainPID --value {unit}").strip())
         assert pid > 0, pid
@@ -107,6 +121,7 @@ in
         ]:
             planner.wait_for_unit(unit_name, timeout=timeout)
             planner.wait_for_open_port(peer_port, timeout=timeout)
+        client.fail(f"{probe} -addr={host}:${toString oraclePort}", timeout=timeout)
         client.succeed(
             f"${composition} check-peer {host} ${toString oraclePort} ${toString noStatusPort}",
             timeout=timeout,
