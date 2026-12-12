@@ -755,7 +755,7 @@ For archive URLs and statuses, `HYDRA_WARM_TRANSFER` covers jobs one and two in 
 
 `thirdLocalityMinusReference` reports signed differences for job three. A negative `archiveBytes` means the cache wrote fewer successful archive body bytes in the locality run. Check `metadataBytes`, `failedBytes` and `totalBytes` too. Extra probes or retries can outweigh an avoided archive. The test requires no particular sign for these differences.
 
-In one opt-in pair using the runtime from `2f038c46` and test drivers matching `d2c0d2ea`, locality moved job three from A to B. Archive bodies fell from 632 bytes across two responses to 496 bytes in one. Metadata rose from 1,140 to 1,765 bytes. Total response bodies grew by 489 bytes, from 1,772 to 2,261. These are body bytes only. One pair cannot establish a consistent saving.
+In one opt-in pair using the runtime from `2f038c46` and test drivers matching `d2c0d2ea`, locality moved job three from A to B. Archive bodies fell from 632 bytes across two responses to 496 bytes in one. Metadata rose from 1,140 to 1,765 bytes. Total response bodies grew by 489 bytes, from 1,772 to 2,261. These are body bytes only. This single-job comparison did not use grouped probes. One pair cannot establish a consistent saving.
 
 Each arm’s `http` section gives response counts and bytes by worker in A, B order.
 
@@ -1016,9 +1016,13 @@ On Linux `WorkerStartup.py` checks footprint configuration before the listener o
 
 `WorkerLocality.py` starts from a registered realization intent. It uses two direct named workers with `trustDirectSuccess` on loopback, a signed origin and separate private stores. Both workers lack the derivation. The first also lacks a static builder and the second a small data file. The path counts tie. The live comparison must move the inline planner’s choice to the second worker. Reverse the cached inputs and the first worker must win. With mismatched store identity the comparison must report `unavailable` and retain the first placement.
 
-Before submitting the intent, the inline test probes the first worker with two derivations sharing the missing builder. The two individual estimates must each include the builder. The group must count it once, reject a different store scope and leave the receiving inventory unchanged. The queue still makes its decision on one job.
+Before submitting the intent, the inline test probes the first worker with two derivations sharing the missing builder. The two individual estimates must each include the builder. The group must count it once, reject a different store scope and leave the receiving inventory unchanged. The queue decision in this trial concerns one job.
 
 The fixture checks the planning event against the exact grant and resource charge. Restart the scheduler without advice and require the same grant. Both target inventories must match their initial registrations immediately after planning. Verify settlement, output bytes and received paths at the winning worker and check that the other store stays unchanged. The test counts uncompressed NAR bytes of newly registered inputs, excluding the build output. It bypasses browser submission and evaluation.
+
+In the two-job trials the private stores A and B lack either one common input or separate inputs of equal size. Compute missing paths from the origin closures and initial registrations. Require identical per-offer scores across cases. In one run those scores were 2000 and 4160 bytes for job one on A and B, and 2120 and 2000 for job two. The additive comparison moves job two to B in both cases. The split costs 4000 bytes. Keeping both on A costs 2984 with the shared input missing and 4120 with separate inputs. The test checks the inequalities because path sizes can vary.
+
+With {bpref "worker-locality-accounting"}[`perStore`], require both jobs on A in the shared case and the split in the other. Check four single-root reads and one joint read for the original pair on A. Failing that joint read alone must keep both grants on A even in the separate-input case. A valid veto and a failed observation both give `unavailable`. Check selected operations, descriptors, charges and unchanged target inventories. These trials stop before launch.
 
 In a separate metadata probe with Nix 2.35.6, a two-path closure gave 262736, 480 and 0 missing NAR bytes on empty, partially populated and warm stores. A file in place of the store directory gave no estimate. The HTTP server recorded one cache information request and two path metadata requests. It hosted no archives. These observations concern the probe alone. Measuring network savings requires following the actual imports and verification through dispatch.
 
