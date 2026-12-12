@@ -8,6 +8,8 @@ import Hydra.Controller.GrantProposalJournal
 import Hydra.Controller.JobsetRunRegistry
 import Hydra.Controller.Notifications
 import Hydra.Controller.RealizationHandoff
+import Hydra.Controller.ReportMaterialization.Ordered
+import Hydra.Controller.ReportMaterialization.Recovery
 import Hydra.Controller.ReportMaterializationRefinement
 import Hydra.Controller.WorkerDispatch
 import Hydra.Denotation.BackendSubstitution
@@ -84,20 +86,46 @@ The {bpref "job-membership"}[membership model] gives an accepted report its cita
 Report materialization
 :::
 
-:::definition "report-materialization-contract" (parent := "report-materialization-refinement") (uses := "durable-evaluation-journal, accepted-report-preservation, selection-registration-interface, report-materialization-checkpoint")
-The first accepted answer fixes the binding and its original report position for the name. A duplicate leaves that binding intact, and a conflicting answer cannot replace it. The materializer can register each selected positive answer with its attributed evidence while evaluation continues.
+:::definition "report-materialization-contract" (parent := "report-materialization-refinement") (uses := "durable-evaluation-journal, accepted-report-preservation, selection-registration-interface") (lean := "Hydra.Controller.ReportMaterialization.acceptReports, Hydra.Controller.ReportMaterialization.Checkpoint")
+A page can advance the cursor when the table’s encoded source matches the cursor, every report on the page is accepted and every selected registration is secured. The caller keeps the cursor and accepted table together. The first answer for a name fixes its binding. An equal answer preserves it, and a conflict prevents advancement.
 
-The caller advances its checkpoint after accepting every report in the page and confirming every required registration. A contradiction, registration refusal, or uncertain reply leaves the previous checkpoint available for retry. Earlier confirmed receipts can support dispatch under current authorization. An unconfirmed registration may already have committed. Replay with the same selection and evidence recovers exact committed bindings. A caller retaining a checkpoint must keep its position and the corresponding accepted-report state together. A caller with the original attempt and retained journal can reconstruct that state by rereading the prefix.
+Coverage concerns the set of selected intents. A policy that promises a notification for every occurrence has a stronger obligation when the same intent appears twice. The {bpref "ordered-registration-pass"}[ordered consumer] illustrates that distinction.
 
-The {bpref "report-materialization-checkpoint"}[guarded checkpoint] combines report acceptance with registration coverage. The {bpref "report-receipt-checkpoint-counterexample"}[checkpoint counterexample] shows what happens when the acceptance requirement is omitted. General runtime correspondence still needs to relate transport and registry observations, receipt notifications, and retained checkpoint state to this model.
+The contract takes the selection and the evidence for secured registrations as parameters. The {bpref "report-receipt-checkpoint-counterexample"}[checkpoint counterexample] shows why securing every registration alone is insufficient.
 :::
 
-:::theorem "report-materialization-checkpoint" (parent := "report-materialization-refinement") (uses := "report-registration-checkpoint, accepted-report-preservation") (lean := "Hydra.Controller.ReportMaterialization.acceptReports, Hydra.Controller.ReportMaterialization.acceptReports_append, Hydra.Controller.ReportMaterialization.Checkpoint, Hydra.Controller.ReportMaterialization.Checkpoint.project")
-Applying report acceptance to consecutive parts of the same ordered sequence produces the same accepted prefix or the same first rejection. The checkpoint guard ties the prior prefix to the cursor's source, requires acceptance of the full framed page, and requires coverage of every selected registration. Its projection appends the checkpoint message to the existing registration session.
+:::theorem "report-materialization-checkpoint" (parent := "report-materialization-refinement") (uses := "report-registration-checkpoint, report-materialization-contract") (lean := "Hydra.Controller.ReportMaterialization.acceptReports_append, Hydra.Controller.ReportMaterialization.Checkpoint.project")
+Applying report acceptance to consecutive parts of the same ordered sequence produces the same accepted prefix or the same first rejection. The checkpoint guard ties the prior prefix to the cursor's source, requires acceptance of the full framed page, and requires coverage of every selected registration. Given a path to the working state, its projection appends the checkpoint message to the existing registration session.
 :::
 
 :::theorem "report-receipt-checkpoint-counterexample" (parent := "report-materialization-refinement") (uses := "report-materialization-checkpoint, realization-registration-replay") (lean := "Hydra.Controller.ReportMaterialization.receipt_checkpoint_can_contain_conflicting_report")
 A contiguous page reaching its terminal count supplies two contradictory answers for one name. The first positive report justifies a registration at ordinal zero. The registry commits its exact receipt, and the receipt-only session can reach a checkpoint. The report fold rejects the guarded checkpoint with the contradiction at ordinal one. The first answer remains accepted, and the original registration still replays to its first key.
+:::
+
+:::definition "ordered-registration-pass" (parent := "report-materialization-refinement") (uses := "report-materialization-contract, realization-registration-replay") (lean := "Hydra.Controller.ReportMaterialization.Recovery.Calls, Hydra.Controller.ReportMaterialization.Recovery.Exit, Hydra.Controller.ReportMaterialization.Recovery.Pass, Hydra.Controller.ReportMaterialization.Recovery.Pass.confirmed, Hydra.Controller.ReportMaterialization.Recovery.Pass.committed, Hydra.Controller.ReportMaterialization.Recovery.Run, Hydra.Controller.ReportMaterialization.Recovery.advance")
+Fix a framed page of stable observations and an ordered list of selected registrations with their original evidence. Consider a consumer that waits for each receipt and its callback to return before it processes the next selection. For a nonempty list it also waits for the final page callback. Other policies can secure a registration by retaining evidence for reconstruction.
+
+The registry may commit an intent whose reply never arrives. A receipt may arrive and its callback may fail after performing an effect. Record each occurrence in order, distinguishing registry commits, receipts observed by the consumer and callbacks that returned. A failed pass supplies no new checkpoint.
+:::
+
+:::theorem "ordered-registration-retry" (parent := "report-materialization-refinement") (uses := "ordered-registration-pass, report-materialization-checkpoint") (lean := "Hydra.Controller.ReportMaterialization.Recovery.Pass.prefixes, Hydra.Controller.ReportMaterialization.Recovery.Calls.recorded_all, Hydra.Controller.ReportMaterialization.Recovery.Run.confirmed, Hydra.Controller.ReportMaterialization.Recovery.Run.retry, Hydra.Controller.ReportMaterialization.Recovery.blocked_retry, Hydra.Controller.ReportMaterialization.Recovery.projected, Hydra.Controller.ReportMaterialization.Recovery.retry_complete_iff")
+The callbacks that returned form a prefix of the confirmed receipts, which form a prefix of the commits. A stopped pass, a source mismatch or a rejected report proposes no replacement for the old cursor and table. Repeating the committed prefix with its exact evidence recovers the same keys without allocation, even at capacity.
+
+A replay consisting only of that prefix can advance after successful callbacks exactly when it accounts for all selected occurrences in order, the source matches and the whole page is accepted. Advancement projects to a checkpoint in the registration session. Retrying can repeat notification effects.
+:::
+
+:::theorem "repeated-registration-loss" (parent := "report-materialization-refinement") (uses := "ordered-registration-retry, report-registration-checkpoint") (lean := "Hydra.Controller.ReportMaterialization.Recovery.duplicate_loss")
+Select the same intent twice. The first receipt arrives and the second reply is lost. The registration session permits a checkpoint because the first receipt covers the only distinct intent. The ordered consumer must wait. If the source matches, the page is accepted and the callbacks return successfully, exact retry can recover the original key twice and allow advancement. A policy that only promises one durable binding per distinct intent need not distinguish these occurrences.
+:::
+
+:::theorem "ordered-registration-correspondence" (parent := "report-materialization-refinement") (uses := "ordered-registration-retry, ordered-report-checkpoint, ordered-registration-projection") (lean := "Hydra.Controller.ReportMaterialization.Recovery.Pass.proposal, Hydra.Controller.ReportMaterialization.Recovery.Pass.checkpoint_mem, Hydra.Controller.ReportMaterialization.Recovery.Pass.ordered_returns, Hydra.Controller.ReportMaterialization.Recovery.ReportGuard, Hydra.Controller.ReportMaterialization.Recovery.Run.failure_trace, Hydra.Controller.ReportMaterialization.Recovery.advance_iff_ordered, Hydra.Controller.ReportMaterialization.Recovery.ordered_replay")
+Fix a registry history and the selected occurrences for one page. A proposed checkpoint advances exactly when its proposed events form a successful ordered session with the recorded keys and report guard. The trace determines every receipt in order. Incomplete passes project to valid session prefixes. An interruption may leave the last request undecided. A completed exchange with a rejected report guard cannot checkpoint.
+
+Conversely, a successful session justified by the final registry admits an exact replay from that registry. This constructs a fresh pass. The observations alone cannot reconstruct earlier writes or callback effects.
+:::
+
+:::theorem "report-materialization-runtime" (parent := "report-materialization-refinement") (uses := "ordered-registration-correspondence, report-receipt-checkpoint-counterexample, selection-from-open-prefix")
+Relate a live consumer to its chosen policy. Establish source attribution and selection from the retained prefix. Show how duplicate job observations, refusals, lost replies, and callback failures affect the durable registrations, received notifications and recoverable cursor. Prove that restarting from that cursor or rereading the retained prefix preserves the original citations. Separate any promise of unique notification delivery from exact registration replay.
 :::
 
 # Realization

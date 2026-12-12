@@ -67,6 +67,8 @@ public import Hydra.Controller.RemoteEvaluationWork
 public import Hydra.Controller.RemoteEvaluationWork.NamedCapacity
 public import Hydra.Controller.RemoteJobset
 public import Hydra.Controller.ReportMaterialization
+public import Hydra.Controller.ReportMaterialization.Ordered
+public import Hydra.Controller.ReportMaterialization.Recovery
 public import Hydra.Controller.ReportMaterializationRefinement
 public import Hydra.Controller.ReservationGrantTrace
 public import Hydra.Controller.RetainedPublication
@@ -105,6 +107,7 @@ public import Hydra.Evaluator.Journal
 public import Hydra.Evaluator.JournalAuthority
 public import Hydra.Evaluator.JournalAuthority.SQLite
 public import Hydra.Evaluator.NixEvalJobs
+public import Hydra.Evaluator.PhaseTelemetry
 public import Hydra.Evaluator.PostgresJournal
 public import Hydra.Evaluator.Prelaunch
 public import Hydra.Evaluator.Remote
@@ -132,6 +135,7 @@ public import Hydra.Protocol.PlacementUpload
 public import Hydra.Protocol.Progress
 public import Hydra.Protocol.Reconciliation
 public import Hydra.Protocol.ReportMaterialization
+public import Hydra.Protocol.ReportMaterialization.Ordered
 public import Hydra.Protocol.ReservationGrant
 public import Hydra.Protocol.ShardDelegation
 public import Hydra.Protocol.WorkerControl.ColdResult

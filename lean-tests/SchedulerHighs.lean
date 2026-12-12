@@ -1,4 +1,5 @@
 import Hydra.Scheduler.Highs
+import Hydra.Scheduler.PhaseAdvice
 
 open Hydra.Scheduler
 
@@ -18,10 +19,65 @@ private def exampleSnapshot : Snapshot :=
 private def solution (values : String) : String :=
   s!"Model status\nOptimal\n\n# Primal solution values\nFeasible\nObjective 2\n# Columns 3\n{values}\n# Rows 5\n"
 
+private def optimum (config : Highs.Config) (snapshot : Snapshot) : IO Snapshot.Plan := do
+  let .ok (.candidate result .optimal) ← Highs.solve config snapshot
+    | throw (IO.userError s!"expected an optimal HiGHS candidate for {snapshot.id}")
+  return result.val
+
+-- The first offer consumes all shared scratch space. HiGHS can instead
+-- fit both smaller requests, one per machine, in either orientation.
+private def phaseSnapshot : Snapshot :=
+  ⟨"split", #[⟨"scratch", 4, 0⟩, ⟨"A-slots", 1, 0⟩, ⟨"B-slots", 1, 0⟩], #[
+    ⟨"large", .realization, #[⟨"large-A", "A", #[4, 1, 0]⟩]⟩,
+    ⟨"evaluate", .evaluation, #[⟨"eval-A", "A", #[1, 1, 0]⟩, ⟨"eval-B", "B", #[1, 0, 1]⟩]⟩,
+    ⟨"build", .realization, #[⟨"build-A", "A", #[3, 1, 0]⟩, ⟨"build-B", "B", #[3, 0, 1]⟩]⟩]⟩
+
+-- Evaluation peaks early and realization peaks late. Only their timing
+-- differs. There is deliberately no forecast for the deferred request.
+private def forecast (earlyA lateA earlyB lateB : Nat) : PhaseAdvice.Forecast where
+  snapshotId := phaseSnapshot.id
+  dimensions := #[⟨"A-cpu-early", 1, earlyA⟩, ⟨"A-cpu-late", 1, lateA⟩,
+                  ⟨"B-cpu-early", 1, earlyB⟩, ⟨"B-cpu-late", 1, lateB⟩]
+  charge request offer :=
+    match request.id, offer.machine with
+    | "evaluate", "A" => some #[1, 0, 0, 0]
+    | "evaluate", "B" => some #[0, 0, 1, 0]
+    | "build", "A" => some #[0, 1, 0, 0]
+    | "build", "B" => some #[0, 0, 0, 1]
+    | _, _ => none
+
+private def checkPhases (config : Highs.Config) : IO Unit := do
+  let greedy ← IO.ofExcept phaseSnapshot.plan
+  require (greedy.selected.map (·.requestId) == #["large"]) "expected a distinct first-fit incumbent"
+  let incumbent ← optimum config phaseSnapshot
+  let work := incumbent.selected.map (·.requestId)
+  require (work == #["evaluate", "build"]) "unexpected hard-capacity optimum"
+  let compareFit := fun (prediction : PhaseAdvice.Forecast) (machines : Array String) => do
+    let comparison ← IO.ofExcept (PhaseAdvice.prepare phaseSnapshot incumbent prediction)
+    let some projected := comparison.projection
+      | throw (IO.userError "missing phase comparison for the incumbent")
+    require (projected.requests.map (·.id) == work) "phase comparison reconsidered deferred work"
+    let proposed ← optimum config projected
+    require (proposed.selected.map (·.alternative.machine) == machines) "unexpected phase optimum"
+    let result := PhaseAdvice.finish comparison (some proposed)
+    require (result.selected.map (·.requestId) == work && (phaseSnapshot.validate result).isOk)
+      "phase comparison changed the work or failed to restore the original hard offers"
+    if machines.size == work.size then
+      require (result.selected.map (·.alternative.machine) == machines) "phase placement was lost"
+    else
+      require (result == incumbent) "a partial phase solution displaced the incumbent"
+  -- Each has a unique full placement. At least one must differ from the
+  -- hard incumbent, regardless of how the solver breaks its tie.
+  compareFit (forecast 0 1 1 0) #["A", "B"]
+  compareFit (forecast 1 0 0 1) #["B", "A"]
+  -- Both early slots are occupied. The build alone fits on B.
+  compareFit (forecast 1 1 1 0) #["B"]
+
 def main : List String → IO Unit
   | [solver, timeout] => do
     let snapshot := exampleSnapshot
     let config : Highs.Config := ⟨solver, timeout, 1500⟩
+    checkPhases config
     let firstFit ← IO.ofExcept snapshot.plan
     require (firstFit.selected.size == 1) "the control policy should realize only the large offer"
     let .ok (.candidate result .optimal) ← Highs.solve config snapshot
@@ -75,5 +131,5 @@ def main : List String → IO Unit
     let .ok (.candidate fit .optimal) ← Highs.solve config exactUnits
       | throw (IO.userError "HiGHS failed at the exact integer boundary")
     require (fit.val.selected.size == 1) "HiGHS omitted the fitting boundary request"
-    IO.println "HiGHS selected a larger exact placement and preserved distinct solver outcomes"
+    IO.println "HiGHS changed placements for the same requests and preserved distinct solver outcomes"
   | _ => throw (IO.userError "expected pinned HiGHS and timeout executables")

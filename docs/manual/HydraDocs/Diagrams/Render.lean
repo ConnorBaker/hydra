@@ -92,9 +92,16 @@ private def renderSession (diagram : Diagram) (arrow : String) : Html := Id.run 
     let sourceX := centerX edge.source + nodeWidth / 4
     let targetX := centerX edge.target - nodeWidth / 4
     let y := 95 + i * 42
+    -- A longer route can cross a centred label at the middle node. In that
+    -- case put the label in the adjacent gap, sized for the widest label.
+    let middle := (edge.source + edge.target) / 2
+    let crosses := edge.source != edge.target && (edge.source + edge.target) % 2 == 0 &&
+      edge.label.length * 9 + 12 > nodeWidth / 2 &&
+      (routed.drop (i + 1)).any (fun later => later.source == middle || later.target == middle)
+    let labelX := if crosses then startX middle - gap / 2 else (sourceX + targetX) / 2
     Html.seq #[
       drawArrow arrow s!"M {sourceX} 70 V {y} H {targetX} V 70",
-      svgText ((sourceX + targetX) / 2) (y + 18) edge.label
+      svgText labelX (y + 18) edge.label
     ]
   return renderSvg width height arrow (nodes ++ directEdges ++ routedEdges)
 
@@ -182,7 +189,7 @@ instance : Verso.ArgParse.FromArgs Config DocElabM where
   fromArgs :=
     Config.mk <$> .positional' `phase <*> .positional' `message <*> .positional' `caption
 
-/-- Draw the constructor-level phase graph of a source- and target-indexed message type. -/
+/-- Draw phase transitions from message or move constructors, omitting any middle event index. -/
 @[block_command]
 meta def _root_.session_fsm : BlockCommandOf Config := fun cfg => do
   let (states, transitions) ← liftM (SessionDiagramData.extract cfg.phase cfg.message)

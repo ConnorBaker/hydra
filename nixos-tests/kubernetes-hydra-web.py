@@ -331,8 +331,11 @@ class Browser:
         ]))
         assert result.strip() == "403", result
 
-    def submit(self, token):
-        result = self.guest.succeed(join(self.curl + [
+    def submit(self, token, *, replay=False):
+        # During replacement a successful GET can precede a lost POST reply.
+        # Retry only a previously committed submission, with the same token.
+        retry = ["--max-time", "10", "--retry", "3", "--retry-max-time", "30"] if replay else []
+        result = self.guest.succeed(join(self.curl + retry + [
             "--header", f"Origin: {self.origin}", "--referer", self.url,
             "--data-urlencode", f"triggerId={token}", "--output", "/dev/null", "--write-out", "%{http_code} %{redirect_url}", self.action,
         ]))

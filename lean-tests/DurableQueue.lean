@@ -38,6 +38,9 @@ private def charge (key : Key) (id : String) (charges : Array Nat) : Json :=
   Json.mkObj [("request", toJson (Planning.requestId key)), ("alternative", toJson id),
     ("charges", toJson charges)]
 
+private def evaluationCharge (key : Key) (id : String) (charges : Array Nat) : Json :=
+  (charge key id charges).setObjVal! "kind" (toJson "evaluation")
+
 private def dimension (name : String) (held : Nat) : Json :=
   Json.mkObj [("name", toJson name), ("limit", toJson (8 : Nat)), ("held", toJson held)]
 
@@ -76,7 +79,7 @@ private def fixture (scheduler : String) (sqlite directory : System.FilePath) : 
   IO.FS.writeFile forecast (Json.mkObj [
     ("resources", toJson #[dimension "a early" 0, dimension "a late" 0,
       dimension "b early" 7, dimension "b late" 1]),
-    ("offers", toJson #[charge evaluation "eval-a" #[1, 7, 0, 0],
+    ("offers", toJson #[evaluationCharge evaluation "eval-a" #[1, 7, 0, 0],
       charge realization "build-a" #[1, 7, 0, 0],
       charge realization "build-b" #[0, 0, 1, 7]])]).compress
   reconcile scheduler config
@@ -96,7 +99,7 @@ private def fixture (scheduler : String) (sqlite directory : System.FilePath) : 
   let waiting : Key := ⟨later.attempt.invocation, later.attempt.number⟩
   IO.FS.writeFile forecast (Json.mkObj [
     ("resources", toJson #[dimension "predicted idle worker" 0]),
-    ("offers", toJson #[charge waiting "later-a" #[1], charge waiting "later-b" #[1]])]).compress
+    ("offers", toJson #[evaluationCharge waiting "later-a" #[1], evaluationCharge waiting "later-b" #[1]])]).compress
   reconcile scheduler config
   expect ((← authority.held).size == 2 && (← authority.dispatch waiting).isNone)
     "a new scheduler process exceeded durable shared capacity"
@@ -302,12 +305,6 @@ private def remoteFixture (scheduler : String) (sqlite directory : System.FilePa
   let remoteConfig := fun (port : UInt16) timeoutMs => fields.setObjVal! "remotePlanner" (Json.mkObj [
     ("host", toJson "localhost"), ("port", toJson port.toNat), ("timeoutMs", toJson (timeoutMs : Nat))])
   let configure := fun port timeout => IO.FS.writeFile config (remoteConfig port timeout).compress
-  IO.FS.writeFile config ((remoteConfig 1 1000).setObjVal! "forecast"
-    (toJson (directory / "forecast.json"))).compress
-  let conflicting ← launch scheduler config
-  expect (conflicting.exitCode != 0 && conflicting.stderr.contains "either a local forecast or a remotePlanner" &&
-    !(← ledger.pathExists)) "conflicting planner configuration touched the ledger"
-
   let registry ← SQLiteJobsetRunRegistry.openRegistry sqlite source
   let add := fun trigger offers => do
     let .accepted run ← registry.ensure "jobs".toUTF8 (trigger : String).toUTF8 ByteArray.empty
@@ -410,6 +407,120 @@ private def remoteFixture (scheduler : String) (sqlite directory : System.FilePa
   expect (selected.operation == 34 && selected.claimant == 12 && selected.descriptor == "remote choice" &&
     (← authority.held).size == 2 && (← authority.dispatch evaluation).isNone)
     "the queue did not admit exactly the selected remote alternative under the shared quota"
+
+private inductive ForecastCase where
+  | missing | malformed | untyped | wrongKind | tooLarge | failed | incomplete | changed | competing
+  deriving BEq, Repr
+
+-- The local planner prefers A. The remote incumbent places just one request
+-- on B. Its phase comparison can move that same request to C.
+private def remoteForecast (scheduler : String) (sqlite directory : System.FilePath)
+    (scenario : ForecastCase) : IO Unit := do
+  IO.FS.createDirAll directory
+  let source := directory / "registrations.sqlite"
+  let ledger := directory / "ledger.sqlite"
+  let forecast := directory / "forecast.json"
+  let config := directory / "queue.json"
+  let pool := "remote-advice"
+  let registry ← SQLiteJobsetRunRegistry.openRegistry sqlite source
+  let add := fun trigger offers => do
+    let .accepted run ← registry.ensure "jobs".toUTF8 (trigger : String).toUTF8 ByteArray.empty
+      (enrollment offers) | throw (IO.userError "could not register phase fixture")
+    return (⟨run.attempt.invocation, run.attempt.number⟩ : Key)
+  let job ← add "job" #[alternative "a" "A" 10 11 "local",
+    alternative "b" "B" 20 21 "incumbent", alternative "c" "C" 30 31 "advised"]
+  let other ← add "other" #[alternative "d" "D" 40 41 "competing"]
+  let authority ← ReservedSQLite.openStore sqlite ledger pool 1
+  let jobId := Planning.requestId job
+  let incumbent : Selection := ⟨jobId, "b", "B"⟩
+  let advised : Selection := ⟨jobId, "c", "C"⟩
+  let name := if scenario == .tooLarge then String.ofList (List.replicate 2048 'x') else "cpu"
+  let third := match scenario with
+    | .untyped => charge job "c" #[1]
+    | .wrongKind => (charge job "c" #[1]).setObjVal! "kind" (toJson "realization")
+    | _ => evaluationCharge job "c" #[1]
+  let offers := #[evaluationCharge job "a" #[2], evaluationCharge job "b" #[2],
+    third.setObjVal! "machine" (toJson "C")]
+  match scenario with
+  | .missing => pure ()
+  | .malformed => IO.FS.writeFile forecast "{"
+  | _ => IO.FS.writeFile forecast (Json.mkObj [
+      ("resources", toJson #[dimension name 7]), ("offers", toJson offers)]).compress
+
+  let calls ← IO.mkRef (#[] : Array PlanRequest)
+  withPlannerSocket true fun listener port => do
+    IO.FS.writeFile config (Json.mkObj [
+      ("sqlite", toJson sqlite), ("registrations", toJson source), ("ledger", toJson ledger),
+      ("pool", toJson pool), ("slots", toJson (1 : Nat)), ("evaluationScopes", toJson #["jobs"]),
+      ("forecast", toJson forecast), ("plannerWindowBytes", toJson (1024 : Nat)),
+      ("remotePlanner", Json.mkObj [("host", toJson "localhost"), ("port", toJson port.toNat),
+        ("timeoutMs", toJson (4000 : Nat))])]).compress
+    -- Close the observation interval with a separate RPC to count skipped
+    -- comparisons without relying on a short socket timeout.
+    let done ← IO.mkRef false
+    let peer ← IO.asTask (prio := .dedicated) do
+      while !(← done.get) do
+        servePlanner listener fun request => do
+          if request.snapshot_id == "done" then
+            done.set true
+            return #[replyFor request #[]]
+          calls.modify (·.push request)
+          if (← calls.get).size == 1 then return #[replyFor request #[incumbent]]
+          match scenario with
+          | .failed => return #[]
+          | .incomplete => return #[replyFor request #[]]
+          | .competing =>
+            -- The slot disappears between planning and grant.
+            authority.reserve other
+            discard <| authority.grant other 40 ⟨41, none, "competing"⟩
+          | _ => pure ()
+          return #[replyFor request #[advised]]
+    let result ← launch scheduler config
+    let endResult ← Hydra.Scheduler.Grpc.planRemote "127.0.0.1"
+      ⟨IPv4Addr.ofParts 127 0 0 1, port⟩ 4000 ⟨"done", #[], #[]⟩
+    IO.ofExcept (← IO.wait peer)
+    expect (result.exitCode == 0 && result.stderr.isEmpty && endResult.isOk)
+      s!"remote comparison {repr scenario} failed: {result.stderr}"
+
+  let seen ← calls.get
+  let skip := #[ForecastCase.missing, .malformed, .untyped, .wrongKind, .tooLarge].contains scenario
+  expect (seen.size == (if skip then 1 else 2)) s!"unexpected RPC count for {repr scenario}"
+  let hard ← IO.ofExcept (Hydra.Scheduler.Grpc.decodeRequest seen[0]!.encode)
+  -- Even a missing forecast must not bypass the baseline check on a custom planner.
+  let stale : DurableQueue.Planner := fun _ => pure (.ok ⟨"wrong-window", #[]⟩)
+  expect (!(← DurableQueue.withForecast (some forecast) stale hard).isOk &&
+    !(← DurableQueue.withForecast none stale hard).isOk) "invalid hard incumbent reached fallback"
+  expect (hard.resources == #[⟨pool, 1, 0⟩] && hard.requests.size == 2 &&
+    hard.id.endsWith "/remote-window") "forecast affected the original hard planning window"
+  unless skip do
+    let phase ← IO.ofExcept (Hydra.Scheduler.Grpc.decodeRequest seen[1]!.encode)
+    expect (phase.id == (hard.id.dropEnd "/remote-window".length).toString ++ "/forecast/remote-window" &&
+      phase.resources == #[⟨pool, 1, 0⟩, ⟨"cpu", 8, 7⟩] &&
+      phase.requests == #[⟨jobId, .evaluation, #[
+        ⟨"a", "A", #[1, 2]⟩, ⟨"b", "B", #[1, 2]⟩, ⟨"c", "C", #[1, 1]⟩]⟩])
+      "comparison changed hard charges or included unselected work"
+  if scenario == .failed then
+    -- An in-process backend can raise an exception instead of returning
+    -- the failed reply exercised over gRPC above.
+    let baseline : Hydra.Scheduler.Snapshot.Plan :=
+      ⟨hard.id, #[⟨jobId, .evaluation, ⟨"b", "B", #[1]⟩⟩]⟩
+    let threw ← IO.mkRef false
+    let interrupted : DurableQueue.Planner := fun snapshot => do
+      if snapshot.id == hard.id then return .ok baseline
+      threw.set true
+      throw (IO.userError "comparison interrupted")
+    let result ← DurableQueue.withForecast (some forecast) interrupted hard
+    expect ((← threw.get) && result == .ok baseline) "comparison exception lost the checked incumbent"
+  expect ((← authority.held).size == 1) "remote forecast failed to preserve the shared slot"
+  if scenario == .competing then
+    expect ((← authority.dispatch job).isNone && (← authority.dispatch other).any (·.operation == 40))
+      "a stale phase placement displaced a concurrent grant"
+  else
+    let some selected ← authority.dispatch job | throw (IO.userError "missing incumbent work")
+    let expected : UInt64 × UInt64 × String :=
+      if scenario == .changed then (30, 31, "advised") else (20, 21, "incumbent")
+    expect ((selected.operation, selected.claimant, selected.descriptor) == expected &&
+      (← authority.dispatch other).isNone) s!"wrong placement for {repr scenario}"
 
 private def entries (bytes : ByteArray) : IO (Array ByteArray) := do
   let fields ← IO.ofExcept (Proto.Wire.decodeFields (Bytes.Slice.ofByteArray bytes))
@@ -720,5 +831,9 @@ def main (args : List String) : IO Unit := do
   fixture scheduler sqlite directory
   retirementFixture scheduler sqlite (directory / "retirement")
   remoteFixture scheduler sqlite (directory / "remote")
+  let scenarios := #[ForecastCase.missing, .malformed, .untyped, .wrongKind, .tooLarge,
+      .failed, .incomplete, .changed, .competing]
+  for scenario in scenarios, i in [:scenarios.size] do
+    remoteForecast scheduler sqlite (directory / s!"phase-{i}") scenario
   windowFixture scheduler sqlite (directory / "remote-window")
   namedCapacityFixture scheduler sqlite (directory / "named-capacity")

@@ -47,6 +47,21 @@ let
       iets = ietsFor "x86_64-linux";
     };
 
+  scheduledEvaluatorComparison =
+    overlap:
+    let
+      system = "x86_64-linux";
+    in
+    import ./scheduled-evaluator-comparison.nix {
+      inherit system nixpkgs overlap;
+      leanRuntime = leanRuntimeFor system;
+      web = webFor system;
+      evaluator = evaluatorWorkerFor system;
+      worker = realizationWorkerFor system;
+      iets = ietsFor system;
+      nix-eval-jobs = nixEvalJobsFor system;
+    };
+
   nativeIngressRecovery =
     nspawn:
     forEachSystem (
@@ -137,20 +152,8 @@ in
   scheduled-jobset-shared-slot.x86_64-linux = scheduledJobset { sharedSlot = true; };
   scheduled-jobset-repair.x86_64-linux = scheduledJobset { repair = true; };
 
-  scheduled-evaluator-comparison.x86_64-linux =
-    let
-      system = "x86_64-linux";
-    in
-    import ./scheduled-evaluator-comparison.nix {
-      inherit system nixpkgs;
-      leanRuntime = leanRuntimeFor system;
-      web = webFor system;
-      evaluator = evaluatorWorkerFor system;
-      worker = realizationWorkerFor system;
-      iets = ietsFor system;
-      nix-eval-jobs = nixEvalJobsFor system;
-      snapshots = import ./scheduled-evaluator-inputs.nix { pkgs = nixpkgs.legacyPackages.${system}; };
-    };
+  scheduled-evaluator-comparison.x86_64-linux = scheduledEvaluatorComparison false;
+  scheduled-evaluator-comparison-overlap.x86_64-linux = scheduledEvaluatorComparison true;
 
   kubernetes-postgres-component.x86_64-linux = import ./kubernetes-postgres-component.nix {
     inherit nixpkgs;

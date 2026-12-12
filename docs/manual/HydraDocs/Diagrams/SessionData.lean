@@ -23,27 +23,31 @@ private def phaseOf (states : Array Name) (messageCtor : Name) (index : Expr) : 
   throwError "session diagram: {messageCtor} has an index that does not reduce to a phase constructor: {index}"
 
 /-- Read the constructor-level graph from a phase type and a message family indexed
-by its source and target phases. Payload arguments stay in their declaration types.
-Reject a message constructor with an index that cannot be represented by a single node. -/
+by source and target, optionally with a middle event index. Use the constructor
+name to distinguish moves even when they have the same event. The graph omits
+events, payloads and proof arguments. Both endpoints must reduce to phase constructors. -/
 public def extract (phase message : Name) : MetaM (Array Name × Array Transition) := do
   let phaseInfo ← getConstInfoInduct phase
   let messageInfo ← getConstInfoInduct message
-  unless phaseInfo.numIndices == 0 && messageInfo.numIndices == 2 do
-    throwError "session diagram: expected an unindexed phase type and a message type with two indices"
+  unless phaseInfo.numIndices == 0 && (messageInfo.numIndices == 2 || messageInfo.numIndices == 3) do
+    throwError "session diagram: expected an unindexed phase and a message indexed by source, optional event and target"
+  let arity := messageInfo.numParams + messageInfo.numIndices
+  let sourceIndex := messageInfo.numParams
+  let targetIndex := arity - 1
   forallTelescopeReducing messageInfo.type fun binders _ => do
-    for offset in [0, 1] do
-      let indexType ← whnf (← inferType binders[messageInfo.numParams + offset]!)
+    for index in [sourceIndex, targetIndex] do
+      let indexType ← whnf (← inferType binders[index]!)
       unless indexType.isAppOfArity phase phaseInfo.numParams do
         throwError "session diagram: {message} has an index of type {indexType}, expected {phase}"
   let states := phaseInfo.ctors.toArray
   let edges ← messageInfo.ctors.toArray.mapM fun ctor => do
     let info ← getConstInfoCtor ctor
     forallTelescopeReducing info.type fun _ result => do
-      unless result.isAppOfArity message (messageInfo.numParams + 2) do
-        throwError "session diagram: {ctor} does not return {message} applied to two phase indices"
+      unless result.isAppOfArity message arity do
+        throwError "session diagram: {ctor} does not return a fully applied {message}"
       let args := result.getAppArgs
-      let source ← phaseOf states ctor args[messageInfo.numParams]!
-      let target ← phaseOf states ctor args[messageInfo.numParams + 1]!
+      let source ← phaseOf states ctor args[sourceIndex]!
+      let target ← phaseOf states ctor args[targetIndex]!
       return { label := ctor, source, target }
   return (states, edges)
 

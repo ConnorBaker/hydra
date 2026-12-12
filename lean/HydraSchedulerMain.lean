@@ -13,6 +13,9 @@ open Hydra.Scheduler.Envelope (Limits)
 
 private def openRemotePlanner : OpenRemotePlanner := fun remote windowBytes => do
   let address ← IO.ofExcept remote.address
+  -- The optional comparison adds forecast dimensions after window selection.
+  -- Enforce the same payload budget on every call within the sweep.
+  let limits ← IO.ofExcept (Limits.checked windowBytes remote.limits.replyBytes)
   return fun observeCursor => do
     let cursor ← observeCursor
     let deadline := (← IO.monoMsNow) + remote.timeoutMs
@@ -21,7 +24,7 @@ private def openRemotePlanner : OpenRemotePlanner := fun remote windowBytes => d
       let id := s!"{snapshot.id}/remote-window"
       let plan := fun (window : Snapshot) => do
         if window.requests.isEmpty then return .ok (⟨snapshot.id, #[]⟩ : Snapshot.Plan)
-        let result ← Hydra.Scheduler.Grpc.planRemoteBefore remote.host address deadline window remote.limits
+        let result ← Hydra.Scheduler.Grpc.planRemoteBefore remote.host address deadline window limits
         return (result.map fun advice => { advice with snapshotId := snapshot.id }).mapError
           fun cause => s!"remote planner: {cause.message}"
       if let some selected ← sent.get then

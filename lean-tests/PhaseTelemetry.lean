@@ -37,9 +37,9 @@ private def grid : Grid := ⟨10, 100, 4, #[
   some .running⟩
 
 private def offers : Array Offer := #[
-  ⟨"first/0", "a", false, ⟨"first-a", "worker-a", "first", 5⟩, some ⟨.resourceGroup, some .charged⟩⟩,
-  ⟨"second/0", "a", false, ⟨"second-a", "worker-a", "second", 6⟩, some ⟨.resourceGroup, some .charged⟩⟩,
-  ⟨"second/0", "b", false, ⟨"second-b", "worker-b", "second", 7⟩, some ⟨.resourceGroup, some .charged⟩⟩]
+  ⟨"first/0", "a", false, ⟨"first-a", "worker-a", "first", 5⟩, some ⟨.resourceGroup, some .charged⟩, .realization⟩,
+  ⟨"second/0", "a", false, ⟨"second-a", "worker-a", "second", 6⟩, some ⟨.resourceGroup, some .charged⟩, .realization⟩,
+  ⟨"second/0", "b", false, ⟨"second-b", "worker-b", "second", 7⟩, some ⟨.resourceGroup, some .charged⟩, .realization⟩]
 
 private def onA : Snapshot.Alternative := ⟨"a", "worker-a", #[1, 0]⟩
 private def onB : Snapshot.Alternative := ⟨"b", "worker-b", #[0, 1]⟩
@@ -51,6 +51,77 @@ private def hard : Snapshot :=
 private def moved (snapshot : Snapshot) (planned : Except String Snapshot.Plan) : Bool :=
   planned == .ok ⟨snapshot.id,
     #[⟨"first/0", .realization, onA⟩, ⟨"second/0", .realization, onB⟩]⟩
+
+private def checkNativeKinds (file : System.FilePath) (config : Config) (chosen : Offer)
+    (source : RetainedProfile) : IO Unit := do
+  let fields ← IO.ofExcept (toJson chosen).getObj?
+  let legacy : Offer ← IO.ofExcept (fromJson? (Json.obj ((fields.erase "kind").erase "archiveMeasurement")))
+  expect (legacy.kind == .realization && legacy.archiveMeasurement.isNone)
+    "an untagged offer must retain the legacy realization meaning"
+  let fields ← IO.ofExcept (toJson source).getObj?
+  let old := Json.obj (fields.erase "kind")
+  let evalOffer : Offer ← IO.ofExcept (fromJson? ((toJson chosen).setObjVal! "kind" (.str "evaluation")))
+  for invalid in [Json.null, .str "other", Json.mkObj [("evaluation", .null)]] do
+    expect (!(fromJson? (α := Offer) ((toJson chosen).setObjVal! "kind" invalid)).isOk &&
+      !(fromJson? (α := RetainedProfile) (old.setObjVal! "kind" invalid)).isOk)
+      "an invalid explicit work kind cannot fall back to realization"
+  let evaluation := { source with
+    kind := .evaluation
+    execution := ⟨"evaluator", "evaluation/0", "capture"⟩
+    points := #[⟨50, none, none, some 3⟩, ⟨50, none, none, some 0⟩] }
+  let native (rows : Array Json) (offers : Array Offer) := do
+    IO.FS.writeFile file (toJson rows).compress
+    generate none { config with offers }
+  for (row, offer) in [(old, evalOffer), (toJson evaluation, legacy)] do
+    let mismatch ← native #[row] #[offer]
+    expect (mismatch.offers.isEmpty && mismatch.observed.isEmpty &&
+      (mismatch.issues[0]?.map (·.reason)) == some "profile work kind differs from the offer")
+      "native telemetry must match the requested work kind in both directions"
+  let both ← native #[old, toJson evaluation] #[legacy, { evalOffer with request := "evaluation/0" }]
+  expect (both.issues.isEmpty && both.offers.map (·.charges) == #[#[0, 7], #[3, 0]] &&
+    both.observed.map (·.execution) == #[some source.execution, some evaluation.execution] &&
+    both.observed.map (·.kind) == #[.realization, .evaluation])
+    "identical citations across kinds must preserve independent observations and charges"
+  let repeated ← native #[old, toJson evaluation, toJson evaluation] #[evalOffer]
+  expect (repeated.offers.isEmpty &&
+    (repeated.issues[0]?.map (·.reason)) == some "expected one exact native profile")
+    "a matching work kind must not resolve duplicate native observations"
+  let unbound := { evaluation with execution := { evaluation.execution with occurrence := " " } }
+  let rejected ← native #[toJson unbound] #[evalOffer]
+  expect (rejected.offers.isEmpty &&
+    (rejected.issues[0]?.map (·.reason)) == some "native profile lacks an exact execution binding")
+    "native evaluation telemetry requires an attributed physical occurrence"
+  let missing := { evaluation with points := evaluation.points.modify 1 fun p => { p with memoryBytes := none } }
+  let incomplete ← native #[toJson missing] #[evalOffer]
+  expect (incomplete.offers.isEmpty && incomplete.observed.map (·.execution) == #[some evaluation.execution] &&
+    (incomplete.issues[0]?.map (·.reason)) == some "profile point has no usable reading")
+    "a missing evaluation reading must preserve attribution without supplying an estimated zero"
+
+private def checkMixed (file output : System.FilePath) (mixed : Snapshot) : IO Unit := do
+  let planned := offers.modify 0 fun offer => { offer with kind := .evaluation }
+  let profiles : Array RetainedProfile := planned.map fun offer => {
+    citation := offer.profile
+    execution := ⟨"native-authority", offer.request, offer.profile.build⟩
+    points := #[1, 1, 1, 7].map fun n => ⟨100, some (n * 100), none, some n⟩
+    clock := grid.clock
+    scope := some ⟨"native-meter", offer.profile.build, .resourceGroup, some .charged⟩
+    kind := offer.kind
+  }
+  IO.FS.writeFile file (toJson profiles).compress
+  let config : Config := ⟨none, none, some file, "native-mixed", grid, planned⟩
+  let report ← generate none config
+  expect (report.issues.isEmpty && report.offers.map (·.kind) ==
+    #[.evaluation, .realization, .realization]) "each vector must retain its observed work kind"
+  let expected : Snapshot.Plan :=
+    ⟨mixed.id, #[⟨"first/0", .evaluation, onA⟩, ⟨"second/0", .realization, onB⟩]⟩
+  expect (mixed.plan != .ok expected && PhaseAdvice.plan mixed (report.forecast mixed.id) == .ok expected)
+    "a native evaluation and realization should move the second placement together"
+  expect (PhaseAdvice.plan hard (report.forecast hard.id) == hard.plan)
+    "the same request and alternative cannot consume an evaluation as a realization"
+  IO.FS.writeFile output (toJson report).compress
+  expect ((← Hydra.Controller.DurableQueue.planLocal (some output) mixed) == .ok expected &&
+    (← Hydra.Controller.DurableQueue.planLocal (some output) hard) == hard.plan)
+    "serialized mixed advice and in-memory projection should agree on the request kinds"
 
 def main (args : List String) : IO Unit := do
   let [sqlite, database, output] := args | throw (IO.userError "expected SQLite, archive and forecast paths")
@@ -76,6 +147,16 @@ def main (args : List String) : IO Unit := do
   let differentKind := { hard with requests := hard.requests.modify 0 fun prior => { prior with kind := .evaluation } }
   let chose ← Hydra.Controller.DurableQueue.planLocal (some output) differentKind
   expect (chose == differentKind.plan) "realization observations should leave an evaluation on the baseline"
+  let relabeled ← generate (some sqlite) { config with offers := #[{ chosen with kind := .evaluation }] }
+  expect (relabeled.offers.isEmpty && relabeled.observed.isEmpty &&
+    (relabeled.issues[0]?.map (·.reason)) == some "profile work kind differs from the offer")
+    "an archived build cannot supply evaluation telemetry"
+  let archived ← readTribuchet sqlite database chosen.profile
+  let changed ← IO.ofExcept (project config.history grid
+    #[({ chosen with kind := .evaluation }, .ok { archived with kind := .evaluation })])
+  expect (changed.offers.isEmpty &&
+    (changed.issues[0]?.map (·.reason)) == some "archived build profiles require realization provenance")
+    "the direct projection must also reject an archive row labeled as evaluation"
   let differentMachine := { hard with requests := hard.requests.modify 1 fun prior =>
     { prior with alternatives := #[onA, { onB with machine := "worker-c" }] } }
   let chose ← Hydra.Controller.DurableQueue.planLocal (some output) differentMachine
@@ -86,6 +167,13 @@ def main (args : List String) : IO Unit := do
   IO.FS.writeFile legacy ((toJson report).setObjVal! "offers" (toJson legacyOffers)).compress
   expect (moved hard (← Hydra.Controller.DurableQueue.planLocal (some legacy) hard))
     "existing untagged forecast files should still work"
+  expect ((← Hydra.Controller.DurableQueue.planLocal (some legacy) differentKind) == differentKind.plan)
+    "untagged forecast charges cannot stand in for evaluation observations"
+  let invalid := (System.FilePath.mk output).withExtension "invalid.json"
+  let invalidOffers := legacyOffers.modify 0 fun offer => offer.setObjVal! "kind" .null
+  IO.FS.writeFile invalid ((toJson report).setObjVal! "offers" (toJson invalidOffers)).compress
+  expect ((← Hydra.Controller.DurableQueue.planLocal (some invalid) hard) == hard.plan)
+    "an explicit null kind must not be accepted as a legacy realization charge"
   let missing := { config with offers := offers.modify 2 fun offer =>
     { offer with profile := { offer.profile with build := "missing-memory", recordedAtMs := 8 } } }
   let incomplete ← generate (some sqlite) missing
@@ -126,14 +214,16 @@ def main (args : List String) : IO Unit := do
   expect (ambiguous.offers.size == 2 && ambiguous.issues.size == 1)
     "a profile with an ambiguous archive join must not be attributed to one result"
   let file := (System.FilePath.mk output).withExtension "profiles.json"
+  checkMixed file ((System.FilePath.mk output).withExtension "mixed.json") differentKind
   let grid : Grid := ⟨10, 50, 2,
     #[⟨"worker-b", .memoryBytes, 8, #[some 0, some 0], some ⟨.resourceGroup, some .charged⟩⟩], some .elapsed⟩
   let source : RetainedProfile :=
     ⟨chosen.profile, ⟨"hydra-worker-b", "second/0", "assigned-execution"⟩,
       #[⟨50, some 0, none, some 0⟩, ⟨50, some 140, some 3000, some 7⟩],
-      some .elapsed, some ⟨"other-cgroup-provider", "native-run", .resourceGroup, some .charged⟩⟩
-  IO.FS.writeFile file (toJson #[source]).compress
+      some .elapsed, some ⟨"other-cgroup-provider", "native-run", .resourceGroup, some .charged⟩, .realization⟩
   let config : Config := ⟨none, none, some file, "independent-collector", grid, #[chosen]⟩
+  checkNativeKinds file config chosen source
+  IO.FS.writeFile file (toJson #[source]).compress
   let report ← generate none config
   expect ((report.offers[0]?.map (·.charges)) == some #[0, 7] && report.issues.isEmpty)
     "native profile input should preserve an exact measured zero without requiring SQLite"

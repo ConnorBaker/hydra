@@ -580,7 +580,9 @@ For named capacity, replace `slots` with a `resourceLimits` array such as `[{"na
 
 The scheduled web evaluator requires at least one positive demand. The named queue can also admit a realization with an empty vector or all units set to zero. Such a grant can remain held while consuming zero configured units. To limit every concurrent build, assign a positive demand on the limiting resource to every eligible realization placement.
 
-The optional aligned forecast names `resources` with `name`, `limit`, and predicted `held` values. Its `offers` associate a `request` in `request/generation` format and an `alternative` with a `charges` vector in resource order. Tagged offers also supply `machine` and `kind`, which the queue checks against the candidate. The hard ledger independently counts every unreleased allocation.
+The optional `forecast` file supplies `resources` with `name`, `limit`, and predicted `held` values. Each row in `offers` associates a `request` in `request/generation` format and an `alternative` with a `charges` vector in resource order. Include the destination `machine` and the work `kind` on every row. The queue checks the machine when supplied. An omitted kind now defaults to `realization`. Update hand-written evaluation rows to include `"kind":"evaluation"` before upgrading the queue. An explicit `null` or unknown kind makes the file unusable.
+
+With either planner, the queue first plans against hard capacity. It reads the forecast for that planning pass and can ask the same planner to place the selected work again with the forecast dimensions added. Supply estimates for every alternative of every selected request. Missing estimates, a failed comparison or a reply that changes the selected requests or their order leave the first plan in effect. The queue checks the resulting placement against the original offers and limits. The ledger checks current capacity when granting work.
 
 ### Sealing an unused evaluator attempt
 
@@ -669,14 +671,40 @@ Here evaluation and realization each charge one of two units. With a maximum of 
 
 By default a managed worker can release capacity after a verified failed command while the request stays pending. Set `ledger.terminalJoinedFailure` to `true` only on a status-only `named-sqlite` worker with `managedNix`, durable launches and the assigned claimant. All workers sharing the protected execution boundary must agree on this policy. The recovery sweep can then mark that claimant's current assignment failed when the retained record confirms that the exact command finished with a nonzero exit code, including infrastructure failures. A timeout, missing reply or evidence of quiescence alone cannot justify failure. An uncertain decision keeps the charge for reconciliation. The RPC timeout sets no deadline for recovery.
 
-### Forecasts from recorded build phases
+### Forecasts from evaluation and realization phases
 
-Run `nix run .#hydra-phase-forecast -- forecast-config.json > forecast.json` and use the generated file as the queue's `forecast`. The {bpref "phase-forecast-feed"}[feed] accepts a native profile file and writes the forecast together with its observations and issues.
+Upgrade every `hydra-phase-forecast` generator before supplying evaluation profiles. Older generators ignore `kind` and can label evaluation measurements as realization demand. Regenerate any affected forecasts. The current {bpref "phase-forecast-feed"}[feed] matches a native profile by its work kind and exact citation. Omitting `kind` in a profile or configuration offer means `realization`. An explicit `null` or unknown kind fails decoding.
+
+For example, save this evaluation prefix as `profiles.json`. The historical invocation and its physical start identify the measurement. The request to be placed can be a different invocation.
+
+```
+[
+  {
+    "kind": "evaluation",
+    "citation": {
+      "build": "meter-incarnation-9", "worker": "worker-a",
+      "key": "ci-evaluation", "recordedAtMs": 1800000000000
+    },
+    "execution": {"authority":"ci-journal", "attempt":"17/0", "occurrence":"start-9"},
+    "clock": "elapsed",
+    "scope": {
+      "provider": "local-meter", "identity": "group-9",
+      "domain": "resourceGroup", "memoryBasis": "charged"
+    },
+    "points": [
+      {"runningUsec":1000000, "cpuUsec":250000, "memoryBytes":1048576},
+      {"runningUsec":1000000, "cpuUsec":750000, "memoryBytes":2097152}
+    ]
+  }
+]
+```
+
+Save the following settings as `forecast-config.json`. Run `nix run .#hydra-phase-forecast -- forecast-config.json > forecast.json` from the directory containing both files. Inspect `observed` and `issues` alongside the charge vectors, then install the generated file at the queue's configured `forecast` path. Replace the file atomically when refreshing a running queue.
 
 ```
 {
-  "profiles": "/var/lib/hydra-scheduler/build-profiles.json",
-  "history": "linux-builds",
+  "profiles": "profiles.json",
+  "history": "ci-executions",
   "grid": {
     "originMs": 1800000001000,
     "clock": "elapsed",
@@ -691,21 +719,26 @@ Run `nix run .#hydra-phase-forecast -- forecast-config.json > forecast.json` and
   },
   "offers": [
     {
-      "request": "9223372036854775808/0",
+      "request": "18/0",
+      "kind": "evaluation",
       "alternative": "worker-a",
       "assumeFinished": false,
       "profile": {
-        "build": "archived-build-id", "worker": "worker-a",
-        "key": "archived-work-key", "recordedAtMs": 1800000000000
+        "build": "meter-incarnation-9", "worker": "worker-a",
+        "key": "ci-evaluation", "recordedAtMs": 1800000000000
       }
     }
   ]
 }
 ```
 
-Each element of the profile file's JSON array supplies a `citation` with the same fields as `profile` above, an `execution` object with `authority`, `attempt`, and `occurrence`, and a nonempty `points` array. The producer supplies `clock` and a `scope` with `provider`, `identity`, `domain`, and optional `memoryBasis`. A point supplies `runningUsec` in the declared clock and the optional measurements `cpuUsec`, `runnableMilli`, and `memoryBytes`. Use `null` for an unknown reading. A numeric zero is an observed reading.
+The example produces `[250,750,1048576,2097152]` in series order, with two slots per series. To include builds, add their native recordings to the same array and corresponding offers with `"kind":"realization"`. Each kind needs its own recording even when the citations coincide. Multiple recordings with the same kind and citation make that lookup ambiguous.
 
-To import a retained Tribuchet archive, provide `database` in place of `profiles`, choose the `running` clock for the grid, and record `archiveMeasurement` on each offer whose historical population and memory basis are independently known. The declaration has the same shape as a series's `measurement`. The importer records it as a caller assumption because the archive omitted measurement scope. [Optional archive format](https://github.com/connorbaker/tribuchet/blob/efbdf3d82a1e869805195527d8cb106b3e47d780/crates/tribuchet/src/hub/record.rs#L61-L74)
+Supply evaluation measurements through a trusted external provider. A Lean integration can attach the {bpref "evaluation-phase-source"}[evaluation source] with `Hydra.Evaluator.PhaseTelemetry.source` and call `Hydra.Usage.PhaseSampler.collect`. The provider identifies the journal authority, invocation and attempt number, physical start, meter incarnation, measured population and clock. It must keep the meter attached to that occurrence. The packaged evaluator does not collect these intervals automatically. A final CPU total, a memory peak or the time of a discovery report cannot reconstruct them.
+
+Each point supplies its interval length `runningUsec` in the declared clock. Optional readings include CPU consumed during that interval in `cpuUsec`, sampled runnable demand in `runnableMilli`, and sampled memory in `memoryBytes`. Use `null` for an unknown reading. A numeric zero is an observed reading. The producer supplies a nonempty provider name and scope identity. Keep the recording's `execution` and `citation` with the samples.
+
+The Tribuchet archive supplies realization profiles only. To import one, provide `database` in place of `profiles`, choose the `running` clock for the grid, and record `archiveMeasurement` on each offer whose historical population and memory basis are independently known. The declaration has the same shape as a series's `measurement`. The importer records it as a caller assumption because the archive omitted measurement scope. [Optional archive format](https://github.com/connorbaker/tribuchet/blob/efbdf3d82a1e869805195527d8cb106b3e47d780/crates/tribuchet/src/hub/record.rs#L61-L74)
 
 Use the exact alternative ID from the work's registered placements and the exact build, key, worker, and recording timestamp from the retained profile. Set `originMs` to the planning observation's Unix milliseconds. Each `held` array and its `limit` use the series' measurement basis on the grid's clock. The clock and measurement population must match the profile, and a memory series additionally needs a matching basis such as `charged` or `physicalFootprint`. Use `null` for an unavailable held value. Missing held load disables the generated advice. With `assumeFinished` set to `false`, a slot past the tracked duration remains unavailable. The `true` setting forecasts zero charge beyond the tracked span as an explicit prediction. Recompute the file when the aligned baseline or proposed offers change. The native placement path checks original grants separately.
 
@@ -735,11 +768,11 @@ On macOS, a future provider can supply the same {bpref "phase-measurement-source
 
 ### External placement and restarts
 
-For {bpref "remote-queue-placement"}[external placement], replace the `forecast` field with `"remotePlanner": {"host":"127.0.0.1","port":50080,"timeoutMs":10000}`. Run `nix run .#hydra-scheduler -- 127.0.0.1:50080` to serve the reference planner, or provide a service implementing `lean/Hydra/Scheduler/Grpc/scheduler.proto`. Use a numeric IPv4 address or `localhost` on a trusted network. The remote calls in one planning sweep share a deadline. The budget defaults to 10,000 milliseconds and supports 1 through 60,000 milliseconds. Registry reads and grant transactions have their own timing.
+For {bpref "remote-queue-placement"}[external placement], add `"remotePlanner": {"host":"127.0.0.1","port":50080,"timeoutMs":10000}` to `queue.json`. Keep `forecast` to enable the optional comparison. Run `nix run .#hydra-scheduler -- 127.0.0.1:50080` to serve the reference planner, or provide a service implementing `lean/Hydra/Scheduler/Grpc/scheduler.proto`. Use a numeric IPv4 address or `localhost` on a trusted network. The remote calls in one planning sweep share a deadline. The budget defaults to 10,000 milliseconds and supports 1 through 60,000 milliseconds. Registry reads and grant transactions have their own timing.
 
-An unavailable planner leaves fresh offers waiting and `--once` exits with a failure. A continuing queue checks durable receipts and retries planning on subsequent wakes. The grant ledger and workers use the same deployment scope with either planning backend.
+If the first remote call fails, fresh offers wait and `--once` exits with a failure. A continuing queue checks durable receipts and retries planning on subsequent wakes. If only the forecast comparison fails, the queue keeps the first validated plan. The comparison uses requests from the same window and the remaining time budget without advancing the scan again. Allow room within `plannerWindowBytes` for the additional resource dimensions and charges. An oversized comparison leaves the original plan available. The RPC deadline does not bound local forecast file reads.
 
-The scheduler's {bpref "scheduler-payload-envelopes"}[application payload limits] default to 256 KiB on each endpoint. Use `--request-bytes N` and `--reply-bytes N` on the server. Use optional `requestBytes` and `replyBytes` in `remotePlanner` for the client. Each accepts a positive byte count up to 4,194,304. A client's larger request can reach and be refused by a smaller server. A smaller client reply limit can refuse a reply the server permitted. Neither case authorizes a placement.
+The scheduler's {bpref "scheduler-payload-envelopes"}[application payload limits] default to 256 KiB on each endpoint. Use `--request-bytes N` and `--reply-bytes N` on the server. Use optional `requestBytes` and `replyBytes` in `remotePlanner` for the client. Each accepts a positive byte count up to 4,194,304. A client's larger request can reach and be refused by a smaller server. A smaller client reply limit can refuse a reply the server permitted. The queue discards the refused exchange. A refused comparison leaves the first validated plan available.
 
 The external route sends a {bpref "remote-planning-windows"}[window] of whole ready requests. Independently tune it with the top-level `plannerWindowBytes` field up to the client request limit. Its default is the smaller of 256 KiB and that request limit. Individually oversized requests are reported and stay waiting. Keep the ledger and the configured set of evaluation scopes to resume the {bpref "durable-window-cursor"}[scan] across repeated `--once` invocations. A valid empty plan advances the cursor. Later wraps reconsider still-ready requests when a process exits after recording consideration and before granting work.
 

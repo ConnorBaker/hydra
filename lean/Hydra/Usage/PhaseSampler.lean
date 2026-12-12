@@ -39,8 +39,10 @@ public structure Source where
   scope : Scope
   /-- Clock used for successive readings. -/
   clock : Clock
-  /-- `none` means this source cannot supply an attributed observation. -/
+  /-- A missing reading or an I/O error ends observation of this incarnation. -/
   read : IO (Option Reading)
+  /-- Which work is being measured, fixed for the lifetime of the attachment. -/
+  kind : Kind := .realization
 
 /-- Form an interval from observations of the same incarnation with advancing
 time. A missing or decreasing CPU counter leaves CPU unavailable. -/
@@ -68,18 +70,21 @@ public structure Capture where
   stopped : Stop
 
 private def Source.readBound (source : Source) : IO (Option Reading) := do
-  return (← source.read).filter (·.incarnation == source.incarnation)
+  let .ok reading ← source.read.toBaseIO | return none
+  return reading.filter (·.incarnation == source.incarnation)
 
 private def finish (source : Source) (points : Array Point) (stopped : Stop) : IO Capture := do
   if points.isEmpty then return ⟨none, stopped⟩
   let recordedAtMs := (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.val.toNat
   return ⟨some ⟨⟨source.incarnation, source.worker, source.workKey, recordedAtMs⟩,
-    source.execution, points, some source.clock, some source.scope⟩, stopped⟩
+    source.execution, points, some source.clock, some source.scope, source.kind⟩, stopped⟩
 
-/-- Sample a finite prefix. Losing the bound incarnation preserves only the
-intervals already observed. -/
+/-- Sample a finite prefix. Source loss preserves only complete intervals.
+Errors from the caller's wait action propagate to the caller. -/
 public def collect (source : Source) (limit : Nat) (wait : IO Unit) : IO Capture := do
   if limit == 0 then return ⟨none, .sampleLimit⟩
+  if let .error _ := validateAttribution source.execution source.incarnation source.worker
+      source.workKey (some source.scope) then return ⟨none, .sourceUnavailable⟩
   let some initial ← source.readBound | return ⟨none, .sourceUnavailable⟩
   let mut previous := initial
   let mut points := #[]

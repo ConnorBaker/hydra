@@ -7,7 +7,7 @@ import Hydra.Completion.Sql
 import Std.Data.HashSet.Basic
 import Std.Time
 
-/-! Project observed build profiles onto a caller-supplied planning grid.
+/-! Project observed evaluation and realization profiles onto a caller-supplied planning grid.
 The projection is placement advice. Current held load and equipment limits
 come from the caller. Offered runs align at the planning origin. -/
 
@@ -42,6 +42,7 @@ public structure Profile where
   points : Array Point
   clock : Option Clock
   scope : Option Scope
+  kind : Kind
 
 private structure ArchiveRow where
   resultRow : Nat
@@ -71,7 +72,7 @@ private def ArchiveRow.profile (row : ArchiveRow) (citation : Citation) (acquire
   let sampled (value : Nat) := if value == 0 then none else some value
   let points : Array Point := running.mapIdx fun index usec =>
     ⟨usec, some cpu[index]!, sampled runnable[index]!, sampled memory[index]!⟩
-  return ⟨citation, some row.resultRow, none, acquiredAtMs, points, some .running, none⟩
+  return ⟨citation, some row.resultRow, none, acquiredAtMs, points, some .running, none, .realization⟩
 
 private def literal (value : String) : String :=
   s!"CAST(X'{Hydra.Completion.Sql.encodeBlob value.toUTF8}' AS TEXT)"
@@ -119,16 +120,32 @@ public structure Grid where
 
 /-- The explicit mapping from a planning offer to one historical control run. -/
 public structure Offer where
+  /-- The request in the current planning window. -/
   request : String
+  /-- The candidate placement of that request. -/
   alternative : String
   /-- An optional advisory assumption that the future run ends at the end of
   the archived tracked span. Without it, cells beyond that span are missing. -/
   assumeFinished : Bool
+  /-- The retained observation used to estimate this placement's demand. -/
   profile : Citation
   /-- A caller's interpretation of a legacy archive record whose measured scope
   was not stored. Native records keep their producer-supplied scope. -/
   archiveMeasurement : Option Measurement := none
-  deriving FromJson, ToJson
+  /-- Evaluation requires an explicit match with the recorded work kind. -/
+  kind : Kind := .realization
+  deriving ToJson
+
+public instance : FromJson Offer where
+  fromJson? json := do
+    return {
+      request := ← json.getObjValAs? String "request"
+      alternative := ← json.getObjValAs? String "alternative"
+      assumeFinished := ← json.getObjValAs? Bool "assumeFinished"
+      profile := ← json.getObjValAs? Citation "profile"
+      archiveMeasurement := ← fromJson? (json.getObjValD "archiveMeasurement")
+      kind := ← Kind.fromObject json
+    }
 
 /-- Read a native profile file or optionally import from one SQLite archive. -/
 public structure Config where
@@ -156,7 +173,7 @@ public structure Charges where
   request : String
   alternative : String
   machine : String
-  kind : String := "realization"
+  kind : Kind
   charges : Array Nat
   deriving ToJson
 
@@ -167,6 +184,7 @@ public structure Observed where
   execution : Option Execution
   acquiredAtMs : Nat
   trackedUsec : Nat
+  kind : Kind
   clock : Option Clock
   scope : Option Scope
   deriving ToJson
@@ -244,6 +262,17 @@ private def checkMeasurement (clock : Option Clock) (series : Series) (offer : O
     let some actualMemory := actual.memoryBasis | throw "profile memory basis is unavailable"
     unless actualMemory == expectedMemory do throw "profile memory basis is incompatible with the grid"
 
+private def checkAttribution (offer : Offer) (profile : Profile) : Except String Unit := do
+  unless profile.citation == offer.profile do throw "mismatched profile citation"
+  unless profile.kind == offer.kind do throw "profile work kind differs from the offer"
+  if profile.resultRow.isSome then
+    unless profile.kind == .realization && profile.execution.isNone do
+      throw "archived build profiles require realization provenance"
+  else
+    let some binding := profile.execution | throw "native profile lacks an exact execution binding"
+    RetainedProfile.validate
+      ⟨profile.citation, binding, profile.points, profile.clock, profile.scope, profile.kind⟩
+
 /-- Build the finite placement feed. Worker dimensions outside an offer's
 destination contribute zero. Destination readings use the grid clock and
 series measurement basis, with omissions reported per affected dimension. -/
@@ -279,8 +308,8 @@ public def project (history : String) (grid : Grid)
       | .error reason =>
         issues := issues.push (issue offer none reason)
         continue
-    if profile.citation != offer.profile then
-      issues := issues.push (issue offer none "mismatched archived profile")
+    if let .error reason := checkAttribution offer profile then
+      issues := issues.push (issue offer none reason)
       continue
     if profile.citation.recordedAtMs > grid.originMs then
       issues := issues.push (issue offer none "profile was recorded after the planning origin")
@@ -293,7 +322,8 @@ public def project (history : String) (grid : Grid)
       issues := issues.push (issue offer none "profile has no measured time span")
       continue
     observed := observed.push
-      ⟨offer, profile.resultRow, profile.execution, profile.acquiredAtMs, profileEnd, profile.clock, profile.scope⟩
+      ⟨offer, profile.resultRow, profile.execution, profile.acquiredAtMs, profileEnd, profile.kind,
+        profile.clock, profile.scope⟩
     let mut charges := #[]
     for series in grid.series do
       let compatibility := checkMeasurement grid.clock series offer profile
@@ -309,6 +339,7 @@ public def project (history : String) (grid : Grid)
         request := offer.request
         alternative := offer.alternative
         machine := offer.profile.worker
+        kind := profile.kind
         charges
       }
   return ⟨history, grid.originMs, grid.slotUsec, grid.slots, grid.clock, grid.series,
@@ -319,11 +350,11 @@ private def readProfiles (file : System.FilePath) (offers : Array Offer) :
   let rows : Array RetainedProfile ← IO.ofExcept (Json.parse (← IO.FS.readFile file) >>= fromJson?)
   let acquiredAtMs := (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.val.toNat
   return offers.map fun offer => (offer, do
-    let #[row] := rows.filter (·.citation == offer.profile) | throw "expected one exact native profile"
-    let binding := row.execution
-    unless !binding.authority.trimAscii.isEmpty && !binding.attempt.trimAscii.isEmpty &&
-        !binding.occurrence.trimAscii.isEmpty do throw "native profile lacks an exact execution binding"
-    return ⟨row.citation, none, some binding, acquiredAtMs, row.points, row.clock, row.scope⟩)
+    let cited := rows.filter (·.citation == offer.profile)
+    let matching := cited.filter (·.kind == offer.kind)
+    if matching.isEmpty && !cited.isEmpty then throw "profile work kind differs from the offer"
+    let #[row] := matching | throw "expected one exact native profile"
+    return ⟨row.citation, none, some row.execution, acquiredAtMs, row.points, row.clock, row.scope, row.kind⟩)
 
 /-- Read one history observation, report missing profiles, and emit aligned
 advice compatible with the headless queue. The native file needs only Lean's
@@ -344,9 +375,11 @@ public def Report.forecast (report : Report) (snapshotId : String) : PhaseAdvice
   snapshotId
   dimensions := report.resources
   charge := fun request alternative => do
-    guard (request.kind == .realization)
+    let kind : Kind := match request.kind with
+      | .evaluation => .evaluation
+      | .realization => .realization
     let offer ← report.offers.find? fun offer => offer.request == request.id &&
-      offer.alternative == alternative.id && offer.machine == alternative.machine
+      offer.alternative == alternative.id && offer.machine == alternative.machine && offer.kind == kind
     return offer.charges
 
 end Hydra.Scheduler.PhaseTelemetry

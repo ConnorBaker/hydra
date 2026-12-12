@@ -5,6 +5,7 @@ public import Hydra.Controller.DurableQueue.Capacity
 public import Hydra.Controller.DurableQueue.SQLiteCursor
 public import Hydra.Scheduler.PhaseAdvice
 public import Hydra.Scheduler.RemotePlanner
+import Hydra.Usage.PhaseProfile
 import Hydra.Agent.Recovery
 import Hydra.Agent.ReservationScope
 import Hydra.Completion.ReservedSQLite
@@ -135,9 +136,14 @@ private structure ForecastCharge where
   request : String
   alternative : String
   machine : Option String
-  kind : Option String
+  kind : Hydra.Usage.PhaseProfile.Kind
   charges : Array Nat
-  deriving FromJson
+
+private instance : FromJson ForecastCharge where
+  fromJson? json := do
+    return ⟨← json.getObjValAs? String "request", ← json.getObjValAs? String "alternative",
+      ← json.getObjValAs? (Option String) "machine", ← Hydra.Usage.PhaseProfile.Kind.fromObject json,
+      ← json.getObjValAs? (Array Nat) "charges"⟩
 
 private structure ForecastInput where
   resources : Array ForecastResource
@@ -147,30 +153,50 @@ private structure ForecastInput where
 private def readJson [FromJson α] (file : System.FilePath) : IO α := do
   IO.ofExcept (Json.parse (← IO.FS.readFile file) >>= fromJson?)
 
-/-- Use an aligned forecast file for the supplied observation. A missing or
-unusable file leaves the ordinary snapshot planner available. -/
-public def planLocal (path : Option System.FilePath) (snapshot : Snapshot) : IO (Except String Snapshot.Plan) := do
-  let some file := path | return snapshot.plan
+private def readForecast (file : System.FilePath) (snapshot : Snapshot) :
+    IO (Option Hydra.Scheduler.PhaseAdvice.Forecast) := do
   let supplied ← (readJson (α := ForecastInput) file).toBaseIO
-  let .ok forecast := supplied | return snapshot.plan
+  let .ok forecast := supplied | return none
   let mut charges : Std.HashMap (String × String) ForecastCharge := {}
   for offer in forecast.offers do
     let key := (offer.request, offer.alternative)
-    if charges.contains key then return snapshot.plan
+    if charges.contains key then return none
     charges := charges.insert key offer
-  return Hydra.Scheduler.PhaseAdvice.plan snapshot {
+  return some {
     snapshotId := snapshot.id
     dimensions := forecast.resources.map fun resource => ⟨resource.name, resource.limit, resource.held⟩
     charge := fun request offer => do
       let supplied ← charges[(request.id, offer.id)]?
-      let kind := match request.kind with
-        | .evaluation => "evaluation"
-        | .realization => "realization"
-      guard (!supplied.machine.any (· != offer.machine) && !supplied.kind.any (· != kind))
+      let kind : Hydra.Usage.PhaseProfile.Kind := match request.kind with
+        | .evaluation => .evaluation
+        | .realization => .realization
+      guard (!supplied.machine.any (· != offer.machine) && supplied.kind == kind)
       return supplied.charges }
 
 /-- A placement advisory backend, checked against the offered snapshot before any grant. -/
 public abbrev Planner := Snapshot → IO (Except String Snapshot.Plan)
+
+/-- Run the chosen planner on hard capacity first. Optional phase estimates
+can change the placement of that same ordered work. A failed comparison
+leaves the checked first answer available, including for a remote planner. -/
+public def withForecast (path : Option System.FilePath) (planner : Planner) : Planner := fun snapshot => do
+  let original ← planner snapshot
+  let .ok incumbent := original | return original
+  let supplied ← match path with
+    | none => pure none
+    | some file => readForecast file snapshot
+  let some forecast := supplied
+    | return (snapshot.validate incumbent).map fun _ => incumbent
+  match Hydra.Scheduler.PhaseAdvice.prepare snapshot incumbent forecast with
+  | .error reason => return .error reason
+  | .ok comparison =>
+    let some projected := comparison.projection | return .ok comparison.incumbent
+    let reply ← (planner projected).toBaseIO
+    return .ok (Hydra.Scheduler.PhaseAdvice.finish comparison (reply.toOption.bind Except.toOption))
+
+/-- The inline planner uses the same optional comparison as remote planners. -/
+public def planLocal (path : Option System.FilePath) : Planner :=
+  withForecast path (fun snapshot => pure snapshot.plan)
 
 /-- Open a planner at the first fresh planning batch of each sweep. All
 policy-deferral retries in that sweep use the opened planner. -/
@@ -186,8 +212,6 @@ private def selectRemote (config : Config) (openRemote : Option OpenRemotePlanne
     if config.plannerWindowBytes.isSome then
       throw (IO.userError "plannerWindowBytes requires remotePlanner")
     return none
-  unless config.forecast.isNone do
-    throw (IO.userError "configure either a local forecast or a remotePlanner")
   let some openPlanner := openRemote | throw (IO.userError "no remote planner adapter supplied")
   let defaultWindow := min remote.limits.requestBytes Hydra.Scheduler.Envelope.defaultBytes
   let windowBytes := config.plannerWindowBytes.getD defaultWindow
@@ -435,7 +459,11 @@ public def run (config : Config) (once : Bool)
           advance := fun last => reportedEnd.set (some last) *> pure true
           orderedPage := true })
         else SQLiteCursor.openScope sqlite config.ledger config.evaluationScopes
-      pure (remote observe)
+      -- A comparison belongs to the opened sweep. Reopening it would give
+      -- the second call a new deadline and could advance the cursor twice.
+      pure (do
+        let planner ← remote observe
+        return withForecast config.forecast planner)
   let tick ← IO.mkRef (0 : Nat)
   let report ← match config.reportAuthority with
     | none => pure none

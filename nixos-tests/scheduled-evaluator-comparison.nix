@@ -9,7 +9,7 @@
   worker,
   iets,
   nix-eval-jobs,
-  snapshots,
+  overlap ? false,
 }:
 
 let
@@ -17,6 +17,11 @@ let
   inherit (pkgs) lib;
   builder = import ./kubernetes/managed-builder.nix { inherit pkgs worker; };
   state = "/var/lib/hydra-comparison";
+  gateDirectory = "${state}/gate";
+  snapshots = import ./scheduled-evaluator-inputs.nix {
+    inherit pkgs;
+    gateDirectory = if overlap then gateDirectory else null;
+  };
   logProducer =
     name: executable:
     pkgs.writeShellScript "scheduled-${name}" ''
@@ -26,16 +31,28 @@ let
     '';
   tools = {
     inherit state system;
+    overlap = if overlap then "yes" else "no";
     iets = toString (logProducer "iets" (lib.getExe iets));
     alternate = toString (logProducer "nix-eval-jobs" "${nix-eval-jobs}/bin/nix-eval-jobs");
     sqlite = "${pkgs.sqlite.bin}/bin/sqlite3";
     curl = lib.getExe pkgs.curl;
     scheduler = "${leanRuntime}/bin/hydra-scheduler";
+  }
+  // lib.optionalAttrs overlap {
+    inherit gateDirectory;
+    python = "${pkgs.python3}/bin/python3";
+    gateScript = "${./lease-gate.py}";
   };
   node = {
     imports = [ builder.node ];
     # Iets reserves a virtual arena larger than the guest RAM.
-    boot.kernel.sysctl."vm.overcommit_memory" = 1;
+    boot.kernel.sysctl = {
+      "vm.overcommit_memory" = 1;
+    }
+    // lib.optionalAttrs overlap {
+      # Allow the helper's 180s deadline to expire before the kernel breaks a lease.
+      "fs.lease-break-time" = 240;
+    };
     virtualisation.memorySize = 3072;
     systemd.services.comparison-evaluator = {
       environment = {
@@ -57,7 +74,7 @@ let
   };
 in
 (import (nixpkgs + "/nixos/lib/testing-python.nix") { inherit system; }).simpleTest {
-  name = "hydra-scheduled-evaluator-comparison";
+  name = "hydra-scheduled-evaluator-comparison" + lib.optionalString overlap "-overlap";
   nodes = {
     primary = node;
     alternate = node;

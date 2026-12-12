@@ -75,6 +75,10 @@ with subtest("Power off the non-writer builder with a real output but no whole-a
     node = f"node/{active_node}"
     web.kubectl("wait", "--for=condition=Ready=Unknown", node, "--timeout=120s")
     observer.fail(observe)
+    # The builder also hosted a standby. Wait out a missing writer endpoint,
+    # but fail on the first ready writer if its identity changed.
+    writer = postgres_eventually(lambda: postgres_writer(observer), "a ready writer after builder loss")
+    assert writer == before, (before, writer)
     check_unsettled()
 
 with subtest("Finish evaluation on the survivor without accepting the lost build"):

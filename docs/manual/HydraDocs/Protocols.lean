@@ -23,6 +23,7 @@ import Hydra.Protocol.Placement
 import Hydra.Protocol.PlacementUpload
 import Hydra.Protocol.Progress
 import Hydra.Protocol.ReportMaterialization
+import Hydra.Protocol.ReportMaterialization.Ordered
 import Hydra.Protocol.ReservationGrant
 import Hydra.Protocol.ShardDelegation
 import Hydra.Protocol.WorkerControl
@@ -362,6 +363,35 @@ The Lean materializer returns its next cursor and report table after observing a
 A focused test records a binding at an in-memory authority, drops its reply, and replays the page to recover the original keys. Closing the table after a late producer failure preserves the accepted reports. See {ref "verification"}[runtime verification].
 
 A deployment must establish that the authority preserves the recorded intents, that retained evidence survives the checkpoint's failure model, and that actual exchange histories satisfy the typed session.
+
+### Registering every occurrence in order
+%%%
+tag := "ordered-report-session"
+%%%
+
+If a selection occurs twice, one receipt can cover the intent in the set of selected work. A caller that expects two callback returns needs to distinguish the two occurrences.
+
+:::definition "ordered-report-session" (parent := "report-registration-protocol") (uses := "report-registration-session") (lean := "Hydra.Protocol.ReportMaterialization.Ordered.Prefix, Hydra.Protocol.ReportMaterialization.Ordered.Prefix.advance, Hydra.Protocol.ReportMaterialization.Ordered.State, Hydra.Protocol.ReportMaterialization.Ordered.Event, Hydra.Protocol.ReportMaterialization.Ordered.Move, Hydra.Protocol.ReportMaterialization.Ordered.session")
+In this policy the consumer makes one pass over a fixed list. It requests the next intent, observes a receipt with evidence for the exact intent and key, then waits for the receipt callback to return before advancing. A lost reply, refusal or failed callback stops this pass. A receipt observed before a callback fails still counts as secured in the set session. Retrying starts a fresh pass.
+:::
+
+{session_fsm Hydra.Protocol.ReportMaterialization.Ordered.State Hydra.Protocol.ReportMaterialization.Ordered.Move "One ordered pass. Arrows use the Lean Move constructor names. The diagram hides the selected list, keys and guard proofs."}
+
+The `receive` transition delivers the page. With no selections, `empty` checkpoints it directly. A nonempty list reaches `guarded` only after the page notification returns successfully. Both checkpoint transitions require the caller's report acceptance condition.
+
+:::theorem "ordered-report-checkpoint" (parent := "report-registration-protocol") (uses := "ordered-report-session") (lean := "Hydra.Protocol.ReportMaterialization.Ordered.round, Hydra.Protocol.ReportMaterialization.Ordered.success, Hydra.Protocol.ReportMaterialization.Ordered.checkpoint_iff")
+A trace from the initial state reaches a given checkpoint exactly when it has the following form and evidence. Page delivery precedes one request, receipt and callback return for each occurrence in order, including repeats. A nonempty list has one final notification return. The checkpoint comes last. Every returned pair satisfies the supplied registration relation and the report acceptance condition holds.
+:::
+
+:::theorem "ordered-registration-projection" (parent := "report-registration-protocol") (uses := "ordered-report-checkpoint, report-registration-exchange") (lean := "Hydra.Protocol.ReportMaterialization.Ordered.Prefix.seen, Hydra.Protocol.ReportMaterialization.Ordered.State.erase, Hydra.Protocol.ReportMaterialization.Ordered.labels, Hydra.Protocol.ReportMaterialization.Ordered.simulates, Hydra.Protocol.ReportMaterialization.Ordered.project_trace, Hydra.Protocol.ReportMaterialization.Ordered.checkpoint_labels, Hydra.Protocol.ReportMaterialization.Ordered.exchange_trace")
+Every finite ordered trace projects to a trace of the set session with retained reconstruction disabled. A lost reply maps to a silent step. Refusals and callback outcomes disappear. A successful pass projects to the page, all request and receipt pairs in order, and the next checkpoint. The four projected endpoints of the corresponding choreography admit a terminating synchronous run with those communications.
+:::
+
+:::theorem "ordered-report-duplicate-loss" (parent := "report-registration-protocol") (uses := "ordered-registration-projection") (lean := "Hydra.Protocol.ReportMaterialization.Ordered.duplicate_loss")
+Projection works in one direction. Consider the {bpref "repeated-registration-loss"}[loss of the second reply] for two copies of one intent. Assume the first callback returned, the registration relation supplies the key and the report condition holds. The projected prefix admits a checkpoint in the set session, yet no extension of the original prefix can checkpoint in the ordered session. A fresh ordered trace can succeed with the same key twice.
+:::
+
+The consumer accepts a refusal without checking whether a particular registry could have issued it. The model assumes evidence for positive replies. Key stability depends on the registry, as in the {bpref "ordered-registration-pass"}[registration model]. It also leaves open what effects a callback can have before failing and whether repeating them is safe.
 
 ## Discovery session refinement
 

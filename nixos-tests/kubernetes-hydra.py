@@ -145,7 +145,7 @@ def replay(lane):
     receipt, grant, _, _, intent = lane["early"]
     assert (web.receipt(lane), web.grant(lane), web.registration(lane)) == (receipt, grant, intent)
     browser.wait_ready()
-    browser.submit(lane["token"])
+    browser.submit(lane["token"], replay=True)
     assert (web.receipt(lane), web.grant(lane), web.registration(lane)) == (receipt, grant, intent)
 
 

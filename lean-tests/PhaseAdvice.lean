@@ -64,3 +64,49 @@ private def newHold : Snapshot :=
 
 #guard (newHold.validate recommended).isOk = false
 #guard PhaseAdvice.plan newHold forecast = .ok incumbent
+
+-- A backend can choose another order than the local planner. Even the fallback
+-- has to retain this incumbent, including its original hard charges.
+private def remote : Snapshot.Plan := { incumbent with selected := incumbent.selected.reverse }
+
+private def projectedBuild : Snapshot.Selection :=
+  ⟨"build", .realization, { buildOnB with charges := #[0, 1, 0, 0, 0, 0, 1, 1, 1, 7] }⟩
+
+private def projectedEvaluation : Snapshot.Selection :=
+  ⟨"evaluate", .evaluation, { evaluate with charges := #[1, 0, 1, 1, 1, 7, 0, 0, 0, 0] }⟩
+
+private def advise (reply : Snapshot.Plan → Option Snapshot.Plan) : Except String Snapshot.Plan := do
+  let comparison ← PhaseAdvice.prepare hard remote forecast
+  let some projection := comparison.projection | throw "missing phase comparison"
+  unless projection.id != hard.id && projection.requests.map (·.id) == #["build", "evaluate"] do
+    throw "projection lost correlation or incumbent order"
+  let valid : Snapshot.Plan := ⟨projection.id, #[projectedBuild, projectedEvaluation]⟩
+  projection.validate valid
+  return PhaseAdvice.finish comparison (reply valid)
+
+#guard hard.validate remote = .ok ()
+#guard advise some = .ok { recommended with selected := recommended.selected.reverse }
+#guard advise (fun _ => none) = .ok remote
+#guard advise (fun p => some { p with snapshotId := hard.id }) = .ok remote
+#guard advise (fun p => some { p with selected := p.selected.reverse }) = .ok remote
+#guard advise (fun p => some { p with selected := #[projectedBuild] }) = .ok remote
+
+-- Erasing either charge would still leave an offer that fits. Accepting it
+-- by name and then reconstructing the original offer would hide the forgery.
+private def undercharge (i : Nat) (p : Snapshot.Plan) : Option Snapshot.Plan :=
+  let offer := projectedBuild.alternative
+  let changed := { projectedBuild with alternative.charges := offer.charges.set! i 0 }
+  some { p with selected := #[changed, projectedEvaluation] }
+
+#guard advise (undercharge 1) = .ok remote
+#guard advise (undercharge 9) = .ok remote
+#guard (PhaseAdvice.prepare newHold recommended forecast).isOk = false
+
+private def skipComparison (input : PhaseAdvice.Forecast) : Bool := Id.run do
+  let .ok comparison := PhaseAdvice.prepare hard remote input | return false
+  return comparison.projection.isNone && PhaseAdvice.finish comparison none == remote
+
+#guard skipComparison unavailable
+#guard skipComparison truncated
+#guard skipComparison { forecast with snapshotId := "stale" }
+#guard skipComparison { forecast with dimensions := forecast.dimensions.set! 0 ⟨"worker-a slots", 8, 0⟩ }

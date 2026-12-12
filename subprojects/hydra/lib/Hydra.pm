@@ -8,7 +8,7 @@ use Hydra::Plugin;
 use Hydra::Model::DB;
 use Hydra::Config qw(getLDAPConfigAmbient signinMethods);
 use Hydra::Helper::OIDC qw(resolveOIDCConfig);
-use Catalyst::Runtime '5.70';
+use Catalyst::Runtime 5.70;
 use Catalyst qw/ConfigLoader
                 Static::Simple
                 StackTrace

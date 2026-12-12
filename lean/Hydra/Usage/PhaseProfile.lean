@@ -9,6 +9,26 @@ namespace Hydra.Usage.PhaseProfile
 
 open Lean
 
+/-- The work whose execution was metered. The same worker can host both kinds. -/
+public inductive Kind where
+  /-- Producing selected outputs of a derivation. -/
+  | realization
+  /-- Discovering work by evaluating inputs. -/
+  | evaluation
+  deriving DecidableEq, BEq, Repr, ToJson
+
+public instance : FromJson Kind where
+  fromJson?
+    | .str "realization" => .ok .realization
+    | .str "evaluation" => .ok .evaluation
+    | _ => .error "expected work kind realization or evaluation"
+
+/-- Earlier profiles and offers described realizations only. A present but
+invalid kind, including an explicit null, fails decoding. -/
+public def Kind.fromObject (json : Json) : Except String Kind := do
+  let some value := (← json.getObj?).get? "kind" | return .realization
+  fromJson? value
+
 /-- Which time the measured intervals count. -/
 public inductive Clock where
   | running
@@ -79,6 +99,36 @@ public structure RetainedProfile where
   clock : Option Clock := none
   /-- Provider and measurement scope. Older records may omit this description. -/
   scope : Option Scope := none
-  deriving FromJson, ToJson
+  /-- Attributed by the source before sampling, independent of the intended offer. -/
+  kind : Kind := .realization
+  deriving ToJson
+
+public instance : FromJson RetainedProfile where
+  fromJson? json := do
+    return {
+      citation := ← json.getObjValAs? Citation "citation"
+      execution := ← json.getObjValAs? Execution "execution"
+      points := ← json.getObjValAs? (Array Point) "points"
+      clock := ← fromJson? (json.getObjValD "clock")
+      scope := ← fromJson? (json.getObjValD "scope")
+      kind := ← Kind.fromObject json
+    }
+
+/-- Check the names required to attribute a native measurement. An omitted
+legacy scope remains unavailable for the caller's compatibility check. -/
+public def validateAttribution (binding : Execution) (incarnation worker workKey : String)
+    (scope : Option Scope) : Except String Unit := do
+  if [binding.authority, binding.attempt, binding.occurrence].any (·.trimAscii.isEmpty) then
+    throw "native profile lacks an exact execution binding"
+  if [incarnation, worker, workKey].any (·.trimAscii.isEmpty) then
+    throw "native profile lacks an incarnation, worker or work key"
+  if let some scope := scope then
+    if scope.provider.trimAscii.isEmpty || scope.identity.trimAscii.isEmpty then
+      throw "native profile lacks a measurement provider or scope identity"
+
+/-- Apply the same attribution check to a recording read from history. -/
+public def RetainedProfile.validate (profile : RetainedProfile) : Except String Unit :=
+  validateAttribution profile.execution profile.citation.build profile.citation.worker
+    profile.citation.key profile.scope
 
 end Hydra.Usage.PhaseProfile
