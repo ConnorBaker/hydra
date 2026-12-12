@@ -225,6 +225,16 @@ in
       // lib.optionalAttrs (!browser) {
         instantiate = "${pkgs.nix}/bin/nix-instantiate";
       }
+      // lib.optionalAttrs (!browser && !pressure) {
+        # The demand test probes the replaced worker's old assignment from kube2.
+        grpcurl = lib.getExe pkgs.grpcurl;
+        authorityProto = toString (
+          pkgs.linkFarm "hydra-warm-authority-proto" {
+            "authority.proto" = ../lean/Hydra/Agent/NamedAuthority/authority.proto;
+            "control.proto" = ../lean/Hydra/Agent/Grpc/control.proto;
+          }
+        );
+      }
       // lib.optionalAttrs browser {
         inherit evaluatorPort;
         agentA = nodes.kube1.networking.primaryIPAddress;

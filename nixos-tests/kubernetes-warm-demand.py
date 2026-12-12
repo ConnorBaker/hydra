@@ -74,9 +74,97 @@ with subtest("Renewed pressure reactivates B and allows A to settle independentl
     expect(3, "pending|1|")
     expect(0, "pending|1|claimed")
     assert kube3.succeed(f"cat {gates}/started").splitlines() == ["burst", "reuse"]
-    renewed = identity(1)
+
+
+def serving(uid):
+    slices = get("endpointslices", "-l", "kubernetes.io/service-name=" + names[1])
+    targets = [e["targetRef"]["uid"] for s in slices["items"] for e in s.get("endpoints", [])
+               if e["conditions"].get("ready")]
+    return targets == [uid]
+
+
+def invoke(address, method, request):
+    command = shlex.join([
+        tools["grpcurl"], "-plaintext", "-connect-timeout", "5", "-max-time", "30",
+        "-import-path", tools["authorityProto"], "-proto", "authority.proto",
+        "-d", json.dumps(request), address, method,
+    ])
+    return json.loads(kube2.succeed(command, timeout=timeout))
+
+
+def control(operation, result, **observed):
+    request = {"dispatch": held, "operation": operation, "reservationScope": pins["scope"]}
+    reply = invoke(f"{services[1]}:{port}", "hydra.worker.v1.RealizationWorker/Control", request)
+    assert reply == request | {"result": result} | observed, reply
+
+
+def authority_probe(operation, result, **extra):
+    import base64
+    import secrets
+
+    request = pins | {
+        "invocation": base64.b64encode(secrets.token_bytes(32)).decode(),
+        "claimant": claimants[1], "operation": operation, "dispatch": held,
+    } | extra
+    reply = invoke(f"127.0.0.1:{tools['authorityPort'] + 1}", "hydra.authority.v1.NamedAuthority/Invoke", request)
+    assert reply == {"echo": request, "result": result}, reply
+
+
+def unconsumed():
+    expect(0, "pending|1|claimed")
+    expect(3, "pending|1|")
+    assert sql("SELECT count(*) FROM hydra_resource_worker_launches") == "3"
+    assert sql("SELECT count(*) FROM hydra_resource_reserved_grants") == "4"
+    authority_probe("CURRENT", "CURRENT_YES")
+    authority_probe("PERMISSION", "UNRECORDED")
+    assert kube3.succeed(f"cat {gates}/started").splitlines() == ["burst", "reuse"]
+
+
+with subtest("Replace B after binding and before consuming the fourth grant"):
+    kube2.succeed("systemctl stop scaler")
+    previous = identity(1)
+    assert previous[0] != elastic[0] and previous[1] != elastic[1]
+    until(lambda: serving(previous[0]))
+    # Preserve the exact outer descriptor, including its resource demand.
+    held = {
+        "request": str(2**63 + 3), "generation": "0", "operation": placements[3][1]["operation"],
+        "claimant": claimants[1], "assignment": "0",
+        "profile": sql("SELECT CAST(descriptor AS TEXT) FROM hydra_resource_reserved_grants "
+                       f"WHERE request_id='{2**63 + 3}' AND generation='0'"),
+    }
+    control("BIND", "BOUND")
+    control("OBSERVE", "FOUND", phase="PENDING")
+    unconsumed()
+
+    (prior_pod,) = pods(1)
+    assert prior_pod["metadata"]["uid"] == previous[0]
+    kube2.succeed(shlex.join(["k3s", "kubectl", "-n", "hydra", "delete", "pod",
+                              prior_pod["metadata"]["name"], "--timeout=90s"]), timeout=timeout)
+    until(lambda: ready_pod(1) is not None)
+    renewed = pod_identity(1)
+    assert renewed[0] != previous[0] and renewed[1] != previous[1]
     assert renewed[0] != elastic[0] and renewed[1] != elastic[1]
+    until(lambda: serving(renewed[0]))
+    kube2.wait_for_open_port(port, addr=services[1], timeout=timeout)
+    assert admitted_uid(1) == previous[0].encode() and not ready(1)
+    control("OBSERVE", "UNKNOWN")
+    control("BIND", "BOUND")
+    # Require an application refusal through the live Service. A disconnect
+    # or an unavailable RPC would not establish that START was denied.
+    control("START", "UNAVAILABLE")
+    control("OBSERVE", "FOUND", phase="PENDING")
+    unconsumed()
+
+    kube2.succeed(shlex.join(["systemd-run", "--unit=scaler-rebound", *scaler]))
+    until(lambda: ready(1))
+    standby(1, second_marker)
+    assert identity(1) == renewed
+    # Present the deleted Pod's UID to the live authority while the grant
+    # is still usable. Send a fresh invocation for the old UID.
+    authority_probe("CLAIM_AT", "REFUSED", instance=previous[0])
+    unconsumed()
     launch(3)
+    control("OBSERVE", "FOUND", phase="ACTIVE")
     finish(3)
     assert identity(1) == renewed
     # While A is still occupied, a fifth grant must reuse the new Pod.
@@ -93,7 +181,7 @@ with subtest("Renewed pressure reactivates B and allows A to settle independentl
 with subtest("A lost direct worker keeps its unresolved charge through scaler restart"):
     # Killing the client does not tell us whether the daemon stopped its build.
     # Leave this final FIFO closed. Only an explicit settlement could release B.
-    kube2.succeed("systemctl stop scaler")
+    kube2.succeed("systemctl stop scaler-rebound")
     old_revision = get("deployment/" + names[1])["metadata"]["labels"][revision]
     (old,) = pods(1)
     assert old["metadata"]["uid"] == renewed[0]

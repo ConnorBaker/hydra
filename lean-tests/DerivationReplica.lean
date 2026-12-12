@@ -1,3 +1,11 @@
+import Hydra.Controller.NamedRealizationConsumer.SQLite
+import Hydra.Completion.ResourceReservedSQLite
+import Hydra.Completion.SQLiteHistory
+import Hydra.Agent.LaunchDescriptor.NamedCapacity
+import Hydra.Controller.WorkerDispatch.Grpc
+import Hydra.Agent.NamedAuthority.Worker
+import Hydra.Controller.WarmPool.SQLite
+import Hydra.Agent.LaunchScope.Preparation
 import Hydra.Controller.PositiveDiscovery
 
 open Hydra.Controller
@@ -127,11 +135,124 @@ private def checkCliRecovery (cli : CliFixture) (scheduled changed snapshot : St
     (outputs.getObjValAs? String "out").toOption == some output)
     "the restarted agent changed the selected derivation or output"
 
+section
+open Hydra.Agent Hydra.Completion Lean
+open Hydra.Agent.LaunchScope.Preparation
+
+private def transport (server : _root_.Grpc.Server) : WorkerDispatch.ScopedTransport :=
+  WorkerDispatch.ScopedTransport.viaGrpc fun service method bytes => do
+    let some ⟨_, _, .unary call⟩ := server.methods.find? fun m => m.service == service && m.method == method
+      | throw (IO.userError "missing handler")
+    let (body, status) ← call {} bytes
+    return ⟨status, body, #[], _root_.Grpc.Metadata.trailersOnly status⟩
+
+-- Exercise scoped worker commands in process. Each worker has fresh state.
+-- Explicit ledger reopens stand in for the scaler observing a different Pod.
+private def replaceWorker (nix sqlite root : System.FilePath) (cache cold : Endpoint)
+    (job : Iets.Job) (output system : String) : IO Unit := do
+  let db := root / "queue.sqlite"
+  let cfg := root / "queue.json"
+  let limits : Array ResourceReservation.Limit := #[⟨"cpu", 1⟩]
+  let config := json% { sqlite: $(sqlite.toString), ledger: $(db.toString), pool: "fixture",
+    resourceLimits: $(toJson limits), realizationWorkers: [{claimant: "19", host: "localhost", port: 1}] }
+  IO.FS.writeFile cfg config.compress
+  discard <| SQLiteHistory.query sqlite db "
+    CREATE TABLE hydra_queue_registration_binding(singleton INTEGER PRIMARY KEY);
+    INSERT INTO hydra_queue_registration_binding VALUES(1);
+    CREATE TABLE hydra_queue_capacity_mode(mode TEXT);
+    INSERT INTO hydra_queue_capacity_mode VALUES('named');" (create := true)
+  let store ← ResourceReservedSQLite.openStore sqlite db "fixture" limits
+  let ledger := store.authority
+  let some lineage := ledger.lineage | throw (IO.userError "lineage")
+  discard <| Recovery.openNamedSQLite sqlite db (some lineage)
+  ReservationScope.prepareSQLite sqlite db .named lineage
+  let inspect := ReservationScope.observePinnedSQLite sqlite db .named lineage
+  let (history, some scope) ← inspect | throw (IO.userError "scope")
+  let gate ← WarmPool.SQLite.openLedger sqlite db lineage scope #[19]
+  let pin : NamedAuthority.Route := ⟨history, scope, 19⟩
+  let warm ← Recovery.openDirectNamedSQLite sqlite db lineage scope (some 19)
+  let service := NamedAuthority.serve pin inspect ledger warm
+  let key : Key := ⟨17, 3⟩
+  let old ← IO.ofExcept (WorkerInstance.parse "pod-A")
+  let fresh ← IO.ofExcept (WorkerInstance.parse "pod-B")
+  gate.reopen 19 old
+  let selector := some cold.client.store
+  let inner ← IO.ofExcept (LaunchDescriptor.encode
+    ⟨"builder", job.drvPath, "out", some output, some "/nix/store", selector, selector⟩)
+  let descriptor ← IO.ofExcept (ResourceReservation.Binding.encode ⟨inner, #[⟨"cpu", 1⟩]⟩)
+  let profile : ProvisionedScope :=
+    ⟨⟨"builder", cold.client, cold.client, "/nix/store", #[system]⟩, .direct cache.client⟩
+  let scopes := ({} : Std.HashMap String ProvisionedScope).insert "builder" profile
+  let hits ← IO.mkRef (#[] : Array WorkerInstance)
+  let failures ← IO.mkRef (#[] : Array WorkerInstance)
+  let sweep := fun server => NamedRealizationConsumer.runFile cfg 0 100 true (fun _ => transport server)
+  let make := fun instanceId => do
+    let worker ← NamedAuthority.openWorker pin service (fun _ => do
+      hits.modify (·.push instanceId)
+      realize nix cold.client "/nix/store" job "out") true (.bound instanceId)
+    let work := fun d => (·.1) <$> LaunchDescriptor.NamedCapacity.interpret d
+    let worker := worker.withLaunchCheck fun handle => do
+      try preflight nix scopes work handle
+      catch cause =>
+        failures.modify (·.push instanceId)
+        throw cause
+    return (worker, sweep (Hydra.Agent.Grpc.register _root_.Grpc.Server.empty worker
+      (· == descriptor) (some ⟨inspect, 19⟩)))
+  ledger.reserve key
+  sweep _root_.Grpc.Server.empty
+  let (_, prior) ← make old
+  let .grant (.recorded (.granted 0)) ← ledger.grant key 7 ⟨19, none, descriptor⟩
+    | throw (IO.userError "missing grant")
+  let some dispatch ← ledger.dispatch key | throw (IO.userError "missing dispatch")
+  let .error _ ← prior.toBaseIO | throw (IO.userError "expected stage failure")
+  let .unrecorded ← warm.journal.read key dispatch | throw (IO.userError "early claim")
+  require ((← failures.get) == #[old] && (← hits.get).isEmpty && (← ledger.held) == #[(key, 0)] &&
+    (← ledger.dispatch key) == some dispatch && !(← valid cold output))
+    "failed staging changed the pending grant or started a build"
+  IO.FS.rename (root / "binary-cache" / "offline") (root / "binary-cache" / "nar")
+  gate.reopen 19 fresh
+  let (_, replacement) ← make fresh
+  let deadline := (← IO.monoMsNow) + 30000
+  repeat
+    replacement
+    if (← ledger.held).isEmpty then break
+    require ((← IO.monoMsNow) < deadline) "replacement did not settle"
+    IO.sleep 100
+  let .retiredClaimed ← warm.journal.read key dispatch | throw (IO.userError "not retired")
+  let some base := (System.FilePath.mk output).fileName | throw (IO.userError "missing output basename")
+  require ((← hits.get) == #[fresh] && (← valid cold output) &&
+    (← IO.FS.readFile (root / "cold" / "nix" / "store" / base)) == "replicated payload\n")
+    "replacement did not build the expected output exactly once"
+  let checked ← SQLiteHistory.query sqlite db "
+    SELECT COUNT(*) FROM hydra_resource_reserved_requests
+    WHERE request_id=17 AND generation=3 AND state='succeeded' AND winning_operation=7
+    AND (SELECT COUNT(*) FROM hydra_resource_reserved_grants)=1;"
+  unless checked == "1" do throw (IO.userError "unexpected winning operation or grant count")
+  -- Keep another permission consumed with no observed action or completion.
+  let other : Key := ⟨18, 3⟩
+  ledger.reserve other
+  let .grant (.recorded (.granted 0)) ← ledger.grant other 8 ⟨19, none, descriptor⟩
+    | throw (IO.userError "missing second grant")
+  let some issued ← ledger.dispatch other | throw (IO.userError "missing second dispatch")
+  let .claim .acquired ← service pin (.claimAt ⟨other, issued⟩ fresh)
+    | throw (IO.userError "second claim not acquired")
+  let third ← IO.ofExcept (WorkerInstance.parse "pod-C")
+  gate.reopen 19 third
+  let (direct, next) ← make third
+  let .unavailable ← direct.bind ⟨other, issued⟩
+    | throw (IO.userError "replacement bound a consumed permission")
+  let .error _ ← next.toBaseIO | throw (IO.userError "replacement accepted consumed permit")
+  let .claimed ← warm.journal.read other issued | throw (IO.userError "claim forgotten")
+  require ((← hits.get) == #[fresh] && (← ledger.held) == #[(other, 0)])
+    "a fresh worker reused a consumed permission or lost the charge"
+
+end
+
 -- A trusted advertisement permits reuse of independently verified local
 -- bytes even when the advertised NARs are no longer retrievable.
 private def advertised (nix root : System.FilePath) (replica cold warm dirty : Endpoint)
     {dir : System.FilePath} {job : Iets.Job} {name : String}
-    (selected : DerivationEvidence.Request dir job name) : IO Unit := do
+    (selected : DerivationEvidence.Request dir job name) : IO Endpoint := do
   let directory := root / "binary-cache"
   let cache := { replica with client := { replica.client with store := "file://" ++ directory.toString } }
   replica.client.copyDerivationTo nix cache.client job.drvPath
@@ -148,6 +269,7 @@ private def advertised (nix root : System.FilePath) (replica cold warm dirty : E
     catch _ => pure true
     require rejected "unavailable inputs or corrupt local contents produced a receipt"
   require (!(← valid cold job.drvPath)) "cold worker registered an unavailable derivation"
+  return cache
 
 def main (args : List String) : IO Unit := do
   let [nixArg, nixStore, system, builder, chmod, key, root, hydraRun, sqlite] := args
@@ -241,7 +363,8 @@ def main (args : List String) : IO Unit := do
       catch _ => pure true
     require rejected "fresh staging accepted a corrupt source or receiver"
 
-  advertised nix root replica (configured "cold") (configured "reuse") dirtyWorker selected
+  let cache ← advertised nix root replica (configured "cold") (configured "reuse") dirtyWorker selected
+  replaceWorker nix sqlite root cache (configured "cold") citation.job outputPath system
 
   let .ok (transfer, failures, bundle) ←
       Hydra.Agent.realizeFromReplicas nix selected witness #[primary, damaged, replica] worker
