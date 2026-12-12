@@ -38,6 +38,7 @@ import Hydra.Controller.NamedEvaluationMaterialization.OpenPrefix
 import Hydra.Controller.NamedEvaluationMaterialization.Refinement
 import Hydra.Controller.NamedEvaluationMaterialization.SQLite
 import Hydra.Controller.NamedRealizationConsumer.SQLite
+import Hydra.Controller.NamedRealizationConsumer.SQLiteProjection
 import Hydra.Controller.NamedRetention
 import Hydra.Controller.NativePublication.SQLite
 import Hydra.Controller.RetiringAdmission
@@ -53,6 +54,7 @@ import Hydra.Controller.LiveAdmission
 import Hydra.Controller.Planning.Measured
 import Hydra.Controller.Planning.Scope
 import Hydra.Controller.ManagedPublication
+import Hydra.Controller.ManagedPublication.Reclaim
 import Hydra.Controller.Notifications
 import Hydra.Controller.Notifications.Refinement
 import Hydra.Controller.ParallelEvaluation
@@ -65,6 +67,7 @@ import Hydra.Controller.Reconcile
 import Hydra.Controller.Recoverable
 import Hydra.Controller.RemoteEvaluationWork.Grpc
 import Hydra.Controller.RemoteEvaluationWork.NamedCapacity
+import Hydra.Controller.RemoteEvaluationWork.NamedCapacity.Restart
 import Hydra.Controller.NamedEvaluationConsumer
 import Hydra.Controller.NamedEvaluationConsumer.SQLite
 import Hydra.Controller.RemoteEvaluationWork.Quiescence
@@ -110,6 +113,7 @@ import Hydra.Evaluator.NixEvalJobs
 import Hydra.Evaluator.PostgresJournal
 import Hydra.Evaluator.Prelaunch
 import Hydra.Protocol.EvaluationPrelaunch
+import Hydra.Protocol.JobsetRegistration.AllocationHistory
 import Hydra.Scheduler
 import Hydra.Scheduler.CommonDimensions
 import Hydra.Scheduler.ForecastGuard
@@ -117,6 +121,7 @@ import Hydra.Scheduler.Grpc
 import Hydra.Scheduler.Grpc.Upload.Delivery
 import Hydra.Scheduler.Grpc.Upload.Global
 import Hydra.Scheduler.Grpc.Upload.Lifetime
+import Hydra.Scheduler.Grpc.Upload.Provenance
 import Hydra.Scheduler.Grpc.Upload.Read
 import Hydra.Scheduler.Grpc.Upload.Response
 import Hydra.Scheduler.Grpc.Upload.Session
@@ -494,6 +499,16 @@ The native unary `Start` service accepts a configured profile key and an invocat
 The worker returns admission after observing the first committed begin, which permits capture to proceed. An exact repeat observes the existing binding. Admission and replay describe the journal. Subsequent report reads supply evidence of reports and termination. See {bpref "evaluation-start-transport-refinement"}[start correspondence].
 :::
 
+:::theorem "managed-start-recovery" (parent := "journal-evaluator-implementation") (uses := "grpc-evaluation-start, evaluation-start-exchange, evaluation-recovery-projection, prelaunch-winner") (lean := "Hydra.Evaluator.Profiles.Service.managedAt_iff, Hydra.Evaluator.Profiles.Service.managed_admission, Hydra.Controller.RemoteEvaluationWork.NamedCapacity.begin_sent, Hydra.Controller.RemoteEvaluationWork.NamedCapacity.Restart.Invocation.Handled.decision, Hydra.Controller.RemoteEvaluationWork.NamedCapacity.Restart.Invocation.Handled.observed, Hydra.Controller.RemoteEvaluationWork.NamedCapacity.Restart.Invocation.Handled.existing, Hydra.Controller.RemoteEvaluationWork.NamedCapacity.Restart.accepted, Hydra.Controller.RemoteEvaluationWork.NamedCapacity.Restart.recovered")
+Suppose a named controller decodes the charged descriptor and its named-capacity Begin on a protected route returns admission or a Start error. The controller first read a winning grant receipt, checked the exact dispatch and invoked the adapter indexed by the descriptor's journal authority. These observations need not be simultaneous. An error alone gives no evidence that the evaluator received the call.
+
+On a successful managed Start the service checked the profile binding and passed the attempt, profile, executable and operation token to its callback. Match the controller's positive reply to that service invocation and assume the callback follows the journal's begin rule. The projected caller and evaluator then admit the exchange.
+
+Suppose a Start error hides a successful managed begin and the journal preserves its winner. Retry the same replacement proposal. If both receipt lookups identify the designated successor assignment and the retry matches another successful managed invocation, the reply must report replay. The recovery session numbers the two submissions locally. Delivery, physical call identity and order, route ownership and journal continuity remain external obligations.
+:::
+
+Two copies of a journal made before first use can admit the same attempt independently under one authority name. A replay can also observe a prelaunch seal. Admission and replay alone do not establish that a producer is running.
+
 :::definition "durable-evaluation-operation-attribution" (parent := "journal-evaluator-implementation") (uses := "evaluation-start-session, remote-evaluation-page-session") (lean := "Hydra.Evaluator.Profiles.journalBinding, Hydra.Evaluator.Grpc.Start.startAttributedOn, Hydra.Web.Jobsets.ProducerBinding.reportSource")
 The durable gateway retains an operation token with the configured profile binding. Start separately checks the configured profile and echoes the token on admission or exact replay. The journal binding includes both values, and the gateway requires this binding when accepting pages. The gateway draws 32 random bytes per fresh registration from the operating system. Protection against aliasing assumes that independently allocated tokens differ. For progress, operations sharing a journal also need a shared allocation of attempt numbers or disjoint attempt namespaces. A retained durable gateway receipt without a token provides no attributed evaluator observation.
 :::
@@ -518,7 +533,7 @@ Upgrade all evaluator endpoints and helpers first. Older Iets adapters can ignor
 For valid operation tokens, equality of attributed journal bindings implies separately equal tokens and equal profile bytes. Sharing an attempt number and profile therefore gives different journal bindings when the tokens differ.
 :::
 
-:::theorem "evaluation-start-transport-refinement" (parent := "journal-evaluator-implementation") (uses := "grpc-evaluation-start, evaluation-start-exchange, evaluation-start-page-binding, evaluation-start-refusal, start-operation-correlation, attributed-evaluation-binding-injective")
+:::theorem "evaluation-start-transport-refinement" (parent := "journal-evaluator-implementation") (uses := "managed-start-recovery, evaluation-start-page-binding, evaluation-start-refusal, start-operation-correlation, attributed-evaluation-binding-injective")
 *Open correspondence.* Relate the native start service and client to the begin relation. Establish the immutable profile binding, authorization over the attempt, and correlation of a returned reply. Establish which status observations justify a definitive refusal at that authority. A timeout or an uncorroborated failure status may leave the effect uncertain. Relate attributed admissions and accepted report pages to the same journal binding across endpoints and failures.
 :::
 
@@ -701,6 +716,12 @@ The controller records the immutable reference, stages it with completion author
 
 The {bpref "retention-release-authority-refinement"}[correspondence obligation] includes the authority's actual transactions and Nix's root arbitration. Deployments must give each scope an exclusive registry namespace, supply an exact policy for ending holds, and preserve both authorities. The ordinary publication reader exposes a point observation. A workload that needs an interval must explicitly arrange a hold.
 :::
+
+:::theorem "managed-release-acknowledgment" (parent := "retained-publication-implementation") (uses := "managed-nix-publication, managed-publication-retention") (lean := "Hydra.Completion.ManagedRetention.reclaim_ready_iff, Hydra.Completion.ManagedRetention.reclaim_blocked, Hydra.Controller.ManagedPublication.nix_reclaim_iff")
+If retirement declines release, reclamation returns that status unchanged. Reclamation returns `ready` for an owner exactly when retirement names that owner and the backend then acknowledges release of the same reference for that owner. With the Nix adapter the reference must decode to a handle keyed by the configured namespace, owner key and operation. The release authority must return true for that handle.
+:::
+
+The acknowledgment alone leaves physical collection and the safety of other consumers open.
 
 :::theorem "nix-store-refinement" (parent := "nix-store-backend") (uses := "nix-store-queries, reference-closure, nix-publication-capture")
 Interpret successful reference and requisite queries as the immediate reference relation and its reflexive transitive closure. Establish completeness for the queried objects.
@@ -962,7 +983,19 @@ Two standalone registries can issue invocation numbers for one evaluator without
 Both adapters reject a changed assignment and refuse to assign an interval over a used registry. Two fresh databases given the same owner would still issue the same first key. Operators must preserve one writable history per owner, distribute one assignment and retire incompatible readers and writers. The attached gateway continues to use the allocator in its own database.
 :::
 
-:::theorem "durable-journal-invocation-allocation" (parent := "jobset-web-implementation") (uses := "journal-invocation-namespace, remote-jobset-registration-recovery, durable-evaluation-operation-attribution, registry-invocation-ranges")
+:::theorem "reserved-registration-history" (parent := "jobset-web-implementation") (uses := "registry-invocation-ranges, jobset-registration-service, invocation-history, protected-authority-promotion-history") (lean := "Hydra.Protocol.JobsetRegistration.AllocationHistory.register, Hydra.Protocol.JobsetRegistration.AllocationHistory.recover, Hydra.Protocol.JobsetRegistration.AllocationHistory.next_number, Hydra.Protocol.JobsetRegistration.AllocationHistory.exhausted_iff, Hydra.Protocol.JobsetRegistration.AllocationHistory.in_assignment, Hydra.Protocol.JobsetRegistration.AllocationHistory.originating_call, Hydra.Protocol.JobsetRegistration.AllocationHistory.returned_run, Hydra.Protocol.JobsetRegistration.AllocationHistory.same_invocation, Hydra.Protocol.JobsetRegistration.AllocationHistory.protected_retry")
+In the reserved allocation model an empty registry starts at its lower bound. The next number thereafter is one above the greatest retained invocation across all its scopes. Every retained key lies within the owner's interval. Exhaustion refuses only new triggers.
+
+Fix a serial order explaining the observed calls. Each retained binding comes from a submitted candidate, even if the caller missed its reply. Every acceptance or replay identifies a retained run for that scoped trigger and submission. Suppose all owners use the same checked assignment and the two histories compared at any one owner are prefixes of a common history. Equal invocation numbers then identify the same owner, scoped trigger and run.
+
+Once the command prefix containing a run is protected, every subsequent serving view in the promotion model retains that run under the same assignment. Retrying the original submission at the active writer replays it even with a different candidate.
+:::
+
+:::theorem "registration-order-fork" (parent := "jobset-web-implementation") (uses := "reserved-registration-history") (lean := "Hydra.Protocol.JobsetRegistration.AllocationHistory.incompatible_orders")
+Give one owner a single number and two unanswered calls in different scopes. Either call can win that number in a serial order explaining both calls. Explaining each cut separately would allow the two cuts to disagree on which scope owns the key.
+:::
+
+:::theorem "durable-journal-invocation-allocation" (parent := "jobset-web-implementation") (uses := "journal-invocation-namespace, remote-jobset-registration-recovery, durable-evaluation-operation-attribution, registration-order-fork")
 Give every accepted trigger a durable invocation key that distinguishes it from all other triggers that can reach the same journal. Retain admission under the original allocator and bind each launch and retry to its original key and serving authority. A shared allocator serializes acquisition for its key space. If acquisition uses a separate service, a lost reply must be recoverable under the same allocator and trigger identity.
 
 The fixed-writer registry shares a sequence across jobsets. Separate registries may instead use separate journals or the disjoint intervals above. Prove that every path to a shared journal honors that assignment through failover, including recovery from a lost reply. Numerical order across intervals does not order the commits.
@@ -1722,10 +1755,12 @@ Each endpoint chooses a request and a reply limit for the serialized protobuf pa
 The dedicated scheduler listener also bounds the framed request before decoding. Its compressed payload budget allows up to 64 KiB over the application request limit, capped at 4 MiB. The owned client bounds all incoming HTTP/2 bytes on its connection, using the reply limit plus 64 KiB for compression overhead, framing, headers, and control frames. These wire budgets apply independently of the decoded protobuf limits and the headless queue's planning window.
 :::
 
-:::definition "grpc-snapshot-planner" (parent := "placement-implementation") (uses := "snapshot-placement-validation, scheduler-payload-envelopes") (lean := "Hydra.Scheduler.Grpc.register, Hydra.Scheduler.Grpc.registerWithPlanner, Hydra.Scheduler.Grpc.serveH2c, Hydra.Scheduler.Grpc.planOn")
+:::definition "grpc-snapshot-planner" (parent := "placement-implementation") (uses := "snapshot-placement-validation, scheduler-payload-envelopes") (lean := "Grpc.Health.register, Hydra.Scheduler.Grpc.register, Hydra.Scheduler.Grpc.registerWithPlanner, Hydra.Scheduler.Grpc.serveH2c, Hydra.Scheduler.Grpc.planOn")
 The `hydra-scheduler` app serves the unary `hydra.scheduler.v1.Scheduler/Plan` RPC over h2c. Start it with `nix run .#hydra-scheduler -- HOST:PORT`. Each protobuf request carries the complete planning input and supplies an explicit held quantity for every declared resource, including zero. Each offer can omit demand entries that have zero charge. All quantities are canonical unsigned decimal strings. The caller establishes every required baseline quantity and offers only machines whose eligibility it has established.
 
 The server validates the full result against the supplied snapshot before replying. The reply echoes the snapshot identity and gives the selected request, alternative, and machine identifiers. A Lean client uses one call at a time per channel, checks successful trailers, reconstructs selected offers from the original request, and validates the decoded plan. The service computes advisory placements. History, reservation, assignment, and dispatch belong to the caller and the services that own those effects.
+
+Both standalone planners expose `grpc.health.v1.Health/Check`, including the reference planner with uploads enabled. The local supervisor probes the listener with an empty service name. The handler ignores that name and returns `SERVING` without invoking the planner. A successful probe can therefore precede a validation error or an unavailable HiGHS solver.
 :::
 
 :::theorem "placement-upload-lifetime" (parent := "placement-implementation") (uses := "native-placement-upload") (lean := "Hydra.Scheduler.Grpc.Upload.Lifetime.finish, Hydra.Scheduler.Grpc.Upload.Lifetime.complete, Hydra.Scheduler.Grpc.Upload.Lifetime.release, Hydra.Scheduler.Grpc.Upload.Lifetime.retain, Hydra.Scheduler.Grpc.Upload.Lifetime.finish_compute_iff, Hydra.Scheduler.Grpc.Upload.Lifetime.planning_finish, Hydra.Scheduler.Grpc.Upload.Lifetime.planning_release, Hydra.Scheduler.Grpc.Upload.Lifetime.planning_retain, Hydra.Scheduler.Grpc.Upload.Lifetime.finished_retry, Hydra.Scheduler.Grpc.Upload.Lifetime.expired_receiving, Hydra.Scheduler.Grpc.Upload.Lifetime.expired_finished, Hydra.Scheduler.Grpc.Upload.Lifetime.planning_step, Hydra.Scheduler.Grpc.Upload.Lifetime.compute_once, Hydra.Scheduler.Grpc.Upload.Lifetime.finished_stable, Hydra.Scheduler.Grpc.Upload.Lifetime.lookup_sweep, Hydra.Scheduler.Grpc.Upload.Lifetime.retry_lookup, Hydra.Scheduler.Grpc.Upload.Lifetime.sweep_steps")
@@ -1767,6 +1802,14 @@ Suppose each acknowledged submission meets the {bpref "placement-upload-delivery
 :::
 
 Matching page headers alone can hide a change of plan. Suppose two requests each fit on either of two workers in any combination. Taking one row from a plan using only the first worker and the other from a plan using only the second can yield a third valid plan.
+
+:::theorem "placement-upload-handler" (parent := "placement-implementation") (uses := "placement-upload-conversation, placement-upload-lifetime") (lean := "Hydra.Scheduler.Grpc.Upload.Server.solve, Hydra.Scheduler.Grpc.Upload.Server.solve_ok, Hydra.Scheduler.Grpc.Upload.Server.lookup, Hydra.Scheduler.Grpc.Upload.Server.lookup_stable, Hydra.Scheduler.Grpc.Upload.Server.refresh_until, Hydra.Scheduler.Grpc.Upload.Server.render, Hydra.Scheduler.Grpc.Upload.Server.render_ok, Hydra.Scheduler.Grpc.Upload.Server.Served, Hydra.Scheduler.Grpc.Upload.Server.served_matched, Hydra.Scheduler.Grpc.Upload.Server.Origin, Hydra.Scheduler.Grpc.Upload.Server.origin_matches")
+A successful solve invokes the planner on the assembled snapshot, validates the plan and encodes its selections within the retained byte budget. During one handle generation, a successful Read lookup after the idle sweep copies that completed result and refreshes its idle timer. Even if the page then fails to fit, the new timer applies. A later Release cannot change the copied bytes.
+
+Match each acknowledged submission to a completed solve for the original snapshot and each decoded Read to a compatible lookup and rendered reply. Suppose zero counts are truthful, the planner implements the producer relation on success and decoding preserves validated selections. These conditions supply the {bpref "placement-upload-conversation"}[delivery premises]. Different lookups may have separate histories. Physical routing, generation identity and a common order of edits remain open.
+:::
+
+Reusing a handle after expiry can give identical acknowledgments for two different selections. Matching the reply headers cannot establish which computation supplied a page.
 
 :::definition "direct-gateway-placement" (parent := "placement-implementation") (uses := "grpc-snapshot-planner, snapshot-placement-validation") (lean := "Hydra.Controller.JobsetDispatch.Pool.openWith, Hydra.Controller.JobsetDispatch.Pool.run, Hydra.Scheduler.Grpc.configuredPlanner")
 The process-local gateway supplies its trusted worker inventory to the realization dispatcher. For each selected output, the dispatcher's offers contain the workers eligible for its observed derivation system. The snapshot includes each worker's slot limit and the gateway's current charges. The dispatcher uses the finite planner by default and can instead ask the same advisory gRPC service used by other scheduling callers.
@@ -1851,9 +1894,21 @@ The configured demands describe ledger charges. A physical bound requires eviden
 :::definition "headless-named-realization-consumer" (parent := "placement-implementation") (uses := "headless-named-capacity-admission, worker-ledger-continuity, controller-worker-dispatch, durable-worker-launch-permission") (lean := "Hydra.Controller.NamedRealizationConsumer.runFile, Hydra.Controller.NamedRealizationConsumer.attach, Hydra.Controller.NamedRealizationConsumer.Ledger.verify, Hydra.Controller.NamedRealizationConsumer.advance, Hydra.Controller.WorkerDispatch.ScopedTransport.viaGrpc, Hydra.Completion.ResourceReservedSQLite.openPinnedStore, Hydra.Controller.DurableQueue.SQLiteCursor.openRealizationSweep, Hydra.Completion.ResourceReservedSQLite.heldPage, Hydra.Agent.LaunchDescriptor.NamedCapacity.interpret, Hydra.Controller.WorkerDispatch.Client.advance, Hydra.Controller.WorkerDispatch.Client.retire, Hydra.Agent.Recovery.prepareNamedSQLite, Hydra.Agent.Recovery.openNamedSQLite, Hydra.Agent.ReservationScope.openNamedSQLite, Hydra.Agent.ReservationScope.readNamedSQLite, Hydra.Completion.ResourceReservedSQLite.exactCharges, Hydra.Agent.ExecutionAuthority.openNix")
 `hydra-scheduler execute-realizations` visits bounded pages of held realizations with a cursor for the configured claimants. It recovers the original grant and assignment, contacts the current dispatch's worker and compares the returned derivation, output name and any already known path before proposing success. A stale grant goes through retirement. The journal can fence an unused permission. A consumed permission can outlive its caller.
 
-A fresh named ledger provisions a launch journal and reservation identity before admission. First activation of the journal requires an empty held inventory. The consumer reads the named lineage and active scope together before opening the reservation store and launch journal. It requires both handles to identify that history and pins the held page and sweep cursor to it. Before each command the consumer rechecks the handles and activation, then sends the original scope. Writing an unused retirement marker locally requires that scope in the same transaction. The worker independently checks its ledger, scope and claimant, and its SQLite launch transaction checks the original charges. A decision and release of the charge require separate evidence. Only the direct named SQLite worker offers the opt-in `trustDirectSuccess` policy. It assumes a successful command covers all physical work. Losing the worker after a claim can leave the charge outstanding.
+A fresh named ledger provisions a launch journal and reservation identity before admission. First activation of the journal requires an empty held inventory. The consumer reads the named lineage and active scope together before opening the reservation store and launch journal. It requires both handles to identify that history and pins the held page and sweep cursor to it. Before each command the SQLite consumer checks the pinned history and activation together in one transaction, then sends the original scope. Writing an unused retirement marker locally requires that scope in the same transaction. The worker independently checks its ledger, scope and claimant, and its SQLite launch transaction checks the original charges. A decision and release of the charge require separate evidence. Only the direct named SQLite worker offers the opt-in `trustDirectSuccess` policy. It assumes a successful command covers all physical work. Losing the worker after a claim can leave the charge outstanding.
 
 Held scans wrap on exhaustion. Continuous growth can delay a revisit. The {bpref "bounded-registration-pages"}[fixed registration cuts] apply to fresh admission only. This consumer supplies no publication guarantee.
+:::
+
+:::theorem "named-route-verification" (parent := "placement-implementation") (uses := "headless-named-realization-consumer, worker-route-validation") (lean := "Hydra.Agent.ReservationScope.observePinnedSQLite, Hydra.Controller.NamedRealizationConsumer.verifySQLite, Hydra.Controller.NamedRealizationConsumer.Answers, Hydra.Controller.NamedRealizationConsumer.same_snapshot")
+Compare the SQLite command check with the generic consumer's separate checks of both handles and the route. Fix one snapshot of the named ledger. Suppose each handle check succeeds exactly when the same binary identity check passes. Require the pinned query to return a row exactly when that check passes and the original route query returns that row. With these assumptions at every initial IO state, the two procedures agree on success. Both reject a row the named decoder cannot parse.
+
+This compares acceptance only. It gives no common snapshot for separate opens of a mutable path and no guarantee that the route remains current until the worker receives the command.
+:::
+
+:::theorem "worker-sqlite-advance-projection" (parent := "placement-implementation") (uses := "named-route-verification, worker-advance-projection") (lean := "Hydra.Controller.WorkerDispatch.Projected.pinnedRead, Hydra.Controller.WorkerDispatch.Projected.SQLiteClient, Hydra.Controller.WorkerDispatch.Projected.sqlite_client, Hydra.Controller.WorkerDispatch.Projected.sqlite_observed_scope, Hydra.Controller.WorkerDispatch.Projected.sqlite_advance_projection")
+Suppose the reservation store and launch journal use the same SQLite path and pin, including the verification actions. For every command that returns a reply through this client, the pinned read starts in the command's initial IO state. It returns the expected ledger history and valid active scope together. The transport call starts in the read's final IO state with that command and scope.
+
+For an advance returning a snapshot, this read supplies the route observation for the {bpref "worker-advance-projection"}[single projected Observe exchange]. The caller must still pair the send with a matching worker invocation. The local check alone cannot establish which worker replied.
 :::
 
 :::definition "named-worker-retention" (parent := "retained-publication-implementation") (uses := "headless-named-realization-consumer, managed-nix-result-recovery, nix-retention-registry") (lean := "Hydra.Completion.ResourceReservedSQLite.recordedGrant, Hydra.Controller.NamedRetention.retain")

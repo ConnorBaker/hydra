@@ -204,7 +204,7 @@ The launcher shutdown case starts the packaged app directly, sends TERM during g
 tag := "local-hydra-deployment"
 %%%
 
-Run `nix run .#hydra -- ./deployment.json` to start the Perl site and Lean gateway. The supervisor can also run a local evaluator, a realization worker and the scheduler. It waits for the standard gRPC health checks of bundled workers before starting the web processes. The following example uses the gateway's own dispatch path.
+Run `nix run .#hydra -- ./deployment.json` to start the Perl site and Lean gateway. The supervisor can also run a local evaluator, a realization worker, the scheduler and a gRPC planner. It waits for the standard gRPC health checks of bundled workers and the planner before starting the web processes. The following example uses the gateway's own dispatch path.
 
 ```
 {
@@ -241,7 +241,39 @@ Open [Iets](http://127.0.0.1:3001/jobset/compare/iets) and [nix-eval-jobs](http:
 
 These jobsets use the same relative source, options, selected output and Nix daemon. The second build can reuse the first result. Agreement on this selection leaves coverage and performance open. Use the {ref "evaluator-comparison-check"}[timed report check] for evaluator samples and the {ref "scheduled-cross-host-checks"}[scheduled comparison] for independent build stores.
 
-Keep the checkout and source files stable. The supervisor starts both services in `examples/evaluator-comparison`, where `../local/jobs.nix` names the input. The SQLite registry and evaluator journal live in `_out/evaluator-comparison`. They preserve bindings across restarts, but the gateway can lose its observation of the output path. Trigger fresh runs to compare again. Moving the databases alone supplies neither the source nor its store dependencies to another host.
+Keep the checkout and source files stable. The supervisor starts both services in `examples/evaluator-comparison`, where `../local/jobs.nix` names the input. The SQLite files are `_out/evaluator-comparison/gateway.sqlite` for the registry and `_out/evaluator-comparison/evaluator.sqlite` for the journal. They preserve bindings across restarts, but the gateway can lose its observation of the output path. Trigger fresh runs to compare again. Moving the databases alone supplies neither the source nor its store dependencies to another host.
+
+### Comparing both evaluators through the queue
+%%%
+tag := "local-scheduled-comparison"
+%%%
+
+On Linux, keep the {ref "local-evaluator-comparison"}[configuration link] and run the following from the checkout root as a regular user with access to the local Nix daemon.
+
+```
+nix run .#hydra -- ./examples/evaluator-comparison/scheduled.json
+```
+
+Choose *Evaluate jobset* on [Iets](http://127.0.0.1:3002/jobset/compare/iets) and [nix-eval-jobs](http://127.0.0.1:3002/jobset/compare/nix-eval-jobs). Keep the same inputs until both runs and both `greeting` builds show success. The scheduled gateway reports status without publishing an output path. To inspect the result independently, run this in another terminal at the checkout root with `curl`, `jq` and `cmp` available.
+
+```
+(
+  set -eu
+  for job in iets nix-eval-jobs; do
+    url="http://127.0.0.1:3002/jobset/compare/$job"
+    run=$(curl -fsS -H 'Accept: application/json' "$url" |
+      jq -ec '.latest | select(.status == "succeeded")')
+    drv=$(printf '%s' "$run" | jq -er '.builds[0].derivationPath')
+    out=$(nix-store --store daemon --query --outputs "$drv")
+    printf '%s run %s\n%s\n%s\n' "$job" "$(printf '%s' "$run" | jq .id)" "$drv" "$out"
+    cmp examples/local/files/greeting.txt "$out/greeting.txt"
+  done
+)
+```
+
+Expect distinct run IDs, identical derivation paths and one common output. The daemon can reuse the result. Keep `registry.sqlite`, `evaluator.sqlite` and `ledger.sqlite` together in `_out/scheduled-comparison`. The gateway, evaluator and worker use loopback ports 8091, 50062 and 50072 respectively.
+
+The example has one evaluation slot and one build slot. It trusts successful direct returns for the evaluator and the synchronous built-in builder. Use only with trusted local clients and a trusted daemon when no delegated work can outlive either return. Interruption can leave a charge. Resolve outstanding work before changing the deployment. The example does not protect outputs from garbage collection.
 
 ### Running the named queue under the supervisor
 
@@ -257,13 +289,33 @@ For shared admission of evaluation and realization, prepare the role files descr
 }
 ```
 
-* Set `remote.namedQueue` in the gateway. Use the same absolute SQLite registry path for `remote.registry.database` and the queue's `registrations`. Keep the ledger in a separate file. Copy its path, pool and named limits from the gateway to the queue.
+* Set `remote.namedQueue` in the gateway. Point `remote.registry.database` and the queue’s `registrations` to the same SQLite file. Keep the ledger in a separate file. Match the queue’s `ledger`, pool and limits to `remote.namedQueue`.
 * Match the gateway's evaluator authority, host and port and its evaluation claimant in `evaluators`. For a {ref "journal-provisioning"}[protected journal], set `enablePrelaunch` to `true` on that route.
 * Configure the bundled worker with `ledger.backend` set to `named-sqlite`, the queue's ledger path in `ledger.database`, matching pool and limits, and `ledger.durableLaunches` set to `true`. Its `ledger.claimant` selects the loopback port in `realizationWorkers`. Without `managedNix`, set `allowUnsettledWorker` to `true` in `deployment.json` and account for holds that can remain charged. Omit the gateway's `remote.realizationWorker` and `remote.reservations`.
 
+For a bundled scheduler, relative paths in those two registry fields and the three ledger fields (`remote.namedQueue.ledger`, `ledger` and the worker’s `ledger.database`) resolve against the directory containing the deployment JSON, even when a role file links into the Nix store. The launcher checks agreement before starting the services and writes affected role configurations to private temporary files under the locked state directory. Use absolute database paths for separately launched roles.
+
 Run `nix run .#hydra -- ./deployment.json`. Once the site responds, the supervisor runs `reconcile`, `execute-evaluations` and `execute-realizations` continuously against the same queue file. Open the site and choose *Evaluate jobset*. This route reports progress and decisions. A successful build alone gives no retention guarantee.
 
-To supervise the three scheduler commands independently, omit both `scheduler` and `worker` from this bundle and start the named realization worker separately. Without `scheduler`, a bundled worker uses the gateway dispatch configuration above. When moving existing named jobs under supervision, preserve their registry, ledger, journal and execution boundary. Switching from gateway dispatch to the named queue requires a fresh registry and ledger. Resolve outstanding work under the original deployment before retiring it.
+To supervise the three scheduler commands independently, omit `scheduler`, `planner` and `worker` from this bundle and start the named realization worker separately. Without `scheduler`, a bundled worker uses the gateway dispatch configuration above. When moving existing named jobs under supervision, preserve their registry, ledger, journal and execution boundary. Switching from gateway dispatch to the named queue requires a fresh registry and ledger. Resolve outstanding work under the original deployment before retiring it.
+
+### Supervising the planner
+%%%
+tag := "local-planner-deployment"
+%%%
+
+The scheduled comparison plans inline by default. To try a separate gRPC planner, stop the bundle with Ctrl+C. Change the following top-level fields in `examples/evaluator-comparison/scheduled.json`, keeping the other fields. Choose `reference` or `highs`, restart the same deployment and submit fresh triggers.
+
+```
+{
+  "scheduler": "../../_out/comparison-config/scheduled-queue-grpc.json",
+  "planner": {"backend": "reference", "host": "127.0.0.1", "port": 50080}
+}
+```
+
+For a named queue, match the planner to the queue’s `remotePlanner`. Without a scheduler, use a direct gateway with a nonempty `workers` list and match `realizationPlanner`. Both entries must specify `127.0.0.1` and the same port, distinct from all other listeners. The launcher passes the caller’s optional `requestBytes` and `replyBytes` to the listener. Each must be between 1 and 4,194,304 bytes. Omitting `planner` leaves any configured caller endpoint in effect. Remove the endpoint too to return to inline planning.
+
+The supervisor sends `grpc.health.v1.Health/Check` with an empty service name. Both planners ignore the name. A serving reply shows that the listener answers the probe. Test an actual plan as well. A snapshot can fail validation and the HiGHS solver can be unavailable while the listener still answers.
 
 ### Host capabilities
 %%%

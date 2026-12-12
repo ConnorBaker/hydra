@@ -7,6 +7,7 @@ import Hydra.Controller.ReportMaterialization.Inventory
 import Hydra.Controller.ReportMaterialization.LostReply
 import Hydra.Controller.ReportMaterialization.Resumed
 import Hydra.Controller.ReportMaterialization.Runtime
+import Hydra.Controller.ReportMaterialization.Streaming.Pass
 import Hydra.Controller.ReservationGrantTrace
 import Hydra.Controller.WorkerDispatch
 import Hydra.Controller.WorkerDispatch.Projected
@@ -262,7 +263,7 @@ If the authority in a confirmed echo equals a validated journal identifier, that
 Change only the logical authority in an echo of an existing binding. The call number, method, attempt, profile name, binding and operation token still agree. Erasing the authority makes this echo pass the remaining correlation checks. With the authority retained, the controller can discard the echo while waiting and no trace can confirm it.
 :::
 
-The adapter must justify each grant, dispatch and journal observation, preserve the mapping from authority to retained history and correlate replies with physical calls. {bpref "evaluation-attempt-freshness"}[Global attempt freshness] requires coordination across allocators. The successor needs its own attempt history. Under the {bpref "evaluation-replacement-reports"}[current assignment policy], retrying a committed report can still recover its original citation. A replacement grant supplies no terminal for an interrupted prefix.
+A {bpref "managed-start-recovery"}[matched managed Start] can witness this recovery when a lost reply conceals a successful begin and a later retry observes the retained binding. A deployment must justify each grant, dispatch and journal observation, preserve the mapping from authority to retained history and correlate replies with physical calls. {bpref "evaluation-attempt-freshness"}[Global attempt freshness] requires coordination across allocators. The successor needs its own attempt history. Under the {bpref "evaluation-replacement-reports"}[current assignment policy], retrying a committed report can still recover its original citation. A replacement grant supplies no terminal for an interrupted prefix.
 
 ## Scoped evaluator session
 
@@ -290,7 +291,7 @@ Losing a settlement reply can expose the same local trace before or after the se
 
 ### Report receipts across shard replacement
 
-The logical exchange retains the {bpref "canonical-shard-report-citation"}[report's attribution and first receipt]. A retry after replacement can recover a receipt that already committed. A fresh report needs authority at its effect. The {bpref "shard-report-receipt-session"}[SQLite report interpretation] reuses the session above. Its {bpref "shard-report-replacement-cut"}[cut example] gives both first-commit and uncommitted recovery traces.
+The logical exchange retains the {bpref "canonical-shard-report-citation"}[report's attribution and first receipt]. A retry after replacement can recover a receipt that already committed. A fresh report needs authority at its effect. The {bpref "shard-report-receipt-session"}[SQLite report interpretation] reuses the session above. Its {bpref "shard-report-replacement-cut"}[cut example] gives both first-commit and uncommitted recovery traces. Combining the {bpref "shard-positive-refinement"}[reported jobs] also requires compatible interpretations for one input. Checking a candidate parent result does not establish that the parent committed a seal.
 
 ## Resuming remote evaluation reports
 %%%
@@ -538,6 +539,16 @@ Fix the producer's named selection rules and evidence function. Start from an op
 
 This membership test needs no later row, seal or resolved output path. The order and multiplicity of registrations on a successful pass follow from the {bpref "ordered-runtime-rows"}[row computation].
 :::
+
+:::theorem "open-report-pass" (parent := "report-registration-protocol") (uses := "open-report-materialization, ordered-runtime-page, selection-from-open-prefix") (lean := "Hydra.Controller.ReportMaterialization.Streaming.Run, Hydra.Controller.ReportMaterialization.Streaming.firstRow, Hydra.Controller.ReportMaterialization.Streaming.intents, Hydra.Controller.ReportMaterialization.Streaming.rebuild, Hydra.Controller.ReportMaterialization.Streaming.Exact, Hydra.Controller.ReportMaterialization.Streaming.Run.exact, Hydra.Controller.ReportMaterialization.Streaming.Exact.first_callback, Hydra.Controller.ReportMaterialization.Streaming.Run.replay, Hydra.Controller.ReportMaterialization.Streaming.Run.applied, Hydra.Controller.ReportMaterialization.Streaming.changed_prefix")
+Start at ordinal zero. Consider a finite run of successful steps, each pulling one report under the {bpref "open-report-materialization"}[relay and storage premises]. Its protection cut must cover the encoded source and all earlier bytes as well as the new row. Keep the attempt, source and encoding, journal predicate, optional authority, producer-specific rules and evidence function fixed. Carry each accepted checkpoint into the next step. The page notification must return normally for a nonempty batch and is skipped for an empty one.
+
+After any finite number of these steps, the cursor contains exactly the decoded reports, and the table equals classification from zero. Only the first report at a name can contribute intents. A diagnostic there contributes none. For a matching job, the consumer keeps repeated selections in order and constructs evidence at the original ordinal. Each returned intent and key has a matching positive registration call and receipt callback return. This witness alone does not count distinct external effects. Two successful passes over the same bytes recover the same checkpoint and ordered intents even if their readers, registries and callbacks differ. Key equality still requires registry evidence.
+
+With one matching output, two identical reports give a single intent citing ordinal zero. Replacing the first report with a diagnostic for another name moves the citation to ordinal one while preserving the prefix length and last report. For a nonempty pass, the first range of the last pull witnesses an open snapshot containing the whole consumed prefix. The producer may already have sealed by the time a notification returns.
+:::
+
+The proof links pages by checkpoint. It orders IO within each page and leaves intervening actions unspecified. Relating this pass to the persistent consumer remains part of the {bpref "report-materialization-runtime"}[runtime correspondence].
 
 ## Discovery session refinement
 
@@ -828,8 +839,8 @@ For each such service path from ready, including an unfinished one, project the 
 The client checks the initial handle format and verifies the handle, snapshot identity and positions on Begin, Append, Finish and result pages. It reads the declared result in consecutive pages and validates the combined selections against the original snapshot before exposing advice. These calls share one deadline. On ordinary return after obtaining a well-formed handle, the client attempts Release with at most 250 milliseconds of the remaining budget. It discards the returned result of that call. Authorization and grant remain separate exchanges.
 :::
 
-:::theorem "grpc-placement-session-refinement" (parent := "placement-protocol") (uses := "snapshot-placement-service, grpc-snapshot-planner, placement-upload-client")
-*Open correspondence.* Relate native preflight, refusal and transport cuts to the caller session. Correlate a successful unary reply with the producer and the full request. A successful {bpref "placement-upload-client"}[upload client] call gives an accepted caller trace. To apply the {bpref "placement-upload-conversation"}[service projection] and establish {bpref "placement-upload-delivery"}[delivery], justify that one planner produced the retained result for the original snapshot, that every Read served that same upload generation and that decoding preserves the selected rows. A zero count at Finish bypasses Read entirely, so the caller needs independent evidence that the result was empty.
+:::theorem "grpc-placement-session-refinement" (parent := "placement-protocol") (uses := "snapshot-placement-service, grpc-snapshot-planner, placement-upload-handler")
+*Open correspondence.* Relate native preflight, refusal and transport cuts to the caller session. Correlate a successful unary reply with the producer and the full request. A successful {bpref "placement-upload-client"}[upload client] call gives an accepted caller trace. To apply the {bpref "placement-upload-conversation"}[service projection] and establish {bpref "placement-upload-delivery"}[delivery], justify that one planner produced the retained result for the original snapshot, that every Read served that same upload generation and that decoding preserves the selected rows. The {bpref "placement-upload-handler"}[handler laws] permit separate compatible lookup histories. Establish one history of edits for the actual allocation, including concurrent retries and expiry. A zero count at Finish bypasses Read entirely, so the caller needs independent evidence that the result was empty.
 
 The {bpref "remote-queue-placement"}[headless queue caller] bounds each owned connection by the invocation deadline. A reusable gRPC channel can produce an unsuccessful status locally or retry a logical call. Account for every attempt, including concurrent ones, when attributing the reply. The {bpref "reserved-grant-planner-session"}[reservation and grant exchange] separately checks current eligibility, assignment and capacity.
 :::
@@ -910,7 +921,7 @@ The deployment supplies the scoped authority and establishes who may act for a r
 Protocol delivery and replay
 :::
 
-A delivery protocol reconstructs pending obligations and associates acknowledgments with committed occurrences. An advisory wake-up can help a consumer decide when to look for pending work.
+A delivery protocol reconstructs pending obligations and associates acknowledgments with committed occurrences. An advisory wake-up can help a consumer decide when to look for pending work. A {bpref "standing-delivery-recovery"}[standing subscription] can leave an occurrence pending after its service window expires. A worker deciding whether to interrupt shared work must recheck the {bpref "standing-execution-races"}[remaining demand] and its authority to interrupt.
 
 :::theorem "delivery-record-refinement" (parent := "protocol-delivery-recovery") (uses := "dispatch-obligation") (lean := "Hydra.Delivery.Journal.recover, Hydra.Delivery.Journal.recover_record, Hydra.Delivery.Journal.recover_acknowledge, Hydra.Delivery.Journal.recover_applyChanges")
 Interpret occurrence and acknowledgment records as the explicit pending set of unacknowledged occurrences together with the acknowledgment records. Computing this interpretation after a record or acknowledgment operation agrees with applying the corresponding operation to the explicit representation. The equation extends to every finite sequence of those operations.
@@ -1009,8 +1020,8 @@ Protect the full prefix immediately after an append. These are separate steps. A
 Why require a replica prefix? A higher-epoch writer could retain the whole old log and add an invented row. The general protection check permits promotion and service of that log. If no matching command is associated with that attempt, no served prefix in this registration model contains the row.
 :::
 
-:::theorem "native-trigger-registry-refinement" (parent := "jobset-gateway-protocol") (uses := "native-trigger-registry, invoked-registration-history, jobset-recovery-no-skip")
-*Open correspondence.* Relate the {bpref "native-registration-handler"}[registration handler] and the native reads to one committed history per scope. Identify the physical invocation preceding each append and justify its association with the backend attempt, even when the caller lost its reply. Justify serialization, fencing and allocation order. Establish when the writer protects the ordered prefix and which applied snapshot supports each read after a route change. The model requires no common snapshot across scopes. Show that a delayed reply, an unavailable authority or an oversized response supplies no conflicting observation or false empty page.
+:::theorem "native-trigger-registry-refinement" (parent := "jobset-gateway-protocol") (uses := "native-trigger-registry, invoked-registration-history, registration-order-fork, jobset-recovery-no-skip")
+*Open correspondence.* Relate the {bpref "native-registration-handler"}[registration handler] and the native reads to one committed history per scope. Identify the physical invocation preceding each append and justify its association with the backend attempt, even when the caller lost its reply. With {bpref "reserved-registration-history"}[reserved ranges], establish a common assignment and one committed allocation order across all scopes at each owner. The {bpref "registration-order-fork"}[two-call example] rules out using unrelated explanations at successive cuts. Justify serialization, fencing and protection before launch. Establish when the writer protects the ordered prefix and which applied snapshot supports each read after a route change. The model requires no common read snapshot across scopes. Show that a delayed reply, an unavailable authority or an oversized response supplies no conflicting observation or false empty page.
 :::
 
 # Progress

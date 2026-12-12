@@ -210,9 +210,15 @@ The {bpref "web-native-trigger-registration"}[gateway trigger fixture] accepts a
 tag := "local-scheduled-checks"
 %%%
 
-The opt-in `local-scheduled-hydra` VM runs the {ref "local-hydra-deployment"}[launcher] with the named queue, managed Iets and a managed Nix worker on one guest. The guest starts without the selected output. The driver posts the Perl form and checks that the selected derivation matches the first journal report. While the evaluator waits on a pipe, the driver must read the expected output and observe the worker's join receipt and released slot. Evaluation must still hold its slot. Releasing the pipe allows evaluation to seal and return the remaining slot.
+A focused Linux run of the {ref "local-scheduled-comparison"}[scheduled greeting example] used the inline planner, one shared daemon and two direct evaluator profiles. Distinct invocations produced the same derivation and output paths. Each selection had one retired launch claim and all holds were released. Restart and trigger replay preserved the histories. A claim does not establish that Nix rebuilt the output.
 
-After success, the driver kills the `execute-realizations` loop. The service must fail and its processes must stop. After restart, submitting the original token must preserve the single run, sealed attempt, worker receipt and released grants. This checks restart after settlement.
+A separate host probe exercised both {ref "local-planner-deployment"}[supervised planners] with the evaluator and worker unreachable. Pausing the planner before submission allowed a durable registration but no grant by the planning deadline. Resuming it allowed admission. Removing the queue’s planner endpoint after validation allowed inline admission during the pause. Keep role files private and stable while the launcher is running.
+
+The opt-in `local-scheduled-hydra` VM runs the {ref "local-hydra-deployment"}[launcher] with the named queue, managed Iets and a managed Nix worker on one guest. The guest starts without the selected output. A mismatched planner port must fail before the registry, ledger or journal appears. With matching endpoints, the driver pauses the HiGHS planner, submits the Perl form and requires a planning timeout with one registration and no grants.
+
+After resuming HiGHS the test requires a logged remote decision selecting one offer. The selected derivation must match the first journal report. While the evaluator waits on a pipe, the driver must read the expected output and observe the worker's join receipt and released slot. Evaluation must still hold its slot. Releasing the pipe allows evaluation to seal and return the remaining slot.
+
+After success the driver kills the `execute-realizations` loop. The bundle must fail and its processes must stop. On restart with the reference planner, submitting the original token must preserve the single run, sealed attempt, worker receipt and released grants. Killing the planner must again stop the bundle. An inline restart must recover the original run and settlement. The switches occur after settlement.
 
 # Evaluation across hosts
 
@@ -232,6 +238,8 @@ After restoring the key, the driver tries `--repair-publication` with a wrong au
 Two exact manual retries must verify the warm export. The worker then imports the signed closure and builds while discovery remains open. This case supplies the restart and retains the origin, journal and signing key. It leaves periodic repair and evaluator host loss open.
 
 The faster `lean-tests/NamedQueueGateway.py` regression submits the HTTP API command directly. It provisions the derivation in a private store, uses loopback gRPC and explicitly trusts direct worker success. Changing the configured placement after acceptance must preserve the original grant. Two competing ledgers, including one already open before enrollment, must issue no grants. This case assumes stable file targets while processes are live and one writable history for each retained identity.
+
+At revision `f45e9787`, the named queue could save a valid first registration and still reject its reply. A retry could recover the run, masking the defect. The gateway now prepares the queue metadata before registration so the complete proposed binding can be checked against fresh acceptance. The fixture requires HTTP 202 and a fresh receipt on the first submission without retrying it. After replacement it requires the same ID with the replay flag set.
 
 A second run of the HTTP fixture exercises the ordinary native worker. Before the correction, a pending first reply left the gateway waiting for the end of evaluation even after Nix wrote its output. The gateway now revisits the same intent while the producer remains open. It observes success with one launch. That direct worker lacks a whole-attempt quiescence witness, so its retired claim remains charged even after the seal.
 
@@ -273,6 +281,8 @@ The third comparison, `scheduled-evaluator-comparison-live`, gives each provider
 After initialization, separate loops reconcile the queue, execute evaluations and execute realizations, each with a 50 ms interval after a pass. From the first form submission until observation of both the seal and the join file, the driver issues no further web requests or scheduler commands. It checks the grants and output afterwards and retries the trigger after success.
 
 Four `scheduled-evaluator-live` records use the same guest clock and polling bounds as the sealed comparison. They add windows for the intent and the appearance of the worker’s quiescence file. After seeing the pre-execution Nix marker or that file, the observer opens a fresh journal read. A true `openAfterDispatch` or `openAfterJoin` means the journal still lacked a seal at that read. A false value cannot rule out earlier overlap. Neither outcome is required. These observations establish neither simultaneous CPU use nor a provider speed ranking.
+
+Two runs with the same driver illustrate the distinction. At `e83923ed`, both Iets samples still showed an open journal after the wrapper marker. At `1aede85e`, only the first did. Neither run observed an open journal after that marker for `nix-eval-jobs` or after the join file for either provider. The 50 ms sleep follows a completed pass. It gives no upper bound on the delay from registration to dispatch.
 
 ## Transferring scheduled work between hosts
 %%%
@@ -473,7 +483,9 @@ The form client leaves the first reply unread. An independent SQL query confirms
 
 After the original evaluation seals, a new trigger must produce a distinct registration while the original build still holds the only slot. Replaying the first token again must name the original run without displacing the latest one. The driver checks the original receipt, grant, execution and slot and a single build invocation. This case ends before the second build. It does not test writer or host loss.
 
-In `kubernetes-concurrent-gateways-writer-loss` the driver removes the answering frontend and then powers off the writer's guest before the first replay. The original reply stays unread through promotion. A direct query on the new primary must recover the committed rows before the browser retries. At this point the driver must still see the original held occurrence and just one build invocation.
+The `kubernetes-concurrent-gateways-writer-loss` fixture checks both frontend hosts before the first rollout. Each kubelet must renew its Lease and its node must report Ready. K3s can reuse images imported from the immutable archives after a restart on the same guest disk. This assumes the images remain available. The startup check is separate from the later observations of ingress leadership and database promotion.
+
+The driver removes the answering frontend and then powers off the writer's guest before the first replay. The original reply stays unread through promotion. A direct query on the new primary must recover the committed rows before the browser retries. At this point the driver must still see the original held occurrence and just one build invocation.
 
 In an earlier run the writer host `kube2` also ran the only Envoy Gateway controller. The proxies ran on the two surviving nodes. After the warm frontend stopped, the replacement pod and its endpoints were ready but the route returned HTTP 503. Pod readiness alone did not establish that ingress could reach the new endpoint.
 
@@ -611,7 +623,9 @@ Even with A free, the next queue pass must preserve the exact pending proposal f
 
 ## Standalone gRPC placement
 
-The `scheduler-grpc` check passed with the compiled Lean planner and an independently generated protobuf client on separate NixOS guests. It submits mixed evaluation and realization requests, exercises cumulative CPU and memory charges, and changes the available work and held load. It verifies typed errors for invalid snapshots and exact placement identities for accepted ones. Two independent channels send different snapshots using the same work identifiers, and each observes its own correlated plan. A fresh planner process returns the same result for identical input. The test observes planning replies. The reservation and worker fixtures exercise those subsequent effects separately.
+The `scheduler-grpc` check probes the {bpref "grpc-snapshot-planner"}[reference listener] from a second guest and the HiGHS listener locally. The latter probe must fail after stopping the listener. In a separate native control, a missing solver still allowed a serving health reply while a valid `Plan` returned `UNAVAILABLE`.
+
+The fixture uses the compiled reference planner and an independently generated protobuf client on separate NixOS guests. It submits mixed evaluation and realization requests, exercises cumulative CPU and memory charges, and changes the available work and held load. It verifies typed errors for invalid snapshots and exact placement identities for accepted ones. Two independent channels send different snapshots using the same work identifiers, and each observes its own correlated plan. A fresh planner process returns the same result for identical input. The test observes planning replies. The reservation and worker fixtures exercise those subsequent effects separately.
 
 The {bpref "direct-gateway-placement"}[direct gateway placement] fixture drives the same pool used by the process-local gateway. A native loopback planner selects a different worker from the built-in policy. An unavailable planner, an empty selection, and an unoffered worker produce no charge or worker call. When a competing call fills the worker while another plan is outstanding, the dispatcher observes a new snapshot and uses another eligible worker. Each call returns its own live charge on completion.
 

@@ -14,6 +14,7 @@ import Hydra.Controller.ReportMaterialization.Recovery
 import Hydra.Controller.ReportMaterializationRefinement
 import Hydra.Controller.WorkerDispatch
 import Hydra.Denotation.BackendSubstitution
+import Hydra.Denotation.CompletionContext
 import Hydra.Denotation.InvocationHistory
 import Hydra.Denotation.InvocationNamespace
 import Hydra.Denotation.Persistence
@@ -129,7 +130,7 @@ Fix a registry history and the selected occurrences for one page. A proposed che
 Conversely, a successful session justified by the final registry admits an exact replay from that registry. This constructs a fresh pass. The observations alone cannot reconstruct earlier writes or callback effects.
 :::
 
-:::theorem "report-materialization-runtime" (parent := "report-materialization-refinement") (uses := "ordered-registration-correspondence, report-receipt-checkpoint-counterexample, selection-from-open-prefix, ordered-runtime-retry, ordered-runtime-lost-reply, ordered-runtime-resumed, ordered-runtime-selection")
+:::theorem "report-materialization-runtime" (parent := "report-materialization-refinement") (uses := "ordered-registration-correspondence, report-receipt-checkpoint-counterexample, selection-from-open-prefix, ordered-runtime-retry, ordered-runtime-lost-reply, ordered-runtime-resumed, ordered-runtime-selection, open-report-pass")
 The {bpref "ordered-runtime-page"}[successful page step] relates a checkpoint proposal to its poll, classification and ordered registration rounds in Lean for the caller's registration policy. The {bpref "ordered-runtime-selection"}[named selection law] identifies requests at the first occurrence of a name when the reported job provides the requested output.
 
 After a failed page notification, the {bpref "ordered-runtime-retry"}[page retry law] gives the same ordered intents and keys on a second successful step from the old checkpoint. This requires the same fresh rows, interpretation, job observations, selection and evidence functions. Each successful registration and callback must preserve earlier bindings and record the returned pair. The bindings must survive the interruption and the next poll.
@@ -138,7 +139,7 @@ If a {bpref "ordered-runtime-lost-reply"}[registration call raises an I/O error]
 
 The {bpref "ordered-runtime-resumed"}[resumed step] connects this interruption to a successful retry from the old checkpoint. With the same interpretation, job observation, selection and evidence functions, only the fresh rows through the interrupted row need to repeat. Both passes must satisfy the registration and callback law above, and the next poll must preserve the bindings represented immediately before the failed call. The retry recovers the confirmed pairs in order and returns a key for the interrupted request. A binding for that request in the registry after the new poll determines the key. The key alone cannot tell who allocated it.
 
-Establish the origin of the supplied report prefix and show which bindings and callback effects survive refusals, interruptions and restarts. Prove that the consuming loop can recover the cursor and table together or reconstruct them from retained reports while preserving the original citations, including across duplicate observations. A callback can perform an effect and then fail. Any promise of unique delivery needs evidence beyond exact registration replay.
+The {bpref "open-report-pass"}[replay law] reconstructs local checkpoints from zero over successful single-report pulls whose first ranges observe an open journal. The persistent consumer must justify its source and producer filtering and show which bindings and callback effects survive interruptions. Prove that recovery preserves original citations across restarts, duplicate observations, page boundary changes and sealing, including when the consumer reconstructs only part of the table. A callback can perform an effect and then fail. Any promise of unique delivery needs evidence beyond exact registration replay.
 :::
 
 # Realization
@@ -337,7 +338,7 @@ A fresh success can commit only after the backend confirms retention of an open 
 
 Retirement leaves a still-eligible completion open. Once its grant cannot commit fresh success, retirement permanently closes the reference to new holds. After all admitted holds end, the authority identifies the exact dispatch for physical release. An uncertain operation can be retried with the same reference and identity. The backend preserves the release decision against delayed preparation.
 
-Releasing this reference withdraws one reason for protection. Another consumer can still need the same artifact through a different root. The {bpref "retention-release-authority-refinement"}[collection obligation] concerns all live reasons at the time of removal.
+A {bpref "managed-release-acknowledgment"}[release acknowledgement] concerns one reference. Releasing it withdraws one reason for protection. Another consumer can still need the same artifact through a different root. The {bpref "retention-release-authority-refinement"}[collection obligation] concerns all live reasons at the time of removal.
 :::
 
 :::definition "reserved-evidence-store" (parent := "completion-contracts") (uses := "unit-reserved-completion-store, evidenced-completion-store, reserved-evidence-settlement") (lean := "Hydra.Completion.ReservedEvidenceStore, Hydra.Completion.ReservedEvidenceStore.readStatus")
@@ -411,6 +412,14 @@ Open refinement obligation. For a deterministic operation, interpreting its resu
 For a finite synchronized client and backend, a visible client trace is possible exactly when its shared actions match a backend trace after erasing private steps. Inclusion of backend traces is preserved by composition with the client and further projection. Within a protected terminal-read scope, a covered completion promotion preserves every such read client's finite traces. One read can distinguish a changed in-scope outcome.
 :::
 
+:::theorem "completion-context-substitution" (parent := "backend-correctness") (uses := "completion-store-interface, persistence-contract, finite-backend-substitution") (lean := "Hydra.BackendSubstitution.CompletionContext.Correct, Hydra.BackendSubstitution.CompletionContext.Legal, Hydra.BackendSubstitution.CompletionContext.protocol, Hydra.BackendSubstitution.CompletionContext.explains, Hydra.BackendSubstitution.CompletionContext.outcomes, Hydra.BackendSubstitution.CompletionContext.contextual, Hydra.BackendSubstitution.CompletionContext.writes_substitution, Hydra.BackendSubstitution.CompletionContext.Recorded, Hydra.BackendSubstitution.CompletionContext.projected, Hydra.BackendSubstitution.CompletionContext.answered_only, Hydra.BackendSubstitution.CompletionContext.retry_distinguishes")
+Fix a set of request generations. Suppose two serial implementations of reserve, resolve and read agree initially on these generations. Restrict calls to this scope. Each operation has the specified reply and successor observations throughout that scope. Then each log explaining the calls under one implementation also explains them under the other, including the same unanswered operations. The same log gives the same scoped observations. Under the same rule for unanswered effects, the two contracts admit identical finite traces with any synchronized client. This holds for a newest-first list of writes and a direct history when unanswered operations may take effect.
+
+Allowing or excluding unanswered effects gives the same verdict when checking a fully answered history in isolation. Checking each prefix can distinguish the policies. A proposal for a pending generation can take effect without a reply. Its retry can report `alreadyCommitted`. Requiring a reply for every effect excludes that prefix.
+
+Now consider a provider starting with an empty call history. Require it to record every start and reply, preserve that history through private steps and supply a covered, linearizable run for every visible prefix. Its client traces remain within the alternative contract allowing unanswered effects, even after projection to public events. Each prefix can have its own explaining order. This inclusion gives no guarantee that the provider realizes every allowed trace.
+:::
+
 :::theorem "scoped-completion-substitution" (parent := "backend-correctness") (uses := "finite-backend-substitution, recoverable-completion-store") (lean := "Hydra.BackendSubstitution.querySnapshot_observations_eq_iff, Hydra.Completion.ScopedObservations.lookup_agrees_of_record, Hydra.Completion.ScopedObservations.replace")
 At a fixed authoritative cut, a client can read an exact generation entry or look up a particular first grant receipt. The scope check uses the query's generation. Two snapshots supply the same finite query language exactly when they offer the same queries and return the same answers. Equality in the promised scope preserves every connected read client's finite traces. A retained first record fixes both the exact replay answer and the classification of changed claimant or request parameters. An available query reporting an absent record is a distinct observation from an unavailable query.
 
@@ -421,6 +430,6 @@ The serving-availability premise applies to the covered queries at the cut. Excl
 A shorter journal can consolidate an exact retry and reorder an unrelated reservation while giving every scoped read client the same observations. The original journal cannot be a prefix of that successor. In another history the successor preserves the exact terminal entry and omits one rejected first receipt. One query for that receipt distinguishes the snapshots.
 :::
 
-:::theorem "backend-substitution" (parent := "backend-correctness") (uses := "backend-refinement, finite-backend-substitution")
-Open deployment obligation. Establish that the deployed adapters and their asynchronous composition meet the modeled trace contract under the covered faults. Establish promised progress on admissible maximal executions under the same environmental assumptions.
+:::theorem "backend-substitution" (parent := "backend-correctness") (uses := "backend-refinement, completion-context-substitution, scoped-completion-substitution")
+*Open deployment obligation.* Establish that deployed adapters and their asynchronous composition meet the modeled trace contract under the covered faults. The basic completion law omits grants, guards and evidence receipts. The fixed snapshot law does not cover later writes. Justify the histories and fault coverage for each deployed operation. Establish promised progress on admissible maximal executions under the same environmental assumptions.
 :::
