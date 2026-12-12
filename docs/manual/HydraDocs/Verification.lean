@@ -50,6 +50,17 @@ Focused checks with pinned Iets and an isolated cache root observed a cold compi
 
 A private-daemon check registered a source path that the Iets process could not read at its logical store location. Selecting that daemon as the evaluation store left the raw-file evaluation unable to open its input. With the same source bytes supplied at a locally readable path and the same daemon selected, Iets emitted a report and registered the resulting derivation.
 
+## Building an existing derivation with Iets
+%%%
+tag := "iets-grpc-direct-check"
+%%%
+
+The x86-64 Linux run of the opt-in `iets-grpc-direct` test used two guests with 2 GiB each. On the client, `nix-instantiate` creates a derivation with outputs `out` and `dev` and a fresh input file. The worker already has Bash but lacks the derivation and input. Neither guest has either output. Substitution is disabled.
+
+Pinned Iets runs `plumbing build` with its native gRPC client, executable fallback disabled and the local daemon route unavailable. The command must fail before the worker service starts. With the standalone {ref "nix-grpc-store-deployment"}[store server] running, require `AddMultipleToStore` and `BuildDerivation` for the submitted work. Check the uploaded files, worker build log, selected bytes and input reference. Iets reports only `dev`. The first successful call must leave both outputs absent from the client store and produce no `FetchNars`.
+
+Repeat with `--fetch-to /run/fetched`. Require `FetchNars` and no additional `BuildDerivation`. Only the selected file appears in that directory. Its bytes still contain the input store path. Neither output is registered or present in the client store. In the two-guest probe the server logged two uploaded paths, two build outputs and one fetched path. The test uses plaintext inside the isolated VM network. It exercises no Hydra grant, farm deployment or niks3 publication.
+
 # Remote evaluation and report replay
 
 The `evaluator-journal` check runs a {bpref "grpc-evaluation-journal-page"}[native Lean server and client] on separate NixOS guests with a {bpref "sqlite-evaluation-journal"}[SQLite report journal]. A controlled producer commits an Iets-format report and remains open behind a gate. A controller reads it and commits a realization grant. The test kills that controller before it saves the read position. A fresh process rereads the page, verifies the exact prior dispatch and grant receipt, and distinguishes an empty running page from termination. The fixture checks one selected output and records a grant without running a build.
@@ -1222,6 +1233,7 @@ On Linux, run `python3 nixos-tests/test-lease-gate.py "$TMPDIR"` in the pinned d
 Run the following additional checks separately from the grouped suite. The three guests in the competition test allocate 7 GiB in total. Each four-guest Kubernetes scenario allocates 16 GiB of guest memory and four 20 GiB virtual disks. Each cross-host evaluator comparison defines eight guests. Once the input origin shuts down, the providers run successively alongside the input replica. Allow 5 GiB for the active controller and evaluator pair plus the replica’s memory. The evaluator shuts down before the receiver starts, leaving 4.5 GiB for the controller and receiver plus the replica’s memory. Allow additional memory and disk space for the host and image layers.
 
 ```
+nix build -L --no-link .#hydraJobs.nixosTests.iets-grpc-direct.x86_64-linux
 nix build -L --no-link .#hydraJobs.nixosTests.local-scheduled-hydra.x86_64-linux
 nix build -L --no-link .#hydraJobs.nixosTests.scheduled-jobset.x86_64-linux
 nix build -L --no-link .#hydraJobs.nixosTests.scheduled-jobset-competition.x86_64-linux

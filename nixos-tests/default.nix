@@ -120,6 +120,15 @@ in
 
   install = forEachSystem (system: import ./install.nix { inherit system nixpkgs common; });
 
+  iets-grpc-direct = forEachSystem (
+    system:
+    import ./iets-grpc-direct.nix {
+      inherit system nixpkgs;
+      iets = ietsFor system;
+      nixGrpcDaemon = nixGrpcDaemonFor system;
+    }
+  );
+
   jobset-distribution = forEachSystem (
     system:
     import ./jobset-distribution.nix {
