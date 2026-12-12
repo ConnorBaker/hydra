@@ -18,19 +18,24 @@ let
       pkgs.dockerTools.fakeNss
     ];
   };
-  replacements = {
-    pgTimeouts = lib.concatStringsSep "\\\\n" pgTimeouts;
+  imageRef = "${image.imageName}:${image.imageTag}";
+  tools = {
     web = lib.getExe web;
     curl = lib.getExe pkgs.curl;
     bash = lib.getExe pkgs.bash;
-    psql = "${pkgs.postgresql_17}/bin/psql";
     socat = lib.getExe pkgs.socat;
-    imageRef = "${image.imageName}:${image.imageTag}";
+  };
+  replacements = {
+    webValues = builtins.toJSON {
+      image = imageRef;
+      inherit tools pgTimeouts;
+    };
+    inherit (tools) curl;
+    psql = "${pkgs.postgresql_17}/bin/psql";
   };
 in
 {
-  inherit image;
-  imageRef = "${image.imageName}:${image.imageTag}";
+  inherit image imageRef;
   python = builtins.replaceStrings (map (key: "@${key}@") (
     builtins.attrNames replacements
   )) (builtins.attrValues replacements) (builtins.readFile ./kubernetes-hydra-web.py);

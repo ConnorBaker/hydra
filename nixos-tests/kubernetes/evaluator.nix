@@ -1,13 +1,11 @@
 {
   pkgs,
   evaluator,
-  namespace ? "hydra",
   hostname ? "kube2",
 }:
 
 let
   inherit (pkgs) lib;
-  name = "hydra-evaluator";
   state = "/var/lib/hydra-kubernetes-evaluator";
   transferState = "/var/lib/hydra-kubernetes-input-cache";
   gate = "${state}/first.nix";
@@ -79,100 +77,11 @@ let
     ];
   };
   imageRef = "docker.io/library/${image.imageName}:${image.imageTag}";
-  labels.app = name;
-  volume = name: path: {
-    inherit name;
-    hostPath = {
-      inherit path;
-      type = "Directory";
-    };
-  };
-  mount = name: mountPath: readOnly: { inherit name mountPath readOnly; };
-  container = {
-    inherit name;
-    image = imageRef;
-    imagePullPolicy = "Never";
-    command = [
-      (lib.getExe evaluator)
-      "/etc/hydra/evaluator.json"
-      "0.0.0.0:${toString port}"
-    ];
-    env = [
-      {
-        name = "IETS_CACHE";
-        value = "false";
-      }
-      {
-        name = "TMPDIR";
-        value = "${state}/tmp";
-      }
-    ];
-    ports = [
-      {
-        name = "grpc";
-        containerPort = port;
-      }
-    ];
-    readinessProbe = {
-      grpc = { inherit port; };
-      periodSeconds = 1;
-    };
-    volumeMounts = [
-      (mount "store" "/nix/store" true)
-      (mount "daemon" "/nix/var/nix/daemon-socket" true)
-      (mount "journal" state false)
-    ];
-  };
-  workload = {
-    apiVersion = "v1";
-    kind = "List";
-    items = [
-      {
-        apiVersion = "apps/v1";
-        kind = "Deployment";
-        metadata = { inherit name namespace; };
-        spec = {
-          replicas = 1;
-          selector.matchLabels = labels;
-          template = {
-            metadata = { inherit labels; };
-            spec = {
-              nodeSelector."kubernetes.io/hostname" = hostname;
-              automountServiceAccountToken = false;
-              containers = [ container ];
-              volumes = [
-                (volume "store" "/nix/store")
-                (volume "daemon" "/nix/var/nix/daemon-socket")
-                (volume "journal" state)
-              ];
-            };
-          };
-        };
-      }
-      {
-        apiVersion = "v1";
-        kind = "Service";
-        metadata = { inherit name namespace; };
-        spec = {
-          selector = labels;
-          ports = [
-            {
-              name = "grpc";
-              inherit port;
-              targetPort = "grpc";
-              appProtocol = "kubernetes.io/h2c";
-            }
-          ];
-        };
-      }
-    ];
-  };
 in
 {
   inherit
     image
     imageRef
-    workload
     source
     evaluationArgs
     profile
@@ -182,6 +91,13 @@ in
     gate
     state
     ;
+
+  values = {
+    enabled = true;
+    inherit hostname state port;
+    image = imageRef;
+    executable = lib.getExe evaluator;
+  };
 
   # This fixture runs evaluation in the pod and delegates store registration
   # to the node's stock daemon. The mount keeps the daemon's paths readable.

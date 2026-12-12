@@ -1,0 +1,41 @@
+{{- $web := .Values.web -}}
+{{- if $web.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: hydra-web
+  namespace: {{ .Release.Namespace | quote }}
+data:
+  {{- range $lane := $web.lanes }}
+  {{ $lane.name }}.json: |-
+    {
+      "tools": {"store": "local"},
+      "jobsets": [{
+        "project": {{ $web.project | mustToJson }},
+        "name": {{ $lane.name | mustToJson }},
+        "source": {{ $lane.evaluator.source | mustToJson }},
+        "evaluationArgs": {{ $lane.evaluator.evaluationArgs | mustToJson }},
+        "selections": [{"name": {{ $lane.output | mustToJson }}, "output": "out"}]
+      }],
+      "remote": {
+        "evaluator": {{ $web.evaluator | mustToJson }},
+        "profiles": [{
+          "project": {{ $web.project | mustToJson }},
+          "jobset": {{ $lane.name | mustToJson }},
+          "profile": {{ $lane.evaluator.key | mustToJson }}
+        }],
+        "registry": {"backend": "postgres", "postgres": {
+          "service": {{ $lane.database | mustToJson }},
+          "serviceFile": "/run/hydra-credentials/pg_service.conf"
+        }},
+        "reservations": {"pool": {{ $lane.pool | mustToJson }}, "slots": 1},
+        "realizationWorker": {
+          "name": {{ $lane.worker.name | mustToJson }},
+          "host": {{ $lane.worker.host | mustToJson }},
+          "port": {{ $lane.worker.port }},
+          "profiles": [{{ $lane.realization | mustToJson }}]
+        }
+      }
+    }
+  {{- end }}
+{{- end }}

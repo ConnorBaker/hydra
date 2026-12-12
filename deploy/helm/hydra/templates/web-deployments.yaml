@@ -1,0 +1,136 @@
+{{- $web := .Values.web -}}
+{{- if $web.enabled }}
+{{- range $replica := list "primary" "replacement" }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: hydra-web-{{ $replica }}
+  namespace: {{ $.Release.Namespace | quote }}
+spec:
+  replicas: {{ ternary 1 0 (or $web.concurrent (eq $replica "primary")) }}
+  selector:
+    matchLabels:
+      app: hydra-web
+      replica: {{ $replica }}
+  template:
+    metadata:
+      labels:
+        app: hydra-web
+        replica: {{ $replica }}
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/web-config.yaml") $ | sha256sum }}
+    spec:
+      automountServiceAccountToken: false
+      nodeSelector:
+        kubernetes.io/hostname: {{ index $web.hosts $replica | quote }}
+      initContainers:
+        - name: credentials
+          image: {{ $web.image | quote }}
+          imagePullPolicy: Never
+          command:
+            - {{ $web.tools.bash | quote }}
+            - -eu
+            - -c
+            - |
+              umask 077
+              for database in "$@"; do
+                printf '[%s]\nhost=%s\ndbname=%s\nuser=%s\npassword=%s\ntarget_session_attrs=read-write\n%s\n' \
+                  "$database" "$PG_FIXTURE_HOST" "$database" "$PG_FIXTURE_USER" "$PG_FIXTURE_PASSWORD" "$PG_FIXTURE_TIMEOUTS"
+              done > /run/hydra-credentials/pg_service.conf
+            - credentials
+            {{- range $lane := $web.lanes }}
+            - {{ $lane.database | quote }}
+            {{- end }}
+          env:
+            - name: PG_FIXTURE_HOST
+              value: {{ printf "%s.%s.svc.cluster.local" $web.databaseService $.Release.Namespace | quote }}
+            - name: PG_FIXTURE_TIMEOUTS
+              value: {{ join "\n" $web.pgTimeouts | quote }}
+            - name: PG_FIXTURE_USER
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $web.databaseSecret | quote }}
+                  key: username
+            - name: PG_FIXTURE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $web.databaseSecret | quote }}
+                  key: password
+          volumeMounts:
+            - name: credentials
+              mountPath: /run/hydra-credentials
+      containers:
+        {{- range $index, $lane := $web.lanes }}
+        {{- $authority := printf "%s:%d" $lane.hostname (int $lane.publicPort) }}
+        - name: web-{{ $lane.name }}
+          image: {{ $web.image | quote }}
+          imagePullPolicy: Never
+          command:
+            - {{ $web.tools.web | quote }}
+            - /etc/hydra/{{ $lane.name }}.json
+            - {{ add 3000 $index | quote }}
+            - {{ add 8089 $index | quote }}
+          env:
+            - name: HYDRA_WEB_PUBLIC_ORIGIN
+              value: {{ printf "http://%s" $authority | quote }}
+            - name: HYDRA_WEB_STATE_DIR
+              value: /run/hydra
+            - name: TMPDIR
+              value: /run/hydra
+            - name: HOME
+              value: /run/hydra
+            - name: LEAN_NUM_THREADS
+              value: "2"
+            - name: PGSERVICEFILE
+              value: /run/hydra-credentials/pg_service.conf
+          volumeMounts:
+            - name: credentials
+              mountPath: /run/hydra-credentials
+              readOnly: true
+            - name: config
+              mountPath: /etc/hydra
+              readOnly: true
+            - name: state-{{ $lane.name }}
+              mountPath: /run/hydra
+          readinessProbe:
+            exec:
+              command:
+                - {{ $web.tools.curl | quote }}
+                - --fail
+                - --silent
+                - --max-time
+                - "2"
+                - --header
+                - {{ printf "Host: %s" $authority | quote }}
+                - {{ printf "http://127.0.0.1:%d/jobset/%s/%s" (add 3000 $index) $web.project $lane.name | quote }}
+            periodSeconds: 2
+            timeoutSeconds: 3
+        - name: proxy-{{ $lane.name }}
+          image: {{ $web.image | quote }}
+          imagePullPolicy: Never
+          command:
+            - {{ $web.tools.socat | quote }}
+            {{- if $web.concurrent }}
+            # Observe which frontend answered the browser before fault injection.
+            - -v
+            {{- end }}
+            - TCP4-LISTEN:{{ add 8000 $index }},reuseaddr,fork
+            - TCP4:127.0.0.1:{{ add 3000 $index }}
+          ports:
+            - name: http-{{ $lane.name }}
+              containerPort: {{ add 8000 $index }}
+        {{- end }}
+      volumes:
+        - name: credentials
+          emptyDir:
+            medium: Memory
+        - name: config
+          configMap:
+            name: hydra-web
+        {{- range $lane := $web.lanes }}
+        - name: state-{{ $lane.name }}
+          emptyDir: {}
+        {{- end }}
+{{- end }}
+{{- end }}

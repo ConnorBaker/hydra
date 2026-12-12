@@ -36,7 +36,7 @@ build_lean_checks lean-denotation iets-evaluator evaluator-journal evaluator-reg
 build_lean_checks managed-iets-evaluator evaluation-shards nixpkgs-release-journal
 build_lean_checks jobset-gateway local-hydra stock-nix-distribution
 build_lean_checks native-ingress-recovery envoy-ingress-recovery kubernetes-ingress-recovery
-build_lean_checks kubernetes-cluster
+build_lean_checks helm-chart kubernetes-cluster
 build_lean_checks kubernetes-managed-builders
 build_lean_checks jobset-distribution remote-jobset-gateway realization-worker-grpc
 build_lean_checks completion-history completion-failover reserved-grants

@@ -1,0 +1,164 @@
+"""Check the chart offline, including the exact resources of each release."""
+
+import json
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+import yaml
+
+
+def render(package, role, values, *flags):
+    result = subprocess.check_output(
+        ["helm", "template", f"hydra-{role}", package, "--namespace", "hydra", "-f", values, *flags],
+        text=True,
+    )
+    resources = {}
+    for resource in yaml.safe_load_all(result):
+        kind, meta = resource["kind"], resource["metadata"]
+        key = kind, meta["name"]
+        assert meta["namespace"] == "hydra" and key not in resources, key
+        resources[key] = resource
+    return resources
+
+
+def pod(resources, name, host, count):
+    deployment = resources.pop(("Deployment", name))["spec"]
+    assert deployment["replicas"] == count
+    template = deployment["template"]
+    assert deployment["selector"]["matchLabels"] == template["metadata"]["labels"]
+    spec = template["spec"]
+    assert spec["nodeSelector"]["kubernetes.io/hostname"] == host
+    assert spec["automountServiceAccountToken"] is False
+    assert all(c["imagePullPolicy"] == "Never" for c in spec["containers"])
+    return template["metadata"]["labels"], spec
+
+
+def check_backend(resources, values, *, builders_only=False):
+    for builder in values["builders"]:
+        name = builder["name"]
+        service = resources.pop(("Service", name))["spec"]
+        endpoints = resources.pop(("EndpointSlice", name + "-host"))
+        assert "selector" not in service
+        assert endpoints["metadata"]["labels"]["kubernetes.io/service-name"] == name
+        port = {"name": "grpc", "port": builder["port"], "protocol": "TCP", "appProtocol": "kubernetes.io/h2c"}
+        assert service["ports"] == [port | {"targetPort": builder["port"]}]
+        assert endpoints["ports"] == [port] and endpoints["addressType"] == "IPv4"
+        assert endpoints["endpoints"] == [{
+            "nodeName": builder["node"], "addresses": [builder["address"]], "conditions": {"ready": True},
+        }]
+    if not builders_only:
+        evaluator = values["evaluator"]
+        labels, spec = pod(resources, "hydra-evaluator", evaluator["hostname"], 1)
+        service = resources.pop(("Service", "hydra-evaluator"))["spec"]
+        assert service["selector"] == labels == {"app": "hydra-evaluator"}
+        container, = spec["containers"]
+        port, = service["ports"]
+        assert port["port"] == container["readinessProbe"]["grpc"]["port"] == evaluator["port"]
+        assert container["ports"] == [{"name": port["targetPort"], "containerPort": port["port"]}]
+        assert container["image"] == evaluator["image"]
+        assert container["command"][0] == evaluator["executable"]
+        paths = {v["name"]: v["hostPath"]["path"] for v in spec["volumes"]}
+        mounts = {v["name"]: v for v in container["volumeMounts"]}
+        assert paths["journal"] == mounts["journal"]["mountPath"] == evaluator["state"]
+        assert not mounts["journal"]["readOnly"] and mounts["daemon"]["readOnly"] and mounts["store"]["readOnly"]
+    assert not resources, resources.keys()
+
+
+def check_web(resources, web, *, concurrent):
+    configs = resources.pop(("ConfigMap", "hydra-web"))["data"]
+    for replica, host in web["hosts"].items():
+        labels, spec = pod(resources, "hydra-web-" + replica, host, int(concurrent or replica == "primary"))
+        assert labels == {"app": "hydra-web", "replica": replica}
+        credentials, = spec["initContainers"]
+        databases = [lane["database"] for lane in web["lanes"]]
+        assert credentials["command"][-len(databases):] == databases
+        volumes = {v["name"]: v for v in spec["volumes"]}
+        assert volumes["credentials"]["emptyDir"]["medium"] == "Memory"
+        env = {e["name"]: e for e in credentials["env"]}
+        for variable, key in [("PG_FIXTURE_USER", "username"), ("PG_FIXTURE_PASSWORD", "password")]:
+            assert env[variable]["valueFrom"]["secretKeyRef"] == {"name": web["databaseSecret"], "key": key}
+        assert env["PG_FIXTURE_TIMEOUTS"]["value"].splitlines() == web["pgTimeouts"]
+        assert env["PG_FIXTURE_HOST"]["value"] == web["databaseService"] + ".hydra.svc.cluster.local"
+        containers = {c["name"]: c for c in spec["containers"]}
+        for i, lane in enumerate(web["lanes"]):
+            name = lane["name"]
+            container = containers["web-" + name]
+            assert container["command"][1:3] == [f"/etc/hydra/{name}.json", str(3000 + i)]
+            mounts = {v["name"]: v for v in container["volumeMounts"]}
+            assert mounts["credentials"]["readOnly"] and mounts["credentials"]["mountPath"] == "/run/hydra-credentials"
+            proxy = containers["proxy-" + name]
+            assert proxy["command"][-1] == f"TCP4:127.0.0.1:{3000 + i}"
+            assert ("-v" in proxy["command"]) == concurrent
+            assert proxy["ports"] == [{"name": "http-" + name, "containerPort": 8000 + i}]
+
+    for i, lane in enumerate(web["lanes"]):
+        name = lane["name"]
+        config = json.loads(configs.pop(name + ".json"))
+        remote = config["remote"]
+        jobset, = config["jobsets"]
+        assert jobset["evaluationArgs"] == lane["evaluator"]["evaluationArgs"]
+        assert jobset["source"] == lane["evaluator"]["source"]
+        assert jobset["selections"] == [{"name": lane["output"], "output": "out"}]
+        assert remote["evaluator"] == web["evaluator"]
+        assert remote["profiles"][0]["profile"] == lane["evaluator"]["key"]
+        assert remote["registry"]["postgres"]["service"] == lane["database"]
+        assert remote["reservations"]["pool"] == lane["pool"]
+        assert remote["realizationWorker"] == lane["worker"] | {"profiles": [lane["realization"]]}
+        target = "hydra-web-" + name
+        route = resources.pop(("HTTPRoute", target))["spec"]
+        service = resources.pop(("Service", target))["spec"]
+        assert route["hostnames"] == [lane["hostname"]]
+        assert route["parentRefs"] == [{"name": web["gateway"], "sectionName": web["listener"]}]
+        assert route["rules"][0]["backendRefs"] == [{"name": target, "port": 8000 + i}]
+        assert service["ports"] == [{"name": "http", "port": 8000 + i, "targetPort": "http-" + name}]
+        selector = {"app": "hydra-web"}
+        if not concurrent:
+            selector["replica"] = "primary"
+        assert service["selector"] == selector
+    assert not configs and not resources, resources.keys()
+
+
+def reject(package, values, reason):
+    result = subprocess.run(
+        ["helm", "template", "hydra", package, "--namespace", "hydra", "-f", "-"],
+        input=json.dumps(values), text=True, capture_output=True,
+    )
+    assert result.returncode > 0 and reason in result.stderr, (reason, result.stderr)
+
+
+def check(chart, directory):
+    backend, web = (chart / "examples" / name for name in ("backend.yaml", "web.yaml"))
+    for profile in (backend, web):
+        subprocess.run(["helm", "lint", "--strict", chart, "-f", profile], check=True)
+    subprocess.run(["helm", "package", chart, "--destination", directory], check=True)
+    package, = Path(directory).glob("hydra-*.tgz")
+    values = yaml.safe_load(backend.read_text())
+    frontend = yaml.safe_load(web.read_text())["web"]
+    # Only the assigned Service IPs are learned between the two example releases.
+    workers = [lane["worker"] for lane in frontend["lanes"]]
+    assert {(w["name"], w["port"]) for w in workers} == {(b["name"], b["port"]) for b in values["builders"]}
+    assert frontend["evaluator"]["port"] == values["evaluator"]["port"]
+    check_backend(render(package, "backend", backend), values)
+    builders = render(package, "backend", backend, "--set", "evaluator.enabled=false")
+    check_backend(builders, values, builders_only=True)
+    check_web(render(package, "web", web), frontend, concurrent=False)
+    active = render(package, "web", web, "--set", "web.concurrent=true")
+    check_web(active, frontend, concurrent=True)
+
+    first, second = values["builders"]
+    reject(package, {}, "Enable the evaluator")
+    reject(package, {"builders": [first, second | {"name": first["name"]}]}, "Duplicate builder name")
+    reject(package, {"builders": [first | {"name": "hydra-evaluator"}]}, "Reserved Service")
+    reject(package, {"builders": [first | {"port": 65536}]}, "port")
+    reject(package, {"web": frontend | {"password": "forbidden"}}, "password")
+    a, b = frontend["lanes"]
+    lanes = [a, b | {"database": a["database"]}]
+    reject(package, {"web": frontend | {"lanes": lanes}}, "Duplicate web lane database")
+    hosts = frontend["hosts"] | {"replacement": frontend["hosts"]["primary"]}
+    reject(package, {"web": frontend | {"hosts": hosts}}, "Web hosts must be distinct")
+
+
+with TemporaryDirectory() as directory:
+    check(Path(sys.argv[1]), directory)

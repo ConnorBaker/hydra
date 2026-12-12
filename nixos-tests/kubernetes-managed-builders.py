@@ -56,7 +56,8 @@ for (service, guest), profile in zip(routes, profiles, strict=True):
         worker_driver, "seed", sqlite, database, service, profile["derivationPath"], profile["outputPath"],
     ]), timeout=timeout)
 
-kube2.succeed(f"k3s kubectl apply -f {settings['manifest']}")
+install_backend(kube2, timeout)
+kube2.succeed(f"k3s kubectl apply -f {settings['probeManifest']}")
 kube2.succeed(f"{kubectl} wait --for=condition=Ready pod/builder-probe --timeout=120s")
 addresses = []
 for service, _ in routes:

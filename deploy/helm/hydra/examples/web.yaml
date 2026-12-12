@@ -1,0 +1,73 @@
+# Render example. Supply the packaged tool paths and actual Service IPs,
+# gateway, database references and job profiles for a running deployment.
+web:
+  enabled: true
+  image: hydra-cluster-web:fixture
+  tools:
+    web: /bin/hydra-web
+    curl: /bin/curl
+    bash: /bin/bash
+    socat: /bin/socat
+  pgTimeouts:
+    - connect_timeout=5
+    - keepalives=1
+    - keepalives_idle=3
+    - keepalives_interval=2
+    - keepalives_count=3
+    - tcp_user_timeout=10000
+  databaseService: hydra-db-rw
+  databaseSecret: hydra-db-app
+  gateway: hydra
+  listener: http
+  concurrent: false
+  hosts:
+    primary: kube2
+    replacement: kube3
+  project: cluster
+  evaluator:
+    authority: cluster-evaluator
+    host: 10.43.0.10
+    port: 50060
+  lanes:
+    - name: first
+      hostname: first.hydra.test
+      publicPort: 30082
+      database: hydra_a
+      pool: builder-a
+      output: [ci, first]
+      evaluator:
+        key: kube-early
+        source: /jobs.nix
+        evaluationArgs: [--argstr, releaseGate, /var/lib/hydra-kubernetes-evaluator/first.nix]
+      worker:
+        name: hydra-builder-a
+        host: 10.43.0.11
+        port: 20070
+      realization:
+        key: build-first
+        derivationPath: /nix/store/00000000000000000000000000000000-first.drv
+        outputName: out
+        outputPath: /nix/store/22222222222222222222222222222222-first
+        originStore: local
+        targetStore: local
+    - name: second
+      hostname: second.hydra.test
+      publicPort: 30082
+      database: hydra_b
+      pool: builder-b
+      output: [ci, second]
+      evaluator:
+        key: kube-second
+        source: /jobs.nix
+        evaluationArgs: [--argstr, releaseGate, /var/lib/hydra-kubernetes-evaluator/second.nix]
+      worker:
+        name: hydra-builder-b
+        host: 10.43.0.12
+        port: 20071
+      realization:
+        key: build-second
+        derivationPath: /nix/store/11111111111111111111111111111111-second.drv
+        outputName: out
+        outputPath: /nix/store/33333333333333333333333333333333-second
+        originStore: local
+        targetStore: local

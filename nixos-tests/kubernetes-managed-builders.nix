@@ -104,21 +104,20 @@ in
   testScript =
     { nodes, ... }:
     let
-      manifest = (pkgs.formats.json { }).generate "${name}.json" {
-        apiVersion = "v1";
-        kind = "List";
-        items =
-          builder.endpoint {
+      helm = import ./kubernetes/helm.nix {
+        inherit pkgs;
+        builders = [
+          (builder.endpoint {
             name = "builder-a";
             node = "kube1";
             address = nodes.kube1.networking.primaryIPAddress;
-          }
-          ++ builder.endpoint {
+          })
+          (builder.endpoint {
             name = "builder-b";
             node = "kube3";
             address = nodes.kube3.networking.primaryIPAddress;
-          }
-          ++ [ probePod ];
+          })
+        ];
       };
       fixtureSettings = builtins.toJSON (
         builder.settings
@@ -130,12 +129,13 @@ in
           driver = "${leanFixtures}/bin/hydra-check-kubernetes-builder";
           health = lib.getExe pkgs.grpc-health-probe;
           jobs = toString jobs;
-          manifest = toString manifest;
+          probeManifest = (pkgs.formats.json { }).generate "${name}-probe.json" probePod;
         }
       );
     in
     cluster.setup
     + builtins.readFile ./kubernetes/managed-builder.py
+    + helm
     + ''
       settings = ${fixtureSettings}
     ''

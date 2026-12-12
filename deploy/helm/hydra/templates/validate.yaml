@@ -1,0 +1,30 @@
+{{- if not (or .Values.evaluator.enabled .Values.builders .Values.web.enabled) }}
+  {{- fail "Enable the evaluator, configure builders or enable web" }}
+{{- end }}
+{{- $services := dict }}
+{{- range $builder := .Values.builders }}
+  {{- range $key := list $builder.name (printf "%s:%d" $builder.address (int $builder.port)) }}
+    {{- if hasKey $services $key }}
+      {{- fail (printf "Duplicate builder name or endpoint %s" $key) }}
+    {{- end }}
+    {{- $_ := set $services $key true }}
+  {{- end }}
+  {{- if or (eq $builder.name "hydra-evaluator") (hasPrefix "hydra-web-" $builder.name) }}
+    {{- fail (printf "Reserved Service name %s" $builder.name) }}
+  {{- end }}
+{{- end }}
+{{- if .Values.web.enabled }}
+  {{- if eq .Values.web.hosts.primary .Values.web.hosts.replacement }}
+    {{- fail "Web hosts must be distinct" }}
+  {{- end }}
+  {{- range $field := list "name" "hostname" "database" }}
+    {{- $seen := dict }}
+    {{- range $lane := $.Values.web.lanes }}
+      {{- $key := index $lane $field }}
+      {{- if hasKey $seen $key }}
+        {{- fail (printf "Duplicate web lane %s %s" $field $key) }}
+      {{- end }}
+      {{- $_ := set $seen $key true }}
+    {{- end }}
+  {{- end }}
+{{- end }}

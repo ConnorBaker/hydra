@@ -118,6 +118,15 @@ in
           inherit name node;
           address = nodes.${node}.networking.primaryIPAddress;
         };
+      helm = import ./kubernetes/helm.nix {
+        inherit pkgs;
+        evaluator = producer.values;
+        builders = [
+          (endpoint "builder-a" "kube1")
+          (endpoint "builder-b" "kube3")
+        ]
+        ++ lib.optional (loss == "gateways-writer") (endpoint "builder-c" "kube2");
+      };
       settings =
         builder.settings
         // {
@@ -133,15 +142,10 @@ in
             producer.profile
             producer.secondaryProfile
           ];
-          manifest = json "hydra-kubernetes.json" {
+          gatewayManifest = json "hydra-gateway.json" {
             apiVersion = "v1";
             kind = "List";
-            items =
-              gatewayObjects
-              ++ producer.workload.items
-              ++ endpoint "builder-a" "kube1"
-              ++ endpoint "builder-b" "kube3"
-              ++ lib.optionals (loss == "gateways-writer") (endpoint "builder-c" "kube2");
+            items = gatewayObjects;
           };
         }
         // lib.optionalAttrs writerLoss {
@@ -160,6 +164,7 @@ in
     + postgres.python
     + producer.testHelpers
     + lib.removePrefix "import json\nimport shlex\n" (builtins.readFile ./kubernetes/managed-builder.py)
+    + helm
     + frontend.python
     + ''
       settings: dict = ${builtins.toJSON settings}

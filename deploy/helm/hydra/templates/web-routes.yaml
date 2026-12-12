@@ -1,0 +1,42 @@
+{{- $web := .Values.web -}}
+{{- if $web.enabled }}
+{{- range $index, $lane := $web.lanes }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: hydra-web-{{ $lane.name }}
+  namespace: {{ $.Release.Namespace | quote }}
+spec:
+  selector:
+    app: hydra-web
+    {{- if not $web.concurrent }}
+    replica: primary
+    {{- end }}
+  ports:
+    - name: http
+      port: {{ add 8000 $index }}
+      targetPort: http-{{ $lane.name }}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: hydra-web-{{ $lane.name }}
+  namespace: {{ $.Release.Namespace | quote }}
+spec:
+  parentRefs:
+    - name: {{ $web.gateway | quote }}
+      sectionName: {{ $web.listener | quote }}
+  hostnames:
+    - {{ $lane.hostname | quote }}
+  rules:
+    - filters:
+        # The packaged loopback listener uses Catalyst's peer address.
+        - type: RequestHeaderModifier
+          requestHeaderModifier:
+            remove: [X-Forwarded-For, X-Forwarded-Host, X-Forwarded-Proto]
+      backendRefs:
+        - name: hydra-web-{{ $lane.name }}
+          port: {{ add 8000 $index }}
+{{- end }}
+{{- end }}

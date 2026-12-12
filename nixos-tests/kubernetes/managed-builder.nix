@@ -76,53 +76,14 @@ in
       node,
       address,
     }:
-    [
-      {
-        apiVersion = "v1";
-        kind = "Service";
-        metadata = {
-          inherit name;
-          namespace = "hydra";
-        };
-        spec.ports = [
-          {
-            inherit port;
-            name = "grpc";
-            targetPort = port;
-            protocol = "TCP";
-            appProtocol = "kubernetes.io/h2c";
-          }
-        ];
-      }
-      {
-        apiVersion = "discovery.k8s.io/v1";
-        kind = "EndpointSlice";
-        metadata = {
-          name = "${name}-host";
-          namespace = "hydra";
-          labels = {
-            "kubernetes.io/service-name" = name;
-            "endpointslice.kubernetes.io/managed-by" = "hydra.nixos-tests";
-          };
-        };
-        addressType = "IPv4";
-        ports = [
-          {
-            inherit port;
-            name = "grpc";
-            protocol = "TCP";
-            appProtocol = "kubernetes.io/h2c";
-          }
-        ];
-        endpoints = [
-          {
-            addresses = [ address ];
-            nodeName = node;
-            conditions.ready = true;
-          }
-        ];
-      }
-    ];
+    {
+      inherit
+        name
+        node
+        address
+        port
+        ;
+    };
 
   settings = {
     inherit port state unit;

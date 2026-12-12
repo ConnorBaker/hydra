@@ -6,7 +6,8 @@ with subtest("Install the synchronous database, ingress and gated remote evaluat
     postgres_install(kube1, settings["operatorManifest"], settings["resources"])
     seeded = prepare_evaluator(kube4, timeout)
     install_envoy_gateway(kube1)
-    kube1.succeed("k3s kubectl apply --server-side -f " + settings["manifest"])
+    kube1.succeed("k3s kubectl apply --server-side -f " + settings["gatewayManifest"])
+    install_backend(kube1, timeout)
     kube1.succeed("k3s kubectl -n hydra rollout status deploy/hydra-evaluator --timeout=120s")
     before = postgres_protect(kube1)
     hosts = [host for host in servers if host != before[1]]

@@ -1,0 +1,78 @@
+{{- if .Values.evaluator.enabled }}
+{{- $eval := .Values.evaluator }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: hydra-evaluator
+  namespace: {{ .Release.Namespace | quote }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: hydra-evaluator
+  template:
+    metadata:
+      labels:
+        app: hydra-evaluator
+    spec:
+      nodeSelector:
+        kubernetes.io/hostname: {{ $eval.hostname | quote }}
+      automountServiceAccountToken: false
+      containers:
+        - name: hydra-evaluator
+          image: {{ $eval.image | quote }}
+          imagePullPolicy: Never
+          command:
+            - {{ $eval.executable | quote }}
+            - /etc/hydra/evaluator.json
+            - "0.0.0.0:{{ $eval.port }}"
+          env:
+            - name: IETS_CACHE
+              value: "false"
+            - name: TMPDIR
+              value: {{ printf "%s/tmp" $eval.state | quote }}
+          ports:
+            - name: grpc
+              containerPort: {{ $eval.port }}
+          readinessProbe:
+            grpc:
+              port: {{ $eval.port }}
+            periodSeconds: 1
+          volumeMounts:
+            - name: store
+              mountPath: /nix/store
+              readOnly: true
+            - name: daemon
+              mountPath: /nix/var/nix/daemon-socket
+              readOnly: true
+            - name: journal
+              mountPath: {{ $eval.state | quote }}
+              readOnly: false
+      volumes:
+        - name: store
+          hostPath:
+            path: /nix/store
+            type: Directory
+        - name: daemon
+          hostPath:
+            path: /nix/var/nix/daemon-socket
+            type: Directory
+        - name: journal
+          hostPath:
+            path: {{ $eval.state | quote }}
+            type: Directory
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: hydra-evaluator
+  namespace: {{ .Release.Namespace | quote }}
+spec:
+  selector:
+    app: hydra-evaluator
+  ports:
+    - name: grpc
+      port: {{ $eval.port }}
+      targetPort: grpc
+      appProtocol: kubernetes.io/h2c
+{{- end }}

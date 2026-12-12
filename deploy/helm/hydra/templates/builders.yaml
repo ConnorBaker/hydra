@@ -1,0 +1,36 @@
+{{- range .Values.builders }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .name | quote }}
+  namespace: {{ $.Release.Namespace | quote }}
+spec:
+  ports:
+    - name: grpc
+      port: {{ .port }}
+      targetPort: {{ .port }}
+      protocol: TCP
+      appProtocol: kubernetes.io/h2c
+---
+apiVersion: discovery.k8s.io/v1
+kind: EndpointSlice
+metadata:
+  name: {{ printf "%s-host" .name | quote }}
+  namespace: {{ $.Release.Namespace | quote }}
+  labels:
+    kubernetes.io/service-name: {{ .name | quote }}
+    endpointslice.kubernetes.io/managed-by: hydra.nixos-tests
+addressType: IPv4
+ports:
+  - name: grpc
+    port: {{ .port }}
+    protocol: TCP
+    appProtocol: kubernetes.io/h2c
+endpoints:
+  - addresses:
+      - {{ .address | quote }}
+    nodeName: {{ .node | quote }}
+    conditions:
+      ready: true
+{{- end }}

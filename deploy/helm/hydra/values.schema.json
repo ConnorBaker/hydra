@@ -1,0 +1,155 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["evaluator", "builders", "web"],
+  "properties": {
+    "evaluator": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled"],
+      "if": {"properties": {"enabled": {"const": true}}},
+      "then": {"required": ["hostname", "image", "executable", "state", "port"]},
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "hostname": {"$ref": "#/definitions/nodeLabel"},
+        "image": {"$ref": "#/definitions/text"},
+        "executable": {"$ref": "#/definitions/path"},
+        "state": {"$ref": "#/definitions/path"},
+        "port": {"$ref": "#/definitions/port"}
+      }
+    },
+    "builders": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "node", "address", "port"],
+        "properties": {
+          "name": {"$ref": "#/definitions/service"},
+          "node": {"$ref": "#/definitions/host"},
+          "address": {"$ref": "#/definitions/ip"},
+          "port": {"$ref": "#/definitions/port"}
+        }
+      }
+    },
+    "web": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled"],
+      "if": {"properties": {"enabled": {"const": true}}},
+      "then": {
+        "required": [
+          "image", "tools", "pgTimeouts", "databaseService", "databaseSecret", "gateway",
+          "listener", "concurrent", "hosts", "project", "evaluator", "lanes"
+        ]
+      },
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "image": {"$ref": "#/definitions/text"},
+        "tools": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["web", "curl", "bash", "socat"],
+          "properties": {
+            "web": {"$ref": "#/definitions/path"},
+            "curl": {"$ref": "#/definitions/path"},
+            "bash": {"$ref": "#/definitions/path"},
+            "socat": {"$ref": "#/definitions/path"}
+          }
+        },
+        "pgTimeouts": {
+          "type": "array",
+          "items": {"type": "string", "pattern": "^(connect_timeout|keepalives|keepalives_idle|keepalives_interval|keepalives_count|tcp_user_timeout)=[0-9]+$"}
+        },
+        "databaseService": {"$ref": "#/definitions/service"},
+        "databaseSecret": {"$ref": "#/definitions/host"},
+        "gateway": {"$ref": "#/definitions/host"},
+        "listener": {"$ref": "#/definitions/host"},
+        "concurrent": {"type": "boolean"},
+        "hosts": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["primary", "replacement"],
+          "properties": {"primary": {"$ref": "#/definitions/nodeLabel"}, "replacement": {"$ref": "#/definitions/nodeLabel"}}
+        },
+        "project": {"$ref": "#/definitions/service"},
+        "evaluator": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["authority", "host", "port"],
+          "properties": {
+            "authority": {"$ref": "#/definitions/text"},
+            "host": {"$ref": "#/definitions/ip"},
+            "port": {"$ref": "#/definitions/port"}
+          }
+        },
+        "lanes": {
+          "description": "Proxy ports start at 8000 and must end before the first gateway port at 8089.",
+          "type": "array", "minItems": 1, "maxItems": 89, "items": {"$ref": "#/definitions/lane"}
+        }
+      }
+    }
+  },
+  "definitions": {
+    "text": {"type": "string", "minLength": 1},
+    "path": {"type": "string", "pattern": "^/[^\\s]+$"},
+    "host": {"type": "string", "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$", "maxLength": 253},
+    "nodeLabel": {"allOf": [{"$ref": "#/definitions/host"}, {"maxLength": 63}]},
+    "service": {"type": "string", "pattern": "^[a-z]([-a-z0-9]*[a-z0-9])?$", "maxLength": 63},
+    "ip": {
+      "type": "string", "format": "ipv4",
+      "not": {"pattern": "^(0|127|169[.]254)[.]"}
+    },
+    "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+    "lane": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name", "hostname", "publicPort", "database", "pool", "output",
+        "evaluator", "worker", "realization"
+      ],
+      "properties": {
+        "name": {"type": "string", "pattern": "^[a-z](-?[a-z0-9])*$", "maxLength": 10},
+        "hostname": {"$ref": "#/definitions/host"},
+        "publicPort": {"$ref": "#/definitions/port"},
+        "database": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$", "maxLength": 63},
+        "pool": {"$ref": "#/definitions/text"},
+        "output": {"type": "array", "minItems": 1, "items": {"$ref": "#/definitions/text"}},
+        "evaluator": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["key", "source", "evaluationArgs"],
+          "properties": {
+            "key": {"$ref": "#/definitions/text"},
+            "source": {"$ref": "#/definitions/path"},
+            "evaluationArgs": {"type": "array", "items": {"type": "string"}}
+          }
+        },
+        "worker": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["name", "host", "port"],
+          "properties": {
+            "name": {"$ref": "#/definitions/service"},
+            "host": {"$ref": "#/definitions/ip"},
+            "port": {"$ref": "#/definitions/port"}
+          }
+        },
+        "realization": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["key", "derivationPath", "outputName", "outputPath", "originStore", "targetStore"],
+          "properties": {
+            "key": {"$ref": "#/definitions/text"},
+            "derivationPath": {"type": "string", "pattern": "^/nix/store/[^/\\s]+\\.drv$"},
+            "outputName": {"const": "out"},
+            "outputPath": {"type": "string", "pattern": "^/nix/store/[^/\\s]+$"},
+            "originStore": {"const": "local"},
+            "targetStore": {"const": "local"}
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,10 @@
+# Install examples/backend.yaml first, then supply the assigned Service IPs
+# and the existing database Secret name in a separate web release.
+evaluator:
+  enabled: false
+
+# Selectorless Services for workers already running on the named nodes.
+builders: []
+
+web:
+  enabled: false

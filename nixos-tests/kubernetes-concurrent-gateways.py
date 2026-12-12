@@ -162,7 +162,8 @@ with subtest("Open concurrent gateways with one managed worker per jobset"):
         writer = postgres_protect(kube1)
         observer = kube2 if writer[1] == "kube1" else kube1
         configured, initial = spread_controllers()
-    kube1.succeed("k3s kubectl apply --server-side -f " + settings["manifest"])
+    kube1.succeed("k3s kubectl apply --server-side -f " + settings["gatewayManifest"])
+    install_backend(kube1, timeout)
     kube1.succeed("k3s kubectl -n hydra rollout status deploy/hydra-evaluator --timeout=120s")
     if not lose_writer:
         writer = postgres_protect(kube1)

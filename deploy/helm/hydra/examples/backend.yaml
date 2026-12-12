@@ -1,0 +1,19 @@
+# Render example. Replace the image paths, journal host and builder addresses
+# with values from the prepared nodes before installing.
+evaluator:
+  enabled: true
+  hostname: kube2
+  image: docker.io/library/hydra-kubernetes-evaluator:fixture
+  executable: /bin/hydra-evaluator-worker
+  state: /var/lib/hydra-kubernetes-evaluator
+  port: 50060
+
+builders:
+  - name: hydra-builder-a
+    node: kube3
+    address: 192.0.2.3
+    port: 20070
+  - name: hydra-builder-b
+    node: kube4
+    address: 192.0.2.4
+    port: 20071

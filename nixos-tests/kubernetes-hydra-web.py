@@ -10,7 +10,6 @@ NAMESPACE = "hydra"
 AUTHORITY = "cluster-evaluator"
 PROJECT = "cluster"
 REPLICAS = ("primary", "replacement")
-SERVICE_FILE = "/run/hydra-credentials/pg_service.conf"
 
 
 class EvaluationForm(HTMLParser):
@@ -39,118 +38,25 @@ def cluster_ip(kube, service):
     ])).strip()
 
 
-def gateway_config(lane, evaluator_ip):
-    profile = lane["evaluator"]
+def web_lane(lane):
+    """Bind the observed worker address to this lane's seeded profiles."""
+    hostname, port = lane["authority"].rsplit(":", 1)
+    assert hostname == lane["hostname"]
     return {
-        "tools": {"store": "local"},
-        "jobsets": [{
-            "project": PROJECT,
-            "name": lane["name"],
-            "source": profile["source"],
-            "evaluationArgs": profile["evaluationArgs"],
-            "selections": [{"name": lane["output"], "output": "out"}],
-        }],
-        "remote": {
-            "evaluator": {"authority": AUTHORITY, "host": evaluator_ip, "port": 50060},
-            "profiles": [{"project": PROJECT, "jobset": lane["name"], "profile": profile["key"]}],
-            "registry": {"backend": "postgres", "postgres": {
-                "service": lane["database"], "serviceFile": SERVICE_FILE,
-            }},
-            "reservations": {"pool": lane["pool"], "slots": 1},
-            "realizationWorker": {
-                "name": lane["worker"],
-                "host": lane["workerIP"],
-                "port": lane["workerPort"],
-                "profiles": [lane["realization"]],
-            },
-        },
+        "name": lane["name"],
+        "hostname": hostname,
+        "publicPort": int(port),
+        "database": lane["database"],
+        "pool": lane["pool"],
+        "output": lane["output"],
+        "evaluator": lane["evaluator"],
+        "worker": {"name": lane["worker"], "host": lane["workerIP"], "port": lane["workerPort"]},
+        "realization": lane["realization"],
     }
-
-
-def object_(kind, name, spec, *, api="v1"):
-    return {"apiVersion": api, "kind": kind, "metadata": {"name": name, "namespace": NAMESPACE}, "spec": spec}
 
 
 def labels(replica):
     return {"app": "hydra-web", "replica": replica}
-
-
-def serve_web(lane, index):
-    port = 3000 + index
-    name = lane["name"]
-    path = f"/jobset/{PROJECT}/{name}"
-    return {
-        "name": f"web-{name}",
-        "image": "@imageRef@",
-        "imagePullPolicy": "Never",
-        "command": ["@web@", f"/etc/hydra/{name}.json", str(port), str(8089 + index)],
-        "env": [
-            {"name": "HYDRA_WEB_PUBLIC_ORIGIN", "value": "http://" + lane["authority"]},
-            {"name": "HYDRA_WEB_STATE_DIR", "value": "/run/hydra"},
-            {"name": "TMPDIR", "value": "/run/hydra"},
-            {"name": "HOME", "value": "/run/hydra"},
-            {"name": "LEAN_NUM_THREADS", "value": "2"},
-            {"name": "PGSERVICEFILE", "value": SERVICE_FILE},
-        ],
-        "volumeMounts": [
-            {"name": "credentials", "mountPath": "/run/hydra-credentials", "readOnly": True},
-            {"name": "config", "mountPath": "/etc/hydra", "readOnly": True},
-            {"name": f"state-{name}", "mountPath": "/run/hydra"},
-        ],
-        "readinessProbe": {"exec": {"command": [
-            "@curl@", "--fail", "--silent", "--max-time", "2",
-            "--header", "Host: " + lane["authority"], f"http://127.0.0.1:{port}{path}",
-        ]}, "periodSeconds": 2, "timeoutSeconds": 3},
-    }
-
-
-def forward_loopback(lane, index):
-    return {
-        "name": f"proxy-{lane['name']}",
-        "image": "@imageRef@",
-        "imagePullPolicy": "Never",
-        "command": ["@socat@", f"TCP4-LISTEN:{8000 + index},reuseaddr,fork", f"TCP4:127.0.0.1:{3000 + index}"],
-        "ports": [{"name": f"http-{lane['name']}", "containerPort": 8000 + index}],
-    }
-
-
-def frontend(replica, host, lanes, count):
-    app = labels(replica)
-    sections = "\n".join(
-        f"""printf '[%s]\\nhost=hydra-db-rw.hydra.svc.cluster.local\\ndbname=%s\\nuser=%s\\npassword=%s\\ntarget_session_attrs=read-write\\n@pgTimeouts@\\n' \
-          '{lane["database"]}' '{lane["database"]}' "$PG_FIXTURE_USER" "$PG_FIXTURE_PASSWORD"
-""" for lane in lanes
-    )
-    credentials = {
-        "name": "credentials",
-        "image": "@imageRef@",
-        "imagePullPolicy": "Never",
-        "command": ["@bash@", "-eu", "-c", f"umask 077\n{{\n{sections}\n}} > {SERVICE_FILE}"],
-        "env": [
-            {"name": name, "valueFrom": {"secretKeyRef": {"name": "hydra-db-app", "key": field}}}
-            for name, field in (("PG_FIXTURE_USER", "username"), ("PG_FIXTURE_PASSWORD", "password"))
-        ],
-        "volumeMounts": [{"name": "credentials", "mountPath": "/run/hydra-credentials"}],
-    }
-    return object_("Deployment", f"hydra-web-{replica}", {
-        "replicas": count,
-        "selector": {"matchLabels": app},
-        "template": {"metadata": {"labels": app}, "spec": {
-            "automountServiceAccountToken": False,
-            "nodeSelector": {"kubernetes.io/hostname": host},
-            "initContainers": [credentials],
-            "containers": [
-                component
-                for index, lane in enumerate(lanes)
-                for component in (serve_web(lane, index), forward_loopback(lane, index))
-            ],
-            "volumes": [
-                {"name": "credentials", "emptyDir": {"medium": "Memory"}},
-                {"name": "config", "configMap": {"name": "hydra-web"}},
-                *({"name": f"state-{lane['name']}", "emptyDir": {}} for lane in lanes),
-            ],
-        }},
-    }, api="apps/v1")
 
 
 class WebDeployment:
@@ -167,42 +73,24 @@ class WebDeployment:
         self.lanes = lanes
         self.hosts = hosts
         self.active = "primary"
-        config_map = {
-            "apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "hydra-web", "namespace": NAMESPACE},
-            "data": {lane["name"] + ".json": json.dumps(gateway_config(lane, evaluator_ip)) for lane in lanes},
+        web_values = {
+            **json.loads(r'@webValues@'),
+            "enabled": True,
+            "databaseService": "hydra-db-rw",
+            "databaseSecret": "hydra-db-app",
+            "gateway": gateway,
+            "listener": listener,
+            "concurrent": concurrent,
+            "hosts": dict(zip(REPLICAS, hosts, strict=True)),
+            "project": PROJECT,
+            "evaluator": {"authority": AUTHORITY, "host": evaluator_ip, "port": 50060},
+            "lanes": [web_lane(lane) for lane in lanes],
         }
-        resources = [config_map]
-        for replica, host in zip(REPLICAS, hosts):
-            deployment = frontend(replica, host, lanes, int(concurrent or replica == self.active))
-            if concurrent:
-                # Witness requests and replies at each pod's existing loopback forwarder.
-                for container in deployment["spec"]["template"]["spec"]["containers"]:
-                    if container["name"].startswith("proxy-"):
-                        container["command"].insert(1, "-v")
-            resources.append(deployment)
-        for index, lane in enumerate(lanes):
-            name = lane["name"]
-            resource = f"hydra-web-{name}"
-            resources.append(object_("Service", resource, {
-                "selector": {"app": "hydra-web"} if concurrent else labels(self.active),
-                "ports": [{"name": "http", "port": 8000 + index, "targetPort": f"http-{name}"}],
-            }))
-            resources.append(object_("HTTPRoute", resource, {
-                "parentRefs": [{"name": gateway, "sectionName": listener}],
-                "hostnames": [lane["hostname"]],
-                "rules": [{
-                    # The packaged loopback listener uses Catalyst's peer address.
-                    "filters": [{"type": "RequestHeaderModifier", "requestHeaderModifier": {
-                        "remove": ["X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto"],
-                    }}],
-                    "backendRefs": [{"name": resource, "port": 8000 + index}],
-                }],
-            }, api="gateway.networking.k8s.io/v1"))
-        manifest = json.dumps({"apiVersion": "v1", "kind": "List", "items": resources})
-        self.kube.succeed(
-            join(["printf", "%s", manifest]) + " | " + join(["k3s", "kubectl", "apply", "-f", "-"]),
-            timeout=self.timeout,
-        )
+        expected = ["configmap/hydra-web", *(f"deployment/hydra-web-{replica}" for replica in REPLICAS)]
+        for lane in lanes:
+            name = f"hydra-web-{lane['name']}"
+            expected.extend([f"service/{name}", f"httproute.gateway.networking.k8s.io/{name}"])
+        install_hydra(self.kube, "hydra-web", {"web": web_values}, self.timeout, expected)
         if concurrent:
             # Cold sandbox and init-container startup can consume the entire
             # rollout budget before either application has served a probe.
