@@ -265,9 +265,12 @@ pkgs.runCommand "hydra-lean-laws" { } ''
   check_lean --run ${./RetiringAdmission.lean} ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/retiring-admission"
   mkdir "$TMPDIR/resource-reservation"
   check_lean --run ${./ResourceReservation.lean} ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/resource-reservation"
-  mkdir "$TMPDIR/durable-queue"
-  check_lean --run ${./DurableQueue.lean} \
-    ${leanLibrary}/bin/hydra-scheduler ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/durable-queue"
+  for group in admission forecast window; do
+    echo "Checking durable queue $group"
+    mkdir "$TMPDIR/durable-queue-$group"
+    check_lean --run ${./DurableQueue.lean} --group "$group" \
+      ${leanLibrary}/bin/hydra-scheduler ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/durable-queue-$group"
+  done
   check_lean --run ${./AdmissionReport.lean} \
     ${leanLibrary}/bin/hydra-scheduler ${pkgs.sqlite.bin}/bin/sqlite3
   mkdir "$TMPDIR/durable-queue-identity"

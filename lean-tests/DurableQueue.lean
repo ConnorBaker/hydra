@@ -1081,23 +1081,37 @@ private def windowFixture (scheduler : String) (sqlite directory : System.FilePa
     (← poolAuthority.pool.held).size == 2)
     "larger matching limits changed the exact selected grant or exceeded the live quota"
 
+-- Keep the packaged watchdog local to each independent group. Direct runs
+-- without a group exercise this same list in order.
+private def queueGroups (scheduler : String) (sqlite directory : System.FilePath) :
+    List (String × IO Unit) := [
+  ("admission", do
+    fixture scheduler sqlite directory
+    retirementFixture scheduler sqlite (directory / "retirement")
+    remoteFixture scheduler sqlite (directory / "remote")),
+  ("forecast", do
+    forecastGuards directory
+    for effect in ["unavailable", "declined", "preserved", "changed"] do
+      let observed ← IO.FS.withTempDir (localForecast scheduler sqlite effect true)
+      let silent ← IO.FS.withTempDir (localForecast scheduler sqlite effect false)
+      expect (observed == silent) s!"reporting changed the {effect} assignment"
+    let scenarios := #[ForecastCase.missing, .malformed, .untyped, .wrongKind, .tooLarge,
+        .failed, .incomplete, .preserved, .changed, .competing, .withdrawn, .disabled,
+        .guarded, .windowId, .projectionId, .expired, .missingOrigin, .nullTag]
+    for scenario in scenarios, i in [:scenarios.size] do
+      remoteForecast scheduler sqlite (directory / s!"phase-{i}") scenario),
+  ("window", do
+    windowFixture scheduler sqlite (directory / "remote-window")
+    namedCapacityFixture scheduler sqlite (directory / "named-capacity"))]
+
 def main (args : List String) : IO Unit := do
-  if let ["--highs", scheduler, sqlite, directory, solver, timeout] := args then
-    return ← highsForecast scheduler sqlite directory ⟨solver, timeout, 3000⟩
-  let [scheduler, sqlite, directory] := args
-    | throw (IO.userError "expected the pinned scheduler and SQLite executables and an isolated directory")
-  fixture scheduler sqlite directory
-  retirementFixture scheduler sqlite (directory / "retirement")
-  remoteFixture scheduler sqlite (directory / "remote")
-  forecastGuards directory
-  for effect in ["unavailable", "declined", "preserved", "changed"] do
-    let observed ← IO.FS.withTempDir (localForecast scheduler sqlite effect true)
-    let silent ← IO.FS.withTempDir (localForecast scheduler sqlite effect false)
-    expect (observed == silent) s!"reporting changed the {effect} assignment"
-  let scenarios := #[ForecastCase.missing, .malformed, .untyped, .wrongKind, .tooLarge,
-      .failed, .incomplete, .preserved, .changed, .competing, .withdrawn, .disabled,
-      .guarded, .windowId, .projectionId, .expired, .missingOrigin, .nullTag]
-  for scenario in scenarios, i in [:scenarios.size] do
-    remoteForecast scheduler sqlite (directory / s!"phase-{i}") scenario
-  windowFixture scheduler sqlite (directory / "remote-window")
-  namedCapacityFixture scheduler sqlite (directory / "named-capacity")
+  match args with
+  | ["--highs", scheduler, sqlite, directory, solver, timeout] =>
+    highsForecast scheduler sqlite directory ⟨solver, timeout, 3000⟩
+  | ["--group", group, scheduler, sqlite, directory] =>
+    let some (_, run) := (queueGroups scheduler sqlite directory).find? (·.1 == group)
+      | throw (IO.userError s!"unknown durable queue group {group}")
+    run
+  | [scheduler, sqlite, directory] =>
+    for (_, run) in queueGroups scheduler sqlite directory do run
+  | _ => throw (IO.userError "expected the pinned scheduler and SQLite executables and an isolated directory")
