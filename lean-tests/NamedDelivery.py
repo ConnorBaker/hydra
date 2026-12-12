@@ -85,6 +85,12 @@ def receive(label, claim, expected, *, dest=target, failure=None):
     return reply
 
 
+def joint(left=first, right=second, **kwargs):
+    # Both worker replies supply expectations. Only the receiver can check them together.
+    return client(target, "joint", "joint", left["reference"], right["reference"],
+                  data=json.dumps([left, right]), **kwargs)
+
+
 with HTTPServer(("127.0.0.1", 0), partial(Handler, directory=cache)) as server:
     endpoint = f"http://127.0.0.1:{server.server_port}"
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -93,7 +99,12 @@ with HTTPServer(("127.0.0.1", 0), partial(Handler, directory=cache)) as server:
         wrong["closure"][shared]["narSize"] += 1
         receive("mismatch", wrong, [], failure="advertised Nix closure differs")
         pinned = receive("cold", first, [one, shared])
+        joint(failure="nix path-info --recursive")
         receive("shared", second, [two])
+        joint(wrong, failure="joint receipt differs from expected metadata")
+        changed = json.loads(json.dumps(second))
+        changed["closure"][shared]["narSize"] += 1
+        joint(right=changed, failure="joint receipt differs from expected metadata")
         # The source still advertises the entire closure but no longer
         # serves its shared prerequisite. A fresh registry with local
         # bytes can retain it. A new store cannot.
@@ -108,6 +119,7 @@ with HTTPServer(("127.0.0.1", 0), partial(Handler, directory=cache)) as server:
         installed.chmod(0o600)
         installed.write_bytes(b"X" * len(before))
         receive("damaged", first, [], failure="store verify")
+        joint(failure="store verify")
         installed.write_bytes(before)
         installed.chmod(0o444)
     finally:
@@ -116,6 +128,7 @@ with HTTPServer(("127.0.0.1", 0), partial(Handler, directory=cache)) as server:
 # The reference and closure survive a lost reply and complete source outage.
 # A fresh metadata cache prevents a stale answer from masking a new lookup.
 os.environ["XDG_CACHE_HOME"] = str(root / "offline")
+joint()
 replayed = receive("cold", first, [])
 assert pinned["reference"] == replayed["reference"] and pinned["tag"] != replayed["tag"]
 receive("offline", first, [], dest=f"local?root={root}/empty", failure="path-info")

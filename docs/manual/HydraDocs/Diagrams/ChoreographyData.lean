@@ -7,6 +7,7 @@ public import Hydra.Protocol.Discovery
 import Hydra.Protocol.EvaluationRecovery
 import Hydra.Protocol.JobsetRegistration.Service
 import Hydra.Protocol.JobsetRegistryRead
+import Hydra.Protocol.JointObservation
 import Hydra.Protocol.NamedAuthority
 import Hydra.Protocol.Placement.Service
 import Hydra.Protocol.ReceiptHandoff
@@ -71,6 +72,12 @@ private def requestReply (Request Reply : Type) :=
 public def receiptHandoff : Except String (List Arrow) :=
   requestReplyArrows (Hydra.Protocol.ReceiptHandoff.exchange Unit Unit Unit)
     "Caller" "Receiving registry" "subject, reference?" "attest"
+
+/-- One delivered joint call. The two unit parameters erase the payloads
+for display. The caller checks the full certificate in the session. -/
+public def jointObservation : Except String (List Arrow) :=
+  requestReplyArrows (Hydra.Protocol.JointObservation.exchange Unit Unit)
+    "Caller" "Receiving service" "selection, destination" "certificate"
 
 /-- One prelaunch exchange between caller and evaluator. -/
 public def prelaunch : Except String (List Arrow) :=

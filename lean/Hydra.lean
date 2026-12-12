@@ -208,6 +208,7 @@ public import Hydra.Protocol.EvaluationRecovery
 public import Hydra.Protocol.EvaluationSettlement
 public import Hydra.Protocol.EvaluationSweeps
 public import Hydra.Protocol.EvaluationShard
+public import Hydra.Protocol.EvaluationSweeps.Causality
 public import Hydra.Protocol.JobsetGateway
 public import Hydra.Protocol.JobsetRegistration
 public import Hydra.Protocol.JobsetRegistration.AllocationHistory
@@ -216,6 +217,7 @@ public import Hydra.Protocol.JobsetRegistration.Realization
 public import Hydra.Protocol.JobsetRegistration.Service
 public import Hydra.Protocol.JobsetRegistryRead
 public import Hydra.Protocol.JobsetRegistryRead.Registration
+public import Hydra.Protocol.JointObservation
 public import Hydra.Protocol.NamedAuthority
 public import Hydra.Protocol.NamedAuthority.Rebind
 public import Hydra.Protocol.NamedAuthority.Staging
@@ -259,6 +261,7 @@ public import Hydra.Scheduler.Placement
 public import Hydra.Scheduler.PlacementComposition
 public import Hydra.Scheduler.Placement.Refinement
 public import Hydra.Scheduler.RecordingForecast
+public import Hydra.Scheduler.RecordingForecast.Duration
 public import Hydra.Scheduler.RecordingForecast.Rate
 public import Hydra.Scheduler.RecordingForecast.Selection
 public import Hydra.Scheduler.Snapshot
@@ -272,8 +275,10 @@ public import Hydra.Store.NamedReceipt
 public import Hydra.Store.NamedReceipt.Handoff
 public import Hydra.Store.Nix
 public import Hydra.Store.PublicationEvidence
+public import Hydra.Store.PublicationEvidence.Capture
 public import Hydra.Store.PublicationRecovery
 public import Hydra.Store.PublicationRefinement
+public import Hydra.Store.PublicationRefinement.Joint
 public import Hydra.Store.PublicationTransfer
 public import Hydra.Store.Realization
 public import Hydra.Store.RealizationRefinement
