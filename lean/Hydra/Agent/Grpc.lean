@@ -377,6 +377,43 @@ local notation "Token" => ST.Internal.Void IO.RealWorld
 local notation "Native" => Worker UInt64 UInt64 String Store.Realization.Bundle
   (Evidenced.Decision ByteArray)
 
+/-- One interpreted request with the completion callback installed by
+`registerEvidenced`. Route checks and delivery happen outside this call. -/
+def InterpretedCommand (worker : Native) (read : Key → IO (Evidenced.Observation ByteArray))
+    (nix : System.FilePath) (handle : DispatchHandle) (command : Command) (reply : Reply)
+    (s t : Token) : Prop :=
+  interpret worker (completeEvidenced worker read nix) ⟨handle, command⟩ s = .ok reply t
+
+section
+variable {worker : Native} {read : Key → IO (Evidenced.Observation ByteArray)}
+    {nix : System.FilePath} {handle : DispatchHandle} {s t : Token}
+
+/-- The binding result comes from this worker at precisely these boundaries. -/
+theorem InterpretedCommand.bind {result}
+    (call : InterpretedCommand worker read nix handle .bind (.binding result) s t) :
+    worker.bind handle s = .ok result t := by
+  change (worker.bind handle >>= fun x => pure (.binding x : Reply)) s = .ok (.binding result) t at call
+  obtain ⟨_, _, bound, ret⟩ := EST.bind_ok.mp call
+  cases ret
+  exact bound
+
+/-- The launch result comes from this worker at precisely these boundaries. -/
+theorem InterpretedCommand.start {result}
+    (call : InterpretedCommand worker read nix handle .start (.start result) s t) :
+    worker.start handle s = .ok result t := by
+  change (worker.start handle >>= fun x => pure (.start x : Reply)) s = .ok (.start result) t at call
+  obtain ⟨_, _, started, ret⟩ := EST.bind_ok.mp call
+  cases ret
+  exact started
+
+/-- A snapshot reply gives the original interpreter observation. -/
+theorem InterpretedCommand.observation {snap}
+    (call : InterpretedCommand worker read nix handle .observe (.observation (some snap)) s t) :
+    Interpreted worker handle snap s t :=
+  ⟨completeEvidenced worker read nix, call⟩
+
+end
+
 /-- The interpreter returned a guard status for this exact request through
 the evidenced callback installed by `registerEvidenced`. The supplied read
 must observe the same history as the worker for a ledger interpretation. -/
