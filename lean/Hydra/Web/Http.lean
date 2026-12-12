@@ -1,4 +1,4 @@
-import Hydra.Jobset.Service
+import Hydra.Protocol.JobsetGateway
 import Std.Http
 
 /-! The local JSON API used by the Perl web application. -/
@@ -6,6 +6,22 @@ import Std.Http
 namespace Hydra.Web.Http
 
 open Lean Std.Async Std.Http
+open Hydra.Protocol.JobsetGateway (ServiceReply Result checkReply)
+
+private def invoke (service : Jobset.Service) : (command : Jobset.Command) → IO (ServiceReply command)
+  | .list => service.list
+  | .read project name => service.read project name
+  | .trigger project name force identity => service.trigger project name force identity
+
+/-- Call the service once with the decoded command and check its reply before
+serialization. Unavailability leaves a trigger's effect uncertain. The caller
+is responsible for authorization before submitting a command. -/
+def dispatch (service : Jobset.Service) (command : Jobset.Command) : IO (Result command) := do
+  match ← (invoke service command).toBaseIO with
+  | .ok reply => return checkReply command reply
+  | .error cause =>
+    discard (IO.eprintln s!"hydra-web-gateway: {cause}").toBaseIO
+    return .unavailable
 
 private def maxRequestBytes : Nat := 4096
 
@@ -24,6 +40,9 @@ private def errorResponse (status : Status) (message : String) (allow : Option S
   let fields := [("error", toJson message)]
   let fields := code.elim fields fun value => ("code", toJson value) :: fields
   jsonResponse status (Json.mkObj fields) allow
+
+private def unavailable : ContextAsync (Response Body.Full) :=
+  errorResponse .internalServerError "gateway request failed"
 
 private def hasJsonBody (request : Request Body.Stream) : Bool :=
   match request.line.headers.get? (Header.Name.ofString! "content-type") with
@@ -49,7 +68,9 @@ private def trigger (service : Jobset.Service) (project name : String)
     | .ok _ => .error ()
   let .ok identity := identity
     | errorResponse .badRequest "expected a nonblank triggerId string" (code := some "invalid_trigger_id")
-  match ← service.trigger project name force identity with
+  let .observed answer ← dispatch service (.trigger project name force identity)
+    | unavailable
+  match answer with
   | .unknown => errorResponse .notFound "unknown jobset" (code := some "unknown_jobset")
   | .disabled => errorResponse .conflict "jobset is disabled" (code := some "jobset_disabled")
   | .identityRequired =>
@@ -73,10 +94,12 @@ private def route (service : Jobset.Service) (request : Request Body.Stream) :
     | errorResponse .badRequest "expected UTF-8 path segments"
   match parts, request.line.method with
   | #["api", "v1", "jobsets"], .get =>
-    jsonResponse .ok (Json.mkObj [("jobsets", toJson (← service.list))])
+    let .observed summaries ← dispatch service .list | unavailable
+    jsonResponse .ok (Json.mkObj [("jobsets", toJson summaries)])
   | #["api", "v1", "jobsets", project, name], .get =>
-    match ← service.read project name with
-    | some jobset => jsonResponse .ok (Json.mkObj [("jobset", toJson jobset)])
+    let .observed answer ← dispatch service (.read project name) | unavailable
+    match answer with
+    | some jobset => jsonResponse .ok (Json.mkObj [("jobset", toJson jobset.val)])
     | none => errorResponse .notFound "unknown jobset"
   | #["api", "v1", "jobsets", project, name, "trigger"], .post =>
     trigger service project name request
@@ -94,8 +117,8 @@ private instance : Server.Handler Gateway where
   onRequest gateway request := do
     try route gateway.service request
     catch error =>
-      IO.eprintln s!"hydra-web-gateway: {error}"
-      errorResponse .internalServerError "gateway request failed"
+      discard (IO.eprintln s!"hydra-web-gateway: {error}").toBaseIO
+      unavailable
 
 /-- Listen for the lifetime of the callback. The web application supplies operator
 authorization before invoking jobset actions on this loopback endpoint. -/

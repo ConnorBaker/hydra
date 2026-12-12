@@ -111,6 +111,7 @@ pkgs.runCommand "hydra-lean-laws" { } ''
     ${leanLibrary}/bin/hydra-phase-collect ${leanLibrary}/bin/hydra-phase-forecast
   check_lean --run ${./PhaseSampler.lean} "$TMPDIR/portable-profile.json"
   echo "Checking jobset registration and evaluator journal recovery across processes"
+  check_lean --run ${./JobsetGateway.lean} ${pkgs.lib.getExe pkgs.curl}
   ${pkgs.coreutils}/bin/timeout --kill-after=5s 60s \
     ${leanLibrary}/bin/hydra-lean -DwarningAsError=true --run ${./JobsetRunRegistry.lean} \
     record ${pkgs.sqlite.bin}/bin/sqlite3 "$PWD/jobset-runs.sqlite3"
