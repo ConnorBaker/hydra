@@ -223,6 +223,26 @@ For a bundled worker with the ordinary Nix execution adapter, omit `managedNix` 
 
 An unexpected child exit stops the deployment. The supervisor requests shutdown and keeps each process group's identity until its last signal. The configured execution boundary owns managed build units.
 
+### Comparing two evaluators locally
+%%%
+tag := "local-evaluator-comparison"
+%%%
+
+On Linux with flakes and a running Nix daemon, run these commands from the checkout root. The first Nix command pins the example configurations and the alternate evaluator through the output link. Keep the link while using this deployment.
+
+```
+mkdir -p .lake/tmp _out
+export TMPDIR="$PWD/.lake/tmp"
+nix build .#hydra-evaluator-comparison --out-link _out/comparison-config
+nix run .#hydra -- ./examples/evaluator-comparison/deployment.json
+```
+
+Open [Iets](http://127.0.0.1:3001/jobset/compare/iets) and [nix-eval-jobs](http://127.0.0.1:3001/jobset/compare/nix-eval-jobs). Choose *Evaluate jobset* once on each page and refresh until both builds succeed. Compare the output paths for `greeting`. Each should point to a directory containing `greeting.txt` with the text `Hello from Hydra!`. The gateway and evaluator use loopback ports 8090 and 50061. Press Ctrl+C to stop the bundle.
+
+These jobsets use the same relative source, options, selected output and Nix daemon. The second build can reuse the first result. Agreement on this selection leaves coverage and performance open. Use the {ref "evaluator-comparison-check"}[timed report check] for evaluator samples and the {ref "scheduled-cross-host-checks"}[scheduled comparison] for independent build stores.
+
+Keep the checkout and source files stable. The supervisor starts both services in `examples/evaluator-comparison`, where `../local/jobs.nix` names the input. The SQLite registry and evaluator journal live in `_out/evaluator-comparison`. They preserve bindings across restarts, but the gateway can lose its observation of the output path. Trigger fresh runs to compare again. Moving the databases alone supplies neither the source nor its store dependencies to another host.
+
 ### Running the named queue under the supervisor
 
 For shared admission of evaluation and realization, prepare the role files described in {ref "named-queue-deployment"}[Scheduling a browser trigger]. Save this as `deployment.json` alongside them. Both bundled worker routes must use `127.0.0.1` on distinct ports.
@@ -293,6 +313,8 @@ Protect the {bpref "worker-ledger-continuity"}[SQLite reservation history] from 
 Use the pinned SQLite shell for every participant, including detached executors. Before substituting another build, run `python3 lean-tests/SQLiteTransactions.py /absolute/path/to/sqlite3` in the pinned development environment. Require the shell to roll back earlier writes in a failed batch, both for a command argument and for a single line on standard input. An error exit alone gives insufficient evidence. The runtime does not run this probe.
 
 For {bpref "managed-local-nix-execution"}[managed local realization], provision a private persistent parent on a Linux systemd host and run `nix run .#hydra-realization-worker -- --init-managed-nix /var/lib/hydra/executions` once. Set `managedNix.directory` to that directory and `ledger.durableLaunches` to true. The app supplies pinned local Nix and `systemd-run` executables, and `managedNix.systemdRun` accepts an absolute path override. The worker needs permission to start system services. Configure the `nixbld` group and use `local` for both store selectors. By default, prepare the derivations and required inputs in `/nix/store` before admission. Preserve the boundary directory and profile bindings across worker replacement. Each boundary describes the local executor on its own host. Builds run without external delegation.
+
+For floating content-addressed outputs, enable `ca-derivations` in the Nix configurations used to evaluate, transfer and inspect those derivations on both hosts. On NixOS, add `"ca-derivations"` to `nix.settings.experimental-features`. The worker must be able to inspect the selected declaration before building. Its {bpref "managed-nix-floating-selection"}[managed helper] enables `nix-command ca-derivations` for a checked floating declaration and only `nix-command` otherwise. A missing path alone cannot select this mode. Keep the original report unchanged and use the joined build result to identify the learned path.
 
 The managed worker creates `ledger.json` by hard link on first binding. Preserve it alongside `boundary.json`, the decisions and the quiescence records. For SQLite it binds the directory to the reservation namespace and history. A detached executor can only verify an existing binding. A directory with `.decision` or `.quiescence` records but no `ledger.json` cannot be adopted. For an upgrade from that layout, drain and reconcile prior work under the original deployment, fence old executors and provision a fresh boundary for new work. Keep the original records. Never fabricate a binding for old decisions.
 
@@ -496,7 +518,7 @@ The managed capture service receives the publication settings at handoff. The jo
 
 The {bpref "producer-derivation-publication"}[publisher] runs after a confirmed report append or exact append replay. Each matching positive report can trigger a signed copy of its derivation closure before discovery finishes. Conflicting reports at different ordinals can both trigger copies. The evaluator checks the selected outputs against the derivation and verifies both closures. The worker checks a fresh observation of the cache before launch. It receives no witness of the evaluator's earlier store contents. Publishing inputs grants no permission to build and says nothing about availability of the finished outputs.
 
-The positive `timeoutMs` budget defaults to 30000 and covers the Nix commands for one report. Publication can delay the next report. An error can leave a partial copy. The evaluator logs the failure and continues with the committed report intact. A lost append reply can skip publication. Repeating Start does not rescan the journal. Keep the cache available until workers have staged the inputs.
+The positive `timeoutMs` budget defaults to 30000 and covers the Nix commands for one report. Publication can delay the next report. An error can leave a partial copy. The evaluator logs the failure and continues with the committed report intact. A lost append reply can skip publication. Keep the cache available until workers have staged the inputs.
 
 ### Repairing a missed export
 
@@ -510,6 +532,10 @@ nix run .#hydra-evaluator-worker -- --repair-publication ./evaluator.json ./cita
 Supply exactly these fields. Preserve the canonical decimal strings for `invocation`, `attempt` and the zero-based `ordinal`. Keep `binding` as lowercase hexadecimal including the 32-byte operation token, `name` as literal components and `outputs` as the complete ordered list of name and path pairs, including any `null` paths. The scheduler's operation, assignment and store selector stay outside the citation.
 
 The command reads the cited positive report from an open or sealed journal and checks the configured selection against the unique matching managed profile. It attempts one export under the current cache policy and verifies the closure even on a warm cache. Retry the same citation after an error or lost reply. A lost origin or damaged cache can require separate restoration. A successful check describes that transfer only. It creates no grant, launches no producer and provides no guarantee of later availability.
+
+To retry on every evaluator startup, add `"repairPublicationOnStartup": true` at the top level of `evaluator.json`. This requires a provisioned `prelaunchAuthority` and the managed publication configuration above. The {bpref "producer-publication-sweep"}[background pass] applies the current export policy to matching committed reports, including previously published ones. It can publish even if the listener fails to bind. Keep the original profile, executable and store mapping stable and permit only appends to the report history. Do not run `VACUUM` during the scan.
+
+Each startup scans through the initial maximum report row identifier. A failed export leaves later reports eligible. An inventory error stops the pass. Interrupted scans, failed exports and later appends can require an explicit repair or another startup. Repeating Start alone does not launch a scan.
 
 ## Trigger registry listener
 
@@ -768,6 +794,28 @@ The {bpref "headless-named-evaluation-consumer"}[evaluation consumer] advances h
 Here evaluation and realization each charge one of two units. With a maximum of one, realization waits for evaluator settlement even after registration. A terminal status alone can leave capacity charged. For direct execution, set `trustDirectSuccess` on an evaluator route or in the realization worker's `ledger` only when a successful return covers all work charged to that occurrence, including descendants and delegated builds. Both switches default to false. With the default settings, even successful direct runs can exhaust this pool. Losing contact after a direct launch claim can leave the charge in place without permission to relaunch. Managed execution requires its own whole-attempt evidence. Omit direct trust with `managedNix` and follow its prepared local store requirements.
 
 By default a managed worker can release capacity after a verified failed command while the request stays pending. Set `ledger.terminalJoinedFailure` to `true` only on a status-only `named-sqlite` worker with `managedNix`, durable launches and the assigned claimant. All workers sharing the protected execution boundary must agree on this policy. The recovery sweep can then mark that claimant's current assignment failed when the retained record confirms that the exact command finished with a nonzero exit code, including infrastructure failures. A timeout, missing reply or evidence of quiescence alone cannot justify failure. An uncertain decision keeps the charge for reconciliation. The RPC timeout sets no deadline for recovery.
+
+### Retaining a named result locally
+%%%
+tag := "named-retention-deployment"
+%%%
+
+After a successful managed realization with a retired, quiescent claim, run {bpref "named-worker-retention"}[local retention] on the worker host under the worker account. Use the original `named-sqlite` worker configuration with `managedNix`, durable launches and an absolute `ledger.database` path. Keep the same execution boundary, local store and Nix trust settings. Reserve a private absolute registry directory for this purpose.
+
+Prepare `grant.json` with exactly six string fields. Copy the winning grant's `request`, `generation`, `operation` and `assignment` as decimal strings. For `history` and `scope`, read `lower(hex(identity))` from the `singleton = 1` rows in the trusted ledger's `hydra_resource_reserved_lineage` and `hydra_resource_worker_scope` tables respectively.
+
+```
+nix run .#hydra-realization-worker -- --retain-named ./worker.json /var/lib/hydra/retention ./grant.json > retained.tmp &&
+  mv retained.tmp retained.json
+```
+
+Retry the same command after a lost reply. Once the reference is known, require that binding on subsequent checks.
+
+```
+nix run .#hydra-realization-worker -- --retain-named ./worker.json /var/lib/hydra/retention ./grant.json "$(jq -r .reference retained.json)"
+```
+
+The result describes the selected roots and their locally verified closure. Preserve the registry and its indirect root alongside the ledger and boundary. The command does not establish availability before the first check, release a hold or publish a path to the web UI.
 
 ### Forecasts from evaluation and realization phases
 

@@ -30,6 +30,7 @@ import Hydra.Controller.NamedEvaluationMaterialization.OpenPrefix
 import Hydra.Controller.NamedEvaluationMaterialization.Refinement
 import Hydra.Controller.NamedEvaluationMaterialization.SQLite
 import Hydra.Controller.NamedRealizationConsumer.SQLite
+import Hydra.Controller.NamedRetention
 import Hydra.Controller.NativePublication.SQLite
 import Hydra.Controller.RetiringAdmission
 import Hydra.Controller.DurableQueue
@@ -80,6 +81,7 @@ import Hydra.Evaluator.DerivationEvidence
 import Hydra.Evaluator.DerivationJson
 import Hydra.Evaluator.DerivationPublication
 import Hydra.Evaluator.DerivationPublication.Repair
+import Hydra.Evaluator.DerivationPublication.Repair.SQLite
 import Hydra.Evaluator.JournalAuthority.SQLite
 import Hydra.Controller.JobsetRunRegistry.Allocation
 import Hydra.Evaluator.Iets
@@ -1036,8 +1038,12 @@ If the retained route is still pending when claim observation expires, the detac
 If a published route's database is unreachable or its gate is closed, the executor can repeat the read within its observation budget. Exhausting that read returns an ordinary error. Missing or malformed routing data, cancellation, an ineligible claim, and failures after local admission supply no restart disposition. Recovery when the manager has lost the unit remains open.
 :::
 
-:::definition "managed-nix-result-recovery" (parent := "worker-control-implementation") (uses := "managed-local-nix-execution, exact-worker-launch-selection, nix-realization-agent, managed-nix-cold-result-interpretation") (lean := "Hydra.Agent.NixExecutionBoundary.execute, Hydra.Agent.NixExecutionBoundary.openExecution, Hydra.Agent.NixExecutionBoundary.Result.Payload.interpret, Hydra.Agent.ExecutionBoundary.Boundary.runRetaining, Hydra.Agent.ExecutionBoundary.Boundary.recoverResult, Hydra.Agent.ExecutionAuthority.Worker.observe")
-The executor captures the selected store's derivation document before the build, checks the reported selected output after the build cgroup joins, and records the checked transcript in the same immutable terminal record. A replacement worker checks the retained occurrence in the launch journal. The record must match its scope, full grant, and selected work. Rechecking the stored document and report recovers the named output without a live store query. A missing, stale, or malformed transcript supplies no result. Legacy terminal markers can establish quiescence without a historical result.
+:::theorem "managed-nix-floating-selection" (parent := "worker-control-implementation") (uses := "derivation-json-observations") (lean := "Hydra.Agent.NixExecutionBoundary.BuildMode.floating_requires_declaration")
+If the mode computed from a checked observation is floating, lookup by the requested basename found the observed derivation in the document. Its outputs include a floating declaration for the selected name, with a hash algorithm and method. An unknown path alone cannot justify that choice.
+:::
+
+:::definition "managed-nix-result-recovery" (parent := "worker-control-implementation") (uses := "managed-local-nix-execution, exact-worker-launch-selection, nix-realization-agent, managed-nix-floating-selection, managed-nix-cold-result-interpretation") (lean := "Hydra.Agent.NixExecutionBoundary.BuildMode.ofDeclaration, Hydra.Agent.NixExecutionBoundary.runBuildCommand, Hydra.Agent.NixExecutionBoundary.execute, Hydra.Agent.NixExecutionBoundary.openExecution, Hydra.Agent.NixExecutionBoundary.Result.Payload.interpret, Hydra.Agent.ExecutionBoundary.Boundary.runRetaining, Hydra.Agent.ExecutionBoundary.Boundary.recoverResult, Hydra.Agent.ExecutionAuthority.Worker.observe")
+The executor captures the selected store's derivation document before the build. For a selected floating content-addressed output it asks the helper to enable `ca-derivations`. The selected path can remain unknown in the original report. The executor checks the reported selected output after the build cgroup joins, and records the checked transcript in the same immutable terminal record. A replacement worker checks the retained occurrence in the launch journal. The record must match its scope, full grant, and selected work. Rechecking the stored document and report recovers the named output without a live store query. A missing, stale, or malformed transcript supplies no result. Legacy terminal markers can establish quiescence without a historical result.
 
 An observed historical result supports a guarded completion decision. The worker must separately confirm quiescence to authorize capacity release. Current usability or retention of the output still requires store evidence.
 :::
@@ -1118,7 +1124,7 @@ The callable operations and their focused probes cover these interactions. The {
 :::definition "producer-derivation-publication" (parent := "journal-evaluator-implementation") (uses := "detached-managed-evaluator-capture, iets-derivation-correspondence, nix-derivation-handoff, nix-publication-capture") (lean := "Hydra.Evaluator.DerivationPublication.Config.validate, Hydra.Evaluator.DerivationPublication.onAppend, Hydra.Evaluator.DerivationPublication.publish, Hydra.Evaluator.DerivationPublication.Result")
 An operator can configure a managed evaluator to export the derivation closure of a selected job. A confirmed append or exact append replay gives the producer one opportunity to publish. It checks the requested outputs against the evaluator's derivation, copies the closure into the provisioned file cache using stock Nix, verifies the cache recursively and compares closure metadata. Each entry must carry the configured signer name. The operator controls the cache, key and origin store.
 
-Publishing runs between records and can delay the next one. A shared polling budget limits the Nix commands. A failed check leaves the report intact and permits discovery to continue. A lost append reply can skip the export, and the evaluator does not rescan the journal on restart. A successful check makes no promise about retention or visibility through the worker's route. The worker checks that route independently before launch. See the {ref "scheduled-web-checks"}[two-host test].
+Publishing runs between records and can delay the next one. A shared polling budget limits the Nix commands. A failed check leaves the report intact and permits discovery to continue. A lost append reply can skip the export. By default the evaluator does not rescan the journal on restart. A successful check makes no promise about retention or visibility through the worker's route. The worker checks that route independently before launch. See the {ref "scheduled-web-checks"}[two-host test].
 :::
 
 :::definition "journal-authority-binding" (parent := "journal-evaluator-implementation") (uses := "durable-evaluation-operation-attribution") (lean := "Hydra.Evaluator.JournalAuthority.Id, Hydra.Evaluator.JournalAuthority.SQLite.provision, Hydra.Evaluator.JournalAuthority.SQLite.openDatabase, Hydra.Evaluator.JournalAuthority.SQLite.transaction")
@@ -1130,7 +1136,13 @@ The identifier names a history. Copying the database also copies its identifier.
 :::definition "producer-publication-repair" (parent := "journal-evaluator-implementation") (uses := "producer-derivation-publication, journal-authority-binding") (lean := "Hydra.Evaluator.DerivationPublication.Repair.Citation.decode, Hydra.Evaluator.DerivationPublication.Repair.Valid.authority_unique, Hydra.Evaluator.DerivationPublication.Repair.read, Hydra.Evaluator.DerivationPublication.Repair.run")
 An operator can retry a missed export using `--repair-publication`. The citation and the reader share a journal identity in their types. One set of citation fields can validate for at most one identity. The command resolves the original managed profile’s executable, including the configured `nixEvalJobs` path when present. It checks the attributed source, attempt, operation and ordinal against the committed positive report. It compares the selected name, output and derivation with the cited declarations before repeating publication under the configured profile.
 
-Repair can proceed while the evaluation remains open. It does not start another evaluation, advance the journal, establish the controller's selection or promise future availability. Automatic discovery of missed exports remains open.
+Repair can proceed while the evaluation remains open. It does not start another evaluation, advance the journal, establish the controller's selection or promise future availability. The {bpref "producer-publication-sweep"}[optional startup scan] can revisit committed reports without a caller supplying individual citations.
+:::
+
+:::definition "producer-publication-sweep" (parent := "journal-evaluator-implementation") (uses := "producer-publication-repair, journal-authority-binding") (lean := "Hydra.Evaluator.DerivationPublication.Repair.SQLite.sweep, Hydra.Evaluator.DerivationPublication.Repair.republish")
+Enabling `repairPublicationOnStartup` requires a provisioned `prelaunchAuthority` and managed `derivationPublication`. Each validated serve invocation starts one background pass over the protected SQLite journal before binding the listener. It can therefore publish even if binding fails. The operator authorizes the current export policy for matching historical reports, including previously published entries. Keep the original profile, executable and store mapping stable.
+
+The scan reads batches of up to 64 report coordinates through the initial maximum SQLite row identifier. Keep the history append-only and avoid `VACUUM` during the pass. Row identifiers only bound the scan. For each matching positive, the evaluator reconstructs a citation, rereads it through the protected reader and retries publication without changing the journal. A failed export leaves later reports eligible. An inventory read failure stops the scan. Concurrent appends beyond the cut and failed exports can require another startup or an explicit repair. The pass provides no delivery guarantee.
 :::
 
 ## Reserved remote evaluation
@@ -1566,6 +1578,12 @@ The configured demands describe ledger charges. A physical bound requires eviden
 A fresh named ledger provisions a launch journal and reservation identity before admission. First activation of the journal requires an empty held inventory. The consumer reads the named lineage and active scope together before opening the reservation store and launch journal. It requires both handles to identify that history and pins the held page and sweep cursor to it. Before each command the consumer rechecks the handles and activation, then sends the original scope. Writing an unused retirement marker locally requires that scope in the same transaction. The worker independently checks its ledger, scope and claimant, and its SQLite launch transaction checks the original charges. A decision and release of the charge require separate evidence. Only the direct named SQLite worker offers the opt-in `trustDirectSuccess` policy. It assumes a successful command covers all physical work. Losing the worker after a claim can leave the charge outstanding.
 
 Held scans wrap on exhaustion. Continuous growth can delay a revisit. The {bpref "bounded-registration-pages"}[fixed registration cuts] apply to fresh admission only. This consumer supplies no publication guarantee.
+:::
+
+:::definition "named-worker-retention" (parent := "retained-publication-implementation") (uses := "headless-named-realization-consumer, managed-nix-result-recovery, nix-retention-registry") (lean := "Hydra.Completion.ResourceReservedSQLite.recordedGrant, Hydra.Controller.NamedRetention.retain")
+The worker’s `--retain-named` command checks the winning named SQLite grant, its successful terminal assignment and a retired, quiescent claim at the original execution boundary. It relies on that trusted boundary to recover the joined result, checks the selected output and verifies its current local closure. The registry binds an indirect root to the ledger history, request and generation. A retry can require the same reference.
+
+The first closure observation can occur after completion. Loss or replacement before that observation is outside the guarantee. Preserve the ledger, execution boundary, store and private registry together. Reserve the registry’s named key namespace for this adapter. A successful check establishes local retention under that registry’s rules. It neither settles a charge nor publishes the output to a browser or another store.
 :::
 
 :::definition "remote-planning-windows" (parent := "placement-implementation") (uses := "grpc-snapshot-planner, snapshot-restricted-placements") (lean := "Hydra.Scheduler.Grpc.selectWindow, Hydra.Scheduler.Grpc.planRemoteBefore")

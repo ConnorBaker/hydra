@@ -1,6 +1,7 @@
 import Cslib.Languages.Mech.Choreography.Basic
 import Hydra.Controller.ReconciliationTrace
 import Hydra.Controller.ReportMaterialization.Interrupted
+import Hydra.Controller.ReportMaterialization.LostReply
 import Hydra.Controller.ReportMaterialization.Runtime
 import Hydra.Controller.ReservationGrantTrace
 import Hydra.Denotation.Delivery
@@ -407,6 +408,16 @@ If `Core.step` returns `.ok page`, a successful poll from the previous cursor su
 
 Assume every returned intent and key satisfies the caller's registration relation. The step followed by `Core.notify` admits an ordered session trace for the classifier's selection list. Its guard checks that the proposed cursor equals the polled cursor. With no registrations the page needs no notification. Otherwise the notification must return normally for the trace to checkpoint. If it throws, the trace stops at `pageFailed` and the caller receives the error and the previous checkpoint even though every receipt callback returned.
 :::
+
+:::theorem "ordered-runtime-lost-reply" (parent := "report-registration-protocol") (uses := "ordered-runtime-rows, ordered-runtime-retry") (lean := "Hydra.Controller.ReportMaterialization.Runtime.Unanswered, Hydra.Controller.ReportMaterialization.Runtime.registerRows_lost, Hydra.Controller.ReportMaterialization.Runtime.step_lost, Hydra.Controller.ReportMaterialization.Runtime.Unanswered.ordered, Hydra.Controller.ReportMaterialization.Runtime.Unanswered.retry")
+Suppose `Core.step` returns `.error (.registrationIO n cause)`. A successful poll supplied rows that `Core.registerRows` classified through a row at ordinal `n`. The consumer received a positive reply and its receipt callback returned normally for every selected occurrence on earlier rows and a prefix of the selections on this row. The next registry call raised `cause` on an intent from this row citing the same attempt and ordinal. Later rows may still conflict.
+
+Assume a represented registry after polling. Each positive reply followed by a normal receipt callback return must preserve earlier bindings and record the returned pair in a represented registry. For any further selections and any checkpoint guard, the ordered trace stops with a request and a `lost` event. No extension of this pass can checkpoint. The event records a local call without a reply. The error could have occurred before the caller sent a message.
+
+There is a registry state represented just before the failed call whose bindings suffice for exact model replay of the confirmed prefix. In any state retaining those bindings, at any allocation limit, this replay can include the unanswered request with a given key without changing the registry exactly when that state already records that intent and key. An earlier occurrence may have supplied the binding.
+:::
+
+The ordinal alone cannot recover the prefix. Select one output twice from a single row. Losing the first reply or the second can give the same error and leave the same key in the registry. In the second case a receipt callback has already returned. Replaying both occurrences can invoke that callback twice more.
 
 :::theorem "ordered-runtime-retry" (parent := "report-registration-protocol") (uses := "ordered-runtime-page, ordered-registration-retry") (lean := "Hydra.Controller.ReportMaterialization.Runtime.Keeps, Hydra.Controller.ReportMaterialization.Runtime.Reflects, Hydra.Controller.ReportMaterialization.Runtime.Rounds.retained, Hydra.Controller.ReportMaterialization.Runtime.model_retry, Hydra.Controller.ReportMaterialization.Runtime.interrupted")
 Suppose `Core.step` succeeds and the final page notification fails. Assume the state after polling represents a registry. Each positive registration reply followed by a normal receipt callback return must leave a represented registry that preserves all previous bindings and records the exact intent and key.
