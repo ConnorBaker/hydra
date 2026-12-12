@@ -1,5 +1,6 @@
 import Hydra.Agent.Recovery
 import Hydra.Agent.ExecutionBoundary
+import Hydra.Agent.NixExecutionBoundary
 import Hydra.Agent.SupervisedExecution
 import Hydra.Completion.ReservedSQLite
 
@@ -42,7 +43,7 @@ private def activeKey : Key := ⟨1, 1⟩
 private def Fixture.store (fixture : Fixture) : IO ReservedStore :=
   ReservedSQLite.openStore fixture.sqlite fixture.database "physical-boundary" 2
 
-private def Fixture.journal (fixture : Fixture) : IO (Journal UInt64 UInt64 String) :=
+private def Fixture.journal (fixture : Fixture) : IO (Recovery.Journal UInt64 UInt64 String) :=
   openSQLite fixture.sqlite fixture.database
 
 private def activeHandle (store : ReservedStore) : IO (Handle UInt64 UInt64 String) := do
@@ -85,6 +86,68 @@ private def Fixture.controller (fixture : Fixture) : IO Unit := do
   require (decide ((← worker.bind handle) = .bound)) "controller could not bind the fixture grant"
   require (decide ((← worker.start handle) = .started)) "controller failed to acquire its launch"
   fixture.waitFor "controller-return"
+
+-- Compare two names for one decision directory with independent copies of its
+-- metadata. Only the latter violates the single-history assumption.
+private def Fixture.delayedHandoff (fixture : Fixture) (copyMetadata : Bool) : IO Unit := do
+  let scenario := if copyMetadata then "copied-metadata" else "same-directory"
+  let check := fun condition (message : String) => require condition s!"{scenario}: {message}"
+  let base := fixture.root / scenario
+  let sqlite := fixture.sqlite
+  IO.FS.createDir base
+  let ledger := base / "store.sqlite"
+  let original := base / "original"
+  let other := if copyMetadata then base / "copy" else base / "." / "original"
+  let store ← ReservedSQLite.openStore sqlite ledger "held" 3
+  let journal ← openSQLite sqlite ledger
+  let some managed := journal.managed | throw (IO.userError "no managed journal")
+  let boundary ← Boundary.openNew original
+  let key : Key := ⟨1, 0⟩
+  store.reserve key
+  let .grant (.recorded (.granted assignment)) ← store.grant key 1 ⟨7, none, "action"⟩
+    | throw (IO.userError "missing grant")
+  let handle : Handle UInt64 UInt64 String := ⟨key, ⟨1, 7, assignment, "action"⟩⟩
+  let grant : Binding := ⟨key, handle.dispatch⟩
+  -- The real quiescence callback needs neither Nix nor systemd.
+  let unused := base / "must-not-be-executed"
+  let make := fun path => NixExecutionBoundary.openExecution
+    ⟨path, unused, unused, unused, .sqlite sqlite ledger⟩
+    (fun _ => throw (IO.userError "must not execute"))
+  let primary ← make original
+  let first ← openManagedWorker store journal primary
+  boundary.pinLedger journal.lineage
+  check ((← boundary.ledger).isSome) "no ledger pin"
+  check (decide ((← first.bind handle) = .bound)) "expected first bind"
+  if copyMetadata then
+    IO.FS.createDir other
+    for file in ["boundary.json", "ledger.json"] do
+      IO.FS.writeBinFile (other / file) (← IO.FS.readBinFile (original / file))
+  let replica ← make other
+  let second ← openManagedWorker store journal replica
+  check (decide ((← second.bind handle) = .bound)) "expected replica bind"
+  let identity := primary.identity handle
+  check (decide (identity = replica.identity handle)) "workers resolved different occurrences"
+  check (decide ((← managed.claim key handle.dispatch identity) = .acquired)) "expected fresh claim"
+  check (decide ((← managed.claim key handle.dispatch identity) = .alreadyClaimed)) "retry did not report an already consumed permission"
+  check ((← second.confirmQuiescence handle) == some .quiescent) "replica did not confirm"
+  check ((← first.confirmQuiescence handle) == some .quiescent) "retained evidence rejected"
+  let some prior ← managed.read key handle.dispatch | throw (IO.userError "no record")
+  check (prior.quiescence == some "prevented-before-launch") "expected permanent prevention before launch"
+  check ((← store.held).contains (handle.key, handle.dispatch.assignment)) "confirmation released the hold"
+  -- Resume directly at handoff, modeling an executor delayed after approval.
+  let entered ← IO.mkRef false
+  let accepted ← boundary.runRetaining grant (do
+    entered.set true
+    return (true, none))
+  let fired ← entered.get
+  check (fired == copyMetadata && accepted.isSome == copyMetadata)
+    "only the copied directory should let delayed work enter the original"
+  let some later ← primary.quiesce identity handle | throw (IO.userError "missing retirement evidence in the original directory")
+  check (later.evidence == if copyMetadata then "whole-action-joined" else "prevented-before-launch")
+    "original boundary reported the wrong retirement decision"
+  let some earlier ← managed.read key handle.dispatch | throw (IO.userError "lost claim")
+  check (earlier.quiescence == prior.quiescence) "journal lost its original prevention receipt"
+  IO.println s!"{scenario}: delayed handoff entered = {fired}"
 
 private def Fixture.exercise (fixture : Fixture) : IO Unit := do
   let store ← fixture.store
@@ -275,6 +338,9 @@ private def Fixture.exercise (fixture : Fixture) : IO Unit := do
   require (decide ((← boundary.retire competing) = some evidence))
     "the competing handoff did not retain its winning decision"
   IO.println "Recovered and settled a consumed permit after an independent executor joined its work"
+
+  fixture.delayedHandoff (copyMetadata := false)
+  fixture.delayedHandoff (copyMetadata := true)
 
 def main : List String → IO Unit
   | [mode, lean, file, sqlite, root] =>
