@@ -1,11 +1,26 @@
 import Hydra.Controller.SQLiteRealizationRegistration
 import Hydra.Controller.ReportMaterialization.Core
+import Hydra.Controller.ReportMaterialization.Inventory
 
 open Hydra.Completion (Key)
 open Hydra.Controller.SQLiteRealizationRegistration
 open Hydra.Controller.ReportMaterialization
 open Hydra.Controller.RealizationHandoff
 open Hydra.Evaluator.Journal
+
+private def lastRequestId (sqlite dir : System.FilePath) : IO Unit := do
+  let top : UInt64 := 0xffff_ffff_ffff_ffff
+  let registry ← openRegistration sqlite (dir / "last.sqlite") top top
+  let item : SelectedIntent := ⟨⟨⟨1, 1⟩, ["x"], "out"⟩, 0, "job".toUTF8⟩
+  unless (← registry.ensure item) == .registered ⟨top, 0⟩ do
+    throw (IO.userError "failed to allocate the final UInt64 request")
+  let .exhausted ← registry.ensure { item with origin.selection := "debug" }
+    | throw (IO.userError "allocation continued beyond the final UInt64 request")
+  let rows ← registry.observe
+  unless rows == #[(item, ⟨top, 0⟩)] && (Inventory.check top top rows).isSome do
+    throw (IO.userError "expected a valid singleton inventory at the final UInt64 request")
+  unless (Inventory.check top top (rows ++ rows)).isNone do
+    throw (IO.userError "accepted an identical inventory row twice")
 
 def main (args : List String) : IO Unit := do
   let [executable, scratch] := args
@@ -36,20 +51,45 @@ def main (args : List String) : IO Unit := do
   let prefixReceipts : Array (String × Key) := #[("out", ⟨3, 0⟩), ("out", ⟨3, 0⟩)]
   unless (← receipts.get) == prefixReceipts do throw (IO.userError "wrong pre-failure receipts")
 
-  let retry := fun (owner : String) (expected : Key) => do
+  let committed ← first.observe
+  let some (debug, ⟨4, 0⟩) := committed[1]? | throw (IO.userError "missing committed debug binding")
+  let retry := fun (owner : Option String) (expected : Key) => do
     let registry ← openRegistration sqlite db 3 9
-    let some old ← byKey sqlite db ⟨4,0⟩ | throw (IO.userError "missing request 4")
-    unless (← lastRequest sqlite db) == some 4 && old.origin.selection == owner do
+    let old ← byKey sqlite db ⟨4, 0⟩
+    let high := if owner.isSome then 4 else 3
+    unless (← lastRequest sqlite db) == some high && old.map (·.origin.selection) == owner do
       throw (IO.userError "unexpected registry history before retry")
+    let before ← registry.observe
+    let confirmed ← Inventory.confirm registry 3 9 before debug ⟨4, 0⟩
+    unless confirmed == (if owner == some "debug" then some before else none) do
+      throw (IO.userError "wrong confirmation of the hidden receipt before retry")
     receipts.set #[]
     let .ok page ← run registry | throw (IO.userError "retry failed")
     unless page.state.cursor.next == 1 && (← receipts.get) == prefixReceipts.push ("debug", expected) do
       throw (IO.userError s!"unexpected retry with request 4 bound to {owner}")
-  retry "debug" ⟨4, 0⟩
+    let after ← registry.observe
+    unless Inventory.continues 3 9 before after do
+      throw (IO.userError "retry failed to extend its own inventory")
+    return (before, after, page.registrations)
+  let (intact, replayed, registrations) ← retry (some "debug") ⟨4, 0⟩
+  unless committed == intact && intact == replayed do
+    throw (IO.userError "intact replay changed the registry")
+
+  -- Roll back the hidden commit. Retry allocates the same key anew.
+  IO.FS.writeBinFile db (← IO.FS.readBinFile fork)
+  let (rolledBack, restored, repeated) ← retry none ⟨4, 0⟩
+  unless !(Inventory.continues 3 9 committed rolledBack) &&
+      Inventory.continues 3 9 committed restored && restored == committed && repeated == registrations do
+    throw (IO.userError "rollback did not converge to identical receipts and inventory")
+
   -- Deliberately break exclusive history while retaining path, interval and high-water mark.
   let other ← openRegistration sqlite fork 3 9
   let .registered ⟨4, 0⟩ ← other.ensure ⟨⟨⟨1,1⟩,["x"],"extra"⟩,0,"job".toUTF8⟩
     | throw (IO.userError "expected extra to register at request 4, generation 0")
   IO.FS.rename fork db
-  retry "extra" ⟨5, 0⟩
-  IO.println "lost registration replay and divergent SQLite history control passed"
+  let (divergent, extended, _) ← retry (some "extra") ⟨5, 0⟩
+  unless Inventory.continues 3 9 rolledBack divergent &&
+      !(Inventory.continues 3 9 committed divergent) && !(Inventory.continues 3 9 committed extended) do
+    throw (IO.userError "failed to distinguish the common prefix from the hidden commit")
+  lastRequestId sqlite dir
+  IO.println "lost registration replay, SQLite rollback and divergent history controls passed"

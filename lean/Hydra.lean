@@ -73,6 +73,7 @@ public import Hydra.Controller.RemoteJobset
 public import Hydra.Controller.ReportMaterialization
 public import Hydra.Controller.ReportMaterialization.History
 public import Hydra.Controller.ReportMaterialization.Interrupted
+public import Hydra.Controller.ReportMaterialization.Inventory
 public import Hydra.Controller.ReportMaterialization.LostReply
 public import Hydra.Controller.ReportMaterialization.Ordered
 public import Hydra.Controller.ReportMaterialization.Recovery
@@ -171,6 +172,7 @@ public import Hydra.Store.DerivationReplica
 public import Hydra.Store.DerivationReplica.SQLite
 public import Hydra.Store.Nix
 public import Hydra.Store.PublicationEvidence
+public import Hydra.Store.PublicationRecovery
 public import Hydra.Store.PublicationRefinement
 public import Hydra.Store.Realization
 public import Hydra.Store.RealizationRefinement
