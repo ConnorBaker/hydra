@@ -79,7 +79,10 @@ pkgs.stdenv.mkDerivation (
               "Hydra.Controller.RemoteEvaluationWork.Grpc"
               "Hydra.Controller.WorkerDispatch"
               "Hydra.Scheduler.Grpc.Upload.Trace"
+              "Hydra.Scheduler.Grpc.Upload.Session"
+              "Hydra.Scheduler.Grpc.Upload.Global"
               "Hydra.Web.Http.Observation"
+              "Hydra.Web.Jobsets.NativeRegistration"
             ]
             ++ verifiers
           )

@@ -1,6 +1,6 @@
 module
 
-public import Hydra.Protocol.Placement.Exchange
+public import Hydra.Protocol.RequestReply
 public import Hydra.Scheduler.Snapshot
 
 /-! Interpret the advisory placement exchange for the scheduler's finite
@@ -12,21 +12,21 @@ open Cslib
 open Hydra.Scheduler (Snapshot)
 
 /-- The unsuccessful outcomes of a snapshot placement call. -/
-public abbrev Failure := Exchange.Failure
+public abbrev Failure := RequestReply.Failure
 
 /-- Caller phases for one snapshot. -/
-public abbrev Phase (_snapshot : Snapshot) := Exchange.Phase Snapshot.Plan
+public abbrev Phase (_snapshot : Snapshot) := RequestReply.Phase Snapshot.Plan
 
 /-- The snapshot instance requires exact validation of every accepted reply. -/
 public abbrev Message (snapshot : Snapshot) :=
-  Exchange.Message (fun plan => snapshot.validate plan = .ok ())
+  RequestReply.Message (fun plan => snapshot.validate plan = .ok ())
 
 /-- Caller events for the finite snapshot representation. -/
-public abbrev Event := Exchange.Event Snapshot Snapshot.Plan
+public abbrev Event := RequestReply.Event Snapshot Snapshot.Plan
 
 /-- The advisory exchange with the supplied snapshot and its validator. -/
 public abbrev caller (snapshot : Snapshot) : LTS (Phase snapshot) Event :=
-  Exchange.caller snapshot (fun request plan => request.validate plan = .ok ())
+  RequestReply.caller snapshot (fun request plan => request.validate plan = .ok ())
 
 variable {snapshot : Snapshot}
 
@@ -35,7 +35,7 @@ that passed the snapshot validator. -/
 public theorem accepted_trace {plan : Snapshot.Plan} {events : List Event}
     (trace : (caller snapshot).MTr .ready events (.accepted plan)) :
     events = [.request snapshot, .response plan] ∧ snapshot.validate plan = .ok () :=
-  Exchange.accepted_trace trace
+  RequestReply.accepted_trace trace
 
 /-- The plan accepted by this exchange satisfies the interpreted placement
 contract for the exact snapshot that was sent. -/
@@ -48,7 +48,7 @@ public theorem accepted_in_model {plan : Snapshot.Plan} {events : List Event}
 /-- Any valid plan admits the two-event exchange with its original snapshot. -/
 public theorem response_trace {plan : Snapshot.Plan} (valid : snapshot.validate plan = .ok ()) :
     (caller snapshot).MTr .ready [.request snapshot, .response plan] (.accepted plan) :=
-  Exchange.response_trace valid
+  RequestReply.response_trace valid
 
 /-- The reference planner's successful result supplies a legal exchange. -/
 public theorem plan_trace {plan : Snapshot.Plan} (success : snapshot.plan = .ok plan) :

@@ -7,6 +7,7 @@ public import Hydra.Agent.ExecutionAuthority.Caches
 public import Hydra.Agent.ExecutionAuthority.Completion
 public import Hydra.Agent.ExecutionAuthority.CompletionHistory
 public import Hydra.Agent.ExecutionAuthority.Launch
+public import Hydra.Agent.ExecutionAuthority.Origin
 public import Hydra.Agent.ExecutionAuthority.Retirement
 public import Hydra.Agent.ExecutionBoundary
 public import Hydra.Agent.Grpc.Completion
@@ -113,11 +114,13 @@ public import Hydra.Evaluator.DerivationJson
 public import Hydra.Evaluator.DerivationPublication
 public import Hydra.Evaluator.DerivationPublication.Repair
 public import Hydra.Evaluator.DerivationPublication.Repair.SQLite
+public import Hydra.Evaluator.Grpc.ReportRanges.Conversation
 public import Hydra.Evaluator.Grpc.ReportRanges.History
 public import Hydra.Evaluator.Grpc.ReportRanges.JournalPull
 public import Hydra.Evaluator.Grpc.ReportRanges.Reader
 public import Hydra.Evaluator.Grpc.ReportRanges.SQLite
 public import Hydra.Evaluator.Grpc.ReportRanges.Seal
+public import Hydra.Evaluator.Grpc.ReportRanges.Session
 public import Hydra.Evaluator.Iets
 public import Hydra.Evaluator.IetsContext
 public import Hydra.Evaluator.IetsInventory
@@ -148,6 +151,7 @@ public import Hydra.Protocol.AsyncEvaluationStart
 public import Hydra.Protocol.CompletionRecovery
 public import Hydra.Protocol.CompletionRecovery.Persistence
 public import Hydra.Protocol.CompletionSession
+public import Hydra.Protocol.Dialogue
 public import Hydra.Protocol.Discovery
 public import Hydra.Protocol.DiscoveryProjection
 public import Hydra.Protocol.EvaluationPages
@@ -167,10 +171,15 @@ public import Hydra.Protocol.Placement
 public import Hydra.Protocol.Placement.Scope
 public import Hydra.Protocol.Placement.Service
 public import Hydra.Protocol.PlacementUpload
+public import Hydra.Protocol.PlacementUpload.Global
+public import Hydra.Protocol.PlacementUpload.Session
 public import Hydra.Protocol.Progress
+public import Hydra.Protocol.RangeSession
+public import Hydra.Protocol.RangeSession.Global
 public import Hydra.Protocol.Reconciliation
 public import Hydra.Protocol.ReportMaterialization
 public import Hydra.Protocol.ReportMaterialization.Ordered
+public import Hydra.Protocol.RequestReply
 public import Hydra.Protocol.ReservationGrant
 public import Hydra.Protocol.ShardDelegation
 public import Hydra.Protocol.WorkerControl.ColdResult
@@ -187,6 +196,7 @@ public import Hydra.Scheduler.Placement
 public import Hydra.Scheduler.PlacementComposition
 public import Hydra.Scheduler.Placement.Refinement
 public import Hydra.Scheduler.RecordingForecast
+public import Hydra.Scheduler.RecordingForecast.Selection
 public import Hydra.Scheduler.Snapshot
 public import Hydra.Store.Capabilities
 public import Hydra.Store.DerivationReplica

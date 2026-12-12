@@ -1,5 +1,5 @@
 import Hydra.Denotation.PlacementAuthority
-import Hydra.Protocol.Placement.Exchange
+import Hydra.Protocol.RequestReply
 
 -- The model and session can be checked in isolation from scheduler adapters.
 #check_failure Hydra.Scheduler.Placement.plan
@@ -7,7 +7,7 @@ import Hydra.Protocol.Placement.Exchange
 #check_failure Hydra.Scheduler.Snapshot
 #check_failure Hydra.Protocol.Placement.caller
 
-open Hydra.Protocol.Placement.Exchange
+open Hydra.Protocol.RequestReply
 
 private def acceptsLength (request : String) (reply : Nat) : Prop :=
   reply = request.length

@@ -1,7 +1,7 @@
 module
 
 public import Hydra.Controller.Planning.Scope
-public import Hydra.Protocol.Placement.Exchange
+public import Hydra.Protocol.RequestReply
 
 /-! A caller asks for observations under one comparison tag. This models
 the local reply check and its pure continuation. The caller must allocate
@@ -18,7 +18,7 @@ variable {OperationId Claimant Descriptor α : Type} {offers : Offers OperationI
 
 /-- The response includes the echoed challenge and the observation payload. -/
 public abbrev caller (tag : Tag) (α : Type) :=
-  Exchange.caller tag fun request (reply : Tag × α) => request.Valid ∧ reply.1 = request
+  RequestReply.caller tag fun request (reply : Tag × α) => request.Valid ∧ reply.1 = request
 
 /-- Extraction succeeds exactly for a legal two-event exchange carrying
 the original request and the received response. -/
@@ -27,17 +27,17 @@ public theorem check_iff_trace (c : Capture offers) (echo : Tag) (payload : α) 
       (caller c.tag α).MTr .ready [.request c.tag, .response (echo, payload)]
         (.accepted (echo, payload)) := by
   rw [Capture.check_eq_some_iff]
-  exact ⟨fun h => Exchange.response_trace ⟨h.1, h.2.1⟩,
-    fun trace => ⟨(Exchange.accepted_trace trace).2.1, (Exchange.accepted_trace trace).2.2, rfl⟩⟩
+  exact ⟨fun h => RequestReply.response_trace ⟨h.1, h.2.1⟩,
+    fun trace => ⟨(RequestReply.accepted_trace trace).2.1, (RequestReply.accepted_trace trace).2.2, rfl⟩⟩
 
 /-- Even with different traces or payloads, a single echo can be accepted
 for only one tag. Distinct challenges therefore separate repeated calls. -/
 public theorem accepted_unique {first second echo : Tag} {a b : α}
-    {xs ys : List (Exchange.Event Tag (Tag × α))}
+    {xs ys : List (RequestReply.Event Tag (Tag × α))}
     (left : (caller first α).MTr .ready xs (.accepted (echo, a)))
     (right : (caller second α).MTr .ready ys (.accepted (echo, b))) :
     first = second :=
-  (Exchange.accepted_trace left).2.2.symm.trans (Exchange.accepted_trace right).2.2
+  (RequestReply.accepted_trace left).2.2.symm.trans (RequestReply.accepted_trace right).2.2
 
 /-- A pure interpretation of the gate followed by any local comparison
 for the captured offers and incumbent. Rejection skips the comparison. -/
@@ -68,6 +68,6 @@ public theorem unchanged_of_mismatch (c : Capture offers) (echo : Tag) (payload 
     (different : echo ≠ c.tag) :
     (advise c echo payload compare).result.1 = incumbent := by
   by_contra changed
-  exact different (Exchange.accepted_trace (changed_trace c echo payload compare changed).1).2.2
+  exact different (RequestReply.accepted_trace (changed_trace c echo payload compare changed).1).2.2
 
 end Hydra.Protocol.Placement.Scope

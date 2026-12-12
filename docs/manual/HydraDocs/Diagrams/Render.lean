@@ -311,4 +311,9 @@ def sequenceBlock (messages : Except String (List ChoreographyDiagramData.Arrow)
 meta def _root_.choreography_sequence : BlockCommandOf SequenceConfig := fun cfg => do
   ``(sequenceBlock $(mkIdent cfg.messages) $(quote cfg.caption))
 
+/-- Draw the ordered caller observations extracted from an indexed session trace. -/
+@[block_command]
+meta def _root_.session_sequence : BlockCommandOf SequenceConfig :=
+  choreography_sequence
+
 end HydraDocs.SessionDiagram

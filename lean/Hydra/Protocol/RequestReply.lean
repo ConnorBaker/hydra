@@ -2,14 +2,15 @@ module
 
 public import Cslib.Foundations.Semantics.LTS.Basic
 
-/-! A caller's advisory placement exchange. Each call retains its request
-and a relation that determines which answers it can accept. -/
+/-! One caller's request and reply. The request stays fixed through
+the call. The acceptance relation can depend on the entire request.
+A transport cut ends this trace without deciding what the peer did. -/
 
-namespace Hydra.Protocol.Placement.Exchange
+namespace Hydra.Protocol.RequestReply
 
 open Cslib
 
-/-- The caller's observations that terminate a placement call unsuccessfully. -/
+/-- The caller's observations that terminate a call unsuccessfully. -/
 public inductive Failure where
   /-- Local checks declined the request before sending it. -/
   | invalidRequest
@@ -18,8 +19,8 @@ public inductive Failure where
   /-- A response could not be accepted for the original request. -/
   | invalidReply
 
-/-- The caller phases of one advisory call. -/
-public inductive Phase (Proposal : Type*) where
+/-- The caller phases of one call. -/
+public inductive Phase (Reply : Type*) where
   /-- The caller has a request ready to submit. -/
   | ready
   /-- The caller has attempted to send the request and awaits a reply. -/
@@ -28,12 +29,12 @@ public inductive Phase (Proposal : Type*) where
   | cut
   /-- The caller observed a local or peer rejection. -/
   | failed (cause : Failure)
-  /-- The caller accepted the returned candidate plan. -/
-  | accepted (plan : Proposal)
+  /-- The caller accepted the returned reply. -/
+  | accepted (reply : Reply)
 
 /-- A reply is accepted only when permitted by this call's request relation. -/
-public inductive Message {Proposal : Type*} (accepts : Proposal → Prop) :
-    Phase Proposal → Phase Proposal → Type _ where
+public inductive Message {Reply : Type*} (accepts : Reply → Prop) :
+    Phase Reply → Phase Reply → Type _ where
   /-- Attempt to submit the retained request. -/
   | request : Message accepts .ready .awaiting
   /-- Decline an invalid request before sending it. -/
@@ -42,43 +43,43 @@ public inductive Message {Proposal : Type*} (accepts : Proposal → Prop) :
   | transportCut : Message accepts .awaiting .cut
   /-- Observe the logical call's unsuccessful status. -/
   | refused : Message accepts .awaiting (.failed .rejected)
-  /-- Decline a response that cannot be interpreted as an accepted plan. -/
+  /-- Decline a response that cannot be accepted for this request. -/
   | invalidReply : Message accepts .awaiting (.failed .invalidReply)
   /-- Accept a reply satisfying the relation for the retained request. -/
-  | accept (plan : Proposal) (valid : accepts plan) :
-      Message accepts .awaiting (.accepted plan)
+  | accept (reply : Reply) (valid : accepts reply) :
+      Message accepts .awaiting (.accepted reply)
 
 /-- The visible events of the caller's exchange. -/
-public inductive Event (Request Proposal : Type*) where
+public inductive Event (Request Reply : Type*) where
   /-- The attempted submission of the exact request. -/
   | request (request : Request)
-  /-- The plan accepted by the caller. -/
-  | response (plan : Proposal)
+  /-- The reply accepted by the caller. -/
+  | response (reply : Reply)
   /-- The call ended with the observed rejection. -/
   | failed (cause : Failure)
   /-- No reply was observed after a transport error. -/
   | cut
 
-variable {Request Proposal : Type*}
+variable {Request Reply : Type*}
 
-private def Message.event (request : Request) {accepts : Proposal → Prop}
-    {before after : Phase Proposal} : Message accepts before after → Event Request Proposal
+private def Message.event (request : Request) {accepts : Reply → Prop}
+    {before after : Phase Reply} : Message accepts before after → Event Request Reply
   | .request => .request request
   | .invalidRequest => .failed .invalidRequest
   | .transportCut => .cut
   | .refused => .failed .rejected
   | .invalidReply => .failed .invalidReply
-  | .accept plan _ => .response plan
+  | .accept reply _ => .response reply
 
-/-- CSLib's labeled transition system for the placement caller. -/
-public def caller (request : Request) (accepts : Request → Proposal → Prop) :
-    LTS (Phase Proposal) (Event Request Proposal) :=
+/-- CSLib's labeled transition system for one call. -/
+public def caller (request : Request) (accepts : Request → Reply → Prop) :
+    LTS (Phase Reply) (Event Request Reply) :=
   ⟨fun before observed after =>
     ∃ message : Message (accepts request) before after, message.event request = observed⟩
 
-variable {request : Request} {accepts : Request → Proposal → Prop}
+variable {request : Request} {accepts : Request → Reply → Prop}
 
-private theorem step_source_open {before after : Phase Proposal} {event : Event Request Proposal}
+private theorem step_source_open {before after : Phase Reply} {event : Event Request Reply}
     (step : (caller request accepts).Tr before event after) : before = .ready ∨ before = .awaiting := by
   obtain ⟨message, _⟩ := step
   cases message <;> simp
@@ -86,9 +87,9 @@ private theorem step_source_open {before after : Phase Proposal} {event : Event 
 /-- An accepted finite trace submitted the retained request and accepted a
 reply satisfying its relation. Rejections and a cut cannot be followed by a reply
 within the same call. -/
-public theorem accepted_trace {plan : Proposal} {events : List (Event Request Proposal)}
-    (trace : (caller request accepts).MTr .ready events (.accepted plan)) :
-    events = [.request request, .response plan] ∧ accepts request plan := by
+public theorem accepted_trace {reply : Reply} {events : List (Event Request Reply)}
+    (trace : (caller request accepts).MTr .ready events (.accepted reply)) :
+    events = [.request request, .response reply] ∧ accepts request reply := by
   cases trace with
   | stepL first rest =>
     obtain ⟨send, rfl⟩ := first
@@ -98,8 +99,8 @@ public theorem accepted_trace {plan : Proposal} {events : List (Event Request Pr
       | stepL invalid _ => simpa using step_source_open invalid
     | request =>
       cases rest with
-      | stepL reply tail =>
-        obtain ⟨receive, rfl⟩ := reply
+      | stepL received tail =>
+        obtain ⟨receive, rfl⟩ := received
         cases receive with
         | transportCut =>
           cases tail with
@@ -115,9 +116,19 @@ public theorem accepted_trace {plan : Proposal} {events : List (Event Request Pr
           | refl => exact ⟨rfl, valid⟩
           | stepL invalid _ => simpa using step_source_open invalid
 
-/-- Any permitted reply admits the two-event exchange with the original request. -/
-public theorem response_trace {plan : Proposal} (valid : accepts request plan) :
-    (caller request accepts).MTr .ready [.request request, .response plan] (.accepted plan) :=
-  .stepL ⟨.request, rfl⟩ (.stepL ⟨.accept plan valid, rfl⟩ .refl)
+/-- Submitting the retained request starts a possibly incomplete exchange. -/
+public theorem request_step :
+    (caller request accepts).Tr .ready (.request request) .awaiting :=
+  ⟨.request, rfl⟩
 
-end Hydra.Protocol.Placement.Exchange
+/-- Accept a permitted reply at the current pending request. -/
+public theorem response_step {reply : Reply} (valid : accepts request reply) :
+    (caller request accepts).Tr .awaiting (.response reply) (.accepted reply) :=
+  ⟨.accept reply valid, rfl⟩
+
+/-- Any permitted reply admits the two-event exchange with the original request. -/
+public theorem response_trace {reply : Reply} (valid : accepts request reply) :
+    (caller request accepts).MTr .ready [.request request, .response reply] (.accepted reply) :=
+  .stepL request_step (.stepL (response_step valid) .refl)
+
+end Hydra.Protocol.RequestReply

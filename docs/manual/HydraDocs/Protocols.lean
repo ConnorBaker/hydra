@@ -17,6 +17,7 @@ import Hydra.Protocol.AsyncEvaluationStart
 import Hydra.Protocol.CompletionRecovery
 import Hydra.Protocol.CompletionRecovery.Persistence
 import Hydra.Protocol.CompletionSession
+import Hydra.Protocol.Dialogue
 import Hydra.Protocol.Discovery
 import Hydra.Protocol.DiscoveryProjection
 import Hydra.Protocol.EvaluationPages
@@ -37,9 +38,14 @@ import Hydra.Protocol.Placement
 import Hydra.Protocol.Placement.Scope
 import Hydra.Protocol.Placement.Service
 import Hydra.Protocol.PlacementUpload
+import Hydra.Protocol.PlacementUpload.Global
+import Hydra.Protocol.PlacementUpload.Session
 import Hydra.Protocol.Progress
+import Hydra.Protocol.RangeSession
+import Hydra.Protocol.RangeSession.Global
 import Hydra.Protocol.ReportMaterialization
 import Hydra.Protocol.ReportMaterialization.Ordered
+import Hydra.Protocol.RequestReply
 import Hydra.Protocol.ReservationGrant
 import Hydra.Protocol.ShardDelegation
 import Hydra.Protocol.WorkerControl
@@ -48,6 +54,7 @@ import Hydra.Protocol.WorkerControl.Exchange
 import Hydra.Protocol.WorkerControl.Scoped
 import Hydra.Scheduler.Grpc.Upload
 import Hydra.Web.Http
+import HydraDocs.Diagrams.RangeData
 import HydraDocs.Diagrams.Render
 import VersoBlueprint
 import VersoManual
@@ -66,13 +73,13 @@ tag := "protocols"
 
 A choreography describes communication across roles. For selected exchanges, endpoint projection produces a program for each role and Lean checks a synchronous execution of those programs. A local session can also be specified directly. For example, the {bpref "worker-completion-session"}[completion message type] indexes a message by its starting and ending phases, including the assignment identity. The {bpref "worker-scoped-trace"}[scoped worker proof] projects a trace by filtering events for one destination. This operation assumes a legal trace and an aligned route policy.
 
-The exchanges describe logical operations and observations. Native gRPC and protobuf specify how current network adapters carry them. An in-process implementation, HTTP service, or durable message transport can implement the same exchange when its observed trace has the required scope, correlation, ordering, and recovery behavior. Physical retransmissions and other private transport events can be hidden by that interpretation. A transport acknowledgement can establish message delivery while the referenced authority operation still has an uncertain result. An adapter that reports acceptance must establish the observation promised by the operation.
+The exchanges describe logical operations and observations. Native gRPC and protobuf specify how current network adapters carry them. An in-process implementation, HTTP service, or durable message transport can implement the same exchange when its observed trace has the required scope, correlation, ordering, and recovery behavior. Physical retransmissions and other private transport events can be hidden by that interpretation. The range and upload diagrams show caller observations. Their {bpref "projected-dialogue"}[two-party projections] start from a shared transcript. Each application separately constrains which transcripts are admissible. A transport acknowledgement can establish message delivery while the referenced authority operation still has an uncertain result. An adapter that reports acceptance must establish the observation promised by the operation.
 
 # Which exchanges are checked?
 
 * *Jobsets.* The HTTP gateway checks {bpref "jobset-gateway-checked-reply"}[command-specific replies]. The registry model covers {bpref "jobset-registration-service"}[all four registration outcomes], {bpref "protected-registration-read"}[retry after reply loss] and {bpref "jobset-registry-read-exchange"}[scoped reads]. The {bpref "native-trigger-registry-refinement"}[live registry] must establish the protected prefix and the snapshot served.
-* *Evaluation.* Start, Prelaunch and report pages have projected exchanges for {bpref "evaluation-start-exchange"}[admission], {bpref "evaluation-prelaunch-exchange"}[exclusion] and {bpref "remote-evaluation-page-exchange"}[one pull]. The {bpref "retained-report-protected-history"}[protected history] supports reconstruction of report bytes. A {bpref "retained-report-seal"}[returned seal] needs additional evidence.
-* *Placement.* A {bpref "snapshot-placement-service"}[completed planner exchange] delivers valid advice from the modeled producer. The {bpref "placement-upload-delivery"}[upload proof] connects successful reads to one retained answer under explicit source and decoding assumptions. The {bpref "grpc-placement-session-refinement"}[network correspondence] remains open.
+* *Evaluation.* Start, Prelaunch and report pages have projected exchanges for {bpref "evaluation-start-exchange"}[admission], {bpref "evaluation-prelaunch-exchange"}[exclusion] and {bpref "remote-evaluation-page-exchange"}[one pull]. The {bpref "projected-range-session"}[range exchange] pairs each reply with the request at the accumulated byte offset. Reconstructing a single report needs a {bpref "retained-report-protected-history"}[protected history]. A {bpref "retained-report-seal"}[returned seal] needs additional evidence.
+* *Placement.* A {bpref "snapshot-placement-service"}[completed planner exchange] delivers valid advice from the modeled producer. The {bpref "projected-upload-session"}[upload service model] ties all result pages to one proposal. Relating its result to {bpref "placement-upload-delivery"}[one retained answer] requires source and decoding assumptions. The {bpref "grpc-placement-session-refinement"}[network correspondence] remains open.
 * *Execution.* The {bpref "reserved-grant-exchange"}[grant], {bpref "dispatch-reconciliation-observed-trace"}[reconciliation] and {bpref "worker-control-exchange"}[worker] exchanges have endpoint projections. The {bpref "worker-advance-projection"}[final Observe step] assumes a matching worker call. Relating all commands to {bpref "controller-worker-trace-refinement"}[one execution history] remains open.
 
 # Choreography model
@@ -87,6 +94,14 @@ CSLib's Mech provides global syntax for participant-local computation, communica
 
 The pinned CSLib module lists asynchronous communication and recursive procedure semantics among its limitations. CSLib also supplies general labelled transition systems and trace equivalence. The Mech paper establishes endpoint projection for its model, and the later Nyarlathotep calculus studies asynchronous endpoint projection and nondeterministic choices.
 [CSLib Mech](https://api.cslib.io/docs/Cslib/Languages/Mech/Choreography/Basic.html) [CSLib TraceEq](https://api.cslib.io/docs/Cslib/Foundations/Semantics/LTS/TraceEq.html) [Mech](https://arxiv.org/html/2607.15174v1) [Nyarlathotep](https://arxiv.org/html/2611.24649v1)
+
+:::theorem "projected-dialogue" (parent := "protocols") (uses := "mech-syntax") (lean := "Hydra.Protocol.Dialogue.exchange, Hydra.Protocol.Dialogue.project, Hydra.Protocol.Dialogue.endpoint, Hydra.Protocol.Dialogue.endpoint_projection, Hydra.Protocol.Dialogue.network, Hydra.Protocol.Dialogue.trace, Hydra.Protocol.Dialogue.residual, Hydra.Protocol.Dialogue.completed_trace")
+Fix a finite list of messages and the sender of each value. Project this same list onto the client and the service. From any initial stores, the synchronous network admits a terminating trace that communicates every message in order.
+
+Every finite run communicates a prefix and leaves the two programs for the remaining suffix. The prefix can end between a request and its reply. If both programs terminate, the trace contains exactly the prescribed communications.
+:::
+
+Even an invalid transcript admits this literal exchange. A receive instruction stores a value without comparing it to the expected one. The {bpref "projected-range-session"}[range example] shows what happens when the two roles use different transcripts.
 
 # Discovery and early dispatch
 
@@ -307,6 +322,28 @@ For one bound producer, a resource exhaustion retry keeps the exact cursor and h
 :::
 
 Finite trace refinement permits stopping on a deadline or a size failure at limit one. It does not require a read to reply or an open producer to append another report. Eventual delivery needs responsive calls, retained readable pages, and a caller that continues polling after idle pages.
+
+### Reading one report in byte ranges
+
+:::theorem "ordered-range-session" (parent := "remote-evaluation-protocol") (uses := "accepted-placement-exchange, remote-evaluation-page-exchange") (lean := "Hydra.Protocol.RangeSession.Call, Hydra.Protocol.RangeSession.Reply, Hydra.Protocol.RangeSession.Matches, Hydra.Protocol.RangeSession.payload, Hydra.Protocol.RangeSession.Rounds, Hydra.Protocol.RangeSession.Rounds.at_position, Hydra.Protocol.RangeSession.Rounds.push, Hydra.Protocol.RangeSession.PageExchange, Hydra.Protocol.RangeSession.page_exchange, Hydra.Protocol.RangeSession.page_exchange_iff")
+Fix an optional authority, attempt, report ordinal and byte limit. In an ordered range session, each reply belongs to an accepted {bpref "placement-caller-session"}[caller trace]. Its request starts at the total length of all earlier replies’ payloads. The reply echoes the authority, attempt, ordinal and offset. The limit must be positive and the offset cannot exceed the size reported in that reply. The reader takes exactly the smaller of the limit and the remaining size. A matching reply at the next offset extends this list.
+
+For a pull with a limit of one report, cursor acceptance of a page is equivalent to having both an indexed reply and a terminating projected exchange delivering that page. The reply updates the ordinal by the number of reports returned, which can be zero. The range checks alone cannot establish page acceptance. They even allow repeated empty replies at the end, so a reader needs a stopping rule.
+:::
+
+{session_sequence HydraDocs.RangeDiagramData.orderedRanges "One reader accepts two replies for the same report. The three-byte prefix determines the next offset. The arrows show the caller’s observations assuming delivery."}
+
+The example uses a limit of three bytes and a reported size of five. Acceptance of these ranges alone does not establish a common journal history or a terminal outcome.
+
+:::theorem "projected-range-session" (parent := "remote-evaluation-protocol") (uses := "ordered-range-session, projected-dialogue") (lean := "Hydra.Protocol.RangeSession.Complete, Hydra.Protocol.RangeSession.Complete.progress, Hydra.Protocol.RangeSession.messages, Hydra.Protocol.RangeSession.Conversation, Hydra.Protocol.RangeSession.exchanges, Hydra.Protocol.RangeSession.Conversation.at_cut, Hydra.Protocol.RangeSession.crossed")
+Require a nonempty list of accepted replies. Each must advertise the total number of bytes in the concatenated payload. Every request after the first must start strictly below that total. Require a service relation on each request and reply as well.
+
+Project the same transcript onto the reader and journal. In every terminating run, each request at the accumulated offset is immediately followed by its reply. That pair satisfies both caller acceptance and the service relation. A reply reaches the advertised end exactly when it is last. Only an empty report can have a zero-byte reply, and then it is the sole reply.
+
+For two distinct authority values, the proof constructs a pair of transcripts sharing a one-byte chunk. Using the range checks as the service relation, each transcript is admissible in isolation. Pair the reader for the first with the journal for the second. Both programs can terminate even though the second authority’s echo fails the first reader’s check.
+:::
+
+The {bpref "retained-report-conversation"}[adapter] must relate the transcript to actual calls. Offset and length checks do not verify a shared source, seal or journal history.
 
 For a report split across ranges, the {bpref "retained-report-chunk-calls"}[reader] keeps the terminal observation from the first range. If the page carries a seal, every accepted range carried that count and outcome. Agreement alone cannot establish that the journal sealed at that count. The adapter must relate the reads and any {bpref "retained-report-seal"}[seal evidence] to the served journal snapshots, then establish {bpref "grpc-evaluation-large-record-transport"}[readability within the promised bounds]. Ordinary page reads also need a correspondence between decoded replies and the bound journal.
 
@@ -729,14 +766,14 @@ tag := "placement-protocol"
 Placement request and reply
 :::
 
-:::definition "placement-caller-session" (parent := "placement-protocol") (lean := "Hydra.Protocol.Placement.Exchange.Phase, Hydra.Protocol.Placement.Exchange.Message, Hydra.Protocol.Placement.Exchange.caller")
-One logical placement invocation retains its request and a relation that determines which replies it accepts. The caller can decline the request before invoking the planner. After attempting the call, it can observe a transport cut, an unsuccessful status, an invalid reply, or a proposal that satisfies the relation for that request. A cut ends this exchange without an observed reply. The caller can start a fresh advisory exchange with a request of its choice.
+:::definition "placement-caller-session" (parent := "placement-protocol") (lean := "Hydra.Protocol.RequestReply.Phase, Hydra.Protocol.RequestReply.Message, Hydra.Protocol.RequestReply.caller")
+The shared request and reply session retains one request and a relation that determines which replies the caller accepts. In placement, the request is a snapshot and each successful reply proposes a plan. The caller can decline the request before invoking the planner. After attempting the call, it can observe a transport cut, an unsuccessful status, an invalid reply, or a proposal that satisfies the relation for that request. A cut ends this exchange without an observed reply. The caller can start a fresh advisory exchange with a request of its choice.
 :::
 
-{session_fsm Hydra.Protocol.Placement.Exchange.Phase Hydra.Protocol.Placement.Exchange.Message "Placement caller phases generated from the Lean message constructors"}
+{session_fsm Hydra.Protocol.RequestReply.Phase Hydra.Protocol.RequestReply.Message "The request and reply session used for a placement call or a single range read"}
 
-:::theorem "accepted-placement-exchange" (parent := "placement-protocol") (uses := "placement-caller-session") (lean := "Hydra.Protocol.Placement.Exchange.accepted_trace, Hydra.Protocol.Placement.Exchange.response_trace")
-An accepted CSLib caller trace has exactly two events. It submits the retained request and accepts a proposal related to that request. Each proposal satisfying the relation gives such a trace.
+:::theorem "accepted-placement-exchange" (parent := "placement-protocol") (uses := "placement-caller-session") (lean := "Hydra.Protocol.RequestReply.request_step, Hydra.Protocol.RequestReply.response_step, Hydra.Protocol.RequestReply.accepted_trace, Hydra.Protocol.RequestReply.response_trace")
+An accepted CSLib caller trace has exactly two events. It submits the retained request and accepts a reply related to that request. Each reply satisfying the relation gives such a trace.
 :::
 
 :::theorem "snapshot-placement-exchange" (parent := "placement-protocol") (uses := "accepted-placement-exchange, snapshot-placement-validation") (lean := "Hydra.Protocol.Placement.caller, Hydra.Protocol.Placement.accepted_in_model, Hydra.Protocol.Placement.plan_trace")
@@ -767,6 +804,24 @@ The {bpref "scoped-load-observation"}[observation adapter] must use a fresh chal
 The upload model assembles one snapshot from a header and ordered pages of offers. A completed upload must supply its declared number of requests. It preserves the header's identity and resource vector and the pages' exact request order. Repartitioning the request sequence into positioned pages yields the original snapshot.
 :::
 
+:::theorem "placement-upload-session" (parent := "placement-protocol") (uses := "placement-upload-preserves-snapshot, snapshot-placement-exchange") (lean := "Hydra.Protocol.Placement.Upload.Session.Phase, Hydra.Protocol.Placement.Upload.Session.Message, Hydra.Protocol.Placement.Upload.Session.Event, Hydra.Protocol.Placement.Upload.Session.caller, Hydra.Protocol.Placement.Upload.Session.append_exact, Hydra.Protocol.Placement.Upload.Session.read_exact, Hydra.Protocol.Placement.Upload.Session.Phase.project, Hydra.Protocol.Placement.Upload.Session.Event.project, Hydra.Protocol.Placement.Upload.Session.project, Hydra.Protocol.Placement.Upload.Session.accepted, Hydra.Protocol.Placement.Upload.Session.history, Hydra.Protocol.Placement.Upload.Session.history_trace")
+Every finite upload path projects to the placement caller, including paths that have yet to return a plan. Begin exposes the original request. Each Append and Read keeps the handle and snapshot ID and advances its prefix by a nonempty page at the next position. Append preserves request order. Read respects the selection count declared at Finish. A path from ready to done projects to exactly the request and a valid plan for that snapshot.
+
+Conversely, choose nonempty pages that assemble to the snapshot and reconstruct a validated plan in order. Require the plan’s snapshot ID to match and its selection count to equal the declared count, bounded by the number of requests. These pages admit a path from ready to done.
+:::
+
+{session_fsm Hydra.Protocol.Placement.Upload.Session.Phase Hydra.Protocol.Placement.Upload.Session.Message "A successful placement upload as seen by the caller. Append and Read advance their respective prefixes within a phase. Release is an attempt."}
+
+Finish requires all input rows and declares the number of selections. A count of zero skips Read. Hiding Append, Finish and Read leaves the outer call awaiting its reply until the validated plan returns. No Release acknowledgement is required. The {bpref "placement-upload-lifetime"}[service] can expire an idle upload while receiving input or retaining a finished result. Active planning survives the idle check.
+
+:::theorem "projected-upload-session" (parent := "placement-protocol") (uses := "placement-upload-session, projected-dialogue, snapshot-placement-service") (lean := "Hydra.Protocol.Placement.Upload.Global.Supplies, Hydra.Protocol.Placement.Upload.Global.service, Hydra.Protocol.Placement.Upload.Global.Agrees, Hydra.Protocol.Placement.Upload.Global.project, Hydra.Protocol.Placement.Upload.Global.lift_trace, Hydra.Protocol.Placement.Upload.Global.completed_iff, Hydra.Protocol.Placement.Upload.Global.mixed_impossible, Hydra.Protocol.Placement.Upload.Global.messages, Hydra.Protocol.Placement.Upload.Global.exchange, Hydra.Protocol.Placement.Upload.Global.Projects, Hydra.Protocol.Placement.Upload.Global.exchange_trace")
+Fix a producer relation and one retained plan. The service model restricts the caller’s events. Finish requires a valid producer result with the original snapshot ID and the declared selection count. Each Read supplies the exact slice of that result at the requested offset.
+
+Every service path from ready gives a caller path. While reading, the accumulated selections are a prefix of the retained plan. Conversely, agreement at the end of a caller path suffices to reconstruct the service path. A complete caller path admits some retained plan exactly when the {bpref "snapshot-placement-service"}[single planner exchange] can deliver the caller’s final plan. Even individually authentic pages cannot justify a combination outside the producer relation.
+
+For each such service path from ready, including an unfinished one, project the same message list onto both roles. Begin, Append, Finish and Read each contribute a request and a reply. The endpoints can terminate after that list, even for a short path. Interrupting a longer transcript at the same point instead leaves the programs for its suffix. Release is a local cleanup attempt in the caller diagram and contributes no guaranteed communication.
+:::
+
 :::definition "native-placement-upload" (parent := "placement-protocol") (uses := "placement-upload-preserves-snapshot, scheduler-payload-envelopes, snapshot-placement-validation") (lean := "Hydra.Scheduler.Grpc.Upload.Policy, Hydra.Scheduler.Grpc.Upload.register, Hydra.Scheduler.Grpc.Upload.handler, Hydra.Scheduler.Grpc.Upload.planBefore")
 `SnapshotUpload` uses bounded unary RPCs to exchange one logical snapshot. Begin selects a handle absent from the active table and associates it with the declared header and request extent. Each append carries its exact position and complete requests. It can replay the same accepted page until sealing. A gap, changed replay, or incorrect close cannot invoke the planner. An exact finish uses the checked assembly operation before calling the planner and retains its validated result for positional reads.
 
@@ -774,7 +829,7 @@ The client checks the initial handle format and verifies the handle, snapshot id
 :::
 
 :::theorem "grpc-placement-session-refinement" (parent := "placement-protocol") (uses := "snapshot-placement-service, grpc-snapshot-planner, placement-upload-client")
-*Open correspondence.* Relate native preflight, refusal and transport cuts to the caller session. Correlate a successful unary reply with the producer and the full request. A successful {bpref "placement-upload-client"}[upload client] call gives an accepted caller trace. For {bpref "placement-upload-delivery"}[delivery], justify that one planner produced the retained result for the original snapshot, that every Read served that same upload generation and that decoding preserves the selected rows. A zero count at Finish bypasses Read entirely, so the caller needs independent evidence that the result was empty.
+*Open correspondence.* Relate native preflight, refusal and transport cuts to the caller session. Correlate a successful unary reply with the producer and the full request. A successful {bpref "placement-upload-client"}[upload client] call gives an accepted caller trace. To apply the {bpref "placement-upload-conversation"}[service projection] and establish {bpref "placement-upload-delivery"}[delivery], justify that one planner produced the retained result for the original snapshot, that every Read served that same upload generation and that decoding preserves the selected rows. A zero count at Finish bypasses Read entirely, so the caller needs independent evidence that the result was empty.
 
 The {bpref "remote-queue-placement"}[headless queue caller] bounds each owned connection by the invocation deadline. A reusable gRPC channel can produce an unsuccessful status locally or retry a logical call. Account for every attempt, including concurrent ones, when attributing the reply. The {bpref "reserved-grant-planner-session"}[reservation and grant exchange] separately checks current eligibility, assignment and capacity.
 :::

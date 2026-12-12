@@ -2,7 +2,7 @@ module
 
 public import Hydra.Controller.JobsetRunRegistry
 public import Hydra.Controller.JobsetRunRegistry.Recovery
-public import Hydra.Protocol.Placement.Exchange
+public import Hydra.Protocol.RequestReply
 public import Hydra.Protocol.ShardDelegation
 import all Hydra.Controller.JobsetRunRegistry
 import all Hydra.Controller.JobsetRunRegistry.Recovery
@@ -18,7 +18,6 @@ and place no restriction on the meaning of jobsets in general. -/
 namespace Hydra.Protocol.JobsetRegistryRead
 
 open Hydra.Controller.JobsetRunRegistry
-open Hydra.Protocol.Placement
 
 /-- One scoped read, including every selector used by the caller. -/
 public inductive Command (Scope Trigger : Type) where
@@ -91,17 +90,17 @@ public def Accepts (view : View) (query : Query) (response : Response) : Prop :=
 /-- Both a successful caller trace and its entire visible event list are
 determined by the retained query and the chosen observation. -/
 public theorem accepted_iff (view : View) (query : Query) (response : Response) (events) :
-    (Exchange.caller query (Accepts view)).MTr .ready events (.accepted response) ↔
+    (RequestReply.caller query (Accepts view)).MTr .ready events (.accepted response) ↔
       events = [.request query, .response response] ∧ response = ⟨query, observe view query⟩ := by
-  refine ⟨Exchange.accepted_trace, ?_⟩
+  refine ⟨RequestReply.accepted_trace, ?_⟩
   rintro ⟨rfl, valid⟩
-  exact Exchange.response_trace valid
+  exact RequestReply.response_trace valid
 
 /-- Even identical payloads cannot justify an observation attributed to a
 different command, for example one with another scope or cursor. -/
 public theorem wrong_query (view : View) (sent other : Query) (changed : sent ≠ other)
     (answer : Reply Request Binding other) (events) :
-    ¬ (Exchange.caller sent (Accepts view)).MTr .ready events (.accepted ⟨other, answer⟩) := by
+    ¬ (RequestReply.caller sent (Accepts view)).MTr .ready events (.accepted ⟨other, answer⟩) := by
   intro trace
   exact changed (congrArg Sigma.fst ((accepted_iff _ _ _ _).mp trace).2.symm)
 
@@ -114,7 +113,7 @@ open ShardDelegation in
 caller accepts. The two generic roles act as caller and registry. -/
 public theorem exchange_trace (view : View) (query : Query) (old : Value Query Response)
     (response : Response) (events)
-    (trace : (Exchange.caller query (Accepts view)).MTr .ready events (.accepted response)) :
+    (trace : (RequestReply.caller query (Accepts view)).MTr .ready events (.accepted response)) :
     ∃ final : Configuration Query Response,
       (endpointLts perform view).MTr (initial query old)
         [.com .worker .parent (.request query), .com .parent .worker (.response query response)] final ∧
@@ -187,7 +186,7 @@ public theorem skipped_first (view : View) (scope : Scope) (first second : Entry
     (rows : view.rows scope = [first, second]) :
     0 < invocation second ∧
     observe view (.page scope first.2.attempt.invocation 1) = #[second] ∧
-    ∀ events, ¬ (Exchange.caller (.page scope 0 1) (Accepts view)).MTr .ready events
+    ∀ events, ¬ (RequestReply.caller (.page scope 0 1) (Accepts view)).MTr .ready events
       (.accepted ⟨.page scope 0 1, #[second]⟩) := by
   have positive := view.positive scope first (by simp [rows])
   have ordered := view.ordered scope
