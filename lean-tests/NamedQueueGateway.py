@@ -151,8 +151,8 @@ def fixture(helpers, gateway, evaluator, scheduler, worker, sqlite, iets, nix, n
                                       "profiles": [{"key": "fixed", "derivationPath": drv, "outputName": "out",
                                                     "outputPath": str(output), "targetStore": store}]},
             })
-            start(gateway, config, web, "gateway")
-            start(worker, {
+            frontend = start(gateway, config, web, "gateway")
+            agent = start(worker, {
                 "nix": nix, "nixStore": nix_store,
                 "ledger": {"database": str(registrations), "executable": sqlite, "pool": "native",
                            "slots": 1, "durableLaunches": True},
@@ -161,14 +161,31 @@ def fixture(helpers, gateway, evaluator, scheduler, worker, sqlite, iets, nix, n
             }, builder, "worker")
             stack.callback(cleanup)
             assert request(web, "native-token")["accepted"]
-            wait_for((work / "build.ready").exists, "native Nix build started")
+            try:
+                wait_for((work / "build.ready").exists, "native Nix build started")
+            except RuntimeError:
+                # Keep both gates closed while identifying the last durable step.
+                print("Expected derivation", drv, file=sys.stderr)
+                for label, process in (("evaluation", listener), ("gateway", frontend), ("worker", agent)):
+                    print(label, process.poll(), (work / f"{label}.log").read_text()[-1500:], file=sys.stderr)
+                for db, query in (
+                    (journal, "SELECT next_ordinal, outcome FROM hydra_eval_attempts"),
+                    (journal, "SELECT ordinal, report FROM hydra_eval_reports"),
+                    (registrations, "SELECT request_id, ordinal FROM hydra_realization_intents"),
+                    (registrations, "SELECT request_id, slot_held FROM hydra_reserved_grants"),
+                    (registrations, "SELECT request_id, state FROM hydra_worker_launches"),
+                ):
+                    with suppress(sqlite3.Error):
+                        print(query, str(rows(db, query))[:1500], file=sys.stderr)
+                with suppress(OSError):
+                    print("Latest", request(web), file=sys.stderr)
+                raise
             state = "SELECT next_ordinal, outcome IS NULL FROM hydra_eval_attempts"
             assert rows(journal, state) == [("1", 1)]
             wait_for(lambda: request(web)["jobset"]["latest"]["builds"][0]["status"] == "pending",
                      "first native advance returned without a result")
             wait_for(lambda: release(build), "native build released")
-            wait_for(output.exists, "native Nix result")
-            assert output.read_text() == "realized"
+            wait_for(lambda: output.read_text() == "realized", "native Nix result")
 
             def complete():
                 latest = request(web)["jobset"]["latest"]
