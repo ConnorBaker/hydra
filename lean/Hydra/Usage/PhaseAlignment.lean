@@ -113,4 +113,104 @@ public theorem estimate_eq_some_iff (points : Array Point) (value : Point → Op
     exact ⟨by simp, fun ⟨pos, left, valid, right, _⟩ =>
       (h ⟨pos, left, valid, right⟩).elim⟩
 
+-- Drop only points ending by this boundary. Keep a crossing point at its
+-- original left edge, so its metric is evaluated over the original duration.
+private def splitAt (start stop : Nat) : List Point → Nat →
+    List Point → List Point × Nat × List Point
+  | [], left, acc => (acc, left, [])
+  | p :: ps, left, acc =>
+    let right := left + p.runningUsec
+    let next := if left < stop ∧ start < right then p :: acc else acc
+    if right ≤ stop then splitAt start stop ps right next
+    else (next, left, p :: ps)
+
+private theorem past_end (ps : List Point) (s t left : Nat)
+    (h : t ≤ left) (acc : List Point) :
+    collect s t ps left acc = acc := by
+  induction ps generalizing left with
+  | nil => rfl
+  | cons p ps ih =>
+    rw [collect]
+    simp only [Nat.not_lt.mpr h, false_and, ite_false]
+    exact ih _ (by omega)
+
+private theorem split_correct (ps : List Point) (s t left : Nat)
+    (acc : List Point) :
+    let r := splitAt s t ps left acc
+    r.1 = collect s t ps left acc ∧
+      ∀ a b, t ≤ a → collect a b r.2.2 r.2.1 [] = collect a b ps left [] := by
+  induction ps generalizing left acc with
+  | nil => exact ⟨rfl, fun _ _ _ => rfl⟩
+  | cons p ps ih =>
+    simp only [splitAt, collect]
+    split
+    · rename_i h
+      refine ⟨(ih _ _).1, fun a b hab => ?_⟩
+      simp only [Nat.not_lt.mpr (Nat.le_trans h hab), and_false, ite_false]
+      exact (ih _ _).2 a b hab
+    · rename_i h
+      exact ⟨(past_end ps s t _ (by omega) _).symm, fun _ _ _ => rfl⟩
+
+private def scan (value : Point → Option Nat) (offset finish width : Nat) :
+    Nat → Nat → Nat → List Point → Array (Option Nat) → Array (Option Nat)
+  | 0, _, _, _, acc => acc
+  | count + 1, i, left, ps, acc =>
+    let start := i * width
+    let stop := start + width
+    let r := splitAt start stop ps left []
+    let cell := if offset ≤ start ∧ stop ≤ finish then peak r.1 value else none
+    scan value offset finish width count (i + 1) r.2.1 r.2.2 (acc.push cell)
+
+/-- Estimate a regular grid in index order. Each slot consumes all points
+ending by its right edge and inspects at most one more point. -/
+public def sweep (points : Array Point) (value : Point → Option Nat)
+    (offset width slots : Nat) : Array (Option Nat) :=
+  let ps := points.toList
+  if 0 < width ∧ ps.all (fun p => 0 < p.runningUsec) then
+    scan value offset (offset + (ps.map Point.runningUsec).sum) width slots 0 offset ps #[]
+  else Array.replicate slots none
+
+private theorem scan_correct (points : Array Point) (value : Point → Option Nat)
+    (offset width count i left : Nat) (ps : List Point) (acc : Array (Option Nat))
+    (valid : 0 < width ∧ points.toList.all (fun p => 0 < p.runningUsec))
+    (rest : ∀ a b, i * width ≤ a → collect a b ps left [] = collect a b points.toList offset []) :
+    (scan value offset (offset + (points.toList.map Point.runningUsec).sum)
+      width count i left ps acc).toList =
+    acc.toList ++ (List.range' i count).map (fun j => estimate points value offset (j * width) width) := by
+  induction count generalizing i left ps acc with
+  | zero => simp [scan]
+  | succ count ih =>
+    have step := split_correct ps (i * width) (i * width + width) left []
+    rw [scan, List.range'_succ, List.map_cons]
+    simp only
+    rw [ih]
+    · rw [Array.toList_push, List.append_assoc, List.singleton_append, step.1, rest _ _ (Nat.le_refl _)]
+      simp [estimate, valid.1, valid.2]
+    · intro a b h
+      rw [Nat.succ_mul] at h
+      exact (step.2 a b h).trans (rest a b (by omega))
+
+/-- Every grid cell, including each unavailable result, agrees with
+independent projection at that index. No validity premises are required. -/
+public theorem sweep_eq_map (points : Array Point) (value : Point → Option Nat)
+    (offset width slots : Nat) :
+    sweep points value offset width slots =
+      (Array.range slots).map (fun i => estimate points value offset (i * width) width) := by
+  simp only [sweep]
+  split
+  · next valid =>
+    apply Array.toList_inj.mp
+    rw [Array.toList_map, Array.toList_range, List.range_eq_range', scan_correct _ _ _ _ _ _ _ _ _ valid]
+    · rfl
+    · exact fun _ _ _ => rfl
+  · next invalid =>
+    have bad (start : Nat) : estimate points value offset start width = none := by
+      simp only [estimate]
+      split
+      · next h => exact (invalid ⟨h.1, h.2.2.1⟩).elim
+      · rfl
+    simp only [bad]
+    rw [show (fun _ : Nat => (none : Option Nat)) = Function.const Nat none from rfl,
+      Array.map_const, Array.size_range]
+
 end Hydra.Usage.PhaseAlignment

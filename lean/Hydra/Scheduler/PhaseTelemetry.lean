@@ -99,7 +99,9 @@ public def readTribuchet (sqlite database : System.FilePath) (citation : Citatio
   IO.ofExcept (row.profile citation acquiredAtMs)
 
 /-- A worker and metric series. Each held value comes from the caller's
-planning observation. Missing held load prevents constructing a forecast. -/
+planning observation. A missing value disables the legacy forecast.
+An aligned recording comparison omits the affected metric and slot
+across destinations if the missing value belongs to an offered worker. -/
 public structure Series where
   worker : String
   metric : Metric
@@ -211,8 +213,11 @@ public structure Observed where
   deriving ToJson
 
 /-- The `resources` and `offers` fields match the durable queue forecast file.
-A report emits grid.originMs as originMs. The queue checks any declared
-snapshotId and validity interval. Remaining metadata records provenance and omissions. -/
+A report retains the input series, including missing held values. Only
+the exported resources and their matching charges enter the comparison.
+The queue checks any snapshotId separately from the optional validity
+interval beginning at the grid origin emitted as originMs. PhaseAdvice.prepare
+validates the projected snapshot. -/
 public structure Report where
   history : String
   originMs : Nat
@@ -305,7 +310,9 @@ private def checkAttribution (offer : Offer) (profile : Profile) : Except String
     RetainedProfile.validate
       ⟨profile.citation, binding, profile.points, profile.clock, profile.scope, profile.kind⟩
 
-/-- Validate the history name, grid shape and unique worker metrics before projection. -/
+/-- Validate the history name, grid shape and unique worker metrics before
+projection. Each slot needs a held entry, which may be unknown. Projection
+checks measurement compatibility and decides which dimensions to export. -/
 public def Grid.validate (grid : Grid) (history : String) : Except String Unit := do
   unless !history.trimAscii.isEmpty && grid.slotUsec > 0 && grid.slots > 0 && !grid.series.isEmpty do
     throw "expected a history, positive grid dimensions, and at least one worker metric"

@@ -125,16 +125,18 @@ private def Column.dimension (c : Column) : CommonDimensions.Dimension Key :=
 private def Offer.observation (offer : Offer) : PhaseTelemetry.Offer :=
   ⟨offer.request, offer.alternative, false, offer.selection.profile, none, offer.selection.kind⟩
 
-private def charge (grid : Grid) (offer : Offer) (profile : PhaseTelemetry.Profile)
-    (alignedUsec : Nat) (column : Column) : Except String Nat := do
+private def seriesCharges (grid : Grid) (offer : Offer) (profile : PhaseTelemetry.Profile)
+    (aligned : Nat) (series : Series) : Array (Except String Nat) :=
   -- Worker-local dimensions assume no contribution on another destination.
-  if column.series.worker != offer.selection.worker then return 0
-  PhaseTelemetry.checkMeasurement grid.clock column.series offer.observation profile
-  let some estimate := PhaseAlignment.estimate profile.points
-    (fun point => PhaseTelemetry.pointValue point column.series.metric)
-    alignedUsec (column.slot * grid.slotUsec) grid.slotUsec
-    | throw "slot lacks full recorded coverage or a required reading"
-  return estimate
+  if series.worker != offer.selection.worker then Array.replicate series.held.size (.ok 0)
+  else match PhaseTelemetry.checkMeasurement grid.clock series offer.observation profile with
+  | .error reason => Array.replicate series.held.size (.error reason)
+  | .ok () =>
+    let cells := PhaseAlignment.sweep profile.points (fun p => PhaseTelemetry.pointValue p series.metric)
+      aligned grid.slotUsec series.held.size
+    cells.map fun
+      | some n => .ok n
+      | none => .error "slot lacks full recorded coverage or a required reading"
 
 private def Offer.issue (offer : Offer) (reason : String) (dimension : Option String := none) : Issue :=
   ⟨some offer.request, some offer.alternative, dimension, reason⟩
@@ -188,8 +190,9 @@ public def project (config : Config) (history : Array Recording) (acquiredAtMs :
     if !grid.series.any (·.worker == selected.worker) then
       issues := issues.push (offer.issue "no destination worker metrics")
     let mut row := #[]
-    for column in columns do
-      let value := charge grid offer profile aligned column
+    -- Each series emits one charge per held slot, in column order.
+    let values := grid.series.flatMap (seriesCharges grid offer profile aligned)
+    for column in columns, value in values do
       if let .error reason := value then
         issues := issues.push (offer.issue reason (some column.name))
       row := row.push value.toOption
@@ -202,7 +205,8 @@ public def project (config : Config) (history : Array Recording) (acquiredAtMs :
       let some held := column.held | throw "missing retained baseline"
       resources := resources.push ⟨column.name, column.series.limit, held⟩
     else
-      let reason := if column.held.isNone then "held load is unavailable"
+      let reason := if !workers.contains column.series.worker then "worker has no configured offers"
+        else if column.held.isNone then "held load is unavailable"
         else "dimension lacks common support across offered destinations"
       issues := issues.push ⟨none, none, some column.name, reason⟩
   let mut complete : Array Charges := #[]

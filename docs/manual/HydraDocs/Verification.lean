@@ -396,7 +396,11 @@ A separate check of the {bpref "linux-phase-meter"}[shared Linux meter] uses sim
 
 Fake owned-process providers exercise the {bpref "phase-measurement-source"}[common sampler] without platform services. They retain execution identity, memory basis, clock, zero readings, and unavailable quantities. The prefix ends when a provider reports a replacement. Different providers on the same measurement basis produce matching forecasts. The fixture distinguishes footprint from charged measurements, whole owned-process from single-process measurements, and running from elapsed intervals. A macOS runtime check remains open.
 
-`PortableImports.lean` examines the transitive imports of seven queue, evaluation and forecast modules, including private dependencies. It rejects five named adapters for Linux cgroups, systemd telemetry, managed Iets execution and sampling, and Nix execution. This checks a specific dependency boundary. It does not establish portability of the entire runtime.
+`RecordingForecast.lean` feeds two partial recordings through the forecast executable and the queue reader. A missing reading on one worker and a missing baseline on the other leave one common CPU slot. At the start of the validity interval the reference planner moves the evaluation to the worker that fits. At expiry the queue keeps the original plan.
+
+`HeldLoad.lean` exercises the {bpref "held-load-projection"}[competing load estimate] with two simulated meters on separate clocks. A worker already using 334 milli-threads would exceed an advisory limit of 1,000 with another 667. The reference planner chooses the other worker when it has a free slot. A missing observation, a prediction ending one microsecond too soon or an occupied hard slot prevents that change. This test supplies the readings directly.
+
+`PortableImports.lean` examines the transitive imports of selected queue, evaluation and forecast modules, including private dependencies. It rejects five named adapters for Linux cgroups, systemd telemetry, managed Iets execution and sampling, and Nix execution. This checks a specific dependency boundary. It does not establish portability of the entire runtime.
 
 ## Standalone gRPC placement
 

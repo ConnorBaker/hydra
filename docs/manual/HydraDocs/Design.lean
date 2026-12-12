@@ -12,6 +12,7 @@ import Hydra.Denotation.PreparedPlacement
 import Hydra.Denotation.RealizationRegistration
 import Hydra.Denotation.ReservedEvidence
 import Hydra.Denotation.ReportReordering
+import Hydra.Denotation.UsageWindow
 import Hydra.Denotation.WorkerExecution
 import Hydra.Scheduler.BudgetSelection
 import VersoBlueprint
@@ -920,7 +921,28 @@ Administration and accounting
 Edits commute when their writes and their authorization and validation dependencies are independent. A change to one key may affect the validity of an edit to another key.
 :::
 
-:::theorem "usage-conservation" (parent := "administration") (tags := "open-obligation")
-*Open obligation.* Fix a measure of physical usage per attempt. If the owners' charge weights sum to one per attempt, adding their charges over an interval gives the total measured use.
-Prove that maintaining the accounting window incrementally and reconstructing it from the same attempt history give the same sum. Distinct attempts each contribute even when they share a timestamp.
+:::theorem "usage-window-identity" (parent := "administration") (lean := "Hydra.UsageWindow.window, Hydra.UsageWindow.replay, Hydra.UsageWindow.retained_iff, Hydra.UsageWindow.timestamp_collision")
+Give each attempt, or each disjoint increment of its use, a distinct key. A window keeps the set of observed keys that meet its membership rule. Under a fixed rule, repeating a delivery leaves the set unchanged even when that key has expired.
+
+Suppose we retain only the old window, add incoming observations and apply the new membership rule. This recovers exactly the keys obtained by filtering the entire updated history if and only if the incoming observations include every previously discarded key that now qualifies. This concerns membership even for zero costs.
+
+Two attempts that start together cost 10 and 20 seconds. Repeating the first observation leaves the total at 30. Expiring both keys brings it to zero. If the timestamp retains only the second cost, subtracting that cost leaves 10 seconds charged.
+:::
+
+:::theorem "usage-window-balance" (parent := "administration") (uses := "usage-window-identity, scoped-cpu-accounting") (lean := "Hydra.UsageWindow.balance, Hydra.UsageWindow.advance, Hydra.UsageWindow.advance_iff, Hydra.UsageWindow.cpu_advance, Hydra.UsageWindow.advance_window, Hydra.UsageWindow.hidden_entrant")
+Compare two finite windows. Arrivals belong only to the new window and departures only to the old one. If every continuing key keeps its cost, the old total plus arriving costs equals the new total plus departing costs.
+
+For natural number costs, start with the exact old total, subtract departures at their old costs and add arrivals at their new costs. The result equals the reconstructed new total exactly when the sum over continuing keys stays the same. Individual changes can cancel. For fixed CPU increments, the update recovers the new CPU total on windows of measured keys. A missing observation supplies no such key.
+
+With fixed costs and the {bpref "usage-window-identity"}[required incoming observations], updating from the old window and its exact total agrees with rebuilding from all deliveries. To see why the incoming observations matter, suppose the sole historical key is 3 and costs 10. The old window kept only keys below 3. Raising the cutoff to 4 without receiving that key again leaves the cached total at zero while reconstruction gives 10.
+:::
+
+:::theorem "usage-owner-conservation" (parent := "administration") (lean := "Hydra.UsageWindow.conserve")
+Choose finite sets of charge keys and owners. Let costs form a module over the semiring of weights. Charge each owner the sum of its weighted costs. If the owners' weights sum to one for each key, the sum of their charges equals the total cost of those keys. The identity imposes no positivity condition and cannot establish that the right owner was charged.
+:::
+
+:::theorem "usage-conservation" (parent := "administration") (uses := "usage-window-balance, usage-owner-conservation") (tags := "open-obligation")
+*Open obligation.* Fix an additive physical measure, the interval boundaries and the charging rule for attempts spanning a boundary. Show that the recorded identities cover precisely the contributing physical attempts, counting a retry that starts new work separately and a repeated observation of the same work once. Justify the measured costs and the owners' shares from that history.
+
+Prove that incremental updates agree with reconstruction from the same history across concurrent changes and recovery. Account for any change in the total cost of continuing keys. The reported owner charges must sum to the measured use, including attempts with identical timestamps.
 :::

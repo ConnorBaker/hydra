@@ -4,6 +4,7 @@ import Hydra.Controller.RemoteEvaluationWork
 import Hydra.Controller.RemoteEvaluationWork.Quiescence
 import Hydra.Evaluator.PhaseTelemetry
 import Hydra.Evaluator.Profiles
+import Hydra.Scheduler.HeldLoad
 import Hydra.Scheduler.PhaseTelemetry
 import Hydra.Scheduler.RecordingForecast
 

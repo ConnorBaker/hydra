@@ -146,6 +146,7 @@ public import Hydra.Scheduler
 public import Hydra.Scheduler.BudgetSelection
 public import Hydra.Scheduler.CommonDimensions
 public import Hydra.Scheduler.ForecastGuard
+public import Hydra.Scheduler.HeldLoad
 public import Hydra.Scheduler.PhaseAdvice
 public import Hydra.Scheduler.PhaseTelemetry
 public import Hydra.Scheduler.Placement
@@ -165,5 +166,6 @@ public import Hydra.Store.Retention
 public import Hydra.Store.VerifiedTransfer
 public import Hydra.Usage.PhaseAccounting
 public import Hydra.Usage.PhaseAlignment
+public import Hydra.Usage.PhaseProjection
 public import Hydra.Usage.PhaseRecording
 public import Hydra.Usage.SystemdTelemetry

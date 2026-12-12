@@ -96,6 +96,7 @@ import Hydra.Scheduler
 import Hydra.Scheduler.CommonDimensions
 import Hydra.Scheduler.ForecastGuard
 import Hydra.Scheduler.Grpc
+import Hydra.Scheduler.HeldLoad
 import Hydra.Scheduler.Highs
 import Hydra.Scheduler.PhaseAdvice
 import Hydra.Scheduler.PhaseTelemetry
@@ -111,6 +112,7 @@ import Hydra.Store.PublicationEvidence
 import Hydra.Transport.Grpc
 import Hydra.Usage.PhaseAccounting
 import Hydra.Usage.PhaseAlignment
+import Hydra.Usage.PhaseProjection
 import Hydra.Usage.PhaseRecording
 import Hydra.Usage.SystemdTelemetry
 import Hydra.Web.Jobsets.DurableEvaluator
@@ -1408,6 +1410,14 @@ Place consecutive intervals at a supplied offset. A slot has estimate `v` exactl
 The maximum bounds only the values assigned to intervals. It leaves peaks between readings and demand on a later execution unconstrained.
 :::
 
+:::theorem "sampled-slot-peak" (parent := "placement-implementation") (uses := "measured-slot-projection, aligned-memory-samples") (lean := "Hydra.Usage.PhaseProjection.samples, Hydra.Usage.PhaseProjection.mem_samples, Hydra.Usage.PhaseProjection.estimate_eq_observeSampledPeak")
+For a positive-width slot fully covered by consecutive positive intervals, the estimate equals the sampled peak over points with an occurrence overlapping the slot. Equal points count once. A missing value makes the peak unavailable. An interval crossing a slot boundary contributes to both slots, even when its final gauge reading falls outside the earlier slot.
+:::
+
+:::theorem "uniform-slot-sweep" (parent := "placement-implementation") (uses := "measured-slot-projection") (lean := "Hydra.Usage.PhaseAlignment.sweep, Hydra.Usage.PhaseAlignment.sweep_eq_map")
+The sweep visits slots in order and discards intervals that end by the current slot's right edge. For every input, its result equals the array of independent estimates at starts `i * width`, with the same recording offset. This includes missing values. Zero width or a zero-duration interval leaves every slot unavailable.
+:::
+
 :::theorem "common-forecast-support" (parent := "placement-implementation") (uses := "measured-slot-projection") (lean := "Hydra.Scheduler.CommonDimensions.Dimension, Hydra.Scheduler.CommonDimensions.Row, Hydra.Scheduler.CommonDimensions.Supported, Hydra.Scheduler.CommonDimensions.keep, Hydra.Scheduler.CommonDimensions.mem_keep_iff, Hydra.Scheduler.CommonDimensions.peer_kept, Hydra.Scheduler.CommonDimensions.keep_strict, Hydra.Scheduler.CommonDimensions.project?, Hydra.Scheduler.CommonDimensions.project_keep, Hydra.Scheduler.CommonDimensions.project_exact")
 Give each alternative one row of estimates and each worker and measurement key one column. A column has support when its held load and the value in every row are known. A column survives exactly when the matrix has the expected shape, it has support on an offered worker and every offered worker has support for that key. The corresponding columns on those workers also survive. Several alternatives can name the same worker. Retained indices are strictly increasing, so the projection preserves the original order without repeating a column.
 
@@ -1416,17 +1426,27 @@ Projecting the baseline or any of the supplied rows succeeds even for an empty s
 The comparison operates on supplied keys. The caller must use distinct worker and key pairs and give equal keys the same measurement meaning.
 :::
 
-:::definition "aligned-recording-forecast" (parent := "placement-implementation") (uses := "recording-selection, common-forecast-support, phase-forecast-feed") (lean := "Hydra.Scheduler.RecordingForecast.Config, Hydra.Scheduler.RecordingForecast.Offer, Hydra.Scheduler.RecordingForecast.Alignment, Hydra.Scheduler.RecordingForecast.Report, Hydra.Scheduler.RecordingForecast.project, Hydra.Scheduler.RecordingForecast.generate, Hydra.Scheduler.PhaseTelemetry.Grid.validate, Hydra.Scheduler.PhaseTelemetry.pointValue, Hydra.Scheduler.PhaseTelemetry.checkMeasurement")
+:::definition "aligned-recording-forecast" (parent := "placement-implementation") (uses := "recording-selection, uniform-slot-sweep, common-forecast-support, phase-forecast-feed") (lean := "Hydra.Scheduler.RecordingForecast.Config, Hydra.Scheduler.RecordingForecast.Offer, Hydra.Scheduler.RecordingForecast.Alignment, Hydra.Scheduler.RecordingForecast.Report, Hydra.Scheduler.RecordingForecast.project, Hydra.Scheduler.RecordingForecast.generate, Hydra.Scheduler.PhaseTelemetry.Grid.validate, Hydra.Scheduler.PhaseTelemetry.pointValue, Hydra.Scheduler.PhaseTelemetry.checkMeasurement")
 In `recordings` mode the generator reads one recording per file. The operator chooses the history and an age cut no later than the grid origin. For each match the report distinguishes the time the operator chose for this comparison (`cutMs`) from the time the generator acquired the files (`acquiredAtMs`). A later replay can use the same cut. A timestamp before the cut cannot establish that the recording was already available then.
 
 For each matched offer, add the proposed delay from grid origin to the reference event and the measured delay from that event to the first reading. The report records both delays and their sum in microseconds. For example, a proposed post-spawn marker at 300 ms and a first reading 200 ms later place the first reading 500 ms after the grid origin. A slot starting at 400 ms lacks full coverage even if the recording extends past its end. The generator cannot fill either tail from a stop reason.
 
-The adapter averages CPU over each recorded interval, rounding up to milli-threads. The other metrics use the sampled gauges. A measurement key combines metric, slot and population, with the memory basis included for memory. Each destination needs the same key with a known baseline and complete estimates. Missing a reading or held quantity removes that key across destinations. A failed selection leaves the entire row unknown, so no key survives. Without common support, the report supplies no placement comparison.
+The adapter averages CPU over each recorded interval, rounding up to milli-threads. The other metrics use the sampled gauges. The adapter sweeps each compatible series on the proposed worker. A measurement key combines metric, slot and population, with the memory basis included for memory. Each destination needs the same key with a known baseline and complete estimates. Missing a reading or held quantity removes that key across destinations. A failed selection leaves the entire row unknown, so no key survives. Without common support, the report supplies no placement comparison.
 :::
 
 The zero assigned to an offer on another worker's column assumes that the demand is local. Suppose A has a CPU estimate and B has none. Keeping A's column alone would charge the offer on A while the offer on B contributes zero there. Requiring the key on both workers prevents that asymmetry. Neither worker's missing demand can be inferred from the other's reading.
 
-:::theorem "recording-forecast-correspondence" (parent := "placement-implementation") (uses := "aligned-recording-forecast, managed-evaluation-phase-attachment") (tags := "open-obligation")
+:::theorem "held-load-projection" (parent := "placement-implementation") (uses := "aligned-recording-forecast, consecutive-phase-accounting") (lean := "Hydra.Scheduler.HeldLoad.Plan, Hydra.Scheduler.HeldLoad.Binding, Hydra.Scheduler.HeldLoad.Sample, Hydra.Scheduler.HeldLoad.Config, Hydra.Scheduler.HeldLoad.observe, Hydra.Scheduler.HeldLoad.held, Hydra.Scheduler.HeldLoad.grid, Hydra.Scheduler.HeldLoad.cell_eq_some_iff, Hydra.Scheduler.HeldLoad.held_prefix, Hydra.Scheduler.HeldLoad.held_of_observe_none, Hydra.Scheduler.HeldLoad.project")
+A Lean caller estimates competing load from one expected meter and one reading pair per worker. Duplicate bindings or samples leave estimates unknown, as do bindings that reuse a scope identity or incarnation across workers on one provider and clock. The {bpref "common-forecast-support"}[recording comparison] preserves measured zero and drops unsupported metric and slot pairs across destinations.
+
+An advisory cell carries `v` exactly when the matched observation yields `v` and these conditions hold. The slot index is in range and its width is positive. The cut lies between the last reading and grid origin inclusive. The first reading is at most `maxAgeUsec` old at the cut. The slot ends within `persistUsec` of the last reading, including the delay from cut to grid origin. Before the common support check, every earlier slot in that series carries the same value. Without a matching observation all its slots remain unknown.
+
+The forecast carries forward average CPU rounded up to milli-threads or the final memory or runnable reading. Even measured zero can precede a burst.
+
+`project` supplies a snapshot identifier and exclusive deadline for {bpref "phase-forecast-feed"}[separate checks at use]. It acquires no readings. Operators must establish the mapping from UTC to each elapsed clock, counter continuity and disjoint populations covering all competing work, including superseded executions, while excluding proposed work.
+:::
+
+:::theorem "recording-forecast-correspondence" (parent := "placement-implementation") (uses := "held-load-projection, managed-evaluation-phase-attachment") (tags := "open-obligation")
 *Open correspondence.* Establish that the input history was available at the decision, that its reference events and measurement scopes describe comparable work, and that each worker's baseline accounts for concurrent demand. Justify the assumption that other destinations incur no charge, or model shared demand separately. Determine what coverage remains after dropping incomparable slots. The retained values can omit the busiest part of an execution. A physical bound needs separate reservations and enforcement.
 :::
 

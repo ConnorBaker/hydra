@@ -64,6 +64,7 @@ public import Hydra.Denotation.ShardReportIdentity
 public import Hydra.Denotation.StandingDemand
 public import Hydra.Denotation.StandingPolicy
 public import Hydra.Denotation.StoreObservation
+public import Hydra.Denotation.UsageWindow
 public import Hydra.Denotation.WorkerExecution
 public import Hydra.Denotation.WorkerRecovery
 
