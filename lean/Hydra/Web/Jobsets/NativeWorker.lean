@@ -1,3 +1,4 @@
+import Hydra.Agent.Recovery
 import Hydra.Agent.RecoveryPostgres
 import Hydra.Agent.LaunchScope
 import Hydra.Completion.ReservedSQLite

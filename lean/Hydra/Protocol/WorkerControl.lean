@@ -138,6 +138,20 @@ public theorem live_without_quiescence {before after : Phase} {commands : List C
 /-- The command-labelled view of one held execution. -/
 public def session (Confirmed : Prop) : Cslib.LTS Phase Command := ⟨Step Confirmed⟩
 
+/-- Local traces and CSLib multi-step transitions describe exactly the same
+command lists and endpoint phases for one cache. -/
+public theorem trace_iff_mtr {Confirmed : Prop} {before after : Phase} {commands : List Command} :
+    Trace Confirmed before commands after ↔ (session Confirmed).MTr before commands after := by
+  constructor
+  · intro trace
+    induction trace with
+    | nil => exact .refl
+    | cons step _ ih => exact .stepL step ih
+  · intro path
+    induction path with
+    | refl => exact .nil _
+    | stepL step _ ih => exact .cons step ih
+
 section Replay
 
 variable {Confirmed : Prop} {before after : Phase} {commands : List Command}

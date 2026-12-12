@@ -3,6 +3,7 @@ module
 public import Cslib.Languages.Mech.Choreography.Basic
 public import Cslib.Languages.StatefulProcesses.Network
 public import Hydra.Protocol.WorkerControl.Scoped
+import Mathlib.Data.List.Chain
 import Hydra.Protocol.EndpointSteps
 import all Hydra.Protocol.WorkerControl
 import all Hydra.Denotation.WorkerExecution

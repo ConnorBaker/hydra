@@ -1,6 +1,8 @@
 module
 
 public import Hydra.Controller.NamedRealizationConsumer
+public import Hydra.Agent.Recovery
+public import Hydra.Agent.ReservationScope
 public import Hydra.Completion.ResourceReservation
 import Hydra.Completion.ResourceReservedSQLite
 import all Hydra.Agent.ReservationScope

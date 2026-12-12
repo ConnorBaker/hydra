@@ -1,3 +1,4 @@
+import Hydra.Agent.Recovery
 import Hydra.Usage.SystemdTelemetry
 import Hydra.Agent.ExecutionBoundary
 import Hydra.Agent.ExecutionAuthority

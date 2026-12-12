@@ -4,6 +4,7 @@ public import Hydra.Agent.ExecutionBoundary
 public import Hydra.Agent.NixExecutionBoundary.OutputRoot
 public import Hydra.Agent.RecoveryPostgres
 public import Hydra.Agent.RecoveryPostgres.SQLiteRoute
+import Hydra.Agent.Recovery
 import Hydra.Completion.SQLiteHistory
 import Hydra.Agent.LaunchDescriptor
 import Hydra.Agent.LaunchDescriptor.NamedCapacity

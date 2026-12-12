@@ -1,3 +1,4 @@
+import Hydra.Agent.Recovery
 import Hydra.Agent.ExecutionBoundary
 import Hydra.Agent.SupervisedExecution
 import Hydra.Completion.ReservedSQLite

@@ -2,8 +2,8 @@ module
 
 public import Hydra.Controller.WorkerDispatch
 public import Hydra.Completion.ResourceReservation
-public import Hydra.Agent.ReservationScope
-public import Hydra.Agent.Recovery
+public import Hydra.Agent.ReservationScope.Core
+public import Hydra.Agent.Recovery.Core
 import Hydra.Agent.LaunchDescriptor.NamedCapacity
 
 /-! Drive original named realization grants through the worker that owns

@@ -1,6 +1,6 @@
 module
 
-public import Hydra.Agent.Recovery
+public import Hydra.Agent.Recovery.Core
 public import Hydra.Completion.Postgres
 public import Hydra.Completion.PromotionRoute.Postgres
 import all Hydra.Completion.Postgres

@@ -323,6 +323,7 @@ pkgs.runCommand "hydra-lean-laws" { } ''
   for mode in seed commit recover; do
     check_lean --run ${./ShardAuthority.lean} "$mode" ${pkgs.sqlite.bin}/bin/sqlite3 "$PWD/shards.sqlite3"
   done
+  check_lean ${./WorkerImports.lean}
   for mode in seed claim recover; do
     check_lean --run ${./WorkerRecovery.lean} "$mode" ${pkgs.sqlite.bin}/bin/sqlite3 "$PWD/worker.sqlite3"
   done

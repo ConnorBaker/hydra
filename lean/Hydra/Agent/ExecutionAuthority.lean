@@ -2,7 +2,7 @@ module
 
 public import Hydra.Agent
 public import Hydra.Agent.Control
-public import Hydra.Agent.Recovery
+public import Hydra.Agent.Recovery.Core
 public import Hydra.Completion.Reserved
 public import Hydra.Denotation.WorkerExecution
 import Std.Sync.Mutex

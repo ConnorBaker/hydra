@@ -1,7 +1,7 @@
 module
 
 public import Hydra.Agent.Control
-public import Hydra.Agent.ReservationScope
+public import Hydra.Agent.ReservationScope.Core
 import all Hydra.Denotation.WorkerExecution
 
 /-!

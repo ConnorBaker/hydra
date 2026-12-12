@@ -3,6 +3,7 @@ module
 public import Hydra.Denotation.Completion
 public import Hydra.Denotation.GrantRecovery
 public import Init.System.IO
+import Hydra.Hex
 
 /-! Encoding and command execution shared by the local SQL CLI adapters. -/
 
@@ -59,30 +60,13 @@ public def parseAuthorizedResolveResult : String → IO Authorized.ResolveResult
 public def assignmentLiteral (assignment : Option Authorized.Assignment) : String :=
   assignment.elim "NULL" fun value => s!"'{value}'"
 
-private def hexDigit (digit : Nat) : Char :=
-  if digit < 10 then Char.ofNat ('0'.toNat + digit) else Char.ofNat ('a'.toNat + (digit - 10))
-
-private def readHexDigit (digit : Char) : Option Nat :=
-  if digit.isDigit then some (digit.toNat - '0'.toNat)
-  else if 'a' ≤ digit ∧ digit ≤ 'f' then some (10 + (digit.toNat - 'a'.toNat))
-  else none
-
-private def decodeHex : List Char → ByteArray → Option ByteArray
-  | [], bytes => some bytes
-  | high :: low :: rest, bytes => do
-    let high ← readHexDigit high
-    let low ← readHexDigit low
-    decodeHex rest (bytes.push (UInt8.ofNat (16 * high + low)))
-  | [_], _ => none
-
 /-- Recover bytes from the lowercase hexadecimal representation emitted by SQL. -/
 public def decodeBlob (encoded : String) : Option ByteArray :=
-  decodeHex encoded.toList ByteArray.empty
+  Hex.decode encoded
 
 /-- Encode bytes for use in a hexadecimal SQL blob literal. -/
 public def encodeBlob (bytes : ByteArray) : String :=
-  bytes.foldl (init := "") fun text byte =>
-    (text.push (hexDigit (byte.toNat / 16))).push (hexDigit (byte.toNat % 16))
+  Hex.encode bytes
 
 /-- Encode exact UTF-8 bytes, including embedded NUL, as a bounded SQL CLI argument. -/
 public def encodeDispatchDescriptor (descriptor : String) : IO String := do

@@ -1,3 +1,4 @@
+import Hydra.Agent.Recovery
 import Hydra.Agent.Grpc
 import Hydra.Completion.ReservedSQLite
 import Hydra.Controller.SQLiteGrantProposalJournal
