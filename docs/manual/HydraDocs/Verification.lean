@@ -119,6 +119,8 @@ The SQLite checks reject overlapping intervals, duplicate owners and a changed p
 
 ## Browser commands and recovery
 
+`JobsetGateway.lean` tests {bpref "jobset-gateway-checked-reply"}[reply validation] over loopback HTTP with a scripted service. The adapter must return a generic HTTP 500 for a detail with the wrong project or jobset and for a registration reply to a trigger without an identity. A blank identity must yield HTTP 400. The service also raises an error on the first identified trigger. The adapter must make only one call until the client retries the token, then return HTTP 202 with the scripted replay ID. This leaves durable registration to the service.
+
 The packaged `jobset-gateway` VM passes a browser trigger through the Perl UI to the {bpref "jobset-web-gateway"}[Lean gateway]. With native Iets held at an evaluation gate, the UI reports the named output's successful local build. The same run ID remains visible after evaluation closes. A second configured jobset gets its own run and artifact. The guest uses a local Nix daemon and neither a legacy evaluator nor PostgreSQL.
 
 The `local-hydra` VM runs the {ref "local-hydra-deployment"}[multi-service launcher] with warm binaries compiled by the pinned Lean toolchain. An independent probe checks the standalone evaluator and the bundled evaluator and worker through standard gRPC health calls. A trigger from the Perl form produces a real Iets report and a managed local Nix build. A second launcher cannot acquire the same state directory. Stopping the bundle empties its service cgroup and closes its listening ports. Restarting and submitting the same trigger recovers the original worker and artifact path with one evaluator attempt and one worker execution.
@@ -448,6 +450,10 @@ The form client leaves the first reply unread. An independent SQL query confirms
 
 After the original evaluation seals, a new trigger must produce a distinct registration while the original build still holds the only slot. Replaying the first token again must name the original run without displacing the latest one. The driver checks the original receipt, grant, execution and slot and a single build invocation. This case ends before the second build. It does not test writer or host loss.
 
+In `kubernetes-concurrent-gateways-writer-loss` the driver removes the answering frontend and then powers off the writer's guest before the first replay. The original reply stays unread through promotion. A direct query on the new primary must recover the committed rows before the browser retries. The driver checks the original held occurrence and a single build invocation.
+
+Through the same ingress the surviving frontend must recover the original run ID and accept another trigger for the same jobset while both outages continue. The survivor is warm. This case checks overlapping outages without requiring simultaneous faults, a second build or the former writer's return.
+
 Use an independent caller and observe each service through its normal interface. Gate progress on committed observations. Endpoint readiness permits the client probe to begin. A direct read from the replacement proves it can see the receipt, and a separate read through the original ingress checks routing to that receipt. The existing checks exercise individual boundaries. The integrated scenario must relate them to the same trigger, evaluator report, and realization grant.
 
 :::table +header
@@ -505,6 +511,8 @@ In `NamedFailure.lean`, a second ledger records the same grant and launch claim.
 After settlement the adapter roots only `dev`, whose closure includes a prerequisite. Garbage collection must preserve both paths and remove an unrelated control. Reopening the execution boundary and root registry must recover the exact reference. A separate check simulates a missing provisional link. A retry without that link needs an active registry binding. A wrong key or a released binding must block the cleanup callback.
 
 To test {bpref "nix-publication-recovery"}[publication recovery], the fixture copies the closure to the receiving store and reserves a registry key there. Collection before root installation must remove both paths. It copies again, discards the reply to `ensure` and reopens the receiving registry in the same process. A read-only check must recover the prepared reference, root and closure metadata before the fixture releases the source. Collection in both stores must now leave only the receiving copy.
+
+`checkRecovery` must accept the receiving observation both before source release and after source collection. A different key, the source reference, an observation with the wrong tag or the source receipt in place of the receiving history must each fail.
 
 Deleting just the receiving root must yield a pending observation even while both paths still verify. Another collection must remove both paths. Observation must still report pending without reinstalling the root. Explicit release leaves a distinct tombstone. The source must reject reuse of the released reference and key while retaining success with no held capacity. This tests reply loss in one process. It leaves cross-host crash recovery open.
 
@@ -618,7 +626,13 @@ Planning time includes validation, reconciliation includes CLI startup and the i
 
 Three further `MeasuredQueue.lean` trials use live CPU readings on the same guest. Each worker's background load comes from one systemd service that spins or sleeps. The fixture pins the boot, unit, invocation and cgroup. It measures average usage over a monotonic interval for each service before requesting advice. The readings cover only those services. Both evaluation offers use a synthetic history of 1900 milliCPU against a budget of 2000. With stable invocations, one of up to five samples must show the busy service above 100 and at most 2000 milliCPU and the idle service at or below 100.
 
-With A busy the evaluation must move to B. With B busy the planner must keep A. Restarting A during observation must invalidate its reading, leaving the original A placement with `unavailable` advice. Each trial checks the exact evaluation grant, the worker and shared slot charges and the absence of a build grant. These probes stop at admission and measure no execution time.
+With A busy the evaluation must move to B. With B busy the planner must keep A. Restarting A during observation must invalidate its reading, leaving the original A placement with `unavailable` advice. Each trial checks the exact evaluation grant, the worker and shared slot charges and the initial absence of a build grant.
+
+A and B are logical destinations on one guest. Starting with the other authority name must fail. The selected endpoint runs Iets with `--no-instantiate` and records one successful report. A queue pass after the seal must leave the independent build waiting. The fixture accepts completion of this local capture as join evidence after matching the call, descriptor, assignment and terminal result.
+
+Once evaluation releases the slot, first fit without further CPU advice must grant the waiting build to A. The managed worker runs Nix in a private store and must retain the charge until the fixture reveals the join receipt. The driver checks the exact `realized` bytes and zero final charges. Both actions run outside the metered services. These checks assume the local Nix client waits for the fixed builder and do not establish general descendant quiescence or a speedup.
+
+`SQLiteProposalRetirement.lean` exercises the {bpref "reserved-grant-runtime-trace"}[grant retry]. It drops a reply after commit and checks that the hold exists. The retry must send the identical proposal to the same store and recover assignment zero. The confirmed result must offer no further retry.
 
 The executable admission fixture starts with a prepared proposal, omits its scope temporarily, and admits an independent ready request. An explicit matching fresh withdrawal prevents preparation, and a mismatched retained payload leaves the pending call live. The exact withdrawal fences the original operation and allows a distinct alternative alongside the competing hold. Restart with an empty policy recovers the same fence and dispatch. Malformed policy and omission of the initialized mode both cause the scheduler to refuse startup.
 
@@ -714,7 +728,9 @@ For an {bpref "ordered-runtime-lost-reply"}[unanswered registration], the same f
 
 Reopening the original registry and restoring the pre-commit snapshot give indistinguishable retry results. Both return `out` twice at 3 and `debug` at 4, propose cursor 1 and finish with the same inventory. Only the intact branch still has 4 before retry. The {bpref "ordered-runtime-inventory"}[continuity check] detects the loss between the committed and rolled-back inventories. Comparing just the committed and final inventories misses it.
 
-A third branch assigns 4 to `extra` and 5 to `debug`. It extends the common prefix but fails the continuity check against the committed inventory even before retry, when both high-water marks are 4. A boundary case accepts a single binding at the last `UInt64` key, rejects a duplicate row and checks exhaustion on a different intent.
+A third branch assigns 4 to `extra` and 5 to `debug`. It extends the common prefix but fails the continuity check against the committed inventory even before retry, when both high-water marks are 4. Before each retry `Inventory.confirm` rereads the current registry for `debug` at request 4, generation 0. Only the intact history confirms it.
+
+A boundary case accepts a single binding at the last `UInt64` key, rejects a duplicate row and checks exhaustion on a different intent.
 
 A separate {bpref "ordered-runtime-page"}[checkpoint case] in `ReportMaterialization.lean` starts at cursor 1. It selects the same output twice and interrupts the page notification after both receipt callbacks. The consumer must return the previous checkpoint. With the original registry, the {bpref "ordered-runtime-retry"}[retry] must deliver the same intent and registration key twice more without allocating another key. Two controls replace the registry with an empty one. One allocates a different key and one allocates the original number again. The driver checks the allocation cursor and stored bindings to distinguish these cases. All three retries advance to cursor 3 and recover the evaluator's late failure. The empty terminal page adds no notification.
 
@@ -775,7 +791,7 @@ Run `nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-gateway-api.x86_64
 
 On Linux, run `python3 nixos-tests/test-lease-gate.py "$TMPDIR"` in the pinned development environment. The temporary filesystem must support file leases and `/proc/sys/fs/lease-break-time` must exceed 15 seconds. The helper's six cases cover both import orders, a lost or replaced reader, a lost lease owner and a timeout.
 
-The following fourteen opt-in checks run separately from the grouped suite. Each four-guest Kubernetes scenario allocates 16 GiB of guest memory and four 20 GiB virtual disks. Each cross-host evaluator comparison uses six guests. After the input origin shuts down, the two provider pairs run successively with 5 GiB per active pair plus the input replica. Allow additional memory and disk space for the host and image layers.
+The following fifteen opt-in checks run separately from the grouped suite. Each four-guest Kubernetes scenario allocates 16 GiB of guest memory and four 20 GiB virtual disks. Each cross-host evaluator comparison uses six guests. After the input origin shuts down, the two provider pairs run successively with 5 GiB per active pair plus the input replica. Allow additional memory and disk space for the host and image layers.
 
 ```
 nix build -L --no-link .#hydraJobs.nixosTests.local-scheduled-hydra.x86_64-linux
@@ -792,9 +808,10 @@ nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-hydra.x86_64-linux
 nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-hydra-evaluator-loss.x86_64-linux
 nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-hydra-builder-loss.x86_64-linux
 nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-concurrent-gateways.x86_64-linux
+nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-concurrent-gateways-writer-loss.x86_64-linux
 ```
 
-The printed store path for `scheduler-measurement` contains `measurement.json` with the workload, forecast, common result and placement decisions. The adjacent `live-placement.json` records the three additional decisions and charges. Their readings appear in `HYDRA_LIVE_PLACEMENT` log entries. Timing and resource samples for the four evaluation runs appear together on one labeled line in the build log. A cache hit collects no new samples. To extract the JSON if the build log is available, run
+The printed store path for `scheduler-measurement` contains `measurement.json` with the workload, forecast, common result and placement decisions. The adjacent `live-placement.json` records the three live placement decisions, report counts and charges through settlement. The CPU readings appear in `HYDRA_LIVE_PLACEMENT` log entries. Timing and resource samples for the four benchmark runs appear together on one labeled line in the build log. A cache hit collects no new samples. To extract the JSON if the build log is available, run
 
 ```
 nix log .#hydraJobs.nixosTests.scheduler-measurement.x86_64-linux | sed -n 's/^.*HYDRA_SCHEDULER_MEASUREMENT //p'

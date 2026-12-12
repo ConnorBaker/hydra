@@ -7,6 +7,7 @@ import Hydra.Controller.ReportMaterialization.LostReply
 import Hydra.Controller.ReportMaterialization.Resumed
 import Hydra.Controller.ReportMaterialization.Runtime
 import Hydra.Controller.ReservationGrantTrace
+import Hydra.Controller.WorkerDispatch
 import Hydra.Denotation.Delivery
 import Hydra.Evaluator.ReportDelivery
 import Hydra.Evaluator.ReportStream
@@ -37,6 +38,7 @@ import Hydra.Protocol.WorkerControl
 import Hydra.Protocol.WorkerControl.ColdResult
 import Hydra.Protocol.WorkerControl.Scoped
 import Hydra.Scheduler.Grpc.Upload
+import Hydra.Web.Http
 import HydraDocs.Diagrams.Render
 import VersoBlueprint
 import VersoManual
@@ -53,9 +55,16 @@ set_option verso.blueprint.externalCode.strictResolve true
 tag := "protocols"
 %%%
 
-A choreography describes communication across all roles. Endpoint projection gives each role a session that constrains its next send or receive and the state it reaches. A message can carry data such as a request generation or an assignment. The finite synchronous examples have checked traces. Connecting them to live asynchronous exchanges requires a model of repeated actions, message delivery, and failure recovery.
+A choreography describes communication across roles. For selected exchanges, endpoint projection produces a program for each role and Lean checks a synchronous execution of those programs. A local session can also be specified directly. For example, the {bpref "worker-completion-session"}[completion message type] indexes a message by its starting and ending phases, including the assignment identity. The {bpref "worker-scoped-trace"}[scoped worker proof] projects a trace by filtering events for one destination. This operation assumes a legal trace and an aligned route policy.
 
 The exchanges describe logical operations and observations. Native gRPC and protobuf specify how current network adapters carry them. An in-process implementation, HTTP service, or durable message transport can implement the same exchange when its observed trace has the required scope, correlation, ordering, and recovery behavior. Physical retransmissions and other private transport events can be hidden by that interpretation. A transport acknowledgement can establish message delivery while the referenced authority operation still has an uncertain result. An adapter that reports acceptance must establish the observation promised by the operation.
+
+# Which exchanges are checked?
+
+* *Jobsets.* The HTTP gateway checks {bpref "jobset-gateway-checked-reply"}[command-specific replies] that admit a projected exchange. The gRPC trigger registry has a {bpref "jobset-registration-protected-replay"}[registration retry trace]. Its lookup, latest, page and inventory calls have {bpref "scoped-jobset-registration"}[read contracts]. Relating those calls to the {bpref "native-trigger-registry-refinement"}[live registry] remains open.
+* *Evaluation.* Start, Prelaunch and report pages have projected exchanges for {bpref "evaluation-start-exchange"}[admission], {bpref "evaluation-prelaunch-exchange"}[exclusion] and {bpref "remote-evaluation-page-exchange"}[one pull]. Authority-qualified calls also check journal identity. Relating individual chunk reads to {bpref "grpc-evaluation-large-record-transport"}[one retained report] needs further evidence.
+* *Placement.* The planner has a {bpref "placement-caller-session"}[caller session]. The {bpref "native-placement-upload"}[upload client] checks handles and positions at runtime. The {bpref "placement-upload-preserves-snapshot"}[assembly proof] concerns the reconstructed snapshot. The {bpref "grpc-placement-session-refinement"}[network trace] remains open.
+* *Execution.* The planner's {bpref "reserved-grant-exchange"}[grant exchange] and the controller's {bpref "dispatch-reconciliation-observed-trace"}[reconciliation exchange] have endpoint projections. The worker's {bpref "worker-control-session"}[local transition system] constrains legal command sequences. Its gRPC client checks replies at runtime. Connecting those checks to {bpref "controller-worker-trace-refinement"}[one execution history] remains open.
 
 # Choreography model
 
@@ -605,7 +614,13 @@ The {bpref "worker-ledger-continuity"}[worker interpreter] must establish who su
 
 ### Applying the session to a named realization
 
-The {bpref "controller-worker-dispatch"}[controller] can recover the exact operation, claimant, assignment and descriptor from a historical grant receipt. The {bpref "headless-named-realization-consumer"}[named realization consumer] sends the descriptor, including its resource demand, to the worker. The worker interprets the enclosed selection to check which derivation and output to realize. A fresh launch requires a current held assignment, matching charge rows and a successful single-use claim. A recovered receipt alone cannot authorize a new start.
+:::theorem "worker-dispatch-observation" (parent := "worker-control-protocol") (uses := "worker-control-port, read-only-grant-receipt") (lean := "Hydra.Controller.WorkerDispatch.Grant, Hydra.Controller.WorkerDispatch.Grant.handle, Hydra.Controller.WorkerDispatch.current_iff, Hydra.Controller.WorkerDispatch.recover_iff")
+There are two ways for the {bpref "controller-worker-dispatch"}[controller] to obtain a grant through the public interface. The current lookup returns a given grant exactly when the supplied store returns a dispatch for the requested generation and the grant's handle pairs that generation with that dispatch.
+
+Recovery returns a given grant exactly when the store reports a recorded win for the original generation, operation and request, and the handle combines that assignment with the original operation, claimant, descriptor and generation. Each equivalence relates the Lean IO operations at the same initial and final states.
+:::
+
+The caller must still choose a trustworthy store and the corresponding worker scope. The {bpref "headless-named-realization-consumer"}[named realization consumer] sends the descriptor, including its resource demand, to the worker. The worker interprets the enclosed selection to check which derivation and output to realize. A fresh launch requires a current held assignment, matching charge rows and a successful single-use claim. A recovered receipt alone cannot authorize a new start.
 
 A checked output can support logical success while the session remains in `active`. Revocation can leave it in `stopping`, with every named charge still held. The {bpref "worker-control-live-without-quiescence"}[live trace theorem] explains this case. An unused permission can instead be fenced before any launch. With a consumed permission the deployment must account for the entire attempt, including delegated work, before release. Even a lost reply after a committed claim can leave a charge that a replacement cannot safely release.
 
@@ -705,11 +720,11 @@ When the authority state retains the exact comparison across a cut, resubmitting
 Given a valid reply, the projected CSLib endpoints admit a synchronous trace that delivers the proposal and returns an answer constrained by that received proposal. The planner retains the answer, and both roles terminate. This exchange covers one call with a reply.
 :::
 
-:::theorem "reserved-grant-runtime-trace" (parent := "reservation-grant-protocol") (uses := "reserved-grant-planner-session, unit-reserved-completion-store") (lean := "Hydra.Controller.ReservationGrantTrace.run, Hydra.Controller.ReservationGrantTrace.Run.retry, Hydra.Controller.ReservationGrantTrace.Run.events, Hydra.Controller.ReservationGrantTrace.Run.plannerTrace")
-The wrapper sends the proposal through one bound authority handle and records the result or I/O error. When the caller retries after a refusal or uncertainty, it sends that same call. The resulting events form a typed local trace if the caller supplies the observation premise for each returned reply. A cut needs no reply witness and leaves the timing of any commitment unknown.
+:::theorem "reserved-grant-runtime-trace" (parent := "reservation-grant-protocol") (uses := "reserved-grant-planner-session, unit-reserved-completion-store") (lean := "Hydra.Controller.ReservationGrantTrace.Run, Hydra.Controller.ReservationGrantTrace.run, Hydra.Controller.ReservationGrantTrace.Run.retry, Hydra.Controller.ReservationGrantTrace.Run.events, Hydra.Controller.ReservationGrantTrace.Run.plannerTrace")
+The wrapper records the result or I/O error in a `Run` indexed by the proposal. A retry after a reservation refusal or I/O error derives the call from that proposal and uses the stored authority handle. The resulting events form a typed local trace if the caller supplies the observation premise for each returned reply. A cut needs no reply witness and leaves the timing of any commitment unknown.
 :::
 
-Relating these replies to one advancing authoritative history under concurrent calls or writer promotion remains an adapter obligation. Recovery after planner process loss also needs access to the original proposal and authority scope. The {bpref "grant-proposal-journal-interface"}[proposal journal contract] specifies retention at that boundary.
+The caller can retry the same saved run more than once. Relating these replies to one advancing authoritative history under concurrent calls or writer promotion remains an adapter obligation. Recovery after planner process loss also needs access to the original proposal and authority scope. The {bpref "grant-proposal-journal-interface"}[proposal journal contract] specifies retention at that boundary.
 
 # Dispatch reconciliation
 %%%
@@ -791,9 +806,17 @@ A present detail in a typed read reply names the exact project and jobset reques
 Given a command and response satisfying the supplied observation relation, the projected CSLib endpoints admit a complete synchronous trace. The gateway receives the command and sends the observation for that command. The caller retains the response, and both roles terminate.
 :::
 
-All triggers share the same result type. Even an anonymous trigger admits a local response claiming that a durable registration was replayed. The observation relation must exclude unsupported replies. The {bpref "jobset-registration-protected-replay"}[replay law] explains which retained submission can justify such a reply.
+All triggers share the same result type. On its own it permits a response claiming a durable replay even for an anonymous trigger. The HTTP adapter checks the reply against the decoded command before serialization.
 
-:::theorem "jobset-gateway-transport-refinement" (parent := "jobset-gateway-protocol") (uses := "jobset-gateway-replies, jobset-gateway-exchange, jobset-registration-protected-replay")
+:::theorem "jobset-gateway-checked-reply" (parent := "jobset-gateway-protocol") (uses := "jobset-gateway-replies, jobset-gateway-exchange") (lean := "Hydra.Web.Http.dispatch, Hydra.Protocol.JobsetGateway.ServiceReply, Hydra.Protocol.JobsetGateway.checkReply, Hydra.Protocol.JobsetGateway.checkedRead, Hydra.Protocol.JobsetGateway.checkedRead_observed_iff, Hydra.Protocol.JobsetGateway.checkedTrigger, Hydra.Protocol.JobsetGateway.checkedTrigger_registered_iff, Hydra.Protocol.JobsetGateway.admissible, Hydra.Protocol.JobsetGateway.checked_exchange, Hydra.Protocol.JobsetGateway.cut_excludes_checked_reply")
+The reply check preserves a returned detail exactly when both the project and jobset name match. It preserves a registration result with its run and replay flag exactly when the request carries an occurrence identity that remains nonempty after trimming ASCII whitespace. A mismatch yields unavailability. An absent detail remains an observed absence.
+
+For every decoded command and service answer, the projected endpoints admit a terminating synchronous exchange of the command and its checked result under these restrictions. A caller that instead observes a cut cannot receive the checked reply later in the same local session.
+:::
+
+The check establishes no authority to force a trigger and supplies no record of the registration. The {bpref "jobset-registration-protected-replay"}[replay law] explains which retained submission can justify the result.
+
+:::theorem "jobset-gateway-transport-refinement" (parent := "jobset-gateway-protocol") (uses := "jobset-gateway-checked-reply, jobset-registration-protected-replay")
 *Open correspondence.* Relate commands and replies at the {bpref "jobset-web-gateway"}[HTTP gateway] to the typed exchange, including the caller's authorization for a forced trigger and the gateway's observation at the action. A gRPC adapter can carry the same observations once it establishes that correspondence. After a lost reply, an anonymous trigger can coalesce with an active run or start a new run. Recovery of a durable registration uses the original occurrence identity and exact request. Recovering run observations across service restart depends on the service's persistence contract.
 :::
 
