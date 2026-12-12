@@ -7,6 +7,7 @@ public import Hydra.Scheduler.ForecastGuard
 public import Hydra.Scheduler.PhaseAdvice
 public import Hydra.Scheduler.RemotePlanner
 import Hydra.Controller.Planning.RecordingFile
+import Hydra.Controller.SweepWake
 import Hydra.Usage.PhaseProfile
 import Hydra.Agent.Recovery
 import Hydra.Agent.ReservationScope
@@ -103,6 +104,9 @@ public structure Config where
   plannerWindowBytes : Option Nat := none
   /-- Delay in milliseconds between observations, defaulting to one second. -/
   interval : Option Nat := none
+  /-- Skip at most one delay on a changed registration file timestamp.
+  Suitable for fast local metadata reads. Normal polling remains required. -/
+  wakeOnRegistrationChange : Bool := false
   /-- Enable or resume durable retirement, with permission for these exact calls. -/
   withdrawals : Option (Array Withdrawal) := none
   /-- Emit structured diagnostics to stdout under this logical authority label. -/
@@ -130,6 +134,7 @@ public instance : FromJson Config where
       remotePlanner := ← json.getObjValAs? (Option RemotePlanner) "remotePlanner"
       plannerWindowBytes := ← json.getObjValAs? (Option Nat) "plannerWindowBytes"
       interval := ← json.getObjValAs? (Option Nat) "interval"
+      wakeOnRegistrationChange := (← json.getObjValAs? (Option Bool) "wakeOnRegistrationChange").getD false
       withdrawals := ← (fields.get? "withdrawals").mapM fromJson?
       reportAuthority := ← json.getObjValAs? (Option String) "reportAuthority" }
 
@@ -553,8 +558,12 @@ public def run (config : Config) (once : Bool)
         advancePage page offers.snapshot remote.isSome (← reportedEnd.get)
         pageAdvanced.set true
     return advice
+  let wake ← if config.wakeOnRegistrationChange && !once && config.registrations != config.ledger then
+      SweepWake.file config.registrations
+    else pure SweepWake.disabled
   let inventory : IO Inventory := do
     if let some frame ← observed.get then return frame
+    wake.arm
     if let some observe := paged then
       let current ← observe
       let frame := ⟨toString (← tick.get), current.work⟩
@@ -591,7 +600,7 @@ public def run (config : Config) (once : Bool)
     pageAdvanced.set false
     reportedEnd.set none
     tick.modify (· + 1)
-    IO.sleep interval.toUInt32
+    wake.wait (IO.sleep interval.toUInt32)
     return .reconcile
   let exit ← match withdrawals with
     | none => do
