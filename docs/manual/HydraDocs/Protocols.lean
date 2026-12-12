@@ -1,5 +1,6 @@
 import Cslib.Languages.Mech.Choreography.Basic
 import Hydra.Controller.ReconciliationTrace
+import Hydra.Controller.ReportMaterialization.History
 import Hydra.Controller.ReportMaterialization.Interrupted
 import Hydra.Controller.ReportMaterialization.LostReply
 import Hydra.Controller.ReportMaterialization.Resumed
@@ -433,6 +434,14 @@ There is such a model state after the new poll in which the unanswered intent's 
 Suppose a three-row page loses a reply on its second row. A one-row retry can succeed without reaching that request. A successful retry with the same first two rows reaches it even if the omitted third row would conflict. The final page notification can still fail.
 
 The preservation premise covers bindings from before the failed call. A binding created during that call could be lost. Finding a binding after retry still leaves the writer unknown. Another client could have registered the intent while a repeated callback was running.
+
+:::theorem "ordered-runtime-hidden-receipt" (parent := "report-registration-protocol") (uses := "ordered-runtime-resumed") (lean := "Hydra.Controller.ReportMaterialization.Runtime.history, Hydra.Controller.ReportMaterialization.Runtime.history_keeps, Hydra.Controller.ReportMaterialization.Runtime.hidden_receipt, Hydra.Controller.ReportMaterialization.Runtime.reflects_of_history, Hydra.Controller.ReportMaterialization.Runtime.replay_hidden")
+A finite sequence of reference registry calls preserves every existing binding, even when other clients intervene or allocation limits change. This gives one way to justify the callback law. For each positive reply followed by a normal callback return, require a reference history from the represented state before the call to a state represented at callback return. That history must contain a successful registration matching the intent and returned key.
+
+Take the same interrupted pass and successful retry as in the {bpref "ordered-runtime-resumed"}[resumed step]. Strengthen the preservation premise across the interruption. Fix a key. From each state represented immediately before the unanswered call, require a reference history ending in a state represented after the new poll. Somewhere in this history a registration of the unanswered intent must succeed with that key. The retry's list of receipts then starts with the entire confirmed prefix followed by that exact intent and key.
+:::
+
+The successful registration in this history could be a replay by another client. The {ref "verification"}[SQLite fork test] shows that a replacement can agree on every confirmed receipt and the last allocated request number while assigning a different key to the unanswered intent. Proving that a particular database supplies the required history across failures remains part of the {bpref "report-materialization-runtime"}[runtime correspondence].
 
 :::theorem "ordered-runtime-retry" (parent := "report-registration-protocol") (uses := "ordered-runtime-page, ordered-registration-retry") (lean := "Hydra.Controller.ReportMaterialization.Runtime.Keeps, Hydra.Controller.ReportMaterialization.Runtime.Reflects, Hydra.Controller.ReportMaterialization.Runtime.Rounds.retained, Hydra.Controller.ReportMaterialization.Runtime.model_retry, Hydra.Controller.ReportMaterialization.Runtime.interrupted")
 Suppose `Core.step` succeeds and the final page notification fails. Assume the state after polling represents a registry. Each positive registration reply followed by a normal receipt callback return must leave a represented registry that preserves all previous bindings and records the exact intent and key.
