@@ -91,6 +91,8 @@ public import Hydra.Controller.Planning.RecordingFile
 public import Hydra.Controller.Planning.Scope
 public import Hydra.Controller.Planning.SystemdBaseline
 public import Hydra.Controller.Planning.WorkerLocality
+public import Hydra.Controller.Planning.WorkerLocality.Alignment
+public import Hydra.Controller.Planning.WorkerLocality.Trace
 public import Hydra.Controller.PositiveDiscovery
 public import Hydra.Controller.PostgresJobsetRunRegistry
 public import Hydra.Controller.PostgresRealizationRegistration
@@ -236,6 +238,7 @@ public import Hydra.Scheduler.CommonDimensions
 public import Hydra.Scheduler.ForecastGuard
 public import Hydra.Scheduler.HeldLoad
 public import Hydra.Scheduler.Locality
+public import Hydra.Scheduler.Locality.Coverage
 public import Hydra.Scheduler.PhaseAdvice
 public import Hydra.Scheduler.PhaseTelemetry
 public import Hydra.Scheduler.Placement

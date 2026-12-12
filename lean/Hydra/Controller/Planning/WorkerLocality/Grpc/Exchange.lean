@@ -1,4 +1,5 @@
 import Hydra.Controller.Planning.WorkerLocality.Grpc
+import Hydra.Controller.Planning.WorkerLocality.Alignment
 import Hydra.Protocol.AuthorityCall
 
 /-! Match successful worker footprint calls to the two endpoint projections
@@ -9,6 +10,7 @@ The wire and clock details apply only to this adapter. -/
 namespace Hydra.Controller.Planning.WorkerLocality.Grpc.Exchange
 
 open Hydra.Agent.Grpc.Footprint
+open Hydra.Agent.LaunchScope.Preparation (ProvisionedScope footprint)
 open Hydra.Protocol.AuthorityCall
 open Hydra.Controller.NamedRealizationConsumer (Route)
 
@@ -207,6 +209,26 @@ theorem score {offers policy} {clock : IO Nat} {deadline last : Nat}
       ∃ nonce u v, Delivered (obs x.route x.scope) u v ⟨nonce, x.scope, x.grant.val⟩ bytes := by
   obtain ⟨x, choice, _, _, seen⟩ := probe_observed clock observe deadline last batch s t ok hit
   exact ⟨x, choice, observed codec (paired x) seen⟩
+
+/-- A footprint observation under the paired worker adapter recovers
+both the projected exchange and the measurement for the captured offer.
+The route and store pin select the provisioned worker configuration. -/
+theorem measured {offers policy deadline choice bytes}
+    (nix : Route → String → System.FilePath)
+    (profiles : Route → String → Std.HashMap String ProvisionedScope)
+    (codec : Roundtrip)
+    (paired : ∀ x : Target offers policy, Paired x.route x.scope
+      (footprint (nix x.route x.scope) (profiles x.route x.scope)))
+    (seen : Observed offers policy observe deadline choice bytes) :
+    ∃ x : Target offers policy, choice = x.choice ∧
+      ∃ nonce s t worker,
+        Delivered (footprint
+          (nix x.route x.scope) (profiles x.route x.scope)) s t ⟨nonce, x.scope, x.grant.val⟩ bytes ∧
+        x.Measured (nix x.route x.scope) (profiles x.route x.scope) worker bytes s t := by
+  obtain ⟨x, chosen, _, _, ok⟩ := seen
+  obtain ⟨nonce, s, t, delivered⟩ := observed codec (paired x) ok
+  obtain ⟨worker, result⟩ := Target.measured (x := x) ((exchange_iff ..).mp delivered).2.1
+  exact ⟨x, chosen, nonce, s, t, worker, delivered, result⟩
 
 /-- Once the post-fetch reading reaches either deadline, even an otherwise
 acceptable measured zero cannot escape from this client as an estimate. -/

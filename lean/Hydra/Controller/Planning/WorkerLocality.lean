@@ -184,6 +184,28 @@ public theorem finish_spec {snapshot : Snapshot} {incumbent : Snapshot.Plan}
     exact ⟨work, hard, fun changed => ⟨window.1, window.2.1, window.2.2, cheaper changed⟩⟩
   · simp [PhaseAdvice.Advice.unavailable_plan, valid]
 
+private def comparePlacement (clock : IO Nat) (config : Config) (policy : Policy)
+    (observe : Observe) (authority : LedgerLineage)
+    (planner : Snapshot → IO (Except String Snapshot.Plan))
+    (offers : Capture) (incumbent : Snapshot.Plan) :
+    IO (PhaseAdvice.Advice offers.snapshot incumbent) := do
+  let start ← clock
+  let deadline := start + config.timeoutMs
+  authority.verify
+  let some batch := targets config policy offers incumbent | return .unavailable
+  let some (last, estimate) ← probe clock observe deadline start batch.toList | return .unavailable
+  let some forecast := Locality.forecast estimate incumbent | return .unavailable
+  match prepared : PhaseAdvice.prepare offers.snapshot incumbent forecast with
+  | .error _ => return .unavailable
+  | .ok comparison =>
+    let some projected := comparison.projection | return .unavailable
+    let before ← clock
+    unless last ≤ before && before < deadline do return .unavailable
+    let reply ← planner projected
+    authority.verify
+    return finish estimate (.compared comparison ⟨forecast, prepared⟩ reply.toOption)
+      start before (← clock) deadline
+
 /-- Probe every eligible alternative of the selected realizations, then
 ask the same planner once. The clock is monotonic milliseconds. Routes
 must remain trusted and different origins must describe the same closure
@@ -197,23 +219,7 @@ public def refine (clock : IO Nat) (config : Config) (policy : Policy) (observe 
   unless (config.validate policy).isOk do return .unavailable
   if offers.snapshot.resources.any (·.name == "transferBytes") then return .unavailable
   let some authority := lineage | return .unavailable
-  try
-    let start ← clock
-    let deadline := start + config.timeoutMs
-    authority.verify
-    let some batch := targets config policy offers incumbent | return .unavailable
-    let some (last, estimate) ← probe clock observe deadline start batch.toList | return .unavailable
-    let some forecast := Locality.forecast estimate incumbent | return .unavailable
-    match prepared : PhaseAdvice.prepare offers.snapshot incumbent forecast with
-    | .error _ => return .unavailable
-    | .ok comparison =>
-      let some projected := comparison.projection | return .unavailable
-      let before ← clock
-      unless last ≤ before && before < deadline do return .unavailable
-      let reply ← planner projected
-      authority.verify
-      return finish estimate (.compared comparison ⟨forecast, prepared⟩ reply.toOption)
-        start before (← clock) deadline
-  catch _ => return .unavailable
+  tryCatch (comparePlacement clock config policy observe authority planner offers incumbent)
+    (fun _ => pure .unavailable)
 
 end Hydra.Controller.Planning.WorkerLocality
