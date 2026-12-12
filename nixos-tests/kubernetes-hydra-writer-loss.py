@@ -85,10 +85,109 @@ with subtest("Settle the original charged attempt on the promoted database befor
     except Exception:
         explain_settlement_failure()
         raise
+
+
+def writer_history(pod):
+    # Read each relation independently. A join can conceal an extra receipt
+    # without a registration, or a missing record of the original settlement.
+    history = postgres_sql(observer, pod, f"""
+        SELECT json_build_array(pg_is_in_recovery(),
+          (SELECT json_agg(r ORDER BY invocation) FROM hydra_jobset_run_registry.runs r),
+          (SELECT json_agg(b ORDER BY invocation) FROM hydra_realization_registration.bindings b),
+          (SELECT row_to_json(r) FROM hydra_reserved_launch_completion.recoverable_requests r
+             WHERE request_id = {grant['request']}),
+          (SELECT row_to_json(g) FROM hydra_reserved_launch_completion.recoverable_grants g
+             WHERE request_id = {grant['request']}),
+          (SELECT row_to_json(s) FROM hydra_reserved_launch_completion.slot_grants s
+             WHERE request_id = {grant['request']}),
+          (SELECT row_to_json(l) FROM hydra_reserved_launch_completion.launches l
+             WHERE request_id = {grant['request']}));
+    """, live["database"], direct=True)
+    return json.loads(history) if history else None
+
+
+def check_fresh_report(run, binding, *, terminal):
+    producer = json.loads(bytes.fromhex(run["binding"][2:]))["producer"]
+    assert producer["profile"] == live["evaluator"]["key"] and producer["authority"] == AUTHORITY
+    assert bytes(producer["operation"]).hex() != live["early"][3]["operation"]
+    source = b"\0hydra.jobset-operation.v1" + bytes(producer["operation"]) + bytes(producer["journalSource"])
+    statement = f"""
+        SELECT hex(a.source) AS source, CAST(a.outcome AS TEXT) AS outcome, CAST(r.report AS TEXT) AS report
+        FROM hydra_eval_attempts a JOIN hydra_eval_reports r USING (invocation, number)
+        WHERE invocation='{run["invocation"]}' AND number='{binding["attempt"]}'
+          AND ordinal='{int(binding["ordinal"])}'
+    """
+    (row,) = json.loads(kube4.succeed(join([
+        settings["sqlite"], "-readonly", "-json", "-cmd", ".timeout 5000", settings["evaluatorJournal"], statement,
+    ])))
+    assert bytes.fromhex(row["source"]) == source
+    assert row["outcome"] == ('"completed"' if terminal else None)
+    report = json.loads(row["report"])
+    assert report["attrPath"] == live["output"]
+    assert json.loads(bytes.fromhex(binding["evidence"][2:])) == {
+        "derivationPath": report["drvPath"], "outputs": [["out", report["outputs"]["out"]]],
+    }
+
+
+def check_latest():
+    run = browser.latest()
+    assert run["id"] == second["invocation"] and run["status"] == "pending", run
+    assert run["evaluation"]["status"] == "succeeded", run
+    (build,) = run["builds"]
+    assert build["status"] in ("pending", "running") and build.get("outputPath") is None, run
+    assert build["selection"] == {"name": live["output"], "output": "out"}, build
+    assert build["derivationPath"] == live["realization"]["derivationPath"], build
+    host.succeed(f"test $(systemctl show --property=ActiveState --value {unit}) = inactive")
+    assert host.succeed(f"cat {settings['state']}/build-invocations").splitlines() == [identity[1]]
+    assert writer_history(after[0]) == admitted
+
+
+def replay_admissions():
+    browser.wait_ready()
+    check_latest()
+    for token, invocation in [(live["token"], receipt["invocation"]), (fresh, second["invocation"])]:
+        browser.submit(token, replay=True)
+        page = kube4.succeed(join(browser.curl + [
+            "--cookie", "", "--location", "--max-redirs", "1", "--header", "Accept: text/html",
+            "--retry", "3", "--retry-max-time", "30",
+            "--header", f"Origin: {browser.origin}", "--referer", browser.url,
+            "--data-urlencode", f"triggerId={token}", browser.action,
+        ]))
+        assert f"This request was already registered as run {invocation}." in page, page
+        check_latest()
+
+
+with subtest("Admit a fresh selection on the promoted writer with the settled worker stopped"):
+    host.succeed(f"systemctl stop {unit}")
+    host.wait_for_closed_port(settings["port"], timeout=timeout)
+    recovering, (original,), (selection,), *settlement = writer_history(after[0])
+    assert not recovering and all(settlement)
+    browser = live["browser"]
+    fresh = browser.form()
+    assert fresh != live["token"]
+    browser.submit(fresh)
+    postgres_eventually(lambda: web.query(live, "SELECT count(*) FROM hydra_realization_registration.bindings") == "2",
+                        "the second registration on the promoted database")
+    admitted = writer_history(after[0])
+    recovering, (first, second), (old, new), *retained = admitted
+    assert not recovering and (first, old, retained) == (original, selection, settlement)
+    assert second["invocation"] > receipt["invocation"] and bytes.fromhex(second["trigger_id"][2:]).decode() == fresh
+    assert new["invocation"] == second["invocation"] and new["request_id"] != grant["request"]
+    assert all(new[key] == old[key] for key in ("name", "selection", "evidence"))
+    check_fresh_report(second, new, terminal=False)
+    release_evaluator(kube4, timeout, live["name"])
+    postgres_eventually(lambda: browser.latest()["evaluation"]["status"] == "succeeded", "fresh evaluation seal")
+    check_fresh_report(second, new, terminal=True)
+    replay_admissions()
+
+
+with subtest("Retain both admissions and the original settlement across writer rejoin"):
     former.start()
     former.wait_for_unit("k3s.service", timeout=timeout)
     postgres_rejoin(observer, before, after)
-    for lane in lanes:
-        replay(lane)
-        assert web.execution(lane) == (final if lane is live else settled)
-        lane["browser"].wait_for_result(lane["early"][0]["invocation"], evaluation="succeeded")
+    replay(finished)
+    assert web.execution(finished) == settled
+    finished["browser"].wait_for_result(finished["early"][0]["invocation"], evaluation="succeeded")
+    replay_admissions()
+    postgres_eventually(lambda: writer_history(before[0]) == [True, *admitted[1:]],
+                        "both Hydra registrations and the original settlement on the rejoined standby")
