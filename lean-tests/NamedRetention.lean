@@ -5,6 +5,7 @@ import Hydra.Agent.LaunchDescriptor.NamedCapacity
 import Hydra.Agent.NixExecutionBoundary.Result
 import Hydra.Agent.NixExecutionBoundary.OutputRoot
 import Hydra.Store.VerifiedTransfer
+import Hydra.Store.PublicationRecovery
 
 /-! A protected, synthetic joined report in a real named SQLite history.
 Use two private local Nix stores. Only the production adapter installs roots. -/
@@ -48,7 +49,8 @@ private def withReceiver (dir : System.FilePath) (source : Retention.Registry)
     return copied.destination
 
   -- A preparation survives collection of the as yet unpinned copy.
-  let prepared ← receiver.reserve key (← copy "first")
+  let previous ← copy "first"
+  let prepared ← receiver.reserve key previous
   let .pending ← receiver.observe prepared "before-pin"
     | throw (IO.userError "a manifest alone supplied retention")
   expectCollected dest root.path dependency
@@ -63,10 +65,18 @@ private def withReceiver (dir : System.FilePath) (source : Retention.Registry)
       "receiver binding changed"
     let .retained live ← fresh.observeReference bytes tag
       | throw (IO.userError "expected live receiver retention")
+    require (PublicationRecovery.checkRecovery previous key prepared.reference tag live)
+      "receiver observation failed to recover the original publication"
     require (PublicationEvidence.sameMetadata first.original live.observation.table)
       "receiver closure differs from the retained worker closure"
     return (fresh, live)
   let (ack, verified) ← observe "before-source-release"
+  let accepts := fun k ref tag => PublicationRecovery.checkRecovery previous k ref tag verified
+  require (!(accepts "wrong-key" prepared.reference "before-source-release")) "accepted another key"
+  require (!(accepts key first.handle.reference "before-source-release")) "accepted the source reference"
+  require (!(accepts key prepared.reference "source-gone")) "accepted an earlier observation"
+  require (!(PublicationRecovery.checkRecovery first.observation key prepared.reference
+    "before-source-release" verified)) "accepted a source receipt as receiver history"
   let .retained original ← source.observe first.handle "source-still-active"
     | throw (IO.userError "source retention lost before acknowledgement")
   require (PublicationEvidence.sameMetadata first.original original.observation.table) "source drift"
