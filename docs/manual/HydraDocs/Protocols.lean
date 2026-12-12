@@ -25,6 +25,7 @@ import Hydra.Protocol.EvaluationStart
 import Hydra.Protocol.EvaluationSweeps
 import Hydra.Protocol.JobsetGateway
 import Hydra.Protocol.JobsetRegistration
+import Hydra.Protocol.JobsetRegistryRead
 import Hydra.Protocol.PagedReportDelivery
 import Hydra.Protocol.Placement
 import Hydra.Protocol.Placement.Scope
@@ -36,6 +37,7 @@ import Hydra.Protocol.ReservationGrant
 import Hydra.Protocol.ShardDelegation
 import Hydra.Protocol.WorkerControl
 import Hydra.Protocol.WorkerControl.ColdResult
+import Hydra.Protocol.WorkerControl.Exchange
 import Hydra.Protocol.WorkerControl.Scoped
 import Hydra.Scheduler.Grpc.Upload
 import Hydra.Web.Http
@@ -61,10 +63,10 @@ The exchanges describe logical operations and observations. Native gRPC and prot
 
 # Which exchanges are checked?
 
-* *Jobsets.* The HTTP gateway checks {bpref "jobset-gateway-checked-reply"}[command-specific replies] that admit a projected exchange. The gRPC trigger registry has a {bpref "jobset-registration-protected-replay"}[registration retry trace]. Its lookup, latest, page and inventory calls have {bpref "scoped-jobset-registration"}[read contracts]. Relating those calls to the {bpref "native-trigger-registry-refinement"}[live registry] remains open.
+* *Jobsets.* The HTTP gateway checks {bpref "jobset-gateway-checked-reply"}[command-specific replies] that admit a projected exchange. The trigger registry model has a {bpref "jobset-registration-protected-replay"}[registration retry trace] and projected {bpref "jobset-registry-read-exchange"}[lookup, latest, page and inventory exchanges]. Relating those calls to the {bpref "native-trigger-registry-refinement"}[live registry] remains open.
 * *Evaluation.* Start, Prelaunch and report pages have projected exchanges for {bpref "evaluation-start-exchange"}[admission], {bpref "evaluation-prelaunch-exchange"}[exclusion] and {bpref "remote-evaluation-page-exchange"}[one pull]. Authority-qualified calls also check journal identity. Relating individual chunk reads to {bpref "grpc-evaluation-large-record-transport"}[one retained report] needs further evidence.
 * *Placement.* The planner has a {bpref "placement-caller-session"}[caller session]. The {bpref "native-placement-upload"}[upload client] checks handles and positions at runtime. The {bpref "placement-upload-preserves-snapshot"}[assembly proof] concerns the reconstructed snapshot. The {bpref "grpc-placement-session-refinement"}[network trace] remains open.
-* *Execution.* The planner's {bpref "reserved-grant-exchange"}[grant exchange] and the controller's {bpref "dispatch-reconciliation-observed-trace"}[reconciliation exchange] have endpoint projections. The worker's {bpref "worker-control-session"}[local transition system] constrains legal command sequences. Its gRPC client checks replies at runtime. Connecting those checks to {bpref "controller-worker-trace-refinement"}[one execution history] remains open.
+* *Execution.* The planner's {bpref "reserved-grant-exchange"}[grant exchange] and the controller's {bpref "dispatch-reconciliation-observed-trace"}[reconciliation exchange] have endpoint projections. The {bpref "worker-control-exchange"}[worker exchange] relates terminating projected executions to legal local command traces in both directions. Its gRPC client checks replies at runtime. Connecting those checks to {bpref "controller-worker-trace-refinement"}[one execution history] remains open.
 
 # Choreography model
 
@@ -612,6 +614,22 @@ Substitution before the read can pass the token and claimant checks but fails th
 
 The {bpref "worker-ledger-continuity"}[worker interpreter] must establish who supplied the cached state and which history receives the effect. An optional route token can be activated within a lineage. Trust in the responder and a single writable history per lineage must survive restart. A copied identity on two independent writers defeats that assumption.
 
+### Exchanging commands with one worker
+
+:::theorem "worker-control-exchange" (parent := "worker-control-protocol") (uses := "mech-syntax, worker-scoped-session") (lean := "Hydra.Protocol.WorkerControl.Exchange.Value, Hydra.Protocol.WorkerControl.Exchange.exchange, Hydra.Protocol.WorkerControl.Exchange.project, Hydra.Protocol.WorkerControl.Exchange.endpoints, Hydra.Protocol.WorkerControl.Exchange.endpoint_projection, Hydra.Protocol.WorkerControl.Exchange.network, Hydra.Protocol.WorkerControl.Exchange.labels, Hydra.Protocol.WorkerControl.Exchange.reports, Hydra.Protocol.WorkerControl.Exchange.completed, Hydra.Protocol.WorkerControl.Exchange.initial, Hydra.Protocol.WorkerControl.Exchange.realizes, Hydra.Protocol.WorkerControl.Exchange.sound, Hydra.Protocol.WorkerControl.Exchange.last_observation")
+Fix one origin (ledger lineage and dispatch), an initial worker phase, a quiescence predicate and a finite command list. Projection gives one endpoint for the controller and one for the worker. Each round sends a command, takes a permitted local step at the worker and returns a phase observation. The worker uses the resulting phase for the next command.
+
+Every legal trace for those commands admits a terminating synchronous execution of the endpoints. Conversely, every execution from the initial configuration that leaves both programs empty follows the local session in order. Each reply echoes the origin and command and reports the phases before and after the step. After a nonempty exchange, both roles retain the last observation.
+:::
+
+:::theorem "worker-control-interruption" (parent := "worker-control-protocol") (uses := "worker-control-exchange, worker-pending-start") (lean := "Hydra.Protocol.WorkerControl.Exchange.wrong_origin, Hydra.Protocol.WorkerControl.Exchange.discontinuity, Hydra.Protocol.WorkerControl.Exchange.incomplete")
+A nonempty exchange cannot finish if the worker starts with a different origin. Even with matching origins, two legal steps can fail to compose. Start can take a pending permission to active, and settlement can take a quiescent one to settled. Without positive quiescence evidence, Start followed by settlement from pending cannot end in settled.
+
+After the Start request and the worker's local step, the same two labels allow the worker to remain pending or become active. Before the reply, the controller still records pending in both executions.
+:::
+
+The {bpref "grpc-worker-control"}[native reply] carries the dispatch, operation, reservation scope and status. Only a `FOUND` reply to Observe, Revoke or ConfirmQuiescence reports a phase. The wire omits the modeled phase pair and internal ledger lineage. Every `COMPLETE` result in a `ControlReply` echoes the submitted evidence, including a negative result. This identifies the proposal. A preliminary gRPC refusal can leave the caller without a reply body. Relating statuses, cuts and later retries to one execution history still requires the {bpref "controller-worker-trace-refinement"}[worker correspondence].
+
 ### Applying the session to a named realization
 
 :::theorem "worker-dispatch-observation" (parent := "worker-control-protocol") (uses := "worker-control-port, read-only-grant-receipt") (lean := "Hydra.Controller.WorkerDispatch.Grant, Hydra.Controller.WorkerDispatch.Grant.handle, Hydra.Controller.WorkerDispatch.current_iff, Hydra.Controller.WorkerDispatch.recover_iff")
@@ -824,7 +842,21 @@ The check establishes no authority to force a trigger and supplies no record of 
 A first registration commits an exact scoped submission, input binding, and attempt. A caller can lose that reply and retry through a replacement that preserves the committed history. The replay recovers the original run and leaves the replacement's retained history unchanged, independently of its current input resolver. The proof gives a CSLib trace of the caller's submission, cut, retry, and receipt, without choosing a wire representation.
 :::
 
-:::theorem "native-trigger-registry-refinement" (parent := "jobset-gateway-protocol") (uses := "native-trigger-registry, jobset-registration-protected-replay, jobset-recovery-no-skip")
+:::theorem "jobset-registry-read-exchange" (parent := "jobset-gateway-protocol") (uses := "scoped-jobset-registration, accepted-placement-exchange, mech-syntax") (lean := "Hydra.Protocol.JobsetRegistryRead.Command, Hydra.Protocol.JobsetRegistryRead.Reply, Hydra.Protocol.JobsetRegistryRead.read, Hydra.Protocol.JobsetRegistryRead.Snapshot, Hydra.Protocol.JobsetRegistryRead.observe, Hydra.Protocol.JobsetRegistryRead.Accepts, Hydra.Protocol.JobsetRegistryRead.accepted_iff, Hydra.Protocol.JobsetRegistryRead.wrong_query, Hydra.Protocol.JobsetRegistryRead.exchange_trace")
+Each query selects one of four registry methods. Interpret the reply against a snapshot with distinct triggers and strictly increasing positive invocation numbers in each scope. Inventory lists every receipt once in any order. Lookup gives the requested trigger's run if present. Latest gives the last registration in invocation order if any. A page takes the first receipts strictly after the cursor up to the capped limit.
+
+In the {bpref "accepted-placement-exchange"}[shared caller session], an accepted trace consists exactly of the request and the reply pairing that command with its observation in the snapshot. Even matching data for a different command cannot justify acceptance. The projected endpoints admit the corresponding synchronous exchange. In the shared choreography the caller plays the worker role and the registry plays the parent role.
+:::
+
+:::theorem "jobset-registry-read-agreement" (parent := "jobset-gateway-protocol") (uses := "jobset-registry-read-exchange") (lean := "Hydra.Protocol.JobsetRegistryRead.lookup_iff, Hydra.Protocol.JobsetRegistryRead.lookup_retained, Hydra.Protocol.JobsetRegistryRead.page_at_cut, Hydra.Protocol.JobsetRegistryRead.skipped_first")
+In a single snapshot, lookup returns a particular run exactly when inventory contains that trigger and run together. Suppose the later history in that scope extends the earlier one by appending registrations. A previously found run is unchanged. If the earlier latest read returned a receipt, its invocation supplies a cutoff. For the same cursor and limit, keeping just the entries at or below that cutoff in the later page recovers the exact earlier page.
+
+Suppose a scope contains just two receipts. After the first invocation, a page of size one returns the second receipt. The second receipt also has a positive invocation and fits the one-row limit. The model rejects it as the page after cursor zero because it skips the first receipt.
+:::
+
+The logical reply identifies the entire command. The {bpref "native-trigger-registry"}[gRPC reply] carries the registry authority, scope, result and entries. The original call identifies the method and supplies the cursor and limit for a page. Checking the cursor and count alone cannot establish completeness.
+
+:::theorem "native-trigger-registry-refinement" (parent := "jobset-gateway-protocol") (uses := "native-trigger-registry, jobset-registration-protected-replay, jobset-registry-read-agreement, jobset-recovery-no-skip")
 Relate the caller, serving listener, and durable registry's native calls to committed trigger acquisition and scoped reads. A returned registration matches one committed operation or its exact replay. Losing its reply leaves commitment uncertain. A retry to another listener can recover that receipt when both routes serve the same protected registry. Read and page replies describe their own committed snapshots. Prove that a delayed reply, an unavailable authority, or an oversized response supplies no conflicting observation or false empty page.
 :::
 

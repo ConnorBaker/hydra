@@ -971,11 +971,13 @@ A controller can observe a current grant or recover the exact handle from the au
 Explicit retirement reattaches the same grant, revokes it, and asks the worker boundary about quiescence. Only an observed quiescent or settled phase permits sending settlement. The controller uses the worker's settlement operation, and the worker checks the same hold at the effect. The deployment supplies the worker endpoint for the ledger and the protecting execution scope.
 :::
 
-:::theorem "controller-worker-trace-refinement" (parent := "worker-control-implementation") (uses := "controller-worker-dispatch, worker-ledger-continuity, worker-scoped-trace, managed-worker-recovery-traces, worker-execution-refinement") (tags := "open-obligation")
+:::theorem "controller-worker-trace-refinement" (parent := "worker-control-implementation") (uses := "controller-worker-dispatch, worker-dispatch-observation, worker-ledger-continuity, worker-scoped-trace, worker-control-exchange, managed-worker-recovery-traces, worker-execution-refinement") (tags := "open-obligation")
 Interpret native worker commands and replies, including committed commands with lost replies, as a trace at the same bound dispatch and execution occurrence. Relate reattachment to the retained scope across controller replacement. Establish that the cache origin and the destination of each accepted effect agree, so the scoped trace projects to a legal session at that origin. Show that positive quiescence observations cover physical work at settlement and that accepted logical reports do not advance that physical phase. Passing the observed cut fixtures leaves the general trace argument and endpoint selection open.
 :::
 
 :::proof "controller-worker-trace-refinement" (uses := "managed-nix-result-recovery")
+The {bpref "worker-dispatch-observation"}[grant lookup] establishes which handle the store returned. To apply the {bpref "worker-control-exchange"}[projected command exchange], identify the worker state behind that handle and show that each observed reply starts where the preceding command left it. Account for a missing reply by considering whether the operation took effect before retry. A dispatch lookup alone cannot determine which case occurred.
+
 For the managed local Nix adapter, relate the retained transcript to a result of the original execution occurrence. Interpret its recovered output as a historical report at the exact binding and relate settlement to separately confirmed quiescence. Other executors need a {bpref "remote-execution-boundary"}[boundary covering their own work].
 :::
 
