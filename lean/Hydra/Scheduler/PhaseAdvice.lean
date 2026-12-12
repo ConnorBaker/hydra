@@ -74,7 +74,8 @@ public def prepare (snapshot : Snapshot) (incumbent : Snapshot.Plan) (forecast :
 
 /-- The effect of a comparison on one proposed batch, before reservation. -/
 public inductive Effect where
-  /-- No usable projection or no second plan reached the comparison. -/
+  /-- No usable comparison was available. This includes a proposed move that failed a required
+  strict cost improvement, even with complete readings. -/
   | unavailable
   /-- A second plan failed a check or did not preserve the ordered work. -/
   | declined

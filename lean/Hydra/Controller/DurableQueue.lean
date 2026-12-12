@@ -4,7 +4,7 @@ public import Hydra.Controller.LiveAdmission
 public import Hydra.Controller.DurableQueue.RealizationEligibility
 public import Hydra.Controller.DurableQueue.Capacity
 public import Hydra.Controller.DurableQueue.SQLiteCursor
-public import Hydra.Controller.Planning.WorkerLocality
+public import Hydra.Controller.Planning.WorkerLocality.Grouped
 public import Hydra.Scheduler.ForecastGuard
 public import Hydra.Scheduler.PhaseAdvice
 public import Hydra.Scheduler.RemotePlanner
@@ -78,6 +78,30 @@ public instance : FromJson Withdrawal where
 /-- An external placement service speaking Hydra's native scheduler protocol. -/
 public abbrev RemotePlanner := Hydra.Scheduler.RemotePlanner
 
+/-- Which missing-input estimate must support a proposed move. -/
+public inductive Accounting where
+  /-- Sum the observations for the selected offers. -/
+  | perOffer
+  /-- Additionally require a strict improvement counting shared inputs once per receiving store. -/
+  | perStore
+
+/-- Worker comparison limits and the queue's choice of accounting. -/
+public structure WorkerComparison extends Planning.WorkerLocality.Config where
+  /-- Existing configurations use the additive comparison. -/
+  accounting : Accounting := .perOffer
+
+public instance : FromJson WorkerComparison where
+  fromJson? json := do
+    let limits ← fromJson? (α := Planning.WorkerLocality.Config) json
+    let fields ← json.getObj?
+    let accounting ← match fields.get? "accounting" with
+      | none | some (.str "perOffer") => pure Accounting.perOffer
+      | some (.str "perStore") => pure Accounting.perStore
+      | _ => throw "workerLocality.accounting must be perOffer or perStore"
+    unless fields.size == (if fields.contains "accounting" then 3 else 2) do
+      throw "unexpected fields in workerLocality"
+    return ⟨limits, accounting⟩
+
 /-- Source and admission authority configuration for one dedicated queue. -/
 public structure Config where
   /-- An explicitly configured SQLite executable. The Nix app supplies a default. -/
@@ -106,7 +130,7 @@ public structure Config where
   /-- Protected transfer estimates for one cheaper placement attempt. -/
   localityForecast : Option System.FilePath := none
   /-- Observe missing derivation data on the eligible workers before comparison. -/
-  workerLocality : Option Planning.WorkerLocality.Config := none
+  workerLocality : Option WorkerComparison := none
   /-- Optional remote placement service in place of the inline planner. -/
   remotePlanner : Option RemotePlanner := none
   /-- Optional protobuf window size for the remote queue, within the client request limit. -/
@@ -459,7 +483,8 @@ nonempty plans. A failed comparison retains the first proposal. -/
 public def run (config : Config) (once : Bool)
     (openRemote : Option OpenRemotePlanner := none)
     (live : Option LiveComparison := none)
-    (observeWorker : Option Planning.WorkerLocality.Observe := none) : IO AdmissionLoop.Exit := do
+    (observeWorker : Option Planning.WorkerLocality.Observe := none)
+    (observeGroup : Option Planning.WorkerLocality.ObserveGroup := none) : IO AdmissionLoop.Exit := do
   if live.isSome && config.recordingForecast.isSome then
     throw (IO.userError "configure either a recording forecast or a live comparison")
   let live := live <|> config.recordingForecast.map (Planning.RecordingFile.refine clockMs)
@@ -475,8 +500,16 @@ public def run (config : Config) (once : Bool)
         | throw (IO.userError "workerLocality requires realizationEligibility")
       let some observe := observeWorker
         | throw (IO.userError "workerLocality requires a worker observation adapter")
-      IO.ofExcept (comparison.validate policy)
-      pure (some (Planning.WorkerLocality.refine IO.monoMsNow comparison policy observe))
+      let limits := comparison.toConfig
+      IO.ofExcept (limits.validate policy)
+      match comparison.accounting with
+      | .perOffer =>
+        pure (some (Planning.WorkerLocality.refine IO.monoMsNow limits policy observe))
+      | .perStore =>
+        IO.ofExcept (Planning.WorkerLocality.Grouped.validate policy)
+        let some group := observeGroup
+          | throw (IO.userError "workerLocality perStore requires a group observation adapter")
+        pure (some (Planning.WorkerLocality.Grouped.refine IO.monoMsNow limits policy observe group))
   if live.isSome && config.forecast.isSome then
     throw (IO.userError "configure only one forecast or live comparison")
   let some sqlite ← (match config.sqlite with
@@ -666,7 +699,8 @@ public def run (config : Config) (once : Bool)
 public def runFile (file : System.FilePath) (once : Bool)
     (openRemote : Option OpenRemotePlanner := none)
     (live : Option LiveComparison := none)
-    (observeWorker : Option Planning.WorkerLocality.Observe := none) : IO AdmissionLoop.Exit :=
-  do run (← readJson file) once openRemote live observeWorker
+    (observeWorker : Option Planning.WorkerLocality.Observe := none)
+    (observeGroup : Option Planning.WorkerLocality.ObserveGroup := none) : IO AdmissionLoop.Exit :=
+  do run (← readJson file) once openRemote live observeWorker observeGroup
 
 end Hydra.Controller.DurableQueue

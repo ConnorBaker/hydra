@@ -74,6 +74,7 @@ private def usage :=
 private def reconcile (file : String) (once : Bool) : IO UInt32 := do
   discard <| Hydra.Controller.DurableQueue.runFile file once (some openRemotePlanner)
     (observeWorker := some Hydra.Controller.Planning.WorkerLocality.Grpc.observe)
+    (observeGroup := some Hydra.Controller.Planning.WorkerLocality.Grpc.observeGroup)
   return 0
 
 private def evaluatorEndpoint (route : Hydra.Controller.NamedEvaluationConsumer.Route) :

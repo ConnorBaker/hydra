@@ -22,23 +22,25 @@ def inventory(nix, store):
             for name, row in json.loads(data)["info"].items()}
 
 
-def check_grant(ledger, offer):
+def check_grants(ledger, offers):
     with closing(sqlite3.connect(ledger)) as db:
-        row, = db.execute("""
+        rows = db.execute("""
             SELECT r.state, g.slot_held, l.state, g.request_id, g.generation, g.operation,
                    g.claimant, g.assignment, g.descriptor
             FROM hydra_resource_reserved_grants g
             JOIN hydra_resource_reserved_requests r USING(request_id, generation)
             LEFT JOIN hydra_resource_worker_launches l USING(request_id, generation, assignment)
-            WHERE r.winning_operation = g.operation
-        """)
-        assert row[3:8] == (str(2**63), "0", offer["operation"], offer["claimant"], "0"), row
-        assert json.loads(row[8]) == {"work": offer["descriptor"], "demand": offer["demand"]}
+            WHERE r.winning_operation = g.operation ORDER BY g.request_id
+        """).fetchall()
+        assert len(rows) == len(offers), rows
+        for i, (row, offer) in enumerate(zip(rows, offers)):
+            assert row[3:8] == (str(2**63 + i), "0", offer["operation"], offer["claimant"], "0"), row
+            assert json.loads(row[8]) == {"work": offer["descriptor"], "demand": offer["demand"]}
         assert db.execute("""
             SELECT request_id, generation, operation, CAST(resource AS TEXT), units
-            FROM hydra_resource_reserved_charges
-        """).fetchall() == [row[3:6] + ("slot", 1)]
-        return row[:3]
+            FROM hydra_resource_reserved_charges ORDER BY request_id
+        """).fetchall() == [row[3:6] + ("slot", 1) for row in rows]
+        return [row[:3] for row in rows]
 
 
 def fixture(helpers, scheduler, worker, sqlite, nix, nix_store, system, bash, key, directory, lean, probe):
@@ -85,20 +87,43 @@ def fixture(helpers, scheduler, worker, sqlite, nix, nix_store, system, bash, ke
         assert inventory(nix, target) == present
         print("worker observations: first, second, union, wrong scope", result)
 
-    def trial(stack, name, expected, advice, reverse=False):
+    def instrument(root, label):
+        # Count origin root queries. Fail the grouped read alone in the
+        # unavailable case, keeping all four scalar observations intact.
+        path = root / f"nix-probe-{label}"
+        path.write_text(f"""#!{sys.executable}
+import os, sys
+args = sys.argv[1:]
+if "path-info" in args and {origin!r} in args:
+    roots = [arg for arg in args if arg.endswith(".drv")]
+    if roots:
+        with open({str(root / 'calls')!r}, "a") as log:
+            print({label!r}, *roots, file=log)
+        if len(roots) > 1 and {root.name == 'missing-group'}:
+            sys.exit(1)
+os.execv({nix!r}, [{nix!r}, *args])
+""")
+        path.chmod(0o700)
+        return str(path)
+
+    def trial(stack, name, expected, advice, reverse=False, seed=None, accounting=None):
+        pair = seed is not None
+        batch = jobs if pair else [paths]
         root = work / name
         root.mkdir()
         ledger, registrations = root / "ledger.sqlite", root / "registrations.sqlite"
         config = root / "queue.json"
-        limits = [{"name": "slot", "maximum": 1}]
+        limits = [{"name": "slot", "maximum": len(batch)}]
         targets = [f"local?root={root / label}" for label in ("first", "second")]
         # Same missing path count at each worker. Reverse the two cached inputs
         # to rule out a planner which always switches to the second worker.
-        seed = [builder, payload] if reverse else [payload, builder]
-        for target, path in zip(targets, seed):
-            tool(nix, "copy", "--from", origin, "--to", target, "--", path)
+        if not pair:
+            seed = [{builder}, {payload}] if reverse else [{payload}, {builder}]
+        for target, present in zip(targets, seed):
+            tool(nix, "copy", "--from", origin, "--to", target, "--", *sorted(present))
         before = [inventory(nix, target) for target in targets]
-        assert before == [{path: inputs[path]} for path in seed], before
+        source = inventory(nix, origin) if pair else inputs
+        assert before == [{path: source[path] for path in present} for present in seed], before
         queue = {
             "sqlite": sqlite, "ledger": str(ledger), "registrations": str(registrations),
             "pool": "build", "resourceLimits": limits, "evaluationScopes": [],
@@ -110,7 +135,7 @@ def fixture(helpers, scheduler, worker, sqlite, nix, nix_store, system, bash, ke
             config.write_text(json.dumps(queue))
             return tool(scheduler, command, config, "--once")
 
-        offers = []
+        batches = [[] for _ in batch]
         for i, target in enumerate(targets):
             label = ("first", "second")[i]
             route = {"host": "127.0.0.1", "port": 1 + i, "claimant": str(19 + i)}
@@ -120,20 +145,32 @@ def fixture(helpers, scheduler, worker, sqlite, nix, nix_store, system, bash, ke
             queue["realizationEligibility"]["workers"].append({
                 **route, "footprintScope": label, "launchScopes": [scope],
             })
-            launch = {"profile": "builder", "derivationPath": drv,
-                      "outputName": "out", "outputPath": output, **stores}
-            offers.append({
-                "id": label, "worker": label, "operation": str(29 + i), "claimant": route["claimant"],
-                "descriptor": "hydra-realization:1:" + json.dumps(launch, separators=(",", ":"), sort_keys=True),
-                "demand": [{"name": "slot", "units": 1}],
-            })
+            for job, offers in zip(batch, batches):
+                launch = {"profile": "builder", "derivationPath": job["drvPath"],
+                          "outputName": "out", "outputPath": job["output"], **stores}
+                offers.append({
+                    "id": label, "worker": label, "operation": str(29 + i), "claimant": route["claimant"],
+                    "descriptor": "hydra-realization:1:" + json.dumps(launch, separators=(",", ":"), sort_keys=True),
+                    "demand": [{"name": "slot", "units": 1}],
+                })
 
+        if pair:
+            (root / "calls").touch()
+        if name == "shared-scalar":
+            for invalid in ({"accounting": None}, {"accounting": "other"}, {"accountig": "perStore"}):
+                queue["workerLocality"] = {"timeoutMs": 5000, "maxOffers": 8, **invalid}
+                config.write_text(json.dumps(queue))
+                result = subprocess.run([scheduler, "reconcile", config, "--once"], capture_output=True, timeout=30)
+                assert result.returncode and "workerLocality" in result.stderr.decode(), result
+                assert not result.stdout and not ledger.exists(), result
+            del queue["workerLocality"]
         run()  # Initialize the ledger before workers open its protected history.
         for route, policy in zip(queue["realizationWorkers"], queue["realizationEligibility"]["workers"]):
             port = route["port"] = policy["port"] = native["allocate_port"]()
+            worker_nix = instrument(root, policy["footprintScope"]) if pair else nix
             settings = root / f"worker-{port}.json"
             settings.write_text(json.dumps({
-                "nix": nix, "nixStore": nix_store, "launchScopes": policy["launchScopes"],
+                "nix": worker_nix, "nixStore": nix_store, "launchScopes": policy["launchScopes"],
                 "footprintScope": policy["footprintScope"],
                 "ledger": {"backend": "named-sqlite", "database": str(ledger), "executable": sqlite,
                            "resourceLimits": limits, "pool": "build", "durableLaunches": True,
@@ -153,35 +190,49 @@ def fixture(helpers, scheduler, worker, sqlite, nix, nix_store, system, bash, ke
             observe_group(queue["realizationWorkers"][0]["port"], targets[0], before[0])
 
         with closing(sqlite3.connect(registrations)) as db, db:
-            db.execute("INSERT INTO hydra_realization_intents VALUES (0,'1','0',?,?, '0',?)",
-                       (b'["job"]', b"out", json.dumps({"placements": offers}).encode()))
-            db.execute("UPDATE hydra_realization_range SET next_request=1")
+            for index, offers in enumerate(batches):
+                db.execute("INSERT INTO hydra_realization_intents VALUES (?,?,'0',?,?,'0',?)",
+                           (index, str(index + 1), b'["job"]', b"out", json.dumps({"placements": offers}).encode()))
+            db.execute("UPDATE hydra_realization_range SET next_request=?", (len(batch),))
         if advice:
             queue["workerLocality"] = {"timeoutMs": 5000, "maxOffers": 8}
-        if advice == "unavailable":
+        if accounting:
+            queue["workerLocality"]["accounting"] = accounting
+        if name == "scope-mismatch":
             queue["realizationEligibility"]["workers"][1]["footprintScope"] = "wrong-store"
         events = [json.loads(line) for line in run().splitlines()]
         plan, = [event for event in events if event["event"] == "planning" and event["readyRequests"]]
         assert plan["mode"] == ("forecastConfigured" if advice else "inline"), plan
         assert plan.get("phaseAdvice") == advice, plan
-        selected, = plan["selections"]
-        offer = offers[expected]
-        assert selected == {
-            "kind": "realization", "request": str(2**63), "generation": "0",
-            "machine": offer["worker"], "alternative": offer["id"],
-            "operation": offer["operation"], "charges": ["1"],
-        }, plan
-        assert check_grant(ledger, offer) == ("pending", 1, None)
+        assert len(plan["selections"]) == len(batch)
+        winners = []
+        for index, selected in enumerate(plan["selections"]):
+            offer = batches[index][0 if pair and index == 0 else expected]
+            assert selected == {
+                "kind": "realization", "request": str(2**63 + index), "generation": "0",
+                "machine": offer["worker"], "alternative": offer["id"],
+                "operation": offer["operation"], "charges": ["1"],
+            }, plan
+            winners.append(offer)
+        assert check_grants(ledger, winners) == [("pending", 1, None)] * len(batch)
         assert [inventory(nix, target) for target in targets] == before
+        if pair:
+            roots = [job["drvPath"] for job in batch]
+            calls = (root / "calls").read_text().splitlines()
+            expected_calls = [f"{label} {drv}" for drv in roots for label in ("first", "second")] if advice else []
+            if accounting == "perStore":
+                expected_calls.append("first " + " ".join(sorted(roots)))
+            assert calls == expected_calls, calls
+            return
 
         # Reconcile again without the provider. Even a changed selection is now durable.
         queue.pop("workerLocality", None)
         run()
-        assert check_grant(ledger, offer) == ("pending", 1, None)
+        assert check_grants(ledger, winners) == [("pending", 1, None)]
 
         def completed():
             run("execute-realizations")
-            return check_grant(ledger, offer) == ("succeeded", 0, "retired-claimed")
+            return check_grants(ledger, winners) == [("succeeded", 0, "retired-claimed")]
 
         native["wait_for"](completed, "named settlement")
         assert completed()
@@ -206,6 +257,56 @@ def fixture(helpers, scheduler, worker, sqlite, nix, nix_store, system, bash, ke
     with ExitStack() as stack:
         assert trial(stack, "reversed", 0, "declined", reverse=True) == warm
     assert cold - warm == inputs[builder][0] - inputs[payload][0] > 0
+
+    # The same jobs lack either one common input or equal-size private inputs.
+    jobs = []
+    for label in ("a", "b"):
+        jobs.append(instantiate(f"""
+          let
+            common = builtins.toFile "shared" "{'s' * 1024}";
+            private = builtins.toFile "private-{label}" "{label * 1024}";
+            bias = builtins.toFile "bias-{label}" "{label * (2048 if label == 'a' else 1)}";
+            d = derivation {{
+              inherit common private bias;
+              name = "locality-{label}";
+              system = {json.dumps(system)};
+              builder = builtins.storePath {json.dumps(builder)};
+            }};
+          in {{ inherit common private bias; inherit (d) drvPath; output = d.outPath; }}
+        """))
+    roots = [job["drvPath"] for job in jobs]
+    tool(nix, "--store", origin, "store", "sign", "--recursive", "--key-file", key, "--", *roots)
+    closures = [set(tool(nix_store, "--store", origin, "-qR", root).splitlines()) for root in roots]
+    sizes = inventory(nix, origin)
+
+    def score(paths):
+        return sum(sizes[path][0] for path in paths)
+
+    evidence = []
+    for shared in (True, False):
+        world = "shared" if shared else "disjoint"
+        cached = [job["private"] for job in jobs] if shared else [jobs[0]["common"]]
+        seed = [{builder, job["bias"], *cached} for job in jobs]
+        missing = [[closure - present for present in seed] for closure in closures]
+        scores = [score(paths) for row in missing for paths in row]
+        evidence.append(scores)
+        aa = score(missing[0][0] | missing[1][0])
+        ab = scores[0] + scores[3]
+        assert scores[0] < scores[1] and scores[3] < scores[2]
+        assert ab < score(missing[0][1] | missing[1][1])
+        assert (aa < ab if shared else aa > ab)
+        print(world, "per offer", scores, "per store AA, AB", aa, ab)
+        if shared:
+            with ExitStack() as stack:
+                trial(stack, "pair-inline", 0, None, seed=seed)
+        with ExitStack() as stack:
+            trial(stack, world + "-scalar", 1, "changed", seed=seed, accounting=None if shared else "perOffer")
+        with ExitStack() as stack:
+            trial(stack, world, int(not shared), "unavailable" if shared else "changed", seed=seed, accounting="perStore")
+        if not shared:
+            with ExitStack() as stack:
+                trial(stack, "missing-group", 0, "unavailable", seed=seed, accounting="perStore")
+    assert evidence[0] == evidence[1]
 
 
 if __name__ == "__main__":
