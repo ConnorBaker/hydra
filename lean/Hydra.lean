@@ -59,6 +59,7 @@ public import Hydra.Controller.NamedEvaluationConsumer.SQLite
 public import Hydra.Controller.NamedEvaluationMaterialization.OpenPrefix
 public import Hydra.Controller.NamedEvaluationMaterialization.Refinement
 public import Hydra.Controller.NamedRealizationConsumer.SQLite
+public import Hydra.Controller.NamedRealizationConsumer.SQLiteProjection
 public import Hydra.Controller.NamedRetention
 public import Hydra.Controller.Notifications
 public import Hydra.Controller.Notifications.Refinement

@@ -3,8 +3,13 @@ module
 public import Hydra.Controller.NamedRealizationConsumer
 public import Hydra.Completion.ResourceReservation
 import Hydra.Completion.ResourceReservedSQLite
-import Hydra.Agent.ReservationScope
-import Hydra.Completion.SQLiteHistory
+import all Hydra.Agent.ReservationScope
+import all Hydra.Controller.NamedRealizationConsumer
+import Hydra.EST
+import all Init.System.IO
+public import Hydra.Completion.SQLiteHistory
+import all Hydra.Completion.SQLiteHistory
+import all Init.System.ST
 import Hydra.Controller.DurableQueue.SQLiteCursor
 import Std.Data.HashMap
 
@@ -34,6 +39,98 @@ public structure Config where
   realizationBatch : Option Nat := none
   interval : Option Nat := none
   deriving FromJson
+
+/-- The SQLite consumer opens both handles at this path and pin. Every
+command checks the pin and activation together in a fresh transaction. -/
+public def verifySQLite (id : Identity) (sqlite database : System.FilePath) : IO Unit :=
+  verifyObserved id (ReservationScope.observePinnedSQLite sqlite database .named
+    (SQLiteHistory.atIdentity id.domain id.history sqlite database))
+
+local notation "Token" => ST.Internal.Void IO.RealWorld
+
+/-- The successful answers of an IO operation at every initial world
+token under a fixed snapshot.
+Error details and the identity of the final token are outside this comparison. -/
+public def Answers {α : Type} (action : IO α) (p : α → Prop) : Prop :=
+  ∀ (s : Token) a, (∃ t, action s = .ok a t) ↔ p a
+
+private theorem Answers.bind {α β : Type} {a : IO α} {k : α → IO β}
+    {p : α → Prop} {q : α → β → Prop} (first : Answers a p)
+    (next : ∀ x, Answers (k x) (q x)) :
+    Answers (a >>= k) (fun y => ∃ x, p x ∧ q x y) := by
+  intro s y
+  constructor
+  · rintro ⟨t, run⟩
+    obtain ⟨x, u, ax, ky⟩ := EST.bind_ok.mp run
+    exact ⟨x, (first _ _).mp ⟨_, ax⟩, (next x _ _).mp ⟨_, ky⟩⟩
+  · rintro ⟨x, px, qy⟩
+    obtain ⟨u, ax⟩ := (first s x).mpr px
+    obtain ⟨t, ky⟩ := (next x u y).mpr qy
+    exact ⟨t, EST.bind_ok.mpr ⟨x, u, ax, ky⟩⟩
+
+private theorem decoded (row : String) : Answers (ReservationScope.decodeObservation .named row)
+    (fun pair => ReservationScope.parseObservation .named row = .ok pair) := by
+  intro s pair
+  unfold ReservationScope.decodeObservation
+  cases ReservationScope.parseObservation .named row with
+  | ok a =>
+    change (∃ t, EST.Out.ok a s = EST.Out.ok pair t) ↔ _
+    simp
+  | error e =>
+    change (∃ t, EST.Out.error e s = EST.Out.ok pair t) ↔ _
+    simp
+
+private theorem checked (id : Identity) {read : IO (String × Option String)}
+    {p : (String × Option String) → Prop} (obs : Answers read p) :
+    Answers (verifyObserved id read)
+      (fun _ => p (id.history, some id.scope) ∧ ReservationScope.valid id.scope) := by
+  unfold verifyObserved
+  intro s u
+  constructor
+  · rintro ⟨t, run⟩
+    obtain ⟨x, v, ax, test⟩ := EST.bind_ok.mp run
+    split at test
+    · rename_i h
+      obtain ⟨rfl, valid⟩ := (show x = (id.history, some id.scope) ∧ _ from by simpa using h)
+      exact ⟨(obs s _).mp ⟨v, ax⟩, valid⟩
+    · cases test
+  · rintro ⟨px, valid⟩
+    obtain ⟨v, ax⟩ := (obs s _).mpr px
+    refine ⟨v, EST.bind_ok.mpr ⟨_, v, ax, ?_⟩⟩
+    simp only [beq_self_eq_true, valid, Bool.and_self, ↓reduceIte]
+    cases u
+    rfl
+
+/-- On one SQLite snapshot, suppose each handle checks the same BLOB
+guard, and the guarded scope query returns exactly the original raw row
+when that guard succeeds. The original three invocations and the single
+joint verification agree on acceptance, including parse failures. This
+does not assume that separate opens of a mutable path see one snapshot. -/
+public theorem same_snapshot {id : Identity} (ledger : Ledger id)
+    (sqlite database : System.FilePath) (guard : Prop) (rows : String → Prop)
+    (domain : id.domain = "hydra_resource_reserved")
+    (observer : ledger.observe = ReservationScope.observeSQLite sqlite database .named)
+    (store : Answers (ledger.store.authority.lineage.forM (·.verify)) (fun _ => guard))
+    (journal : Answers (ledger.journal.lineage.forM (·.verify)) (fun _ => guard))
+    (scope : Answers (SQLiteHistory.query sqlite database ReservationScope.Family.named.observationSQL) rows)
+    (joint : Answers (SQLiteHistory.queryPinned
+        (SQLiteHistory.atIdentity id.domain id.history sqlite database) sqlite database
+        ReservationScope.Family.named.observationSQL) (fun row => guard ∧ rows row))
+    (s : Token) :
+    (∃ t, ledger.verify s = .ok () t) ↔ (∃ t, verifySQLite id sqlite database s = .ok () t) := by
+  have a := store.bind (fun _ => journal.bind (fun _ => checked id (scope.bind decoded)))
+  have b := checked id (joint.bind decoded)
+  unfold Ledger.verify verifySQLite
+  rw [observer]
+  unfold ReservationScope.observePinnedSQLite ReservationScope.observeSQLite
+  have route : ((SQLiteHistory.atIdentity id.domain id.history sqlite database).domain ==
+      ReservationScope.Family.named.tables.1) = true := by
+    change (id.domain == "hydra_resource_reserved") = true
+    exact beq_iff_eq.mpr domain
+  simp only [route, ↓reduceIte]
+  exact (a s ()).trans (by
+    rw [b s ()]
+    grind)
 
 /-- Scan a bounded page, resuming from the claimant roster's durable cursor
 across process replacements. Each uncertain attempt keeps its own charge. -/
@@ -88,7 +185,7 @@ public def runFile (file : System.FilePath) (first last : UInt64) (once : Bool)
       let tasks ← rows.mapM fun row => IO.asTask (prio := .dedicated) do
         let some client := clients[row.call.request.claimant]?
           | throw (IO.userError "no route for this realization claimant")
-        advance ledger client row.call row.assignment
+        advanceWith ledger (verifySQLite id sqlite config.ledger) client row.call row.assignment
       let mut failed := false
       for (row, task) in rows.zip tasks do
         if let .error cause ← IO.wait task then

@@ -88,17 +88,30 @@ def main (args : List String) : IO Unit := do
   let .unavailable ← guarded.retire call.key grant.handle.dispatch
     | throw (IO.userError "retired after a change of worker scope")
   requests.set #[]
+  let cfg := dir / "config.json"
+  let configure := fun (exe ledger : System.FilePath) =>
+    IO.FS.writeFile cfg (Json.mkObj [("sqlite", toJson exe.toString), ("ledger", toJson ledger.toString),
+      ("pool", toJson "fixture"), ("resourceLimits", toJson limits),
+      ("realizationWorkers", toJson #[Json.mkObj [("claimant", toJson "4"),
+        ("host", toJson "127.0.0.1"), ("port", toJson 1)]])]).compress
+  -- The SQLite consumer opens both handles together. Check that it observes
+  -- a fresh activation between bind and observe even within one grant.
+  configure sql db
+  let current ← ReservationScope.readNamedSQLite sql db
+  runFile cfg 0 100 true (fun _ => transport)
+  expect ((← requests.get) == #[current, current]) "SQLite consumer missed the active scope"
+  requests.set #[]
+  refuse (runFile cfg 0 100 true (fun _ => swapped))
+  expect ((← requests.get) == #[current] && (← ReservationScope.readNamedSQLite sql db) != current)
+    "SQLite consumer failed to stop after the activation changed"
+  requests.set #[]
   -- Swap the path immediately after reading the route and history together.
   run link #["-s", db.toString, aliasFile.toString]
   let swap := dir / "swap"
   let some bin := (System.FilePath.mk link).parent | throw (IO.userError "expected an absolute ln path")
   IO.FS.writeFile swap s!"#!{bash}\nset -eu\n'{sql}' \"$@\"\ncase \"$*\" in\n*hydra_resource_worker_scope*) '{link}' -sfn '{other}' '{aliasFile}' ;;\nesac\n"
   run (bin / "chmod").toString #["+x", swap.toString]
-  let cfg := dir / "config.json"
-  IO.FS.writeFile cfg (Json.mkObj [("sqlite", toJson swap.toString), ("ledger", toJson aliasFile.toString),
-    ("pool", toJson "fixture"), ("resourceLimits", toJson limits),
-    ("realizationWorkers", toJson #[Json.mkObj [("claimant", toJson "4"),
-      ("host", toJson "127.0.0.1"), ("port", toJson 1)]])]).compress
+  configure swap aliasFile
   refuse (runFile cfg 0 100 true (fun _ => transport))
   expect ((← ReservationScope.readNamedSQLite sql aliasFile) == second.scope) "startup swap did not occur"
   expect (← requests.get).isEmpty "the startup swap reached a worker"

@@ -43,13 +43,16 @@ public theorem Ledger.same_origin {id : Identity} (ledger : Ledger id) :
     origin ledger.store.authority.lineage = origin ledger.journal.lineage :=
   ledger.reservation.trans ledger.launches.symm
 
+private def verifyObserved (id : Identity) (observe : IO (String × Option String)) : IO Unit := do
+  unless (← observe) == (id.history, some id.scope) && ReservationScope.valid id.scope do
+    throw (IO.userError "named worker reservation lineage or scope changed")
+
 /-- Recheck both origin-bound handles and the active route. The adapter
 must also guard each local effect in its own transaction. -/
 public def Ledger.verify {id : Identity} (ledger : Ledger id) : IO Unit := do
   ledger.store.authority.lineage.forM (·.verify)
   ledger.journal.lineage.forM (·.verify)
-  unless (← ledger.observe) == (id.history, some id.scope) && ReservationScope.valid id.scope do
-    throw (IO.userError "named worker reservation lineage or scope changed")
+  verifyObserved id ledger.observe
 
 /-- Bind an observed identity to both local handles before accepting work. -/
 public def attach (id : Identity) (store : ResourceReservation.Store)
@@ -64,27 +67,29 @@ public def attach (id : Identity) (store : ResourceReservation.Store)
 
 -- The controller supplies the checked scope afresh for every command.
 -- No client already closed over a different scope enters the consumer.
-private def Ledger.client {id : Identity} (ledger : Ledger id)
+private def checkedClient (id : Identity) (verify : IO Unit)
     (transport : WorkerDispatch.ScopedTransport) : WorkerDispatch.Client where
   send handle command := do
-    if let .error cause ← ledger.verify.toBaseIO then return .error (.unobserved cause)
+    if let .error cause ← verify.toBaseIO then return .error (.unobserved cause)
     transport.send id.scope handle command
+
+private def Ledger.client {id : Identity} (ledger : Ledger id)
+    (transport : WorkerDispatch.ScopedTransport) : WorkerDispatch.Client :=
+  checkedClient id ledger.verify transport
 
 private def agrees (work : LaunchDescriptor.Expected) (evidence : Control.Evidence) : Bool :=
   evidence.derivationPath == work.derivationPath && evidence.outputName == work.outputName &&
     work.outputPath.all (· == evidence.outputPath)
 
-/-- Recover the full outer descriptor by exact receipt. Start only a current
-dispatch. A lost completion reply can leave a terminal hold for this same
-sweep to retire on a later visit. A stale unclaimed grant can first acquire
-a durable unused tombstone, allowing the worker to recover its binding. -/
-public def advance {id : Identity} (ledger : Ledger id)
+-- The generic entry point below checks each handle separately. Only the
+-- SQLite adapter that opens both handles together can use a joint check.
+private def advanceWith {id : Identity} (ledger : Ledger id) (verify : IO Unit)
     (transport : WorkerDispatch.ScopedTransport) (call : Hydra.GrantProposal.Call UInt64 UInt64 String)
     (assignment : Authorized.Assignment) : IO Unit := do
-  ledger.verify
+  verify
   let store := ledger.store.authority
   let journal := ledger.journal
-  let client := ledger.client transport
+  let client := checkedClient id verify transport
   let .granted grant ← WorkerDispatch.recover store call
     | throw (IO.userError "missing exact realization receipt")
   let handle := grant.handle
@@ -92,7 +97,7 @@ public def advance {id : Identity} (ledger : Ledger id)
     throw (IO.userError "realization assignment changed")
   let some _ ← ledger.store.winnerWhileHeld handle.key handle.dispatch
     | throw (IO.userError "realization no longer holds its exact resource charges")
-  ledger.verify
+  verify
   let (_, work) ← IO.ofExcept (LaunchDescriptor.NamedCapacity.interpret handle.dispatch.descriptor)
   if (← store.dispatch handle.key) = some handle.dispatch then
     let .ok progress ← client.advance grant (pure <| agrees work ·)
@@ -107,11 +112,20 @@ public def advance {id : Identity} (ledger : Ledger id)
         return
   else
     if (← journal.read handle.key handle.dispatch) = .unrecorded then
-      ledger.verify
+      verify
       if let .unavailable ← journal.retire handle.key handle.dispatch then
         throw (IO.userError "could not confirm retirement of the original named grant")
   match ← client.retire grant with
   | .ok (.settlement (.settled _)) | .ok (.unconfirmed (some _)) => pure ()
   | _ => throw (IO.userError "unconfirmed realization retirement")
+
+/-- Recover the full outer descriptor by exact receipt. Start only a current
+dispatch. A lost completion reply can leave a terminal hold for this same
+sweep to retire on a later visit. A stale unclaimed grant can first acquire
+a durable unused tombstone, allowing the worker to recover its binding. -/
+public def advance {id : Identity} (ledger : Ledger id)
+    (transport : WorkerDispatch.ScopedTransport) (call : Hydra.GrantProposal.Call UInt64 UInt64 String)
+    (assignment : Authorized.Assignment) : IO Unit :=
+  advanceWith ledger ledger.verify transport call assignment
 
 end Hydra.Controller.NamedRealizationConsumer

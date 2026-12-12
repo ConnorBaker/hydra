@@ -118,15 +118,17 @@ public def prepareSQLite (sqlite database : System.FilePath) (family : Family)
     | .named => namedSQLiteSchema
   discard <| Hydra.Completion.SQLiteHistory.queryPinned lineage sqlite database sql
 
-/-- Observe the authority of a worker command. Legacy scalar deployments
-can activate their route after startup without changing their ledger. -/
-public def observeSQLite (sqlite database : System.FilePath) (family : Family) :
-    IO (String × Option String) := do
+/-- Read the permanent lineage and current activation together. The left
+join preserves an unactivated legacy scalar pool. -/
+public def Family.observationSQL (family : Family) : String :=
   let (pool, route) := family.tables
-  let row ← Hydra.Completion.SQLiteHistory.query sqlite database s!"
+  s!"
     SELECT lower(hex(l.identity)) || ':' || lower(hex(r.identity))
     FROM {pool}_lineage AS l LEFT JOIN {route} AS r ON r.singleton = l.singleton
     WHERE l.singleton = 1;"
+
+private def parseObservation (family : Family) (row : String) :
+    Except IO.Error (String × Option String) := do
   let [identity, activation] := row.splitOn ":"
     | throw (IO.userError "missing worker reservation lineage")
   unless valid identity do throw (IO.userError "malformed worker reservation lineage")
@@ -135,5 +137,26 @@ public def observeSQLite (sqlite database : System.FilePath) (family : Family) :
     return (identity, none)
   unless valid activation do throw (IO.userError "malformed worker route identity")
   return (identity, some activation)
+
+private def decodeObservation (family : Family) (row : String) : IO (String × Option String) :=
+  match parseObservation family row with
+  | .error e => throw e
+  | .ok value => pure value
+
+/-- Observe the authority of a worker command. Legacy scalar deployments
+can activate their route after startup without changing their ledger. -/
+public def observeSQLite (sqlite database : System.FilePath) (family : Family) :
+    IO (String × Option String) :=
+  Hydra.Completion.SQLiteHistory.query sqlite database family.observationSQL >>= decodeObservation family
+
+/-- Check the retained BLOB lineage in the same transaction as the activation
+read. The two roles must use this exact SQLite history for one such read to
+replace separate lineage checks. -/
+public def observePinnedSQLite (sqlite database : System.FilePath) (family : Family)
+    (lineage : Hydra.Completion.LedgerLineage) : IO (String × Option String) := do
+  unless lineage.domain == family.tables.1 do
+    throw (IO.userError "unexpected SQLite worker route family")
+  Hydra.Completion.SQLiteHistory.queryPinned lineage sqlite database family.observationSQL >>=
+    decodeObservation family
 
 end Hydra.Agent.ReservationScope
