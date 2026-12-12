@@ -1,0 +1,319 @@
+module
+
+public import Hydra.Controller.JobsetRunRegistry.Allocation
+public import Hydra.Denotation.InvocationHistory
+public import Hydra.Protocol.JobsetRegistration.Service
+import all Hydra.Controller.JobsetRunRegistry.Allocation
+import all Hydra.Denotation.AuthorityPromotion
+import all Hydra.Denotation.InvocationHistory
+import all Hydra.Denotation.ConcurrentGrants
+import all Hydra.Protocol.JobsetRegistration.Service
+import all Hydra.Protocol.JobsetRegistration
+import Mathlib.Logic.Function.Basic
+
+/-!
+# Registration keys at a shared evaluation journal
+
+A reserved owner uses one sequence for all its scopes. Reconstruct the
+next free number from a serialized log of Register calls. Physical storage
+can use the maximum committed invocation instead. The adapter must establish
+the common assignment, exclusive history, commit order and protected cut
+before exposing an invocation outside the registry. Allocation safety applies
+to states recovered from an empty owner under that same assignment.
+-/
+
+namespace Hydra.Protocol.JobsetRegistration.AllocationHistory
+
+open Hydra.Controller.JobsetRunRegistry (Allocation InvocationRange Registration Run)
+open Hydra.Evaluator.Journal (Attempt)
+open Hydra.ConcurrentGrants (Invocation)
+
+variable {Scope Trigger Request Binding : Type}
+local notation "Input" => Service.Command (Scope × Trigger) Request Binding
+local notation "Reply" => Registration Request Binding
+
+/-- The immutable registrations and the owner's next free number, including
+the position immediately after the final permitted number. -/
+public structure Cursor (Scope Trigger Request Binding : Type) where
+  /-- Lookup by scoped trigger, independent of the submitted candidate. -/
+  history : Scope × Trigger → Option (Run Request Binding)
+  /-- The same counter serves every scope at this owner. -/
+  next : Nat
+
+local notation "State" => Cursor Scope Trigger Request Binding
+
+/-- A new owner starts at its inclusive lower bound. -/
+public def empty (a : Allocation) : State := ⟨fun _ => none, a.first⟩
+
+/-- A retained registration is checked before this allocator is consulted. -/
+public def registry (a : Allocation) (s : State) :
+    Service.State (Scope × Trigger) Request Binding Attempt :=
+  ⟨s.history, fun _ _ => if s.next ≤ a.last then some ⟨s.next.toUInt64, 0⟩ else none⟩
+
+variable [DecidableEq Scope] [DecidableEq Trigger] [DecidableEq Request]
+
+/-- Only a fresh acceptance consumes an invocation. -/
+public def register (a : Allocation) (s : State) (cmd : Input) : Reply × State :=
+  let (answer, after) := Service.perform (registry a s) cmd
+  (answer, ⟨after.history, match answer with | .accepted _ => s.next + 1 | _ => s.next⟩)
+
+/-- Interpret the retained calls of one owner in commit order. -/
+public def recover (a : Allocation) (log : List Input) : State :=
+  log.foldl (fun s cmd => (register a s cmd).2) (empty a)
+
+variable {a : Allocation} {s : Cursor Scope Trigger Request Binding}
+  {log : List (Service.Command (Scope × Trigger) Request Binding)}
+
+private theorem fits (a : Allocation) : a.last < 2^64 := by
+  obtain ⟨owner, ranges, ok⟩ := a.checked
+  unfold Hydra.Controller.JobsetRunRegistry.checkedFields at ok
+  split at ok
+  · contradiction
+  split at ok
+  · contradiction
+  rename_i checked
+  split at ok
+  · contradiction
+  rename_i selected found
+  obtain ⟨i, h, rfl⟩ := Array.mem_iff_getElem.mp (Array.mem_of_find?_eq_some found)
+  simp at checked
+  have bounds := checked i h
+  have eq := Except.ok.inj ok
+  simp only [Prod.mk.injEq] at eq
+  omega
+
+private structure Valid (a : Allocation) (log : List Input) (s : State) : Prop where
+  lower : a.first ≤ s.next
+  previous : s.next = a.first ∨ ∃ k r, s.history k = some r ∧ r.attempt.invocation.toNat + 1 = s.next
+  known : ∀ k r, s.history k = some r →
+    Service.Command.mk ⟨k, r.request⟩ r.binding ∈ log ∧
+    r.attempt.invocation.toNat ∈ Set.Icc a.first a.last ∧ r.attempt.invocation.toNat < s.next
+  unique : ∀ x y r t, s.history x = some r → s.history y = some t →
+    r.attempt.invocation = t.attempt.invocation → x = y
+
+omit [DecidableEq Request] in
+private theorem Valid.insert (v : Valid a log s) (cmd : Input) (space : s.next ≤ a.last) :
+    Valid a (log ++ [cmd]) (⟨Function.update s.history cmd.call.address
+      (some ⟨cmd.call.submission, cmd.candidate, ⟨s.next.toUInt64, 0⟩⟩), s.next + 1⟩ : State) := by
+  have bound := space.trans_lt (fits a)
+  have exactKey : s.next.toUInt64.toNat = s.next := by
+    change s.next % 2^64 = _
+    exact Nat.mod_eq_of_lt bound
+  refine ⟨Nat.le_succ_of_le v.lower, .inr ⟨cmd.call.address, _, Function.update_self .., ?_⟩, ?_, ?_⟩
+  · exact congrArg Nat.succ exactKey
+  · intro k r found
+    by_cases same : k = cmd.call.address
+    · subst k
+      simp at found
+      subst r
+      exact ⟨List.mem_append_right _ (List.mem_singleton.mpr rfl),
+        Set.mem_Icc.mpr (by simpa [exactKey] using And.intro v.lower space), by simp [exactKey]⟩
+    · simp [Function.update, same] at found
+      have previous := v.known k r found
+      exact ⟨List.mem_append_left _ previous.1, previous.2.1, Nat.lt_succ_of_lt previous.2.2⟩
+  · intro x y r t first second equal
+    by_cases l : x = cmd.call.address <;> by_cases h : y = cmd.call.address
+    · exact l.trans h.symm
+    · simp [Function.update, l, h] at first second
+      subst r
+      have prior := (v.known y t second).2.2
+      rw [← equal] at prior
+      simp [exactKey] at prior
+    · simp [Function.update, l, h] at first second
+      subst t
+      have prior := (v.known x r first).2.2
+      rw [equal] at prior
+      simp [exactKey] at prior
+    · simp [Function.update, l, h] at first second
+      exact v.unique _ _ _ _ first second equal
+
+private theorem valid (a : Allocation) (log : List Input) : Valid a log (recover a log) := by
+  induction log using List.reverseRecOn with
+  | nil => exact ⟨le_rfl, .inl rfl, by simp [recover, empty], by simp [recover, empty]⟩
+  | append_singleton log cmd ih =>
+    have unchanged : Valid a (log ++ [cmd]) (recover a log) :=
+      ⟨ih.lower, ih.previous, fun k r h => ⟨List.mem_append_left _ (ih.known k r h).1, (ih.known k r h).2⟩,
+        ih.unique⟩
+    rw [show recover a (log ++ [cmd]) = (register a (recover a log) cmd).2 by
+      simp [recover, List.foldl_append]]
+    cases known : (recover a log).history cmd.call.address with
+    | some r =>
+      by_cases same : r.request = cmd.call.submission <;>
+        simpa [register, Service.perform, Authority.perform, registry, known, same] using unchanged
+    | none =>
+      by_cases space : (recover a log).next ≤ a.last
+      · simpa [register, Service.perform, Authority.perform, registry, known, space] using ih.insert cmd space
+      · simpa [register, Service.perform, Authority.perform, registry, known, space] using unchanged
+
+/-- The next candidate is the lower bound on an empty registry and one
+above the greatest retained invocation otherwise, across all scopes. -/
+public theorem next_number (a : Allocation) (log : List Input) :
+    let s := recover a log
+    (∀ k r, s.history k = some r → r.attempt.invocation.toNat < s.next) ∧
+    ((s.next = a.first ∧ ∀ k, s.history k = none) ∨
+      ∃ k r, s.history k = some r ∧ r.attempt.invocation.toNat + 1 = s.next) := by
+  have ok := valid a log
+  refine ⟨fun k r h => (ok.known k r h).2.2, ok.previous.imp_left fun eq => ⟨eq, ?_⟩⟩
+  intro k
+  cases found : (recover a log).history k with
+  | none => rfl
+  | some r =>
+    have info := (ok.known k r found).2
+    exact False.elim ((Nat.not_le.mpr info.2) (eq ▸ (Set.mem_Icc.mp info.1).1))
+
+variable {address : Scope × Trigger} {run : Run Request Binding}
+
+/-- Each run retained by replay uses a number inside the checked inclusive
+interval, including the final permitted invocation. -/
+public theorem in_assignment (stored : (recover a log).history address = some run) :
+    run.attempt.invocation.toNat ∈ Set.Icc a.first a.last :=
+  ((valid a log).known _ _ stored).2.1
+
+/-- Exhaustion refuses only new triggers. Existing addresses still compare
+their submissions even after the last allocation. -/
+public theorem exhausted_iff (a : Allocation) (s : State) (cmd : Input) :
+    (register a s cmd).1 = .exhausted ↔
+      s.history cmd.call.address = none ∧ a.last < s.next := by
+  cases h : s.history cmd.call.address with
+  | some r =>
+    by_cases same : r.request = cmd.call.submission <;>
+      simp [register, Service.perform, Authority.perform, registry, h, same]
+  | none =>
+    by_cases space : s.next ≤ a.last <;>
+      simp [register, Service.perform, Authority.perform, registry, h, space]; omega
+
+/-- A committed binding came from an invocation with these exact arguments.
+The explaining schedule may include calls whose replies were lost. -/
+public theorem originating_call {calls : List (Invocation Input Reply)}
+    (explained : InvocationHistory.Explains (register a) (empty a) calls log)
+    (stored : (recover a log).history address = some run) :
+    ∃ i ∈ calls, i.call = ⟨⟨address, run.request⟩, run.binding⟩ := by
+  exact List.mem_map.mp (explained.bounds.2.subset ((valid a log).known _ _ stored).1)
+
+/-- Replays, conflicts, exhaustion and new registrations at other
+addresses all preserve a retained run. -/
+private theorem persists {later : List Input} (kept : log <+: later)
+    (stored : (recover a log).history address = some run) :
+    (recover a later).history address = some run := by
+  obtain ⟨tail, rfl⟩ := kept
+  induction tail using List.reverseRecOn with
+  | nil => simpa using stored
+  | append_singleton tail cmd ih =>
+    rw [← List.append_assoc, show recover a (log ++ tail ++ [cmd]) =
+      (register a (recover a (log ++ tail)) cmd).2 by simp [recover, List.foldl_append]]
+    generalize recover a (log ++ tail) = state at ih ⊢
+    by_cases same : cmd.call.address = address
+    · simp [register, Service.perform, Authority.perform, registry, same, ih]
+      split <;> exact ih
+    · simp [register, Service.perform, Authority.perform, registry]
+      split
+      · split <;> exact ih
+      · split <;> simp [Function.update, Ne.symm same, ih]
+
+private theorem answer {i : Invocation Input Reply} {r : Reply} {n : Nat}
+    {prior tail : List (Invocation Input Reply)}
+    (agrees : ConcurrentGrants.Agrees (register a) s (prior ++ i :: tail))
+    (heard : i.reply = some (n, r)) :
+    (register a ((prior.map Invocation.call).foldl (fun t c => (register a t c).2) s) i.call).1 = r := by
+  induction prior generalizing s with
+  | nil =>
+    rw [List.nil_append, ConcurrentGrants.Agrees] at agrees
+    exact agrees.1 (n, r) (by rw [heard]; rfl)
+  | cons _ _ ih =>
+    rw [List.cons_append, ConcurrentGrants.Agrees] at agrees
+    exact ih agrees.2
+
+/-- Every successful reply identifies a retained run. Even if two gateways
+race with different candidates, a replay refers to the original submission
+and run, while only fresh acceptance binds the supplied candidate. -/
+public theorem returned_run {calls : List (Invocation Input Reply)}
+    {i : Invocation Input Reply} {n : Nat} {reply : Reply}
+    (explained : InvocationHistory.Explains (register a) (empty a) calls log)
+    (called : i ∈ calls) (heard : i.reply = some (n, reply))
+    (success : reply = .accepted run ∨ reply = .replayed run) :
+    (recover a log).history i.call.call.address = some run ∧
+      run.request = i.call.call.submission ∧ (reply = .accepted run → run.binding = i.call.candidate) := by
+  obtain ⟨order, schedule, agrees, rfl⟩ := explained
+  obtain ⟨prior, tail, rfl⟩ := List.append_of_mem (schedule.occurrences.2.2 i called (by simp [heard]))
+  have observed := answer agrees heard
+  rw [List.map_append, List.map_cons, ← List.singleton_append, ← List.append_assoc]
+  refine ⟨persists (List.prefix_append _ _) ?_, ?_⟩
+  simp only [recover, List.foldl_append, List.foldl_cons, List.foldl_nil]
+  all_goals
+    generalize (prior.map Invocation.call).foldl (fun t c => (register a t c).2) (empty a) = st at observed ⊢
+    rcases success with rfl | rfl <;>
+      simp [register, Service.perform, Authority.perform, registry] at observed ⊢ <;>
+      split at observed <;> split at observed <;> simp_all
+  subst run
+  exact ⟨rfl, rfl⟩
+
+/-- For registrations feeding a common journal, the invocation alone identifies
+the owner, scoped trigger and entire original run. Two cuts at one owner
+must lie on a single history. Different owners need no common commit order. -/
+public theorem same_invocation {ranges : Array InvocationRange} {owner other : String}
+    {b : Allocation} {later : List Input} {key : Scope × Trigger} {r : Run Request Binding}
+    (left : Allocation.reserve owner ranges = .ok a)
+    (right : Allocation.reserve other ranges = .ok b)
+    (lineage : owner = other → log <+: later ∨ later <+: log)
+    (one : (recover a log).history address = some run)
+    (two : (recover b later).history key = some r)
+    (equal : run.attempt.invocation = r.attempt.invocation) :
+    owner = other ∧ address = key ∧ run = r := by
+  have same : owner = other := by
+    by_contra distinct
+    have member := in_assignment one
+    rw [equal] at member
+    exact Set.disjoint_left.mp (Allocation.reserve_disjoint left right distinct)
+      member (in_assignment two)
+  subst other
+  cases Except.ok.inj (left.symm.trans right)
+  have unique {xs : List Input} (h : (recover a xs).history address = some run)
+      (k : (recover a xs).history key = some r) : address = key ∧ run = r := by
+    have eq := (valid a xs).unique _ _ _ _ h k equal
+    subst key
+    exact ⟨rfl, Option.some.inj (h.symm.trans k)⟩
+  exact ⟨rfl, (lineage rfl).elim (fun h => unique (persists h one) two)
+    (fun h => unique one (persists h two))⟩
+
+/-- Recover a protected run without consulting the allocator again, even
+if all later numbers were used or the caller now supplies a new candidate.
+The replacement must interpret the retained calls under the same allocation. -/
+public theorem protected_retry
+    {before after : AuthorityPromotion.State Input} {epoch : Nat} {view : List Input}
+    (stored : (recover a log).history address = some run)
+    (protectedCalls : log <+: before.protectedLog)
+    (steps : Relation.ReflTransGen AuthorityPromotion.State.Step before after)
+    (served : after.CanServe epoch view) (candidate : Binding) :
+    let cmd : Input := ⟨⟨address, run.request⟩, candidate⟩
+    (recover a view).history address = some run ∧
+      register a (recover a after.writer.observation) cmd =
+        (.replayed run, recover a after.writer.observation) := by
+  have seen := protectedCalls.trans (AuthorityPromotion.State.served_prefix_of_steps steps served)
+  have current := persists (seen.trans served.2.2) stored
+  exact ⟨persists seen stored, by simp [register, Service.perform, Authority.perform, registry, current]⟩
+
+open ConcurrentGrants (Agrees) in
+/-- Per-cut explanations under one reservation are insufficient without
+a common order. With one key left, the same pair of unanswered calls can
+assign the key to opposite scopes. -/
+public theorem incompatible_orders (a : Allocation) (single : a.first = a.last) :
+    let cmd : Bool → Service.Command (Bool × Unit) Bool Bool := fun b => ⟨⟨(b, ()), false⟩, b⟩
+    let calls : List (Invocation _ (Registration Bool Bool)) :=
+      [⟨0, cmd false, none⟩, ⟨1, cmd true, none⟩]
+    let left := [cmd false, cmd true]
+    let right := [cmd true, cmd false]
+    InvocationHistory.Explains (register a) (empty a) calls left ∧
+      InvocationHistory.Explains (register a) (empty a) calls right ∧
+      (recover a left).history (false, ()) = some ⟨false, false, ⟨a.first.toUInt64, 0⟩⟩ ∧
+      (recover a right).history (true, ()) = some ⟨false, true, ⟨a.first.toUInt64, 0⟩⟩ ∧
+      (recover a left).history (true, ()) = none ∧ (recover a right).history (false, ()) = none ∧
+      ¬ (left <+: right ∨ right <+: left) := by
+  intro cmd calls left right
+  have full : ¬ a.last + 1 ≤ a.last := by omega
+  refine ⟨⟨calls, ⟨?_, ?_, ⟨fun _ => true, ?_⟩, ?_⟩, ?_, rfl⟩,
+    ⟨calls.reverse, ⟨?_, ?_, ⟨fun _ => true, ?_⟩, ?_⟩, ?_, rfl⟩, ?_, ?_, ?_, ?_, ?_⟩
+  all_goals try solve | simp [calls, Agrees]
+  all_goals try exact List.Perm.swap _ _ _
+  all_goals simp [recover, register, registry, empty, Service.perform, Authority.perform, left, right, cmd, single, full]
+
+end Hydra.Protocol.JobsetRegistration.AllocationHistory
