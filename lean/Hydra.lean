@@ -79,6 +79,7 @@ public import Hydra.Controller.ReportMaterialization.Ordered
 public import Hydra.Controller.ReportMaterialization.Recovery
 public import Hydra.Controller.ReportMaterialization.Resumed
 public import Hydra.Controller.ReportMaterialization.Runtime
+public import Hydra.Controller.ReportMaterialization.Streaming
 public import Hydra.Controller.ReportMaterializationRefinement
 public import Hydra.Controller.ReservationGrantTrace
 public import Hydra.Controller.RetainedPublication
