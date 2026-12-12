@@ -135,8 +135,9 @@ private def checkDurable : IO Unit := do
 
 -- Preserve named enrollment across a changed placement and a racing Ensure.
 private def checkEnrollment : IO Unit := do
-  let config : NamedQueue.Config :=
-    ⟨"/unused", "queue", #[⟨"eval", 1⟩], ⟨"owner", 17, 7, #[⟨"eval", 1⟩]⟩⟩
+  let config : NamedQueue.Config := {
+    ledger := "/unused", pool := "queue", resourceLimits := #[⟨"eval", 1⟩]
+    evaluationPlacement := ⟨"owner", 17, 7, #[⟨"eval", 1⟩]⟩ }
   let producer : ProducerBinding := {
     profile := "jobs", journalSource := "{}".toUTF8, authority := some "evaluator"
     operation := some "12345678901234567890123456789012".toUTF8 }
