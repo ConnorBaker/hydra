@@ -16,6 +16,7 @@
   localHydraFor,
   evaluatorWorkerFor,
   realizationWorkerFor,
+  realizationWorkerImageFor,
   grpcStoreRealizationWorkerFor,
   triggerRegistryFor,
 }:
@@ -207,6 +208,7 @@ in
   };
 
   kubernetes-warm-pool.x86_64-linux = import ./kubernetes-warm-pool.nix {
+    image = realizationWorkerImageFor "x86_64-linux";
     inherit nixpkgs;
     system = "x86_64-linux";
     leanRuntime = leanRuntimeFor "x86_64-linux";
@@ -214,6 +216,7 @@ in
   };
 
   kubernetes-warm-pressure.x86_64-linux = import ./kubernetes-warm-pool.nix {
+    image = realizationWorkerImageFor "x86_64-linux";
     inherit nixpkgs;
     pressure = true;
     system = "x86_64-linux";

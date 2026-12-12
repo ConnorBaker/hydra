@@ -1,5 +1,5 @@
-# Offline example for a single scheduler pool. Replace the image, node labels,
-# tools and authority routes, including both pins from the initialized ledger.
+# Set the loaded worker image tag or use a registry image with IfNotPresent.
+# Replace the nodes and authority routes, including both pins from the initialized ledger.
 # Only synchronous test builders on a trusted network use trustDirectSuccess.
 workers:
   - &worker
@@ -7,8 +7,9 @@ workers:
     warm: true
     hostname: kube1
     port: 20070
-    image: hydra-worker:fixture
-    executable: /bin/hydra-worker
+    image: docker.io/library/hydra-realization-worker:replace-me
+    # imagePullPolicy: IfNotPresent  # Omit for offline nodes with a preloaded image.
+    executable: /bin/hydra-realization-worker
     config: &config
       nix: /bin/nix
       nixStore: /bin/nix-store
@@ -21,8 +22,8 @@ workers:
         trustDirectSuccess: true
       launchScopes:
         - key: builder
-          originStore: daemon
-          targetStore: daemon
+          originStore: daemon?real=/host/nix/store
+          targetStore: daemon?real=/host/nix/store
           storeDir: /nix/store
           systems: [x86_64-linux]
   - <<: *worker

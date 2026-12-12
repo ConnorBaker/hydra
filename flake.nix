@@ -191,6 +191,7 @@
           grpcStoreWebFor = system: packages.${system}.hydra-web-grpc-store;
           localHydraFor = system: packages.${system}.hydra-local;
           evaluatorWorkerFor = system: packages.${system}.hydra-evaluator-worker;
+          realizationWorkerImageFor = system: packages.${system}.hydra-realization-worker-image;
           realizationWorkerFor = system: packages.${system}.hydra-realization-worker;
           grpcStoreRealizationWorkerFor = system: packages.${system}.hydra-realization-worker-grpc-store;
           triggerRegistryFor = system: packages.${system}.hydra-trigger-registry;
@@ -414,6 +415,9 @@
           };
         }
         // nixpkgs.lib.optionalAttrs (system == "x86_64-linux") {
+          hydra-realization-worker-image = import ./packaging/lean-realization-worker-image.nix {
+            inherit pkgs leanRuntime;
+          };
           hydra-compare-releases = import ./packaging/compare-releases.nix {
             inherit pkgs;
             inherit (hydraComponents) nix-eval-jobs;

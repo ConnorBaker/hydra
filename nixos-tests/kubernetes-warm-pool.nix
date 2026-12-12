@@ -3,6 +3,7 @@
   nixpkgs,
   leanRuntime,
   worker,
+  image,
   pressure ? false,
 }:
 
@@ -36,15 +37,6 @@ let
       ''' ];
     }
   '';
-  image = pkgs.dockerTools.buildLayeredImage {
-    inherit name;
-    tag = "fixture";
-    contents = [
-      pkgs.dockerTools.fakeNss
-      worker
-      pkgs.nix
-    ];
-  };
   imageRef = "docker.io/library/${image.imageName}:${image.imageTag}";
   cluster = import ./kubernetes/cluster.nix {
     inherit pkgs;
@@ -68,7 +60,6 @@ let
       additionalPaths = [
         pkgs.bash
         pkgs.nix
-        worker
       ];
     };
     nix.package = pkgs.nix;
@@ -120,10 +111,9 @@ in
           ;
         jobs = toString jobs;
         scheduler = "${leanRuntime}/bin/hydra-scheduler";
-        worker = lib.getExe worker;
+        authority = lib.getExe worker;
         server = nodes.kube2.networking.primaryIPAddress;
         k3s = "${nodes.kube2.services.k3s.package}/bin/k3s";
-        nix = "${pkgs.nix}/bin/nix";
         nixStore = "${pkgs.nix}/bin/nix-store";
         instantiate = "${pkgs.nix}/bin/nix-instantiate";
         sqlite = lib.getExe pkgs.sqlite;

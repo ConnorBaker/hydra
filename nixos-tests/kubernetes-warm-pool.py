@@ -17,7 +17,10 @@ port = 20070
 capacity = {"pool": "build", "resourceLimits": [{"name": name, "maximum": 1} for name in names]}
 queue = capacity | {"sqlite": tools["sqlite"], "ledger": ledger, "registrations": registrations,
                     "evaluationScopes": []}
-selector = {"originStore": "daemon", "targetStore": "daemon", "storeDir": "/nix/store"}
+# Keep the image's runtime in /nix/store. The daemon client reads node
+# derivations through the read-only physical store at the second mount.
+daemon = "daemon?real=/host/nix/store"
+selector = {"originStore": daemon, "targetStore": daemon, "storeDir": "/nix/store"}
 
 
 def config(path, value):
@@ -70,6 +73,16 @@ def identity(index):
     (worker,) = pod["status"]["containerStatuses"]
     assert worker["ready"] and worker["restartCount"] == 0
     assert pod["spec"]["nodeName"] == ("kube1", "kube3")[index]
+    (container,) = pod["spec"]["containers"]
+    assert container["image"] == tools["imageRef"] and container["imagePullPolicy"] == "Never"
+    assert container["command"][0] == "/bin/hydra-realization-worker"
+    mounts = {m["mountPath"]: m for m in container["volumeMounts"]}
+    assert "/nix/store" not in mounts and "/nix" not in mounts
+    volumes = {v["name"]: v for v in pod["spec"]["volumes"]}
+    socket = "/nix/var/nix/daemon-socket"
+    for path, host in [("/host/nix/store", "/nix/store"), (socket, socket)]:
+        mount = mounts[path]
+        assert mount["readOnly"] and volumes[mount["name"]]["hostPath"]["path"] == host
     return pod["metadata"]["uid"], worker["containerID"]
 
 
@@ -81,11 +94,8 @@ def cold():
 with subtest("Install a baseline worker and an elastic worker at zero on the same named ledger"):
     config(queue_file, queue)
     once()
-    history, scope = sql("""
-        SELECT lower(hex(l.identity)),lower(hex(r.identity)) FROM hydra_resource_reserved_lineage l
-        JOIN hydra_resource_worker_scope r USING(singleton) WHERE singleton=1
-    """).split("|")
-    pins = {"history": history, "scope": scope}
+    pins = json.loads(kube2.succeed(shlex.join([tools["scheduler"], "named-pins", queue_file]), timeout=timeout))
+    assert set(pins) == {"history", "scope"}
     workers = []
     expected = []
     for i, name in enumerate(names):
@@ -96,13 +106,13 @@ with subtest("Install a baseline worker and an elastic worker at zero on the sam
             "backend": "named-sqlite", "database": ledger, "executable": tools["sqlite"],
             "claimant": claimant, "durableLaunches": True,
         }})
-        kube2.succeed(shlex.join(["systemd-run", f"--unit=authority-{i}", tools["worker"],
+        kube2.succeed(shlex.join(["systemd-run", f"--unit=authority-{i}", tools["authority"],
                                   "--serve-named-authority", path, f"0.0.0.0:{authority_port}"]))
         kube2.wait_for_open_port(authority_port, timeout=timeout)
         workers.append({
             "name": name, "warm": i == 0, "hostname": ("kube1", "kube3")[i], "port": port,
-            "image": tools["imageRef"], "executable": tools["worker"], "config": {
-                "nix": tools["nix"], "nixStore": tools["nixStore"],
+            "image": tools["imageRef"], "executable": "/bin/hydra-realization-worker", "config": {
+                "nix": "/bin/nix", "nixStore": "/bin/nix-store",
                 "namedAuthority": pins | {"host": tools["server"], "port": authority_port,
                                           "claimant": claimant, "trustDirectSuccess": True},
                 "launchScopes": [selector | {"key": "builder", "systems": [tools["system"]]}],

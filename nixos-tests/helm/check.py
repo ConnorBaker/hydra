@@ -24,7 +24,7 @@ def render(package, role, values, *flags):
     return resources
 
 
-def pod(resources, name, host, count):
+def pod(resources, name, host, count, pull_policy="Never"):
     deployment = resources.pop(("Deployment", name))["spec"]
     assert deployment["replicas"] == count
     template = deployment["template"]
@@ -32,7 +32,7 @@ def pod(resources, name, host, count):
     spec = template["spec"]
     assert spec["nodeSelector"]["kubernetes.io/hostname"] == host
     assert spec["automountServiceAccountToken"] is False
-    assert all(c["imagePullPolicy"] == "Never" for c in spec["containers"])
+    assert all(c["imagePullPolicy"] == pull_policy for c in spec["containers"])
     return template["metadata"]["labels"], spec
 
 
@@ -72,7 +72,8 @@ def check_workers(resources, workers):
     for worker in workers:
         name, config, port = worker["name"], worker["config"], worker["port"]
         deployment = resources["Deployment", name]
-        labels, spec = pod(resources, name, worker["hostname"], int(worker["warm"]))
+        labels, spec = pod(resources, name, worker["hostname"], int(worker["warm"]),
+                           worker.get("imagePullPolicy", "Never"))
         assert labels == deployment["metadata"]["labels"] == {
             "hydra.io/worker": name, "hydra.io/autoscale": "true",
             "hydra.io/claimant": config["namedAuthority"]["claimant"],
@@ -100,9 +101,19 @@ def check_workers(resources, workers):
         assert json.loads(raw) == config
         annotations = deployment["spec"]["template"]["metadata"]["annotations"]
         assert annotations["checksum/config"] == hashlib.sha256(raw.encode()).hexdigest()
-        for key, path in [("daemon", "/nix/var/nix/daemon-socket"), ("store", "/nix/store")]:
-            assert volumes[key]["hostPath"]["path"] == mounts[key]["mountPath"] == path
-            assert mounts[key]["readOnly"]
+        # Nix reads host derivations locally. Never cover the image's runtime.
+        assert mounts.keys() == volumes.keys() == {"config", "tmp", "daemon", "store"}
+        assert len(container["volumeMounts"]) == len(spec["volumes"]) == 4
+        assert mounts["tmp"]["mountPath"] == "/tmp" and volumes["tmp"]["emptyDir"] == {}
+        socket = "/nix/var/nix/daemon-socket"
+        for key, source, target in [("daemon", socket, socket), ("store", "/nix/store", "/host/nix/store")]:
+            assert volumes[key]["hostPath"] == {"path": source, "type": "Directory"}
+            assert mounts[key] == {"name": key, "mountPath": target, "readOnly": True}
+        remote = "daemon?real=/host/nix/store"
+        assert [e["value"] for e in container["env"] if e["name"] == "NIX_REMOTE"] == [remote]
+        for scope in config["launchScopes"]:
+            assert scope["originStore"] == scope["targetStore"] == remote
+            assert scope["storeDir"] == "/nix/store"
     assert not resources, resources.keys()
 
 
@@ -202,6 +213,21 @@ def check(chart, directory):
     workers = yaml.safe_load(fleet.read_text())["workers"]
     check_workers(render(package, "workers", fleet), workers)
     warm, cold = workers
+    for worker in workers:
+        assert worker["executable"] == "/bin/hydra-realization-worker"
+        assert worker["config"]["nix"] == "/bin/nix" and worker["config"]["nixStore"] == "/bin/nix-store"
+    image = "registry.example.org:5000/hydra/worker@sha256:" + "a" * 64
+    for i, policy in enumerate(("IfNotPresent", "Always")):
+        registry = workers.copy()
+        registry[i] = workers[i] | {"image": image, "imagePullPolicy": policy}
+        flags = f"workers[{i}].image={image},workers[{i}].imagePullPolicy={policy}"
+        check_workers(render(package, "workers", fleet, "--set-string", flags), registry)
+    reject(package, {"workers": [warm | {"imagePullPolicy": "Sometimes"}]}, "imagePullPolicy")
+    reject(package, {"workers": [warm | {"image": "invalid tag"}]}, "image")
+    for key in ("originStore", "targetStore"):
+        config = warm["config"]
+        stale = config | {"launchScopes": [config["launchScopes"][0] | {key: "daemon"}]}
+        reject(package, {"workers": [warm | {"config": stale}]}, key)
     reject(package, {"workers": [warm | {"replicas": 2}]}, "replicas")
     reject(package, {"workers": [warm], "builders": [first | {"name": warm["name"]}]}, "Duplicate worker Service")
     config = warm["config"]

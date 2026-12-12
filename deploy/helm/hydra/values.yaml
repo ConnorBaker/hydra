@@ -10,6 +10,7 @@ web:
   enabled: false
 
 # One direct worker per Deployment. "warm" sets the initial replicas.
+# imagePullPolicy defaults to Never for preloaded images.
 # Let only the scheduler change replicas after install. Quiesce the pool
 # and stop reconciliation before Helm upgrades, rollbacks or removal.
 workers: []

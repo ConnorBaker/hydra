@@ -58,7 +58,18 @@ helm template hydra-workers "$chart" -n hydra -f "$chart/examples/workers.yaml"
 nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-warm-pool.x86_64-linux
 ```
 
-Prepare the named host’s Nix store, daemon socket, image and tool paths. Match each worker to a distinct claimant and authority address with the correct ledger history, scope and allowed builds. The example assumes trusted synchronous builds. The worker can invoke the host daemon.
+For your own cluster, build the x86-64 Linux worker image once. The [deployment walkthrough](../../../docs/manual/HydraDocs/Deployment.lean) under **Autoscaling direct realization workers** covers offline K3s import, registry push, queue configuration and the two authority listeners.
+
+```sh
+mkdir -p .lake/tmp
+export TMPDIR="$PWD/.lake/tmp"
+archive=$(nix build --no-link --print-out-paths .#hydra-realization-worker-image)
+tar -xOzf "$archive" manifest.json | jq -er '.[0].RepoTags[0]'
+```
+
+Preload the exact image on each selected node for the default `imagePullPolicy: Never`. For a registry, set each worker's `image` to a published tag and `imagePullPolicy` to `IfNotPresent` or `Always`. Configure pull access separately. Replace the example nodes, authority addresses and pins. Each claimant needs a distinct protected listener on the ledger host. Enable `trustDirectSuccess` only when a successful return accounts for all delegated work.
+
+Chart 0.2.0 keeps the image runtime at `/nix/store`. Each trusted Pod can invoke the host daemon and reads the host store at `/host/nix/store`. Set the admission rule's `originStore` and each placement's `targetStore` to `daemon?real=/host/nix/store`, matching the worker scope. Keep `storeDir` at `/nix/store`. Stage each derivation closure on eligible hosts in advance. Drain and fence workers using older `daemon` bindings before migrating.
 
 Helm’s `warm` sets the initial replica count to one or zero. A separate Lean scheduler command maintains the baseline and activates workers on held grants. It runs on the ledger host. The optional `pressure` setting in the scheduler’s `pool.json` can prepare a standby before its first grant. It needs a charge on a configured source and a fresh CPU reading from the dedicated allocation. The Pod’s counters do not capture builds delegated to the host daemon. Enroll the workers before admitting work and keep the scaler as the only replica writer. Drain the pool and stop the scaler before changing or removing the release. See [Autoscaling direct realization workers](../../../docs/manual/HydraDocs/Deployment.lean) for authority setup, Deployment UIDs and the `warm-pool` command.
 

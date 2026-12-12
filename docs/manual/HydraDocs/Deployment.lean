@@ -1010,14 +1010,13 @@ tag := "named-authority-deployment"
 
 After initializing the {ref "named-queue-deployment"}[scheduled queue], run one authority listener per claimant beside the ledger. The scheduler and gateway still open their local files. The direct worker uses protobuf over gRPC for {bpref "named-direct-authority"}[launch permission] and {bpref "named-direct-completion"}[completion]. The listeners use cleartext HTTP/2. Protect both directions with authenticated transport outside the apps. Restrict the authority to the trusted worker for that claimant and disable request replay and response caching.
 
-Read the history and scope once on the ledger host. Substitute the two lowercase hexadecimal strings for `HISTORY` and `SCOPE` below. Preserve these pins across restarts. A copy of the ledger has the same pins, so keep a single writable history.
+Read the history and scope on the ledger host after `reconcile --once` initializes the named queue. Use the exact queue configuration. This read checks the named pool, limits, registration binding and any retained source pin. Keep the database paths stable and protected during both reads and subsequent use. SQLite may create WAL sidecar files. This command neither initializes the queue nor enrolls workers.
 
 ```
-sqlite3 -readonly /var/lib/hydra-scheduler/ledger.sqlite \
-  'SELECT lower(hex(l.identity)), lower(hex(r.identity))
-   FROM hydra_resource_reserved_lineage l JOIN hydra_resource_worker_scope r
-   ON l.singleton = r.singleton WHERE l.singleton = 1;'
+nix run .#hydra-scheduler -- named-pins ./queue.json
 ```
+
+Substitute the returned lowercase hexadecimal strings for `HISTORY` and `SCOPE` below. Preserve these pins across restarts. A copy of the ledger has the same pins, so keep a single writable history.
 
 On the ledger host, save `authority.json` with the queue's pool and limits. Replace the example addresses with protected interfaces.
 
@@ -1054,36 +1053,149 @@ Set `namedAuthority.trustDirectSuccess` only under the whole-attempt assumption 
 tag := "warm-worker-deployment"
 %%%
 
-Each {bpref "warm-pool-controller"}[warm pool] claimant has its own Deployment and stable Service. A committed grant can wake a cold worker. A pending request without a grant cannot. An optional {ref "warm-pressure-deployment"}[pressure rule] can prepare a standby before its first grant. Readiness and available capacity are separate observations.
+Each {bpref "warm-pool-controller"}[warm pool] claimant has one Deployment and stable Service. A committed grant can wake a cold worker. A pending request without a grant cannot. An optional {ref "warm-pressure-deployment"}[pressure rule] can prepare a standby before its first grant. Readiness and available capacity are separate observations.
 
-1. Initialize the named queue without pending work. Upgrade every launch writer before enrollment. Drain each new claimant and start its {ref "named-authority-deployment"}[direct authority] with `"warmPool":true` at the top level of `authority.json`. Keep one writable ledger with all assignments and gate rows intact. The {bpref "warm-worker-launch-gate"}[gate] starts closed for new claimants. Existing gates survive restart.
-2. Adapt `deploy/helm/hydra/examples/workers.yaml` to the prepared hosts. Supply the image, tool paths, launch scopes, authority endpoints and the same history and scope pins. Only the isolated synchronous test builders assume `trustDirectSuccess`. Helm’s `warm` sets the initial count. Install the worker release and read the Deployment UIDs and Service addresses.
+#### Prepare the worker image
 
-```
-helm install hydra-workers deploy/helm/hydra -n hydra --create-namespace -f workers.yaml
-kubectl -n hydra get deployments -o custom-columns=NAME:.metadata.name,UID:.metadata.uid
-kubectl -n hydra get services
-```
+Use x86-64 Linux, an existing private cluster, Bash, Nix with flakes, GNU tar, jq, Helm and kubectl. The ledger host must reach the Service IPs. The Pods must reach its {ref "named-authority-deployment"}[protected listeners]. Replace `192.0.2.2` and the node labels `kube1` and `kube3` throughout. Use trusted nodes and images. A worker with daemon socket access can request host builds.
 
-On the ledger host, route `realizationWorkers` to the Service ClusterIPs and ports, including cold workers. Save the following as `pool.json`. Replace the placeholders and use absolute paths to the trusted kubeconfig and exactly one client, `k3s` or `kubectl`. Use distinct names, UIDs and decimal claimant strings. Set `baseline` for each worker that must stay provisioned.
+From the checkout, read the generated tag from the image archive. Keep the shell variables for the Helm step and stop on any error.
 
 ```
-{
-  "ledger":"/var/lib/hydra-scheduler/ledger.sqlite",
-  "history":"HISTORY", "scope":"SCOPE",
-  "intervalMs":1000, "graceMs":20000,
-  "kubernetes":{"namespace":"hydra","k3s":"/run/current-system/sw/bin/k3s",
-                "kubeconfig":"/etc/rancher/k3s/k3s.yaml"},
-  "workers":[
-    {"name":"hydra-worker-a","uid":"UID_A","claimant":"19","baseline":true},
-    {"name":"hydra-worker-b","uid":"UID_B","claimant":"20","baseline":false}
-  ]
+set -euo pipefail
+umask 077
+mkdir -p .lake/tmp
+export TMPDIR="$PWD/.lake/tmp"
+archive=$(nix build --no-link --print-out-paths .#hydra-realization-worker-image)
+source_image=$(tar -xOzf "$archive" manifest.json | jq -er '.[0].RepoTags[0]')
+tag=${source_image##*:}
+image=docker.io/library/hydra-realization-worker:$tag
+pull=Never
+```
+
+For offline K3s, transfer the archive to each selected node as `worker.tar.gz`. On each node run the following and check the exact image name and tag.
+
+```
+sudo k3s ctr images import worker.tar.gz
+sudo k3s ctr images list --quiet
+```
+
+For a registry instead, authenticate Docker and provision pull access on both nodes. Replace the example repository and use immutable tags.
+
+```
+image=registry.example.org/ci/hydra-realization-worker:$tag
+pull=IfNotPresent
+docker image load --input "$archive"
+docker image tag "$source_image" "$image"
+docker image push "$image"
+```
+
+The image supplies `/bin/hydra-realization-worker`, `/bin/nix` and `/bin/nix-store`. The chart mounts the daemon socket directory at `/nix/var/nix/daemon-socket` and the host store read-only at `/host/nix/store`. The image keeps its runtime at `/nix/store`. Both worker selectors use `daemon?real=/host/nix/store` with logical `storeDir` set to `/nix/store`. Provision every eligible node's daemon with the exact derivation closure before dispatch. Matching selector strings on separate hosts do not transfer job inputs.
+
+#### Prepare the queue and listeners
+
+Start with the single-selection `queue.json` from the {ref "named-queue-deployment"}[scheduled queue] example before initialization. Use fresh registry and ledger paths with no pending work, one writable history and current launch writers. This example adds one slot per worker to the shared `jobs` budget. Copy the resulting `resourceLimits` to the gateway's `remote.namedQueue` before starting it.
+
+```
+jq --arg store 'daemon?real=/host/nix/store' '
+  .resourceLimits += [{name:"slot-a",maximum:1},{name:"slot-b",maximum:1}] |
+  .materialization.selections[0] |= (
+    .originStore = $store |
+    .placements = [
+      {id:"a",worker:"hydra-worker-a",operation:"42",claimant:"19"},
+      {id:"b",worker:"hydra-worker-b",operation:"43",claimant:"20"}
+    ] | .placements |= map(. + {
+      profile:"builder",targetStore:$store,
+      demand:[{name:"jobs",units:1},{name:("slot-" + .id),units:1}]
+    })
+  ) | del(.realizationWorkers)' queue.json > fleet.json
+nix run .#hydra-scheduler -- reconcile ./fleet.json --once
+nix run .#hydra-scheduler -- named-pins ./fleet.json > pins.json
+for claimant in 19 20; do
+  jq --arg claimant "$claimant" --slurpfile pins pins.json '
+    $pins[0] + {warmPool:true,ledger:{
+      backend:"named-sqlite",database:.ledger,pool,resourceLimits,
+      claimant:$claimant,durableLaunches:true
+    }}' fleet.json > "authority-$claimant.json"
+done
+```
+
+Keep these pins across restarts. Start the two listeners separately on the ledger host. Leave admission paused.
+
+```
+nix run .#hydra-realization-worker -- --serve-named-authority authority-19.json 192.0.2.2:50075
+nix run .#hydra-realization-worker -- --serve-named-authority authority-20.json 192.0.2.2:50076
+```
+
+#### Install and bind the release
+
+Use the same cluster and namespace for Helm, kubectl and the scaler. Set `KUBECONFIG` to a single absolute path. The following overrides the test profile's direct trust setting. A successful decision then leaves capacity charged. Enable `trustDirectSuccess` only if successful return establishes whole-attempt quiescence, including all delegated work.
+
+```
+export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
+chart=deploy/helm/hydra
+nodes=(kube1 kube3)
+authority=192.0.2.2
+history_pin=$(jq -er .history pins.json)
+scope_pin=$(jq -er .scope pins.json)
+values=(-f "$chart/examples/workers.yaml")
+for i in 0 1; do
+  w="workers[$i]"
+  route="$w.config.namedAuthority"
+  values+=(--set-string "$w.hostname=${nodes[i]},$w.image=$image,$w.imagePullPolicy=$pull"
+           --set-string "$route.host=$authority,$route.history=$history_pin,$route.scope=$scope_pin"
+           --set "$route.trustDirectSuccess=false")
+done
+helm template hydra-workers "$chart" -n hydra "${values[@]}"
+```
+
+Check the rendered routes and node selectors before installation. Helm's `warm` sets the initial replicas. Provision the ledger, listeners and scaler separately.
+
+```
+helm install hydra-workers "$chart" -n hydra --create-namespace "${values[@]}"
+kubectl -n hydra rollout status deployment/hydra-worker-a
+kubectl -n hydra get deployments,services
+```
+
+Record both Deployment UIDs and IPv4 Service addresses, including the cold worker. Bind the scaler to the installed objects and use the Service routes for dispatch.
+
+```
+hydra_field() {
+  kubectl -n hydra get "$1" -o json |
+    jq -er "$2"' | select(type == "string" and length > 0 and . != "None")'
 }
+ip_a=$(hydra_field service/hydra-worker-a .spec.clusterIP)
+ip_b=$(hydra_field service/hydra-worker-b .spec.clusterIP)
+uid_a=$(hydra_field deployment/hydra-worker-a .metadata.uid)
+uid_b=$(hydra_field deployment/hydra-worker-b .metadata.uid)
+test "$ip_a" != "$ip_b"
+test "$uid_a" != "$uid_b"
+client=$(command -v kubectl)
+jq --arg a "$ip_a" --arg b "$ip_b" '
+  .realizationWorkers = [
+    {claimant:"19",host:$a,port:20070},{claimant:"20",host:$b,port:20070}
+  ]' fleet.json > routed.json
+jq --slurpfile pins pins.json --arg client "$client" --arg config "$KUBECONFIG" \
+   --arg a "$uid_a" --arg b "$uid_b" '
+  $pins[0] + {ledger,intervalMs:1000,graceMs:20000,
+    kubernetes:{namespace:"hydra",kubectl:$client,kubeconfig:$config},
+    workers:[
+      {name:"hydra-worker-a",uid:$a,claimant:"19",baseline:true},
+      {name:"hydra-worker-b",uid:$b,claimant:"20",baseline:false}
+    ]}' fleet.json > pool.json
 ```
 
-Run `nix run .#hydra-scheduler -- warm-pool ./pool.json` beside the ledger. The command needs an absolute `sqlite` executable path or `HYDRA_SCHEDULER_SQLITE`. Enroll the fleet before admitting work. Keep admission and realization dispatch running separately. A single `--once` sweep can request activation without waiting for readiness. Repeated one-shot processes cannot accumulate {bpref "warm-pool-idle"}[idle time]. The continuous process reports a failed turn on standard error, discards that worker’s idle evidence and retries on the next sweep.
+Check the generated addresses and UIDs against the release. Use an absolute executable path for exactly one of `kubectl` or `k3s`. If using `realizationEligibility`, supply both updated routes with matching launch scopes and a `metadataStore` accessible to the scheduler. Update any gateway `resultWorkers` from `routed.json`.
 
-Give one scaler permission to read and patch these Deployments and exclusive control of the gates and replica counts. The {bpref "kubernetes-warm-worker-scaling"}[adapter] relies on ordered reads and conditional writes. Protect the Pod template, configuration and authority routes. Pause admission, drain all attempts and stop the scaler before changing the release. A replacement Pod cannot establish that an earlier daemon build stopped. The {ref "warm-worker-checks"}[worker loss scenario] requires the charge to survive.
+Run one continuous scaler beside the ledger. Give it permission to read and patch both Deployments and exclusive control over replicas and the {bpref "warm-worker-launch-gate"}[launch gates]. The Nix app supplies SQLite. A standalone executable needs `sqlite` or `HYDRA_SCHEDULER_SQLITE`.
+
+```
+nix run .#hydra-scheduler -- warm-pool ./pool.json
+```
+
+New gates start closed. Existing gates survive restart. Before admitting work, wait for `activated` or `running` for claimant `"19"` and `cold` for `"20"`. A single `--once` sweep can request activation before readiness. Repeated one-shot processes cannot accumulate {bpref "warm-pool-idle"}[idle time]. A failed turn reports an error, discards that worker's idle evidence and retries on the next sweep.
+
+Run the three scheduler loops from the named queue example with `routed.json` under separate supervision. Provision the gateway and evaluation route separately. A held grant for `"20"` should bring up the second Pod. After settlement and the idle grace it can return to zero. The {bpref "kubernetes-warm-worker-scaling"}[adapter] relies on ordered reads and conditional writes. Protect templates, configuration and authority routes. Before a change, pause admission, drain all attempts, stop the scaler and fence old workers. Preserve outstanding bindings, including older `daemon` descriptors. A replacement Pod cannot establish that an earlier daemon build stopped. The {ref "warm-worker-checks"}[worker loss scenario] requires the charge to survive.
 
 #### Warming a standby under load
 %%%

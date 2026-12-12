@@ -39,7 +39,7 @@ spec:
       containers:
         - name: worker
           image: {{ .image | quote }}
-          imagePullPolicy: Never
+          imagePullPolicy: {{ .imagePullPolicy | default "Never" | quote }}
           command:
             - {{ .executable | quote }}
             - /etc/hydra/worker.json
@@ -57,7 +57,7 @@ spec:
             - name: TMPDIR
               value: /tmp
             - name: NIX_REMOTE
-              value: daemon
+              value: daemon?real=/host/nix/store
             - name: NIX_CONFIG
               value: |-
                 experimental-features = nix-command
@@ -66,8 +66,9 @@ spec:
             - name: config
               mountPath: /etc/hydra
               readOnly: true
+            # The daemon client reads host derivations here. Keep the image runtime at /nix/store.
             - name: store
-              mountPath: /nix/store
+              mountPath: /host/nix/store
               readOnly: true
             - name: daemon
               mountPath: /nix/var/nix/daemon-socket

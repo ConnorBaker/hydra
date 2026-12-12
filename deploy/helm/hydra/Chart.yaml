@@ -1,5 +1,5 @@
 apiVersion: v2
 name: hydra
-description: Hydra gateway, evaluator and builder endpoints for the NixOS Kubernetes tests
+description: Hydra gateway, evaluator, builder endpoints and named realization workers
 type: application
-version: 0.1.0
+version: 0.2.0

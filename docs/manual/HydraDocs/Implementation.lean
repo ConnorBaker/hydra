@@ -49,6 +49,7 @@ import Hydra.Controller.NamedRetention
 import Hydra.Controller.NativePublication.SQLite
 import Hydra.Controller.RetiringAdmission
 import Hydra.Controller.DurableQueue
+import Hydra.Controller.DurableQueue.Pins
 import Hydra.Controller.DurableQueue.SQLiteIdentity
 import Hydra.Controller.EvaluationWork
 import Hydra.Controller.JobsetDispatch
@@ -2184,6 +2185,12 @@ A fresh named ledger provisions a launch journal and reservation identity before
 
 Held scans wrap on exhaustion. Continuous growth can delay a revisit. The {bpref "bounded-registration-pages"}[fixed registration cuts] apply to fresh admission only. This consumer supplies no publication guarantee.
 :::
+
+:::theorem "named-queue-pin-observation" (parent := "placement-implementation") (uses := "headless-named-realization-consumer") (lean := "Hydra.Controller.DurableQueue.Pins.decode, Hydra.Controller.DurableQueue.Pins.decode_ok")
+When the decoder accepts, both registration role identities are valid and distinct and match the ledger binding in order. The returned named identity preserves the valid history and scope from one observation row. If the registration source supplied a pin, it must match the scope. For example, when history and scope differ, substituting history for that pin fails.
+:::
+
+`hydra-scheduler named-pins QUEUE_JSON` checks the initialized named pool and its configured limits, reading the binding and both identities in one ledger transaction. It reads the registration source separately. This relies on trusted SQLite schemas and stable file bindings. Replacing the databases between reads can combine a registration source and a ledger that never coexisted. Copying a database preserves its pins and does not fence another writer. Operators must confirm the authoritative files before enrollment.
 
 :::theorem "named-route-verification" (parent := "placement-implementation") (uses := "headless-named-realization-consumer, worker-route-validation") (lean := "Hydra.Agent.ReservationScope.observePinnedSQLite, Hydra.Controller.NamedRealizationConsumer.verifySQLite, Hydra.Controller.NamedRealizationConsumer.Answers, Hydra.Controller.NamedRealizationConsumer.same_snapshot")
 Compare the SQLite command check with the generic consumer's separate checks of both handles and the route. Fix one snapshot of the named ledger. Suppose each handle check succeeds exactly when the same binary identity check passes. Require the pinned query to return a row exactly when that check passes and the original route query returns that row. With these assumptions at every initial IO state, the two procedures agree on success. Both reject a row the named decoder cannot parse.

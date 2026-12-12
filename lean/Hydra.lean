@@ -49,6 +49,7 @@ public import Hydra.Controller
 public import Hydra.Controller.AdmissionLoop
 public import Hydra.Controller.DecisionRecovery
 public import Hydra.Controller.DurableQueue
+public import Hydra.Controller.DurableQueue.Pins
 public import Hydra.Controller.EvaluationWork
 public import Hydra.Controller.GrantProposalJournal
 public import Hydra.Controller.GrantRecoveryTrace

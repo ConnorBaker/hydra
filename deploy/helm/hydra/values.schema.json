@@ -13,7 +13,8 @@
         "properties": {
           "name": {"$ref": "#/definitions/service"},
           "warm": {"type": "boolean"},
-          "image": {"$ref": "#/definitions/text"},
+          "image": {"type": "string", "pattern": "^\\S+$"},
+          "imagePullPolicy": {"enum": ["Never", "IfNotPresent", "Always"]},
           "executable": {"$ref": "#/definitions/path"},
           "hostname": {"$ref": "#/definitions/nodeLabel"},
           "port": {"$ref": "#/definitions/port"},
@@ -140,8 +141,8 @@
             "required": ["key", "originStore", "targetStore", "storeDir", "systems"],
             "properties": {
               "key": {"$ref": "#/definitions/nonblank"},
-              "originStore": {"const": "daemon"},
-              "targetStore": {"const": "daemon"},
+              "originStore": {"const": "daemon?real=/host/nix/store"},
+              "targetStore": {"const": "daemon?real=/host/nix/store"},
               "storeDir": {"const": "/nix/store"},
               "systems": {"type": "array", "minItems": 1, "items": {"$ref": "#/definitions/nonblank"}}
             }
