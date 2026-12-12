@@ -1,0 +1,11 @@
+{
+  "jobsets": [
+    {
+      "project": "local",
+      "name": "hello",
+      "source": "./jobs.nix",
+      "evaluationArgs": ["--impure", "--workers", "1", "--eval-store", "daemon"],
+      "selections": [{ "name": ["greeting"], "output": "out" }]
+    }
+  ]
+}

@@ -4,8 +4,8 @@ public import Hydra.Evaluator.IetsJournal
 public import Hydra.Evaluator.ManagedIets.Descriptor
 public import Hydra.Evaluator.ManagedIets.Telemetry
 
-/-! A Linux systemd execution boundary for a local Iets process tree.
-The manager supplies the whole-cgroup observation. Iets owns its report
+/-! A Linux systemd execution boundary for a local evaluator process tree.
+The manager supplies the whole-cgroup observation. The producer owns its report
 stream. The protected command receipt survives the helper's exit so the
 supervisor can distinguish that exit from the manager's reply. -/
 
@@ -43,15 +43,19 @@ private structure Command where
   invocation : UInt64
   attempt : UInt64
   source : Array Nat
+  provider : Provider
   executable : System.FilePath
-  arguments : Array String
+  -- Full argv after the executable. A legacy helper expects "arguments"
+  -- and would prepend an Iets subcommand a second time.
+  argv : Array String
   directory : System.FilePath
   nonce : String
   deriving BEq, FromJson, ToJson
 
 private def Command.valid (command : Command) : Bool :=
   validNonce command.nonce &&
-    command.directory.isAbsolute && command.executable.isAbsolute
+    command.directory.isAbsolute && command.executable.isAbsolute &&
+    !command.executable.toString.contains '\x00' && command.argv.all (!·.contains '\x00')
 
 private def Command.unit (command : Command) : String := commandUnit command.nonce
 
@@ -80,7 +84,7 @@ public def execute (handoff : String) : IO Unit := do
     stdin := .null
     stdout := .piped
     cmd := command.executable.toString
-    args := #["eval-jobs"] ++ command.arguments
+    args := command.argv
     env := #[
       ("HOME", some scratch), ("TMPDIR", some scratch),
       ("NIX_CONF_DIR", some scratch), ("NIX_USER_CONF_FILES", some ""),
@@ -126,7 +130,27 @@ private def Configuration.launch (config : Configuration) (command : Command) (o
 
 private abbrev RunResult := Except Iets.RunError Unit
 
-private def Configuration.run (config : Configuration) (attempt : Attempt) (source : ByteArray)
+/-- The command receipt records the full argument vector handed to the OS.
+Only the Iets CLI needs a subcommand. -/
+public def Provider.argv (provider : Provider) (options : Array String) (input : String) : Array String :=
+  let subcommand := match provider with
+    | .iets => #["eval-jobs"]
+    | .nixEvalJobs => #[]
+  subcommand ++ options ++ #["--eval-store", "daemon", "--option", "allow-import-from-derivation",
+    "false", "--max-jobs", "0", input]
+
+/-- With the provider fixed by the receipt, equal command arguments recover
+the original configured options and input, including their order. -/
+public theorem Provider.argv_injective {provider : Provider} {a b : Array String} {x y : String}
+    (same : provider.argv a x = provider.argv b y) : a = b ∧ x = y := by
+  unfold argv at same
+  have len := congrArg Array.size same
+  simp only [Array.size_append] at len
+  obtain ⟨eq, source⟩ := Array.append_inj same
+    (by simpa only [Array.size_append] using Nat.add_right_cancel len)
+  exact ⟨(Array.append_right_inj _).mp eq, by simpa using source⟩
+
+private def Configuration.run (config : Configuration) (provider : Provider) (attempt : Attempt) (source : ByteArray)
     (executable : String) (arguments : Array String) (telemetry : Option Telemetry.Attachment)
     (observer : IO.Ref (Option (Task (Except IO.Error Unit)))) (emit : Iets.Report × String → IO Unit) :
     IO (RunResult × Option String) := do
@@ -135,10 +159,8 @@ private def Configuration.run (config : Configuration) (attempt : Attempt) (sour
   if arguments.contains "--" then
     return (.error (.prelaunchRejected (IO.userError "invalid managed evaluator arguments")), none)
   let nonce ← freshNonce
-  let arguments := arguments.pop ++ #["--eval-store", "daemon",
-    "--option", "allow-import-from-derivation", "false", "--max-jobs", "0", input]
   let command : Command := ⟨attempt.invocation, attempt.number, source.data.map UInt8.toNat,
-    ⟨executable⟩, arguments, config.directory, nonce⟩
+    provider, ⟨executable⟩, provider.argv arguments.pop input, config.directory, nonce⟩
   writeHandoff command.handoff (toJson command).compress
   let joined ← IO.mkRef (none : Option String)
   let reports ← IO.mkRef 0
@@ -158,12 +180,12 @@ matching command receipt and a positive manager reply supply a joined marker.
 A matching observed command exit can still supply the logical marker by itself. -/
 public def capture (config : Configuration) (store : Store ByteArray ByteArray ByteArray)
     (attempt : Attempt) (source : ByteArray) (executable : String) (arguments : Array String)
-    (telemetry : Option Telemetry.Attachment := none) :
+    (telemetry : Option Telemetry.Attachment := none) (provider : Provider := .iets) :
     BaseIO (Except Capture.Error (Capture.Result (Except Iets.RunError Unit))) := do
   let observer ← IO.mkRef none
   let backend : Backend (Iets.Report × String) Iets.Job Iets.Diagnostic (RunResult × Option String) := {
     interpret := fun (report, _) => (report.name, report.result)
-    run := config.run attempt source executable arguments telemetry observer }
+    run := config.run provider attempt source executable arguments telemetry observer }
   let result ← Capture.run store attempt source backend IetsJournal.encodeReport fun (outcome, joined) => do
     let marker ← IetsJournal.observeTerminal outcome
     match joined with

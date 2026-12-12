@@ -738,8 +738,10 @@ private def configureRemoteService (config : Config) (remote : RemoteConfig) : I
     plans := plans.insert scopeId policy.plan
   for jobset in config.jobsets do
     unless plans.contains (jobset.project, jobset.name) do
-      unless single.isSome do throw (IO.userError "a non-sharded jobset requires a configured evaluator")
-      discard <| configuredProfile remote jobset
+      let some (_, workerIets) := single
+        | throw (IO.userError "a non-sharded jobset requires a configured evaluator")
+      let profile ← configuredProfile remote jobset
+      discard <| IetsDurableEvaluator.binding profile workerIets
   if let some reservations := remote.reservations then
     unless !reservations.pool.trimAscii.isEmpty && 0 < reservations.slots &&
         reservations.slots < UInt64.size do

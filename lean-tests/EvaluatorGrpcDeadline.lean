@@ -69,7 +69,75 @@ private def checkLateStart : IO Unit := withListener fun listener port => do
   unless (← calls.get) == 2 do throw (IO.userError "the exact retry did not reach the authority separately")
   IO.ofExcept (← IO.wait peer)
 
+-- Each DATA fragment is followed by a PING. Waiting for its ACK before
+-- sending the next fragment prevents TCP coalescing from hiding the number
+-- of reads. The whole response fits below the first flow-control update.
+private def serveFragments (listener : TCP.Socket.Server) (server : _root_.Grpc.Server) : IO Unit := do
+  let socket ← listener.accept.block
+  try
+    let wire := H2.tcpTransportAsync socket
+    let fragmented := { wire with send := fun bytes => do
+      let (frame, _) ← IO.ofExcept (H2.Frame.decode (Bytes.Slice.ofByteArray bytes))
+      if frame.type != .data then return ← wire.send bytes
+      let parts := H2.Frame.dataFragmented frame.streamId frame.payload
+        (frame.flags.has .endStream) 48
+      unless parts.size > 200 do throw (IO.userError "reply did not cross the 200-read limit")
+      for part in parts do
+        let token := "fragment".toUTF8
+        wire.send (part.encode ++ (H2.Frame.ping token).encode)
+        let expected := (H2.Frame.ping token true).encode
+        let (ack, extra) ← H2.recvExactAsync wire expected.size
+        unless ack == expected && extra.isEmpty do
+          throw (IO.userError "expected a PING acknowledgment after each fragment") }
+    let identityOnly : H2.StreamHandler := fun stream fields =>
+      server.handlerFor none false stream (fields.filter (·.name != "grpc-accept-encoding".toUTF8))
+    (H2.serveTransportAsync fragmented identityOnly).block
+  finally
+    socket.close
+
+private def checkFragmentedMutations : IO Unit := withListener fun listener port => do
+  let authority ← JournalAuthority.fresh
+  let profile : Profiles.Profile := ⟨request.profile, "/fixture.nix",
+    #[String.ofList (List.replicate 10240 'x')], none⟩
+  let large := profile.binding "/bin/iets"
+  let server := hydra_evaluator_v1.registerJobsetEvaluationStartAtAuthority _root_.Grpc.Server.empty
+    fun r => pure (⟨r.invocation, r.attempt, r.profile, r.expected_binding, r.operation, r.authority, 2⟩, .ok)
+  let server := hydra_evaluator_v1.registerJobsetEvaluationPrelaunch server
+    fun r => pure (⟨r.invocation, r.attempt, r.profile, r.expected_binding, r.operation, 3, r.authority⟩, .ok)
+  let endpoint : Grpc.Endpoint := { host := "127.0.0.1", port }
+  -- The extra reads must still respect both caller limits. The server
+  -- waiting for its next PING acknowledgment can see the connection close.
+  let payload := hydra_evaluator_v1.StartAtAuthorityRequest.encode
+    ⟨toString request.attempt.invocation, toString request.attempt.number,
+      request.profile, large, operation, authority.val⟩
+  let limited := fun deadline => endpoint.responseBefore deadline
+    "hydra.evaluator.v1.JobsetEvaluation" "StartAtAuthority" payload 1024
+  let .error (.timeExpired ..) ← (limited 0).toBaseIO
+    | throw (IO.userError "authority response ignored an expired deadline")
+  let cutPeer ← IO.asTask (prio := .dedicated) (serveFragments listener server)
+  let .error cause ← (limited (← endpoint.deadline)).toBaseIO
+    | throw (IO.userError "authority response exceeded its HTTP/2 budget")
+  unless cause.toString.contains "HTTP/2 receive budget exceeded" do throw cause
+  discard <| IO.wait cutPeer
+
+  let startPeer ← IO.asTask (prio := .dedicated) (serveFragments listener server)
+  match ← Grpc.Start.startAtAuthorityOn endpoint authority request large operation with
+  | .error (.transport cause) => throw cause
+  | .ok reply =>
+    let .existing := reply.value | throw (IO.userError "unexpected admission")
+  | _ => throw (IO.userError "fragmented StartAtAuthority reply was rejected")
+  IO.ofExcept (← IO.wait startPeer)
+  let prelaunchPeer ← IO.asTask (prio := .dedicated) (serveFragments listener server)
+  let control : Prelaunch.Request := ⟨request.attempt, request.profile, large, operation⟩
+  match ← Grpc.Start.prelaunchOn endpoint authority control with
+  | .error (.transport cause) => throw cause
+  | .ok reply =>
+    let .occupied := reply.value | throw (IO.userError "unexpected prelaunch disposition")
+  | _ => throw (IO.userError "fragmented Prelaunch reply was rejected")
+  IO.ofExcept (← IO.wait prelaunchPeer)
+
 def main : IO Unit := do
   checkSilentHandshake
   checkLateStart
+  checkFragmentedMutations
   IO.println "evaluator gRPC deadlines passed"

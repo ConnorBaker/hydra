@@ -1,0 +1,349 @@
+args = ["--impure", "--workers", "1", "--max-memory-size", "1024"]
+names = {"one": ("early.job",), "two": ("early", "job")}
+selections = [{"name": list(names[label]), "output": "dev"} for label in names]
+revisions = ("one", "two")
+
+
+def read(machine, database, sql):
+    return machine.succeed(query(database, sql), timeout=timeout).strip()
+
+
+def descriptor(provider):
+    nej = {} if provider == "iets" else {"nixEvalJobs": tools["alternate"]}
+    return {"managedExecution": "systemd-cgroup-v2"} | nej
+
+
+def prepare(machine, producer, provider, address):
+    machine.start()
+    producer.start()
+    setup_cache(machine, producer, delayed=False)
+    machine.succeed(f"install -d -m 0700 {boundary} && touch {state}/builds")
+    producer.succeed(f"touch {state}/producers && {nix} --store local path-info --all > {state}/baseline && "
+                     f'grep -Fx "$(readlink -f /run/current-system)" {state}/baseline', timeout=timeout)
+    inputs = {rev: {"source": snapshots[rev], "evaluationArgs": args} for rev in revisions}
+    config = {
+        "journal": journal, "iets": tools["iets"], "sqlite": sqlite,
+        "managedIets": {"directory": f"{state}/managed", "systemdRun": builder["systemdRun"]},
+        "profiles": [inputs[rev] | {"key": rev, "bindingDescriptor": descriptor(provider)} for rev in revisions],
+    }
+    configure(producer, evaluator_config, config)
+    authority = producer.succeed(shlex.join([tools["evaluator"], "--provision-journal", evaluator_config])).strip()
+    assert re.fullmatch("hydra-journal-v1:[0-9a-f]{64}", authority), authority
+    route = {"host": address, "port": tools["evaluatorPort"], "authority": authority}
+    override = descriptor(provider) | {"managedExecution": True}
+    configure(machine, f"{state}/gateway.json", {
+        "tools": {"store": "local"},
+        "jobsets": [inputs[rev] | {"project": "demo", "name": rev, "selections": selections} for rev in revisions],
+        "remote": {
+            "evaluator": route | {"iets": tools["iets"]},
+            "profiles": [{"project": "demo", "jobset": rev, "profile": rev} | override for rev in revisions],
+            "registry": {"backend": "sqlite", "database": registry, "executable": tools["sqlite"]},
+            "namedQueue": pool | {"ledger": ledger, "evaluationPlacement": evaluation},
+        },
+    })
+    configure(machine, f"{state}/queue.json", pool | {
+        "sqlite": tools["sqlite"], "ledger": ledger, "registrations": registry,
+        "evaluationScopes": [f'["demo","{rev}"]' for rev in revisions],
+        "evaluators": [route | {"claimant": evaluation["claimant"], "enablePrelaunch": True}],
+        "materialization": {"reportPage": 1, "selections": [selection | {
+            "authority": route["authority"], "profile": rev, "originStore": "local",
+            "storeDir": "/nix/store", "placements": [placement],
+        } for rev in revisions for selection in selections]},
+        "realizationWorkers": [{"host": "127.0.0.1", "port": builder["port"], "claimant": placement["claimant"],
+                                "timeoutMs": 60000}],
+    })
+    configure_worker(machine, f"http://{address}:{tools['cachePort']}", tools["buildNix"])
+    return config | {"prelaunchAuthority": authority}
+
+
+def argv(provider, revision):
+    prefix = ["eval-jobs"] if provider == "iets" else []
+    return [*prefix, *args, "--eval-store", "daemon", "--option", "allow-import-from-derivation", "false",
+            "--max-jobs", "0", snapshots[revision]]
+
+
+def launches(producer):
+    return producer.succeed(f"cat {state}/producers").splitlines()
+
+
+def expected_launch(provider, revision):
+    return " ".join([provider, *argv(provider, revision)])
+
+
+def check_exit(producer, provider, revision, invocation, source, attempt, service):
+    terminal = read(producer, journal, f"SELECT CAST(outcome AS TEXT) FROM hydra_eval_attempts WHERE {attempt}")
+    assert json.loads(terminal)["unit"] == service
+    nonce = service.removeprefix("hydra-iets-").removesuffix(".service")
+    receipt = json.loads(producer.succeed(f"cat {state}/managed/{nonce}.exit.json"))
+    assert receipt["exitCode"] == 0 and receipt["reports"] == 2, receipt
+    command = receipt["command"]
+    assert command["nonce"] == nonce and bytes(command["source"]).hex() == source
+    assert command["invocation"] == str(invocation) and command["attempt"] == "0"
+    assert command["provider"] == ("iets" if provider == "iets" else "nixEvalJobs")
+    assert command["executable"] == (tools["iets"] if provider == "iets" else tools["alternate"])
+    assert command["argv"] == argv(provider, revision)
+
+
+def check_builds(latest, invocation, facts, status="succeeded"):
+    assert latest["id"] == invocation, latest
+    builds = latest["builds"]
+    assert len(builds) == len(facts)
+    for name, (drv, _) in facts.items():
+        (build,) = [b for b in builds if b["selection"] == {"name": list(name), "output": "dev"}]
+        assert build["derivationPath"] == drv and build["status"] == status, build
+
+
+def charge(machine, request, operation):
+    return read(machine, ledger, "SELECT CAST(resource AS TEXT), units FROM hydra_resource_reserved_charges "
+                f"WHERE request_id='{request}' AND operation='{operation}'")
+
+
+def cache_requests(client, path):
+    request_log = shlex.quote("GET /" + narinfo(path) + " ")
+    return f"journalctl -u scheduled-cache --no-pager | grep -F '{client} ' | grep -F {request_log}"
+
+
+def inspect_report(machine, producer, authority, invocation, source, ordinal, raw):
+    report = json.loads(raw)
+    selection = {"name": report["attrPath"], "output": "dev"}
+    assert selection in selections
+    drv, outputs = report["drvPath"], report["outputs"]
+    assert set(outputs) == {"out", "dev"}
+    output = outputs["dev"]
+    row = read(machine, registry, "SELECT request_id, CAST(evidence AS TEXT) FROM hydra_realization_intents "
+               f"WHERE invocation='{invocation}' AND attempt_number='0' AND ordinal='{ordinal}'")
+    encoded_id, evidence = row.split("|", 1)
+    # The SQLite registration table biases unsigned request IDs into the signed range.
+    request = str(2**63 + int(encoded_id))
+    intent = json.loads(evidence)
+    citation = intent["headlessReport"]
+    assert citation == selection | {
+        "authority": authority, "invocation": str(invocation), "attempt": "0", "binding": source,
+        "operation": "17", "assignment": "0", "ordinal": str(ordinal), "derivation": drv,
+        "outputs": [list(pair) for pair in sorted(outputs.items())], "originStore": "local",
+    }, citation
+    (offer,) = intent["placements"]
+    assert all(offer[key] == placement[key] for key in ("id", "worker", "operation", "claimant", "demand")), offer
+    expected_work = json.loads(offer["descriptor"].removeprefix("hydra-realization:1:"))
+    assert expected_work["derivationPath"] == drv and expected_work["outputPath"] == output
+    assert expected_work["outputName"] == "dev"
+
+    capture = "journalctl -u 'hydra-iets-capture-*.service' --no-pager -o cat"
+    message = f"verified derivation publication for {invocation}/0 report {ordinal}"
+    producer.wait_until_succeeds(capture + " | grep -Fx " + shlex.quote(message), timeout=timeout)
+    refs_command = shlex.join([nix_store, "--store", "local", "-qR", drv])
+    refs = set(producer.succeed(refs_command).splitlines())
+    (dependency,) = [path for path in refs if path.endswith("-hydra-scheduled-input")]
+    assert drv in refs
+    for path in refs:
+        info = shlex.quote(f"{published}/{narinfo(path)}")
+        producer.succeed(f"grep -Fx {shlex.quote('StorePath: ' + path)} {info} && grep -q '^Sig: scheduled:' {info}")
+    for path in outputs.values():
+        producer.fail(f"test -e {shlex.quote(published + '/' + narinfo(path))}")
+    cold = {drv, dependency, *outputs.values()}
+    assert _worker_invalid(machine, builder, *cold) == cold
+    assert _worker_invalid(producer, builder, *outputs.values()) == set(outputs.values())
+    return request, row, (ordinal, report, offer["descriptor"], refs, dependency)
+
+
+def check_blocked(machine, producer, client, invocation, request, fact):
+    drv, outputs = fact
+    machine.succeed(scheduler("reconcile"), timeout=timeout)
+    machine.succeed(scheduler("execute-realizations"), timeout=timeout)
+    assert placement["demand"] == evaluation["demand"] == [{"name": "eval", "units": 1}]
+    assert charge(machine, invocation, "17") == "eval|1"
+    for table in ("reserved_grants", "worker_launches", "worker_executions"):
+        assert read(machine, ledger, f"SELECT count(*) FROM hydra_resource_{table} WHERE request_id='{request}'") == "0"
+    assert len(machine.succeed(f"cat {state}/builds").splitlines()) == 2 * (invocation - 1)
+    assert _worker_invalid(machine, builder, drv, *outputs.values()) == {drv, *outputs.values()}
+    producer.fail(cache_requests(client, drv))
+
+
+def build_next(machine, producer, client, provider, revision, waiting, count):
+    # With one shared slot both intents can be eligible after release. Accept
+    # either order, removing only the exact request selected by the planner.
+    machine.succeed(scheduler("reconcile"), timeout=timeout)
+    request = read(machine, ledger, "SELECT request_id FROM hydra_resource_reserved_grants "
+                   "WHERE operation='29' AND slot_held=1")
+    assert request in waiting, (request, list(waiting))
+    ordinal, report, descriptor, refs, dependency = waiting.pop(request)
+    drv, outputs = report["drvPath"], report["outputs"]
+    output = outputs["dev"]
+    cold = {drv, dependency, *outputs.values()}
+    refs_command = shlex.join([nix_store, "--store", "local", "-qR", drv])
+    assert charge(machine, request, "29") == f"{build_resource}|1"
+    grant = read(machine, ledger, "SELECT CAST(descriptor AS TEXT) FROM hydra_resource_reserved_grants "
+                 f"WHERE request_id='{request}' AND operation='29' AND assignment='0' "
+                 "AND generation='0' AND claimant='19' AND slot_held=1")
+    assert json.loads(grant) == {"work": descriptor, "demand": placement["demand"]}
+    assert _worker_invalid(machine, builder, *cold) == cold
+    result = query(ledger, f"SELECT state FROM hydra_resource_reserved_requests WHERE request_id='{request}'")
+    machine.wait_until_succeeds(scheduler("execute-realizations") + " && " + result + " | grep -Fx succeeded",
+                                timeout=timeout)
+    admission, transcript = builder_join(machine, builder, f"{request}-0-0")
+    assert admission["descriptor"] == grant and admission["operation"] == "29" and admission["claimant"] == "19"
+    (built,) = json.loads(json.loads(transcript)["report"])
+    assert built["drvPath"] == drv and built["outputs"]["dev"] == output
+    assert not _worker_invalid(machine, builder, *cold)
+    assert _worker_invalid(producer, builder, *outputs.values()) == set(outputs.values())
+    assert set(machine.succeed(refs_command).splitlines()) == refs
+    machine.succeed(shlex.join([nix_store, "--store", "local", "--verify-path", *refs, *outputs.values()]))
+    for path in (drv, dependency):
+        producer.succeed(cache_requests(client, path) + " | grep -F ' 200 '")
+    early = tuple(report["attrPath"]) == names["one"]
+    value = revision if early else "sibling-" + revision
+    expected = "scheduled-" + ("early-" if early else "sibling-") + revision
+    assert machine.succeed(shlex.join(["cat", dependency])) == expected + "\n"
+    log = machine.succeed(shlex.join([nix_store, "--store", "local", "-l", drv]))
+    assert "built " + expected in log.splitlines(), log
+    calls = machine.succeed(f"cat {state}/builds").splitlines()
+    assert len(calls) == count and calls[-1].endswith(f" -- {drv}^dev"), calls
+    assert machine.succeed(shlex.join(["cat", outputs["out"]])) == "out\n"
+    contents = machine.succeed(shlex.join(["cat", output]))
+    assert contents == value + "\n" + dependency + "\n"
+    released = query(ledger, f"SELECT slot_held FROM hydra_resource_reserved_grants WHERE request_id='{request}'")
+    machine.wait_until_succeeds(released + " | grep -Fx 0", timeout=timeout)
+    print(f"{provider} {revision} report {ordinal} built {drv} dev {output} containing {contents!r}", flush=True)
+
+
+def run_revision(machine, producer, provider, client, revision, invocation, config):
+    # Publication authorizes one deployed profile at a time. Rotate it
+    # between completed jobsets, retaining the queue, journal and stores.
+    configure(producer, evaluator_config, config | {"derivationPublication": publication(revision, selections)})
+    producer.succeed("systemctl restart scheduled-evaluator")
+    producer.wait_for_open_port(tools["evaluatorPort"], timeout=timeout)
+    if invocation == 1:
+        machine.succeed("systemctl start scheduled-web")
+        machine.wait_for_open_port(3000, addr="127.0.0.1", timeout=timeout)
+        machine.succeed(f"systemctl start {builder['unit']}")
+        machine.wait_for_open_port(builder["port"], addr="127.0.0.1", timeout=timeout)
+    authority = config["prelaunchAuthority"]
+    url = f"{origin}/jobset/demo/{revision}"
+    curl = [tools["curl"], "-fsS", "--max-time", "10", url]
+    detail = shlex.join(curl + ["-H", "Accept: application/json"])
+    machine.wait_until_succeeds(detail, timeout=timeout)
+    assert json.loads(machine.succeed(detail))["latest"] is None
+    page = machine.succeed(shlex.join(curl + ["-H", "Accept: text/html"]))
+    form = re.search(r'<form method="post"\s+action="([^"]+)">', page)
+    field = re.search(r'<input type="hidden" name="triggerId"\s+value="([0-9a-f-]{36})">', page)
+    assert form and form[1] == url and field and "Evaluate jobset" in page, page
+    post = shlex.join(curl + [
+        "-H", "Accept: text/html", "-H", f"Origin: {origin}", "--referer", url,
+        "--data-urlencode", f"triggerId={field[1]}", "-o", "/dev/null", "-w", "%{http_code} %{redirect_url}",
+    ])
+    submit_and_restart(machine, producer, post, url, detail, invocation, field[1])
+    enrolled = read(machine, registry, "SELECT CAST(binding AS TEXT) FROM hydra_jobset_runs "
+                    f"WHERE invocation={invocation} AND CAST(trigger AS TEXT)='{field[1]}'")
+    binding = json.loads(enrolled)
+    assert binding["arguments"] == [*args, snapshots[revision]] and binding["selections"] == selections
+    retained = binding["producer"]
+    assert retained["authority"] == authority and len(retained["operation"]) == 32
+    profile = bytes(retained["journalSource"])
+    executable = tools["iets"] if provider == "iets" else tools["alternate"]
+    expected = {"profile": revision, "source": snapshots[revision],
+                "evaluationArgs": args, "executable": executable}
+    expected["bindingDescriptor"] = descriptor(provider)
+    assert json.loads(profile) == expected
+    source = (b"\0hydra.jobset-operation.v1" + bytes(retained["operation"]) + profile).hex()
+    assert read(producer, journal, "SELECT count(*) FROM hydra_eval_attempts") == str(invocation - 1)
+    assert read(machine, ledger, "SELECT count(*) FROM hydra_resource_reserved_grants") == str((1 + len(selections)) * (invocation - 1))
+    machine.succeed(scheduler("reconcile"), timeout=timeout)
+    assert read(machine, ledger, "SELECT operation,generation,assignment,claimant,slot_held "
+                f"FROM hydra_resource_reserved_grants WHERE request_id='{invocation}'") == "17|0|0|7|1"
+    expected_calls = [expected_launch(provider, rev) for rev in revisions[:invocation]]
+    assert launches(producer) == expected_calls[:-1]
+    attempt = f"invocation='{invocation}' AND number='0'"
+    gate = arm(producer, revision)
+    machine.succeed(scheduler("execute-evaluations"), timeout=timeout)
+
+    directory = gate[0]
+    producer.wait_until_succeeds(f"test -s {directory}/blocked", timeout=timeout)
+    first = producer.succeed(f"cat {directory}/first").strip()
+    second = producer.succeed(f"cat {directory}/blocked").strip()
+    assert {first, second} == set(names)
+    reader = check_gate(producer, gate)
+    prefix = reports_at(producer, attempt, source, sealed=False)
+    early = facts_of(producer, prefix)
+    assert set(early) == {names[first]}
+    assert launches(producer) == expected_calls
+    machine.succeed(scheduler("execute-evaluations"), timeout=timeout)
+    request, first_intent, inspected = inspect_report(machine, producer, authority, invocation, source, 0, prefix[0])
+    waiting = {request: inspected}
+    if shared_slot:
+        check_blocked(machine, producer, client, invocation, request, early[names[first]])
+    else:
+        build_next(machine, producer, client, provider, revision, waiting, 2 * invocation - 1)
+    pending = json.loads(machine.succeed(detail))["latest"]
+    assert pending["status"] == pending["evaluation"]["status"] == "pending", pending
+    check_builds(pending, invocation, early, "pending" if shared_slot else "succeeded")
+    assert read(machine, ledger, "SELECT slot_held FROM hydra_resource_reserved_grants "
+                f"WHERE request_id='{invocation}'") == "1"
+    assert read(machine, registry, f"SELECT count(*) FROM hydra_realization_intents WHERE invocation='{invocation}'") == "1"
+    assert read(machine, ledger, "SELECT count(*) FROM hydra_resource_worker_launches") == str(2 * invocation - 1 - len(waiting))
+    assert reports_at(producer, attempt, source, sealed=False) == prefix
+    assert check_gate(producer, gate) == reader
+    status = "blocked on shared slot" if shared_slot else "succeeded"
+    print(f"{provider} {revision} request {request} {status} while reader {reader} waited on {second}", flush=True)
+    release_gate(producer, gate)
+    reports = reports_at(producer, attempt, source, sealed=True)
+    facts = facts_of(producer, reports)
+    assert set(facts) == set(names.values()) and launches(producer) == expected_calls
+    machine.succeed(scheduler("execute-evaluations"), timeout=timeout)
+    check_exit(producer, provider, revision, invocation, source, attempt, reader[1])
+    assert reports[0] == prefix[0] and tuple(json.loads(reports[1])["attrPath"]) == names[second]
+    assert read(machine, registry, "SELECT request_id, CAST(evidence AS TEXT) FROM hydra_realization_intents "
+                f"WHERE invocation='{invocation}' AND attempt_number='0' AND ordinal='0'") == first_intent
+    if shared_slot:
+        assert read(machine, ledger, "SELECT slot_held FROM hydra_resource_reserved_grants "
+                    f"WHERE request_id='{invocation}' AND operation='17'") == "0"
+    sibling, _, inspected = inspect_report(machine, producer, authority, invocation, source, 1, reports[1])
+    assert request != sibling
+    waiting[sibling] = inspected
+    while waiting:
+        build_next(machine, producer, client, provider, revision, waiting, 2 * invocation - len(waiting) + 1)
+    # The gateway accounts for retained reports asynchronously on read.
+    deadline = time.monotonic() + timeout.total_seconds()
+    final = json.loads(machine.succeed(detail))["latest"]
+    while final["status"] == "pending" and time.monotonic() < deadline:
+        time.sleep(0.2)
+        final = json.loads(machine.succeed(detail))["latest"]
+    assert final["id"] == invocation and final["status"] == final["evaluation"]["status"] == "succeeded", final
+    check_builds(final, invocation, facts)
+    stored = replay_snapshot(machine, producer)
+    assert machine.succeed(post) == f"303 {url}"
+    for command in ("reconcile", "execute-evaluations", "execute-realizations"):
+        machine.succeed(scheduler(command), timeout=timeout)
+    assert json.loads(machine.succeed(detail))["latest"] == final
+    assert launches(producer) == expected_calls
+    builds = invocation * len(selections)
+    assert read(machine, registry, "SELECT count(*) FROM hydra_jobset_runs") == str(invocation)
+    assert read(machine, registry, "SELECT count(*) FROM hydra_realization_intents") == str(builds)
+    launches_sql = "SELECT state FROM hydra_resource_worker_launches"
+    assert read(machine, ledger, launches_sql).splitlines() == ["retired-claimed"] * builds
+    grants = "SELECT operation, slot_held FROM hydra_resource_reserved_grants ORDER BY operation"
+    assert read(machine, ledger, grants).splitlines() == ["17|0"] * invocation + ["29|0"] * builds
+    assert replay_snapshot(machine, producer) == stored
+    assert reports_at(producer, attempt, source, sealed=True) == reports
+    assert read(producer, journal, "SELECT count(*) FROM hydra_eval_attempts") == str(invocation)
+    check_direct_outputs(machine, producer, facts)
+    return facts, (post, url, detail, final, stored)
+
+
+results = {}
+for host, remote, name, address, client in (
+    (controller, producer, "iets", tools["producer"], tools["controller"]),
+    (alternatecontroller, alternateproducer, "nix-eval-jobs", tools["alternateProducer"], tools["alternateController"]),
+):
+    with subtest(f"Provision separate {name} evaluator and controller stores"):
+        settings = prepare(host, remote, name, address)
+    for index, revision in enumerate(revisions, 1):
+        mode = "one shared slot" if shared_slot else "spare build capacity"
+        with subtest(f"{name} exports revision {revision} and builds both selections with {mode}"):
+            results[name, revision], replay = run_revision(host, remote, name, client, revision, index, settings)
+            if index == 1:
+                first = replay
+    replay_original(host, remote, first, replay)
+    host.shutdown()
+    remote.shutdown()
+
+compare(results)

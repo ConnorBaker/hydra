@@ -138,9 +138,9 @@ public def Citation.checkPage {id : JournalAuthority.Id} (citation : Citation id
 attributed binding at the same snapshot as the report. -/
 public def read {id : JournalAuthority.Id} (config : Config) (executable : String) (profile : Profiles.Profile)
     (reader : JournalAuthority.Reader id) (citation : Citation id) : IO Iets.Report := do
-  unless profile.key == config.profile && Profiles.validKey profile.key &&
-      (← IO.ofExcept (ManagedIets.enabled profile.bindingDescriptor)) do
+  unless profile.key == config.profile && Profiles.validKey profile.key do
     throw (IO.userError "expected the configured managed publication profile")
+  discard <| IO.ofExcept (profile.managedProvider executable)
   unless config.selections.any (fun s => s.name == citation.data.name && s.output == citation.data.output) do
     throw (IO.userError "citation outside publication selections")
   unless citation.data.profileBinding == profile.binding executable do

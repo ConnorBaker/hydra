@@ -11,6 +11,10 @@ private def manager (shell chmod root : System.FilePath) : IO System.FilePath :=
   IO.FS.writeFile executable (s!"#!{shell}\n" ++ "
 IFS= read -r expected < \"$0.unit\"
 test \"$5\" = \"$expected\" || exit 27
+if test \"$3\" = --property=ExecMainStartTimestampMonotonic; then
+  while IFS= read -r line; do printf '%s\\n' \"$line\"; done < \"$0.start\"
+  exit
+fi
 while IFS= read -r line; do printf '%s\\n' \"$line\"; done < \"$0.view\"
 if test -s \"$0.next\"; then
   while IFS= read -r line; do printf '%s\\n' \"$line\"; done < \"$0.next\" > \"$0.view\"
@@ -66,8 +70,79 @@ private def checkAttachment (manager root : System.FilePath) : IO Unit := do
   expect (current.incarnation == second && current.cpuUsec == some 350 && replacement.scope == bound.scope)
     "the same meter path and increasing counter can belong to a different physical start"
 
+private def checkCommands (root manager : System.FilePath) (collector forecast : String)
+    (target : Target) (invocation : String) : IO Unit := do
+  let file := root / "collect.json"
+  IO.FS.writeFile file (Json.mkObj [
+    ("boundary", toJson (root / "boundary")), ("systemctl", toJson manager),
+    ("cgroupRoot", toJson (root / "cgroup")), ("request", toJson "7"), ("generation", toJson "1"),
+    ("assignment", toJson 4), ("operation", toJson "3"), ("claimant", toJson "2"),
+    ("descriptor", toJson "exact descriptor"), ("worker", toJson target.worker),
+    ("workKey", toJson target.workKey), ("intervals", toJson 1), ("intervalMs", toJson 10)]).compress
+  let legacy ← IO.Process.output { cmd := collector, args := #[file.toString] }
+  let profiles : Array Hydra.Usage.PhaseProfile.RetainedProfile ←
+    IO.ofExcept (Json.parse legacy.stdout >>= fromJson?)
+  expect (legacy.exitCode == 0 && profiles.size == 1) "the original command still emits profiles"
+  let launch := root / "systemctl-fixture.start"
+  let run := IO.Process.output { cmd := collector, args := #["--recording", file.toString] }
+  let id := s!"InvocationID={invocation}\n"
+  let field := "ExecMainStartTimestampMonotonic="
+  let now := (← IO.monoNanosNow) / 1000
+  for invalid in [id, id ++ field ++ "0\n", id ++ field ++ s!"{now + 60000000}\n",
+      id ++ field ++ "1\n" ++ field ++ "2\n", "InvocationID=11111111111111111111111111111111\n" ++
+        field ++ "1\n"] do
+    IO.FS.writeFile launch invalid
+    let rejected ← run
+    expect (rejected.exitCode != 0 && rejected.stdout.isEmpty) "unverified launch supplied a recording"
+  let before := (← IO.monoNanosNow) / 1000
+  let start := before - 5000
+  IO.FS.writeFile launch (field ++ s!"{start}\n" ++ id)
+  let output ← run
+  let after := (← IO.monoNanosNow) / 1000
+  expect (output.exitCode == 0) output.stderr
+  let raw ← IO.ofExcept (Json.parse output.stdout)
+  let recording : Hydra.Usage.PhaseRecording.Recording ← IO.ofExcept (fromJson? raw)
+  let p := recording.profile
+  let #[point] := p.points | throw (IO.userError "missing interval")
+  expect (recording.reference == .launch && recording.stopped == .sampleLimit &&
+    start + recording.offsetUsec ≥ before && start + recording.offsetUsec + point.runningUsec ≤ after &&
+    p.kind == .realization && p.citation.build == invocation &&
+    p.execution.occurrence == target.identity.occurrence && p.execution.authority == target.identity.boundary &&
+    p.execution.attempt == target.attempt && p.citation.worker == target.worker &&
+    p.citation.key == target.workKey && (← IO.ofExcept (raw.getObjValAs? String "unit")) == target.unit)
+    "recording lost its launch, time bounds or admission"
+  let path := root / "recording.json"
+  IO.FS.writeFile path output.stdout
+  -- Move the proposed event so the sole observed interval fills exactly one slot.
+  let width := point.runningUsec
+  let offset := width - recording.offsetUsec % width
+  let slots := (offset + recording.offsetUsec) / width + 1
+  let cut := p.citation.recordedAtMs
+  let series := Json.mkObj [("worker", toJson target.worker), ("metric", toJson "cpuMilli"),
+    ("limit", toJson 1000), ("held", toJson (Array.replicate slots 0)),
+    ("measurement", Json.mkObj [("domain", toJson "resourceGroup")])]
+  let grid := Json.mkObj [("originMs", toJson cut), ("clock", toJson "elapsed"),
+    ("slotUsec", toJson width), ("slots", toJson slots), ("series", toJson #[series])]
+  let selection : Hydra.Usage.PhaseRecording.Selection :=
+    ⟨target.worker, target.workKey, .realization, p.citation, p.execution, .launch, 0⟩
+  let offer := ((toJson selection).setObjVal! "request" (toJson "next")).setObjVal! "alternative" (toJson "local")
+  let config := root / "forecast.json"
+  for delay in [offset, offset + 1] do
+    IO.FS.writeFile config (Json.mkObj [("history", toJson "test"), ("grid", grid),
+      ("recordings", toJson #[path]), ("cutMs", toJson cut),
+      ("offers", toJson #[offer.setObjVal! "offsetUsec" (toJson delay)])]).compress
+    let projected ← IO.Process.output { cmd := forecast, args := #[config.toString] }
+    expect (projected.exitCode == 0) projected.stderr
+    let report ← IO.ofExcept (Json.parse projected.stdout)
+    let offers ← IO.ofExcept (report.getObjValAs? (Array Json) "offers")
+    if delay == offset then
+      let #[row] := offers | throw (IO.userError "missing realization projection")
+      expect ((← IO.ofExcept (row.getObjValAs? (Array Nat) "charges")) == #[0]) "lost measured zero"
+    else expect offers.isEmpty "a partial interval became a complete grid cell"
+
 def main (args : List String) : IO Unit := do
-  let [shell, chmod, directory] := args | throw (IO.userError "expected shell, chmod and fixtures directory")
+  let [shell, chmod, directory, collector, forecast] := args
+    | throw (IO.userError "expected shell, chmod, fixtures directory, collector and forecast")
   let root := System.FilePath.mk directory
   let manager ← manager shell chmod root
   checkAttachment manager root
@@ -90,6 +165,7 @@ def main (args : List String) : IO Unit := do
     IO.FS.writeFile (meter / "cpu.stat") "usage_usec 100\nuser_usec 50\n"
     IO.FS.writeFile (meter / "memory.current") "0\n"
     view root first target.unit
+    checkCommands root manager collector forecast target first
     let some reader ← openSystemd manager (root / "cgroup") target
       | throw (IO.userError "the original managed unit was not attached")
     let passes ← IO.mkRef (0 : Nat)

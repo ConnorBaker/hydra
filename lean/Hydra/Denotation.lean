@@ -31,6 +31,7 @@ public import Hydra.Denotation.FiniteSupport
 public import Hydra.Denotation.GrantAuthorization
 public import Hydra.Denotation.GrantProposal
 public import Hydra.Denotation.GrantRecovery
+public import Hydra.Denotation.InvocationHistory
 public import Hydra.Denotation.InvocationNamespace
 public import Hydra.Denotation.JobsetObservation
 public import Hydra.Denotation.JobsetRun

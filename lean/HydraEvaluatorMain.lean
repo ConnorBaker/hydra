@@ -90,7 +90,8 @@ private def repair (file citation : String) : IO Unit := do
   let iets ← tool config.iets "HYDRA_EVALUATOR_IETS"
   let id ← IO.ofExcept (JournalAuthority.parse authority)
   let reader ← SQLiteJournal.openReader sqlite config.journal id
-  DerivationPublication.Repair.runFile publication iets profile reader citation
+  let executable := (← IO.ofExcept profile.nixEvalJobs).getD iets
+  DerivationPublication.Repair.runFile publication executable profile reader citation
 
 private def serve (file bind : String) : IO Unit := do
   let (host, port) ← address bind

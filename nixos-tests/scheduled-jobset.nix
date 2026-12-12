@@ -10,9 +10,12 @@
   iets,
   sharedSlot ? false,
   repair ? false,
+  paired ? false,
+  nix-eval-jobs ? null,
 }:
 
 assert !(repair && sharedSlot);
+assert !paired || (nix-eval-jobs != null && !repair);
 let
   pkgs = nixpkgs.legacyPackages.${system};
   inherit (pkgs) lib;
@@ -34,13 +37,29 @@ let
       ci.waitForVerification = assert import ${state}/release.nix == "release"; { };
     }
   '';
-in
-(import (nixpkgs + "/nixos/lib/testing-python.nix") { inherit system; }).simpleTest {
-  name =
-    "hydra-scheduled-jobset"
-    + lib.optionalString sharedSlot "-shared-slot"
-    + lib.optionalString repair "-repair";
-  nodes.controller = {
+  gateDirectory = "${state}/gate";
+  snapshots = import ./scheduled-evaluator-inputs.nix {
+    inherit pkgs gateDirectory;
+    coldInput = true;
+  };
+  logProducer =
+    name: executable:
+    pkgs.writeShellScript "scheduled-managed-${name}" ''
+      set -eu
+      printf '%s %s\n' ${name} "$*" >> ${state}/producers
+      exec ${executable} "$@"
+    '';
+  logBuilder = pkgs.writeShellScript "scheduled-stock-nix" ''
+    set -eu
+    for argument in "$@"; do
+      if test "$argument" = build; then
+        printf '%s\n' "$*" >> ${state}/builds
+        break
+      fi
+    done
+    exec ${pkgs.nix}/bin/nix "$@"
+  '';
+  controller = {
     imports = [ builder.node ];
     virtualisation.memorySize = 3072;
     # The first missing narinfo must be retried when the HTTP view catches up.
@@ -54,8 +73,11 @@ in
       };
     };
   };
-  nodes.producer = {
-    boot.kernel.sysctl."vm.overcommit_memory" = 1;
+  producer = {
+    boot.kernel.sysctl = {
+      "vm.overcommit_memory" = 1;
+    }
+    // lib.optionalAttrs paired { "fs.lease-break-time" = 240; };
     virtualisation = {
       memorySize = 2048;
       writableStore = true;
@@ -66,11 +88,13 @@ in
       cachePort
     ];
     nix.package = pkgs.nix;
+    nix.distributedBuilds = false;
     # The detached Iets capture also needs the producer's local trust policy.
     nix.extraOptions = "!include ${state}/store-trust.conf";
     nix.settings = {
       experimental-features = [ "nix-command" ];
       substitute = false;
+      sandbox = true;
     };
     systemd.services.scheduled-evaluator = {
       environment.IETS_CACHE = "false";
@@ -83,6 +107,20 @@ in
       Type = "exec";
       ExecStart = "${lib.getExe pkgs.python3} -m http.server --bind 0.0.0.0 --directory ${state}/served-cache ${toString cachePort}";
     };
+  };
+in
+(import (nixpkgs + "/nixos/lib/testing-python.nix") { inherit system; }).simpleTest {
+  name =
+    "hydra-scheduled-jobset"
+    + lib.optionalString repair "-repair"
+    + lib.optionalString paired "-comparison"
+    + lib.optionalString sharedSlot "-shared-slot";
+  nodes = {
+    inherit controller producer;
+  }
+  // lib.optionalAttrs paired {
+    alternatecontroller = controller;
+    alternateproducer = producer;
   };
   testScript =
     { nodes, ... }:
@@ -103,14 +141,50 @@ in
         curl = lib.getExe pkgs.curl;
         sqlite = "${pkgs.sqlite.bin}/bin/sqlite3";
         iets = lib.getExe iets;
+      }
+      // lib.optionalAttrs paired {
+        inherit gateDirectory;
+        python = "${pkgs.python3}/bin/python3";
+        gateScript = "${./lease-gate.py}";
+        alternate = toString (logProducer "nix-eval-jobs" "${nix-eval-jobs}/bin/nix-eval-jobs");
+        iets = toString (logProducer "iets" (lib.getExe iets));
+        buildNix = toString logBuilder;
+        alternateController = nodes.alternatecontroller.networking.primaryIPAddress;
+        alternateProducer = nodes.alternateproducer.networking.primaryIPAddress;
       };
+      toolTypes = lib.mapAttrsToList (
+        key: value: "${key}: ${if builtins.isInt value then "int" else "str"}"
+      ) tools;
     in
-    builtins.readFile ./kubernetes/managed-builder.py
-    + ''
-      shared_slot = ${if sharedSlot then "True" else "False"}
-      repair = ${if repair then "True" else "False"}
-      tools = ${builtins.toJSON tools}
-      builder = ${builtins.toJSON builder.settings}
-    ''
-    + builtins.readFile ./scheduled-jobset.py;
+    lib.concatStringsSep "\n\n" (
+      [
+        (builtins.readFile ./kubernetes/managed-builder.py)
+        ''
+          from typing import TypedDict
+
+          class ScheduledTools(TypedDict):
+              ${lib.concatStringsSep "\n    " toolTypes}
+
+          shared_slot = ${if sharedSlot then "True" else "False"}
+          repair = ${if repair then "True" else "False"}
+          tools: ScheduledTools = ${builtins.toJSON tools}
+          builder = ${builtins.toJSON builder.settings}
+        ''
+        (builtins.readFile ./scheduled-jobset-common.py)
+      ]
+      ++ (
+        if paired then
+          [
+            ''
+              snapshots = ${builtins.toJSON (builtins.mapAttrs (_: toString) snapshots)}
+            ''
+            (builtins.readFile ./scheduled-paired-gate.py)
+            (builtins.readFile ./scheduled-paired-replay.py)
+            (builtins.readFile ./scheduled-paired-output.py)
+            (builtins.readFile ./scheduled-jobset-comparison.py)
+          ]
+        else
+          [ (builtins.readFile ./scheduled-jobset.py) ]
+      )
+    );
 }

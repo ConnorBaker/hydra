@@ -13,6 +13,7 @@ import Hydra.Controller.ReportMaterialization.Recovery
 import Hydra.Controller.ReportMaterializationRefinement
 import Hydra.Controller.WorkerDispatch
 import Hydra.Denotation.BackendSubstitution
+import Hydra.Denotation.InvocationHistory
 import Hydra.Denotation.InvocationNamespace
 import Hydra.Denotation.ScopedCompletionObservations
 import Hydra.Evaluator.Backend
@@ -124,8 +125,10 @@ Fix a registry history and the selected occurrences for one page. A proposed che
 Conversely, a successful session justified by the final registry admits an exact replay from that registry. This constructs a fresh pass. The observations alone cannot reconstruct earlier writes or callback effects.
 :::
 
-:::theorem "report-materialization-runtime" (parent := "report-materialization-refinement") (uses := "ordered-registration-correspondence, report-receipt-checkpoint-counterexample, selection-from-open-prefix")
-Relate a live consumer to its chosen policy. Establish source attribution and selection from the retained prefix. Show how duplicate job observations, refusals, lost replies, and callback failures affect the durable registrations, received notifications and recoverable cursor. Prove that restarting from that cursor or rereading the retained prefix preserves the original citations. Separate any promise of unique notification delivery from exact registration replay.
+:::theorem "report-materialization-runtime" (parent := "report-materialization-refinement") (uses := "ordered-registration-correspondence, report-receipt-checkpoint-counterexample, selection-from-open-prefix, ordered-runtime-page, ordered-runtime-selection")
+The {bpref "ordered-runtime-page"}[successful page step] relates a checkpoint proposal to its poll, classification and ordered registration rounds in Lean for the caller's registration policy. The {bpref "ordered-runtime-selection"}[named selection law] identifies requests at the first occurrence of a name when the reported job provides the requested output.
+
+Establish the origin of the supplied report prefix and the durable effects of the chosen registry and callbacks. Show how refusals, lost replies and callback failures affect the registrations, received notifications and recoverable cursor. Prove that restarting from that cursor or rereading the retained prefix preserves the original citations, including across duplicate observations. Separate any promise of unique notification delivery from exact registration replay.
 :::
 
 # Realization
@@ -228,9 +231,29 @@ Completion history and authority
 
 The {bpref "request-resolution"}[request outcome policy] determines which evidence and principals may propose a terminal decision for each generation. A scheduler applies its own policy for choosing work and allocating resources. Where the outcome policy can revoke or replace the authority used by a worker, a conforming resolution must check that authority at the decision effect.
 
-:::definition "persistence-contract" (parent := "completion-contracts") (uses := "sequential-completion-history")
+:::theorem "invocation-history" (parent := "completion-contracts") (uses := "concurrent-grant-history") (lean := "Hydra.InvocationHistory.Explains, Hydra.InvocationHistory.Explains.bounds, Hydra.InvocationHistory.Explains.admits, Hydra.InvocationHistory.unanswered_of_surplus")
+Which calls can account for a committed journal? Fix an initial state and a sequential interpretation of each command. One order must respect response precedence, explain every observed reply and yield exactly the logical journal when we keep only the commands. Replaying this journal gives a final state admitted by the same history.
+
+Count repeated commands separately, including exact retries. For each command the journal count lies between the number of answered calls and the number of submitted calls. If a chosen class of commands has more entries than answered calls, every explaining order includes an unanswered call in that class.
+:::
+
+:::theorem "protected-invocation-history" (parent := "completion-contracts") (uses := "invocation-history, protected-authority-promotion-history") (lean := "Hydra.InvocationHistory.schedule_append, Hydra.InvocationHistory.agrees_append, Hydra.InvocationHistory.Explains.append, Hydra.InvocationHistory.Explains.served")
+Keep the order explaining a protected prefix. Start the explanation of the suffix from the state obtained by replaying that prefix. The two sets of calls must have disjoint start positions, and no reply in the second set may precede a start in the first. The calls can overlap. Concatenating the orders then preserves precedence and every observed reply.
+
+After any finite sequence of authority steps, a snapshot eligible to serve extends the original protected prefix. Under the same conditions, explaining just the extra commands suffices to extend the original explanation. The adapter must supply the calls available at each cut. A later retry cannot stand in for an invocation missing from the original explanation.
+:::
+
+:::theorem "invoked-grant-receipt" (parent := "completion-contracts") (uses := "protected-invocation-history, completion-journal-refinement, read-only-grant-receipt") (lean := "Hydra.InvocationHistory.completion, Hydra.InvocationHistory.receipt_invoked, Hydra.InvocationHistory.protected_receipt")
+Replay an explained completion journal from the empty state. An exact recorded receipt implies that someone invoked a grant with that generation, operation, claimant, expected assignment and work descriptor. Several identical calls can match. If the receipt is in the protected prefix, an exact retry at any later serving snapshot returns that receipt and leaves the recovered authority unchanged. This includes refused comparisons and commitments whose replies were lost.
+:::
+
+:::theorem "uninvoked-promotion" (parent := "completion-contracts") (uses := "protected-invocation-history, invoked-grant-receipt") (lean := "Hydra.InvocationHistory.promotion_requires_invocation")
+Protect a single answered reservation. A successor can preserve it and serve an extended journal containing a grant of assignment zero. An unanswered grant call expecting an unassigned generation explains that snapshot. Remove the call and the same promotion still satisfies the prefix rule, but the reservation alone cannot explain the served journal. Restoring the call with its expectation changed to assignment zero restores the count while leaving the grant unexplained. Only the reservation is protected in this example.
+:::
+
+:::definition "persistence-contract" (parent := "completion-contracts") (uses := "sequential-completion-history, invocation-history")
 Open specification. A service states which effects are atomic, when it acknowledges them, and which observations survive the failures it covers. When the service promises a durable terminal observation, a decision exposed by an authoritative read must remain visible on subsequent authoritative reads. The same requirement applies if the caller that proposed the decision lost its reply.
-For linearizable operations, each covered history must admit a legal sequential interpretation that respects the precedence of calls whose lifetimes do not overlap. An operation with no reply can still contribute an effect that explains a later observation. The sequential model is checked. The crash and visibility assumptions and their connection to concurrent histories remain part of the interface specification.
+For linearizable operations, each covered history must admit a legal sequential interpretation that respects the precedence of calls whose lifetimes do not overlap. An operation with no reply can still contribute an effect that explains a later observation. A backend using the {bpref "invocation-history"}[logical journal] must account for each included call even if it combines physical writes. Establishing such an order for actual concurrent operations under the stated crash and visibility assumptions remains open.
 [Herlihy and Wing, Linearizability](https://www.cs.cmu.edu/~wing/publications/HerlihyWing90.pdf)
 :::
 
@@ -293,8 +316,8 @@ One authority admits work against the shared pool and records the full decision 
 Open refinement obligation. Once a grant call records a receipt, repeating the same request and operation identity as the same authenticated claimant must return the original result. This applies to receipts for successful grants and refused comparisons, including when authority has advanced. Recovering a historical receipt preserves current authority. A dispatch query for a pending generation recovers its current grant and the corresponding work descriptor. Show that these observations survive concurrent calls and the covered failures.
 :::
 
-:::proof "assignment-grant-recovery" (uses := "grant-receipt-replay, current-dispatch-recovery")
-Interpret durable grant records and current assignments in the grant model. Relate each recovered receipt and dispatch observation to that interpretation, including when a committed operation loses its reply. Extend the interpretation to concurrent histories and the persistence failures in scope.
+:::proof "assignment-grant-recovery" (uses := "grant-receipt-replay, current-dispatch-recovery, invoked-grant-receipt, uninvoked-promotion")
+Interpret durable grant records and current assignments in the grant model. The {bpref "uninvoked-promotion"}[promotion counterexample] shows why the caller needs evidence for the commands added by a successor. Relate each recovered receipt and dispatch observation to that interpretation, including when a committed operation loses its reply. Extend the interpretation to concurrent histories and the persistence failures in scope.
 :::
 
 :::theorem "guarded-outcome-refinement" (parent := "completion-contracts") (uses := "guarded-completion-store, request-policy-refinement, persistence-contract")

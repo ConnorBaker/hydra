@@ -13,16 +13,15 @@ namespace Hydra.Web.Jobsets.IetsDurableEvaluator
 open Lean Hydra.Controller Hydra.Evaluator
 open Hydra.Evaluator.Journal (Reader)
 
-/-- Bind a direct nix-eval-jobs profile or one of the existing Iets modes. -/
+/-- Use the worker's exact descriptor for either producer and execution mode. -/
 def bindingDescriptor (managed : Bool) (nixEvalJobs : Option String) : IO (Option Json) := do
   if let some executable := nixEvalJobs then
-    if managed then throw (IO.userError "managed execution is only available for Iets")
-    return some (← IO.ofExcept (Profiles.nixEvalJobsDescriptor executable))
+    return some (← IO.ofExcept (Profiles.nixEvalJobsDescriptor executable (managed := managed)))
   return if managed then some ManagedIets.profileDescriptor else none
 
 /-- Use the same executable selection as the worker for fresh and retained runs. -/
 def binding (profile : Profiles.Profile) (workerIets : String) : IO ByteArray := do
-  return profile.binding ((← IO.ofExcept profile.nixEvalJobs).getD workerIets)
+  return (← IO.ofExcept (profile.launchBinding workerIets)).2
 
 private def retainedProfile (run : DurableReceipt) : IO (Profiles.Profile × String) := do
   let some raw := String.fromUTF8? run.binding.producer.journalSource
@@ -71,10 +70,11 @@ def resolver (authority : String) (endpoint : Grpc.Endpoint) (pool : Option Eval
     let some operation := retained.operation
       | throw (IO.userError "The retained run has no evaluator operation token")
     let (profile, executable) ← retainedProfile run
-    unless (← binding profile executable) == retained.journalSource &&
+    let (alternate, source) ← IO.ofExcept (profile.launchBinding executable)
+    unless source == retained.journalSource &&
         profile.evaluationArgs.push profile.source == run.binding.arguments do
       throw (IO.userError "The retained run does not match its original evaluator profile")
-    let provider := if (← IO.ofExcept profile.nixEvalJobs).isSome then "nix-eval-jobs" else "Iets"
+    let provider := if alternate.isSome then "nix-eval-jobs" else "Iets"
     let route ← EvaluationAdmission.endpointFor authority endpoint
     let reserved ← pool.mapM fun pool => pool.forRun authority endpoint run
     let evaluator : DurableEvaluator (Iets.Report × String) Iets.Job Iets.Diagnostic Iets.Job ByteArray := {

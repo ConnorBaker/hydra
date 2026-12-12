@@ -102,7 +102,8 @@ pkgs.runCommand "hydra-lean-laws" { } ''
   check_lean --run ${./MeasuredAdmission.lean} ${pkgs.sqlite.bin}/bin/sqlite3
   mkdir "$TMPDIR/realization-telemetry"
   check_lean --run ${./RealizationTelemetry.lean} ${pkgs.bash}/bin/bash \
-    ${pkgs.coreutils}/bin/chmod "$TMPDIR/realization-telemetry"
+    ${pkgs.coreutils}/bin/chmod "$TMPDIR/realization-telemetry" \
+    ${leanLibrary}/bin/hydra-phase-collect ${leanLibrary}/bin/hydra-phase-forecast
   check_lean --run ${./PhaseSampler.lean} "$TMPDIR/portable-profile.json"
   echo "Checking jobset registration and evaluator journal recovery across processes"
   ${pkgs.coreutils}/bin/timeout --kill-after=5s 60s \
@@ -388,6 +389,10 @@ pkgs.runCommand "hydra-lean-laws" { } ''
     mkdir "$TMPDIR/derivation-publication"
     NIX_CONFIG="$retention_nix_config" check_lean --run ${./DerivationPublication.lean} \
       ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store ${pkgs.stdenv.hostPlatform.system} "$TMPDIR/derivation-publication"
+    NIX_CONFIG="$retention_nix_config" check_lean --run ${./ManagedEvalJobs.lean} \
+      ${leanLibrary}/bin/hydra-lean-evaluator ${pkgs.sqlite.bin}/bin/sqlite3 \
+      ${pkgs.bash}/bin/bash ${pkgs.coreutils}/bin/chmod \
+      ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store ${pkgs.stdenv.hostPlatform.system}
     mkdir "$TMPDIR/publication-repair"
     NIX_CONFIG="$retention_nix_config" check_lean --run ${./PublicationRepair.lean} \
       ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store ${pkgs.stdenv.hostPlatform.system} \

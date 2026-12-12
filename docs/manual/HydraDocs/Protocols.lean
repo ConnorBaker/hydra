@@ -1,5 +1,6 @@
 import Cslib.Languages.Mech.Choreography.Basic
 import Hydra.Controller.ReconciliationTrace
+import Hydra.Controller.ReportMaterialization.Runtime
 import Hydra.Controller.ReservationGrantTrace
 import Hydra.Denotation.Delivery
 import Hydra.Evaluator.ReportDelivery
@@ -393,6 +394,26 @@ Projection works in one direction. Consider the {bpref "repeated-registration-lo
 :::
 
 The consumer accepts a refusal without checking whether a particular registry could have issued it. The model assumes evidence for positive replies. Key stability depends on the registry, as in the {bpref "ordered-registration-pass"}[registration model]. It also leaves open what effects a callback can have before failing and whether repeating them is safe.
+
+### From report rows to a checkpoint
+
+:::theorem "ordered-runtime-rows" (parent := "report-registration-protocol") (uses := "ordered-report-session") (lean := "Hydra.Controller.ReportMaterialization.Runtime.requests, Hydra.Controller.ReportMaterialization.Runtime.appendRow, Hydra.Controller.ReportMaterialization.Runtime.Rounds, Hydra.Controller.ReportMaterialization.Runtime.registerRows_returns")
+Suppose `Core.registerRows` returns `.ok (table, pairs)`. Starting from the prior table, the classifier and selector produce that table and exactly the list of intents obtained by dropping the keys from the returned pairs. The Lean IO computation threads its state through a positive registry reply followed by a normal receipt callback return for each pair, in order. Selecting the same intent twice gives two such rounds even when the registry returns the same key.
+:::
+
+:::theorem "ordered-runtime-page" (parent := "report-registration-protocol") (uses := "ordered-runtime-rows, ordered-report-checkpoint") (lean := "Hydra.Controller.ReportMaterialization.Runtime.step_returns, Hydra.Controller.ReportMaterialization.Core.notify, Hydra.Controller.ReportMaterialization.Runtime.notify_result, Hydra.Controller.ReportMaterialization.Runtime.ordered_checkpoint")
+If `Core.step` returns `.ok page`, a successful poll from the previous cursor supplies both the rows for these rounds and the cursor in the proposed checkpoint. The proposed table is the classifier's result, finished with the terminal outcome if the returned cursor has one.
+
+Assume every returned intent and key satisfies the caller's registration relation. The step followed by `Core.notify` admits an ordered session trace for the classifier's selection list. Its guard checks that the proposed cursor equals the polled cursor. With no registrations the page needs no notification. Otherwise the notification must return normally for the trace to checkpoint. If it throws, the trace stops at `pageFailed` and the caller receives the error and the previous checkpoint even though every receipt callback returned.
+:::
+
+Consider a page notification that appends an entry to a log and then throws. The caller can retry from the previous checkpoint, recover the same registration key and append a second log entry. A registry that preserves every binding can still permit repeated notifications. The {bpref "report-materialization-runtime"}[recovery obligation] includes relating the Lean operations to durable effects across failures.
+
+:::theorem "ordered-runtime-selection" (parent := "report-registration-protocol") (uses := "ordered-runtime-rows, selection-from-open-prefix") (lean := "Hydra.Controller.ReportMaterialization.Runtime.requests_iff")
+Fix the producer's named selection rules and evidence function. Start from an open table and suppose classification succeeds through the current Iets row. An intent belongs to this row's request list exactly when the name is absent from both the initial table and earlier rows, the row reports a job with a matching requested output, and the intent cites the attempt, name, output and row ordinal with evidence computed from that job and the original input observation.
+
+This membership test needs no later row, seal or resolved output path. The order and multiplicity of registrations on a successful pass follow from the {bpref "ordered-runtime-rows"}[row computation].
+:::
 
 ## Discovery session refinement
 

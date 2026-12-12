@@ -43,8 +43,8 @@ def Endpoint.responseBefore (endpoint : Endpoint) (deadline : Nat) (service meth
   let some address := Hydra.Transport.Grpc.ipv4Address? endpoint.host
     | throw (IO.userError "expected an IPv4 evaluator address")
   Hydra.Transport.Grpc.withConnectionBefore ⟨address, endpoint.port⟩ deadline
-    (maxReceivedWireBytes := some maxReceivedWireBytes) fun connection => do
-      let (stream, timeout) ← _root_.Grpc.Client.startUnaryAsync connection service method endpoint.host request
-      H2.Client.awaitUnaryAsync connection stream timeout
+    (maxReceivedWireBytes := some maxReceivedWireBytes) fun connection =>
+      Hydra.Transport.Grpc.boundedUnaryResponse connection maxReceivedWireBytes
+        service method endpoint.host request
 
 end Hydra.Evaluator.Grpc

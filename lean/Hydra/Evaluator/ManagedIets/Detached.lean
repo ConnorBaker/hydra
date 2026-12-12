@@ -32,7 +32,9 @@ private structure Handoff where
   invocation : UInt64
   number : UInt64
   profile : Profiles.Profile
-  executable : String
+  -- A legacy Iets-only capture owner expects "executable". Require a
+  -- provider-aware decoder before the owner can commit the begin.
+  producerExecutable : String
   operation : Array Nat
   nonce : String
   publication : Option DerivationPublication.Config := none
@@ -45,13 +47,11 @@ private def Handoff.attempt (request : Handoff) : Attempt :=
 
 private def Handoff.source (request : Handoff) : ByteArray :=
   let operation : ByteArray := ⟨request.operation.map UInt8.ofNat⟩
-  Profiles.journalBinding (request.profile.binding request.executable) (some operation)
+  Profiles.journalBinding (request.profile.binding request.producerExecutable) (some operation)
 
-private def Handoff.check (request : Handoff) : IO Unit := do
+private def Handoff.check (request : Handoff) : IO Provider := do
   request.authority.validate
-  let managed ← IO.ofExcept (enabled request.profile.bindingDescriptor)
-  unless managed && (System.FilePath.mk request.executable).isAbsolute &&
-      !request.profile.source.trimAscii.isEmpty && !request.profile.source.startsWith "-" &&
+  unless !request.profile.source.trimAscii.isEmpty && !request.profile.source.startsWith "-" &&
       Profiles.validKey request.profile.key && request.operation.size == 32 &&
       request.operation.all (· < 256) && request.nonce.length == 32 &&
       request.nonce.toList.all ("0123456789abcdef".contains ·) do
@@ -60,6 +60,7 @@ private def Handoff.check (request : Handoff) : IO Unit := do
     telemetry.check
     unless telemetry.profile == request.profile.key do
       throw (IO.userError "managed telemetry profile differs from the capture profile")
+  IO.ofExcept (request.profile.managedProvider request.producerExecutable)
 
 private def Handoff.acknowledgement (request : Handoff) : System.FilePath :=
   request.authority.execution.directory / s!"{request.nonce}.begin.json"
@@ -115,7 +116,7 @@ public def execute (file : String) : IO (Attempt × Profiles.CaptureResult) := d
   let file : System.FilePath := ⟨file⟩
   let wire ← IO.FS.readFile file
   let request : Handoff ← IO.ofExcept ((Json.parse wire).bind fromJson?)
-  request.check
+  let provider ← request.check
   unless request.file == file do throw (IO.userError "managed capture handoff path mismatch")
   IO.FS.removeFile file
   let authority := request.authority
@@ -137,7 +138,7 @@ public def execute (file : String) : IO (Attempt × Profiles.CaptureResult) := d
       discard (IO.eprintln s!"unable to acknowledge managed capture: {error}").toBaseIO
     return result }
   let result ← ManagedIets.capture authority.execution acknowledging request.attempt request.source
-    request.executable (request.profile.evaluationArgs.push request.profile.source) (telemetry := telemetry)
+    request.producerExecutable (request.profile.evaluationArgs.push request.profile.source) telemetry provider
   return (request.attempt, result)
 
 /-- Confirm an exact existing binding, or submit a fresh transient owner and

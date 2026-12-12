@@ -3,8 +3,11 @@
 {
   pkgs,
   gateDirectory ? null,
+  # The paired remote worker must import a fresh file for each derivation.
+  coldInput ? false,
 }:
 
+assert !coldInput || gateDirectory != null;
 let
   snapshot =
     revision:
@@ -15,6 +18,14 @@ let
         pkgs.lib.optionalString (
           gateDirectory != null
         ) ''assert import ${gateDirectory}/${revision}/${label}.nix == "release"; '';
+      command =
+        if coldInput then
+          ''
+            input = builtins.toFile "hydra-scheduled-input" (name + "\n");
+            args = [ "-e" "-c" ("IFS= read -r value < \"$input\"; test \"$value\" = \"$name\"; echo built \"$value\" >&2; " + script + "; echo \"$input\" >> \"$dev\"") ];
+          ''
+        else
+          ''args = [ "-e" "-c" script ];'';
       sibling =
         if gateDirectory == null then
           ''make "scheduled-sibling" [ "out" ] "echo stable > \"$out\""''
@@ -28,7 +39,7 @@ let
           system = "${pkgs.stdenv.hostPlatform.system}";
           builder = builtins.storePath "${pkgs.bash}" + "/bin/bash";
           allowSubstitutes = false;
-          args = [ "-e" "-c" script ];
+          ${command}
         };
       in {
         "early.job" = ${gate "one"}make "scheduled-early-${revision}" [ "out" "dev" ]

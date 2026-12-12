@@ -23,20 +23,20 @@ open Hydra.Completion Hydra.ReservedGrant
 /-- A call occurrence, distinct from the operation it may retry. Start
 positions identify invocations. The reply, if observed, carries its position
 in the same history. Equal endpoint times count as overlap. -/
-public structure Invocation (Call : Type*) where
+public structure Invocation (Call : Type*) (Reply : Type := Result) where
   /-- Unique start position in this finite history, independent of wall time. -/
   start : Nat
   /-- The original operation and arguments. -/
   call : Call
   /-- An absent reply leaves the occurrence pending. -/
-  reply : Option (Nat × Result)
+  reply : Option (Nat × Reply)
 
-variable {Call Model : Type*}
+variable {Call Model : Type*} {Reply : Type}
 
 /-- Keep every answered call and choose which pending calls took effect.
 Each kept invocation occurs once. No reply can precede its own call, and
 an earlier reply cannot be moved past a later invocation. -/
-public def Schedule (history order : List (Invocation Call)) : Prop :=
+public def Schedule (history order : List (Invocation Call Reply)) : Prop :=
   (history.map Invocation.start).Nodup ∧
   (∀ i ∈ history, ∀ r ∈ i.reply, i.start ≤ r.1) ∧
   (∃ keep : Nat → Bool, order.Perm (history.filter fun i => i.reply.isSome || keep i.start)) ∧
@@ -44,7 +44,7 @@ public def Schedule (history order : List (Invocation Call)) : Prop :=
 
 /-- A witness cannot invent an invocation, repeat an effect for one
 invocation, or omit a call that received a reply. -/
-public theorem Schedule.occurrences {history order : List (Invocation Call)}
+public theorem Schedule.occurrences {history order : List (Invocation Call Reply)}
     (valid : Schedule history order) :
     order ⊆ history ∧ (order.map Invocation.start).Nodup ∧
       ∀ i ∈ history, i.reply.isSome → i ∈ order := by
@@ -56,16 +56,16 @@ public theorem Schedule.occurrences {history order : List (Invocation Call)}
 
 /-- Check the exact sequential replies and carry the resulting state
 forward even when the caller missed its reply. -/
-public def Agrees (step : Model → Call → Result × Model) :
-    Model → List (Invocation Call) → Prop
+public def Agrees (step : Model → Call → Reply × Model) :
+    Model → List (Invocation Call Reply) → Prop
   | _, [] => True
   | state, i :: rest =>
     let effect := step state i.call
     (∀ r ∈ i.reply, effect.1 = r.2) ∧ Agrees step effect.2 rest
 
 /-- A common order and one interpretation of all charged effects. -/
-public def Admits (step : Model → Call → Result × Model) (initial : Model)
-    (history : List (Invocation Call)) (observed : Model → Prop) : Prop :=
+public def Admits (step : Model → Call → Reply × Model) (initial : Model)
+    (history : List (Invocation Call Reply)) (observed : Model → Prop) : Prop :=
   ∃ order, Schedule history order ∧ Agrees step initial order ∧
     observed (order.foldl (fun s i => (step s i.call).2) initial)
 

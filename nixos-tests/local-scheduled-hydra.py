@@ -1,0 +1,177 @@
+"""Exercise a browser-triggered named queue using only the packaged launcher."""
+
+import json
+import re
+import shlex
+from datetime import timedelta
+
+
+timeout = timedelta(seconds=90)
+state = tools["state"]
+unit = tools["name"] + ".service"
+journal = f"{state}/reports.sqlite"
+registry = f"{state}/registry.sqlite"
+ledger = f"{state}/ledger.sqlite"
+gate = f"{state}/release.nix"
+host = "127.0.0.1"
+origin = f"http://{host}:3000"
+url = f"{origin}/jobset/demo/scheduled"
+curl = [tools["curl"], "-fsS", "--max-time", "10", url]
+detail = shlex.join(curl + ["-H", "Accept: application/json"])
+
+
+def configure(name, value):
+    command = shlex.join(["printf", "%s", json.dumps(value)])
+    machine.succeed(f"umask 077; {command} > {state}/{name}.json")
+
+
+def query(database, sql):
+    return shlex.join([tools["sqlite"], "-readonly", "-cmd", ".timeout 5000", database, sql])
+
+
+def read(database, sql):
+    return machine.succeed(query(database, sql), timeout=timeout).strip()
+
+
+def wait_latest(predicate):
+    machine.wait_until_succeeds(
+        detail + " | " + shlex.join([tools["jq"], "-e", predicate]), timeout=timeout,
+    )
+    return json.loads(machine.succeed(detail))["latest"]
+
+
+def submit(token):
+    post = shlex.join(curl + [
+        "-H", "Accept: text/html", "-H", f"Origin: {origin}", "--referer", url,
+        "--data-urlencode", f"triggerId={token}", "-o", "/dev/null", "-w", "%{http_code} %{redirect_url}",
+    ])
+    assert machine.succeed(post).strip() == f"303 {url}"
+
+
+def scheduler_child(command):
+    leader = machine.succeed(f"systemctl show -p MainPID --value {unit}").strip()
+    assert int(leader) > 0
+    lookup = shlex.join([tools["pgrep"], "-P", leader, "-f", f"/hydra-scheduler {command} "])
+    machine.wait_until_succeeds(lookup, timeout=timeout)
+    (child,) = machine.succeed(lookup).splitlines()
+    return child
+
+
+def wait_stopped():
+    processes = f"/sys/fs/cgroup/system.slice/{unit}/cgroup.procs"
+    machine.wait_until_succeeds(f"test ! -e {processes} || ! grep -q '[0-9]' {processes}", timeout=timeout)
+
+
+machine.start()
+machine.wait_for_unit("nix-daemon.socket", timeout=timeout)
+machine.succeed(f"install -d -m 0700 {state}/managed && chmod 0700 {state} && mkfifo -m 0600 {gate}")
+machine.succeed('test -z "$(find /nix/store -maxdepth 1 -name \'*-local-scheduled-artifact\' -print -quit)"')
+
+pool = {"pool": "scheduled", "resourceLimits": [{"name": name, "maximum": 1} for name in ("eval", "build")]}
+inputs = {
+    "source": tools["jobs"],
+    "evaluationArgs": ["--impure", "--workers", "1", "--force-recurse", "--eval-store", "daemon"],
+}
+route = {"host": host, "port": 50060, "authority": "managed-journal"}
+evaluation = {"worker": "producer", "claimant": "7", "operation": "17", "demand": [{"name": "eval", "units": 1}]}
+selection = {"name": ["ci", "job"], "output": "out"}
+placement = {"id": "one", "worker": "native", "claimant": "19", "operation": "29", "profile": "builder",
+             "targetStore": "local", "demand": [{"name": "build", "units": 1}]}
+configure("deployment", {
+    "stateDirectory": ".", "gateway": "gateway.json", "evaluator": "evaluator.json",
+    "worker": "worker.json", "scheduler": "queue.json",
+})
+configure("evaluator", {
+    "journal": journal, "iets": tools["iets"], "sqlite": tools["sqlite"],
+    "managedIets": {"directory": f"{state}/managed", "systemdRun": tools["systemdRun"]},
+    "profiles": [inputs | {"key": "jobs", "bindingDescriptor": {"managedExecution": "systemd-cgroup-v2"}}],
+})
+configure("worker", {
+    "ledger": pool | {"backend": "named-sqlite", "database": ledger, "executable": tools["sqlite"],
+                      "durableLaunches": True, "claimant": placement["claimant"]},
+    "managedNix": {"directory": f"{state}/execution", "systemdRun": tools["systemdRun"]},
+    "launchScopes": [{"key": placement["profile"], "originStore": "local", "targetStore": "local",
+                      "storeDir": "/nix/store", "systems": [tools["system"]]}],
+})
+configure("gateway", {
+    "tools": {"store": "local"},
+    "jobsets": [inputs | {"project": "demo", "name": "scheduled", "selections": [selection]}],
+    "remote": {
+        "evaluator": route | {"iets": tools["iets"]},
+        "profiles": [{"project": "demo", "jobset": "scheduled", "profile": "jobs", "managedExecution": True}],
+        "registry": {"backend": "sqlite", "database": registry, "executable": tools["sqlite"]},
+        "namedQueue": pool | {"ledger": ledger, "evaluationPlacement": evaluation},
+    },
+})
+configure("queue", pool | {
+    "sqlite": tools["sqlite"], "ledger": ledger, "registrations": registry,
+    "evaluationScopes": ['["demo","scheduled"]'],
+    "evaluators": [route | {"claimant": evaluation["claimant"]}],
+    "materialization": {"reportPage": 1, "selections": [selection | {
+        "authority": route["authority"], "profile": "jobs", "originStore": "local",
+        "storeDir": "/nix/store", "placements": [placement],
+    }]},
+    "realizationWorkers": [{"host": host, "port": 50070, "claimant": placement["claimant"], "timeoutMs": 60000}],
+})
+
+claims = "SELECT operation, slot_held FROM hydra_resource_reserved_grants ORDER BY operation"
+attempts = "SELECT invocation, number, next_ordinal, outcome IS NULL FROM hydra_eval_attempts"
+runs = "SELECT invocation, CAST(trigger AS TEXT) FROM hydra_jobset_runs"
+execution = ("SELECT l.state, CAST(e.occurrence AS TEXT), CAST(e.quiet_evidence AS TEXT) "
+             "FROM hydra_resource_worker_launches l JOIN hydra_resource_worker_executions e "
+             "USING (request_id,generation,assignment)")
+
+
+def wait_settlement(evaluation_held):
+    # The scheduler consumes settlement evidence independently of web reads.
+    sql = f"SELECT group_concat(operation || '=' || slot_held) FROM ({claims})"
+    machine.wait_until_succeeds(
+        query(ledger, sql) + f" | grep -Fx '17={evaluation_held},29=0'", timeout=timeout,
+    )
+
+
+with subtest("The packaged scheduler realizes the reported job while the evaluator is still open"):
+    machine.succeed(f"systemctl start {unit}")
+    assert wait_latest(".latest == null") is None
+    for command in ("reconcile", "execute-evaluations", "execute-realizations"):
+        scheduler_child(command)
+    html = machine.succeed(shlex.join(curl + ["-H", "Accept: text/html"]))
+    field = re.search(r'<input type="hidden" name="triggerId"\s+value="([0-9a-f-]{36})">', html)
+    assert field is not None, html
+    token = field[1]
+    submit(token)
+    early = wait_latest('.latest.builds[0].status == "succeeded"')
+    assert early["id"] == 1 and early["status"] == early["evaluation"]["status"] == "pending", early
+    assert read(journal, attempts) == "1|0|1|1"
+    report = json.loads(read(journal, "SELECT CAST(report AS TEXT) FROM hydra_eval_reports"))
+    (build,) = early["builds"]
+    assert report["attrPath"] == selection["name"] and report["drvPath"] == build["derivationPath"], early
+    output = report["outputs"]["out"]
+    assert machine.succeed(shlex.join(["cat", output])) == "scheduled\n"
+    wait_settlement(1)
+    receipt = read(ledger, execution)
+    assert receipt == f"retired-claimed|{2**63}-0-0|whole-action-joined", receipt
+
+with subtest("The same scheduler releases the evaluation slot after the last report"):
+    machine.succeed(f"printf '%s\\n' '\"release\"' > {gate}", timeout=timeout)
+    final = wait_latest('.latest.status == "succeeded"')
+    assert final["id"] == 1 and read(registry, runs) == f"1|{token}", final
+    assert read(journal, attempts) == "1|0|1|0"
+    wait_settlement(0)
+
+with subtest("Losing a scheduler loop stops the bundle and a restart preserves the original receipts"):
+    child = scheduler_child("execute-realizations")
+    machine.succeed(f"kill -KILL {child}")
+    machine.wait_until_succeeds(f"systemctl is-failed --quiet {unit}", timeout=timeout)
+    wait_stopped()
+    machine.succeed(f"systemctl start {unit}")
+    scheduler_child("execute-realizations")
+    assert wait_latest('.latest.status == "succeeded"')["id"] == 1
+    submit(token)
+    assert wait_latest('.latest.status == "succeeded"')["id"] == 1
+    assert read(registry, runs) == f"1|{token}"
+    assert read(journal, attempts) == "1|0|1|0"
+    assert read(ledger, execution) == receipt
+    assert read(ledger, claims) == "17|0\n29|0"
+    machine.succeed(f"systemctl stop {unit}")
+    wait_stopped()

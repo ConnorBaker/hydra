@@ -190,9 +190,19 @@ def run(gateway, evaluator, registry, sqlite, nix_eval_jobs=None, iets=None):
         remote = changed["remote"]
         remote["evaluator"], remote["retainedEvaluators"][0] = remote["retainedEvaluators"][0], remote["evaluator"]
         remote["profiles"][0]["nixEvalJobs"] = replacement
-        incompatible = deepcopy(changed)
-        incompatible["remote"]["profiles"][0]["managedExecution"] = True
-        refused(incompatible, "managed-alternate", "managed execution is only available for Iets")
+        managed = deepcopy(changed)
+        managed["remote"]["profiles"][0]["managedExecution"] = True
+        refused(managed, "managed-policy-change", "cannot change its evaluator admission policy")
+        unreserved = deepcopy(managed)
+        del unreserved["remote"]["evaluationAdmission"]
+        refused(unreserved, "managed-unreserved", "require an evaluator reservation pool")
+        relative = deepcopy(managed)
+        relative["remote"]["profiles"][0]["nixEvalJobs"] = "relative"
+        refused(relative, "managed-relative", "absolute nix-eval-jobs executable")
+        invalid_args = deepcopy(managed)
+        invalid_args["jobsets"][0]["evaluationArgs"] = ["--arg\x00value"]
+        refused(invalid_args, "managed-argument", "invalid managed executable, source or argument")
+        assert rows() == retained
         ambiguous = deepcopy(changed)
         ambiguous["remote"]["retainedEvaluators"].append(remote["evaluator"])
         refused(ambiguous, "ambiguous", "one endpoint per evaluator authority")
@@ -229,6 +239,40 @@ def run(gateway, evaluator, registry, sqlite, nix_eval_jobs=None, iets=None):
 
         assert report(directory / "evaluator.sqlite", 1) == report(next_journal, 2)
         assert request(trigger)["replayed"] and rows()[0] == retained[0]
+
+        # A fresh managed pool can change providers between runs. Check the
+        # immutable registrations while both execution endpoints are offline.
+        stop(cold)
+        stop(worker)
+        stop(current)
+        managed_db = directory / "managed.sqlite"
+        managed["remote"]["registry"]["database"] = str(managed_db)
+        del managed["remote"]["triggerRegistry"]
+        managed["remote"]["evaluator"]["authority"] = "managed-evaluator"
+        del managed["remote"]["retainedEvaluators"]
+        first_managed = launch(gateway, managed, web, "managed-nix-eval-jobs")
+        ready(first_managed, web)
+        assert not request(trigger)["replayed"]
+        original_rows = rows(managed_db)
+        stop(first_managed)
+        del managed["remote"]["profiles"][0]["nixEvalJobs"]
+        resumed = launch(gateway, managed, web, "managed-iets")
+        ready(resumed, web)
+        assert request(trigger)["replayed"] and rows(managed_db) == original_rows
+        assert not request("second managed trigger")["replayed"]
+        first_row, second_row = rows(managed_db)
+        assert [first_row] == original_rows
+        for row, executable in [(first_row, replacement), (second_row, producer)]:
+            retained_producer = json.loads(bytes.fromhex(row.split(":")[1]))["producer"]
+            assert retained_producer["authority"] == "managed-evaluator"
+            assert len(retained_producer["operation"]) == 32
+            descriptor = {"managedExecution": "systemd-cgroup-v2"}
+            if executable == replacement:
+                descriptor["nixEvalJobs"] = replacement
+            assert json.loads(bytes(retained_producer["journalSource"])) == {
+                "profile": "jobs", "executable": executable, "bindingDescriptor": descriptor,
+                "source": source, "evaluationArgs": options,
+            }
     print("Web trigger recovery survived registry listener and gateway replacement on one SQLite history")
 
 

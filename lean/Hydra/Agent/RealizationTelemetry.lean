@@ -1,6 +1,7 @@
 module
 
 public import Hydra.Agent.NixExecutionBoundary
+public import Hydra.Usage.PhaseRecording
 public import Hydra.Usage.SystemdTelemetry
 
 /-! An observer of one managed build service. Reading its cgroup never changes
@@ -52,5 +53,38 @@ public def openSystemd (systemctl cgroupRoot : System.FilePath) (target : Target
     clock := .elapsed
     read := attached.read
   }
+
+private def launchUsec (systemctl : System.FilePath) (unit invocation : String) : IO (Option Nat) := do
+  let result ← IO.Process.output { cmd := systemctl.toString, args := #["show",
+    "--property=InvocationID", "--property=ExecMainStartTimestampMonotonic", "--", unit] }
+  if result.exitCode != 0 then return none
+  let now := (← IO.monoNanosNow) / 1000
+  return do
+    let lines := (result.stdout.splitOn "\n").filter (!·.isEmpty)
+    guard (lines.length == 2 && lines.contains ("InvocationID=" ++ invocation))
+    let field := "ExecMainStartTimestampMonotonic="
+    let line ← lines.find? (·.startsWith field)
+    let start ← (line.drop field.length).toNat?
+    guard (0 < start && start ≤ now)
+    return start
+
+/-- Launch means creation of the managed build service's main process.
+The manager and collector must share one unshifted monotonic clock and the
+unit must have a fresh invocation for each start. The delay before the first
+reading is unobserved. No interval means no recording. -/
+public def collectRecording (systemctl cgroupRoot : System.FilePath) (target : Target)
+    (limit : Nat) (wait : IO Unit) : IO (Option Hydra.Usage.PhaseRecording.Recording) := do
+  let some source ← openSystemd systemctl cgroupRoot target | return none
+  let some start ← launchUsec systemctl target.unit source.incarnation | return none
+  let offset ← IO.mkRef (none : Option Nat)
+  let read := do
+    let some reading ← source.read | return none
+    if reading.clockUsec < start then return none
+    if (← offset.get).isNone then offset.set (some (reading.clockUsec - start))
+    return some reading
+  let captured ← collect { source with read } limit wait
+  let some profile := captured.profile | return none
+  let some delay ← offset.get | return none
+  return some ⟨profile, .launch, delay, captured.stopped⟩
 
 end Hydra.Agent.RealizationTelemetry

@@ -9,6 +9,13 @@ namespace Hydra.Evaluator.ManagedIets
 
 open Lean
 
+/-- The two command lines use the same journal format and execution boundary.
+Select the producer from the profile, never from the executable basename. -/
+public inductive Provider where
+  | iets
+  | nixEvalJobs
+  deriving DecidableEq, BEq, FromJson, ToJson
+
 private def profileVersion := "systemd-cgroup-v2"
 
 /-- The producer opt-in is part of the exact profile's journal binding. -/

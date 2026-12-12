@@ -163,7 +163,7 @@ class WebDeployment:
     def kubectl(self, *args):
         return self.kube.succeed(join(["k3s", "kubectl", "-n", NAMESPACE, *args]), timeout=self.timeout)
 
-    def install(self, lanes, evaluator_ip, gateway, hosts=("kube2", "kube3"), listener="http"):
+    def install(self, lanes, evaluator_ip, gateway, hosts=("kube2", "kube3"), listener="http", *, concurrent=False):
         self.lanes = lanes
         self.hosts = hosts
         self.active = "primary"
@@ -172,14 +172,19 @@ class WebDeployment:
             "data": {lane["name"] + ".json": json.dumps(gateway_config(lane, evaluator_ip)) for lane in lanes},
         }
         resources = [config_map]
-        resources += [
-            frontend(replica, host, lanes, int(replica == self.active)) for replica, host in zip(REPLICAS, hosts)
-        ]
+        for replica, host in zip(REPLICAS, hosts):
+            deployment = frontend(replica, host, lanes, int(concurrent or replica == self.active))
+            if concurrent:
+                # Witness requests and replies at each pod's existing loopback forwarder.
+                for container in deployment["spec"]["template"]["spec"]["containers"]:
+                    if container["name"].startswith("proxy-"):
+                        container["command"].insert(1, "-v")
+            resources.append(deployment)
         for index, lane in enumerate(lanes):
             name = lane["name"]
             resource = f"hydra-web-{name}"
             resources.append(object_("Service", resource, {
-                "selector": labels(self.active),
+                "selector": {"app": "hydra-web"} if concurrent else labels(self.active),
                 "ports": [{"name": "http", "port": 8000 + index, "targetPort": f"http-{name}"}],
             }))
             resources.append(object_("HTTPRoute", resource, {
@@ -199,6 +204,8 @@ class WebDeployment:
             timeout=self.timeout,
         )
         self.wait_for_frontend(self.active)
+        if concurrent:
+            self.wait_for_frontend("replacement")
         for lane in lanes:
             route = f"httproute/hydra-web-{lane['name']}"
             for condition in ("Accepted", "ResolvedRefs"):

@@ -71,6 +71,7 @@ public import Hydra.Controller.RemoteJobset
 public import Hydra.Controller.ReportMaterialization
 public import Hydra.Controller.ReportMaterialization.Ordered
 public import Hydra.Controller.ReportMaterialization.Recovery
+public import Hydra.Controller.ReportMaterialization.Runtime
 public import Hydra.Controller.ReportMaterializationRefinement
 public import Hydra.Controller.ReservationGrantTrace
 public import Hydra.Controller.RetainedPublication

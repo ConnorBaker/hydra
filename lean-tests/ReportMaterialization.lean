@@ -224,4 +224,32 @@ def main : IO Unit := do
   check "late outcome erased accepted reports or emitted new intents"
     (finished.state.table.reports.size == 2 && finished.registrations.isEmpty)
   check "failed page or replay caused a skipped read" ((← cursors.get) == #[0, 0, 3])
+
+  -- A lost page notification keeps the old nonzero checkpoint. Both
+  -- callbacks may be repeated, even for repeated selections in one row.
+  let .ok first ← step reader registry initial 1 select evidence
+    | throw (IO.userError "could not reconstruct the first-row checkpoint")
+  let batches ← IO.mkRef (#[] : Array Nat)
+  notified.set #[]
+  let consume := fun prior fail => Core.consume prior
+    (fun state => do
+      let result ← step reader registry state 2 (fun _ => #["out", "out"]) evidence
+        (fun intent key => notified.modify (·.push (intent, key)))
+      return result.mapError Core.ReadError.materialization)
+    { maxIdlePolls := 0, wait := pure () }
+    (fun page => do
+      batches.modify (·.push page.state.cursor.next)
+      if fail then throw (IO.userError "page notification interrupted"))
+  let (retained, .error (.io (.userError "page notification interrupted"))) ← consume first.state true
+    | throw (IO.userError "the final callback failure did not reach the caller")
+  check "a throwing notification replaced the open checkpoint"
+    (retained.cursor.next == 1 && retained.cursor.outcome.isNone && retained.table.reports.size == 1)
+  let (replayed, .ok (.commandFailed 7 "late evaluator failure")) ← consume retained false
+    | throw (IO.userError "retry did not reach the counted terminal outcome")
+  let some pair := committed[2]? | throw (IO.userError "missing second-row registration")
+  check "replay lost a selection, changed its key, or registered the first name again"
+    (decide ((← notified.get) = #[pair, pair, pair, pair]) && (← model.get).next == 104)
+  check "notification replay skipped the batch or notified the empty terminal page"
+    ((← batches.get) == #[3, 3] && replayed.cursor.next == 3 &&
+      (← cursors.get) == #[0, 0, 3, 0, 1, 1, 3])
   IO.println "report materialization passed"

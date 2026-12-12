@@ -23,15 +23,15 @@ The [Verso Blueprint](./docs/manual/HydraDocs.lean) records the semantics, proof
 
 ## Run the web UI
 
-On Linux, create a jobset configuration using the [deployment guide](./docs/manual/HydraDocs/Deployment.lean), then run these commands from the checkout.
+On Linux with flakes and a running Nix daemon, try the [local example](./examples/local/README.md) from the checkout.
 
 ```sh
 mkdir -p .lake/tmp
 export TMPDIR="$PWD/.lake/tmp"
-nix run .#hydra-web -- ./jobsets.json
+nix run .#hydra -- ./examples/local/deployment.json
 ```
 
-Open http://127.0.0.1:3000. Use `nix run .#hydra -- ./deployment.json` to supervise the web app and optional local gRPC workers as separate services. The guide covers both launcher formats, remote evaluators, gRPC stores, and standalone workers.
+Open [local/hello](http://127.0.0.1:3000/jobset/local/hello), choose **Evaluate jobset**, then refresh to see the output. The example keeps run status in memory. The [deployment guide](./docs/manual/HydraDocs/Deployment.lean) covers `nix run .#hydra-web -- ./jobsets.json`, supervised scheduling with durable grants, remote evaluators and standalone workers.
 
 ## Develop
 

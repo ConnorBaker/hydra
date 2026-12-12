@@ -242,6 +242,58 @@ in
         machine.wait_until_succeeds(f"${locateBuilder} {build_unit}", timeout=timeout)
         builder = machine.succeed(f"${locateBuilder} {build_unit}").strip()
         machine.succeed(f"systemctl is-active --quiet {executor} && systemctl is-active --quiet {build_unit}")
+        with subtest("Record one interval while the sandboxed Nix builder waits on its FIFO"):
+            def property_of_build(field):
+                return machine.succeed(f"systemctl show --property={field} --value -- {build_unit}").strip()
+
+            invocation = property_of_build("InvocationID")
+            started = int(property_of_build("ExecMainStartTimestampMonotonic"))
+            group = property_of_build("ControlGroup")
+            assert started > 0 and group.endswith("/" + build_unit)
+            clock = "${pkgs.python3}/bin/python3 -c 'import time; print(time.monotonic_ns() // 1000)'"
+            cpu = f"awk '$1 == \"usage_usec\" {{print $2}}' /sys/fs/cgroup{group}/cpu.stat"
+            recording = f"{state}/recording.json"
+            request = {
+                "boundary": boundary, "systemctl": "${pkgs.systemd}/bin/systemctl", "cgroupRoot": "/sys/fs/cgroup",
+                "request": "11", "generation": "0", "operation": "14", "claimant": "17", "assignment": 0,
+                "descriptor": "gated", "worker": "local", "workKey": drv, "intervals": 1, "intervalMs": 50,
+            }
+            collect = f"${leanLibrary}/bin/hydra-phase-collect --recording {state}/collect.json"
+
+            def reject_collection():
+                machine.fail(f"{collect} > {state}/wrong.json 2> {state}/wrong.log", timeout=timeout)
+                machine.succeed(f"test ! -s {state}/wrong.json && grep -F 'no exact managed admission' {state}/wrong.log")
+
+            write_config("collect.json", request | {"descriptor": "other"})
+            reject_collection()
+            write_config("collect.json", request)
+            initial = int(machine.succeed(cpu))
+            before = int(machine.succeed(clock))
+            machine.succeed(f"{collect} > {recording}", timeout=timeout)
+            after = int(machine.succeed(clock))
+            final = int(machine.succeed(cpu))
+            assert property_of_build("InvocationID") == invocation
+            assert machine.succeed(f"${locateBuilder} {build_unit}").strip() == builder
+            record = json.loads(machine.succeed(f"cat {recording}"))
+            profile = record["profile"]
+            assert record["unit"] == build_unit and record["reference"] == "launch"
+            assert record["stopped"] == "sampleLimit" and profile["kind"] == "realization"
+            assert profile["clock"] == "elapsed" and profile["scope"] == {
+                "provider": "linux-cgroup-v2", "identity": group.lstrip("/"),
+                "domain": "resourceGroup", "memoryBasis": "charged",
+            }
+            assert profile["execution"] == {
+                "authority": machine.succeed(f"cat {boundary}/boundary.json").strip(),
+                "attempt": "11/0", "occurrence": "11-0-0",
+            }
+            citation = profile["citation"]
+            assert citation["build"] == invocation and citation["worker"] == "local" and citation["key"] == drv
+            point, = profile["points"]
+            width = point["runningUsec"]
+            first = started + record["offsetUsec"]
+            assert started <= before <= first < first + width <= after
+            assert 0 <= point["cpuUsec"] <= final - initial
+            assert point["memoryBytes"] > 0 and point["runnableMilli"] is None
         control("retire-active")
 
         machine.succeed(f"systemctl kill --kill-whom=main --signal=SIGKILL {name}.service")
@@ -250,6 +302,7 @@ in
         assert machine.succeed(f"${locateBuilder} {build_unit}").strip() == builder
         replacement = start_worker()
         assert replacement > 0 and replacement != original
+        assert property_of_build("InvocationID") == invocation
         control("live")
         machine.fail(f"test -e {boundary}/11-0-0.quiescence")
         machine.fail(f"test -e {output_file}")
@@ -281,6 +334,53 @@ in
             machine.succeed(f"rm {state}/inventory-unavailable")
             machine.wait_until_succeeds(f"{slot} | grep -x 0", timeout=timeout)
             control("joined")
+
+        with subtest("Replay the measured interval after the original occurrence has settled"):
+            reject_collection()
+            # The idle baseline is a fixture input. Align the first reading to a
+            # slot boundary, then move it one microsecond into the same slot.
+            lag = record["offsetUsec"]
+            offset = width - lag % width
+            slots = (offset + lag) // width + 1
+            cut = citation["recordedAtMs"]
+            grid = {
+                "originMs": cut, "slotUsec": width, "slots": slots, "clock": "elapsed",
+                "series": [
+                    {"worker": "local", "metric": metric, "limit": limit, "held": [0] * slots,
+                     "measurement": {"domain": "resourceGroup", "memoryBasis": "charged"}}
+                    for metric, limit in [("cpuMilli", 10000), ("memoryBytes", 2**31)]
+                ],
+            }
+
+            def project(delay):
+                offer = {
+                    "request": "next", "alternative": "local", "worker": "local", "workKey": drv,
+                    "kind": "realization", "reference": "launch", "offsetUsec": delay,
+                    "profile": citation, "execution": profile["execution"], "maxAgeMs": 0,
+                }
+                write_config("replay.json", {
+                    "history": "managed-nix", "recordings": [recording], "cutMs": cut,
+                    "grid": grid, "offers": [offer],
+                })
+                return json.loads(machine.succeed(
+                    f"${leanLibrary}/bin/hydra-phase-forecast {state}/replay.json", timeout=timeout,
+                ))
+
+            projected = project(offset)
+            row, = projected["offers"]
+            dimensions = [
+                "phase:" + json.dumps(["local", [metric, slots - 1]], separators=(",", ":"))
+                for metric in ("cpuMilli", "memoryBytes")
+            ]
+            assert [r["name"] for r in projected["resources"]] == dimensions
+            assert row["charges"] == [(point["cpuUsec"] * 1000 + width - 1) // width, point["memoryBytes"]]
+            assert projected["alignment"][0]["alignedUsec"] == lag + offset
+            partial = project(offset + 1)
+            assert not partial["resources"] and not partial["offers"]
+            for dimension in dimensions:
+                assert any(issue["request"] == "next" and issue["dimension"] == dimension and
+                           issue["reason"] == "slot lacks full recorded coverage or a required reading"
+                           for issue in partial["issues"])
 
         def exercise_web_realization(scenario, producer, replace_supervisor):
             machine.succeed(f"systemctl stop {name}.service")

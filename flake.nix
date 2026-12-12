@@ -370,7 +370,7 @@
             iets = iets.packages.${system}.default;
           };
           hydra-local = import ./packaging/lean-local.nix {
-            inherit pkgs;
+            inherit pkgs leanRuntime;
             web = packages.${system}.hydra-web;
             evaluator = packages.${system}.hydra-evaluator-worker;
             worker = packages.${system}.hydra-realization-worker;

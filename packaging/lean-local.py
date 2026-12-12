@@ -53,9 +53,8 @@ def port(value, field):
     return value
 
 
-def local_port(remote, key):
-    label = f"gateway remote.{key}"
-    route = object_value(remote.get(key), label)
+def local_port(route, label):
+    route = object_value(route, label)
     if route.get("host") != LOOPBACK:
         raise DeploymentError(f"{label}.host must be {LOOPBACK} for a bundled role")
     return port(route.get("port"), f"{label}.port")
@@ -70,17 +69,77 @@ def ensure_port_free(number):
             raise DeploymentError(f"cannot claim {LOOPBACK}:{number}: {error.strerror}") from error
 
 
-def worker_boundary(root, remote, path, allow_unsettled):
+def scheduler_routes(queue, field):
+    routes = queue.get(field)
+    if not isinstance(routes, list) or not routes:
+        raise DeploymentError(f"scheduler {field} requires a nonempty array")
+    return [object_value(route, f"scheduler {field} entry") for route in routes]
+
+
+def scheduler_route(queue, field, key, value):
+    matches = [route for route in scheduler_routes(queue, field) if route.get(key) == value]
+    if not isinstance(value, str) or not value or len(matches) != 1:
+        raise DeploymentError(f"scheduler {field} requires one route for {key} {value!r}")
+    return matches[0]
+
+
+def named_capacity(config):
+    limits = config.get("resourceLimits")
+    if not isinstance(limits, list) or not limits:
+        raise DeploymentError("named capacity requires nonempty resourceLimits")
+    # Limit order has no significance to the shared ledger.
+    return config.get("pool"), sorted(json.dumps(item, sort_keys=True) for item in limits)
+
+
+def check_scheduler(root, remote, queue, producer):
+    registry = object_value(remote.get("registry"), "gateway remote.registry")
+    named = object_value(remote.get("namedQueue"), "gateway remote.namedQueue")
+    registrations = absolute_role_path(root, queue.get("registrations"), "scheduler registrations")
+    ledger = absolute_role_path(root, queue.get("ledger"), "scheduler ledger")
+    if registry.get("backend") != "sqlite" or registrations != absolute_role_path(
+        root, registry.get("database"), "gateway remote.registry.database"
+    ):
+        raise DeploymentError("the scheduler and gateway must share the SQLite registration database")
+    if ledger != absolute_role_path(root, named.get("ledger"), "gateway remote.namedQueue.ledger") or (
+        named_capacity(queue) != named_capacity(named)
+    ):
+        raise DeploymentError("the scheduler and gateway must share the named ledger, pool and resource limits")
+
+    placement = object_value(named.get("evaluationPlacement"), "namedQueue.evaluationPlacement")
+    evaluator = object_value(remote.get("evaluator"), "gateway remote.evaluator")
+    authority = evaluator.get("authority")
+    route = scheduler_route(queue, "evaluators", "authority", authority)
+    if route.get("claimant") != placement.get("claimant") or any(
+        route.get(key) != evaluator.get(key) for key in ("host", "port")
+    ):
+        raise DeploymentError("the scheduler and gateway must agree on the evaluator endpoint and claimant")
+    protected = authority.startswith("hydra-journal-v1:")
+    if (route.get("enablePrelaunch") is True) != protected:
+        raise DeploymentError("scheduler enablePrelaunch must match the provisioned evaluator authority")
+    if producer is not None and producer.get("prelaunchAuthority") != (authority if protected else None):
+        raise DeploymentError("the bundled evaluator must match the configured journal authority")
+    scheduler_routes(queue, "realizationWorkers")
+
+
+def worker_boundary(root, remote, path, allow_unsettled, queue):
     config = read_config(path)
     ledger = object_value(config.get("ledger"), "worker ledger")
-    registry = object_value(remote.get("registry"), "gateway remote.registry")
-    reservations = object_value(remote.get("reservations"), "gateway remote.reservations")
-    if registry.get("backend") != "sqlite" or ledger.get("backend", "sqlite") != "sqlite":
-        raise DeploymentError("the bundled realization worker requires a shared SQLite registry")
     worker_ledger = absolute_role_path(root, ledger.get("database"), "worker ledger.database")
-    gateway_registry = config_path(root, registry.get("database"), "gateway remote.registry.database")
-    if worker_ledger != gateway_registry or any(ledger.get(key) != reservations.get(key) for key in ("pool", "slots")):
-        raise DeploymentError("the gateway and bundled worker must name the same SQLite database, pool and slots")
+    if queue is not None:
+        if (ledger.get("backend") != "named-sqlite" or worker_ledger != Path(queue["ledger"]).resolve()
+                or named_capacity(queue) != named_capacity(ledger)):
+            raise DeploymentError("the bundled worker must share the scheduler's named SQLite ledger, pool and limits")
+        route = scheduler_route(queue, "realizationWorkers", "claimant", ledger.get("claimant"))
+        number = local_port(route, "scheduler realization worker")
+    else:
+        number = local_port(remote.get("realizationWorker"), "gateway remote.realizationWorker")
+        registry = object_value(remote.get("registry"), "gateway remote.registry")
+        reservations = object_value(remote.get("reservations"), "gateway remote.reservations")
+        if registry.get("backend") != "sqlite" or ledger.get("backend", "sqlite") != "sqlite":
+            raise DeploymentError("the bundled realization worker requires a shared SQLite registry")
+        gateway_registry = config_path(root, registry.get("database"), "gateway remote.registry.database")
+        if worker_ledger != gateway_registry or any(ledger.get(key) != reservations.get(key) for key in ("pool", "slots")):
+            raise DeploymentError("the gateway and bundled worker must name the same SQLite database, pool and slots")
     if ledger.get("durableLaunches") is not True:
         raise DeploymentError("the bundled realization worker requires ledger.durableLaunches")
     managed = config.get("managedNix")
@@ -90,9 +149,9 @@ def worker_boundary(root, remote, path, allow_unsettled):
                 "a bundled worker without managedNix requires allowUnsettledWorker=true; "
                 "a consumed hold stays charged without settlement evidence"
             )
-        return None
+        return number, None
     managed = object_value(managed, "worker managedNix")
-    return absolute_role_path(root, managed.get("directory"), "worker managedNix.directory")
+    return number, absolute_role_path(root, managed.get("directory"), "worker managedNix.directory")
 
 
 def grpc_ready(probe, number):
@@ -137,7 +196,7 @@ class Supervisor:
                 kind = "status" if status.si_code == os.CLD_EXITED else "signal"
                 raise DeploymentError(f"{name} exited with {kind} {status.si_status}")
 
-    def start(self, name, command, ready):
+    def start(self, name, command, ready=None):
         if self.stop_signal is not None:
             return
         child = subprocess.Popen(command, cwd=self.root, env=self.environment, start_new_session=True)
@@ -145,7 +204,7 @@ class Supervisor:
         deadline = time.monotonic() + STARTUP_SECONDS
         while self.stop_signal is None:
             self.check_children()
-            if ready():
+            if ready is None or ready():
                 self.check_children()
                 return
             if time.monotonic() >= deadline:
@@ -187,7 +246,7 @@ class Supervisor:
             pass
 
 
-def run(deployment, web, evaluator, worker, probe):
+def run(deployment, web, evaluator, worker, probe, scheduler):
     root = deployment.parent
     config = read_config(deployment)
     gateway = config_path(root, config.get("gateway"), "gateway")
@@ -198,14 +257,20 @@ def run(deployment, web, evaluator, worker, probe):
     gateway_config = read_config(gateway)
 
     ports = [web_port, gateway_port]
-    remote = object_value(gateway_config.get("remote"), "gateway remote") if evaluator_config or worker_config else {}
+    remote = {}
+    if evaluator_config or worker_config or "scheduler" in config:
+        remote = object_value(gateway_config.get("remote"), "gateway remote")
+    producer = read_config(evaluator_config) if evaluator_config else None
+    queue = None
+    if "scheduler" in config:
+        queue_file = config_path(root, config["scheduler"], "scheduler")
+        queue = read_config(queue_file)
+        check_scheduler(root, remote, queue, producer)
     if evaluator_config:
-        read_config(evaluator_config)
-        evaluator_port = local_port(remote, "evaluator")
+        evaluator_port = local_port(remote.get("evaluator"), "gateway remote.evaluator")
         ports.append(evaluator_port)
     if worker_config:
-        worker_port = local_port(remote, "realizationWorker")
-        boundary = worker_boundary(root, remote, worker_config, config.get("allowUnsettledWorker"))
+        worker_port, boundary = worker_boundary(root, remote, worker_config, config.get("allowUnsettledWorker"), queue)
         ports.append(worker_port)
     if len(set(ports)) != len(ports):
         raise DeploymentError("the bundled services require distinct loopback ports")
@@ -253,18 +318,23 @@ def run(deployment, web, evaluator, worker, probe):
                 "web", [web, gateway, str(web_port), str(gateway_port)],
                 lambda: web_ready(web_port),
             )
+            # The gateway opens and binds the named ledger before serving.
+            # These long-lived scheduler commands have no readiness endpoint.
+            if queue is not None:
+                for command in ("reconcile", "execute-evaluations", "execute-realizations"):
+                    supervisor.start(f"scheduler {command}", [scheduler, command, queue_file])
             return supervisor.wait()
         finally:
             supervisor.close()
 
 
 def main():
-    web, evaluator, worker, probe = sys.argv[1:5]
+    web, evaluator, worker, probe, scheduler = sys.argv[1:6]
     parser = argparse.ArgumentParser(prog="hydra", description="Run the configured local Hydra services")
     parser.add_argument("deployment", type=Path, help="path to the deployment JSON file")
-    arguments = parser.parse_args(sys.argv[5:])
+    arguments = parser.parse_args(sys.argv[6:])
     try:
-        return run(arguments.deployment.resolve(strict=True), web, evaluator, worker, probe)
+        return run(arguments.deployment.resolve(strict=True), web, evaluator, worker, probe, scheduler)
     except (DeploymentError, OSError, ValueError, subprocess.TimeoutExpired) as error:
         print(f"hydra: {error}", file=sys.stderr)
         return 1

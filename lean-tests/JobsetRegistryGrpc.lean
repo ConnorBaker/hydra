@@ -64,8 +64,8 @@ private def freePort (address := localhost 0) : IO UInt16 := do
   finally
     socket.close
 
-private def openAt (port : UInt16) : RPC :=
-  JobsetRunRegistry.Grpc.client authority.toUTF8 (pure ⟨"127.0.0.1", port, 5000⟩)
+private def openAt (port : UInt16) (timeoutMs := 5000) : RPC :=
+  JobsetRunRegistry.Grpc.client authority.toUTF8 (pure ⟨"127.0.0.1", port, timeoutMs⟩)
 
 private def stop {stdio : IO.Process.StdioConfig} (child : IO.Process.Child stdio) : IO Unit := do
   if (← child.tryWait).isNone then child.kill
@@ -266,7 +266,11 @@ private def volumeProbe (interpreter fixture : System.FilePath) : IO Unit := do
     let page ← client.page scope 0 80
     require (page.size == 80 && page.foldl (fun n entry => n + entry.2.binding.size) 0 > 4 * 1024 * 1024)
       "a complete recovery page above the library's default unary limit was not readable"
-    let inventory ← client.inventory scope
+    -- Allow 20 seconds only for the uncompressed 15 MiB transfer under
+    -- concurrent builds. This checks completeness across more than 200 reads.
+    let inventoryTimeoutMs := 20000
+    let inventory ← try (openAt normal inventoryTimeoutMs).inventory scope
+      catch cause => throw (IO.userError s!"15 MiB registry inventory failed: {cause}")
     require (inventory.size == 256 && inventory.back?.any (fun entry => entry.2.attempt.invocation == 256) &&
         inventory.foldl (fun n entry => n + entry.2.binding.size) 0 == 15 * 1024 * 1024)
       "a snapshot requiring more than 200 receives lost entries"

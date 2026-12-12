@@ -204,7 +204,7 @@ The launcher shutdown case starts the packaged app directly, sends TERM during g
 tag := "local-hydra-deployment"
 %%%
 
-On Linux and Apple Silicon Darwin, `nix run .#hydra -- ./deployment.json` starts the Perl site and Lean gateway and optionally starts a local evaluator and a local realization worker. The gateway exchanges the same native gRPC commands and observations with these children that it uses over a network. The supervisor waits for the standard gRPC health check of each configured child before starting the web processes.
+Run `nix run .#hydra -- ./deployment.json` to start the Perl site and Lean gateway. The supervisor can also run a local evaluator, a realization worker and the scheduler. It waits for the standard gRPC health checks of bundled workers before starting the web processes. The following example uses the gateway's own dispatch path.
 
 ```
 {
@@ -217,11 +217,33 @@ On Linux and Apple Silicon Darwin, `nix run .#hydra -- ./deployment.json` starts
 
 Use the standalone role configurations for {ref "remote-evaluator-deployment"}[remote evaluation] and {bpref "web-native-worker-realization"}[native realization]. The config files are resolved relative to `deployment.json`. The gateway's `remote.evaluator` and `remote.realizationWorker` supply the ports for their bundled roles. Each bundled role uses `127.0.0.1`. Optional `webPort` and `gatewayPort` select distinct ports and default to 3000 and 8089. Omit either role file to use the gateway's deployment configuration for that role.
 
-The supervisor keeps a private, durable state directory and takes an exclusive lock there for the lifetime of the deployment. Keep the journal and registry paths stable across restarts. A bundled native realization worker enables durable launches and uses the gateway's SQLite database, pool and slot limit. Its derivation and output profiles follow the standalone worker configuration. When you configure `managedNix` on Linux, the supervisor provisions its boundary directory and the launcher account needs permission to start systemd services.
+The supervisor keeps a private, durable state directory and takes an exclusive lock there for the lifetime of the deployment. Keep the journal and registry paths stable across restarts. On the gateway dispatch path, a bundled native realization worker enables durable launches and uses the gateway's SQLite database, pool and slot limit. Its derivation and output profiles follow the standalone worker configuration. When you configure `managedNix` on Linux, the supervisor provisions its boundary directory and the launcher account needs permission to start systemd services.
 
 For a bundled worker with the ordinary Nix execution adapter, omit `managedNix` from the worker config and set `"allowUnsettledWorker": true` in `deployment.json`. The gateway can present a terminal build result while a consumed hold stays charged. Reusable capacity requires positive evidence that the execution boundary has settled the whole attempt.
 
 An unexpected child exit stops the deployment. The supervisor requests shutdown and keeps each process group's identity until its last signal. The configured execution boundary owns managed build units.
+
+### Running the named queue under the supervisor
+
+For shared admission of evaluation and realization, prepare the role files described in {ref "named-queue-deployment"}[Scheduling a browser trigger]. Save this as `deployment.json` alongside them. Both bundled worker routes must use `127.0.0.1` on distinct ports.
+
+```
+{
+  "stateDirectory": "./scheduled-state",
+  "gateway": "./gateway.json",
+  "evaluator": "./evaluator.json",
+  "worker": "./worker.json",
+  "scheduler": "./queue.json"
+}
+```
+
+* Set `remote.namedQueue` in the gateway. Use the same absolute SQLite registry path for `remote.registry.database` and the queue's `registrations`. Keep the ledger in a separate file. Copy its path, pool and named limits from the gateway to the queue.
+* Match the gateway's evaluator authority, host and port and its evaluation claimant in `evaluators`. For a {ref "journal-provisioning"}[protected journal], set `enablePrelaunch` to `true` on that route.
+* Configure the bundled worker with `ledger.backend` set to `named-sqlite`, the queue's ledger path in `ledger.database`, matching pool and limits, and `ledger.durableLaunches` set to `true`. Its `ledger.claimant` selects the loopback port in `realizationWorkers`. Without `managedNix`, set `allowUnsettledWorker` to `true` in `deployment.json` and account for holds that can remain charged. Omit the gateway's `remote.realizationWorker` and `remote.reservations`.
+
+Run `nix run .#hydra -- ./deployment.json`. Once the site responds, the supervisor runs `reconcile`, `execute-evaluations` and `execute-realizations` continuously against the same queue file. Open the site and choose *Evaluate jobset*. This route reports progress and decisions. A successful build alone gives no retention guarantee.
+
+To supervise the three scheduler commands independently, omit both `scheduler` and `worker` from this bundle and start the named realization worker separately. Without `scheduler`, a bundled worker uses the gateway dispatch configuration above. When moving existing named jobs under supervision, preserve their registry, ledger, journal and execution boundary. Switching from gateway dispatch to the named queue requires a fresh registry and ledger. Resolve outstanding work under the original deployment before retiring it.
 
 ### Host capabilities
 %%%
@@ -232,7 +254,7 @@ Scheduling, report delivery, and worker sessions use exact operations and eviden
 
 On Linux and Apple Silicon Darwin, `nix run .#hydra-web -- ./gateway.json` can run the gateway and Perl site with a direct Nix store route. A bundle can also supervise a direct evaluator with `managedIets` omitted from its config. On Darwin, select a direct store route or a remote realization worker with settlement support when the deployment needs reusable worker capacity.
 
-The Linux managed Nix and Iets adapters use systemd and cgroup v2 to observe their configured process scopes. The optional {bpref "evaluator-cgroup-usage"}[cgroup meter] measures one identified execution. An alternative executor must supply the same retirement evidence at its own boundary, including for work delegated outside the first process. Service shutdown and a root process's exit each supply weaker observations. Measurements that the host cannot provide remain unavailable.
+The Linux managed build and evaluation adapters use systemd and cgroup v2 to observe their configured process scopes. The optional {bpref "evaluator-cgroup-usage"}[cgroup meter] measures one identified execution. An alternative executor must supply the same retirement evidence at its own boundary, including for work delegated outside the first process. Service shutdown and a root process's exit each supply weaker observations. Measurements that the host cannot provide remain unavailable.
 
 Native worker and evaluator gRPC carry Hydra's control and report messages. A `grpc://` Nix store additionally needs a compatible Nix store plugin at the points that use that store selector. The `hydra`, `hydra-web`, `hydra-evaluator-worker`, and `hydra-realization-worker` app and package attributes evaluate for `aarch64-darwin`. Runtime verification currently covers Linux.
 
@@ -349,7 +371,7 @@ tag := "remote-evaluator-deployment"
 
 Run `nix run .#hydra-evaluator-worker -- ./evaluator.json` on the evaluation host. The worker listens on `127.0.0.1:50060` by default. An optional IPv4 `HOST:PORT` selects its bind address. The configuration supplies a SQLite `journal` path and `profiles` with `key`, `source`, and `evaluationArgs`. The launcher supplies pinned Iets and SQLite executables. The worker reads the configured source and options for the requested profile. A controller supplies the profile key and attempt identity through the native gRPC start operation and reads committed pages by attempt and ordinal. The current app uses h2c with a trusted controller.
 
-Iets is the default. For direct `nix-eval-jobs`, provision the pinned executable on the evaluator host with `nix build .#nix-eval-jobs --out-link ./pinned-evaluator`. Keep that GC root and obtain the absolute path with `realpath ./pinned-evaluator/bin/nix-eval-jobs`. Put that path in the worker profile's `bindingDescriptor` as its only field, `{"nixEvalJobs":"/absolute/path/to/nix-eval-jobs"}`. Set `nixEvalJobs` on the corresponding gateway `remote.profiles` entry to the same path. The launcher still provides Iets. Each direct producer receives `evaluationArgs` followed by `source`. Use arguments supported by that producer and allow instantiation when workers need the resulting derivations. Managed execution, controlled Iets contexts and branch inventories are Iets options.
+Iets is the default. For direct `nix-eval-jobs`, provision the pinned executable on the evaluator host with `nix build .#nix-eval-jobs --out-link ./pinned-evaluator`. Keep that GC root and obtain the absolute path with `realpath ./pinned-evaluator/bin/nix-eval-jobs`. Put that path in the worker profile's `bindingDescriptor` as its only field, `{"nixEvalJobs":"/absolute/path/to/nix-eval-jobs"}`. Set `nixEvalJobs` on the corresponding gateway `remote.profiles` entry to the same path. The launcher still provides Iets. Each direct producer receives `evaluationArgs` followed by `source`. Use arguments supported by that producer and allow instantiation when workers need the resulting derivations. Controlled Iets contexts and branch inventories remain specific to Iets.
 
 The worker records the profile, source, arguments, and evaluator executable with each attempt. The controller checks that binding against its expected profile before accepting the journal view. The operator supplies the stable input and evaluator environment for the judgment being made. An exact replay observes the existing binding without launching another producer. A restarted evaluator can serve its retained pages when it reopens the journal. Replacement of an abandoned producer needs a new authorized attempt.
 
@@ -357,7 +379,34 @@ The `evaluator-start` two-guest VM passed with an independent protobuf client. I
 
 For {bpref "managed-local-evaluator-join"}[managed local evaluation], provision a private persistent `managedIets.directory` on a Linux systemd host and give the evaluator authority to create transient services. Set a profile's `bindingDescriptor` to `{"managedExecution":"systemd-cgroup-v2"}`. Set `managedExecution: true` on the matching `remote.profiles` entry in the gateway and use either its SQLite evaluator quota in an unused registry or the {ref "named-queue-deployment"}[named queue]. This opt-in applies to single-producer profile mappings. The Linux app supplies the pinned `systemd-run` executable. An explicit absolute `managedIets.systemdRun` can override it.
 
-Keep the configured evaluator executable trusted, its state directory private, and the journal at the same protected absolute path. The managed launcher disables import-from-derivation and uses the local Nix daemon for store operations. The private network and protected cgroup cover the Iets process tree on that host. Prepare sources before admitting evaluation. The {bpref "detached-managed-evaluator-capture"}[capture owner] remains active if the evaluator's gRPC process is replaced. Loss of the independent capture owner after begin can leave the attempt open and its hold charged. Remote execution, daemon resource usage, and permanent host loss require their own evidence.
+Keep the configured evaluator executable trusted, its state directory private, and the journal at the same protected absolute path. The managed launcher disables import-from-derivation and uses the local Nix daemon for store operations. The private network and protected cgroup cover the evaluator process tree on that host. Prepare sources before admitting evaluation. The {bpref "detached-managed-evaluator-capture"}[capture owner] remains active if the evaluator's gRPC process is replaced. Loss of the independent capture owner after begin can leave the attempt open and its hold charged. Remote execution, daemon resource usage, and permanent host loss require their own evidence.
+
+To run `nix-eval-jobs` under the same supervision, keep `managedIets` and the default Iets tool. Use the following worker profile in `profiles`. Replace the example path with the absolute executable path obtained above. Use the same source and arguments in the jobset.
+
+```
+{
+  "key": "main-alternate",
+  "source": "/srv/hydra/jobs.nix",
+  "evaluationArgs": ["--workers", "1"],
+  "bindingDescriptor": {
+    "managedExecution": "systemd-cgroup-v2",
+    "nixEvalJobs": "/absolute/path/to/nix-eval-jobs"
+  }
+}
+```
+
+Set the corresponding entry in the gateway's `remote.profiles` array as follows.
+
+```
+{
+  "project": "example", "jobset": "main", "profile": "main-alternate",
+  "managedExecution": true, "nixEvalJobs": "/absolute/path/to/nix-eval-jobs"
+}
+```
+
+The helper supplies `eval-jobs` only for Iets. For either producer it appends `--eval-store daemon --option allow-import-from-derivation false --max-jobs 0` and the source after the configured arguments. Omit `--` and allow instantiation when staging derivations.
+
+Upgrade the gateway, evaluator and detached helpers together before selecting a managed alternate. The private handoff format changed. Let pending commands and captures finish with their original helpers. Preserve the original profile, executable and journal for outstanding starts and retries. Changing from direct to managed admission requires a fresh registry. For scheduled runs, include the new profile in the {ref "named-queue-deployment"}[selection rules] before first use.
 
 ### Provisioning a protected evaluator journal
 %%%
@@ -414,9 +463,9 @@ Follow the {ref "journal-provisioning"}[journal provisioning steps] above. Set `
 
 All telemetry fields are required. Choose a unique managed profile key, the scheduler's worker name and a work key for comparable evaluations. Use absolute paths on the evaluator host. Use local directories supporting hard links for the managed state and recordings. If the recording directory is absent, evaluation can proceed without saving samples. Give the detached service access to the same system manager and cgroup mount. Set `intervalMs` from 1 through 60000 and `intervals` from 1 through 65536.
 
-The {bpref "managed-evaluation-phase-observer"}[observer] runs in the detached capture service for a fresh start. It attaches after the helper reports spawning Iets and checks the systemd invocation ID and cgroup path around each reading. It measures elapsed intervals, CPU consumption and sampled charged memory for the command helper and its descendants. The capture service and separate Nix daemon are outside that group. Runnable demand is unavailable. The monitoring settings travel with the detached service and do not change the journal binding. Restarting the public evaluator or replaying Start cannot recover missed samples. A stalled manager query can delay capture service exit. To bound it, point `systemctl` at a trusted wrapper that enforces a timeout.
+The {bpref "managed-evaluation-phase-observer"}[observer] runs in the detached capture service for a fresh start. It attaches after the helper reports spawning the evaluator and checks the systemd invocation ID and cgroup path around each reading. It measures elapsed intervals, CPU consumption and sampled charged memory for the command helper and its descendants. The capture service and separate Nix daemon are outside that group. Runnable demand is unavailable. The monitoring settings travel with the detached service and do not change the journal binding. Restarting the public evaluator or replaying Start cannot recover missed samples. A stalled manager query can delay capture service exit. To bound it, point `systemctl` at a trusted wrapper that enforces a timeout.
 
-Look for `<command-nonce>.json` in the telemetry directory. Publication requires at least one complete interval and never overwrites an existing recording. A short execution, late start marker, lost attachment or write failure can leave no file. Inspect the command `unit`, native `profile`, initial delay `offsetUsec` and stop reason `stopped` together. The offset measures time from the helper's timestamp just after spawning Iets to the first successful reading. The observer stops at `sampleLimit`, `sourceUnavailable` or `clockStalled`. The capture owner can cancel sampling when journal capture ends. Use the journal and execution authority to check completion and capacity release.
+Look for `<command-nonce>.json` in the telemetry directory. Publication requires at least one complete interval and never overwrites an existing recording. A short execution, late start marker, lost attachment or write failure can leave no file. Inspect the command `unit`, native `profile`, initial delay `offsetUsec` and stop reason `stopped` together. The offset measures time from the helper's timestamp just after spawning the evaluator to the first successful reading. The observer stops at `sampleLimit`, `sourceUnavailable` or `clockStalled`. The capture owner can cancel sampling when journal capture ends. Use the journal and execution authority to check completion and capacity release.
 
 Keep this record intact with its `postSpawn` reference for {ref "aligned-recordings-deployment"}[forecasting from late recordings]. Extracting the profile into a bare array silently moves the first interval to the planning origin. The collector does not update the queue's forecast.
 
@@ -706,7 +755,7 @@ Initialize the ledger with `nix run .#hydra-scheduler -- reconcile ./queue.json 
 
 To use `managedNix` and `launchScopes[].derivationCache` in this example, change the selection's `originStore`, the placement's `targetStore` and both worker scope selectors to `local`. Set the gateway's `tools.store` to `local`. The worker configuration selects the cache URL. The {ref "producer-cache-deployment"}[managed evaluator publisher] can populate the corresponding directory on the evaluator host. A cache miss neither releases the charged realization grant nor consumes launch permission. After publication, retry `execute-realizations` for the same grant. Allow for Nix's negative cache lifetime. An interrupted transfer may leave partial inputs, so the worker repeats verification on retry.
 
-Start the web, evaluator and realization worker apps as above. Run these three commands independently. For short-lived processes, append `--once` to each command and repeat all three. One pass can end before a newly registered request receives a grant.
+For {ref "local-hydra-deployment"}[supervised scheduling], the launcher runs the three commands below. For separate supervision, start the web, evaluator and realization worker apps as above and run these commands independently. For short-lived processes, append `--once` to each command and repeat all three. One pass can end before a newly registered request receives a grant.
 
 ```
 nix run .#hydra-scheduler -- reconcile ./queue.json
@@ -860,11 +909,11 @@ On the worker host, run `nix run .#hydra-phase-collect -- collector.json > build
 ```
 {
   "boundary": "/var/lib/hydra-worker/managed-execution",
-  "request": 7,
-  "generation": 1,
+  "request": "7",
+  "generation": "1",
   "assignment": 4,
-  "operation": 3,
-  "claimant": 2,
+  "operation": "3",
+  "claimant": "2",
   "descriptor": "the exact descriptor retained with the assigned grant",
   "worker": "worker-a",
   "workKey": "recipe-name",
@@ -873,7 +922,18 @@ On the worker host, run `nix run .#hydra-phase-collect -- collector.json > build
 }
 ```
 
-Use the exact worker boundary directory and grant fields from the trusted local deployment. The descriptor is checked locally and omitted from the profile. `build-profiles.json` is a native profile file for `hydra-phase-forecast`. Its profile is marked `elapsed` and covers only the measured span. Use `cpuMilli` and `memoryBytes` series for this observer. The source supplies no runnable demand reading. The packaged worker launches and settles independently of this optional observer.
+Use the exact worker boundary directory and grant fields from the trusted local deployment. Encode `request`, `generation`, `operation` and `claimant` as decimal strings. Supply `assignment` as a JSON number. The descriptor is checked locally and omitted from the profile. `build-profiles.json` is a native profile file for `hydra-phase-forecast`. Its profile is marked `elapsed` and covers only the measured span. Use `cpuMilli` and `memoryBytes` series for this observer. The source supplies no runnable demand reading. The packaged worker launches and settles independently of this optional observer.
+
+For {ref "aligned-recordings-deployment"}[aligned forecasts], collect a single recording with the same configuration. Save it only on success.
+
+```
+nix run .#hydra-phase-collect -- --recording ./collector.json > build-recording.tmp &&
+  mv build-recording.tmp build-recording.json
+```
+
+This mode requires a positive `ExecMainStartTimestampMonotonic` for the same systemd invocation and at least one complete interval. Each launch needs a fresh invocation ID. The collector and service manager must share one unshifted monotonic clock. A failed collection supplies no recording. The `launch` reference is the start of the managed service's main process. This helper starts before Nix runs the build. Its `offsetUsec` measures the delay to the first reading on the same host clock. A late first reading leaves the earlier demand unknown.
+
+In the aligned example, set `"recordings":["build-recording.json"]`. Use `"kind":"realization"` and `"reference":"launch"` on the offer. Copy the citation and execution from the recording. Match the worker and work key to the proposed placement. Set the cut and validity interval for the new decision, and predict the service start relative to the grid origin. Leave the recorded delay in the file. A bare profile array lacks this timing evidence.
 
 On macOS, a future provider can supply the same {bpref "phase-measurement-source"}[measurement interface] and native profile. A provider declares which processes it covers, which clock its intervals use, and how its memory gauge is measured. An unavailable quantity stays `null`. Hydra's {bpref "macos-realization-telemetry"}[macOS adapter] remains open. A separately supplied profile can already be projected without running the Linux observer.
 

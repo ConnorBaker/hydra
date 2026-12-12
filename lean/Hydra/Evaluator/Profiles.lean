@@ -37,22 +37,39 @@ public instance : FromJson Profile where
       evaluationArgs := evaluationArgs.getD #[]
       bindingDescriptor }
 
-/-- A direct nix-eval-jobs invocation uses the shared JSONL journal. Its
-executable is configured on the worker, never supplied by a start request.
-Reject combinations with policies that only apply to Iets launches. -/
-public def nixEvalJobsDescriptor (executable : String) : Except String Json := do
+/-- The worker configures the executable and optional managed boundary.
+Both choices are part of the binding checked before Start. -/
+public def nixEvalJobsDescriptor (executable : String) (managed := false) : Except String Json := do
   unless (System.FilePath.mk executable).isAbsolute && !executable.contains '\x00' do
     throw "expected an absolute nix-eval-jobs executable"
-  return Json.mkObj [("nixEvalJobs", toJson executable)]
+  let base := if managed then ManagedIets.profileDescriptor else Json.mkObj []
+  return base.setObjVal! "nixEvalJobs" (toJson executable)
 
 /-- Legacy profiles without this descriptor continue to use Iets. -/
 public def Profile.nixEvalJobs (profile : Profile) : Except String (Option String) := do
   let some descriptor := profile.bindingDescriptor | return none
   let .ok value := descriptor.getObjVal? "nixEvalJobs" | return none
   let executable ← value.getStr?
-  unless descriptor == (← nixEvalJobsDescriptor executable) do
+  let managed ← ManagedIets.enabled profile.bindingDescriptor
+  unless descriptor == (← nixEvalJobsDescriptor executable managed) do
     throw "nix-eval-jobs cannot be combined with another profile descriptor"
   return some executable
+
+/-- Recheck the worker-selected executable at each managed handoff. The
+configured default belongs to Iets only. -/
+public def Profile.managedProvider (profile : Profile) (executable : String) :
+    Except String ManagedIets.Provider := do
+  unless ← ManagedIets.enabled profile.bindingDescriptor do throw "expected a managed evaluator profile"
+  unless (System.FilePath.mk executable).isAbsolute && !executable.contains '\x00' &&
+      !profile.source.trimAscii.isEmpty && !profile.source.startsWith "-" &&
+      !profile.source.contains '\x00' && profile.evaluationArgs.all (!·.contains '\x00') do
+    throw "invalid managed executable, source or argument"
+  let some path ← profile.nixEvalJobs | do
+    unless profile.bindingDescriptor == some ManagedIets.profileDescriptor do
+      throw "unexpected managed evaluator profile fields"
+    return .iets
+  unless path == executable do throw "managed evaluator differs from the profile executable"
+  return .nixEvalJobs
 
 /-- The configured profile values recorded by the journal and available through
 report pages. The operator supplies a stable executable, source, and evaluation
@@ -64,6 +81,15 @@ public def Profile.binding (profile : Profile) (executable : String) : ByteArray
   ]
   let fields := fields ++ (profile.bindingDescriptor.map fun value => ("bindingDescriptor", value)).toList
   (Json.mkObj fields).compress.toUTF8
+
+/-- Resolve the alternate executable and exact profile bytes at both endpoints. -/
+public def Profile.launchBinding (profile : Profile) (executable : String) :
+    Except String (Option String × ByteArray) := do
+  let alternate ← profile.nixEvalJobs
+  let selected := alternate.getD executable
+  if ← ManagedIets.enabled profile.bindingDescriptor then
+    discard <| profile.managedProvider selected
+  return (alternate, profile.binding selected)
 
 /-- The opaque registration token supplied by the authority that first retained
 the operation. Exact retries use the retained token. -/
@@ -164,15 +190,16 @@ public def openService (journal : Store ByteArray ByteArray ByteArray) (executab
     if byKey.contains profile.key then
       throw (IO.userError s!"duplicate evaluation profile {repr profile.key}")
     byKey := byKey.insert profile.key profile
-    if (← IO.ofExcept profile.nixEvalJobs).isSome then continue
+    let (alternate, _) ← IO.ofExcept (profile.launchBinding executable)
+    if ← IO.ofExcept (ManagedIets.enabled profile.bindingDescriptor) then
+      let some start := managedIets | throw (IO.userError "managed evaluator profile requires managedIets")
+      managed := managed.insert profile.key start
+    if alternate.isSome then continue
     if let some launch ← IO.ofExcept (IetsContext.fromDescriptor profile.bindingDescriptor profile.source
         executable profile.evaluationArgs controlledScratch) then
       controlled := controlled.insert profile.key launch
-    if ← IO.ofExcept (ManagedIets.enabled profile.bindingDescriptor) then
-      let some managedIets := managedIets | throw (IO.userError "managed evaluator profile requires managedIets")
-      unless !controlled.contains profile.key do
+      if managed.contains profile.key then
         throw (IO.userError "managed local evaluator profile requires a local-store input")
-      managed := managed.insert profile.key managedIets
     if let some mode ← IO.ofExcept (IetsInventoryProfile.ofDescriptor profile.bindingDescriptor) then
       unless !controlled.contains profile.key do
         throw (IO.userError "verified launch profiles do not select mixed Iets capture")
@@ -183,11 +210,6 @@ public def openService (journal : Store ByteArray ByteArray ByteArray) (executab
         arg.startsWith "--emit-branch-inventory=") then
       throw (IO.userError "Iets branch inventory requires a bound profile descriptor")
   return ⟨byKey, controlled, managed, mixed, executable, journal, ← Std.Mutex.new #[], observeCapture⟩
-
-private def Profile.launchBinding (profile : Profile) (executable : String) :
-    Except String (Option String × ByteArray) := do
-  let nixEvalJobs ← profile.nixEvalJobs
-  return (nixEvalJobs, profile.binding (nixEvalJobs.getD executable))
 
 /-- Look up the same immutable bytes checked by Start without beginning a
 capture. A missing profile cannot authorize a new journal operation. -/
@@ -213,7 +235,7 @@ public def Service.start (service : Service) (request : Request)
   if let some token := operation then
     unless expectedBinding.isSome && validOperation token do return .error .invalidOperation
     if let some start := managed then
-      match ← start request.attempt profile service.executable token with
+      match ← start request.attempt profile (nixEvalJobs.getD service.executable) token with
       | .created => return .ok .admitted
       | .replayed => return .ok .existing
       | .conflict => return .error .bindingConflict

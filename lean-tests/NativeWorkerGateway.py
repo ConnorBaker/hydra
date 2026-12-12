@@ -1,6 +1,6 @@
 """Drive real HTTP, gRPC, SQLite and local Nix services with a fixed evaluator report."""
 
-from contextlib import ExitStack, closing
+from contextlib import ExitStack, closing, suppress
 import json
 import os
 from pathlib import Path
@@ -65,6 +65,8 @@ class DropWorkerReply(socketserver.ThreadingTCPServer):
         self.connections = 0
         self.lock = threading.Lock()
         self.cut = threading.Event()
+        self.disconnect = threading.Event()
+        self.disconnect.set()
 
 
 class WorkerReplyHandler(socketserver.BaseRequestHandler):
@@ -100,6 +102,7 @@ class WorkerReplyHandler(socketserver.BaseRequestHandler):
                         stream = int.from_bytes(header[5:9]) & 0x7FFFFFFF
                         if stream != 0 and self.server.drop(connection):
                             self.server.cut.set()
+                            self.server.disconnect.wait(timeout=10)
                             break
                         self.request.sendall(header + payload)
             except OSError:
@@ -438,25 +441,66 @@ def dynamic_fixture(gateway, evaluator, worker, sqlite, nix, nix_store, bash, sy
         environment["NIX_CONFIG"] += f"trusted-public-keys = {public.read_text().strip()}\n"
         worker_environment["NIX_CONFIG"] += f"secret-key-files = {secret}\n"
 
-    def derive(name):
+    def derive(name, with_dependency=False):
         source = work / f"{name}.nix"
+        input_field = 'dependency = builtins.toFile "fixture-input" "dependency bytes";' if with_dependency else ""
+        reference = 'printf "\\n%s" "$dependency" >> "$out"' if with_dependency else ""
         source.write_text(f"""
           derivation {{
             name = {json.dumps(name)};
             system = {json.dumps(system)};
             builder = {json.dumps(bash)};
-            args = [ "-c" ''printf '%s' {shlex.quote(name)} > "$out"'' ];
+            {input_field}
+            args = [ "-c" ''
+              printf '%s' {shlex.quote(name)} > "$out"
+              {reference}
+            '' ];
           }}
         """)
         drv = run_tool(Path(nix).with_name("nix-instantiate"), "--store", store, source)
         return drv, Path(run_tool(nix_store, "--store", store, "--query", "--outputs", drv))
 
-    first, second = (derive(name) for name in ("hydra-fresh-first", "hydra-fresh-second"))
+    first = derive("hydra-fresh-first", with_dependency=retained)
+    second = derive("hydra-fresh-second")
     assert first[0] != second[0] and first[1] != second[1]
     source = work / "current-report.jsonl"
     producer = work / "report-producer"
-    producer.write_text(f"#!{bash}\nIFS= read -r line < {shlex.quote(str(source))}\nprintf '%s\\n' \"$line\"\n")
+    gate = work / "seal"
+    invocations = work / "producers"
+    script = f"#!{bash}\nIFS= read -r line < {shlex.quote(str(source))}\nprintf '%s\\n' \"$line\"\n"
+    if retained:
+        os.mkfifo(gate)
+        script += f"""
+          printf '%s\\n' "$line" >> {shlex.quote(str(invocations))}
+          if [[ "$line" == *{shlex.quote(first[0])}* ]]; then
+            IFS= read -r -t 90 release <> {shlex.quote(str(gate))} && test "$release" = release
+          fi
+        """
+    producer.write_text(script)
     producer.chmod(0o700)
+
+    def release():
+        with open(os.open(gate, os.O_WRONLY | os.O_NONBLOCK), "w") as writer:
+            print("release", file=writer)
+
+    def unblock():
+        with suppress(OSError):
+            release()
+
+    def check_attempt(run_id, sealed):
+        with closing(sqlite3.connect(evaluator_config["journal"], timeout=1)) as journal:
+            rows = journal.execute(
+                "SELECT invocation, number, next_ordinal, outcome IS NOT NULL, ordinal, report "
+                "FROM hydra_eval_attempts LEFT JOIN hydra_eval_reports USING (invocation, number)"
+            ).fetchall()
+        assert rows == [(str(run_id), "0", "1", sealed, "0", source.read_bytes())], rows
+        assert invocations.read_bytes() == source.read_bytes()
+
+    def closure_metadata(selector):
+        entries = json.loads(run_tool(nix, "--store", selector, "path-info", "--recursive", "--json",
+                                     "--json-format", "1", first[1]))
+        return {path: (entry["narHash"], entry["narSize"], entry["references"])
+                for path, entry in entries.items()}
 
     def select(drv):
         source.write_text(json.dumps({"attrPath": ["job"], "drvPath": drv, "outputs": {"out": None}}) + "\n")
@@ -579,33 +623,51 @@ def dynamic_fixture(gateway, evaluator, worker, sqlite, nix, nix_store, bash, sy
 
         last_observation = None
 
-        def succeeded(port, output):
+        def succeeded(port, output, run_status="succeeded"):
             nonlocal last_observation
             # Retention reads include a Nix GC root scan on the host.
             latest = request(port, timeout=20 if retained else 4)["jobset"]["latest"]
             last_observation = latest
-            if latest["status"] != "succeeded" or not latest["builds"]:
+            if latest["status"] != run_status or not latest["builds"]:
                 return False
             build, = latest["builds"]
             if retained:
                 published = build.get("publication") or {}
                 if published.get("destination") != "verified-receiver" or not published.get("retained"):
                     return False
-            return build["outputPath"] == str(output) and build["worker"] == "native"
+            return build["status"] == "succeeded" and build["outputPath"] == str(output) and build["worker"] == "native"
 
         start(evaluator, evaluator_config, f"127.0.0.1:{evaluator_port}", "evaluator", evaluator_port)
         running_worker = start(worker, worker_config, f"127.0.0.1:{worker_port}", "worker", worker_port)
         gateway_port, first_gateway = start_gateway("gateway-before-cut")
-        request(gateway_port, "first")
+        if retained:
+            cleanup.callback(unblock)
+            # Do not expose EOF until this gateway can no longer start
+            # publication by recovering the committed receipt from SQLite.
+            proxy.disconnect.clear()
+            cleanup.callback(proxy.disconnect.set)
+        original = request(gateway_port, "first")
         assert proxy.cut.wait(timeout=30), request(gateway_port)["jobset"]["latest"]
         first_gateway.kill()
         first_gateway.wait(timeout=3)
+        proxy.disconnect.set()
         stop(running_worker)
         cut_enabled.clear()
         first_receipt, = receipts()
         verify_receipt(first_receipt, first)
         check_charges(first_receipt)
-        assert first[1].read_text() == "hydra-fresh-first"
+        contents = "hydra-fresh-first"
+        if retained:
+            check_attempt(original["runId"], False)
+            with closing(sqlite3.connect(database, timeout=1)) as ledger:
+                assert not ledger.execute("SELECT 1 FROM hydra_native_publications").fetchall()
+            assert not list(roots.glob("*.root-0"))
+            dependency, = run_tool(nix_store, "--store", store, "-q", "--references", first[1]).splitlines()
+            received = destination_root / "nix" / "store" / first[1].name
+            received_input = received.parent / Path(dependency).name
+            assert not received.exists() and not received_input.exists()
+            contents += "\n" + dependency
+        assert first[1].read_text() == contents
         assert launch_log.read_text().splitlines() == ["build"]
 
         if not retained:
@@ -613,19 +675,32 @@ def dynamic_fixture(gateway, evaluator, worker, sqlite, nix, nix_store, bash, sy
             assert not first[1].exists()
         replacement_port, _ = start_gateway("gateway-after-cut")
 
-        def await_success(output, label):
+        def await_success(output, label, run_status="succeeded"):
             try:
-                wait_for(lambda: succeeded(replacement_port, output), label)
+                wait_for(lambda: succeeded(replacement_port, output, run_status), label)
             except RuntimeError as error:
                 error.add_note(f"Last gateway observation: {last_observation}")
                 raise
 
+        if retained:
+            await_success(first[1], "recover publication before producer seal", "pending")
+            assert last_observation["id"] == original["runId"] and last_observation["evaluation"]["status"] == "pending"
+            check_attempt(original["runId"], False)
+            receiver = gateway_config["remote"]["realizationWorker"]["publication"]["store"]
+            closure = closure_metadata(receiver)
+            assert set(closure) == {str(first[1]), dependency}, closure
+            assert closure == closure_metadata(store)
+            assert received.read_text() == contents
+            assert received_input.read_text() == "dependency bytes"
+            release()
         await_success(first[1], "recover the exact result after losing completion reply")
         assert receipts() == [first_receipt]
         assert launch_log.read_text().splitlines() == ["build"]
         if retained:
-            received = destination_root / "nix" / "store" / first[1].name
-            assert received.read_text() == "hydra-fresh-first"
+            replay = request(replacement_port, "first", timeout=20)
+            assert replay["durable"] and replay["replayed"] and replay["runId"] == original["runId"], replay
+            assert last_observation["id"] == original["runId"] and last_observation["evaluation"]["status"] == "succeeded"
+            check_attempt(original["runId"], True)
             run_tool(nix, "--store", store, "store", "delete", "--ignore-liveness", str(first[1]))
             assert not first[1].exists() and succeeded(replacement_port, first[1])
             link, = roots.glob("*.root-0")
@@ -637,7 +712,7 @@ def dynamic_fixture(gateway, evaluator, worker, sqlite, nix, nix_store, bash, sy
             assert historical["worker"] == "native" and historical["publication"] == {
                 "destination": "verified-receiver", "retained": False, "message": "Current retention is unconfirmed",
             }
-            assert received.read_text() == "hydra-fresh-first" and not link.exists()
+            assert received.read_text() == contents and not link.exists()
             assert receipts() == [first_receipt]
             stop(cold)
 
@@ -655,7 +730,7 @@ def dynamic_fixture(gateway, evaluator, worker, sqlite, nix, nix_store, bash, sy
         assert launch_log.read_text().splitlines() == ["build", "build"]
 
     if retained:
-        print("HTTP native success survived a lost reply and withheld the published path after root loss")
+        print("Replacement recovered the published closure before seal, replayed one run and hid the path after root loss")
     else:
         print("HTTP dynamic worker retained exact unknown outputs across a lost completion reply and replacement")
 

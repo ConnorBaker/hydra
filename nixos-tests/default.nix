@@ -36,15 +36,22 @@ let
     {
       sharedSlot ? false,
       repair ? false,
+      paired ? false,
     }:
     import ./scheduled-jobset.nix {
-      inherit nixpkgs sharedSlot repair;
+      inherit
+        nixpkgs
+        sharedSlot
+        repair
+        paired
+        ;
       system = "x86_64-linux";
       leanRuntime = leanRuntimeFor "x86_64-linux";
       web = webFor "x86_64-linux";
       evaluator = evaluatorWorkerFor "x86_64-linux";
       worker = realizationWorkerFor "x86_64-linux";
       iets = ietsFor "x86_64-linux";
+      nix-eval-jobs = nixEvalJobsFor "x86_64-linux";
     };
 
   scheduledEvaluatorComparison =
@@ -151,6 +158,18 @@ in
   scheduled-jobset.x86_64-linux = scheduledJobset { };
   scheduled-jobset-shared-slot.x86_64-linux = scheduledJobset { sharedSlot = true; };
   scheduled-jobset-repair.x86_64-linux = scheduledJobset { repair = true; };
+  scheduled-jobset-comparison.x86_64-linux = scheduledJobset { paired = true; };
+  scheduled-jobset-comparison-shared-slot.x86_64-linux = scheduledJobset {
+    paired = true;
+    sharedSlot = true;
+  };
+
+  local-scheduled-hydra.x86_64-linux = import ./local-scheduled-hydra.nix {
+    inherit nixpkgs;
+    system = "x86_64-linux";
+    localHydra = localHydraFor "x86_64-linux";
+    iets = ietsFor "x86_64-linux";
+  };
 
   scheduled-evaluator-comparison.x86_64-linux = scheduledEvaluatorComparison false;
   scheduled-evaluator-comparison-overlap.x86_64-linux = scheduledEvaluatorComparison true;
@@ -170,6 +189,7 @@ in
   kubernetes-hydra.x86_64-linux = kubernetesHydra "writer";
   kubernetes-hydra-evaluator-loss.x86_64-linux = kubernetesHydra "evaluator";
   kubernetes-hydra-builder-loss.x86_64-linux = kubernetesHydra "builder";
+  kubernetes-concurrent-gateways.x86_64-linux = kubernetesHydra "gateways";
 
   kubernetes-gateway-api.x86_64-linux = import ./kubernetes-gateway-api.nix {
     inherit nixpkgs;

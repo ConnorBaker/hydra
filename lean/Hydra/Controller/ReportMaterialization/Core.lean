@@ -178,6 +178,19 @@ public def step [DecidableEq Source] [DecidableEq Event] [DecidableEq Job] [Deci
     table := table.finish outcome
   return .ok ⟨⟨progress.cursor, table⟩, registrations⟩
 
+/-- Decide which checkpoint survives the final notification for a successful
+page. Empty registration batches require no notification. A throwing callback may already
+have performed effects. It cannot authorize the new checkpoint. -/
+public def notify
+    (checkpoint : State Source Id InputKey Provenance Event Job Diagnostic Terminal)
+    (page : Progress Source Id InputKey Provenance Event Job Diagnostic Terminal Selection Evidence)
+    (onRegistered : Progress Source Id InputKey Provenance Event Job Diagnostic Terminal Selection Evidence → IO Unit) :
+    BaseIO (State Source Id InputKey Provenance Event Job Diagnostic Terminal × Except ReadError Unit) := do
+  unless page.registrations.isEmpty do
+    if let .error cause ← (onRegistered page).toBaseIO then
+      return (checkpoint, .error (.io cause))
+  return (page.state, .ok ())
+
 /-- Consume one attempt until the counted prefix is complete or local
 observation stops. A failed page or callback preserves the previous checkpoint.
 Registrations already committed remain recoverable by exact replay. -/
@@ -193,17 +206,16 @@ public def consume (initial : State Source Id InputKey Provenance Event Job Diag
   repeat
     let observed ← (do
       if ← polling.cancelled then return .error (.polling .cancelled)
-      let progress ← apply checkpoint
-      if let .ok page := progress then
-        unless page.registrations.isEmpty do onRegistered page
-      return progress :
+      apply checkpoint :
       IO (Except ReadError (Progress Source Id InputKey Provenance Event Job Diagnostic Terminal Selection Evidence))).toBaseIO
     let page ← match observed with
       | .error cause => return (checkpoint, .error (.io cause))
       | .ok (.error cause) => return (checkpoint, .error cause)
       | .ok (.ok page) => pure page
-    let advanced := checkpoint.cursor.next < page.state.cursor.next
-    checkpoint := page.state
+    let (next, result) ← notify checkpoint page onRegistered
+    if let .error cause := result then return (next, .error cause)
+    let advanced := checkpoint.cursor.next < next.cursor.next
+    checkpoint := next
     if let some outcome := checkpoint.cursor.outcome then return (checkpoint, .ok outcome)
     if advanced then
       idle := 0

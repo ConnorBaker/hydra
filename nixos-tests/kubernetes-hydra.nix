@@ -71,7 +71,11 @@ let
   };
 in
 (import (nixpkgs + "/nixos/lib/testing-python.nix") { inherit system; }).simpleTest {
-  name = "hydra-kubernetes-hydra" + lib.optionalString (loss != "writer") "-${loss}-loss";
+  name =
+    if loss == "gateways" then
+      "hydra-kubernetes-concurrent-gateways"
+    else
+      "hydra-kubernetes-hydra" + lib.optionalString (loss != "writer") "-${loss}-loss";
   nodes = lib.mapAttrs (name: node: {
     imports = [
       node
@@ -134,6 +138,10 @@ in
     + ''
       settings: dict = ${builtins.toJSON settings}
     ''
-    + builtins.readFile ./kubernetes-hydra.py
-    + builtins.readFile scenario.${loss};
+    + (
+      if loss == "gateways" then
+        builtins.readFile ./kubernetes-concurrent-gateways.py
+      else
+        builtins.readFile ./kubernetes-hydra.py + builtins.readFile scenario.${loss}
+    );
 }
