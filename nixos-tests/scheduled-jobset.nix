@@ -1,5 +1,6 @@
 # Exercise the scheduled gateway with a remote evaluator. The named queue has
-# one SQLite writer domain, so its web, scheduler and worker roles share a host.
+# one SQLite writer domain. In the competition test, only its authority
+# services share the controller with the gateway and scheduler.
 {
   system,
   nixpkgs,
@@ -9,6 +10,7 @@
   worker,
   iets,
   sharedSlot ? false,
+  competition ? false,
   repair ? false,
   paired ? false,
   live ? false,
@@ -16,6 +18,7 @@
 }:
 
 assert !(repair && sharedSlot);
+assert !competition || !(paired || repair || sharedSlot);
 assert !live || (paired && !sharedSlot);
 assert !paired || (nix-eval-jobs != null && !repair);
 let
@@ -24,6 +27,7 @@ let
   state = "/var/lib/hydra-scheduled";
   evaluatorPort = 50060;
   cachePort = 50080;
+  authorityPort = 50075;
   extraFeatures = lib.optional paired "ca-derivations";
   builder = import ./kubernetes/managed-builder.nix { inherit pkgs worker; };
   jobs = pkgs.writeText "scheduled-jobs.nix" ''
@@ -85,7 +89,12 @@ let
       keep-outputs = false;
     };
     systemd.services.${builder.settings.unit}.serviceConfig.EnvironmentFile = "${state}/cache.env";
-    networking.firewall.allowedTCPPorts = lib.optional paired cachePort;
+    networking.firewall.allowedTCPPorts =
+      lib.optional paired cachePort
+      ++ lib.optionals competition [
+        authorityPort
+        (authorityPort + 1)
+      ];
     systemd.services.scheduled-outputs = lib.mkIf paired {
       serviceConfig.ExecStart = "${lib.getExe pkgs.python3} -m http.server --bind 0.0.0.0 --directory ${state}/outputs ${toString cachePort}";
     };
@@ -119,6 +128,7 @@ let
     ];
   };
   producer = {
+    system.extraDependencies = lib.optional competition worker;
     boot.kernel.sysctl = {
       "vm.overcommit_memory" = 1;
     }
@@ -131,7 +141,8 @@ let
     networking.firewall.allowedTCPPorts = [
       evaluatorPort
       cachePort
-    ];
+    ]
+    ++ lib.optional competition builder.settings.port;
     nix.package = pkgs.nix;
     nix.distributedBuilds = false;
     # The detached Iets capture also needs the producer's local trust policy.
@@ -157,6 +168,7 @@ in
 (import (nixpkgs + "/nixos/lib/testing-python.nix") { inherit system; }).simpleTest {
   name =
     "hydra-scheduled-jobset"
+    + lib.optionalString competition "-competition"
     + lib.optionalString repair "-repair"
     + lib.optionalString paired "-comparison"
     + lib.optionalString live "-live"
@@ -164,6 +176,7 @@ in
   nodes = {
     inherit controller producer;
   }
+  // lib.optionalAttrs competition { alternateproducer = producer; }
   // lib.optionalAttrs paired {
     inherit receiver;
     alternatereceiver = receiver;
@@ -187,10 +200,16 @@ in
         jobs = toString jobs;
         bash = toString pkgs.bash;
         evaluator = lib.getExe evaluator;
+        gateway = "${leanRuntime}/bin/hydra-web-gateway";
         scheduler = "${leanRuntime}/bin/hydra-scheduler";
         curl = lib.getExe pkgs.curl;
         sqlite = "${pkgs.sqlite.bin}/bin/sqlite3";
         iets = lib.getExe iets;
+      }
+      // lib.optionalAttrs competition {
+        inherit authorityPort;
+        worker = lib.getExe worker;
+        alternateProducer = nodes.alternateproducer.networking.primaryIPAddress;
       }
       // lib.optionalAttrs paired {
         inherit gateDirectory;
@@ -224,7 +243,9 @@ in
         (builtins.readFile ./scheduled-jobset-common.py)
       ]
       ++ (
-        if paired then
+        if competition then
+          [ (builtins.readFile ./scheduled-jobset-competition.py) ]
+        else if paired then
           [
             (builtins.readFile ./scheduled-evaluator-stage.py)
             (builtins.readFile ./scheduled-paired-input.py)

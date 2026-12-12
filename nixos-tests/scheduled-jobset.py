@@ -81,16 +81,30 @@ queue = pool | {
     "realizationWorkers": [{"host": "127.0.0.1", "port": builder["port"], "claimant": placement["claimant"],
                             "timeoutMs": 60000}],
 }
-configure(controller, f"{state}/gateway.json", {
-    "tools": {"store": "local"},
+gateway_remote = {
+    "evaluator": route | {"iets": tools["iets"]},
+    "profiles": [{"project": "demo", "jobset": "scheduled", "profile": "jobs", "managedExecution": True}],
+    "registry": {"backend": "sqlite", "database": registry, "executable": sqlite},
+    "namedQueue": pool | {"ledger": ledger, "evaluationPlacement": evaluation},
+}
+gateway_config = {
     "jobsets": [inputs | {"project": "demo", "name": "scheduled", "selections": [selection]}],
-    "remote": {
-        "evaluator": route | {"iets": tools["iets"]},
-        "profiles": [{"project": "demo", "jobset": "scheduled", "profile": "jobs", "managedExecution": True}],
-        "registry": {"backend": "sqlite", "database": registry, "executable": sqlite},
-        "namedQueue": pool | {"ledger": ledger, "evaluationPlacement": evaluation},
-    },
-})
+    "remote": gateway_remote,
+}
+configure(controller, f"{state}/gateway.json", gateway_config)
+if not shared_slot and not repair:
+    with subtest("The scheduled gateway needs the remote profile binding and no local execution tools"):
+        isolated = ["env", "-u", "HYDRA_WEB_IETS", "-u", "HYDRA_WEB_NIX", "-u", "HYDRA_WEB_NIX_STORE",
+                    tools["gateway"]]
+        missing = gateway_config | {"remote": gateway_remote | {"evaluator": route}}
+        configure(controller, f"{state}/missing.json", missing)
+        error = controller.fail(shlex.join(isolated + [f"{state}/missing.json", "8089"]) + " 2>&1", timeout=timeout)
+        assert "supply the remote evaluator's Iets executable" in error, error
+        controller.succeed(shlex.join(["systemd-run", "--unit=scheduled-observer"] + isolated +
+                                      [f"{state}/gateway.json", "8089"]))
+        lookup = "http://127.0.0.1:8089/api/v1/jobsets/demo/scheduled"
+        controller.wait_until_succeeds(shlex.join([tools["curl"], "-fsS", "--max-time", "5", lookup]), timeout=timeout)
+        controller.succeed("systemctl stop scheduled-observer")
 configure(controller, f"{state}/queue.json", queue)
 controller.succeed(f"install -d -m 0700 {boundary} && mkfifo -m 0600 {boundary}/descendant-release")
 configure_worker(controller, cache, builder["scopedNix"])

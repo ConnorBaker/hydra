@@ -35,6 +35,7 @@ let
   scheduledJobset =
     {
       sharedSlot ? false,
+      competition ? false,
       repair ? false,
       paired ? false,
       live ? false,
@@ -43,6 +44,7 @@ let
       inherit
         nixpkgs
         sharedSlot
+        competition
         repair
         paired
         live
@@ -166,6 +168,7 @@ in
   );
 
   scheduled-jobset.x86_64-linux = scheduledJobset { };
+  scheduled-jobset-competition.x86_64-linux = scheduledJobset { competition = true; };
   scheduled-jobset-shared-slot.x86_64-linux = scheduledJobset { sharedSlot = true; };
   scheduled-jobset-repair.x86_64-linux = scheduledJobset { repair = true; };
   scheduled-jobset-comparison.x86_64-linux = scheduledJobset { paired = true; };
