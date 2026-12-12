@@ -15,6 +15,7 @@ import Hydra.Controller.WorkerDispatch
 import Hydra.Denotation.BackendSubstitution
 import Hydra.Denotation.InvocationHistory
 import Hydra.Denotation.InvocationNamespace
+import Hydra.Denotation.Persistence
 import Hydra.Denotation.ScopedCompletionObservations
 import Hydra.Evaluator.Backend
 import Hydra.Evaluator.Journal
@@ -265,11 +266,25 @@ Replay an explained completion journal from the empty state. An exact recorded r
 Protect a single answered reservation. A successor can preserve it and serve an extended journal containing a grant of assignment zero. An unanswered grant call expecting an unassigned generation explains that snapshot. Remove the call and the same promotion still satisfies the prefix rule, but the reservation alone cannot explain the served journal. Restoring the call with its expectation changed to assignment zero restores the count while leaving the grant unexplained. Only the reservation is protected in this example.
 :::
 
-:::definition "persistence-contract" (parent := "completion-contracts") (uses := "sequential-completion-history, invocation-history")
-Open specification. A service states which effects are atomic, when it acknowledges them, and which observations survive the failures it covers. When the service promises a durable terminal observation, a decision exposed by an authoritative read must remain visible on subsequent authoritative reads. The same requirement applies if the caller that proposed the decision lost its reply.
-For linearizable operations, each covered history must admit a legal sequential interpretation that respects the precedence of calls whose lifetimes do not overlap. An operation with no reply can still contribute an effect that explains a later observation. A backend using the {bpref "invocation-history"}[logical journal] must account for each included call even if it combines physical writes. Establishing such an order for actual concurrent operations under the stated crash and visibility assumptions remains open.
-[Herlihy and Wing, Linearizability](https://www.cs.cmu.edu/~wing/publications/HerlihyWing90.pdf)
+:::definition "persistence-contract" (parent := "completion-contracts") (uses := "sequential-completion-history, invocation-history") (lean := "Hydra.Persistence.Trace, Hydra.Persistence.Linearizable, Hydra.Persistence.Call, Hydra.Persistence.Reply, Hydra.Persistence.step, Hydra.Persistence.Exposes, Hydra.Persistence.Retains, Hydra.Persistence.Durable")
+Fix the operations that share one authority, their initial state and the atomic effect and reply of each sequential step. Supply the service's possible finite traces and the failure sequences it promises to cover. Each trace records the start of every call in scope, the position and value of each definitive reply, and the positions of failures and recoveries. The failure sequence determines whether the promise applies. A failure alone imposes no cutoff on the effect of an unanswered call.
+
+Linearizability requires one legal order for each covered trace, spanning any intervening failures. The order includes every answered call and may include unanswered calls. Calls have distinct starts. A reply cannot precede its own call. A call answered strictly before another starts must come first if both are included. Executing the operations in that order must reproduce every observed reply. The order determines a {bpref "invocation-history"}[logical journal] of the included commands. It counts retries separately even when storage combines writes.
+
+For the {bpref "sequential-completion-history"}[basic completion history], the same order covers reservations, resolutions and authoritative reads. A terminal read exposes a decision. A reply confirming a new or previously committed proposal also exposes that decision. In each covered trace, consider an authoritative read of the same request generation that starts strictly after such a reply. Durability requires it to return that decision if it answers. A read already in progress can finish later without meeting this precedence condition. Durability alone places no requirement on how the first decision was reached.
 :::
+
+:::theorem "persistent-terminal-visibility" (parent := "completion-contracts") (uses := "persistence-contract, completion-preserves-decisions") (lean := "Hydra.Persistence.retains_of_explains, Hydra.Persistence.Linearizable.durable")
+One legal order explaining the calls in a trace suffices to preserve each exposed decision in that trace. Thus linearizability for the completion operations implies durability. Even if the caller that proposed a decision lost its reply, a later authoritative read that returns the decision establishes the same guarantee for subsequent reads.
+:::
+
+:::theorem "unprotected-terminal-read" (parent := "completion-contracts") (uses := "persistent-terminal-visibility, protected-authority-promotion-history") (lean := "Hydra.Persistence.unprotected_read")
+A caller reserves a generation and receives confirmation. A resolution records success but its reply is lost. An authoritative read returns success. If only the reservation is protected, a successor can serve a snapshot containing just that reservation. A read started after the first read returns can then report pending. The calls before promotion admit a legal order. The combined history loses an exposed decision and admits no legal order.
+:::
+
+A backend claiming linearizability must identify all the calls and authoritative replies in its scope, justify its initial state and establish the legal order for every possible trace under its declared crash and visibility assumptions. It must explain when a reply counts as an acknowledgement and how recovery preserves exposed decisions. The {bpref "sql-completion-refinement"}[SQL] and {bpref "database-failover-refinement"}[failover] obligations remain open. Eventual {bpref "recover-committed-completion"}[recovery] also needs a responsive authority and a caller that retries.
+
+[Herlihy and Wing, Linearizability](https://www.cs.cmu.edu/~wing/publications/HerlihyWing90.pdf)
 
 :::definition "completion-store-interface" (parent := "completion-contracts") (uses := "sequential-completion-history") (lean := "Hydra.Completion.Store")
 The effectful interface reserves a generation, resolves a proposed terminal decision, and reads the committed observation of a generation. An I/O failure can leave the operation's effect uncertain. The Lean declaration gives the callable signature. A conforming backend must relate observed successes and uncertain effects to the sequential completion model under its persistence contract.

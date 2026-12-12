@@ -38,6 +38,7 @@ public import Hydra.Denotation.JobsetRun
 public import Hydra.Denotation.JobPublication
 public import Hydra.Denotation.KeyedUpdate
 public import Hydra.Denotation.MembershipHistory
+public import Hydra.Denotation.Persistence
 public import Hydra.Denotation.PhaseEnvelope
 public import Hydra.Denotation.Placement
 public import Hydra.Denotation.PlacementAuthority
