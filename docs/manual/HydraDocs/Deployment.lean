@@ -832,6 +832,8 @@ Replace placeholder images, node names, addresses, profiles and authority pins b
 * *Web gateways* (`examples/web.yaml`) — In the `hydra` namespace, install `hydra-backend` first and supply its assigned Service addresses to `hydra-web`. Provide Envoy Gateway, its listener, the CloudNativePG cluster, writer Service and application Secret separately. Each jobset has a hostname, HTTPRoute and Service. The Perl UI and Lean gateway run together. Separate registries sharing an evaluator journal need disjoint invocation ranges. The primary serves alone by default. The test driver starts the replacement and switches Service selectors. Set `web.concurrent=true` to serve both frontends on separate hosts.
 * *Reusable workers* (`examples/workers.yaml`) — Each `workers` entry creates a ConfigMap, Deployment and Service for a direct worker using the host Nix daemon. The example starts A with one Pod and B at zero. Follow the {ref "warm-worker-deployment"}[installation walkthrough] to configure the separate named queue, {ref "named-authority-deployment"}[authority listeners] and {bpref "kubernetes-warm-worker-scaling"}[scaler] on one protected SQLite ledger. The walkthrough disables the example’s `trustDirectSuccess` setting on both workers. Enable it only if success proves that all work charged to the attempt has stopped, including descendants.
 
+For external CI, choose a {ref "headless-admission-deployment"}[headless build entry point] before installing workers.
+
 The K3s tests use their own values. See `nixos-tests/kubernetes-hydra.nix` for the {ref "kubernetes-failure-checks"}[browser and failure scenarios] and `nixos-tests/kubernetes-warm-pool.nix` for {ref "warm-worker-checks"}[worker scaling] and {ref "warm-jobset-checks"}[jobset submission with worker Pods].
 
 Neither web mode autoscales. Adding a frontend leaves worker capacity unchanged. One desired evaluator replica cannot exclude a second producer during an update. The tests retain the original journal disk. A surviving PostgreSQL trigger alone cannot recover lost reports. See {bpref "replicated-jobset-service"}[continued service after host loss] for the open obligations.
@@ -844,7 +846,71 @@ The {bpref "placement-snapshot-interface"}[placement interface] supports multipl
 
 A local deployment can put the browser frontend, gateway, evaluator, realization worker, and planner in separate processes. The native evaluator and worker endpoints already work over loopback. Preserve the journal identity and every outstanding assignment when changing a listener address. Only start a standalone planner for a controller configured to use it. The {ref "lean-web-deployment"}[current web app] starts the frontend and gateway, and the worker apps can be started independently.
 
+### Lean gRPC endpoints
+%%%
+tag := "lean-grpc-endpoints"
+%%%
+
+For placement advice alone, call `Scheduler.Plan`. The {ref "headless-admission-deployment"}[headless queue] admits enrolled work through the `hydra-scheduler reconcile` command. Separate commands run the execution loops. The web gateway takes jobset commands over HTTP. None of these RPCs accepts an arbitrary flake for building.
+
+* `Scheduler` — Point `remotePlanner` at `hydra-scheduler` or `hydra-scheduler-highs`. Reconciliation sends bounded windows to {bpref "snapshot-placement-service"}[`Plan`]. A proposal reserves no capacity.
+* `SnapshotUpload` — Enable `--upload-bytes` on `hydra-scheduler` for the separate {bpref "native-placement-upload"}[paged client] `Hydra.Scheduler.Grpc.Upload.planBefore`. It uses `Begin`, `Append`, `Finish` and `Read`, then attempts `Release`. Reconciliation uses `Plan` directly.
+* `JobsetRunRegistry` — The gateway can point `triggerRegistry.listeners` at colocated `hydra-trigger-registry` processes sharing its SQLite history for {bpref "jobset-registration-protected-replay"}[`Register`], `Lookup`, `Latest` and `Page`. The {bpref "jobset-registry-read-exchange"}[read API] also serves `Inventory`. Queue admission reads SQLite directly.
+* `JobsetEvaluation` — Point the queue’s `evaluators` at `hydra-evaluator-worker`. `execute-evaluations` uses {bpref "evaluation-start-exchange"}[`Start`] for ordinary journals. A {ref "journal-provisioning"}[protected journal] replaces it with `StartAtAuthority` and {bpref "evaluation-prelaunch-race"}[`Prelaunch`].
+* `ReportPages` — The same evaluator serves `ReadPage` and `ReadReportChunk`. Protected clients use {bpref "protected-journal-pull"}[`ReadPageAtAuthority` and `ReadReportChunkAtAuthority`] on that listener.
+* `RealizationWorker` — Point the queue’s `realizationWorkers` at `hydra-realization-worker`. `execute-realizations` uses {bpref "grpc-worker-control"}[`Control`] for an assigned dispatch.
+* `NamedAuthority` — A direct worker’s `namedAuthority` points back to `hydra-realization-worker --serve-named-authority` beside the ledger. `Invoke` carries {bpref "named-instance-claim"}[launch claims] and other authority operations.
+* `WorkerFootprint` — With matching `footprintScope` pins, the queue asks the realization worker for {ref "worker-locality-deployment"}[missing input sizes] via `Observe`. The optional `perStore` policy can also call {bpref "worker-footprint-group"}[`ObserveGroup`].
+* `Baseline` — Point `hydra-phase-collect --relay-baseline` at `--serve-baseline` on the measured host. The relay publishes an accepted {bpref "baseline-paired-poll"}[`Latest`] sample pair to a file.
+
+The {ref "protocols"}[protocols and sessions] describe role behavior separately from encoding. For example, the {bpref "worker-control-exchange"}[worker exchange] fixes one dispatch and ledger lineage. A {bpref "worker-control-interruption"}[lost reply] can leave launch uncertain. `Health.Check` probes a listener. `Completion` and `DurableCompletion` are test services. The {ref "nix-grpc-store-deployment"}[Nix store transport] has its own endpoints.
+
 ## Running a headless admission queue
+%%%
+tag := "headless-admission-deployment"
+%%%
+
+If CI evaluates your flake, choose who owns the build. The Lean scheduler CLI has no general submission command.
+
+On Linux, run `nix run .#hydra-headless-example` for a fixed greeting. In `examples/headless/`, the driver evaluates the derivation with Nix and `Register.lean` enrolls it. A separate planner, authority and worker communicate over loopback gRPC. The driver verifies the output and checks that retrying the same request leaves the slot free. This example uses a single temporary store and a trusted foreground build. A worker on another host also needs access to the inputs and a way to deliver the output.
+
+* *Keep your farm.* The {ref "nix-grpc-store-deployment"}[nix-grpc-store client] submits supported builds for scheduling independently of Hydra’s queue.
+* *Request placement advice.* Send work, alternatives, capacity and current load to the {ref "lean-grpc-endpoints"}[`Plan` RPC]. Reserve capacity and dispatch work separately.
+* *Run one output.* See `nix run .#hydra-run -- --help`. Give `hydra-run schedule` trusted Iets reports, source attribution and a selection. Pipe its JSON reply to `hydra-run agent NIX NIX-STORE STORE STORE-DIR` with the derivation available there. Require `work.realization.status` equal to `realized`. An unmatched selection can return null work with exit status zero.
+* *Queue a realization.* A trusted Lean producer opens the {bpref "sql-realization-registry"}[registry] with `SQLiteRealizationRegistration.openRegistration` and calls `ensure` with a unique intent, placement descriptors and demands. Reuse the exact intent on retry. See `lean-tests/LaunchScope.lean`. Provision inputs and {ref "named-authority-deployment"}[direct workers]. Run `reconcile` and `execute-realizations` separately.
+* *Trigger a configured jobset.* Restrict direct access to the {ref "local-scheduled-comparison"}[scheduled example]’s loopback gateway to authorized callers. HTTP 202 acknowledges registration. Reuse the token and body only for retries. Check the outcome separately.
+
+```
+curl -i --json '{"force":false,"triggerId":"ci-42"}' http://127.0.0.1:8091/api/v1/jobsets/compare/iets/trigger
+```
+
+The experimental Rust `hydra-ad-hoc` socket requires an initialized coordinator, queue runner and builder. Socket users have trusted upstream daemon access. For a derivation already in the coordinator’s store, run
+
+```
+nix-store --store unix:///run/hydra-ad-hoc/socket --realise "$drv"
+```
+
+### Getting the output of a named build
+
+The Lean gateway reports Nix outputs. A tarball or a test report can travel inside one. The jobset pages do not expose the legacy product downloads, channels or build log viewer.
+
+* *Worker store.* The {bpref "headless-named-realization-consumer"}[consumer] checks the worker result. The worker realizes the output in its target store. The queue does not automatically upload or retain it.
+* *Scheduled web UI.* The evaluator can supply `reportedPath`. Opt into `resultWorkers` for the {bpref "scheduled-worker-result"}[winning worker’s `outputPath`]. Neither path proves current availability.
+* *Worker retention.* After a successful managed `named-sqlite` build with a retired, quiescent claim, {ref "named-retention-deployment"}[`--retain-named`] roots the output locally and issues a receipt. The direct worker in the greeting example cannot issue one.
+* *Another store.* Arrange a separate upload of the closure to a trusted binary cache. Send the authenticated worker receipt and independently pinned reference to the receiver. {ref "named-receipt-deployment"}[`--receive-named`] verifies the local closure and retains it under a separate GC root.
+
+### Proposed ad hoc build RPCs
+
+Hydra does not serve these methods. A gRPC adapter for the {ref "external-realization-ingress"}[proposed submission interface] could expose two bounded unary calls.
+
+* `BuildIngress.Submit` would take a scoped caller token and an immutable build specification. After commitment an exact retry would return the same registration receipt and key. Reusing the token for a different destination would conflict. Registration alone grants no capacity.
+* `BuildIngress.Observe` would take that token and an optional expected key, so CI could recover after a lost reply. It would report assignment, decision and charge separately. Even after build success a destination check could confirm a missing output. If the check cannot run, availability remains unknown.
+
+Both calls would require an authorized caller and the same protected registration history. An RPC timeout would establish neither refusal nor absence.
+
+For example, CI could publish the derivation and its inputs to a configured source, then submit a request for `dev` with a logical cache destination. The service would resolve the allowed worker profiles. The reconciler would ask the planner for a placement and reserve capacity. A worker would obtain launch permission and run Nix. A publisher would then verify delivery independently. Only the references and observations need to cross the submission interface.
+
+### Configuring reconciliation
 
 Run `nix run .#hydra-scheduler -- reconcile ./queue.json` for one {bpref "durable-queue-admission"}[durable admission scope]. Add `--once` for a single reconciliation. Nix supplies SQLite.
 
@@ -1911,8 +1977,17 @@ tag := "candidate-nix-backends"
 An evaluation can register its derivation in one store, a worker can realize it in another, and a caller can request a usable result at a third. Each handoff needs evidence for the selected object identities and their references. Backend names and URLs locate possible objects. A stable root may still refer to an address that resolves to different artifacts in two stores. Publication needs a coherent observation of the accepted closure at the requested destination. See {bpref "resolved-store-observation"}[the destination model] and {bpref "job-output-to-store"}[the end-to-end obligation].
 
 ## nix-grpc-store
+%%%
+tag := "nix-grpc-store-deployment"
+%%%
 
-The Linux flake packages `nix-with-grpc-store` and `nix-grpc-store-server` for the pinned Nix version. The optional `hydra-web-grpc-store` launcher uses the client so a `workers` entry can name a `grpc://` store endpoint. The store service runs next to the Nix daemon that imports, realizes, and serves the closure. The pinned client validates static input and output requirements before delegating the build. It can report sibling outputs alongside the requested one. Hydra checks the reported paths and projects the selected name in its response. [Pinned farm client](https://github.com/Mic92/nix-grpc-store/blob/1136edcf65413ab721385ed599b11e79e291dacc/src/client/build.cc#L636-L668)
+For flake builds from CI, keep `FARM` pointed at the farm’s `grpc://` address. With a matching nix-grpc-store plugin, `nix build --store "$FARM" --eval-store auto .#packages.x86_64-linux.default` evaluates locally and sends builds to the farm. Hydra’s Helm chart exposes no compatible Nix store endpoint. Hydra’s {ref "headless-admission-deployment"}[headless queue] consumes registered work. [Farm CI commands](https://github.com/Mic92/nix-grpc-store/blob/1136edcf65413ab721385ed599b11e79e291dacc/docs/kubernetes.md#L413-L453)
+
+The Linux flake packages `nix-with-grpc-store` and `nix-grpc-store-server` for the pinned Nix version. Use `hydra-web-grpc-store` or `hydra-realization-worker-grpc-store` where the gateway or worker itself opens a `grpc://` store. The `jobset-distribution` test uses two standalone servers. The [farm chart](https://github.com/Mic92/nix-grpc-store/blob/1136edcf65413ab721385ed599b11e79e291dacc/docs/kubernetes.md#L8-L18) requires a separate niks3 release.
+
+For {ref "warm-worker-deployment"}[worker staging], a niks3 binary cache URL can serve as `derivationCache` if it exposes the full derivation closure to stock Nix over HTTP(S) with the required trust settings. Publishing build outputs alone need not supply the derivation or its inputs. The {ref "warm-transfer-checks"}[transfer test] uses a signed HTTP cache. Neither test exercises the farm chart or niks3. [Farm cache and API addresses](https://github.com/Mic92/nix-grpc-store/blob/1136edcf65413ab721385ed599b11e79e291dacc/docs/kubernetes.md#L32-L35)
+
+The store service runs next to the Nix daemon that imports, realizes, and serves the closure. The pinned client validates static input and output requirements before delegating the build. It can report sibling outputs alongside the requested one. Hydra checks the reported paths and projects the selected name in its response. [Pinned farm client](https://github.com/Mic92/nix-grpc-store/blob/1136edcf65413ab721385ed599b11e79e291dacc/src/client/build.cc#L636-L668)
 
 The direct store offers a Nix worker-protocol tunnel and separate RPCs for path queries, bulk imports, and NAR downloads. Several RPCs carry Nix worker-protocol records in protobuf envelopes. The farm places ready derivations on compatible workers through scheduling and build RPCs. The client rejects nested derived paths and requires statically known input and output paths, which excludes floating content-addressed outputs. The server checks for statically known output paths before admitting a build. [Wire records](https://github.com/Mic92/nix-grpc-store/blob/1136edcf65413ab721385ed599b11e79e291dacc/proto/nix_remote.proto#L23-L72) [Store RPCs](https://github.com/Mic92/nix-grpc-store/blob/1136edcf65413ab721385ed599b11e79e291dacc/proto/nix_remote.proto#L122-L146) [Scheduling RPCs](https://github.com/Mic92/nix-grpc-store/blob/1136edcf65413ab721385ed599b11e79e291dacc/proto/nix_remote.proto#L275-L278) [Static farm paths](https://github.com/Mic92/nix-grpc-store/blob/1136edcf65413ab721385ed599b11e79e291dacc/src/client/build.cc#L651-L668) [Nested derived paths](https://github.com/Mic92/nix-grpc-store/blob/1136edcf65413ab721385ed599b11e79e291dacc/src/client/build.cc#L740-L746) [Worker admission](https://github.com/Mic92/nix-grpc-store/blob/1136edcf65413ab721385ed599b11e79e291dacc/src/daemon/main.cc#L594-L606)
 
@@ -1927,6 +2002,8 @@ Tarmac plugs into Nix as a tarball fetch cache and as the persistent `tarmac://`
 `iets eval-jobs` supplies discovery and registers instantiated jobs through a Nix worker connection while evaluation continues. The pinned instantiator requires a worker-protocol store, such as its local daemon. Separately, `iets plumbing build` accepts an existing derivation with named outputs and has a native gRPC farm client. That path depends on a compatible farm server and an available input closure. Its adapter correspondence remains open. Tarmac's evaluation store is available through its Nix plugin. [Instantiation](https://github.com/numtide/iets/blob/1e5aae36bbc046f0d4086df95aea6ef60da50c3a/src/jobs/instantiate.rs#L43-L81) [Evaluation store options](https://github.com/numtide/iets/blob/1e5aae36bbc046f0d4086df95aea6ef60da50c3a/docs/reference/commands.md#L602-L609) [Existing derivations](https://github.com/numtide/iets/blob/1e5aae36bbc046f0d4086df95aea6ef60da50c3a/docs/reference/plumbing.md#L198-L222) [gRPC build sequence](https://github.com/numtide/iets/blob/1e5aae36bbc046f0d4086df95aea6ef60da50c3a/docs/reference/builders.md#L229-L282)
 
 A focused check ran the pinned `iets plumbing build --no-build` client against the packaged gRPC store. It copied a three-path derivation closure with matching NAR bytes and hashes. Replaying the request uploaded nothing and the selected output remained unbuilt. The optional web integration uses the pinned Nix store client for staging and realization.
+
+The {ref "iets-grpc-direct-check"}[two-guest build test] submits an existing derivation with `iets plumbing build --builder "$STORE" --out dev "$drv"`. Iets speaks gRPC directly to one standalone store server without the Nix plugin. Add `--fetch-to DIR` to unpack the selected output separately from the client store.
 
 ## Binary cache and reusable transfer code
 

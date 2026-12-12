@@ -254,6 +254,20 @@ A selection policy supplies an opaque identity for the selected request. The att
 The registry observes all bindings in its configured finite scope once each at one committed state, including intents that have never received a grant. An empty result describes that scoped state. An I/O failure leaves the inventory unobserved. A replacement planner can reread the durable inventory after losing local state and notifications. A registered key can be visible before its completion generation is reserved. The planner still checks current demand and eligibility. {bpref "current-grant-discovery-interface"}[Current-grant discovery] observes pending grants, and {bpref "recoverable-completion-store"}[per-generation dispatch] reads the corresponding work descriptor and authority. Backends must establish exact identity, allocation uniqueness, per-operation atomicity, and recovery under their stated failure model.
 :::
 
+### Proposed submissions from external evaluators
+%%%
+tag := "external-realization-ingress"
+%%%
+
+The {ref "headless-admission-deployment"}[headless example] uses a trusted producer. This proposal would let external CI request one named output. Two callers might need the same build at different destinations. They can share execution while retaining separate delivery obligations. Authorize both calls in the caller’s scope.
+
+* `Submit` would bind a caller token within one scope and protected history. Before sending, persist the token and exact request specifying an authenticated immutable input closure, derivation, output name, optional expected path, policy and requested destination, if any. Keep inputs available through staging.
+* `Observe` would read by identity without allocating. Check any expected key. Without one, verify the returned request or retry `Submit` exactly. An authoritative read can show absence, pending confirmation or registration. Absence cannot exclude a concurrent submission. Pending confirmation can hide a commit.
+
+Each identity must have a single binding. An adapter to the {bpref "selection-registration-interface"}[registry] could record the request, eligible alternatives, resource demands and a fresh origin disjoint from evaluator and other submission origins. Resume with that binding after interruption. Return a receipt only after the registry commits the generation key. Work may start before acknowledgment. Exact retries recover a committed receipt even after exhaustion. Changed requests must conflict. Otherwise, switching outputs could allocate two keys under one token.
+
+Observe grants, decisions, holds and destination evidence separately. Bind results to the key, assignment, operation and output. A historical receipt cannot establish {bpref "completion-without-publication"}[current availability].
+
 # Completion history and authority
 %%%
 tag := "completion-interfaces"
