@@ -57,6 +57,7 @@ import Hydra.Controller.JobsetRunRegistry.Recovery
 import Hydra.Controller.LiveAdmission
 import Hydra.Controller.Planning.Baseline
 import Hydra.Controller.Planning.Measured
+import Hydra.Controller.Planning.LocalityFile
 import Hydra.Controller.Planning.RecordingFile
 import Hydra.Controller.Planning.Scope
 import Hydra.Controller.ManagedPublication
@@ -92,6 +93,10 @@ import Hydra.Controller.SQLiteGrantProposalJournal
 import Hydra.Controller.SQLiteRealizationRegistration
 import Hydra.Controller.StandingEvaluation
 import Hydra.Controller.SweepWake
+import Hydra.Controller.WarmPool.Command
+import Hydra.Controller.WarmPool.Kubernetes
+import Hydra.Controller.WarmPool.SQLite
+import Hydra.Controller.WarmPool.Verified
 import Hydra.Evaluator.ManagedIets.Descriptor
 import Hydra.Evaluator.ManagedIets.Detached
 import Hydra.Evaluator.ManagedIets.Telemetry
@@ -143,6 +148,7 @@ import Hydra.Scheduler.Grpc.Upload.Trace
 import Hydra.Scheduler.Visits
 import Hydra.Scheduler.HeldLoad
 import Hydra.Scheduler.Highs
+import Hydra.Scheduler.Locality
 import Hydra.Scheduler.PhaseAdvice
 import Hydra.Scheduler.PhaseTelemetry
 import Hydra.Scheduler.RecordingForecast
@@ -160,6 +166,7 @@ import Hydra.Store.Nix
 import Hydra.Store.PublicationEvidence
 import Hydra.Store.PublicationTransfer
 import Hydra.Transport.Grpc
+import Hydra.Usage.Pause
 import Hydra.Usage.PhaseAccounting
 import Hydra.Usage.PhaseAlignment
 import Hydra.Usage.PhaseProjection
@@ -1383,6 +1390,16 @@ A positive adapter call reads the decision again after any attempt to prevent en
 The deployment must relate the journal and directory observations to one physical history across all aliases. Suppose that by confirmation the deployment has closed admission to new routes and observed every route on that roster empty under a lasting fence. At every later cut there is then no live work or exercisable launch permission for this binding. This requires coverage of delegated work and delayed starts. Capacity release is separate.
 :::
 
+The {ref "cpu-arbitration-deployment"}[optional Linux arbiter] considers exactly two registered managed build services. A wrapper locks a private registration and puts its nonce in the unit description. The arbiter checks the invocation, monotonic start time and cgroup identity. It reads demand through a separate process that can suggest holding one follower or clearing a hold. A missing thread, a changed incarnation or ambiguous membership invalidates the pair’s sample history.
+
+The samples are successive observations. A peer can disappear after the final check. Existing elapsed profiles do not supply the aligned cumulative pause readings required by {bpref "paused-accounting"}[the duration split].
+
+A separate transient service opens the follower’s freezer control file, checks both targets again and consumes that invocation’s opportunity before attempting a pause. On a clear decision, loss of the control pipe or expiry of its own timer, it requests thaw through the same open file. A new process at the old path must never become the target. Observing a cleared request does not prove that execution resumed.
+
+:::theorem "cpu-arbitration-refinement" (parent := "worker-control-implementation") (uses := "managed-local-nix-execution, paused-resumption, paused-forecast") (tags := "open-obligation")
+*Open adapter correspondence.* Relate registration and cgroup lifetime to one granted occurrence across replacement. Show that each invocation gets at most one bounded pause window. Establish exclusive control, independent watchdog service and a bound on actual thaw or disappearance. Account for suspended work in every recovery inventory. Relate meter readings to the same physical intervals before attributing a pause. Even a correctly targeted pause can delay another build when the follower holds a store lock.
+:::
+
 :::definition "kubernetes-managed-builder-endpoints" (parent := "worker-control-implementation") (uses := "managed-local-nix-execution, exact-worker-launch-selection, controller-worker-dispatch") (lean := "Hydra.Agent.NixExecutionBoundary.execute, Hydra.Agent.ExecutionBoundary.Boundary.retire")
 A Kubernetes Service can route native worker control to a single provisioned execution authority on a cluster node. The selectorless Service's EndpointSlice names the node address. A separately provisioned stock-Nix worker holds its protected host state and exact build cgroup on that node. A signed HTTP cache supplies the derivation and recursive inputs before admission. Two such services can direct different grants to different nodes.
 
@@ -1859,6 +1876,12 @@ Consider the CPU series on the proposed worker after selection and before filter
 The rate is the least whole number of milli-threads covering each overlapping interval's average. For a sampler interval this means that the counter increase times 1000 is at most the rate times elapsed microseconds. The calculation uses the whole interval even for a partial overlap. Ten microseconds of CPU over twenty microseconds give two ten-microsecond slots 500 each. A reading at the boundary can expose the same total as 1000 followed by zero. The rate alone cannot bound a burst.
 :::
 
+:::theorem "paused-forecast" (parent := "placement-implementation") (uses := "recorded-cpu-slots, paused-accounting") (lean := "Hydra.Usage.Pause.slot_bound, Hydra.Usage.Pause.compression_changes_forecast")
+On the proposed worker, a successful local CPU estimate bounds each overlapping sample’s average over its full elapsed duration. With an accepted split, CPU microseconds times 1000 are at most the rate in milli-threads times the sum of paused and eligible microseconds.
+
+Deleting eight microseconds with zero CPU use and 30 sampled bytes moves a later interval into the first slot. That slot now shows 500 milli-threads and 10 bytes. Halving the duration of the later sample doubles its rate with no change in CPU work.
+:::
+
 :::theorem "held-load-projection" (parent := "placement-implementation") (uses := "aligned-recording-forecast, consecutive-phase-accounting") (lean := "Hydra.Scheduler.HeldLoad.Plan, Hydra.Scheduler.HeldLoad.Binding, Hydra.Scheduler.HeldLoad.Sample, Hydra.Scheduler.HeldLoad.Config, Hydra.Scheduler.HeldLoad.observe, Hydra.Scheduler.HeldLoad.held, Hydra.Scheduler.HeldLoad.grid, Hydra.Scheduler.HeldLoad.cell_eq_some_iff, Hydra.Scheduler.HeldLoad.held_prefix, Hydra.Scheduler.HeldLoad.held_of_observe_none, Hydra.Scheduler.HeldLoad.project")
 A Lean caller estimates competing load from one expected meter and one reading pair per worker. Duplicate bindings or samples leave estimates unknown, as do bindings that reuse a scope identity or incarnation across workers on one provider and clock. The {bpref "common-forecast-support"}[recording comparison] preserves measured zero and drops unsupported metric and slot pairs across destinations.
 
@@ -1994,7 +2017,7 @@ Each offered alternative carries its original grant call and a proof that the ca
 :::
 
 :::definition "scoped-load-observation" (parent := "placement-implementation") (uses := "validated-placement-candidates, scoped-load-exchange, held-load-projection, phase-advice-effect") (lean := "Hydra.Controller.DurableQueue.LiveComparison, Hydra.Controller.Planning.OfferedRefinement, Hydra.Controller.Planning.Measured.Policy, Hydra.Controller.Planning.Measured.refine, Hydra.Controller.Planning.Scope.Capture.check, Hydra.Controller.Planning.Scope.Capture.check_eq_some_iff")
-A Lean caller can supply a live comparison to `DurableQueue.run`. Combining it with either file input is an error. For a validated nonempty first plan, `Measured.refine` verifies the reservation lineage. Local policy selects a recording target from the original grant call for every alternative of each selected request. The adapter checks the request, alternative, machine and work kind. It takes the offers and parent snapshot identity from this capture, overriding the policy template.
+A Lean caller can supply a live comparison to `DurableQueue.run`. Combining it with a file input is an error. For a validated nonempty first plan, `Measured.refine` verifies the reservation lineage. Local policy selects a recording target from the original grant call for every alternative of each selected request. The adapter checks the request, alternative, machine and work kind. It takes the offers and parent snapshot identity from this capture, overriding the policy template.
 
 The observation callback receives a tag with the ledger domain, identity, pool and a challenge drawn from 32 random bytes. The gate returns the exact payload if and only if all three names are nonblank, the challenge has the required length and the reply echoes the whole tag. Challenge uniqueness is assumed. A repeated tag could admit an earlier reply.
 
@@ -2004,12 +2027,24 @@ In `lean-tests/MeasuredAdmission.lean`, changing the source on an initially unse
 :::
 
 :::definition "queue-recording-forecast" (parent := "placement-implementation") (uses := "durable-queue-admission, scoped-load-observation, recorded-cpu-slots, forecast-selection-coverage") (lean := "Hydra.Controller.Planning.RecordingFile.Expected, Hydra.Controller.Planning.RecordingFile.matchesCalls, Hydra.Controller.Planning.RecordingFile.matchesCalls_iff, Hydra.Controller.Planning.RecordingFile.refine, Hydra.Controller.Planning.Measured.compareReport")
-Set the queue's `recordingForecast` to the path of a protected {bpref "aligned-recording-forecast"}[recording configuration]. Choose at most one of this input, a manual `forecast` or a library comparison. The queue rereads the configuration for each nonempty checked plan. Protect it like the queue configuration. It contains local descriptors and selects the files the queue will read. Relative paths use the queue process's working directory.
+Set the queue's `recordingForecast` to the path of a protected {bpref "aligned-recording-forecast"}[recording configuration]. Choose at most one of `forecast`, `recordingForecast`, `localityForecast` or a library comparison. The queue rereads the configuration for each nonempty checked plan. Protect it like the queue configuration. It contains local descriptors and selects the files the queue will read. Relative paths use the queue process's working directory.
 
 Supply the reservation lineage's `domain` and identity (`ledger`), its `pool`, the parent `snapshotId` and an exclusive `validUntilMs`. On each recording offer include `operation` and `claimant` as canonical decimal strings and the exact first-grant `descriptor`, including the capacity binding for a named pool. Every listed request and alternative must match a captured call with these inputs. For each request in the incumbent, the comparison needs charges matching the worker and kind on every alternative. A changed descriptor on the second worker can therefore disable the comparison even when the first worker won and the planner sees an identical snapshot.
 
 The queue checks the lineage before reading and after planning. It checks the validity window after projection and on both sides of the advisory call. A failed check leaves the hard plan available. The planner receives projected resources and alternatives. The planner request omits the grant descriptor, claimant and operation. The local planning report can include the operation. Snapshots and calls can recur within the window. With a supplied grid, the queue checks recording age at the configured cut. The operator must establish baseline relevance, workload comparability, history authenticity and bounded reads.
 :::
+
+:::theorem "placement-transfer-estimate" (parent := "placement-implementation") (uses := "phase-advice-effect, phase-advice-fallback") (lean := "Hydra.Scheduler.Locality.Estimate, Hydra.Scheduler.Locality.total, Hydra.Scheduler.Locality.forecast, Hydra.Scheduler.Locality.prefer, Hydra.Scheduler.Locality.prefer_spec")
+Given a validated first plan, the transfer comparison preserves its selected requests in order and passes validation under the original hard limits. Whenever the returned plan differs, both plans have complete transfer estimates and the returned sum is strictly smaller.
+:::
+
+:::definition "queue-locality-forecast" (parent := "placement-implementation") (uses := "placement-transfer-estimate, queue-recording-forecast, phase-forecast-guard") (lean := "Hydra.Controller.Planning.LocalityFile.refine")
+Set `localityForecast` to a protected JSON file. Supply the same reservation `domain`, `ledger`, `pool`, parent `snapshotId` and first-grant call fields as for a {bpref "queue-recording-forecast"}[recording]. Require `originMs` and `validUntilMs` in Unix milliseconds. The queue checks lineage and checks the clock before and after comparison within that half-open interval. Each entry in `offers` names a distinct `request` and `alternative`, the exact `operation`, `claimant` and `descriptor`, a `machine`, a `kind` of `evaluation` or `realization`, and a natural number `transferBytes`. Every listed call must match. For every alternative of every selected request the comparison also needs a matching machine and kind.
+
+The queue asks the same planner once more, adding a resource named `transferBytes` with a limit one byte below the first sum. Unknown costs, a zero first sum, a resource name collision, an expired estimate or a partial reply leave the first plan intact. A complete reply must pass the {bpref "placement-transfer-estimate"}[strict comparison]. For example, a cheaper worker needing three cores cannot displace the first choice under a two-core limit. A different offer is possible only if it was eligible for the initial observation. The grant still uses the original binding and demand.
+:::
+
+The operator supplies comparable estimates for the actual stores and routes, including expected verification and import traffic. Even a warm store may require remote verification. A snapshot identifier can recur after restart. Keep estimates tied to the same worker instance and store history until expiry. Adding independent estimates can double-count a dependency shared by two jobs. The comparison establishes neither minimum cost nor actual network savings. Automatic inventory collection and agreement with traffic through dispatch remain open.
 
 :::theorem "metered-recording-cut" (parent := "placement-implementation") (uses := "queue-recording-forecast, held-load-projection") (lean := "Hydra.Controller.Planning.Baseline.Pair, Hydra.Controller.Planning.Baseline.Policy, Hydra.Controller.Planning.Baseline.bindAt, Hydra.Controller.Planning.Baseline.bindAt_window_iff, Hydra.Controller.Planning.Baseline.generate, Hydra.Scheduler.RecordingForecast.readHistory")
 For a metered baseline the queue reads history files and worker readings before taking a single UTC cut. That cut determines recording age and the start of the elapsed grid. The same execution, worker, kind, reference and deadline checks apply. The alignment records the proposed event offset, first-reading lag and exclusive end of the measured prefix (`observedEndUsec`) on the proposed grid. A sample limit leaves later demand unknown.
@@ -2028,7 +2063,7 @@ A conflicting receipt or claimant mismatch leaves the prepared proposal pending.
 :::definition "scheduler-admission-reporting" (parent := "placement-implementation") (uses := "validated-placement-candidates, scoped-grant-admission-loop, phase-advice-effect") (lean := "Hydra.Controller.Planning.OfferedRefinement, Hydra.Controller.Planning.candidates, Hydra.Controller.Planning.BoundSelection, Hydra.Controller.Planning.Observation, Hydra.Controller.Planning.Observation.phaseAdvice, Hydra.Controller.AdmissionReport.Session.observePlanning, Hydra.Controller.AdmissionReport.Session.finish")
 Placement reports record the hard limits and holds, elapsed time through planning, any comparison and local validation, and the proposals bound to the checked selections. The ready count describes the parent snapshot. A remote exchange can see a smaller window. Omission from a proposal establishes no eligibility or progress claim.
 
-For inline planning, `forecastConfigured` covers a manual forecast, a recording file or a live comparison. The external planner mode remains `remote` with or without a forecast. The queue checks the first plan against the hard snapshot before running a comparison. For either mode, the two file adapters and `Measured.refine` report `phaseAdvice` after the controller validates a nonempty selection and binds every selected offer to its original grant call. Empty batches, failed initial plans and binding failures omit the field. A custom callback can also disable advice. A transport failure that leaves no second plan for comparison gives `unavailable`, even if the peer sent a malformed reply.
+For inline planning, `forecastConfigured` covers a manual forecast, a recording file, transfer estimates or a live comparison. The external planner mode remains `remote` with or without a forecast. The queue checks the first plan against the hard snapshot before running a comparison. For either mode, the two file adapters and `Measured.refine` report `phaseAdvice` after the controller validates a nonempty selection and binds every selected offer to its original grant call. Empty batches, failed initial plans and binding failures omit the field. A custom callback can also disable advice. A transport failure that leaves no second plan for comparison gives `unavailable`, even if the peer sent a malformed reply.
 
 Admission reports separately record the authority's disposition and the caller journal's receipt settlement. A recovered receipt can describe an earlier sweep. An exact work operation joins a proposal to its submission and to later recovery across scheduler restarts. Reports can be lost on output failure, and dispatch, execution, and physical release require their own observations.
 :::
@@ -2068,7 +2103,7 @@ This ledger binding alone allows independent ledgers to read the same headless r
 
 The unit pool can use an optional startup withdrawal policy that invokes retirement-aware admission. Each permission identifies one complete first-grant call. A matching pending call requires a confirmed retirement to stop blocking alternate offers. A matching fresh call is deferred before preparation, and a payload mismatch withholds authorization. A missing enrollment keeps a pending preparation live. Once the ledger initializes retirement, restarts must continue to use its typed adapter. An empty policy resumes the adapter without supplying new withdrawals.
 
-Both inline and remote planning first ask for placement under the hard limits. An invalid first answer fails planning. The {bpref "queue-recording-forecast"}[recording input] and the manual forecast are alternatives. For a comparison, the queue needs a complete vector for every alternative of every selected request. It checks the request and alternative identifiers, work kind and any supplied machine. A raw forecast row without a kind applies only to realizations. A duplicate request and alternative pair or an unreadable file disables comparison.
+Both inline and remote planning first ask for placement under the hard limits. An invalid first answer fails planning. Choose at most one of `forecast`, `recordingForecast`, `localityForecast` or a library comparison. For a comparison, the queue needs a complete vector for every alternative of every selected request. It checks the request and alternative identifiers, work kind and any supplied machine. A raw forecast row without a kind applies only to realizations. A duplicate request and alternative pair or an unreadable file disables comparison.
 
 For a nonempty first plan with a manual forecast the queue reads that file and applies the {bpref "phase-forecast-guard"}[forecast guard] to the original hard snapshot. A supplied identifier must match that parent exactly. The remote window and forecast projection have separate identifiers. For an expiring file the queue checks wall time before and after the advisory call. A malformed guard, mismatched identifier or missing required clock reading leaves the checked first plan in place. The same fallback applies if either reading falls outside the interval. Even a valid placement returned after expiry gives `unavailable` for the comparison.
 
@@ -2217,6 +2252,38 @@ The same durable queue can ask a configured placement service for a plan over na
 Before submission, the queue checks the complete plan for the current snapshot and restores the exact offered grant calls. The current ledger adjudicates every new grant. A rejected or unavailable initial reply leaves the new offers ungranted for that batch. A failure of the optional forecast comparison leaves the first validated plan available. Already prepared operations continue through the queue's independent recovery path. A valid empty plan supplies no candidate.
 :::
 
+### Scaling a pool of named workers
+
+A scheduler can grant an output to a worker with no running Pod. Who brings that worker up, and when can it be taken down? Keep the identities stable and vary the number of running workers. Grant decisions belong to the scheduler. The scaling controller follows those decisions.
+
+:::definition "warm-pool-controller" (parent := "placement-implementation") (uses := "headless-named-realization-consumer") (lean := "Hydra.Controller.WarmPool.Worker, Hydra.Controller.WarmPool.Demand, Hydra.Controller.WarmPool.Ledger, Hydra.Controller.WarmPool.View, Hydra.Controller.WarmPool.Provider, Hydra.Controller.WarmPool.Idle, Hydra.Controller.WarmPool.Action, Hydra.Controller.WarmPool.reconcile")
+A serial controller reconciles a fixed set of worker identities. It targets one replica for each baseline worker and for every worker with a charged assignment, including an obsolete assignment still awaiting settlement. Other workers can return to zero after an idle interval. A new grant can arrive while launches are closed. Its charge creates demand for the next turn. The controller never settles an assignment.
+:::
+
+:::theorem "warm-pool-turns" (parent := "placement-implementation") (uses := "warm-pool-controller") (lean := "Hydra.Controller.WarmPool.scaledDown, Hydra.Controller.WarmPool.activated, Hydra.Controller.WarmPool.lostDown")
+A successful contraction first reads the charge history and the replica version. It receives a positive close for that grant count before the provider accepts a conditional request for zero replicas. With a matching retained idle sample, when the request to change one desired replica to zero loses its answer after the close, the controller returns the error without reopening. The write may still take effect.
+
+A successful activation requires a conditional request for one replica even if one was already desired. A subsequent observation of a different version must confirm both desired state and readiness before reopening. These statements follow the actual sequence of IO results. Excluding a delayed contraction requires one writer for that identity, single-use version checks, fresh reads after completed writes and the same protected gate across restarts. Readiness can change again after the observation.
+:::
+
+:::theorem "warm-pool-idle" (parent := "placement-implementation") (uses := "warm-pool-turns") (lean := "Hydra.Controller.WarmPool.Carries, Hydra.Controller.WarmPool.Origin, Hydra.Controller.WarmPool.Carries.origin, Hydra.Controller.WarmPool.grace, Hydra.Controller.WarmPool.uninterrupted, Hydra.Controller.WarmPool.continuous, Hydra.Controller.WarmPool.missedBurst")
+Start without a remembered interval and carry each successful result to the next turn of that worker. A contraction concerns a nonbaseline worker. Its grace period starts at a clock sample after an uncharged observation in this history. By contraction the full interval has elapsed, and the atomic close checks the same cumulative grant count. With positive grace, a different count, worker identity or backward clock step prevents using the previous sample.
+
+Two idle observations alone miss a grant released between them. In an append-only history of distinct assignments, equal grant counts at the initial read and close exclude any intervening grant. If every initial assignment is settled and settlement persists, every intervening cut is free of charges. Relating these finite sets to the returned counts, the idle bit and the atomic close requires an authoritative history in call order, an advancing monotonic clock and exact settlement accounting. Discard remembered intervals on error, restart or authority replacement. A request for zero replicas gives no deadline for physical termination.
+:::
+
+:::definition "warm-worker-launch-gate" (parent := "placement-implementation") (uses := "warm-pool-controller, named-direct-authority") (lean := "Hydra.Controller.WarmPool.SQLite.openLedger, Hydra.Agent.Recovery.openDirectNamedSQLite")
+Two empty reads can miss a grant and release between them. The named SQLite adapter counts all successful assignments for the claimant. It closes in a write transaction only at the supplied count and with no held grant. Even a superseded assignment, a terminal result or a request for zero units can still have a hold. A later grant can queue behind the closed gate. Consuming a fresh launch permission checks that gate in the same write. An ordinary journal cannot bypass enrollment.
+:::
+
+:::definition "kubernetes-warm-worker-scaling" (parent := "placement-implementation") (uses := "warm-worker-launch-gate, warm-pool-idle") (lean := "Hydra.Controller.WarmPool.Kubernetes.decode, Hydra.Controller.WarmPool.Kubernetes.provider, Hydra.Controller.WarmPool.runFile")
+The Kubernetes adapter checks the pinned Deployment UID, history and scope annotations, and the worker and claimant labels on the Deployment and Pod template. Each replica change supplies the UID and observed `resourceVersion`. Even a request to keep one replica changes a Deployment label. Otherwise a delayed request for zero could still match after reopening. Activation checks that the revision survived a fresh read, that Kubernetes observed the current generation and that one updated replica is ready and available. The Service may still be unreachable.
+:::
+
+:::theorem "warm-pool-correspondence" (parent := "placement-implementation") (uses := "kubernetes-warm-worker-scaling, warm-pool-contraction, warm-pool-activation, worker-execution-refinement") (tags := "open-obligation")
+*Open obligation.* Relate the {bpref "warm-pool-projection"}[projected turns] to one durable grant and launch history and one ordered history of conditional writes per worker. Account for lost replies, restart and delayed writes. Show that contraction cannot interrupt an attempt still relying on this identity. A lost worker can leave a build running at its daemon. Prove service separately under explicit assumptions on provider availability, routing, retry and settlement.
+:::
+
 ## Placement inputs and alternatives
 
 The caller can use per-machine platform and feature capabilities to form eligible offers. It can also use observations of which source or derivation closures are already available at a candidate machine, and profiled demand or duration, to order offers or choose their charges. The snapshot service consumes the resulting offers, exact limits, and held charges. Availability and historical measurements can change before dispatch. [Worker capability reports](https://github.com/ConnorBaker/tribuchet/blob/cf3ff83dc98f993d9df86b553671ebc208617b92/crates/tribuchet/src/worker/caps.rs#L52-L86) [Worker input availability checks](https://github.com/ConnorBaker/tribuchet/blob/cf3ff83dc98f993d9df86b553671ebc208617b92/crates/tribuchet/src/worker/build.rs#L188-L233) [Profile recording](https://github.com/ConnorBaker/tribuchet/blob/efbdf3d82a1e869805195527d8cb106b3e47d780/crates/tribuchet/src/hub/record/api.rs#L86-L120)
@@ -2231,4 +2298,4 @@ Tribuchet's Linux CPU arbiter samples demand and can freeze parallel followers b
 
 Tribuchet records up to 64 points of running time, CPU use, runnable threads, and sampled memory per build. Its profile test distinguishes a long serial phase followed by a parallel burst. The integration branch stores the profile alongside the result, and its placement policy uses aggregate estimates of cores, peak memory, and running time. A future Hydra planner could stagger builds so one build's parallel burst overlaps another's serial phase. Duration and demand estimates can be wrong, so any guaranteed capacity bound still needs corresponding reservations and enforcement. [Late-burst test](https://github.com/ConnorBaker/tribuchet/blob/2fdf37e34928ea166568ccb51d67b37eafc90716/crates/tribuchet/src/worker/arbiter/profile.rs#L156-L180) [Profile recording](https://github.com/ConnorBaker/tribuchet/blob/efbdf3d82a1e869805195527d8cb106b3e47d780/crates/tribuchet/src/hub/record/api.rs#L86-L117) [Aggregate placement](https://github.com/ConnorBaker/tribuchet/blob/efbdf3d82a1e869805195527d8cb106b3e47d780/crates/tribuchet/src/hub/placement.rs#L409-L465)
 
-Tribuchet correlates staging diagnostics with build IDs. Its VM scenarios cover cases where memory pressure should prevent freezing and where a freeze should pause timeout accounting. A delayed progress report can still describe an earlier attempt. The guarded completion interface determines which attempt can resolve the request. Hydra already uses {bpref "phase-forecast-feed"}[recorded profiles] for optional placement advice and supervises {bpref "managed-local-nix-execution"}[managed builds]. Using Tribuchet’s staging diagnostics for placement and adopting its freeze and thaw policy remain open. [Staging diagnostics](https://github.com/ConnorBaker/tribuchet/blob/f96527d5fbc62cefbb10963c6ac43900867be6af/crates/tribuchet/src/worker/build/report.rs#L8-L27) [Freezing VM scenarios](https://github.com/ConnorBaker/tribuchet/blob/43dcfc70471f11e93a6528b9e1f5f91e01768573/crates/tribuchet/tests/e2e/pairs.rs#L26-L45)
+Tribuchet correlates staging diagnostics with build IDs. Its VM scenarios cover cases where memory pressure should prevent freezing and where a freeze should pause timeout accounting. A delayed progress report can still describe an earlier attempt. The guarded completion interface determines which attempt can resolve the request. Hydra already uses {bpref "phase-forecast-feed"}[recorded profiles] for optional placement advice and supervises {bpref "managed-local-nix-execution"}[managed builds]. The {ref "cpu-arbitration-deployment"}[optional local arbiter] reuses the pinned decision policy. It leaves placement, CPU accounting and timeout clocks unchanged. Using staging diagnostics for placement remains open. [Staging diagnostics](https://github.com/ConnorBaker/tribuchet/blob/f96527d5fbc62cefbb10963c6ac43900867be6af/crates/tribuchet/src/worker/build/report.rs#L8-L27) [Freezing VM scenarios](https://github.com/ConnorBaker/tribuchet/blob/43dcfc70471f11e93a6528b9e1f5f91e01768573/crates/tribuchet/tests/e2e/pairs.rs#L26-L45)

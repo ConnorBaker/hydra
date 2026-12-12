@@ -56,6 +56,7 @@ import Hydra.Protocol.ReceiptHandoff
 import Hydra.Protocol.RequestReply
 import Hydra.Protocol.ReservationGrant
 import Hydra.Protocol.ShardDelegation
+import Hydra.Protocol.WarmPool
 import Hydra.Protocol.WorkerControl
 import Hydra.Protocol.WorkerControl.ColdResult
 import Hydra.Protocol.WorkerControl.Exchange
@@ -821,6 +822,30 @@ If the native gRPC decoder accepts a reply, the request decodes to a route and c
 The client draws 32 bytes for each invocation, including a retry. The `NamedAuthorityGrpc.lean` driver checks all 21 result tags. Changing only the invocation token makes the old receipt fail. In a separate case a simulated authority records a claim and then raises an error. The handler reports the outcome as unavailable with an empty body. A retry with a new token observes `alreadyClaimed`.
 
 A typed call that ignores the route can still return a matching constructor. The {bpref "controller-worker-trace-refinement"}[deployment correspondence] requires authenticated routing, fresh invocation tokens and a link from each receipt to the particular call on one protected history. The byte check alone cannot establish that the service ran the operation or retained its effect.
+
+### Resizing a named worker
+
+{choreography_sequence HydraDocs.ChoreographyDiagramData.contractWorker "Worker 7 has no charge. Grant count 3 guards closure and provider version v5 guards the write. The local clock read is hidden."}
+
+:::theorem "warm-pool-projection" (parent := "worker-control-protocol") (uses := "mech-syntax") (lean := "Hydra.Protocol.WarmPool.Message, Hydra.Protocol.WarmPool.exchange, Hydra.Protocol.WarmPool.project, Hydra.Protocol.WarmPool.endpoint, Hydra.Protocol.WarmPool.endpoint_projection, Hydra.Protocol.WarmPool.network, Hydra.Protocol.WarmPool.trace, Hydra.Protocol.WarmPool.residual, Hydra.Protocol.WarmPool.completed_trace")
+The scaler, ledger and provider project the same list of messages. The scaler participates in every communication. Each synchronous run consumes a prefix in order and leaves exactly the programs for the suffix. Any supplied list admits a terminating run from arbitrary local stores. A terminating run exchanges the entire list.
+:::
+
+:::theorem "warm-pool-contraction" (parent := "worker-control-protocol") (uses := "warm-pool-projection, warm-pool-turns") (lean := "Hydra.Protocol.WarmPool.contraction, Hydra.Protocol.WarmPool.scaledDown_trace, Hydra.Protocol.WarmPool.refused_close")
+A reconciliation returning `scaledDown` supplies a transcript for one claimant. The ledger observation precedes a local clock sample and the provider read. The ledger accepts closure against the observed grant count. The provider accepts zero desired replicas against the observed version. The Lean IO equations thread the intermediate states through those calls.
+
+Omit the closure check and the projected roles can exchange a refusal followed by a write and acknowledgment. With that same demand read, clock sample, provider read and refused close, no output state gives this reconciliation a `scaledDown` result.
+:::
+
+The acknowledgment can concern a worker already at zero desired replicas. It cannot establish that a process stopped. Closing the gate still permits grants. A new charge can require this worker again.
+
+{choreography_sequence HydraDocs.ChoreographyDiagramData.activateWorker "A fourth grant needs worker 7. The scaler requests one replica, reads a changed version with readiness and reopens launches."}
+
+:::theorem "warm-pool-activation" (parent := "worker-control-protocol") (uses := "warm-pool-projection, warm-pool-turns") (lean := "Hydra.Protocol.WarmPool.activation, Hydra.Protocol.WarmPool.activated_trace")
+A reconciliation returning `activated` supplies a transcript for a baseline worker or one with a charge. After the conditional write, a second read reports one desired replica, readiness and a version different from the first read. Only then does the transcript show reopening for that claimant.
+:::
+
+These IO equations describe the supplied operations. A provider that ignores the write and returns a different version can satisfy the observation checks. To interpret the transcripts as physical actions, establish exclusive control of each worker, atomic exclusion of competing launches, version checks on a stable identity and accurate readiness reads that reflect completed writes. Include delayed writes and lost replies in that argument.
 
 ### Recovering a managed launch
 

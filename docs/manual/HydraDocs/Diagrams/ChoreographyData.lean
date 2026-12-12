@@ -10,6 +10,7 @@ import Hydra.Protocol.NamedAuthority
 import Hydra.Protocol.Placement.Service
 import Hydra.Protocol.ReceiptHandoff
 import Hydra.Protocol.AuthorityCall
+import Hydra.Protocol.WarmPool
 import Hydra.Protocol.WorkerControl.Exchange
 
 /-! Communication arrows computed from the finite CSLib choreographies in the manual. -/
@@ -84,6 +85,33 @@ public def placement : Except String (List Arrow) :=
 public def namedAuthority : Except String (List Arrow) :=
   requestReply Hydra.Protocol.NamedAuthority.Request Hydra.Agent.NamedAuthority.Reply
     "Worker" "Capacity service" "route, command" "reply"
+
+private def poolMessages (turn : List Hydra.Protocol.WarmPool.Message) : Except String (List Arrow) :=
+  messages
+    (fun | .scaler => "Scaler" | .ledger => "Ledger" | .provider => "Provider")
+    (renderExpr (fun _ => "cell") (fun
+      | .demand key => s!"demand({key})"
+      | .observedDemand d => s!"{if d.charged then "charged" else "idle"}, count {d.generation}"
+      | .inspect key => s!"inspect({key})"
+      | .inspected v => s!"{v.version}, want {if v.desired then 1 else 0}, {if v.ready then "ready" else "pending"}"
+      | .close key gen => s!"close({key}, {gen})"
+      | .closed ok => if ok then "closed" else "refused"
+      | .set key version desired => s!"set({key}, {version}, {if desired then 1 else 0})"
+      | .acknowledged => "accepted"
+      | .reopen key => s!"reopen({key})"
+      | .reopened => "open") Empty.elim)
+    Empty.elim
+    (Hydra.Protocol.WarmPool.exchange turn)
+
+/-- A conditional request for zero replicas of worker 7. -/
+public def contractWorker : Except String (List Arrow) :=
+  poolMessages (Hydra.Protocol.WarmPool.contraction
+    ⟨7, false⟩ ⟨false, true, 3⟩ ⟨"v5", true, true⟩ true)
+
+/-- A later grant for worker 7 requires a new readiness observation. -/
+public def activateWorker : Except String (List Arrow) :=
+  poolMessages (Hydra.Protocol.WarmPool.activation
+    ⟨7, false⟩ ⟨true, false, 4⟩ ⟨"v6", false, false⟩ ⟨"v9", true, true⟩)
 
 /-- Two independently projected calls shown in caller order. Use opaque
 bytes for the scope, trigger, submission and input binding. -/

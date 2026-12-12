@@ -612,6 +612,25 @@ Use an independent caller and observe each service through its normal interface.
 
 These are finite execution checks. Each covered deployment still needs the assumptions and correspondence stated in {bpref "replicated-web-jobset-publication"}[replicated jobset publication].
 
+## Scaling and reusing realization workers
+%%%
+tag := "warm-worker-checks"
+%%%
+
+`WarmPool.lean` exercises the {bpref "warm-worker-launch-gate"}[SQLite gate] with a controlled clock and replica provider. Grant and release between idle reads. The count must invalidate the old interval. Hold a superseded grant by itself and require continued demand. Lose the reply to a request for zero, then reactivate at one. The delayed old write must fail its version check. `WarmPool.py` drives the scheduler against simulated `kubectl` replies. A replacement UID, mismatched pins, a changed claimant, a missing revision or stale rollout status must leave the initially closed gate closed. A fresh ready observation permits activation. These checks use real SQLite and start no worker Pods.
+
+The separate {ref "warm-worker-deployment"}[K3s scenario] requires KVM and 8 GiB of guest memory across three guests. Run it from the checkout on x86-64 Linux.
+
+```
+nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-warm-pool.x86_64-linux
+```
+
+Helm installs `hydra-workers` with one baseline worker and a second at zero replicas. The server hosts the scheduler, scaler and direct authority listeners sharing one named SQLite ledger. The other two guests supply independent Nix daemons with the same derivations and no initial outputs. The driver seeds realization intents that prefer the first worker and lets the scheduler grant them. Substitution is disabled. The test trusts successful foreground returns for the synchronous fixture builds.
+
+Hold the baseline build open. Require a new grant to activate the second worker, two distinct outputs to use the same Pod and container, and the worker to return to zero. The configured grace is 20 seconds. The driver times from just before unblocking the second output’s builder. Verify settled output bytes at the intended store and absence at the other. Admit a fourth request and require a new Pod on the same Service. Let the baseline finish independently.
+
+Delete the active second worker Pod and restart the scaler. Its replacement must fail to recover the direct binding. Beyond the grace interval require the same pending claim and charge, a provisioned replacement and no duplicate launch. The final build remains unresolved. This scenario exercises the fixed roster separately from browser submission, evaluation and the timing probe below.
+
 ## Timing a fresh Pod per request
 
 This opt-in experiment runs separately from the Helm scenarios. Run the following on x86-64 Linux with KVM. A cache hit reuses earlier measurements. Add `--rebuild` for fresh samples and inspect `HYDRA_POD_SAMPLE` and `HYDRA_POD_SUMMARY` in the live log.
@@ -756,6 +775,8 @@ The same `scheduler-highs` check also runs the durable queue against a loopback 
 
 The durable queue fixture launches `hydra-scheduler reconcile` with {bpref "remote-queue-placement"}[an external planner]. A successful reply selects a different realization worker from the inline policy. An invalid worker in a batch, an extra unary response message, a refused connection, and a peer that stalls during the HTTP/2 handshake all leave the new work ungranted. The queue recovers the original receipt despite the unavailable plan and charges the same retained hold. A wire fixture varies the actual HTTP/2 headers and trailers around the same protobuf plan. It rejects a wrong media type, missing or duplicate HTTP status, and duplicate content type or success trailers. A non-success gRPC status remains observable, and a parameterized gRPC media type is accepted.
 
+The {bpref "queue-locality-forecast"}[locality check] in `lean-tests/Locality.lean` runs the named SQLite queue with inline planning and with an in-process adapter to pinned HiGHS. Synthetic transfer estimates make the first solver choice more expensive regardless of ties. A change must preserve the selected worker’s exact grant inputs and hard CPU demand. Missing, duplicate, stale or mismatched estimates, excess CPU demand and a failed second solve must keep the original placement. Competing forecast files must be refused without a grant. This check stops at admission.
+
 The `lean-laws` fixture in `DurableQueue.lean` runs `hydra-scheduler reconcile queue.json --once` against SQLite and a scripted loopback planner. The planner selects one evaluation on B from two requests competing for one slot. A second RPC carries only that evaluation's offers, preserves their slot charges and adds CPU estimates. In the case that moves work to C, the forecast marks seven of eight CPU units as held. Only C fits. A separate case leaves room for B and retains that offer.
 
 The peer receives no second planning request if the forecast is disabled, missing or malformed, an evaluation offer lacks the correct work kind or the comparison request exceeds the configured 1 KiB limit. A missing response message on the second call yields `unavailable`. A valid reply selecting no work yields `declined`. All these cases retain B. If a rival takes the slot during comparison, only the rival receives a grant. Separate local checks retain a valid first plan when comparison throws and reject a first plan for a different snapshot.
@@ -872,6 +893,16 @@ A second case in that guest drives the packaged web gateway and an evaluator ser
 
 For the two-worker case with separate stores and Service routing, see the {ref "kubernetes-failure-checks"}[Kubernetes checks].
 
+The {ref "cpu-arbitration-deployment"}[CPU arbitration package] runs Tribuchet’s policy traces. `packaging/lean-cpu-policy-tests.rs` uses synthetic thread and cgroup files. The younger build should first qualify at five seconds despite reversed identifier order. A drop in leader demand or host memory must clear the hold recommendation. A gap, changed invocation, moved thread, pre-existing freeze or missing frozen-time counter must discard the comparison.
+
+`packaging/lean-cpu-arbitration-test.py` uses ordinary files, pipes and a simulated service manager. It tests deadline expiry, lost acknowledgements and ambiguous writes. Replacing the path after the freeze must leave its replacement untouched while the original file receives the thaw. A stale sample, missing owner lock or pre-existing freeze must permit no write.
+
+Run `nix build -L --no-link .#hydraJobs.nixosTests.managed-nix-cpu.x86_64-linux` for the isolated two-CPU guest. Three local managed builds share numeric request and assignment identifiers but have distinct execution scopes and SQLite ledgers. Only two opt in. Load from the ordinary build and the older participant must leave the idle younger build alone. After sustained demand from both participants, the test requires a pause of the younger one. Its memory and slot must remain charged. Over at least 50 ms its CPU counter must stay flat while both peers advance.
+
+After observing a pause, the guest kills the arbiter through a pinned process descriptor. Within five seconds of that cut the driver must observe thaw. It checks renewed CPU use, unchanged invocations, original holds and no premature join. All three builds must then return the expected bytes and settle their original grants. The watchdog remains independent. The observation cannot distinguish release on pipe closure from timer expiry. The five-second test deadline applies only to this guest. General kernel and scheduling bounds remain open.
+
+One run with two virtual CPUs recorded 61,994 microseconds of suspension. During the check the older build and the unrestricted control used 44,030 and 45,958 microseconds of CPU respectively. The paused build used zero. The guest observed thaw about 9 milliseconds after interrupting the decision service and verified all three outputs. Two earlier samples failed the combined identity and freshness check. These observations give no upper bound on physical response time.
+
 The `postgres-native-worker-gateway` fixture uses two native gateways, one Iets evaluator, one managed Nix worker, and a fixed PostgreSQL writer. It interrupts the original gateway after the client sends a trigger without reading its reply and PostgreSQL commits the registration. While a real sandboxed build waits at a FIFO, the peer and reopened gateway recover the same receipt. The fixture requires both gateways to report the same terminal result, one evaluator launch, one Nix build invocation, one grant and launch claim, and release after whole-attempt evidence. The single-guest VM passed with native binaries built incrementally using the pinned Lean toolchain.
 
 The `postgres-routed-worker-gateway` fixture places the primary, its direct standby, and the Hydra processes on three guests. It starts the same native worker action, withholds the route while the standby has received the protected WAL but has yet to apply it, and requires rejection of stale admission on the former writer. After replay and promotion, both gateways recover the original trigger receipt, and the worker completes the original builder with its retained local execution state. The successor records the terminal result and releases capacity while the former writer still holds its original claim. The fixture also rejects mixed routing configurations and refuses to reopen the routed launch pool through a fixed connection. Both writer scenarios passed with native binaries built incrementally using the pinned Lean toolchain. See {ref "routed-realization-deployment"}[routed gateway and worker configuration].
@@ -987,7 +1018,7 @@ Run `nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-gateway-api.x86_64
 
 On Linux, run `python3 nixos-tests/test-lease-gate.py "$TMPDIR"` in the pinned development environment. The temporary filesystem must support file leases and `/proc/sys/fs/lease-break-time` must exceed 15 seconds. The helper's six cases cover both import orders, a lost or replaced reader, a lost lease owner and a timeout.
 
-The following eighteen opt-in checks run separately from the grouped suite. The three guests in the competition test allocate 7 GiB in total. Each four-guest Kubernetes scenario allocates 16 GiB of guest memory and four 20 GiB virtual disks. Each cross-host evaluator comparison defines eight guests. Once the input origin shuts down, the providers run successively alongside the input replica. Allow 5 GiB for the active controller and evaluator pair plus the replica’s memory. The evaluator shuts down before the receiver starts, leaving 4.5 GiB for the controller and receiver plus the replica’s memory. Allow additional memory and disk space for the host and image layers.
+Run the following additional checks separately from the grouped suite. The three guests in the competition test allocate 7 GiB in total. Each four-guest Kubernetes scenario allocates 16 GiB of guest memory and four 20 GiB virtual disks. Each cross-host evaluator comparison defines eight guests. Once the input origin shuts down, the providers run successively alongside the input replica. Allow 5 GiB for the active controller and evaluator pair plus the replica’s memory. The evaluator shuts down before the receiver starts, leaving 4.5 GiB for the controller and receiver plus the replica’s memory. Allow additional memory and disk space for the host and image layers.
 
 ```
 nix build -L --no-link .#hydraJobs.nixosTests.local-scheduled-hydra.x86_64-linux
@@ -1002,6 +1033,9 @@ nix build -L --no-link .#hydraJobs.nixosTests.scheduled-evaluator-comparison.x86
 nix build -L --no-link .#hydraJobs.nixosTests.scheduled-evaluator-comparison-overlap.x86_64-linux
 nix build -L --no-link .#hydraJobs.nixosTests.scheduled-evaluator-comparison-live.x86_64-linux
 nix build -L --no-link --print-out-paths .#hydraJobs.nixosTests.scheduler-measurement.x86_64-linux
+nix build -L --no-link .#hydraJobs.nixosTests.managed-nix-cpu.x86_64-linux
+nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-pod-overhead.x86_64-linux
+nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-warm-pool.x86_64-linux
 nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-postgres-component.x86_64-linux
 nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-hydra.x86_64-linux
 nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-hydra-evaluator-loss.x86_64-linux

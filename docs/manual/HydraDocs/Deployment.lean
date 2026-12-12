@@ -1028,6 +1028,42 @@ Run `nix run .#hydra-realization-worker -- ./worker.json 192.0.2.2:50070`. Route
 
 Set `namedAuthority.trustDirectSuccess` only under the whole-attempt assumption above. It defaults to false, so even a successful decision can leave capacity charged indefinitely. Omit `ledger`, `managedNix` and `derivationCache` on this direct worker. Managed supervision and {ref "named-retention-deployment"}[retention] still require their separate local configuration. Drain outstanding grants and fence the previous worker before changing execution modes. The direct authority cannot take over an active managed attempt.
 
+### Autoscaling direct realization workers
+%%%
+tag := "warm-worker-deployment"
+%%%
+
+Each {bpref "warm-pool-controller"}[warm pool] claimant has its own Deployment and stable Service. A committed grant can wake a cold worker. A pending request without a grant cannot. Readiness and available capacity are separate observations.
+
+1. Initialize the named queue without pending work. Upgrade every launch writer before enrollment. Drain each new claimant and start its {ref "named-authority-deployment"}[direct authority] with `"warmPool":true` at the top level of `authority.json`. Keep one writable ledger with all assignments and gate rows intact. The {bpref "warm-worker-launch-gate"}[gate] starts closed for new claimants. Existing gates survive restart.
+2. Adapt `deploy/helm/hydra/examples/workers.yaml` to the prepared hosts. Supply the image, tool paths, launch scopes, authority endpoints and the same history and scope pins. Only the isolated synchronous test builders assume `trustDirectSuccess`. Helm’s `warm` sets the initial count. Install the worker release and read the Deployment UIDs and Service addresses.
+
+```
+helm install hydra-workers deploy/helm/hydra -n hydra --create-namespace -f workers.yaml
+kubectl -n hydra get deployments -o custom-columns=NAME:.metadata.name,UID:.metadata.uid
+kubectl -n hydra get services
+```
+
+On the ledger host, route `realizationWorkers` to the Service ClusterIPs and ports, including cold workers. Save the following as `pool.json`. Replace the placeholders and use absolute paths to the trusted kubeconfig and exactly one client, `k3s` or `kubectl`. Use distinct names, UIDs and decimal claimant strings. Set `baseline` for each worker that must stay provisioned.
+
+```
+{
+  "ledger":"/var/lib/hydra-scheduler/ledger.sqlite",
+  "history":"HISTORY", "scope":"SCOPE",
+  "intervalMs":1000, "graceMs":20000,
+  "kubernetes":{"namespace":"hydra","k3s":"/run/current-system/sw/bin/k3s",
+                "kubeconfig":"/etc/rancher/k3s/k3s.yaml"},
+  "workers":[
+    {"name":"hydra-worker-a","uid":"UID_A","claimant":"19","baseline":true},
+    {"name":"hydra-worker-b","uid":"UID_B","claimant":"20","baseline":false}
+  ]
+}
+```
+
+Run `nix run .#hydra-scheduler -- warm-pool ./pool.json` beside the ledger. The command needs an absolute `sqlite` executable path or `HYDRA_SCHEDULER_SQLITE`. Enroll the fleet before admitting work. Keep admission and realization dispatch running separately. A single `--once` sweep can request activation without waiting for readiness. Repeated one-shot processes cannot accumulate {bpref "warm-pool-idle"}[idle time]. The continuous process reports a failed turn on standard error, discards that worker’s idle evidence and retries on the next sweep.
+
+Give one scaler permission to read and patch these Deployments and exclusive control of the gates and replica counts. The {bpref "kubernetes-warm-worker-scaling"}[adapter] relies on ordered reads and conditional writes. Protect the Pod template, configuration and authority routes. Pause admission, drain all attempts and stop the scaler before changing the release. A replacement Pod cannot establish that an earlier daemon build stopped. The {ref "warm-worker-checks"}[worker loss scenario] requires the charge to survive.
+
 ### Offering a choice of evaluator journals
 %%%
 tag := "evaluation-alternatives"
@@ -1243,7 +1279,7 @@ From that directory, run `nix run .#hydra-phase-forecast -- aligned.json > align
 
 ### Compare placements with current worker load
 
-For {bpref "queue-recording-forecast"}[recordings bound to a queue], set `recordingForecast` in `queue.json` to the path of a protected manifest. Omit `forecast`. Start with {ref "aligned-recordings-deployment"}[`aligned.json`] and update its times, recordings and offers for the actual planning window.
+For {bpref "queue-recording-forecast"}[recordings bound to a queue], set `recordingForecast` in `queue.json` to the path of a protected manifest. Omit `forecast` and `localityForecast`. Start with {ref "aligned-recordings-deployment"}[`aligned.json`] and update its times, recordings and offers for the actual planning window.
 
 * Add `domain`, `ledger` and `pool` at the top level. For the named queue, supply `hydra_resource_reserved`, the {ref "named-authority-deployment"}[history identity] of the ledger and the configured pool. Here `ledger` is the identity string, even though `queue.json` uses that field for a path.
 * Keep `history`, `recordings`, the exact `snapshotId` and the exclusive deadline `validUntilMs`. For each `request` and `alternative`, add the first grant's `operation` and `claimant` as decimal strings and its exact `descriptor` including any capacity binding. Cover all alternatives of the selected requests.
@@ -1313,9 +1349,30 @@ In the aligned example, set `"recordings":["build-recording.json"]`. Use `"kind"
 
 On macOS, a future provider can supply the same {bpref "phase-measurement-source"}[measurement interface] and native profile. A provider declares which processes it covers, which clock its intervals use, and how its memory gauge is measured. An unavailable quantity stays `null`. Hydra's {bpref "macos-realization-telemetry"}[macOS adapter] remains open. A separately supplied profile can already be projected without running the Linux observer.
 
+### Pausing a competing local build
+%%%
+tag := "cpu-arbitration-deployment"
+%%%
+
+CPU arbitration is off by default. Try it only on an isolated Linux host with two managed local Nix builds. One or more workers can supply the pair. Each payload must run in its own systemd service under `system.slice`. The host needs readable thread membership, cgroup v2 CPU and memory counters, `cgroup.stat.local` with `frozen_usec` and exclusive writable freezer controls for these payloads. Shared daemon work, the outer supervisor and the controller stay outside the pair.
+
+From the checkout root, build the adapter against the same runtime and pinned inputs.
+
+```
+mkdir -p .lake/tmp
+export TMPDIR="$PWD/.lake/tmp"
+nix build --print-out-paths --out-link .lake/cpu-arbitration .#hydra-cpu-arbitration
+```
+
+On each participating worker set `managedNix.systemdRun` to the package’s `bin/hydra-cpu-systemd-run` by absolute path. Keep the packaged build helper and Nix executable. The wrapper forwards other commands without registering them. Run the same package’s `bin/hydra-cpu-arbiter 2` as a separately supervised root service on the same host. The argument is the runnable demand threshold for the leader. It sets neither a CPU quota nor Nix parallelism.
+
+Run the wrapper as root and keep `/run/hydra-cpu` private to root. The sampler targets 200 ms between observations. A gap outside 100–500 ms, inconsistent identity or missing required measurement clears the comparison. Exactly two registrations must exist and both must be live. An extra record disables the comparison. Never create or edit the records by hand. Remove stale records only after draining the workers and watchdogs.
+
+After opening the control file and rechecking both identities, the watchdog requires a sample less than 500 ms old. It spends one nonrenewable opportunity per registration and checks freshness again before acting. Its two-second monotonic timer sets the deadline for requesting thaw. Keep that service alive and independently scheduled with working kernel access. The {bpref "paused-resumption"}[resumption bound] additionally requires a response bound through physical thaw. A failed watchdog or a blocked kernel can leave the build suspended. Retain the charge until whole-attempt quiescence is established. To disable arbitration, stop the arbiter, verify thaw of the original invocations and restore the ordinary runner for future builds.
+
 ### External placement and restarts
 
-For {bpref "remote-queue-placement"}[external placement], add `"remotePlanner": {"host":"127.0.0.1","port":50080,"timeoutMs":10000}` to `queue.json`. Keep `forecast` or `recordingForecast` to enable the optional comparison. Run `nix run .#hydra-scheduler -- 127.0.0.1:50080` to serve the reference planner, or provide a service implementing `lean/Hydra/Scheduler/Grpc/scheduler.proto`. Use a numeric IPv4 address or `localhost` on a trusted network. The remote calls in one planning sweep share a deadline. The budget defaults to 10,000 milliseconds and supports 1 through 60,000 milliseconds. Registry reads and grant transactions have their own timing.
+For {bpref "remote-queue-placement"}[external placement], add `"remotePlanner": {"host":"127.0.0.1","port":50080,"timeoutMs":10000}` to `queue.json`. Use `forecast`, `recordingForecast` or `localityForecast` for the optional comparison. Run `nix run .#hydra-scheduler -- 127.0.0.1:50080` to serve the reference planner, or provide a service implementing `lean/Hydra/Scheduler/Grpc/scheduler.proto`. Use a numeric IPv4 address or `localhost` on a trusted network. The remote calls in one planning sweep share a deadline. The budget defaults to 10,000 milliseconds and supports 1 through 60,000 milliseconds. Registry reads and grant transactions have their own timing.
 
 If the first remote call fails, fresh offers wait and `--once` exits with a failure. A continuing queue checks durable receipts and retries planning on subsequent wakes. If only the forecast comparison fails, the queue keeps the first validated plan. The comparison uses requests from the same window and the remaining time budget without advancing the scan again. Allow room within `plannerWindowBytes` for the additional resource dimensions and charges. An oversized comparison leaves the original plan available. The RPC deadline does not bound local forecast file reads.
 
@@ -1335,7 +1392,7 @@ Keep one protected writable registration history for the ledger. On first use th
 
 Set `reportAuthority` to a nonempty label for the logical grant authority to stream {bpref "scheduler-admission-reporting"}[placement and admission events]. This mode replaces the compact grant lines on stdout with versioned JSON Lines. Diagnostics remain on stderr. Keep the authority label stable across schedulers sharing the ledger. Join events by `authority`, `pool`, `request`, `generation`, and `operation`. Each scheduler process also labels its session, sweeps, and planning batches within a sweep. Events omit the raw worker descriptors, claimant identities, and error messages.
 
-A version 1 `planning` event can include the {bpref "phase-advice-effect"}[comparison result] in `phaseAdvice`. Look for `status` equal to `proposed` and a nonempty `selections` array. The field is absent for an empty selection, failed planning or failed binding, and when no comparison is configured. The command accepts either a `forecast` file or a `recordingForecast` manifest. Callers of the Lean library can instead supply a {bpref "scoped-load-observation"}[live comparison] to the queue. Choose at most one of these three inputs. Each sets local `mode` to `forecastConfigured`. With no comparison, local planning reports `inline`. The `remote` mode covers external planning with or without a comparison.
+A version 1 `planning` event can include the {bpref "phase-advice-effect"}[comparison result] in `phaseAdvice`. Look for `status` equal to `proposed` and a nonempty `selections` array. The field is absent for an empty selection, failed planning or failed binding, and when no comparison is configured. The command accepts a `forecast` file, a `recordingForecast` manifest or {bpref "queue-locality-forecast"}[transfer estimates] in `localityForecast`. Callers of the Lean library can instead supply a {bpref "scoped-load-observation"}[live comparison] to the queue. Choose at most one comparison input. Each sets local `mode` to `forecastConfigured`. With no comparison, local planning reports `inline`. The `remote` mode covers external planning with or without a comparison.
 
 * `unavailable` means the queue lacked a usable comparison input or second plan. This includes a missing file, incomplete estimates, a timeout or a reply rejected by the transport adapter.
 * `declined` means a second plan reached the comparison and failed its checks, for example by changing the order of work.

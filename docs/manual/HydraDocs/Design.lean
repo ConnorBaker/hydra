@@ -28,6 +28,7 @@ import Hydra.Denotation.UsageWindow
 import Hydra.Denotation.WorkerExecution
 import Hydra.Scheduler.Admission
 import Hydra.Scheduler.BudgetSelection
+import Hydra.Usage.Pause
 import Hydra.Usage.ProfileCharge
 import VersoBlueprint
 import VersoManual
@@ -919,7 +920,17 @@ A replacement can adopt work using a positive observation of the exact existing 
 Quiescence observations from different execution boundaries can arrive at different times. An observed scope stays quiet once its fence prevents new outstanding occurrences for that attempt. If the fenced scopes cover every occurrence at the settlement effect, the attempt has no remaining work or exercisable start permissions. Exact empty observations of every scope can miss a delayed permission when an earlier scope can gain work after its observation.
 :::
 
-:::theorem "worker-execution-refinement" (parent := "scheduling") (uses := "grant-reuse-and-replacement, grant-replay-without-charge, worker-settlement-quiescence, worker-replacement-settlement, routed-worker-quiescence") (tags := "open-obligation")
+:::theorem "paused-hold" (parent := "scheduling") (uses := "managed-worker-recovery-traces") (lean := "Hydra.Usage.Pause.retained, Hydra.Usage.Pause.omitted_pause")
+A suspended occurrence in the live inventory keeps its managed hold and the consumed permission cannot start again. This requires complete coverage and faithful retained evidence at the end of the recovery trace. A source reporting only runnable work can supply an empty inventory for a paused occurrence, allowing a recorded quiescence step and settlement.
+:::
+
+:::theorem "paused-resumption" (parent := "scheduling") (uses := "paused-hold, paused-accounting") (lean := "Hydra.Usage.Pause.requested, Hydra.Usage.Pause.Responsive, Hydra.Usage.Pause.suspension_bound, Hydra.Usage.Pause.resume_or_abandon, Hydra.Usage.Pause.eligible_bound, Hydra.Usage.Pause.renewal_starves")
+For one invocation, every tick of requested suspension must belong to one bounded window. An earlier clear request can shorten the window. Suppose each physical suspension tick has a request within the preceding response lag. Once the window has ended and that lag has passed, the occurrence is either absent from live work or eligible and still held under the same recovery assumptions. Absence alone cannot justify settlement of other outstanding work. With an aligned count of suspended ticks, at most the budget plus lag can be excluded from elapsed time.
+
+Renewing even a one-tick window on every restart can suspend forever with zero lag. Timely independent watchdog execution, exclusive control and physical thaw remain provider obligations. The bound guarantees neither CPU service nor completion.
+:::
+
+:::theorem "worker-execution-refinement" (parent := "scheduling") (uses := "grant-reuse-and-replacement, grant-replay-without-charge, worker-settlement-quiescence, worker-replacement-settlement, routed-worker-quiescence, paused-resumption") (tags := "open-obligation")
 *Open obligation.* Relate start, revocation, quiescence, and settlement at a worker to one execution identity across retries and endpoint replacement. Bind the worker permission to its exact grant, justify the complete intervening history and fixed charges, and make the check atomic with the start. Match each independently outstanding run or exercisable start to a distinct charge. Size each charge for all delegated work within it. For a {bpref "remote-execution-boundary"}[remote executor], justify {bpref "remote-run-accounting"}[one launch history across aliases] and the {bpref "remote-executor-retirement"}[admission and route fences] at that {bpref "remote-executor-correspondence"}[deployment]. Establish that the evidence authorized to release a hold covers the entire attempt, including any descendant process that can still consume capacity. Relate the {bpref "scoped-worker-recovery-sweep"}[managed recovery inventory] to the exact unsettled holds and pending launch rights across failures.
 :::
 
@@ -1092,6 +1103,12 @@ On each selected live record the meter must report the physical sum and the list
 
 :::theorem "usage-profile-cpu" (parent := "administration") (uses := "consecutive-phase-accounting, scoped-cpu-accounting") (lean := "Hydra.Usage.PhaseProfile.RetainedProfile.cpuFor, Hydra.Usage.PhaseProfile.RetainedProfile.cpuFor_eq_some_iff, Hydra.Usage.PhaseProfile.RetainedProfile.retry_mismatch")
 For a retained recording produced by a sampler chain, the CPU query requires nonempty attribution fields and matching scope, clock, execution, work kind, worker and work key. It returns the endpoint increase exactly for a nonempty chain of present nondecreasing counters under those checks. A different occurrence for a retry cannot use that recording. The name checks alone cannot authenticate the incarnation or identify the segment.
+:::
+
+:::theorem "paused-accounting" (parent := "administration") (uses := "usage-profile-cpu") (lean := "Hydra.Usage.Pause.durations, Hydra.Usage.Pause.accounting")
+For a consecutive elapsed recording with an accepted split, the interval lengths sum to paused plus eligible time. Eligibility describes only what this pause mechanism allowed. A task waiting for a lock may be eligible throughout. The attributed CPU charge still requires an unbroken counter chain and equals its endpoint increase.
+
+Supply aligned cumulative pause readings for the same incarnation. An increase larger than the elapsed interval fails the check. A completed-pause meter must withhold readings during an open pause. A pause from 2 to 7 counted at completion adds five units between readings at 5 and 15, though only two overlap.
 :::
 
 :::theorem "usage-conservation" (parent := "administration") (uses := "usage-profile-cpu, usage-provider-conservation, usage-window-refresh") (tags := "open-obligation")
