@@ -23,14 +23,33 @@ let
     inherit pkgs;
     gateDirectory = if overlap then gateDirectory else null;
   };
+  # Linux reports boot time to centiseconds. Keep these hooks in the
+  # guest, immediately adjacent to the commands they observe.
+  stamp =
+    event:
+    ''read -r boot < /proc/sys/kernel/random/boot_id && read -r now _ < /proc/uptime && printf '%s %s %s\n' "$boot" "$now" "${event}" >> ${state}/times'';
   logProducer =
     name: executable:
     pkgs.writeShellScript "scheduled-${name}" ''
       set -eu
       printf '%s %s\n' ${name} "$*" >> ${state}/producers
-      ${lib.optionalString (!overlap) support.beforeExec}
+      ${lib.optionalString (!overlap) ''
+        ${stamp "wrapper $*"}
+        ${support.beforeExec}
+        ${stamp "evaluator $*"}
+      ''}
       exec ${executable} "$@"
     '';
+  timedNix = pkgs.writeShellScript "scheduled-timed-nix" ''
+    set -eu
+    for arg in "$@"; do
+      if test "$arg" = build; then
+        ${stamp "build $*"}
+        break
+      fi
+    done
+    exec ${builder.settings.nix} "$@"
+  '';
   tools = {
     inherit state system;
     overlap = if overlap then "yes" else "no";
@@ -39,13 +58,17 @@ let
     sqlite = "${pkgs.sqlite.bin}/bin/sqlite3";
     curl = lib.getExe pkgs.curl;
     scheduler = "${leanRuntime}/bin/hydra-scheduler";
+    python = "${pkgs.python3}/bin/python3";
   }
   // lib.optionalAttrs overlap {
     inherit gateDirectory;
-    python = "${pkgs.python3}/bin/python3";
     gateScript = "${./lease-gate.py}";
   }
   // lib.optionalAttrs (!overlap) {
+    timedNix = toString timedNix;
+    submit = stamp "submit";
+    intent = stamp "intent";
+    joined = stamp "joined";
     lean = "${leanRuntime.lean}/bin/hydra-lean";
     stage = "${./scheduled-evaluator-stage.lean}";
   };

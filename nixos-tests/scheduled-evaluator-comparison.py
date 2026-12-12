@@ -1,3 +1,4 @@
+import hashlib
 import re
 import time
 from datetime import timedelta
@@ -81,7 +82,7 @@ def prepare(machine, provider):
                                 "timeoutMs": 60000}],
     })
     configure(machine, f"{builder['state']}/worker.json", {
-        "nix": builder["nix"], "nixStore": builder["nixStore"],
+        "nix": builder["nix"] if overlap else tools["timedNix"], "nixStore": builder["nixStore"],
         "ledger": pool | {"backend": "named-sqlite", "database": ledger, "executable": tools["sqlite"],
                           "durableLaunches": True, "claimant": placement["claimant"]},
         "managedNix": {"directory": f"{builder['state']}/execution", "systemdRun": builder["systemdRun"]},
@@ -102,6 +103,88 @@ def launches(machine):
 def expected_launch(provider, revision):
     prefix = ["iets", "eval-jobs"] if provider == "iets" else ["nix-eval-jobs"]
     return " ".join([*prefix, *args, snapshots[revision]])
+
+
+# Poll both facts in a single read-only guest snapshot. The polling window
+# includes scheduler delays and the query itself. No assumption about which
+# poll sees the selected row relative to the seal.
+def observe(machine, invocation):
+    script = r"""
+import hashlib, json, sqlite3, sys, time
+from pathlib import Path
+database, invocation, path = sys.argv[1:]
+def tick():
+    return Path("/proc/uptime").read_text().split()[0]
+db = sqlite3.connect(f"file:{database}?mode=ro", uri=True)
+sql = ("SELECT a.outcome, r.ordinal, r.report FROM hydra_eval_attempts a "
+       "LEFT JOIN hydra_eval_reports r USING(invocation,number) "
+       "WHERE a.invocation=? AND a.number='0'")
+previous = tick()
+assert not db.execute(sql, (invocation,)).fetchall()
+sample = {"boot": Path("/proc/sys/kernel/random/boot_id").read_text().strip()}
+Path(path + ".ready").touch()
+while "seal" not in sample:
+    start = tick()
+    rows = db.execute(sql, (invocation,)).fetchall()
+    for outcome, ordinal, raw in rows:
+        if raw is not None and "selected" not in sample:
+            report = json.loads(raw)
+            if report["attrPath"] == ["early.job"] and report["outputs"].get("dev"):
+                sample["ordinal"] = int(ordinal)
+                sample["sha256"] = hashlib.sha256(raw).hexdigest()
+                sample["selected"] = [previous, tick()]
+        if outcome is not None:
+            assert json.loads(outcome) == "completed"
+            sample["seal"] = [previous, tick()]
+    previous = start
+    if "seal" not in sample:
+        time.sleep(0.01)
+assert "selected" in sample
+Path(path + ".tmp").write_text(json.dumps(sample))
+Path(path + ".tmp").rename(path)
+"""
+    path = f"{state}/sample-{invocation}"
+    machine.succeed(shlex.join(["systemd-run", "--property=RuntimeMaxSec=180", tools["python"],
+                                "-c", script, journal, str(invocation), path]))
+    machine.wait_until_succeeds(f"test -e {path}.ready", timeout=timeout)
+
+
+def timing(machine, provider, revision, index, invocation, ordinal, raw):
+    path = f"{state}/sample-{invocation}"
+    machine.wait_until_succeeds(f"test -s {path}", timeout=timeout)
+    sample = json.loads(machine.succeed(f"cat {path}"))
+    assert sample["ordinal"] == ordinal and sample["sha256"] == hashlib.sha256(raw).hexdigest()
+    drv = json.loads(raw)["drvPath"]
+    records = [line.split(" ", 2) for line in machine.succeed(f"cat {state}/times").splitlines()]
+    assert re.fullmatch(r"[0-9a-f-]{36}", sample["boot"])
+    assert {boot for boot, _, _ in records} == {sample["boot"]}
+    events = ["submit", "wrapper", "evaluator", "intent", "build", "joined"]
+    assert [label.split()[0] for _, _, label in records] == events * index
+    trial = records[-len(events):]
+    argv = expected_launch(provider, revision).split(" ", 1)[1]
+    assert trial[1][2] == "wrapper " + argv and trial[2][2] == "evaluator " + argv
+    assert trial[4][2].endswith(" build --no-link --json -- " + drv + "^dev")
+
+    def ms(value):
+        assert re.fullmatch(r"[0-9]+\.[0-9]{2}", value)
+        return int(value.replace(".", "")) * 10
+
+    submitted = ms(trial[0][1])
+    stamps = {key: ms(entry[1]) - submitted for key, entry in zip(events, trial)}
+    # Only the serial command log has a fixed order. Adjacent ticks may coincide.
+    assert list(stamps.values()) == sorted(stamps.values())
+
+    def window(key):
+        # Subtract two truncated clock readings. Pad by one tick on
+        # either side and bound the earliest event by submission.
+        last_absent, observed = map(ms, sample[key])
+        assert observed >= max(submitted + stamps["evaluator"], last_absent)
+        return {"windowMs": [max(0, last_absent - submitted - 10), observed - submitted + 10],
+                "observedMs": observed - submitted}
+
+    return {"provider": provider, "revision": revision, "invocation": invocation, "ordinal": ordinal,
+            "boot": sample["boot"], "source": snapshots[revision], "dev": json.loads(raw)["outputs"]["dev"],
+            "offsetMs": stamps, "selectedReport": window("selected"), "completedSeal": window("seal")}
 
 
 def arm(machine, revision):
@@ -188,6 +271,8 @@ def build_report(machine, provider, revision, invocation, source, ordinal, raw):
     expected_work = json.loads(offer["descriptor"].removeprefix("hydra-realization:1:"))
     assert expected_work["derivationPath"] == drv and expected_work["outputPath"] == output
     assert expected_work["outputName"] == "dev"
+    if not overlap:
+        machine.succeed(tools["intent"])
 
     machine.succeed(scheduler("reconcile"), timeout=timeout)
     grant = read(machine, ledger, "SELECT CAST(descriptor AS TEXT) FROM hydra_resource_reserved_grants "
@@ -200,6 +285,8 @@ def build_report(machine, provider, revision, invocation, source, ordinal, raw):
     admission, transcript = builder_join(machine, builder, f"{request}-0-0")
     assert admission["descriptor"] == grant and admission["operation"] == "29" and admission["claimant"] == "19"
     (built,) = json.loads(json.loads(transcript)["report"])
+    if not overlap:
+        machine.succeed(tools["joined"])
     assert built["drvPath"] == drv and built["outputs"]["dev"] == output
     assert not _worker_invalid(machine, builder, output)
     machine.succeed(shlex.join([str(builder["nixStore"]), "--store", "local", "--verify-path", output]))
@@ -212,7 +299,7 @@ def build_report(machine, provider, revision, invocation, source, ordinal, raw):
     return row
 
 
-def submit(machine, provider, revision, invocation, earlier_builds, previous=None):
+def submit(machine, provider, revision, invocation, earlier_builds, previous=None, timed=False):
     url = f"{origin}/jobset/demo/{revision}"
     curl = [tools["curl"], "-fsS", "--max-time", "10", url]
     detail = shlex.join(curl + ["-H", "Accept: application/json"])
@@ -226,8 +313,9 @@ def submit(machine, provider, revision, invocation, earlier_builds, previous=Non
         "-H", "Accept: text/html", "-H", f"Origin: {origin}", "--referer", url,
         "--data-urlencode", f"triggerId={field[1]}", "-o", "/dev/null", "-w", "%{http_code} %{redirect_url}",
     ])
-    for _ in range(2):
-        assert machine.succeed(post) == f"303 {url}"
+    first_post = tools["submit"] + " && " + post if timed else post
+    assert machine.succeed(first_post) == f"303 {url}"
+    assert machine.succeed(post) == f"303 {url}"
     enrolled = read(machine, registry, "SELECT CAST(binding AS TEXT) FROM hydra_jobset_runs "
                     f"WHERE invocation={invocation} AND CAST(trigger AS TEXT)='{field[1]}'")
     binding = json.loads(enrolled)
@@ -314,7 +402,10 @@ def reject_missing_input(machine, provider, stage):
 
 def run_revision(machine, provider, revision, index, previous, overlap):
     invocation = index + int(staging is not None)
-    detail, post, source = submit(machine, provider, revision, invocation, (index - 1) * len(selections), previous)
+    if not overlap:
+        observe(machine, invocation)
+    detail, post, source = submit(machine, provider, revision, invocation, (index - 1) * len(selections),
+                                  previous, timed=not overlap)
     expected_calls = [expected_launch(provider, rev) for rev in revisions[:index]]
     if previous is not None:
         rejected = read(machine, journal, "SELECT lower(hex(source)) FROM hydra_eval_attempts WHERE invocation='1'")
@@ -389,9 +480,12 @@ def run_revision(machine, provider, revision, index, previous, overlap):
     grants = "SELECT operation, slot_held FROM hydra_resource_reserved_grants ORDER BY operation, request_id"
     rejected = [] if staging is None else ["17|0"]
     assert read(machine, ledger, grants).splitlines() == rejected + ["17|1"] * index + ["29|0"] * builds
+    if not overlap:
+        measurements.append(timing(machine, provider, revision, index, invocation, ordinal, reports[ordinal]))
     return facts
 
 
+measurements: list[dict] = []
 results = {}
 for guest, name in ((primary, "iets"), (alternate, "nix-eval-jobs")):
     with subtest(f"Configure {name} with an independent store and queue"):
@@ -415,3 +509,8 @@ if not overlap:
 for label in selected:
     assert before[names[label]][0] != after[names[label]][0]
     assert before[names[label]][1]["dev"] != after[names[label]][1]["dev"]
+
+assert len(measurements) == (0 if overlap else 4)
+assert len({sample["boot"] for sample in measurements}) == (0 if overlap else 2)
+for sample in measurements:
+    print("scheduled-evaluator-timing " + json.dumps(sample, sort_keys=True), flush=True)
