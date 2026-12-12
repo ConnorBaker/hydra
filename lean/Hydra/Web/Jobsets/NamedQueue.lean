@@ -9,6 +9,9 @@ import Hydra.Controller.SQLiteJobsetRunRegistry
 import Hydra.Controller.SQLiteRealizationRegistration
 import Hydra.Web.Jobsets.Durable
 import Hydra.Web.Jobsets.SQLiteMode
+import Hydra.Web.Jobsets.NamedResult
+import Hydra.Controller.NamedRealizationConsumer.SQLite
+import Hydra.Transport.Grpc
 
 /-! In scheduled mode the gateway registers a trigger, reads the original
 attributed evaluator journal and observes realization decisions. The queue
@@ -25,13 +28,18 @@ structure Config where
   pool : String
   resourceLimits : Array ResourceReservation.Limit
   evaluationPlacement : EvaluationEnrollment.Placement
+  /-- Optional read-only routes for historical observations of successful realizations. -/
+  resultWorkers : Option (Array NamedRealizationConsumer.Route) := none
   deriving FromJson
 
 /-- The gateway receives just the registration and observation operations. -/
 structure Gateway where
   enroll : DurableService → DurableService
   selected : DurableReceipt → IO (Array (SelectedIntent × Key))
-  progress : Key → IO (Status × Option String)
+  /-- Keep the winning assignment and outcome together in the authority's entry.
+  The optional message describes launch progress while a decision is pending. -/
+  progress : Key → IO (Authorized.Entry × Option String)
+  results : Nat → NamedResult.Reader
 
 private def parse (bytes : ByteArray) : Except String Json := do
   let some text := String.fromUTF8? bytes | throw "invalid scheduled work binding"
@@ -86,16 +94,41 @@ private def selected (sqlite database : System.FilePath) (config : Config) (stor
     return (← IO.ofExcept (citation run operation assignment encode intent), key)
 
 private def progress (store : ReservedStore) (launches : Agent.Recovery.Journal UInt64 UInt64 String)
-    (key : Key) : IO (Status × Option String) := do
-  match ← store.read key with
-  | .terminal .succeeded => return (.succeeded, none)
-  | .terminal _ => return (.failed, none)
-  | _ =>
-    if let some dispatch ← store.dispatch key then
-      match ← launches.read key dispatch with
-      | .claimed | .retiredClaimed => return (.pending, some "The worker claimed launch permission. Execution is unconfirmed.")
-      | _ => return (.pending, some "The scheduler granted a realization")
-    return (.pending, none)
+    (key : Key) : IO (Authorized.Entry × Option String) := do
+  let entry ← store.authority key
+  if let .terminal .. := entry then return (entry, none)
+  let some dispatch ← store.dispatch key | return (entry, none)
+  match ← launches.read key dispatch with
+  | .claimed | .retiredClaimed => return (entry, some "The worker claimed launch permission. Execution is unconfirmed.")
+  | _ => return (entry, some "The scheduler granted a realization")
+
+/-- All optional calls for a page share a deadline, including across workers.
+Only the exact claimant can supply a positive observation. The gateway never
+asks to bind, launch, settle or refresh a store path. -/
+private def openResults (sqlite database : System.FilePath) (store : ReservedStore)
+    (scope : String) (workers : Array NamedRealizationConsumer.Route) :
+    IO (Nat → NamedResult.Reader) := do
+  let some lineage := store.lineage | throw (IO.userError "missing named result lineage")
+  let mut routes : Std.HashMap UInt64 Transport.Grpc.Endpoint := {}
+  for worker in workers do
+    let timeout := worker.timeoutMs.getD 5000
+    unless !worker.host.trimAscii.isEmpty && 0 < worker.port && worker.port < UInt16.size &&
+        0 < timeout && !routes.contains worker.claimant do
+      throw (IO.userError "expected distinct result claimants, host, port and positive timeout")
+    routes := routes.insert worker.claimant ⟨worker.host, worker.port.toUInt16, timeout⟩
+  return fun started q => do
+    try
+      -- Reserve most of the five-second frontend timeout for the mandatory reads.
+      let deadline := started + 1000
+      if routes.isEmpty || (← IO.monoMsNow) ≥ deadline then return none
+      let some dispatch ← ResourceReservedSQLite.successfulDispatch sqlite database lineage scope q.key
+        | return none
+      let some route := routes[dispatch.claimant]? | return none
+      unless dispatch.assignment == q.assignment do return none
+      let untilMs := min deadline (← route.deadline)
+      NamedResult.probe q scope ⟨q.key, dispatch⟩ (WorkerDispatch.ScopedTransport.viaGrpc
+        (fun service method body => route.callBefore untilMs service method body))
+    catch _ => return none
 
 /-- Open the queue's two protected histories and pin the registry to its
 configured completion authority. Jobsets share this single named ledger.
@@ -118,6 +151,8 @@ def openSQLite (sqlite database : System.FilePath) (config : Config)
   SQLiteMode.bind sqlite database (.namedQueue binding.compress.toUTF8)
   DurableQueue.SQLiteIdentity.pin sqlite database identity
   let launches ← Agent.Recovery.openNamedSQLite sqlite config.ledger
-  return ⟨enroll config, selected sqlite database config store.authority encode, progress store.authority launches⟩
+  let results ← openResults sqlite config.ledger store.authority identity (config.resultWorkers.getD #[])
+  return ⟨enroll config, selected sqlite database config store.authority encode,
+    progress store.authority launches, results⟩
 
 end Hydra.Web.Jobsets.NamedQueue

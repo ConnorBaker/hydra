@@ -196,6 +196,22 @@ public def winnerWhileHeld (executable database : System.FilePath) (key : Key)
     IO (Option (GrantRecovery.Dispatch UInt64 UInt64 String)) :=
   winnerWhileHeldUsing (fun sql => query executable database sql) key held
 
+/-- Read the winning realization after success, including after slot release.
+The original history and active worker scope must match in the same snapshot.
+This dispatch is historical evidence, never permission to launch. -/
+public def successfulDispatch (executable database : System.FilePath) (lineage : LedgerLineage)
+    (scope : String) (key : Key) : IO (Option (GrantRecovery.Dispatch UInt64 UInt64 String)) := do
+  unless lineage.domain == tablePrefix && scope.length == 64 && (Sql.decodeBlob scope).isSome do
+    throw (IO.userError "expected a scoped named reservation ledger")
+  Sql.parseDispatch (← queryPinned lineage executable database s!"
+    SELECT COALESCE((
+      SELECT g.operation || ':' || g.claimant || ':' || g.assignment || ':' || lower(hex(g.descriptor))
+      FROM {tablePrefix}_requests AS r {winningGrantJoin tablePrefix}
+      WHERE {keyCondition key "r."} AND r.state = 'succeeded'
+        AND EXISTS (SELECT 1 FROM hydra_resource_worker_scope
+                    WHERE singleton = 1 AND identity = X'{scope}')
+    ), 'none');")
+
 /-- Reopen an existing named pool under the lineage observed at startup.
 Even the configuration transaction checks this original identity. -/
 public def openPinnedStore (executable database : System.FilePath) (pool : String) (limits : Array Limit)

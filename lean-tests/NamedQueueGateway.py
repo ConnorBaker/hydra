@@ -218,13 +218,14 @@ def fixture(helpers, gateway, evaluator, scheduler, worker, sqlite, iets, nix, n
                  "SELECT name FROM sqlite_schema WHERE name='hydra_resource_worker_launch_authority'"),
                  "scheduler opened before gateway")
         first = start(gateway, config, web, "gateway")
-        start(worker, {
+        worker_settings = {
             "nix": nix, "nixStore": nix_store,
             "ledger": shared | {"backend": "named-sqlite", "database": str(ledger), "executable": sqlite,
                                 "durableLaunches": True, "claimant": "19", "trustDirectSuccess": True},
             "launchScopes": [{"key": "builder", "originStore": store, "targetStore": store,
                               "storeDir": str(root), "systems": [system]}],
-        }, builder, "worker")
+        }
+        agent = start(worker, worker_settings, builder, "worker")
 
         def registrations_snapshot():
             return rows(registrations, "SELECT invocation, scope, trigger, submission, binding FROM hydra_jobset_runs")
@@ -261,6 +262,7 @@ def fixture(helpers, gateway, evaluator, scheduler, worker, sqlite, iets, nix, n
         stop(stale)
         assert not rows(stray, "SELECT operation FROM hydra_resource_reserved_grants")
         scheduled["evaluationPlacement"]["operation"] = "999"
+        scheduled["resultWorkers"] = [queue["realizationWorkers"][0] | {"timeoutMs": 1000}]
         start(gateway, config, replacement, "replacement")
         assert registrations_snapshot() == retained
         assert trigger(replacement) == replay
@@ -287,6 +289,7 @@ def fixture(helpers, gateway, evaluator, scheduler, worker, sqlite, iets, nix, n
         assert rows(ledger, claims) == [("17", 1), ("29", 1)]
         claimed = latest()["builds"][0]
         assert claimed["status"] == "pending" and "claimed launch permission" in claimed["message"], claimed
+        assert claimed["reportedPath"] is None and claimed["outputPath"] is None and claimed["worker"] is None
         once("execute-realizations")
         wait_for(lambda: release(build), "builder released")
 
@@ -297,7 +300,20 @@ def fixture(helpers, gateway, evaluator, scheduler, worker, sqlite, iets, nix, n
         wait_for(succeeded, "charged worker completed the early output")
         assert output.read_text() == "realized"
         assert rows(journal, state) == [("1", 1)] and rows(ledger, claims) == [("17", 1), ("29", 0)]
-        assert latest()["status"] == "pending"
+        def check_result(run, observed):
+            assert run["id"] == 1, run
+            (result,) = run["builds"]
+            assert result["status"] == "succeeded" and result["selection"] == selection, result
+            assert result["derivationPath"] == drv and result["reportedPath"] == str(output), result
+            assert result["publication"] is None, result
+            assert result["outputPath"] == (str(output) if observed else None), result
+            assert result["worker"] == ("claimant 19" if observed else None), result
+            diagnostic = "Worker-observed result. Current availability and retention are unverified."
+            assert result["message"] == (diagnostic if observed else None), result
+
+        pending = latest()
+        assert pending["status"] == "pending" and pending["evaluation"]["status"] == "pending", pending
+        check_result(pending, True)
         wait_for(lambda: release(tail), "Iets sibling released")
         wait_for(lambda: rows(journal, state) == [("2", 0)], "sealed Iets journal")
         # Change only the listener behind the gateway's existing address.
@@ -326,6 +342,32 @@ def fixture(helpers, gateway, evaluator, scheduler, worker, sqlite, iets, nix, n
         assert rows(ledger, claims) == [("17", 0), ("29", 0)]
         assert trigger(replacement) == replay
         assert registrations_snapshot() == retained
+        check_result(latest(), True)
+
+        # The same successful assignment is still in the live worker cache.
+        # A gateway without an eligible route cannot recover its local reply.
+        scheduled.pop("resultWorkers")
+        fallback = start(gateway, config, web, "without-results")
+        check_result(request(web)["jobset"]["latest"], False)
+        stop(fallback)
+        scheduled["resultWorkers"] = [queue["realizationWorkers"][0] | {"claimant": "18"}]
+        wrong = start(gateway, config, web, "other-claimant")
+        check_result(request(web)["jobset"]["latest"], False)
+        stop(wrong)
+
+        # A prior observation is no promise of continued availability.
+        subprocess.run([nix_store, "--store", store, "--delete", output], env=env, check=True, timeout=15)
+        assert not output.exists()
+        check_result(latest(), True)
+        stop(agent)
+        check_result(latest(), False)
+        start(worker, worker_settings, builder, "worker-restarted")
+        assert trigger(replacement) == replay
+        final = latest()
+        assert final["status"] == "succeeded", final
+        check_result(final, False)
+        assert not output.exists() and registrations_snapshot() == retained
+        assert rows(ledger, claims) == [("17", 0), ("29", 0)]
         assert len(rows(registrations, "SELECT invocation FROM hydra_realization_intents")) == 1
         assert len(rows(ledger, "SELECT request_id FROM hydra_resource_worker_launches")) == 1
 

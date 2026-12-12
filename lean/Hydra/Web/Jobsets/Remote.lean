@@ -632,13 +632,19 @@ private def RemoteService.readUnreserved (service : RemoteService) (observed : O
     message
     publication := publication.map Prod.fst }
 
-private def RemoteService.readBuild (service : RemoteService) (observed : Option RunObservation)
+private def RemoteService.readBuild (service : RemoteService) (observed : Option RunObservation) (started : Nat)
     (intent : SelectedIntent) (key : Key) : IO Build := do
   if let some scheduled := service.scheduled then
-    let (status, message) ← scheduled.progress key
+    let (entry, message) ← scheduled.progress key
     let evidence ← WorkEvidence.decode intent
-    return Build.scheduled ⟨intent.origin.name, intent.origin.selection⟩ status
-      evidence.derivationPath evidence.outputs message
+    let selection : Selection := ⟨intent.origin.name, intent.origin.selection⟩
+    match entry with
+    | .terminal winner .succeeded =>
+      let query : NamedResult.Query := ⟨key, winner, selection, evidence.derivationPath, evidence.outputs⟩
+      return query.build (← scheduled.results started query)
+    | .terminal .. => return Build.scheduled selection .failed evidence.derivationPath evidence.outputs none
+    | .unknown | .pending _ =>
+      return Build.scheduled selection .pending evidence.derivationPath evidence.outputs message
   service.readUnreserved observed intent key
 
 private def RemoteService.readRun (service : RemoteService) (receipt : DurableReceipt) : IO Run := do
@@ -652,7 +658,8 @@ private def RemoteService.readRun (service : RemoteService) (receipt : DurableRe
   let selected ← match service.scheduled with
     | some scheduled => scheduled.selected receipt
     | none => pure ((← service.stores.intents.observe).filter (·.1.origin.attempt == receipt.attempt))
-  let builds ← selected.mapM fun (intent, key) => service.readBuild observed intent key
+  let started ← IO.monoMsNow
+  let builds ← selected.mapM fun (intent, key) => service.readBuild observed started intent key
   let accounting ← if sharded then
       pure (if evaluation.status == .succeeded || evaluation.status == .failed then .accounted
         else .pending evaluation.message)
