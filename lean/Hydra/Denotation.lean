@@ -8,6 +8,7 @@ public import Hydra.Denotation.AuthorityPromotion
 public import Hydra.Denotation.Availability
 public import Hydra.Denotation.BackendSubstitution
 public import Hydra.Denotation.Capacity
+public import Hydra.Denotation.CausalAdmission
 public import Hydra.Denotation.Completion
 public import Hydra.Denotation.CompletionFailover
 public import Hydra.Denotation.CompletionJournal
@@ -26,6 +27,7 @@ public import Hydra.Denotation.EvaluationJournal
 public import Hydra.Denotation.EvaluationRecovery
 public import Hydra.Denotation.EvidencedCompletion
 public import Hydra.Denotation.ExecutionAdmission
+public import Hydra.Denotation.ExecutionAuthority
 public import Hydra.Denotation.Fencing
 public import Hydra.Denotation.FiniteSupport
 public import Hydra.Denotation.GrantAuthorization
@@ -36,6 +38,7 @@ public import Hydra.Denotation.InvocationNamespace
 public import Hydra.Denotation.JobsetObservation
 public import Hydra.Denotation.JobsetRun
 public import Hydra.Denotation.JobPublication
+public import Hydra.Denotation.JointExecution
 public import Hydra.Denotation.KeyedUpdate
 public import Hydra.Denotation.MembershipHistory
 public import Hydra.Denotation.Persistence
