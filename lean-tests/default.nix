@@ -114,6 +114,15 @@ pkgs.runCommand "hydra-lean-laws" { } ''
     ${pkgs.coreutils}/bin/chmod "$TMPDIR/realization-telemetry" \
     ${leanLibrary}/bin/hydra-phase-collect ${leanLibrary}/bin/hydra-phase-forecast
   check_lean --run ${./PhaseSampler.lean} "$TMPDIR/portable-profile.json"
+  ${pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
+    if [[ -r /proc/self/stat ]]; then
+      ticks=$(${pkgs.python3}/bin/python3 -c 'import os; print(os.sysconf("SC_CLK_TCK"))')
+      check_lean --run ${./ProcessRecording.lean} ${pkgs.bash}/bin/bash ${pkgs.lib.getExe iets} \
+        "$ticks" ${pkgs.sqlite.bin}/bin/sqlite3
+    else
+      echo "Process recording fixture unavailable without Linux procfs"
+    fi
+  ''}
   echo "Checking jobset registration and evaluator journal recovery across processes"
   check_lean --run ${./JobsetGateway.lean} ${pkgs.lib.getExe pkgs.curl}
   ${pkgs.coreutils}/bin/timeout --kill-after=5s 60s \

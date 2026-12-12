@@ -1,3 +1,4 @@
+import Hydra.Usage.PhaseRecording
 import Hydra.Evaluator.PhaseTelemetry
 import Hydra.Scheduler.PhaseTelemetry
 
@@ -147,3 +148,21 @@ def main (args : List String) : IO Unit := do
     (forecast.observed[0]?.bind (·.execution)) == some measured.execution &&
     (forecast.observed[0]?.map (·.kind)) == some .evaluation)
     "the native forecast must retain evaluation provenance through JSON"
+  -- The same readings are usable for elapsed recordings only when they
+  -- start at or after the chosen event on that clock.
+  let capture := Hydra.Usage.PhaseRecording.collectFrom
+  next.set 0
+  expect ((← capture evaluation .postSpawn 0 8 (pure ())).isNone && (← next.get) == 0)
+    "the elapsed sampler consumed a running clock"
+  let elapsed := { evaluation with clock := .elapsed }
+  expect ((← capture elapsed .postSpawn 1 8 (pure ())).isNone && (← next.get) == 1)
+    "a pre-event reading was clamped to zero lag"
+  next.set 0
+  let shifted := { elapsed with read := do
+    return (← elapsed.read).map fun row => { row with clockUsec := row.clockUsec + 27 } }
+  let some observed ← capture shifted .postSpawn 20 8 (pure ())
+    | throw (IO.userError "missing elapsed observation")
+  expect (observed.offsetUsec == 7 && observed.reference == .postSpawn &&
+    observed.stopped == .sourceUnavailable && observed.profile.kind == .evaluation &&
+    observed.profile.points.map (·.cpuUsec) == #[some 0, none])
+    "elapsed capture changed the event, lost the prefix or invented CPU"

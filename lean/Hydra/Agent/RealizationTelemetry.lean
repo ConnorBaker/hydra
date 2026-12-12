@@ -76,15 +76,6 @@ public def collectRecording (systemctl cgroupRoot : System.FilePath) (target : T
     (limit : Nat) (wait : IO Unit) : IO (Option Hydra.Usage.PhaseRecording.Recording) := do
   let some source ← openSystemd systemctl cgroupRoot target | return none
   let some start ← launchUsec systemctl target.unit source.incarnation | return none
-  let offset ← IO.mkRef (none : Option Nat)
-  let read := do
-    let some reading ← source.read | return none
-    if reading.clockUsec < start then return none
-    if (← offset.get).isNone then offset.set (some (reading.clockUsec - start))
-    return some reading
-  let captured ← collect { source with read } limit wait
-  let some profile := captured.profile | return none
-  let some delay ← offset.get | return none
-  return some ⟨profile, .launch, delay, captured.stopped⟩
+  Hydra.Usage.PhaseRecording.collectFrom source .launch start limit wait
 
 end Hydra.Agent.RealizationTelemetry

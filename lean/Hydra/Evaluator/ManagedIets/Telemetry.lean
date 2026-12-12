@@ -121,18 +121,12 @@ public def observe (attachment : Attachment) (directory : System.FilePath)
   let unit := commandUnit nonce
   let some meter ← SystemdTelemetry.attach config.systemctl config.cgroupRoot unit (some start.invocationId)
     | return
-  let offset ← IO.mkRef (none : Option Nat)
   let source := PhaseTelemetry.source ⟨attachment.authority.val, attempt, nonce⟩
     meter.invocation config.worker config.workKey meter.scope .elapsed do
       if ← IO.checkCanceled then return none
-      let some reading ← meter.read | return none
-      if reading.clockUsec < start.startedUsec then return none
-      if (← offset.get).isNone then offset.set (some (reading.clockUsec - start.startedUsec))
-      return some reading
-  let captured ← PhaseSampler.collect source config.intervals (delay config.intervalMs)
-  let some profile := captured.profile | return
-  let some offsetUsec ← offset.get | return
-  let recording : PhaseRecording.Recording := ⟨profile, .postSpawn, offsetUsec, captured.stopped⟩
+      meter.read
+  let some recording ← PhaseRecording.collectFrom source .postSpawn start.startedUsec
+      config.intervals (delay config.intervalMs) | return
   publish (config.directory / s!"{nonce}.json") ((toJson recording).setObjVal! "unit" (toJson unit))
 
 end Telemetry

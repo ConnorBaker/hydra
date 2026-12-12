@@ -48,6 +48,24 @@ public structure Recording where
   stopped : PhaseSampler.Stop
   deriving ToJson
 
+/-- Record an elapsed-clock source against an event on the same monotonic
+clock. The provider binds the event to this incarnation. A reading before
+the event ends collection. No interval means no recording, and elapsed
+time up to the first reading carries no measured charge. -/
+public def collectFrom (source : PhaseSampler.Source) (reference : Reference)
+    (eventUsec limit : Nat) (wait : IO Unit) : IO (Option Recording) := do
+  unless source.clock = .elapsed do return none
+  let offset ← IO.mkRef (none : Option Nat)
+  let read := do
+    let some reading ← source.read | return none
+    if reading.clockUsec < eventUsec then return none
+    if (← offset.get).isNone then offset.set (some (reading.clockUsec - eventUsec))
+    return some reading
+  let captured ← PhaseSampler.collect { source with read } limit wait
+  let some profile := captured.profile | return none
+  let some delay ← offset.get | return none
+  return some ⟨profile, reference, delay, captured.stopped⟩
+
 /-- Require explicit attribution in this format. A bare legacy profile has
 neither a known reference event nor a guaranteed work kind. -/
 public instance : FromJson Recording where

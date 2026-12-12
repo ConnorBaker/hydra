@@ -1,0 +1,161 @@
+import Hydra.Controller.DurableQueue
+import Hydra.Controller.SQLiteJobsetRunRegistry
+import Hydra.Controller.SQLiteRealizationRegistration
+import Hydra.Completion.ReservedSQLite
+import Hydra.Evaluator.PhaseTelemetry
+import Hydra.Scheduler.RecordingForecast
+import Std.Time
+
+/-! Linux fixture. Two logical worker roles evaluate the same expression
+on this host. One process includes the launcher through exec and excludes
+descendants. Clock ticks and elapsed time describe the sampled prefix.
+Neither baseline nor suggested limit is a reading. -/
+
+open Hydra.Completion Hydra.Controller Hydra.Usage Hydra.Usage.PhaseRecording
+open Hydra.Scheduler.PhaseTelemetry
+open Lean (Json toJson)
+
+private def check (ok : Bool) (reason : String) : IO Unit :=
+  unless ok do throw (IO.userError reason)
+
+private def expression :=
+  r#"builtins.concatStringsSep "" (builtins.genList (n: builtins.hashString "sha256" (toString n)) 32768)"#
+
+-- Linux stat fields 14 and 15 count this process, excluding child CPU.
+-- Field 22 preserves the start tick through exec. The command can change.
+private def readProcess (pid : UInt32) (hz : Nat) : IO PhaseSampler.Reading := do
+  let stat ← IO.FS.readFile s!"/proc/{pid}/stat"
+  let time := (← IO.monoNanosNow) / 1000
+  let some tail := (stat.splitOn ") ").getLast? | throw (IO.userError "missing stat")
+  let fields := (tail.splitOn " ").toArray
+  let field (i : Nat) : IO Nat := do
+    let some n := fields[i-3]?.bind String.toNat? | throw (IO.userError "bad stat field")
+    return n
+  let ticks := (← field 14) + (← field 15)
+  return ⟨s!"{pid}/{← field 22}", time, some (ticks * 1000000 / hz), none, none⟩
+
+private def record (bash iets worker : String) (hz : Nat) (authority : String) :
+    IO (Recording × String) := do
+  -- Hold the child until the sampler takes its first reading. The 2 MiB
+  -- result exceeds a default Linux pipe. Read one byte so the producer
+  -- stays observable until the second reading without a timed sleep.
+  let child ← IO.Process.spawn {
+    cmd := bash
+    args := #["-c", "read go && exec \"$@\"", "launch", iets, "eval", "--no-cache", "--workers", "1",
+      "--raw", "-E", expression]
+    stdin := .piped
+    stdout := .piped }
+  let event := (← IO.monoNanosNow) / 1000
+  try
+    let read := readProcess child.pid hz
+    let id := (← read).incarnation
+    let source := Hydra.Evaluator.PhaseTelemetry.source ⟨authority, ⟨1, 0⟩, id⟩
+      id worker "hashes" ⟨"proc-stat", id, .process, none⟩ .elapsed (some <$> read)
+    let wait := do
+      child.stdin.putStrLn "start"
+      child.stdin.flush
+      let first ← child.stdout.read 1
+      check (first == "5".toUTF8) "unexpected first byte of sha256(0)"
+    let some observed ← collectFrom source .postSpawn event 1 wait
+      | throw (IO.userError "no process observation")
+    let output ← child.stdout.readToEnd
+    check ((← child.wait) == 0 && output.length == 2097151) "incomplete Iets result"
+    return (observed, output)
+  finally
+    if (← child.tryWait).isNone then child.kill
+    discard child.wait
+
+private def sample (row : Recording) : IO (Nat × Nat) := do
+  let #[p] := row.profile.points | throw (IO.userError "expected one interval")
+  let some rate := pointValue p .cpuMilli | throw (IO.userError "no CPU reading")
+  check (rate > 0 && p.memoryBytes.isNone && p.runnableMilli.isNone) "unexpected process metrics"
+  return (p.runningUsec, rate)
+
+private def placement (row : Recording) (op : String) : Json :=
+  let worker := row.profile.citation.worker
+  Json.mkObj [("id", toJson worker), ("worker", toJson worker), ("claimant", toJson "42"),
+    ("operation", toJson op), ("descriptor", toJson expression)]
+
+private def offer (key : Key) (row : Recording) (op : String) (start : Nat) : Json :=
+  let p := row.profile
+  let target : Selection := ⟨p.citation.worker, "hashes", .evaluation, p.citation,
+    p.execution, .postSpawn, 60000⟩
+  (toJson target).setObjVal! "request" (toJson (Planning.requestId key))
+    |>.setObjVal! "alternative" (toJson p.citation.worker)
+    |>.setObjVal! "offsetUsec" (toJson (start - row.offsetUsec))
+    |>.setObjVal! "claimant" (toJson "42")
+    |>.setObjVal! "operation" (toJson op)
+    |>.setObjVal! "descriptor" (toJson expression)
+
+-- Reuse the exact two files with a fresh authority per control. Only the
+-- held quantities change. The hard plan picks A. Configure each advisory
+-- limit to fit its measured charge exactly when idle.
+private def trial (sqlite : System.FilePath) (a b : Recording) (files : Array System.FilePath)
+    (heldA : Nat) (heldB : Option Nat) (expected : UInt64) (effect : String)
+    (dir : System.FilePath) : IO Unit := do
+  let ledger := dir / "ledger"
+  let source := dir / "source"
+  let pool := "evaluation"
+  let evaluator ← SQLiteJobsetRunRegistry.openRegistry sqlite source
+  discard <| SQLiteRealizationRegistration.openRegistration sqlite source
+    DurableQueue.firstRealization DurableQueue.lastRealization
+  let authority ← ReservedSQLite.openStore sqlite ledger pool 1
+  let some lineage := authority.lineage | throw (IO.userError "missing ledger identity")
+  let placements := #[placement a "1", placement b "2"]
+  let enrollment := (Json.mkObj [("placements", toJson placements)]).compress.toUTF8
+  let .accepted run ← evaluator.ensure "jobs".toUTF8 "next".toUTF8 ByteArray.empty enrollment
+    | throw (IO.userError "evaluation registration failed")
+  let key : Key := ⟨run.attempt.invocation, run.attempt.number⟩
+  let (durationA, rateA) ← sample a
+  let (durationB, rateB) ← sample b
+  let width := min durationA durationB
+  let start := max a.offsetUsec b.offsetUsec
+  let skip := (start + width - 1) / width
+  let aligned := skip * width
+  let cpu (w : String) (rate : Nat) (held : Option Nat) : Series :=
+    ⟨w, .cpuMilli, rate, (Array.replicate skip none).push held, some ⟨.process, none⟩⟩
+  let now := (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.val.toNat
+  let series := #[cpu "A" rateA (some heldA), cpu "B" rateB heldB]
+  let grid := Json.mkObj [("originMs", toJson now), ("clock", toJson "elapsed"),
+    ("slotUsec", toJson width), ("slots", toJson (skip + 1)), ("series", toJson series)]
+  let manifest := dir / "manifest.json"
+  IO.FS.writeFile manifest (Json.mkObj [
+    ("domain", toJson lineage.domain), ("ledger", toJson lineage.identity), ("pool", toJson pool),
+    ("snapshotId", toJson "1/0/0"), ("history", toJson "process-evaluations"),
+    ("grid", grid), ("cutMs", toJson now), ("validUntilMs", toJson (now + 60000)),
+    ("recordings", toJson files),
+    ("offers", toJson #[offer key a "1" aligned, offer key b "2" aligned])]).compress
+  let config := dir / "queue.json"
+  IO.FS.writeFile config (Json.mkObj [
+    ("sqlite", toJson sqlite), ("registrations", toJson source), ("ledger", toJson ledger),
+    ("pool", toJson pool), ("slots", toJson 1), ("evaluationScopes", toJson #["jobs"]),
+    ("recordingForecast", toJson manifest), ("reportAuthority", toJson "process-test")]).compress
+  let report := dir / "report.jsonl"
+  IO.FS.withFile report .write fun output =>
+    IO.withStdout (IO.FS.Stream.ofHandle output) do
+      discard <| DurableQueue.runFile config true
+  let first ← IO.FS.withFile report .read fun input => input.getLine
+  let plan ← IO.ofExcept (Json.parse first)
+  check ((← IO.ofExcept (plan.getObjValAs? String "phaseAdvice")) == effect)
+    s!"expected {effect}, got {first}"
+  IO.println plan.compress
+  let some grant ← authority.dispatch key | throw (IO.userError "missing dispatch")
+  check (grant.operation == expected && grant.descriptor == expression &&
+    (← authority.held) == #[(key, grant.assignment)]) "wrong grant or hard charge"
+
+private def run (bash iets : String) (sqlite : System.FilePath) (hz : Nat) (directory : System.FilePath) : IO Unit := do
+  let (a, x) ← record bash iets "A" hz directory.toString
+  let (b, y) ← record bash iets "B" hz directory.toString
+  check (x == y && a.profile.execution != b.profile.execution) "result mismatch or reused occurrence"
+  let files := #[directory / "A.json", directory / "B.json"]
+  for file in files, row in #[a, b] do IO.FS.writeFile file (toJson row).compress
+  IO.println (toJson #[a, b]).compress
+  IO.FS.withTempDir (trial sqlite a b files 1 (some 0) 2 "changed")
+  IO.FS.withTempDir (trial sqlite a b files 1 none 1 "unavailable")
+  IO.FS.withTempDir (trial sqlite a b files 0 (some 0) 1 "preserved")
+
+def main (args : List String) : IO Unit := do
+  let [bash, iets, ticks, sqlite] := args | throw (IO.userError "expected Bash, Iets CLK_TCK and SQLite")
+  let some hz := ticks.toNat? | throw (IO.userError "invalid CLK_TCK")
+  check (hz > 0) "zero CLK_TCK"
+  IO.FS.withTempDir (run bash iets sqlite hz)
