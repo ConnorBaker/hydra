@@ -1,3 +1,4 @@
+import Hydra.Web.Jobsets.NamedQueue
 import Hydra.Web.Jobsets.Gateway
 import Hydra.Web.Http
 
@@ -132,6 +133,47 @@ private def checkDurable : IO Unit := do
         r.force && r.binding.source == "current") do
       throw (IO.userError "wrong recovery receipt")
 
+-- Preserve named enrollment across a changed placement and a racing Ensure.
+private def checkEnrollment : IO Unit := do
+  let config : NamedQueue.Config :=
+    ⟨"/unused", "queue", #[⟨"eval", 1⟩], ⟨"owner", 17, 7, #[⟨"eval", 1⟩]⟩⟩
+  let producer : ProducerBinding := {
+    profile := "jobs", journalSource := "{}".toUTF8, authority := some "evaluator"
+    operation := some "12345678901234567890123456789012".toUTF8 }
+  let job : Jobset := ⟨"demo", "one", true, "source", #[], #[⟨["job"], "out"⟩]⟩
+  let saved ← IO.mkRef (none : Option (Hydra.Controller.JobsetRunRegistry.Run ByteArray ByteArray))
+  let registry : Hydra.Controller.JobsetRunRegistry.Registry ByteArray ByteArray ByteArray ByteArray := {
+    ensure := fun _ _ req candidate => do
+      let run := ⟨req, candidate, ⟨1, 0⟩⟩
+      saved.set (some run)
+      return .accepted run
+    lookup := fun _ _ => saved.get
+    latest := fun _ => pure none
+    inventory := fun _ => pure #[] }
+  let base ← openDurable #[job] registry fun _ => pure producer
+  let register := fun (service : DurableService) => service.register ("demo", "one") "x" false
+  let .error _ ← (register (base.withField "source" .null fun _ => pure ())).toBaseIO
+    | throw (IO.userError "allowed replacement of original source")
+  let .none ← saved.get | throw (IO.userError "conflicting field reached Ensure")
+  let .accepted receipt false ← register (NamedQueue.enroll config base)
+    | throw (IO.userError "fresh enrollment rejected")
+  let some row ← saved.get | throw (IO.userError "no committed enrollment")
+  let expected := (toJson receipt.binding).setObjVal! "evaluationPlacement" (toJson config.evaluationPlacement)
+  unless row.binding == expected.compress.toUTF8 do throw (IO.userError "enrollment bytes differ")
+  let changed := { config with evaluationPlacement.operation := 999 }
+  let raced ← openDurable #[job] { registry with
+      lookup := fun _ _ => pure none
+      ensure := fun _ _ _ _ => pure (.replayed row) } fun _ => pure producer
+  for service in [base, raced] do
+    let .accepted replay true ← register (NamedQueue.enroll changed service)
+      | throw (IO.userError "lost original placement")
+    unless replay == receipt do throw (IO.userError "changed enrollment receipt")
+  let wrong ← openDurable #[job] { registry with
+      lookup := fun _ _ => pure none
+      ensure := fun _ _ _ _ => pure (.accepted row) } fun _ => pure producer
+  let .error _ ← (register (NamedQueue.enroll changed wrong)).toBaseIO
+    | throw (IO.userError "fresh acceptance replaced submitted placement")
+
 def main : List String → IO Unit
-  | [curl] => checkCommands curl *> checkDurable
+  | [curl] => checkCommands curl *> checkDurable *> checkEnrollment
   | _ => throw (IO.userError "expected CURL")
