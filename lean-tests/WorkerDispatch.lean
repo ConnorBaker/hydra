@@ -8,6 +8,12 @@ open Hydra.Controller.WorkerDispatch
 open Hydra.Agent.Control (Command Evidence Reply)
 open Std.Async Std.Net
 
+-- A private structure constructor once let callers turn a raw handle into
+-- a grant without observing a dispatch or recovering a winning receipt.
+example (grant : Grant) : Grant := by
+  fail_if_success constructor
+  exact grant
+
 private def require (test : Bool) (message : String) : IO Unit := do
   unless test do throw (IO.userError message)
 
