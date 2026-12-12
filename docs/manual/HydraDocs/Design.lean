@@ -45,33 +45,54 @@ set_option verso.blueprint.externalCode.strictResolve true
 tag := "design"
 %%%
 
-What has Hydra been asked to establish, what result may it report, and what can the recipient do with that result?
-If the recipient combines requests or uses one result in another request, what evidence suffices for the combination?
+Start with the {ref "design-questions"}[questions a caller can ask]. The {ref "design-semantics"}[mathematical model] gives those questions precise meanings. The {ref "design-laws"}[laws of composition] explain when several answers justify a new one.
 
 # Scope
+%%%
+tag := "design-questions"
+%%%
 
-Hydra must let callers use eligible jobs during evaluation, recover promised observations after controller loss, and retain those guarantees when a backend changes. Nix supplies the evaluation and realization relations and the criteria for valid store objects. The following operations determine what Hydra needs from the implementations it orchestrates.
+Can a job start while evaluation is still running? Can a replacement controller recover the decision after a lost reply? Can a caller still fetch the outputs after a change of backend?
 
-* A caller discovers named jobs for resolved inputs and can ask which input observation and evaluation justify an answer. An accepted report can support admission before the evaluation ends. An evaluator can run locally or remotely if its reports establish the same provenance and coverage.
-* A caller requests named outputs or follows a generated derivation. Output claims describe a coherent realization, and publication additionally establishes usability in a designated store. Worker placement, transfers, and the choice of store adapter can vary while preserving those observations.
-* Submission, status queries, and retries address a request generation. The completion history provides a stable terminal decision for that generation. Concurrent decisions for the same generation need to agree with one authoritative history for that key. The contract imposes no common order on decisions for distinct generations. Storage, controller placement, and wake-up delivery are separate choices subject to the workflow's visibility and recovery conditions.
-* A caller requests future observations or actions through a standing jobset, a release or retention policy, or a subscription. Eligibility, freshness, retention intervals, and delivery guarantees belong to the stated policy. Queue ordering and transport are choices unless a policy promises an observable ordering or delivery behavior.
+Hydra must support early use of eligible jobs and recovery of promised observations after controller loss. Changing backends must preserve Nix object identity, the provenance of accepted discoveries and the guarantees made to callers. Nix supplies the evaluation and realization relations and the criteria for valid store objects.
 
-The design preserves Nix object identity and the provenance of each accepted discovery. The current Rust and Perl implementation supplies cases to test these claims and identify proposed compatibility commitments, such as the evidence available to historical job queries. Existing API compatibility requires a stated correspondence for the operations it covers. Queue performance and resource consumption require their own measurements.
+## Caller observations
+%%%
+tag := "design-observations"
+%%%
 
-The denotation uses logical requests, effects, and observations. Protobuf encoding, gRPC, HTTP, and in-process calls are choices of representation and transport. Their adapters implement the observable exchanges and recovery conditions described in {ref "protocols"}[Protocols and sessions].
+* *Discovery.* Which resolved inputs and evaluation justify this job? An {ref "design-evaluation"}[accepted positive report] can justify one job before the evaluator has covered all names.
+* *Outputs.* Do `out` and `dev` come from {ref "design-realization"}[one realization]? Can the caller use both at the {ref "design-publication"}[destination], and for how long?
+* *Decisions.* Which {ref "design-completion"}[terminal decision] will a retry recover? Concurrent decisions for one request generation must agree with one authoritative history for that key. Distinct generations need no common decision order.
+* *Future work.* Which changes trigger new work? A {ref "design-standing"}[standing policy] specifies eligibility, freshness and any promised ordering or delivery. The {ref "design-admission"}[scheduler] needs evidence of eligibility and capacity to admit work.
 
-An interpretation must preserve the operations the interface offers.
-For a deterministic operation, interpreting the constructed value must agree with applying the operation directly to its meanings.
-Two values with equal meanings must be substitutable in those operations.
-For an operation with environmental choices, specify the allowed joint outcomes, then show that the outcomes an implementation can report lie in that relation.
-A progress claim additionally requires a strategy that works under stated, satisfiable environmental assumptions.
-
-Composition needs the same intermediate observations at both stages. The finite-support law shares a single intermediate result, output lookup shares a realization interpretation, and closure composition shares a store observation. Independently projecting correlated outputs can introduce a pair that no realization supplies. Combining separate availability checks can likewise claim simultaneous usability from observations at different times. The corresponding runtime refinements must establish these shared contexts before applying the laws.
-
-A card marked *Open specification* describes an observation or policy that still needs a Lean definition. An *Open obligation* states a law or correspondence still to prove. The linked claims identify supporting results and their scope.
+Local and remote evaluators, worker placement, storage, queue order and transport can vary within these guarantees. The Rust and Perl implementation supplies compatibility cases such as historical job queries. Each API compatibility claim needs a correspondence for the operations it covers. Performance and resource use need {ref "design-measurements"}[measurements] and {ref "design-accounting"}[accounting rules].
 
 # Evidence and composition
+
+## Mathematical semantics
+%%%
+tag := "design-semantics"
+%%%
+
+Give each logical request a meaning in terms of the results and effects its caller can observe. The {bpref "evidence-demand"}[demand model] maps each set of accepted facts to the set of results those facts justify.
+
+For a deterministic operation, interpreting the constructed value must agree with applying the operation to the meanings of its inputs. Inputs with equal meanings must be interchangeable in that operation.
+
+When the environment has a choice, specify the allowed joint outcomes and show that every reported outcome belongs to that relation. A {ref "design-progress"}[progress guarantee] also needs a strategy under stated, satisfiable assumptions.
+
+The {ref "interfaces"}[interfaces] identify the operations to preserve. The {ref "protocols"}[protocols and sessions] describe exchanges and recovery. Protobuf, gRPC, HTTP and in-process calls are representation and transport choices whose adapters must preserve those observations.
+
+A card marked *Open specification* describes an observation or policy that still needs a Lean definition. An *Open obligation* states a law or correspondence still to prove.
+
+## When answers compose
+%%%
+tag := "design-laws"
+%%%
+
+Suppose one realization supplies `out` and another supplies `dev`. Returning them together can produce a {bpref "mixed-output-counterexample"}[pair that neither supplies]. Even a coherent pair can pass separate store checks at different times without ever being usable together.
+
+Check what the stages share. Finite evidence composition uses the same intermediate result, output lookup uses one realization interpretation, and closure composition uses one store observation. Applying a law to a running system requires evidence for that shared context.
 
 :::group "demand"
 Evidence and composition
@@ -87,6 +108,8 @@ At a common universe, dependent demand composition agrees with the bind of `Read
 When both demands are fixed in advance, applicative lifting of a binary function agrees with applying `Set.image2` to their answer sets in each evidence context. This also agrees with dependent composition whose second demand is fixed independently of the first answer.
 For a query about one coherent realization, fix or carry its witness through both demands before projecting out the result tuple. The {bpref "mixed-output-counterexample"}[mixed-output example] shows what independent witness selection can lose.
 :::
+
+## Finite evidence and reuse
 
 :::definition "finite-evidence-supports" (parent := "demand") (uses := "evidence-demand") (lean := "Hydra.FiniteSupports, Hydra.FiniteSupports.bind, Hydra.Demand.ofSupports")
 A finite support is a sufficient set of facts for one result. Each result can have arbitrarily many alternative supports. Interpreting the representation gives the results with at least one support contained in the accepted facts.
@@ -124,6 +147,11 @@ Each side uses the same union at both lookups in the dependent composition.
 :::
 
 # Evaluation and provenance
+%%%
+tag := "design-evaluation"
+%%%
+
+For a job seen during evaluation, follow the {ref "evaluation-interface"}[discovery interface] from an accepted report to a lookup. For a missing job, check which names the evaluator has covered before concluding absence.
 
 :::group "evaluation"
 Job discovery and provenance
@@ -217,6 +245,8 @@ Even agreement on membership everywhere and on a covered absence allows a job to
 With a fixed report map, changing the scopes preserves all previously known answers exactly when the new scopes still cover every previous absence. With different maps, suppose each agrees with the same reference on report values within its scopes and the reference covers every omission there. The resulting lookups agree wherever both partitions supply coverage.
 :::
 
+### Combining shard reports
+
 :::group "distributed-evaluator-correspondence"
 Distributed evaluator correspondence
 :::
@@ -239,9 +269,11 @@ The parent accounts for names through certified coverage, explicit failure, or o
 Once a positive answer is accepted, its original child report citation remains visible. An exact historical retry can recover its receipt after replacement. Fresh unauthorized reports cannot add a binding. A compatible answer from a new child uses the first accepted citation and recovers the existing realization key.
 :::
 
-:::theorem "durable-shard-delegation" (parent := "distributed-evaluator-correspondence") (uses := "distributed-evaluator-refinement, durable-evaluation-journal, scoped-shard-frontier, canonical-shard-report-citation, shard-settlement-receipt")
-An unresolved region keeps an outstanding obligation until certified coverage or explicit failure accounts for it. A guarded settlement can discharge an obligation and install successor obligations for its uncovered regions in one transition. A replacement authority sees either the original obligation or the recorded outcome and all successors. Exact retries recover the original receipts, and a superseded child cannot extend the authoritative coverage. When an accepted positive later reappears under a different child attempt, the logical realization intent keeps its original accepted binding and key. Physical execution can outlive that authority change.
+:::theorem "durable-shard-delegation" (parent := "distributed-evaluator-correspondence") (uses := "distributed-evaluator-refinement, durable-evaluation-journal, scoped-shard-frontier, canonical-shard-report-citation, shard-settlement-receipt") (tags := "open-obligation")
+*Open obligation.* Show that the frontier and citation laws hold together across authority replacement and recovery. An unresolved region keeps an outstanding obligation until certified coverage or explicit failure accounts for it. A guarded settlement can discharge an obligation and install successor obligations for its uncovered regions in one transition. A replacement authority sees either the original obligation or the recorded outcome and all successors. Exact retries recover the original receipts, and a superseded child cannot extend the authoritative coverage. When an accepted positive later reappears under a different child attempt, the logical realization intent keeps its original accepted binding and key. Physical execution can outlive that authority change.
 :::
+
+## Membership and report replay
 
 :::definition "job-membership" (parent := "evaluation") (uses := "discovery-observation, report-extension") (lean := "Hydra.Evaluation.Result.membership, Hydra.Evaluation.MembershipHistory, Hydra.Evaluation.MembershipHistory.lookup, Hydra.Evaluation.MembershipHistory.Accepts, Hydra.Evaluation.MembershipHistory.record")
 A historical job lookup addresses an invocation and a job name. A positive result retains the original input observation and the whole reported job, including its derivation and named outputs when supplied. For a previously recorded invocation, an update must keep its source and extend its accepted reports. The operation leaves the history unchanged when the update is incompatible.
@@ -348,6 +380,11 @@ Consider a report policy within one authority history. Each producer is identifi
 :::
 
 # Realization and dynamic outputs
+%%%
+tag := "design-realization"
+%%%
+
+A caller can request named outputs directly or cite a discovery. The {ref "realization-interface"}[realization interface] must preserve the evidence required by the acceptance policy in either case.
 
 :::group "realization"
 Named output bundles
@@ -379,6 +416,8 @@ The adapter must still establish what the address resolved to and how the caller
 With the same policy, evidence, and chain, restricting each answer to fewer names preserves admissibility. A smaller answer arises as the restriction of a larger answer exactly when one allowed interpretation supplies that smaller answer and defines the outputs at all the larger selection's names.
 :::
 
+## Citing a discovered job
+
 :::definition "cited-realization-results" (parent := "realization") (uses := "job-membership, evidence-demand") (lean := "Hydra.Realization.citedResults")
 A cited job request uses the demand of the positively reported job and retains the original input observation and job name with each result.
 :::
@@ -395,6 +434,8 @@ Receiving a positive report exposes precisely the attributed result set of that 
 For a positively reported job, projecting out the citation gives exactly the answers of the same resolved demand under the same evidence. If the report supplies no positive membership for that name, the cited request has no answers. Relating real CI and direct routes to that same demand requires evidence of their resolution, selection, and acceptance policy.
 :::
 
+## Combining named outputs
+
 :::theorem "independent-output-queries" (parent := "realization") (lean := "Hydra.Realization.independent_projections_exact_iff")
 Project the admissible pairs of named outputs to each output separately, and combine the projections by Cartesian product.
 This gives the original set of pairs exactly when every recombination across two admissible pairs is admissible.
@@ -404,6 +445,8 @@ This gives the original set of pairs exactly when every recombination across two
 Two admissible pairs can agree within each pair and disagree across pairs.
 The product of their projections contains a mixed pair supplied by neither witness.
 :::
+
+## Following a generated derivation
 
 :::definition "dynamic-output-lookup" (parent := "realization") (lean := "Hydra.Realization.Interpretation, Hydra.Realization.Interpretation.output, Hydra.Realization.Interpretation.resolveChain, Hydra.Realization.Interpretation.resolveOutput")
 Fix an interpretation that supplies one named output bundle per realized derivation and an interpretation of generated derivation objects.
@@ -422,6 +465,9 @@ An extension of the interpretation preserves every known named output binding. W
 :::
 
 # Availability and publication
+%%%
+tag := "design-publication"
+%%%
 
 ## References and availability
 
@@ -510,9 +556,13 @@ An immutable root can remain usable while a stable reference address resolves to
 For a given destination view, a one-time publication observation supplies one allowed realization of the requested selection whose complete addressed closure is usable in that view. An allowed interpretation supplies all selected names together, including the outputs of a generated derivation.
 :::
 
-:::theorem "publication-acknowledgment-refinement" (parent := "availability") (uses := "artifact-publication")
-Interpret a successful publication command as its selected answer under the one-time publication observation. Establish how the command binds the view to the requested destination and work, what it guarantees about the time of that view, and what a recovered receipt exposes when the live destination has changed. Separate store reads need enough coherence to justify one accepted view of the entire closure. The {bpref "nix-publication-recovery"}[Nix recovery check] illustrates what a matching later observation can establish for the original selection.
+:::theorem "publication-acknowledgment-refinement" (parent := "availability") (uses := "artifact-publication") (tags := "open-obligation")
+*Open obligation.* Interpret a successful publication command as its selected answer under the one-time publication observation. Establish how the command binds the view to the requested destination and work, what it guarantees about the time of that view, and what a recovered receipt exposes when the live destination has changed. Separate store reads need enough coherence to justify one accepted view of the entire closure. The {bpref "nix-publication-recovery"}[Nix recovery check] illustrates what a matching later observation can establish for the original selection.
 :::
+
+## Retention through use
+
+A {ref "receipt-handoff"}[registry acknowledgment] identifies one subject and reference. To rely on a selection through collection or failover, check that one permitted route supplies all selected roots together at each promised observation. Compare the {ref "artifact-store-interface"}[store interface] with the {ref "managed-publication-checks"}[managed publication checks].
 
 :::definition "publication-retention-contract" (parent := "retention-and-reclamation") (uses := "artifact-publication, store-retention-versus-closure, publication-without-retention") (lean := "Hydra.RetentionRelease.Promise, Hydra.RetentionRelease.Promise.allows, Hydra.RetentionRelease.Promise.kept")
 Each promised use names its selected outputs, the observations owed to its caller, the permitted routes at each observation and any exact closure to preserve. One permitted route must supply the entire usable selection at each observation. Routes can change and a route can combine services that jointly supply a coherent view. The contract checks only the supplied observations. An empty set requires no evidence. The caller must include every observation through the end of actual use. A replacement or a lost response alone does not justify ending a promise.
@@ -544,6 +594,9 @@ A read of the previous reasons suffices for the disjointness check if only a sub
 :::
 
 # Request decisions and assignment authority
+%%%
+tag := "design-completion"
+%%%
 
 :::group "requests-and-reports"
 Request decisions and assignment authority
@@ -562,8 +615,10 @@ The proposal must be admitted by the request policy. Committing it checks the cl
 :::
 
 :::theorem "request-policy-refinement" (parent := "requests-and-reports") (uses := "request-evidence-guard") (tags := "open-obligation")
-Show that each deployment interprets the original accepted request and the exact producer observations under its configured policy. Each success needs the required provenance and result evidence. A Nix error, resource limit, or transport cut justifies terminal failure only when the adapter establishes a definitive outcome covered by that policy. An unknown observation must keep the request recoverable.
+*Open obligation.* Show that each deployment interprets the original accepted request and the exact producer observations under its configured policy. Each success needs the required provenance and result evidence. A Nix error, resource limit, or transport cut justifies terminal failure only when the adapter establishes a definitive outcome covered by that policy. An unknown observation must keep the request recoverable.
 :::
+
+## Decisions under replacement
 
 :::definition "sequential-completion-history" (parent := "requests-and-reports") (lean := "Hydra.Completion.Key, Hydra.Completion.Outcome, Hydra.Completion.Observation, Hydra.Completion.History, Hydra.Completion.History.read, Hydra.Completion.History.reserve, Hydra.Completion.History.resolve")
 A completion history assigns each request generation unknown, pending, or a terminal decision. Reserve makes an unknown generation pending, and read observes that generation's state. Resolve attempts to record a terminal decision for a pending generation, returning a receipt and the new history.
@@ -590,6 +645,10 @@ Replacing the current assignment of a pending generation makes its old assignmen
 Projecting away authority before checking the old proposal would still let it commit in the unguarded history immediately after replacement, when the generation is pending.
 :::
 
+## Recovering a grant receipt
+
+An exact retry can recover a successful grant after a replacement has taken over. Check {bpref "current-dispatch-recovery"}[current authority] before dispatching work. The {ref "completion-interfaces"}[completion interfaces] separate replay from the current decision.
+
 :::definition "grant-receipt" (parent := "requests-and-reports") (uses := "guarded-completion-history") (lean := "Hydra.Completion.GrantRecovery.Request, Hydra.Completion.GrantRecovery.Receipt, Hydra.Completion.GrantRecovery.State.grant")
 A grant request names a generation and operation identity and carries an expected assignment, a dispatch descriptor, and the claimant identity established by the calling protocol. The first use records the request and the outcome of its comparison, including a refusal. A successful comparison makes the new assignment current and records the descriptor in that same transition.
 The grant receipt refers to the historical comparison. A completion receipt refers to a terminal decision for that generation.
@@ -603,6 +662,8 @@ Every finite grant history projects to a finite guarded authority history. Once 
 :::theorem "read-only-grant-receipt" (parent := "requests-and-reports") (uses := "grant-receipt-replay") (lean := "Hydra.Completion.GrantRecovery.State.lookupGrantReceipt, Hydra.Completion.GrantRecovery.State.lookupGrantReceipt_agrees_with_replay, Hydra.Completion.GrantRecovery.State.lookupGrantReceipt_survives_steps, Hydra.Completion.GrantRecovery.State.lookupGrantReceipt_new_grant")
 A receipt lookup observes the result of an already recorded comparison without performing a new comparison. When the operation was recorded, the observed result agrees with grant replay and persists in later legal histories. When the operation is unrecorded, a subsequent grant may still create its receipt. Withdrawal needs a policy or guard that prevents new comparisons where required.
 :::
+
+## Recovering decisions and current assignments
 
 :::theorem "completion-promotion-observations" (parent := "requests-and-reports") (uses := "completion-preserves-decisions, read-only-grant-receipt") (lean := "Hydra.Completion.Journal.Failover.acknowledged_observations_survive, Hydra.Completion.Journal.Failover.acknowledged_grant_survives")
 Fix a logical journal prefix that covers acknowledged commands and the terminal decisions exposed by authoritative reads. It can include earlier commands whose replies were lost. When protection covers that prefix, promotion carries the protected history, and one serving snapshot extends the promoted history, reconstructed command replies extend those for the prefix and preserve its terminal decisions. An acknowledged grant result remains observable by receipt lookup and exact retry. The retry leaves the served state unchanged.
@@ -633,6 +694,9 @@ Replaying a recorded grant preserves the enumeration observation, including repl
 :::
 
 # Standing policies and delivery
+%%%
+tag := "design-standing"
+%%%
 
 ## CI judgments and standing obligations
 
@@ -672,6 +736,8 @@ The merged premises are the union of the two batches’ projected premises. One 
 *Open obligation.* Establish the inventory independently of recorded constituent edges. Justify the accepted history, coverage, diagnostic policy, realization receipts, rank and common destination view from the running service. Verify that merging uses one compatible context and that any additional constraints on combinations of witnesses hold for the selected release.
 :::
 
+## Reconciliation and shared work
+
 :::definition "standing-evaluation-evidence" (parent := "standing-policies") (uses := "evidence-demand, discovery-observation") (lean := "Hydra.StandingDemand.discharged, Hydra.StandingDemand.outstanding")
 For one jobset, a standing evaluation policy specifies which pairs of source observation and effective inputs may discharge each accepted request. The obligation is discharged if a qualifying evaluation result has such a pair. A cited result keeps its original source. The outstanding requests are the accepted requests without a qualifying result.
 :::
@@ -697,6 +763,8 @@ An invocation can discharge several accepted rechecks. Reusing every discharge o
 
 An earlier run can discharge the first recheck while leaving a second accepted recheck outstanding when the second cutoff follows the run's source occurrence. This holds even for the same effective revision. A trigger that returns the currently active process-local run gives the caller an observation of that run. A fresh recheck with a later cutoff requires its own acceptance and qualifying evidence.
 :::
+
+## Obligations across retries and cancellation
 
 :::definition "standing-obligations" (parent := "standing-policies") (uses := "replacement-standing-demand, job-membership, request-resolution, dispatch-obligation") (lean := "Hydra.StandingObligation.Citation, Hydra.StandingObligation.select, Hydra.StandingObligation.Policy, Hydra.StandingObligation.owing")
 The {bpref "standing-policy-reconciliation"}[evaluation rule] accounts for outstanding rechecks and revision requests. For one-shot delivery, a subscriber generation selects a source occurrence with effective inputs, a name, a reported job, one of its outputs and a destination. The retry key pairs the generation with that citation. Two qualifying evaluation reports with the same fields coalesce even when provenance differs. Include any distinction required by the subscription in the source identity. Each citation protects its associated work while the subscriber is active, delivery remains unacknowledged and the observation falls in the service window, including its opening and excluding expiry.
@@ -746,6 +814,9 @@ An interruption before the first send and an interruption after one effect but b
 The delivery representation still needs a refinement that preserves these observations across the promised failures. Eventual delivery requires a reconciliation policy and assumptions about the destination. A contract for effects that occur exactly once needs additional evidence, such as an atomic receiver record that makes retries idempotent.
 
 # Measurements and budgets
+%%%
+tag := "design-measurements"
+%%%
 
 :::group "resource-accounting"
 Resources and budgets
@@ -766,6 +837,9 @@ A separate checker validates that a proposed task set includes its required task
 :::
 
 # Admission and progress
+%%%
+tag := "design-admission"
+%%%
 
 Scheduling covers evaluation of resolved inputs and realization of selected outputs. Either may run on a remote worker. An accepted evaluation report can enable a dependent realization while evaluation remains open. A policy can admit that realization as a continuation or as a separately claimed request. Staging may be part of the admitted work, with input usability established when the worker consumes the inputs.
 
@@ -785,6 +859,8 @@ The checked example gives distinct keys to two output selections from one report
 :::
 
 Registration records historical intent. A recovering planner can discover a binding before its completion generation has been reserved or assigned. If selected work needs such a reservation, the refinement must account for interruption between the two operations. Current demand and eligibility govern selection. A withdrawal can end a reason to dispatch while the registered evidence remains in history. Resource allocation and worker authority concern the selected work and its current scope. Its output claims come from a {bpref "realization-witness"}[realization witness] and any required destination observations.
+
+## Capacity and reservations
 
 :::definition "scoped-capacity" (parent := "scheduling") (lean := "Hydra.Capacity.load, Hydra.Capacity.withinCapacity")
 At one observation the policy supplies a finite set of allocations to count, their charges per resource, and the resource limits. One allocation can charge several resources, such as a worker and a budget its pool shares. The capacity condition bounds the sum of those charges for each resource. A reservation policy can count current pending grants. An execution limit must count attempts still running, including those whose assignment has been replaced, when those attempts still consume the resource.
@@ -829,6 +905,8 @@ A fresh successful transition installs the accepted allocation and its dispatch 
 Forgetting evidence commutes with the guarded completion state transition and preserves the allocation inventory. When the same exact physical settlement is already justified, it commutes with resolution in both state and receipts. A competing reference cannot change either part of the state. A logical result alone does not justify settlement.
 :::
 
+## Concurrent grants and lost replies
+
 :::theorem "ambiguous-grant-retry" (parent := "scheduling") (uses := "atomic-reservation-and-grant") (lean := "Hydra.GrantProposal.Call, Hydra.GrantProposal.State.retry_after_unsettled_history, Hydra.GrantProposal.State.retry_recovers_record, Hydra.GrantProposal.refreshing_expected_conflicts")
 A caller's unresolved operation retains the same generation, operation identity, expected assignment, claimant, and descriptor. When the authority already recorded the comparison, replay retrieves that receipt without changing the authority state. In the checked counterexample, an earlier call expecting an unassigned generation succeeds, and retrying with the now-current assignment under the same operation identity conflicts. A caller that can lose state needs durable access to the original proposal before invoking the authority.
 :::
@@ -851,6 +929,13 @@ Two generations compete for one free slot. Either success alone has a witness. W
 An earlier unanswered grant can explain another generation's refusal. In the one-slot example an exact retry then returns the original assignment with one allocation held and its dispatch pending. A call begun after the refusal was observed cannot explain it. Changing the work on retry yields a conflict. Changing the claimant yields a claimant mismatch. Both preserve the state after the original grant.
 :::
 
+## Placement and admission
+%%%
+tag := "design-placement"
+%%%
+
+Two proposals can each fit the last slot in a {ref "placement-snapshots"}[snapshot]. Follow the {ref "reservation-grant-protocol"}[reservation and grant protocol] to see where competing operations must agree.
+
 :::definition "placement-feasibility" (parent := "scheduling") (uses := "scoped-reservation") (lean := "Hydra.Scheduler.Placement.WorkItem, Hydra.Scheduler.Placement.Plan, Hydra.Scheduler.Placement.Feasible, Hydra.Scheduler.Placement.Valid")
 A plan selects offered placements, at most one for each work identity. Feasibility replays the selected allocations in order from one initial reservation snapshot. Each choice must be admissible in the simulated state left by its predecessors.
 :::
@@ -869,6 +954,13 @@ Two separately prepared calls for distinct generations are each valid against th
 
 An implementation must establish that both calls affect the same capacity scope and that its state transition agrees with this shared authority. The physical accounting conditions are in the {bpref "worker-execution-refinement"}[execution correspondence].
 :::
+
+## Permission to launch
+%%%
+tag := "design-worker-execution"
+%%%
+
+A grant may still authorize a delayed start. The {ref "worker-control-protocol"}[worker protocol] must account for that permission before the scheduler can safely reuse capacity.
 
 :::theorem "unit-capacity-for-physical-attempts" (parent := "scheduling") (uses := "reservation-capacity-preservation") (lean := "Hydra.ExecutionAdmission.active_card_le, Hydra.ExecutionAdmission.shared_allocation_counterexample")
 A bound on held unit allocations also bounds active physical attempts if every active attempt maps to a held allocation and the map is injective on those attempts. Two physical starts can both refer to a single valid hold while violating the bound. Execution admission must establish the mapping and its injectivity, including for repeated requests referring to the same assignment.
@@ -907,6 +999,8 @@ A replacement on the original generation can also leave both allocations held. R
 In the grant retry model a fresh call acquires a slot and loses its reply. By the time the caller observes the retry result, the hold can have disappeared. The caller recovers the exact assignment and the dispatch remains pending even though no allocation is held. Recovering the receipt alone cannot establish that the worker may start.
 :::
 
+## Settlement, pause and resumption
+
 :::theorem "worker-settlement-quiescence" (parent := "scheduling") (uses := "worker-execution-authority, evidenced-terminal-history") (lean := "Hydra.WorkerExecution.Phase.completion_keeps_phase, Hydra.WorkerExecution.Phase.revoke_active_retains_capacity, Hydra.WorkerExecution.Phase.settle_releases_iff, Hydra.WorkerExecution.observed_outstanding_capacity")
 Completion evidence leaves the execution phase and any hold unchanged. Revoking active execution disables future starts and keeps its resources charged until quiescence. In this model settlement releases a charged hold exactly from the quiescent phase.
 For a unit capacity bound, the union of active attempts and exercisable permissions is bounded when each concrete occurrence maps to an outstanding execution identity, distinct occurrences have distinct identities, and outstanding identities map injectively to counted holds.
@@ -934,6 +1028,8 @@ Renewing even a one-tick window on every restart can suspend forever with zero l
 *Open obligation.* Relate start, revocation, quiescence, and settlement at a worker to one execution identity across retries and endpoint replacement. Bind the worker permission to its exact grant, justify the complete intervening history and fixed charges, and make the check atomic with the start. Match each independently outstanding run or exercisable start to a distinct charge. Size each charge for all delegated work within it. For a {bpref "remote-execution-boundary"}[remote executor], justify {bpref "remote-run-accounting"}[one launch history across aliases] and the {bpref "remote-executor-retirement"}[admission and route fences] at that {bpref "remote-executor-correspondence"}[deployment]. Establish that the evidence authorized to release a hold covers the entire attempt, including any descendant process that can still consume capacity. Relate the {bpref "scoped-worker-recovery-sweep"}[managed recovery inventory] to the exact unsettled holds and pending launch rights across failures.
 :::
 
+## Authority and capacity in one history
+
 :::definition "authority-and-capacity" (parent := "scheduling") (uses := "request-resolution, guarded-completion-history, scoped-reservation, worker-settlement-quiescence") (lean := "Hydra.ExecutionAuthority.Attempt, Hydra.ExecutionAuthority.Policy, Hydra.ExecutionAuthority.State, Hydra.ExecutionAuthority.Admissible, Hydra.ExecutionAuthority.MayUse, Hydra.ExecutionAuthority.Guard, Hydra.ExecutionAuthority.State.change, Hydra.ExecutionAuthority.State.install, Hydra.ExecutionAuthority.State.advance, Hydra.ExecutionAuthority.Step, Hydra.ExecutionAuthority.Safe")
 A generation fixes a principal and a requested operation. Each assignment identifies one attempt with its own worker and fixed resource charges. A grant compares the expected assignment and reserves capacity for a fresh attempt in one atomic step. It checks current authorization and worker eligibility. Input staging can follow the grant. Issuing and exercising permission both require the current pending assignment, its hold, authorization, eligibility and usable inputs at that cut.
 
@@ -949,6 +1045,8 @@ A successor grant retains any existing old hold and adds the new one. The old as
 :::theorem "authority-history-correspondence" (parent := "scheduling") (uses := "authority-history-safety, concurrent-grant-history, worker-execution-refinement") (tags := "open-obligation")
 *Open obligation.* Exhibit a common history for each shared scope, including grants, policy changes, terminal decisions, worker transitions and writer recovery. Independent scopes may order their operations differently when their resources, authority and eligibility checks are independent. Show that restored assignments, principals, worker identities and charges are authentic and complete, with one distinct modeled attempt per physical attempt. Justify input usability at launch and throughout any later reads, and the observation that all activity has ceased before releasing a silent worker's hold.
 :::
+
+## Planning from partial evidence
 
 :::definition "joint-fulfillment" (parent := "scheduling") (uses := "artifact-publication, mixed-output-counterexample") (lean := "Hydra.Joint.Frame, Hydra.Joint.Effect, Hydra.Joint.step, Hydra.Joint.run, Hydra.Joint.Possible")
 An ordered plan acts on a changing context paired with an ordered history of returned bundles. Assume the supplied starting history is justified. Each effect checks its prerequisites at use. A single allowed outcome determines the next context and any bundle it appends. Fulfillment is possible if one execution reaches an observation at which the demand accepts that exact history together with the answer. The caller must encode the correlations it needs in the bundles and demand. For example, checking outputs separately can admit a pair no realization produced. To model a shared worker pool, supply the {bpref "authority-and-capacity"}[authority checks] in the effects.
@@ -989,6 +1087,13 @@ For each resource, suppose the counted load bounds the previous load and the new
 
 Two workers each have one slot. The second is busy. Both alternatives for the same job pass admission separately from the same initial state if both charge the first worker. The first placement fits both slot limits. The second undercharges the busy worker, and snapshot validation rejects that selection using its own demand vector. The {bpref "worker-execution-refinement"}[worker correspondence] still needs to justify the charges at execution.
 :::
+
+## Conditions for progress
+%%%
+tag := "design-progress"
+%%%
+
+Which pending requests get a turn, and can they reach the authority while a slot is available? Check the assumptions of each retry result against the {bpref "scheduler-progress"}[open scheduler obligation].
 
 :::theorem "rotating-admission" (parent := "scheduling") (uses := "causal-admission-safety, prefix-service-progress") (lean := "Hydra.CausalAdmission.rotating, Hydra.CausalAdmission.seal_independent, Hydra.CausalAdmission.turn, Hydra.CausalAdmission.watch, Hydra.CausalAdmission.recurring, Hydra.CausalAdmission.Serves, Hydra.CausalAdmission.Waiting, Hydra.CausalAdmission.within_rotation, Hydra.CausalAdmission.delayed_service")
 Round-robin visits every position within one rotation. Given the same candidates and readiness at this tick, its proposal ignores finish flags. Assume the next authority and reservation state after each proposal is exactly the result of submitting it. A candidate that keeps its position and readiness until its first turn then has a live grant in the next snapshot, even if the evaluator stalls.
@@ -1041,6 +1146,9 @@ If the grant commits first, a later retirement and recovery read preserve the or
 :::
 
 # Administration and accounting
+%%%
+tag := "design-accounting"
+%%%
 
 :::group "administration"
 Administration and accounting
@@ -1050,6 +1158,8 @@ Administration and accounting
 *Open obligation.* Administrators apply partial changes to a configuration. Applying composed edits must agree with applying them in sequence.
 Edits commute when their writes and their authorization and validation dependencies are independent. A change to one key may affect the validity of an edit to another key.
 :::
+
+## Usage windows and refresh
 
 :::theorem "usage-window-identity" (parent := "administration") (lean := "Hydra.UsageWindow.window, Hydra.UsageWindow.replay, Hydra.UsageWindow.retained_iff, Hydra.UsageWindow.timestamp_collision")
 Give each attempt, or each disjoint increment of its use, a distinct key. A window keeps the set of observed keys that meet its membership rule. Under a fixed rule, repeating a delivery leaves the set unchanged even when that key has expired.
@@ -1088,6 +1198,8 @@ Compare with independently timed physical events at that cut. Each live event mu
 
 Suppose two attempts start at the cutoff. Observing the first twice and missing the retry yields 10 CPU units when the attempts use 10 and 20. A zero-cost retry would hide the same omission in the grand total.
 :::
+
+## Provider totals and charges
 
 :::theorem "usage-provider-partitions" (parent := "administration") (lean := "Hydra.UsageWindow.Partitions, Hydra.UsageWindow.partitions_iff, Hydra.UsageWindow.Partitions.union_iff, Hydra.UsageWindow.Partitions.restrict, Hydra.UsageWindow.offsetting_omissions")
 A meter record can summarize several elementary increments. Fix the physical increments represented by each key. The sum across records agrees with the physical total for every natural-valued measure exactly when the records cover those increments once each. Two feeds that each meet this condition combine exactly when every shared increment is covered by a key present in both feeds.

@@ -20,11 +20,9 @@ open Informal
 tag := "hydra"
 %%%
 
-Hydra coordinates discovery, realization, and publication of software artifacts. Its denotational design starts from what a caller can establish. The semantics give those observations mathematical meaning and laws for composing them. Interfaces state the observations each operation must supply. Protocols describe the legal exchanges that carry them, with global choreographies and local session types. Implementation correspondence relates concrete executions to those meanings and exchanges under a stated deployment and failure model.
+Hydra discovers jobs in Nix projects and builds selected outputs. A job can start before evaluation finishes. If a controller then fails, how can you tell which work ran and whether you can still fetch the result? {ref "component-guide"}[Follow a request across components] from the first trigger to the receiving store.
 
-Read a Blueprint entry’s status alongside its declaration panel. A complete entry has checked Lean declarations. The panel links their signatures and sources. Whether those declarations capture the intended guarantee and whether a running service meets the stated assumptions require separate review. A claim can remain open after all its prerequisites are complete. For example, the `job-output-to-store` argument describes what the adapters must establish. A block headed *Proof* can outline the work still to do. Check the claim’s own status before relying on it.
-
-On Linux with flakes and a running Nix daemon, try one job from the checkout root.
+*Try one job.* On Linux with flakes and a running Nix daemon, run the {ref "local-hydra-deployment"}[launcher] as a regular user from the checkout root.
 
 ```
 mkdir -p .lake/tmp
@@ -32,19 +30,17 @@ export TMPDIR="$PWD/.lake/tmp"
 nix run .#hydra -- ./examples/local/deployment.json
 ```
 
-Open [local/hello](http://127.0.0.1:3000/jobset/local/hello) and choose *Evaluate jobset*. Refresh until the run and the `greeting` build both show `succeeded`. In the output directory shown on the page, run `cat greeting.txt` and expect `Hello from Hydra!`. Press Ctrl+C to stop Hydra. This example uses the local daemon directly and loses run status on restart. To try scheduling, follow {ref "local-scheduled-comparison"}[the queued comparison].
+Open [local/hello](http://127.0.0.1:3000/jobset/local/hello) and choose *Evaluate jobset*. Refresh until the run and the `greeting` build both show `succeeded`. Read `greeting.txt` in the displayed output directory and expect `Hello from Hydra!`. Press Ctrl+C to stop Hydra. This example uses the local daemon directly and loses run status on restart.
 
-* {ref "completion-plan"}[Completion plan] gives the order of work and acceptance checks. {ref "status"}[Status and roadmap] tracks the checked design, runnable pieces and open proofs.
-* {ref "local-hydra-deployment"}[Run Hydra as local services] gives the Linux bundle. {ref "local-evaluator-comparison"}[Compare two evaluators locally] runs the same greeting job with Iets and `nix-eval-jobs`. {ref "lean-web-deployment"}[Run the web app] gives the standalone gateway and jobset configuration.
-* {ref "design"}[Request semantics] gives the design questions, mathematical models, and laws.
-* {ref "interfaces"}[Interfaces] specifies what interchangeable components must supply.
-* {ref "protocols"}[Protocols and sessions] gives the choreographies, endpoint types, and generated diagrams.
-* {ref "implementations"}[Implementations] describes Lean orchestration, backend adapters, and choices such as placement and worker supervision.
-* {ref "verification"}[Verification] records the tested NixOS executions and how to reproduce them.
-* {ref "deployment"}[Deployment and failover] states the fault assumptions needed by deployments.
-* {ref "design-review"}[Design review] documents current Hydra behavior and why it informs the design.
-* {ref "distribution-study"}[Distributed evaluation and execution backends] compares sharding, profiling, and data movement in concrete backends.
-* {ref "terminology"}[Terminology] links recurring concepts and Hydra vocabulary to their definitions.
+*Choose your next task.*
+
+* *Compare evaluators.* Run {ref "local-evaluator-comparison"}[Iets and nix-eval-jobs] on the same input. Keep the configuration link for the {ref "local-scheduled-comparison"}[queued comparison], where the scheduler places evaluations and builds.
+* *Choose an entry point.* Configure the {ref "lean-web-deployment"}[web app and jobsets] or {ref "headless-admission-deployment"}[queue a fixed build without the browser].
+* *Replace a backend.* Start with a {ref "design-questions"}[caller’s question]. The {ref "design-semantics"}[semantics] define what the answer means and the {ref "design-laws"}[laws] say how answers combine. Check what the {ref "interfaces"}[interface] requires, how the {ref "protocols"}[protocol] coordinates participants and which {ref "implementations"}[Lean adapters] implement it.
+* *Compare designs.* Trace the {ref "design"}[request model] back to the {ref "design-review"}[review of existing Hydra behavior] and the {ref "distribution-study"}[study of distributed backends]. Look up shared concepts in {ref "terminology"}[Terminology].
+* *Check a guarantee.* Compare the {ref "deployment"}[deployment and failure assumptions] with the {ref "verification"}[reproducible tests]. The {ref "status"}[roadmap] identifies open obligations and the {ref "completion-plan"}[completion plan] gives acceptance checks.
+
+*Read a Blueprint claim.* Check its own status, even if every prerequisite is complete. A *Proof* block can outline unfinished work. For a complete entry, follow the declaration panel to the checked Lean statements and their sources. Verify that they express the guarantee you need and that your deployment meets their assumptions.
 
 {include 0 HydraDocs.Roadmap}
 
