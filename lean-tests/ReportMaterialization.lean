@@ -150,11 +150,51 @@ private def checkTypedProvider : IO Unit := do
     (progress.state.cursor.next == 2 && progress.registrations.map (fun (intent, _) =>
       (intent.ordinal, intent.evidence)) == #[(0, 7)])
 
+-- A registration error can occur on either side of a commit. Stop before
+-- a third selection and a contradictory row, then try allocation-free replay.
+private def checkMissingReply (commit : Bool) : IO Unit := do
+  let store ← IO.mkRef (Hydra.Realization.Registration.State.empty 3 :
+    Hydra.Realization.Registration.State Attempt (List String) String Nat)
+  let returned ← IO.mkRef (#[] : Array (String × Key))
+  let calls ← IO.mkRef (#[] : Array String)
+  let registry : Registry Attempt (List String) String Nat := {
+    ensure := fun item => do
+      let output := item.origin.selection
+      calls.modify (·.push output)
+      let (reply, next) := (← store.get).ensure 9 item
+      if output != "debug" || commit then store.set next
+      if output == "debug" then throw (IO.userError "missing reply")
+      return reply
+    observe := pure #[]
+  }
+  let reader : Reader Unit Nat Unit := ⟨fun a start _ =>
+    pure (.page ⟨a, (), start, #[⟨0, 11⟩, ⟨1, 12⟩], none⟩)⟩
+  let initial := Core.State.initial attempt original (fun _ => ())
+  let interpret := fun n => ((["job"], .ok n) : List String × Except Unit Nat)
+  let invoke := fun prior => Core.step reader interpret id registry prior 2
+    (fun _ => #["out", "debug", "extra"]) (fun report _ => report.job)
+    (fun item key => returned.modify (·.push (item.origin.selection, key)))
+  let (saved, .error (.materialization (.registrationIO 0 (.userError "missing reply")))) ←
+    Core.consume initial (fun prior => do return (← invoke prior).mapError Core.ReadError.materialization)
+      { maxIdlePolls := 0, wait := pure () }
+      (fun _ => throw (IO.userError "unexpected page notification"))
+    | throw (IO.userError "the unanswered registration did not end this pass")
+  check "the interrupted row advanced the cursor or processed the wrong requests"
+    (saved.cursor.next == 0 && saved.table.reports.isEmpty && (← calls.get) == #["out", "debug"] &&
+      (← returned.get) == #[("out", ⟨3, 0⟩)])
+  let state ← store.get
+  let retry := fun output => (state.ensure 0 ⟨⟨attempt, ["job"], output⟩, 0, 11⟩).1
+  check "zero-limit replay did not distinguish retained bindings from unanswered calls"
+    (retry "out" == .registered ⟨3, 0⟩ &&
+      retry "debug" == (if commit then .registered ⟨4, 0⟩ else .exhausted))
+
 def main : IO Unit := do
   checkReadBounds
   checkContradictoryPage
   checkOutputOrder
   checkTypedProvider
+  checkMissingReply false
+  checkMissingReply true
   let cursors ← IO.mkRef (#[] : Array Nat)
   let rawReader : Reader String ByteArray ByteArray := ⟨fun requested start limit => do
     cursors.modify (·.push start)

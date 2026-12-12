@@ -7,7 +7,7 @@ import all Init.System.IO
 import all Hydra.Controller.ReportMaterialization.Core
 import all Hydra.Controller.NamedEvaluationMaterialization.OpenPrefix
 
-/-! Successful runtime pages in the ordered consumer session. -/
+/-! Successful and interrupted registration loops in the ordered consumer session. -/
 
 namespace Hydra.Controller.ReportMaterialization.Runtime
 
@@ -44,11 +44,13 @@ private theorem loop {f : α → Option (Except Error δ) × β →
     {xs : List α} {b : β} {out}
     (h : Returns (forIn xs (none, b) f) out s t)
     (inv : β → Token → Prop) (start : inv b s)
+    (stop : γ → α → Error → Token → Prop)
     (body : ∀ a b r u v, Returns (f a (none, b)) r u v → inv b u →
       (∃ c, r = .yield (none, c) ∧ update (project b) a = some (project c) ∧ inv c v) ∨
-      (∃ e c, r = .done (some (.error e), c))) :
+      (∃ e c, r = .done (some (.error e), c) ∧ stop (project b) a e v)) :
     (∃ c, out = (none, c) ∧ xs.foldlM update (project b) = some (project c) ∧ inv c t) ∨
-    (∃ e c, out = (some (.error e), c)) := by
+    (∃ e c, out = (some (.error e), c) ∧
+      ∃ prior a tail z, xs = prior ++ a :: tail ∧ prior.foldlM update (project b) = some z ∧ stop z a e t) := by
   induction xs generalizing b s with
   | nil =>
     rw [List.forIn_nil] at h
@@ -57,10 +59,14 @@ private theorem loop {f : α → Option (Except Error δ) × β →
   | cons a xs ih =>
     rw [List.forIn_cons] at h
     obtain ⟨r, u, hr, rest⟩ := bind_returns h
-    rcases body a b r s u hr start with ⟨c, rfl, step, valid⟩ | ⟨e, c, rfl⟩
-    · rw [List.foldlM_cons, step]
-      exact ih rest valid
-    · exact .inr ⟨e, c, (pure_returns rest).1.symm⟩
+    rcases body a b r s u hr start with ⟨c, rfl, step, valid⟩ | ⟨e, c, rfl, failed⟩
+    · rcases ih rest valid with success | ⟨e, d, result, prior, x, tail, z, split, before, lost⟩
+      · rw [List.foldlM_cons, step]
+        exact .inl success
+      · exact .inr ⟨e, d, result, a :: prior, x, tail, z, by rw [split]; rfl,
+          by rw [List.foldlM_cons, step]; exact before, lost⟩
+    · obtain ⟨rfl, rfl⟩ := pure_returns rest
+      exact .inr ⟨e, c, rfl, [], a, xs, project b, rfl, rfl, failed⟩
 
 variable {Id Input Provenance Event Job Diagnostic Terminal Observation Selection Evidence : Type}
 local notation "Table" => Ingestion.ReportTable Id Input Provenance Job Diagnostic Terminal
@@ -117,20 +123,61 @@ private theorem positive {act : IO α} {a : α}
   cases h : act s <;> simp [h] at ok
   simp [ok]
 
-/-- The successful IO loop returns exactly the classifier's table and the
-ordered requests, including every repeated selection. -/
-public theorem registerRows_returns (prior : Table) (rows : Array (ReportAt Event))
-    (next : Table) (pairs : Pairs)
+private theorem negative {act : IO α} {cause : IO.Error}
+    (ok : Returns (liftM act.toBaseIO) (.error cause) s t) : act s = .error cause t := by
+  change BaseIO.toEIO (ε := IO.Error) act.toBaseIO s = _ at ok
+  unfold BaseIO.toEIO EIO.toBaseIO at ok
+  cases h : act s <;> simp [h] at ok
+  simp [ok]
+
+private theorem selected_citation (prior next : Table) (row : ReportAt Event) (c : Citation)
+    (ok : Core.selectRow observe attempt prior ⟨row.ordinal, interpret row.report⟩ =
+      .ok (next, some c)) :
+    c.ordinal = row.ordinal ∧ c.attempt = attempt := by
+  unfold Core.selectRow at ok
+  repeat' split at ok
+  all_goals try contradiction
+  all_goals
+    simp only [Except.ok.injEq, Prod.mk.injEq, Option.map_eq_some_iff] at ok
+    obtain ⟨_, _, _, rfl⟩ := ok
+  exact ⟨rfl, rfl⟩
+
+/-- The classifier through the interrupted row, the exact earlier exchanges
+and the unanswered call. No information is needed about later rows or
+about whether the last call committed. -/
+public def Unanswered (prior : Table) (rows : Array (ReportAt Event)) (s t : Token)
+    (ordinal : Nat) (cause : IO.Error) (pairs : List (Item × Key)) (item : Item)
+    (remaining : List Item) : Prop :=
+  ∃ earlier row later z next u, rows.toList = earlier ++ row :: later ∧
+    row.ordinal = ordinal ∧ item.ordinal = ordinal ∧ item.origin.attempt = attempt ∧
+    earlier.foldlM (appendRow interpret observe attempt select evidence) (prior, []) = some z ∧
+    z.2 <+: pairs.map Prod.fst ∧
+    appendRow interpret observe attempt select evidence z row =
+      some (next, pairs.map Prod.fst ++ item :: remaining) ∧
+    Rounds registry onReceipt s pairs u ∧ registry.ensure item u = .error cause t
+
+private theorem registerRows_result (prior : Table) (rows : Array (ReportAt Event))
+    (result : Except Error (Table × Pairs))
     (ok : Core.registerRows interpret observe registry attempt prior rows select evidence onReceipt s =
-      .ok (.ok (next, pairs)) t) :
-    rows.toList.foldlM (appendRow interpret observe attempt select evidence) (prior, []) =
-      some (next, pairs.toList.map Prod.fst) ∧ Rounds registry onReceipt s pairs.toList t := by
+      .ok result t) :
+    (∀ next pairs, result = .ok (next, pairs) →
+      rows.toList.foldlM (appendRow interpret observe attempt select evidence) (prior, []) =
+        some (next, pairs.toList.map Prod.fst) ∧ Rounds registry onReceipt s pairs.toList t) ∧
+    (∀ n cause, result = .error (.registrationIO n cause) →
+      ∃ pairs item rest, Unanswered interpret observe registry attempt select evidence onReceipt
+        prior rows s t n cause pairs item rest) := by
   unfold Core.registerRows at ok
   obtain ⟨out, u, h, done⟩ := bind_returns ok
   rw [← Array.forIn_toList] at h
   have result := loop (fun (x : Table × Pairs) => (x.1, x.2.toList.map Prod.fst))
     (appendRow interpret observe attempt select evidence) h
-    (fun x v => Rounds registry onReceipt s x.2.toList v) .nil (by
+    (fun x v => Rounds registry onReceipt s x.2.toList v) .nil
+    (fun z row e w => ∀ n cause, e = .registrationIO n cause →
+      ∃ ps item rest next u, row.ordinal = n ∧ item.ordinal = n ∧ item.origin.attempt = attempt ∧
+        z.2 <+: List.map Prod.fst ps ∧
+        appendRow interpret observe attempt select evidence z row =
+          some (next, List.map Prod.fst ps ++ item :: rest) ∧
+        Rounds registry onReceipt s ps u ∧ registry.ensure item u = .error cause w) (by
       intro row b r v w hr previous
       obtain ⟨before, earlier⟩ := b
       dsimp only at hr
@@ -145,28 +192,83 @@ public theorem registerRows_returns (prior : Table) (rows : Array (ReportAt Even
           rw [← Array.forIn_toList] at inner
           have rowResult := loop (fun (ps : Pairs) => ps.toList.map Prod.fst)
             (fun xs a => some (xs ++ [c.intent evidence a])) inner
-            (fun ps v => Rounds registry onReceipt s ps.toList v) previous (by
+            (fun ps v => Rounds registry onReceipt s ps.toList v) previous
+            (fun xs a e w => ∀ n cause, e = .registrationIO n cause →
+              ∃ ps u, row.ordinal = n ∧ xs = List.map Prod.fst ps ∧
+                Rounds registry onReceipt s ps u ∧ registry.ensure (c.intent evidence a) u = .error cause w) (by
               intro a ps z _ _ hz earlier'
               obtain ⟨reply, _, call, returned⟩ := bind_returns hz
-              rcases reply with (_ | (_ | _ | _))
-              all_goals try exact .inr ⟨_, _, (pure_returns returned).1.symm⟩
+              rcases reply with (err | (_ | _ | _))
+              · obtain ⟨rfl, rfl⟩ := pure_returns returned
+                refine .inr ⟨_, _, rfl, ?_⟩
+                rintro n cause eq
+                cases eq
+                exact ⟨_, _, rfl, rfl, earlier', negative call⟩
+              all_goals try exact .inr ⟨_, _, (pure_returns returned).1.symm, by intros; contradiction⟩
               obtain ⟨⟨⟩, _, callback, pushed⟩ := bind_returns returned
               obtain ⟨rfl, rfl⟩ := pure_returns pushed
               exact .inl ⟨_, rfl, by simp, by rw [Array.toList_push]; exact .push earlier' (positive call) callback⟩)
-          rcases rowResult with ⟨ps, rfl, order, valid⟩ | ⟨e, ps, rfl⟩
+          rcases rowResult with ⟨ps, rfl, order, valid⟩ | ⟨e, ps, rfl, pre, a, pending, z, parts, fold, stop⟩
           · rw [appends] at order
             obtain ⟨rfl, rfl⟩ := pure_returns finish
             exact .inl ⟨(after, ps), rfl, by
               simp [appendRow, classified, Except.toOption, requests, Option.some.inj order], valid⟩
-          · exact .inr ⟨_, _, (pure_returns finish).1.symm⟩
-      · exact .inr ⟨_, _, (pure_returns hr).1.symm⟩)
-  rcases result with ⟨c, rfl, folded, valid⟩ | ⟨e, c, rfl⟩
+          · obtain ⟨rfl, rfl⟩ := pure_returns finish
+            refine .inr ⟨_, _, rfl, ?_⟩
+            intro n cause eq
+            obtain ⟨pairs, u, ord, order, history, missed⟩ := stop n cause eq
+            rw [appends] at fold
+            obtain ⟨atRow, atAttempt⟩ := selected_citation interpret observe attempt before after row c classified
+            refine ⟨pairs, c.intent evidence a, pending.map (c.intent evidence), after, u, ord,
+              atRow.trans ord, atAttempt, ⟨_, (Option.some.inj fold).trans order⟩, ?_, history, missed⟩
+            simp [appendRow, classified, Except.toOption, requests, parts,
+              ← order, ← Option.some.inj fold]
+      · rename_i failure classified
+        refine .inr ⟨_, _, (pure_returns hr).1.symm, ?_⟩
+        intro n cause eq
+        subst failure
+        unfold Core.selectRow at classified
+        repeat' split at classified
+        all_goals cases classified)
+  rcases result with ⟨c, rfl, folded, valid⟩ | ⟨e, c, rfl, pre, row, tail, z, parts, fold, stop⟩
   · obtain ⟨eq', rfl⟩ := pure_returns done
-    have eq := Except.ok.inj eq'
-    change c = (next, pairs) at eq
-    subst c
-    exact ⟨folded, valid⟩
-  · cases (pure_returns done).1
+    subst result
+    constructor
+    · rintro next pairs eq
+      cases eq
+      exact ⟨folded, valid⟩
+    · intros; contradiction
+  · obtain ⟨eq, rfl⟩ := pure_returns done
+    subst result
+    constructor
+    · intros; contradiction
+    · intro n cause error
+      obtain ⟨pairs, item, rest, next, u, ord, atRow, atAttempt, starts, step, history, missed⟩ :=
+        stop n cause (Except.error.inj error)
+      exact ⟨pairs, item, rest, pre, row, tail, z, next, u, parts, ord,
+        atRow, atAttempt, fold, starts, step, history, missed⟩
+
+/-- The successful IO loop returns exactly the classifier's table and the
+ordered requests, including every repeated selection. -/
+public theorem registerRows_returns (prior : Table) (rows : Array (ReportAt Event))
+    (next : Table) (pairs : Pairs)
+    (ok : Core.registerRows interpret observe registry attempt prior rows select evidence onReceipt s =
+      .ok (.ok (next, pairs)) t) :
+    rows.toList.foldlM (appendRow interpret observe attempt select evidence) (prior, []) =
+      some (next, pairs.toList.map Prod.fst) ∧ Rounds registry onReceipt s pairs.toList t := by
+  exact (registerRows_result interpret observe registry attempt select evidence onReceipt
+    prior rows _ ok).1 next pairs rfl
+
+/-- A registration IO error locates the invocation in the exact ordered
+selection prefix, regardless of whether later rows would be accepted. -/
+public theorem registerRows_lost (prior : Table) (rows : Array (ReportAt Event))
+    (n : Nat) (cause : IO.Error)
+    (failed : Core.registerRows interpret observe registry attempt prior rows select evidence onReceipt s =
+      .ok (.error (.registrationIO n cause)) t) :
+    ∃ pairs item rest, Unanswered interpret observe registry attempt select evidence onReceipt
+      prior rows s t n cause pairs item rest :=
+  (registerRows_result interpret observe registry attempt select evidence onReceipt
+    prior rows _ failed).2 n cause rfl
 
 variable {Source : Type}
 local notation "Checkpoint" => Core.State Source Id Input Provenance Event Job Diagnostic Terminal
