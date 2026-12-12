@@ -68,6 +68,7 @@ pkgs.runCommand "hydra-lean-laws" { } ''
   echo "Checking model-backed report materialization"
   ${pkgs.coreutils}/bin/timeout --kill-after=5s 60s \
     ${leanLibrary}/bin/hydra-lean -DwarningAsError=true --run ${./ReportMaterialization.lean}
+  check_lean --run ${./RegistryFork.lean} ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/registry-fork"
   check_lean --run ${./EvaluatorGrpcDeadline.lean}
   check_lean --run ${./GrpcReceiveBudget.lean}
   check_lean --run ${./PlacementUpload.lean}
@@ -101,7 +102,9 @@ pkgs.runCommand "hydra-lean-laws" { } ''
   check_lean --run ${./RecordingForecast.lean} ${leanLibrary}/bin/hydra-phase-forecast
   check_lean --run ${./HeldLoad.lean}
   check_lean --run ${./MeasuredAdmission.lean} ${pkgs.sqlite.bin}/bin/sqlite3
-  check_lean --run ${./MeasuredQueue.lean} ${pkgs.sqlite.bin}/bin/sqlite3 ${pkgs.lib.getExe iets}
+  ${pkgs.lib.optionalString (!pkgs.stdenv.hostPlatform.isLinux) ''
+    check_lean --run ${./MeasuredQueue.lean} ${pkgs.sqlite.bin}/bin/sqlite3 ${pkgs.lib.getExe iets}
+  ''}
   mkdir "$TMPDIR/realization-telemetry"
   check_lean --run ${./RealizationTelemetry.lean} ${pkgs.bash}/bin/bash \
     ${pkgs.coreutils}/bin/chmod "$TMPDIR/realization-telemetry" \
@@ -405,6 +408,10 @@ pkgs.runCommand "hydra-lean-laws" { } ''
       "$TMPDIR/launch-scope-store"
     mkdir "$TMPDIR/native-worker-scope"
     scope_nix_config=$'experimental-features = nix-command\nsandbox = false\nuse-cgroups = false\nrequire-drop-supplementary-groups = false\nmax-jobs = 1\nbuild-users-group =\nbuilders =\nsubstituters =\nplugin-files =\nrequire-sigs = false\n'
+    mkdir "$TMPDIR/measured-queue"
+    NIX_CONFIG="$scope_nix_config" check_lean --run ${./MeasuredQueue.lean} \
+      ${pkgs.sqlite.bin}/bin/sqlite3 ${pkgs.lib.getExe iets} ${pkgs.nix}/bin \
+      ${pkgs.bash}/bin/bash ${pkgs.stdenv.hostPlatform.system} "$TMPDIR/measured-queue"
     mkdir "$TMPDIR/managed-nix-handover"
     NIX_CONFIG="$scope_nix_config"$'extra-experimental-features = ca-derivations\n' check_lean --run ${./ManagedNixHandover.lean} \
       ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store ${pkgs.bash}/bin/bash \

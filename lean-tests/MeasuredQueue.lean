@@ -1,3 +1,4 @@
+import Hydra.Agent.ExecutionBoundary
 import Hydra.Agent.ExecutionAuthority
 import Hydra.Agent.LaunchDescriptor.NamedCapacity
 import Hydra.Evaluator.SQLiteJournal
@@ -11,7 +12,8 @@ import Hydra.Completion.ResourceReservedSQLite
 
 /-! Exercise the inline planner through SQLite registration and charged
 settlement. Evaluation runs Iets without instantiation. Realization uses
-a managed worker with a synthetic execution and quiescence callback.
+a managed worker with a local Nix store on Linux and a synthetic callback
+in the two-argument portable test.
 The histories, clock and load samples are synthetic. -/
 
 open Hydra.Completion Hydra.Controller Hydra.Scheduler
@@ -35,16 +37,54 @@ private def profile : Hydra.Evaluator.Profiles.Profile where
   source := r#"{ job = derivation { name = "fixture"; builder = "/bin/false"; system = "x86_64-linux"; }; }"#
   evaluationArgs := #["--no-instantiate", "--workers", "1", "--expr"]
 
-private def work (kind : Snapshot.Kind) (w : String) (binding : ByteArray) : Except String String := do
+private structure Build where
+  launch : Hydra.Agent.LaunchDescriptor.Expected
+  execute : String → IO Unit
+
+open Hydra.Agent Hydra.Store in
+private def localBuild (dir bin : System.FilePath) (bash system : String) : IO Build := do
+  expect (dir.isAbsolute && dir.toString.toList.all fun c => c.isAlphanum || "/_.-".contains c)
+    "expected a private absolute directory with a simple name"
+  let root := dir / "store"
+  let uri := s!"local?store={root}&state={dir}/state&log={dir}/log"
+  let client : Nix.Client := ⟨bin / "nix-store", uri⟩
+  let expr := "derivation { name = \"measured-queue\"; system = " ++ (toJson system).compress ++
+    "; builder = " ++ (toJson bash).compress ++
+    r#"; args = [ "-c" "printf realized > \"$out\"" ]; }"#
+  let run := fun (cmd : System.FilePath) (args : Array String) => do
+    let result ← IO.Process.output { cmd := cmd.toString, args := #["--store", uri] ++ args }
+    unless result.exitCode == 0 do throw (IO.userError result.stderr)
+    return result.stdout.trimAscii.toString
+  let drv ← run (bin / "nix-instantiate") #["--eval-store", uri, "--expr", expr]
+  let output ← run client.executable #["--query", "--outputs", drv]
+  expect (!(← (System.FilePath.mk output).pathExists)) "output existed before admission"
+  let selection : ExecutionAuthority.NixSelection :=
+    ⟨client, client, root, ⟨drv, #[("out", some output)]⟩, "out"⟩
+  let launch : LaunchDescriptor.Expected :=
+    ⟨"build", drv, "out", some output, some root.toString, some uri, some uri⟩
+  let lookup := fun name => if name == launch.profile then some selection else none
+  let wrong ← IO.ofExcept (LaunchDescriptor.encode { launch with outputName := "other" })
+  expect (LaunchDescriptor.resolve lookup wrong).isNone "a different output resolved"
+  return ⟨launch, fun inner => do
+    let some selected := LaunchDescriptor.resolve lookup inner
+      | throw (IO.userError "grant did not resolve to the selected derivation")
+    let result ← Hydra.Agent.realize (bin / "nix") selected.target selected.storeDir selected.job selected.output
+    expect (result.derivationPath == drv && result.outputs == #[("out", output)] &&
+      (← IO.FS.readFile output) == "realized") "realized output changed"⟩
+
+private structure Inputs where
+  evaluation : ByteArray
+  build : Build
+
+private def work (kind : Snapshot.Kind) (w : String) (binding : Inputs) : Except String String := do
   match kind with
   | .evaluation =>
-    return (← RemoteEvaluationWork.Descriptor.create ⟨1, 0⟩ w "job" binding
+    return (← RemoteEvaluationWork.Descriptor.create ⟨1, 0⟩ w "job" binding.evaluation
       ⟨Array.replicate 32 7⟩).encode
   | .realization =>
-    Hydra.Agent.LaunchDescriptor.encode {
-      profile := "build", derivationPath := "/nix/store/fixture.drv", outputName := "out" }
+    Hydra.Agent.LaunchDescriptor.encode binding.build.launch
 
-private def enrollment (kind : Snapshot.Kind) (source : ByteArray) : IO ByteArray := do
+private def enrollment (kind : Snapshot.Kind) (source : Inputs) : IO ByteArray := do
   let placements ← workers.mapM fun w => do
     let op := operation kind w
     let descriptor ← IO.ofExcept (work kind w source)
@@ -55,7 +95,7 @@ private def enrollment (kind : Snapshot.Kind) (source : ByteArray) : IO ByteArra
 
 private abbrev Call := Hydra.GrantProposal.Call UInt64 UInt64 String
 
-private def expected (key : Key) (kind : Snapshot.Kind) (w : String) (source : ByteArray) : IO Call := do
+private def expected (key : Key) (kind : Snapshot.Kind) (w : String) (source : Inputs) : IO Call := do
   let op := operation kind w
   let descriptor ← IO.ofExcept (ResourceReservation.Binding.encode ⟨← IO.ofExcept (work kind w source), demand w⟩)
   return ⟨key, op, ⟨op + 100, none, descriptor⟩⟩
@@ -72,7 +112,7 @@ private def history (kind : Snapshot.Kind) (w : String) : Recording :=
 private def meter (w : String) : HeldLoad.Meter :=
   ⟨w, ⟨"groups", "pool-" ++ w, .resourceGroup, none⟩, "current-" ++ w, "clock-" ++ w⟩
 
-private def policy (evaluation build : Key) (original : ByteArray) (onFetch : IO Unit) :
+private def policy (evaluation build : Key) (original : Inputs) (onFetch : IO Unit) :
     Measured.Policy UInt64 UInt64 String where
   clock := pure 10
   select := fun request alt call => do
@@ -105,25 +145,28 @@ private def checkGrant (store : ReservedStore) (call : Call) (kind : Snapshot.Ki
   | .realization => discard <| IO.ofExcept (Hydra.Agent.LaunchDescriptor.NamedCapacity.interpret grant.descriptor)
 
 open Hydra.Agent in
-private def realize (sqlite ledger : System.FilePath) (store : ReservedStore) (call : Call) : IO Unit := do
+private def realize (job : Build) (sqlite ledger : System.FilePath)
+    (store : ReservedStore) (call : Call) : IO Unit := do
   let some dispatch ← store.dispatch call.key | throw (IO.userError "missing realization")
   let handle : ExecutionAuthority.Handle UInt64 UInt64 String := ⟨call.key, dispatch⟩
   let journal ← Recovery.openNamedSQLite sqlite ledger store.lineage
   let launches ← IO.mkRef 0
   let quiet ← IO.mkRef false
-  let execution : ExecutionAuthority.ManagedExecution UInt64 UInt64 String Unit := {
-    scope := "fixture"
-    occurrence := fun h => s!"{h.key.request}/{h.key.generation}/{h.dispatch.assignment}"
-    execute := fun _ h => do
-      launches.modify (· + 1)
-      expect (h == handle && h.dispatch.descriptor == call.request.descriptor) "wrong realization"
-    quiesce := fun id _ => do
-      return if ← quiet.get then some ⟨id, "joined fixture callback"⟩ else none }
+  let boundary ← ExecutionBoundary.Boundary.openNew (ledger.withExtension "boundary")
+  let direct := boundary.managed fun h => do
+    launches.modify (· + 1)
+    expect (h == handle && h.dispatch.descriptor == call.request.descriptor) "wrong realization"
+    let (inner, _) ← IO.ofExcept (LaunchDescriptor.NamedCapacity.interpret h.dispatch.descriptor)
+    job.execute inner
+  -- Withhold the join receipt until the second request. The isolated Nix
+  -- client waits for the local builder, which runs only a shell builtin.
+  let execution := { direct with quiesce := fun id h => do
+      if ← quiet.get then direct.quiesce id h else pure none }
   let worker ← ExecutionAuthority.openManagedWorker store journal execution
   let .bound ← worker.bind handle | throw (IO.userError "realization binding")
   let .started ← worker.start handle | throw (IO.userError "realization start")
   let .existing ← worker.start handle | throw (IO.userError "duplicate realization start")
-  for _ in [:200] do
+  for _ in [:1500] do
     if let some ⟨_, some _⟩ ← worker.observe handle then break
     IO.sleep 10
   let .proposed .succeeded (.ok .committed) ← worker.complete handle (fun reply => do
@@ -176,7 +219,7 @@ private def evaluate (sqlite db : System.FilePath) (iets : String) (store : Reso
 
 private inductive Trial where | swap | stale | expired | race | shared deriving DecidableEq, Repr
 
-private def runTrial (sqlite : System.FilePath) (iets : String) (trial : Trial) : IO Unit :=
+private def runTrial (job : Build) (sqlite : System.FilePath) (iets : String) (trial : Trial) : IO Unit :=
     IO.FS.withTempDir fun dir => do
   let registrations := dir / "registrations.sqlite"
   let ledger := dir / "ledger.sqlite"
@@ -188,8 +231,8 @@ private def runTrial (sqlite : System.FilePath) (iets : String) (trial : Trial) 
   let evaluator ← SQLiteJobsetRunRegistry.openRegistry sqlite registrations
   let jobs ← SQLiteRealizationRegistration.openRegistration sqlite registrations
     DurableQueue.firstRealization DurableQueue.lastRealization
-  let original := profile.binding iets
-  let source := if trial == .stale then { profile with source := "{}" }.binding iets else original
+  let original : Inputs := ⟨profile.binding iets, job⟩
+  let source := if trial == .stale then ⟨{ profile with source := "{}" }.binding iets, job⟩ else original
   let .accepted eval ← evaluator.ensure "jobs".toUTF8 "run".toUTF8 ByteArray.empty
     (← enrollment .evaluation source) | throw (IO.userError "evaluation enrollment")
   let evaluation : Key := ⟨eval.attempt.invocation, eval.attempt.number⟩
@@ -245,7 +288,7 @@ private def runTrial (sqlite : System.FilePath) (iets : String) (trial : Trial) 
     #[("A", shared - 1), ("B", 1), ("shared", shared)]) "wrong named capacity charges"
 
   if trial == .race then
-    realize sqlite ledger authority (← expected build .realization "A" original)
+    realize job sqlite ledger authority (← expected build .realization "A" original)
     let journal ← SQLiteGrantProposalJournal.openJournal sqlite ledger "pool"
     let blocked ← expected evaluation .evaluation "B" original
     -- A is free. Without telemetry a fresh first fit would use A. A retry
@@ -267,5 +310,10 @@ private def runTrial (sqlite : System.FilePath) (iets : String) (trial : Trial) 
       (← journal.pending).isEmpty) "settled work left capacity charged or was proposed again"
 
 def main (args : List String) : IO Unit := do
-  let [sqlite, iets] := args | throw (IO.userError "expected sqlite3 and iets")
-  for trial in [Trial.swap, .stale, .expired, .race, .shared] do runTrial sqlite iets trial
+  let sqlite :: iets :: options := args | throw (IO.userError "expected sqlite3 and iets")
+  let job ← match options with
+    | [] => pure ({ launch := { profile := "build", derivationPath := "/nix/store/fixture.drv",
+                                 outputName := "out" }, execute := fun _ => pure () } : Build)
+    | [bin, bash, system, dir] => localBuild dir bin bash system
+    | _ => throw (IO.userError "expected NIX_BIN BASH SYSTEM PRIVATE_DIRECTORY")
+  for trial in [Trial.swap, .stale, .expired, .race, .shared] do runTrial job sqlite iets trial
