@@ -15,8 +15,63 @@ def records(path):
     return [json.loads(line) for line in kube2.succeed("cat " + path).split("\n")[:-1]]
 
 
-def turns():
-    return [row for row in records(turn_log) if row["claimant"] == claimants[1]]
+def turns(index=1):
+    return [row for row in records(turn_log) if row["claimant"] == claimants[index]]
+
+
+def check_lanes():
+    # The source has drained and the same relay has logged every publication.
+    sent = {(row["clockUsec"], row["cpuMilli"]) for row in records(relay_log) if row["published"]}
+    last = 0
+    for row in records(turn_log):
+        index = claimants.index(row["claimant"])
+        assert row["name"] == names[index], row
+        if index == 0:
+            assert "pressure" not in row, row
+            continue
+        reason = row["pressure"]
+        assert reason["source"] == claimants[0], row
+        if reason["cpuMilli"] is None:
+            assert "clockUsec" not in reason, row
+        else:
+            assert reason["cpuMilli"] >= threshold and reason["clockUsec"] > last, row
+            last = reason["clockUsec"]
+            assert (last, reason["cpuMilli"]) in sent, row
+    assert last > 0
+    assert sum(row["action"] == "activated" for row in turns()) == 2
+
+
+# Only the continuous scaler uses this forwarding client. Hold the next
+# baseline Deployment read before it reaches K3s, never a setup or probe call.
+delay = "/run/warm-delay"
+client = delay + "/k3s"
+
+
+def install_client():
+    script = f"""#!/bin/sh
+set -eu
+cd {delay}
+if test "$#" = 10 && test "$1" = kubectl && test "$7" = get &&
+   test "$8" = deployment/{names[0]} && test -e arm && ! test -e release; then
+    echo "$$" >> entered
+    n=0
+    while ! test -e release; do
+        n=$((n + 1))
+        test "$n" -le 300 || exit 124
+        /run/current-system/sw/bin/sleep 1
+    done
+    echo "$$" >> resumed
+fi
+exec {tools["k3s"]} "$@"
+"""
+    kube2.succeed(f"mkdir -m 0700 {delay} && printf %s {shlex.quote(script)} > {client} && chmod 0700 {client}")
+
+
+def held_reader():
+    pid = kube2.succeed(f"cd {delay} && test ! -e resumed && cat entered").strip()
+    assert pid.isdecimal(), pid
+    kube2.succeed(f"kill -0 {pid}")
+    return pid
 
 
 def only_baseline():
@@ -103,7 +158,10 @@ with subtest("The baseline hold without fresh busy readings leaves the standby c
         "meter": {"expected": meter, "sample": sample, "maxAgeUsec": max_age_ms * 1000,
                   "persistUsec": max_age_ms * 1000},
     }
-    config(pool_file, json.loads(kube2.succeed("cat " + pool_file)) | {"pressure": [rule]})
+    install_client()
+    pool = json.loads(kube2.succeed("cat " + pool_file))
+    pool["kubernetes"]["k3s"] = client
+    config(pool_file, pool | {"pressure": [rule], "parallelism": 2})
     kube2.succeed(shlex.join([
         "systemd-run", "--unit=scaler", "-p", "StandardOutput=append:" + turn_log,
         "-p", "StandardError=journal", *scaler,
@@ -155,22 +213,35 @@ with subtest("The baseline hold without fresh busy readings leaves the standby c
     assert delivered()[0] == stale
 
 
-with subtest("The same relay resumes delivery and prewarms B before a second intent or grant"):
-    cutoff = len(records(relay_log))
-    start_source("meter-resumed")
-    until(lambda: ready(1))
-    until(lambda: any(row["action"] == "activated" for row in turns()))
-    (activation,) = [row for row in turns() if row["action"] == "activated"]
-    reason = activation["pressure"]
-    assert reason["source"] == claimants[0] and reason["cpuMilli"] >= threshold
-    assert reason["clockUsec"] > stale["last"]["clockUsec"]
-    # The relay appends its log after publishing the file. Wait for that
-    # exact endpoint even when several intervals round to the same rate.
-    until(lambda: any(row["published"] and row["clockUsec"] == reason["clockUsec"]
-                      and row["cpuMilli"] == reason["cpuMilli"] for row in records(relay_log)[cutoff:]))
-    assert identity(0) == baseline
-    only_baseline()
-    elastic = identity(1)
+with subtest("The relay prewarms B while A waits on a Deployment read before a second grant"):
+    try:
+        kube2.succeed(f"touch {delay}/arm")
+        kube2.wait_until_succeeds(f"test -s {delay}/entered", timeout=timeout)
+        reader = held_reader()
+        previous = turns(0)
+        assert previous and previous[-1]["action"] == "running"
+        stays_cold()
+        cutoff = len(records(relay_log))
+        start_source("meter-resumed")
+        until(lambda: ready(1))
+        until(lambda: any(row["action"] == "activated" for row in turns()))
+        (activation,) = [row for row in turns() if row["action"] == "activated"]
+        reason = activation["pressure"]
+        assert reason["source"] == claimants[0] and reason["cpuMilli"] >= threshold
+        assert reason["clockUsec"] > stale["last"]["clockUsec"]
+        # The relay appends its log after publishing the file. Wait for that
+        # exact endpoint even when several intervals round to the same rate.
+        until(lambda: any(row["published"] and row["clockUsec"] == reason["clockUsec"]
+                          and row["cpuMilli"] == reason["cpuMilli"] for row in records(relay_log)[cutoff:]))
+        assert identity(0) == baseline
+        only_baseline()
+        elastic = identity(1)
+        assert held_reader() == reader and turns(0) == previous
+    finally:
+        kube2.succeed(f"touch {delay}/release")
+    until(lambda: len(turns(0)) > len(previous))
+    assert turns(0)[len(previous)]["action"] == "running"
+    assert kube2.succeed(f"cat {delay}/resumed").strip() == reader
     print("Dedicated daemon milli-threads", {
         "idle": low, "stale": high, "activated": reason["cpuMilli"], "clockUsec": reason["clockUsec"],
     }, flush=True)
@@ -187,6 +258,15 @@ with subtest("A source outage leaves the prewarmed build charged until release")
     kube1.succeed(f"touch {gates}/stop")
     kube2.succeed(f"sleep {grace + 3}")
     running = turns()[start_turn + 1:]
+    # The first row may come from a turn already in progress. After
+    # skipping it, a reader can still consume the final published pair
+    # once. Require the exact endpoint and two later null observations.
+    if running and running[0]["pressure"]["cpuMilli"] is not None:
+        late, *running = running
+        assert late["action"] == "running"
+        assert late["pressure"] == {
+            "source": claimants[0], "clockUsec": retained["last"]["clockUsec"], "cpuMilli": rate,
+        }
     assert len(running) >= 2 and all(row["action"] == "running" and
                                      row["pressure"]["cpuMilli"] is None for row in running), running
     unavailable = records(relay_log)[start_poll:]
@@ -214,5 +294,6 @@ with subtest("A later grant alone reactivates B while the source remains unavail
     launch(2)
     finish(2)
     finish(0)
+    check_lanes()
     assert kube1.succeed(f"cat {gates}/started").splitlines() == ["base"]
     assert kube3.succeed(f"cat {gates}/started").splitlines() == ["burst", "reuse"]
