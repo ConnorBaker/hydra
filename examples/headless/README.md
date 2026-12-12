@@ -45,3 +45,17 @@ your own worker can guarantee that too.
 
 See [Running a headless admission queue](../../docs/manual/HydraDocs/Deployment.lean)
 for other entry points.
+
+## Proposed gRPC submission
+
+The [schema](proposal/build_ingress.proto) and [example request](proposal/submit.json)
+illustrate an external CI client. Hydra does not serve these RPCs. The request
+asks for `dev` in `release-cache`. Its source, path and digest are illustrative.
+It omits the output path because the worker can discover it during realization.
+
+Save the exact request before calling `Submit`. On a timeout, retry it or
+call `Observe` with the same identity and compare the returned specification.
+Once known, include the expected key. A registration receipt confirms enrollment.
+Check the decision and current availability at the destination separately.
+See [the proposed contract](../../docs/manual/HydraDocs/Interfaces.lean) for
+the assumptions a service would have to satisfy.

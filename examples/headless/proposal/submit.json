@@ -1,0 +1,17 @@
+{
+  "identity": {
+    "authority": "ci-builds",
+    "history": "ci-builds-7",
+    "scope": "acme/release",
+    "token": "run-481/job-3/dev"
+  },
+  "build": {
+    "source": "release-inputs",
+    "inputManifestSha256": "AqF2cz6UJ+y7qMOl2B9jlL80IjStLZJ3t0ZOp0fG1E0=",
+    "storeDir": "/nix/store",
+    "derivationPath": "/nix/store/0123456789abcdfghijklmnpqrsvwxyz-greeting.drv",
+    "outputName": "dev",
+    "policy": "linux-release",
+    "destination": "release-cache"
+  }
+}

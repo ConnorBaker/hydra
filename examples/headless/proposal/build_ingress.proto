@@ -1,0 +1,104 @@
+syntax = "proto3";
+
+package hydra.adhoc.v1;
+
+// Proposal only. Authenticate the peer and authorize both calls in this scope.
+service BuildIngress {
+  rpc Submit(SubmitRequest) returns (SubmitReply);
+  rpc Observe(ObserveRequest) returns (ObserveReply);
+}
+
+// Authorize the caller in the logical scope. Replicas must agree on the history.
+message Identity {
+  string authority = 1;
+  string history = 2;
+  string scope = 3;
+  string token = 4;
+}
+
+// Compare validated fields, including optional field presence, on retry.
+// Keep the input closure available through staging. The server resolves offers.
+message BuildSpec {
+  string source = 1;                 // Approved logical source.
+  bytes input_manifest_sha256 = 2;   // 32-byte digest of the authenticated closure manifest.
+  string store_dir = 3;
+  string derivation_path = 4;
+  string output_name = 5;
+  optional string expected_path = 6; // Omit for an output learned at realization.
+  string policy = 7;
+  optional string destination = 8;   // Logical destination, never a URL.
+}
+
+message Key {
+  uint64 request = 1;
+  uint64 generation = 2;
+}
+
+message SubmitRequest {
+  Identity identity = 1;
+  BuildSpec build = 2;
+}
+
+message Marker {}
+
+message SubmitReply {
+  SubmitRequest request = 1; // Echo this call, including on conflict.
+  oneof outcome {
+    Key registered = 2;     // Durable receipt with request. Exact retry returns it.
+    Marker conflict = 3;    // Token already bound to different work.
+    Marker exhausted = 4;   // This adapter retains the failed allocation.
+    Marker rejected = 5;    // Definitive pre-binding refusal.
+    Marker pending = 6;     // Binding retained, registration unconfirmed.
+  }
+}
+
+message ObserveRequest {
+  Identity identity = 1;
+  Key expected_key = 2;     // Optional until the caller has learned the key.
+}
+
+// A failed authoritative read fails the RPC. Do not infer absence on timeout.
+message ObserveReply {
+  ObserveRequest query = 1;
+  oneof outcome {
+    Marker absent = 2;      // Authoritative absence only at this read.
+    BuildSpec pending = 3;
+    BuildSpec exhausted = 4;
+    Registration registered = 5;
+    Marker key_mismatch = 6;
+  }
+}
+
+message Registration {
+  Key key = 1;
+  BuildSpec build = 2;      // Compare with the saved submission before accepting the key.
+  enum Decision {
+    UNKNOWN = 0;
+    UNDECIDED = 1;
+    SUCCEEDED = 2;
+    FAILED = 3;
+    CANCELLED = 4;
+  }
+  Decision decision = 3;   // Generation outcome. Correlate any grant.
+  Grant grant = 4;         // Absent only on a confirmed read with no assignment.
+}
+
+// One current or winning assignment and only its own charge and output observations.
+message Grant {
+  uint64 operation = 1;
+  string assignment = 2;   // Canonical unsigned decimal, potentially larger than uint64.
+  optional bool charge_held = 3; // Unknown if absent. May remain held after success.
+  optional string output_path = 4;
+  Delivery delivery = 5;   // For this request's logical destination, if requested.
+}
+
+message Delivery {
+  // Historical evidence can survive garbage collection at the destination.
+  optional string receipt_ref = 1;
+  enum Availability {
+    UNKNOWN = 0;
+    MISSING = 1;
+    VERIFIED_PRESENT = 2; // Bound output and entire closure verified at the destination.
+  }
+  Availability availability = 2;
+}

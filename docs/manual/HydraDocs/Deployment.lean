@@ -901,12 +901,14 @@ The Lean gateway reports Nix outputs. A tarball or a test report can travel insi
 
 ### Proposed ad hoc build RPCs
 
-Hydra does not serve these methods. A gRPC adapter for the {ref "external-realization-ingress"}[proposed submission interface] could expose two bounded unary calls.
+Hydra does not serve these methods. The schema in `examples/headless/proposal/build_ingress.proto` illustrates a gRPC adapter for the {ref "external-realization-ingress"}[proposed submission interface] with two bounded unary calls. See `submit.json` in the same directory for a sample request.
 
 * `BuildIngress.Submit` would take a scoped caller token and an immutable build specification. After commitment an exact retry would return the same registration receipt and key. Reusing the token for a different destination would conflict. Registration alone grants no capacity.
 * `BuildIngress.Observe` would take that token and an optional expected key, so CI could recover after a lost reply. It would report assignment, decision and charge separately. Even after build success a destination check could confirm a missing output. If the check cannot run, availability remains unknown.
 
 Both calls would require an authorized caller and the same protected registration history. An RPC timeout would establish neither refusal nor absence.
+
+Compare requests by their validated fields, including the presence of optional values. Protobuf encodings of the same request can differ. In this example, `rejected` means the call failed before binding, `exhausted` records a definitive allocation failure for a bound request and `pending` means registration remains unconfirmed. Read failures cannot establish absence. A charge observation covers only the assignment it identifies. Observations can come from different reads.
 
 For example, CI could publish the derivation and its inputs to a configured source, then submit a request for `dev` with a logical cache destination. The service would resolve the allowed worker profiles. The reconciler would ask the planner for a placement and reserve capacity. A worker would obtain launch permission and run Nix. A publisher would then verify delivery independently. Only the references and observations need to cross the submission interface.
 
