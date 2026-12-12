@@ -24,20 +24,8 @@ def configure(machine, path, value):
 
 
 def configure_trust(machine, label, public_key):
-    # VM images do not retain signatures. Endorse only this guest's base
-    # shell and requisites before the trigger can introduce new data.
-    base_key = f"{state}/base.key"
-    machine.succeed(f"umask 077; {nix} key generate-secret --key-name {label} > {base_key}")
-    base_public = machine.succeed(f"{nix} key convert-secret-to-public < {base_key}").strip()
-    machine.succeed(shlex.join([
-        nix, "--store", "local", "store", "sign", "--recursive", "--key-file", base_key, str(tools["bash"]),
-    ]))
-    machine.succeed(f"unlink {base_key}")
-    return f"extra-trusted-public-keys = {public_key} {base_public}"
-
-
-def narinfo(path):
-    return path.split("/")[-1].split("-")[0] + ".narinfo"
+    keys = cache_keys(machine, nix, state, label, public_key)
+    return "extra-trusted-public-keys = " + " ".join(keys)
 
 
 def query(database, sql):
@@ -62,8 +50,7 @@ def setup_cache(controller, producer, delayed):
     producer.succeed(f"install -d -m 0700 {state}/managed")
     # The worker's operator provisions the cache address and signer before
     # enrollment. No report or scheduler placement can choose these settings.
-    producer.succeed(f"umask 077; {nix} key generate-secret --key-name scheduled > {key}")
-    public_key = producer.succeed(f"{nix} key convert-secret-to-public < {key}").strip()
+    public_key = cache_signer(producer, nix, key)
     worker_trust = configure_trust(controller, "controller-base", public_key)
     controller.succeed(shlex.join(["printf", "%s", f"NIX_CONFIG={worker_trust}"]) + f" > {state}/cache.env")
     source_trust = configure_trust(producer, "producer-base", public_key)
@@ -94,8 +81,4 @@ def configure_worker(controller, cache, executable, *, protect_output=False):
 
 
 def publication(profile, selections):
-    return {
-        "nix": nix, "originStore": "daemon", "storeDir": "/nix/store",
-        "cacheDirectory": published, "secretKey": key, "signer": "scheduled", "profile": profile, "selections": selections,
-        "timeoutMs": 60000,
-    }
+    return publication_config(nix, published, key, profile, selections)

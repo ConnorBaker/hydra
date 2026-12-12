@@ -240,6 +240,7 @@ in
           tools: ScheduledTools = ${builtins.toJSON tools}
           builder = ${builtins.toJSON builder.settings}
         ''
+        (builtins.readFile ./scheduled-cache.py)
         (builtins.readFile ./scheduled-jobset-common.py)
       ]
       ++ (

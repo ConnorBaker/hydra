@@ -24,6 +24,7 @@ queue = capacity | {"sqlite": tools["sqlite"], "ledger": ledger, "registrations"
 # Keep the image's runtime in /nix/store. The daemon client reads node
 # derivations through the read-only physical store at the second mount.
 daemon = "daemon?real=/host/nix/store"
+trusted = setup_cache(kube2, hosts) if "cache" in tools else None
 selector = {"originStore": daemon, "targetStore": daemon, "storeDir": "/nix/store"}
 
 
@@ -143,15 +144,20 @@ with subtest("Install a baseline worker and an elastic worker at zero on the sam
         kube2.succeed(shlex.join(["systemd-run", f"--unit=authority-{i}", tools["authority"],
                                   "--serve-named-authority", path, f"0.0.0.0:{authority_port}"]))
         kube2.wait_for_open_port(authority_port, timeout=timeout)
+        scope = selector | {"key": "builder", "systems": [tools["system"]]}
+        if trusted is not None:
+            scope["derivationCache"] = tools["cache"]
         workers.append({
             "name": name, "warm": i == 0, "hostname": ("kube1", "kube3")[i], "port": port,
             "image": tools["imageRef"], "executable": "/bin/hydra-realization-worker", "config": {
                 "nix": "/bin/nix", "nixStore": "/bin/nix-store",
                 "namedAuthority": pins | {"warmPool": True, "host": tools["server"], "port": authority_port,
                                           "claimant": claimant, "trustDirectSuccess": True},
-                "launchScopes": [selector | {"key": "builder", "systems": [tools["system"]]}],
+                "launchScopes": [scope],
             },
         })
+        if trusted is not None:
+            workers[-1]["trustedPublicKeys"] = trusted[i]
         expected.extend([f"{kind}/{name}" for kind in ("service", "deployment", "configmap")])
     install_hydra(kube2, "hydra-workers", {"workers": workers}, timeout, expected)
     for name, worker in zip(names, workers, strict=True):
@@ -163,7 +169,7 @@ with subtest("Install a baseline worker and an elastic worker at zero on the sam
     services = [item["spec"]["clusterIP"] for item in initial]
     assert len(set(services)) == 2 and "None" not in services
     routes = [
-        {"host": ip, "port": port, "claimant": claimant, "timeoutMs": 30000}
+        {"host": ip, "port": port, "claimant": claimant, "timeoutMs": 90000 if trusted is not None else 30000}
         for ip, claimant in zip(services, claimants)
     ]
     config(queue_file, queue | {"realizationWorkers": routes})

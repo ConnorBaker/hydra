@@ -6,18 +6,23 @@
   image,
   pressure ? false,
   jobset ? null,
+  transfer ? false,
 }:
 
 assert !pressure || jobset == null;
+assert !transfer || jobset != null;
 
 let
   pkgs = nixpkgs.legacyPackages.${system};
   inherit (pkgs) lib;
   browser = jobset != null;
   evaluatorPort = 50060;
+  cachePort = 50061;
   evaluatorState = "/var/lib/hydra-evaluator";
   name =
-    if browser then
+    if transfer then
+      "hydra-kubernetes-warm-transfer"
+    else if browser then
       "hydra-kubernetes-warm-jobset"
     else if pressure then
       "hydra-kubernetes-warm-pressure"
@@ -34,32 +39,40 @@ let
       done
     fi
   '';
-  # Identical on both agents. The sibling input blocks terminal evaluation
-  # independently of the sandbox gate on the streamed job.
-  browserJobs = pkgs.writeText "${name}-jobs.nix" ''
-    let input = builtins.toFile "hydra-warm-input" "from the evaluator\n";
-    in {
-      ci.job = derivation {
-        name = "hydra-warm-job";
-        system = "${system}";
-        builder = builtins.storePath "${pkgs.bash}" + "/bin/bash";
-        inherit input;
-        allowSubstitutes = false;
-        args = [ "-ec" '''
-          IFS= read -r value < "$input"
-          test "$value" = 'from the evaluator'
-          printf 'job\n' >> /hydra-gates/started
-          IFS= read -r release < /hydra-gates/job
-          test "$release" = release
-          printf 'job\n' > "$out"
-        ''' ];
-      };
-      ci.waitForVerification = assert import ${evaluatorState}/release.nix == "release"; { };
-    }
-  '';
+  # Only the burst profile and the original co-located jobset have a
+  # second, independent gate that keeps discovery open during the build.
+  browserJobs =
+    label: wait:
+    let
+      suffix = lib.optionalString transfer "-${label}";
+      value = if transfer then label else "the evaluator";
+    in
+    pkgs.writeText "${name}${suffix}-jobs.nix" ''
+      let input = builtins.toFile "hydra-warm${suffix}-input" "from ${value}\n";
+      in {
+        ci.job = derivation {
+          name = "hydra-warm-${label}";
+          system = "${system}";
+          builder = builtins.storePath "${pkgs.bash}" + "/bin/bash";
+          inherit input;
+          allowSubstitutes = false;
+          args = [ "-ec" '''
+            IFS= read -r value < "$input"
+            test "$value" = 'from ${value}'
+            printf '${label}\n' >> /hydra-gates/started
+            IFS= read -r release < /hydra-gates/${label}
+            test "$release" = release
+            printf '${label}\n' > "$out"
+          ''' ];
+        };
+        ${lib.optionalString wait ''
+          ci.waitForVerification = assert import ${evaluatorState}/release.nix == "release"; { };
+        ''}
+      }
+    '';
   jobs =
     if browser then
-      browserJobs
+      browserJobs (if transfer then "base" else "job") (!transfer)
     else
       pkgs.writeText "${name}-jobs.nix" ''
         { label }: derivation {
@@ -77,6 +90,12 @@ let
         }
       '';
   imageRef = "docker.io/library/${image.imageName}:${image.imageTag}";
+  # Check the actual archive without making the standalone chart checks
+  # build a worker image. The K3s nodes import the same checked bytes.
+  checkedImage = pkgs.runCommand "hydra-checked-worker.tar.gz" { } ''
+    ${pkgs.python3}/bin/python3 ${./worker-image-bundle.py} ${image} ${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt
+    ln -s ${image} "$out"
+  '';
   cluster = import ./kubernetes/cluster.nix {
     inherit pkgs;
     servers = [ "kube2" ];
@@ -84,12 +103,18 @@ let
       "kube1"
       "kube3"
     ];
-    images = [ image ];
+    images = [ (if transfer then checkedImage else image) ];
     imageRefs = [ imageRef ];
   };
   common = {
     virtualisation.diskSize = lib.mkForce 20480;
     boot.kernel.sysctl."vm.overcommit_memory" = 1;
+    nix.extraOptions = lib.optionalString transfer "!include ${evaluatorState}/store-trust.conf";
+    nix.settings = lib.mkIf transfer {
+      require-sigs = true;
+      substituters = lib.mkForce [ ];
+      narinfo-cache-negative-ttl = 0;
+    };
   };
   agent = {
     imports = [ common ];
@@ -109,13 +134,14 @@ let
       substitute = false;
       extra-sandbox-paths = [ "/hydra-gates=${gates}" ];
     };
-    networking.firewall.allowedTCPPorts = lib.optional browser evaluatorPort;
-    systemd.services.scheduled-evaluator = lib.mkIf browser {
-      environment.IETS_CACHE = "false";
-      serviceConfig = {
-        Type = "exec";
-        ExecStart = "${lib.getExe jobset.evaluator} ${evaluatorState}/evaluator.json 0.0.0.0:${toString evaluatorPort}";
-      };
+    networking.firewall.allowedTCPPorts = lib.optional (browser && !transfer) evaluatorPort;
+    systemd.services.scheduled-evaluator = lib.mkIf (browser && !transfer) evaluator;
+  };
+  evaluator = {
+    environment.IETS_CACHE = "false";
+    serviceConfig = {
+      Type = "exec";
+      ExecStart = "${lib.getExe jobset.evaluator} ${evaluatorState}/evaluator.json 0.0.0.0:${toString evaluatorPort}";
     };
   };
   controller = {
@@ -129,6 +155,13 @@ let
       experimental-features = [ "nix-command" ];
       substitute = false;
       max-jobs = 0;
+    };
+    systemd.services.scheduled-evaluator = lib.mkIf transfer evaluator;
+    systemd.services.scheduled-cache = lib.mkIf transfer {
+      serviceConfig = {
+        Type = "exec";
+        ExecStart = "${pkgs.python3}/bin/python3 -m http.server --bind 0.0.0.0 --directory ${evaluatorState}/served-cache ${toString cachePort}";
+      };
     };
     systemd.services.scheduled-web = {
       environment.HYDRA_WEB_STATE_DIR = "/var/lib/hydra-web";
@@ -166,7 +199,8 @@ in
       networking.firewall.allowedTCPPorts = [
         authorityPort
         (authorityPort + 1)
-      ];
+      ]
+      ++ lib.optional transfer cachePort;
     };
   };
   testScript =
@@ -201,6 +235,12 @@ in
         iets = lib.getExe jobset.iets;
         evaluator = lib.getExe jobset.evaluator;
       }
+      // lib.optionalAttrs transfer {
+        inherit cachePort;
+        cache = "http://${nodes.kube2.networking.primaryIPAddress}:${toString cachePort}";
+        burstJobs = toString (browserJobs "burst" true);
+        systemdRun = "${pkgs.systemd}/bin/systemd-run";
+      }
       // lib.optionalAttrs pressure {
         inherit meterPort;
         meterHost = nodes.kube1.networking.primaryIPAddress;
@@ -219,10 +259,15 @@ in
       inherit pkgs;
       builders = [ ];
     }
+    + builtins.readFile ./scheduled-cache.py
+    + builtins.readFile ./kubernetes-warm-cache.py
     + builtins.readFile ./kubernetes-warm-pool.py
     + (
       if browser then
-        builtins.readFile ./kubernetes-warm-jobset.py
+        builtins.readFile ./kubernetes-warm-browser.py
+        + builtins.readFile (
+          if transfer then ./kubernetes-warm-transfer.py else ./kubernetes-warm-jobset.py
+        )
       else
         builtins.readFile ./kubernetes-warm-intents.py
         + builtins.readFile (

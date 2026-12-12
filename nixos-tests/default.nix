@@ -48,6 +48,14 @@ let
       // options
     );
 
+  warmJobset = {
+    jobset = {
+      web = webFor "x86_64-linux";
+      evaluator = evaluatorWorkerFor "x86_64-linux";
+      iets = ietsFor "x86_64-linux";
+    };
+  };
+
   scheduledJobset =
     {
       sharedSlot ? false,
@@ -224,13 +232,8 @@ in
 
   kubernetes-warm-pool.x86_64-linux = kubernetesWarm { };
   kubernetes-warm-pressure.x86_64-linux = kubernetesWarm { pressure = true; };
-  kubernetes-warm-jobset.x86_64-linux = kubernetesWarm {
-    jobset = {
-      web = webFor "x86_64-linux";
-      evaluator = evaluatorWorkerFor "x86_64-linux";
-      iets = ietsFor "x86_64-linux";
-    };
-  };
+  kubernetes-warm-jobset.x86_64-linux = kubernetesWarm warmJobset;
+  kubernetes-warm-transfer.x86_64-linux = kubernetesWarm (warmJobset // { transfer = true; });
 
   kubernetes-postgres-component.x86_64-linux = import ./kubernetes-postgres-component.nix {
     inherit nixpkgs;
