@@ -125,6 +125,10 @@ The SQLite checks reject overlapping intervals, duplicate owners and a changed p
 
 `JobsetGateway.lean` tests {bpref "jobset-gateway-checked-reply"}[reply validation] over loopback HTTP with a scripted service. The adapter must return a generic HTTP 500 for a detail with the wrong project or jobset and for a registration reply to a trigger without an identity. A blank identity must yield HTTP 400. The service also raises an error on the first identified trigger. The adapter must make only one call until the client retries the token, then return HTTP 202 with the scripted replay ID. This leaves durable registration to the service.
 
+The same test calls the {bpref "typed-gateway-registration"}[durable gateway] directly with an in-memory registry. Fresh acceptance with a different binding and fresh or replayed replies with different force bytes must leave recovery untouched. This includes whitespace changes that preserve the decoded flag. A racing replay must retain the earlier binding.
+
+The caller then discards a successful reply or the registry raises an exception after saving the run. Retrying through a gateway with an empty jobset configuration must recover the same run and reject a changed force flag. Recovery gets the same receipt twice in the first case and once in the second, even though it returns false. This checks callback delivery within one process. It establishes no scheduling progress.
+
 The packaged `jobset-gateway` VM passes a browser trigger through the Perl UI to the {bpref "jobset-web-gateway"}[Lean gateway]. With native Iets held at an evaluation gate, the UI reports the named output's successful local build. The same run ID remains visible after evaluation closes. A second configured jobset gets its own run and artifact. The guest uses a local Nix daemon and neither a legacy evaluator nor PostgreSQL.
 
 The `local-hydra` VM runs the {ref "local-hydra-deployment"}[multi-service launcher] with warm binaries compiled by the pinned Lean toolchain. An independent probe checks the standalone evaluator and the bundled evaluator and worker through standard gRPC health calls. A trigger from the Perl form produces a real Iets report and a managed local Nix build. A second launcher cannot acquire the same state directory. Stopping the bundle empties its service cgroup and closes its listening ports. Restarting and submitting the same trigger recovers the original worker and artifact path with one evaluator attempt and one worker execution.
@@ -233,7 +237,7 @@ A second run of the HTTP fixture exercises the ordinary native worker. Before th
 
 ## Comparing scheduled builds from both evaluators
 
-Two opt-in comparisons give Iets and `nix-eval-jobs` separate guests. Each guest uses its own queue and writable Nix store across two buildable revisions. The providers receive identical inputs within each comparison. These inputs differ from the {ref "evaluator-comparison-check"}[timing inputs]. For each revision the driver submits the Perl form with `curl`, retries the same token and checks that the evaluator starts only after a grant.
+The first two opt-in comparisons give Iets and `nix-eval-jobs` separate guests. Each guest uses its own queue and writable Nix store across two buildable revisions. The providers receive identical inputs within each comparison. These inputs differ from the {ref "evaluator-comparison-check"}[timing inputs]. For each revision the driver submits the Perl form with `curl`, retries the same token and checks that the evaluator starts only after a grant.
 
 Neither comparison prescribes which job the evaluator visits first. The driver compares reports by segmented name and checks each selection against its actual ordinal in that guest's journal. It checks the producer command and verifies that none of the reported derivations or outputs appeared in the guest's initial store inventory. Just before dispatch, the selected derivation must be valid in the store and both of its outputs must be absent.
 
@@ -258,6 +262,17 @@ While the same reader waits, the first build must finish, verify its output and 
 All eight builds in the overlap run passed. Both evaluators reported the two-segment job first on both revisions. Its `dev` output contained `sibling-one` or `sibling-two` followed by a newline. In all four cases the build succeeded while the import for the literal name was still blocked. In both comparisons the evaluators must agree on the system, derivation and named output paths for each job on each revision.
 
 Both drivers retry the form after success and check that replay adds no run. Each successful selection must have one retained intent and worker claim. Counting claims does not establish the number of Nix processes. Successful direct evaluations supply no quiescence evidence, so both successful evaluation charges remain held on each guest. The managed worker uses independent capacity and shares its guest's store with the evaluator. The overlap variant starts with both revision expressions already in each guest's store. Neither fixture transfers derivations to a separate builder or establishes general equivalence or relative performance.
+
+## Observing continuous scheduling
+%%%
+tag := "scheduled-live-comparison"
+%%%
+
+The third comparison, `scheduled-evaluator-comparison-live`, gives each provider a guest with both revision expressions already installed. It adds 128 unselected jobs to the two names above and uses report pages of 32. Only the literal `early.job` selects `dev`. For all 130 jobs it checks the system and compares derivation paths and named outputs across providers by segmented name. The second revision reuses the guest store.
+
+After initialization, separate loops reconcile the queue, execute evaluations and execute realizations, each with a 50 ms interval after a pass. From the first form submission until observation of both the seal and the join file, the driver issues no further web requests or scheduler commands. It checks the grants and output afterwards and retries the trigger after success.
+
+Four `scheduled-evaluator-live` records use the same guest clock and polling bounds as the sealed comparison. They add windows for the intent and the appearance of the worker’s quiescence file. After seeing the pre-execution Nix marker or that file, the observer opens a fresh journal read. A true `openAfterDispatch` or `openAfterJoin` means the journal still lacked a seal at that read. A false value cannot rule out earlier overlap. Neither outcome is required. These observations establish neither simultaneous CPU use nor a provider speed ranking.
 
 ## Transferring scheduled work between hosts
 %%%
@@ -462,9 +477,11 @@ In `kubernetes-concurrent-gateways-writer-loss` the driver removes the answering
 
 In an earlier run the writer host `kube2` also ran the only Envoy Gateway controller. The proxies ran on the two surviving nodes. After the warm frontend stopped, the replacement pod and its endpoints were ready but the route returned HTTP 503. Pod readiness alone did not establish that ingress could reach the new endpoint.
 
-The revised fixture places two Envoy Gateway controllers on distinct nodes using required pod anti-affinity. These controllers are separate from the proxies. After promotion at least one original controller must be ready on a surviving node. If a recorded Lease belonged to a controller on the failed node, its holder must change to a ready controller on a surviving node. The test does not force a leader change on every run.
+The revised fixture first elects the Envoy Gateway controller on the writer’s host, then adds a peer on `kube4`. The driver requires a fresh Lease renewal by the first controller just before the crash. The original peer must take over the same Lease UID with a higher transition count. After the cold frontend replays, the observed renewal time must exceed the reading taken after takeover. The peer must renew again after final settlement and replay.
 
-Through the same ingress the warm survivor must recover the original run ID and accept a second trigger for the same jobset. The driver marks the survivor’s local state, stops it and waits until neither route has a ready frontend. The replacement on the same node must have a new pod UID, new container IDs and no local markers. Through the unchanged routes it must recover both receipts. This requires recovery after an interruption.
+Only those two nodes can host controllers in this test. The checks leave automatic replacement of the failed controller and the mechanism by which proxies learn new endpoints unverified.
+
+Through the same ingress the warm survivor must recover the original run ID and accept a second trigger for the same jobset. The driver marks the survivor’s local state, stops it and waits until neither route has a ready frontend. The replacement on the same node must have a new pod UID, an IP distinct from both original pod addresses, new container IDs and no local markers. Through the unchanged routes it must recover both receipts. This requires recovery after an interruption.
 
 While the first build holds its slot and the second evaluation stays open, the replacement must serve an unrelated jobset. Its worker starts without the output. The driver checks the resulting bytes, a single launch and settlement before that jobset’s evaluator seals. After the seal it replays the unrelated trigger and checks that the original hold persists.
 
@@ -623,6 +640,8 @@ The bounded-window case registers a backlog larger than the protobuf payload lim
 The same queue fixture increases its window and independently varies the client and server payload limits. A smaller server request limit, a smaller server reply limit, and a smaller client reply limit all refuse the oversized generation without a grant. With a 400,000-byte window and payload limits at both endpoints, the generation obtains its exact original grant.
 
 The {bpref "bounded-registration-pages"}[registration paging] fixture reopens the scheduler in independent processes. It demonstrates rotation through two evaluation scopes and the realization registry, recovery of a pending proposal outside the current page, and observation of later registrations. The fixture's SQLite wrapper rejects the old unbounded read. Under continuous appends, the scheduler previously granted a newer operation after capacity returned. With an upper bound fixed per pass, it revisits the older deferred operation. This requires append-only histories, successful cursor advances and writers that preserve the bound. The remote case uses a byte budget that can fit only one of two registered offers. It verifies that the numeric prefix is considered first and that a later process resumes at the unsent offer.
+
+`PlacementBoundary.lean` imports the placement authority model and the generic request and reply session. The concrete scheduler’s snapshot, plan, validator and placement caller must remain unavailable under those imports. A string-length example accepts the requested string paired with its length and rules out a different string of the same length or an incorrect reply.
 
 In `PlacementUpload.lean` both the {bpref "native-placement-upload"}[uploaded snapshot] and the result exceed the default message size. Over loopback gRPC the driver checks the exact snapshot and complete returned plan, the session limit, a two-message unary request and release. Gaps, changed page replays and a premature or incorrect close must never invoke the planner. Repeating the correct close must recover the result without another planner call.
 
@@ -829,7 +848,7 @@ Run `nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-gateway-api.x86_64
 
 On Linux, run `python3 nixos-tests/test-lease-gate.py "$TMPDIR"` in the pinned development environment. The temporary filesystem must support file leases and `/proc/sys/fs/lease-break-time` must exceed 15 seconds. The helper's six cases cover both import orders, a lost or replaced reader, a lost lease owner and a timeout.
 
-The following fifteen opt-in checks run separately from the grouped suite. Each four-guest Kubernetes scenario allocates 16 GiB of guest memory and four 20 GiB virtual disks. Each cross-host evaluator comparison uses six guests. After the input origin shuts down, the two provider pairs run successively with 5 GiB per active pair plus the input replica. Allow additional memory and disk space for the host and image layers.
+The following sixteen opt-in checks run separately from the grouped suite. Each four-guest Kubernetes scenario allocates 16 GiB of guest memory and four 20 GiB virtual disks. Each cross-host evaluator comparison uses six guests. After the input origin shuts down, the two provider pairs run successively with 5 GiB per active pair plus the input replica. Allow additional memory and disk space for the host and image layers.
 
 ```
 nix build -L --no-link .#hydraJobs.nixosTests.local-scheduled-hydra.x86_64-linux
@@ -840,6 +859,7 @@ nix build -L --no-link .#hydraJobs.nixosTests.scheduled-jobset-comparison.x86_64
 nix build -L --no-link .#hydraJobs.nixosTests.scheduled-jobset-comparison-shared-slot.x86_64-linux
 nix build -L --no-link .#hydraJobs.nixosTests.scheduled-evaluator-comparison.x86_64-linux
 nix build -L --no-link .#hydraJobs.nixosTests.scheduled-evaluator-comparison-overlap.x86_64-linux
+nix build -L --no-link .#hydraJobs.nixosTests.scheduled-evaluator-comparison-live.x86_64-linux
 nix build -L --no-link --print-out-paths .#hydraJobs.nixosTests.scheduler-measurement.x86_64-linux
 nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-postgres-component.x86_64-linux
 nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-hydra.x86_64-linux

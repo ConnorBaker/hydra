@@ -710,7 +710,9 @@ An HA deployment needs ingress that can reach surviving orchestration replicas a
 
 Check both routing to a surviving gateway and discovery of its replacement. A proxy can keep forwarding to a known backend while its controller is down. When a replacement pod gets a new address, ingress must learn that address and stop using obsolete endpoints. Keep the endpoint watcher and its route to the proxies available across the same host losses as the database and application.
 
-For the combined gateway and writer outage, the {ref "kubernetes-failure-checks"}[Kubernetes fixture] places two Envoy Gateway controllers on separate nodes in addition to two traffic proxies. Retry the original trigger through the unchanged ingress after replacing the last warm frontend. A successful retry before replacement could miss a stale route. Check the same request and assignment across failures so a new successful run cannot stand in for recovery of an accepted one.
+For the combined gateway and writer outage, the {ref "kubernetes-failure-checks"}[Kubernetes fixture] uses two Envoy Gateway controllers in addition to two traffic proxies. The fixture deliberately elects the controller on the writer’s host. After host loss, require the original peer on `kube4` to take over and renew the same Lease. Only those two nodes are eligible in this test. Provision additional eligible capacity if the deployment must restore controller redundancy after losing a node.
+
+Replace the last warm frontend with a pod at a new IP address. Retry the original trigger through the unchanged ingress. A successful retry before replacement could miss a stale route. Check the same request and assignment across failures so a new successful run cannot stand in for recovery of an accepted one.
 
 ## Scheduling and service boundaries
 
