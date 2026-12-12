@@ -1,0 +1,278 @@
+"""Optional Linux adapter for exactly two managed local build services.
+
+Only the transient watchdog writes cgroup.freeze. Its control pipe has one
+writer (the arbiter). Losing that writer requests early release. No other
+component is needed for deadline release. Require exclusive freezer ownership,
+trusted root-only /run, a live scheduled watchdog and writable cgroup v2.
+"""
+import errno
+import fcntl
+import os
+from pathlib import Path
+import re
+import secrets
+import select
+import stat
+import subprocess
+import sys
+import time
+from typing import NamedTuple
+
+RUN = "@systemd@/bin/systemd-run"
+CTL = "@systemd@/bin/systemctl"
+POLICY = "@policy@/bin/hydra-cpu-policy"
+HELPER = "@leanRuntime@/bin/hydra-managed-build"
+NIX = "@nix@/bin/nix"
+ROOT = Path("/run/hydra-cpu")
+CGROUPS = Path("/sys/fs/cgroup")
+LEASE = 2.0
+FRESH = 0.5
+TICK = 0.2
+
+# The package's Handoff.joinBuild and buildHelper? interface. Any other
+# command (including the outer executor) remains an ordinary systemd-run.
+PREFIX = ["--quiet", "--wait", "--pipe", "--collect", "--property=Type=exec"]
+SANDBOX = [
+    "--property=ExitType=cgroup", "--property=KillMode=control-group",
+    "--property=ProtectControlGroups=yes", "--property=PrivateNetwork=yes",
+    "--property=NoNewPrivileges=yes",
+    "--property=InaccessiblePaths=-/nix/var/nix/daemon-socket -/run/dbus/system_bus_socket",
+    "--property=UnsetEnvironment=PGPASSWORD NIX_CONFIG NIX_REMOTE NIX_STORE_DIR NIX_STATE_DIR NIX_USER_CONF_FILES NIX_CONF_DIR",
+]
+
+
+def require(ok):
+    if not ok:
+        raise ValueError("CPU arbitration unavailable")
+
+
+def valid(unit):
+    # Boundary.freshNonce plus Binding.occurrence
+    if not re.fullmatch(r"hydra-build-(?:[0-9]{1,3}-){16}(?:[0-9]{1,20}-){2}[0-9]{1,20}\.service", unit):
+        return False
+    fields = unit.removeprefix("hydra-build-").removesuffix(".service").split("-")
+    return all(str(int(v)) == v and int(v) < (256 if i < 16 else 2**64)
+               for i, v in enumerate(fields))
+
+
+def dedicated(args):
+    if "--" not in args:
+        return None
+    i = args.index("--")
+    payload = args[i + 1:]
+    if len(payload) not in (5, 6):
+        return None
+    helper, flag, nix, unit, target, *link = payload
+    kind = "rooted-" if link else ""
+    if (valid(unit) and args[:i] == PREFIX + ["--unit=" + unit] + SANDBOX
+            and helper == HELPER and nix == NIX and target.startswith("/nix/store/")
+            and (not link or os.path.isabs(link[0]))
+            and flag in [f"--run-managed-nix-{kind}{ca}build" for ca in ("", "ca-")]):
+        return unit
+    return None
+
+
+def private_directory():
+    ROOT.mkdir(mode=0o700, exist_ok=True)
+    s = ROOT.lstat()
+    require(s.st_uid == 0 and stat.S_ISDIR(s.st_mode) and stat.S_IMODE(s.st_mode) == 0o700)
+
+
+def register(args):
+    unit = dedicated(args)
+    if unit is not None:
+        try:
+            private_directory()
+            nonce = secrets.token_hex(16)
+            record = ROOT / (unit + ".registration")
+            owner = record.open("x")
+        except (OSError, ValueError):
+            pass
+        else:
+            try:
+                with owner:
+                    try:
+                        fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        owner.write(nonce)
+                        owner.flush()
+                    except OSError:
+                        return subprocess.call([RUN, *args])
+                    return subprocess.call([RUN, "--description=hydra-cpu-" + nonce, *args])
+            finally:
+                try:
+                    record.unlink()
+                except OSError:
+                    pass  # No live lock. A stale record cannot authorize a request.
+    os.execv(RUN, [RUN, *args])
+
+
+class Target(NamedTuple):
+    unit: str
+    nonce: str
+    invocation: str
+    start: int
+    dev: int
+    ino: int
+
+    def token(self):
+        return ":".join(map(str, self))
+
+    @property
+    def path(self):
+        return CGROUPS / "system.slice" / self.unit
+
+    @property
+    def record(self):
+        return ROOT / (self.unit + ".registration")
+
+
+def identify(record, held):
+    unit = record.name.removesuffix(".registration")
+    require(valid(unit))
+    with record.open() as stream:
+        # Only the wrapper holds an exclusive lock. A crash loses it.
+        try:
+            fcntl.flock(stream, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            pass
+        else:
+            raise ValueError("expired registration")
+        nonce = stream.read()
+    if held and unit == held.unit:
+        require(nonce == held.nonce + "+")
+        nonce = held.nonce
+    require(re.fullmatch("[0-9a-f]{32}", nonce))
+    fields = ["Id", "Description", "InvocationID", "ControlGroup",
+              "ActiveState", "ExecMainStartTimestampMonotonic"]
+    data = subprocess.check_output(
+        [CTL, "show", "--property=" + ",".join(fields), "--", unit],
+        text=True, timeout=0.15).splitlines()
+    info = dict(line.split("=", 1) for line in data)
+    require(len(data) == len(fields) and set(info) == set(fields))
+    invocation = info["InvocationID"]
+    start = int(info["ExecMainStartTimestampMonotonic"])
+    require(info["Id"] == unit and info["Description"] == "hydra-cpu-" + nonce
+            and info["ControlGroup"] == "/system.slice/" + unit
+            and info["ActiveState"] == "active" and 0 < start <= time.monotonic_ns() // 1000
+            and re.fullmatch("[0-9a-f]{32}", invocation) and int(invocation, 16))
+    s = (CGROUPS / "system.slice" / unit).lstat()
+    require(stat.S_ISDIR(s.st_mode))
+    return Target(unit, nonce, invocation, start, s.st_dev, s.st_ino)
+
+
+def pair(held=None):
+    records = sorted(ROOT.glob("*.registration"))
+    require(len(records) == 2)
+    a, b = (identify(p, held) for p in records)
+    require(a.invocation != b.invocation and a.ino != b.ino and a.nonce != b.nonce)
+    return a, b
+
+
+def restore(fd):
+    # Retain the exact open file even across manager or path changes.
+    while True:
+        try:
+            if os.pwrite(fd, b"0", 0) == 1 and os.pread(fd, 16, 0).strip() == b"0":
+                return
+        except OSError as e:
+            if e.errno in (errno.ENOENT, errno.ENODEV):  # The pinned kernel object is gone.
+                return
+        time.sleep(0.02)
+
+
+def hold(fd, control, ack, deadline):
+    # No manager call, log sink, child or runtime lookup in the release path.
+    os.set_blocking(ack, False)
+    require(os.pread(fd, 16, 0).strip() == b"0")
+    require(time.monotonic() < deadline and not select.select([control], [], [], 0)[0])
+    try:
+        require(os.pwrite(fd, b"1", 0) == 1)
+        require(os.write(ack, b"+") == 1)
+        select.select([control], [], [], max(0, deadline - time.monotonic()))
+    finally:
+        restore(fd)
+
+
+def watchdog(index, sampled, first, second):
+    private_directory()
+    with (ROOT / "lease").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        targets = pair()
+        require([t.token() for t in targets] == [first, second])
+        target = targets[int(index)]
+        group = os.open(target.path, os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            status = os.fstat(group)
+            require((status.st_dev, status.st_ino) == (target.dev, target.ino))
+            fd = os.open("cgroup.freeze", os.O_RDWR | os.O_NOFOLLOW, dir_fd=group)
+        finally:
+            os.close(group)
+        with os.fdopen(fd, "r+b", buffering=0):
+            # Recheck both after opening. A reused name cannot redirect a write.
+            require(pair() == targets and 0 <= time.monotonic() - float(sampled) < FRESH)
+            with target.record.open("r+") as spent:
+                require(spent.read() == target.nonce)
+                spent.write("+")
+            now = time.monotonic()
+            require(0 <= now - float(sampled) < FRESH)
+            hold(fd, 0, 1, now + LEASE)
+
+
+def ready(stream, timeout):
+    return bool(select.select([stream], [], [], timeout)[0])
+
+
+def arbitrate(cpus):
+    private_directory()
+    policy = subprocess.Popen([POLICY, cpus], stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
+    lease = None
+    held = None
+    try:
+        while True:
+            sampled = time.monotonic()
+            try:
+                targets = pair(held)
+                require(held is None or held in targets)
+            except (OSError, ValueError, subprocess.SubprocessError):
+                targets = ()
+            row = "\t".join(f"{t.invocation}\t{t.start}\t{t.path}\t{int(t == held)}"
+                            for t in targets).encode() + b"\n"
+            require(policy.stdin.write(row) == len(row) and ready(policy.stdout, TICK))
+            response = policy.stdout.read(128)
+            wanted = next((t for t in targets if response == b"hold\t" + t.invocation.encode() + b"\n"), None)
+            require(response == b"clear\n" or wanted is not None)
+            if lease and (held != wanted or ready(lease.stdout, 0)):
+                lease.stdin.close()
+                lease.wait(timeout=3)
+                lease = held = None
+            elif not lease and wanted:
+                # Even whole-unit failure of this client cannot kill the
+                # watchdog in the separate transient service.
+                lease = subprocess.Popen([
+                    RUN, "--quiet", "--pipe", "--wait", "--collect", "--property=Type=exec",
+                    "--", sys.executable, "-I", __file__, "watchdog",
+                    str(targets.index(wanted)), str(sampled), *map(Target.token, targets),
+                ], stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
+                if ready(lease.stdout, FRESH) and lease.stdout.read(1) == b"+":
+                    held = wanted
+                else:
+                    lease.stdin.close()
+                    lease.wait(timeout=3)
+                    lease = None
+            time.sleep(max(0, sampled + TICK - time.monotonic()))
+    finally:
+        if lease:
+            lease.stdin.close()
+        policy.stdin.close()
+
+
+if __name__ == "__main__":
+    mode, *arguments = sys.argv[1:]
+    if mode == "register":
+        sys.exit(register(arguments))
+    elif mode == "arbitrate":
+        arbitrate(*arguments)
+    elif mode == "watchdog":
+        watchdog(*arguments)
+    else:
+        raise ValueError("unknown adapter")

@@ -273,6 +273,14 @@ in
     }
   );
 
+  managed-nix-cpu.x86_64-linux = import ./managed-nix-cpu.nix {
+    inherit nixpkgs tribuchet;
+    system = "x86_64-linux";
+    worker = realizationWorkerFor "x86_64-linux";
+    leanFixtures = leanFixturesFor "x86_64-linux";
+    leanRuntime = leanRuntimeFor "x86_64-linux";
+  };
+
   managed-nix-worker = forEachSystem (
     system:
     import ./managed-nix-worker.nix {

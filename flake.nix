@@ -383,6 +383,9 @@
           };
         }
         // nixpkgs.lib.optionalAttrs (builtins.elem system linuxSystems) {
+          hydra-cpu-arbitration = import ./packaging/lean-cpu-arbitration.nix {
+            inherit pkgs leanRuntime tribuchet;
+          };
           iets-with-branch-inventory = iets.packages.${system}.default.overrideAttrs (old: {
             patches = (old.patches or [ ]) ++ [ ./packaging/patches/iets-branch-inventory.patch ];
           });
