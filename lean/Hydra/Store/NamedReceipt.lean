@@ -112,10 +112,22 @@ private def confirm (claim : Claim) (retained : Retention.Retained) : IO (Confir
 private def freshTag : IO String := do
   return (toJson ((← IO.getRandomBytes 16).data.map UInt8.toNat)).compress
 
+-- The worker scope encoded in the logical destination can be shared by
+-- several physical receiving registries. Also bind the final reply to this
+-- local directory and, for observation, to the caller's exact reference.
+private def checked {claim : Claim} (registry : Retention.Registry)
+    (expected : Option ByteArray) (action : IO (Confirmed claim)) : IO (Confirmed claim) := do
+  let result ← action
+  let handle := result.retained.handle
+  if handle.directory = registry.directory.toString ∧
+      expected.all (· == handle.reference) = true then
+    return result
+  else throw (IO.userError "destination retention reference mismatch")
+
 /-- Check the original receiving reference and live registration locally.
 This does not contact the transfer source or reinstall any missing root. -/
 public def observe (claim : Claim) (registry : Retention.Registry) (reference : String) :
-    IO (Confirmed claim) := do
+    IO (Confirmed claim) := checked registry (some reference.toUTF8) do
   unless registry.destination == claim.destination &&
       (← registry.matchesReference claim.key reference.toUTF8 #[claim.root]) do
     throw (IO.userError "destination retention reference mismatch")
@@ -128,7 +140,7 @@ the entire worker closure before preparing retention. A retry can recover
 a live binding even when the transfer source has become unavailable.
 A failed copy or metadata check can leave unrooted paths at the receiver. -/
 public def receive (claim : Claim) (registry : Retention.Registry) (origin : Nix.Client) :
-    IO (Confirmed claim) := do
+    IO (Confirmed claim) := checked registry none do
   unless registry.destination == claim.destination do
     throw (IO.userError "destination retention reference mismatch")
   let tag ← freshTag
