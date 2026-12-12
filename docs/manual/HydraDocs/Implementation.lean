@@ -72,6 +72,7 @@ import Hydra.Controller.Planning.LocalityFile
 import Hydra.Controller.Planning.RecordingFile
 import Hydra.Controller.Planning.Scope
 import Hydra.Controller.Planning.WorkerLocality
+import Hydra.Controller.Planning.WorkerLocality.Trace
 import Hydra.Controller.Planning.SystemdBaseline
 import Hydra.Controller.ManagedPublication
 import Hydra.Controller.ManagedPublication.Reclaim
@@ -2172,6 +2173,14 @@ The queue checks ledger lineage before probing and again after the second planne
 
 The sum compares complete plans. If two jobs need the same missing 100-byte input at one store, their sum is 200 bytes. Separate stores needing 60 bytes each win the comparison even though 120 exceeds the 100-byte union. Some proposed grants can also lose a race. The estimate excludes source verification, compression, later substitutes and build traffic. Agreement with traffic and inventory through execution remains open.
 
+:::theorem "worker-locality-change" (parent := "placement-implementation") (uses := "queue-worker-locality, validated-placement-candidates") (lean := "Hydra.Scheduler.Locality.coverage, Hydra.Scheduler.Locality.total_sum, Hydra.Controller.Planning.WorkerLocality.Improvement, Hydra.Controller.Planning.WorkerLocality.Compared, Hydra.Controller.Planning.WorkerLocality.refine_changed, Hydra.Controller.Planning.WorkerLocality.Bound, Hydra.Controller.Planning.WorkerLocality.candidates_trace")
+Suppose candidate generation succeeds with worker locality and uses the same planner for initial placement and any comparison. The first call produced a plan that passed validation. The returned calls match the captured bindings in plan order. They follow either that first plan or the result of a successful comparison.
+
+A change requires an observation for every alternative of every selected request, including alternatives selected by neither plan. The two ledger lineage checks succeeded. The same planner’s second answer passed validation on the projected snapshot. The clock reading after the second lineage check was strictly before the deadline. The restored plan satisfies the original hard limits, preserves the ordered requests and has a strictly smaller sum of reported missing bytes. A returned call still needs admission.
+:::
+
+With scores of 7, 3 and 0 bytes, a change from 7 to 3 can pass even though 0 is cheaper. Without a reply from the third worker, that change cannot pass. The comparison assumes a reliable clock. It does not use its pool argument to authenticate the ledger.
+
 :::theorem "worker-footprint-exchange" (parent := "placement-implementation") (uses := "authority-call-exchange, worker-footprint-reply") (lean := "Hydra.Controller.Planning.WorkerLocality.Grpc.Exchange.Query, Hydra.Controller.Planning.WorkerLocality.Grpc.Exchange.answers, Hydra.Controller.Planning.WorkerLocality.Grpc.Exchange.Delivered, Hydra.Controller.Planning.WorkerLocality.Grpc.Exchange.exchange_iff, Hydra.Controller.Planning.WorkerLocality.Grpc.Exchange.caller_trace, Hydra.Controller.Planning.WorkerLocality.Grpc.Exchange.absent, Hydra.Controller.Planning.WorkerLocality.Grpc.Exchange.old_zero")
 The two projected endpoints can finish with the caller receiving a given count exactly when the request decodes back to the submitted proposal and the worker callback on its descriptor returns that count within the reply field bound. The request includes the store scope and challenge. Completion projects to the caller's request and correlated response. A missing reading cannot supply even zero. If a previous query is reused, a canonical zero can still decode under the codec assumption even when the new observation is missing.
 :::
@@ -2182,8 +2191,20 @@ Each returned estimate using the scheduler's worker observer admits such an exch
 This bridge assumes that successful fetches for the checked requests correspond to OK handler runs on identical bytes at the provisioned worker and that bounded canonical reply values round-trip. Client and worker IO states are separate. The result gives a matching execution for each score, with no chronology across hosts or inventory guarantee at execution time. Protect routing, use distinct challenges and keep store identity fixed.
 :::
 
-:::theorem "worker-locality-correspondence" (parent := "placement-implementation") (uses := "queue-worker-locality, worker-footprint-observation, named-realization-eligibility-correspondence, nix-store-refinement") (tags := "open-obligation")
-*Open obligation.* Relate each observed registration to the configured worker’s actual store and to a common interpretation of the selected derivation at every origin. Account for changes between observation, admission and launch. To claim less network traffic, measure verification, compression, shared imports, retries and substitutions for the grants that actually won. A lower proposal sum alone cannot establish that claim.
+:::theorem "worker-footprint-selection" (parent := "placement-implementation") (uses := "worker-footprint-observation, named-realization-eligibility-adapter, derivation-footprint-estimate") (lean := "Hydra.Agent.LaunchScope.Preparation.directStores, Hydra.Agent.LaunchScope.Preparation.ProvisionedScope.supportsFootprint, Hydra.Agent.LaunchScope.Preparation.footprintSelection, Hydra.Agent.LaunchScope.Preparation.footprint, Hydra.Controller.Planning.WorkerLocality.Target.Measured, Hydra.Controller.Planning.WorkerLocality.Target.measured, Hydra.Controller.Planning.WorkerLocality.Grpc.Exchange.measured, Hydra.Controller.Planning.WorkerLocality.Target.Measured.direct, Hydra.Controller.Planning.WorkerLocality.Target.split_stores")
+Suppose each worker route and store pin select a Nix executable and a table of launch profiles. Assume the footprint reply codec round trip and pair successful fetches with the configured handler. Each observed score then has a completed exchange for the captured proposal. On that exchange’s worker step the callback estimates the derivation named by the offer, using a profile that resolves the same work and output.
+
+For a direct cache, the estimate uses the profile’s cache and target. The worker and offer agree on the origin and target selectors and store directory. If the origin and target selectors differ, this direct profile cannot report even a measured zero. The probe invokes no staging or launch claim. A matching registration can outlive damaged contents.
+:::
+
+:::theorem "worker-footprint-staging" (parent := "placement-implementation") (uses := "worker-footprint-selection, named-staged-start") (lean := "Hydra.Controller.Planning.WorkerLocality.Target.Measured.staged_start")
+Consider a measured direct profile. Suppose a dispatch carries the proposal’s key, operation, claimant and full reservation descriptor with an assignment. Install the named launch check using the same Nix executable and profile table. If the instance-bound worker returns `.started` for that dispatch, it requested a copy of the measured derivation from the same cache. The receiving store has the measured target selector. The worker still checked the current dispatch, staged the inputs, rechecked the pending handle and acquired the instance claim before submitting work.
+:::
+
+Changing only the operator’s profile table can point the same descriptor at a different cache. The scheduler’s eligibility reader can also use its own metadata source. The deployment must bind selectors to the intended stores and authenticate the claim authority. The two calls are separate observations. The theorem establishes neither their temporal order nor whether they reached the same Pod. Registration can change between observations. Neither the estimate nor agreement on selectors establishes a grant, availability or actual transfer size.
+
+:::theorem "worker-locality-correspondence" (parent := "placement-implementation") (uses := "worker-locality-change, worker-footprint-staging, named-realization-eligibility-correspondence, nix-store-refinement") (tags := "open-obligation")
+*Open obligation.* Relate each observed registration to the configured worker’s actual store and to a common interpretation of the selected derivation at every origin. The worker and scheduler can agree on an obsolete identifier if the operator restores a different store under the same label. Account for changes between observation, admission and launch. To claim less network traffic, measure verification, compression, shared imports, retries and substitutions for the grants that actually won. A lower proposal sum alone cannot establish that claim.
 :::
 
 :::definition "retiring-live-admission" (parent := "placement-implementation") (uses := "live-first-grant-admission, sqlite-prepared-placement-retirement, prepared-placement-policy-change") (lean := "Hydra.Controller.RetiringAdmission.run")

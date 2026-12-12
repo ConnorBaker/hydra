@@ -995,9 +995,9 @@ For the {bpref "queue-worker-locality"}[live comparison], provision at least two
 
 For direct workers without a cache, use a complete signed origin such as `local?root=/srv/hydra/origin` and separate targets such as `local?root=/srv/hydra/a` and `local?root=/srv/hydra/b`. Update the store selectors in the selection, placements and matching launch scopes before registration. Without a separate metadata source, using the same local store for origin and target gives zero on every successful observation of a stable store. Replicate the evaluator’s derivation closure to each origin. A missing source path makes the estimate unavailable even if the scheduler can read the derivation from its separate `metadataStore`. These sources must agree on the derivation.
 
-Set `footprintScope` at the top level of each worker configuration and on its entry in `realizationEligibility.workers`. For example, use `"store-a-1"` on claimant `"19"` and `"store-b-1"` on claimant `"20"`. Use at most 256 UTF-8 bytes without NUL and include a character outside ASCII whitespace. Rotate the identifier on store replacement or restore. This identifies the target store separately from the ledger’s `scope`. Protect the channel and route probes and execution to the same worker. A matching label or digest cannot authenticate a peer.
+Set `footprintScope` at the top level of each worker configuration and on its entry in `realizationEligibility.workers`. For example, use `"store-a-1"` on claimant `"19"` and `"store-b-1"` on claimant `"20"`. Use at most 256 UTF-8 bytes without NUL and include a character other than space, tab, carriage return or line feed. Rotate the identifier on store replacement or restore. This identifies the target store separately from the ledger’s `scope`. Protect the channel and route probes and execution to the same worker. A matching label or digest cannot authenticate a peer.
 
-Use a named worker with an explicit claimant and dynamic `launchScopes` in `/nix/store`. All scopes on that worker must use one target. Direct workers support `local` and simple `local?root=/absolute/path` selectors for origin and target. Managed workers use `local`. Both modes can read source metadata from a configured `derivationCache`. Otherwise the source is the scope’s origin store. Static profiles and the Helm warm pool’s daemon routes cannot supply these observations. Omit the worker’s `footprintScope` to leave the method unregistered.
+Use a named worker with an explicit claimant and dynamic `launchScopes` in `/nix/store`. All scopes on that worker must use one target. A direct `namedAuthority` worker without a cache may compare separate local origins and targets. Managed workers still use `local`. A direct `namedAuthority` worker with `derivationCache` uses identical origin and target selectors. It can select `local`, `local?root=/absolute/path`, `daemon` or `daemon?real=/absolute/path`. Daemon advice requires a provisioned direct cache in every scope. Use an absolute cache URL with no query, fragment, embedded NUL or whitespace. Static profiles supply no estimates. Omit `footprintScope` to leave the method unregistered.
 
 Add `"workerLocality":{"maxOffers":8,"timeoutMs":5000}` beside `realizationEligibility` on the named queue. Use 1 to 256 offers and 1 to 60000 milliseconds. Do not combine this field with another comparison. Missing required pins or a conflicting comparison are configuration errors.
 
@@ -1106,7 +1106,7 @@ The image supplies `/bin/hydra-realization-worker`, `/bin/nix` and `/bin/nix-sto
 
 #### Prepare the queue and listeners
 
-Start with the single-selection `queue.json` from the {ref "named-queue-deployment"}[scheduled queue] example before initialization. Use fresh registry and ledger paths with no pending work, one writable history and current launch writers. Omit the optional `realizationEligibility` and `workerLocality` fields. Use fixed placements for the host daemons. This example adds one slot per worker to the shared `jobs` budget. Copy the resulting `resourceLimits` to the gateway's `remote.namedQueue` before starting it.
+Start with the single-selection `queue.json` from the {ref "named-queue-deployment"}[scheduled queue] example before initialization. Use fresh registry and ledger paths with no pending work, one writable history and current launch writers. Initially omit `realizationEligibility` and `workerLocality`. The optional comparison below adds them after installation. Configure both daemon placements. This example adds one slot per worker to the shared `jobs` budget. Copy the resulting `resourceLimits` to the gateway's `remote.namedQueue` before starting it.
 
 The inherited `jobs` maximum of two can be exhausted by one evaluation and one build. To run two builds while an evaluation is active, use a maximum of at least three before initialization. Allow four for two evaluations and both builds. Match this limit across gateway, authorities and scheduler. The separate slot limits still permit only one build per worker.
 
@@ -1145,7 +1145,7 @@ nix run .#hydra-realization-worker -- --serve-named-authority authority-20.json 
 
 Use the same cluster and namespace for Helm, kubectl and the scaler. Set `KUBECONFIG` to a single absolute path. The following overrides the test profile's direct trust setting. A successful decision then leaves capacity charged. Enable `trustDirectSuccess` only if successful return establishes whole-attempt quiescence, including all delegated work.
 
-Chart 0.4.0 requires `config.namedAuthority.warmPool: true` on both workers. Keep `warmPool: true` separately on each corresponding authority. The chart’s `warm` flag controls only the initial replica count. The [Downward API](https://kubernetes.io/docs/concepts/workloads/pods/downward-api/) supplies each Pod’s `metadata.uid` in `HYDRA_WORKER_INSTANCE`. The worker reads this variable once at startup. A missing or invalid value prevents serving. Leave both the variable and warm mode unset on ordinary direct workers.
+Chart 0.5.0 requires `config.namedAuthority.warmPool: true` on both workers. Keep `warmPool: true` separately on each corresponding authority. The chart’s `warm` flag controls only the initial replica count. The [Downward API](https://kubernetes.io/docs/concepts/workloads/pods/downward-api/) supplies each Pod’s `metadata.uid` in `HYDRA_WORKER_INSTANCE`. The worker reads this variable once at startup. A missing or invalid value prevents serving. Leave both the variable and warm mode unset on ordinary direct workers.
 
 ```
 export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
@@ -1181,6 +1181,18 @@ helm template hydra-workers "$chart" -n hydra "${values[@]}"
 Configure the signer separately on each node’s Nix daemon. Keep `require-sigs` enabled. The chart adds `trustedPublicKeys` to the Pod client’s trust for every scope on that worker. Include any independent keys needed for existing dependencies. Each entry uses a distinct name of ASCII letters, digits, dots, underscores or hyphens, a colon and the padded base64 encoding of 32 bytes. Never supply a secret key. Nix may accept a content-addressed path by its address alone.
 
 The chart disables substitution in the Pod client. Configuring a cache also clears the client’s substituters and disables negative narinfo caching there. These settings do not change the node daemon’s configuration.
+
+To compare the agents’ existing inputs, first configure on-demand staging above. Assign each daemon store a {ref "worker-locality-deployment"}[store identifier] that survives Pod replacement. Change it on store replacement or restore. Keep the same shell for the queue setup below.
+
+```
+store_a=store-a-1
+store_b=store-b-1
+values+=(--set-string "workers[0].config.footprintScope=$store_a"
+         --set-string "workers[1].config.footprintScope=$store_b")
+helm template hydra-workers "$chart" -n hydra "${values[@]}"
+```
+
+To keep both workers available for comparisons from startup, append `values+=(--set 'workers[1].warm=true')` and render again before installation. Also set both workers as baselines in the scaler configuration below. Leave the original settings for a standby that can scale to zero.
 
 Check the rendered routes and node selectors before installation. Helm's `warm` sets the initial replicas. Provision the ledger, listeners and scaler separately.
 
@@ -1240,6 +1252,20 @@ mv eligible.json routed.json
 
 This policy checks the declared output and system before granting. It cannot establish that an agent can import the closure. The {ref "warm-transfer-checks"}[cache transfer scenario] exercises that distinction.
 
+If you enabled both store identifiers, add them to those eligibility routes by claimant and request the comparison before starting the queue.
+
+```
+jq --arg a "$store_a" --arg b "$store_b" '
+  .realizationEligibility.workers[] |=
+    (.footprintScope = ({"19":$a,"20":$b}[.claimant] // error("unknown claimant"))) |
+  .workerLocality = {maxOffers:8,timeoutMs:5000}' routed.json > locality.json &&
+  mv locality.json routed.json
+```
+
+Set `reportAuthority` to a stable label for the ledger to see planning events. Suppose both placements are eligible but B is at zero replicas. If B’s required probe has no reply, the scheduler keeps the first plan. The probe cannot wake B. A grant can still activate B under the normal rules.
+
+For two baseline workers set `"baseline":true` for both claimants in `pool.json` and wait for the scaler to report `running` or `activated` for both. If A lacks a shared input that B already has, B can win even when A comes first. Look for `phaseAdvice` equal to `changed` and B in `selections` for that request. Check the actual grant separately. The score sums missing uncompressed NAR sizes over proposals. Verification and imports can still fail or repeat.
+
 Reserve the three Service selector labels `hydra.io/worker`, `hydra.io/claimant` and `hydra.io/autoscale`. Protect the selectors and the labels on Deployments, Pod templates and Pods. Protect [controller references](https://kubernetes.io/docs/concepts/overview/working-with-objects/owners-dependents/) and the worker environment. Trust the API and admission chain to preserve these bindings and return current, complete lists. A public Pod UID cannot authenticate a caller. Reserve `hydra.io/scale-revision` and `hydra.io/activation` for the scaler. Keep Helm and other controllers from changing the template or replica counts during enrollment.
 
 Run one continuous scaler beside the ledger. Grant it `get` and `patch` on both Deployments and `list` on Pods and `replicasets.apps` in the namespace. The worker needs neither listing permission. Give the scaler exclusive control of replica counts and the {bpref "warm-worker-launch-gate"}[launch gates]. The Nix app supplies SQLite. A standalone executable needs `sqlite` or `HYDRA_SCHEDULER_SQLITE`. Invoke SQLite directly. Each gate write for the current enrollment must finish before the next turn, even on error. A wrapper that leaves a write running breaks this ordering.
@@ -1248,13 +1274,13 @@ Run one continuous scaler beside the ledger. Grant it `get` and `patch` on both 
 nix run .#hydra-scheduler -- warm-pool ./pool.json
 ```
 
-New gates start closed. Existing gates survive restart. Before admitting work, wait for `activated` or `running` for claimant `"19"` and `cold` for `"20"`. Even `--once` enrolls the configured claimants and can displace a running scaler. Use its logs for status instead. A single sweep can request activation before readiness. Repeated one-shot processes cannot accumulate {bpref "warm-pool-idle"}[idle time]. A failed turn reports an error, discards that worker's idle evidence and retries on the next sweep. Measure sweep duration before expanding the fleet. The scaler visits workers in sequence and sleeps after the pass. Slow provider calls or a long grant history can delay other workers. Keep SQLite constraints enabled and preserve released assignments.
+New gates start closed. Existing gates survive restart. With the original baseline settings, wait before admission for `activated` or `running` for claimant `"19"` and `cold` for `"20"`. Even `--once` enrolls the configured claimants and can displace a running scaler. Use its logs for status instead. A single sweep can request activation before readiness. Repeated one-shot processes cannot accumulate {bpref "warm-pool-idle"}[idle time]. A failed turn reports an error, discards that worker's idle evidence and retries on the next sweep. Measure sweep duration before expanding the fleet. The scaler visits workers in sequence and sleeps after the pass. Slow provider calls or a long grant history can delay other workers. Keep SQLite constraints enabled and preserve released assignments.
 
 A `cold` report alone does not establish drain. Before requesting a transition from zero to one, the scaler requires current zero counts and an empty Pod list. An initially warm worker may lack the activation label but still needs a verified Ready Pod. Each ready Deployment observation, including during steady service, adds a client command to list Pods and ReplicaSets. The API reads each resource type separately.
 
 A different ready Pod under demand requires a conditional write and a fresh observation. The scaler binds the UID from that fresh read. A previously admitted UID remains eligible until the gate closes or the new binding commits. A container restart within one Pod preserves the UID.
 
-The daemon selectors here do not support worker footprint probes.
+A footprint reply uses the configured store identifier. It does not check Pod admission. Protect both the probe and dispatch routes so that they reach the same store.
 
 Run the three scheduler loops from the named queue example with `routed.json` under separate supervision. Provision the gateway and evaluation route separately. Only under the whole-attempt assumption, set `trustDirectSuccess` on each direct evaluator route and `namedAuthority.trustDirectSuccess` on both workers to allow release on success. Otherwise even successful direct executions can leave the pool full. A grant for `"20"` can wake the second Pod. After settlement and the idle grace it can return to zero. The {bpref "warm-pool-commit-safety"}[version check] protects the replica update. The {bpref "kubernetes-warm-worker-scaling"}[adapter] relies on ordered reads and conditional writes. Protect templates, configuration and authority routes. Before a change, pause admission, drain all attempts, stop the scaler and fence old workers. Preserve outstanding bindings, including older `daemon` descriptors. A replacement Pod cannot establish that an earlier daemon build stopped. The {ref "warm-worker-checks"}[worker loss scenario] requires the charge to survive.
 
@@ -1330,7 +1356,7 @@ Each standby has its own rule and watermark. One interval can warm several stand
 
 Run `nix run .#hydra-scheduler -- warm-pool ./pool.json` continuously on the ledger host. Publish complete pairs by atomic replacement of a protected regular file of at most 64 KiB. Keep clocks synchronized and UTC nondecreasing across restarts. The pair may begin before startup but its `lastAtMs` must be strictly later than the controller's startup cut. A preexisting pair therefore normally cannot drive `--once`. A compatible interval with a valid CPU rate consumes its elapsed end time even if the source is uncharged or below threshold. Subsequent intervals may overlap but must advance that end time.
 
-The standby's JSON line includes `pressure.source` and `pressure.cpuMilli`. A numeric rate reports a positive reason to warm for this turn. In that case `pressure.clockUsec` gives the elapsed end time in microseconds on the configured source meter. Match it to the relay’s `clockUsec` for the same meter and incarnation. Two intervals can have the same rounded rate. A `null` rate means there is no positive signal and the controller omits `clockUsec`. A measured zero, a low rate, an unavailable source, and missing, stale or repeated readings all give this result. Without a rule the field is absent. One positive reading can start a rollout before the replica is ready. Reopening a closed gate on a later turn requires fresh pressure evidence or a held assignment for that standby. After pressure subsides, the ordinary idle grace and charge checks still apply. Only a grant and a successful guarded claim can authorize a build.
+Each successful worker turn prints one JSON object on its own line. The standby’s object includes `pressure.source` and `pressure.cpuMilli`. A numeric rate reports a positive reason to warm for this turn. In that case `pressure.clockUsec` gives the elapsed end time in microseconds on the configured source meter. Match it to the relay’s `clockUsec` for the same meter and incarnation. Two intervals can have the same rounded rate. A `null` rate means there is no positive signal and the controller omits `clockUsec`. A measured zero, a low rate, an unavailable source, and missing, stale or repeated readings all give this result. Without a rule the field is absent. One positive reading can start a rollout before the replica is ready. Reopening a closed gate on a later turn requires fresh pressure evidence or a held assignment for that standby. After pressure subsides, the ordinary idle grace and charge checks still apply. Only a grant and a successful guarded claim can authorize a build.
 
 #### Supplying a Linux allocation reading
 
@@ -1342,7 +1368,7 @@ On the source host choose a unit containing the intended allocation. For a dedic
 
 Run `nix run .#hydra-phase-collect -- --baseline /etc/hydra/primary.json` on Linux for one observation. The packaged binary also accepts an absolute `systemctl` field or `HYDRA_TELEMETRY_SYSTEMCTL`. The interval is a positive 32-bit wait in milliseconds. Use the actual elapsed timestamps for rates.
 
-Provision the consumer's expected meter independently. Match the configured source worker name and set `clockId` from `/proc/sys/kernel/random/boot_id` on that host. Obtain `incarnation` and the cgroup using `systemctl show -p InvocationID -p ControlGroup -- nix-daemon.service`. For `scope`, use `provider` equal to `linux-cgroup-v2`, `identity` equal to the cgroup without the leading slash, `domain` equal to `resourceGroup` and `memoryBasis` equal to `charged`. Recheck these bindings after restart or reboot before changing the trusted configuration.
+Provision the consumer's expected meter independently. Match the configured source worker name and set `clockId` from `/proc/sys/kernel/random/boot_id` on that host. For a socket-activated daemon, start the service first. Require a nonzero invocation ID. Obtain `incarnation` and the cgroup using `systemctl show -p InvocationID -p ControlGroup -- nix-daemon.service`. For `scope`, use `provider` equal to `linux-cgroup-v2`, `identity` equal to the cgroup without the leading slash, `domain` equal to `resourceGroup` and `memoryBasis` equal to `charged`. Recheck these bindings after restart or reboot before changing the trusted configuration.
 
 #### Delivering readings automatically
 %%%
