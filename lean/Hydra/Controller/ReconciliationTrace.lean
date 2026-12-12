@@ -2,6 +2,7 @@ module
 
 public import Hydra.Controller.Reconcile
 public import Hydra.Protocol.Reconciliation
+import all Hydra.Protocol.Reconciliation
 import Std.Sync.Mutex
 
 /-!
@@ -97,23 +98,81 @@ private def Observation.key? : Observation OperationId Claimant Descriptor → O
   | .workStarted key _ | .evidenceAccepted key _
   | .resolutionRequested key _ _ _ | .resolutionReturned key _ => some key
 
-/-- A normalized observation, with its synchronous payloads and checked path. -/
+/-- A nonempty local path indexed by its last phase and the exact payloads
+of its messages. A failed call adds a transition without adding a reply. -/
+public inductive Recorded : Phase OperationId Claimant Descriptor →
+    List (Payload OperationId Claimant Descriptor) → Prop where
+  /-- Record the first message of a fresh cycle. -/
+  | single {phase} (message : Message .ready phase) : Recorded phase message.payload.toList
+  /-- Extend the same path and transcript by one message. -/
+  | tail {phase next payloads} (prior : Recorded phase payloads) (message : Message phase next) :
+      Recorded next (payloads ++ message.payload.toList)
+
+/-- Submission carries the key, claimant and assignment of the reported work. -/
+public theorem Recorded.submission {key : Key} {dispatch : Dispatch OperationId Claimant Descriptor}
+    {outcome : Outcome} {payloads} (recorded : Recorded (.resolving key dispatch outcome) payloads) :
+    ∃ prior, Recorded (.reported key dispatch outcome) prior ∧
+      payloads = prior ++ [.resolve key dispatch.claimant dispatch.assignment outcome] := by
+  cases recorded with
+  | single message => cases message
+  | tail prior message => cases message; exact ⟨_, prior, rfl⟩
+
+/-- A resolved transcript ends with its own receipt after the exact proposal. -/
+public theorem Recorded.resolved {key : Key} {dispatch : Dispatch OperationId Claimant Descriptor}
+    {outcome : Outcome} {receipt : Authorized.ResolveResult} {payloads}
+    (recorded : Recorded (.resolved key dispatch outcome receipt) payloads) :
+    ∃ prior, Recorded (.resolving key dispatch outcome) prior ∧
+      payloads = prior ++ [.receipt key receipt] := by
+  cases recorded with
+  | single message => cases message
+  | tail prior message => cases message; exact ⟨_, prior, rfl⟩
+
+/-- A lost reply leaves precisely the transcript through submission. -/
+public theorem Recorded.uncertain {key : Key} {dispatch : Dispatch OperationId Claimant Descriptor}
+    {outcome : Outcome} {payloads}
+    (recorded : Recorded (.resolutionUncertain key dispatch outcome) payloads) :
+    Recorded (.resolving key dispatch outcome) payloads := by
+  cases recorded with
+  | single message => cases message
+  | tail prior message =>
+    cases message
+    simpa [Message.payload] using prior
+
+/-- A phase and transcript justified by one local path. -/
 public structure Witness (OperationId Claimant Descriptor : Type) where
   private mk ::
   /-- The last phase reached by the normalized observation. -/
   phase : Phase OperationId Claimant Descriptor
-  /-- A typed session path from the ready phase to the last phase. -/
-  path : Path .ready phase
   /-- The communication payloads of the checked messages in order. -/
   payloads : List (Payload OperationId Claimant Descriptor)
+  /-- The same messages justify the last phase and every payload. -/
+  recorded : Recorded phase payloads
+
+/-- Forget the recorded payloads to recover the typed session path. -/
+public theorem Witness.path (witness : Witness OperationId Claimant Descriptor) :
+    Path .ready witness.phase := by
+  obtain ⟨phase, payloads, recorded⟩ := witness
+  induction recorded with
+  | single message => exact .single ⟨message⟩
+  | tail _ message prior => exact .tail prior ⟨message⟩
+
+/-- The first communication requests the inventory, even if the read fails. -/
+public theorem Witness.starts (witness : Witness OperationId Claimant Descriptor) :
+    ∃ rest, witness.payloads = .requestKeys :: rest := by
+  obtain ⟨phase, payloads, recorded⟩ := witness
+  induction recorded with
+  | single message => cases message; exact ⟨[], rfl⟩
+  | tail _ message prior =>
+    obtain ⟨rest, rfl⟩ := prior
+    exact ⟨rest ++ message.payload.toList, rfl⟩
 
 private def start : Witness OperationId Claimant Descriptor :=
-  ⟨.awaitingKeys, .single ⟨.requestKeys⟩, Message.requestKeys.payload.toList⟩
+  ⟨.awaitingKeys, Message.requestKeys.payload.toList, .single .requestKeys⟩
 
 private def Witness.advance (witness : Witness OperationId Claimant Descriptor)
     {next : Phase OperationId Claimant Descriptor} (message : Message witness.phase next) :
     Witness OperationId Claimant Descriptor :=
-  ⟨next, .tail witness.path ⟨message⟩, witness.payloads ++ message.payload.toList⟩
+  ⟨next, witness.payloads ++ message.payload.toList, .tail witness.recorded message⟩
 
 /-- The observed payloads have a synchronous run of the projected endpoints.
 Failure phases retain their attempted calls and all replies actually observed. -/
