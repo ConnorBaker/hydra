@@ -7,6 +7,7 @@ import Hydra.Protocol.EvaluationRecovery
 import Hydra.Protocol.JobsetRegistration.Service
 import Hydra.Protocol.JobsetRegistryRead
 import Hydra.Protocol.Placement.Service
+import Hydra.Protocol.ReceiptHandoff
 import Hydra.Protocol.ShardDelegation
 import Hydra.Protocol.WorkerControl.Exchange
 
@@ -47,7 +48,10 @@ public def discovery : Except String (List Arrow) :=
     (Hydra.Protocol.Discovery.admitBeforeFinish Unit)
 
 /-- Render the shared request and reply choreography at the caller's payload types. -/
-private def requestReply (Request Reply : Type) (caller service request operation : String) :
+private def requestReplyArrows {Request Reply : Type}
+    (script : Choreography Hydra.Protocol.ShardDelegation.Role Unit
+      (Hydra.Protocol.ShardDelegation.Value Request Reply) Unit Empty Empty)
+    (caller service request operation : String) :
     Except String (List Arrow) :=
   messages
     (fun | .worker => caller | .parent => service)
@@ -55,7 +59,15 @@ private def requestReply (Request Reply : Type) (caller service request operatio
       (fun | .request _ => request | .response .. => "response")
       (fun _ => operation))
     Empty.elim
-    (Hydra.Protocol.ShardDelegation.exchange Request Reply)
+    script
+
+private def requestReply (Request Reply : Type) :=
+  requestReplyArrows (Hydra.Protocol.ShardDelegation.exchange Request Reply)
+
+/-- The exchange models a reply even if the receiving registry declines. -/
+public def receiptHandoff : Except String (List Arrow) :=
+  requestReplyArrows (Hydra.Protocol.ReceiptHandoff.exchange Unit Unit Unit)
+    "Caller" "Receiving registry" "subject, reference?" "attest"
 
 /-- One prelaunch exchange between caller and evaluator. -/
 public def prelaunch : Except String (List Arrow) :=

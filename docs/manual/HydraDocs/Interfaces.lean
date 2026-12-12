@@ -4,6 +4,7 @@ import Hydra.Completion.ManagedRetention
 import Hydra.Completion.Reserved
 import Hydra.Completion.ReservedEvidence
 import Hydra.Completion.Store
+import Hydra.Controller.DecisionRecovery
 import Hydra.Controller.GrantProposalJournal
 import Hydra.Controller.GrantRecoveryTrace
 import Hydra.Controller.JobsetRunRegistry
@@ -131,7 +132,7 @@ Fix a registry history and the selected occurrences for one page. A proposed che
 Conversely, a successful session justified by the final registry admits an exact replay from that registry. This constructs a fresh pass. The observations alone cannot reconstruct earlier writes or callback effects.
 :::
 
-:::theorem "report-materialization-runtime" (parent := "report-materialization-refinement") (uses := "ordered-registration-correspondence, report-receipt-checkpoint-counterexample, selection-from-open-prefix, ordered-runtime-retry, ordered-runtime-lost-reply, ordered-runtime-resumed, ordered-runtime-selection, open-report-pass, named-report-visit")
+:::theorem "report-materialization-runtime" (parent := "report-materialization-refinement") (uses := "ordered-registration-correspondence, report-receipt-checkpoint-counterexample, selection-from-open-prefix, ordered-runtime-retry, ordered-runtime-lost-reply, ordered-runtime-resumed, ordered-runtime-selection, open-report-pass, named-report-visit, named-sqlite-replay")
 The {bpref "ordered-runtime-page"}[successful page step] relates a checkpoint proposal to its poll, classification and ordered registration rounds in Lean for the caller's registration policy. The {bpref "ordered-runtime-selection"}[named selection law] identifies requests at the first occurrence of a name when the reported job provides the requested output.
 
 After a failed page notification, the {bpref "ordered-runtime-retry"}[page retry law] gives the same ordered intents and keys on a second successful step from the old checkpoint. This requires the same fresh rows, interpretation, job observations, selection and evidence functions. Each successful registration and callback must preserve earlier bindings and record the returned pair. The bindings must survive the interruption and the next poll.
@@ -140,7 +141,7 @@ If a {bpref "ordered-runtime-lost-reply"}[registration call raises an I/O error]
 
 The {bpref "ordered-runtime-resumed"}[resumed step] connects this interruption to a successful retry from the old checkpoint. With the same interpretation, job observation, selection and evidence functions, only the fresh rows through the interrupted row need to repeat. Both passes must satisfy the registration and callback law above, and the next poll must preserve the bindings represented immediately before the failed call. The retry recovers the confirmed pairs in order and returns a key for the interrupted request. A binding for that request in the registry after the new poll determines the key. The key alone cannot tell who allocated it.
 
-The {bpref "open-report-pass"}[pass from zero] reconstructs local checkpoints over successful single-report pulls whose first ranges observe an open journal. The {bpref "named-report-visit"}[named consumer] checks enrollment and registers the due requests in order before appending a page. For successful classification with fixed policy, work and ordinals, splitting the page preserves those requests given agreement on the relevant prior names.
+The {bpref "open-report-pass"}[pass from zero] reconstructs local checkpoints over successful single-report pulls whose first ranges observe an open journal. The {bpref "named-report-visit"}[named consumer] registers the due requests in order before appending a page. A successful classification with fixed policy, work and ordinals gives the same requests across page splits when the relevant prior names agree. For {bpref "named-sqlite-replay"}[SQLite replay], justify each first-answer query against the retained prefix at that visit.
 
 Authenticate the producer, polled prefix and prior answers. Show that the same citations and keys survive interruptions, duplicate observations, page boundary changes and sealing. Determine which append took effect before resuming. A callback can perform an effect and then fail. Any promise of unique delivery needs evidence beyond exact registration replay.
 :::
@@ -168,6 +169,8 @@ Publication requires usable roots for all selected names in one destination obse
 Retention can begin after realization. Suppose a worker reports success and a consumer later asks to retain the result. The consumer must identify the winning result and check the selected artifacts and their closure at the destination. An artifact could have been removed and restored between the report and the first check. A promise covering that interval needs evidence of continuous protection. See the {bpref "publication-retention-contract"}[retention contract].
 
 The {bpref "named-output-handover"}[named worker] can protect an output against collection until a registry takes over. This requires the store to honor both sets of roots and the deployment to preserve the links. A provisional root can persist indefinitely if the handoff stops. Progress needs a caller that resumes the handoff and a responsive store and registry.
+
+After a lost reply, {bpref "receipt-handoff-retry"}[retrying installation] can recover the same reference if the receiver kept the binding. With the reference, an operator can request a fresh observation without reinstalling the binding. Check that the response describes this observation. An old tag can still match the reference.
 
 A {bpref "named-receipt-transfer"}[verified receiving receipt] can identify the same reachable closure at another store. Authenticate the original selection and tie both store observations to the receipt. To promise availability over time, justify the {bpref "retained-job-transfer"}[transfer conditions] at each promised receiving observation. Before releasing the worker’s root, establish how the receiver preserves its own roots.
 
@@ -287,6 +290,14 @@ One legal order explaining the calls in a trace suffices to preserve each expose
 
 :::theorem "unprotected-terminal-read" (parent := "completion-contracts") (uses := "persistent-terminal-visibility, protected-authority-promotion-history") (lean := "Hydra.Persistence.unprotected_read")
 A caller reserves a generation and receives confirmation. A resolution records success but its reply is lost. An authoritative read returns success. If only the reservation is protected, a successor can serve a snapshot containing just that reservation. A read started after the first read returns can then report pending. The calls before promotion admit a legal order. The combined history loses an exposed decision and admits no legal order.
+:::
+
+:::theorem "protected-decision-recovery" (parent := "completion-contracts") (uses := "protected-authority-promotion-history, invoked-grant-receipt, recoverable-generation-runner") (lean := "Hydra.Controller.DecisionRecovery.origin, Hydra.Controller.DecisionRecovery.attributed, Hydra.Controller.DecisionRecovery.survives, Hydra.Controller.DecisionRecovery.replay, Hydra.Controller.DecisionRecovery.Returned, Hydra.Controller.DecisionRecovery.recovery, Hydra.Controller.DecisionRecovery.invented_suffix")
+Suppose one order explains the protected completion journal from empty and its authoritative read is terminal. That prefix identifies a successful grant and a matching guarded proposal among the supplied invocations. The proposal either received a first-commit receipt or went unanswered. Identical retries can obscure which occurrence committed.
+
+Each successfully interpreted successor read retains the outcome. Retrying under the same claimant and assignment confirms it or reports conflict for a different outcome. A fresh classified controller attempt with a successful dispatch poll ends there with no dispatch. That result alone does not establish a decision. The proof leaves poll side effects, outstanding work and availability open.
+
+Each successful operation needs a serving cut extending the protected prefix. The provider must justify the original calls, protection of exposed decisions, fencing and port interpretations. A promoted suffix can invent a terminal decision for another generation while preserving the protected one. Its provenance requires separate evidence.
 :::
 
 A backend claiming linearizability must identify all the calls and authoritative replies in its scope, justify its initial state and establish the legal order for every possible trace under its declared crash and visibility assumptions. It must explain when a reply counts as an acknowledgement and how recovery preserves exposed decisions. The {bpref "sql-completion-refinement"}[SQL] and {bpref "database-failover-refinement"}[failover] obligations remain open. For eventual {bpref "recover-committed-completion"}[recovery], justify response and connectivity guarantees, correlate delivered replies with the caller’s reads and provide polling opportunities even when no hints arrive.

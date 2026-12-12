@@ -41,6 +41,8 @@ Authority promotion
 In the journal model, a successor may serve authoritative reads only from an applied snapshot extending the protected observations. A former epoch cannot append or serve new authoritative reads once replaced. Repeated promotion preserves covered decisions, grant receipts, reports, and seals. A standby can receive the deciding command while its applied snapshot still reads pending.
 :::
 
+See {bpref "protected-decision-recovery"}[decision recovery] for what a protected terminal read establishes about the original invocations and later retries.
+
 A deployment can also interpret a compacted or per-key backend as a covered authoritative snapshot. The {bpref "scoped-completion-substitution"}[scoped completion law] uses exact entries and first receipt observations at the same cut. The deployment still establishes which clients can obtain those observations, physical exclusion of the old authority, and legal histories for writes and cross-key operations.
 
 :::theorem "authority-handoff-history" (parent := "authority-promotion") (uses := "protected-authority-promotion-history") (lean := "Hydra.AuthorityHandoff.State.refines, Hydra.AuthorityHandoff.State.Step.epoch_change_requires_publish, Hydra.AuthorityHandoff.State.cached_route_fenced, Hydra.AuthorityHandoff.State.authorized_reply_survives, Hydra.AuthorityHandoff.State.withdrawal_leaves_cached_route")
@@ -855,7 +857,7 @@ Use a fresh SQLite registry for `remote.registry` and a separate SQLite ledger. 
 
 Map the `example/main` jobset to evaluator profile `main` at ordinary evaluator authority `east`. For a protected journal, replace `east` in the gateway, scheduler route and selection rule with the provisioned identity and set `enablePrelaunch` on the scheduler route. The placement's `worker` is a planner label. Add this entry under `remote`. Omit `shards`, `evaluationAdmission`, `reservations`, `realizationWorker` and `publication` there, and omit top-level `workers` and `realizationPlanner`. The gateway registers triggers and displays evaluator progress, launch claims and decisions. A claim means execution may have started.
 
-After success the {bpref "scheduled-report-path"}[scheduled observation] includes `reportedPath` only when exactly one entry matches the selected output name and supplies an absolute path. This is the evaluator's report. The gateway leaves `outputPath` and `publication` empty. For a floating output it shows the derivation, even if the worker has since resolved and retained the result. Worker status alone cannot recover that path.
+After success the {bpref "scheduled-report-path"}[scheduled observation] includes `reportedPath` only when exactly one entry matches the selected output name and supplies an absolute path. This is the evaluator's report. By default the gateway leaves `outputPath` and `publication` empty. For a floating output the page shows the derivation, even if a worker has since resolved and retained the result.
 
 ```
 "namedQueue": {
@@ -884,6 +886,16 @@ In a new `queue.json`, set `registrations` to the gateway's absolute registry pa
 },
 "realizationWorkers": [{"claimant":"19","host":"127.0.0.1","port":50070}]
 ```
+
+To see the {bpref "scheduled-worker-result"}[worker's result] for a successful build, optionally copy the `realizationWorkers` array into the gateway's `remote.namedQueue` under the name `resultWorkers`. For example, add this field alongside `evaluationPlacement`.
+
+```
+"resultWorkers": [{"claimant":"19","host":"127.0.0.1","port":50070,"timeoutMs":500}]
+```
+
+Configure one trusted endpoint per claimant you want to observe. Preserve the ledger, worker scope and routing to the same protected worker. For each jobset detail request, optional worker calls share one second across all selections. A route's `timeoutMs` can shorten its call. This budget excludes any guarantee on database or page latency.
+
+The gateway asks the winning worker for the exact assignment. A matching result supplies `outputPath` even if evaluation left the path unknown. The page labels it as a worker observation. The path belongs to that worker's target store. A cached success can outlive the stored bytes. A timeout, inaccessible worker or restart that loses the binding can leave only the original report and successful status. Neither observation establishes live availability or publication.
 
 Initialize the ledger with `nix run .#hydra-scheduler -- reconcile ./queue.json --once`. On the realization worker set `ledger.backend` to `named-sqlite`, `ledger.database` to the ledger path, `ledger.claimant` to `"19"` and `ledger.durableLaunches` to `true`. Copy the queue's pool and limits into `ledger` and omit `slots`. Configure a `launchScopes` entry with key `build`, both store selectors, the matching store directory and the supported systems. Keep the selected profile, store bindings, charges, routes and claimants available for outstanding grants.
 

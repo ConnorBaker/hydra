@@ -2,6 +2,7 @@ import Hydra.Controller.JobsetRunRegistry.Allocation
 import Hydra.Controller.ShardAuthority.Refinement
 import Hydra.Denotation
 import Hydra.Denotation.CausalAdmission
+import Hydra.Denotation.CausalAdmission.Recovery
 import Hydra.Denotation.CompletionFailover
 import Hydra.Denotation.ConcurrentGrants
 import Hydra.Denotation.EvaluationFailover
@@ -918,7 +919,7 @@ Quiescence observations from different execution boundaries can arrive at differ
 :::
 
 :::theorem "worker-execution-refinement" (parent := "scheduling") (uses := "grant-reuse-and-replacement, grant-replay-without-charge, worker-settlement-quiescence, worker-replacement-settlement, routed-worker-quiescence") (tags := "open-obligation")
-*Open obligation.* Relate start, revocation, quiescence, and settlement at a worker to one execution identity across retries and endpoint replacement. Bind the worker permission to its exact grant, justify the complete intervening history and fixed charges, and make the check atomic with the start. Give an observation that accounts for every physical process and exercisable start permission, matches them to holds, and preserves injectivity across distinct attempts. Establish that the evidence authorized to release a hold covers the entire attempt, including any descendant process that can still consume capacity. Relate the {bpref "scoped-worker-recovery-sweep"}[managed recovery inventory] to the exact unsettled holds and pending launch rights across failures.
+*Open obligation.* Relate start, revocation, quiescence, and settlement at a worker to one execution identity across retries and endpoint replacement. Bind the worker permission to its exact grant, justify the complete intervening history and fixed charges, and make the check atomic with the start. Match each independently outstanding run or exercisable start to a distinct charge. Size each charge for all delegated work within it. For a {bpref "remote-execution-boundary"}[remote executor], justify {bpref "remote-run-accounting"}[one launch history across aliases] and the {bpref "remote-executor-retirement"}[admission and route fences] at that {bpref "remote-executor-correspondence"}[deployment]. Establish that the evidence authorized to release a hold covers the entire attempt, including any descendant process that can still consume capacity. Relate the {bpref "scoped-worker-recovery-sweep"}[managed recovery inventory] to the exact unsettled holds and pending launch rights across failures.
 :::
 
 :::definition "authority-and-capacity" (parent := "scheduling") (uses := "request-resolution, guarded-completion-history, scoped-reservation, worker-settlement-quiescence") (lean := "Hydra.ExecutionAuthority.Attempt, Hydra.ExecutionAuthority.Policy, Hydra.ExecutionAuthority.State, Hydra.ExecutionAuthority.Admissible, Hydra.ExecutionAuthority.MayUse, Hydra.ExecutionAuthority.Guard, Hydra.ExecutionAuthority.State.change, Hydra.ExecutionAuthority.State.install, Hydra.ExecutionAuthority.State.advance, Hydra.ExecutionAuthority.Step, Hydra.ExecutionAuthority.Safe")
@@ -979,6 +980,14 @@ A separate guarantee allows delayed contact. Keep the same candidate in one posi
 Bound the first turn by modular arithmetic. Apply the grant law at that tick. For delayed contact, project the slot to prefix service and use recurring visits followed by the service and observation windows. An external permission that waits for a seal could still block admission.
 :::
 
+:::theorem "grant-retry-window" (parent := "scheduling") (uses := "rotating-admission, ambiguous-grant-retry") (lean := "Hydra.CausalAdmission.Opportunity, Hydra.CausalAdmission.Reconciles, Hydra.CausalAdmission.Window, Hydra.CausalAdmission.Window.outcome, Hydra.CausalAdmission.rotating_recovery, Hydra.CausalAdmission.observed_too_early")
+A rival can take the last slot after planning. Start with a pending call and an unused operation. Through a finite sequence of exact retries, let intervening work preserve the watched record and caller state. Require a serviced contact that passes the current reservation checks and assume the generation still awaits its first assignment whenever such a contact finds no receipt yet.
+
+The first such contact installs assignment zero. The caller settles this exact grant by the end of the window if and only if it observes a contact from that point through the end. Observation of a matching receipt includes successful local settlement. The caller can see a full pool, retry after a release and lose the grant reply. The earlier refusal leaves the caller waiting.
+
+With a common authority history and an initially idle, eager caller, the candidate need only occupy its position and be ready at its turn within one rotation. Given the retry window after preparation and an observed final contact, the caller recovers the grant even if the roster changes. The receipt can outlive dispatch authority.
+:::
+
 :::theorem "bounded-prepared-grant-progress" (parent := "scheduling") (uses := "atomic-reservation-and-grant") (lean := "Hydra.SchedulerProgress.commit_during_ready_window, Hydra.SchedulerProgress.settles_within, Hydra.SchedulerProgress.replay_after_policy_change, Hydra.SchedulerProgress.alternating_opportunities_can_miss")
 An exact prepared grant commits when it stays admissible until a retry reaches the authority. A later matching reply or retained receipt lookup settles the caller within the combined service and observation bounds, even when eligibility changes after commit. Polling and capacity can recur independently without ever coinciding.
 :::
@@ -1007,8 +1016,8 @@ A caller can wait for temporary ineligibility or request permanent withdrawal of
 If the grant commits first, a later retirement and recovery read preserve the original receipt, dispatch, and allocation. If retirement commits first, a caller that lost the retirement response can recover the fence with a read and clear the pending proposal. A distinct operation can acquire its own guarded grant for the same generation. Later eligibility of the old placement cannot revive the retired operation.
 :::
 
-:::theorem "scheduler-progress" (parent := "scheduling") (uses := "rotating-admission, authority-history-correspondence, standing-obligations, plan-execution-refinement, placement-feasibility-composition, stale-placement-race") (tags := "open-obligation")
-*Open obligation.* Show which outstanding requests enter the roster. Justify the permissions, worker eligibility, usable inputs and charges at each visit. Identify the actual authority step, account for competing operations between observations and connect grant recovery to worker start. Give a common order for concurrent plan fragments that preserves the returned bundles. For each class promised service, prove progress on maximal executions covered by that policy's eligibility, capacity, retry, and fairness assumptions. Then show that the scheduler meets the chosen contract. An execution can reach terminal resolution by expiry while every suitable worker is unavailable. A successful fulfillment guarantee needs assumptions that give the work an opportunity to run.
+:::theorem "scheduler-progress" (parent := "scheduling") (uses := "grant-retry-window, authority-history-correspondence, standing-obligations, plan-execution-refinement, placement-feasibility-composition, stale-placement-race") (tags := "open-obligation")
+*Open obligation.* Show which outstanding requests enter the roster. Justify the permissions, worker eligibility, usable inputs and charges at each visit. Identify the actual authority step, account for competing operations between observations and connect grant recovery to worker start. For a queue that retries pending calls, establish that each job promised admission receives a visit, reaches the authority while capacity is available and learns its receipt. Alternating work classes alone gives no such guarantee. Give a common order for concurrent plan fragments that preserves the returned bundles. For each class promised service, prove progress on maximal executions covered by that policy's eligibility, capacity, retry, and fairness assumptions. Then show that the scheduler meets the chosen contract. An execution can reach terminal resolution by expiry while every suitable worker is unavailable. A successful fulfillment guarantee needs assumptions that give the work an opportunity to run.
 :::
 
 # Administration and accounting
