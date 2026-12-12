@@ -30,20 +30,9 @@ def prepare(machine, producer, provider, address):
     authority = producer.succeed(shlex.join([tools["evaluator"], "--provision-journal", evaluator_config])).strip()
     assert re.fullmatch("hydra-journal-v1:[0-9a-f]{64}", authority), authority
     route = {"host": address, "port": tools["evaluatorPort"], "authority": authority}
-    override = descriptor(provider) | {"managedExecution": True}
-    configure(machine, f"{state}/gateway.json", {
-        "tools": {"store": "local"},
-        "jobsets": [inputs[rev] | {"project": "demo", "name": rev, "selections": selections} for rev in revisions],
-        "remote": {
-            "evaluator": route | {"iets": tools["iets"]},
-            "profiles": [{"project": "demo", "jobset": rev, "profile": rev} | override for rev in revisions],
-            "registry": {"backend": "sqlite", "database": registry, "executable": tools["sqlite"]},
-            "namedQueue": pool | {"ledger": ledger, "evaluationPlacement": evaluation},
-        },
-    })
     configure(machine, f"{state}/queue.json", pool | {
         "sqlite": tools["sqlite"], "ledger": ledger, "registrations": registry,
-        "evaluationScopes": [f'["demo","{rev}"]' for rev in revisions],
+        "evaluationScopes": ['["demo","main"]'],
         "evaluators": [route | {"claimant": evaluation["claimant"], "enablePrelaunch": True}],
         "materialization": {"reportPage": 1, "selections": [selection | {
             "authority": route["authority"], "profile": rev, "originStore": "local",
@@ -53,7 +42,7 @@ def prepare(machine, producer, provider, address):
                                 "timeoutMs": 60000}],
     })
     configure_worker(machine, f"http://{address}:{tools['cachePort']}", tools["buildNix"])
-    return config | {"prelaunchAuthority": authority}
+    return config | {"prelaunchAuthority": authority}, route
 
 
 def argv(provider, revision):
@@ -206,23 +195,57 @@ def build_next(machine, producer, client, provider, revision, waiting, count):
     print(f"{provider} {revision} report {ordinal} built {drv} dev {output} containing {contents!r}", flush=True)
 
 
-def run_revision(machine, producer, provider, client, revision, invocation, config):
+def run_revision(machine, producer, provider, client, revision, invocation, settings, previous):
+    config, route = settings
     # Publication authorizes one deployed profile at a time. Rotate it
-    # between completed jobsets, retaining the queue, journal and stores.
+    # between completed revisions, retaining the queue, journal and stores.
     configure(producer, evaluator_config, config | {"derivationPublication": publication(revision, selections)})
     producer.succeed("systemctl restart scheduled-evaluator")
     producer.wait_for_open_port(tools["evaluatorPort"], timeout=timeout)
-    if invocation == 1:
-        machine.succeed("systemctl start scheduled-web")
-        machine.wait_for_open_port(3000, addr="127.0.0.1", timeout=timeout)
+    instance = "systemctl show scheduled-web -p InvocationID --value"
+    old = None
+    if previous:
+        old = machine.succeed(instance).strip()
+        machine.succeed("systemctl stop scheduled-web", timeout=timeout)
+    inputs = {"source": snapshots[revision], "evaluationArgs": args}
+    override = descriptor(provider) | {"managedExecution": True}
+    configure(machine, f"{state}/gateway.json", {
+        "tools": {"store": "local"},
+        "jobsets": [inputs | {"project": "demo", "name": "main", "selections": selections}],
+        "remote": {
+            "evaluator": route | {"iets": tools["iets"]},
+            "profiles": [{"project": "demo", "jobset": "main", "profile": revision} | override],
+            "registry": {"backend": "sqlite", "database": registry, "executable": tools["sqlite"]},
+            "namedQueue": pool | {"ledger": ledger, "evaluationPlacement": evaluation},
+        },
+    })
+    machine.succeed("systemctl start scheduled-web")
+    machine.wait_for_open_port(3000, addr="127.0.0.1", timeout=timeout)
+    if previous:
+        current = machine.succeed(instance).strip()
+        assert old and current and old != current
+    else:
         machine.succeed(f"systemctl start {builder['unit']}")
         machine.wait_for_open_port(builder["port"], addr="127.0.0.1", timeout=timeout)
     authority = config["prelaunchAuthority"]
-    url = f"{origin}/jobset/demo/{revision}"
+    url = f"{origin}/jobset/demo/main"
     curl = [tools["curl"], "-fsS", "--max-time", "10", url]
     detail = shlex.join(curl + ["-H", "Accept: application/json"])
     machine.wait_until_succeeds(detail, timeout=timeout)
-    assert json.loads(machine.succeed(detail))["latest"] is None
+    observed = json.loads(machine.succeed(detail))
+    assert observed["source"] == snapshots[revision], observed
+    if previous:
+        old_post, old_url, _, prior, retained_rows = previous
+        deadline = time.monotonic() + timeout.total_seconds()
+        while observed["latest"]["status"] == "pending" and time.monotonic() < deadline:
+            time.sleep(0.2)
+            observed = json.loads(machine.succeed(detail))
+        assert observed["latest"] == prior and prior["source"] == snapshots["one"], observed
+        page = check_replay(machine, old_post, old_url, prior["id"])
+        assert "<dt>Run source</dt>" in page and snapshots["one"] in page and snapshots["two"] in page
+        assert replay_snapshot(machine, producer) == retained_rows
+    else:
+        assert observed["latest"] is None
     page = machine.succeed(shlex.join(curl + ["-H", "Accept: text/html"]))
     form = re.search(r'<form method="post"\s+action="([^"]+)">', page)
     field = re.search(r'<input type="hidden" name="triggerId"\s+value="([0-9a-f-]{36})">', page)
@@ -234,6 +257,7 @@ def run_revision(machine, producer, provider, client, revision, invocation, conf
     submit_and_restart(machine, producer, post, url, detail, invocation, field[1])
     enrolled = read(machine, registry, "SELECT CAST(binding AS TEXT) FROM hydra_jobset_runs "
                     f"WHERE invocation={invocation} AND CAST(trigger AS TEXT)='{field[1]}'")
+    assert read(machine, registry, "SELECT DISTINCT CAST(scope AS TEXT) FROM hydra_jobset_runs") == '["demo","main"]'
     binding = json.loads(enrolled)
     assert binding["arguments"] == [*args, snapshots[revision]] and binding["selections"] == selections
     retained = binding["producer"]
@@ -308,6 +332,7 @@ def run_revision(machine, producer, provider, client, revision, invocation, conf
         time.sleep(0.2)
         final = json.loads(machine.succeed(detail))["latest"]
     assert final["id"] == invocation and final["status"] == final["evaluation"]["status"] == "succeeded", final
+    assert final["source"] == snapshots[revision]
     check_builds(final, invocation, facts)
     stored = replay_snapshot(machine, producer)
     assert machine.succeed(post) == f"303 {url}"
@@ -336,10 +361,11 @@ for host, remote, name, address, client in (
 ):
     with subtest(f"Provision separate {name} evaluator and controller stores"):
         settings = prepare(host, remote, name, address)
+    first = None
     for index, revision in enumerate(revisions, 1):
         mode = "one shared slot" if shared_slot else "spare build capacity"
         with subtest(f"{name} exports revision {revision} and builds both selections with {mode}"):
-            results[name, revision], replay = run_revision(host, remote, name, client, revision, index, settings)
+            results[name, revision], replay = run_revision(host, remote, name, client, revision, index, settings, first)
             if index == 1:
                 first = replay
     replay_original(host, remote, first, replay)

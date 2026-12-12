@@ -238,7 +238,7 @@ Both drivers retry the form after success and check for one run per revision and
 tag := "scheduled-cross-host-checks"
 %%%
 
-The two cross-host comparisons give each provider a pair of guests. One hosts the web form, queue and managed builder. The other runs the managed evaluator and publishes derivation closures to a signed cache. Each pair processes two revisions as separate jobsets. For the first trigger the client leaves the reply unread. The driver confirms the committed registration in SQLite, restarts the web service and retries the form. The replay must identify the original run before the producer starts.
+The two cross-host comparisons give each provider a pair of guests. One hosts the web form, queue and managed builder. The other runs the managed evaluator and publishes derivation closures to a signed cache. Each pair processes two revisions of the same jobset, `demo/main`. For the first trigger the client leaves the reply unread. The driver confirms the committed registration in SQLite, restarts the web service and retries the form. The replay must identify the original run before the producer starts.
 
 The driver selects `dev` for the literal name `early.job` and for the two segments `early`, `job`. A file lease blocks the second import. While the same reader waits, the first report must remain the only entry in the open journal. The driver checks the first realization intent against that report and observes the evaluation charge.
 
@@ -249,7 +249,11 @@ For each build the driver checks the exact grant and worker admission. Before di
 
 After both scheduled builds, the evaluator guest builds each selected `dev` output directly with substitution and remote building disabled. The driver verifies the two-path closure in each store and compares NAR hashes, sizes and references. This checks the contents at query time. Retention at a separate publication destination needs its own evidence.
 
-The driver checks each producer's executable, arguments, exit status and report count. After the second jobset succeeds, replaying the first token and all three scheduler commands must preserve both runs, their reports, citations, grants and launch records. The providers must agree on derivation and named output paths by segmented name, allowing different report orders.
+The driver checks each producer's executable, arguments, exit status and report count. The providers must agree on derivation and named output paths by segmented name, allowing different report orders.
+
+Only after the first run succeeds does the driver change the jobset source, the gateway's profile mapping and the evaluator's publication profile. Before a fresh trigger, the jobset must show the new source while its latest run retains the old source. Replaying the first token must identify that run and leave the stored records unchanged. The driver submits a fresh token twice at the same URL and checks that both runs share one scope and each retains its own source and profile.
+
+After the second run succeeds, replaying the first token must still identify the first run while the page shows the second as latest. The driver reruns reconciliation and both dispatch commands. The second run must remain latest, with both runs, their reports, citations, grants and launch records unchanged.
 
 ## Evaluation shards
 

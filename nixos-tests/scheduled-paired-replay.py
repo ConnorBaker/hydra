@@ -4,10 +4,12 @@
 
 def check_replay(machine, post, url, invocation):
     cookies = f"{state}/replay-cookies"
+    machine.succeed(f"rm -f {cookies}")
     assert machine.succeed(post + " " + shlex.join(["-c", cookies])) == f"303 {url}"
     page = machine.succeed(shlex.join([tools["curl"], "-fsS", "--max-time", "10", "-b", cookies,
                                        "-H", "Accept: text/html", url]))
     assert f"This request was already registered as run {invocation}." in page
+    return page
 
 
 def submit_and_restart(machine, producer, post, url, detail, invocation, token):
@@ -67,7 +69,8 @@ def replay_snapshot(machine, producer):
 
 def replay_original(machine, producer, first, second):
     post, url, detail, original, before = first
-    _, _, fresh_detail, fresh, after = second
+    fresh_post, fresh_url, fresh_detail, fresh, after = second
+    assert url == fresh_url and detail == fresh_detail and post != fresh_post
     assert original["id"] != fresh["id"]
     for key, previous in before.items():
         current = after[key]
@@ -75,9 +78,10 @@ def replay_original(machine, producer, first, second):
             assert previous == current[:len(previous)], key
         else:
             assert previous <= current, key
-    check_replay(machine, post, url, original["id"])
+    page = check_replay(machine, post, url, original["id"])
+    assert f"<h3>Run {fresh['id']}</h3>" in page
     for command in ("reconcile", "execute-evaluations", "execute-realizations"):
         machine.succeed(scheduler(command), timeout=timeout)
-    assert json.loads(machine.succeed(detail))["latest"] == original
-    assert json.loads(machine.succeed(fresh_detail))["latest"] == fresh
+    observed = json.loads(machine.succeed(detail))
+    assert observed["latest"] == fresh and observed["source"] == fresh["source"]
     assert replay_snapshot(machine, producer) == after
