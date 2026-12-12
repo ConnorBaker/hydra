@@ -9,20 +9,6 @@ def envoy(machine, *args):
     return postgres_kubectl(machine, "-n", "envoy-gateway-system", *args)
 
 
-def spread_controllers():
-    # The proxies retain their last routes without a controller. A cold
-    # backend at a new IP also needs an active endpoint watcher.
-    separate = {
-        "topologyKey": "kubernetes.io/hostname",
-        "labelSelector": {"matchLabels": {"control-plane": "envoy-gateway"}},
-    }
-    affinity = {"podAntiAffinity": {"requiredDuringSchedulingIgnoredDuringExecution": [separate]}}
-    deployment = "deployment/envoy-gateway"
-    patch = {"spec": {"replicas": 2, "template": {"spec": {"affinity": affinity}}}}
-    envoy(kube1, "patch", deployment, "--type=merge", "-p", json.dumps(patch))
-    kube1.succeed(f"k3s kubectl -n envoy-gateway-system rollout status {deployment} --timeout=120s", timeout=timeout)
-
-
 def controller_snapshot():
     pods = json.loads(envoy(observer, "get", "pods", "-l", "control-plane=envoy-gateway", "-o=json"))["items"]
     ready = {
@@ -30,26 +16,87 @@ def controller_snapshot():
         for pod in pods if not pod["metadata"].get("deletionTimestamp")
         and any(c["type"] == "Ready" and c["status"] == "True" for c in pod["status"].get("conditions", []))
     }
-    leases = json.loads(envoy(observer, "get", "leases", "-o=json"))["items"]
-    holders = {lease["metadata"]["name"]: lease["spec"].get("holderIdentity") or "" for lease in leases}
-    return ready, holders
+    resource = json.loads(envoy(observer, "get", "lease/5b9825d2.gateway.envoyproxy.io", "-o=json"))
+    spec = resource["spec"]
+    holder = spec.get("holderIdentity") or ""
+    name, _, identity = holder.partition("_")
+    return ready, {
+        "uid": resource["metadata"]["uid"], "holder": holder, "pod": name if identity else "",
+        "transitions": spec.get("leaseTransitions", 0), "renewed": spec.get("renewTime"),
+    }
+
+
+def renewed_since(earlier, later):
+    # Compare timestamps only within a single holder's clock.
+    stamp = postgres_datetime.datetime.fromisoformat
+    return (all(later[field] == earlier[field] for field in ("uid", "holder", "transitions"))
+            and later["renewed"] and stamp(later["renewed"]) > stamp(earlier["renewed"]))
+
+
+def spread_controllers():
+    # Bootstrap the elected controller on the writer before creating the
+    # Gateway. Scale the same template once a sole leader has been observed.
+    eligible = "hydra.test/envoy-controller"
+    separate = {
+        "topologyKey": "kubernetes.io/hostname",
+        "labelSelector": {"matchLabels": {"control-plane": "envoy-gateway"}},
+    }
+    affinity = {"podAntiAffinity": {"requiredDuringSchedulingIgnoredDuringExecution": [separate]}}
+    deployment = "deployment/envoy-gateway"
+    patch = {"spec": {
+        "replicas": 1, "strategy": {"type": "Recreate", "rollingUpdate": None},
+        "template": {"spec": {"nodeSelector": {eligible: "yes"}, "affinity": affinity}},
+    }}
+    rollout = f"k3s kubectl -n envoy-gateway-system rollout status {deployment} --timeout=120s"
+    postgres_kubectl(observer, "label", "node", writer[1], f"{eligible}=yes")
+    envoy(observer, "patch", deployment, "--type=merge", "-p", json.dumps(patch))
+    observer.succeed(rollout, timeout=timeout)
+
+    def writer_elected():
+        ready, lease = controller_snapshot()
+        if (len(ready) == 1 and lease["pod"] in ready and ready[lease["pod"]][1] == writer[1]
+                and lease["renewed"]):
+            return ready, lease
+        return None
+
+    first, election = postgres_eventually(writer_elected, "Envoy leader on the writer")
+    postgres_kubectl(observer, "label", "node", "kube4", f"{eligible}=yes")
+    envoy(observer, "scale", deployment, "--replicas=2")
+    observer.succeed(rollout, timeout=timeout)
+    ready, lease = controller_snapshot()
+    assert len(ready) == 2 and {node for _, node in ready.values()} == {writer[1], "kube4"}, ready
+    assert first.items() <= ready.items()
+    assert all(lease[field] == election[field] for field in ("uid", "holder", "transitions")), lease
+    print("Envoy controller placement and first election", ready, election, flush=True)
+    return ready, election
 
 
 def check_controllers():
-    ready, holders = controller_snapshot()
-    # An unreachable node can still have stale Ready status. Require one
-    # of the two original controller pods on a surviving node.
-    live = {name for name, identity in ready.items() if identity[1] != before[1]}
-    if not any(controllers.get(name) == ready[name] for name in live):
-        return False
-    for lease, owner in leases_before.items():
-        if any(owner.startswith(name) and node == before[1] for name, (_, node) in controllers.items()):
-            successor = holders.get(lease, "")
-            if not successor or successor == owner or not any(successor.startswith(name) for name in live):
-                return False
-            print(f"Envoy controller lease {lease} changed from {owner} to {successor}", flush=True)
-    print("Surviving Envoy controllers", live, holders, flush=True)
-    return True
+    # Ignore stale readiness on the crashed node. Require the original peer.
+    ready, lease = controller_snapshot()
+    name = lease["pod"]
+    if (name in controllers and controllers[name][1] == "kube4" and ready.get(name) == controllers[name]
+            and lease["uid"] == leases_before["uid"] and lease["transitions"] > leases_before["transitions"]
+            and lease["renewed"]):
+        return lease
+    return None
+
+
+def peer_renewal(baseline):
+    def check():
+        lease = check_controllers()
+        return lease if lease and renewed_since(baseline, lease) else None
+
+    return postgres_eventually(check, "renewal by the new Envoy leader")
+
+
+def writer_renewal(baseline):
+    def check():
+        ready, lease = controller_snapshot()
+        assert ready == configured, ready
+        return lease if renewed_since(baseline, lease) else None
+
+    return postgres_eventually(check, "renewal by the Envoy leader on the writer")
 
 
 def provision_lane(index, node):
@@ -83,10 +130,13 @@ with subtest("Open concurrent gateways with one managed worker per jobset"):
     seeded = prepare_evaluator(kube4, timeout)
     install_envoy_gateway(kube1)
     if lose_writer:
-        spread_controllers()
+        writer = postgres_protect(kube1)
+        observer = kube2 if writer[1] == "kube1" else kube1
+        configured, initial = spread_controllers()
     kube1.succeed("k3s kubectl apply --server-side -f " + settings["manifest"])
     kube1.succeed("k3s kubectl -n hydra rollout status deploy/hydra-evaluator --timeout=120s")
-    writer = postgres_protect(kube1)
+    if not lose_writer:
+        writer = postgres_protect(kube1)
     servers = {"kube1": kube1, "kube2": kube2, "kube3": kube3}
     hosts = [name for name in servers if name != writer[1]] if lose_writer else ["kube2", "kube3"]
     ingress_node = hosts[0] if lose_writer else "kube1"
@@ -337,6 +387,10 @@ if lose_writer:
         controllers, leases_before = controller_snapshot()
         print("Envoy controllers before writer crash", controllers, leases_before, flush=True)
         assert len(controllers) == len({node for _, node in controllers.values()}) == 2
+        assert controllers == configured and renewed_since(initial, leases_before)
+        leases_before = writer_renewal(leases_before)
+        assert postgres_writer(observer) == writer
+        print("Last observed renewal on writer", leases_before, flush=True)
         before = writer
         servers[before[1]].crash()
         writer = postgres_recover(observer, before)
@@ -347,7 +401,9 @@ if lose_writer:
         assert single_history(lane, receipt, intent) == original_rows
         assert unread_socket() == socket_id
         kube4.succeed("systemctl stop unread-trigger")
-        postgres_eventually(check_controllers, "surviving Envoy controller and recovery of any lost controller lease")
+        transferred = postgres_eventually(check_controllers, "Envoy leadership transfer to the original peer")
+        renewed = peer_renewal(transferred)
+        print("Envoy leadership transfer and renewal", transferred, renewed, flush=True)
         postgres_eventually(lambda: all_routes_ready({uids[survivor]}), "original survivor after promotion")
         check_survivor()
         log = trace(survivor)
@@ -526,6 +582,7 @@ def cold_restart():
     web.wait_for_frontend(survivor)
     cold = web.pod(survivor)
     uid, containers = gateway_identity(cold)
+    assert cold["status"]["podIP"] not in {pod["status"]["podIP"] for pod in pods.values()}
     assert uid not in uids.values() and cold["spec"]["nodeName"] == warm["spec"]["nodeName"]
     previous = {item[0] for pod in pods.values() for item in gateway_identity(pod)[1].values()}
     assert all(cid not in previous for cid, _ in containers.values())
@@ -557,6 +614,7 @@ def cold_restart():
 
     postgres_eventually(cold_replays, "both original jobset tokens in the new gateway log")
     check_survivor()
+    return peer_renewal(renewed)
 
 
 def verify_unrelated():
@@ -592,7 +650,7 @@ if lose_writer:
         assert claim() == held and descendant() == original_descendant
         assert 1 <= receipt["invocation"] < second["invocation"] <= 1000
         check_artifact()
-        cold_restart()
+        after_cold = cold_restart()
 
     with subtest("Build a different jobset on the cold gateway while the original worker remains charged"):
         other_builder = servers[other["node"]]
@@ -701,3 +759,5 @@ if lose_writer:
         check_artifact()
         check_ingress()
         assert postgres_writer(observer) == writer
+        last_observed = peer_renewal(after_cold)
+        print("Final peer renewal", peer_renewal(last_observed), flush=True)
