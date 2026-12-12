@@ -1,4 +1,4 @@
-labels = ("base", "burst", "reuse", "lost")
+labels = ("base", "burst", "reuse", "renewed", "lost") if grant_only else ("base", "burst", "reuse", "lost")
 outputs = []
 placements = []
 
@@ -30,7 +30,7 @@ with subtest("Stage identical derivations with no realized outputs on either hos
 
 def admit(job):
     # Seed only the same enrollment boundary as NamedRealization.py.
-    # All four registrations prefer A. Only committed capacity can force B.
+    # All registrations prefer A. Only committed capacity can force B.
     evidence = json.dumps({"placements": placements[job]}).encode().hex()
     sql(f"""
         BEGIN IMMEDIATE;

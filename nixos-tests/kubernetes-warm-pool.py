@@ -10,6 +10,7 @@ registrations = "/var/lib/registrations.sqlite"
 queue_file = "/run/queue.json"
 pool_file = "/run/pool.json"
 browser = "evaluator" in tools
+grant_only = not browser and "collector" not in tools
 grace = 35 if browser else 20
 hosts = (kube1, kube3)
 names = ("hydra-worker-a", "hydra-worker-b")
@@ -141,6 +142,11 @@ with subtest("Install a baseline worker and an elastic worker at zero on the sam
     })
     scaler = [tools["scheduler"], "warm-pool", pool_file]
     kube2.succeed("k3s kubectl -n hydra rollout status deployment/" + names[0] + " --timeout=120s")
+
+    if grant_only:
+        # Enrollment requests one replica even for an already ready baseline.
+        initial_baseline = identity(0)
+        initial_deployment = get("deployment/" + names[0])
 
     def initialized():
         kube2.wait_until_succeeds(shlex.join([*scaler, "--once"]), timeout=timeout)
