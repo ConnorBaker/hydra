@@ -112,31 +112,87 @@ def pressure(directory, scheduler, charged):
         check_inventory(conn, charged)
 
     if charged:
-        # Stop the pressure scaler first. A new baseline owner for B must
-        # distinguish a requested zero from a completed drain.
         data.pop("pressure")
-        data["workers"] = [data["workers"][1] | {"baseline": True}]
-        config.write_text(json.dumps(data))
-        state = directory / "builder-b.json"
-        deployment = json.loads(state.read_text())
-        meta = deployment["metadata"]
-        previous = meta["labels"][ACTIVATION]
-        assert previous == "active-1" and deployment["spec"]["replicas"] == 0
-        assert deployment["spec"]["template"]["metadata"]["labels"][ACTIVATION] == previous
-        assert meta["generation"] == 3 and deployment["status"] == ready(2)
-        single(directory, scheduler, True, "not-drained", "G")
+        reactivate(directory, scheduler, data, 3)
+        lost_contraction(directory, scheduler, data)
+        reactivate(directory, scheduler, data, 5)
 
-        deployment["status"] = dict(observedGeneration=meta["generation"])
-        meta["resourceVersion"] = str(int(meta["resourceVersion"]) + 1)
-        state.write_text(json.dumps(deployment))
-        single(directory, scheduler, True, "deleting", "GL")
-        single(directory, scheduler, True, "old-pod", "GLPGS")
-        single(directory, scheduler, True, "ready", "GSPGS", "activated", b"pod-builder-b-active-3")
-        current = json.loads(state.read_text())
-        labels = current["spec"]["template"]["metadata"]["labels"]
-        assert labels[ACTIVATION] == current["metadata"]["labels"][ACTIVATION] == "active-3"
-        assert current["spec"]["replicas"] == 1 and current["status"] == ready(4)
-        single(directory, scheduler, True, "repeat", "GS", "running", b"pod-builder-b-active-3")
+
+def reactivate(directory, scheduler, data, generation):
+    # A requested zero does not certify that the previous Pod has drained.
+    workers = [data["workers"][1] | {"baseline": True}]
+    (directory / "config.json").write_text(json.dumps(data | {"workers": workers}))
+    state = directory / "builder-b.json"
+    deployment = json.loads(state.read_text())
+    meta = deployment["metadata"]
+    previous = f"active-{generation - 2}"
+    assert meta["labels"][ACTIVATION] == previous and deployment["spec"]["replicas"] == 0
+    assert deployment["spec"]["template"]["metadata"]["labels"][ACTIVATION] == previous
+    assert meta["generation"] == generation and deployment["status"] == ready(generation - 1)
+    single(directory, scheduler, True, "not-drained", "G")
+
+    deployment["status"] = dict(observedGeneration=generation)
+    meta["resourceVersion"] = str(int(meta["resourceVersion"]) + 1)
+    state.write_text(json.dumps(deployment))
+    single(directory, scheduler, True, "deleting", "GL")
+    single(directory, scheduler, True, "old-pod", "GLPGS")
+    instance = f"pod-builder-b-active-{generation}".encode()
+    single(directory, scheduler, True, "ready", "GSPGS", "activated", instance)
+    current = json.loads(state.read_text())
+    labels = current["spec"]["template"]["metadata"]["labels"]
+    assert labels[ACTIVATION] == current["metadata"]["labels"][ACTIVATION] == f"active-{generation}"
+    assert current["spec"]["replicas"] == 1 and current["status"] == ready(generation + 1)
+    single(directory, scheduler, True, "repeat", "GS", "running", instance)
+
+
+def reports(stream, trace):
+    pending = b""
+    deadline = time.monotonic() + 30
+    while True:
+        while b"\n" not in pending:
+            assert select.select([stream], [], [], max(0, deadline - time.monotonic()))[0], trace.read_text()
+            chunk = stream.read1()
+            assert chunk, trace.read_text()
+            pending += chunk
+        line, pending = pending.split(b"\n", 1)
+        yield line
+
+
+def lost_contraction(directory, scheduler, data):
+    # B was admitted. Apply its zero PATCH but lose the acknowledgement.
+    # A stays charged in the other lane. Neither worker launches work.
+    config = directory / "config.json"
+    config.write_text(json.dumps(data | {"parallelism": 2}))
+    (directory / "case").write_text("lost-down")
+    for name in ("builder-a", "builder-b", "trace"):
+        (directory / name).write_text("")
+    trace = directory / "trace"
+    with subprocess.Popen([scheduler, "warm-pool", config], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                          start_new_session=True) as process:
+        try:
+            lines = reports(process.stdout, trace)
+            running = dict(name="builder-a", claimant="19", action="running")
+            for expected in ("waiting", "error", "cold"):
+                line = next(lines)
+                while line.startswith(b"{") and json.loads(line) == running:
+                    line = next(lines)
+                if expected == "error":
+                    assert line == b"hydra-scheduler: warm-pool builder-b: Kubernetes command failed with exit code 3", line
+                else:
+                    assert json.loads(line) == dict(name="builder-b", claimant="20", action=expected), line
+            # The same scaler continues serving both lanes after B's error.
+            while (row := json.loads(next(lines))) != running:
+                assert row == dict(name="builder-b", claimant="20", action="cold"), row
+            with closing(sqlite3.connect(data["ledger"])) as conn:
+                assert dict(conn.execute("SELECT claimant, instance FROM hydra_resource_worker_gate")) == {
+                    "19": b"hot-final", "20": None,
+                }
+                check_inventory(conn, True)
+            assert (directory / "builder-b").read_text().startswith("GSGSPG")
+            assert "!" not in trace.read_text()
+        finally:
+            if process.poll() is None:
+                os.killpg(process.pid, signal.SIGTERM)
 
 
 def parallel(directory, scheduler):
@@ -184,18 +240,10 @@ def parallel(directory, scheduler):
     trace.write_text("")
     release = directory / "release"
     with subprocess.Popen(command, stdout=subprocess.PIPE, start_new_session=True) as process:
-        pending = b""
-        deadline = time.monotonic() + 30
+        lines = reports(process.stdout, trace)
 
         def read():
-            nonlocal pending
-            while b"\n" not in pending:
-                assert select.select([process.stdout], [], [], max(0, deadline - time.monotonic()))[0], trace.read_text()
-                chunk = process.stdout.read1()
-                assert chunk, trace.read_text()
-                pending += chunk
-            line, pending = pending.split(b"\n", 1)
-            return json.loads(line)
+            return json.loads(next(lines))
 
         try:
             assert read() == status(a, "activated")
@@ -229,7 +277,7 @@ def owner(kind, name, uid):
 
 def list_pods(directory, resource, flags, mode, trace, previous):
     workers = json.loads((directory / "config.json").read_text())["workers"]
-    if mode in ("ordered", "lanes"):
+    if mode in ("ordered", "lanes", "lost-down"):
         target, = [w for w in workers if w["name"] == trace.name]
     else:
         target = workers[0] if previous.endswith("A") else workers[-1]
@@ -248,8 +296,9 @@ def list_pods(directory, resource, flags, mode, trace, previous):
     if fault == "list-failed":
         sys.exit(3)
     if fault == "old-pod" and not growing:
-        assert labels[ACTIVATION] == "active-3"
-        labels[ACTIVATION] = "active-1"
+        generation = deployment["metadata"]["generation"]
+        assert labels[ACTIVATION] == f"active-{generation - 1}"
+        labels[ACTIVATION] = f"active-{generation - 3}"
     identity = f"{name}-{labels.get(ACTIVATION, 'initial')}"
     uid = f"pod-{identity}"
     if name == "builder-a" and mode.startswith("replace-"):
@@ -259,7 +308,7 @@ def list_pods(directory, resource, flags, mode, trace, previous):
             assert db.execute("SELECT instance FROM hydra_resource_worker_gate WHERE claimant='19'").fetchone() == (
                 f"pod-{identity}".encode(),
             )
-    if name == "builder-a" and mode in ("stable", "pressure"):
+    if name == "builder-a" and mode in ("stable", "pressure", "lost-down"):
         uid = "hot-final"
 
     rs = dict(namespace="hydra", name=f"rs-{identity}", uid=f"rs-uid-{identity}", labels=labels,
@@ -309,7 +358,7 @@ def kubectl(args):
     action, target, *flags = args[5:]
     mode = (directory / "case").read_text()
     trace = directory / "trace"
-    if mode in ("ordered", "lanes"):
+    if mode in ("ordered", "lanes", "lost-down"):
         name = target.split("/")[1] if target.startswith("deployment/") else flags[1].split(",")[0].split("=")[1]
         # Mutual exclusion within each lane, including the stalled request.
         lock = directory / ("lane-a" if name == "builder-a" else "lane-bc")
@@ -330,7 +379,7 @@ def kubectl(args):
                     time.sleep(0.01)
             worker_trace = directory / name
             respond(directory, action, target, flags, mode, worker_trace)
-            if name == "builder-a":
+            if name == "builder-a" and mode != "lost-down":
                 calls = worker_trace.read_text()
                 assert ("GLP" + "GS" * len(calls)).startswith(calls), calls
             return
@@ -352,7 +401,9 @@ def respond(directory, action, target, flags, mode, trace):
     primary = mode == "pressure" and target == "deployment/builder-a"
     if action == "patch":
         assert not primary
-        contract = (mode == "pressure" and "P" in previous) or (mode == "lanes" and target != "deployment/builder-a")
+        contract = (mode == "pressure" and "P" in previous) or (
+            mode in ("lanes", "lost-down") and target != "deployment/builder-a"
+        )
         replicas = 0 if contract else 1
         if target == "deployment/builder-b":
             with closing(sqlite3.connect(directory / "ledger.sqlite")) as db:
@@ -386,7 +437,7 @@ def respond(directory, action, target, flags, mode, trace):
             meta["generation"] += 1
         state.write_text(json.dumps(deployment))
         trace.write_text(previous + "P")
-        if mode == "lost":
+        if mode == "lost" or (mode == "lost-down" and contract):
             sys.exit(3)
         if mode == "unchanged":
             meta["resourceVersion"] = version
@@ -401,7 +452,14 @@ def respond(directory, action, target, flags, mode, trace):
                 warm = bool(held) and CASES.index("busy") < index <= CASES.index("busy") + 2
                 assert gates == {"19": b"hot-final", "20": b"pod-builder-b-active-1" if warm else None}
             publish(directory, index)
-        trace.write_text(previous + ("A" if primary else "G"))
+        if mode == "lost-down" and target == "deployment/builder-b" and not previous:
+            # Enrollment must retain B's admission until the idle close.
+            with closing(sqlite3.connect(directory / "ledger.sqlite")) as db:
+                assert db.execute("SELECT instance FROM hydra_resource_worker_gate WHERE claimant='20'").fetchone() == (
+                    b"pod-builder-b-active-3",
+                )
+        with trace.open("a") as output:
+            output.write("A" if primary else "G")
         if mode in {"history", "scope"}:
             key = "hydra.io/" + mode
             old = meta["annotations"][key]

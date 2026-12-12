@@ -35,7 +35,8 @@ public structure Demand where
 @[expose] public def Demand.openForLaunch (d : Demand) : Bool := d.admitted.isSome
 
 /-- All operations use one pinned history. The caller serializes gate
-writers. Enrolled workers start closed. A failed call raises an error. -/
+writers for each claimant. New gates start closed. Re-enrollment preserves
+existing bindings. A failed call raises an error. -/
 public structure Ledger where
   /-- Read the gate, charge presence and grant count together. -/
   observe : UInt64 → IO Demand
