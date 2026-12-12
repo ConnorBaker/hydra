@@ -380,13 +380,13 @@ To configure a `grpc://` Nix store, use `nix run .#hydra-web-grpc-store -- ./gat
 
 ## Realization worker app
 
-Run `nix run .#hydra-realization-worker -- ./worker.json` to serve the Lean realization control protocol over native gRPC. An optional IPv4 `HOST:PORT` overrides `127.0.0.1:50070`. Choose a SQLite or PostgreSQL slot ledger or a {ref "named-queue-deployment"}[named SQLite ledger]. Fixed profiles supply `originStore`, `targetStore`, `derivationPath`, and `outputName`. Requests name a held profile and the grant that authorizes it. The service exposes binding, start, observation, revocation, completion, quiescence, and settlement. It delegates realization and closure inspection to Nix.
+Run `nix run .#hydra-realization-worker -- ./worker.json` to serve the Lean realization control protocol over native gRPC. An optional IPv4 `HOST:PORT` overrides `127.0.0.1:50070`. Choose a SQLite or PostgreSQL slot ledger, a {ref "named-queue-deployment"}[named SQLite ledger] or a {ref "named-authority-deployment"}[remote named authority]. Fixed profiles supply `originStore`, `targetStore`, `derivationPath`, and `outputName`. Requests name a held profile and the grant that authorizes it. The service exposes binding, start, observation, revocation, completion, quiescence, and settlement. It delegates realization and closure inspection to Nix.
 
 Upgrade the controller and worker together. Custom peers must match the generated protobuf encoding exactly for completion requests and replies. Every completion reply now echoes the submitted derivation, output name and path in field 6, including unsuccessful replies. Upgrading only one side can leave the caller without confirmation even when the worker committed the decision. Once both sides agree, retry the exact command with the original dispatch, scope and evidence. A missing confirmation authorizes neither another launch nor a release.
 
 Use the default worker app for a prepared local store, including a store staged from a stock Nix binary cache. Select `nix run .#hydra-realization-worker-grpc-store -- ./worker.json` if the worker itself uses a `grpc://` Nix store. The managed execution boundary uses the worker's local Nix even when the additional store client is installed.
 
-For fresh derivations, configure a `launchScopes` array alongside or in place of `profiles`. Each scope supplies `key`, `originStore`, `targetStore`, `systems`, and optional `storeDir` whose default is `/nix/store`. Give each scope a distinct key in its reservation authority and preserve the physical store bindings across replacement. Enable `ledger.durableLaunches`. The controller writes an exact version 1 descriptor into the grant with the scope key, origin selector, target selector, store directory, derivation and output name. Supply a specific `outputPath` when discovery established it. An absent path leaves it to the checked realization observation. Changing the derivation therefore requires a new grant and does not change the worker configuration.
+For fresh derivations, configure a `launchScopes` array alongside or in place of `profiles`. Each scope supplies `key`, `originStore`, `targetStore`, `systems`, and optional `storeDir` whose default is `/nix/store`. Give each scope a distinct key in its reservation authority and preserve the physical store bindings across replacement. Enable `ledger.durableLaunches` on the process that opens the ledger. The controller writes an exact version 1 descriptor into the grant with the scope key, origin selector, target selector, store directory, derivation and output name. Supply a specific `outputPath` when discovery established it. An absent path leaves it to the checked realization observation. Changing the derivation therefore requires a new grant and does not change the worker configuration.
 
 The worker checks the selected graph and required system from that origin before consuming a fresh launch permission. An unavailable or ineligible graph leaves the grant unused. The caller can retry the current grant or retire it through worker control. Query the worker for checked build evidence before recording success. The gateway's direct status-only worker route uses fixed profiles. The {bpref "web-dynamic-worker-realization"}[evidenced SQLite route] also recovers an output path that evaluation left unknown. Both launch policies support the managed worker's prepared-local-store restriction. See {bpref "fresh-scoped-worker-start"}[scoped worker admission].
 
@@ -883,7 +883,9 @@ The old reports and hold survive replacement. The automatic report sweep follows
 tag := "named-queue-deployment"
 %%%
 
-Use a fresh SQLite registry for `remote.registry` and a separate SQLite ledger. The gateway and scheduler share both files. The realization worker opens the same ledger locally. The evaluator can run on another host with its own durable journal. Protect these histories and preserve them together across restarts. Drain prior untracked holds and fence their launchers before adopting an existing pool.
+Use a fresh SQLite registry for `remote.registry` and a separate SQLite ledger. The gateway and scheduler share both files. The realization worker can open the ledger locally or reach a {ref "named-authority-deployment"}[remote authority] for direct execution. The evaluator can run on another host with its own durable journal. Protect these histories and preserve them together across restarts. Drain prior untracked holds and fence their launchers before adopting an existing pool.
+
+The scheduled `hydra-web-gateway` process needs SQLite access. It opens no local evaluation or realization runtime. Omit `tools` when each Iets route supplies `iets`, the absolute executable path on the producer host. Otherwise the route uses `tools.iets` or `HYDRA_WEB_IETS`. A profile with `nixEvalJobs` binds that executable instead. The bundled web launcher still supplies local tool defaults for direct execution.
 
 Map the `example/main` jobset to evaluator profile `main` at ordinary evaluator authority `east`. For a protected journal, replace `east` in the gateway, scheduler route and selection rule with the provisioned identity and set `enablePrelaunch` on the scheduler route. The placement's `worker` is a planner label. Add this entry under `remote`. Omit `shards`, `evaluationAdmission`, `reservations`, `realizationWorker` and `publication` there, and omit top-level `workers` and `realizationPlanner`. The gateway registers triggers and displays evaluator progress, launch claims and decisions. A claim means execution may have started.
 
@@ -927,9 +929,9 @@ Configure one trusted endpoint per claimant you want to observe. Preserve the le
 
 The gateway asks the winning worker for the exact assignment. A matching result supplies `outputPath` even if evaluation left the path unknown. The page labels it as a worker observation. The path belongs to that worker's target store. A cached success can outlive the stored bytes. A timeout, inaccessible worker or restart that loses the binding can leave only the original report and successful status. Neither observation establishes live availability or publication.
 
-Initialize the ledger with `nix run .#hydra-scheduler -- reconcile ./queue.json --once`. On the realization worker set `ledger.backend` to `named-sqlite`, `ledger.database` to the ledger path, `ledger.claimant` to `"19"` and `ledger.durableLaunches` to `true`. Copy the queue's pool and limits into `ledger` and omit `slots`. Configure a `launchScopes` entry with key `build`, both store selectors, the matching store directory and the supported systems. Keep the selected profile, store bindings, charges, routes and claimants available for outstanding grants.
+Initialize the ledger with `nix run .#hydra-scheduler -- reconcile ./queue.json --once`. For a worker with local ledger access set `ledger.backend` to `named-sqlite`, `ledger.database` to the ledger path, `ledger.claimant` to `"19"` and `ledger.durableLaunches` to `true`. Copy the queue's pool and limits into `ledger` and omit `slots`. Configure a `launchScopes` entry with key `build`, both store selectors, the matching store directory and the supported systems. Keep the selected profile, store bindings, charges, routes and claimants available for outstanding grants.
 
-To use `managedNix` and `launchScopes[].derivationCache` in this example, change the selection's `originStore`, the placement's `targetStore` and both worker scope selectors to `local`. Set the gateway's `tools.store` to `local`. The worker configuration selects the cache URL. The {ref "producer-cache-deployment"}[managed evaluator publisher] can populate the corresponding directory on the evaluator host. A cache miss neither releases the charged realization grant nor consumes launch permission. After publication, retry `execute-realizations` for the same grant. Allow for Nix's negative cache lifetime. An interrupted transfer may leave partial inputs, so the worker repeats verification on retry.
+To use `managedNix` and `launchScopes[].derivationCache` in this example, change the selection's `originStore`, the placement's `targetStore` and both worker scope selectors to `local`. The worker configuration selects the cache URL. The {ref "producer-cache-deployment"}[managed evaluator publisher] can populate the corresponding directory on the evaluator host. A cache miss neither releases the charged realization grant nor consumes launch permission. After publication, retry `execute-realizations` for the same grant. Allow for Nix's negative cache lifetime. An interrupted transfer may leave partial inputs, so the worker repeats verification on retry.
 
 For {ref "local-hydra-deployment"}[supervised scheduling], the launcher runs the three commands below. For separate supervision, start the web, evaluator and realization worker apps as above and run these commands independently. For short-lived processes, append `--once` to each command and repeat all three. One pass can end before a newly registered request receives a grant.
 
@@ -945,6 +947,52 @@ Here evaluation and realization each charge one of two units. With a maximum of 
 
 By default a managed worker can release capacity after a verified failed command while the request stays pending. Set `ledger.terminalJoinedFailure` to `true` only on a status-only `named-sqlite` worker with `managedNix`, durable launches and the assigned claimant. All workers sharing the protected execution boundary must agree on this policy. The recovery sweep can then mark that claimant's current assignment failed when the retained record confirms that the exact command finished with a nonzero exit code, including infrastructure failures. A timeout, missing reply or evidence of quiescence alone cannot justify failure. An uncertain decision keeps the charge for reconciliation. The RPC timeout sets no deadline for recovery.
 
+### Running a direct worker on another host
+%%%
+tag := "named-authority-deployment"
+%%%
+
+After initializing the {ref "named-queue-deployment"}[scheduled queue], run one authority listener per claimant beside the ledger. The scheduler and gateway still open their local files. The direct worker uses protobuf over gRPC for {bpref "named-direct-authority"}[launch permission] and {bpref "named-direct-completion"}[completion]. The listeners use cleartext HTTP/2. Protect both directions with authenticated transport outside the apps. Restrict the authority to the trusted worker for that claimant and disable request replay and response caching.
+
+Read the history and scope once on the ledger host. Substitute the two lowercase hexadecimal strings for `HISTORY` and `SCOPE` below. Preserve these pins across restarts. A copy of the ledger has the same pins, so keep a single writable history.
+
+```
+sqlite3 -readonly /var/lib/hydra-scheduler/ledger.sqlite \
+  'SELECT lower(hex(l.identity)), lower(hex(r.identity))
+   FROM hydra_resource_reserved_lineage l JOIN hydra_resource_worker_scope r
+   ON l.singleton = r.singleton WHERE l.singleton = 1;'
+```
+
+On the ledger host, save `authority.json` with the queue's pool and limits. Replace the example addresses with protected interfaces.
+
+```
+{
+  "history":"HISTORY", "scope":"SCOPE",
+  "ledger":{
+    "backend":"named-sqlite", "database":"/var/lib/hydra-scheduler/ledger.sqlite",
+    "pool":"ci", "resourceLimits":[{"name":"jobs","maximum":2}],
+    "claimant":"19", "durableLaunches":true
+  }
+}
+```
+
+Run `nix run .#hydra-realization-worker -- --serve-named-authority ./authority.json 192.0.2.1:50075`. On the worker host save `worker.json` with the same pins and claimant. Match the systems and store selectors to the placement and provision access to the derivation closure.
+
+```
+{
+  "namedAuthority":{
+    "host":"192.0.2.1", "port":50075, "timeoutMs":10000,
+    "history":"HISTORY", "scope":"SCOPE", "claimant":"19"
+  },
+  "launchScopes":[{"key":"build", "originStore":"daemon",
+                   "targetStore":"daemon", "systems":["x86_64-linux"]}]
+}
+```
+
+Run `nix run .#hydra-realization-worker -- ./worker.json 192.0.2.2:50070`. Route claimant `"19"` to this worker in `realizationWorkers` and any `resultWorkers`. The optional `timeoutMs` defaults to 10000 per authority call. If a launch claim commits and its reply is lost, the grant can remain charged even though the worker never started the build. A timeout grants no permission to start again.
+
+Set `namedAuthority.trustDirectSuccess` only under the whole-attempt assumption above. It defaults to false, so even a successful decision can leave capacity charged indefinitely. Omit `ledger`, `managedNix` and `derivationCache` on this direct worker. Managed supervision and {ref "named-retention-deployment"}[retention] still require their separate local configuration. Drain outstanding grants and fence the previous worker before changing execution modes. The direct authority cannot take over an active managed attempt.
+
 ### Offering a choice of evaluator journals
 %%%
 tag := "evaluation-alternatives"
@@ -954,7 +1002,7 @@ For each trigger the jobset still chooses one provider. To let the scheduler cho
 
 List each endpoint once across `remote.evaluator` and `remote.retainedEvaluators`. Match its authority, host, port and placement claimant in the queue's `evaluators` and set `enablePrelaunch` to `true`. Every offered evaluator must serve the same profile with the same executable, arguments and source binding. Keep inputs stable and available on all of them. Configure the two providers as separate jobset profiles if you want to compare them. The alternatives do not split evaluation into shards or switch providers after registration.
 
-Before the first report sweep, configure `materialization.selections` for every eligible authority and profile. The ledger pins the rules, so adding a journal to an active roster cannot by itself extend that policy. To offer a separate choice of builder, list compatible `placements` in each rule and route their claimants in `realizationWorkers`. All workers must share the protected ledger. The {ref "named-competition-check"}[placement check] exercises both choices.
+Before the first report sweep, configure `materialization.selections` for every eligible authority and profile. The ledger pins the rules, so adding a journal to an active roster cannot by itself extend that policy. To offer a separate choice of builder, list compatible `placements` in each rule and route their claimants in `realizationWorkers`. All workers must use the same protected ledger, directly or through a {ref "named-authority-deployment"}[claimant's authority]. The {ref "named-competition-check"}[placement check] exercises both choices.
 
 Registration preserves the ordered roster, profile, operation token and selections. The page stays pending until the gateway observes an {bpref "scheduled-evaluator-selection"}[original grant]. That grant selects the {bpref "scheduled-journal-route"}[journal to read], including after release. Keep the original routes, profiles and histories available for outstanding work and replay. Changing preferences cannot move an accepted run to a different journal.
 
@@ -1158,6 +1206,43 @@ From that directory, run `nix run .#hydra-phase-forecast -- aligned.json > align
 * The generator keeps a metric and elapsed slot only when every destination has known held load and full measurements for its offers. A missing reading drops that metric and slot everywhere. One unmatched offer or no common measurements leaves no advice. No `stopped` value proves completion. Omit `assumeFinished` in this mode.
 * Before installing the file as `forecast`, replace the example snapshot and times. The queue checks the exact parent `snapshotId` and the interval from `originMs` inclusive to `validUntilMs` exclusive before and after comparison. The cutoff alone imposes no expiry. Original placement eligibility and capacity checks still apply.
 
+### Compare placements with current worker load
+
+For {bpref "queue-recording-forecast"}[recordings bound to a queue], set `recordingForecast` in `queue.json` to the path of a protected manifest. Omit `forecast`. Start with {ref "aligned-recordings-deployment"}[`aligned.json`] and update its times, recordings and offers for the actual planning window.
+
+* Add `domain`, `ledger` and `pool` at the top level. For the named queue, supply `hydra_resource_reserved`, the {ref "named-authority-deployment"}[history identity] of the ledger and the configured pool. Here `ledger` is the identity string, even though `queue.json` uses that field for a path.
+* Keep `history`, `recordings`, the exact `snapshotId` and the exclusive deadline `validUntilMs`. For each `request` and `alternative`, add the first grant's `operation` and `claimant` as decimal strings and its exact `descriptor` including any capacity binding. Cover all alternatives of the selected requests.
+
+Keep `grid` and `cutMs` for a fixed comparison. To measure background work at the {bpref "metered-recording-cut"}[queue's decision cut], replace both fields with the following fragment. Omit `originMs` and all `held` values. This mode is available only through the queue. The standalone `hydra-phase-forecast` command requires a supplied grid.
+
+```
+"baseline": {
+  "slotUsec":100000, "slots":4, "clock":"elapsed",
+  "budgets":[{"worker":"worker-a", "metric":"cpuMilli", "limit":1000,
+              "measurement":{"domain":"resourceGroup"}}],
+  "bindings":[{
+    "sample":"/run/hydra/worker-a.json", "maxAgeUsec":300000, "persistUsec":600000,
+    "expected":{"worker":"worker-a", "clockId":"boot-a", "incarnation":"run-17",
+                "scope":{"provider":"groups", "identity":"background-a",
+                         "domain":"resourceGroup"}}
+  }]
+}
+```
+
+Publish one complete sample file per binding. For example, save this pair in `/run/hydra/worker-a.json` for the illustrative recording.
+
+```
+{
+  "meter":{"worker":"worker-a", "clockId":"boot-a", "incarnation":"run-17",
+           "scope":{"provider":"groups", "identity":"background-a", "domain":"resourceGroup"}},
+  "first":{"incarnation":"run-17", "clockUsec":1000000, "cpuUsec":100000},
+  "last":{"incarnation":"run-17", "clockUsec":1100000, "cpuUsec":125000},
+  "lastAtMs":1700000000400
+}
+```
+
+The provider ties the last elapsed reading to Unix milliseconds in `lastAtMs`. It must preserve counter continuity and cover competing work without double counting it. Here 25000 µs of cumulative CPU increase over 100000 µs gives 250 milli-threads. The queue reads recordings and samples before taking its cut. If the cut follows the last reading by 100 ms, the first reading is 200 ms old and the final slot ends 500 ms after the last reading. Both fit the configured limits. The background estimate covers all four slots. The aligned recording starts 250 ms into the grid, so only the fourth slot has full coverage for comparison. The rate could still change. Missing or stale data can leave the first plan unchanged. Only the ledger grants capacity.
+
 ### Collect a Linux realization profile
 
 On the worker host, run `nix run .#hydra-phase-collect -- collector.json > build-profiles.json` while the admitted managed build unit is active. Run the observer in a separate shell or service. The {bpref "managed-realization-cgroup-telemetry"}[collector] checks the exact admission and the current systemd incarnation. It stops sampling when its configured interval count is reached or the source becomes unavailable.
@@ -1195,7 +1280,7 @@ On macOS, a future provider can supply the same {bpref "phase-measurement-source
 
 ### External placement and restarts
 
-For {bpref "remote-queue-placement"}[external placement], add `"remotePlanner": {"host":"127.0.0.1","port":50080,"timeoutMs":10000}` to `queue.json`. Keep `forecast` to enable the optional comparison. Run `nix run .#hydra-scheduler -- 127.0.0.1:50080` to serve the reference planner, or provide a service implementing `lean/Hydra/Scheduler/Grpc/scheduler.proto`. Use a numeric IPv4 address or `localhost` on a trusted network. The remote calls in one planning sweep share a deadline. The budget defaults to 10,000 milliseconds and supports 1 through 60,000 milliseconds. Registry reads and grant transactions have their own timing.
+For {bpref "remote-queue-placement"}[external placement], add `"remotePlanner": {"host":"127.0.0.1","port":50080,"timeoutMs":10000}` to `queue.json`. Keep `forecast` or `recordingForecast` to enable the optional comparison. Run `nix run .#hydra-scheduler -- 127.0.0.1:50080` to serve the reference planner, or provide a service implementing `lean/Hydra/Scheduler/Grpc/scheduler.proto`. Use a numeric IPv4 address or `localhost` on a trusted network. The remote calls in one planning sweep share a deadline. The budget defaults to 10,000 milliseconds and supports 1 through 60,000 milliseconds. Registry reads and grant transactions have their own timing.
 
 If the first remote call fails, fresh offers wait and `--once` exits with a failure. A continuing queue checks durable receipts and retries planning on subsequent wakes. If only the forecast comparison fails, the queue keeps the first validated plan. The comparison uses requests from the same window and the remaining time budget without advancing the scan again. Allow room within `plannerWindowBytes` for the additional resource dimensions and charges. An oversized comparison leaves the original plan available. The RPC deadline does not bound local forecast file reads.
 
@@ -1215,7 +1300,7 @@ Keep one protected writable registration history for the ledger. On first use th
 
 Set `reportAuthority` to a nonempty label for the logical grant authority to stream {bpref "scheduler-admission-reporting"}[placement and admission events]. This mode replaces the compact grant lines on stdout with versioned JSON Lines. Diagnostics remain on stderr. Keep the authority label stable across schedulers sharing the ledger. Join events by `authority`, `pool`, `request`, `generation`, and `operation`. Each scheduler process also labels its session, sweeps, and planning batches within a sweep. Events omit the raw worker descriptors, claimant identities, and error messages.
 
-A version 1 `planning` event can include the {bpref "phase-advice-effect"}[comparison result] in `phaseAdvice`. Look for `status` equal to `proposed` and a nonempty `selections` array. The field is absent for an empty selection, failed planning or failed binding, and when no comparison is configured. The command reads the optional `forecast` file. Callers of the Lean library can instead supply a {bpref "scoped-load-observation"}[live comparison] to the queue. Supplying both is an error. Either choice sets local `mode` to `forecastConfigured`. With neither choice, local planning reports `inline`. The `remote` mode covers external planning with or without a comparison.
+A version 1 `planning` event can include the {bpref "phase-advice-effect"}[comparison result] in `phaseAdvice`. Look for `status` equal to `proposed` and a nonempty `selections` array. The field is absent for an empty selection, failed planning or failed binding, and when no comparison is configured. The command accepts either a `forecast` file or a `recordingForecast` manifest. Callers of the Lean library can instead supply a {bpref "scoped-load-observation"}[live comparison] to the queue. Choose at most one of these three inputs. Each sets local `mode` to `forecastConfigured`. With no comparison, local planning reports `inline`. The `remote` mode covers external planning with or without a comparison.
 
 * `unavailable` means the queue lacked a usable comparison input or second plan. This includes a missing file, incomplete estimates, a timeout or a reply rejected by the transport adapter.
 * `declined` means a second plan reached the comparison and failed its checks, for example by changing the order of work.

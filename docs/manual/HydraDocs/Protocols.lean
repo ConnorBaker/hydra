@@ -1,6 +1,7 @@
 import Cslib.Languages.Mech.Choreography.Basic
 import Hydra.Agent.ExecutionAuthority.Caches
 import Hydra.Agent.ExecutionAuthority.Report
+import Hydra.Agent.NamedAuthority.Grpc
 import Hydra.Controller.NamedEvaluationMaterialization.Prior
 import Hydra.Controller.NamedEvaluationMaterialization.Visit
 import Hydra.Controller.ReconciliationTrace
@@ -38,6 +39,7 @@ import Hydra.Protocol.JobsetRegistration.Promotion
 import Hydra.Protocol.JobsetRegistration.Service
 import Hydra.Protocol.JobsetRegistryRead
 import Hydra.Protocol.JobsetRegistryRead.Registration
+import Hydra.Protocol.NamedAuthority
 import Hydra.Protocol.PagedReportDelivery
 import Hydra.Protocol.Placement
 import Hydra.Protocol.Placement.Scope
@@ -86,7 +88,7 @@ The exchanges describe logical operations and observations. Native gRPC and prot
 * *Jobsets.* The HTTP gateway checks {bpref "jobset-gateway-checked-reply"}[command-specific replies]. The registry model covers {bpref "jobset-registration-service"}[all four registration outcomes], {bpref "protected-registration-read"}[retry after reply loss] and {bpref "jobset-registry-read-exchange"}[scoped reads]. The {bpref "native-trigger-registry-refinement"}[live registry] must establish the protected prefix and the snapshot served.
 * *Evaluation.* Start, Prelaunch and report pages have projected exchanges for {bpref "evaluation-start-exchange"}[admission], {bpref "evaluation-prelaunch-exchange"}[exclusion] and {bpref "remote-evaluation-page-exchange"}[one pull]. The {bpref "projected-range-session"}[range exchange] pairs each reply with the request at the accumulated byte offset. Reconstructing a single report needs a {bpref "retained-report-protected-history"}[protected history]. A {bpref "retained-report-seal"}[returned seal] needs additional evidence.
 * *Placement.* A {bpref "snapshot-placement-service"}[completed planner exchange] delivers valid advice from the modeled producer. The {bpref "projected-upload-session"}[upload service model] ties all result pages to one proposal. Relating its result to {bpref "placement-upload-delivery"}[one retained answer] requires source and decoding assumptions. The {bpref "grpc-placement-session-refinement"}[network correspondence] remains open.
-* *Execution.* The {bpref "reserved-grant-exchange"}[grant], {bpref "dispatch-reconciliation-observed-trace"}[reconciliation] and {bpref "worker-control-exchange"}[worker] exchanges have endpoint projections. The {bpref "worker-advance-projection"}[final Observe step] assumes a matching worker call. Relating all commands to {bpref "controller-worker-trace-refinement"}[one execution history] remains open.
+* *Execution.* The {bpref "reserved-grant-exchange"}[grant], {bpref "dispatch-reconciliation-observed-trace"}[reconciliation], {bpref "worker-control-exchange"}[worker] and {bpref "named-authority-exchange"}[capacity service] exchanges have endpoint projections. The {bpref "worker-advance-projection"}[final Observe step] assumes a matching worker call. Relating all commands to {bpref "controller-worker-trace-refinement"}[one execution history] remains open.
 * *Publication.* The {bpref "receipt-handoff-session"}[receiving registry] can acknowledge a retained selection or confirm an existing reference. A caller can accept a stale observation even when the reference still agrees.
 
 # Choreography model
@@ -793,6 +795,32 @@ A checked output can support logical success while the session remains in `activ
 The worker can also protect the selected output from garbage collection with a provisional Nix root. The {bpref "named-output-handover"}[retention adapter] checks the registry's protection before removing that root. A cut can leave both roots in place. This handoff lies outside the worker control session. A root supplies no evidence that the execution has stopped, and settling a charge says nothing about which roots still protect the output.
 
 The {bpref "controller-worker-trace-refinement"}[native trace correspondence] remains open. It must relate the durable claim, observations from each cache, accepted result and eventual release, if any, to the same dispatch and execution occurrence. The generated diagram describes the worker's local phase changes. It does not establish that the observed command joined every physical action.
+
+### Calling the reservation authority
+
+{choreography_sequence HydraDocs.ChoreographyDiagramData.namedAuthority "One delivered direct worker call. A refusal also completes both roles."}
+
+:::theorem "named-authority-exchange" (parent := "worker-control-protocol") (uses := "authority-call-exchange, authority-call-retry") (lean := "Hydra.Protocol.NamedAuthority.Request, Hydra.Agent.NamedAuthority.Command.accepts, Hydra.Protocol.NamedAuthority.network, Hydra.Protocol.NamedAuthority.Delivered, Hydra.Protocol.NamedAuthority.completed_trace, Hydra.Protocol.NamedAuthority.exchange_iff, Hydra.Protocol.NamedAuthority.error_cut, Hydra.Protocol.NamedAuthority.claim_iff")
+A direct worker sends the history, reservation scope, claimant and command. Every terminated projection delivers exactly that request and a matching reply. For any initial service cell, delivery is possible exactly when the supplied typed call returns that reply at the specified IO boundaries and its constructor matches the command.
+
+The worker’s journal returns a claim outcome exactly when that exchange delivers the outcome for the same route and dispatch. A refusal is an answer. An IO error rules out every completed reply at that input. A cut while waiting is a possible local observation. The error alone cannot identify a physical disconnect or locate it relative to commitment.
+:::
+
+:::theorem "named-authority-served-claim" (parent := "worker-control-protocol") (uses := "named-authority-exchange") (lean := "Hydra.Protocol.NamedAuthority.served_claim")
+When the configured capacity service answers a claim, the submitted route matches its configuration. The direct journal has the configured scope and the dispatch has the configured claimant. The service observed the expected history and scope and passed the resulting IO state to the launch journal. The journal returned that outcome for the exact dispatch.
+:::
+
+:::theorem "named-authority-lost-claim" (parent := "worker-control-protocol") (uses := "named-authority-exchange, authority-call-retry") (lean := "Hydra.Protocol.NamedAuthority.claimOnce, Hydra.Protocol.NamedAuthority.lost_claim")
+Consider a single held permission. The authority consumes it, the reply is lost and an identical retry observes `alreadyClaimed`. Feeding that result to the worker’s journal reports the prior claim. Replaying the first answer instead makes the journal return `acquired` for the very same request.
+:::
+
+:::theorem "named-authority-receipt" (parent := "worker-control-protocol") (uses := "named-authority-exchange") (lean := "Hydra.Agent.NamedAuthority.Grpc.decodeReply_exact")
+If the native gRPC decoder accepts a reply, the request decodes to a route and command. The reply matches the command and its bytes equal the canonical encoding of that answer with the entire request echoed.
+:::
+
+The client draws 32 bytes for each invocation, including a retry. The `NamedAuthorityGrpc.lean` driver checks all 21 result tags. Changing only the invocation token makes the old receipt fail. In a separate case a simulated authority records a claim and then raises an error. The handler reports the outcome as unavailable with an empty body. A retry with a new token observes `alreadyClaimed`.
+
+A typed call that ignores the route can still return a matching constructor. The {bpref "controller-worker-trace-refinement"}[deployment correspondence] requires authenticated routing, fresh invocation tokens and a link from each receipt to the particular call on one protected history. The byte check alone cannot establish that the service ran the operation or retained its effect.
 
 ### Recovering a managed launch
 

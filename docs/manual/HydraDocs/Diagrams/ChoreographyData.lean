@@ -6,6 +6,7 @@ public import Hydra.Protocol.Discovery
 import Hydra.Protocol.EvaluationRecovery
 import Hydra.Protocol.JobsetRegistration.Service
 import Hydra.Protocol.JobsetRegistryRead
+import Hydra.Protocol.NamedAuthority
 import Hydra.Protocol.Placement.Service
 import Hydra.Protocol.ReceiptHandoff
 import Hydra.Protocol.AuthorityCall
@@ -78,6 +79,11 @@ public def prelaunch : Except String (List Arrow) :=
 public def placement : Except String (List Arrow) :=
   requestReply Hydra.Scheduler.Snapshot Hydra.Scheduler.Snapshot.Plan
     "Client" "Planner" "snapshot" "checkedPlan"
+
+/-- The direct worker asks its configured reservation authority. -/
+public def namedAuthority : Except String (List Arrow) :=
+  requestReply Hydra.Protocol.NamedAuthority.Request Hydra.Agent.NamedAuthority.Reply
+    "Worker" "Capacity service" "route, command" "reply"
 
 /-- Two independently projected calls shown in caller order. Use opaque
 bytes for the scope, trigger, submission and input binding. -/

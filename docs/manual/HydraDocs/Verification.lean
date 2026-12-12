@@ -248,6 +248,8 @@ tag := "scheduled-web-checks"
 
 The `scheduled-jobset` KVM test reads and submits the Perl form with `curl`. The first guest runs the gateway, scheduler, SQLite authority and managed Nix worker. The second runs managed `iets`. A blocked sibling keeps discovery open. The evaluator must wait for its grant. After the first report the {bpref "producer-derivation-publication"}[managed producer] publishes the selected derivation's closure. The test checks each signed path and the producer's verification result before exposing the cache over HTTP. The fixture provisions trust for the preinstalled shell on each guest. Only the worker imports the derivation into its cold store.
 
+In the base case the driver also starts a scheduled gateway without local evaluation or realization tool settings and reads the jobset over HTTP. For this Iets profile, startup must fail when neither the remote evaluator route nor the fallback settings specify the executable.
+
 With independent resources the worker receives an HTTP 404 while the published directory is hidden. The charge remains intact and the launch is unconsumed. The same grant then imports the closure and produces a successful output while discovery is still open. The `scheduled-jobset-shared-slot` control requires the build to compete with evaluation for one slot. There must be no cache fetch, grant or output before the evaluator joins and releases the resource. Both cases replay the form token and recover the original run. These controls delay visibility of an existing export.
 
 The `scheduled-jobset-repair` variant serves the real cache throughout and withholds the signing key. The producer must log an unconfirmed export while its first report remains committed. The test restarts only the evaluator API. The capture and managed evaluator units must retain their systemd invocation IDs and main process IDs. A real HTTP 404 must leave both grants charged and launch permission unused.
@@ -265,6 +267,17 @@ A second run of the HTTP fixture exercises the ordinary native worker. Before th
 The trusted direct worker case also checks the {bpref "scheduled-worker-result"}[worker result] for claimant 19. A pending claim supplies neither path. After build success the worker supplies the selected path while evaluation is still open and after settlement. Deleting the output leaves the cached observation intact. Disabling the route, configuring only claimant 18, stopping the worker or restarting it without that cached result leaves the successful status and evaluator’s path intact but no worker path. The final replay must leave one intent and one launch record.
 
 A separate local probe exercised a copy of the scheduled detail branch with typed completion entries, with and without a reported path. Only success requested a worker observation. Substituting assignment zero for the winner failed the case won by assignment 17. The reader returned no result in this probe. The HTTP fixture separately requires an observation from a live worker.
+
+## Competing destinations across hosts
+%%%
+tag := "scheduled-host-competition"
+%%%
+
+The opt-in `scheduled-jobset-competition` test submits two jobsets through the Perl forms. The controller runs the queue, gateway and a gRPC authority listener per worker claimant. Each of the other two guests runs an evaluator and a direct worker with its own Nix daemon. Both jobsets offer both journals and both builders. The preferred evaluator and builder are on opposite guests.
+
+A FIFO holds the first evaluation open after its positive report. The driver defers execution of the first build after admission. With both preferred resources charged, the second jobset must receive the other evaluator and builder. The driver checks the offered operations, winning journals, citations, assignments and charges. Both stores must contain the same derivation and lack the output. A one-entry sweep must produce the output only on the preferred builder. Further visits must produce it on the other builder too.
+
+After settlement, replaying both form tokens with capacity free must preserve the registrations, intents, grants, launch records, journals and results. Stopping the second build’s worker must remove its observation even though both stores contain the output. The evaluator’s reported path must remain visible. The test trusts the isolated links and successful direct returns for these closed commands. Each evaluator instantiates the derivation independently. Transfer and recovery after host loss require separate checks.
 
 ## Comparing scheduled builds from both evaluators
 
@@ -537,7 +550,7 @@ The driver checks a new boot ID, restores the PostgreSQL connection settings and
 
 At `38786519` the initial rollout in `kubernetes-concurrent-gateways` timed out before any trigger. The replacement pod took about 118 seconds to reach Running. Both pods then showed only one of two containers ready. The log does not establish why readiness lagged.
 
-Both concurrent tests now allow separate 150-second waits for the initial pair of pod names and for those pods to reach Running. Each deployment must still pass its 120-second rollout check. The route checks and deadlines after the cut are unchanged. In a driver simulation, pods reached Running at 118 seconds and became ready at 128 and 130 seconds. Only the revised sequence accepted that schedule. It still rejected a stalled cold start or either stalled rollout.
+Both concurrent gateway tests start their four guests in sequence. Each node must be ready and list its required images before the next starts. This avoids overlapping cold imports within the test. The two frontends still serve concurrently. The driver allows separate 150-second waits for the initial pair of pod names and for those pods to reach Running. Each deployment must still pass its 120-second rollout check. The route checks and deadlines after the cut are unchanged. In a driver simulation, pods reached Running at 118 seconds and became ready at 128 and 130 seconds. Only the revised sequence accepted that schedule. It still rejected a stalled cold start or either stalled rollout.
 
 The opt-in `kubernetes-concurrent-gateways` case uses one jobset and one PostgreSQL writer. It places two frontend pods on different K3s nodes behind the same Envoy route. Before submitting work, the test checks the ready endpoints and requires each pod's proxy log to show a request through the shared route.
 
@@ -615,6 +628,10 @@ The {bpref "worker-ledger-continuity"}[ledger checks] give two SQLite files iden
 
 The `NamedRealization.py` regression runs a real Nix build across scheduler restarts. A changed scope and a missing charge must prevent a fresh worker claim. Under the default direct worker policy a completed job can still hold its capacity. An explicit whole-attempt success assumption permits a second full-demand assignment. In the managed case, the join observation must include descendants.
 
+`WorkerStartup.py` rejects a remote authority mixed with a ledger or managed execution, a malformed route and a misplaced trust setting. `NamedAuthorityGrpc.lean` checks the {bpref "named-authority-receipt"}[reply decoder] against all 21 result tags. Changing the invocation, scope or history invalidates the reply. An injected claim that consumes permission and then throws must return `UNAVAILABLE` without a receipt. A retry must report `alreadyClaimed`.
+
+The Linux `NamedRealization.py` check repeats the build with direct workers configured only with gRPC routes for reservation operations. A relay substitutes an independent authority with the same grant, claimant and descriptor. Both reservations must stay charged with no launch. In another ledger the relay cuts the authority reply after a committed claim. Retrying at the live worker and then a fresh worker must leave that grant pending and charged with zero Nix build calls. Cutting the worker’s Start reply instead must allow a fresh scheduler to observe the gated builder and complete the original grant after one Nix build call. The processes use loopback and a shared filesystem. This checks operation without a worker database setting. Host isolation and transport authentication remain deployment obligations.
+
 The {bpref "managed-nix-joined-failure"}[managed failure policy] regression supplies retained command records to the file-backed worker and uses real SQLite. It checks that uncertain or unrelated observations cannot decide a current request. With the policy enabled, a lost resolution reply permits recovery of the same failed decision. Even then, releasing the charge requires separate quiescence evidence. The test exercises a prior revocation and the default policy as controls. The fixture supplies the command records, so it leaves correspondence with the operating system open.
 
 In `NamedFailure.lean`, a second ledger records the same grant and launch claim. Its worker must refuse the first ledger's execution directory. The detached reader must reject the foreign claim, and the running worker must refuse a join after the directory loses its ledger binding. The other request stays pending with its charge intact.
@@ -675,7 +692,7 @@ A separate projection in that test checks {bpref "recorded-cpu-slots"}[CPU rates
 
 On Linux with readable procfs, `ProcessRecording.lean` runs the same Iets expression in two local worker roles and compares their two MiB results. It samples each process before Bash hands off to Iets and after the first output byte, checking PID and start tick. This includes launcher work and excludes descendants. The test needs a positive CPU tick increment and a pipe small enough to keep the writer present.
 
-Three SQLite trials align the saved readings and set each advisory limit to that role’s measured rate. With one hypothetical milli-thread held on A and zero on B, the grant moves to B. A missing baseline for B gives `unavailable` and keeps A. With both idle the planner preserves A. The test checks the operation, descriptor and single hard hold at dispatch. It establishes neither relative speed nor safe physical capacity.
+Two Bash processes take turns running a bounded loop. The fixture measures both processes during each loop. It sets each worker’s advisory limit to its historical CPU rate plus its measured busy rate minus one milli-thread. Three SQLite trials reuse those limits and the same two Iets histories with a {bpref "metered-recording-cut"}[metered baseline]. With A busy the grant moves to B. Withholding B’s final CPU counter gives `unavailable` and keeps A. Reversing the load preserves A. Each trial checks the reported planning effect, operation, descriptor and single hard hold. Both processes remain alive during planning. Their measured rates need not persist. The trials establish neither relative speed nor safe physical capacity.
 
 `HeldLoad.lean` exercises the {bpref "held-load-projection"}[competing load estimate] with two simulated meters on separate clocks. A worker already using 334 milli-threads would exceed an advisory limit of 1,000 with another 667. The reference planner chooses the other worker when it has a free slot. A missing observation, a prediction ending one microsecond too soon or an occupied hard slot prevents that change. This test supplies the readings directly.
 
@@ -739,7 +756,7 @@ The fixture also models a lost `Finish` reply using the handler's transitions an
 
 Separate checks feed decoded pages to the {bpref "placement-upload-reader"}[result reader]. It must preserve the returned order even when that reverses the reference plan. It must reject changed identifiers, incorrect or noncanonical positions and totals, empty or overflowing pages, a prefix shorter than the declared count, repeated requests and two individually feasible choices that together exceed capacity.
 
-A peer can still declare zero selections when the reference planner chose two. The empty plan validates against the same snapshot. Feasibility alone cannot confirm that the peer returned the planner's complete result.
+A peer can still declare zero selections when the reference planner chose two. The empty plan validates against the same snapshot. Feasibility alone cannot confirm that the peer returned the planner's complete result. The {bpref "placement-upload-finish"}[Finish check] relates the count to the retained result given delivery of the matching response and faithful decoding. A Release acknowledgement can also encode zero.
 
 To check {bpref "snapshot-validation-equivalence"}[validation] independently of planning, the fixture supplies 2,048 selections in reverse request order. The validator must accept them, then reject an extra held unit, a repeated request under a different offer and changes to the selected kind, machine or charge.
 
@@ -915,6 +932,8 @@ In a private PostgreSQL primary and standby, the {bpref "promotion-coordinator-g
 
 The notification check reconciles a complete injected inventory with duplicate and missing hints and lost delivery and acknowledgement replies. The capability workflow check rejects incomplete generated selections and preserves a checked selection across a failed destination observation. The publication proof fixtures reject incompatible provenance and observations from separate destination snapshots.
 
+In `NotificationInbox.lean`, two {bpref "notification-subscriber-recovery"}[subscribers] receive equal payloads for one event. Every sweep runs without hints. The first inbox commits a deposit before its reply is lost. The sender commits the second acknowledgement before losing that reply too. Both calls report errors. After reopening SQLite, only the first subscriber should receive a retry. The inbox must replay its receipt without undoing a downstream acknowledgement. Each inbox must have one admission and the sender must retain both receipts.
+
 In a focused pinned Nix probe the verified transfer accepts a signed closure copied into an empty store. A second destination already has the same selected path and root NAR but a dependency with different bytes. Nix copy can leave the destination's existing dependency in place. The checker rejects that receiving closure when the request requires the exact origin identities.
 
 The Linux `lean-laws` {bpref "nix-verified-derivation-replica"}[replica fixture] records an attributed job from stock Nix evaluation and verifies its signed derivation closure while the primary store is available. It moves the primary directory away and prevents its selector from reopening before staging begins. The report replays with its original attempt, binding, ordinal, and name. A replica with an unchanged registration table and corrupted dependency bytes is rejected before copy. The destination check also rejects a worker with corrupted bytes already registered there. The clean worker verifies the closure from a healthy replica and realizes the selected output while the original selector remains unavailable.
@@ -946,11 +965,12 @@ Run `nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-gateway-api.x86_64
 
 On Linux, run `python3 nixos-tests/test-lease-gate.py "$TMPDIR"` in the pinned development environment. The temporary filesystem must support file leases and `/proc/sys/fs/lease-break-time` must exceed 15 seconds. The helper's six cases cover both import orders, a lost or replaced reader, a lost lease owner and a timeout.
 
-The following seventeen opt-in checks run separately from the grouped suite. Each four-guest Kubernetes scenario allocates 16 GiB of guest memory and four 20 GiB virtual disks. Each cross-host evaluator comparison defines eight guests. Once the input origin shuts down, the providers run successively alongside the input replica. Allow 5 GiB for the active controller and evaluator pair plus the replica’s memory. The evaluator shuts down before the receiver starts, leaving 4.5 GiB for the controller and receiver plus the replica’s memory. Allow additional memory and disk space for the host and image layers.
+The following eighteen opt-in checks run separately from the grouped suite. The three guests in the competition test allocate 7 GiB in total. Each four-guest Kubernetes scenario allocates 16 GiB of guest memory and four 20 GiB virtual disks. Each cross-host evaluator comparison defines eight guests. Once the input origin shuts down, the providers run successively alongside the input replica. Allow 5 GiB for the active controller and evaluator pair plus the replica’s memory. The evaluator shuts down before the receiver starts, leaving 4.5 GiB for the controller and receiver plus the replica’s memory. Allow additional memory and disk space for the host and image layers.
 
 ```
 nix build -L --no-link .#hydraJobs.nixosTests.local-scheduled-hydra.x86_64-linux
 nix build -L --no-link .#hydraJobs.nixosTests.scheduled-jobset.x86_64-linux
+nix build -L --no-link .#hydraJobs.nixosTests.scheduled-jobset-competition.x86_64-linux
 nix build -L --no-link .#hydraJobs.nixosTests.scheduled-jobset-shared-slot.x86_64-linux
 nix build -L --no-link .#hydraJobs.nixosTests.scheduled-jobset-repair.x86_64-linux
 nix build -L --no-link .#hydraJobs.nixosTests.scheduled-jobset-comparison.x86_64-linux

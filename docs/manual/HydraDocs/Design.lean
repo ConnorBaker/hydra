@@ -26,6 +26,7 @@ import Hydra.Denotation.UsageHistory
 import Hydra.Denotation.UsageRefresh
 import Hydra.Denotation.UsageWindow
 import Hydra.Denotation.WorkerExecution
+import Hydra.Scheduler.Admission
 import Hydra.Scheduler.BudgetSelection
 import Hydra.Usage.ProfileCharge
 import VersoBlueprint
@@ -960,6 +961,8 @@ For a finite roster of initial assignments, a strategy sees the observations thr
 
 :::definition "early-job-admission" (parent := "scheduling") (uses := "job-membership, accepted-report-preservation, causal-policy, open-evaluation-service") (lean := "Hydra.CausalAdmission.Work.present, Hydra.CausalAdmission.authorize, Hydra.CausalAdmission.eligible, Hydra.CausalAdmission.Ready, Hydra.CausalAdmission.enabled, Hydra.CausalAdmission.submit, Hydra.CausalAdmission.Admitted, Hydra.CausalAdmission.decideJob")
 In this policy the first assignment requires a fresh operation and allocation, an unassigned pending generation, authorization, worker compatibility, usable inputs and room for the charge alongside existing holds. Check the exact input observation and job at the cited invocation and segmented name. As in the {bpref "selected-job-admission"}[single-output selector], the selected output must be listed but its path can remain unknown. The grant carries the same work. A later conflict or failed finish leaves that positive evidence intact. Withdrawal needs a separate policy change. A job decision requires its own result policy and current dispatch. Aggregate success and certified absence remain separate.
+
+In a given frame the generation and assignment determine the charge. All initial offers for one generation share assignment zero. If worker demands differ, bound every eligible alternative by that charge or restrict the frame to the chosen placement and recheck its charge at the authority.
 :::
 
 :::theorem "causal-admission-safety" (parent := "scheduling") (uses := "early-job-admission, atomic-reservation-and-grant, grant-authorized-start") (lean := "Hydra.CausalAdmission.causal, Hydra.CausalAdmission.Work.present_iff, Hydra.CausalAdmission.present_after_insert, Hydra.CausalAdmission.conflict_and_failure, Hydra.CausalAdmission.enabled_iff, Hydra.CausalAdmission.admit, Hydra.CausalAdmission.proposed_safe, Hydra.CausalAdmission.decision_safe, Hydra.CausalAdmission.finish_independent, Hydra.CausalAdmission.shared_open_slot")
@@ -968,6 +971,12 @@ Identical tagged prefixes give the same proposal. Submitting it atomically again
 
 :::proof "causal-admission-safety"
 Restrict the strategy to the observed prefix. Expand the reservation check and apply the fresh grant laws to its single new allocation. The permission check uses the same operation. A conflicting offer preserves the prefix and a finish preserves its reports. Neither grants a verdict on the whole invocation.
+:::
+
+:::theorem "early-placement-charge" (parent := "scheduling") (uses := "causal-admission-safety, snapshot-placement-validation") (lean := "Hydra.CausalAdmission.Ready.covers, Hydra.CausalAdmission.worker_charge")
+For each resource, suppose the counted load bounds the previous load and the new charge bounds the selected placement's demand. Readiness then implies that the previous load plus this demand fits the current limit.
+
+Two workers each have one slot. The second is busy. Both alternatives for the same job pass admission separately from the same initial state if both charge the first worker. The first placement fits both slot limits. The second undercharges the busy worker, and snapshot validation rejects that selection using its own demand vector. The {bpref "worker-execution-refinement"}[worker correspondence] still needs to justify the charges at execution.
 :::
 
 :::theorem "rotating-admission" (parent := "scheduling") (uses := "causal-admission-safety, prefix-service-progress") (lean := "Hydra.CausalAdmission.rotating, Hydra.CausalAdmission.seal_independent, Hydra.CausalAdmission.turn, Hydra.CausalAdmission.watch, Hydra.CausalAdmission.recurring, Hydra.CausalAdmission.Serves, Hydra.CausalAdmission.Waiting, Hydra.CausalAdmission.within_rotation, Hydra.CausalAdmission.delayed_service")

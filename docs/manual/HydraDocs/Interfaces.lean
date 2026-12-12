@@ -1,3 +1,4 @@
+import Hydra.Agent.NamedAuthority
 import Hydra.Completion.Discovery
 import Hydra.Completion.Evidence
 import Hydra.Completion.ManagedRetention
@@ -11,6 +12,7 @@ import Hydra.Controller.JobsetRunRegistry
 import Hydra.Controller.Notifications
 import Hydra.Controller.Notifications.Inbox
 import Hydra.Controller.Notifications.Runtime
+import Hydra.Controller.Notifications.Subscribers
 import Hydra.Controller.RealizationHandoff
 import Hydra.Controller.ReportMaterialization.Ordered
 import Hydra.Controller.ReportMaterialization.Recovery
@@ -231,6 +233,12 @@ Worker dispatch interfaces
 One callable route submits a command on an exact held dispatch to its worker authority. A delivered reply records the worker's observation for that operation. Launch selection and scope refusals describe checks before the worker acts. An unobserved result can conceal an applied command. A replacement route must reach the same reservation ledger and protecting execution scope. The {bpref "worker-control-session"}[worker session] describes the legal sequence of commands and physical observations. For a named output, preserve the selected derivation, output name and any path already supplied by the caller through dispatch and result recovery.
 :::
 
+:::definition "named-authority-port" (parent := "dispatch-contracts") (uses := "worker-control-port, named-authority-exchange") (lean := "Hydra.Agent.NamedAuthority.Route, Hydra.Agent.NamedAuthority.Command, Hydra.Agent.NamedAuthority.Reply, Hydra.Agent.NamedAuthority.Call, Hydra.Agent.NamedAuthority.Command.accepts")
+The controller asks a worker to act on a dispatch. A direct worker can in turn ask a reservation authority to check its route, inspect permission or current ownership, claim or retire a launch, resolve a decision or release a hold. The route fixes the ledger history, reservation scope and claimant. Every command except route verification carries the original dispatch handle.
+
+Only a fresh acquisition permits launch. A missing reply can hide a committed claim. A retry must preserve the fact that the claim was consumed. Replaying the first successful answer could authorize two launches. An uncertain release likewise requires another check. The caller must distinguish a confirmed absence of a hold from a failure to observe it.
+:::
+
 ## Realization registration
 %%%
 tag := "realization-registration-interface"
@@ -433,7 +441,15 @@ Suppose a fresh admission committed but its reply was lost. A replacement retrie
 The two local executions alone cannot identify which operation caused the admission. The caller supplies the ordering of these calls, the lost write's actual commit, faithful operations and continuity of each history. Keep the two histories independent and scope occurrence identities across all senders sharing an inbox. Replacing the inbox with an empty one can admit the message twice. A shared sender and recipient ledger can make a sender's own record look like delivery.
 :::
 
-:::theorem "notification-backend-refinement" (parent := "backend-correctness") (uses := "notification-replacement-sweep, notification-inbox-replay, notification-hint-journal-refinement")
+:::theorem "notification-subscriber-recovery" (parent := "backend-correctness") (uses := "notification-inbox-replay, notification-sweep-runtime") (lean := "Hydra.Controller.Notifications.Subscribers.occurrence, Hydra.Controller.Notifications.Subscribers.receiver, Hydra.Controller.Notifications.Subscribers.routed, Hydra.Controller.Notifications.Subscribers.acknowledged, Hydra.Controller.Notifications.Subscribers.after_cut")
+One event can owe the same payload to two subscribers. Each has a distinct key. Every acknowledgement result in a returned sweep identifies an inventoried occurrence, its pending sender read, a deposit or replay at the selected inbox, a confirming read and the sender's reply to that exact receipt. The inbox evidence admits the typed exchange even when the sender refuses the acknowledgement.
+
+Suppose both entries are pending and the sender commits one exact acknowledgement. After any modeled sender updates, a returned sweep of the complete current inventory with unique keys omits that subscriber's key for this event. It attempts the other key once if still pending, even with no hints. A changed sender lookup can end an attempt before any inbox contact.
+
+The caller registers the intended subscriptions, keeps each inbox separate from the sender, preserves the logical routes and histories and runs another sweep. An event key alone cannot distinguish the two obligations. A fresh inbox can admit an already delivered occurrence again.
+:::
+
+:::theorem "notification-backend-refinement" (parent := "backend-correctness") (uses := "notification-replacement-sweep, notification-inbox-replay, notification-subscriber-recovery, notification-hint-journal-refinement")
 *Open refinement.* Show that an adapter preserves the scoped pending inventory and the first exact acknowledgement through replacement. Relate a recipient's repeatable effect or evidence read to the acknowledgement when the original reply is lost. State which accepted work remains discoverable during an outage and which delivery progress depends on the recipient.
 :::
 

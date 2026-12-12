@@ -11,6 +11,7 @@ import Hydra.Agent.LaunchScope
 import Hydra.Agent.Grpc
 import Hydra.Agent.Grpc.Completion
 import Hydra.Agent.LaunchDescriptor
+import Hydra.Agent.NamedAuthority.Nix
 import Hydra.Agent.NativeResult
 import Hydra.Agent.NixExecutionBoundary
 import Hydra.Agent.NixExecutionBoundary.Result
@@ -54,6 +55,7 @@ import Hydra.Controller.JobsetRunRegistry.Grpc
 import Hydra.Controller.JobsetRunRegistry.GrpcObservation
 import Hydra.Controller.JobsetRunRegistry.Recovery
 import Hydra.Controller.LiveAdmission
+import Hydra.Controller.Planning.Baseline
 import Hydra.Controller.Planning.Measured
 import Hydra.Controller.Planning.RecordingFile
 import Hydra.Controller.Planning.Scope
@@ -129,6 +131,7 @@ import Hydra.Scheduler.Grpc.Upload.Correspondence
 import Hydra.Scheduler.Grpc.Upload.Allocation
 import Hydra.Scheduler.Grpc.Upload.Input
 import Hydra.Scheduler.Grpc.Upload.Delivery
+import Hydra.Scheduler.Grpc.Upload.Finish
 import Hydra.Scheduler.Grpc.Upload.Global
 import Hydra.Scheduler.Grpc.Upload.Lifetime
 import Hydra.Scheduler.Grpc.Upload.Ordered
@@ -137,6 +140,7 @@ import Hydra.Scheduler.Grpc.Upload.Read
 import Hydra.Scheduler.Grpc.Upload.Response
 import Hydra.Scheduler.Grpc.Upload.Session
 import Hydra.Scheduler.Grpc.Upload.Trace
+import Hydra.Scheduler.Visits
 import Hydra.Scheduler.HeldLoad
 import Hydra.Scheduler.Highs
 import Hydra.Scheduler.PhaseAdvice
@@ -177,6 +181,7 @@ import Hydra.Web.Jobsets.EvaluationAdmission
 import Hydra.Web.Jobsets.NamedQueue
 import Hydra.Web.Jobsets.NativeRegistration
 import Hydra.Web.Jobsets.NamedResult
+import Hydra.Web.Jobsets.ScheduledRead
 import Hydra.Web.Jobsets.NativeWorker
 import Hydra.Web.Jobsets.PostgresMode
 import Hydra.Web.Jobsets
@@ -996,6 +1001,14 @@ A registered run without a journal authority matches no direct route in the Iets
 This checks routing eligibility. It assumes the caller supplies the actual grant. It does not establish endpoint identity, availability, journal contents or the correspondence between the ledger and the submitted alternatives.
 :::
 
+:::theorem "scheduled-journal-observation" (parent := "jobset-web-implementation") (uses := "scheduled-journal-route, runtime-page-delivery, remote-evaluation-page-exchange") (lean := "Hydra.Web.Jobsets.RemoteEvaluator.inspect, Hydra.Web.Jobsets.NamedQueue.registeredOffers, Hydra.Web.Jobsets.NamedQueue.readAssignment, Hydra.Web.Jobsets.ScheduledRead.winner_iff, Hydra.Web.Jobsets.ScheduledRead.waiting_iff, Hydra.Web.Jobsets.ScheduledRead.sealed, Hydra.Web.Jobsets.ScheduledRead.attributed")
+Given a successful read of the registered offers, the scheduled gateway returns no assignment exactly when the ordered receipt scan completes with only absent or rejected comparisons. That branch returns at the end of the scan, before the report callback or any journal read. A grant missed during the scan can already exist by then.
+
+For a roster trigger with no fixed authority, observing a seal requires a unique positive scan entry, a successful report callback for that grant and a connection to the sole matching route. The resulting session keeps the original receipt and source. Its protected reader returned an accepted page for that attempt and source at ordinal zero with limit one. The typed reply and projected exchange carry this same decoded page and marker. A seal for two reports can arrive on a page containing just the first.
+
+If the roster is compatible with the original profile, binding and operation token and positive lookups reflect ledger states admitted by the deployment, the winning charged request at such a state names the protected journal, attempt, token and source observed by the session. This requires no simultaneous snapshot or continuing dispatch rights. Correspondence of the registry, ledger, report callback and remote reader to actual histories remains external, as do delivery and complete report accounting.
+:::
+
 :::theorem "scheduled-report-path" (parent := "jobset-web-implementation") (uses := "web-named-queue") (lean := "Hydra.Jobset.Build.scheduled, Hydra.Jobset.Build.scheduled_path")
 For a successful scheduled selection, the report alone can supply a path beside the derivation. `reportedPath` equals a given string exactly when the decision is successful, precisely one entry matches the selected output name, and that entry supplies that absolute path. An unresolved entry leaves `reportedPath` empty even if a worker has since built the output. This report-only constructor leaves `outputPath` and `publication` empty.
 
@@ -1179,7 +1192,7 @@ A managed dynamic scope requires `local` for both stores and `/nix/store` for th
 :::definition "worker-ledger-continuity" (parent := "worker-control-implementation") (uses := "worker-route-validation, unit-reserved-completion-store") (lean := "Hydra.Completion.LedgerLineage, Hydra.Completion.SQLiteHistory.pin, Hydra.Completion.SQLiteHistory.queryPinned, Hydra.Agent.ExecutionAuthority.openWorker, Hydra.Agent.ExecutionAuthority.Worker.ledgerIdentity, Hydra.Agent.ReservationScope.prepareSQLite, Hydra.Agent.ReservationScope.observeSQLite, Hydra.Agent.ReservationScope.permitsWorker_iff")
 Which reservation history owns a worker's cached execution? The SQLite adapter pins a ledger family and its persistent identity. The status-only, evidenced and named capacity pools use distinct namespaces. The worker checks that its reservation and launch handles agree at opening. A missing identity in an existing lineage table prevents opening.
 
-For each scoped command the worker reads lineage and route activation together. The guard requires the observed lineage to match the cache. An active route also requires the submitted token and claimant to match. Before activation the scalar route accepts only an empty token and skips the claimant comparison. Activation can change how a caller reaches the same history.
+For each scoped command the SQLite worker reads lineage and route activation together. The guard requires the observed lineage to match the cache. An active route also requires the submitted token and claimant to match. Before activation the scalar route accepts only an empty token and skips the claimant comparison. Activation can change how a caller reaches the same history.
 
 The ledger can change between that read and the effect. The SQLite adapters check the pinned identity inside the transaction that reads or changes the reservation or launch record. A copied database can retain the same identity. The deployment must preserve one writable history, fence former writers and establish which worker answered. Adapters without a pinned identity must supply their own continuity argument.
 :::
@@ -1235,7 +1248,7 @@ Either the submitted task yielded that result at the sample, or managed recovery
 Lean compares tasks by their results. The runtime must preserve the actual task and sample its readiness faithfully. Neither source of a result establishes quiescence.
 
 :::theorem "worker-guarded-completion" (parent := "worker-control-implementation") (uses := "worker-cache-observation") (lean := "Hydra.Agent.ExecutionAuthority.Worker.complete, Hydra.Agent.ExecutionAuthority.Worker.UsesExecution, Hydra.Agent.ExecutionAuthority.Worker.ordinary_uses_execution, Hydra.Agent.ExecutionAuthority.Worker.managed_uses_execution, Hydra.Agent.ExecutionAuthority.Worker.Guard, Hydra.Agent.ExecutionAuthority.Worker.Guard.call, Hydra.Agent.ExecutionAuthority.Worker.complete_proposed")
-Both ordinary and managed workers install the execution authority of the supplied ledger. Suppose the worker's completion proposal returns a receipt from its installed authority. The worker observed a local reply for the exact handle, its classifier chose the proposed decision for that reply, and the authority returned that receipt for the decision, request key, claimant and assignment. The phase came from the worker's locked cache read and can change before the decision.
+The ordinary and managed constructors that take a ledger install its execution authority for every handle. Suppose the worker's completion proposal returns a receipt from its installed authority. The worker observed a local reply for the exact handle, its classifier chose the proposed decision for that reply, and the authority returned that receipt for the decision, request key, claimant and assignment. The phase came from the worker's locked cache read and can change before the decision.
 :::
 
 A classifier can choose a decision for a local error. The authority can also refuse a proposal, for example after another assignment superseded this one. A returned receipt alone establishes neither successful execution nor settlement of the hold.
@@ -1952,6 +1965,14 @@ Start from one successful client run. Pair Begin with a committed allocation car
 Suppose Finish hands the pages to a successful solve and the result is committed. With faithful request decoding, the planner saw the original snapshot, including all held resources and the request order. Pair Read replies with ordered reads from that generation and assume faithful selection decoding. The client recovers this computation if and only if a zero count announced at Finish implies that the retained result was empty. For that result both roles admit the projected dialogue on the client’s page partitions, with a cleanup attempt.
 :::
 
+:::theorem "placement-upload-finish" (parent := "placement-implementation") (uses := "placement-upload-input, placement-upload-table") (lean := "Hydra.Scheduler.Grpc.Upload.Server.finishReply, Hydra.Scheduler.Grpc.Upload.Server.retained_exact, Hydra.Scheduler.Grpc.Upload.Server.Execution, Hydra.Scheduler.Grpc.Upload.Server.Confirmed, Hydra.Scheduler.Grpc.Upload.Server.Sent, Hydra.Scheduler.Grpc.Upload.Server.Sent.exact, Hydra.Scheduler.Grpc.Upload.Server.Confirmed.count, Hydra.Scheduler.Grpc.Upload.Server.paired_zero, Hydra.Scheduler.Grpc.Upload.Server.Confirmed.recovered, Hydra.Scheduler.Grpc.Upload.Client.run_confirmed, Hydra.Scheduler.Grpc.Upload.Server.release_alias")
+The handler forms the Finish count from the number of retained selection rows. A retry that returns a stored outcome in the same generation preserves the header and the outcome, including a solver failure. For a successful run, match the bytes received by the client’s Finish call to the response from the original computation or its replay. Assume the generated acknowledgment round trips through the checked decoder.
+
+With the {bpref "placement-upload-input"}[matched input edits and request decoding], this gives the exact count. A count of zero is equivalent to no Read calls. The result is then the planner’s empty answer without a selection codec premise. For a positive count, pair the Read replies and assume faithful selection decoding. The projected dialogue and the caller’s Release attempt describe the same ordered session.
+
+A `Release` of a live handle with a nonempty result can return the acknowledgement of an empty `Finish` for the same snapshot identifier. If the snapshot admits an empty plan, substituting that reply would suppress every `Read`. The client attempts cleanup and discards its reply. Acknowledgement bytes alone cannot establish the method, invocation, handle generation or successful cleanup.
+:::
+
 Two batches with requests in opposite orders can produce identical acknowledgments. Replacing the rejection of a conflicting replay with an earlier acknowledgment can hide the wrong solver input. A reply alone cannot establish delivery of the matching request. A retained Finish needs a link to the original computation. A lost Begin can consume capacity without reaching this successful session.
 
 :::definition "direct-gateway-placement" (parent := "placement-implementation") (uses := "grpc-snapshot-planner, snapshot-placement-validation") (lean := "Hydra.Controller.JobsetDispatch.Pool.openWith, Hydra.Controller.JobsetDispatch.Pool.run, Hydra.Scheduler.Grpc.configuredPlanner")
@@ -1987,7 +2008,15 @@ Set the queue's `recordingForecast` to the path of a protected {bpref "aligned-r
 
 Supply the reservation lineage's `domain` and identity (`ledger`), its `pool`, the parent `snapshotId` and an exclusive `validUntilMs`. On each recording offer include `operation` and `claimant` as canonical decimal strings and the exact first-grant `descriptor`, including the capacity binding for a named pool. Every listed request and alternative must match a captured call with these inputs. For each request in the incumbent, the comparison needs charges matching the worker and kind on every alternative. A changed descriptor on the second worker can therefore disable the comparison even when the first worker won and the planner sees an identical snapshot.
 
-The queue checks the lineage before reading and after planning. It checks the validity window after projection and on both sides of the advisory call. A failed check leaves the hard plan available. The planner receives projected resources and alternatives. The planner request omits the grant descriptor, claimant and operation. The local planning report can include the operation. Snapshots and calls can recur within the window. Recording age is checked at the configured cut. The operator must establish baseline relevance, workload comparability, history authenticity and bounded reads.
+The queue checks the lineage before reading and after planning. It checks the validity window after projection and on both sides of the advisory call. A failed check leaves the hard plan available. The planner receives projected resources and alternatives. The planner request omits the grant descriptor, claimant and operation. The local planning report can include the operation. Snapshots and calls can recur within the window. With a supplied grid, the queue checks recording age at the configured cut. The operator must establish baseline relevance, workload comparability, history authenticity and bounded reads.
+:::
+
+:::theorem "metered-recording-cut" (parent := "placement-implementation") (uses := "queue-recording-forecast, held-load-projection") (lean := "Hydra.Controller.Planning.Baseline.Pair, Hydra.Controller.Planning.Baseline.Policy, Hydra.Controller.Planning.Baseline.bindAt, Hydra.Controller.Planning.Baseline.bindAt_window_iff, Hydra.Controller.Planning.Baseline.generate, Hydra.Scheduler.RecordingForecast.readHistory")
+For a metered baseline the queue reads history files and worker readings before taking a single UTC cut. That cut determines recording age and the start of the elapsed grid. The same execution, worker, kind, reference and deadline checks apply. The alignment records the proposed event offset, first-reading lag and exclusive end of the measured prefix (`observedEndUsec`) on the proposed grid. A sample limit leaves later demand unknown.
+
+For two readings from one worker with increasing elapsed timestamps, let the delay be the time from the final reading to this cut. Binding and both window checks hold exactly when the meter matches, the final timestamp is at or before the cut, the interval duration plus delay fits the age limit, and the delay plus the time from the cut to the slot's end fits the persistence horizon. A 100 μs interval delivered 1 ms later needs at least 1100 μs of age allowance. A slot ending 200 μs after the cut needs at least 1200 μs of persistence. A missing counter supplies no CPU estimate.
+
+The provider must relate its UTC stamp to the final elapsed reading, including clock offset, drift and rounding. Operators must ensure counter continuity, disjoint coverage of competing work, historical attribution including the original population, and bounded reads. A repeated valid file can still pass. A planning reply within the explicit deadline can arrive after a predicted slot ends. The comparison grants no physical capacity.
 :::
 
 :::definition "scoped-grant-admission-loop" (parent := "placement-implementation") (uses := "prepared-reserved-grant") (lean := "Hydra.Controller.AdmissionLoop.reconcile, Hydra.Controller.AdmissionLoop.reconcilePass, Hydra.Controller.AdmissionLoop.run, Hydra.Controller.AdmissionLoop.runPass")
@@ -2045,7 +2074,7 @@ The configured demands describe ledger charges. A physical bound requires eviden
 :::definition "headless-named-realization-consumer" (parent := "placement-implementation") (uses := "headless-named-capacity-admission, worker-ledger-continuity, controller-worker-dispatch, durable-worker-launch-permission") (lean := "Hydra.Controller.NamedRealizationConsumer.runFile, Hydra.Controller.NamedRealizationConsumer.attach, Hydra.Controller.NamedRealizationConsumer.Ledger.verify, Hydra.Controller.NamedRealizationConsumer.advance, Hydra.Controller.WorkerDispatch.ScopedTransport.viaGrpc, Hydra.Completion.ResourceReservedSQLite.openPinnedStore, Hydra.Controller.DurableQueue.SQLiteCursor.openRealizationSweep, Hydra.Completion.ResourceReservedSQLite.heldPage, Hydra.Agent.LaunchDescriptor.NamedCapacity.interpret, Hydra.Controller.WorkerDispatch.Client.advance, Hydra.Controller.WorkerDispatch.Client.retire, Hydra.Agent.Recovery.prepareNamedSQLite, Hydra.Agent.Recovery.openNamedSQLite, Hydra.Agent.ReservationScope.openNamedSQLite, Hydra.Agent.ReservationScope.readNamedSQLite, Hydra.Completion.ResourceReservedSQLite.exactCharges, Hydra.Agent.ExecutionAuthority.openNix")
 `hydra-scheduler execute-realizations` visits bounded pages of held realizations with a cursor for the configured claimants. It recovers the original grant and assignment, contacts the current dispatch's worker and compares the returned derivation, output name and any already known path before proposing success. A stale grant goes through retirement. The journal can fence an unused permission. A consumed permission can outlive its caller.
 
-A fresh named ledger provisions a launch journal and reservation identity before admission. First activation of the journal requires an empty held inventory. The consumer reads the named lineage and active scope together before opening the reservation store and launch journal. It requires both handles to identify that history and pins the held page and sweep cursor to it. Before each command the SQLite consumer checks the pinned history and activation together in one transaction, then sends the original scope. Writing an unused retirement marker locally requires that scope in the same transaction. The worker independently checks its ledger, scope and claimant, and its SQLite launch transaction checks the original charges. A decision and release of the charge require separate evidence. Only the direct named SQLite worker offers the opt-in `trustDirectSuccess` policy. It assumes a successful command covers all physical work. Losing the worker after a claim can leave the charge outstanding.
+A fresh named ledger provisions a launch journal and reservation identity before admission. First activation of the journal requires an empty held inventory. The consumer reads the named lineage and active scope together before opening the reservation store and launch journal. It requires both handles to identify that history and pins the held page and sweep cursor to it. Before each command the SQLite consumer checks the pinned history and activation together in one transaction, then sends the original scope. Writing an unused retirement marker locally requires that scope in the same transaction. The worker checks its reservation history, scope and claimant. A direct worker can delegate reservation and launch operations to a separate authority. The SQLite claim transaction checks the original charges in either placement. Deciding the outcome and releasing capacity require separate evidence. Direct named workers can opt into `trustDirectSuccess` when a successful return covers all physical work. Losing the worker after a claim can leave the charge outstanding.
 
 Held scans wrap on exhaustion. Continuous growth can delay a revisit. The {bpref "bounded-registration-pages"}[fixed registration cuts] apply to fresh admission only. This consumer supplies no publication guarantee.
 :::
@@ -2054,6 +2083,18 @@ Held scans wrap on exhaustion. Continuous growth can delay a revisit. The {bpref
 Compare the SQLite command check with the generic consumer's separate checks of both handles and the route. Fix one snapshot of the named ledger. Suppose each handle check succeeds exactly when the same binary identity check passes. Require the pinned query to return a row exactly when that check passes and the original route query returns that row. With these assumptions at every initial IO state, the two procedures agree on success. Both reject a row the named decoder cannot parse.
 
 This compares acceptance only. It gives no common snapshot for separate opens of a mutable path and no guarantee that the route remains current until the worker receives the command.
+:::
+
+:::definition "named-direct-authority" (parent := "placement-implementation") (uses := "sqlite-named-capacity-ledger, worker-ledger-continuity, named-route-verification, named-authority-port, named-authority-served-claim, named-authority-lost-claim, named-authority-receipt") (lean := "Hydra.Agent.Recovery.DirectJournal, Hydra.Agent.Recovery.DirectJournal.scope, Hydra.Agent.Recovery.DirectJournal.journal, Hydra.Agent.Recovery.openDirectNamedSQLite, Hydra.Agent.NamedAuthority.Route.observe, Hydra.Agent.NamedAuthority.serve, Hydra.Agent.NamedAuthority.Route.journal, Hydra.Agent.ExecutionAuthority.openDirectWorker, Hydra.Agent.NamedAuthority.openWorker, Hydra.Agent.NamedAuthority.openNix")
+A direct worker can use the named reservation and launch authority on another host without opening its SQLite file. Its authority checks the retained history, scope and claimant, then uses the original dispatch for permission, launch, retirement, completion and settlement. The restricted journal exposes no managed execution methods. The permission read, claim and retirement queries check the exact grant and active scope and exclude a managed execution record for that assignment. A direct retirement racing a managed claim needs this check inside the retirement transaction. An earlier permission read can become stale before the write.
+
+For completion the service requires an exact launch record in state `claimed` or `retired-claimed`. Release also accepts `retired-unused`. These checks let the service pass narrower coordinates to the ledger. They depend on immutable records in one protected history.
+
+Only a {bpref "named-authority-lost-claim"}[fresh claim response] authorizes launch. A lost response can strand the charge. A failed release call leaves settlement uncertain. The deployment must protect the route and caller, assign direct work to this claimant and justify whole-attempt quiescence. Managed recovery still requires its own execution boundary.
+:::
+
+:::theorem "named-direct-completion" (parent := "placement-implementation") (uses := "named-direct-authority, worker-guarded-completion") (lean := "Hydra.Agent.ExecutionAuthority.Worker.UsesExecutionAt, Hydra.Agent.ExecutionAuthority.Worker.UsesExecutionAt.withLaunchCheck, Hydra.Agent.NamedAuthority.Route.execution, Hydra.Agent.NamedAuthority.openWorker_uses_execution, Hydra.Agent.NamedAuthority.openNix_uses_execution, Hydra.Agent.NamedAuthority.complete_resolve")
+Opening the direct worker installs a guard for each dispatch. Adding a launch check preserves that guard. A completed proposal with a returned guard receipt called the typed authority with the original operation, descriptor, key, claimant, assignment and decision and received that receipt. An IO error gives no such conclusion. The transport and ledger must still establish the call's attribution and effect.
 :::
 
 :::theorem "worker-sqlite-advance-projection" (parent := "placement-implementation") (uses := "named-route-verification, worker-advance-projection") (lean := "Hydra.Controller.WorkerDispatch.Projected.pinnedRead, Hydra.Controller.WorkerDispatch.Projected.SQLiteClient, Hydra.Controller.WorkerDispatch.Projected.sqlite_client, Hydra.Controller.WorkerDispatch.Projected.sqlite_observed_scope, Hydra.Controller.WorkerDispatch.Projected.sqlite_advance_projection")
@@ -2130,6 +2171,18 @@ With `registrationPageSize` configured, each fresh SQLite sweep takes one source
 The wire planner considers a prefix in key order, including rows explicitly reported as oversized. The next visit resumes at the unsent suffix. Pending proposals use separate point lookups to check their exact original enrollment and scope. The row limit bounds neither payload bytes nor pending recovery.
 
 With append-only sources, a stable scope set and all writers preserving the cuts, successful advances through nonempty prefixes finish each round. An older deferred row therefore gets another turn even during continuous appends. This applies the {bpref "jobset-recovery-no-skip"}[fixed-cut model] to consideration. Granting work still requires suitable capacity, eligibility and progress at the responsible authorities.
+:::
+
+:::theorem "paged-first-fit-progress" (parent := "placement-implementation") (uses := "bounded-registration-pages, snapshot-planner-equivalence") (lean := "Hydra.Scheduler.Visits.Page, Hydra.Scheduler.Visits.Page.visits, Hydra.Scheduler.Visits.Step, Hydra.Scheduler.Visits.Page.delay, Hydra.Scheduler.Visits.decrease, Hydra.Scheduler.Visits.bounded, Hydra.Scheduler.Visits.slot, Hydra.Scheduler.Visits.slot_mod, Hydra.Scheduler.Visits.peak, Hydra.Scheduler.Visits.Room, Hydra.Scheduler.Visits.Listed, Hydra.Scheduler.Visits.Selected, Hydra.Scheduler.Visits.selected, Hydra.Scheduler.Visits.Watch, Hydra.Scheduler.Visits.Watch.submitted, Hydra.Scheduler.Visits.Watch.window, Hydra.Scheduler.Visits.within, Hydra.Scheduler.Visits.recurring")
+For either evaluation or realization, count successful cursor advances with a fixed rotation of sources. Project onto one source after the target row is registered. Number rows from zero in immutable append order, even when the keys have gaps. Each turn considers a positive prefix of the remaining rows through the fixed cut. At wrap the new cut includes every old row and the target. If the target lies in the current suffix, count the rows before it. Otherwise count the whole suffix plus the rows before the target on the next pass. That many intervening turns of this source suffice before a visit.
+
+Assume a visit with eligible offers includes the exact fresh request in a well-formed planning batch. In each resource dimension, budget the sum of the largest charges of the preceding requests, taking one maximum per request. On every source turn from the start through the bound, require some eligible alternative to fit alongside the held load and that allowance. The alternative can change across turns. Then the reference planner selects an offered alternative of the given request and kind on a visit within the interval. The allowance suffices even if first fit skips predecessors or selects different offers. A cheaper ordering can succeed with less.
+
+On an unbounded sequence of committed advances, the planner makes recurring selections if such intervals recur and the premises continue to hold. A pending proposal moves to a separate retry path. A deployment must justify successful advances, the fixed cuts, stable identities, actual offers and budget windows. The finite bound is in source turns. Exhausted cursor revisions, elapsed time, arbitrary validating planners, conflicting effects at admission and worker service remain outside this guarantee.
+:::
+
+:::theorem "missed-page-budget" (parent := "placement-implementation") (uses := "paged-first-fit-progress") (lean := "Hydra.Scheduler.Visits.batch, Hydra.Scheduler.Visits.Checked, Hydra.Scheduler.Visits.misaligned")
+Visit two rows in turn. Present the eligible target on each even turn when the only unit is held. On odd turns the unit is free but the other row supplies no work. Both visits and spare capacity recur. First fit always returns an empty selection. The theorem assumes the validator accepts the empty plan on the two example snapshots. Executable checks cover that premise for both work classes.
 :::
 
 :::definition "registration-wake" (parent := "placement-implementation") (uses := "bounded-registration-pages") (lean := "Hydra.Controller.SweepWake.Gate, Hydra.Controller.SweepWake.disabled, Hydra.Controller.SweepWake.watch, Hydra.Controller.SweepWake.file, Hydra.Controller.DurableQueue.Config.wakeOnRegistrationChange, Hydra.Controller.DurableQueue.run")
