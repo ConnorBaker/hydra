@@ -122,13 +122,14 @@
         "namedAuthority": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["host", "port", "claimant", "history", "scope", "trustDirectSuccess"],
+          "required": ["host", "port", "claimant", "history", "scope", "warmPool", "trustDirectSuccess"],
           "properties": {
             "host": {"$ref": "#/definitions/ip"},
             "port": {"$ref": "#/definitions/port"},
             "claimant": {"type": "string", "pattern": "^(0|[1-9][0-9]{0,19})$"},
             "history": {"$ref": "#/definitions/pin"},
             "scope": {"$ref": "#/definitions/pin"},
+            "warmPool": {"const": true},
             "trustDirectSuccess": {"type": "boolean"}
           }
         },

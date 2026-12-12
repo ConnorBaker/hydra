@@ -1,6 +1,7 @@
 module
 
 import Hydra.Completion.Sql
+import Hydra.Agent.WorkerInstance
 
 /-! SQLite predicates shared by the launch journal and replica controller.
 A gate affects fresh claims only. Closing it leaves grant admission, receipts,
@@ -14,20 +15,53 @@ private def schema := "
   CREATE TABLE IF NOT EXISTS hydra_resource_worker_gate (
     claimant TEXT PRIMARY KEY NOT NULL,
     scope BLOB NOT NULL CHECK (length(scope) = 32),
-    enabled INTEGER NOT NULL CHECK (enabled IN (0, 1))
+    instance BLOB CHECK (instance IS NULL OR length(instance) BETWEEN 1 AND 128)
   ) STRICT;"
 
--- Included in the same INSERT that consumes a fresh permission. Only
--- explicitly configured direct listeners can use an enrolled identity.
-private def permits (scope : Option ByteArray) (required : Option UInt64) : String :=
-  match required with
-  | none => "NOT EXISTS (SELECT 1 FROM hydra_resource_worker_gate WHERE claimant = g.claimant)"
-  | some claimant =>
-    match scope with
-    | none => "0"
-    | some bytes => s!"g.claimant = '{claimant}' AND EXISTS (
-        SELECT 1 FROM hydra_resource_worker_gate
-        WHERE claimant = g.claimant AND scope = X'{Sql.encodeBlob bytes}' AND enabled = 1)"
+-- NULL and an empty BLOB have the same SQLite hex encoding. Keep the
+-- closed case distinct so corrupt bindings cannot look closed.
+private def binding := "CASE WHEN instance IS NULL THEN '-' ELSE lower(hex(instance)) END"
+
+private def decodeBinding (value : String) : IO (Option WorkerInstance) := do
+  if value == "-" then return none
+  let some text := (Sql.decodeBlob value).bind String.fromUTF8?
+    | throw (IO.userError "invalid SQLite worker instance bytes")
+  return some (← IO.ofExcept (WorkerInstance.parse text))
+
+-- A legacy open flag has no lifetime. Refuse both legacy and mixed
+-- schemas before enrolling a scaler or exposing a warm listener.
+private def checkGates (query : String → IO String) (scope : String) (claimants : Array UInt64) : IO Unit := do
+  unless (← query s!"BEGIN IMMEDIATE;
+    {schema}
+    SELECT EXISTS (SELECT 1 FROM pragma_table_list
+      WHERE schema = 'main' AND name = 'hydra_resource_worker_gate' AND strict = 1)
+      AND count(*) = 3 AND sum(
+      (name = 'claimant' AND type = 'TEXT' AND pk = 1 AND [notnull] = 1)
+      OR (name = 'scope' AND type = 'BLOB' AND [notnull] = 1)
+      OR (name = 'instance' AND type = 'BLOB' AND [notnull] = 0)
+    ) = 3 FROM pragma_table_xinfo('hydra_resource_worker_gate');
+    COMMIT;") == "1" do
+    throw (IO.userError "expected worker instance gates, migrate legacy gates offline")
+  let keys := String.intercalate "," (claimants.toList.map fun who => s!"'{who}'")
+  let rows ← query s!"SELECT CASE WHEN scope = X'{scope}' THEN 'gate:' || {binding}
+    ELSE 'wrong scope' END FROM hydra_resource_worker_gate
+    WHERE claimant IN ({keys});"
+  unless rows.isEmpty do
+    for row in rows.splitOn "\n" do
+      let ["gate", value] := row.splitOn ":" | throw (IO.userError "invalid worker gate")
+      discard (decodeBinding value)
+
+-- Both the INSERT and the classification of a prior claim require the
+-- presented lifetime. A plain journal never acts for an enrolled claimant.
+private def permits (scope : Option ByteArray) (required : Option UInt64)
+    (presented : Option WorkerInstance) : String :=
+  match required, presented, scope with
+  | none, none, _ => "NOT EXISTS (SELECT 1 FROM hydra_resource_worker_gate WHERE claimant = g.claimant)"
+  | some claimant, some worker, some bytes => s!"g.claimant = '{claimant}' AND EXISTS (
+      SELECT 1 FROM hydra_resource_worker_gate
+      WHERE claimant = g.claimant AND scope = X'{Sql.encodeBlob bytes}'
+        AND instance = X'{Sql.encodeBlob worker.text.toUTF8}')"
+  | _, _, _ => "0"
 
 private def active (scope : String) : String := s!"
   EXISTS (SELECT 1 FROM hydra_resource_worker_scope
@@ -62,7 +96,6 @@ private def previous := "
 private def enroll (scope : String) (claimants : Array UInt64) (prior : Nat) : String :=
   let rows := String.intercalate ", " (claimants.toList.map fun x => s!"('{x}')")
   s!"BEGIN IMMEDIATE;
-    {schema}
     CREATE INDEX IF NOT EXISTS hydra_resource_grants_claimant ON
       hydra_resource_reserved_grants(claimant, slot_held) WHERE assignment IS NOT NULL;
     CREATE TEMP TABLE fleet (id TEXT PRIMARY KEY NOT NULL) STRICT;
@@ -77,8 +110,8 @@ private def enroll (scope : String) (claimants : Array UInt64) (prior : Nat) : S
       AND (SELECT count(*) FROM fleet) = {claimants.size} AND NOT EXISTS (
       SELECT 1 FROM fleet AS f LEFT JOIN hydra_resource_worker_gate AS w ON f.id = w.claimant
       WHERE w.scope <> X'{scope}' OR (w.claimant IS NULL AND {charged "f.id"})) AS ok;
-    INSERT INTO hydra_resource_worker_gate (claimant, scope, enabled)
-      SELECT id, X'{scope}', 0 FROM fleet WHERE (SELECT ok FROM ready) = 1
+    INSERT INTO hydra_resource_worker_gate (claimant, scope, instance)
+      SELECT id, X'{scope}', NULL FROM fleet WHERE (SELECT ok FROM ready) = 1
       ON CONFLICT (claimant) DO NOTHING;
     INSERT INTO hydra_resource_worker_scaler (claimant, epoch)
       SELECT id, {prior + 1} FROM (SELECT id FROM fleet UNION ALL SELECT '')
@@ -99,19 +132,20 @@ private def generation (who : UInt64) := s!"(SELECT count(*)
   FROM hydra_resource_reserved_grants WHERE claimant = '{who}' AND assignment IS NOT NULL)"
 
 private def observe (scope : String) (who : UInt64) (owner : Nat) : String := s!"
-  SELECT {charged s!"'{who}'"} || ':' || enabled || ':' || {generation who}
+  SELECT {charged s!"'{who}'"} || ':' || {binding} || ':' || {generation who}
   FROM hydra_resource_worker_gate WHERE {selected scope who owner};"
 
 private def closeIdle (scope : String) (who : UInt64) (count owner : Nat) : String := s!"
   BEGIN IMMEDIATE;
-  UPDATE hydra_resource_worker_gate SET enabled = 0
+  UPDATE hydra_resource_worker_gate SET instance = NULL
   WHERE {selected scope who owner} AND {generation who} = {count} AND NOT {charged s!"'{who}'"};
   SELECT changes() FROM hydra_resource_worker_gate WHERE {selected scope who owner};
   COMMIT;"
 
-private def reopen (scope : String) (who : UInt64) (owner : Nat) : String := s!"
+private def reopen (scope : String) (who : UInt64) (owner : Nat) (worker : WorkerInstance) : String := s!"
   BEGIN IMMEDIATE;
-  UPDATE hydra_resource_worker_gate SET enabled = 1 WHERE {selected scope who owner};
+  UPDATE hydra_resource_worker_gate SET instance = X'{Sql.encodeBlob worker.text.toUTF8}'
+  WHERE {selected scope who owner};
   SELECT changes();
   COMMIT;"
 

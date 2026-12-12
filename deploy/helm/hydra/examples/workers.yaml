@@ -19,6 +19,8 @@ workers:
         claimant: "19"
         history: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
         scope: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+        # Both baseline and elastic workers present their Pod UID on claims.
+        warmPool: true
         trustDirectSuccess: true
       launchScopes:
         - key: builder

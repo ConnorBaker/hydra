@@ -1,5 +1,6 @@
 import Hydra.Agent.Recovery
 import Hydra.Transport.Grpc
+import Hydra.Agent.WorkerInstance
 import Hydra.Agent.NamedAuthority.Nix
 import Hydra.Agent.NamedAuthority.Grpc
 import Hydra.Agent.Grpc
@@ -135,11 +136,22 @@ private structure RemoteConfig where
   route : Agent.NamedAuthority.Route
   endpoint : Transport.Grpc.Endpoint
   trustDirectSuccess : Bool
+  source : Agent.NamedAuthority.ClaimSource
 
-private def remoteConfig (json : Json) : Except String RemoteConfig := do
+-- Read the executor identity once at startup. Never normalize it or
+-- fall back to an ordinary claim when the instance is missing.
+private def claimSource (warm : Bool) (presented : Option String) :
+    Except String Agent.NamedAuthority.ClaimSource :=
+  match warm, presented with
+  | false, none => .ok .direct
+  | false, some _ => .error "HYDRA_WORKER_INSTANCE requires namedAuthority.warmPool"
+  | true, none => .error "namedAuthority.warmPool requires HYDRA_WORKER_INSTANCE"
+  | true, some text => .bound <$> Agent.WorkerInstance.parse text
+
+private def remoteConfig (json : Json) (presented : Option String) : Except String RemoteConfig := do
   onlyFields json ["namedAuthority", "nix", "nixStore", "profiles", "launchScopes", "footprintScope"]
   let raw ← json.getObjVal? "namedAuthority"
-  onlyFields raw ["host", "port", "timeoutMs", "history", "scope", "claimant", "trustDirectSuccess"]
+  onlyFields raw ["host", "port", "timeoutMs", "history", "scope", "claimant", "trustDirectSuccess", "warmPool"]
   let fields ← raw.getObj?
   let route ← namedRoute raw (← raw.getObjValAs? UInt64 "claimant")
   let host ← raw.getObjValAs? String "host"
@@ -149,7 +161,8 @@ private def remoteConfig (json : Json) : Except String RemoteConfig := do
       0 < port && port < UInt16.size && 0 < timeoutMs do
     throw "expected a named authority host, port in 1 through 65535 and positive timeoutMs"
   let trust ← fromJson? (α := Bool) (fields.getD "trustDirectSuccess" (toJson false))
-  return ⟨route, ⟨host, port.toUInt16, timeoutMs⟩, trust⟩
+  let warm ← fromJson? (α := Bool) (fields.getD "warmPool" (toJson false))
+  return ⟨route, ⟨host, port.toUInt16, timeoutMs⟩, trust, ← claimSource warm presented⟩
 
 -- Only this process opens the queue's existing ledger. Never provision a
 -- fresh route or follow a replaced database on behalf of a remote worker.
@@ -525,10 +538,15 @@ private def withFootprint (server : _root_.Grpc.Server) (identity : String) (cla
 private def runWorker (file : String) (action : Action) : IO Unit := do
   let json ← IO.ofExcept (Json.parse (← IO.FS.readFile file))
   let config : Config ← IO.ofExcept (fromJson? json)
-  let source : WorkerSource ← if (← IO.ofExcept json.getObj?).contains "namedAuthority" then
-    WorkerSource.remote <$> IO.ofExcept (remoteConfig json)
-  else
-    WorkerSource.ledger <$> IO.ofExcept (json.getObjValAs? LedgerConfig "ledger")
+  let fields ← IO.ofExcept json.getObj?
+  let presented ← IO.getEnv "HYDRA_WORKER_INSTANCE"
+  let source : WorkerSource ← if fields.contains "namedAuthority" then
+    WorkerSource.remote <$> IO.ofExcept (remoteConfig json presented)
+  else do
+    let raw ← IO.ofExcept (json.getObjVal? "ledger")
+    if presented.isSome || fields.contains "warmPool" || (← IO.ofExcept raw.getObj?).contains "warmPool" then
+      throw (IO.userError "worker instances require namedAuthority.warmPool")
+    WorkerSource.ledger <$> IO.ofExcept (fromJson? raw)
   let (named, durable) := match source with
     | .ledger ledger => (ledger.backend == some "named-sqlite", ledger.durableLaunches == some true)
     | .remote _ => (true, true)
@@ -584,6 +602,7 @@ private def runWorker (file : String) (action : Action) : IO Unit := do
       let (host, port) ← listenAddress bind
       let call := Agent.NamedAuthority.Grpc.client remote.endpoint
       let worker ← Agent.NamedAuthority.openNix remote.route call nix resolve remote.trustDirectSuccess
+        remote.source
       let worker ← checkLaunches worker nix scopes work
       let authority : Agent.Grpc.RouteAuthority :=
         ⟨remote.route.observe call, remote.route.claimant⟩

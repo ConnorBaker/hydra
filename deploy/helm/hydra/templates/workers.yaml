@@ -52,6 +52,11 @@ spec:
               port: {{ .port }}
             periodSeconds: 1
           env:
+            - name: HYDRA_WORKER_INSTANCE
+              valueFrom:
+                fieldRef:
+                  apiVersion: v1
+                  fieldPath: metadata.uid
             - name: HOME
               value: /tmp
             - name: TMPDIR

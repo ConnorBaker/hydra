@@ -806,20 +806,30 @@ The {bpref "controller-worker-trace-refinement"}[native trace correspondence] re
 :::theorem "named-authority-exchange" (parent := "worker-control-protocol") (uses := "authority-call-exchange, authority-call-retry") (lean := "Hydra.Protocol.NamedAuthority.Request, Hydra.Agent.NamedAuthority.Command.accepts, Hydra.Protocol.NamedAuthority.network, Hydra.Protocol.NamedAuthority.Delivered, Hydra.Protocol.NamedAuthority.completed_trace, Hydra.Protocol.NamedAuthority.exchange_iff, Hydra.Protocol.NamedAuthority.error_cut, Hydra.Protocol.NamedAuthority.claim_iff")
 A direct worker sends the history, reservation scope, claimant and command. Every terminated projection delivers exactly that request and a matching reply. For any initial service cell, delivery is possible exactly when the supplied typed call returns that reply at the specified IO boundaries and its constructor matches the command.
 
-The worker’s journal returns a claim outcome exactly when that exchange delivers the outcome for the same route and dispatch. A refusal is an answer. An IO error rules out every completed reply at that input. A cut while waiting is a possible local observation. The error alone cannot identify a physical disconnect or locate it relative to commitment.
+The worker’s journal returns a claim outcome exactly when that exchange delivers the outcome for the same route and dispatch. The dispatch stays fixed in both forms. A bound journal sends the configured instance in its claim command. A refusal is an answer. An IO error rules out every completed reply at that input. A cut while waiting is a possible local observation. The error alone cannot identify a physical disconnect or locate it relative to commitment.
 :::
 
 :::theorem "named-authority-served-claim" (parent := "worker-control-protocol") (uses := "named-authority-exchange") (lean := "Hydra.Protocol.NamedAuthority.served_claim")
-When the configured capacity service answers a claim, the submitted route matches its configuration. The direct journal has the configured scope and the dispatch has the configured claimant. The service observed the expected history and scope and passed the resulting IO state to the launch journal. The journal returned that outcome for the exact dispatch.
+When the configured capacity service answers a claim, the submitted route matches its configuration. The direct journal has the configured scope and the dispatch has the configured claimant. The service observed the expected history and scope and passed the resulting IO state to the launch journal. An ordinary claim called the direct journal. A bound claim called `claimAt` with precisely the submitted instance. Each returned the given outcome for the exact dispatch.
 :::
 
+:::theorem "named-instance-claim" (parent := "worker-control-protocol") (uses := "named-authority-served-claim, named-worker-claim-source, worker-cache-start") (lean := "Hydra.Protocol.NamedAuthority.start_claim, Hydra.Protocol.NamedAuthority.blind_claim")
+Opening a direct worker fixes the claim source. Installing a local launch check preserves it. When Start returns `started`, the worker’s typed exchange delivered `acquired` for that source, route and exact dispatch. The exchange uses the same IO boundaries as the claim in the local handoff. For a bound worker, that request includes its instance.
+
+Two different instances yield different commands. A call that ignores its request and always returns `acquired` still makes either journal report acquisition.
+:::
+
+The worker’s Start result witnesses local task submission. To apply the service theorem across hosts, establish that the configured authority answered this exact invocation. The instance field alone cannot authenticate the caller. The launch ledger must compare the instance with its binding in the transaction granting fresh permission.
+
 :::theorem "named-authority-lost-claim" (parent := "worker-control-protocol") (uses := "named-authority-exchange, authority-call-retry") (lean := "Hydra.Protocol.NamedAuthority.claimOnce, Hydra.Protocol.NamedAuthority.lost_claim")
-Consider a single held permission. The authority consumes it, the reply is lost and an identical retry observes `alreadyClaimed`. Feeding that result to the worker’s journal reports the prior claim. Replaying the first answer instead makes the journal return `acquired` for the very same request.
+Consider a single held permission, a fixed claim source and no intervening gate change. The authority consumes it, the reply is lost and an identical retry observes `alreadyClaimed`. Feeding that result to the worker’s journal reports the prior claim. Replaying the first answer instead makes the journal return `acquired` for the very same request.
 :::
 
 :::theorem "named-authority-receipt" (parent := "worker-control-protocol") (uses := "named-authority-exchange") (lean := "Hydra.Agent.NamedAuthority.Grpc.decodeReply_exact")
 If the native gRPC decoder accepts a reply, the request decodes to a route and command. The reply matches the command and its bytes equal the canonical encoding of that answer with the entire request echoed.
 :::
+
+A bound claim uses operation 8 (`CLAIM_AT`) with field 8 carrying the exact worker instance. A legacy claim uses operation 4 without that field. The decoder reconstructs the typed command and requires its canonical encoding. Attaching an optional identifier to operation 4 alone could allow an old decoder to ignore it. An old handler rejects operation 8.
 
 The client draws 32 bytes for each invocation, including a retry. The `NamedAuthorityGrpc.lean` driver checks all 21 result tags. Changing only the invocation token makes the old receipt fail. In a separate case a simulated authority records a claim and then raises an error. The handler reports the outcome as unavailable with an empty body. A retry with a new token observes `alreadyClaimed`.
 
@@ -841,16 +851,18 @@ Omit the closure check and the projected roles can exchange a refusal followed b
 
 The acknowledgment can concern a worker already at zero desired replicas. It cannot establish that a process stopped. Closing the gate still permits grants. A new charge can require this worker again.
 
-{choreography_sequence HydraDocs.ChoreographyDiagramData.activateWorker "A fourth grant needs worker 7. The scaler requests one replica, reads a changed version with readiness and reopens launches."}
+{choreography_sequence HydraDocs.ChoreographyDiagramData.activateWorker "A fourth grant needs worker 7. The scaler requests one replica, observes a changed version with instance B ready and reopens launches for B."}
 
-:::theorem "warm-pool-activation" (parent := "worker-control-protocol") (uses := "warm-pool-projection, warm-pool-turns") (lean := "Hydra.Protocol.WarmPool.activation, Hydra.Protocol.WarmPool.activated_trace")
-A reconciliation returning `activated` supplies a transcript for a worker requested warm for that turn or one with a charge. After the conditional write, a second read reports one desired replica, readiness and a version different from the first read. Only then does the transcript show reopening for that claimant.
+:::theorem "warm-pool-activation" (parent := "worker-control-protocol") (uses := "warm-pool-projection, warm-pool-turns") (lean := "Hydra.Protocol.WarmPool.activation, Hydra.Protocol.WarmPool.activated_trace, Hydra.Protocol.WarmPool.wrong_instance")
+A reconciliation returning `activated` supplies a transcript for a worker requested warm for that turn or one with a charge. After the conditional write, the provider reports one desired replica, a serving instance and a version different from the first read. The ledger reopens the gate for that claimant and exactly that instance. A changed version can still name the same instance.
+
+A transcript that reopens for a different instance still admits a terminating projection. It differs from every activation transcript that binds the instance supplied by its second read.
 :::
 
 :::theorem "warm-pressure-activation" (parent := "worker-control-protocol") (uses := "warm-pool-pressure-evidence, warm-pool-activation") (lean := "Hydra.Controller.WarmPool.Sampled, Hydra.Controller.WarmPool.prewarmed_trace, Hydra.Controller.WarmPool.stale_ready")
 Consider a standby outside the warm floor whose own ledger observation shows no charge. Feed the scheduler’s pressure check result into reconciliation at the returned IO state. If reconciliation reports `activated`, the configured sample ended after the supplied startup time. The check read that pair, observed the source claimant and took the UTC cut in order. The pair and source observation satisfy the pressure rule.
 
-The projected activation still addresses the standby. Its conditional write is followed by a second read showing a changed version, one desired replica and readiness, then the ledger reopens that standby’s launch gate. For a closed standby, let a provider acknowledge the write and return the same ready version twice. Even with a warm signal the controller reports `warming`.
+The projected activation still addresses the standby. Its conditional write is followed by a second read showing a changed version, one desired replica and a serving instance, then the ledger reopens that standby’s gate for the observed instance. For a closed standby, let a provider acknowledge the write and return the same ready version twice. Even with a warm signal the controller reports `warming`.
 :::
 
 The source charge need not span the sample. The interval measures a population and cannot identify which job consumed CPU. The operator must bind the meter to the source and preserve its clock, the file contents and the per-rule watermark. The projected exchange starts at reconciliation. The preceding telemetry reads are local IO observations.

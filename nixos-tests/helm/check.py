@@ -99,6 +99,11 @@ def check_workers(resources, workers):
         assert mounts["config"]["mountPath"] == "/etc/hydra" and mounts["config"]["readOnly"]
         raw = resources.pop(("ConfigMap", name))["data"]["worker.json"]
         assert json.loads(raw) == config
+        assert config["namedAuthority"]["warmPool"] is True
+        assert [e for e in container["env"] if e["name"] == "HYDRA_WORKER_INSTANCE"] == [{
+            "name": "HYDRA_WORKER_INSTANCE",
+            "valueFrom": {"fieldRef": {"apiVersion": "v1", "fieldPath": "metadata.uid"}},
+        }]
         annotations = deployment["spec"]["template"]["metadata"]["annotations"]
         assert annotations["checksum/config"] == hashlib.sha256(raw.encode()).hexdigest()
         # Nix reads host derivations locally. Never cover the image's runtime.
@@ -234,6 +239,8 @@ def check(chart, directory):
     repeated = config | {"launchScopes": config["launchScopes"] * 2}
     reject(package, {"workers": [warm | {"config": repeated}]}, "duplicate worker launch scope")
     route = cold["config"]["namedAuthority"]
+    omitted = {key: value for key, value in route.items() if key != "warmPool"}
+    reject(package, {"workers": [cold | {"config": cold["config"] | {"namedAuthority": omitted}}]}, "warmPool")
     # Vary one worker's pins to detect accidental reuse of its peer's identity.
     pins = {"history": "1" * 64, "scope": "0" * 64}
     changed = cold | {"config": cold["config"] | {"namedAuthority": route | pins}}
@@ -244,6 +251,8 @@ def check(chart, directory):
         ({"claimant": warm["config"]["namedAuthority"]["claimant"]}, "Duplicate worker claimant"),
         ({"port": warm["config"]["namedAuthority"]["port"]}, "Duplicate worker claimant"),
         ({"scope": ""}, "scope"),
+        ({"warmPool": False}, "warmPool"), ({"warmPool": "true"}, "warmPool"),
+        ({"instance": "static"}, "instance"),
     ]:
         config = cold["config"] | {"namedAuthority": route | override}
         reject(package, {"workers": [warm, cold | {"config": config}]}, reason)

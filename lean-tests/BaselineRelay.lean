@@ -46,7 +46,7 @@ private def exercise (sqlite dir : System.FilePath) : IO Unit := do
     check (target name).validate.isOk "unrelated destination was rejected"
   let rule : Pressure.Rule := ⟨19, 20, config.meter, 1000, 500⟩
   let worker : Worker := ⟨20, false⟩
-  let view ← IO.mkRef (⟨"a", false, false⟩ : View)
+  let view ← IO.mkRef (⟨"a", false, none⟩ : View)
   let provider : Provider := {
     observe := fun _ => view.get
     set := fun who version desired => do
@@ -127,7 +127,7 @@ private def exercise (sqlite dir : System.FilePath) : IO Unit := do
   check (seen == low.last.clockUsec) "lost the newer zero"
   deliver (some (pair 3 500)) true
   let seen ← step seen (some 500) .warming
-  check ((← pool.observe 20) == ⟨false, false, 0⟩) "pressure opened an unready standby"
+  check ((← pool.observe 20) == ⟨false, none, 0⟩) "pressure opened an unready standby"
   let fresh := pair 4 501
   input.set (some fresh)
   check (← source.refresh) "new sample failed"
@@ -138,10 +138,11 @@ private def exercise (sqlite dir : System.FilePath) : IO Unit := do
   check (lost.isNone && saved == (← contents)) "failed read changed the file"
   deliver none false
   discard <| step seen none .waiting
-  view.modify fun v => { v with ready := true, version := v.version ++ "+" }
+  let standby ← IO.ofExcept (WorkerInstance.parse "standby-1")
+  view.modify fun v => { v with serving := some standby, version := v.version ++ "+" }
   deliver (some fresh) true
   let seen ← step seen (some 501) .activated
-  check ((← pool.observe 20) == ⟨false, true, 0⟩) "missing prewarm or invented a grant"
+  check ((← pool.observe 20) == ⟨false, some standby, 0⟩) "missing prewarm or invented a grant"
   reserve ledger 20
   deliver none false
   discard <| step seen none .running

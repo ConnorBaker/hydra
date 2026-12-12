@@ -1,4 +1,5 @@
 import Hydra.Agent.NamedAuthority.Worker
+import Hydra.Controller.WarmPool.SQLite
 import Hydra.Agent.Recovery
 import Hydra.Agent.ReservationScope
 import Hydra.Completion.ResourceReservedSQLite
@@ -42,6 +43,15 @@ private def exercise (sqlite db : System.FilePath) : IO Unit := do
     pure (⟨key, d⟩ : DispatchHandle)
   uncertain (run { route with claimant := 3 } .verify)
   let h ← grant 1
+  let old ← IO.ofExcept (WorkerInstance.parse "pod-5")
+  let fresh ← IO.ofExcept (WorkerInstance.parse "pod-6")
+  let unenrolled ← Recovery.openDirectNamedSQLite sqlite db lineage scope (some 4)
+  let .refused ← unenrolled.claimAt old h.key h.dispatch
+    | throw (IO.userError "bound claim before enrollment")
+  let .refused ← unenrolled.journal.claim h.key h.dispatch
+    | throw (IO.userError "bare warm claim before enrollment")
+  let .refused ← direct.claimAt old h.key h.dispatch
+    | throw (IO.userError "bound claim on ordinary listener")
   let worker ← NamedAuthority.openWorker route run (fun _ => pure ()) true
   let .bound ← worker.bind h | throw (IO.userError "missing binding")
   -- The direct worker already cached this dispatch when the managed claim won.
@@ -96,6 +106,45 @@ private def exercise (sqlite db : System.FilePath) : IO Unit := do
   let held ← ledger.held
   require (held.size == 2 && held.contains (h.key, 0) && held.contains (lost.key, 0))
     "changed unrelated or uncertain holds"
+
+  -- Two workers cache the same dispatch. Rebinding fences fresh starts
+  -- but does not invalidate a worker's earlier launch receipt.
+  let gate ← Hydra.Controller.WarmPool.SQLite.openLedger sqlite db lineage scope #[5]
+  let warm ← Recovery.openDirectNamedSQLite sqlite db lineage scope (some 5)
+  let pin := { route with claimant := 5 }
+  let service := NamedAuthority.serve pin inspect ledger warm
+  let executions ← IO.mkRef (#[] : Array WorkerInstance)
+  let openBound := fun i => NamedAuthority.openWorker pin service
+    (fun _ => executions.modify (·.push i)) true (.bound i)
+  gate.reopen 5 old
+  let prior ← openBound old
+  let next ← openBound fresh
+  let key : Key := ⟨2, 0⟩
+  ledger.reserve key
+  let .grant (.recorded (.granted 0)) ← ledger.grant key 7 ⟨5, none, descriptor⟩
+    | throw (IO.userError "missing warm grant")
+  let some dispatch ← ledger.dispatch key | throw (IO.userError "missing warm dispatch")
+  let job : DispatchHandle := ⟨key, dispatch⟩
+  let .bound ← prior.bind job | throw (IO.userError "first worker binding")
+  let .bound ← next.bind job | throw (IO.userError "second worker binding")
+  gate.reopen 5 fresh
+  let .unavailable ← prior.start job | throw (IO.userError "stale worker started")
+  let .unrecorded ← journal.read key dispatch | throw (IO.userError "stale contact consumed permission")
+  let .started ← next.start job | throw (IO.userError "replacement could not start")
+  gate.reopen 5 (← IO.ofExcept (WorkerInstance.parse "pod-7"))
+  for _ in [:100] do
+    if let some ⟨_, some (.ok _)⟩ ← next.observe job then break
+    IO.sleep 5
+  require ((← executions.get) == #[fresh]) "wrong worker or duplicate execution"
+  let .proposed .succeeded (.ok .committed) ← next.complete job decideSuccess
+    | throw (IO.userError "completion after rebind")
+  let some .quiescent ← next.confirmQuiescence job
+    | throw (IO.userError "quiescence after rebind")
+  let .settled true ← next.settle job | throw (IO.userError "settlement after rebind")
+  let some ⟨.settled, some (.ok _)⟩ ← next.observe job | throw (IO.userError "lost settled result")
+  let .settled false ← next.settle job | throw (IO.userError "duplicate release")
+  let .claimed ← journal.read key dispatch | throw (IO.userError "launch claim lost")
+  require ((← ledger.held) == held) "settlement affected unrelated holds"
 
 def main (args : List String) : IO Unit := do
   let [sqlite, database] := args | throw (IO.userError "expected SQLITE DATABASE")

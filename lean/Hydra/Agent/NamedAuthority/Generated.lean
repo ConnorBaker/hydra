@@ -16,6 +16,7 @@ structure AuthorityRequest where
   operation : UInt32 := 0
   dispatch : ByteArray := ByteArray.empty
   decision : UInt32 := 0
+  «instance» : String := ""
   deriving Inhabited
 
 def AuthorityRequest.encode (m : AuthorityRequest) : ByteArray :=
@@ -28,6 +29,7 @@ def AuthorityRequest.encode (m : AuthorityRequest) : ByteArray :=
     if m.operation != 0 then acc := Proto.Wire.encodeUInt32 acc 5 m.operation
     if !m.dispatch.isEmpty then acc := Proto.Wire.encodeBytes acc 6 m.dispatch
     if m.decision != 0 then acc := Proto.Wire.encodeUInt32 acc 7 m.decision
+    if !m.instance.isEmpty then acc := Proto.Wire.encodeString acc 8 m.instance
     return acc
 
 def AuthorityRequest.decode (b : ByteArray) : Except String AuthorityRequest := do
@@ -40,6 +42,7 @@ def AuthorityRequest.decode (b : ByteArray) : Except String AuthorityRequest := 
     operation := (Proto.Wire.fieldUInt32? fields 5).getD 0
     dispatch := (Proto.Wire.fieldBytes? fields 6).getD ByteArray.empty
     decision := (Proto.Wire.fieldUInt32? fields 7).getD 0
+    «instance» := (Proto.Wire.fieldString? fields 8).getD ""
   }
 
 structure AuthorityReply where

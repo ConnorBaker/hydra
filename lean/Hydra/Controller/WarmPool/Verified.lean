@@ -27,20 +27,30 @@ private theorem activate_result {key : UInt64} {view : View} {action : Action}
       action = .activated ∧ ∃ u v fresh,
         provider.set key view.version true s = .ok () u ∧
         provider.observe key u = .ok fresh v ∧ fresh.desired = true ∧
-        fresh.ready = true ∧ fresh.version ≠ view.version ∧ ledger.reopen key v = .ok () t) := by
+        fresh.ready = true ∧ fresh.version ≠ view.version ∧
+        ∃ i, fresh.serving = some i ∧ ledger.reopen key i v = .ok () t) := by
   unfold activate at ok
   obtain ⟨_, u, patch, ok⟩ := EST.bind_ok.mp ok
   obtain ⟨fresh, v, read, ok⟩ := EST.bind_ok.mp ok
-  split at ok
-  · rename_i positive
-    obtain ⟨_, y, reopened, result⟩ := EST.bind_ok.mp ok
-    rw [pure_run] at result
-    cases result
-    simp only [Bool.and_eq_true, bne_iff_ne] at positive
-    exact ⟨rfl, .inr ⟨rfl, u, v, fresh, patch, read, positive.1.1, positive.1.2, positive.2, reopened⟩⟩
-  · rw [pure_run] at ok
+  cases serving : fresh.serving with
+  | none =>
+    simp only [serving] at ok
+    rw [pure_run] at ok
     cases ok
     exact ⟨rfl, .inl rfl⟩
+  | some i =>
+    simp only [serving] at ok
+    split at ok
+    · rename_i positive
+      obtain ⟨_, y, reopened, result⟩ := EST.bind_ok.mp ok
+      rw [pure_run] at result
+      cases result
+      simp only [Bool.and_eq_true, bne_iff_ne] at positive
+      exact ⟨rfl, .inr ⟨rfl, u, v, fresh, patch, read, positive.1,
+        by simp [View.ready, serving], positive.2, i, serving, reopened⟩⟩
+    · rw [pure_run] at ok
+      cases ok
+      exact ⟨rfl, .inl rfl⟩
 
 private theorem contract_result {key : UInt64} {generation : Nat} {view : View} {action : Action}
     (ok : contract ledger provider key generation view s = .ok (idle, action) t) :
@@ -115,7 +125,7 @@ public theorem activated
       provider.set worker.claimant view.version true v = .ok () p ∧
       provider.observe worker.claimant p = .ok fresh q ∧
       fresh.desired = true ∧ fresh.ready = true ∧ fresh.version ≠ view.version ∧
-      ledger.reopen worker.claimant q = .ok () t := by
+      ∃ i, fresh.serving = some i ∧ ledger.reopen worker.claimant i q = .ok () t := by
   unfold reconcile at ok
   obtain ⟨demand, u, observed, ok⟩ := EST.bind_ok.mp ok
   obtain ⟨now, c, tick, ok⟩ := EST.bind_ok.mp ok
@@ -129,6 +139,44 @@ public theorem activated
       · contradiction
       exact ⟨demand, now, view, fresh, u, c, v, p, q, observed, tick, read,
         Bool.or_eq_true_iff.mp needed, patch, next, yes⟩
+  · split at ok
+    · rw [pure_run] at ok
+      cases ok
+    · dsimp only at ok
+      split at ok
+      · have := contract_result ok
+        simp at this
+      · rw [pure_run] at ok
+        cases ok
+
+/-- Running without a new activation requires the very executor already
+admitted by the ledger. The provider read ends this turn. -/
+public theorem running
+    (ok : reconcile ledger provider graceMs clock worker since s = .ok (idle, .running) t) :
+    idle = none ∧ ∃ demand now view u c i,
+      ledger.observe worker.claimant s = .ok demand u ∧ clock u = .ok now c ∧
+      provider.observe worker.claimant c = .ok view t ∧
+      (worker.baseline = true ∨ demand.charged = true) ∧
+      view.desired = true ∧ demand.admitted = some i ∧ view.serving = some i := by
+  unfold reconcile at ok
+  obtain ⟨demand, u, observed, ok⟩ := EST.bind_ok.mp ok
+  obtain ⟨now, c, tick, ok⟩ := EST.bind_ok.mp ok
+  obtain ⟨view, v, read, ok⟩ := EST.bind_ok.mp ok
+  split at ok
+  · rename_i needed
+    split at ok
+    · rename_i keep
+      rw [pure_run] at ok
+      split at ok
+      · rename_i ready
+        cases ok
+        simp only [ready, Bool.not_true, Bool.false_or, Bool.and_eq_true, beq_iff_eq] at keep
+        obtain ⟨i, served⟩ := Option.isSome_iff_exists.mp ready
+        exact ⟨rfl, demand, now, view, u, c, i, observed, tick, read, Bool.or_eq_true_iff.mp needed,
+          keep.1.2, keep.2.trans served, served⟩
+      · cases ok
+    · have := activate_result ok
+      simp at this
   · split at ok
     · rw [pure_run] at ok
       cases ok

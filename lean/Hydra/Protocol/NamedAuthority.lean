@@ -1,7 +1,11 @@
 module
 
-public import Hydra.Agent.NamedAuthority
+public import Hydra.Agent.NamedAuthority.Completion
+public import Hydra.Agent.ExecutionAuthority.Launch
 public import Hydra.Protocol.AuthorityCall
+import all Hydra.Agent.NamedAuthority.Completion
+import all Hydra.Agent.ExecutionAuthority.Launch
+import all Hydra.Agent.ExecutionAuthority.Core
 import Hydra.EST
 import all Hydra.Protocol.AuthorityCall
 import all Hydra.Agent.NamedAuthority
@@ -82,21 +86,47 @@ public theorem error_cut {e : IO.Error} (failed : call q.1 q.2 s = .error e t) :
   cases failed.symm.trans (exchange_iff.mp delivered).1
 
 /-- The worker's launch journal returns each claim outcome exactly when
-the corresponding response can be delivered for this dispatch. -/
-public theorem claim_iff (route : Route) (handle : DispatchHandle) (result : Agent.Recovery.Claim) :
-    (route.journal call).claim handle.key handle.dispatch s = .ok result t ↔
-      Delivered call s t (route, .claim handle) (.claim result) := by
+the corresponding response can be delivered for this dispatch and claim source. -/
+public theorem claim_iff (route : Route) (handle : DispatchHandle) (result : Agent.Recovery.Claim)
+    (source : ClaimSource := .direct) :
+    (route.journal call source).claim handle.key handle.dispatch s = .ok result t ↔
+      Delivered call s t (route, source.command handle) (.claim result) := by
   rw [exchange_iff]
   simp only [Route.journal]
-  erw [EST.bind_apply (x := call route (.claim handle))]
-  cases call route (.claim handle) s with
+  erw [EST.bind_apply (x := call route (source.command handle))]
+  cases call route (source.command handle) s with
   | error => simp
   | ok reply u =>
     cases reply with
     | claim v =>
       change EST.Out.ok v u = EST.Out.ok result t ↔ _
-      simp [Command.accepts]
+      cases source <;> simp [ClaimSource.command, Command.accepts]
     | _ => exact iff_of_false (by intro h; cases h) (by simp)
+
+open Hydra.Agent.ExecutionAuthority Hydra.Completion
+
+/-- A fresh Start acquired permission through the configured source
+between the locked read and the handoff for this exact dispatch. -/
+public theorem start_claim {route : Route} {source : ClaimSource} {handle : DispatchHandle}
+    {worker : Worker UInt64 UInt64 String Output}
+    (uses : UsesJournal worker route call source) (ok : worker.start handle s = .ok .started t) :
+    ∃ u v, Delivered call u v (route, source.command handle) (.claim .acquired) ∧
+      worker.Handoff handle s u v t := by
+  obtain ⟨journal, ordinary⟩ := uses
+  obtain ⟨u, v, acquired, post⟩ :=
+    Worker.start_handoff ok (by simp [Worker.Journaled, journal])
+  simp [Worker.Acquired, ordinary, journal] at acquired
+  exact ⟨u, v, (claim_iff route handle _ source).mp acquired, post⟩
+
+/-- The typed reply alone cannot attest the instance. A call ignoring the
+request reports acquisition even to two distinct worker instances. -/
+public theorem blind_claim (route : Route) (h : DispatchHandle) (s : Token)
+    {i j : Agent.WorkerInstance} (different : i ≠ j) :
+    let blind : Call := fun _ _ => pure (.claim .acquired)
+    Command.claimAt h i ≠ Command.claimAt h j ∧
+    (route.journal blind (.bound i)).claim h.key h.dispatch s = .ok .acquired s ∧
+    (route.journal blind (.bound j)).claim h.key h.dispatch s = .ok .acquired s := by
+  exact ⟨by simp [different], rfl, rfl⟩
 
 /-- A single held permission, with no competing changes. Only the claim
 request for this example is submitted to the authority. -/
@@ -106,49 +136,52 @@ public def claimOnce (used : Bool) (_ : Request) : Reply × Bool :=
 /-- The first claim commits and its reply is lost. Retrying the exact
 request returns no permission. A transport replaying the earlier reply
 instead would make the worker's journal report acquisition. -/
-public theorem lost_claim (route : Route) (handle : DispatchHandle) (s : Token) :
-    let q : Request := (route, .claim handle)
+public theorem lost_claim (route : Route) (handle : DispatchHandle) (s : Token)
+    (source : ClaimSource := .direct) :
+    let q : Request := (route, source.command handle)
     let replay : Call := fun _ _ => pure (claimOnce false q).1
     let retry : Call := fun _ _ => pure (claimOnce true q).1
     (∃ events : List (Option (AuthorityCall.Event Request Reply)),
       events.filterMap id = [.call q, .cut q, .call q, .response q (.claim .alreadyClaimed)] ∧
       (AuthorityCall.network claimOnce q Eq).MTr (false, .ready) events
         (true, .answered (.claim .alreadyClaimed))) ∧
-    (route.journal retry).claim handle.key handle.dispatch s = .ok .alreadyClaimed s ∧
-    (route.journal replay).claim handle.key handle.dispatch s = .ok .acquired s := by
+    (route.journal retry source).claim handle.key handle.dispatch s = .ok .alreadyClaimed s ∧
+    (route.journal replay source).claim handle.key handle.dispatch s = .ok .acquired s := by
   intro q replay retry
-  refine ⟨?_, (claim_iff ..).mpr (exchange_iff.mpr ⟨rfl, rfl⟩),
-    (claim_iff ..).mpr (exchange_iff.mpr ⟨rfl, rfl⟩)⟩
+  refine ⟨?_, (claim_iff route handle _ source).mpr (exchange_iff.mpr ⟨rfl, by cases source <;> rfl⟩),
+    (claim_iff route handle _ source).mpr (exchange_iff.mpr ⟨rfl, by cases source <;> rfl⟩)⟩
   exact AuthorityCall.recovered_reply_trace (perform := claimOnce) (request := q) (advance := Eq)
     false true true (.claim .acquired) (.claim .alreadyClaimed) rfl rfl rfl
 
-open Hydra.Completion
-
 /-- A claim answered by the configured service passed the route and claimant
-checks, then called the launch journal for this exact dispatch. -/
+checks, then used the exact dispatch and any supplied instance. -/
 public theorem served_claim {route submitted : Route} {observe : IO (String × Option String)}
     {ledger : ReservedStore} {direct : Agent.Recovery.DirectJournal}
     {handle : DispatchHandle} {result : Agent.Recovery.Claim}
+    (source : ClaimSource)
     (delivered : Delivered (serve route observe ledger direct) s t
-      (submitted, .claim handle) (.claim result)) :
+      (submitted, source.command handle) (.claim result)) :
     submitted = route ∧ direct.scope = route.scope ∧ handle.dispatch.claimant = route.claimant ∧
     ∃ u, observe s = .ok (route.history, some route.scope) u ∧
-      direct.journal.claim handle.key handle.dispatch u = .ok result t := by
+      (match source with
+       | .direct => direct.journal.claim handle.key handle.dispatch
+       | .bound i => direct.claimAt i handle.key handle.dispatch) u = .ok result t := by
   have ok := (exchange_iff.mp delivered).1
-  simp only [serve, Command.handle?] at ok
-  obtain ⟨observed, u, read, rest⟩ := EST.bind_ok.mp ok
-  split at rest
-  · rename_i guard
-    simp only [Bool.and_eq_true, beq_iff_eq] at guard
+  cases source <;> simp only [ClaimSource.command, serve, Command.handle?] at ok
+  all_goals
+    obtain ⟨observed, u, read, rest⟩ := EST.bind_ok.mp ok
     split at rest
-    · rename_i claimant
-      obtain ⟨value, v, claim, finished⟩ := EST.bind_ok.mp rest
-      change EST.Out.ok (Reply.claim value) v = EST.Out.ok (Reply.claim result) t at finished
-      obtain ⟨eq, rfl⟩ := EST.Out.ok.inj finished
-      cases eq
-      obtain ⟨⟨⟨⟨⟨⟨matched, scope⟩, _⟩, _⟩, _⟩, _⟩, observed⟩ := guard
-      exact ⟨matched, scope, eq_of_beq claimant, u, observed ▸ read, claim⟩
+    · rename_i guard
+      simp only [Bool.and_eq_true, beq_iff_eq] at guard
+      split at rest
+      · rename_i claimant
+        obtain ⟨value, v, claim, finished⟩ := EST.bind_ok.mp rest
+        change EST.Out.ok (Reply.claim value) v = EST.Out.ok (Reply.claim result) t at finished
+        obtain ⟨eq, rfl⟩ := EST.Out.ok.inj finished
+        cases eq
+        obtain ⟨⟨⟨⟨⟨⟨matched, scope⟩, _⟩, _⟩, _⟩, _⟩, observed⟩ := guard
+        exact ⟨matched, scope, eq_of_beq claimant, u, observed ▸ read, claim⟩
+      · cases rest
     · cases rest
-  · cases rest
 
 end Hydra.Protocol.NamedAuthority

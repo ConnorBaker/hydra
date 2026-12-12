@@ -1135,6 +1135,8 @@ nix run .#hydra-realization-worker -- --serve-named-authority authority-20.json 
 
 Use the same cluster and namespace for Helm, kubectl and the scaler. Set `KUBECONFIG` to a single absolute path. The following overrides the test profile's direct trust setting. A successful decision then leaves capacity charged. Enable `trustDirectSuccess` only if successful return establishes whole-attempt quiescence, including all delegated work.
 
+Chart 0.3.0 requires `config.namedAuthority.warmPool: true` on both workers. Keep `warmPool: true` separately on each corresponding authority. The chart’s `warm` flag controls only the initial replica count. The [Downward API](https://kubernetes.io/docs/concepts/workloads/pods/downward-api/) supplies each Pod’s `metadata.uid` in `HYDRA_WORKER_INSTANCE`. The worker reads this variable once at startup. A missing or invalid value prevents serving. Leave both the variable and warm mode unset on ordinary direct workers.
+
 ```
 export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
 chart=deploy/helm/hydra
@@ -1191,9 +1193,9 @@ jq --slurpfile pins pins.json --arg client "$client" --arg config "$KUBECONFIG" 
 
 Check the generated addresses and UIDs against the release. Use an absolute executable path for exactly one of `kubectl` or `k3s`. If policy requires `realizationEligibility`, restore it in `routed.json` before admission and supply both updated routes with matching launch scopes and a `metadataStore` accessible to the scheduler. Update any gateway `resultWorkers` from `routed.json`.
 
-Reserve the three Service selector labels `hydra.io/worker`, `hydra.io/claimant` and `hydra.io/autoscale`. Protect the selectors and the labels on Deployments, Pod templates and Pods. Trust the API and admission chain to preserve them and return current, complete lists. Reserve `hydra.io/scale-revision` and `hydra.io/activation` for the scaler. Keep Helm and other controllers from changing the template or replica counts during enrollment.
+Reserve the three Service selector labels `hydra.io/worker`, `hydra.io/claimant` and `hydra.io/autoscale`. Protect the selectors and the labels on Deployments, Pod templates and Pods. Protect [controller references](https://kubernetes.io/docs/concepts/overview/working-with-objects/owners-dependents/) and the worker environment. Trust the API and admission chain to preserve these bindings and return current, complete lists. A public Pod UID cannot authenticate a caller. Reserve `hydra.io/scale-revision` and `hydra.io/activation` for the scaler. Keep Helm and other controllers from changing the template or replica counts during enrollment.
 
-Run one continuous scaler beside the ledger. Grant it `get` and `patch` on both Deployments and `list` on Pods in the namespace. Give it exclusive control of replica counts and the {bpref "warm-worker-launch-gate"}[launch gates]. The Nix app supplies SQLite. A standalone executable needs `sqlite` or `HYDRA_SCHEDULER_SQLITE`. Invoke SQLite directly. Each gate write for the current enrollment must finish before the next turn, even on error. A wrapper that leaves a write running breaks this ordering.
+Run one continuous scaler beside the ledger. Grant it `get` and `patch` on both Deployments and `list` on Pods and `replicasets.apps` in the namespace. The worker needs neither listing permission. Give the scaler exclusive control of replica counts and the {bpref "warm-worker-launch-gate"}[launch gates]. The Nix app supplies SQLite. A standalone executable needs `sqlite` or `HYDRA_SCHEDULER_SQLITE`. Invoke SQLite directly. Each gate write for the current enrollment must finish before the next turn, even on error. A wrapper that leaves a write running breaks this ordering.
 
 ```
 nix run .#hydra-scheduler -- warm-pool ./pool.json
@@ -1201,19 +1203,55 @@ nix run .#hydra-scheduler -- warm-pool ./pool.json
 
 New gates start closed. Existing gates survive restart. Before admitting work, wait for `activated` or `running` for claimant `"19"` and `cold` for `"20"`. Even `--once` enrolls the configured claimants and can displace a running scaler. Use its logs for status instead. A single sweep can request activation before readiness. Repeated one-shot processes cannot accumulate {bpref "warm-pool-idle"}[idle time]. A failed turn reports an error, discards that worker's idle evidence and retries on the next sweep. Measure sweep duration before expanding the fleet. The scaler visits workers in sequence and sleeps after the pass. Slow provider calls or a long grant history can delay other workers. Keep SQLite constraints enabled and preserve released assignments.
 
-An initially warm worker can be unmarked. Its first activation uses Deployment readiness alone. A `cold` report does not establish drain. Before requesting a transition from zero to one the scaler checks the current rollout counts and requires an empty list of matching Pods. Once the marked Deployment reports readiness, reopening requires one Ready Pod with the new label and no deletion timestamp. A failed check prevents reopening on that turn. With the gate already open, a running turn reads only the Deployment.
+A `cold` report alone does not establish drain. Before requesting a transition from zero to one, the scaler requires current zero counts and an empty Pod list. An initially warm worker may lack the activation label but still needs a verified Ready Pod. Each ready Deployment observation, including during steady service, adds a client command to list Pods and ReplicaSets. The API reads each resource type separately.
+
+A different ready Pod under demand requires a conditional write and a fresh observation. The scaler binds the UID from that fresh read. A previously admitted UID remains eligible until the gate closes or the new binding commits. A container restart within one Pod preserves the UID.
 
 The daemon selectors here do not support worker footprint probes.
 
 Run the three scheduler loops from the named queue example with `routed.json` under separate supervision. Provision the gateway and evaluation route separately. A held grant for `"20"` should bring up the second Pod. After settlement and the idle grace it can return to zero. With `trustDirectSuccess` false, even a successful direct build can stay charged and block contraction. The {bpref "warm-pool-commit-safety"}[version check] protects the replica update. The {bpref "kubernetes-warm-worker-scaling"}[adapter] relies on ordered reads and conditional writes. Protect templates, configuration and authority routes. Before a change, pause admission, drain all attempts, stop the scaler and fence old workers. Preserve outstanding bindings, including older `daemon` descriptors. A replacement Pod cannot establish that an earlier daemon build stopped. The {ref "warm-worker-checks"}[worker loss scenario] requires the charge to survive.
 
-Keep delayed deletions confined to the old rollout. A [Pod deletion by name](https://github.com/kubernetes/kubernetes/blob/v1.36.6/pkg/controller/controller_utils.go#L566-L573) can affect a replacement if that name is reused. Prevent name reuse while deletion remains possible. Also fence stale Service routes, partitioned listeners and calls still in flight before allowing new claims. A worker can outlive its API object, and the authority checks the claimant without checking the Pod UID.
+Keep delayed deletions confined to the old rollout. A [Pod deletion by name](https://github.com/kubernetes/kubernetes/blob/v1.36.6/pkg/controller/controller_utils.go#L566-L573) can affect a replacement if that name is reused. Prevent name reuse while deletion remains possible. Protect the Service route and fence partitioned listeners. A delayed claim presenting the old UID fails after a different UID is admitted. An earlier dispatch reaching the replacement can still result in a valid claim. Rebinding cannot cancel permission already issued.
 
 The {ref "warm-jobset-checks"}[browser test] supplies the same derivation independently on each worker host. The test fixes its placement lists and orders submissions so that each eligible host already has the derivation when needed. The scheduler does not discover the hosts’ store contents in this setup. A worker starting from zero replicas can use its host’s populated store. Route `resultWorkers` to the corresponding Services if the gateway should request {bpref "scheduled-worker-result"}[worker observations]. After contraction the evaluator’s report can remain visible without a live worker reply.
 
 #### Replacing a scaler
 
 Stop the current scaler before replacement. For a version upgrade, first pause admission, drain attempts, fence the old writers and workers, and resolve prior scale requests and deletions. An unmarked worker can still be subject to an earlier deletion. Before upgrading from a version without enrollment checks, drain or fence *all* its SQLite children. An old command could otherwise reopen a closed gate after the upgrade. Preserve the entire writable ledger, including `hydra_resource_worker_scaler`. Never roll back the ledger or reuse an older scaler binary.
+
+Use matching worker, authority, scaler and ledger schema versions. A mixed rollout is unsupported. Migrate the previous warm gate table with its `enabled` column offline, even if empty. Stop all ledger users and fence old listeners, writers and delayed commands. Account for every outstanding permission and take a full backup.
+
+Save the following as `upgrade.sql`. Replace `HISTORY` and both occurrences of `SCOPE` with the trusted 64-digit lowercase hexadecimal pins from the same ledger. Set `db` to the absolute path of that existing ledger.
+
+```
+.bail on
+BEGIN IMMEDIATE;
+CREATE TEMP TABLE verified (ok INTEGER NOT NULL CHECK (ok = 1));
+INSERT INTO verified SELECT
+  EXISTS (SELECT 1 FROM hydra_resource_reserved_lineage
+          WHERE singleton = 1 AND identity = X'HISTORY')
+  AND EXISTS (SELECT 1 FROM hydra_resource_worker_scope
+              WHERE singleton = 1 AND identity = X'SCOPE')
+  AND EXISTS (SELECT 1 FROM pragma_table_list
+              WHERE schema = 'main' AND name = 'hydra_resource_worker_gate' AND strict = 1)
+  AND (SELECT count(*) = 3 AND sum(
+         (name = 'claimant' AND type = 'TEXT' AND pk = 1) OR
+         (name = 'scope' AND type = 'BLOB') OR
+         (name = 'enabled' AND type = 'INTEGER')) = 3 AND min([notnull]) = 1
+       FROM pragma_table_xinfo('hydra_resource_worker_gate'))
+  AND NOT EXISTS (SELECT 1 FROM hydra_resource_worker_gate
+                  WHERE scope <> X'SCOPE' OR enabled NOT IN (0, 1));
+ALTER TABLE hydra_resource_worker_gate DROP COLUMN enabled;
+ALTER TABLE hydra_resource_worker_gate ADD COLUMN instance BLOB
+  CHECK (instance IS NULL OR length(instance) BETWEEN 1 AND 128);
+COMMIT;
+```
+
+```
+sqlite3 -batch -bail -ifexists -init /dev/null -- "$db" < upgrade.sql
+```
+
+Run this once only for that legacy schema. On error stop and investigate the database, pins and schema. The migration closes every gate and preserves scope, enrollment counters, grants, charges and launch records. Restart the updated services and verify each admission before resuming dispatch.
 
 A new enrollment supersedes earlier gate commands only for its configured claimants. Even a failed startup can have committed an enrollment. If another writer wins the counter check, identify the active scaler before retrying. Investigate a missing or exhausted counter in an existing scaler table. Never reset it.
 
@@ -1610,9 +1648,11 @@ On each participating worker set `managedNix.systemdRun` to the package’s `bin
 
 Run the wrapper as root and keep `/run/hydra-cpu` private to root. The sampler targets 200 ms between observations. A gap outside 100–500 ms, inconsistent identity or missing required measurement clears the comparison. Exactly two registrations must exist and both must be live. An extra record disables the comparison. Never create or edit the records by hand. Remove stale records only after draining the workers and watchdogs.
 
+For an eligible pair the arbiter can start one transient watchdog even while the policy recommends clearing. The watchdog waits up to 15 seconds after signalling readiness. The arbiter sends only a decision sampled after it observed readiness for the same pair. The message carries the original sample time. A changed or missing pair closes the pipe. The same eligible pair can prompt repeated starts. Readiness alone leaves the registration unspent.
+
 After opening the control file and rechecking both identities, the watchdog requires a sample less than 500 ms old. It spends one nonrenewable opportunity per registration and checks freshness again before acting. Its two-second monotonic timer sets the deadline for requesting thaw. Keep that service alive and independently scheduled with working kernel access. The {bpref "paused-resumption"}[resumption bound] additionally requires a response bound through physical thaw. A failed watchdog or a blocked kernel can leave the build suspended. Retain the charge until whole-attempt quiescence is established. To disable arbitration, stop the arbiter, verify thaw of the original invocations and restore the ordinary runner for future builds.
 
-The watchdog writes a best-effort `hydra-cpu-watchdog` record to standard error after rejection or cleanup. It includes the invocation, reason, request and release status and sample age. A stale proposal can consume its opportunity if it expires after the registration is marked. A record with `reason=deadline requested=1 release=cleared` confirms that the watchdog read back a cleared freezer request after its deadline. Check physical thaw and renewed CPU progress separately.
+Only requests reaching the watchdog’s decision checks produce a best-effort `hydra-cpu-watchdog` record to standard error after rejection or cleanup. It includes the invocation, reason, request and release status and sample age. A stale proposal can consume its opportunity if it expires after the registration is marked. A record with `reason=deadline requested=1 release=cleared` confirms that the watchdog read back a cleared freezer request after its deadline. Check physical thaw and renewed CPU progress separately.
 
 ### External placement and restarts
 

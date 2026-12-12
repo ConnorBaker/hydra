@@ -1,6 +1,7 @@
 module
 
 public import Hydra.Agent.Control
+public import Hydra.Agent.WorkerInstance
 public import Hydra.Agent.Recovery.Core
 import Hydra.Agent.ReservationScope.Core
 
@@ -32,6 +33,8 @@ public inductive Command where
   | current (handle : DispatchHandle)
   /-- Attempt to consume this dispatch's single launch permission. -/
   | claim (handle : DispatchHandle)
+  /-- Attempt to consume permission as the admitted worker instance. -/
+  | claimAt (handle : DispatchHandle) (worker : WorkerInstance)
   /-- Fence fresh claims and classify any earlier claim. -/
   | retire (handle : DispatchHandle)
   /-- Propose a terminal decision for this exact claimed dispatch. -/
@@ -39,6 +42,21 @@ public inductive Command where
   /-- Settle the exact hold after quiescence or an unused retirement. -/
   | release (handle : DispatchHandle)
   deriving DecidableEq
+
+/-- The worker selects a claim form when it opens the journal. Neither
+refusal nor a missing reply triggers a retry under another identity. -/
+public inductive ClaimSource where
+  /-- Ordinary direct workers outside the warm pool. -/
+  | direct
+  /-- A worker carrying its own lifetime identifier. -/
+  | bound (worker : WorkerInstance)
+  deriving DecidableEq, Repr
+
+/-- Preserve the original dispatch when supplying the worker's identity. -/
+@[expose] public def ClaimSource.command (source : ClaimSource) (h : DispatchHandle) : Command :=
+  match source with
+  | .direct => .claim h
+  | .bound i => .claimAt h i
 
 /-- Only a fresh claim can return launch permission. An ambiguous outcome
 is an IO error, including for settlement. -/
@@ -66,7 +84,7 @@ public abbrev Call := Route → Command → IO Reply
 /-- Check which observations can answer this operation. -/
 @[expose] public def Command.accepts : Command → Reply → Bool
   | .verify, .verified | .permission _, .permission _ | .current _, .current _
-  | .claim _, .claim _ | .retire _, .retire _ | .resolve .., .resolve _
+  | .claim _, .claim _ | .claimAt .., .claim _ | .retire _, .retire _ | .resolve .., .resolve _
   | .release _, .release _ => true
   | _, _ => false
 
@@ -84,13 +102,14 @@ public def Route.observe (route : Route) (call : Call) : IO (String × Option St
 
 /-- Project the direct worker's launch journal. A lost claim response
 confers no authority, even when the claim committed. -/
-public def Route.journal (route : Route) (call : Call) : Recovery.Journal UInt64 UInt64 String where
+public def Route.journal (route : Route) (call : Call) (source : ClaimSource := .direct) :
+    Recovery.Journal UInt64 UInt64 String where
   lineage := some ⟨"hydra_resource_reserved", route.history, route.verify call⟩
   read k d := do
     let .permission p ← call route (.permission ⟨k, d⟩) | throw mismatch
     return p
   claim k d := do
-    let .claim c ← call route (.claim ⟨k, d⟩) | throw mismatch
+    let .claim c ← call route (source.command ⟨k, d⟩) | throw mismatch
     return c
   retire k d := do
     let .retire r ← call route (.retire ⟨k, d⟩) | throw mismatch
@@ -98,7 +117,8 @@ public def Route.journal (route : Route) (call : Call) : Recovery.Journal UInt64
 
 private def Command.handle? : Command → Option DispatchHandle
   | .verify => none
-  | .permission h | .current h | .claim h | .retire h | .resolve h _ | .release h => some h
+  | .permission h | .current h | .claim h | .claimAt h _
+  | .retire h | .resolve h _ | .release h => some h
 
 -- A committed launch record permanently identifies this assignment. Check
 -- it before projecting to operations with narrower keys. Managed claims
@@ -132,6 +152,7 @@ public def serve (route : Route) (observe : IO (String × Option String))
     | .permission h => return .permission (← journal.read h.key h.dispatch)
     | .current h => return .current (decide ((← ledger.dispatch h.key) = some h.dispatch))
     | .claim h => return .claim (← journal.claim h.key h.dispatch)
+    | .claimAt h i => return .claim (← direct.claimAt i h.key h.dispatch)
     | .retire h => return .retire (← journal.retire h.key h.dispatch)
     | .resolve h decision =>
       checkAttempt journal h false

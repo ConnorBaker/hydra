@@ -1,5 +1,6 @@
 """Exercise worker startup against independently initialized SQLite histories."""
 import json
+import os
 from pathlib import Path
 import socket
 import subprocess
@@ -95,9 +96,14 @@ remote = dict(pins, claimant="19", host="127.0.0.1", port=50075)
 direct = {"nix": sqlite, "nixStore": sqlite, "namedAuthority": remote}
 
 
-def reject(settings, message, *options):
+def reject(settings, message, *options, instance=None):
+    env = os.environ.copy()
+    env.pop("HYDRA_WORKER_INSTANCE", None)
+    if instance is not None:
+        env["HYDRA_WORKER_INSTANCE"] = instance
     config.write_text(json.dumps(settings))
-    process = subprocess.run([worker, *options, config, "127.0.0.1:50070"],
+    bind = "127.0.0.1:50070" if options else "invalid-bind"
+    process = subprocess.run([worker, *options, config, bind], env=env,
                              capture_output=True, text=True, timeout=10)
     if process.returncode == 0 or message not in process.stderr:
         raise AssertionError(f"expected {message}, got {process.stderr}")
@@ -110,4 +116,24 @@ reject(dict(direct, namedAuthority=dict(remote, port=65536)), "port in 1 through
 reject(dict(direct, namedAuthority=dict(remote, trustDirectSucess=True)), "unexpected field")
 reject(dict(pins, ledger={"trustDirectSuccess": True}), "unexpected field trustDirectSuccess",
        "--serve-named-authority")
+# For workers the invalid address is parsed after claim mode. It also
+# prevents accidentally starting a server if a negative case regresses.
+warm = dict(direct, namedAuthority=dict(remote, warmPool=True))
+uid = "861bcc80-b040-403c-b980-00aa362e42ee"
+reject(warm, "requires HYDRA_WORKER_INSTANCE")
+for bad in ("", " ", "x/y", "pod\n", "a" * 129):
+    reject(warm, "invalid worker instance", instance=bad)
+for bad in (None, "true", 1):
+    reject(dict(direct, namedAuthority=dict(remote, warmPool=bad)), "Bool", instance=uid)
+reject(dict(direct, namedAuthority=dict(remote, warmPool=True, instance=uid)), "unexpected field instance")
+reject(dict(direct, warmPool=True), "unexpected field warmPool")
+reject(direct, "requires namedAuthority.warmPool", instance=uid)
+reject(dict(direct, namedAuthority=dict(remote, warmPool=False)), "requires namedAuthority.warmPool", instance=uid)
+reject({"ledger": {"warmPool": True}}, "require namedAuthority.warmPool")
+reject({"ledger": {}, "warmPool": True}, "require namedAuthority.warmPool")
+reject({"ledger": {}}, "require namedAuthority.warmPool", instance=uid)
+reject(warm, "expected IPv4 HOST:PORT", instance=uid)
+reject(direct, "expected IPv4 HOST:PORT")
+reject(dict(direct, namedAuthority=dict(remote, warmPool=False)), "expected IPv4 HOST:PORT")
+print("Named worker startup checked the warm pool instance and ordinary direct mode.")
 print("Named worker startup rejected mixed modes, invalid routes and misplaced trust settings.")

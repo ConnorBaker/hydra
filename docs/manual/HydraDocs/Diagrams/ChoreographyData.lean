@@ -1,5 +1,6 @@
 module
 
+import Hydra.Agent.WorkerInstance
 import Hydra.Evaluator.Prelaunch
 public import Hydra.Protocol.CompletionRecovery
 public import Hydra.Protocol.Discovery
@@ -97,25 +98,27 @@ private def poolMessages (turn : List Hydra.Protocol.WarmPool.Message) : Except 
       | .demand key => s!"demand({key})"
       | .observedDemand d => s!"{if d.charged then "charged" else "idle"}, count {d.generation}"
       | .inspect key => s!"inspect({key})"
-      | .inspected v => s!"{v.version}, want {if v.desired then 1 else 0}, {if v.ready then "ready" else "pending"}"
+      | .inspected v => s!"{v.version}, want {if v.desired then 1 else 0}, {(v.serving.map (·.text)).getD "pending"}"
       | .close key gen => s!"close({key}, {gen})"
       | .closed ok => if ok then "closed" else "refused"
       | .set key version desired => s!"set({key}, {version}, {if desired then 1 else 0})"
       | .acknowledged => "accepted"
-      | .reopen key => s!"reopen({key})"
+      | .reopen key i => s!"reopen({key}, {i.text})"
       | .reopened => "open") Empty.elim)
     Empty.elim
     (Hydra.Protocol.WarmPool.exchange turn)
 
 /-- A conditional request for zero replicas of worker 7. -/
-public def contractWorker : Except String (List Arrow) :=
+public def contractWorker : Except String (List Arrow) := do
+  let old ← Hydra.Agent.WorkerInstance.parse "A"
   poolMessages (Hydra.Protocol.WarmPool.contraction
-    ⟨7, false⟩ ⟨false, true, 3⟩ ⟨"v5", true, true⟩ true)
+    ⟨7, false⟩ ⟨false, some old, 3⟩ ⟨"v5", true, some old⟩ true)
 
 /-- A later grant for worker 7 requires a new readiness observation. -/
-public def activateWorker : Except String (List Arrow) :=
+public def activateWorker : Except String (List Arrow) := do
+  let fresh ← Hydra.Agent.WorkerInstance.parse "B"
   poolMessages (Hydra.Protocol.WarmPool.activation
-    ⟨7, false⟩ ⟨true, false, 4⟩ ⟨"v6", false, false⟩ ⟨"v9", true, true⟩)
+    ⟨7, false⟩ ⟨true, none, 4⟩ ⟨"v6", false, none⟩ ⟨"v9", true, some fresh⟩ fresh)
 
 /-- Two independently projected calls shown in caller order. Use opaque
 bytes for the scope, trigger, submission and input binding. -/

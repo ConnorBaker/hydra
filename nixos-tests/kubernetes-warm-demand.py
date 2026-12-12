@@ -20,9 +20,9 @@ def standby(replicas, marker):
         (pod,) = pods(1)
         assert not pod["metadata"].get("deletionTimestamp")
         assert pod["metadata"]["labels"][activation_key] == marker
-        assert enabled(1) == "1"
+        assert admitted_uid(1) == pod["metadata"]["uid"].encode()
     else:
-        assert not pods(1) and enabled(1) == "0"
+        assert not pods(1) and admitted_uid(1) is None
     return meta["generation"]
 
 
@@ -93,24 +93,35 @@ with subtest("Renewed pressure reactivates B and allows A to settle independentl
 with subtest("A lost direct worker keeps its unresolved charge through scaler restart"):
     # Killing the client does not tell us whether the daemon stopped its build.
     # Leave this final FIFO closed. Only an explicit settlement could release B.
+    kube2.succeed("systemctl stop scaler")
+    old_revision = get("deployment/" + names[1])["metadata"]["labels"][revision]
     (old,) = pods(1)
     assert old["metadata"]["uid"] == renewed[0]
     kube2.succeed(shlex.join(["k3s", "kubectl", "-n", "hydra", "delete", "pod",
                               old["metadata"]["name"], "--timeout=90s"]), timeout=timeout)
-    kube2.succeed("systemctl restart scaler")
-    until(lambda: ready(1))
-    standby(1, second_marker)
-    replacement = identity(1)
+    # Kubernetes can replace a Pod without changing the activation label.
+    # With the scaler stopped, a Ready replacement is still unadmitted.
+    until(lambda: ready_pod(1) is not None)
+    replacement = pod_identity(1)
     assert replacement[0] != elastic[0] and replacement[1] != elastic[1]
     assert replacement[0] != renewed[0] and replacement[1] != renewed[1]
+    assert admitted_uid(1) == renewed[0].encode() and not ready(1)
+    expect(4, "pending|1|claimed")
+
+    kube2.succeed(shlex.join(["systemd-run", "--unit=scaler-replacement", *scaler]))
+    until(lambda: ready(1))
+    standby(1, second_marker)
+    assert identity(1) == replacement
+    assert get("deployment/" + names[1])["metadata"]["labels"][revision] != old_revision
+    expect(4, "pending|1|claimed")
     kube2.wait_for_open_port(port, addr=services[1], timeout=timeout)
     rejected = kube2.fail(shlex.join([tools["scheduler"], "execute-realizations", queue_file, "--once"])
                           + " 2>&1", timeout=timeout)
     assert "worker could not recover realization binding" in rejected, rejected
-    kube2.succeed(f"sleep {grace+3}; systemctl is-active --quiet scaler")
+    kube2.succeed(f"sleep {grace+3}; systemctl is-active --quiet scaler-replacement")
     # A live process alone could be failing every query. Check a fresh
     # successful observation without running two writers for the fleet.
-    kube2.succeed("systemctl stop scaler")
+    kube2.succeed("systemctl stop scaler-replacement")
     turns = kube2.succeed(shlex.join([*scaler, "--once"]), timeout=timeout)
     assert {"claimant": claimants[1], "name": names[1], "action": "running"} in [
         json.loads(line) for line in turns.splitlines()

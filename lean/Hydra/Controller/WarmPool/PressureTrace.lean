@@ -89,9 +89,9 @@ public theorem prewarmed_trace {demand : Demand} {signal : Option Nat} {before :
       provider.set worker.claimant view.version true v = .ok () p ∧
       provider.observe worker.claimant p = .ok fresh q ∧
       fresh.desired = true ∧ fresh.ready = true ∧ fresh.version ≠ view.version ∧
-      ledger.reopen worker.claimant q = .ok () t ∧
+      ∃ i, fresh.serving = some i ∧ ledger.reopen worker.claimant i q = .ok () t ∧
       ∀ store : Store, ∃ final,
-        let messages := activation worker demand view fresh
+        let messages := activation worker demand view fresh i
         network.MTr ⟨endpoint messages, store⟩ (messages.map Message.label) final ∧
           ∀ role, final.net role = .nil := by
   obtain ⟨_, now, view, fresh, _, c, v, p, q, read, tick, inspect, needed, rest⟩ := activated_trace ok
@@ -109,9 +109,9 @@ public theorem prewarmed_trace {demand : Demand} {signal : Option Nat} {before :
 write. Both reads say ready at the same version, so the controller still
 reports warming. -/
 public theorem stale_ready (claimant : UInt64) (value : Nat) (s : Token) :
-    let ledger : Ledger := ⟨fun _ => pure ⟨false, false, 0⟩, fun _ _ => pure false,
-      fun _ => throw (IO.userError "unexpected reopening")⟩
-    let provider : Provider := ⟨fun _ => pure ⟨"v1", true, true⟩, fun _ _ _ => pure ()⟩
+    let ledger : Ledger := ⟨fun _ => pure ⟨false, none, 0⟩, fun _ _ => pure false,
+      fun _ _ => throw (IO.userError "unexpected reopening")⟩
+    let provider : Provider := ⟨fun _ => pure ⟨"v1", true, some ⟨"same", by decide⟩⟩, fun _ _ _ => pure ()⟩
     reconcile ledger provider 1 (pure 0) (effective ⟨claimant, false⟩ (some value)) none s =
       .ok (none, .warming) s := by
   rfl

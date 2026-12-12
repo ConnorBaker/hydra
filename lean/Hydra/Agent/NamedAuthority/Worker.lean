@@ -32,8 +32,8 @@ private def Route.release (route : Route) (call : Call) (h : DispatchHandle) : I
 /-- Connect the live worker cache to one protected history. Only a successful
 joined action can attest quiescence under the explicit direct trust policy. -/
 public def openWorker (route : Route) (call : Call) (execute : DispatchHandle → IO Output)
-    (trustDirectSuccess := false) : IO (Worker UInt64 UInt64 String Output) :=
-  let journal := route.journal call
+    (trustDirectSuccess := false) (source : ClaimSource := .direct) : IO (Worker UInt64 UInt64 String Output) :=
+  let journal := route.journal call source
   openDirectWorker journal.lineage (route.execution call) (route.release call) execute
     (fun _ succeeded => pure (trustDirectSuccess && succeeded)) (some journal)
 

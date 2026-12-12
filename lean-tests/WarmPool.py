@@ -45,6 +45,18 @@ def publish(directory, index):
         )))
 
 
+def check_inventory(conn, charged):
+    # The one seeded grant never moves to the standby or consumes permission.
+    assert conn.execute(
+        "SELECT request_id, generation, operation, claimant, assignment, slot_held "
+        "FROM hydra_resource_reserved_grants"
+    ).fetchall() == [("1", "0", "7", "19", "0", 1)] * charged
+    assert conn.execute(
+        "SELECT request_id, generation, operation, resource, units FROM hydra_resource_reserved_charges"
+    ).fetchall() == [("1", "0", "7", b"cpu", 1)] * charged
+    assert conn.execute("SELECT count(*) FROM hydra_resource_worker_launches").fetchone() == (0,)
+
+
 def pressure(directory, scheduler, charged):
     config = directory / "config.json"
     data = json.loads(config.read_text())
@@ -86,15 +98,16 @@ def pressure(directory, scheduler, charged):
             pressure=(dict(source="19", cpuMilli=501, clockUsec=(i + 1) * 100_000_000)
                       if action == "activated" else dict(source="19", cpuMilli=None)),
         ), (case, rows)
-    sequence = "AG" * CASES.index("busy") + "AGLPGLAGAGPAG" if charged else "AG" * len(CASES)
+    # Deployment GET (A source, G standby), serving inventory S, drain list L and PATCH P.
+    sequence = "ASG" * len(CASES)
+    if charged:
+        sequence = "ASG" * CASES.index("busy") + "ASGLPGS" + "ASGS" + "ASGSP" + "ASG"
     assert trace.read_text().startswith(sequence), trace.read_text()
     with closing(sqlite3.connect(data["ledger"])) as conn:
-        assert conn.execute("SELECT claimant, enabled FROM hydra_resource_worker_gate ORDER BY claimant").fetchall() == [
-            ("19", 1), ("20", 0),
+        assert conn.execute("SELECT claimant, instance FROM hydra_resource_worker_gate ORDER BY claimant").fetchall() == [
+            ("19", b"hot-final"), ("20", None),
         ]
-        assert conn.execute("SELECT claimant, slot_held FROM hydra_resource_reserved_grants").fetchall() == (
-            [("19", 1)] if charged else []
-        )
+        check_inventory(conn, charged)
 
     if charged:
         # Stop the pressure scaler first. A new baseline owner for B must
@@ -115,52 +128,88 @@ def pressure(directory, scheduler, charged):
         meta["resourceVersion"] = str(int(meta["resourceVersion"]) + 1)
         state.write_text(json.dumps(deployment))
         single(directory, scheduler, True, "deleting", "GL")
-        single(directory, scheduler, True, "old-pod", "GLPGL")
-        single(directory, scheduler, True, "ready", "GPGL", "activated")
+        single(directory, scheduler, True, "old-pod", "GLPGS")
+        single(directory, scheduler, True, "ready", "GSPGS", "activated", b"pod-builder-b-active-3")
         current = json.loads(state.read_text())
         labels = current["spec"]["template"]["metadata"]["labels"]
         assert labels[ACTIVATION] == current["metadata"]["labels"][ACTIVATION] == "active-3"
         assert current["spec"]["replicas"] == 1 and current["status"] == ready(4)
-        single(directory, scheduler, True, "repeat", "G", "running")
+        single(directory, scheduler, True, "repeat", "GS", "running", b"pod-builder-b-active-3")
 
 
 ACTIVATION = "hydra.io/activation"
 
 
-def list_pods(directory, flags, mode, trace, previous):
-    target = json.loads((directory / "config.json").read_text())["workers"][-1]
+def owner(kind, name, uid):
+    return dict(apiVersion="apps/v1", kind=kind, name=name, uid=uid, controller=True)
+
+
+def list_pods(directory, resource, flags, mode, trace, previous):
+    workers = json.loads((directory / "config.json").read_text())["workers"]
+    target = workers[0] if previous.endswith("A") else workers[-1]
     name, claimant = target["name"], target["claimant"]
     selector = f"hydra.io/worker={name},hydra.io/claimant={claimant},hydra.io/autoscale=true"
     assert flags == ["-l", selector, "--chunk-size=0", "-o", "json"], flags
     deployment = json.loads((directory / f"{name}.json").read_text())
     labels = deployment["spec"]["template"]["metadata"]["labels"]
     growing = deployment["spec"]["replicas"] == 0
-    assert previous.endswith("G")
-    trace.write_text(previous + "L")
-    if mode == "list-failed":
+    assert previous.endswith(("G", "A"))
+    assert resource == ("pods" if growing else "pods,replicasets")
+    trace.write_text(previous + ("L" if growing else "S"))
+    # Reject bad evidence after a healthy observation and a successful write.
+    after = previous.endswith("PG")
+    fault = mode if growing or after else None
+    if fault == "list-failed":
         sys.exit(3)
-    if mode == "old-pod" and not growing:
+    if fault == "old-pod" and not growing:
         assert labels[ACTIVATION] == "active-3"
         labels[ACTIVATION] = "active-1"
-    if mode == "unmarked-pod":
-        del labels[ACTIVATION]
-    if mode == "wrong-pod":
-        labels["hydra.io/claimant"] = "99"
     identity = f"{name}-{labels.get(ACTIVATION, 'initial')}"
-    meta = dict(namespace="hydra", name=identity, uid=f"pod-{identity}", labels=labels)
+    uid = f"pod-{identity}"
+    if name == "builder-a" and mode.startswith("replace-"):
+        # The Pod can turn over twice even though the template never changes.
+        uid = "hot-final" if after else "hot-interim"
+        with closing(sqlite3.connect(directory / "ledger.sqlite")) as db:
+            assert db.execute("SELECT instance FROM hydra_resource_worker_gate WHERE claimant='19'").fetchone() == (
+                f"pod-{identity}".encode(),
+            )
+    if name == "builder-a" and mode in ("stable", "pressure"):
+        uid = "hot-final"
+
+    rs = dict(namespace="hydra", name=f"rs-{identity}", uid=f"rs-uid-{identity}", labels=labels,
+              ownerReferences=[owner("Deployment", name, target["uid"])])
+    meta = dict(namespace="hydra", name=identity, uid=uid, labels=labels.copy(),
+                ownerReferences=[owner("ReplicaSet", rs["name"], rs["uid"])])
     pod = dict(apiVersion="v1", kind="Pod", metadata=meta,
                status=dict(conditions=[dict(type="Ready", status="True")]))
-    if mode == "deleting":
+    if fault == "unmarked-pod":
+        del meta["labels"][ACTIVATION]
+    if fault == "wrong-pod":
+        meta["labels"]["hydra.io/claimant"] = "99"
+    if fault == "deleting":
         meta["deletionTimestamp"] = "2025-05-01T00:00:00Z"
-    if mode == "unready":
+    if fault == "unready":
         pod["status"]["conditions"][0]["status"] = "False"
-    items = [] if growing and mode != "deleting" else [pod]
-    if mode == "missing-pod":
-        items = []
-    if mode == "extra-pod":
-        items.append(pod | {"metadata": meta | {"name": "old", "uid": "pod-2"}})
-    page = {"continue": "more"} if mode == "partial-list" else {}
-    kind = "ServiceList" if mode == "wrong-list" else "List"
+    if fault == "bad-uid":
+        meta["uid"] = "not valid"
+    if fault == "wrong-rs":
+        meta["ownerReferences"][0]["uid"] = "unrelated"
+    if fault == "wrong-parent":
+        rs["ownerReferences"][0]["uid"] = "replaced"
+
+    if growing:
+        items = [pod] if fault == "deleting" else []
+    else:
+        items = [dict(apiVersion="apps/v1", kind="ReplicaSet", metadata=rs)]
+        if fault not in ("missing-pod", "replace-missing"):
+            items.append(pod)
+        if fault == "extra-pod":
+            items.append(pod | {"metadata": meta | {"name": "old", "uid": "pod-2"}})
+        if labels.get(ACTIVATION) == "active-3":
+            prior = rs | dict(name="prior", uid="rs-prior", labels=labels | {ACTIVATION: "active-1"})
+            items.insert(0, dict(apiVersion="apps/v1", kind="ReplicaSet", metadata=prior))
+    page = {"continue": "more"} if fault == "partial-list" else {}
+    kind = "ServiceList" if fault == "wrong-list" else "List"
     print(json.dumps(dict(apiVersion="v1", kind=kind, metadata=page, items=items)))
 
 
@@ -175,8 +224,8 @@ def kubectl(args):
     mode = (directory / "case").read_text()
     trace = directory / "trace"
     previous = trace.read_text()
-    if action == "get" and target == "pods":
-        return list_pods(directory, flags, mode, trace, previous)
+    if action == "get" and target in ("pods", "pods,replicasets"):
+        return list_pods(directory, target, flags, mode, trace, previous)
     assert target in ("deployment/builder-a", "deployment/builder-b") and flags[-2:] == ["-o", "json"]
     state = directory / (target.split("/")[1] + ".json")
     deployment = json.loads(state.read_text())
@@ -188,7 +237,9 @@ def kubectl(args):
         replicas = 0 if mode == "pressure" and "P" in previous else 1
         if target == "deployment/builder-b":
             with closing(sqlite3.connect(directory / "ledger.sqlite")) as db:
-                assert db.execute("SELECT enabled FROM hydra_resource_worker_gate WHERE claimant='20'").fetchone() == (0,)
+                assert db.execute("SELECT instance FROM hydra_resource_worker_gate WHERE claimant='20'").fetchone() == (
+                    None,
+                )
         assert flags[:2] == ["--type=merge", "-p"]
         body = json.loads(flags[2])
         nonce = body["metadata"]["labels"][revision]
@@ -225,11 +276,11 @@ def kubectl(args):
         if primary:
             index = previous.count("A")
             with closing(sqlite3.connect(directory / "ledger.sqlite")) as db:
-                gates = dict(db.execute("SELECT claimant, enabled FROM hydra_resource_worker_gate"))
+                gates = dict(db.execute("SELECT claimant, instance FROM hydra_resource_worker_gate"))
                 held = db.execute("SELECT claimant, slot_held FROM hydra_resource_reserved_grants").fetchall()
                 assert held in ([], [("19", 1)])
                 warm = bool(held) and CASES.index("busy") < index <= CASES.index("busy") + 2
-                assert gates == {"19": 1, "20": int(warm)}
+                assert gates == {"19": b"hot-final", "20": b"pod-builder-b-active-1" if warm else None}
             publish(directory, index)
         trace.write_text(previous + ("A" if primary else "G"))
         if mode in {"history", "scope"}:
@@ -248,7 +299,9 @@ def kubectl(args):
             status["replicas"] = 1
         if mode == "terminating":
             status["terminatingReplicas"] = 1
-        if previous.endswith("P") and spec["replicas"] == 1 and mode != "delayed":
+        if mode == "pending":
+            status["readyReplicas"] = status["availableReplicas"] = 0
+        if not primary and previous.endswith("P") and spec["replicas"] == 1 and mode != "delayed":
             # PATCH acknowledged the spec. Status catches up in a separate
             # resource version, which must preserve the activation identity.
             status = deployment["status"] = ready(meta["generation"])
@@ -258,14 +311,14 @@ def kubectl(args):
                 del spec["template"]["metadata"]["labels"][ACTIVATION]
             if mode == "stale":
                 status["observedGeneration"] -= 1
-            if mode == "rolling":
+            if mode in ("rolling", "replace-rolling"):
                 status["updatedReplicas"] = 0
             if mode == "wrong-revision":
                 del meta["labels"][revision]
     print(json.dumps(deployment))
 
 
-def single(directory, scheduler, charged, mode, calls, expected=None):
+def single(directory, scheduler, charged, mode, calls, expected=None, instance=None):
     config = directory / "config.json"
     data = json.loads(config.read_text())
     worker, = data["workers"]
@@ -281,14 +334,12 @@ def single(directory, scheduler, charged, mode, calls, expected=None):
         assert result.returncode == 0 and json.loads(result.stdout) == {
             "claimant": who, "name": worker["name"], "action": expected,
         }, (mode, result)
-    gates = {who: int(expected in {"activated", "running"})}
+    gates = {who: instance}
     if who != "19":
-        gates["19"] = 1
+        gates["19"] = b"hot-final"
     with closing(sqlite3.connect(data["ledger"])) as conn:
-        assert dict(conn.execute("SELECT claimant, enabled FROM hydra_resource_worker_gate")) == gates, mode
-        assert conn.execute("SELECT claimant, slot_held FROM hydra_resource_reserved_grants").fetchall() == [
-            ("19", 1),
-        ] * charged, mode
+        assert dict(conn.execute("SELECT claimant, instance FROM hydra_resource_worker_gate")) == gates, mode
+        check_inventory(conn, charged)
 
 
 def fixture(directory, lean, source, sqlite, scheduler, charged):
@@ -317,8 +368,8 @@ def fixture(directory, lean, source, sqlite, scheduler, charged):
             status=ready(1) if warm else dict(observedGeneration=1),
         )))
 
-    def turn(mode, calls, expected=None):
-        single(directory, scheduler, charged, mode, calls, expected)
+    def turn(mode, calls, expected=None, instance=None):
+        single(directory, scheduler, charged, mode, calls, expected, instance)
 
     if charged:
         turn("history", "G")
@@ -333,13 +384,22 @@ def fixture(directory, lean, source, sqlite, scheduler, charged):
         turn("lost", "GP")
         turn("unchanged", "GP")
         turn("wrong-revision", "GPG")
-        turn("stale", "GPG", "warming")
-        turn("rolling", "GPG", "warming")
-        turn("wrong-activation", "GPG")
-        for mode in ("missing-pod", "unmarked-pod", "wrong-pod", "unready", "extra-pod", "deleting", "partial-list"):
-            turn(mode, "GPGL")
-    turn("ready", "GPGL" if charged else "GPG", "activated")
-    turn("repeat", "G", "running")
+        turn("stale", "GSPG", "warming")
+        turn("rolling", "GSPG", "warming")
+        turn("wrong-activation", "GSPG")
+        for mode in ("missing-pod", "unmarked-pod", "wrong-pod", "unready", "extra-pod", "deleting",
+                     "partial-list", "bad-uid", "wrong-rs", "wrong-parent"):
+            turn(mode, "GSPGS")
+    initial = b"pod-builder-a-active-1" if charged else b"pod-builder-a-initial"
+    turn("ready", "GSPGS", "activated", initial)
+    turn("repeat", "GS", "running", initial)
+    # Loss of readiness alone does not revoke the existing permission.
+    # The new lifetime is taken only from the observation after the write.
+    turn("pending", "G", "warming", initial)
+    turn("replace-missing", "GSPGS", None, initial)
+    turn("replace-rolling", "GSPG", "warming", initial)
+    turn("replace-twice", "GSPGS", "activated", b"hot-final")
+    turn("stable", "GS", "running", b"hot-final")
     pressure(directory, scheduler, charged)
 
 

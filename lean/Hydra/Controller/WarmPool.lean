@@ -1,6 +1,7 @@
 module
 
 public import Hydra.EST
+public import Hydra.Agent.WorkerInstance
 import all Init.System.IO
 import all Init.System.ST
 
@@ -9,6 +10,8 @@ authority owns demand and the launch gate. The replica provider owns desired
 state and readiness. Closing gates launches, never grants or settlement. -/
 
 namespace Hydra.Controller.WarmPool
+
+open Hydra.Agent (WorkerInstance)
 
 /-- A stable identity and the operator's warm floor. -/
 public structure Worker where
@@ -22,11 +25,14 @@ public structure Worker where
 public structure Demand where
   /-- Any retained charge for this identity, including superseded work. -/
   charged : Bool
-  /-- Launch permits can be consumed only through an open gate. -/
-  openForLaunch : Bool
+  /-- Executor lifetime eligible for a new launch permit, if any. -/
+  admitted : Option WorkerInstance
   /-- Monotone count of successful grants, including released assignments. -/
   generation : Nat
   deriving Repr, BEq
+
+/-- The gate has an admitted executor. -/
+@[expose] public def Demand.openForLaunch (d : Demand) : Bool := d.admitted.isSome
 
 /-- All operations use one pinned history. The caller serializes gate
 writers. Enrolled workers start closed. A failed call raises an error. -/
@@ -37,7 +43,7 @@ public structure Ledger where
   assignment is charged. False means the check failed. -/
   closeIdle : UInt64 → Nat → IO Bool
   /-- Permit launches after the provider confirms this identity ready. -/
-  reopen : UInt64 → IO Unit
+  reopen : UInt64 → WorkerInstance → IO Unit
 
 /-- A coherent provider observation of one configured worker. -/
 public structure View where
@@ -46,8 +52,11 @@ public structure View where
   /-- A single replica is requested. -/
   desired : Bool
   /-- A current replica is ready to serve this claimant. -/
-  ready : Bool
+  serving : Option WorkerInstance
   deriving Repr, BEq
+
+/-- The provider reports a serving executor. -/
+@[expose] public def View.ready (v : View) : Bool := v.serving.isSome
 
 /-- A conditional writer for an identified replica. Even writing the same
 desired state must consume the observed version. Reads respect completed
@@ -109,8 +118,9 @@ private def activate (ledger : Ledger) (provider : Provider) (key : UInt64)
   -- Fence even a timed-out contraction whose effect has not been observed.
   provider.set key view.version true
   let fresh ← provider.observe key
-  if fresh.desired && fresh.ready && fresh.version != view.version then
-    ledger.reopen key
+  let some executor := fresh.serving | return (none, .warming)
+  if fresh.desired && fresh.version != view.version then
+    ledger.reopen key executor
     return (none, .activated)
   return (none, .warming)
 
@@ -132,7 +142,8 @@ public def reconcile (ledger : Ledger) (provider : Provider) (graceMs : Nat)
   let now ← clock
   let view ← provider.observe worker.claimant
   if worker.baseline || demand.charged then
-    if demand.openForLaunch && view.desired then
+    if demand.openForLaunch && view.desired &&
+        (!view.ready || demand.admitted == view.serving) then
       return (none, if view.ready then .running else .warming)
     activate ledger provider worker.claimant view
   else if !view.desired && !demand.openForLaunch then

@@ -135,12 +135,14 @@ public def readManagedSQLiteAt (domain identity : String) (executable database :
   readManagedSQLite tables lineage executable database key dispatch
 
 private def claimSQLite (tables : Tables) (lineage : LedgerLineage) (executable database : System.FilePath) (key : Key)
-    (dispatch : Dispatch UInt64 UInt64 String) (identity : Option ExecutionIdentity := none) : IO Claim := do
+    (dispatch : Dispatch UInt64 UInt64 String) (identity : Option ExecutionIdentity := none)
+    (presented : Option WorkerInstance := none) : IO Claim := do
   let exact := exactGrant tables key dispatch (← Sql.encodeDispatchDescriptor dispatch.descriptor)
   let charged := if tables.pool == namedTables.pool then
     ResourceReservedSQLite.exactCharges dispatch.descriptor else "1"
   let permitted := if tables.pool == namedTables.pool then
-    WarmSQLite.permits tables.directScope tables.warmClaimant else "1"
+    WarmSQLite.permits tables.directScope tables.warmClaimant presented else "1"
+  let authorized := s!"{exact} AND {permitted}"
   let bindExecution ← match identity with
     | none => pure ""
     | some identity => do
@@ -156,9 +158,9 @@ private def claimSQLite (tables : Tables) (lineage : LedgerLineage) (executable 
     SELECT g.request_id, g.generation, g.assignment, 'claimed'
     FROM {tables.pool}_requests AS r JOIN {tables.pool}_grants AS g
       ON (r.request_id, r.generation, r.winning_operation) = (g.request_id, g.generation, g.operation)
-    WHERE r.state = 'pending' AND g.slot_held = 1 AND {exact} AND {charged} AND {permitted}
+    WHERE r.state = 'pending' AND g.slot_held = 1 AND {authorized} AND {charged}
     ON CONFLICT (request_id, generation, assignment) DO NOTHING;
-    SELECT CASE WHEN changes() = 1 THEN 'acquired' ELSE ({permission tables exact}) END;
+    SELECT CASE WHEN changes() = 1 THEN 'acquired' ELSE ({permission tables authorized}) END;
     {bindExecution}
     COMMIT;"
   match result with
@@ -369,14 +371,20 @@ public def openNamedSQLite (executable database : System.FilePath)
 
 /-- Expose only direct permissions on the retained route. A managed
 occurrence removes its assignment from the direct journal's view.
-A warm listener must name its claimant. Fresh claims then require an open
-gate in the same transaction, even before the first enrollment. -/
+A warm listener must name its claimant. Only a bound claim presenting the
+currently admitted instance can consume its permission. An unenrolled
+warm claimant has no admitted instance. -/
 public def openDirectNamedSQLite (executable database : System.FilePath)
     (expected : LedgerLineage) (scope : String) (warmClaimant : Option UInt64 := none) : IO DirectJournal := do
   let some bytes := Sql.decodeBlob scope | throw (IO.userError "invalid named worker scope")
   unless bytes.size == 32 do throw (IO.userError "invalid named worker scope")
-  let journal ← openAt { namedTables with directScope := some bytes, warmClaimant } executable database
-    (some expected) (some scope)
-  return directRepresentation.2 (scope, { journal with managed := none })
+  let database ← absoluteDatabasePath database
+  let tables := { namedTables with directScope := some bytes, warmClaimant }
+  let journal ← openAt tables executable database (some expected) (some scope)
+  if let some who := warmClaimant then
+    WarmSQLite.checkGates (queryPinned expected executable database) scope #[who]
+  let claimAt := fun worker key dispatch =>
+    claimSQLite tables expected executable database key dispatch none (some worker)
+  return directRepresentation.2 (scope, { journal with managed := none }, claimAt)
 
 end Hydra.Agent.Recovery

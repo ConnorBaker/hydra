@@ -1,6 +1,7 @@
 module
 
 public import Hydra.Controller.WarmPool
+public import Hydra.Agent.WorkerInstance
 public import Lean.Data.Json
 import Hydra.Hex
 
@@ -11,6 +12,7 @@ Neither successful submission nor an old ready count proves availability. -/
 namespace Hydra.Controller.WarmPool.Kubernetes
 
 open Lean
+open Hydra.Agent (WorkerInstance)
 
 /-- One control plane. Use exactly one client executable. -/
 public structure Config where
@@ -69,7 +71,7 @@ private structure Observation where
   view : View
   generation : Nat
   activation : Option String
-  drained : Bool
+  current : Bool
 
 -- Omitted counts may include unknown terminating Pods. Require a
 -- separate empty LIST before allowing a new activation.
@@ -121,43 +123,83 @@ private def inspect (config : Config) (history scope : String) (target : Target)
       !(← spec.getObjValAs? (Option Bool) "paused").getD false do
     throw "expected an unpaused single worker Deployment"
   let current ← currentCounts deployment generation replicas
-  return ⟨⟨version, replicas == 1, replicas == 1 && current⟩, generation, activation,
-    replicas == 0 && current⟩
+  return ⟨⟨version, replicas == 1, none⟩, generation, activation,
+    current⟩
 
-/-- Validate a Deployment and report its own readiness. The provider
-separately checks the selected Pods at the activation boundary. -/
-public def decode (config : Config) (history scope : String) (target : Target) (deployment : Json)
-    (revision : Option String := none) : Except String View :=
-  Observation.view <$> inspect config history scope target deployment revision
-
-private def checkPods (config : Config) (target : Target) (activation : Option String)
-    (pods : Json) : Except String Unit := do
-  unless (← pods.getObjValAs? String "apiVersion") == "v1" &&
-      ["List", "PodList"].contains (← pods.getObjValAs? String "kind") do
-    throw "expected a worker Pod list"
-  let items ← pods.getObjValAs? (Array Json) "items"
-  if let some metadata ← pods.getObjValAs? (Option Json) "metadata" then
+private def inventory (list : Json) (mixed : Bool) : Except String (Array Json) := do
+  let kind ← list.getObjValAs? String "kind"
+  unless (← list.getObjValAs? String "apiVersion") == "v1" &&
+      (kind == "List" || (!mixed && kind == "PodList")) do
+    throw "expected a Kubernetes resource list"
+  if let some metadata ← list.getObjValAs? (Option Json) "metadata" then
     unless (← metadata.getObjValAs? (Option String) "continue").getD "" == "" do
-      throw "incomplete worker Pod list"
-  let some expected := activation | do
-    unless items.isEmpty do throw "worker Pods still present"
-    return
-  let #[pod] := items | throw "expected exactly one worker Pod"
-  let metadata ← pod.getObjVal? "metadata"
+      throw "incomplete worker resource list"
+  list.getObjValAs? (Array Json) "items"
+
+private def identity (metadata : Json) : Except String (String × String) := do
+  let name ← metadata.getObjValAs? String "name"
+  let uid ← metadata.getObjValAs? String "uid"
+  unless !name.trimAscii.isEmpty && !uid.trimAscii.isEmpty do
+    throw "missing worker resource name or UID"
+  return (name, uid)
+
+private def controller (metadata : Json) (kind : String) : Except String (String × String) := do
+  let owners ← metadata.getObjValAs? (Array Json) "ownerReferences"
+  let controllers ← owners.filterM fun owner => do
+    return (← owner.getObjValAs? (Option Bool) "controller").getD false
+  let #[owner] := controllers | throw "expected one controlling owner"
+  unless (← owner.getObjValAs? String "apiVersion") == "apps/v1" &&
+      (← owner.getObjValAs? String "kind") == kind do
+    throw s!"expected a controlling {kind}"
+  identity owner
+
+private def checkMember (config : Config) (target : Target) (activation : Option String)
+    (metadata : Json) : Except String Unit := do
   checkLabels metadata target
+  unless (← metadata.getObjValAs? String "namespace") == config.«namespace» &&
+      !(← metadata.getObj?).contains "deletionTimestamp" &&
+      (← (← metadata.getObjVal? "labels").getObjValAs? (Option String) activationKey) == activation do
+    throw "expected a live member of this worker activation"
+
+-- kubectl combines separate API lists. Old rollouts can retain ReplicaSets.
+-- Follow only the controlling references of the sole selected Pod.
+private def serving (config : Config) (target : Target) (activation : Option String)
+    (list : Json) : Except String WorkerInstance := do
+  let mut pods := #[]
+  let mut sets := #[]
+  for item in ← inventory list true do
+    match ← item.getObjValAs? String "apiVersion", ← item.getObjValAs? String "kind" with
+    | "v1", "Pod" => pods := pods.push item
+    | "apps/v1", "ReplicaSet" => sets := sets.push (← item.getObjVal? "metadata")
+    | _, _ => throw "unexpected worker resource"
+  let #[pod] := pods | throw "expected exactly one worker Pod"
+  let metadata ← pod.getObjVal? "metadata"
+  checkMember config target activation metadata
+  let owner ← controller metadata "ReplicaSet"
+  let matchesOwner ← sets.filterM fun rs => return (← identity rs) == owner
+  let #[rs] := matchesOwner | throw "expected the worker Pod's controlling ReplicaSet"
+  checkMember config target activation rs
+  unless (← controller rs "Deployment") == (target.name, target.uid) do
+    throw "ReplicaSet does not belong to the pinned Deployment"
   let status ← pod.getObjVal? "status"
   let conditions ← status.getObjValAs? (Array Json) "conditions"
   let ready ← conditions.filterM fun c => return (← c.getObjValAs? String "type") == "Ready"
   let #[condition] := ready | throw "expected one Pod readiness condition"
-  unless (← pod.getObjValAs? String "apiVersion") == "v1" &&
-      (← pod.getObjValAs? String "kind") == "Pod" &&
-      (← metadata.getObjValAs? String "namespace") == config.«namespace» &&
-      !(← metadata.getObjValAs? String "name").trimAscii.isEmpty &&
-      !(← metadata.getObjValAs? String "uid").trimAscii.isEmpty &&
-      !(← metadata.getObj?).contains "deletionTimestamp" &&
-      (← (← metadata.getObjVal? "labels").getObjValAs? String activationKey) == expected &&
-      (← condition.getObjValAs? String "status") == "True" do
-    throw "expected a ready Pod of the current worker activation"
+  unless (← condition.getObjValAs? String "status") == "True" do
+    throw "expected a ready worker Pod"
+  WorkerInstance.parse (← identity metadata).2
+
+private def Observation.resolve (now : Observation) (config : Config) (target : Target)
+    (resources : Option Json) : Except String View := do
+  let some list := resources | return now.view
+  unless now.view.desired && now.current do throw "Deployment is not ready"
+  return { now.view with serving := some (← serving config target now.activation list) }
+
+/-- A Deployment observation alone cannot identify the serving worker.
+Supply the selected Pods and ReplicaSets to check a ready instance. -/
+public def decode (config : Config) (history scope : String) (target : Target) (deployment : Json)
+    (revision : Option String := none) (resources : Option Json := none) : Except String View := do
+  (← inspect config history scope target deployment revision).resolve config target resources
 
 private def patch (target : Target) (version revision : String) (desired rotate : Bool) : Json :=
   let marker := [(activationKey, toJson revision)]
@@ -184,9 +226,7 @@ public def provider (config : Config) (history scope : String) (target : Target)
       throw (IO.userError s!"Kubernetes command failed with exit code {result.exitCode}")
     IO.ofExcept (Json.parse result.stdout)
   let selector := s!"hydra.io/worker={target.name},hydra.io/claimant={target.claimant},hydra.io/autoscale=true"
-  let pods := fun activation => do
-    let list ← invoke #["get", "pods", "-l", selector, "--chunk-size=0"]
-    IO.ofExcept (checkPods config target activation list)
+  let selected := fun kinds => invoke #["get", kinds, "-l", selector, "--chunk-size=0"]
   let last ← IO.mkRef (none : Option Observation)
   let pending ← IO.mkRef (none : Option (String × Observation))
   return {
@@ -199,17 +239,21 @@ public def provider (config : Config) (history scope : String) (target : Target)
       if let some (_, ack) := previous then
         unless now.generation ≥ ack.generation && now.activation == ack.activation do
           throw (IO.userError "worker activation changed after acknowledgement")
-        if now.view.ready && now.activation.isSome then pods now.activation
+      let resources ← if now.view.desired && now.current then
+        some <$> selected "pods,replicasets"
+      else pure none
+      let view ← IO.ofExcept (now.resolve config target resources)
       last.set (some now)
-      return now.view
+      return view
     set := fun claimant version desired => do
       let some before ← last.swap none | throw (IO.userError "missing worker observation")
       unless target.claimant == claimant && before.view.version == version do
         throw (IO.userError "wrong claimant or worker resourceVersion")
       let rotate := desired && !before.view.desired
       let revision ← if rotate then do
-        unless before.drained do throw (IO.userError "worker drain not yet observed")
-        pods none
+        unless before.current do throw (IO.userError "worker drain not yet observed")
+        let pods ← IO.ofExcept (inventory (← selected "pods") false)
+        unless pods.isEmpty do throw (IO.userError "worker Pods still present")
         pure (activationRevision before.generation)
       else do
         let nonce := Hydra.Hex.encode (← IO.getRandomBytes 16)

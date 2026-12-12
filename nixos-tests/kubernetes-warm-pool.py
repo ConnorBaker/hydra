@@ -52,34 +52,58 @@ def until(check):
         if check():
             return
         sleep(1)
-    kube2.execute("journalctl --no-pager -u scaler -n 40; k3s kubectl -n hydra get pods -o wide")
+    kube2.execute("journalctl --no-pager -u scaler -u scaler-replacement -n 40; k3s kubectl -n hydra get pods -o wide")
     raise AssertionError("warm pool did not reach the expected state")
 
 
-def enabled(index):
-    return sql(f"SELECT enabled FROM hydra_resource_worker_gate WHERE claimant='{claimants[index]}'")
+def admitted_uid(index):
+    # Only a SQL NULL on this route is closed. Do not accept a missing
+    # row or a string that happens to render like the instance bytes.
+    value = sql(f"""
+        SELECT CASE WHEN instance IS NULL THEN 'closed'
+                    WHEN typeof(instance)='blob' THEN hex(instance) END
+        FROM hydra_resource_worker_gate
+        WHERE claimant='{claimants[index]}' AND scope=X'{pins["scope"]}'
+    """)
+    assert value, (names[index], value)
+    return None if value == "closed" else bytes.fromhex(value)
 
 
 def pods(index):
     return get("pods", "-l", "hydra.io/worker=" + names[index])["items"]
 
 
-def ready(index):
+def ready_pod(index):
     current = pods(index)
     if len(current) != 1 or current[0]["metadata"].get("deletionTimestamp"):
-        return False
-    containers = current[0]["status"].get("containerStatuses", [])
-    return len(containers) == 1 and containers[0]["ready"] and enabled(index) == "1"
+        return None
+    pod = current[0]
+    containers = pod["status"].get("containerStatuses", [])
+    if len(containers) != 1 or not containers[0]["ready"]:
+        return None
+    conditions = pod["status"].get("conditions", [])
+    if [c["status"] for c in conditions if c["type"] == "Ready"] != ["True"]:
+        return None
+    return pod
 
 
-def identity(index):
-    (pod,) = pods(index)
+def ready(index):
+    pod = ready_pod(index)
+    return pod is not None and admitted_uid(index) == pod["metadata"]["uid"].encode()
+
+
+def pod_identity(index):
+    pod = ready_pod(index)
+    assert pod is not None
     (worker,) = pod["status"]["containerStatuses"]
     assert worker["ready"] and worker["restartCount"] == 0
     assert pod["spec"]["nodeName"] == ("kube1", "kube3")[index]
     (container,) = pod["spec"]["containers"]
     assert container["image"] == tools["imageRef"] and container["imagePullPolicy"] == "Never"
     assert container["command"][0] == "/bin/hydra-realization-worker"
+    (instance,) = [e for e in container["env"] if e["name"] == "HYDRA_WORKER_INSTANCE"]
+    assert "value" not in instance
+    assert instance["valueFrom"]["fieldRef"] == {"apiVersion": "v1", "fieldPath": "metadata.uid"}
     mounts = {m["mountPath"]: m for m in container["volumeMounts"]}
     assert "/nix/store" not in mounts and "/nix" not in mounts
     volumes = {v["name"]: v for v in pod["spec"]["volumes"]}
@@ -90,9 +114,15 @@ def identity(index):
     return pod["metadata"]["uid"], worker["containerID"]
 
 
+def identity(index):
+    uid, container = pod_identity(index)
+    assert admitted_uid(index) == uid.encode()
+    return uid, container
+
+
 def cold():
     return (get("deployment/" + names[1])["spec"]["replicas"] == 0
-            and enabled(1) == "0" and not pods(1))
+            and admitted_uid(1) is None and not pods(1))
 
 
 with subtest("Install a baseline worker and an elastic worker at zero on the same named ledger"):
@@ -117,13 +147,16 @@ with subtest("Install a baseline worker and an elastic worker at zero on the sam
             "name": name, "warm": i == 0, "hostname": ("kube1", "kube3")[i], "port": port,
             "image": tools["imageRef"], "executable": "/bin/hydra-realization-worker", "config": {
                 "nix": "/bin/nix", "nixStore": "/bin/nix-store",
-                "namedAuthority": pins | {"host": tools["server"], "port": authority_port,
+                "namedAuthority": pins | {"warmPool": True, "host": tools["server"], "port": authority_port,
                                           "claimant": claimant, "trustDirectSuccess": True},
                 "launchScopes": [selector | {"key": "builder", "systems": [tools["system"]]}],
             },
         })
         expected.extend([f"{kind}/{name}" for kind in ("service", "deployment", "configmap")])
     install_hydra(kube2, "hydra-workers", {"workers": workers}, timeout, expected)
+    for name, worker in zip(names, workers, strict=True):
+        data = get("configmap/" + name)["data"]
+        assert json.loads(data["worker.json"]) == worker["config"]
     deployments = [get("deployment/" + name)["metadata"]["uid"] for name in names]
     initial = [get("service/" + name) for name in names]
     service_ids = [item["metadata"]["uid"] for item in initial]
@@ -145,7 +178,7 @@ with subtest("Install a baseline worker and an elastic worker at zero on the sam
 
     if grant_only:
         # Enrollment requests one replica even for an already ready baseline.
-        initial_baseline = identity(0)
+        initial_baseline = pod_identity(0)
         initial_deployment = get("deployment/" + names[0])
 
     def initialized():

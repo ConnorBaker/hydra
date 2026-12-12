@@ -33,6 +33,7 @@ def encodeRequest (token : ByteArray) (route : Route) (command : Command) : Byte
     | .permission h => { base with operation := 2, dispatch := encodeDispatch h }
     | .current h => { base with operation := 3, dispatch := encodeDispatch h }
     | .claim h => { base with operation := 4, dispatch := encodeDispatch h }
+    | .claimAt h i => { base with operation := 8, dispatch := encodeDispatch h, «instance» := i.text }
     | .retire h => { base with operation := 5, dispatch := encodeDispatch h }
     | .resolve h decision =>
       let tag : UInt32 := match decision with
@@ -77,6 +78,7 @@ def decodeRequest (bytes : ByteArray) : Except String (Route × Command) := do
       | 3 => pure (.resolve h .cancelled)
       | _ => throw "invalid named authority decision"
     | 7 => pure (.release h)
+    | 8 => pure (.claimAt h (← WorkerInstance.parse wire.instance))
     | _ => throw "invalid named authority operation"
   unless bytes == encodeRequest wire.invocation route command do
     throw "noncanonical named authority request"

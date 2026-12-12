@@ -5,6 +5,7 @@ public import Hydra.Denotation.Fencing
 public import Hydra.Denotation.WorkerExecution
 import all Hydra.Denotation.WorkerExecution
 import all Hydra.Denotation.Fencing
+import all Hydra.Agent.WorkerInstance
 import all Hydra.Controller.WarmPool
 import all Init.System.IO
 import all Init.System.ST
@@ -115,8 +116,9 @@ public theorem safe {gate : Gate} {version : Nat → String} {read close commit 
 local notation "Token" => ST.Internal.Void IO.RealWorld
 
 /-- After the activation write and subsequent read, only desired, ready
-and a version change lead to the gate call. The equation preserves errors
-from that call because a possibly effective reopen still needs fencing. -/
+and a version change lead to the gate call with that exact executor.
+The equation preserves errors from that call because a possibly effective
+reopen still needs fencing. -/
 public theorem reopen_suffix {ledger : Ledger} {provider : Provider} {worker : Worker}
     {graceMs now : Nat} {clock : IO Nat} {since : Option Idle} {d : Demand}
     {view fresh : View} {s u c v p q : Token}
@@ -124,13 +126,17 @@ public theorem reopen_suffix {ledger : Ledger} {provider : Provider} {worker : W
     (tick : clock u = .ok now c)
     (read : provider.observe worker.claimant c = .ok view v)
     (needed : worker.baseline || d.charged)
-    (activateWorker : ¬ (d.openForLaunch && view.desired))
+    (activateWorker : ¬ (d.openForLaunch && view.desired &&
+      (!view.ready || d.admitted == view.serving)))
     (patch : provider.set worker.claimant view.version true v = .ok () p)
     (next : provider.observe worker.claimant p = .ok fresh q) :
     reconcile ledger provider graceMs clock worker since s =
-      if fresh.desired && fresh.ready && fresh.version != view.version then
-        (ledger.reopen worker.claimant >>= fun _ => pure (none, Action.activated) : IO _) q
-      else .ok (none, .warming) q := by
+      match fresh.serving with
+      | none => .ok (none, .warming) q
+      | some i =>
+        if fresh.desired && fresh.version != view.version then
+          (ledger.reopen worker.claimant i >>= fun _ => pure (none, Action.activated) : IO _) q
+        else .ok (none, .warming) q := by
   unfold reconcile
   refine (EST.bind_of_ok _ observed).trans ?_
   refine (EST.bind_of_ok _ tick).trans ?_
@@ -139,7 +145,43 @@ public theorem reopen_suffix {ledger : Ledger} {provider : Provider} {worker : W
   unfold activate
   refine (EST.bind_of_ok _ patch).trans ?_
   refine (EST.bind_of_ok _ next).trans ?_
-  split <;> rfl
+  cases fresh.serving <;> first | rfl | split <;> rfl
+
+/-- A different serving executor cannot take the steady-state shortcut,
+even on an open, desired worker. A further replacement before the second
+read binds only the executor reported by that second read. -/
+public theorem rebind {ledger : Ledger} {provider : Provider} {worker : Worker}
+    {graceMs now : Nat} {clock : IO Nat} {since : Option Idle} {d : Demand}
+    {view fresh : View} {s u c v p q : Token} {old current next : Agent.WorkerInstance}
+    (observed : ledger.observe worker.claimant s = .ok d u)
+    (tick : clock u = .ok now c)
+    (read : provider.observe worker.claimant c = .ok view v)
+    (needed : worker.baseline || d.charged)
+    (gate : d.admitted = some old) (serving : view.serving = some current)
+    (changed : old ≠ current)
+    (patch : provider.set worker.claimant view.version true v = .ok () p)
+    (reread : provider.observe worker.claimant p = .ok fresh q)
+    (desired : fresh.desired = true) (progress : fresh.version ≠ view.version)
+    (ready : fresh.serving = some next) :
+    reconcile ledger provider graceMs clock worker since s =
+      (ledger.reopen worker.claimant next >>= fun _ => pure (none, Action.activated) : IO _) q := by
+  rw [reopen_suffix observed tick read needed _ patch reread]
+  · simp [ready, desired, progress]
+  · simp [View.ready, serving, gate, changed]
+
+/-- The open and ready bits alone would permit a running result here.
+With a replacement executor the conditional write is required, and a
+failure reaches the caller even though one replica was already desired. -/
+public theorem replaced (s : Token) :
+    let d : Demand := ⟨true, some ⟨"A", by decide⟩, 1⟩
+    let view : View := ⟨"v1", true, some ⟨"B", by decide⟩⟩
+    let ledger : Ledger := ⟨fun _ => pure d, fun _ _ => pure false, fun _ _ => pure ()⟩
+    let provider : Provider :=
+      ⟨fun _ => pure view, fun _ _ _ => throw (IO.userError "conflict")⟩
+    (d.openForLaunch && view.desired && view.ready) = true ∧
+      reconcile ledger provider 1 (pure 0) ⟨1, false⟩ none s =
+        .error (IO.userError "conflict") s :=
+  ⟨rfl, rfl⟩
 
 /-- A missed permission remains exercisable through a closed gate.
 The atomic idle test must account for pending starts as well as live work. -/

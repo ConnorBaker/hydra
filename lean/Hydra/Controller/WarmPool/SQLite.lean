@@ -24,6 +24,7 @@ public def openLedger (sqlite database : System.FilePath) (lineage : LedgerLinea
     throw (IO.userError "expected a named history, retained route and nonempty worker fleet")
   let database ← absoluteDatabasePath database
   let query := queryPinned lineage sqlite database
+  checkGates query scope claimants
   let some prior := (← query previous).toNat?
     | throw (IO.userError "missing or invalid scaler epoch")
   unless (← query (enroll scope claimants prior)) == "1" do
@@ -35,17 +36,17 @@ public def openLedger (sqlite database : System.FilePath) (lineage : LedgerLinea
   let invalid := IO.userError "missing, inconsistent or superseded warm worker gate"
   return {
     observe := fun who => do
-      let [held, enabled, count] := (← run who (observe scope who owner)).splitOn ":" | throw invalid
+      let [held, value, count] := (← run who (observe scope who owner)).splitOn ":" | throw invalid
       let some generation := count.toNat? | throw invalid
-      unless (held == "0" || held == "1") && (enabled == "0" || enabled == "1") do throw invalid
-      return { charged := held == "1", openForLaunch := enabled == "1", generation }
+      unless held == "0" || held == "1" do throw invalid
+      return { charged := held == "1", admitted := ← decodeBinding value, generation }
     closeIdle := fun who count => do
       match ← run who (closeIdle scope who count owner) with
       | "1" => return true
       | "0" => return false
       | _ => throw invalid
-    reopen := fun who => do
-      unless (← run who (reopen scope who owner)) == "1" do throw invalid
+    reopen := fun who worker => do
+      unless (← run who (reopen scope who owner worker)) == "1" do throw invalid
   }
 
 end Hydra.Controller.WarmPool.SQLite

@@ -19,6 +19,7 @@ enum Operation {
   RETIRE = 5;
   RESOLVE = 6;
   RELEASE = 7;
+  CLAIM_AT = 8;
 }
 
 enum Decision {
@@ -36,6 +37,7 @@ message AuthorityRequest {
   Operation operation = 5;
   hydra.worker.v1.HeldDispatch dispatch = 6; // absent only on VERIFY
   Decision decision = 7; // RESOLVE only
+  string instance = 8; // required exactly on CLAIM_AT
 }
 
 enum Result {

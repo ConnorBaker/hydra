@@ -25,7 +25,7 @@ public inductive Role where
   | scaler
   /-- Supply charge and launch gate observations. -/
   | ledger
-  /-- Supply desired replica state, version and readiness. -/
+  /-- Supply desired replica state, version and serving instance. -/
   | provider
   deriving DecidableEq
 
@@ -33,11 +33,11 @@ public inductive Role where
 public inductive Message where
   /-- Ask the ledger about a particular worker. -/
   | demand (claimant : UInt64)
-  /-- Return charge presence, launch gate status and grant count together. -/
+  /-- Return charge presence, admitted instance and grant count together. -/
   | observedDemand (demand : Demand)
   /-- Read the provider state for this worker. -/
   | inspect (claimant : UInt64)
-  /-- Return the provider version, desired state and readiness. -/
+  /-- Return the provider version, desired state and serving instance. -/
   | inspected (view : View)
   /-- Request closure against the observed grant count. -/
   | close (claimant : UInt64) (generation : Nat)
@@ -47,14 +47,14 @@ public inductive Message where
   | set (claimant : UInt64) (version : String) (desired : Bool)
   /-- Confirm acceptance of the conditional provider write. -/
   | acknowledged
-  /-- Ask the ledger to allow launches for this worker. -/
-  | reopen (claimant : UInt64)
+  /-- Ask the ledger to admit the serving instance of this worker. -/
+  | reopen (claimant : UInt64) (worker : Agent.WorkerInstance)
   /-- Confirm that the ledger has reopened the gate. -/
   | reopened
 
 /-- Every request and response includes the scaler in its rendezvous. -/
 @[expose] public def Message.roles : Message → Role × Role
-  | .demand _ | .close .. | .reopen _ => (.scaler, .ledger)
+  | .demand _ | .close .. | .reopen .. => (.scaler, .ledger)
   | .observedDemand _ | .closed _ | .reopened => (.ledger, .scaler)
   | .inspect _ | .set .. => (.scaler, .provider)
   | .inspected _ | .acknowledged => (.provider, .scaler)
@@ -286,16 +286,16 @@ public theorem refused_close {demand : Demand} {view : View} {now : Nat} {u c v 
 
 /-- Recheck the requested worker after writing one desired replica and
 before opening its launch gate. -/
-@[expose] public def activation (worker : Worker) (demand : Demand) (view fresh : View) :
-    List Message :=
+@[expose] public def activation (worker : Worker) (demand : Demand) (view fresh : View)
+    (i : Agent.WorkerInstance) : List Message :=
   [.demand worker.claimant, .observedDemand demand,
    .inspect worker.claimant, .inspected view,
    .set worker.claimant view.version true, .acknowledged,
    .inspect worker.claimant, .inspected fresh,
-   .reopen worker.claimant, .reopened]
+   .reopen worker.claimant i, .reopened]
 
 /-- Successful activation selects a transcript with a second provider
-observation. The initial view cannot substitute for its changed version. -/
+observation. Reopening uses the instance in that fresh observation. -/
 public theorem activated_trace
     (ok : reconcile ledger provider graceMs clock worker since s = .ok (idle, .activated) t) :
     ∃ demand now view fresh u c v p q,
@@ -305,14 +305,28 @@ public theorem activated_trace
       provider.set worker.claimant view.version true v = .ok () p ∧
       provider.observe worker.claimant p = .ok fresh q ∧
       fresh.desired = true ∧ fresh.ready = true ∧ fresh.version ≠ view.version ∧
-      ledger.reopen worker.claimant q = .ok () t ∧
+      ∃ i, fresh.serving = some i ∧ ledger.reopen worker.claimant i q = .ok () t ∧
       ∀ store : Store, ∃ final,
-        let messages := activation worker demand view fresh
+        let messages := activation worker demand view fresh i
         network.MTr ⟨endpoint messages, store⟩ (messages.map Message.label) final ∧
           ∀ role, final.net role = .nil := by
   obtain ⟨d, n, x, y, u, c, v, p, q, read, tick, inspect, needed, write, next, desired,
-    ready, changed, reopened⟩ := activated ok
+    ready, changed, i, serving, reopened⟩ := activated ok
   exact ⟨d, n, x, y, u, c, v, p, q, read, tick, inspect, needed, write, next, desired,
-    ready, changed, reopened, trace (activation worker d x y)⟩
+    ready, changed, i, serving, reopened, trace (activation worker d x y i)⟩
+
+/-- Literal projection can send an unrelated instance. Such a transcript
+differs from every activation using the serving instance it inspected. -/
+public theorem wrong_instance {demand : Demand} {view fresh : View} {i : Agent.WorkerInstance}
+    (wrong : fresh.serving ≠ some i) :
+    let messages := activation worker demand view fresh i
+    (∀ store : Store, ∃ final, network.MTr ⟨endpoint messages, store⟩
+      (messages.map Message.label) final ∧ ∀ role, final.net role = .nil) ∧
+    ∀ d x (y : View) j, y.serving = some j → messages ≠ activation worker d x y j := by
+  refine ⟨trace _, ?_⟩
+  intro d x y j serving equal
+  simp [activation] at equal
+  obtain ⟨_, _, _, rfl, rfl⟩ := equal
+  exact wrong serving
 
 end Hydra.Protocol.WarmPool
