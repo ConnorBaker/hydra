@@ -13,6 +13,5 @@ runCommand "hydra-helm-chart"
   }
   ''
     export HOME="$TMPDIR"
-    python3 ${./check.py} ${../../deploy/helm/hydra}
-    touch "$out"
+    python3 ${./check.py} ${../../deploy/helm/hydra} "$out"
   ''

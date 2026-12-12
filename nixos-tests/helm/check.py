@@ -1,20 +1,16 @@
 """Check the chart offline, including the exact resources of each release."""
 
+import argparse
 import hashlib
 import json
 from pathlib import Path
 import subprocess
-import sys
 from tempfile import TemporaryDirectory
 
 import yaml
 
 
-def render(package, role, values, *flags):
-    result = subprocess.check_output(
-        ["helm", "template", f"hydra-{role}", package, "--namespace", "hydra", "-f", values, *flags],
-        text=True,
-    )
+def resources_from(result):
     resources = {}
     for resource in yaml.safe_load_all(result):
         kind, meta = resource["kind"], resource["metadata"]
@@ -196,17 +192,27 @@ def check(chart, directory):
         subprocess.run(["helm", "lint", "--strict", chart, "-f", profile], check=True)
     subprocess.run(["helm", "package", chart, "--destination", directory], check=True)
     package, = Path(directory).glob("hydra-*.tgz")
+    examples = {}
+
+    def render(role, values, *flags, example=None):
+        result = subprocess.check_output(
+            ["helm", "template", f"hydra-{role}", package, "--namespace", "hydra", "-f", values, *flags]
+        )
+        if example:
+            examples[example] = result
+        return resources_from(result)
+
     values = yaml.safe_load(backend.read_text())
     frontend = yaml.safe_load(web.read_text())["web"]
     # Only the assigned Service IPs are learned between the two example releases.
     workers = [lane["worker"] for lane in frontend["lanes"]]
     assert {(w["name"], w["port"]) for w in workers} == {(b["name"], b["port"]) for b in values["builders"]}
     assert frontend["evaluator"]["port"] == values["evaluator"]["port"]
-    check_backend(render(package, "backend", backend), values)
-    builders = render(package, "backend", backend, "--set", "evaluator.enabled=false")
+    check_backend(render("backend", backend, example="backend.yaml"), values)
+    builders = render("backend", backend, "--set", "evaluator.enabled=false")
     check_backend(builders, values, builders_only=True)
-    check_web(render(package, "web", web), frontend, concurrent=False)
-    active = render(package, "web", web, "--set", "web.concurrent=true")
+    check_web(render("web", web, example="web.yaml"), frontend, concurrent=False)
+    active = render("web", web, "--set", "web.concurrent=true", example="web-concurrent.yaml")
     check_web(active, frontend, concurrent=True)
 
     first, second = values["builders"]
@@ -222,7 +228,7 @@ def check(chart, directory):
     reject(package, {"web": frontend | {"hosts": hosts}}, "Web hosts must be distinct")
 
     workers = yaml.safe_load(fleet.read_text())["workers"]
-    check_workers(render(package, "workers", fleet), workers)
+    check_workers(render("workers", fleet, example="workers.yaml"), workers)
     warm, cold = workers
     for worker in workers:
         assert worker["executable"] == "/bin/hydra-realization-worker"
@@ -232,7 +238,7 @@ def check(chart, directory):
         registry = workers.copy()
         registry[i] = workers[i] | {"image": image, "imagePullPolicy": policy}
         flags = f"workers[{i}].image={image},workers[{i}].imagePullPolicy={policy}"
-        check_workers(render(package, "workers", fleet, "--set-string", flags), registry)
+        check_workers(render("workers", fleet, "--set-string", flags), registry)
     reject(package, {"workers": [warm | {"imagePullPolicy": "Sometimes"}]}, "imagePullPolicy")
     reject(package, {"workers": [warm | {"image": "invalid tag"}]}, "image")
     for key in ("originStore", "targetStore"):
@@ -253,7 +259,7 @@ def check(chart, directory):
     for url in ("http://192.0.2.2:50061", "https://cache.example.org/ci/"):
         selected = [with_cache(url), cold]
         test_fleet.write_text(json.dumps({"workers": selected}))
-        check_workers(render(package, "workers", test_fleet), selected)
+        check_workers(render("workers", test_fleet), selected)
     cached = with_cache("https://cache.example.org/ci/")
 
     def probed(scope):
@@ -261,7 +267,7 @@ def check(chart, directory):
 
     selected = [probed("é" * 128), cold]
     test_fleet.write_text(json.dumps({"workers": selected}))
-    check_workers(render(package, "workers", test_fleet), selected)
+    check_workers(render("workers", test_fleet), selected)
     for scope in (None, 1, "", " \t\r\n", "a\x00b", "x" * 257, "é" * 129):
         reject(package, {"workers": [probed(scope)]}, "footprintScope")
     partial = probed("store-a-1")
@@ -284,7 +290,7 @@ def check(chart, directory):
     pins = {"history": "1" * 64, "scope": "0" * 64}
     changed = cold | {"config": cold["config"] | {"namedAuthority": route | pins}}
     flags = [f"workers[1].config.namedAuthority.{key}={value}" for key, value in pins.items()]
-    check_workers(render(package, "workers", fleet, "--set-string", ",".join(flags)), [warm, changed])
+    check_workers(render("workers", fleet, "--set-string", ",".join(flags)), [warm, changed])
     for override, reason in [
         ({"claimant": "019"}, "claimant"), ({"claimant": "18446744073709551616"}, "UInt64"),
         ({"claimant": warm["config"]["namedAuthority"]["claimant"]}, "Duplicate worker claimant"),
@@ -295,7 +301,19 @@ def check(chart, directory):
     ]:
         config = cold["config"] | {"namedAuthority": route | override}
         reject(package, {"workers": [warm, cold | {"config": config}]}, reason)
+    assert len(examples) == 4, examples.keys()
+    return examples
 
 
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("chart", type=Path)
+parser.add_argument("output", nargs="?", type=Path, help="new directory for the checked example manifests")
+args = parser.parse_args()
+if not __debug__:
+    parser.error("chart checks require enabled assertions")
 with TemporaryDirectory() as directory:
-    check(Path(sys.argv[1]), directory)
+    examples = check(args.chart, directory)
+if args.output:
+    args.output.mkdir()
+    for name, manifest in examples.items():
+        (args.output / name).write_bytes(manifest)

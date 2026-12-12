@@ -249,7 +249,7 @@
           local-hydra = hydraJobs.nixosTests.local-hydra.${system};
           stock-nix-distribution = hydraJobs.nixosTests.stock-nix-distribution.${system};
           envoy-ingress-recovery = hydraJobs.nixosTests.envoy-ingress-recovery.${system};
-          helm-chart = pkgs.callPackage ./nixos-tests/helm { };
+          helm-chart = packages.${system}.hydra-helm-examples;
           kubernetes-ingress-recovery = hydraJobs.nixosTests.kubernetes-ingress-recovery.${system};
           kubernetes-managed-builders = hydraJobs.nixosTests.kubernetes-managed-builders.${system};
           kubernetes-cluster = hydraJobs.nixosTests.kubernetes-cluster.${system};
@@ -318,6 +318,7 @@
             inherit pkgs;
             inherit (hydraComponents) nix-eval-jobs;
           };
+          hydra-helm-examples = pkgs.callPackage ./nixos-tests/helm { };
           hydra-lean-runtime = leanRuntime;
           hydra-nar-transfer = import ./packaging/nar-transfer.nix {
             inherit pkgs;
