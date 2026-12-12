@@ -8,6 +8,7 @@ public import Hydra.Scheduler.ForecastGuard
 public import Hydra.Scheduler.PhaseAdvice
 public import Hydra.Scheduler.RemotePlanner
 import Hydra.Controller.Planning.RecordingFile
+import Hydra.Controller.Planning.LocalityFile
 import Hydra.Controller.SweepWake
 import Hydra.Usage.PhaseProfile
 import Hydra.Agent.Recovery
@@ -101,6 +102,8 @@ public structure Config where
   /-- Protected recording forecast manifest with local grant bindings.
   Its reader has the same file access as the queue. -/
   recordingForecast : Option System.FilePath := none
+  /-- Protected transfer estimates for one cheaper placement attempt. -/
+  localityForecast : Option System.FilePath := none
   /-- Optional remote placement service in place of the inline planner. -/
   remotePlanner : Option RemotePlanner := none
   /-- Optional protobuf window size for the remote queue, within the client request limit. -/
@@ -135,6 +138,7 @@ public instance : FromJson Config where
       registrationPageSize := ← json.getObjValAs? (Option Nat) "registrationPageSize"
       forecast := ← json.getObjValAs? (Option System.FilePath) "forecast"
       recordingForecast := ← json.getObjValAs? (Option System.FilePath) "recordingForecast"
+      localityForecast := ← json.getObjValAs? (Option System.FilePath) "localityForecast"
       remotePlanner := ← json.getObjValAs? (Option RemotePlanner) "remotePlanner"
       plannerWindowBytes := ← json.getObjValAs? (Option Nat) "plannerWindowBytes"
       interval := ← json.getObjValAs? (Option Nat) "interval"
@@ -454,6 +458,9 @@ public def run (config : Config) (once : Bool)
   if live.isSome && config.recordingForecast.isSome then
     throw (IO.userError "configure either a recording forecast or a live comparison")
   let live := live <|> config.recordingForecast.map (Planning.RecordingFile.refine clockMs)
+  if live.isSome && config.localityForecast.isSome then
+    throw (IO.userError "configure localityForecast without a recording forecast or live comparison")
+  let live := live <|> config.localityForecast.map (Planning.LocalityFile.refine clockMs)
   if live.isSome && config.forecast.isSome then
     throw (IO.userError "configure only one forecast or live comparison")
   let some sqlite ← (match config.sqlite with
