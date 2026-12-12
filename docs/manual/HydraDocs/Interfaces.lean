@@ -125,8 +125,10 @@ Fix a registry history and the selected occurrences for one page. A proposed che
 Conversely, a successful session justified by the final registry admits an exact replay from that registry. This constructs a fresh pass. The observations alone cannot reconstruct earlier writes or callback effects.
 :::
 
-:::theorem "report-materialization-runtime" (parent := "report-materialization-refinement") (uses := "ordered-registration-correspondence, report-receipt-checkpoint-counterexample, selection-from-open-prefix, ordered-runtime-page, ordered-runtime-selection")
+:::theorem "report-materialization-runtime" (parent := "report-materialization-refinement") (uses := "ordered-registration-correspondence, report-receipt-checkpoint-counterexample, selection-from-open-prefix, ordered-runtime-retry, ordered-runtime-selection")
 The {bpref "ordered-runtime-page"}[successful page step] relates a checkpoint proposal to its poll, classification and ordered registration rounds in Lean for the caller's registration policy. The {bpref "ordered-runtime-selection"}[named selection law] identifies requests at the first occurrence of a name when the reported job provides the requested output.
+
+The {bpref "ordered-runtime-retry"}[retry theorem] covers a failed page notification followed by a successful step on the same fresh rows. It depends on the registry retaining the earlier bindings through failure and restart.
 
 Establish the origin of the supplied report prefix and the durable effects of the chosen registry and callbacks. Show how refusals, lost replies and callback failures affect the registrations, received notifications and recoverable cursor. Prove that restarting from that cursor or rereading the retained prefix preserves the original citations, including across duplicate observations. Separate any promise of unique notification delivery from exact registration replay.
 :::

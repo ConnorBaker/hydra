@@ -1,5 +1,6 @@
 import Cslib.Languages.Mech.Choreography.Basic
 import Hydra.Controller.ReconciliationTrace
+import Hydra.Controller.ReportMaterialization.Interrupted
 import Hydra.Controller.ReportMaterialization.Runtime
 import Hydra.Controller.ReservationGrantTrace
 import Hydra.Denotation.Delivery
@@ -406,6 +407,16 @@ If `Core.step` returns `.ok page`, a successful poll from the previous cursor su
 
 Assume every returned intent and key satisfies the caller's registration relation. The step followed by `Core.notify` admits an ordered session trace for the classifier's selection list. Its guard checks that the proposed cursor equals the polled cursor. With no registrations the page needs no notification. Otherwise the notification must return normally for the trace to checkpoint. If it throws, the trace stops at `pageFailed` and the caller receives the error and the previous checkpoint even though every receipt callback returned.
 :::
+
+:::theorem "ordered-runtime-retry" (parent := "report-registration-protocol") (uses := "ordered-runtime-page, ordered-registration-retry") (lean := "Hydra.Controller.ReportMaterialization.Runtime.Keeps, Hydra.Controller.ReportMaterialization.Runtime.Reflects, Hydra.Controller.ReportMaterialization.Runtime.Rounds.retained, Hydra.Controller.ReportMaterialization.Runtime.model_retry, Hydra.Controller.ReportMaterialization.Runtime.interrupted")
+Suppose `Core.step` succeeds and the final page notification fails. Assume the state after polling represents a registry. Each positive registration reply followed by a normal receipt callback return must leave a represented registry that preserves all previous bindings and records the exact intent and key.
+
+The failed notification leaves the previous checkpoint and the page has at least one registration. There is a registry state represented just before notification such that every model state preserving its bindings admits replay of the full ordered list at every allocation limit, including zero, with no new allocations. This conclusion needs no second delivery.
+
+Now suppose a second `Core.step` succeeds from the previous checkpoint. The reader, poll limit, registry, receipt callback and representation relation may change. Require the same fresh rows, interpretation, job observation, selector and evidence function. The second registry and callback must satisfy the same local preservation law. For each registry state represented before the failed notification, require a state represented after the second poll that retains all its bindings. Then the returned lists of intents and keys agree exactly, including order and repeats. The theorem requires no second page notification.
+:::
+
+A replacement registry that loses a binding can issue a new key for the same report. It can even allocate the original number again. The replay test in `lean-tests/ReportMaterialization.lean` checks the returned keys, the retained bindings and the allocation cursor separately. Retaining the checkpoint alone cannot recover the bindings for earlier rows.
 
 Consider a page notification that appends an entry to a log and then throws. The caller can retry from the previous checkpoint, recover the same registration key and append a second log entry. A registry that preserves every binding can still permit repeated notifications. The {bpref "report-materialization-runtime"}[recovery obligation] includes relating the Lean operations to durable effects across failures.
 

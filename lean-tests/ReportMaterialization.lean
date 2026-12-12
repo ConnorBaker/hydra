@@ -244,12 +244,32 @@ def main : IO Unit := do
     | throw (IO.userError "the final callback failure did not reach the caller")
   check "a throwing notification replaced the open checkpoint"
     (retained.cursor.next == 1 && retained.cursor.outcome.isNone && retained.table.reports.size == 1)
-  let (replayed, .ok (.commandFailed 7 "late evaluator failure")) ← consume retained false
-    | throw (IO.userError "retry did not reach the counted terminal outcome")
   let some pair := committed[2]? | throw (IO.userError "missing second-row registration")
-  check "replay lost a selection, changed its key, or registered the first name again"
-    (decide ((← notified.get) = #[pair, pair, pair, pair]) && (← model.get).next == 104)
-  check "notification replay skipped the batch or notified the empty terminal page"
-    ((← batches.get) == #[3, 3] && replayed.cursor.next == 3 &&
-      (← cursors.get) == #[0, 0, 3, 0, 1, 1, 3])
+  check "the interrupted page did not report both occurrences before notification"
+    (decide ((← notified.get) = #[pair, pair]) && (← batches.get) == #[3] &&
+      (← cursors.get) == #[0, 0, 3, 0, 1])
+
+  -- Replay that same interruption with the original registry and with
+  -- two empty replacements. An identical key can hide a new allocation.
+  let originalStore ← model.get
+  check "the interrupted replay allocated another key"
+    (originalStore.next == 104 && decide ((← registry.observe) = committed))
+  let request := pair.2.request.toNat
+  for reset in [none, some (request + 1), some request] do
+    model.set (match reset with | none => originalStore | some start => .empty start)
+    acknowledged.set (if reset.isSome then #[] else committed)
+    notified.set #[]
+    batches.set #[]
+    cursors.set #[]
+    let before := (← model.get).next
+    let (replayed, .ok (.commandFailed 7 "late evaluator failure")) ← consume retained false
+      | throw (IO.userError "retry did not reach the counted terminal outcome")
+    let expected := (pair.1, Key.mk (reset.getD request).toUInt64 0)
+    check s!"retry from {reset} lost a selection, changed its citation or returned the wrong key"
+      (decide ((← notified.get) = #[expected, expected]))
+    check s!"retry from {reset} allocated the wrong number of keys"
+      ((← model.get).next == before + (if reset.isSome then 1 else 0) &&
+        decide ((← registry.observe) = if reset.isSome then #[expected] else committed))
+    check "notification replay skipped the batch or notified the empty terminal page"
+      ((← batches.get) == #[3] && replayed.cursor.next == 3 && (← cursors.get) == #[1, 3])
   IO.println "report materialization passed"
