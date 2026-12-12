@@ -263,6 +263,7 @@ pkgs.runCommand "hydra-lean-laws" { } ''
   check_lean --run ${./PublicationEvidence.lean}
   check_lean --run ${./ArtifactCapabilities.lean}
   check_lean --run ${./Notifications.lean}
+  check_lean --run ${./NotificationInbox.lean} ${pkgs.sqlite.bin}/bin/sqlite3
   check_lean --run ${./PositiveDiscovery.lean}
   check_lean --run ${./LiveAdmission.lean} ${pkgs.sqlite.bin}/bin/sqlite3
   check_lean ${./PreparedPlacement.lean}

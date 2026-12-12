@@ -8,6 +8,7 @@ public import Hydra.Agent.ExecutionAuthority.Completion
 public import Hydra.Agent.ExecutionAuthority.CompletionHistory
 public import Hydra.Agent.ExecutionAuthority.Launch
 public import Hydra.Agent.ExecutionAuthority.Origin
+public import Hydra.Agent.ExecutionAuthority.Report
 public import Hydra.Agent.ExecutionAuthority.Retirement
 public import Hydra.Agent.ExecutionBoundary
 public import Hydra.Agent.Grpc.Completion
@@ -67,6 +68,7 @@ public import Hydra.Controller.NamedRealizationConsumer.SQLite
 public import Hydra.Controller.NamedRealizationConsumer.SQLiteProjection
 public import Hydra.Controller.NamedRetention
 public import Hydra.Controller.Notifications
+public import Hydra.Controller.Notifications.Inbox
 public import Hydra.Controller.Notifications.Refinement
 public import Hydra.Controller.Notifications.Runtime
 public import Hydra.Controller.ParallelEvaluation
