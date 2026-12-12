@@ -1,6 +1,8 @@
 """Lose the answering frontend while a second gateway serves the same jobset."""
 
-start_kubernetes(parallel=True)
+# Wait for each guest to reach Ready and list its required images before the next
+# starts. The competing gateways run together once all four nodes are ready.
+start_kubernetes()
 timeout = timedelta(seconds=180)
 lose_writer = settings["loss"] == "gateways-writer"
 

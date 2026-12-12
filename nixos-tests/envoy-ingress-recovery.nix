@@ -294,7 +294,8 @@ in
         history.succeed(f"{client} unavailable {ingress} {state}")
         replacement.succeed("systemctl start ${unit}.service")
         healthy_backends(1)
-        history.succeed(health)
+        # The admin gauge can report a healthy listener before ingress routes to it.
+        history.wait_until_succeeds(health, timeout=timeout)
         history.succeed(f"{client} observe {ingress} {state}/after-restart")
         history.succeed(f"cmp {state}/original {state}/after-restart")
 
