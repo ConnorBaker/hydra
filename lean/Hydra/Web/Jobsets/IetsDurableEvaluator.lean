@@ -1,3 +1,4 @@
+import Hydra.EST
 import Hydra.Controller.ReportMaterialization
 import Hydra.Evaluator.Grpc
 import Hydra.Evaluator.Grpc.Start
@@ -49,7 +50,8 @@ def outcome (provider : String) : IetsJournal.TerminalOutcome → EvaluationOutc
     .refused (if message.isEmpty then summary else s!"{summary} The journal reports “{message}”")
   | .commandFailed exit message => .failed s!"{provider} exited with code {exit}: {message}"
 
-private def journal (provider : String) (raw : Reader ByteArray ByteArray ByteArray) :
+/-- Interpret a journal page with the retained provider name. -/
+def journal (provider : String) (raw : Reader ByteArray ByteArray ByteArray) :
     Reader ByteArray (Iets.Report × String) EvaluationOutcome :=
   let source := IetsJournal.reader raw
   ⟨fun attempt start limit => do
@@ -140,5 +142,25 @@ theorem observer_available (authority endpoint winner encode) (run : DurableRece
       run.binding.producer.operation.isSome := by
   cases h : run.binding.producer.authority <;>
     simp [observer, journalResolver, accepts, h, and_assoc]
+
+/-- An opened observer exposes the retained receipt and a journal reader
+for the requested endpoint. The result says nothing about remote delivery. -/
+theorem observer_connected {authority endpoint winner encode}
+    {run : DurableReceipt} {s t : ST.Internal.Void IO.RealWorld}
+    {attached : DurableEvaluator.Session ByteArray}
+    (ok : (observer authority endpoint winner encode).connect run s = .ok attached t) :
+    ∃ provider route v, ∃ ev : DurableEvaluator (Iets.Report × String) Iets.Job Iets.Diagnostic Iets.Job ByteArray,
+      EvaluationAdmission.endpointFor authority endpoint v = .ok route t ∧
+      attached = DurableEvaluator.session run ev ∧ ev.source = run.binding.producer.reportSource ∧
+      ev.reader = journal provider route.reader := by
+  simp only [observer, journalResolver] at ok
+  split at ok <;> try cases ok
+  cases op : run.binding.producer.operation <;> rw [op] at ok <;> try cases ok
+  obtain ⟨_, _, _, rest⟩ := EST.bind_ok.mp ok
+  obtain ⟨_, _, _, last⟩ := EST.bind_ok.mp rest
+  split at last <;> try cases last
+  obtain ⟨route, _, connected, done⟩ := EST.bind_ok.mp last
+  cases done
+  exact ⟨_, route, _, _, connected, rfl, rfl, rfl⟩
 
 end Hydra.Web.Jobsets.IetsDurableEvaluator

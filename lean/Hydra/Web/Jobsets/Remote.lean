@@ -140,7 +140,7 @@ private def pinnedTool (executable : Option System.FilePath) (environment : Stri
   unless path.isAbsolute do throw (IO.userError s!"expected an absolute path for {environment}")
   return path
 
-private def RemoteRegistry.open (config : RemoteRegistry) (tools : Tools)
+private def RemoteRegistry.open (config : RemoteRegistry) (direct : Option Tools)
     (reservations : Option RemoteReservations) (publication : Option Publication.Config)
     (evaluation : Option (EvaluationAdmission.Config × Array String))
     (worker : Option NativeWorker.Config) (managedEvaluation scheduled : Bool) : IO Stores := do
@@ -155,6 +155,7 @@ private def RemoteRegistry.open (config : RemoteRegistry) (tools : Tools)
     let completion ← Hydra.Completion.SQLite.openGuardedStore sqlite database
     if scheduled then
       return ⟨triggers, intents, completion, none, none, none, none, none⟩
+    let some tools := direct | throw (IO.userError "missing direct execution tools")
     if let some worker := worker then
       let some declared := reservations | throw (IO.userError "native worker dispatch requires a reservation pool")
       unless worker.movableEndpoint == some true || worker.dynamicScope.isSome do
@@ -179,6 +180,7 @@ private def RemoteRegistry.open (config : RemoteRegistry) (tools : Tools)
       SQLiteMode.bind sqlite database .ordinary
       return ⟨triggers, intents, completion, none, none, none, evaluation, none⟩
   | .postgres executable target routed =>
+    let some tools := direct | throw (IO.userError "missing direct execution tools")
     if worker.isSome && target.isNone && routed.isNone then
       throw (IO.userError "native PostgreSQL realization requires an explicit registry service")
     if routed.isSome && worker.isNone then
@@ -213,7 +215,7 @@ private def RemoteRegistry.open (config : RemoteRegistry) (tools : Tools)
       (PostgresMode.statement (worker.map (·.binding tools)) scope evaluationPolicy.poolBinding)
     return ⟨triggers, intents, completion, none, none, none, evaluation, native⟩
 
-private def RemoteEvaluator.endpoint (evaluator : RemoteEvaluator) : Grpc.Endpoint :=
+def RemoteEvaluator.endpoint (evaluator : RemoteEvaluator) : Grpc.Endpoint :=
   { host := evaluator.host, port := evaluator.port.toUInt16 }
 
 private def configuredProfile (config : RemoteConfig) (jobset : Jobset) : IO Profiles.Profile := do
@@ -276,13 +278,13 @@ private inductive AccountingWork where
   | checked (result : Accounting)
 
 private structure RemoteService where
-  config : Config
+  targets : Array Jobset
   remote : RemoteConfig
   durable : DurableService
   evaluator : DurableEvaluator.Resolver ByteArray
   stores : Stores
   scheduled : Option NamedQueue.Gateway
-  runtime : Runtime
+  direct : Option (Runtime × String)
   observations : Std.Mutex (Std.HashMap Scope RunObservation)
   recovery : Recovery
   accounting : Std.Mutex (Std.HashMap Scope (AccountingSnapshot × AccountingWork))
@@ -320,8 +322,13 @@ private def RemoteService.unconfirmedPublication (service : RemoteService) (run 
   service.noteBuild run key ({ · with result := some (.error message) })
   throw (IO.userError message)
 
+private def RemoteService.dispatcher (service : RemoteService) : IO (Runtime × String) := do
+  let some direct := service.direct | throw (IO.userError "scheduled gateways cannot dispatch builds")
+  return direct
+
 private def RemoteService.buildUnreserved (service : RemoteService) (run : DurableReceipt)
     (intent : SelectedIntent) (key : Key) : IO Unit := do
+  let (runtime, _) ← service.dispatcher
   let evidence ← WorkEvidence.decode intent
   let input : Invocation := ⟨run.attempt.invocation.toNat, run.binding.source, run.binding.arguments⟩
   let admission : Admission := ⟨input, ⟨intent.origin.name, intent.origin.selection⟩,
@@ -332,7 +339,7 @@ private def RemoteService.buildUnreserved (service : RemoteService) (run : Durab
         service.unconfirmedPublication run key message
       return ()
     return ← service.observeBuild run key do
-      match ← service.runtime.observeBundleFrom evidence.originStore admission with
+      match ← runtime.observeBundleFrom evidence.originStore admission with
       | .ok realized =>
         if let some message ← publication.complete key admission realized then
           service.unconfirmedPublication run key message
@@ -345,7 +352,7 @@ private def RemoteService.buildUnreserved (service : RemoteService) (run : Durab
   store.reserve key
   let some assignment ← store.assign key none | return ()
   service.observeBuild run key do
-    let realized := (← service.runtime.observeBundleFrom evidence.originStore admission).map ObservedRealization.result
+    let realized := (← runtime.observeBundleFrom evidence.originStore admission).map ObservedRealization.result
     let outcome : Option Hydra.Completion.Outcome := match realized with
       | .ok _ => some .succeeded
       | .error (.failed _) => some .failed
@@ -355,17 +362,18 @@ private def RemoteService.buildUnreserved (service : RemoteService) (run : Durab
       unless result == .committed || result == .alreadyCommitted do return none
     return some (realized.mapError JobsetDispatch.Failure.message)
 
-private def RemoteService.sharedWork (service : RemoteService) (intent : SelectedIntent)
+private def sharedWork (store : String) (intent : SelectedIntent)
     (evidence : WorkEvidence) : PublicationDispatch.Description :=
   let output := intent.origin.selection
-  ⟨evidence.derivationPath, evidence.originStore.getD service.config.tools.store, intent.ordinal,
+  ⟨evidence.derivationPath, evidence.originStore.getD store, intent.ordinal,
     intent.origin.name, output, (evidence.outputs.find? (·.1 == output)).bind Prod.snd⟩
 
 private def RemoteService.buildShared (service : RemoteService) (pool : SharedResult.Pool)
     (run : DurableReceipt) (intent : SelectedIntent) (key : Key) : IO Bool := do
+  let (runtime, store) ← service.dispatcher
   let evidence ← WorkEvidence.decode intent
   if ← IO.checkCanceled then return false
-  let work := service.sharedWork intent evidence
+  let work := sharedWork store intent evidence
   let lease ← match ← pool.acquire key work.encode with
     | .full => throw (IO.userError "All shared realization slots are held")
     | .alreadyAccounted =>
@@ -378,7 +386,7 @@ private def RemoteService.buildShared (service : RemoteService) (pool : SharedRe
     let input : Invocation := ⟨run.attempt.invocation.toNat, run.binding.source, run.binding.arguments⟩
     let admission : Admission := ⟨input, ⟨intent.origin.name, intent.origin.selection⟩,
       ⟨evidence.derivationPath, evidence.outputs⟩⟩
-    match ← service.runtime.observeBundleFrom evidence.originStore admission with
+    match ← runtime.observeBundleFrom evidence.originStore admission with
     | .ok realized =>
       unless ← SharedResult.complete lease work.origin intent.ordinal admission realized do
         throw (IO.userError "The exact shared realization decision is unconfirmed")
@@ -396,11 +404,12 @@ private def RemoteService.buildShared (service : RemoteService) (pool : SharedRe
 
 private def RemoteService.buildReservedPublication (service : RemoteService) (publication : ReservedPublication)
     (run : DurableReceipt) (intent : SelectedIntent) (key : Key) : IO Unit := do
+  let (runtime, store) ← service.dispatcher
   let evidence ← WorkEvidence.decode intent
   let input : Invocation := ⟨run.attempt.invocation.toNat, run.binding.source, run.binding.arguments⟩
   let admission : Admission := ⟨input, ⟨intent.origin.name, intent.origin.selection⟩,
     ⟨evidence.derivationPath, evidence.outputs⟩⟩
-  let origin := evidence.originStore.getD service.config.tools.store
+  let origin := evidence.originStore.getD store
   let expected := Publication.describe origin intent.ordinal admission
   let descriptor := expected.encode
   if ← IO.checkCanceled then return ()
@@ -411,7 +420,7 @@ private def RemoteService.buildReservedPublication (service : RemoteService) (pu
       return ()
     | .acquired lease => pure lease
   service.observeBuild run key do
-    match ← service.runtime.observeBundleFrom evidence.originStore admission with
+    match ← runtime.observeBundleFrom evidence.originStore admission with
     | .error failure =>
       if let .failed _ := failure then
         unless ← lease.complete .failed do return none
@@ -530,12 +539,42 @@ private def RemoteService.reconcile (service : RemoteService) (run : DurableRece
       return false) (automatic := automatic)
 
 private def RemoteService.list (service : RemoteService) : IO (Array Summary) :=
-  service.config.jobsets.mapM fun jobset => do
+  service.targets.mapM fun jobset => do
     let latest ← service.durable.latest (jobset.project, jobset.name)
     return ⟨jobset.project, jobset.name, jobset.enabled, latest.map (·.attempt.invocation.toNat)⟩
 
-private def RemoteService.evaluation (service : RemoteService) (run : DurableReceipt)
-    (grant : Option NamedQueue.EvaluationGrant) :
+abbrev EvaluationRead := Except IO.Error
+  (DurableEvaluator.Session ByteArray × Except Remote.Error DurableEvaluation)
+
+/-- A scheduled read is a pull, never a start request. Resolve only after
+grant recovery and report citation checks have both succeeded. -/
+def RemoteEvaluator.inspect (routes : Array RemoteEvaluator)
+    (assignment : DurableReceipt → IO (Option (NamedQueue.EvaluationGrant × Array (SelectedIntent × Key))))
+    (run : DurableReceipt) :
+    IO (Option (NamedQueue.EvaluationGrant × Array (SelectedIntent × Key) × EvaluationRead)) := do
+  let some (grant, rows) ← assignment run | return none
+  let resolver := DurableEvaluator.Resolver.combine <| routes.map fun (route : RemoteEvaluator) =>
+    IetsDurableEvaluator.observer route.authority route.endpoint grant.authority
+      (fun job _ => WorkEvidence.encode job.drvPath job.outputs)
+  let result ← (do
+    let session ← resolver.open run
+    return (session, ← session.observe)).toBaseIO
+  return some (grant, rows, result)
+
+private def classifyEvaluation (result : EvaluationRead) :
+    EvaluationStatus × Option (Terminal EvaluationOutcome × DurableEvaluator.Session ByteArray) :=
+  match result with
+  | .ok (session, .ok (.sealed terminal)) =>
+    let status : EvaluationStatus := match terminal.outcome with
+      | .succeeded => ⟨.succeeded, none⟩
+      | .refused message | .failed message => ⟨.failed, some message⟩
+    (status, some (terminal, session))
+  | .ok (_, .ok .registered) => (⟨.pending, some "Registered with no observed evaluator binding"⟩, none)
+  | .ok (_, .ok .boundOpen) => (⟨.pending, some "The evaluator journal remains open"⟩, none)
+  | .ok (_, .error cause) => (⟨.pending, some s!"Cannot validate evaluator journal: {repr cause}"⟩, none)
+  | .error cause => (⟨.pending, some s!"Cannot read evaluator journal: {cause}"⟩, none)
+
+private def RemoteService.evaluation (service : RemoteService) (run : DurableReceipt) :
     IO (EvaluationStatus × Option (Terminal EvaluationOutcome × DurableEvaluator.Session ByteArray)) := do
   if run.binding.producer.shards.isSome then
     let some (sqlite, database) := service.shardDatabase
@@ -543,26 +582,9 @@ private def RemoteService.evaluation (service : RemoteService) (run : DurableRec
     match ← (Sharded.evaluation sqlite database service.stores.intents run).toBaseIO with
     | .ok observation => return (observation, none)
     | .error cause => return (⟨.pending, some s!"Cannot observe the retained shard parent: {cause}"⟩, none)
-  let result ← (do
-    let resolver := match grant with
-      | none => service.evaluator
-      | some winner =>
-        let routes : Array RemoteEvaluator := service.remote.evaluator.toList.toArray ++ service.remote.retainedEvaluators
-        DurableEvaluator.Resolver.combine <| routes.map fun (route : RemoteEvaluator) =>
-          IetsDurableEvaluator.observer route.authority route.endpoint winner.authority
-            (fun job _ => WorkEvidence.encode job.drvPath job.outputs)
-    let session ← resolver.open run
-    return (session, ← session.observe)).toBaseIO
-  match result with
-  | .ok (session, .ok (.sealed terminal)) =>
-    let status : EvaluationStatus := match terminal.outcome with
-      | .succeeded => ⟨.succeeded, none⟩
-      | .refused message | .failed message => ⟨.failed, some message⟩
-    return (status, some (terminal, session))
-  | .ok (_, .ok .registered) => return (⟨.pending, some "Registered with no observed evaluator binding"⟩, none)
-  | .ok (_, .ok .boundOpen) => return (⟨.pending, some "The evaluator journal remains open"⟩, none)
-  | .ok (_, .error cause) => return (⟨.pending, some s!"Cannot validate evaluator journal: {repr cause}"⟩, none)
-  | .error cause => return (⟨.pending, some s!"Cannot read evaluator journal: {cause}"⟩, none)
+  return classifyEvaluation (← (do
+    let session ← service.evaluator.open run
+    return (session, ← session.observe)).toBaseIO)
 
 private def checkReportAccounting (session : DurableEvaluator.Session ByteArray)
     (marker : Terminal EvaluationOutcome) (retained : Array (SelectedIntent × Key)) : IO Accounting := do
@@ -617,7 +639,8 @@ private def RemoteService.readUnreserved (service : RemoteService) (observed : O
         worker.observePublication key ⟨evidence.derivationPath, evidence.outputs⟩ intent.origin.selection
       pure (history, publication, result)
     else if let some shared := service.stores.shared then do
-      let (history, result) ← SharedResult.observe shared key (service.sharedWork intent evidence)
+      let (_, store) ← service.dispatcher
+      let (history, result) ← SharedResult.observe shared key (sharedWork store intent evidence)
       pure (history, none, result)
     else do
       let (history, publication) ← match service.stores.publication, service.stores.reservedPublication with
@@ -661,19 +684,19 @@ private def RemoteService.readRun (service : RemoteService) (receipt : DurableRe
     IO (DurableService.Displayed receipt) := do
   let observed ← service.observations.atomically do
     return ((← get)[receipt.scope]?).filter (·.attempt == receipt.attempt)
-  let placement ← match service.scheduled with
-    | none => pure none
-    | some scheduled => scheduled.evaluation receipt
-  let grant := placement.map Prod.fst
-  let (evaluation, marker) ← if service.scheduled.isSome && grant.isNone then
-      pure (⟨.pending, some "Awaiting an evaluator grant"⟩, none)
-    else service.evaluation receipt grant
+  let (grant, scheduledRows, evaluation, marker) ← match service.scheduled with
+    | none => do pure (none, #[], ← service.evaluation receipt)
+    | some scheduled => do
+      let routes := service.remote.evaluator.toList.toArray ++ service.remote.retainedEvaluators
+      match ← RemoteEvaluator.inspect routes scheduled.evaluation receipt with
+      | none => pure (none, #[], ⟨.pending, some "Awaiting an evaluator grant"⟩, none)
+      | some (winner, rows, result) => pure (some winner, rows, classifyEvaluation result)
   let sharded := receipt.binding.producer.shards.isSome
   let evaluation := if sharded && evaluation.status == .pending then
     { evaluation with message := (observed.bind (·.message)).or evaluation.message }
   else evaluation
   let selected ← match service.scheduled with
-    | some _ => pure ((placement.map Prod.snd).getD #[])
+    | some _ => pure scheduledRows
     | none => pure ((← service.stores.intents.observe).filter (·.1.origin.attempt == receipt.attempt))
   let started ← IO.monoMsNow
   let builds ← selected.mapM fun (intent, key) => service.readBuild observed started intent key
@@ -699,12 +722,24 @@ private def RemoteService.readRun (service : RemoteService) (receipt : DurableRe
     rfl, rfl⟩
 
 private def RemoteService.read (service : RemoteService) : String → String → IO (Option Detail) :=
-  service.durable.readDetail service.config.jobsets service.readRun
+  service.durable.readDetail service.targets service.readRun
 
-private def configureRemoteService (config : Config) (remote : RemoteConfig) : IO RemoteService := do
-  unless config.realizationPlanner.isNone do
+private def profileBinding (profile : Profiles.Profile) (route : RemoteEvaluator)
+    (fallback : Option String) : IO ByteArray := do
+  let alternate ← IO.ofExcept profile.nixEvalJobs
+  let some executable := alternate <|> route.iets <|> fallback
+    | throw (IO.userError "supply the remote evaluator's Iets executable")
+  unless (System.FilePath.mk executable).isAbsolute do
+    throw (IO.userError "expected an absolute evaluator executable for the remote evaluator binding")
+  IetsDurableEvaluator.binding profile executable
+
+private def configureRemoteService (jobsets : Array Jobset) (remote : RemoteConfig)
+    (fallback : Option String) (direct : Option Config) : IO RemoteService := do
+  if remote.namedQueue.isNone && direct.isNone then
+    throw (IO.userError "a gateway without local tools requires namedQueue")
+  if direct.any (·.realizationPlanner.isSome) then
     throw (IO.userError "realizationPlanner currently applies to process-local direct realization")
-  validateJobsets config.jobsets
+  validateJobsets jobsets
   let routes := remote.evaluator.toList.toArray ++ remote.retainedEvaluators
   let routeNames := routes.map (·.authority)
   unless routeNames.toList.eraseDups.length == routeNames.size do
@@ -713,11 +748,14 @@ private def configureRemoteService (config : Config) (remote : RemoteConfig) : I
     unless !evaluator.authority.trimAscii.isEmpty && (Std.Net.IPv4Addr.ofString evaluator.host).isSome &&
         evaluator.port > 0 && evaluator.port < UInt16.size do
       throw (IO.userError "configure a remote evaluator authority, IPv4 address, and valid port")
-  let single ← remote.evaluator.mapM fun evaluator => do
-    let executable := evaluator.iets.getD config.tools.iets
-    unless (System.FilePath.mk executable).isAbsolute do
-      throw (IO.userError "expected an absolute Iets executable for the remote evaluator binding")
-    pure (evaluator, executable)
+  let single := remote.evaluator
+  if remote.namedQueue.isNone then
+    if let some evaluator := single then
+      let some executable := evaluator.iets <|> fallback
+        | throw (IO.userError "missing Iets executable for the remote evaluator binding")
+      unless (System.FilePath.mk executable).isAbsolute do
+        throw (IO.userError "expected an absolute Iets executable for the remote evaluator binding")
+  let workers := direct.bind (·.workers)
   let shardDatabase ← match remote.registry with
     | .sqlite database executable =>
       pure <| some (← pinnedTool executable "HYDRA_WEB_SQLITE", database)
@@ -729,12 +767,13 @@ private def configureRemoteService (config : Config) (remote : RemoteConfig) : I
   if remote.namedQueue.isSome then
     unless shardDatabase.isSome && remote.shards.isEmpty && remote.reservations.isNone &&
         remote.publication.isNone && remote.evaluationAdmission.isNone &&
-        remote.realizationWorker.isNone && config.workers.isNone do
+        remote.realizationWorker.isNone && workers.isNone do
       throw (IO.userError "namedQueue requires SQLite and exclusive scheduler control of evaluation and realization")
   if let some worker := remote.realizationWorker then
     unless remote.reservations.isSome && remote.publication.isNone &&
-        remote.shards.isEmpty && config.workers.isNone do
+        remote.shards.isEmpty && workers.isNone do
       throw (IO.userError "native realization requires reservations and a dedicated worker route")
+    let some config := direct | throw (IO.userError "native worker requires direct configuration")
     worker.validate config.tools
     if worker.movableEndpoint == some true && shardDatabase.isNone then
       throw (IO.userError "movableEndpoint requires a SQLite jobset registry")
@@ -743,32 +782,33 @@ private def configureRemoteService (config : Config) (remote : RemoteConfig) : I
   let mut plans : Std.HashMap Scope ShardConfig.Plan := {}
   for policy in remote.shards do
     let scopeId := (policy.project, policy.jobset)
-    unless config.jobsets.any (fun jobset => (jobset.project, jobset.name) == scopeId) do
+    unless jobsets.any (fun jobset => (jobset.project, jobset.name) == scopeId) do
       throw (IO.userError "shard policy does not name a configured jobset")
     if plans.contains scopeId || remote.profiles.any (fun profile => (profile.project, profile.jobset) == scopeId) then
       throw (IO.userError "configure one evaluation policy per jobset")
     IO.ofExcept policy.plan.validate
     plans := plans.insert scopeId policy.plan
-  for jobset in config.jobsets do
+  for jobset in jobsets do
     unless plans.contains (jobset.project, jobset.name) do
-      let some (_, workerIets) := single
+      let some evaluator := single
         | throw (IO.userError "a non-sharded jobset requires a configured evaluator")
       let profile ← configuredProfile remote jobset
-      let expected ← IetsDurableEvaluator.binding profile workerIets
+      let expected ← profileBinding profile evaluator fallback
       if let some alternatives := remote.namedQueue.bind (·.evaluationPlacements) then
         for placement in alternatives do
           let some route := routes.find? (·.authority == placement.authority)
             | throw (IO.userError "missing scheduled evaluator route")
-          let binding ← IetsDurableEvaluator.binding profile (route.iets.getD config.tools.iets)
+          let binding ← profileBinding profile route fallback
           unless binding == expected do
             throw (IO.userError "scheduled evaluator routes require the same profile binding")
   if let some reservations := remote.reservations then
     unless !reservations.pool.trimAscii.isEmpty && 0 < reservations.slots &&
         reservations.slots < UInt64.size do
       throw (IO.userError "shared realization requires a named pool and positive uint64 slot limit")
-    if config.workers.any (·.any (·.slots < reservations.slots)) then
+    if workers.any (·.any (·.slots < reservations.slots)) then
       throw (IO.userError "the shared realization limit must fit every configured worker's limit")
-  let runtime ← config.runtime
+  let runtime ← if remote.namedQueue.isSome then pure none else
+    direct.mapM fun config => do return (← config.runtime, config.tools.store)
   let authorities := remote.shards.foldl (fun names policy => names ++ policy.plan.workers.map (·.authority))
     routeNames
   let managedEvaluation := remote.profiles.any (·.managedExecution.getD false)
@@ -784,7 +824,7 @@ private def configureRemoteService (config : Config) (remote : RemoteConfig) : I
     | some (sqlite, database, _) =>
       ({ remote with registry := .sqlite database (some sqlite) }, some (sqlite, database))
   let evaluation := remote.evaluationAdmission.map (·, authorities)
-  let stores ← remote.registry.open config.tools remote.reservations remote.publication evaluation
+  let stores ← remote.registry.open (direct.map (·.tools)) remote.reservations remote.publication evaluation
     remote.realizationWorker managedEvaluation remote.namedQueue.isSome
   let stores := match attached with
     | none => stores
@@ -796,7 +836,7 @@ private def configureRemoteService (config : Config) (remote : RemoteConfig) : I
     IetsDurableEvaluator.resolver route.authority route.endpoint stores.evaluation
       (fun job _ => WorkEvidence.encode job.drvPath job.outputs)
   let resolvedPlans := plans
-  let durable ← openDurable config.jobsets stores.triggers fun jobset => do
+  let durable ← openDurable jobsets stores.triggers fun jobset => do
     let operation ← IO.getRandomBytes 32
     if let some plan := resolvedPlans[(jobset.project, jobset.name)]? then
       return {
@@ -804,31 +844,37 @@ private def configureRemoteService (config : Config) (remote : RemoteConfig) : I
         journalSource := ByteArray.empty
         operation := some operation
         shards := some plan }
-    let some (evaluator, workerIets) := single | throw (IO.userError "No single evaluator is configured")
+    let some evaluator := single | throw (IO.userError "No single evaluator is configured")
     let profile ← configuredProfile remote jobset
     return {
       profile := profile.key
-      journalSource := ← IetsDurableEvaluator.binding profile workerIets
+      journalSource := ← profileBinding profile evaluator fallback
       authority := if remote.namedQueue.any (·.evaluationPlacements.isSome) then none else some evaluator.authority
       operation := some operation
     }
   let durable := scheduled.elim durable (·.enroll durable)
-  return ⟨config, remote, durable, evaluator, stores, scheduled, runtime,
+  return ⟨jobsets, remote, durable, evaluator, stores, scheduled, runtime,
     ← Std.Mutex.new {}, ← Recovery.create, ← Std.Mutex.new {}, shardDatabase⟩
 
 private def RemoteService.jobsets (service : RemoteService) : Hydra.Jobset.Service :=
   service.durable.gateway service.list service.read (fun run => service.reconcile run)
 
+/-- A scheduled gateway observes work through its queue. Its only executable
+binding for evaluation is the path on the producer host. -/
+def openScheduledService (jobsets : Array Jobset) (remote : RemoteConfig)
+    (fallbackIets : Option String) : IO Hydra.Jobset.Service := do
+  return (← configureRemoteService jobsets remote fallbackIets none).jobsets
+
 /-- A configured remote evaluator with durable triggers and guarded early realization. -/
 def openRemoteService (config : Config) (remote : RemoteConfig) : IO Hydra.Jobset.Service := do
-  return (← configureRemoteService config remote).jobsets
+  return (← configureRemoteService config.jobsets remote (some config.tools.iets) (some config)).jobsets
 
 /-- Serve one gateway while revisiting retained triggers in its configured
 scopes. A transient failure can delay reconciliation without changing the
 original evaluation operation or recording a producer outcome. -/
 def withRemoteService (config : Config) (remote : RemoteConfig)
     (use : Hydra.Jobset.Service → IO α) : IO α := do
-  let service ← configureRemoteService config remote
+  let service ← configureRemoteService config.jobsets remote (some config.tools.iets) (some config)
   if service.scheduled.isSome then return ← use service.jobsets
   let scopes := config.jobsets.map fun jobset => (jobset.project, jobset.name)
   let submit := fun run => service.reconcile run (automatic := true)

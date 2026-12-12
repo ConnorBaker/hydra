@@ -87,12 +87,9 @@ def enroll (config : Config) (service : DurableService) : DurableService :=
   service.withField field value fun json => do
     discard <| offers config json ⟨DurableQueue.firstRealization - 1, 0⟩
 
-/-- Recover the original grant from the committed roster, independent of
-current policy and whether its reservation is still held. No grant means
-there is no journal to read yet. -/
-def winner (registry : JobsetRunRegistry.Registry ByteArray ByteArray ByteArray ByteArray)
-    (config : Config) (store : ReservedStore) (run : DurableReceipt) :
-    IO (Option (String × UInt64 × Nat)) := do
+/-- Recover the offers for this registered trigger, independently of current policy. -/
+def registeredOffers (registry : JobsetRunRegistry.Registry ByteArray ByteArray ByteArray ByteArray)
+    (config : Config) (run : DurableReceipt) : IO (Array EvaluationEnrollment.GrantOffer) := do
   let some registered ← registry.lookup (toJson run.scope).compress.toUTF8 run.triggerId.toUTF8
     | throw (IO.userError "missing scheduled evaluator enrollment")
   let json ← IO.ofExcept (parse registered.binding)
@@ -100,8 +97,16 @@ def winner (registry : JobsetRunRegistry.Registry ByteArray ByteArray ByteArray 
   unless registered.attempt == run.attempt && registered.request == (toJson run.force).compress.toUTF8 &&
       retained == run.binding do
     throw (IO.userError "scheduled registration does not match this trigger")
+  IO.ofExcept (offers config json run.attempt)
+
+/-- Recover the original grant from the committed roster, independent of
+current policy and whether its reservation is still held. No grant means
+there is no journal to read yet. -/
+def winner (registry : JobsetRunRegistry.Registry ByteArray ByteArray ByteArray ByteArray)
+    (config : Config) (store : ReservedStore) (run : DurableReceipt) :
+    IO (Option (String × UInt64 × Nat)) := do
+  let enrolled ← registeredOffers registry config run
   let key : Key := ⟨run.attempt.invocation, run.attempt.number⟩
-  let enrolled ← IO.ofExcept (offers config json run.attempt)
   let reads ← enrolled.mapM fun (authority, operation, request) => do
     return (authority, operation, ← store.lookupGrantReceipt key operation request)
   IO.ofExcept (EvaluationEnrollment.selectGrant reads.toList)
@@ -171,6 +176,16 @@ private def openResults (sqlite database : System.FilePath) (store : ReservedSto
         (fun service method body => route.callBefore untilMs service method body))
     catch _ => return none
 
+/-- Recover the grant before checking any cited reports. -/
+def readAssignment (registry : JobsetRunRegistry.Registry ByteArray ByteArray ByteArray ByteArray)
+    (config : Config) (store : ReservedStore)
+    (rows : DurableReceipt → String → UInt64 → Nat → IO (Array (SelectedIntent × Key)))
+    (run : DurableReceipt) : IO (Option (EvaluationGrant × Array (SelectedIntent × Key))) := do
+  let some (authority, operation, assignment) ← winner registry config store run
+    | return none
+  let reports ← rows run authority operation assignment
+  return some (EvaluationGrant.mk authority operation assignment, reports)
+
 /-- Open the queue's two protected histories and pin the registry to its
 configured completion authority. Jobsets share this single named ledger.
 Each deployment preserves both histories, including their identity binding. -/
@@ -197,11 +212,7 @@ def openSQLite (sqlite database : System.FilePath) (config : Config)
   DurableQueue.SQLiteIdentity.pin sqlite database identity
   let launches ← Agent.Recovery.openNamedSQLite sqlite config.ledger
   let results ← openResults sqlite config.ledger store.authority identity (config.resultWorkers.getD #[])
-  let evaluation := fun (run : DurableReceipt) => do
-    let some (authority, operation, assignment) ← winner registry config store.authority run
-      | return none
-    let reports ← selected sqlite database encode run authority operation assignment
-    return some (EvaluationGrant.mk authority operation assignment, reports)
+  let evaluation := readAssignment registry config store.authority (selected sqlite database encode)
   return ⟨enroll config, evaluation, progress store.authority launches, results⟩
 
 end Hydra.Web.Jobsets.NamedQueue
