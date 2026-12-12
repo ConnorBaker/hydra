@@ -143,6 +143,7 @@ public import Hydra.Protocol.EvaluationSweeps
 public import Hydra.Protocol.EvaluationShard
 public import Hydra.Protocol.JobsetGateway
 public import Hydra.Protocol.JobsetRegistration
+public import Hydra.Protocol.JobsetRegistryRead
 public import Hydra.Protocol.PagedReportDelivery
 public import Hydra.Protocol.Placement
 public import Hydra.Protocol.Placement.Scope
@@ -154,6 +155,7 @@ public import Hydra.Protocol.ReportMaterialization.Ordered
 public import Hydra.Protocol.ReservationGrant
 public import Hydra.Protocol.ShardDelegation
 public import Hydra.Protocol.WorkerControl.ColdResult
+public import Hydra.Protocol.WorkerControl.Exchange
 public import Hydra.Protocol.WorkerControl.Scoped
 public import Hydra.Scheduler
 public import Hydra.Scheduler.BudgetSelection
