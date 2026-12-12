@@ -107,6 +107,7 @@ public import Hydra.Evaluator.DerivationPublication.Repair
 public import Hydra.Evaluator.DerivationPublication.Repair.SQLite
 public import Hydra.Evaluator.Grpc.ReportRanges.History
 public import Hydra.Evaluator.Grpc.ReportRanges.Reader
+public import Hydra.Evaluator.Grpc.ReportRanges.Seal
 public import Hydra.Evaluator.Iets
 public import Hydra.Evaluator.IetsContext
 public import Hydra.Evaluator.IetsInventory
@@ -146,6 +147,7 @@ public import Hydra.Protocol.EvaluationSweeps
 public import Hydra.Protocol.EvaluationShard
 public import Hydra.Protocol.JobsetGateway
 public import Hydra.Protocol.JobsetRegistration
+public import Hydra.Protocol.JobsetRegistration.Service
 public import Hydra.Protocol.JobsetRegistryRead
 public import Hydra.Protocol.JobsetRegistryRead.Registration
 public import Hydra.Protocol.PagedReportDelivery

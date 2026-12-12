@@ -3,6 +3,7 @@ module
 public import Cslib.Languages.Mech.Choreography.Basic
 public import Cslib.Languages.StatefulProcesses.Network
 public import Hydra.Denotation.ShardAuthority
+import Hydra.Protocol.EndpointSteps
 
 /-!
 One scoped settlement submitted to a parent authority. The exact operation
@@ -273,6 +274,80 @@ public theorem exchange_trace (state : Authority) (request : Request) (parentVal
     exact .call (.cons .var .nil) ⟨rfl, rfl⟩
   exact ⟨final, .stepL (request_step state request parentValue) (.stepL received .refl),
     rfl, fun _ => rfl⟩
+
+open Hydra.Protocol.EndpointSteps
+
+variable {state : Authority} {old : Value Request Reply}
+  {l : Cfg.TrLabel Role (Value Request Reply) Empty} {next : Configuration Request Reply}
+
+private theorem only_request (step : (endpointLts perform state).Tr (initial request old) l next) :
+    l = .com .worker .parent (.request request) ∧ next = afterRequest request := by
+  change Cfg.Tr _ _ _ _ _ at step
+  cases l with
+  | «local» => exact (no_local (by intro r _ _ a; cases r <;> cases a <;> rfl) step).elim
+  | sel _ _ v => cases v
+  | com r _ _ =>
+    cases step with
+    | com net ev update =>
+      cases net with
+      | com send recv hn =>
+        cases r <;> cases send
+        cases recv
+        rw [projectExpr] at ev
+        cases ev
+        refine ⟨rfl, cfg_eq (hn.trans ?_) (update.trans ?_)⟩
+        · simp only [projectExpr, List.map_cons, List.map_nil]; funext r; cases r <;> rfl
+        · funext r x; cases r <;> cases x <;> rfl
+
+private theorem only_response (step : (endpointLts perform state).Tr (afterRequest request) l next) :
+    let response := Value.response request (perform state request).1
+    l = .com .parent .worker response ∧ (∀ r, next.net r = .nil) ∧
+      next.store .worker () = response ∧ next.store .parent () = .request request := by
+  change Cfg.Tr _ _ _ _ _ at step
+  cases l with
+  | «local» => exact (no_local (by intro r _ _ a; cases r <;> cases a <;> rfl) step).elim
+  | sel _ _ v => cases v
+  | com r _ v =>
+    cases step with
+    | com net ev update =>
+      cases net with
+      | com send recv hn =>
+        cases r <;> cases send
+        cases recv
+        cases ev with
+        | call args result =>
+          cases args with
+          | cons a rest =>
+            cases a
+            cases rest
+            cases v with
+            | request => contradiction
+            | response original answer =>
+              change original = request ∧ (perform state request).1 = answer at result
+              obtain ⟨rfl, rfl⟩ := result
+              exact ⟨rfl, by intro r; rw [hn]; cases r <;> rfl, by rw [update]; rfl, by rw [update]; rfl⟩
+
+/-- Every terminated projection exchanged exactly the retained command and
+the authority's answer. The parent cell stores the received command, not
+the successor authority state. -/
+public theorem completed_trace {events : List (Cfg.TrLabel Role (Value Request Reply) Empty)}
+    {final : Configuration Request Reply}
+    (run : (endpointLts perform state).MTr (initial request old) events final)
+    (done : ∀ r, final.net r = .nil) :
+    let response := Value.response request (perform state request).1
+    events = [.com .worker .parent (.request request), .com .parent .worker response] ∧
+      final.store .worker () = response ∧ final.store .parent () = .request request := by
+  cases run with
+  | refl => cases done .worker
+  | stepL first more =>
+    obtain ⟨rfl, rfl⟩ := only_request first
+    cases more with
+    | refl => cases done .worker
+    | stepL second tail =>
+      obtain ⟨rfl, halted, heard, received⟩ := only_response second
+      cases tail with
+      | refl => exact ⟨rfl, heard, received⟩
+      | stepL step _ => exact (no_step halted step).elim
 
 section ShardAuthority
 
