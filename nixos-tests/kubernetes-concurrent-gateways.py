@@ -5,6 +5,53 @@ timeout = timedelta(seconds=180)
 lose_writer = settings["loss"] == "gateways-writer"
 
 
+def envoy(machine, *args):
+    return postgres_kubectl(machine, "-n", "envoy-gateway-system", *args)
+
+
+def spread_controllers():
+    # The proxies retain their last routes without a controller. A cold
+    # backend at a new IP also needs an active endpoint watcher.
+    separate = {
+        "topologyKey": "kubernetes.io/hostname",
+        "labelSelector": {"matchLabels": {"control-plane": "envoy-gateway"}},
+    }
+    affinity = {"podAntiAffinity": {"requiredDuringSchedulingIgnoredDuringExecution": [separate]}}
+    deployment = "deployment/envoy-gateway"
+    patch = {"spec": {"replicas": 2, "template": {"spec": {"affinity": affinity}}}}
+    envoy(kube1, "patch", deployment, "--type=merge", "-p", json.dumps(patch))
+    kube1.succeed(f"k3s kubectl -n envoy-gateway-system rollout status {deployment} --timeout=120s", timeout=timeout)
+
+
+def controller_snapshot():
+    pods = json.loads(envoy(observer, "get", "pods", "-l", "control-plane=envoy-gateway", "-o=json"))["items"]
+    ready = {
+        pod["metadata"]["name"]: (pod["metadata"]["uid"], pod["spec"]["nodeName"])
+        for pod in pods if not pod["metadata"].get("deletionTimestamp")
+        and any(c["type"] == "Ready" and c["status"] == "True" for c in pod["status"].get("conditions", []))
+    }
+    leases = json.loads(envoy(observer, "get", "leases", "-o=json"))["items"]
+    holders = {lease["metadata"]["name"]: lease["spec"].get("holderIdentity") or "" for lease in leases}
+    return ready, holders
+
+
+def check_controllers():
+    ready, holders = controller_snapshot()
+    # An unreachable node can still have stale Ready status. Require one
+    # of the two original controller pods on a surviving node.
+    live = {name for name, identity in ready.items() if identity[1] != before[1]}
+    if not any(controllers.get(name) == ready[name] for name in live):
+        return False
+    for lease, owner in leases_before.items():
+        if any(owner.startswith(name) and node == before[1] for name, (_, node) in controllers.items()):
+            successor = holders.get(lease, "")
+            if not successor or successor == owner or not any(successor.startswith(name) for name in live):
+                return False
+            print(f"Envoy controller lease {lease} changed from {owner} to {successor}", flush=True)
+    print("Surviving Envoy controllers", live, holders, flush=True)
+    return True
+
+
 def provision_lane(index, node):
     name = ("first", "second")[index]
     database = ("hydra_a", "hydra_b")[index]
@@ -35,6 +82,8 @@ with subtest("Open concurrent gateways with one managed worker per jobset"):
     postgres_install(kube1, settings["operatorManifest"], settings["resources"])
     seeded = prepare_evaluator(kube4, timeout)
     install_envoy_gateway(kube1)
+    if lose_writer:
+        spread_controllers()
     kube1.succeed("k3s kubectl apply --server-side -f " + settings["manifest"])
     kube1.succeed("k3s kubectl -n hydra rollout status deploy/hydra-evaluator --timeout=120s")
     writer = postgres_protect(kube1)
@@ -285,6 +334,9 @@ with subtest("Remove only the answering gateway with the original execution char
 if lose_writer:
     with subtest("Promote a different writer while the answering gateway is absent and the reply unread"):
         assert postgres_quorum_ready(observer) == writer
+        controllers, leases_before = controller_snapshot()
+        print("Envoy controllers before writer crash", controllers, leases_before, flush=True)
+        assert len(controllers) == len({node for _, node in controllers.values()}) == 2
         before = writer
         servers[before[1]].crash()
         writer = postgres_recover(observer, before)
@@ -295,6 +347,7 @@ if lose_writer:
         assert single_history(lane, receipt, intent) == original_rows
         assert unread_socket() == socket_id
         kube4.succeed("systemctl stop unread-trigger")
+        postgres_eventually(check_controllers, "surviving Envoy controller and recovery of any lost controller lease")
         postgres_eventually(lambda: all_routes_ready({uids[survivor]}), "original survivor after promotion")
         check_survivor()
         log = trace(survivor)
@@ -483,7 +536,13 @@ def cold_restart():
     pods[survivor] = cold
     uids[survivor] = uid
     check_survivor()
-    browser.wait_ready()
+    try:
+        browser.wait_ready()
+    except Exception:
+        print("Cold ingress failed", controller_snapshot(), flush=True)
+        for target in lanes:
+            print(target["name"], ready_uids(target), trace(survivor, target)[-1024:], flush=True)
+        raise
     assert history_tables() == [runs, bindings_by_run, *charged]
     assert claim() == held
     check_citations(sealed=False)
