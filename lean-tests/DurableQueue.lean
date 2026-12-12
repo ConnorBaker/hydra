@@ -9,6 +9,7 @@ import Hydra.Completion.ReservedSQLite.Retirement
 import Hydra.Completion.ResourceReservedSQLite
 import Hydra.Completion.SQLiteHistory
 import Hydra.Scheduler.Grpc
+import Hydra.Scheduler.Highs
 import Std.Sync.Mutex
 
 open Hydra.Completion Hydra.Controller
@@ -522,6 +523,68 @@ private def remoteForecast (scheduler : String) (sqlite directory : System.FileP
     expect ((selected.operation, selected.claimant, selected.descriptor) == expected &&
       (← authority.dispatch other).isNone) s!"wrong placement for {repr scenario}"
 
+-- Both machines tie on the hard objective. After the first solve, before
+-- returning its reply, write a forecast that fits only the other machine.
+-- Ignoring that second answer cannot pass, whichever way HiGHS breaks the tie.
+private def highsForecast (scheduler : String) (sqlite directory : System.FilePath)
+    (solver : Hydra.Scheduler.Highs.Config) : IO Unit := do
+  IO.FS.createDirAll directory
+  let source := directory / "registrations.sqlite"
+  let ledger := directory / "ledger.sqlite"
+  let forecast := directory / "forecast.json"
+  let config := directory / "queue.json"
+  let pool := "remote-highs"
+  let registry ← SQLiteJobsetRunRegistry.openRegistry sqlite source
+  let .accepted run ← registry.ensure "jobs".toUTF8 "job".toUTF8 ByteArray.empty (enrollment #[
+      alternative "a" "A" 10 11 "run on A", alternative "b" "B" 20 21 "run on B"])
+    | throw (IO.userError "could not register HiGHS fixture")
+  let job : Key := ⟨run.attempt.invocation, run.attempt.number⟩
+  let jobId := Planning.requestId job
+  let calls ← IO.mkRef (#[] : Array (Hydra.Scheduler.Snapshot × Hydra.Scheduler.Snapshot.Selection))
+  let held (incumbent machine : String) := if incumbent == machine then 7 else 6
+  let service := Hydra.Scheduler.Grpc.registerWithPlanner Grpc.Server.empty fun snapshot => do
+    let .ok (.candidate result .optimal) ← Hydra.Scheduler.Highs.solve solver snapshot
+      | return .error (.internal "expected an optimal HiGHS plan")
+    let #[selected] := result.val.selected | return .error (.internal "expected one selection")
+    if (← calls.get).isEmpty then
+      let load := held selected.alternative.machine
+      IO.FS.writeFile forecast (Json.mkObj [
+        ("resources", toJson #[dimension "cpu A" (load "A"), dimension "cpu B" (load "B")]),
+        ("offers", toJson #[evaluationCharge job "a" #[2, 0], evaluationCharge job "b" #[0, 2]])]).compress
+    calls.modify (·.push (snapshot, selected))
+    return .ok result.val
+  withPlannerSocket true fun listener port => do
+    IO.FS.writeFile config (Json.mkObj [
+      ("sqlite", toJson sqlite), ("registrations", toJson source), ("ledger", toJson ledger),
+      ("pool", toJson pool), ("slots", toJson (1 : Nat)), ("evaluationScopes", toJson #["jobs"]),
+      ("forecast", toJson forecast), ("remotePlanner", Json.mkObj [
+        ("host", toJson "localhost"), ("port", toJson port.toNat), ("timeoutMs", toJson (10000 : Nat))])]).compress
+    let peer ← IO.asTask (prio := .dedicated) do
+      servePlannerHandler listener service.handlerFor
+      servePlannerHandler listener service.handlerFor
+    let result ← launch scheduler config
+    IO.ofExcept (← IO.wait peer)
+    expect (result.exitCode == 0 && result.stderr.isEmpty) s!"HiGHS queue failed: {result.stderr}"
+  let #[(hard, original), (phase, advised)] ← calls.get
+    | throw (IO.userError "expected a hard and a phase solution")
+  let load := held original.alternative.machine
+  expect (hard.id.endsWith "/remote-window" &&
+    phase.id == (hard.id.dropEnd "/remote-window".length).toString ++ "/forecast/remote-window" &&
+    hard.resources == #[⟨pool, 1, 0⟩] && hard.requests == #[⟨jobId, .evaluation, #[
+      ⟨"a", "A", #[1]⟩, ⟨"b", "B", #[1]⟩]⟩] &&
+    phase.resources == hard.resources ++ #[⟨"cpu A", 8, load "A"⟩, ⟨"cpu B", 8, load "B"⟩] &&
+    phase.requests == #[⟨jobId, .evaluation, #[
+      ⟨"a", "A", #[1, 2, 0]⟩, ⟨"b", "B", #[1, 0, 2]⟩]⟩] &&
+    original.alternative.machine != advised.alternative.machine)
+    "HiGHS did not move the same hard request to the only forecast fit"
+  let authority ← ReservedSQLite.openStore sqlite ledger pool 1
+  let some dispatch ← authority.dispatch job | throw (IO.userError "missing HiGHS-directed grant")
+  let expected : UInt64 × UInt64 × String :=
+    if advised.alternative.machine == "A" then (10, 11, "run on A") else (20, 21, "run on B")
+  expect ((dispatch.operation, dispatch.claimant, dispatch.descriptor) == expected &&
+    (← authority.held) == #[(job, dispatch.assignment)]) "lost the original offer or exact hard hold"
+  IO.println s!"HiGHS moved {jobId} from {original.alternative.machine} to {advised.alternative.machine}"
+
 private def entries (bytes : ByteArray) : IO (Array ByteArray) := do
   let fields ← IO.ofExcept (Proto.Wire.decodeFields (Bytes.Slice.ofByteArray bytes))
   return fields.filterMap fun field => if field.number == 1 then some field.payload else none
@@ -826,6 +889,8 @@ private def windowFixture (scheduler : String) (sqlite directory : System.FilePa
     "larger matching limits changed the exact selected grant or exceeded the live quota"
 
 def main (args : List String) : IO Unit := do
+  if let ["--highs", scheduler, sqlite, directory, solver, timeout] := args then
+    return ← highsForecast scheduler sqlite directory ⟨solver, timeout, 3000⟩
   let [scheduler, sqlite, directory] := args
     | throw (IO.userError "expected the pinned scheduler and SQLite executables and an isolated directory")
   fixture scheduler sqlite directory

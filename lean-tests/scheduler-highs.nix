@@ -9,5 +9,11 @@ pkgs.runCommand "hydra-scheduler-highs-test" { } ''
   ${pkgs.coreutils}/bin/timeout --kill-after=5s 30s \
     ${leanLibrary}/bin/hydra-lean -DwarningAsError=true --run ${./SchedulerHighs.lean} \
       ${pkgs.highs}/bin/highs ${pkgs.coreutils}/bin/timeout
+
+  mkdir "$TMPDIR/queue"
+  ${pkgs.coreutils}/bin/timeout --kill-after=5s 60s \
+    ${leanLibrary}/bin/hydra-lean -DwarningAsError=true --run ${./DurableQueue.lean} --highs \
+      ${leanLibrary}/bin/hydra-scheduler ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/queue" \
+      ${pkgs.highs}/bin/highs ${pkgs.coreutils}/bin/timeout
   touch "$out"
 ''
