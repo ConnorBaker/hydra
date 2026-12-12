@@ -65,6 +65,8 @@ let
     };
 in
 ''
+  # Lake and the Blueprint generator use Lean’s task pool. stdenv normalizes the core count.
+  export LEAN_NUM_THREADS="$NIX_BUILD_CORES"
   mkdir -p .lake/packages
   ${lib.concatMapStringsSep "\n" (dependency: ''
     cp -R ${fetch dependency} ${localPath dependency.name}
