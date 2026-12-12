@@ -153,6 +153,22 @@ public theorem finish_unavailable (comparison : Comparison) (reply : Option Snap
     finish comparison reply = comparison.incumbent := by
   simp [finish, finishObserved, unavailable]
 
+/-- With no forecast dimensions a checked incumbent has no comparison
+snapshot. Even an unsolicited reply leaves the exact first answer intact. -/
+public theorem prepare_empty_dimensions (snapshot : Snapshot) (incumbent : Snapshot.Plan)
+    (forecast : Forecast) (valid : snapshot.validate incumbent = .ok ())
+    (empty : forecast.dimensions = #[]) :
+    ∃ comparison, prepare snapshot incumbent forecast = .ok comparison ∧
+      comparison.projection = none ∧
+      ∀ reply, finishObserved comparison reply = (incumbent, .unavailable) := by
+  have unavailable : project snapshot incumbent forecast = none := by
+    simp [project, empty, guard]
+  refine ⟨⟨snapshot, incumbent, none, valid, ⟨forecast, unavailable.symm⟩⟩, ?_, rfl, fun _ => rfl⟩
+  unfold prepare
+  split
+  · simp_all
+  simp [unavailable]
+
 /-- If the projected validator rejects the answer, restoring the hard charges
 cannot turn it into accepted advice. -/
 public theorem finish_rejected (comparison : Comparison) (projection : Snapshot)

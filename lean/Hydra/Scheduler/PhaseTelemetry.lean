@@ -1,5 +1,6 @@
 module
 
+public import Hydra.Scheduler.ForecastGuard
 public import Hydra.Scheduler.PhaseAdvice
 public import Hydra.Usage.PhaseProfile
 public import Lean.Data.Json
@@ -155,7 +156,25 @@ public structure Config where
   history : String
   grid : Grid
   offers : Array Offer
-  deriving FromJson
+  /-- Restrict the forecast to this exact planning observation. -/
+  snapshotId : Option String := none
+  /-- Exclusive end of the optional validity interval starting at grid.originMs. -/
+  validUntilMs : Option Nat := none
+
+public instance : FromJson Config where
+  fromJson? json := do
+    let grid ← json.getObjValAs? Grid "grid"
+    let declared ← ForecastGuard.parse json (some grid.originMs)
+    return {
+      sqlite := ← fromJson? (json.getObjValD "sqlite")
+      database := ← fromJson? (json.getObjValD "database")
+      profiles := ← fromJson? (json.getObjValD "profiles")
+      history := ← json.getObjValAs? String "history"
+      grid
+      offers := ← json.getObjValAs? (Array Offer) "offers"
+      snapshotId := declared.snapshotId
+      validUntilMs := declared.validUntilMs
+    }
 
 private def name (worker : String) (metric : Metric) (slot : Nat) : String :=
   "phase:" ++ (toJson (worker, metric, slot)).compress
@@ -190,7 +209,8 @@ public structure Observed where
   deriving ToJson
 
 /-- The `resources` and `offers` fields match the durable queue forecast file.
-Its other fields carry provenance and omissions for inspection. -/
+A report emits grid.originMs as originMs. The queue checks any declared
+snapshotId and validity interval. Remaining metadata records provenance and omissions. -/
 public structure Report where
   history : String
   originMs : Nat
@@ -202,9 +222,17 @@ public structure Report where
   offers : Array Charges
   observed : Array Observed
   issues : Array Issue
+  /-- The optional exact observation required for use. -/
+  snapshotId : Option String := none
+  /-- Without this declaration, originMs describes alignment alone. -/
+  validUntilMs : Option Nat := none
+
+/-- Recover the declarations emitted with this report. -/
+public def Report.forecastGuard (report : Report) : ForecastGuard :=
+  ⟨report.snapshotId, some report.originMs, report.validUntilMs⟩
 
 public instance : ToJson Report where
-  toJson report := Json.mkObj [
+  toJson report := Json.mkObj <| report.forecastGuard.fields ++ [
     ("history", toJson report.history), ("originMs", toJson report.originMs),
     ("slotUsec", toJson report.slotUsec), ("slots", toJson report.slots),
     ("clock", toJson report.clock), ("series", toJson report.series),
@@ -275,7 +303,8 @@ private def checkAttribution (offer : Offer) (profile : Profile) : Except String
 
 /-- Build the finite placement feed. Worker dimensions outside an offer's
 destination contribute zero. Destination readings use the grid clock and
-series measurement basis, with omissions reported per affected dimension. -/
+series measurement basis, with omissions reported per affected dimension.
+This projection is unguarded. Use generate for configured restrictions. -/
 public def project (history : String) (grid : Grid)
     (offers : Array (Offer × Except String Profile)) : Except String Report := do
   unless !history.trimAscii.isEmpty && grid.slotUsec > 0 && grid.slots > 0 && !grid.series.isEmpty do
@@ -343,7 +372,7 @@ public def project (history : String) (grid : Grid)
         charges
       }
   return ⟨history, grid.originMs, grid.slotUsec, grid.slots, grid.clock, grid.series,
-    if baselineComplete then resources else #[], complete, observed, issues⟩
+    if baselineComplete then resources else #[], complete, observed, issues, none, none⟩
 
 private def readProfiles (file : System.FilePath) (offers : Array Offer) :
     IO (Array (Offer × Except String Profile)) := do
@@ -358,8 +387,12 @@ private def readProfiles (file : System.FilePath) (offers : Array Offer) :
 
 /-- Read one history observation, report missing profiles, and emit aligned
 advice compatible with the headless queue. The native file needs only Lean's
-JSON reader. SQLite is used for the optional existing archive import. -/
+JSON reader. SQLite is used for the optional existing archive import.
+Check declarations independently of the current time so historical reports
+can be regenerated even after their validity interval has ended. -/
 public def generate (sqlite : Option System.FilePath) (config : Config) : IO Report := do
+  let declared : ForecastGuard := ⟨config.snapshotId, some config.grid.originMs, config.validUntilMs⟩
+  IO.ofExcept declared.validate
   let offers ← match config.database, config.profiles with
     | none, some file => readProfiles file config.offers
     | some database, none => do
@@ -368,18 +401,36 @@ public def generate (sqlite : Option System.FilePath) (config : Config) : IO Rep
         let result ← (readTribuchet sqlite database offer.profile).toBaseIO
         return (offer, result.mapError IO.Error.toString)
     | _, _ => throw (IO.userError "configure either a native profiles file or an archive database")
-  IO.ofExcept (project config.history config.grid offers)
+  let report ← IO.ofExcept (project config.history config.grid offers)
+  return { report with snapshotId := declared.snapshotId, validUntilMs := declared.validUntilMs }
 
-/-- Interpret complete vectors as the existing placement advice contract. -/
-public def Report.forecast (report : Report) (snapshotId : String) : PhaseAdvice.Forecast where
-  snapshotId
-  dimensions := report.resources
-  charge := fun request alternative => do
+/-- Check the declaration for this observation at conversion time. A declared
+expiry requires the caller's current Unix time in milliseconds. Missing time
+or a failed check makes comparison unavailable. The pure forecast carries no
+clock, so convert again for each use. -/
+public def Report.forecast (report : Report) (snapshotId : String)
+    (nowMs : Option Nat := none) : PhaseAdvice.Forecast :=
+  if !report.forecastGuard.acceptsAt? snapshotId nowMs then
+    ⟨snapshotId, #[], fun _ _ => none⟩
+  else ⟨snapshotId, report.resources, fun request alternative => do
     let kind : Kind := match request.kind with
       | .evaluation => .evaluation
       | .realization => .realization
     let offer ← report.offers.find? fun offer => offer.request == request.id &&
       offer.alternative == alternative.id && offer.machine == alternative.machine && offer.kind == kind
-    return offer.charges
+    return offer.charges⟩
+
+/-- A rejected report cannot change a checked plan for this snapshot,
+even if a planner supplies a reply without a comparison snapshot. -/
+public theorem Report.prepare_rejected (report : Report) (snapshot : Snapshot)
+    (incumbent : Snapshot.Plan) (nowMs : Option Nat)
+    (valid : snapshot.validate incumbent = .ok ())
+    (rejected : report.forecastGuard.acceptsAt? snapshot.id nowMs = false) :
+    ∃ comparison,
+      PhaseAdvice.prepare snapshot incumbent (report.forecast snapshot.id nowMs) = .ok comparison ∧
+      comparison.projection = none ∧
+      ∀ reply, PhaseAdvice.finishObserved comparison reply = (incumbent, .unavailable) := by
+  apply PhaseAdvice.prepare_empty_dimensions snapshot incumbent _ valid
+  simp [forecast, rejected]
 
 end Hydra.Scheduler.PhaseTelemetry

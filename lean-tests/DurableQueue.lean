@@ -484,9 +484,69 @@ private def localForecast (scheduler : String) (sqlite : System.FilePath) (effec
     !(empty.getObjVal? "phaseAdvice").isOk) "empty incumbent acquired a forecast diagnosis"
   return assignment
 
+-- A clock advanced by the comparison itself exercises both checks without
+-- sleeping or assuming anything about RPC latency.
+private def forecastGuards (directory : System.FilePath) : IO Unit := do
+  let path := directory / "guard.json"
+  let key : Key := ⟨1, 0⟩
+  let id := Planning.requestId key
+  let hard : Hydra.Scheduler.Snapshot := ⟨"present", #[⟨"slots", 1, 0⟩],
+    #[⟨id, .evaluation, #[⟨"a", "A", #[1]⟩, ⟨"b", "B", #[1]⟩]⟩]⟩
+  let incumbent ← IO.ofExcept hard.plan
+  let shifted : Hydra.Scheduler.Snapshot.Plan := ⟨hard.id, #[⟨id, .evaluation, ⟨"b", "B", #[1]⟩⟩]⟩
+  let data := Json.mkObj [("resources", toJson #[dimension "cpu" 7]),
+    ("offers", toJson #[evaluationCharge key "a" #[2], evaluationCharge key "b" #[1]])]
+  let tagged := data.setObjVal! "snapshotId" (toJson hard.id)
+  let fromTen := tagged.setObjVal! "originMs" (toJson 10)
+  let timed := (data.setObjVal! "originMs" (toJson 10)).setObjVal! "validUntilMs" (toJson 20)
+  let window := timed.setObjVal! "snapshotId" (toJson hard.id)
+  let parsed ← IO.ofExcept (Hydra.Scheduler.ForecastGuard.parse window)
+  expect ([9, 10, 19, 20].map (parsed.accepts hard.id) == [false, true, true, false] &&
+    !parsed.accepts "present " 10) "forecast guard lost the exact identity or half-open window"
+  let check (input : Json) (before after : Option Nat) (calls : Nat) (change : Bool) : IO Unit := do
+    IO.FS.writeFile path input.compress
+    let seen ← IO.mkRef 0
+    let readClock ← IO.mkRef false
+    let clock : IO Nat := do
+      readClock.set true
+      let some t := (if (← seen.get) == 0 then before else after)
+        | throw (IO.userError "clock unavailable")
+      return t
+    let planner : DurableQueue.Planner := fun projected => do
+      seen.modify (· + 1)
+      return projected.plan
+    let advice ← DurableQueue.refineForecastAt clock (some path) planner hard incumbent
+    if calls == 1 && !(input.getObjVal? "validUntilMs").isOk then
+      expect (!(← readClock.get)) "static forecast consulted the clock"
+    let expected := if change then (shifted, some Hydra.Scheduler.PhaseAdvice.Effect.changed)
+      else (incumbent, some .unavailable)
+    expect ((← seen.get) == calls && advice.result == expected)
+      s!"unexpected guard result at {repr before} → {repr after} for {input.compress}"
+  -- Without an expiry, origin is metadata for offline projection.
+  check (data.setObjVal! "originMs" (toJson 10)) none none 1 true
+  check tagged none none 1 true
+  check timed (some 10) (some 19) 1 true
+  check window (some 10) (some 19) 1 true
+  check (window.setObjVal! "snapshotId" (toJson "prior")) (some 10) (some 19) 0 false
+  for t in [some 9, some 20, none] do
+    check window t (some 10) 0 false
+    check window (some 10) t 1 false
+  let fractional ← IO.ofExcept (Json.parse "20.5")
+  for (name, value) in [("snapshotId", Json.null), ("snapshotId", toJson "  "),
+      ("snapshotId", toJson 7), ("originMs", Json.null), ("originMs", toJson (-1 : Int)),
+      ("validUntilMs", Json.null), ("validUntilMs", toJson "20"), ("validUntilMs", fractional)] do
+    let bad := (if name == "validUntilMs" then fromTen else data).setObjVal! name value
+    expect (!(Hydra.Scheduler.ForecastGuard.parse bad).isOk) s!"accepted malformed guard {bad.compress}"
+    check bad (some 10) (some 10) 0 false
+  for t in [9, 10] do
+    let bad := fromTen.setObjVal! "validUntilMs" (toJson t)
+    expect (!(Hydra.Scheduler.ForecastGuard.parse bad).isOk) "accepted a non-increasing interval"
+    check bad (some 10) (some 10) 0 false
+
 private inductive ForecastCase where
   | missing | malformed | untyped | wrongKind | tooLarge | failed | incomplete
   | preserved | changed | competing | withdrawn | disabled
+  | guarded | windowId | projectionId | expired | missingOrigin | nullTag
   deriving BEq, Repr
 
 -- The local planner prefers A. The remote incumbent places just one request
@@ -519,11 +579,11 @@ private def remoteForecast (scheduler : String) (sqlite directory : System.FileP
   let loadB := if scenario == .preserved then 1 else 2
   let offers := #[evaluationCharge job "a" #[2], evaluationCharge job "b" #[loadB],
     third.setObjVal! "machine" (toJson "C")]
+  let data := Json.mkObj [("resources", toJson #[dimension name 7]), ("offers", toJson offers)]
   match scenario with
   | .missing => pure ()
   | .malformed => IO.FS.writeFile forecast "{"
-  | _ => IO.FS.writeFile forecast (Json.mkObj [
-      ("resources", toJson #[dimension name 7]), ("offers", toJson offers)]).compress
+  | _ => IO.FS.writeFile forecast data.compress
 
   let calls ← IO.mkRef (#[] : Array PlanRequest)
   let output ← withPlannerSocket true fun listener port => do
@@ -547,7 +607,22 @@ private def remoteForecast (scheduler : String) (sqlite directory : System.FileP
             done.set true
             return #[replyFor request #[]]
           calls.modify (·.push request)
-          if (← calls.get).size == 1 then return #[replyFor request #[incumbent]]
+          if (← calls.get).size == 1 then
+            -- Bind the file before replying. The guard belongs to the hard
+            -- parent, excluding both the RPC window and forecast suffixes.
+            let parent := (request.snapshot_id.dropEnd "/remote-window".length).toString
+            let write := fun (input : Json) => IO.FS.writeFile forecast input.compress
+            let until2100 := data.setObjVal! "validUntilMs" (toJson 4102444800000)
+            match scenario with
+            | .guarded => write ((until2100.setObjVal! "originMs" (toJson 1500000000000)).setObjVal!
+                "snapshotId" (toJson parent))
+            | .windowId => write (data.setObjVal! "snapshotId" (toJson request.snapshot_id))
+            | .projectionId => write (data.setObjVal! "snapshotId" (toJson (parent ++ "/forecast")))
+            | .expired => write ((data.setObjVal! "originMs" (toJson 0)).setObjVal! "validUntilMs" (toJson 1))
+            | .missingOrigin => write until2100
+            | .nullTag => write (data.setObjVal! "snapshotId" .null)
+            | _ => pure ()
+            return #[replyFor request #[incumbent]]
           -- Withdrawing C forces a second batch in this same sweep.
           if scenario == .withdrawn && (← calls.get).size == 3 then return #[]
           match scenario with
@@ -570,7 +645,8 @@ private def remoteForecast (scheduler : String) (sqlite directory : System.FileP
     return result.stdout
 
   let seen ← calls.get
-  let skip := #[ForecastCase.missing, .malformed, .untyped, .wrongKind, .tooLarge, .disabled].contains scenario
+  let skip := #[ForecastCase.missing, .malformed, .untyped, .wrongKind, .tooLarge, .disabled,
+    .windowId, .projectionId, .expired, .missingOrigin, .nullTag].contains scenario
   let expectedCalls := if skip then 1 else if scenario == .withdrawn then 3 else 2
   expect (seen.size == expectedCalls) s!"unexpected RPC count for {repr scenario}"
   let hard ← IO.ofExcept (Hydra.Scheduler.Grpc.decodeRequest seen[0]!.encode)
@@ -604,7 +680,7 @@ private def remoteForecast (scheduler : String) (sqlite directory : System.FileP
     | .disabled => none
     | .incomplete => some "declined"
     | .preserved => some "preserved"
-    | .changed | .competing | .withdrawn => some "changed"
+    | .changed | .competing | .withdrawn | .guarded => some "changed"
     | _ => some "unavailable"
   let (id, worker, op) := if effect == some "changed" then ("c", "C", "30") else ("b", "B", "20")
   checkProposal plan job pool "remote" effect id worker op
@@ -636,7 +712,7 @@ private def remoteForecast (scheduler : String) (sqlite directory : System.FileP
   else
     let some selected ← authority.dispatch job | throw (IO.userError "missing incumbent work")
     let expected : UInt64 × UInt64 × String :=
-      if scenario == .changed then (30, 31, "advised") else (20, 21, "incumbent")
+      if scenario == .changed || scenario == .guarded then (30, 31, "advised") else (20, 21, "incumbent")
     expect ((selected.operation, selected.claimant, selected.descriptor) == expected &&
       (← authority.dispatch other).isNone) s!"wrong placement for {repr scenario}"
 
@@ -1013,12 +1089,14 @@ def main (args : List String) : IO Unit := do
   fixture scheduler sqlite directory
   retirementFixture scheduler sqlite (directory / "retirement")
   remoteFixture scheduler sqlite (directory / "remote")
+  forecastGuards directory
   for effect in ["unavailable", "declined", "preserved", "changed"] do
     let observed ← IO.FS.withTempDir (localForecast scheduler sqlite effect true)
     let silent ← IO.FS.withTempDir (localForecast scheduler sqlite effect false)
     expect (observed == silent) s!"reporting changed the {effect} assignment"
   let scenarios := #[ForecastCase.missing, .malformed, .untyped, .wrongKind, .tooLarge,
-      .failed, .incomplete, .preserved, .changed, .competing, .withdrawn, .disabled]
+      .failed, .incomplete, .preserved, .changed, .competing, .withdrawn, .disabled,
+      .guarded, .windowId, .projectionId, .expired, .missingOrigin, .nullTag]
   for scenario in scenarios, i in [:scenarios.size] do
     remoteForecast scheduler sqlite (directory / s!"phase-{i}") scenario
   windowFixture scheduler sqlite (directory / "remote-window")

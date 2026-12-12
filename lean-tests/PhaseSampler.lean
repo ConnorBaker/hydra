@@ -83,7 +83,7 @@ def main (args : List String) : IO Unit := do
   let offer : Offer := ⟨"9/0", "worker-a", false, profile.citation, none, .realization⟩
   let grid : Grid := ⟨profile.citation.recordedAtMs, 10, 1,
     #[⟨"worker-a", .cpuMilli, 1000, #[some 0], some ⟨.ownedProcesses, none⟩⟩], some .running⟩
-  let config : Config := ⟨none, none, some path, "fixture", grid, #[offer]⟩
+  let config : Config := ⟨none, none, some path, "fixture", grid, #[offer], none, none⟩
   let accepted ← generate none config
   expect ((accepted.offers[0]?.map (·.charges)) == some #[0] &&
     (accepted.observed[0]?.bind (·.scope)) == some scope)

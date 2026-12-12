@@ -3,6 +3,7 @@ module
 public import Hydra.Controller.LiveAdmission
 public import Hydra.Controller.DurableQueue.Capacity
 public import Hydra.Controller.DurableQueue.SQLiteCursor
+public import Hydra.Scheduler.ForecastGuard
 public import Hydra.Scheduler.PhaseAdvice
 public import Hydra.Scheduler.RemotePlanner
 import Hydra.Usage.PhaseProfile
@@ -19,6 +20,7 @@ import Hydra.Controller.SQLiteGrantProposalJournal
 import Hydra.Controller.SQLiteJobsetRunRegistry
 import Hydra.Controller.SQLiteRealizationRegistration
 import Lean.Data.Json
+import Std.Time
 
 /-! A finite admission queue recovered from append-only, configured evaluation
 and realization registrations. Its execution policies can supply aligned
@@ -27,7 +29,7 @@ loop and leaves dispatch and settlement to their own authorities. -/
 
 namespace Hydra.Controller.DurableQueue
 
-open Hydra.Scheduler (Snapshot)
+open Hydra.Scheduler (ForecastGuard Snapshot)
 open Hydra.GrantProposal (Call)
 open Lean (FromJson Json ToJson fromJson? toJson)
 
@@ -154,16 +156,17 @@ private def readJson [FromJson α] (file : System.FilePath) : IO α := do
   IO.ofExcept (Json.parse (← IO.FS.readFile file) >>= fromJson?)
 
 private def readForecast (file : System.FilePath) (snapshot : Snapshot) :
-    IO (Option Hydra.Scheduler.PhaseAdvice.Forecast) := do
-  let supplied ← (readJson (α := ForecastInput) file).toBaseIO
-  let .ok forecast := supplied | return none
+    IO (Option (ForecastGuard × Hydra.Scheduler.PhaseAdvice.Forecast)) := do
+  let .ok json ← (readJson (α := Json) file).toBaseIO | return none
+  let .ok applicability := ForecastGuard.parse json | return none
+  let .ok forecast := fromJson? (α := ForecastInput) json | return none
   let mut charges : Std.HashMap (String × String) ForecastCharge := {}
   for offer in forecast.offers do
     let key := (offer.request, offer.alternative)
     if charges.contains key then return none
     charges := charges.insert key offer
-  return some {
-    snapshotId := snapshot.id
+  return some (applicability, {
+    snapshotId := applicability.snapshotId.getD snapshot.id
     dimensions := forecast.resources.map fun resource => ⟨resource.name, resource.limit, resource.held⟩
     charge := fun request offer => do
       let supplied ← charges[(request.id, offer.id)]?
@@ -171,25 +174,43 @@ private def readForecast (file : System.FilePath) (snapshot : Snapshot) :
         | .evaluation => .evaluation
         | .realization => .realization
       guard (!supplied.machine.any (· != offer.machine) && supplied.kind == kind)
-      return supplied.charges }
+      return supplied.charges })
 
 /-- A placement advisory backend, checked against the offered snapshot before any grant. -/
 public abbrev Planner := Snapshot → IO (Except String Snapshot.Plan)
 
-/-- Compare placements only for a checked, nonempty incumbent with a
-configured forecast. A missing file or failed second call leaves the
-incumbent intact. The returned advice belongs to the supplied inputs. -/
-public def refineForecast (path : Option System.FilePath) (planner : Planner) : Planning.Refinement :=
+private def applicable (g : ForecastGuard) (snapshot : Snapshot) (clock : IO Nat) : IO Bool := do
+  let now ← if g.validUntilMs.isSome then do
+      pure (← clock.toBaseIO).toOption
+    else pure none
+  return g.acceptsAt? snapshot.id now
+
+/-- Check the file against the hard parent snapshot. For an expiring
+forecast, sample UTC epoch milliseconds immediately before the comparison
+call and again after it returns. Either missing or out-of-window reading
+makes the comparison unavailable. Read the file afresh for every batch. -/
+public def refineForecastAt (clock : IO Nat) (path : Option System.FilePath) (planner : Planner) :
+    Planning.Refinement :=
   fun snapshot incumbent => do
     let some file := path | return .disabled
     if incumbent.selected.isEmpty then return .disabled
-    let some forecast ← readForecast file snapshot | return .unavailable
+    let some (applicability, forecast) ← readForecast file snapshot | return .unavailable
     match prepared : Hydra.Scheduler.PhaseAdvice.prepare snapshot incumbent forecast with
     | .error _ => return .unavailable
     | .ok comparison =>
       let some projected := comparison.projection | return .unavailable
+      unless ← applicable applicability snapshot clock do return .unavailable
       let reply ← (planner projected).toBaseIO
+      unless ← applicable applicability snapshot clock do return .unavailable
       return .compared comparison ⟨forecast, prepared⟩ (reply.toOption.bind Except.toOption)
+
+/-- Compare placements for a checked, nonempty incumbent. Only explicit
+expiry requires a wall clock. An origin alone retains offline semantics. -/
+public def refineForecast (path : Option System.FilePath) (planner : Planner) : Planning.Refinement :=
+  refineForecastAt (do
+    let .ofNat ms := (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.val
+      | throw (IO.userError "clock precedes the Unix epoch")
+    return ms) path planner
 
 /-- Run the chosen planner on hard capacity first. Optional phase estimates
 can change the placement of that same ordered work. A failed comparison

@@ -143,6 +143,7 @@ public import Hydra.Protocol.WorkerControl.ColdResult
 public import Hydra.Protocol.WorkerControl.Scoped
 public import Hydra.Scheduler
 public import Hydra.Scheduler.BudgetSelection
+public import Hydra.Scheduler.ForecastGuard
 public import Hydra.Scheduler.PhaseAdvice
 public import Hydra.Scheduler.PhaseTelemetry
 public import Hydra.Scheduler.Placement

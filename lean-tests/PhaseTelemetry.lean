@@ -97,6 +97,57 @@ private def checkNativeKinds (file : System.FilePath) (config : Config) (chosen 
     (incomplete.issues[0]?.map (·.reason)) == some "profile point has no usable reading")
     "a missing evaluation reading must preserve attribution without supplying an estimated zero"
 
+private def checkGuards (output : System.FilePath) (input : Json) (legacy : Report) (mixed : Snapshot)
+    (expected : Snapshot.Plan) : IO Unit := do
+  let read (json : Json) : IO Config := IO.ofExcept (fromJson? json)
+  let other := { mixed with id := "different-snapshot" }
+  let movedOther := { expected with snapshotId := other.id }
+  let plan (report : Report) (snapshot : Snapshot) (now : Option Nat) :=
+    PhaseAdvice.plan snapshot (report.forecast snapshot.id now)
+  let fields ← IO.ofExcept (toJson legacy).getObj?
+  expect (!fields.contains "snapshotId" && !fields.contains "validUntilMs" &&
+    fields.get? "originMs" == some (toJson grid.originMs) && plan legacy other none == .ok movedOther)
+    "the grid origin alone should leave a legacy forecast reusable"
+  let bound := input.setObjVal! "snapshotId" (toJson mixed.id)
+  let expiry := toJson (20 : Nat)
+  let timed := input.setObjVal! "validUntilMs" expiry
+  let byId ← generate none (← read bound)
+  let byTime ← generate none (← read timed)
+  expect (plan byId mixed none == .ok expected && plan byId other none == other.plan)
+    "a snapshot guard alone must prevent relabeling without requiring a clock"
+  expect (plan byTime other (some 10) == .ok movedOther && plan byTime other none == other.plan)
+    "a deadline alone must require a clock without binding a snapshot"
+  let both := bound.setObjVal! "validUntilMs" expiry
+  let config ← read both
+  let report ← generate none config
+  let fields ← IO.ofExcept (toJson report).getObj?
+  expect (fields.get? "snapshotId" == some (toJson mixed.id) &&
+    fields.get? "originMs" == some (toJson grid.originMs) && fields.get? "validUntilMs" == some expiry)
+    "the report must publish both supplied guards alongside the original grid origin"
+  expect (plan report mixed (some 10) == .ok expected && plan report mixed (some 19) == .ok expected &&
+    plan report other (some 10) == other.plan)
+    "direct forecasts must match the snapshot even inside the validity window"
+  for now in [none, some 9, some 20, some 21] do
+    expect (plan report mixed now == mixed.plan)
+      s!"missing time or time outside [10,20) must preserve baseline at {repr now}"
+  let consume := Hydra.Controller.DurableQueue.planLocal (some output)
+  IO.FS.writeFile output (toJson byId).compress
+  expect ((← consume mixed) == .ok expected && (← consume other) == other.plan)
+    "the queue must honor the snapshot guard in a generated report"
+  IO.FS.writeFile output (toJson report).compress
+  expect ((← consume mixed) == mixed.plan)
+    "the queue must decline a generated forecast that expired 20 ms after the Unix epoch"
+  for (key, value) in [("snapshotId", Json.null), ("snapshotId", toJson "  "),
+      ("snapshotId", toJson (1 : Nat)), ("validUntilMs", .null), ("validUntilMs", toJson "20"),
+      ("validUntilMs", toJson (9 : Nat)), ("validUntilMs", toJson grid.originMs),
+      ("originMs", toJson grid.originMs)] do
+    expect (!(fromJson? (α := Config) (both.setObjVal! key value)).isOk)
+      s!"invalid producer field accepted: {key}={value.compress}"
+  for invalid in [{ config with snapshotId := some " " },
+      { config with validUntilMs := some grid.originMs }] do
+    expect (!(← (generate none invalid).toBaseIO).isOk)
+      "typed configurations must also reject invalid guards"
+
 private def checkMixed (file output : System.FilePath) (mixed : Snapshot) : IO Unit := do
   let planned := offers.modify 0 fun offer => { offer with kind := .evaluation }
   let profiles : Array RetainedProfile := planned.map fun offer => {
@@ -108,7 +159,11 @@ private def checkMixed (file output : System.FilePath) (mixed : Snapshot) : IO U
     kind := offer.kind
   }
   IO.FS.writeFile file (toJson profiles).compress
-  let config : Config := ⟨none, none, some file, "native-mixed", grid, planned⟩
+  let input := Json.mkObj [("profiles", toJson file), ("history", toJson "native-mixed"),
+    ("offers", toJson planned), ("grid", Json.mkObj [("originMs", toJson grid.originMs),
+      ("slotUsec", toJson grid.slotUsec), ("slots", toJson grid.slots),
+      ("series", toJson grid.series), ("clock", toJson grid.clock)])]
+  let config : Config ← IO.ofExcept (fromJson? input)
   let report ← generate none config
   expect (report.issues.isEmpty && report.offers.map (·.kind) ==
     #[.evaluation, .realization, .realization]) "each vector must retain its observed work kind"
@@ -116,6 +171,7 @@ private def checkMixed (file output : System.FilePath) (mixed : Snapshot) : IO U
     ⟨mixed.id, #[⟨"first/0", .evaluation, onA⟩, ⟨"second/0", .realization, onB⟩]⟩
   expect (mixed.plan != .ok expected && PhaseAdvice.plan mixed (report.forecast mixed.id) == .ok expected)
     "a native evaluation and realization should move the second placement together"
+  checkGuards (output.withExtension "guarded.json") input report mixed expected
   expect (PhaseAdvice.plan hard (report.forecast hard.id) == hard.plan)
     "the same request and alternative cannot consume an evaluation as a realization"
   IO.FS.writeFile output (toJson report).compress
@@ -126,7 +182,7 @@ private def checkMixed (file output : System.FilePath) (mixed : Snapshot) : IO U
 def main (args : List String) : IO Unit := do
   let [sqlite, database, output] := args | throw (IO.userError "expected SQLite, archive and forecast paths")
   populate sqlite database
-  let config : Config := ⟨some sqlite, some database, none, "archive-namespace", grid, offers⟩
+  let config : Config := ⟨some sqlite, some database, none, "archive-namespace", grid, offers, none, none⟩
   let report ← generate (some sqlite) config
   expect (report.issues.isEmpty && report.resources.size == 16 && report.offers.size == 3)
     "complete persisted profiles should yield three aligned forecasts"
@@ -221,7 +277,7 @@ def main (args : List String) : IO Unit := do
     ⟨chosen.profile, ⟨"hydra-worker-b", "second/0", "assigned-execution"⟩,
       #[⟨50, some 0, none, some 0⟩, ⟨50, some 140, some 3000, some 7⟩],
       some .elapsed, some ⟨"other-cgroup-provider", "native-run", .resourceGroup, some .charged⟩, .realization⟩
-  let config : Config := ⟨none, none, some file, "independent-collector", grid, #[chosen]⟩
+  let config : Config := ⟨none, none, some file, "independent-collector", grid, #[chosen], none, none⟩
   checkNativeKinds file config chosen source
   IO.FS.writeFile file (toJson #[source]).compress
   let report ← generate none config
