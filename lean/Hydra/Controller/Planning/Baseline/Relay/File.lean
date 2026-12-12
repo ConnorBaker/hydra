@@ -39,6 +39,11 @@ public def Config.validate (config : Config) : Except String Unit := do
   unless policy.sample.isAbsolute && !policy.sample.toString.contains '\x00' &&
       name != "." && name != ".." do
     throw "expected an absolute relay sample file"
+  -- A first publication must not create its destination during staging.
+  -- Other relays can share this directory, even on case-folding filesystems.
+  let folded := name.toLower
+  if folded.startsWith ".hydra-" && (Hydra.Hex.decode (folded.drop 7).toString).any (·.size == 16) then
+    throw "relay sample file uses a reserved staging name"
 
 -- Absent means initial publication. Never treat corrupt, oversized or
 -- unrelated state as a reset of the replay boundary.
@@ -71,6 +76,12 @@ private def stage (path : System.FilePath) (bytes : ByteArray) : IO Unit :=
       discard <| (IO.FS.removeFile path).toBaseIO
       throw error
 
+private def replace (policy : Policy) (previous : Option Pair) (pair : Pair)
+    (deadline : Nat) (staging : System.FilePath) : IO (Option Pair) := do
+  unless ← timely policy previous pair deadline do return none
+  IO.FS.rename staging policy.sample
+  return some pair
+
 /-- Poll a bounded reader. Only the local policy selects the output. Check
 the deadline and freshness on receipt and after writing, before rename.
 Readers must check freshness again at use. Require a single trusted writer
@@ -87,10 +98,7 @@ public def relayOnce (config : Config) (read : IO (Option Pair)) : IO (Option Pa
   let some parent := policy.sample.parent | throw (IO.userError "missing sample directory")
   let staging := parent / (".hydra-" ++ Hydra.Hex.encode (← IO.getRandomBytes 16))
   stage staging bytes
-  try
-    unless ← timely policy previous pair deadline do return none
-    IO.FS.rename staging policy.sample
-    return some pair
+  try replace policy previous pair deadline staging
   finally
     discard <| (IO.FS.removeFile staging).toBaseIO
 

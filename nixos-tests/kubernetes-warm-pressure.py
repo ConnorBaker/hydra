@@ -163,14 +163,17 @@ with subtest("The same relay resumes delivery and prewarms B before a second int
     (activation,) = [row for row in turns() if row["action"] == "activated"]
     reason = activation["pressure"]
     assert reason["source"] == claimants[0] and reason["cpuMilli"] >= threshold
-    fresh = [row for row in records(relay_log)[cutoff:] if row["published"]]
-    assert any(row["clockUsec"] > stale["last"]["clockUsec"] and row["cpuMilli"] == reason["cpuMilli"]
-               for row in fresh), fresh
+    assert reason["clockUsec"] > stale["last"]["clockUsec"]
+    # The relay appends its log after publishing the file. Wait for that
+    # exact endpoint even when several intervals round to the same rate.
+    until(lambda: any(row["published"] and row["clockUsec"] == reason["clockUsec"]
+                      and row["cpuMilli"] == reason["cpuMilli"] for row in records(relay_log)[cutoff:]))
     assert identity(0) == baseline
     only_baseline()
     elastic = identity(1)
-    print("Dedicated daemon milli-threads", {"idle": low, "stale": high, "activated": reason["cpuMilli"]},
-          flush=True)
+    print("Dedicated daemon milli-threads", {
+        "idle": low, "stale": high, "activated": reason["cpuMilli"], "clockUsec": reason["clockUsec"],
+    }, flush=True)
 
 
 with subtest("A source outage leaves the prewarmed build charged until release"):

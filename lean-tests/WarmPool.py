@@ -83,7 +83,8 @@ def pressure(directory, scheduler, charged):
             action = ["activated", "waiting", "scaledDown", "cold"][i - CASES.index("busy")]
         assert json.loads(rows[2 * i + 1]) == dict(
             name="builder-b", claimant="20", action=action,
-            pressure=dict(source="19", cpuMilli=501 if action == "activated" else None),
+            pressure=(dict(source="19", cpuMilli=501, clockUsec=(i + 1) * 100_000_000)
+                      if action == "activated" else dict(source="19", cpuMilli=None)),
         ), (case, rows)
     sequence = "AG" * CASES.index("busy") + "AGPGAGAGPAG" if charged else "AG" * len(CASES)
     assert trace.read_text().startswith(sequence), trace.read_text()

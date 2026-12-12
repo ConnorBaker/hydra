@@ -37,6 +37,13 @@ private def exercise (sqlite dir : System.FilePath) : IO Unit := do
   let meter : Hydra.Scheduler.HeldLoad.Meter :=
     ⟨"source", ⟨"cpu", "population", .resourceGroup, some .charged⟩, "unit", "boot"⟩
   let config : Relay.Config := ⟨"unused", 20075, 10000, 100, ⟨meter, 120000000, 60000000, sample⟩⟩
+  -- A first publication must not stage directly into a sample path.
+  let target := fun name => { config with meter := {config.meter with sample := dir / name} }
+  for name in [".hydra-00000000000000000000000000000000", ".HYDRA-aBCdef0123456789abcdef0123456789"] do
+    let rejected ← (Relay.relayOnce (target name) (pure none)).toBaseIO
+    check (!rejected.isOk) "a reserved staging name was accepted as a destination"
+  for name in [".hydra-0123", ".hydra-0000000000000000000000000000000x"] do
+    check (target name).validate.isOk "unrelated destination was rejected"
   let rule : Pressure.Rule := ⟨19, 20, config.meter, 1000, 500⟩
   let worker : Worker := ⟨20, false⟩
   let view ← IO.mkRef (⟨"a", false, false⟩ : View)
@@ -106,8 +113,13 @@ private def exercise (sqlite dir : System.FilePath) : IO Unit := do
   reserve ledger 19
   deliver (some high) false
   discard <| step seen none .cold
+  check ((← checkPressure pool rule worker (some (now - 2000)) 0) == (high.last.clockUsec, some 500))
+    "missing high interval before replacement"
   let low := pair 2 0
   deliver (some low) true
+  -- Same path and meter, but the intervening zero now determines the decision.
+  let (newer, changed) ← checkPressure pool rule worker (some (now - 2000)) 0
+  check (newer == low.last.clockUsec && changed.isNone) "scaler reused a superseded high interval"
   deliver (some high) false
   deliver (some { high with lastAtMs := now }) false
   deliver (some { bad with lastAtMs := high.lastAtMs }) false

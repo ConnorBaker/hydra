@@ -112,20 +112,43 @@ def handler (latest : IO (Option Pair)) : H2.StreamHandler :=
 def serve (host : String) (port : UInt16) (latest : IO (Option Pair)) : IO Unit :=
   Hydra.Transport.Grpc.listenH2c { host, port } (handler latest)
 
+/-- Fetch one bounded unary response for this endpoint and deadline. -/
+def fetch (endpoint : Hydra.Transport.Grpc.Endpoint) (deadline : Nat)
+    (request : ByteArray) : IO ByteArray :=
+  endpoint.withConnectionBefore deadline (maxReceivedWireBytes := some maxReceived) fun connection => do
+    let response ← Hydra.Transport.Grpc.boundedUnaryResponse connection maxReceived
+      service method endpoint.authority request
+    Hydra.Transport.Grpc.unaryBody "baseline" maxReply response
+
 /-- A transport failure or a malformed reply leaves the sample unavailable.
 A fresh challenge can receive the same old measurement. -/
 def read (endpoint : Hydra.Transport.Grpc.Endpoint) : IO (Option Pair) := do
-  try
+  let attempt : IO (Option Pair) := do
     let deadline ← endpoint.deadline
     let nonce ← IO.getRandomBytes 32
-    let bytes ← endpoint.withConnectionBefore deadline
-        (maxReceivedWireBytes := some maxReceived) fun connection => do
-      let response ← Hydra.Transport.Grpc.boundedUnaryResponse connection maxReceived
-        service method endpoint.authority (encodeRequest nonce)
-      Hydra.Transport.Grpc.unaryBody "baseline" maxReply response
+    let bytes ← fetch endpoint deadline (encodeRequest nonce)
     let pair := decodeReply nonce bytes
     if (← IO.monoMsNow) ≥ deadline then return none
     return pair
-  catch _ => return none
+  try attempt catch _ => pure none
+
+/-- Both decoders check the nonce length. At that length, the request
+has a common protobuf header followed by the complete nonce. -/
+theorem same_nonce {sent received response : ByteArray} {pair : Pair}
+    (request : decodeRequest (encodeRequest sent) = some received)
+    (reply : decodeReply sent response = some pair) : sent = received ∧ sent.size = 32 := by
+  have first : sent.size = 32 := by
+    by_contra wrong
+    simp [decodeReply, observation, wrong] at reply
+  have second : received.size = 32 := by
+    have read := (Option.filter_eq_some_iff.mp request).1
+    unfold challenge at read
+    simp [Option.bind_eq_some_iff, guard] at read
+    obtain ⟨_, _, _, size, rfl⟩ := read
+    exact size
+  have eq := decodeRequest_exact request
+  refine ⟨?_, first⟩
+  simpa [encodeRequest, Challenge.encode, ByteArray.isEmpty, first, second,
+    Proto.Wire.encodeBytes, Bytes.Pool.pushBytes, ByteArray.append_right_inj] using eq
 
 end Hydra.Controller.Planning.Baseline.Grpc

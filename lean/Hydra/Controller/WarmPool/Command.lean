@@ -151,7 +151,9 @@ public def runFile (file : System.FilePath) (once : Bool) : IO UInt32 := do
         next := next.push (none, watermark)
       | .ok (sample, action) =>
         let pressure := link.toList.map fun rule =>
-          ("pressure", Json.mkObj [("source", toJson rule.source), ("cpuMilli", toJson signal)])
+          -- Only a positive signal identifies an interval that contributed to this turn.
+          let endpoint := signal.toList.map fun _ => ("clockUsec", toJson watermark)
+          ("pressure", Json.mkObj ([("source", toJson rule.source), ("cpuMilli", toJson signal)] ++ endpoint))
         IO.println (Json.mkObj ([("claimant", toJson target.claimant), ("name", toJson target.name),
           ("action", toJson (actionName action))] ++ pressure)).compress
         next := next.push (sample, watermark)
