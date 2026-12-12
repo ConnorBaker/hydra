@@ -1,3 +1,4 @@
+import Hydra.Scheduler.Grpc.Upload.Client
 import Hydra.Protocol.PlacementUpload
 import Hydra.Scheduler.Grpc
 import Hydra.Scheduler.Grpc.UploadGenerated
@@ -15,8 +16,6 @@ open Hydra.Scheduler (Snapshot)
 open Hydra.Scheduler.Envelope (Limits)
 open hydra_scheduler_v1 (UploadHeader UploadInputPage UploadPosition UploadAck UploadOutputPage UploadId)
 open Proto.Wire (WireType)
-
-def service := "hydra.scheduler.v1.SnapshotUpload"
 
 /-- An in-memory upload endpoint's retained-state policy. Byte accounting
 charges serialized input messages and retained encoded selections. -/
@@ -214,83 +213,5 @@ def handler (server : _root_.Grpc.Server) (limits : Limits) : H2.StreamHandler :
         let status := _root_.Grpc.Status.invalidArgument "placement upload requires one complete unary message"
         return { headers := _root_.Grpc.Metadata.trailersOnly status }
     next stream headers body ended sent
-
-private abbrev Client := ExceptT Grpc.PlanError IO
-private abbrev Call := Read.Call
-
-private def reply (call : Call) (method : String) (bytes : ByteArray)
-    (fields : Array (WireType × Bool)) (decode : ByteArray → Except String α) : Client α :=
-  ExceptT.mk do
-    return (← call method bytes) >>= fun payload =>
-      (Grpc.checkFields payload fields *> decode payload).mapError .invalidReply
-
-private def ackReply (call : Call) (method : String) (bytes : ByteArray) : Client UploadAck :=
-  reply call method bytes #[text, text, text, text] UploadAck.decode
-
-private def requireAck (wire : UploadAck) (token snapshot : String) (offset total : Nat) : Client Unit :=
-  ExceptT.mk (pure ((Response.checkAck wire token snapshot offset total).mapError Grpc.PlanError.invalidReply))
-
-private def tokenShape (id : String) : Bool :=
-  id.utf8ByteSize == 64 && id.toList.all fun char =>
-    ('0' ≤ char && char ≤ '9') || ('a' ≤ char && char ≤ 'f')
-
-private def appendPage (call : Call) (token : String) (snapshot : Snapshot)
-    (offset next : Nat) (requests : ByteArray) : Client Unit := do
-  let slice : UploadInputPage := ⟨token, toString offset, requests⟩
-  let accepted ← ackReply call "Append" slice.encode
-  requireAck accepted token snapshot.id next snapshot.requests.size
-
-private def sendPages (call : Call) (limits : Limits) (token : String) (snapshot : Snapshot) : Client Unit := do
-  let envelope (offset : Nat) :=
-    (UploadInputPage.encode ⟨token, toString offset, ByteArray.empty⟩).size
-  let mut start := 0
-  let mut next := 0
-  let mut overhead := envelope 0
-  let mut packed := ByteArray.empty
-  for request in snapshot.requests do
-    let encoded := Grpc.encodeRequestEntry snapshot.resources request
-    if !packed.isEmpty && overhead + Grpc.fieldBytes 3 (packed.size + encoded.size) > limits.requestBytes then
-      appendPage call token snapshot start next packed
-      start := next
-      overhead := envelope next
-      packed := ByteArray.empty
-    if overhead + Grpc.fieldBytes 3 (packed.size + encoded.size) > limits.requestBytes then
-      throw (.invalidRequest "one complete placement request exceeds the upload page envelope")
-    packed := packed ++ encoded
-    next := next + 1
-  if !packed.isEmpty then appendPage call token snapshot start next packed
-
-private def exchange (call : Call) (limits : Limits) (token : String) (snapshot : Snapshot) :
-    Client Snapshot.Plan := do
-  sendPages call limits token snapshot
-  let request : UploadPosition := ⟨token, toString snapshot.requests.size⟩
-  let closed ← ackReply call "Finish" request.encode
-  let some extent := closed.total.toNat? | throw (.invalidReply "invalid placement result extent")
-  unless extent ≤ snapshot.requests.size do throw (.invalidReply "placement result exceeds the request count")
-  requireAck closed token snapshot.id 0 extent
-  ExceptT.mk (Read.readPlan call token snapshot extent)
-
-/-- Submit a logical snapshot in bounded contiguous request pages. Each call
-owns a connection and uses the same deadline. Yield a plan only after
-validating the complete returned placement against the retained snapshot. -/
-def planBefore (host : String) (address : Std.Net.SocketAddressV4) (deadline : Nat)
-    (snapshot : Snapshot) (limits : Limits := .default) : IO (Except Grpc.PlanError Snapshot.Plan) := do
-  if let .error cause := Snapshot.validate snapshot ⟨snapshot.id, #[]⟩ then
-    return .error (.invalidRequest cause)
-  let call := Grpc.unaryPayloadBefore host address deadline limits service
-  let openRequest : UploadHeader :=
-    ⟨Grpc.encodeRequest { snapshot with requests := #[] }, toString snapshot.requests.size⟩
-  let opened ← match ← (ackReply call "Begin" openRequest.encode).run with
-    | .ok opened => pure opened
-    | .error cause => return .error cause
-  let token := opened.upload_id
-  unless tokenShape token do return .error (.invalidReply "invalid placement upload token")
-  let result ← (do
-    requireAck opened token snapshot.id 0 snapshot.requests.size
-    exchange call limits token snapshot : Client Snapshot.Plan).run
-  let cleanupDeadline := min deadline ((← IO.monoMsNow) + 250)
-  discard <| Grpc.unaryPayloadBefore host address cleanupDeadline limits service "Release"
-    (UploadId.encode ⟨token⟩)
-  return result
 
 end Hydra.Scheduler.Grpc.Upload

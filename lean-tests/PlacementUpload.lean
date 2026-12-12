@@ -45,14 +45,17 @@ private def checkResults : IO Unit := do
     expect (!(push "handle" snapshot 2 first.rows last.range (fun _ => .ok rows)).isOk)
       "accepted a nonadvancing or overflowing result page"
 
+private def largeRequests (n : Nat) (offer other : Snapshot.Alternative) : Array Snapshot.Request :=
+  (Array.range n).map fun i =>
+    ⟨toString i, if i % 2 == 0 then .evaluation else .realization, #[offer, other]⟩
+
 -- Build an external reply directly so the test exercises the validator
 -- independently of the reference planner's construction cost.
 private def checkLargePlan : IO Unit := do
   let n := 2048
   let offer : Snapshot.Alternative := ⟨"slot", "A", #[1]⟩
   let other : Snapshot.Alternative := ⟨"other", "B", #[1]⟩
-  let requests := (Array.range n).map fun i =>
-    (⟨toString i, if i % 2 == 0 then .evaluation else .realization, #[offer, other]⟩ : Snapshot.Request)
+  let requests := largeRequests n offer other
   let snapshot : Snapshot := ⟨"large", #[⟨"cpu", n + 1, 1⟩], requests⟩
   let rows := requests.reverse.map fun r => (⟨r.id, r.kind, offer⟩ : Snapshot.Selection)
   let plan : Snapshot.Plan := ⟨snapshot.id, rows⟩
@@ -187,14 +190,43 @@ private def check (address : SocketAddressV4) (calls : IO.Ref Nat) : IO Unit := 
   expect (decide (plan = reference) && (← calls.get) == 2)
     "the native client did not validate a single exact logical result"
 
-def main : IO Unit := do
-  checkResults
-  checkLifetime
-  checkLargePlan
+-- The first offer wins ties despite its lexically later ID. Held load
+-- leaves one fallback, then one omission before a zero-charge request.
+private def largePlacement : Snapshot × Snapshot.Plan :=
+  let n := 2048
+  let first : Snapshot.Alternative := ⟨"slot", "A", #[1, 0]⟩
+  let fallback : Snapshot.Alternative := ⟨"other", "B", #[0, 1]⟩
+  let free : Snapshot.Alternative := ⟨"free", "A", #[0, 0]⟩
+  let work := largeRequests n first fallback
+  let snapshot : Snapshot := ⟨"ordered", #[⟨"cpu", n, 2⟩, ⟨"io", 3, 2⟩],
+    work.push ⟨"last", .evaluation, #[free]⟩⟩
+  let rows := (work.extract 0 (n - 2)).map fun r => (⟨r.id, r.kind, first⟩ : Snapshot.Selection)
+  let expected := (rows.push ⟨"2046", .evaluation, fallback⟩).push ⟨"last", .evaluation, free⟩
+  (snapshot, ⟨snapshot.id, expected⟩)
+
+private def checkLargeUpload (address : SocketAddressV4) (calls : IO.Ref Nat) : IO Unit := do
+  let (snapshot, expected) := largePlacement
+  let submit := fun input => do
+    Hydra.Scheduler.Grpc.Upload.planBefore "127.0.0.1" address ((← IO.monoMsNow) + 20000) input
+  let answer ← match ← submit snapshot with
+    | .ok plan => pure plan
+    | .error cause => throw (IO.userError cause.message)
+  expect (decide (answer = expected) && (← calls.get) == 1)
+    "large upload changed request order, first fit, held charges or zero-cost work"
+  let duplicate := { snapshot with requests := snapshot.requests.push ⟨"0", .realization, #[]⟩ }
+  let .error localError := duplicate.plan | throw (IO.userError "planner accepted duplicate work")
+  let .error (.invalidRequest remoteError) ← submit duplicate
+    | throw (IO.userError "upload accepted duplicate work or failed after submission")
+  expect (localError == "duplicate request identifier \"0\"" && remoteError == localError &&
+    (← calls.get) == 1) "schema rejection changed or invoked the planner"
+
+-- A previous client's best-effort Release need not free this fixture's slot.
+private def withServer (expected : Snapshot)
+    (exercise : SocketAddressV4 → IO.Ref Nat → IO Unit) : IO Unit := do
   let calls ← IO.mkRef (0 : Nat)
   let server ← Hydra.Scheduler.Grpc.Upload.register Grpc.Server.empty
     { active := 1, retainedBytes := 1024 * 1024 } .default fun snapshot => do
-      expect (decide (snapshot = fixtureSnapshot)) "the planner received a different logical snapshot"
+      expect (decide (snapshot = expected)) "the planner received a different logical snapshot"
       calls.modify (· + 1)
       return snapshot.plan.mapError fun cause => .invalidArgument cause
   let handler := Hydra.Scheduler.Grpc.Upload.handler server .default
@@ -205,9 +237,16 @@ def main : IO Unit := do
     let .v4 address ← listener.getSockName | throw (IO.userError "expected IPv4")
     let peer ← IO.asTask (prio := .dedicated) (serve listener handler)
     try
-      check address calls
+      exercise address calls
     finally
       IO.cancel peer
   finally
     listener.close
+
+def main : IO Unit := do
+  checkResults
+  checkLifetime
+  checkLargePlan
+  withServer fixtureSnapshot check
+  withServer largePlacement.1 checkLargeUpload
   IO.println "positional native placement upload passed"

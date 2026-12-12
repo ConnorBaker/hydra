@@ -77,6 +77,7 @@ pkgs.stdenv.mkDerivation (
               "Hydra.Controller.ParallelEvaluation.Grpc"
               "Hydra.Controller.RemoteEvaluationWork.Grpc"
               "Hydra.Controller.WorkerDispatch"
+              "Hydra.Scheduler.Grpc.Upload.Trace"
             ]
             ++ verifiers
           )
