@@ -117,7 +117,7 @@ def forward_loopback(lane, index):
 def frontend(replica, host, lanes, count):
     app = labels(replica)
     sections = "\n".join(
-        f"""printf '[%s]\\nhost=hydra-db-rw.hydra.svc.cluster.local\\ndbname=%s\\nuser=%s\\npassword=%s\\ntarget_session_attrs=read-write\\nconnect_timeout=5\\n' \
+        f"""printf '[%s]\\nhost=hydra-db-rw.hydra.svc.cluster.local\\ndbname=%s\\nuser=%s\\npassword=%s\\ntarget_session_attrs=read-write\\n@pgTimeouts@\\n' \
           '{lane["database"]}' '{lane["database"]}' "$PG_FIXTURE_USER" "$PG_FIXTURE_PASSWORD"
 """ for lane in lanes
     )

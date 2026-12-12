@@ -1,6 +1,7 @@
 {
   pkgs,
   web,
+  pgTimeouts,
 }:
 
 let
@@ -18,6 +19,7 @@ let
     ];
   };
   replacements = {
+    pgTimeouts = lib.concatStringsSep "\\\\n" pgTimeouts;
     web = lib.getExe web;
     curl = lib.getExe pkgs.curl;
     bash = lib.getExe pkgs.bash;

@@ -23,7 +23,7 @@ with subtest("Install the synchronous database, ingress and gated remote evaluat
 def install_builder_credentials(guest, database, database_ip):
     service_file = "/run/kube-pg-service.conf"
     entry = (f"[{database}]\nhost={database_ip}\ndbname={database}\nuser=hydra\n"
-             "password=fixture-hydra-postgres\ntarget_session_attrs=read-write\nconnect_timeout=5\n")
+             "password=fixture-hydra-postgres\ntarget_session_attrs=read-write\n@pgTimeouts@\n")
     guest.succeed("umask 077 && " + join(["printf", "%s", entry]) + " > " + service_file)
     return service_file
 

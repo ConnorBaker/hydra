@@ -15,7 +15,18 @@ let
     evaluator = ./kubernetes-hydra-evaluator-loss.py;
     builder = ./kubernetes-hydra-builder-loss.py;
   };
-  frontend = import ./kubernetes-hydra-web.nix { inherit pkgs web; };
+  # Detect a lost established connection after the database host is powered off.
+  pgTimeouts = [
+    "connect_timeout=5"
+  ]
+  ++ lib.optionals (loss == "writer") [
+    "keepalives=1"
+    "keepalives_idle=3"
+    "keepalives_interval=2"
+    "keepalives_count=3"
+    "tcp_user_timeout=10000"
+  ];
+  frontend = import ./kubernetes-hydra-web.nix { inherit pkgs web pgTimeouts; };
   producer = import ./kubernetes/evaluator.nix {
     inherit pkgs evaluator;
     hostname = "kube4";
@@ -122,6 +133,10 @@ in
               ++ endpoint "builder-b" "kube3";
           };
         }
+        // lib.optionalAttrs (loss == "writer") {
+          inherit pgTimeouts;
+          bash = lib.getExe pkgs.bash;
+        }
         // lib.optionalAttrs (loss == "builder") {
           grpcurl = lib.getExe pkgs.grpcurl;
           workerProto = toString (
@@ -142,6 +157,9 @@ in
       if loss == "gateways" then
         builtins.readFile ./kubernetes-concurrent-gateways.py
       else
-        builtins.readFile ./kubernetes-hydra.py + builtins.readFile scenario.${loss}
+        builtins.replaceStrings [ "@pgTimeouts@" ] [ (lib.concatStringsSep "\\n" pgTimeouts) ] (
+          builtins.readFile ./kubernetes-hydra.py
+        )
+        + builtins.readFile scenario.${loss}
     );
 }
