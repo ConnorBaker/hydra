@@ -5,6 +5,7 @@ import fcntl
 import http.client
 import json
 import os
+import re
 import signal
 import socket
 import stat
@@ -109,7 +110,7 @@ def resolve_databases(root, config, *fields):
     return changed
 
 
-def check_scheduler(root, remote, queue, producer):
+def check_scheduler(root, remote, queue):
     registry = object_value(remote.get("registry"), "gateway remote.registry")
     named = object_value(remote.get("namedQueue"), "gateway remote.namedQueue")
     registrations = absolute_role_path(root, queue.get("registrations"), "scheduler registrations")
@@ -123,20 +124,93 @@ def check_scheduler(root, remote, queue, producer):
     ):
         raise DeploymentError("the scheduler and gateway must share the named ledger, pool and resource limits")
 
-    placement = object_value(named.get("evaluationPlacement"), "namedQueue.evaluationPlacement")
-    evaluator = object_value(remote.get("evaluator"), "gateway remote.evaluator")
-    authority = evaluator.get("authority")
-    route = scheduler_route(queue, "evaluators", "authority", authority)
-    if route.get("claimant") != placement.get("claimant") or any(
-        route.get(key) != evaluator.get(key) for key in ("host", "port")
-    ):
-        raise DeploymentError("the scheduler and gateway must agree on the evaluator endpoint and claimant")
-    protected = authority.startswith("hydra-journal-v1:")
-    if (route.get("enablePrelaunch") is True) != protected:
-        raise DeploymentError("scheduler enablePrelaunch must match the provisioned evaluator authority")
-    if producer is not None and producer.get("prelaunchAuthority") != (authority if protected else None):
-        raise DeploymentError("the bundled evaluator must match the configured journal authority")
     scheduler_routes(queue, "realizationWorkers")
+
+
+def evaluation_routes(remote, queue):
+    named = remote["namedQueue"]
+    primary = object_value(remote.get("evaluator"), "gateway remote.evaluator")
+    alternatives = "evaluationPlacements" in named
+    if alternatives:
+        placements = named["evaluationPlacements"]
+        if "evaluationPlacement" in named or not isinstance(placements, list) or not placements:
+            raise DeploymentError("configure only a nonempty namedQueue.evaluationPlacements array")
+        retained = remote.get("retainedEvaluators", [])
+        if not isinstance(retained, list):
+            raise DeploymentError("remote.retainedEvaluators requires an array")
+        routes = [primary] + [object_value(item, "retained evaluator") for item in retained]
+    else:
+        placement = object_value(named.get("evaluationPlacement"), "namedQueue.evaluationPlacement")
+        placements = [placement | {"authority": primary.get("authority")}]
+        routes = [primary]
+
+    offered = {}
+    for placement in placements:
+        authority = object_value(placement, "evaluation placement").get("authority")
+        route = scheduler_route(queue, "evaluators", "authority", authority)
+        if alternatives and not re.fullmatch("hydra-journal-v1:[0-9a-f]{64}", authority):
+            raise DeploymentError("every alternative requires a provisioned journal authority")
+        matches = [endpoint for endpoint in routes if endpoint.get("authority") == authority]
+        if authority in offered or len(matches) != 1:
+            raise DeploymentError("each offered authority requires one placement and one gateway endpoint")
+        endpoint = matches[0]
+        claimant = placement.get("claimant")
+        if not isinstance(claimant, str) or not claimant or route.get("claimant") != claimant:
+            raise DeploymentError("the scheduler and gateway must agree on the evaluator claimant")
+        number = port(route.get("port"), "scheduler evaluator port")
+        host = route.get("host")
+        if not isinstance(host, str) or not host or host != endpoint.get("host") or (
+            number != port(endpoint.get("port"), "gateway evaluator port")
+        ):
+            raise DeploymentError("the scheduler and gateway must agree on the evaluator endpoint")
+        if (route.get("enablePrelaunch") is True) != authority.startswith("hydra-journal-v1:"):
+            raise DeploymentError("scheduler enablePrelaunch must match the provisioned evaluator authority")
+        offered[authority] = endpoint
+    return offered
+
+
+def bundled_evaluators(root, config, remote, queue):
+    # The gateway checks profile compatibility. Bind each local producer to
+    # its own configured authority here, independently of configuration order.
+    offered = evaluation_routes(remote, queue) if queue is not None else {}
+    named = remote.get("namedQueue")
+    alternatives = isinstance(named, dict) and "evaluationPlacements" in named
+    if "evaluators" in config:
+        files = config["evaluators"]
+        if "evaluator" in config or not alternatives or not offered:
+            raise DeploymentError("deployment.evaluators requires a scheduler and evaluationPlacements only")
+        if not isinstance(files, list) or len(files) != len(offered):
+            raise DeploymentError("bundle one evaluator configuration per offered authority")
+        services = []
+        paths = set()
+        for file in files:
+            path = config_path(root, file, "evaluators entry")
+            producer = read_config(path)
+            authority = producer.get("prelaunchAuthority")
+            if not isinstance(authority, str) or authority not in offered:
+                raise DeploymentError("each bundled evaluator must match a distinct offered journal authority")
+            journal = absolute_role_path(root, producer.get("journal"), "evaluator journal")
+            if journal.exists():
+                info = journal.stat()
+                journal = (info.st_dev, info.st_ino)
+            if journal in paths:
+                raise DeploymentError("bundled evaluators require separate journals")
+            paths.add(journal)
+            number = local_port(offered.pop(authority), "gateway evaluator route")
+            services.append((path, number))
+        return services
+    if "evaluator" not in config:
+        return []
+    if alternatives:
+        raise DeploymentError("use deployment.evaluators to bundle all evaluationPlacements")
+    path = config_path(root, config["evaluator"], "evaluator")
+    producer = read_config(path)
+    if offered:
+        (authority,) = offered
+        protected = authority.startswith("hydra-journal-v1:")
+        if producer.get("prelaunchAuthority") != (authority if protected else None):
+            raise DeploymentError("the bundled evaluator must match the configured journal authority")
+    return [(path, local_port(remote.get("evaluator"), "gateway remote.evaluator"))]
 
 
 def worker_boundary(root, remote, config, allow_unsettled, queue):
@@ -293,7 +367,6 @@ def run(deployment, web, evaluator, worker, probe, scheduler, highs):
     root = deployment.parent
     config = read_config(deployment)
     gateway = config_path(root, config.get("gateway"), "gateway")
-    evaluator_config = config_path(root, config["evaluator"], "evaluator") if "evaluator" in config else None
     worker_config = config_path(root, config["worker"], "worker") if "worker" in config else None
     web_port = port(config.get("webPort", 3000), "webPort")
     gateway_port = port(config.get("gatewayPort", 8089), "gatewayPort")
@@ -301,9 +374,8 @@ def run(deployment, web, evaluator, worker, probe, scheduler, highs):
 
     ports = [web_port, gateway_port]
     remote = {}
-    if evaluator_config or worker_config or "scheduler" in config:
+    if worker_config or any(field in config for field in ("evaluator", "evaluators", "scheduler")):
         remote = object_value(gateway_config.get("remote"), "gateway remote")
-    producer = read_config(evaluator_config) if evaluator_config else None
     queue = None
     copies = {}
     if "scheduler" in config:
@@ -313,10 +385,9 @@ def run(deployment, web, evaluator, worker, probe, scheduler, highs):
             copies["scheduler"] = queue
         if resolve_databases(root, remote, "registry.database", "namedQueue.ledger"):
             copies["gateway"] = gateway_config
-        check_scheduler(root, remote, queue, producer)
-    if evaluator_config:
-        evaluator_port = local_port(remote.get("evaluator"), "gateway remote.evaluator")
-        ports.append(evaluator_port)
+        check_scheduler(root, remote, queue)
+    producers = bundled_evaluators(root, config, remote, queue)
+    ports.extend(number for _, number in producers)
     if worker_config:
         settings = read_config(worker_config)
         if queue is not None and resolve_databases(root, settings, "ledger.database"):
@@ -366,10 +437,11 @@ def run(deployment, web, evaluator, worker, probe, scheduler, highs):
                     "planner", planner_command,
                     lambda: grpc_ready(probe, planner_port),
                 )
-            if evaluator_config:
+            for evaluator_config, evaluator_port in producers:
                 supervisor.start(
-                    "evaluator", [evaluator, evaluator_config, f"{LOOPBACK}:{evaluator_port}"],
-                    lambda: grpc_ready(probe, evaluator_port),
+                    f"evaluator {evaluator_port}" if len(producers) > 1 else "evaluator",
+                    [evaluator, evaluator_config, f"{LOOPBACK}:{evaluator_port}"],
+                    lambda number=evaluator_port: grpc_ready(probe, number),
                 )
             if worker_config and supervisor.stop_signal is None:
                 if boundary is not None and not (boundary / "boundary.json").exists():

@@ -10,6 +10,9 @@
 pkgs.writeShellApplication {
   name = "hydra";
   inheritPath = false;
+  derivationArgs.postCheck = ''
+    ${pkgs.lib.getExe pkgs.python3} ${./lean-local-test.py} ${./lean-local.py}
+  '';
   text = ''
     export HYDRA_SCHEDULER_SQLITE=${pkgs.sqlite.bin}/bin/sqlite3
     exec ${pkgs.lib.getExe pkgs.python3} ${./lean-local.py} \

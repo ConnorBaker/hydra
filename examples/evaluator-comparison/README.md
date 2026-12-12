@@ -111,6 +111,35 @@ charged. Resolve unfinished work before changing the deployment. The
 example provides no automatic recovery of an interrupted direct launch
 or protection of outputs from garbage collection.
 
+## Offer both jobsets to two evaluator services
+
+Stop the other scheduled example first because the ports overlap. From
+the checkout root on Linux, keep a separate output link for the pinned
+nix-eval-jobs executable and initialize a fresh directory.
+
+```sh
+mkdir -p .lake/tmp _out
+export TMPDIR="$PWD/.lake/tmp"
+nix build .#hydra-evaluator-comparison --out-link _out/dual-inputs
+nix run .#hydra-init-evaluator-comparison -- _out/dual-comparison
+nix run .#hydra -- _out/dual-comparison/deployment.json
+```
+
+Use the same two jobset pages on port 3002 and the output checks above.
+Both services offer both profiles. The services listen on ports 50062
+and 50063. Each has its own evaluation slot and protected journal.
+The inline planner can use the second service while the first slot
+is held. Quick runs can both use the first service. The single build
+slot and the direct execution assumptions above still apply.
+
+Keep the same checkout, output link, profiles, routes and private
+directory in place. The generated profiles and journals use absolute
+paths. To restart, repeat only the last command. Initialization refuses
+an existing directory, even after an interrupted setup. For a fresh
+comparison, use a different directory. Retire the old directory and
+its output link only after all work there has settled and its services
+have stopped.
+
 ## Compare full Nixpkgs releases
 
 On x86-64 Linux the following command runs both providers twice on each

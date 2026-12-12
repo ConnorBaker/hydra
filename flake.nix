@@ -480,6 +480,17 @@
             program = "${packages.${system}.hydra-local}/bin/hydra";
             meta.description = "Run Hydra's local web, evaluator, and realization services";
           };
+          hydra-init-evaluator-comparison = {
+            type = "app";
+            program = toString (
+              pkgs.writeShellScript "hydra-init-evaluator-comparison" ''
+                exec ${pkgs.lib.getExe pkgs.python3} ${./examples/evaluator-comparison/initialize.py} \
+                  ${packages.${system}.hydra-evaluator-comparison} \
+                  ${pkgs.lib.getExe packages.${system}.hydra-evaluator-worker} "$@"
+              ''
+            );
+            meta.description = "Initialize a private scheduled comparison with two evaluator journals";
+          };
           hydra-evaluator-worker = {
             type = "app";
             program = "${packages.${system}.hydra-evaluator-worker}/bin/hydra-evaluator-worker";
