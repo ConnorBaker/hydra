@@ -70,24 +70,8 @@ pkgs.stdenv.mkDerivation (
       lake build ${
         lib.escapeShellArgs (
           apps
-          ++ lib.optionals withFixtures (
-            # Include adapter proofs and the modules used by interpreted fixtures.
-            [
-              "Hydra"
-              "Hydra.Controller.JobsetRunRegistry.GrpcObservation"
-              "Hydra.Controller.ParallelEvaluation.Grpc"
-              "Hydra.Controller.RemoteEvaluationWork.Grpc"
-              "Hydra.Controller.WorkerDispatch"
-              "Hydra.Controller.WorkerDispatch.GrpcHistory"
-              "Hydra.Scheduler.Grpc.Upload.Trace"
-              "Hydra.Scheduler.Grpc.Upload.Session"
-              "Hydra.Scheduler.Grpc.Upload.Global"
-              "Hydra.Scheduler.Grpc.Upload.Provenance"
-              "Hydra.Web.Http.Observation"
-              "Hydra.Web.Jobsets.NativeRegistration"
-            ]
-            ++ verifiers
-          )
+          # Lake's Hydra library includes adapter proofs outside the umbrella import.
+          ++ lib.optionals withFixtures ([ "Hydra" ] ++ verifiers)
         )
       }
       runHook postBuild

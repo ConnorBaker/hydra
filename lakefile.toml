@@ -40,6 +40,7 @@ name = "lean-grpc"
 rev  = "2e7712ae2f43a26a03790b573e2d788616cef655"
 
 [[lean_lib]]
+globs  = [ "Hydra.*" ]
 name   = "Hydra"
 srcDir = "lean"
 
