@@ -135,11 +135,11 @@ private def Config.replayChecked (config : Config StartFailure) (observation : S
     let resolve := fun identity => pure (if identity == route.identity then some reader else none)
     if let some (store, manifest) := checkpoints then
       let request : ReplayCheckpoint.Request :=
-        ⟨parent, scope, assignment, settlement, "hydra.iets.ordinary-manifest-replay.v1"⟩
+        ⟨parent, scope, assignment, settlement, "hydra.iets.ordinary-manifest-replay.v2"⟩
       let marker := fun outcome => if manifest.complete parent scope #[] outcome then some "completed" else none
       let inspect (row : ParallelEvaluation.Row) : Option (Option (List String × String)) := do
         let (report, _) ← row.report?
-        guard (manifest.allowsReport report && (!report.result.isOk || config.geometry.owner report.name == route.chunk))
+        guard (ParallelEvaluation.reportInScope config.geometry route.chunk report && manifest.allowsReport report)
         return Materialize.positiveProjection report
       match ← store.verify request resolve marker inspect limit config.replayReports with
       | .unavailable => return .error .uncertified
@@ -151,7 +151,7 @@ private def Config.replayChecked (config : Config StartFailure) (observation : S
     let complete (rows : Array ParallelEvaluation.Row) (outcome : IetsJournal.TerminalOutcome) :
         Option (Array (IetsInventory.Frame config.geometry)) := do
       let reports := rows.filterMap ParallelEvaluation.Row.report?
-      guard (reports.all (fun (report, _) => !report.result.isOk || config.geometry.owner report.name == route.chunk) &&
+      guard (reports.all (fun (report, _) => ParallelEvaluation.reportInScope config.geometry route.chunk report) &&
         config.complete parent scope reports outcome)
       if config.input.inventoryRowLimit.isNone then return #[]
       checkedInventories route rows

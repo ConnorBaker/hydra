@@ -252,6 +252,12 @@ private def validate (input : Input) {geometry : Geometry} (shards : Array (Shar
     if duplicateProfile then throw (.duplicateProfile chunk)
     profiles := nextProfiles
 
+/-- Live delivery and replay assign every named report to its chunk. Only
+a diagnostic at the root may be repeated by any producer. Whether an
+in-scope diagnostic prevents completion is a separate parent decision. -/
+public def reportInScope (geometry : Geometry) (chunk : Fin geometry.count) (report : Iets.Report) : Bool :=
+  (report.name.isEmpty && !report.result.isOk) || geometry.owner report.name == chunk
+
 private def consume (input : Input) {geometry : Geometry} (shard : Shard geometry StartFailure) (origin : Attribution)
     (initial : Cursor) (limit : Nat) (polling : Remote.Polling) (emit : Event → IO Unit) :
     BaseIO (Cursor × Except (Failure StartFailure) IetsJournal.TerminalOutcome) := do
@@ -269,9 +275,8 @@ private def consume (input : Input) {geometry : Geometry} (shard : Shard geometr
       | .ok (.ok page) => pure page
     for row in page.reports do
       let some (report, _) := row.report.report? | continue
-      unless report.name.isEmpty && !report.result.isOk do
-        let owner := geometry.owner report.name
-        unless owner == shard.chunk do return (cursor, .error (.misplacedReport row.ordinal owner.val))
+      unless reportInScope geometry shard.chunk report do
+        return (cursor, .error (.misplacedReport row.ordinal (geometry.owner report.name).val))
     for row in page.reports do
       let some (report, original) := row.report.report? | continue
       if let .error cause ← (emit ⟨origin, row.ordinal, report, original⟩).toBaseIO then

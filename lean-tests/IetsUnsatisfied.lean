@@ -24,7 +24,7 @@ private def unrelated := r#"{"attrPath":["other","job"],"drvPath":"other.drv","o
 
 private def setup (partition : Geometry) (manifest : IetsCoverage.Manifest)
     (journal : Journal.Store ByteArray ByteArray ByteArray) (route : IO.Ref Route)
-    (number : UInt64) : IetsRun.Config String × IetsRun.Worker :=
+    (number : UInt64) (report := unrelated) : IetsRun.Config String × IetsRun.Worker :=
   let parentAttempt : Journal.Attempt := ⟨11, number⟩
   let worker : IetsRun.Worker := ⟨"exact fixture authority", ⟨29, number⟩, "fixture store", "chunk-0"⟩
   let root := manifest.root "required jobs"
@@ -52,7 +52,7 @@ private def setup (partition : Geometry) (manifest : IetsCoverage.Manifest)
            | .conflict => return .error "journal binding conflicts"
            | .replayed => return .ok .existing
            | .created =>
-             check ((← journal.append worker.attempt 0 unrelated.toUTF8) == .appended) "could not retain Iets report"
+             check ((← journal.append worker.attempt 0 report.toUTF8) == .appended) "could not retain Iets report"
              check ((← journal.«seal» worker.attempt ⟨1, IetsJournal.encodeTerminal .completed⟩) == .sealed)
                "could not retain Iets terminal marker"
              return .ok .admitted
@@ -153,6 +153,45 @@ private def run (sqlite database : System.FilePath) : IO Unit := do
     "an exact journal with an unaccepted positive became a finite refusal"
   check ((← unreconciled.seals.observe unrecorded.parent.id).any (·.receipt.isNone))
     "a mismatched physical ledger retained a terminal receipt"
+
+  -- A supplied settlement need not have passed through the live consumer.
+  -- Replay must reject a misplaced diagnostic independently, even though it
+  -- lies outside the required prefix and contributes no positive receipt.
+  let chunks ← IO.ofExcept (geometry 2 2 2)
+  let owner := chunks.owner ["other"]
+  let some peer := chunks.chunks.find? (· != owner) | throw (IO.userError "missing peer")
+  let warning := r#"{"attrPath":["other"],"error":"warning","fatal":false}"#
+  let some nonRoot := chunks.chunks.find? (· != chunks.owner []) | throw (IO.userError "missing peer")
+  let global := r#"{"attrPath":[],"error":"warning","fatal":false}"#
+  let mut number : UInt64 := 2
+  for incremental in [false, true] do
+    for (line, chunk, live, replay) in
+        [(warning, owner, true, true), (warning, peer, false, false), (global, nonRoot, true, false)] do
+      number := number + 1
+      let (base, child) := setup chunks manifest journal route number line
+      let cfg := { base with
+        geometry := chunks
+        chunkFor := fun scope => if scope == base.root then some chunk else none
+        incrementalManifest := if incremental then some manifest else none }
+      let current ← IetsRun.openSQLite sqlite database cfg registrations
+      let .recorded (.assigned held) ← current.claim "claim" cfg.root.id 0 child
+        | throw (IO.userError "diagnostic fixture could not claim its shard")
+      let .ok observed ← current.stream { maxIdlePolls := 0, wait := pure () }
+        | throw (IO.userError "invalid diagnostic fixture")
+      let #[only] := observed.shards | throw (IO.userError "expected one assigned shard")
+      if live then
+        check (observed.allSuccessfulSeals && only.cursor.next == 1) "in-scope diagnostic blocked live delivery"
+      else
+        let .error (.misplacedReport 0 expected) := only.outcome
+          | throw (IO.userError "live delivery missed the wrong diagnostic owner")
+        check (expected == owner.val && only.cursor.next == 0) "wrong ownership or cursor"
+      let command := SQLite.Command.settle cfg.root.id held cfg.root.scope "checked terminal journal" #[]
+      check ((← current.authority.submit cfg.parent.id "settle" command) == .recorded .settled)
+        "diagnostic fixture did not settle"
+      match ← current.close with
+      | .sealed ⟨_, .unsatisfied ..⟩ => check replay "inadmissible diagnostic produced a terminal refusal"
+      | .uncertified => check (!replay) "an owned unrelated diagnostic blocked replay"
+      | _ => throw (IO.userError "unexpected diagnostic decision")
 
 def main (args : List String) : IO Unit := do
   let [sqlite, database] := args | throw (IO.userError "expected SQLite executable and fixture database path")
