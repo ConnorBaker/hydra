@@ -139,16 +139,14 @@ private def checkCached (old : RecoveryPostgres.Service) (root : System.FilePath
   let (store, _) ← RecoveryPostgres.openWith cached pool 1 (.routed scope)
   assertThat ((← store.read grant.key) = .pending) "expected pending on the old route before fencing"
   IO.FS.writeFile (root / "routed-ready") ""
-  for _ in [:600] do
-    if ← (root / "routed-terminal").pathExists then
-      let raw ← old.transaction
-        "SELECT state FROM hydra_reserved_launch_completion.recoverable_requests WHERE request_id = 30" true
-      assertThat (raw = "pending") "old writer was unreachable or did not have the stale snapshot"
-      requireEpochFence (store.authority grant.key)
-      requireEpochFence (RecoveryPostgres.readClaimWith cached pool 1 grant.key grant.dispatch (.routed scope))
-      return ()
-    IO.sleep 50
-  throw (IO.userError "successor did not reach the terminal observation")
+  -- The parent signals after the successor has verified its terminal decision.
+  assertThat ((← (← IO.getStdin).getLine) = "released\n") "missing release signal"
+  assertThat (← (root / "routed-terminal").pathExists) "successor did not reach the terminal observation"
+  let raw ← old.transaction
+    "SELECT state FROM hydra_reserved_launch_completion.recoverable_requests WHERE request_id = 30" true
+  assertThat (raw = "pending") "old writer was unreachable or did not have the stale snapshot"
+  requireEpochFence (store.authority grant.key)
+  requireEpochFence (RecoveryPostgres.readClaimWith cached pool 1 grant.key grant.dispatch (.routed scope))
 
 def main (args : List String) : IO Unit := do
   let [phase, psql, sqlite, root, cluster] := args

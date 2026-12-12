@@ -302,7 +302,7 @@ def run_cooperative(lean, driver, pg_bin, sqlite, root):
             GRANT EXECUTE ON FUNCTION hydra_authority_gate.admit(text, text, numeric) TO {ROLE}
         """)
         setup_standby(spec)
-        cached = subprocess.Popen(command("cached"), env=environment)
+        cached = subprocess.Popen(command("cached"), env=environment, stdin=subprocess.PIPE, text=True)
         wait_for("the live client to cache the old route", lambda: (root / "routed-ready").is_file())
         # Loss of the management connection alone leaves the active old
         # database alive and supplies no evidence for redirecting clients.
@@ -408,7 +408,8 @@ def run_cooperative(lean, driver, pg_bin, sqlite, root):
         drive("published")
         restart_server(spec, NEW)
         drive("released")
-        assert cached.wait(timeout=10) == 0
+        cached.communicate("released\n", timeout=10)
+        assert cached.returncode == 0
         assert query(spec, OLD, "SELECT cutoff::text FROM hydra_authority_gate.routes WHERE scope = 'fixture'") == cutoff
 
         restart_server(spec, OLD)
