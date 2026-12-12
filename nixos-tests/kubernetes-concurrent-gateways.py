@@ -714,9 +714,33 @@ if lose_writer:
         other_receipt = by_token(other_token, other)
         assert other_receipt["trigger"] == other_token and 1001 <= other_receipt["invocation"] <= 2000
         postgres_eventually(lambda: f"triggerId={other_token}" in trace(survivor, other), "unrelated trigger at cold pod")
-        other_builder.wait_until_succeeds(
-            f"test -s {state}/descendant && test -f {quote(other_output)}", timeout=timeout,
-        )
+        try:
+            other_builder.wait_until_succeeds(
+                f"test -s {state}/descendant && test -f {quote(other_output)}", timeout=timeout,
+            )
+        except Exception:
+            # A failed executor and a slow build can leave the same missing markers.
+            kubectl = "k3s kubectl --request-timeout=5s -n hydra"
+            for guest, command in [
+                (other_builder, f"ls -l {state}/execution {state}/descendant {state}/build-invocations "
+                                f"{quote(other_output)} 2>&1; journalctl -b -u 'hydra-executor-*.service' "
+                                "-n 16 --no-pager -o short-monotonic | cut -c1-360; journalctl -b "
+                                f"-u {quote(settings['unit'])} -n 8 --no-pager -o short-monotonic | cut -c1-360"),
+                (observer, f"{kubectl} get pod/{quote(writer[0])} -o wide; {kubectl} get lease/hydra-db -o yaml; "
+                           f"{kubectl} logs {quote(writer[0])} -c postgres --previous --tail=24 | cut -c1-360"),
+            ]:
+                try:
+                    print("Second build", command, guest.execute(command, timeout=timedelta(seconds=20)), flush=True)
+                except Exception as diagnostic:
+                    print("Could not inspect second build", diagnostic, flush=True)
+            try:
+                print("Second launch records on promoted pod", postgres_sql(observer, writer[0], """
+                    SELECT request_id, generation, assignment, state, quiet_evidence IS NOT NULL
+                    FROM hydra_reserved_launch_completion.launches LIMIT 3
+                """, other["database"], direct=True), flush=True)
+            except Exception as diagnostic:
+                print("Could not inspect launch records", diagnostic, flush=True)
+            raise
         other_intent = web.registration(other)
         other_rows = single_history(other, other_receipt, other_intent)
         other_grant, other_launch = other_rows[3], other_rows[5]
