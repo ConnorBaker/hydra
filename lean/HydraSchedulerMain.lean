@@ -69,7 +69,7 @@ private def serve (address : String) (options : List String) : IO UInt32 := do
   return 0
 
 private def usage :=
-  "usage: hydra-scheduler HOST:PORT [--request-bytes N] [--reply-bytes N] [--upload-bytes N] | reconcile CONFIG [--once] | execute-evaluations CONFIG [--once] | replace-evaluation CONFIG REQUEST | execute-realizations CONFIG [--once] | named-pins QUEUE_JSON | warm-pool CONFIG [--once]"
+  "usage: hydra-scheduler HOST:PORT [--request-bytes N] [--reply-bytes N] [--upload-bytes N] | reconcile CONFIG [--once] | execute-evaluations CONFIG [--once] | replace-evaluation CONFIG REQUEST | execute-realizations CONFIG [--once] | named-pins QUEUE_JSON | warm-pool CONFIG [--once | --inspect]"
 
 private def reconcile (file : String) (once : Bool) : IO UInt32 := do
   discard <| Hydra.Controller.DurableQueue.runFile file once (some openRemotePlanner)
@@ -105,6 +105,7 @@ def main : List String → IO UInt32
   | "named-pins" :: _ => throw (IO.userError usage)
   | ["warm-pool", file] => Hydra.Controller.WarmPool.runFile file false
   | ["warm-pool", file, "--once"] => Hydra.Controller.WarmPool.runFile file true
+  | ["warm-pool", file, "--inspect"] => Hydra.Controller.WarmPool.inspectFile file
   | "warm-pool" :: _ => throw (IO.userError usage)
   | ["reconcile", file] => reconcile file false
   | ["reconcile", file, "--once"] => reconcile file true

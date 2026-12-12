@@ -2,6 +2,8 @@ module
 
 import Hydra.Controller.WarmPool.Kubernetes
 import Hydra.Controller.WarmPool.SQLite
+import Hydra.Controller.WarmPool.SQLite.Inspection
+import Hydra.Controller.WarmPool.Inspection
 public import Hydra.Controller.WarmPool.Fleet
 import Std.Sync.Mutex
 import Std.Time
@@ -177,14 +179,8 @@ private def supervise (jobs : Array (IO Unit)) : IO Unit := do
     for task in tasks do IO.cancel task
     for task in tasks do discard <| IO.wait task
 
-/-- The operator preserves a single writer, the same route and worker
-bindings, and one continuous monotonic clock per process. Failed turns and
-restarts discard idle evidence. A single sweep never waits for convergence. -/
-public def runFile (file : System.FilePath) (once : Bool) : IO UInt32 := do
-  let config ← IO.ofExcept ((Json.parse (← IO.FS.readFile file)).bind parseConfig)
-  -- Never reuse a reading from before this process. Pressure requires
-  -- synchronized clocks and a UTC cut that cannot regress across restarts.
-  let started ← if config.pressure.isSome then utcMs else pure none
+private def Config.prepare (config : Config) :
+    IO (System.FilePath × Array Fleet.Descriptor × Completion.LedgerLineage) := do
   let some sqlite ← (match config.sqlite with
     | some path => pure (some path)
     | none => return (← IO.getEnv "HYDRA_SCHEDULER_SQLITE").map System.FilePath.mk)
@@ -198,6 +194,62 @@ public def runFile (file : System.FilePath) (once : Bool) : IO UInt32 := do
     let link := rules.find? (·.standby == target.claimant)
     return (⟨⟨target.claimant, target.baseline⟩, target.name, provider, link⟩ : Fleet.Descriptor)
   let lineage := Completion.SQLiteHistory.atIdentity "hydra_resource_reserved" config.history sqlite config.ledger
+  return (sqlite, roster, lineage)
+
+private def providerJson (observation : Option (View × Bool)) : Json :=
+  match observation with
+  | none => .null
+  | some (view, matched) => Json.mkObj [
+      ("version", toJson view.version), ("desired", toJson view.desired),
+      ("ready", toJson view.ready), ("serving", toJson (view.serving.map (·.text))),
+      ("matched", toJson matched)]
+
+private def pressureJson (snapshot : Array (UInt64 × Nat × Demand))
+    (worker : Worker) (rule : Pressure.Rule) : IO Json := do
+  let sample : IO Json := do
+    let some (_, _, source) := snapshot.find? (·.1 == rule.source) | return .null
+    let some pair ← readPair rule.meter.sample | return .null
+    let some cut ← utcMs | return .null
+    let some (rate, candidate) := Inspection.pressure rule worker source pair cut | return .null
+    return Json.mkObj [("clockUsec", toJson pair.last.clockUsec),
+      ("cpuMilli", toJson rate), ("candidate", toJson candidate)]
+  let observation ← try sample catch _ => pure Json.null
+  return Json.mkObj [("source", toJson rule.source), ("observation", observation)]
+
+/-- Inspect an already enrolled roster without acquiring a scaler epoch.
+A failed provider read preserves the ledger observation and yields a
+nonzero exit after the pass. Pressure is optional. -/
+public def inspectFile (file : System.FilePath) : IO UInt32 := do
+  let config ← IO.ofExcept ((Json.parse (← IO.FS.readFile file)).bind parseConfig)
+  let (sqlite, roster, lineage) ← config.prepare
+  let snapshot ← SQLite.inspect sqlite config.ledger lineage config.scope (config.workers.map (·.claimant))
+  unless snapshot.map Prod.fst == roster.map (·.worker.claimant) do
+    throw (IO.userError "unexpected warm pool inspection roster")
+  let mut failed := false
+  for descriptor in roster, (claimant, epoch, demand) in snapshot do
+    let provider ← Inspection.observe descriptor.provider.observe descriptor.worker demand
+    if provider.isNone then
+      IO.eprintln s!"hydra-scheduler: warm-pool {descriptor.name}: provider observation unavailable"
+      failed := true
+    let pressure ← descriptor.link.toList.mapM fun rule => do
+      return ("pressure", ← pressureJson snapshot descriptor.worker rule)
+    let row := Json.mkObj ([("claimant", toJson claimant), ("name", toJson descriptor.name),
+      ("epoch", toJson epoch), ("charged", toJson demand.charged),
+      ("generation", toJson demand.generation), ("admitted", toJson (demand.admitted.map (·.text))),
+      ("provider", providerJson provider)] ++ pressure)
+    IO.println row.compress
+    (← IO.getStdout).flush
+  return if failed then 1 else 0
+
+/-- The operator preserves a single writer, the same route and worker
+bindings, and one continuous monotonic clock per process. Failed turns and
+restarts discard idle evidence. A single sweep never waits for convergence. -/
+public def runFile (file : System.FilePath) (once : Bool) : IO UInt32 := do
+  let config ← IO.ofExcept ((Json.parse (← IO.FS.readFile file)).bind parseConfig)
+  -- Never reuse a reading from before this process. Pressure requires
+  -- synchronized clocks and a UTC cut that cannot regress across restarts.
+  let started ← if config.pressure.isSome then utcMs else pure none
+  let (sqlite, roster, lineage) ← config.prepare
   let ledger ← SQLite.openLedger sqlite config.ledger lineage config.scope (config.workers.map (·.claimant))
   let out ← IO.getStdout
   let err ← IO.getStderr

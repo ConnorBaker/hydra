@@ -19,7 +19,7 @@ CASES = ["missing", "malformed", "prestart", "old", "future", "scope", "clock", 
          "low", "same-clock", "busy", "replay", "missing", "missing"]
 
 
-def publish(directory, index):
+def publish(directory, index, config=None):
     path = directory / "pair.json"
     case = CASES[index] if index < len(CASES) else "missing"
     if case == "missing":
@@ -27,7 +27,7 @@ def publish(directory, index):
     elif case == "malformed":
         path.write_text("{")
     elif case != "replay":
-        meter = json.loads((directory / "config.json").read_text())["pressure"][0]["meter"]["expected"]
+        meter = json.loads((config or directory / "config.json").read_text())["pressure"][0]["meter"]["expected"]
         if case == "scope":
             meter["scope"]["identity"] = "other"
         if case == "clock":
@@ -59,18 +59,21 @@ def check_inventory(conn, charged):
     assert conn.execute("SELECT count(*) FROM hydra_resource_worker_launches").fetchone() == (0,)
 
 
-def pressure(directory, scheduler, charged):
-    config = directory / "config.json"
-    data = json.loads(config.read_text())
+def pressure_rule(directory):
     meter = dict(worker="builder-a", incarnation="instance", clockId="boot",
                  scope=dict(provider="linux-cgroup-v2", identity="pool-a",
                             domain="resourceGroup", memoryBasis="charged"))
-    rule = dict(source="19", standby="20", minIntervalUsec=1_000_000, cpuMilli=501,
+    return dict(source="19", standby="20", minIntervalUsec=1_000_000, cpuMilli=501,
                 meter=dict(sample=str(directory / "pair.json"), expected=meter,
                            maxAgeUsec=60_000_000, persistUsec=30_000_000))
+
+
+def pressure(directory, scheduler, charged):
+    config = directory / "config.json"
+    data = json.loads(config.read_text())
     data["workers"][0]["baseline"] = True
     data["workers"].append(dict(name="builder-b", claimant="20", uid="standby", baseline=False))
-    data.update(pressure=[rule], intervalMs=100)
+    data.update(pressure=[pressure_rule(directory)], intervalMs=100)
     config.write_text(json.dumps(data))
     (directory / "case").write_text("pressure")
     trace = directory / "trace"
@@ -195,6 +198,59 @@ def lost_contraction(directory, scheduler, data):
                 os.killpg(process.pid, signal.SIGTERM)
 
 
+def inspect_active(directory, scheduler):
+    # Inspect the running fleet on a separate provider trace while B is blocked.
+    data = json.loads((directory / "config.json").read_text())
+    b, c, a = data["workers"]
+    reads = directory / "reads"
+    reads.mkdir()
+    data["kubernetes"]["kubeconfig"] = str(reads)
+    data["pressure"] = [pressure_rule(directory)]
+    config = directory / "inspect.json"
+
+    def inspect(workers, expected):
+        traces = [reads / worker["name"] for worker in workers]
+        for trace in traces:
+            trace.write_text("")
+        config.write_text(json.dumps(data | {"workers": workers}))
+        result = subprocess.run([scheduler, "warm-pool", config, "--inspect"],
+                                capture_output=True, text=True, timeout=10)
+        assert [trace.read_text() for trace in traces] == expected, result
+        return result
+
+    def row(worker, serving, matched=False):
+        held = worker == a
+        return dict(name=worker["name"], claimant=worker["claimant"], charged=held, epoch=3,
+                    generation=int(held), admitted="pod-builder-a-active-1" if held else None,
+                    provider=dict(version="10" if held else "8", ready=True, desired=True,
+                                  serving=serving, matched=matched))
+
+    with closing(sqlite3.connect(data["ledger"])) as conn:
+        before = conn.execute("PRAGMA data_version").fetchone()
+        unknown = inspect([b, c | dict(claimant="22"), a], ["", "", ""])
+        assert unknown.returncode and not unknown.stdout and "unenrolled" in unknown.stderr, unknown
+        result = inspect([b, c, a], ["GS", "GS", "GS"])
+        assert result.returncode == 0 and not result.stderr, result
+        standby = row(b, "pod-builder-b-initial") | dict(pressure=dict(source="19", observation=None))
+        assert list(map(json.loads, result.stdout.splitlines())) == [
+            standby, row(c, "pod-builder-c-initial"), row(a, "pod-builder-a-active-1", True),
+        ], result
+
+        # A failed read retains C's ledger row and does not hide A's new Pod.
+        (reads / "replacement").touch()
+        busy = CASES.index("busy")
+        publish(directory, busy, config)
+        partial = inspect([b, c | dict(uid="foreign"), a], ["GS", "G", "GS"])
+        assert partial.returncode == 1 and partial.stderr.strip() == (
+            "hydra-scheduler: warm-pool builder-c: provider observation unavailable"
+        ), partial
+        standby["pressure"]["observation"] = dict(clockUsec=(busy + 1) * 100_000_000, cpuMilli=501, candidate=True)
+        assert list(map(json.loads, partial.stdout.splitlines())) == [
+            standby, row(c, None) | dict(provider=None), row(a, "replacement"),
+        ], partial
+        assert conn.execute("PRAGMA data_version").fetchone() == before
+
+
 def parallel(directory, scheduler):
     # B and C share the first lane. A has a real outstanding grant but
     # starts cold, and cannot observe its Deployment until B is blocked.
@@ -252,6 +308,7 @@ def parallel(directory, scheduler):
             calls = trace.read_text()
             assert calls.count("a") >= 9 and calls.replace("a", "") == "b", calls
             ownership(3, b"pod-builder-a-active-1")
+            inspect_active(directory, scheduler)
             release.touch()
             for action in ("waiting", "scaledDown"):
                 for worker in (b, c):
@@ -277,7 +334,7 @@ def owner(kind, name, uid):
 
 def list_pods(directory, resource, flags, mode, trace, previous):
     workers = json.loads((directory / "config.json").read_text())["workers"]
-    if mode in ("ordered", "lanes", "lost-down"):
+    if mode in ("ordered", "lanes", "lost-down", "inspect"):
         target, = [w for w in workers if w["name"] == trace.name]
     else:
         target = workers[0] if previous.endswith("A") else workers[-1]
@@ -301,6 +358,8 @@ def list_pods(directory, resource, flags, mode, trace, previous):
         labels[ACTIVATION] = f"active-{generation - 3}"
     identity = f"{name}-{labels.get(ACTIVATION, 'initial')}"
     uid = f"pod-{identity}"
+    if mode == "inspect" and name == "builder-a" and (trace.parent / "replacement").exists():
+        uid = "replacement"
     if name == "builder-a" and mode.startswith("replace-"):
         # The Pod can turn over twice even though the template never changes.
         uid = "hot-final" if after else "hot-interim"
@@ -354,12 +413,18 @@ def ready(generation):
 
 def kubectl(args):
     directory = Path(__file__).parent
-    assert args[:5] == ["--kubeconfig", str(directory / "cluster"), "--namespace", "hydra", "--request-timeout=10s"]
+    reads = directory / "reads"
+    inspecting = args[1] == str(reads)
+    cluster = reads if inspecting else directory / "cluster"
+    assert args[:5] == ["--kubeconfig", str(cluster), "--namespace", "hydra", "--request-timeout=10s"]
     action, target, *flags = args[5:]
-    mode = (directory / "case").read_text()
+    mode = "inspect" if inspecting else (directory / "case").read_text()
     trace = directory / "trace"
-    if mode in ("ordered", "lanes", "lost-down"):
+    if mode in ("ordered", "lanes", "lost-down", "inspect"):
         name = target.split("/")[1] if target.startswith("deployment/") else flags[1].split(",")[0].split("=")[1]
+        if inspecting:
+            assert action == "get"
+            return respond(directory, action, target, flags, mode, reads / name)
         # Mutual exclusion within each lane, including the stalled request.
         lock = directory / ("lane-a" if name == "builder-a" else "lane-bc")
         lock.mkdir()
