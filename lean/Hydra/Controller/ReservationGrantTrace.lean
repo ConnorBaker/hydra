@@ -24,24 +24,41 @@ private def RetryReason.result : RetryReason → Except IO.Error Result
 
 variable {OperationId Claimant Descriptor : Type}
 
-/-- A planner's finite sequence of calls in one authority scope. The index
-holds the exact proposal, and the private invocation binds its authority handle.
-Errors retain the original I/O cause and leave the operation's effect uncertain. -/
-public structure Run (proposal : Proposal OperationId Claimant Descriptor) where
-  private mk ::
-  private invoke : IO Result
-  /-- Why each call before the last one was retried, in order. -/
+private structure RunData (proposal : Proposal OperationId Claimant Descriptor) where
+  store : ReservedStore OperationId Claimant Descriptor
   retries : Array RetryReason
-  /-- The exact return value or I/O error from the most recent call. -/
   result : Except IO.Error Result
+
+-- A private constructor alone still permits construction by field types.
+private opaque representation (proposal : Proposal OperationId Claimant Descriptor) :
+    Σ carrier : Type, RunData proposal ≃ carrier := ⟨_, Equiv.refl _⟩
+
+/-- A planner's finite sequence of calls in one authority scope. Each submission
+uses the indexed proposal and the store supplied to the initial call. Errors
+retain the original I/O cause and leave the operation's effect uncertain. -/
+public def Run (proposal : Proposal OperationId Claimant Descriptor) := (representation proposal).1
 
 variable {proposal : Proposal OperationId Claimant Descriptor}
 
+private def data (trace : Run proposal) : RunData proposal :=
+  (representation proposal).2.symm trace
+
+/-- Why each call before the last one was retried, in order. -/
+public def Run.retries (trace : Run proposal) : Array RetryReason := (data trace).retries
+
+/-- The exact return value or I/O error from the most recent call. -/
+public def Run.result (trace : Run proposal) : Except IO.Error Result := (data trace).result
+
+private def submit (store : ReservedStore OperationId Claimant Descriptor)
+    (proposal : Proposal OperationId Claimant Descriptor) (retries : Array RetryReason) :
+    BaseIO (Run proposal) := do
+  let result ← (store.grant proposal.key proposal.operation proposal.request).toBaseIO
+  return (representation proposal).2 ⟨store, retries, result⟩
+
 /-- Submit the full proposal once through the supplied store. -/
 public def run (store : ReservedStore OperationId Claimant Descriptor)
-    (proposal : Proposal OperationId Claimant Descriptor) : BaseIO (Run proposal) := do
-  let invoke := store.grant proposal.key proposal.operation proposal.request
-  return ⟨invoke, #[], ← invoke.toBaseIO⟩
+    (proposal : Proposal OperationId Claimant Descriptor) : BaseIO (Run proposal) :=
+  submit store proposal #[]
 
 /-- Retry under the bound authority after a refused reservation or uncertain
 call. An observed comparison or conflict ends this session. The caller arranges
@@ -51,7 +68,7 @@ public def Run.retry (previous : Run proposal) : BaseIO (Option (Run proposal)) 
     | .error cause => pure (.uncertain cause)
     | .ok .reservationRefused => pure .reservationRefused
     | .ok (.grant _) => return none
-  return some ⟨previous.invoke, previous.retries.push reason, ← previous.invoke.toBaseIO⟩
+  return some (← submit (data previous).store proposal (previous.retries.push reason))
 
 variable {Input : Type}
 

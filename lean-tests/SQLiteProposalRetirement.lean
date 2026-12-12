@@ -1,4 +1,5 @@
 import Hydra.Completion.ReservedSQLite.Retirement
+import Hydra.Controller.ReservationGrantTrace
 import Hydra.Controller.SQLiteGrantProposalJournal
 import Hydra.Denotation.ProposalRetirement
 import Hydra.Denotation.ReservedGrant
@@ -15,6 +16,38 @@ private def changed : Call := { old with request := { old.request with expected 
 
 private def expect (condition : Bool) (message : String) : IO Unit := do
   unless condition do throw (IO.userError message)
+
+section
+open ReservationGrantTrace
+
+-- A private constructor once let clients supply a different proposal's
+-- invocation by filling in the fields of an arbitrary Run.
+example (trace : Run old) : Run old := by
+  fail_if_success constructor
+  exact trace
+
+variable (pool : ReservedStore)
+example : BaseIO (Run old) := run pool old
+#guard_msgs (drop info) in
+#check_failure (show BaseIO (Run old) from run pool changed)
+
+private def retryCommitted (pool : ReservedStore) : IO Unit := do
+  let calls ← IO.mkRef (#[] : Array Call)
+  let dropFirst := { pool with grant := fun key operation request => do
+    calls.modify (·.push ⟨key, operation, request⟩)
+    let answer ← pool.grant key operation request
+    if (← calls.get).size = 1 then throw (IO.userError "lost grant reply")
+    return answer }
+  let first ← run dropFirst old
+  let .error _ := first.result | throw (IO.userError "expected an uncertain grant")
+  expect ((← pool.held) == #[(old.key, 0)]) "the lost reply preceded the commit"
+  let some second ← first.retry | throw (IO.userError "uncertain grant did not retry")
+  let .ok (.grant (.recorded (.granted 0))) := second.result
+    | throw (IO.userError "the original grant did not replay")
+  expect (← second.retry).isNone "retried a confirmed comparison"
+  expect (decide ((← calls.get) = #[old, old])) "grant retry changed the original proposal"
+
+end
 
 private structure Fixture where
   lean : String
@@ -190,8 +223,7 @@ def main : List String → IO Unit
       let journal ← fixture.journal "grant-first"
       let .pending ← journal.prepare old | throw (IO.userError "could not prepare the original call")
       pool.reserve old.key
-      let .grant (.recorded (.granted 0)) ← pool.grant old.key old.operation old.request
-        | throw (IO.userError "the original grant did not win")
+      retryCommitted pool
     | "recover-grant" =>
       let ledger ← fixture.ledger "grant-first"
       let journal ← fixture.journal "grant-first"
