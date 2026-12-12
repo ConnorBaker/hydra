@@ -172,6 +172,15 @@ private def fixture (exe : String) (directory : System.FilePath) : IO Unit := do
       #[dimension "A" 1, dimension "A" 2, dimension "B" 1, dimension "B" 2] &&
     more.report.offers.map (·.charges) == #[#[950, 0, 0, 0], #[0, 0, 400, 500]])
     "a measured zero was treated as missing support"
+  -- Equal CPU totals do not determine the within-interval burst.
+  let checkRates (points : Array Point) (a b : Nat) : IO Unit := do
+    let changed := { left with profile := { left.profile with points } }
+    let projected ← IO.ofExcept (RecordingForecast.project config #[changed, right] 120)
+    expect (projected.report.offers.map (·.charges) == #[#[a, b, 0, 0], #[0, 0, 400, 500]])
+      "CPU slot rates lost interval alignment or upward rounding"
+  checkRates #[⟨200, some 100, none, none⟩] 500 500
+  checkRates #[⟨100, some 100, none, none⟩, ⟨100, some 0, none, none⟩] 1000 0
+  checkRates #[⟨300, some 100, none, none⟩] 334 334
   rejectionCases input
   malformed exe directory
   legacy exe directory

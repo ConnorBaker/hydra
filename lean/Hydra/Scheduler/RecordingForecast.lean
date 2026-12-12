@@ -138,6 +138,17 @@ private def seriesCharges (grid : Grid) (offer : Offer) (profile : PhaseTelemetr
       | some n => .ok n
       | none => .error "slot lacks full recorded coverage or a required reading"
 
+/-- Project a series from an already selected recording. The selection
+check is separate. The proposed event and the first reading both contribute
+to the offset. Missing local readings remain unavailable. -/
+public def Offer.recordedCharges (offer : Offer) (grid : Grid) (recording : Recording)
+    (acquiredAtMs : Nat) (series : Series) : Array (Except String Nat) :=
+  let source := recording.profile
+  let profile : PhaseTelemetry.Profile :=
+    ⟨source.citation, none, some source.execution, acquiredAtMs, source.points,
+      source.clock, source.scope, source.kind⟩
+  seriesCharges grid offer profile (offer.offsetUsec + recording.offsetUsec) series
+
 private def Offer.issue (offer : Offer) (reason : String) (dimension : Option String := none) : Issue :=
   ⟨some offer.request, some offer.alternative, dimension, reason⟩
 
@@ -179,9 +190,6 @@ public def project (config : Config) (history : Array Recording) (acquiredAtMs :
         continue
     let aligned := offer.offsetUsec + recording.offsetUsec
     let source := recording.profile
-    let profile : PhaseTelemetry.Profile :=
-      ⟨source.citation, none, some source.execution, acquiredAtMs, source.points,
-        source.clock, source.scope, source.kind⟩
     let span := source.points.foldl (fun n p => n + p.runningUsec) 0
     observed := observed.push ⟨offer.observation, none, some source.execution, acquiredAtMs, span,
       source.kind, source.clock, source.scope⟩
@@ -191,7 +199,7 @@ public def project (config : Config) (history : Array Recording) (acquiredAtMs :
       issues := issues.push (offer.issue "no destination worker metrics")
     let mut row := #[]
     -- Each series emits one charge per held slot, in column order.
-    let values := grid.series.flatMap (seriesCharges grid offer profile aligned)
+    let values := grid.series.flatMap (offer.recordedCharges grid recording acquiredAtMs)
     for column in columns, value in values do
       if let .error reason := value then
         issues := issues.push (offer.issue reason (some column.name))

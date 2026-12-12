@@ -48,6 +48,25 @@ def Calls (endpoint : Endpoint) (deadline : Nat) (snapshot : Snapshot)
     Read.Trace call token snapshot 0 startRead pages last ∧
     Cleanup endpoint deadline token last after
 
+/-- Fix one accepted submission and its Read and cleanup boundaries.
+The same input and response partitions yield the caller session. -/
+theorem Submitted.session {endpoint : Endpoint} {deadline : Nat} {startRead last : World}
+    {pages : List Response.Page}
+    (submitted : Submitted (endpoint deadline) snapshot before token extent startRead)
+    (reads : Read.Trace (endpoint deadline) token snapshot 0 startRead pages last)
+    (decoded : Response.reconstruct token snapshot extent pages = .ok plan)
+    (cleanup : Cleanup endpoint deadline token last after) :
+    ∃ inputs, Calls endpoint deadline snapshot before token extent inputs pages after ∧
+      (Session.caller snapshot).MTr .ready
+        (Session.history snapshot token extent inputs (pages.map (·.rows.toList)) plan)
+        (.done plan) := by
+  obtain ⟨_, bound, opened, sealed, inputs, started, appends, assembled, closed⟩ := submitted
+  obtain ⟨aligned, ordered, count, id, valid⟩ := Response.reconstruct_exact decoded
+  exact ⟨inputs,
+    ⟨opened, sealed, startRead, last, started, appends, closed, reads, cleanup⟩,
+    Session.history_trace assembled appends.positive bound (reads_positive aligned)
+      (by simpa only [List.flatMap_def] using ordered) count id valid⟩
+
 /-- One successful native invocation realizes the upload session on its
 actual ordered request and result pages. Even an empty declaration has a
 Finish and a cleanup attempt. Same-generation producer attribution remains
@@ -64,11 +83,7 @@ theorem planBefore_session {host : String} {address : Std.Net.SocketAddressV4}
         (.done plan) := by
   obtain ⟨_, token, extent, startRead, last, pages, submitted, reads, decoded, cleanup⟩ :=
     planBefore_trace ok
-  obtain ⟨_, bound, opened, sealed, inputs, started, appends, assembled, closed⟩ := submitted
-  obtain ⟨aligned, ordered, count, id, valid⟩ := Response.reconstruct_exact decoded
-  exact ⟨token, extent, inputs, pages,
-    ⟨opened, sealed, startRead, last, started, appends, closed, reads, cleanup⟩,
-    decoded, Session.history_trace assembled appends.positive bound (reads_positive aligned)
-      (by simpa only [List.flatMap_def] using ordered) count id valid⟩
+  obtain ⟨inputs, calls, trace⟩ := submitted.session reads decoded cleanup
+  exact ⟨token, extent, inputs, pages, calls, decoded, trace⟩
 
 end Hydra.Scheduler.Grpc.Upload.Client

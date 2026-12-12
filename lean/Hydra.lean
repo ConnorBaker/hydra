@@ -47,6 +47,7 @@ public import Hydra.Controller.AdmissionLoop
 public import Hydra.Controller.DurableQueue
 public import Hydra.Controller.EvaluationWork
 public import Hydra.Controller.GrantProposalJournal
+public import Hydra.Controller.GrantRecoveryTrace
 public import Hydra.Controller.JobsetDispatch
 public import Hydra.Controller.JobsetRunRegistry
 public import Hydra.Controller.JobsetRunRegistry.Allocation
@@ -58,6 +59,7 @@ public import Hydra.Controller.NamedEvaluationConsumer
 public import Hydra.Controller.NamedEvaluationConsumer.SQLite
 public import Hydra.Controller.NamedEvaluationMaterialization.OpenPrefix
 public import Hydra.Controller.NamedEvaluationMaterialization.Refinement
+public import Hydra.Controller.NamedEvaluationMaterialization.Visit
 public import Hydra.Controller.NamedRealizationConsumer.SQLite
 public import Hydra.Controller.NamedRealizationConsumer.SQLiteProjection
 public import Hydra.Controller.NamedRetention
@@ -204,15 +206,18 @@ public import Hydra.Scheduler.Placement
 public import Hydra.Scheduler.PlacementComposition
 public import Hydra.Scheduler.Placement.Refinement
 public import Hydra.Scheduler.RecordingForecast
+public import Hydra.Scheduler.RecordingForecast.Rate
 public import Hydra.Scheduler.RecordingForecast.Selection
 public import Hydra.Scheduler.Snapshot
 public import Hydra.Store.Capabilities
 public import Hydra.Store.DerivationReplica
 public import Hydra.Store.DerivationReplica.SQLite
+public import Hydra.Store.NamedReceipt
 public import Hydra.Store.Nix
 public import Hydra.Store.PublicationEvidence
 public import Hydra.Store.PublicationRecovery
 public import Hydra.Store.PublicationRefinement
+public import Hydra.Store.PublicationTransfer
 public import Hydra.Store.Realization
 public import Hydra.Store.RealizationRefinement
 public import Hydra.Store.Retention
