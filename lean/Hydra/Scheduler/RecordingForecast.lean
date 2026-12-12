@@ -54,6 +54,7 @@ public structure Config where
 public instance : FromJson Config where
   fromJson? json := do
     let fields ← json.getObj?
+    if fields.contains "baseline" then throw "a metered baseline requires the queue decision clock"
     if ["profiles", "database", "sqlite", "assumeFinished"].any fields.contains then
       throw "recordings require a separate configuration from legacy profiles and archives"
     let grid ← json.getObjValAs? Grid "grid"
@@ -68,7 +69,7 @@ public instance : FromJson Config where
       validUntilMs := declared.validUntilMs
     }
 
-/-- Inspect the two offsets and their sum on the proposed grid. -/
+/-- Inspect the reference event and measured span on the proposed grid. -/
 public structure Alignment where
   /-- Request identity shared with the observation. -/
   request : String
@@ -88,6 +89,8 @@ public structure Alignment where
   lagUsec : Nat
   /-- Microseconds from grid origin to first aligned reading. -/
   alignedUsec : Nat
+  /-- Exclusive end of the observed prefix on the proposed grid, in microseconds. -/
+  observedEndUsec : Nat
   /-- Why observation ended, independent of work completion. -/
   stopped : PhaseSampler.Stop
   deriving ToJson
@@ -194,7 +197,8 @@ public def project (config : Config) (history : Array Recording) (acquiredAtMs :
     observed := observed.push ⟨offer.observation, none, some source.execution, acquiredAtMs, span,
       source.kind, source.clock, source.scope⟩
     alignment := alignment.push ⟨offer.request, offer.alternative, selected.worker, selected.workKey,
-      selected.maxAgeMs, recording.reference, offer.offsetUsec, recording.offsetUsec, aligned, recording.stopped⟩
+      selected.maxAgeMs, recording.reference, offer.offsetUsec, recording.offsetUsec, aligned,
+      aligned + span, recording.stopped⟩
     if !grid.series.any (·.worker == selected.worker) then
       issues := issues.push (offer.issue "no destination worker metrics")
     let mut row := #[]
@@ -226,12 +230,15 @@ public def project (config : Config) (history : Array Recording) (acquiredAtMs :
   return ⟨⟨config.history, grid.originMs, grid.slotUsec, grid.slots, grid.clock, grid.series,
     resources, complete, observed, issues, config.snapshotId, config.validUntilMs⟩, config.cutMs, alignment⟩
 
+/-- Load the original recording files without changing their reference events. -/
+public def readHistory (files : Array System.FilePath) : IO (Array Recording) :=
+  files.mapM fun path => do IO.ofExcept (Json.parse (← IO.FS.readFile path) >>= fromJson?)
+
 /-- Read every configured envelope before selecting a unique citation.
 Acquisition records today's read independently of the replay cut. -/
 public def generate (config : Config) : IO Report := do
   IO.ofExcept config.check
-  let history ← config.recordings.mapM fun path => do
-    IO.ofExcept (Json.parse (← IO.FS.readFile path) >>= fromJson?)
+  let history ← readHistory config.recordings
   let acquiredAtMs := (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.val.toNat
   IO.ofExcept (project config history acquiredAtMs)
 

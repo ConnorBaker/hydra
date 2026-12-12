@@ -1,6 +1,7 @@
 module
 
 public import Hydra.Controller.Planning.Measured
+import Hydra.Controller.Planning.Baseline
 import Lean.Data.Json
 
 /-! Bind a trusted recording forecast configuration to local grants before
@@ -55,15 +56,20 @@ public def refine (clock : IO Nat) (file : System.FilePath) (lineage : Option Le
   try
     authority.verify
     let raw ← IO.ofExcept (Json.parse (← IO.FS.readFile file))
-    let .ok config := fromJson? (α := RecordingForecast.Config) raw | return .unavailable
     let .ok calls := raw.getObjValAs? (Array Expected) "offers" | return .unavailable
     unless (raw.getObjValAs? String "domain").toOption == some authority.domain &&
         (raw.getObjValAs? String "ledger").toOption == some authority.identity &&
         (raw.getObjValAs? String "pool").toOption == some pool &&
-        config.snapshotId == some offers.snapshot.id && config.validUntilMs.isSome &&
+        (raw.getObjValAs? String "snapshotId").toOption == some offers.snapshot.id &&
+        (raw.getObjValAs? Nat "validUntilMs").isOk &&
         matchesCalls offers calls do return .unavailable
-    let feed ← RecordingForecast.generate config
-    let acquired ← clock
+    let (feed, acquired) ← if (← IO.ofExcept raw.getObj?).contains "baseline" then do
+        let report ← Baseline.generate clock raw
+        pure (report, report.cutMs)
+      else do
+        let config ← IO.ofExcept (fromJson? raw)
+        let report ← RecordingForecast.generate config
+        pure (report, ← clock)
     Measured.compareReport clock authority planner offers.snapshot incumbent feed.report acquired
   catch _ => return .unavailable
 

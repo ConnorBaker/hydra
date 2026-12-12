@@ -1,3 +1,4 @@
+import Hydra.Controller.Planning.Baseline
 import Hydra.Controller.Planning.RecordingFile
 import Hydra.Controller.DurableQueue
 import Hydra.Scheduler.RecordingForecast
@@ -177,6 +178,49 @@ private def checkCalls (directory : System.FilePath) (input : Json) : IO Unit :=
   check (raw.setObjVal! "offers" (toJson #[one, two.setObjVal! "claimant" (toJson "13")])) "B inputs" false
   check (raw.setObjVal! "validUntilMs" (toJson 120)) "B inputs" false
   check (raw.setObjVal! "recordings" (toJson #[directory / "a.json"])) "B inputs" false
+  -- Read both histories and population pairs before taking the cut at
+  -- 120 ms. Last samples at 119 ms consume 1000 us of each budget.
+  let workers := #["A", "B"]
+  let file := fun (w : String) => directory / (w ++ "-load.json")
+  let meter := fun (w : String) => Json.mkObj [
+    ("worker", toJson w), ("clockId", toJson ("boot-" ++ w)), ("incarnation", toJson w),
+    ("scope", toJson (⟨"meter", w, .resourceGroup, none⟩ : Hydra.Usage.PhaseProfile.Scope))]
+  let sample := fun (w : String) (last : Option Nat) (atMs : Nat) => Id.run do
+    let start := if w == "A" then 1000 else 200000
+    let reading := fun (t : Nat) (n : Option Nat) => Json.mkObj [
+      ("incarnation", toJson w), ("clockUsec", toJson t), ("cpuUsec", toJson n)]
+    return Json.mkObj [("meter", meter w), ("lastAtMs", toJson atMs),
+      ("first", reading start (some 0)), ("last", reading (start + 100) last)]
+  let bindings := workers.map fun w => Json.mkObj [("sample", toJson (file w)), ("expected", meter w),
+    ("maxAgeUsec", toJson 1100), ("persistUsec", toJson 1200)]
+  let budgets := workers.map fun w => Json.mkObj [("worker", toJson w), ("metric", toJson "cpuMilli"),
+    ("limit", toJson 1000), ("measurement", toJson (⟨.resourceGroup, none⟩ : Measurement))]
+  let baseline := Json.mkObj [("bindings", toJson bindings), ("budgets", toJson budgets),
+    ("slotUsec", toJson 100), ("slots", toJson 5)]
+  let fields ← IO.ofExcept raw.getObj?
+  let old := (Json.obj ((fields.erase "grid").erase "cutMs")).setObjVal! "baseline" baseline
+  let metered := old.setObjVal! "offers" (toJson (#[one, two].map fun item =>
+    item.setObjVal! "maxAgeMs" (toJson 30)))
+  IO.FS.writeFile (file "A") (sample "A" (some 10) 119).compress
+  check metered "B inputs" false
+  IO.FS.writeFile (file "B") (sample "B" (some 0) 119).compress
+  check metered "B inputs" true
+  check old "B inputs" false
+  for clock in [Json.null, toJson "running"] do
+    check (metered.setObjVal! "baseline" (baseline.setObjVal! "clock" clock)) "B inputs" false
+  let mixed := budgets.map fun item => item.setObjVal! "held" (toJson #[0])
+  check (metered.setObjVal! "baseline" (baseline.setObjVal! "budgets" (toJson mixed))) "B inputs" false
+  check metered "other inputs" false
+  check (raw.setObjVal! "baseline" baseline) "B inputs" false
+  let feed ← Baseline.generate (pure 120) metered
+  expect (feed.cutMs == 120 && feed.report.originMs == 120 &&
+    feed.report.resources.map (·.held) == #[100, 0] &&
+    feed.alignment.map (·.observedEndUsec) == #[400, 400])
+    "metered comparison used the wrong cut, persistence horizon or phase alignment"
+  for bad in [sample "B" none 119, sample "B" (some 0) 118, sample "B" (some 0) 121,
+      sample "A" (some 0) 119] do
+    IO.FS.writeFile (file "B") bad.compress
+    check metered "B inputs" false
 
 private def fixture (exe : String) (directory : System.FilePath) : IO Unit := do
   let input ← inputs directory
@@ -195,7 +239,7 @@ private def fixture (exe : String) (directory : System.FilePath) : IO Unit := do
     report.issues.any (·.dimension == some (dimension "B" 3)))
     "projection lost known support or filled a gap with zero"
   expect (result.alignment.size == 2 && result.alignment.all fun row =>
-      row.offsetUsec == 60 && row.lagUsec == 40 && row.alignedUsec == 100 &&
+      row.offsetUsec == 60 && row.lagUsec == 40 && row.alignedUsec == 100 && row.observedEndUsec == 400 &&
       row.reference == .postSpawn && row.stopped == .sampleLimit)
     "recorded lag, placement offset or observation stop lost"
   expect (report.observed.map (·.execution) == #[some left.profile.execution, some right.profile.execution] &&

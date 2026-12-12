@@ -9,7 +9,7 @@ import Std.Time
 /-! Linux fixture. Two logical worker roles evaluate the same expression
 on this host. One process includes the launcher through exec and excludes
 descendants. Clock ticks and elapsed time describe the sampled prefix.
-Neither baseline nor suggested limit is a reading. -/
+Two further processes supply competing load. Limits are controlled. -/
 
 open Hydra.Completion Hydra.Controller Hydra.Usage Hydra.Usage.PhaseRecording
 open Hydra.Scheduler.PhaseTelemetry
@@ -87,11 +87,61 @@ private def offer (key : Key) (row : Recording) (op : String) (start : Nat) : Js
     |>.setObjVal! "operation" (toJson op)
     |>.setObjVal! "descriptor" (toJson expression)
 
--- Reuse the exact two files with a fresh authority per control. Only the
--- held quantities change. The hard plan picks A. Configure each advisory
--- limit to fit its measured charge exactly when idle.
+private structure Population where
+  pid : UInt32
+  step : IO Unit
+
+-- Both background processes wait for a command. Run only shell builtins,
+-- so the busy loop remains in the measured process across both readings.
+private def withPopulation (bash : String) (use : Population → IO Unit) : IO Unit := do
+  let child ← IO.Process.spawn {
+    cmd := bash
+    args := #["-c", "echo ready; while read go; do for ((i=0;i<100000;i++)); do :; done; echo done; done"]
+    stdin := .piped
+    stdout := .piped }
+  try
+    check ((← child.stdout.getLine) == "ready\n") "missing population"
+    use ⟨child.pid, do
+      child.stdin.putStrLn "run"
+      child.stdin.flush
+      check ((← child.stdout.getLine) == "done\n") "background task stopped"⟩
+  finally
+    if (← child.tryWait).isNone then child.kill
+    discard child.wait
+
+deriving instance Lean.ToJson for PhaseSampler.Reading
+
+private structure Load where
+  worker : String
+  first : PhaseSampler.Reading
+  last : PhaseSampler.Reading
+  lastAtMs : Nat
+  rate : Nat
+
+private def observe (w : String) (hz : Nat) (pop : Population)
+    (first : PhaseSampler.Reading) : IO Load := do
+  let last ← readProcess pop.pid hz
+  let now := (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.val.toNat
+  let some interval := PhaseSampler.interval first last | throw (IO.userError "lost process")
+  let some rate := pointValue interval .cpuMilli | throw (IO.userError "lost CPU")
+  return ⟨w, first, last, now, rate⟩
+
+private def Load.write (load : Load) (dir : System.FilePath) (missing := false) : IO Json := do
+  let ⟨w, first, last, now, _⟩ := load
+  let meter := Json.mkObj [("worker", toJson w), ("clockId", toJson "fixture-host"),
+    ("scope", toJson (⟨"proc-stat", first.incarnation, .process, none⟩ : PhaseProfile.Scope)),
+    ("incarnation", toJson first.incarnation)]
+  let file := dir / (w ++ "-meter.json")
+  let reading := if missing then { last with cpuUsec := none } else last
+  IO.FS.writeFile file (Json.mkObj [("meter", meter), ("first", toJson first),
+    ("last", toJson reading), ("lastAtMs", toJson now)]).compress
+  let binding := Json.mkObj [("sample", toJson file), ("expected", meter),
+    ("maxAgeUsec", toJson 60000000), ("persistUsec", toJson 60000000)]
+  return binding
+
+-- Reuse the two historical files with a fresh authority per control.
 private def trial (sqlite : System.FilePath) (a b : Recording) (files : Array System.FilePath)
-    (heldA : Nat) (heldB : Option Nat) (expected : UInt64) (effect : String)
+    (busyA busyB : Nat) (left right : Load) (missing : Bool) (expected : UInt64) (effect : String)
     (dir : System.FilePath) : IO Unit := do
   let ledger := dir / "ledger"
   let source := dir / "source"
@@ -112,17 +162,22 @@ private def trial (sqlite : System.FilePath) (a b : Recording) (files : Array Sy
   let start := max a.offsetUsec b.offsetUsec
   let skip := (start + width - 1) / width
   let aligned := skip * width
-  let cpu (w : String) (rate : Nat) (held : Option Nat) : Series :=
-    ⟨w, .cpuMilli, rate, (Array.replicate skip none).push held, some ⟨.process, none⟩⟩
+  let meterA ← left.write dir
+  let meterB ← right.write dir missing
+  -- Keep each budget fixed across trials. With its busy load the worker
+  -- would exceed the limit by one milli-thread.
+  let cpu := fun (w : String) (rate busy : Nat) => Json.mkObj [
+    ("worker", toJson w), ("limit", toJson (rate + busy - 1)), ("metric", toJson "cpuMilli"),
+    ("measurement", toJson (⟨.process, none⟩ : Measurement))]
+  let baseline := Json.mkObj [("slotUsec", toJson width), ("slots", toJson (skip + 1)),
+    ("budgets", toJson #[cpu "A" rateA busyA, cpu "B" rateB busyB]), ("bindings", toJson #[meterA, meterB])]
   let now := (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.val.toNat
-  let series := #[cpu "A" rateA (some heldA), cpu "B" rateB heldB]
-  let grid := Json.mkObj [("originMs", toJson now), ("clock", toJson "elapsed"),
-    ("slotUsec", toJson width), ("slots", toJson (skip + 1)), ("series", toJson series)]
+  IO.println s!"recorded {rateA}/{rateB}, observed {left.rate}/{right.rate}, missing={missing}"
   let manifest := dir / "manifest.json"
   IO.FS.writeFile manifest (Json.mkObj [
     ("domain", toJson lineage.domain), ("ledger", toJson lineage.identity), ("pool", toJson pool),
     ("snapshotId", toJson "1/0/0"), ("history", toJson "process-evaluations"),
-    ("grid", grid), ("cutMs", toJson now), ("validUntilMs", toJson (now + 60000)),
+    ("baseline", baseline), ("validUntilMs", toJson (now + 60000)),
     ("recordings", toJson files),
     ("offers", toJson #[offer key a "1" aligned, offer key b "2" aligned])]).compress
   let config := dir / "queue.json"
@@ -150,9 +205,19 @@ private def run (bash iets : String) (sqlite : System.FilePath) (hz : Nat) (dire
   let files := #[directory / "A.json", directory / "B.json"]
   for file in files, row in #[a, b] do IO.FS.writeFile file (toJson row).compress
   IO.println (toJson #[a, b]).compress
-  IO.FS.withTempDir (trial sqlite a b files 1 (some 0) 2 "changed")
-  IO.FS.withTempDir (trial sqlite a b files 1 none 1 "unavailable")
-  IO.FS.withTempDir (trial sqlite a b files 0 (some 0) 1 "preserved")
+  withPopulation bash fun left => withPopulation bash fun right => do
+    let measure (busy : Population) := do
+      let firstA ← readProcess left.pid hz
+      let firstB ← readProcess right.pid hz
+      busy.step
+      return (← observe "A" hz left firstA, ← observe "B" hz right firstB)
+    let (busyA, idleB) ← measure left
+    let (idleA, busyB) ← measure right
+    check (busyA.rate > idleA.rate && busyB.rate > idleB.rate) "indistinguishable process loads"
+    let compare := trial sqlite a b files busyA.rate busyB.rate
+    IO.FS.withTempDir (compare busyA idleB false 2 "changed")
+    IO.FS.withTempDir (compare busyA idleB true 1 "unavailable")
+    IO.FS.withTempDir (compare idleA busyB false 1 "preserved")
 
 def main (args : List String) : IO Unit := do
   let [bash, iets, ticks, sqlite] := args | throw (IO.userError "expected Bash, Iets CLK_TCK and SQLite")
