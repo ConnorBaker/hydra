@@ -1,7 +1,7 @@
 module
 
 public import Hydra.Agent.ExecutionAuthority.Observation
-import all Hydra.Agent.ExecutionAuthority.Observation
+import Hydra.EST
 import all Hydra.Agent.ExecutionAuthority
 import all Init.System.ST
 import all Init.System.IO
@@ -59,7 +59,7 @@ public theorem complete_proposed
       observed.reply = some reply ∧ classify reply u = .ok (some decision) v ∧
       worker.Guard handle decision receipt v t := by
   unfold complete at called
-  obtain ⟨seen, u, obs, rest⟩ := bind_ok called
+  obtain ⟨seen, u, obs, rest⟩ := EST.bind_ok.mp called
   cases seen with
   | none => cases rest
   | some observed =>
@@ -68,11 +68,11 @@ public theorem complete_proposed
     | none => rw [reply] at rest; cases rest
     | some result =>
       rw [reply] at rest
-      obtain ⟨classified, v, policy, finish⟩ := bind_ok rest
+      obtain ⟨classified, v, policy, finish⟩ := EST.bind_ok.mp rest
       cases classified with
       | none => cases finish
       | some outcome =>
-        obtain ⟨got, w, guard, ret⟩ := bind_ok finish
+        obtain ⟨got, w, guard, ret⟩ := EST.bind_ok.mp finish
         cases ret
         refine ⟨observed, result, u, v, obs, observe_cache obs, reply, policy, worker.execution, rfl, ?_⟩
         let command := worker.execution.resolve handle.key handle.dispatch.claimant
@@ -92,8 +92,8 @@ public theorem ordinary_uses_execution {Read : Type} {ledger : ReservedStore UIn
     (h : openWorker ledger execute attest launches s = .ok worker t) :
     worker.UsesExecution ledger.execution := by
   unfold openWorker at h
-  obtain ⟨_, _, _, rest⟩ := bind_ok h
-  obtain ⟨_, _, _, ret⟩ := bind_ok rest
+  obtain ⟨_, _, _, rest⟩ := EST.bind_ok.mp h
+  obtain ⟨_, _, _, ret⟩ := EST.bind_ok.mp rest
   cases ret
   rfl
 
@@ -104,13 +104,13 @@ public theorem managed_uses_execution {Read : Type} {ledger : ReservedStore UInt
     (h : openManagedWorker ledger launches boundary s = .ok worker t) :
     worker.UsesExecution ledger.execution := by
   unfold openManagedWorker at h
-  obtain ⟨_, _, _, rest⟩ := bind_ok h
+  obtain ⟨_, _, _, rest⟩ := EST.bind_ok.mp h
   cases managed : launches.managed with
   | none => rw [managed] at rest; cases rest
   | some journal =>
     rw [managed] at rest
-    obtain ⟨_, _, _, next⟩ := bind_ok rest
-    obtain ⟨_, _, _, ret⟩ := bind_ok next
+    obtain ⟨_, _, _, next⟩ := EST.bind_ok.mp rest
+    obtain ⟨_, _, _, ret⟩ := EST.bind_ok.mp next
     cases ret
     rfl
 

@@ -1,3 +1,4 @@
+import Hydra.EST
 import Hydra.Agent.Grpc.Completion
 import Hydra.Agent.ExecutionAuthority
 import Hydra.Agent.LaunchDescriptor
@@ -283,14 +284,7 @@ theorem interpreted_observation {worker : Worker UInt64 UInt64 String Store.Real
           snap.localReply = some (.ok ev) := by
   obtain ⟨complete, called⟩ := h
   simp only [interpret] at called
-  have applyBind {α β} (x : IO α) (k : α → IO β) :
-      (x >>= k) s = match x s with
-        | .ok a u => k a u
-        | .error err u => .error err u := by
-          change EST.bind x k s = _
-          unfold EST.bind
-          cases x s <;> rfl
-  rw [applyBind] at called
+  erw [EST.bind_apply] at called
   cases obs : worker.observe handle s with
   | error => simp [obs] at called
   | ok seen u =>
@@ -392,14 +386,6 @@ def InterpretedCompletion (worker : Native) (read : Key → IO (Evidenced.Observ
   interpret worker (completeEvidenced worker read nix) ⟨handle, .complete echo⟩ s =
     .ok (.completion (.decided result)) t
 
-private theorem run_bind {α β} {x : IO α} {k : α → IO β} {v : β} {s t : Token}
-    (called : (x >>= k) s = .ok v t) : ∃ a u, x s = .ok a u ∧ k a u = .ok v t := by
-  change EST.bind x k s = _ at called
-  unfold EST.bind at called
-  cases hx : x s with
-  | ok a u => exact ⟨a, u, rfl, by rw [hx] at called; exact called⟩
-  | error => simp [hx] at called
-
 /-- Historical success requires the exact canonical receipt and echoed
 evidence. A fresh proposal instead comes from this worker's observation,
 successful capture and guarded call. Either branch can report replay. -/
@@ -413,10 +399,10 @@ theorem interpreted_completion {worker : Native}
   simp only [InterpretedCompletion, interpret] at called
   change (completeEvidenced worker read nix handle echo >>= fun x => pure (.completion x : Reply)) s =
     .ok (.completion (.decided result)) t at called
-  obtain ⟨_, _, returned, ret⟩ := run_bind called
+  obtain ⟨_, _, returned, ret⟩ := EST.bind_ok.mp called
   cases ret
   unfold completeEvidenced at returned
-  obtain ⟨history, u, first, rest⟩ := run_bind returned
+  obtain ⟨history, u, first, rest⟩ := EST.bind_ok.mp returned
   cases history
   case' terminal decision =>
     cases decision
@@ -433,7 +419,7 @@ theorem interpreted_completion {worker : Native}
             rwa [Completion.read_encode decoded]
         · cases rest; simp at positive
   all_goals
-    obtain ⟨proposed, v, submitted, returned⟩ := run_bind rest
+    obtain ⟨proposed, v, submitted, returned⟩ := EST.bind_ok.mp rest
     cases proposed with
     | unknown | noReply | abstained => cases returned
     | proposed decision receipt =>

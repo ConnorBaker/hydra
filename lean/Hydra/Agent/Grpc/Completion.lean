@@ -3,7 +3,7 @@ module
 public import Hydra.Agent.ExecutionAuthority.Completion
 public import Hydra.Agent.ExecutionAuthority.CompletionHistory
 public import Hydra.Agent.NativeResult
-import all Hydra.Agent.ExecutionAuthority.Observation
+import Hydra.EST
 import all Hydra.Agent.NativeResult
 import all Hydra.Store.PublicationEvidence
 import all Init.System.ST
@@ -17,7 +17,6 @@ namespace Hydra.Agent.Grpc.Completion
 
 open Hydra.Agent.ExecutionAuthority Hydra.Completion
 open Hydra.Agent.Control (DispatchHandle Evidence)
-open Hydra.Agent.ExecutionAuthority.Worker (bind_ok)
 
 local notation "Token" => ST.Internal.Void IO.RealWorld
 local notation "Native" => Worker UInt64 UInt64 String Store.Realization.Bundle
@@ -55,12 +54,12 @@ private theorem captured_path {client : Store.Nix.Client} {scope : Store.Publica
     (h : Store.PublicationEvidence.captureAt nix client scope path s = .ok (root, capture) t) :
     root.path = path := by
   unfold Store.PublicationEvidence.captureAt at h
-  obtain ⟨table, _, _, rest⟩ := bind_ok h
+  obtain ⟨table, _, _, rest⟩ := EST.bind_ok.mp h
   cases found : Store.PublicationEvidence.resolve table path with
   | none => rw [found] at rest; cases rest
   | some artifact =>
     rw [found] at rest
-    obtain ⟨_, _, _, ret⟩ := bind_ok rest
+    obtain ⟨_, _, _, ret⟩ := EST.bind_ok.mp rest
     cases ret
     exact Store.PublicationEvidence.resolve_path found
 
@@ -74,7 +73,7 @@ public theorem capture_echo {bundle : Store.Realization.Bundle}
   unfold NativeResult.capture at checked
   split at checked
   · rename_i expected
-    obtain ⟨⟨root, proof⟩, _, captured, rest⟩ := bind_ok checked
+    obtain ⟨⟨root, proof⟩, _, captured, rest⟩ := EST.bind_ok.mp checked
     simp only at rest
     split at rest
     · cases rest
@@ -126,7 +125,7 @@ public theorem fresh_proposal {decision : Evidenced.Decision ByteArray}
   cases reply with
   | error => cases classifier
   | ok bundle =>
-    obtain ⟨receipt, w, checked, ret⟩ := bind_ok classifier
+    obtain ⟨receipt, w, checked, ret⟩ := EST.bind_ok.mp classifier
     cases receipt with
     | none => cases ret
     | some receipt =>

@@ -1,3 +1,4 @@
+import Hydra.EST
 import Hydra.Controller.JobsetRunRegistry
 import Hydra.Transport.Grpc
 import Proto
@@ -227,17 +228,11 @@ theorem registerHandler_eq (authority bytes scope trigger submission candidate :
     Bool.not_false, Bool.and_self, ite_true]
   funext s
   unfold execute
-  have runBind {α β} (x : IO α) (k : α → IO β) :
-      (x >>= k) s = match x s with
-        | .ok v t => k v t
-        | .error e t => .error e t := by
-    change EST.bind x k s = _
-    unfold EST.bind
-    cases x s <;> rfl
   have runPure {α} (a : α) (t : ST.Internal.Void IO.RealWorld) : (pure a : IO α) t = .ok a t := rfl
   have liftBind {α β} (x : BaseIO α) (k : α → IO β) :
       (liftM x >>= k) s = k (x s).val (x s).state := rfl
-  simp only [liftBind, EIO.toBaseIO, runBind]
+  simp only [liftBind, EIO.toBaseIO]
+  erw [EST.bind_apply]
   cases result : registry.ensure scope trigger submission candidate s with
   | error e t => rfl
   | ok answer t =>
@@ -349,15 +344,10 @@ theorem client_replay {authority : ByteArray} {endpoint : IO Endpoint}
     (received : DecodedReplay authority endpoint resolve scope trigger submission candidate run s t)
     (same : run.request = submission) :
     (client authority endpoint resolve).ensure scope trigger submission candidate s = .ok (.replayed run) t := by
-  have bind_ok {α β} {x : IO α} {v : α} (k : α → IO β) (h : x s = .ok v t) :
-      (x >>= k) s = k v t := by
-    change EST.bind x k s = _
-    unfold EST.bind
-    rw [h]
   unfold DecodedReplay at received
   unfold client
   dsimp only
-  rw [bind_ok _ received]
+  erw [EST.bind_of_ok _ received]
   change (validRegistration trigger submission (trigger, run) >>= fun _ =>
     pure (Registration.replayed run)) t = _
   simp [validRegistration, same]
@@ -377,13 +367,8 @@ theorem client_uncertain {authority : ByteArray} {endpoint : IO Endpoint}
     {s t : ST.Internal.Void IO.RealWorld}
     (failed : Unanswered authority endpoint resolve scope trigger submission candidate s e t) :
     (client authority endpoint resolve).ensure scope trigger submission candidate s = .error e t := by
-  have bind_error {α β} {x : IO α} (k : α → IO β) (h : x s = .error e t) :
-      (x >>= k) s = .error e t := by
-    change EST.bind x k s = _
-    unfold EST.bind
-    rw [h]
   unfold client
   dsimp only
-  exact bind_error _ failed
+  exact EST.bind_error.mpr (.inl failed)
 
 end Hydra.Controller.JobsetRunRegistry.Grpc

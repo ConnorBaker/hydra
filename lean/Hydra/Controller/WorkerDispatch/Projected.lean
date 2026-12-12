@@ -4,6 +4,7 @@ public import Hydra.Agent.ExecutionAuthority.Observation
 public import Hydra.Controller.NamedRealizationConsumer
 public import Hydra.Controller.WorkerDispatch.Observation
 public import Hydra.Protocol.WorkerControl.Exchange
+import Hydra.EST
 import all Hydra.Controller.NamedRealizationConsumer
 import all Hydra.Protocol.WorkerControl.Exchange
 import all Init.System.ST
@@ -55,14 +56,6 @@ private theorem named {id : Identity} (ledger : Ledger id) (tr : ScopedTransport
     erw [checked] at call
     exact ⟨u, by cases x; rfl, call⟩
 
-private theorem bind_ok {α β} {x : IO α} {f : α → IO β} {s t : Token} {y : β}
-    (h : (x >>= f) s = .ok y t) : ∃ a u, x s = .ok a u ∧ f a u = .ok y t := by
-  change EST.bind x f s = _ at h
-  unfold EST.bind at h
-  cases h' : x s with
-  | error => rw [h'] at h; contradiction
-  | ok a u => rw [h'] at h; exact ⟨a, u, rfl, h⟩
-
 /-- Verification succeeds and the observed route supplies the scope passed
 to the transport. This does not identify the remote peer. -/
 public theorem observed_scope {id : Identity} (ledger : Ledger id) (tr : ScopedTransport) (h : DispatchHandle)
@@ -74,9 +67,9 @@ public theorem observed_scope {id : Identity} (ledger : Ledger id) (tr : ScopedT
   cases via
   obtain ⟨u, checked, called⟩ := named ledger tr h c r s t call
   unfold Ledger.verify at checked
-  obtain ⟨_, _, _, post⟩ := bind_ok checked
-  obtain ⟨_, _, _, post'⟩ := bind_ok post
-  obtain ⟨seen, v, read, done⟩ := bind_ok post'
+  obtain ⟨_, _, _, post⟩ := EST.bind_ok.mp checked
+  obtain ⟨_, _, _, post'⟩ := EST.bind_ok.mp post
+  obtain ⟨seen, v, read, done⟩ := EST.bind_ok.mp post'
   split at done
   · rename_i good
     obtain ⟨rfl, valid⟩ := (show seen = (id.history, some id.scope) ∧ _ from by simpa using good)

@@ -1,7 +1,7 @@
 module
 public import Hydra.Agent.ExecutionAuthority.Observation
+import Hydra.EST
 import all Hydra.Agent.ExecutionAuthority
-import all Hydra.Agent.ExecutionAuthority.Observation
 import all Init.System.ST
 import all Init.System.IO
 import all Init.Control.StateRef
@@ -40,7 +40,7 @@ private abbrev Atomic {α β} (m : Std.AtomicT α IO β) (ref : IO.Ref α) (s : 
 private theorem atomic_bind {α β γ} {ref : IO.Ref α} {m : Std.AtomicT α IO β}
     {f : β → Std.AtomicT α IO γ} {r : γ} (h : (m >>= f) ref s = .ok r t) :
     ∃ b u, m ref s = .ok b u ∧ Atomic (f b) ref u r t :=
-  bind_ok (x := m ref) (f := fun b => f b ref) h
+  (EST.bind_ok (x := m ref) (f := fun b => f b ref)).mp h
 
 private theorem atomic_pure_bind {α β γ} (x : β) (f : β → Std.AtomicT α IO γ) :
     (pure x >>= f) = f x := rfl
@@ -130,8 +130,8 @@ public theorem start_handoff
     (journ : worker.Journaled) :
     ∃ u v, worker.Acquired handle u v ∧ worker.Handoff handle s u v t := by
   unfold start at ok
-  obtain ⟨_, a, check, rest⟩ := bind_ok ok
-  obtain ⟨ready, b, eligible, body⟩ := bind_ok rest
+  obtain ⟨_, a, check, rest⟩ := EST.bind_ok.mp ok
+  obtain ⟨ready, b, eligible, body⟩ := EST.bind_ok.mp rest
   obtain ⟨endLock, locked, released⟩ := atomic_ok body
   obtain ⟨rows, u, got, branch⟩ := atomic_bind locked
   have read : sample worker handle s ready rows u := ⟨a, b, check, eligible, read_ok got⟩
@@ -309,8 +309,8 @@ public theorem opened {execute attest}
     worker.Journaled ∧ ∀ (h : DispatchHandle) u v, worker.Acquired h u v ↔
       journal.claim h.key h.dispatch u = .ok .acquired v := by
   unfold openWorker at opened
-  obtain ⟨_, _, _, rest⟩ := bind_ok opened
-  obtain ⟨_, _, _, done⟩ := bind_ok rest
+  obtain ⟨_, _, _, rest⟩ := EST.bind_ok.mp opened
+  obtain ⟨_, _, _, done⟩ := EST.bind_ok.mp rest
   cases done
   exact ⟨rfl, fun h u v => by simp [Acquired]⟩
 
@@ -321,14 +321,14 @@ public theorem openedManaged {boundary}
       ∀ (h : DispatchHandle) u v, worker.Acquired h u v ↔
         j.claim h.key h.dispatch (boundary.identity h) u = .ok .acquired v := by
   unfold openManagedWorker at opened
-  obtain ⟨_, _, _, rest⟩ := bind_ok opened
-  split at rest
-  · rename_i j found
-    obtain ⟨_, _, _, post⟩ := bind_ok rest
-    obtain ⟨_, _, _, done⟩ := bind_ok post
-    cases done
-    exact ⟨rfl, j, found, fun _ _ _ => Iff.rfl⟩
+  obtain ⟨_, _, _, rest⟩ := EST.bind_ok.mp opened
+  cases found : journal.managed <;> simp only [found] at rest
   · cases rest
+  · rename_i j
+    obtain ⟨_, _, _, post⟩ := EST.bind_ok.mp rest
+    obtain ⟨_, _, _, done⟩ := EST.bind_ok.mp post
+    cases done
+    exact ⟨rfl, j, rfl, fun _ _ _ => Iff.rfl⟩
 
 /-- The guarded Start could not locate a cache entry for the full handle. -/
 public def Missing (worker : Worker UInt64 UInt64 String Output Decision)
@@ -340,8 +340,8 @@ unavailability after a cache miss. A miss is outside the attached session. -/
 public theorem start_read {result} (ok : worker.start handle s = .ok result t) :
     (∃ p, worker.StartRead handle s p) ∨ (worker.Missing handle s ∧ result = .unavailable) := by
   unfold start at ok
-  obtain ⟨_, a, check, rest⟩ := bind_ok ok
-  obtain ⟨ready, b, eligible, body⟩ := bind_ok rest
+  obtain ⟨_, a, check, rest⟩ := EST.bind_ok.mp ok
+  obtain ⟨ready, b, eligible, body⟩ := EST.bind_ok.mp rest
   obtain ⟨_, locked, _⟩ := atomic_ok body
   obtain ⟨rows, u, got, branch⟩ := atomic_bind locked
   have read : sample worker handle s ready rows u := ⟨a, b, check, eligible, read_ok got⟩
@@ -361,8 +361,8 @@ public theorem pending_not_existing (seen : worker.StartRead handle s .pending)
     (t : Token) : worker.start handle s ≠ .ok .existing t := by
   intro ok
   unfold start at ok
-  obtain ⟨_, a, verify, rest⟩ := bind_ok ok
-  obtain ⟨ready, b, eligible, body⟩ := bind_ok rest
+  obtain ⟨_, a, verify, rest⟩ := EST.bind_ok.mp ok
+  obtain ⟨ready, b, eligible, body⟩ := EST.bind_ok.mp rest
   obtain ⟨_, locked, _⟩ := atomic_ok body
   obtain ⟨rows, u, got, branch⟩ := atomic_bind locked
   obtain ⟨_, _, _, _, _, ⟨_, _, check, checked, read⟩, found, pending⟩ := seen

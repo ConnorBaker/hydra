@@ -1,6 +1,7 @@
 module
 
 public import Hydra.Agent.ExecutionAuthority
+import Hydra.EST
 import all Hydra.Agent.ExecutionAuthority
 import all Init.System.ST
 import all Init.System.IO
@@ -70,14 +71,6 @@ private theorem member {rows : Array (Entry UInt64 UInt64 String Output)} {i row
 
 private abbrev Returns {α} (act : IO α) (a : α) (s t : Token) := act s = .ok a t
 
-private theorem bind_ok {α β} {x : IO α} {f : α → IO β} {v : β}
-    (h : Returns (x >>= f) v s t) : ∃ a u, Returns x a s u ∧ Returns (f a) v u t := by
-  change EST.bind x f s = _ at h
-  unfold EST.bind at h
-  cases hx : x s with
-  | ok a u => exact ⟨a, u, hx, by rw [hx] at h; exact h⟩
-  | error => simp [hx] at h
-
 private theorem pure_phase {x y : Observation Output}
     (h : Returns (pure (some x)) (some y) s t) : x.phase = y.phase := by
   change EST.Out.ok (some x) s = EST.Out.ok (some y) t at h
@@ -88,8 +81,8 @@ private theorem local_phase {value : Observation Output}
     ∃ u row, worker.verify s = .ok () u ∧ (worker.observeLocal handle u).val = some row ∧
       row.phase = value.phase := by
   unfold observe at h
-  obtain ⟨_, u, check, rest⟩ := bind_ok h
-  obtain ⟨seen, v, localIO, ret⟩ := bind_ok rest
+  obtain ⟨_, u, check, rest⟩ := EST.bind_ok.mp h
+  obtain ⟨seen, v, localIO, ret⟩ := EST.bind_ok.mp rest
   cases seen with
   | none =>
     change EST.Out.ok none v = EST.Out.ok (some value) t at ret
@@ -98,12 +91,13 @@ private theorem local_phase {value : Observation Output}
     refine ⟨u, row, check, ?_, ?_⟩
     · change EST.Out.ok (worker.observeLocal handle u).val _ = EST.Out.ok (some row) v at localIO
       exact (EST.Out.ok.inj localIO).1
-    · simp only at ret
+    · change Returns _ (some value) v t at ret
+      simp only at ret
       split at ret
       · exact pure_phase ret
       · split at ret
         · split at ret
-          · obtain ⟨_, _, _, reply⟩ := bind_ok ret
+          · obtain ⟨_, _, _, reply⟩ := EST.bind_ok.mp ret
             split at reply <;> (have eq := pure_phase reply; exact eq)
           · exact pure_phase ret
         · exact pure_phase ret

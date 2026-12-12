@@ -2,6 +2,7 @@ module
 
 public import Hydra.Controller.ReportMaterialization.History
 public import Hydra.Evaluator.Grpc.ReportRanges.JournalPull
+import Hydra.EST
 import all Hydra.Controller.ReportMaterialization.Runtime
 import all Hydra.Controller.ReportMaterialization
 import all Hydra.Controller.NamedEvaluationMaterialization.OpenPrefix
@@ -36,12 +37,6 @@ local notation "Polled" => Remote.Progress ByteArray Event IetsJournal.TerminalO
 variable {raw : Raw} {cursor : Cursor} {report : ByteArray} {event : Event}
   {s t : Token}
 
-private theorem bind_ok {α β : Type} {x : IO α} {a : α} (f : α → IO β)
-    (ok : x s = .ok a t) : (x >>= f) s = f a t := by
-  change EST.bind x f s = _
-  unfold EST.bind
-  rw [ok]
-
 private theorem singleton {α β : Type} (f : α → IO β) (a : α) :
     Array.mapM f #[a] = (do let b ← f a; pure #[b]) := by
   simp [Array.mapM, Array.mapM.map]
@@ -53,7 +48,7 @@ private theorem decoded
     (IetsJournal.reader raw).readPage cursor.attempt cursor.next 1 s = .ok (.page
       ⟨cursor.attempt, cursor.source, cursor.next, #[⟨cursor.next, event⟩], none⟩) t := by
   simp only [IetsJournal.reader, IetsJournal.readWith]
-  rw [bind_ok _ read]
+  erw [EST.bind_of_ok _ read]
   simp [singleton, parsed, IO.ofExcept, Except.mapError]
   rfl
 
@@ -77,14 +72,14 @@ private theorem open_poll
       cursor.next cursor.terminal 1 s = .ok (.ok
         ⟨cursor.attempt, cursor.source, cursor.next, #[⟨cursor.next, event⟩], none⟩) t := by
     simp only [Remote.pollFresh, show ((1 : Nat) == 0) = false from rfl, Bool.false_eq_true, ↓reduceIte]
-    rw [bind_ok _ (decoded read parsed)]
+    erw [EST.bind_of_ok _ (decoded read parsed)]
     simp [accepted (event := event) opened]
     rfl
   have incomplete : cursor.outcome = none := by
     simp [Remote.Cursor.outcome, Remote.Cursor.completedMarker, opened]
   simp only [Remote.poll, show ((1 : Nat) == 0) = false from rfl, Bool.false_eq_true, ↓reduceIte,
     incomplete, Option.isSome_none]
-  rw [bind_ok _ fresh]
+  erw [EST.bind_of_ok _ fresh]
   simp
   rfl
 

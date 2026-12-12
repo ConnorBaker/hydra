@@ -1,3 +1,4 @@
+import Hydra.EST
 import Hydra.Scheduler.Grpc.Upload.Client
 import Hydra.Scheduler.Grpc.Upload.Delivery
 
@@ -14,15 +15,6 @@ open Read (World Call)
 variable {call : Call} {token : String} {snapshot : Snapshot} {limits : Limits}
   {before after : World} {start next : Nat} {plan : Snapshot.Plan}
 
-private theorem bind_ok {α β : Type} {action : IO α} {k : α → IO β} {result : β}
-    (ok : (action >>= k : IO β) before = .ok result after) :
-    ∃ value middle, action before = .ok value middle ∧ k value middle = .ok result after := by
-  change EST.bind action k before = _ at ok
-  unfold EST.bind at ok
-  split at ok
-  · exact ⟨_, _, by assumption, ok⟩
-  · contradiction
-
 /-- One unary call and its decoded acknowledgment. -/
 def Acknowledged (call : Call) (method : String) (bytes : ByteArray)
     (before : World) (wire : UploadAck) (after : World) : Prop :=
@@ -31,7 +23,7 @@ def Acknowledged (call : Call) (method : String) (bytes : ByteArray)
 private theorem ack_ok {method : String} {bytes : ByteArray} {wire : UploadAck}
     (ok : ack call method bytes before = .ok (.ok wire) after) :
     Acknowledged call method bytes before wire after := by
-  obtain ⟨result, middle, received, step⟩ := bind_ok ok
+  obtain ⟨result, middle, received, step⟩ := EST.bind_ok.mp ok
   cases result with
   | error => cases step
   | ok payload =>
@@ -69,7 +61,7 @@ private theorem append_ok {rows : List Snapshot.Request}
       .ok (.ok ()) after) :
     Acknowledged call "Append" (UploadInputPage.encode ⟨token, toString start, encode snapshot rows⟩)
       before ⟨token, snapshot.id, toString next, toString snapshot.requests.size⟩ after := by
-  obtain ⟨result, middle, received, step⟩ := bind_ok ok
+  obtain ⟨result, middle, received, step⟩ := EST.bind_ok.mp ok
   cases result with
   | error => cases step
   | ok wire =>
@@ -108,7 +100,7 @@ private theorem send_trace {rows : List Snapshot.Request} {fuel envelope : Nat}
         (start := start) (by simp [cursor, Nat.add_assoc]) remaining' (by simpa [encode] using ok)
       exact ⟨pages, calls, by simpa using eq⟩
     · split at ok
-      · obtain ⟨result, middle, received, step⟩ := bind_ok ok
+      · obtain ⟨result, middle, received, step⟩ := EST.bind_ok.mp ok
         cases result with
         | error => cases step
         | ok u =>
@@ -217,15 +209,15 @@ theorem run_return (ok : run endpoint deadline snapshot limits before = .ok outc
   | ok u =>
     cases u
     simp only [hv] at ok
-    obtain ⟨result, mid, received, step⟩ := bind_ok ok
+    obtain ⟨result, mid, received, step⟩ := EST.bind_ok.mp ok
     cases result with
     | error => cases step; exact .failed (by assumption) received
     | ok opened =>
       dsimp only at step
       split at step
-      · obtain ⟨value, last, body, step⟩ := bind_ok step
-        obtain ⟨now, middle, clock, step⟩ := bind_ok step
-        obtain ⟨reply, final, release, step⟩ := bind_ok step
+      · obtain ⟨value, last, body, step⟩ := EST.bind_ok.mp step
+        obtain ⟨now, middle, clock, step⟩ := EST.bind_ok.mp step
+        obtain ⟨reply, final, release, step⟩ := EST.bind_ok.mp step
         cases step
         exact .attempted (by assumption) (ack_ok received) (by assumption) body
           ⟨now, middle, reply, clock, release⟩
@@ -248,12 +240,12 @@ theorem run_success (ok : run endpoint deadline snapshot limits before = .ok (.o
     | ok u =>
       cases u
       simp only [h] at body
-      obtain ⟨sent, sealed, sentOk, step⟩ := bind_ok body
+      obtain ⟨sent, sealed, sentOk, step⟩ := EST.bind_ok.mp body
       cases sent with
       | error => cases step
       | ok u =>
         cases u
-        obtain ⟨closed, startRead, closeOk, step⟩ := bind_ok step
+        obtain ⟨closed, startRead, closeOk, step⟩ := EST.bind_ok.mp step
         cases closed with
         | error => cases step
         | ok wire =>

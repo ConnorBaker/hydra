@@ -1,8 +1,8 @@
 module
 public import Hydra.Agent.ExecutionAuthority.Launch
+import Hydra.EST
 import all Hydra.Agent.ExecutionAuthority.Launch
 import all Hydra.Agent.ExecutionAuthority
-import all Hydra.Agent.ExecutionAuthority.Observation
 import all Init.System.ST
 import all Init.System.IO
 import all Init.Control.StateRef
@@ -95,8 +95,8 @@ public theorem confirmation_read {phase}
     (ok : worker.confirmQuiescence handle s = .ok (some phase) t) :
     ∃ v p, worker.ConfirmationRead handle s v p := by
   unfold confirmQuiescence at ok
-  obtain ⟨_, u, verified, rest⟩ := bind_ok ok
-  obtain ⟨seen, v, read, branch⟩ := bind_ok rest
+  obtain ⟨_, u, verified, rest⟩ := EST.bind_ok.mp ok
+  obtain ⟨seen, v, read, branch⟩ := EST.bind_ok.mp rest
   cases seen with
   | none => cases branch
   | some row =>
@@ -129,7 +129,7 @@ private theorem permission_read {journal : ManagedJournal UInt64 UInt64 String}
     journal.read handle.key handle.dispatch s = .ok (some p) t ∧
       p.identity = boundary.identity handle := by
   unfold managedPermission at ok
-  obtain ⟨seen, u, read, result⟩ := bind_ok ok
+  obtain ⟨seen, u, read, result⟩ := EST.bind_ok.mp ok
   change EST.Out.ok (seen.filter _) u = EST.Out.ok (some p) t at result
   obtain ⟨found, rfl⟩ := EST.Out.ok.inj result
   obtain ⟨rfl, exact⟩ := Option.filter_eq_some_iff.mp found
@@ -145,7 +145,7 @@ private theorem quiet_read {journal : ManagedJournal UInt64 UInt64 String}
   case none => cases ok
   rename_i launches
   dsimp only at ok
-  obtain ⟨permission, u, read, rest⟩ := bind_ok ok
+  obtain ⟨permission, u, read, rest⟩ := EST.bind_ok.mp ok
   cases permission with
   | none => cases rest
   | some p =>
@@ -156,11 +156,11 @@ private theorem quiet_read {journal : ManagedJournal UInt64 UInt64 String}
     · rename_i absent
       right
       refine ⟨by simpa using absent, ?_⟩
-      obtain ⟨retired, a, retirement, second⟩ := bind_ok rest
+      obtain ⟨retired, a, retirement, second⟩ := EST.bind_ok.mp rest
       split at second
       case isFalse => cases second
       subst retired
-      obtain ⟨observed, b, quiet, check⟩ := bind_ok second
+      obtain ⟨observed, b, quiet, check⟩ := EST.bind_ok.mp second
       cases observed with
       | none => cases check
       | some evidence =>
@@ -168,7 +168,7 @@ private theorem quiet_read {journal : ManagedJournal UInt64 UInt64 String}
         split at check
         case isFalse => cases check
         rename_i same
-        obtain ⟨recorded, c, committed, branch⟩ := bind_ok check
+        obtain ⟨recorded, c, committed, branch⟩ := EST.bind_ok.mp check
         split at branch
         case isFalse => cases branch
         subst recorded
@@ -194,21 +194,22 @@ public theorem confirm_pending_quiescent {v : Token}
       QuietRead handle launches journal boundary v := by
   obtain ⟨u, row, checked, observed, phase⟩ := pending
   unfold confirmQuiescence at ok
-  obtain ⟨_, a, check, rest⟩ := bind_ok ok
-  unfold Returns at check
+  obtain ⟨_, a, check, rest⟩ := EST.bind_ok.mp ok
   rw [checked] at check
   cases check
-  obtain ⟨seen, b, read, result⟩ := bind_ok rest
+  obtain ⟨seen, b, read, result⟩ := EST.bind_ok.mp rest
   change EST.Out.ok (worker.observeLocal handle u).val (worker.observeLocal handle u).state =
     EST.Out.ok seen b at read
   rw [observed] at read
   cases read
   simp only [phase] at result
-  split at result
-  · rename_i journal boundary route
+  cases route : worker.managed with
+  | none => rw [route] at result; cases result
+  | some pair =>
+    obtain ⟨journal, boundary⟩ := pair
+    rw [route] at result
     obtain ⟨launches, configured, quiet⟩ := quiet_read result
     exact ⟨launches, journal, boundary, ⟨configured, route⟩, quiet⟩
-  · cases result
 
 /-- Recover the configured route from the actual managed worker constructor. -/
 public theorem RetirementRoute.opened {Read : Type}
@@ -218,14 +219,14 @@ public theorem RetirementRoute.opened {Read : Type}
     (ok : openManagedWorker store launches boundary s = .ok worker t) :
     ∃ journal, launches.managed = some journal ∧ worker.RetirementRoute launches journal boundary := by
   unfold openManagedWorker at ok
-  obtain ⟨_, _, _, rest⟩ := bind_ok ok
-  split at rest
-  · rename_i journal found
-    obtain ⟨_, _, _, post⟩ := bind_ok rest
-    obtain ⟨_, _, _, done⟩ := bind_ok post
-    cases done
-    exact ⟨journal, found, rfl, rfl⟩
+  obtain ⟨_, _, _, rest⟩ := EST.bind_ok.mp ok
+  cases found : launches.managed <;> simp only [found] at rest
   · cases rest
+  · rename_i journal
+    obtain ⟨_, _, _, post⟩ := EST.bind_ok.mp rest
+    obtain ⟨_, _, _, done⟩ := EST.bind_ok.mp post
+    cases done
+    exact ⟨journal, rfl, rfl, rfl⟩
 
 /-- Project the retirement call to the configured journal. A reported
 claim alone does not identify a managed occurrence. -/
