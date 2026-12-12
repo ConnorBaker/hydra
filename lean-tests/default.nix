@@ -54,7 +54,11 @@ pkgs.runCommand "hydra-lean-laws" { } ''
   export TMPDIR="$PWD/lean-tmp"
   mkdir -p "$TMPDIR"
   check_lean() {
-    ${pkgs.coreutils}/bin/timeout --kill-after=5s 60s \
+    local source="$1"
+    if [[ "$1" == --run ]]; then source="$2"; fi
+    local file="''${source##*/}"
+    echo "Checking ''${file#*-}"
+    ${pkgs.coreutils}/bin/timeout --verbose --kill-after=5s 60s \
       ${leanLibrary}/bin/hydra-lean -DwarningAsError=true "$@"
   }
   echo "Checking SQLite transaction rollback after a batch error"
