@@ -1,6 +1,7 @@
 module
 
 public import Hydra.Scheduler.Placement
+import all Hydra.Scheduler.Placement
 import all Hydra.Denotation.Capacity
 import all Hydra.Denotation.Reservation
 import Std.Data.HashSet.Lemmas
@@ -503,6 +504,152 @@ The two functions agree on every result, including errors. -/
         have good := cond.mpr (by simp [validate, schema, identity, replay])
         simp [validate, validateFast, good, schema, identity, replay]
     · simp [validate, validateFast, schema, identity, Bind.bind, Except.bind, throw]; rfl
+
+-- Plan from the same ordered offers as Placement.planFrom. Retain the
+-- dimension totals after each success instead of summing all prior charges
+-- for every candidate. A rejected offer leaves both indices untouched.
+private abbrev Loads (s : Snapshot) := Vector Nat s.resources.size
+
+private def addLoad (s : Snapshot) (loads : Loads s) (x : Selection) : Loads s :=
+  Vector.ofFn fun i => loads[i.val] + charge s () (some x) i
+
+private def canPlace (s : Snapshot) (loads : Loads s) (x : Selection) : Bool :=
+  decide (∀ i : Fin s.resources.size, loads[i.val] + charge s () (some x) i ≤ limit s () i)
+
+private def pick (s : Snapshot) (loads : Loads s) (r : Request) : Option Alternative :=
+  r.alternatives.toList.find? fun a => canPlace s loads ⟨r.id, r.kind, a⟩
+
+private def scan (s : Snapshot) (loads : Loads s) (seen : Std.HashSet String)
+    (out : Array Selection) : List Request → Array Selection
+  | [] => out
+  | r :: rs =>
+    if r.id ∈ seen then scan s loads seen out rs
+    else
+      match pick s loads r with
+      | none => scan s loads seen out rs
+      | some a =>
+        let x : Selection := ⟨r.id, r.kind, a⟩
+        scan s (addLoad s loads x) (seen.insert r.id) (out.push x) rs
+
+/-- Greedy planner with a running total per resource and an index of selected
+request identifiers. Both requests and alternatives retain the caller's order. -/
+public def planFast (s : Snapshot) : Except String Plan := do
+  check s
+  let loads : Loads s := Vector.ofFn fun i => s.resources[i.val].held
+  return ⟨s.id, scan s loads ∅ #[] s.requests.toList⟩
+
+private abbrev Held := Finset Allocation
+
+private def Totals (s : Snapshot) (loads : Loads s) (held : Held) : Prop :=
+  ∀ i : Fin s.resources.size, loads[i.val] = Capacity.load (charge s ()) held i
+
+private def extend (held : Held) (x : Selection) : Held :=
+  held ∪ (proposal x).allocations.toFinset
+
+private theorem add_exact {s : Snapshot} {loads : Loads s} {held : Held} {x : Selection}
+    (totals : Totals s loads held) (fresh : some x ∉ held) :
+    Totals s (addLoad s loads x) (extend held x) := by
+  have apart : Disjoint held (proposal x).allocations.toFinset := by
+    simp [proposal, Finset.disjoint_singleton_right, fresh]
+  intro i
+  rw [extend, Capacity.load_union (charge s ()) apart]
+  simp [addLoad, totals i, Capacity.load, proposal]
+
+private theorem canPlace_iff {s : Snapshot} {loads : Loads s} {held : Held} {x : Selection}
+    (totals : Totals s loads held) (fresh : some x ∉ held) :
+    canPlace s loads x = true ↔
+      (Reservation.State.reserve (limit s) (charge s) offered offered
+        ⟨held, ()⟩ (proposal x)).1 = true := by
+  rw [Reservation.State.reserve_succeeds_iff]
+  have apart : Disjoint held (proposal x).allocations.toFinset := by
+    simp [proposal, Finset.disjoint_singleton_right, fresh]
+  simp only [Reservation.State.admissible, apart, offered, true_and, canPlace, decide_eq_true_eq]
+  have singleton : (proposal x).allocations.Nodup := by simp [proposal]
+  simp only [singleton, true_and]
+  apply forall_congr'
+  intro i
+  rw [← show (addLoad s loads x)[i.val] =
+    Capacity.load (charge s ()) (held ∪ (proposal x).allocations.toFinset) i from add_exact totals fresh i]
+  simp [addLoad]
+
+private theorem pick_exact {s : Snapshot} {loads : Loads s} {held : Held}
+    (totals : Totals s loads held) (r : Request)
+    (fresh : ∀ a, some (Selection.mk r.id r.kind a) ∉ held) :
+    Placement.firstAlternative (limit s) (charge s) offered offered ⟨held, ()⟩
+        (workItem r).alternatives =
+      (pick s loads r).map fun a =>
+        let x : Selection := ⟨r.id, r.kind, a⟩
+        (proposal x, ⟨extend held x, ()⟩) := by
+  simp only [Placement.firstAlternative, workItem, pick]
+  induction r.alternatives.toList with
+  | nil => rfl
+  | cons a rest ih =>
+    simp only [List.map_cons, List.findSome?_cons, List.find?_cons]
+    by_cases fits : canPlace s loads ⟨r.id, r.kind, a⟩ = true
+    · have permitted := (canPlace_iff totals (fresh a)).mp fits
+      simp only [fits, permitted, ite_true, Option.map_some]
+      rw [Reservation.State.reserve_state_of_success _ _ _ _ _ _ permitted]
+      rfl
+    · have denied := mt (canPlace_iff totals (fresh a)).mpr fits
+      simpa [fits, denied] using ih
+
+-- Totals mirror the simulated reservation state. The index tracks selected
+-- work, so an unselected request also has no allocation in the held set.
+private theorem scan_exact (s : Snapshot) (rs : List Request)
+    (loads : Loads s) (seen : Std.HashSet String) (out : Array Selection)
+    (held : Held) (selected : Finset String)
+    (totals : Totals s loads held)
+    (names : ∀ key, key ∈ seen ↔ key ∈ selected)
+    (covered : ∀ x, some x ∈ held → x.requestId ∈ selected) :
+    (scan s loads seen out rs).toList =
+      out.toList ++ (Placement.planFrom (limit s) (charge s) offered offered
+        ⟨held, ()⟩ selected (rs.map workItem)).choices.map (·.2.claim) := by
+  induction rs generalizing loads seen out held selected with
+  | nil => simp [scan, Placement.planFrom]
+  | cons r rs ih =>
+    rw [scan, List.map_cons, Placement.planFrom]
+    have key : (workItem r).work = r.id := rfl
+    simp only [key, names]
+    split
+    · exact ih _ _ _ _ _ totals names covered
+    · rename_i missed
+      have fresh : ∀ a, some (Selection.mk r.id r.kind a) ∉ held :=
+        fun _ member => missed (covered _ member)
+      rw [pick_exact totals r fresh]
+      cases h : pick s loads r with
+      | none => exact ih _ _ _ _ _ totals names covered
+      | some a =>
+        let x := Selection.mk r.id r.kind a
+        have more : ∀ k, k ∈ seen.insert r.id ↔ k ∈ insert r.id selected := by
+          intro k
+          rw [Std.HashSet.mem_insert, beq_iff_eq, names, Finset.mem_insert, eq_comm]
+        have still : ∀ y, some y ∈ extend held x → y.requestId ∈ insert r.id selected := by
+          intro y member
+          simp only [extend, proposal, List.toFinset_cons, List.toFinset_nil,
+            Finset.mem_union, Finset.mem_insert, Finset.notMem_empty, or_false, Option.some.injEq] at member
+          rcases member with old | rfl
+          · exact Finset.mem_insert_of_mem (covered y old)
+          · exact Finset.mem_insert_self _ _
+        have rest := ih _ _ (out.push x) _ _ (add_exact totals (fresh a)) more still
+        simpa [x, proposal] using rest
+
+private theorem scan_interpret (s : Snapshot) :
+    scan s (Vector.ofFn fun i => s.resources[i.val].held) ∅ #[] s.requests.toList =
+      (interpret s).selected := by
+  apply Array.toList_inj.mp
+  have totals : Totals s (Vector.ofFn fun i => s.resources[i.val].held) initial.held := by
+    intro i
+    simp [initial, Capacity.load, charge]
+  have exactScan := scan_exact s s.requests.toList _ ∅ #[] initial.held ∅ totals
+    (by simp) (by simp [initial])
+  simpa [interpret, simulate, Placement.plan, items, initial] using exactScan
+
+/-- Compiled snapshot planning preserves the full reference result, including
+schema errors, skipped requests and the first fitting choice at every tie. -/
+@[csimp] public theorem plan_eq_fast : @plan = @planFast := by
+  funext s
+  simp only [plan, planFast, scan_interpret]
+  rfl
 
 end Snapshot
 end Hydra.Scheduler
