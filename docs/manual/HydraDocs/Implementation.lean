@@ -786,7 +786,7 @@ Given the expected exact identity of a selected output, the adapter checks the r
 Resolve reported paths through one origin metadata table in the checked build's store. The path resolution gives an exact NAR identity. A generated step must use that exact identity and a derivation from the checked transcript. Every selected name must appear in the same terminal report. The receiving capture must identify the expected scope and selector, cover precisely those selected roots, and agree with the origin on the metadata and references of every receiving object. Intermediate derivation objects may remain at the origin.
 :::
 
-:::theorem "nix-cited-publication-bridge" (parent := "end-to-end") (uses := "nix-exact-publication-selection, attributed-job-publication") (lean := "Hydra.Store.PublicationRefinement.checkDestination_usable, Hydra.Store.PublicationRefinement.checkDestination_scope, Hydra.Store.PublicationRefinement.Selected.cited_publication")
+:::theorem "nix-cited-publication-bridge" (parent := "end-to-end") (uses := "nix-exact-publication-selection, attributed-job-publication") (lean := "Hydra.Store.PublicationRefinement.checkDestination_usable, Hydra.Store.PublicationRefinement.checkDestination_scope, Hydra.Store.PublicationRefinement.Selected.cited_realization, Hydra.Store.PublicationRefinement.Selected.cited_publication")
 A checked Nix selection and matching receiving capture justify the published outputs of a historical job. The caller establishes that the job requests this root, that its policy admits the fixed origin view and generated derivation classifications, and that the receiving table describes one coherent observation. The proof supplies one joint realization and a closed certificate for the same exact artifacts. This establishes usability at the capture. A retention promise requires further evidence.
 :::
 
@@ -2388,6 +2388,14 @@ Suppose such a certificate relates one historical worker observation to the desi
 Suppose each table describes one store observation. All its captured rows must be accepted together, resolve at their own paths and carry exactly the declared references. Matching every receiving row to its origin metadata then gives a transfer certificate for the receipt’s roots. A confirmed named receipt fixes the receiving key and destination, preserves one exact root and equates metadata lookup at every address, including dependencies.
 
 To apply {bpref "retained-job-transfer"}[the interval result], authenticate the worker evidence and tie the selected root to the chosen answer. A single receipt covers only that root and its closure. Establish coverage for all selected outputs and coherence at the original capture and every promised receiving observation. One confirmation cannot establish continuous protection through collection or independence from a worker failure.
+:::
+
+:::theorem "named-output-set-transfer" (parent := "retained-publication-implementation") (uses := "named-receipt-transfer, nix-cited-publication-bridge, retained-job-transfer") (lean := "Hydra.JobPublication.Transfer.range_iff, Hydra.JobPublication.separate_transfers, Hydra.Store.PublicationRefinement.Selected.named_transfer")
+Fix one checked Nix selection. For each requested output name, supply a confirmed worker claim at that output’s path. The selection’s origin table and all worker claims must describe one coherent worker observation. Path agreement then fixes the exact artifact, including its NAR hash and size. If all receiving tables describe one coherent receiving observation, the individual certificates combine into a transfer of the whole selection, including shared dependencies.
+
+Tie the selection to an accepted job and its realization policy using the {bpref "nix-cited-publication-bridge"}[historical citation]. Applying the {bpref "retained-job-transfer"}[retention result] requires a joint transfer at each promised observation. The deployment must authenticate the claims, attribute each to its job and output, and identify the receiving store. It must establish common observations, for example through overlapping retention with stable contents and references.
+
+A receiver can hold only the first output at one observation and only the second at the next. Both individual transfers succeed. Even with no dependencies, neither observation supplies the pair.
 :::
 
 :::definition "remote-planning-windows" (parent := "placement-implementation") (uses := "grpc-snapshot-planner, snapshot-restricted-placements") (lean := "Hydra.Scheduler.Grpc.selectWindow, Hydra.Scheduler.Grpc.planRemoteBefore")

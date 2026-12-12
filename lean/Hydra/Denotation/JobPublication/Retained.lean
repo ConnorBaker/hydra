@@ -38,6 +38,40 @@ and every declared address must resolve to the same certified identity. -/
 
 variable {worker receiver : DestinationObservation Artifact Address} {roots : Set Artifact}
 
+/-- At fixed worker and receiver observations the individual certificates
+combine into a transfer of the whole answer, including repeated roots. -/
+public theorem Transfer.range_iff {Index : Type*} (answer : Index → Artifact) :
+    Transfer worker receiver (Set.range answer) ↔
+      ∀ i, Transfer worker receiver {answer i} := by
+  constructor
+  · rintro ⟨objects, selected, accepted, closed⟩ i
+    exact ⟨objects, Set.singleton_subset_iff.mpr (selected (Set.mem_range_self i)), accepted, closed⟩
+  intro each
+  unfold Transfer at each
+  choose objects valid using each
+  refine ⟨⋃ i, objects i, ?_, Set.iUnion_subset fun i => (valid i).2.1, ?_⟩
+  · rintro _ ⟨i, rfl⟩
+    exact Set.mem_iUnion.mpr ⟨i, (valid i).1 rfl⟩
+  intro x hx
+  obtain ⟨i, member⟩ := Set.mem_iUnion.mp hx
+  obtain ⟨same, refs⟩ := (valid i).2.2 x member
+  refine ⟨same, fun p declared => ?_⟩
+  obtain ⟨y, present, resolutions⟩ := refs p declared
+  exact ⟨y, Set.mem_iUnion.mpr ⟨i, present⟩, resolutions⟩
+
+/-- The receiver can serve each output at its own time yet never serve the
+whole family at once, even with a fixed worker and no dependencies. -/
+public theorem separate_transfers :
+    ∃ (w : DestinationObservation Bool Bool) (v : Bool → DestinationObservation Bool Bool),
+      (∀ x, Transfer w (v x) {x}) ∧ ¬ ∃ t, Transfer w (v t) Set.univ := by
+  let w : DestinationObservation Bool Bool := ⟨fun _ => ∅, some, Set.univ⟩
+  let v := fun t => {w with accepted := {t}, resolve := fun p => if p = t then some t else none}
+  refine ⟨w, v, fun x => ⟨{x}, Set.Subset.rfl, Set.Subset.rfl, ?_⟩, ?_⟩
+  · simp [v, w]
+  · rintro ⟨t, objects, selected, accepted, _⟩
+    have impossible : (!t) = t := accepted (selected (Set.mem_univ (!t)))
+    cases t <;> contradiction
+
 /-- A reference-closed upper bound suffices to establish equality of the
 actual reachable sets. Neither store has to serve unrelated objects. -/
 public theorem Transfer.exact (copy : Transfer worker receiver roots) :

@@ -70,4 +70,38 @@ public theorem named_receipt_transfer {claim : NamedReceipt.Claim}
   ext
   simp
 
+private theorem resolves_in_view {table : Table} {view : DestinationObservation Artifact String}
+    {x : Artifact} (coherent : Coherent table view.references view.resolve view.accepted)
+    (resolved : resolve table x.path = some x) : view.resolve x.path = some x := by
+  unfold resolve at resolved
+  obtain ⟨row, found, eq⟩ := Option.map_eq_some_iff.mp resolved
+  exact (coherent found).1.trans (congrArg some eq)
+
+/-- At one worker observation the selected output and a named receipt for
+its path must designate the same exact artifact. At one receiving observation
+the confirmations together transfer the selected answer. Both observations
+and the attribution of each claim to a name are supplied by the caller. -/
+public theorem Selected.named_transfer {request : Capabilities.Request String String}
+    {transcript : Realization.ChainObservation} {origin : Receipt}
+    (selected : Selected request transcript origin)
+    {worker receiver : DestinationObservation Artifact String}
+    (source : Coherent origin.table worker.references worker.resolve worker.accepted)
+    (confirmed : ∀ i, ∃ (claim : NamedReceipt.Claim) (result : NamedReceipt.Confirmed claim),
+      claim.root.path = (selected.result.output i).path ∧
+      Coherent claim.table worker.references worker.resolve worker.accepted ∧
+      Coherent result.retained.observation.table receiver.references receiver.resolve receiver.accepted) :
+    Transfer worker receiver (Set.range selected.result.output) := by
+  apply (Transfer.range_iff _).mpr
+  intro i
+  obtain ⟨claim, result, path, atWorker, atReceiver⟩ := confirmed i
+  have checked := claim.checked
+  simp only [checkClosure, Bool.and_eq_true] at checked
+  have root : resolve claim.table claim.root.path = some claim.root :=
+    of_decide_eq_true (Array.all_eq_true.mp checked.1.2 0 (by simp))
+  have exactRoot : claim.root = selected.result.output i := by
+    apply Option.some.inj
+    rw [← resolves_in_view atWorker root, path, resolves_in_view source (selected.output_origin i)]
+  rw [← exactRoot]
+  exact named_receipt_transfer result atWorker atReceiver
+
 end Hydra.Store.PublicationRefinement

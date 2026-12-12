@@ -4,6 +4,8 @@ public import Hydra.Denotation.JobPublication
 public import Hydra.Store.Capabilities
 public import Hydra.Store.PublicationEvidence
 public import Hydra.Store.RealizationRefinement
+import all Hydra.Denotation.JobPublication
+import all Hydra.Denotation.AdmissibleRealization
 import Std.Data.TreeMap.Lemmas
 
 /-! Interpret a checked Nix transcript using one origin table of exact NAR
@@ -139,11 +141,9 @@ public theorem checkDestination_scope {request : Request String String}
   obtain ⟨⟨⟨⟨⟨⟨destination, observation⟩, storeDir⟩, _⟩, selector⟩, _⟩, metadata⟩ := checked
   exact ⟨destination, observation, storeDir, selector, metadata⟩
 
-/-- A selected Nix transcript and a matching receiving capture establish a
-published answer for a historical job. The caller supplies the resolution
-of the reported job, the acceptance policy for the exact origin view, and
-the correspondence of the receiving capture to one store observation. -/
-public theorem Selected.cited_publication
+section
+
+variable
     {Fact Invocation Id Key Provenance JobName Job Diagnostic : Type*}
     {request : Request String String} {transcript : Realization.ChainObservation} {origin : Receipt}
     (selected : Selected request transcript origin)
@@ -158,6 +158,26 @@ public theorem Selected.cited_publication
     (classify : Artifact → Option String)
     (classified : ∀ artifact drv, (exactView transcript.observed origin.table).asDerivation artifact =
       some drv → classify artifact = some drv)
+
+include member requested admitted classified
+
+/-- One admissible answer at the historical job, before any transfer.
+All its output names refer to the same terminal derivation. -/
+public theorem Selected.cited_realization :
+    (source, selected.result.output) ∈ JobPublication.citedResults history invocation name
+      (fun source job => Hydra.Realization.admissibleResults (allowed source job) classify
+        (root job) request.chain request.names) facts := by
+  obtain ⟨reach, supplied⟩ := Request.select_eq_some_iff.mp selected.checked
+  have reached := (exactView transcript.observed origin.table).resolveChain_of_classified
+    classify classified reach
+  rw [requested] at reached
+  exact ⟨job, member, _, admitted, selected.result.terminal, reached, supplied⟩
+
+/-- A selected Nix transcript and a matching receiving capture establish a
+published answer for a historical job. The caller supplies the resolution
+of the reported job, the acceptance policy for the exact origin view, and
+the correspondence of the receiving capture to one store observation. -/
+public theorem Selected.cited_publication
     {expected : Scope} {selector : String} {receiving : Receipt}
     {observation : JobPublication.DestinationObservation Artifact String}
     (checked : checkDestination selected expected selector receiving = true)
@@ -165,14 +185,10 @@ public theorem Selected.cited_publication
     (source, selected.result.output) ∈ JobPublication.citedResults history invocation name
       (fun source job => JobPublication.directResults (allowed source job) classify (root job)
         request.chain request.names observation) facts := by
-  obtain ⟨reach, supplied⟩ := Request.select_eq_some_iff.mp selected.checked
-  have reached := (exactView transcript.observed origin.table).resolveChain_of_classified
-    classify classified reach
-  rw [requested] at reached
-  refine (JobPublication.mem_cited_publication_iff history invocation name allowed root classify
-    request.chain observation facts source selected.result.output).mpr
-    ⟨job, member, ⟨_, admitted, selected.result.terminal, reached, supplied⟩, ?_⟩
-  exact (AddressedClosure.usable_iff_exists_closed_subset ..).mp
-    (checkDestination_usable selected checked coherent)
+  obtain ⟨cited, lookup, answer⟩ := selected.cited_realization history member root requested
+    allowed facts admitted classify classified
+  exact ⟨cited, lookup, answer, checkDestination_usable selected checked coherent⟩
+
+end
 
 end Hydra.Store.PublicationRefinement
