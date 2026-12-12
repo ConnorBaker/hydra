@@ -87,23 +87,36 @@ with subtest("Settle the original charged attempt on the promoted database befor
         raise
 
 
-def writer_history(pod):
+def writer_history(pod, *, both=False):
     # Read each relation independently. A join can conceal an extra receipt
     # without a registration, or a missing record of the original settlement.
-    history = postgres_sql(observer, pod, f"""
+    history = postgres_sql(observer, pod, """
         SELECT json_build_array(pg_is_in_recovery(),
           (SELECT json_agg(r ORDER BY invocation) FROM hydra_jobset_run_registry.runs r),
           (SELECT json_agg(b ORDER BY invocation) FROM hydra_realization_registration.bindings b),
-          (SELECT row_to_json(r) FROM hydra_reserved_launch_completion.recoverable_requests r
-             WHERE request_id = {grant['request']}),
-          (SELECT row_to_json(g) FROM hydra_reserved_launch_completion.recoverable_grants g
-             WHERE request_id = {grant['request']}),
-          (SELECT row_to_json(s) FROM hydra_reserved_launch_completion.slot_grants s
-             WHERE request_id = {grant['request']}),
-          (SELECT row_to_json(l) FROM hydra_reserved_launch_completion.launches l
-             WHERE request_id = {grant['request']}));
+          (SELECT json_agg(r ORDER BY request_id) FROM hydra_reserved_launch_completion.recoverable_requests r),
+          (SELECT json_agg(g ORDER BY request_id) FROM hydra_reserved_launch_completion.recoverable_grants g),
+          (SELECT json_agg(s ORDER BY request_id) FROM hydra_reserved_launch_completion.slot_grants s),
+          (SELECT json_agg(l ORDER BY request_id) FROM hydra_reserved_launch_completion.launches l));
     """, live["database"], direct=True)
-    return json.loads(history) if history else None
+    if not history:
+        return None
+    recovering, runs, bindings, *tables = json.loads(history)
+    if not both:
+        # Reservations may precede dispatch. Only a worker can claim a launch.
+        assert len(tables[-1]) == 1
+    original_rows = []
+    fresh_rows = []
+    for rows in tables:
+        (original_row,) = [row for row in rows if row["request_id"] == grant["request"]]
+        original_rows.append(original_row)
+        if both:
+            if recovering and len(rows) == 1:
+                return None  # Standby has not replayed this insert yet.
+            (fresh_row,) = [row for row in rows if row["request_id"] != grant["request"]]
+            assert fresh_row["request_id"] == new["request_id"]
+            fresh_rows.append(fresh_row)
+    return [recovering, runs, bindings, *original_rows, *fresh_rows]
 
 
 def check_fresh_report(run, binding, *, terminal):
@@ -129,7 +142,7 @@ def check_fresh_report(run, binding, *, terminal):
     }
 
 
-def check_latest():
+def check_pending_selection():
     run = browser.latest()
     assert run["id"] == second["invocation"] and run["status"] == "pending", run
     assert run["evaluation"]["status"] == "succeeded", run
@@ -137,14 +150,18 @@ def check_latest():
     assert build["status"] in ("pending", "running") and build.get("outputPath") is None, run
     assert build["selection"] == {"name": live["output"], "output": "out"}, build
     assert build["derivationPath"] == live["realization"]["derivationPath"], build
+
+
+def check_latest():
+    check_pending_selection()
     host.succeed(f"test $(systemctl show --property=ActiveState --value {unit}) = inactive")
     assert host.succeed(f"cat {settings['state']}/build-invocations").splitlines() == [identity[1]]
     assert writer_history(after[0]) == admitted
 
 
-def replay_admissions():
+def replay_admissions(check=check_latest):
     browser.wait_ready()
-    check_latest()
+    check()
     for token, invocation in [(live["token"], receipt["invocation"]), (fresh, second["invocation"])]:
         browser.submit(token, replay=True)
         page = kube4.succeed(join(browser.curl + [
@@ -154,7 +171,7 @@ def replay_admissions():
             "--data-urlencode", f"triggerId={token}", browser.action,
         ]))
         assert f"This request was already registered as run {invocation}." in page, page
-        check_latest()
+        check()
 
 
 with subtest("Admit a fresh selection on the promoted writer with the settled worker stopped"):
@@ -191,3 +208,82 @@ with subtest("Retain both admissions and the original settlement across writer r
     replay_admissions()
     postgres_eventually(lambda: writer_history(before[0]) == [True, *admitted[1:]],
                         "both Hydra registrations and the original settlement on the rejoined standby")
+
+
+def fresh_execution():
+    history = writer_history(after[0], both=True)
+    assert history[:-4] == admitted
+    request, assignment, slot, launch = history[-4:]
+    assert request["generation"] == assignment["generation"] == slot["generation"] == launch["generation"] == 0
+    assert request["winning_operation"] == assignment["operation"] == slot["operation"]
+    assert launch["assignment"] == assignment["assignment"]
+    occurrence = "-".join(str(assignment[field]) for field in ("request_id", "generation", "assignment"))
+    assert occurrence != final["occurrence"] and bytes.fromhex(launch["occurrence"][2:]).decode() == occurrence
+    assert launch["boundary"] == settlement[3]["boundary"]
+    return history
+
+
+def check_rebuilt():
+    assert host.succeed(f"cat {state}/build-invocations").splitlines() == commands
+    assert not _worker_invalid(host, settings, derivation, output)
+    assert host.succeed(join(["cat", output])) == live["name"] + " Kubernetes Hydra artifact\n"
+
+
+def check_completed():
+    browser.wait_for_result(second["invocation"], evaluation="succeeded")
+    assert fresh_execution() == completed
+    check_rebuilt()
+
+
+with subtest("Restore worker capacity and rebuild the fresh selection from an absent output"):
+    state = settings["state"]
+    derivation = live["realization"]["derivationPath"]
+    output = live["realization"]["outputPath"]
+    assert postgres_writer(observer) == after
+    assert web.query(live, "SELECT host(inet_server_addr()) WHERE NOT pg_is_in_recovery()") == promoted
+    # Both requests select the same path. In this local, non-substituting
+    # store a second Nix command alone would also count a warm cache hit.
+    assert not _worker_invalid(host, settings, derivation, output)
+    host.succeed(join([settings["nixStore"], "--store", "local", "--delete", output]))
+    host.succeed(f"mv {state}/descendant {state}/first-descendant && "
+                 f"mv {state}/descendant-joined {state}/first-descendant-joined")
+    check_latest()
+    assert _worker_invalid(host, settings, derivation, output) == {output}
+    host.succeed(f"test ! -e {quote(output)} && systemctl start {unit}")
+    host.wait_for_open_port(settings["port"], timeout=timeout)
+    host.wait_until_succeeds(f"test -s {state}/descendant && test -f {quote(output)}", timeout=timeout)
+    held = fresh_execution()
+    request, assignment, slot, launch = held[-4:]
+    assert request["state"] == "pending" and slot["held"]
+    assert launch["state"] == "claimed" and launch["quiet_evidence"] is None
+    occurrence = bytes.fromhex(launch["occurrence"][2:]).decode()
+    scope = wait_builder_gate(host, settings, occurrence, timeout)
+    assert scope == bytes.fromhex(final["boundary"]).decode()
+    commands = host.succeed(f"cat {state}/build-invocations").splitlines()
+    assert len(commands) == 2 and commands[0] == identity[1]
+    check_rebuilt()
+    check_pending_selection()
+    assert fresh_execution() == held
+
+
+with subtest("Join the second occurrence and replay both tokens against both retained settlements"):
+    host.succeed(f"printf '%s\\n' release > {state}/descendant-release", timeout=timeout)
+    host.wait_until_succeeds(f"test -s {state}/descendant-joined", timeout=timeout)
+    browser.wait_for_result(second["invocation"], evaluation="succeeded")
+    completed = [
+        *admitted, request | {"state": "succeeded"}, assignment, slot | {"held": False},
+        launch | {"state": final["state"], "quiet_evidence": settlement[3]["quiet_evidence"]},
+    ]
+    postgres_eventually(lambda: fresh_execution() == completed, "fresh launch retirement and release of its slot")
+    decision, transcript = builder_join(host, settings, occurrence)
+    expected = {key: str(assignment[key]) for key in ("generation", "operation", "claimant", "assignment")}
+    assert decision == expected | {
+        "request": str(new["request_id"]), "descriptor": bytes.fromhex(assignment["descriptor"][2:]).decode(),
+        "decision": "admitted-bound-join",
+    }
+    work = json.loads(transcript)["work"]
+    assert (work["derivationPath"], work["output"], work["expectedPath"]) == (derivation, "out", output)
+    replay_admissions(check_completed)
+    check_fresh_report(second, new, terminal=True)
+    postgres_eventually(lambda: writer_history(before[0], both=True) == [True, *completed[1:]],
+                        "both completed executions on the rejoined standby")
