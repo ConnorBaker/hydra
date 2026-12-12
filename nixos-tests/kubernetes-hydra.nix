@@ -102,6 +102,11 @@ in
       || (loss == "gateways-writer" && name == "kube2")
     ) builder.node;
     virtualisation.diskSize = lib.mkForce 20480;
+    # A K3s restart otherwise reimports every archive before starting kubelet.
+    # The guest disks are fresh and these offline archives never change.
+    systemd.tmpfiles.rules = lib.optional (
+      loss == "gateways-writer"
+    ) "f /var/lib/rancher/k3s/agent/images/.cache.json 0600 root root -";
   }) cluster.nodes;
 
   testScript =

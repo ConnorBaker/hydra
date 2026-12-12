@@ -99,6 +99,33 @@ def writer_renewal(baseline):
     return postgres_eventually(check, "renewal by the Envoy leader on the writer")
 
 
+def wait_for_frontend_hosts(machine, hosts):
+    # K3s can serve API requests before its local kubelet has restarted.
+    # Require a fresh heartbeat from each pinned node as well as Ready.
+    baseline = {}
+
+    def renewed():
+        code, output = machine.execute(
+            "k3s kubectl --request-timeout=5s -n kube-node-lease get leases -o=json", timeout=timedelta(seconds=15),
+        )
+        if code:
+            print("Reading kubelet leases failed", output, flush=True)
+            return False
+        current = {
+            item["metadata"]["name"]: postgres_datetime.datetime.fromisoformat(item["spec"]["renewTime"])
+            for item in json.loads(output)["items"] if item["spec"].get("renewTime")
+        }
+        for name in hosts:
+            if name in current:
+                baseline.setdefault(name, current[name])
+        print("Frontend kubelet heartbeats", baseline, current, flush=True)
+        return all(name in current and current[name] > baseline[name] for name in hosts)
+
+    postgres_eventually(renewed, f"new kubelet heartbeats on {hosts}")
+    machine.succeed(join(["k3s", "kubectl", "wait", "--for=condition=Ready", "--timeout=120s",
+                          *(f"node/{name}" for name in hosts)]), timeout=timeout)
+
+
 def provision_lane(index, node):
     name = ("first", "second")[index]
     database = ("hydra_a", "hydra_b")[index]
@@ -153,7 +180,20 @@ with subtest("Open concurrent gateways with one managed worker per jobset"):
         assert other["workerIP"] != lane["workerIP"]
         lanes.append(other)
     web = WebDeployment(observer, timeout)
-    web.install(lanes, cluster_ip(observer, "hydra-evaluator"), "hydra", hosts=hosts, concurrent=True)
+    try:
+        if lose_writer:
+            wait_for_frontend_hosts(observer, hosts)
+        web.install(lanes, cluster_ip(observer, "hydra-evaluator"), "hydra", hosts=hosts, concurrent=True)
+    except Exception:
+        try:
+            print("Frontend setup failed", observer.execute(
+                "k3s kubectl --request-timeout=5s get nodes; "
+                "k3s kubectl --request-timeout=5s -n hydra get pods -l app=hydra-web -o wide",
+                timeout=timedelta(seconds=20),
+            ), flush=True)
+        except Exception as diagnostic:
+            print("Could not inspect frontend setup", diagnostic, flush=True)
+        raise
     web.kubectl("wait", "--for=condition=Programmed", "gateway/hydra", "--timeout=120s")
     if lose_writer:
         # The registries are independent but the evaluator journal is shared.
