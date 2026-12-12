@@ -143,8 +143,18 @@ def run(gateway, evaluator, registry, sqlite, nix_eval_jobs=None, iets=None):
 
         def refused(settings, name, diagnostic):
             process = launch(gateway, settings, invalid_web, name)
-            assert process.wait(timeout=8) != 0, f"{name} unexpectedly served requests"
-            assert diagnostic in (directory / f"{name}.log").read_text()
+            status = process.wait(timeout=8)
+            output = (directory / f"{name}.log").read_text()
+            assert status != 0 and diagnostic in output, (
+                f"{name} expected refusal containing {diagnostic!r}, got exit {status} and {output!r}"
+            )
+
+        def refused_policy(settings, name):
+            # Check the same ledger without a listener startup probe that
+            # can fail before the gateway reaches the policy comparison.
+            direct = deepcopy(settings)
+            del direct["remote"]["triggerRegistry"]
+            refused(direct, name, "cannot change its evaluator admission policy: different")
 
         first = listener("primary", primary)
         second = listener("secondary", secondary)
@@ -184,7 +194,7 @@ def run(gateway, evaluator, registry, sqlite, nix_eval_jobs=None, iets=None):
         listener("secondary-reopened", secondary)
         wrong_policy = deepcopy(config)
         wrong_policy["remote"]["evaluationAdmission"]["slots"] = 2
-        refused(wrong_policy, "changed-evaluator-policy", "cannot change its evaluator admission policy")
+        refused_policy(wrong_policy, "changed-evaluator-policy")
         # Rotate the current provider without changing the pool roster.
         changed = deepcopy(config)
         remote = changed["remote"]
@@ -192,7 +202,7 @@ def run(gateway, evaluator, registry, sqlite, nix_eval_jobs=None, iets=None):
         remote["profiles"][0]["nixEvalJobs"] = replacement
         managed = deepcopy(changed)
         managed["remote"]["profiles"][0]["managedExecution"] = True
-        refused(managed, "managed-policy-change", "cannot change its evaluator admission policy")
+        refused_policy(managed, "managed-policy-change")
         unreserved = deepcopy(managed)
         del unreserved["remote"]["evaluationAdmission"]
         refused(unreserved, "managed-unreserved", "require an evaluator reservation pool")
