@@ -2,6 +2,7 @@ module
 
 public import Hydra.Agent.ExecutionAuthority
 public import Hydra.Agent.ExecutionBoundary
+public import Hydra.Agent.NixExecutionBoundary.Build
 public import Hydra.Agent.NixExecutionBoundary.OutputRoot
 public import Hydra.Agent.RecoveryPostgres
 public import Hydra.Agent.RecoveryPostgres.SQLiteRoute
@@ -240,13 +241,6 @@ private def Handoff.runService (handoff : Handoff) (role : String) (options : Ar
     throw (IO.userError s!"managed Nix {role} did not complete (exit {result.exitCode})\n{result.stderr}")
   return result.stdout
 
-/-- The transient command always resets the experimental feature set. The
-configured Nix client must first accept the derivation in the local store. -/
-public inductive BuildMode where
-  | standard
-  | floating
-  deriving DecidableEq
-
 /-- A missing reported path is insufficient. Only a checked declaration for
 the selected output can request content-addressed realization. -/
 public def BuildMode.ofDeclaration : Evaluator.DerivationJson.Output → BuildMode
@@ -269,48 +263,17 @@ public theorem BuildMode.floating_requires_declaration
   | floating algorithm method => exact ⟨algorithm, method, h ▸ declared⟩
   | _ => simp [h, ofDeclaration] at mode
 
-private def buildOptions (mode : BuildMode) : Array String := #[
-  "--store", "local",
-  "--option", "experimental-features",
-  if mode == .floating then "nix-command ca-derivations" else "nix-command",
-  "--option", "plugin-files", "",
-  "--option", "builders", "",
-  "--option", "substitute", "false",
-  "--option", "substituters", "",
-  "--option", "sandbox", "true",
-  "--option", "sandbox-fallback", "false",
-  "--option", "sandbox-paths", "",
-  "--option", "extra-sandbox-paths", "",
-  "--option", "allowed-impure-host-deps", "",
-  "--option", "pre-build-hook", "",
-  "--option", "post-build-hook", "",
-  "--option", "diff-hook", "",
-  "--option", "use-cgroups", "false",
-  "--option", "build-users-group", "nixbld"
-]
-
-private structure CommandExit where
-  unit : String
-  exitCode : Nat
-  report : String
-  deriving FromJson, ToJson
+deriving instance FromJson, ToJson for CommandExit
 
 /-- Main process of the trusted transient build service. The Nix subprocess's
 output stays behind a pipe, so only this helper can report its observed exit. -/
 public def runBuildCommand (nix : System.FilePath) (unit installable : String)
     (mode : BuildMode := .standard) (outLink : Option System.FilePath := none) : IO String := do
-  unless nix.isAbsolute do throw (IO.userError "managed Nix requires an absolute executable path")
-  let link ← match outLink with
-    | none => pure #["--no-link"]
-    | some base => do
-      unless base.isAbsolute do throw (IO.userError "managed Nix requires an absolute output root")
-      pure #["--out-link", base.toString]
-  let result ← IO.Process.output {
-    cmd := nix.toString
-    args := buildOptions mode ++ #["build"] ++ link ++ #["--json", "--", installable]
-  }
-  let observed : CommandExit := ⟨unit, result.exitCode.toNat, result.stdout⟩
-  return (toJson observed).compress
+  return (toJson (← buildCommand nix unit installable mode outLink)).compress
+
+-- The package pins its companion executable. Standalone workers retain
+-- the original entry point. Never try another command after invocation.
+private def packagedBuildHelper : Option System.FilePath := none
 
 private def Handoff.joinBuild (handoff : Handoff) (installable : String)
     (mode : BuildMode) (outLink : Option System.FilePath) : IO CommandExit := do
@@ -328,7 +291,7 @@ private def Handoff.joinBuild (handoff : Handoff) (installable : String)
       "--property=NoNewPrivileges=yes",
       "--property=InaccessiblePaths=-/nix/var/nix/daemon-socket -/run/dbus/system_bus_socket",
       "--property=UnsetEnvironment=PGPASSWORD NIX_CONFIG NIX_REMOTE NIX_STORE_DIR NIX_STATE_DIR NIX_USER_CONF_FILES NIX_CONF_DIR"]
-    handoff.configuration.worker args
+    (packagedBuildHelper.getD handoff.configuration.worker) args
   let observed : CommandExit ← IO.ofExcept ((Json.parse reply).bind fromJson?)
   unless observed.unit == unit && observed.exitCode < UInt32.size do
     throw (IO.userError "invalid managed Nix command report")

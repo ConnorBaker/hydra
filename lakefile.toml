@@ -164,3 +164,8 @@ srcDir = "lean"
 name   = "hydra-worker"
 root   = "HydraWorkerMain"
 srcDir = "lean"
+
+[[lean_exe]]
+name   = "hydra-managed-build"
+root   = "HydraManagedBuildMain"
+srcDir = "lean"

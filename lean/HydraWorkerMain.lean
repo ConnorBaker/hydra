@@ -501,18 +501,6 @@ def main : List String → IO UInt32
     | .retryPendingRoute =>
       IO.eprintln "managed Nix launch route is still pending after the observation budget"
       return Agent.NixExecutionBoundary.retryRouteExitStatus
-  | ["--run-managed-nix-build", nix, unit, installable] => do
-    IO.print (← Agent.NixExecutionBoundary.runBuildCommand nix unit installable)
-    return 0
-  | ["--run-managed-nix-ca-build", nix, unit, installable] => do
-    IO.print (← Agent.NixExecutionBoundary.runBuildCommand nix unit installable .floating)
-    return 0
-  | ["--run-managed-nix-rooted-build", nix, unit, installable, link] => do
-    IO.print (← Agent.NixExecutionBoundary.runBuildCommand nix unit installable .standard (some link))
-    return 0
-  | ["--run-managed-nix-rooted-ca-build", nix, unit, installable, link] => do
-    IO.print (← Agent.NixExecutionBoundary.runBuildCommand nix unit installable .floating (some link))
-    return 0
   | "--retain-named" :: file :: directory :: request :: rest => do
     unless rest.length ≤ 1 do throw (IO.userError usage)
     runWorker file (.retain directory request rest.head?)
@@ -528,4 +516,7 @@ def main : List String → IO UInt32
     throw (IO.userError usage)
   | [file] => runWorker file (.serve "127.0.0.1:50070") *> pure 0
   | [file, bind] => runWorker file (.serve bind) *> pure 0
-  | _ => throw (IO.userError usage)
+  | args => do
+    let some command := Agent.NixExecutionBoundary.buildHelper? args | throw (IO.userError usage)
+    IO.print (toJson (← command)).compress
+    return 0

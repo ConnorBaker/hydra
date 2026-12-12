@@ -10,6 +10,7 @@ let
   config = builtins.fromTOML (builtins.readFile ../lakefile.toml);
   inDirectory = dir: builtins.filter (target: (target.srcDir or ".") == dir);
   apps = map (target: target.name) (inDirectory "lean" config.lean_exe);
+  buildHelper = "hydra-managed-build";
   verifierTargets = inDirectory "nixos-tests" config.lean_exe;
   verifierLibraries = inDirectory "nixos-tests" config.lean_lib;
   verifiers = map (target: target.name) verifierTargets;
@@ -18,6 +19,7 @@ let
   verifierLibraryFiles = map (target: verifierFile target.name) verifierLibraries;
   setupLake = import ./lean-dependencies.nix { inherit pkgs; };
 in
+assert builtins.elem buildHelper apps;
 pkgs.stdenv.mkDerivation (
   {
     pname = if withFixtures then "hydra-lean-runtime" else "hydra-lean-production";
@@ -63,6 +65,12 @@ pkgs.stdenv.mkDerivation (
     env.LEAN_CC = "${pkgs.stdenv.cc}/bin/cc";
     strictDeps = true;
     dontConfigure = true;
+
+    postPatch = lib.optionalString isLinux ''
+      substituteInPlace lean/Hydra/Agent/NixExecutionBoundary.lean \
+        --replace-fail 'private def packagedBuildHelper : Option System.FilePath := none' \
+          "private def packagedBuildHelper : Option System.FilePath := some \"$out/bin/${buildHelper}\""
+    '';
 
     buildPhase = ''
       runHook preBuild
