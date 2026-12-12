@@ -1,6 +1,7 @@
 """Trigger a real gated Iets run and realize its early report through the named queue."""
 
 from contextlib import ExitStack, closing, suppress
+from http.client import HTTPConnection
 import json
 import os
 from pathlib import Path
@@ -225,20 +226,47 @@ def fixture(helpers, gateway, evaluator, scheduler, worker, sqlite, iets, nix, n
                               "storeDir": str(root), "systems": [system]}],
         }, builder, "worker")
 
+        def registrations_snapshot():
+            return rows(registrations, "SELECT invocation, scope, trigger, submission, binding FROM hydra_jobset_runs")
+
+        def trigger(port, *, force=False):
+            # A failed first response may still have committed the run. Never
+            # retry here, since a successful replay could hide that failure.
+            data = json.dumps({"triggerId": "browser-token", "force": force})
+            with closing(HTTPConnection("127.0.0.1", port, timeout=4)) as client:
+                client.request("POST", "/api/v1/jobsets/demo/native/trigger", data, {"Content-Type": "application/json"})
+                response = client.getresponse()
+                body = response.read()
+            if response.status != (409 if force else 202):
+                label = "gateway" if port == web else "replacement"
+                log = (work / f"{label}.log").read_text()[-1500:]
+                raise AssertionError((label, data, response.status, body, registrations_snapshot(), log))
+            return json.loads(body)
+
         stack.callback(cleanup)
-        created = request(web, "browser-token")
-        assert created["accepted"] and not created["replayed"], created
+        assert not registrations_snapshot()
+        created = {"accepted": True, "durable": True, "replayed": False, "runId": 1}
+        replay = created | {"replayed": True}
+        assert trigger(web) == created
+        retained = registrations_snapshot()
+        ((invocation, scope, token, submission, binding),) = retained
+        assert (invocation, scope, token, submission) == (1, b'["demo","native"]', b"browser-token", b"false")
+        launch = json.loads(binding)
+        assert launch["evaluationPlacement"] == scheduled["evaluationPlacement"]
+        assert launch["source"] == str(source) and launch["arguments"] == [*inputs["evaluationArgs"], str(source)]
+        assert launch["selections"] == [selection] and launch["producer"]["authority"] == authority
         stop(first)
         wait_for(lambda: "different named ledger" in (work / "stray.log").read_text(),
                  "pre-existing scheduler rechecked the ledger pin")
         stop(stale)
         assert not rows(stray, "SELECT operation FROM hydra_resource_reserved_grants")
-        retained = rows(registrations, "SELECT invocation, binding FROM hydra_jobset_runs")
-        assert len(retained) == 1 and retained[0][0] == 1
         scheduled["evaluationPlacement"]["operation"] = "999"
         start(gateway, config, replacement, "replacement")
-        assert request(replacement, "browser-token")["replayed"]
-        assert rows(registrations, "SELECT invocation, binding FROM hydra_jobset_runs") == retained
+        assert registrations_snapshot() == retained
+        assert trigger(replacement) == replay
+        assert registrations_snapshot() == retained
+        assert trigger(replacement, force=True)["code"] == "trigger_conflict"
+        assert registrations_snapshot() == retained
         assert rows(journal, "SELECT invocation FROM hydra_eval_attempts") == []
 
         def latest():
@@ -296,7 +324,8 @@ def fixture(helpers, gateway, evaluator, scheduler, worker, sqlite, iets, nix, n
         once("reconcile")
         wait_for(lambda: latest()["status"] == "succeeded", "accounted terminal run")
         assert rows(ledger, claims) == [("17", 0), ("29", 0)]
-        assert request(replacement, "browser-token")["replayed"]
+        assert trigger(replacement) == replay
+        assert registrations_snapshot() == retained
         assert len(rows(registrations, "SELECT invocation FROM hydra_realization_intents")) == 1
         assert len(rows(ledger, "SELECT request_id FROM hydra_resource_worker_launches")) == 1
 
@@ -310,7 +339,7 @@ def fixture(helpers, gateway, evaluator, scheduler, worker, sqlite, iets, nix, n
     refused = subprocess.run([gateway, work / "replacement.json", str(web)], capture_output=True,
                              text=True, timeout=10, env=env)
     assert refused.returncode != 0 and "different" in refused.stderr, refused
-    assert rows(registrations, "SELECT invocation, binding FROM hydra_jobset_runs") == retained
+    assert registrations_snapshot() == retained
 
 
 if __name__ == "__main__":

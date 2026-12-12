@@ -27,11 +27,9 @@ structure Config where
   evaluationPlacement : EvaluationEnrollment.Placement
   deriving FromJson
 
-abbrev Triggers := JobsetRunRegistry.Registry ByteArray ByteArray ByteArray ByteArray
-
 /-- The gateway receives just the registration and observation operations. -/
 structure Gateway where
-  enroll : Triggers → Triggers
+  enroll : DurableService → DurableService
   selected : DurableReceipt → IO (Array (SelectedIntent × Key))
   progress : Key → IO (Status × Option String)
 
@@ -48,13 +46,10 @@ private def offer (config : Config) (json : Json) (attempt : Evaluator.Journal.A
   return (← offer.getObjValAs? UInt64 "operation",
     ⟨← offer.getObjValAs? UInt64 "claimant", none, descriptor⟩)
 
-private def enroll (config : Config) (registry : Triggers) : Triggers :=
-  { registry with ensure := fun scope trigger request candidate => do
-      let fields ← IO.ofExcept (parse candidate >>= Json.getObj?)
-      let json := Json.obj (fields.insert "evaluationPlacement" (toJson config.evaluationPlacement))
-      -- Check the largest possible invocation before committing to a trigger.
-      discard <| IO.ofExcept (offer config json ⟨DurableQueue.firstRealization - 1, 0⟩)
-      registry.ensure scope trigger request json.compress.toUTF8 }
+/-- Check the largest possible invocation before committing to a trigger. -/
+def enroll (config : Config) (service : DurableService) : DurableService :=
+  service.withField "evaluationPlacement" (toJson config.evaluationPlacement) fun json => do
+    discard <| offer config json ⟨DurableQueue.firstRealization - 1, 0⟩
 
 private def citation (run : DurableReceipt) (operation : UInt64) (assignment : Nat)
     (encode : String → Array (String × Option String) → ByteArray) (intent : SelectedIntent) :

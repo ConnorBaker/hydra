@@ -763,12 +763,11 @@ private def configureRemoteService (config : Config) (remote : RemoteConfig) : I
   let scheduled ← remote.namedQueue.mapM fun queue => do
     let some (sqlite, database) := shardDatabase | throw (IO.userError "no SQLite queue source")
     NamedQueue.openSQLite sqlite database queue WorkEvidence.encode
-  let triggers := scheduled.elim stores.triggers (·.enroll stores.triggers)
   let evaluator := DurableEvaluator.Resolver.combine <| routes.map fun route =>
     IetsDurableEvaluator.resolver route.authority route.endpoint stores.evaluation
       (fun job _ => WorkEvidence.encode job.drvPath job.outputs)
   let resolvedPlans := plans
-  let durable ← openDurable config.jobsets triggers fun jobset => do
+  let durable ← openDurable config.jobsets stores.triggers fun jobset => do
     let operation ← IO.getRandomBytes 32
     if let some plan := resolvedPlans[(jobset.project, jobset.name)]? then
       return {
@@ -784,6 +783,7 @@ private def configureRemoteService (config : Config) (remote : RemoteConfig) : I
       authority := some evaluator.authority
       operation := some operation
     }
+  let durable := scheduled.elim durable (·.enroll durable)
   return ⟨config, remote, durable, evaluator, stores, scheduled, runtime,
     ← Std.Mutex.new {}, ← Recovery.create, ← Std.Mutex.new {}, shardDatabase⟩
 

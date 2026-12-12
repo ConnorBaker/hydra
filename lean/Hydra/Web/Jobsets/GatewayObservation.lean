@@ -93,7 +93,46 @@ public def Candidate (service : DurableService) (scope : Scope) (bytes : ByteArr
   ∃ jobset producer,
     service.jobsets.find? (fun j => (j.project, j.name) == scope) = some jobset ∧
     service.resolve jobset s = .ok producer t ∧
-    bytes = encode (⟨jobset.source, jobset.arguments, jobset.selections, producer⟩ : LaunchBinding)
+    service.candidate ⟨jobset.source, jobset.arguments, jobset.selections, producer⟩ = .ok bytes
+
+/-- Additional metadata does not wrap or redirect registry calls. -/
+public theorem Uses.withField {registry} (uses : service.Uses registry) (name value validate) :
+    (service.withField name value validate).Uses registry := uses
+
+/-- A binding constructed from the service's selected jobset and actual resolver. -/
+public def Resolved (service : DurableService) (scope : Scope) (binding : LaunchBinding)
+    (s t : Token) : Prop :=
+  ∃ jobset producer,
+    service.jobsets.find? (fun j => (j.project, j.name) == scope) = some jobset ∧
+    service.resolve jobset s = .ok producer t ∧
+    binding = ⟨jobset.source, jobset.arguments, jobset.selections, producer⟩
+
+open Lean in
+/-- A candidate on a configured service adds exactly one disjoint field,
+passes preflight on that object, and uses its entire encoding. -/
+public theorem Candidate.withField {name value validate scope bytes}
+    (prepared : (service.withField name value validate).Candidate scope bytes s t) :
+    ∃ binding fields, service.Resolved scope binding s t ∧
+      (toJson binding).getObj? =
+        .ok fields ∧ fields.contains name = false ∧
+      let enriched := Json.obj (fields.insert name value)
+      validate enriched = .ok () ∧ bytes = enriched.compress.toUTF8 := by
+  obtain ⟨jobset, producer, chosen, resolved, ok⟩ := prepared
+  have configured : (service.withField name value validate).extension = some (name, value, validate) := rfl
+  simp only [candidate, configured, bind, Except.bind] at ok
+  split at ok
+  · cases ok
+  · rename_i fields original
+    split at ok
+    · cases ok
+    · rename_i disjoint
+      split at ok
+      · cases ok
+      · rename_i done checked
+        cases done
+        cases ok
+        exact ⟨_, fields, ⟨jobset, producer, chosen, resolved, rfl⟩, original,
+          by simpa using disjoint, checked, rfl⟩
 
 /-- A positive trigger obtained its run by a scoped lookup or a scoped
 Ensure after an empty lookup. Fresh replies must return the actual candidate.
@@ -176,7 +215,13 @@ public theorem register_recorded {scope : Scope} {r : DurableReceipt} {registry}
     case isTrue => cases afterResolve
     split at afterResolve
     case isTrue => cases afterResolve
-    obtain ⟨recorded, v, ensure, post⟩ := Hydra.EST.bind_ok.mp afterResolve
+    obtain ⟨proposal, z, prepared, submitted⟩ := Hydra.EST.bind_ok.mp afterResolve
+    have result : service.candidate ⟨jobset.source, jobset.arguments, jobset.selections, producer⟩ = .ok proposal ∧ resolved = z := by
+      cases h : service.candidate ⟨jobset.source, jobset.arguments, jobset.selections, producer⟩ with
+      | error msg => rw [h] at prepared; cases prepared
+      | ok bytes => rw [h] at prepared; cases prepared; exact ⟨rfl,rfl⟩
+    obtain ⟨matchesCandidate,rfl⟩ := result
+    obtain ⟨recorded, v, ensure, post⟩ := Hydra.EST.bind_ok.mp submitted
     cases recorded with
     | conflict | exhausted => cases post
     | accepted run =>
@@ -189,7 +234,7 @@ public theorem register_recorded {scope : Scope} {r : DurableReceipt} {registry}
       cases done
       obtain ⟨rfl, decodes⟩ := receipt_ok read
       exact ⟨run, ⟨same.1, .inr ⟨u, resolved, _, lookup,
-        ⟨jobset, producer, found, resolve, rfl⟩, ensure, fun _ => same.2⟩⟩, decodes⟩
+        ⟨jobset, producer, found, resolve, matchesCandidate⟩, ensure, fun _ => same.2⟩⟩, decodes⟩
     | replayed run =>
       simp only at post
       split at post
@@ -200,7 +245,7 @@ public theorem register_recorded {scope : Scope} {r : DurableReceipt} {registry}
       cases done
       obtain ⟨rfl, decodes⟩ := receipt_ok read
       exact ⟨run, ⟨same, .inr ⟨u, resolved, _, lookup,
-        ⟨jobset, producer, found, resolve, rfl⟩, ensure, by simp⟩⟩, decodes⟩
+        ⟨jobset, producer, found, resolve, matchesCandidate⟩, ensure, by simp⟩⟩, decodes⟩
 
 /-- A subsequent lookup of that same raw run, possibly in a newly opened
 service, reconstitutes the same decoded receipt. -/

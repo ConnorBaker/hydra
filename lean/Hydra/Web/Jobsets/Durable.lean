@@ -88,6 +88,7 @@ public structure DurableService where
   private jobsets : Array Jobset
   private registry : JobsetRunRegistry.Registry ByteArray ByteArray ByteArray ByteArray
   private resolve : Jobset → IO ProducerBinding
+  private extension : Option (String × Json × (Json → Except String Unit))
 
 private def encode [ToJson α] (value : α) : ByteArray := (toJson value).compress.toUTF8
 
@@ -112,7 +113,24 @@ public def openDurable (jobsets : Array Jobset)
     (registry : JobsetRunRegistry.Registry ByteArray ByteArray ByteArray ByteArray)
     (resolve : Jobset → IO ProducerBinding) : IO DurableService := do
   validateJobsets jobsets
-  return ⟨jobsets, registry, resolve⟩
+  return ⟨jobsets, registry, resolve, none⟩
+
+/-- Attach one additional field to fresh registrations. Validation sees the
+whole object, without permission to rewrite any part of it. -/
+public def DurableService.withField (service : DurableService) (name : String) (value : Json)
+    (validate : Json → Except String Unit) : DurableService :=
+  { service with extension := some (name, value, validate) }
+
+/-- Check disjointness and preflight the complete candidate before submission.
+The original registry still receives and compares the exact submitted bytes. -/
+public def DurableService.candidate (service : DurableService) (binding : LaunchBinding) :
+    Except String ByteArray := do
+  let some (name, value, validate) := service.extension | return encode binding
+  let fields ← (toJson binding).getObj?
+  if fields.contains name then throw "registration field overlaps the launch binding"
+  let enrolled := Json.obj (fields.insert name value)
+  validate enrolled
+  return enrolled.compress.toUTF8
 
 /-- Register under a caller-supplied retry identity. Replay preserves the
 original launch binding. A changed request at that identity conflicts, even
@@ -134,7 +152,7 @@ public def DurableService.register (service : DurableService) (scope : Scope) (t
   if (producer.authority.isSome || producer.shards.isSome) && producer.operation.isNone then
     throw (IO.userError "a fresh remote evaluation requires an operation token")
   let binding : LaunchBinding := ⟨jobset.source, jobset.arguments, jobset.selections, producer⟩
-  let candidate := encode binding
+  let candidate ← IO.ofExcept (service.candidate binding)
   match ← service.registry.ensure encodedScope trigger submission candidate with
   | .accepted run =>
     unless run.request.data == submission.data && run.binding.data == candidate.data do
