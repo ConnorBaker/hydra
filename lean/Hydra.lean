@@ -19,6 +19,7 @@ public import Hydra.Agent.NixExecutionBoundary.OutputRoot
 public import Hydra.Agent.RealizationTelemetry
 public import Hydra.Agent.Recovery
 public import Hydra.Agent.RecoveryPostgres
+public import Hydra.Agent.RemoteExecution
 public import Hydra.Agent.SupervisedExecution
 public import Hydra.Completion.Discovery
 public import Hydra.Completion.Evidence
@@ -44,6 +45,7 @@ public import Hydra.Completion.SQLiteEvidence
 public import Hydra.Completion.SQLiteManagedRetention
 public import Hydra.Controller
 public import Hydra.Controller.AdmissionLoop
+public import Hydra.Controller.DecisionRecovery
 public import Hydra.Controller.DurableQueue
 public import Hydra.Controller.EvaluationWork
 public import Hydra.Controller.GrantProposalJournal
@@ -58,6 +60,7 @@ public import Hydra.Controller.ManagedPublication.Reclaim
 public import Hydra.Controller.NamedEvaluationConsumer
 public import Hydra.Controller.NamedEvaluationConsumer.SQLite
 public import Hydra.Controller.NamedEvaluationMaterialization.OpenPrefix
+public import Hydra.Controller.NamedEvaluationMaterialization.Prior
 public import Hydra.Controller.NamedEvaluationMaterialization.Refinement
 public import Hydra.Controller.NamedEvaluationMaterialization.Visit
 public import Hydra.Controller.NamedRealizationConsumer.SQLite
@@ -69,6 +72,7 @@ public import Hydra.Controller.Notifications.Runtime
 public import Hydra.Controller.ParallelEvaluation
 public import Hydra.Controller.Planning
 public import Hydra.Controller.Planning.Measured
+public import Hydra.Controller.Planning.RecordingFile
 public import Hydra.Controller.Planning.Scope
 public import Hydra.Controller.PositiveDiscovery
 public import Hydra.Controller.PostgresJobsetRunRegistry
@@ -186,6 +190,7 @@ public import Hydra.Protocol.PlacementUpload.Session
 public import Hydra.Protocol.Progress
 public import Hydra.Protocol.RangeSession
 public import Hydra.Protocol.RangeSession.Global
+public import Hydra.Protocol.ReceiptHandoff
 public import Hydra.Protocol.Reconciliation
 public import Hydra.Protocol.ReportMaterialization
 public import Hydra.Protocol.ReportMaterialization.Ordered
@@ -213,6 +218,7 @@ public import Hydra.Store.Capabilities
 public import Hydra.Store.DerivationReplica
 public import Hydra.Store.DerivationReplica.SQLite
 public import Hydra.Store.NamedReceipt
+public import Hydra.Store.NamedReceipt.Handoff
 public import Hydra.Store.Nix
 public import Hydra.Store.PublicationEvidence
 public import Hydra.Store.PublicationRecovery

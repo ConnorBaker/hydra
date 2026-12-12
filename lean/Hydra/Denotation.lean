@@ -9,6 +9,7 @@ public import Hydra.Denotation.Availability
 public import Hydra.Denotation.BackendSubstitution
 public import Hydra.Denotation.Capacity
 public import Hydra.Denotation.CausalAdmission
+public import Hydra.Denotation.CausalAdmission.Recovery
 public import Hydra.Denotation.Completion
 public import Hydra.Denotation.CompletionContext
 public import Hydra.Denotation.CompletionFailover
