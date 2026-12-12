@@ -520,6 +520,10 @@ The focused run passed with pinned PostgreSQL, SQLite and Lean. The old process 
 tag := "kubernetes-failure-checks"
 %%%
 
+Run `nix build -L --no-link .#checks.x86_64-linux.helm-chart` to lint and package the {ref "kubernetes-helm-deployment"}[Hydra chart] and render its examples without a cluster. The check covers the backend with and without an evaluator, a primary web frontend with a stopped replacement, and two active frontends. It rejects an empty release, duplicate builder names and a shared hostname for both frontends.
+
+The offline K3s driver installs `hydra-backend` from the local chart. The integrated browser scenarios then supply the assigned Service addresses to `hydra-web`. For each release the driver requires Helm status `deployed` in namespace `hydra` and checks Helm ownership on the expected live resources. Routing, worker responses and committed receipts need separate probes. The managed builder test installs only the backend with builder endpoints.
+
 The `kubernetes-managed-builders` fixture exercises two {bpref "kubernetes-managed-builder-endpoints"}[managed worker endpoints] on different K3s guests. Each has its own SQLite authority and a preassigned grant. A Pod probes both Services. A native client tries each grant through the wrong Service and checks refusal before sending it through the intended Service.
 
 In the focused run, both host workers staged signed derivation closures from a third guest. Each invoked `nix build` once and produced its output only in the intended store. The charge stayed intact after Nix exited while a gated descendant remained in the build cgroup. The test checked the join record and release of the exact slot after the cgroup drained. This run used matching binaries built in the pinned development environment with the production worker wrapper.
@@ -607,6 +611,20 @@ Use an independent caller and observe each service through its normal interface.
 :::
 
 These are finite execution checks. Each covered deployment still needs the assumptions and correspondence stated in {bpref "replicated-web-jobset-publication"}[replicated jobset publication].
+
+## Timing a fresh Pod per request
+
+This opt-in experiment runs separately from the Helm scenarios. Run the following on x86-64 Linux with KVM. A cache hit reuses earlier measurements. Add `--rebuild` for fresh samples and inspect `HYDRA_POD_SAMPLE` and `HYDRA_POD_SUMMARY` in the live log.
+
+```
+nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-pod-overhead.x86_64-linux
+```
+
+One offline K3s guest with two virtual CPUs and 4 GiB of memory uses a preloaded image and one Nix daemon. A resident Python worker receives a request through a local FIFO. The other path uses `k3s kubectl create` to start a fresh bare Pod. Both invoke `nix-store` on distinct pre-instantiated Bash derivations. The daemon runs the builder on the host. The probe checks initial output absence, the build marker and the resulting bytes and store validity.
+
+After one warm-up per path, eight serial pairs alternate which path goes first. In a run of the probe on base revision `c6d1754d`, median time from submission to receipt was 206.3 ms for the resident worker and 1541.0 ms for the fresh Pod. Within pairs, the median extra time from submission to invoking `nix-store` was 1297.8 ms. Receipt includes the client return and polling delay. Submission can overlap execution. Later Pod status checks and cleanup are outside the timing.
+
+The comparison includes the different submission clients and excludes resident startup. It measures neither a Kubernetes Job controller nor Hydra scheduling, image pulls, cross-host transfers or starting an isolated builder. These samples give no general threshold for choosing between the two paths.
 
 # Bounded dispatch reconciliation
 

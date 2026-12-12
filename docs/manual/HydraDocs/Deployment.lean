@@ -800,6 +800,20 @@ For the combined gateway and writer outage, the {ref "kubernetes-failure-checks"
 
 Replace the last warm frontend with a pod at a new IP address. Retry the original trigger through the unchanged ingress. A successful retry before replacement could miss a stale route. Check the same request and assignment across failures so a new successful run cannot stand in for recovery of an accepted one.
 
+## Deploying the test services with Helm
+%%%
+tag := "kubernetes-helm-deployment"
+%%%
+
+The NixOS fixtures use Kubernetes through K3s. The chart in `deploy/helm/hydra` separates the evaluator, existing builder endpoints and web tier. All roles start disabled. The chart’s README shows how to render each profile. The integrated tests use two releases in the `hydra` namespace.
+
+1. Install `hydra-backend`. The evaluator Deployment requests one Pod on a named host with a local journal, Nix store and daemon socket. Each managed builder runs under systemd on its own host. Its Service and EndpointSlice direct gRPC calls to the configured IPv4 address. A declared ready endpoint can still point to a stopped worker.
+2. Read the assigned Service addresses and install `hydra-web`. Each jobset has a hostname, HTTPRoute, Service and configured evaluator and realization profiles. The Perl UI and Lean gateway run together. Separate jobset registries sharing an evaluator need disjoint invocation ranges. The fixtures supply a PostgreSQL writer Service, application Secret and Envoy Gateway listener separately.
+
+The primary serves alone in the web example. The test driver can start the replacement and change the Service selectors. With `web.concurrent=true`, both frontends serve the same jobset routes on distinct hosts. The {ref "kubernetes-failure-checks"}[failure checks] follow a committed trigger through replacement. Neither mode provides horizontal autoscaling. Adding a frontend leaves worker capacity unchanged.
+
+One desired evaluator replica cannot exclude a second producer during a rolling update. Recovery on a retained host disk leaves journal loss, cross-host producer fencing and upgrades open. A surviving PostgreSQL trigger alone cannot recover an unavailable report prefix. See {bpref "replicated-jobset-service"}[continued service after host loss].
+
 ## Scheduling and service boundaries
 
 The web gateway accepts jobset commands and exposes evaluation and realization observations. The process-local store route can ask an external planner for advice before it charges an eligible worker's local call slot. Native durable dispatch binds work to its configured worker profile and uses the retained assignment. Updating a placement policy leaves an already granted dispatch bound to its original worker.

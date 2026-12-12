@@ -201,6 +201,11 @@ in
     iets = ietsFor "x86_64-linux";
   };
 
+  kubernetes-pod-overhead.x86_64-linux = import ./kubernetes-pod-overhead.nix {
+    inherit nixpkgs;
+    system = "x86_64-linux";
+  };
+
   kubernetes-postgres-component.x86_64-linux = import ./kubernetes-postgres-component.nix {
     inherit nixpkgs;
     system = "x86_64-linux";
