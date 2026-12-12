@@ -312,6 +312,10 @@
           hydra-design-manual = import ./packaging/lean-manual.nix {
             inherit pkgs leanToolchain leanRuntime;
           };
+          hydra-evaluator-comparison = import ./examples/evaluator-comparison {
+            inherit pkgs;
+            inherit (hydraComponents) nix-eval-jobs;
+          };
           hydra-lean-runtime = leanRuntime;
           hydra-nar-transfer = import ./packaging/nar-transfer.nix {
             inherit pkgs;

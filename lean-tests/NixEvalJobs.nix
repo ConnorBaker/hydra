@@ -44,6 +44,8 @@ pkgs.runCommand "hydra-evaluator-comparison" { } ''
   allow-import-from-derivation = false
   substituters ="
   export IETS_OFFLINE=1 IETS_CACHE=false IETS_PROGRESS=false
+  # Query before timing so no helper child contributes to the measured waits.
+  export HYDRA_COMPARE_CLK_TCK="$(${pkgs.python3}/bin/python3 -c 'import os; print(os.sysconf("SC_CLK_TCK"))' || true)"
   # Each producer owns a separate process group. The outer timeout bounds
   # the test driver. Nix builder teardown must clean up on driver death.
   set -o pipefail

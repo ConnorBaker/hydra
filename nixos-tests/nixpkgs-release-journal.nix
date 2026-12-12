@@ -2,6 +2,7 @@
   system,
   nixpkgs,
   iets,
+  nix-eval-jobs,
   leanLibrary,
 }:
 
@@ -77,6 +78,7 @@ in
       pins.earlier.source
       pins.later.source
       iets
+      nix-eval-jobs
     ];
     boot.kernel.sysctl."vm.overcommit_memory" = 1;
     networking.firewall.allowedTCPPorts = [ port ];
@@ -111,6 +113,7 @@ in
     endpoint = "${nodes.evaluator.networking.primaryIPAddress}:${toString port}"
     verifier = "${verifier}"
     iets = "${pkgs.lib.getExe iets}"
+    nix_eval_jobs = "${nix-eval-jobs}/bin/nix-eval-jobs"
     rpc = "hydra-release-journal.service"
     rpc_timeout = timedelta(seconds=40)
     timeout = timedelta(seconds=120)
@@ -152,17 +155,32 @@ in
             "${pkgs.nix}/bin/nix-store", "--store", "daemon", "--check-validity", "--print-invalid", "--", *paths,
         ]), timeout=timeout).splitlines())
 
-    def evaluate(run, expect_package_reuse=False):
-        raw = evaluator.succeed(shlex.join([
-            *evaluation_env, iets, "eval-jobs", "--no-instantiate", *run["args"],
-        ]), timeout=timeout)
-        expected = {}
+    def selected_reports(run, raw):
+        jobs = {}
         for line in raw.splitlines():
             report = json.loads(line)
+            assert "error" not in report and "fatal" not in report, report
+            assert report["attrPath"] in run["source"]["jobs"], report
             name = tuple(report["attrPath"])
-            assert name not in expected and "error" not in report, report
-            expected[name] = (report["drvPath"], report["outputs"])
-        assert set(expected) == {tuple(name) for name in run["source"]["jobs"]}, expected
+            assert name not in jobs and report["system"] == run["source"]["system"], report
+            drv, outputs = report["drvPath"], report["outputs"]
+            assert drv.startswith("/nix/store/") and drv.endswith(".drv"), report
+            assert "out" in outputs and all(key and path.startswith("/nix/store/")
+                                           for key, path in outputs.items()), report
+            jobs[name] = (drv, outputs)
+        assert set(jobs) == {tuple(name) for name in run["source"]["jobs"]}, jobs
+        return jobs
+
+    def evaluate(run, expect_package_reuse=False):
+        def preview(*command):
+            raw = evaluator.succeed(shlex.join([
+                *evaluation_env, *command, "--no-instantiate", *run["args"],
+            ]), timeout=timeout)
+            return selected_reports(run, raw)
+
+        expected = preview(iets, "eval-jobs")
+        alternate = preview(nix_eval_jobs)
+        assert alternate == expected, (alternate, expected)
         tarball = expected[("tarball",)][0]
         assert tarball.endswith("." + run["source"]["shortRev"] + ".drv"), tarball
         paths = [drv for drv, _ in expected.values()]
@@ -182,6 +200,14 @@ in
         receipt = observe(run)
         observed = {tuple(job["name"]): (job["drvPath"], job["outputs"]) for job in receipt["jobs"]}
         assert observed == expected, (observed, expected)
+        # The remote receipt projects names, derivations and outputs. Also
+        # check the system field on the original instantiating Iets rows.
+        rows = evaluator.succeed(shlex.join([
+            "${sqlite}", "-readonly", "${database}",
+            "SELECT json(CAST(report AS TEXT)) FROM hydra_eval_reports "
+            f"WHERE invocation='{run['invocation']}' AND number='0'",
+        ]), timeout=rpc_timeout)
+        assert selected_reports(run, rows) == expected
         assert invalid_derivations(paths) == set(), paths
         return receipt
 

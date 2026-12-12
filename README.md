@@ -33,6 +33,8 @@ nix run .#hydra -- ./examples/local/deployment.json
 
 Open [local/hello](http://127.0.0.1:3000/jobset/local/hello), choose **Evaluate jobset**, then refresh to see the output. The example keeps run status in memory. The [deployment guide](./docs/manual/HydraDocs/Deployment.lean) covers `nix run .#hydra-web -- ./jobsets.json`, supervised scheduling with durable grants, remote evaluators and standalone workers.
 
+[Compare Iets and `nix-eval-jobs` locally](./examples/evaluator-comparison/README.md) by checking whether both runs report the same output path for the greeting job.
+
 ## Develop
 
 Follow [AGENTS.md](./AGENTS.md) for the pinned Lean environment, declaration search, and checks. Start at [Hydra.lean](./lean/Hydra.lean) for the Lean modules. Run `nix build .#hydra-design-manual` for the HTML manual and see [Verification](./docs/manual/HydraDocs/Verification.lean) for NixOS integration fixtures.

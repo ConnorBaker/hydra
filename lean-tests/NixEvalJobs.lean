@@ -17,13 +17,38 @@ private def check (condition : Bool) (message : String) : IO Unit :=
 
 private structure Timing where
   records : Nat := 0
+  firstReport : Option (List String × Bool × Nat) := none
   firstKnownOut : Option (List String × Nat) := none
   selectedDevNs : Option Nat := none
   elapsedNs : Nat := 0
+  localSealNs : Nat := 0
+
+-- Fields 16 and 17 of Linux proc_pid_stat. The command can contain spaces
+-- and closing parentheses. Count only waited children, excluding this driver.
+private structure ChildTicks where
+  user : Nat
+  system : Nat
+  deriving ToJson, DecidableEq
+
+private def childTicks (stat : String) : Option ChildTicks := do
+  let _ :: suffixes := stat.splitOn ") " | none
+  let fields := (← suffixes.getLast?).splitOn " "
+  return ⟨← (← fields[13]?).toNat?, ← (← fields[14]?).toNat?⟩
+
+private def readTicks : IO (Option ChildTicks) := do
+  let .ok stat ← (IO.FS.readFile "/proc/self/stat").toBaseIO | return none
+  return childTicks stat
+
+private def delta (before after : Option ChildTicks) : Option ChildTicks := do
+  let a ← before
+  let b ← after
+  guard (a.user ≤ b.user && a.system ≤ b.system)
+  return ⟨b.user - a.user, b.system - a.system⟩
 
 private structure Run where
   table : Reports
   timing : Timing
+  waitedChildTicks : Option ChildTicks
 
 private def known (job : Iets.Job) (output : String) : Bool :=
   !job.drvPath.isEmpty && job.outputs.any fun (name, path) =>
@@ -38,9 +63,19 @@ private def Timing.accept (t : Timing) (name : List String) (job : Iets.Job) (ns
     selectedDevNs := if name == ["early.job"] && known job "dev" then some ns
       else t.selectedDevNs }
 
+private def Timing.insert (t : Timing) (name : List String)
+    (answer : Except Iets.Diagnostic (String × Iets.Job)) (ns : Nat) : Timing :=
+  let t := { t with firstReport := t.firstReport.or (some (name, answer.isOk, ns)) }
+  match answer with
+  | .ok ("x86_64-linux", job) => t.accept name job ns
+  | _ => t
+
 private def collect (exe snapshot : String) (args : Array String) (producer : Producer) : IO Run := do
   let reports ← IO.mkRef (Ingestion.ReportTable.initial ⟨(exe, snapshot), args, exe⟩ : Reports)
   let timing ← IO.mkRef ({} : Timing)
+  -- One serial producer, no other child waits between these readings.
+  -- Detached work and descendants the producer did not reap can escape.
+  let before ← readTicks
   -- Include process startup, delivery, ingestion and callback backpressure.
   let start ← IO.monoNanosNow
   let outcome ← producer.run fun event => do
@@ -56,12 +91,15 @@ private def collect (exe snapshot : String) (args : Array String) (producer : Pr
     reports.set next
     timing.modify fun t => { t with records := t.records + 1 }
     if disposition == .inserted then
-      if let .ok ("x86_64-linux", job) := answer then
-        let ns := (← IO.monoNanosNow) - start
-        timing.modify (·.accept name job ns)
+      let ns := (← IO.monoNanosNow) - start
+      timing.modify (·.insert name answer ns)
   let elapsedNs := (← IO.monoNanosNow) - start
   match outcome with
-  | .ok () => return ⟨(← reports.get).finish (), { ← timing.get with elapsedNs }⟩
+  | .ok () =>
+    reports.modify (·.finish ())
+    let localSealNs := (← IO.monoNanosNow) - start
+    let after ← readTicks
+    return ⟨← reports.get, { ← timing.get with elapsedNs, localSealNs }, delta before after⟩
   | .error (.commandFailed code stderr) => throw (IO.userError s!"{exe} exited {code}\n{stderr}")
   | .error (.invalidReport line message) => throw (IO.userError s!"{exe} line {line} {message}")
   | .error (.callbackFailed e) | .error (.prelaunchRejected e) | .error (.processFailed e) => throw e
@@ -88,18 +126,34 @@ private def selected (job : Iets.Job) : IO String := do
 
 private def sample (run : Run) (provider : String) (pass position : Nat) : IO Json := do
   let t := run.timing
+  let some (name, success, reportedNs) := t.firstReport
+    | throw (IO.userError s!"no inserted report from {provider}")
   let some (firstName, firstNs) := t.firstKnownOut
     | throw (IO.userError s!"no usable out report from {provider}")
   let some selectedNs := t.selectedDevNs
     | throw (IO.userError s!"no usable early.job dev report from {provider}")
-  check (firstNs ≤ selectedNs && selectedNs ≤ t.elapsedNs) "invalid observation order"
+  check (reportedNs ≤ firstNs && firstNs ≤ selectedNs && selectedNs ≤ t.elapsedNs &&
+    t.elapsedNs ≤ t.localSealNs) "invalid observation order"
+  let hz := (← IO.getEnv "HYDRA_COMPARE_CLK_TCK").bind String.toNat? |>.filter (· > 0)
+  let ticks := hz.bind fun _ => run.waitedChildTicks
+  let unavailable := if hz.isNone then some "missing clock tick rate"
+    else if ticks.isNone then some "missing or decreasing waited-child counters" else none
+  let executable := run.table.source.id.1
+  let command := if provider == "iets" then #[executable, "eval-jobs"] else #[executable]
   return Json.mkObj [
     ("args", toJson run.table.source.effectiveInputs),
-    ("kind", "evaluator-sample"), ("provider", provider), ("executable", run.table.source.id.1),
+    ("argv", toJson (command ++ run.table.source.effectiveInputs)),
+    ("kind", "evaluator-sample"), ("provider", provider), ("executable", executable),
     ("snapshot", run.table.source.id.2), ("pass", toJson pass), ("position", toJson position),
+    ("schedule", "serial ABBA per snapshot"), ("cacheWarmth", Json.null),
+    ("IETS_CACHE", toJson (← IO.getEnv "IETS_CACHE")),
+    ("firstReportName", toJson name), ("firstReportIsJob", toJson success), ("firstReportNs", toJson reportedNs),
+    ("uniqueReports", toJson run.table.reports.size), ("duplicates", toJson (t.records - run.table.reports.size)),
     ("records", toJson t.records), ("firstName", toJson firstName),
     ("firstKnownOutNs", toJson firstNs), ("selectedDevNs", toJson selectedNs),
-    ("elapsedNs", toJson t.elapsedNs)]
+    ("elapsedNs", toJson t.elapsedNs), ("localSealNs", toJson t.localSealNs),
+    ("cpuSource", "/proc/self/stat cutime,cstime"), ("ticksPerSecond", toJson hz),
+    ("waitedChildTicks", toJson ticks), ("cpuUnavailable", toJson unavailable)]
 
 private def comparePair (left right : Reports) (pass : Nat) : IO Unit := do
   for name in [["common"], ["early.job"], ["early", "job"], ["floating"]] do
@@ -149,6 +203,11 @@ private def compareRevision (iets nej snapshot : String) : IO (Reports × Array 
     ← sample nej2 "nix-eval-jobs" 2 1, ← sample iets2 "iets" 2 2])
 
 def main (args : List String) : IO Unit := do
+  let measured := childTicks "42 (worker) name) R 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15"
+  check (measured == some ⟨13, 14⟩ && (childTicks "42 (worker) R 1").isNone &&
+    delta measured measured == some ⟨0, 0⟩ && (delta none measured).isNone &&
+    (delta measured (some ⟨12, 20⟩)).isNone && (delta measured (some ⟨20, 13⟩)).isNone)
+    "invalid waited-child accounting"
   let [iets, nej, first, second] := args
     | throw (IO.userError "expected IETS NIX_EVAL_JOBS SNAPSHOT_A SNAPSHOT_B")
   check (first != second && iets != nej) "expected distinct snapshots and producers"
@@ -161,12 +220,14 @@ def main (args : List String) : IO Unit := do
   check (old.drvPath != new.drvPath && (← selected old) != (← selected new))
     "changed revision did not change both selected derivation and output"
   -- Exercise the timing selection independently of producer order and speed.
-  let t := ({} : Timing).accept ["floating"] (← requireJob a ["floating"]) 1
-  let t := t.accept ["early", "job"] old 2
+  let t := ({} : Timing).insert ["broken"] (.error ⟨"comparison failure", false⟩) 0
+  let t := t.insert ["floating"] (.ok ("x86_64-linux", ← requireJob a ["floating"])) 1
+  let t := t.insert ["early", "job"] (.ok ("x86_64-linux", old)) 2
   check (t.firstKnownOut == some (["early", "job"], 2) && t.selectedDevNs.isNone)
     "unresolved path or segmented sibling triggered the wrong milestone"
-  let t := t.accept ["early.job"] old 3
-  check (t.firstKnownOut == some (["early", "job"], 2) && t.selectedDevNs == some 3)
+  let t := t.insert ["early.job"] (.ok ("x86_64-linux", old)) 3
+  check (t.firstReport == some (["broken"], false, 0) &&
+    t.firstKnownOut == some (["early", "job"], 2) && t.selectedDevNs == some 3)
     "selected report failed to preserve the first usable observation"
   -- A later revision can legitimately differ. Within one invocation the
   -- same two facts would conflict, and the first remains authoritative.

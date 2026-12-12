@@ -30,3 +30,6 @@ directory without a shell or a package download for the job.
 
 This example needs no separate database, scheduler, worker service or systemd
 privileges. It does not demonstrate managed execution or durable scheduling.
+
+For the same job with two selectable evaluator profiles, see the
+[Iets and nix-eval-jobs comparison](../evaluator-comparison/README.md).

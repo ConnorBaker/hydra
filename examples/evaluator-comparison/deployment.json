@@ -1,0 +1,7 @@
+{
+  "stateDirectory": "../../_out/evaluator-comparison",
+  "gateway": "../../_out/comparison-config/gateway.json",
+  "evaluator": "../../_out/comparison-config/evaluator.json",
+  "webPort": 3001,
+  "gatewayPort": 8090
+}

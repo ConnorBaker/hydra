@@ -382,6 +382,7 @@ in
     import ./nixpkgs-release-journal.nix {
       inherit system nixpkgs;
       iets = ietsFor system;
+      nix-eval-jobs = nixEvalJobsFor system;
       leanLibrary = leanFixturesFor system;
     }
   );
