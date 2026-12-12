@@ -1,9 +1,9 @@
-import Hydra.Agent.Grpc.Footprint
+import Hydra.Agent.Grpc.Footprint.Group
 import Hydra.Agent.LaunchScope.Preparation
 import Hydra.Completion.ResourceReservation
 
 /-! A measured zero needs the exact request, even if the operation and
-incarnation are unchanged. Test the unary handler without touching a store. -/
+incarnation are unchanged. Exercise scoped observations with a query log and a live worker. -/
 
 open Hydra.Agent.Grpc.Footprint
 open Hydra.Agent.LaunchScope.Preparation
@@ -12,13 +12,15 @@ open hydra_footprint_v1
 private def nonce (n : UInt8) := ByteArray.mk (Array.replicate 32 n)
 private def scope := "worker-a/instance-2"
 
-private def sample (origin target : String) : IO Call := do
+private def sample (origin target : String) (profile := "builder")
+    (drv := "/nix/store/00000000000000000000000000000000-test.drv")
+    (key : UInt64 := 3) (claimant : UInt64 := 7) : IO Call := do
   let work ← IO.ofExcept (Hydra.Agent.LaunchDescriptor.encode {
-    profile := "builder", derivationPath := "/nix/store/00000000000000000000000000000000-test.drv"
+    profile, derivationPath := drv
     outputName := "out", storeDir := some "/nix/store", originStore := some origin
     targetStore := some target })
   let outer ← IO.ofExcept (Hydra.Completion.ResourceReservation.Binding.encode ⟨work, #[⟨"cpu", 2⟩]⟩)
-  return ⟨⟨3, 4⟩, 5, ⟨7, some (2 ^ 70), outer⟩⟩
+  return ⟨⟨key, 4⟩, 5, ⟨claimant, some (2 ^ 70), outer⟩⟩
 
 -- The script accepts exactly two cache path-info queries followed by one
 -- query of the selected receiving store. It records every invocation.
@@ -32,12 +34,17 @@ private def registrations (python chmod script : String) (dir : System.FilePath)
   for (store, policy) in [(daemon, LaunchCache.direct cache), ("local", .managed cache)] do
     let client : Hydra.Store.Nix.Client := ⟨nix, store⟩
     let route : ProvisionedScope := ⟨⟨"builder", client, client, "/nix/store", #["fixture"]⟩, policy⟩
-    let worker := handle 7 scope (footprint nix (Std.HashMap.emptyWithCapacity.insert "builder" route))
-    let check (mode origin target : String) (expected : Option Nat) (queries : Nat) := do
+    let alternate := { route with launch := { route.launch with profile := "alias" } }
+    let scopes := (Std.HashMap.emptyWithCapacity.insert "builder" route).insert "alias" alternate
+    let worker := handle 7 scope (footprint nix scopes)
+    let group := Group.handle 7 scope (footprintGroup nix scopes)
+    let check (mode : String) (calls : Array Call) (expected : Option Nat) (queries : Nat) := do
       IO.FS.writeFile (dir / "case") (mode ++ "\n" ++ store)
       IO.FS.writeFile (dir / "calls") ""
-      let request := encodeRequest (nonce 2) scope (← sample origin target)
-      let (bytes, status) ← worker request
+      let (request, handler) := match calls with
+        | #[call] => (encodeRequest (nonce 2) scope call, worker)
+        | _ => (Group.encodeRequest (nonce 2) scope calls, group)
+      let (bytes, status) ← handler request
       let calls ← IO.FS.lines (dir / "calls")
       unless calls == #[cache.store, cache.store, store].take queries do
         throw (IO.userError s!"unexpected {mode} metadata queries: {calls}")
@@ -46,16 +53,68 @@ private def registrations (python chmod script : String) (dir : System.FilePath)
           throw (IO.userError s!"expected {n} missing bytes for {mode} at {store}")
       else unless status.code == .unavailable && bytes.isEmpty do
         throw (IO.userError s!"unexpected estimate for {mode} at {store}")
-    check "wrong-origin" "other" store none 0
-    check "wrong-target" store "other" none 0
-    check "source-null" store store none 2
-    for mode in ["orphan", "missing-row", "changed"] do check mode store store none 3
-    check "empty" store store (some 128) 3
-    check "partial" store store (some 37) 3
-    check "complete" store store (some 0) 3
+    let a ← sample store store
+    let b ← sample store store (drv := "/nix/store/22222222222222222222222222222222-other.drv") (key := 6)
+    let same ← sample store store (key := 7)
+    let other ← sample store store "alias" (key := 8)
+    check "wrong-origin" #[← sample "other" store] none 0
+    check "wrong-target" #[← sample store "other"] none 0
+    check "source-null" #[a] none 2
+    for mode in ["orphan", "missing-row", "changed"] do check mode #[a] none 3
+    check "empty" #[a] (some 128) 3
+    check "partial" #[a] (some 37) 3
+    check "complete" #[a] (some 0) 3
+    check "empty" #[other] (some 128) 3
+    check "mixed" #[a, other, b] none 0
+    check "wrong-target" #[a, ← sample store "other" (key := 9)] none 0
+    check "invalid-root" #[a, ← sample store store (drv := "/other/test.drv") (key := 9)] none 0
+    check "empty" #[a, same] (some 128) 3
+    check "group-empty" #[b, a] (some (37 + 41 + 91)) 3
+    check "group-partial" #[a, b] (some (37 + 41)) 3
+    check "group-complete" #[a, b] (some 0) 3
+    check "group-source-null" #[a, b] none 2
+    check "group-missing-row" #[a, b] none 3
+
+-- A second gRPC message must not silently disappear at unary dispatch.
+private def groupDispatch : IO Unit := do
+  let a ← sample "local" "local"
+  let b ← sample "local" "local" (key := 4)
+  let reads ← IO.mkRef 0
+  let server := Group.register Grpc.Server.empty 7 scope fun _ => do
+    reads.modify (· + 1)
+    return some 0
+  let headers := #[Grpc.Metadata.contentTypeGrpc,
+    Grpc.Metadata.path "hydra.footprint.v1.WorkerFootprint" "ObserveGroup"]
+  let request := Group.encodeRequest (nonce 1) scope #[a, b]
+  let frame := Grpc.Message.encodeId request
+  let good ← server.handlerFor none false 1 headers frame true false
+  let reply ← Hydra.Transport.Grpc.unaryBody "group" 132 ⟨good.headers, good.trailers, good.body, none⟩
+  unless decodeReply request reply == some 0 &&
+      (decodeReply (Group.encodeRequest (nonce 1) scope #[b, a]) reply).isNone do
+    throw (IO.userError "group reply did not bind request order")
+  for bad in [frame ++ frame, Grpc.Message.encodeId (Group.encodeRequest (nonce 1) scope #[a, a])] do
+    let result ← server.handlerFor none false 1 headers bad true false
+    unless (Grpc.Client.statusFromHeaders result.headers result.trailers).code == .invalidArgument &&
+        result.body.isEmpty && (← reads.get) == 1 do
+      throw (IO.userError "multiple frames or duplicate job reached the observer")
+
+-- The first named worker in WorkerLocality.py is serving on loopback.
+private def live (port origin target first second : String) : IO Unit := do
+  let some port := port.toNat? | throw (IO.userError "invalid test port")
+  let endpoint : Hydra.Transport.Grpc.Endpoint := ⟨"127.0.0.1", port.toUInt16, 5000⟩
+  let a ← sample origin target (drv := first) (key := 1) (claimant := 19)
+  let b ← sample origin target (drv := second) (key := 2) (claimant := 19)
+  let one ← client endpoint 19 "first" a (← endpoint.deadline)
+  let two ← client endpoint 19 "first" b (← endpoint.deadline)
+  let both ← Group.client endpoint 19 "first" #[a, b] (← endpoint.deadline)
+  let stale ← Group.client endpoint 19 "replaced" #[a, b] (← endpoint.deadline)
+  IO.println (Lean.toJson [one, two, both, stale]).compress
 
 def main (args : List String) : IO Unit := do
+  if let ["--live", port, origin, target, first, second] := args then
+    return ← live port origin target first second
   let [python, chmod, script] := args | throw (IO.userError "expected Python, chmod and path-info fixture")
+  groupDispatch
   IO.FS.withTempDir (registrations python chmod script)
   let call ← sample "local" "local"
   let request := encodeRequest (nonce 0) scope call

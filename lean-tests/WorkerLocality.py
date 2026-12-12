@@ -41,14 +41,14 @@ def check_grant(ledger, offer):
         return row[:3]
 
 
-def fixture(helpers, scheduler, worker, sqlite, nix, nix_store, system, bash, key, directory):
+def fixture(helpers, scheduler, worker, sqlite, nix, nix_store, system, bash, key, directory, lean, probe):
     native = runpy.run_path(helpers)
     work = Path(directory)
     work.mkdir()
     origin = f"local?root={work / 'origin'}"
     os.environ["NIX_CONFIG"] += "\nsubstitute = false\n"
     builder = tool(nix, "--store", origin, "store", "add-path", "--name", "builder", "--", bash)
-    job = tool(nix, "--store", origin, "eval", "--impure", "--json", "--expr", f"""
+    expression = f"""
       let d = derivation {{
         name = "hydra-locality";
         system = {json.dumps(system)};
@@ -57,8 +57,12 @@ def fixture(helpers, scheduler, worker, sqlite, nix, nix_store, system, bash, ke
         args = [ "-c" ''set -eu; read -r line < "$payload"; printf %s "$line" > "$out"'' ];
       }};
       in {{ inherit (d) drvPath; output = d.outPath; }}
-    """)
-    paths = json.loads(job)
+    """
+
+    def instantiate(expr):
+        return json.loads(tool(nix, "--store", origin, "eval", "--impure", "--json", "--expr", expr))
+
+    paths = instantiate(expression)
     drv, output = paths["drvPath"], paths["output"]
     tool(nix, "--store", origin, "store", "sign", "--recursive", "--key-file", key, "--", drv)
     inputs = inventory(nix, origin)
@@ -66,6 +70,20 @@ def fixture(helpers, scheduler, worker, sqlite, nix, nix_store, system, bash, ke
     assert len(inputs) == 3 and builder in inputs and drv in inputs and output not in inputs
 
     payload, = inputs.keys() - {builder, drv}
+
+    def observe_group(port, target, present):
+        # Two roots share a missing builder and the already registered payload.
+        other = instantiate(expression.replace("hydra-locality", "second-job"))["drvPath"]
+        assert other != drv
+        assert set(tool(nix_store, "--store", origin, "-qR", other).splitlines()) == {other, builder, payload}
+        second = inventory(nix, origin)[other][0]
+        shared = inputs[builder][0]
+        first = inputs[drv][0]
+        result = json.loads(tool(lean, "-DwarningAsError=true", "--run", probe, "--live",
+                                 str(port), origin, target, drv, other))
+        assert result == [first + shared, second + shared, first + second + shared, None], result
+        assert inventory(nix, target) == present
+        print("worker observations: first, second, union, wrong scope", result)
 
     def trial(stack, name, expected, advice, reverse=False):
         root = work / name
@@ -130,6 +148,9 @@ def fixture(helpers, scheduler, worker, sqlite, nix, nix_store, system, bash, ke
                     return True
 
             native["wait_for"](ready, "worker listener")
+
+        if name == "inline":
+            observe_group(queue["realizationWorkers"][0]["port"], targets[0], before[0])
 
         with closing(sqlite3.connect(registrations)) as db, db:
             db.execute("INSERT INTO hydra_realization_intents VALUES (0,'1','0',?,?, '0',?)",

@@ -5,6 +5,7 @@ import Hydra.Agent.NamedAuthority.Nix
 import Hydra.Agent.NamedAuthority.Grpc
 import Hydra.Agent.Grpc
 import Hydra.Agent.Grpc.Footprint
+import Hydra.Agent.Grpc.Footprint.Group
 import Hydra.Store.DerivationFootprint
 import Hydra.Agent.LaunchDescriptor.NamedCapacity
 import Hydra.Completion.ResourceReservedSQLite
@@ -497,7 +498,8 @@ private def withFootprint (server : _root_.Grpc.Server) (identity : String) (cla
       throw (IO.userError
         "footprintScope requires one target and local routes or a single daemon store with derivationCache")
     destination := some s.target.store
-  return Agent.Grpc.Footprint.register server claimant identity (footprint nix scopes)
+  let server := Agent.Grpc.Footprint.register server claimant identity (footprint nix scopes)
+  return Agent.Grpc.Footprint.Group.register server claimant identity (footprintGroup nix scopes)
 
 private def runWorker (file : String) (action : Action) : IO Unit := do
   let json ← IO.ofExcept (Json.parse (← IO.FS.readFile file))

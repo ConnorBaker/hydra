@@ -5,6 +5,7 @@ package hydra.footprint.v1;
 // Read-only advice before any grant. Use canonical, bounded messages.
 service WorkerFootprint {
   rpc Observe(FootprintRequest) returns (FootprintReply);
+  rpc ObserveGroup(GroupRequest) returns (FootprintReply);
 }
 
 message FootprintRequest {
@@ -22,4 +23,13 @@ message FootprintReply {
   string request_sha256 = 1; // lowercase SHA-256 of the exact request bytes
   // Canonical decimal including "0". Unavailable observations fail the RPC.
   string missing_nar_bytes = 2;
+}
+
+// One store, one claimant, one fresh invocation shared by all members.
+// The reply digest covers this entire ordered request.
+message GroupRequest {
+  message GroupMembers {
+    repeated FootprintRequest members = 1;
+  }
+  GroupMembers batch = 1;
 }

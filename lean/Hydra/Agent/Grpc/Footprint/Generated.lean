@@ -64,6 +64,22 @@ def FootprintReply.decode (b : ByteArray) : Except String FootprintReply := do
     missing_nar_bytes := (Proto.Wire.fieldString? fields 2).getD ""
   }
 
+structure GroupRequest where
+  batch : ByteArray := ByteArray.empty
+  deriving Inhabited
+
+def GroupRequest.encode (m : GroupRequest) : ByteArray :=
+  Id.run do
+    let mut acc := ByteArray.empty
+    if !m.batch.isEmpty then acc := Proto.Wire.encodeBytes acc 1 m.batch
+    return acc
+
+def GroupRequest.decode (b : ByteArray) : Except String GroupRequest := do
+  let fields ← Proto.Wire.decodeFields (Bytes.Slice.ofByteArray b)
+  return {
+    batch := (Proto.Wire.fieldBytes? fields 1).getD ByteArray.empty
+  }
+
 /-- Service `WorkerFootprint` client stub (typed). -/
 structure WorkerFootprintStub where
   channel : Grpc.Channel
@@ -73,6 +89,12 @@ namespace WorkerFootprintStub
 /-- Unary `Observe`: `FootprintRequest` → `FootprintReply`. -/
 def Observe (self : WorkerFootprintStub) (req : FootprintRequest) : IO (Except String FootprintReply) := do
   let res ← Grpc.Channel.unary self.channel "hydra.footprint.v1.WorkerFootprint" "Observe" (FootprintRequest.encode req)
+  if res.status.code != .ok then return .error res.status.message
+  return FootprintReply.decode res.message
+
+/-- Unary `ObserveGroup`: `GroupRequest` → `FootprintReply`. -/
+def ObserveGroup (self : WorkerFootprintStub) (req : GroupRequest) : IO (Except String FootprintReply) := do
+  let res ← Grpc.Channel.unary self.channel "hydra.footprint.v1.WorkerFootprint" "ObserveGroup" (GroupRequest.encode req)
   if res.status.code != .ok then return .error res.status.message
   return FootprintReply.decode res.message
 
@@ -93,5 +115,21 @@ def registerWorkerFootprintObserveWithContext (s : Grpc.Server)
     (h : Grpc.ServerCallContext → FootprintRequest → IO (FootprintReply × Grpc.Status)) : Grpc.Server :=
   Grpc.Server.registerTypedWithContext s "hydra.footprint.v1.WorkerFootprint" "Observe"
     FootprintRequest.decode FootprintReply.encode h
+
+/-- Register a typed unary handler for `WorkerFootprint/ObserveGroup`. -/
+def registerWorkerFootprintObserveGroup (s : Grpc.Server)
+    (h : GroupRequest → IO (FootprintReply × Grpc.Status)) : Grpc.Server :=
+  Grpc.Server.register s "hydra.footprint.v1.WorkerFootprint" "ObserveGroup" fun reqBytes => do
+    match GroupRequest.decode reqBytes with
+    | .error e => return (ByteArray.empty, Grpc.Status.invalidArgument e)
+    | .ok req =>
+      let (resp, st) ← h req
+      return (FootprintReply.encode resp, st)
+
+/-- Register a typed unary handler with `ServerCallContext` for `WorkerFootprint/ObserveGroup`. -/
+def registerWorkerFootprintObserveGroupWithContext (s : Grpc.Server)
+    (h : Grpc.ServerCallContext → GroupRequest → IO (FootprintReply × Grpc.Status)) : Grpc.Server :=
+  Grpc.Server.registerTypedWithContext s "hydra.footprint.v1.WorkerFootprint" "ObserveGroup"
+    GroupRequest.decode FootprintReply.encode h
 
 end hydra_footprint_v1

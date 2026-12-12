@@ -8,7 +8,10 @@ mode, target = (root / "case").read_text().splitlines()
 drv = "0" * 32 + "-test.drv"
 ref = "1" * 32 + "-input"
 cache = "https://cache.test"
-queries = [(cache, [drv]), (cache, [ref]), (target, [drv, ref])]
+other = "2" * 32 + "-other.drv"
+roots = [drv, other] if mode.startswith("group-") else [drv]
+mode = mode.removeprefix("group-")
+queries = [(cache, roots), (cache, [ref]), (target, sorted([*roots, ref]))]
 log = root / "calls"
 index = len(log.read_text().splitlines())
 if index >= len(queries):
@@ -31,13 +34,14 @@ def row(size, refs):
                 narSize=size, references=refs)
 
 
-rows = {drv: row(37, [ref]), ref: row(91, [])}
+rows = {drv: row(37, [ref]), other: row(41, [ref]), ref: row(91, [])}
 info = {name: rows[name] for name in paths}
 if index == 1 and mode == "source-null":
     info[ref] = None
 if index == 2:
     if mode in ("partial", "empty"):
-        info[drv] = None
+        for path in roots:
+            info[path] = None
     if mode in ("orphan", "empty"):
         info[ref] = None
     if mode == "missing-row":

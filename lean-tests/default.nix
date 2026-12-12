@@ -483,7 +483,8 @@ pkgs.runCommand "hydra-lean-laws" { } ''
         ${pkgs.python3}/bin/python3 ${./WorkerLocality.py} ${./NativeWorkerGateway.py} \
         ${leanLibrary}/bin/hydra-scheduler ${leanLibrary}/bin/hydra-worker ${pkgs.sqlite.bin}/bin/sqlite3 \
         ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store ${pkgs.stdenv.hostPlatform.system} \
-        ${pkgs.pkgsStatic.bashNonInteractive}/bin/bash "$replica_dir/key" "$TMPDIR/worker-locality"
+        ${pkgs.pkgsStatic.bashNonInteractive}/bin/bash "$replica_dir/key" "$TMPDIR/worker-locality" \
+        ${leanLibrary}/bin/hydra-lean ${./WorkerFootprint.lean}
     )
     NIX_CONFIG="$retention_nix_config" check_lean --run ${./RetainedPublication.lean} nix \
       ${pkgs.sqlite.bin}/bin/sqlite3 ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store "$TMPDIR/retained-publication"

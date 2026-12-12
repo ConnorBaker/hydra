@@ -14,9 +14,9 @@ open hydra_footprint_v1 (FootprintRequest FootprintReply)
 
 abbrev Call := Hydra.GrantProposal.Call UInt64 UInt64 String
 
-private def service := "hydra.footprint.v1.WorkerFootprint"
+def service := "hydra.footprint.v1.WorkerFootprint"
 private def method := "Observe"
-private def maxRequest := 32768
+def maxRequest := 32768
 private def maxReply := 132
 private def maxReceived := 32768
 
@@ -93,12 +93,16 @@ def register (server : _root_.Grpc.Server) (claimant : UInt64) (scope : String)
   server.register service method (handle claimant scope observe)
 
 /-- The single connection action shared by the client and its correspondence proof. -/
-def fetch (endpoint : Hydra.Transport.Grpc.Endpoint) (untilMs : Nat)
+def fetchMethod (method : String) (endpoint : Hydra.Transport.Grpc.Endpoint) (untilMs : Nat)
     (request : ByteArray) : IO ByteArray :=
   endpoint.withConnectionBefore untilMs (maxReceivedWireBytes := some maxReceived) fun connection => do
     let response ← Hydra.Transport.Grpc.boundedUnaryResponse connection maxReceived
       service method endpoint.authority request
     Hydra.Transport.Grpc.unaryBody "worker footprint" maxReply response
+
+def fetch (endpoint : Hydra.Transport.Grpc.Endpoint) (untilMs : Nat)
+    (request : ByteArray) : IO ByteArray :=
+  fetchMethod method endpoint untilMs request
 
 /-- Apply the earlier of the comparison deadline and the route deadline.
 Any transport, status or decoding failure leaves the estimate unknown. -/
