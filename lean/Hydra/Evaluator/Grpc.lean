@@ -354,37 +354,35 @@ def registerChunks (base : _root_.Grpc.Server) (reader : ReportChunks ByteArray 
         if bytes.size > maxPageBytes then return (ByteArray.empty, .resourceExhausted "chunk reply is too large")
         return (bytes, .ok)
 
-private def confirmedSuccess (result : _root_.Grpc.CallResult) : Bool :=
-  let name := _root_.Grpc.Metadata.ascii "grpc-status"
-  let status := result.trailers.filterMap fun field => if field.name == name then some field.value else none
-  status == #[_root_.Grpc.Metadata.ascii "0"]
+-- Charge both the receive loop and the socket to the same wire budget.
+-- The allowance covers framing, control traffic and compression overhead.
+private def readUnary (endpoint : Endpoint) (deadline : Nat) (rpc : String)
+    (request : ByteArray) (maxReplyBytes : Nat) : IO (Except ReadError ByteArray) := do
+  let some address := Hydra.Transport.Grpc.ipv4Address? endpoint.host
+    | return .error (.transport (IO.userError "expected an IPv4 evaluator address"))
+  let wireBytes := maxReplyBytes + 65536
+  let call : IO (Except ReadError ByteArray) :=
+    Hydra.Transport.Grpc.withConnectionBefore ⟨address, endpoint.port⟩ deadline
+      (maxReceivedWireBytes := some wireBytes) fun connection => do
+        let response ← Hydra.Transport.Grpc.boundedUnaryResponse connection wireBytes service rpc endpoint.host request
+        let status := _root_.Grpc.Client.statusFromHeaders response.headers response.trailers
+        unless status.code == .ok do return .error (.status status)
+        match ← (Hydra.Transport.Grpc.unaryBody rpc maxReplyBytes response).toBaseIO with
+        | .error cause => return .error (.invalidReply cause.toString)
+        | .ok bytes => return .ok bytes
+  match ← call.toBaseIO with
+  | .error cause => return .error (.transport cause)
+  | .ok result => return result
 
 private def callRead (endpoint : Endpoint) (deadline : Nat) (kind : ReadMethod) (authority : Option JournalAuthority.Id)
     (request : ByteArray) : IO (Except ReadError (Option String × ByteArray)) := do
   if request.size > maxRequestBytes then return .error (.invalidRequest "journal request is too large")
   match authority with
   | none =>
-    let budget := match kind with
-      | .page => none
-      | .chunk => some (maxPageBytes + 65536)
-    match ← (endpoint.callBefore deadline service kind.name request budget).toBaseIO with
-    | .error cause => return .error (.transport cause)
-    | .ok result =>
-      unless result.status.code == .ok do return .error (.status result.status)
-      unless confirmedSuccess result do return .error (.invalidReply "successful read requires grpc-status trailers")
-      if result.message.size > maxPageBytes then return .error (.invalidReply "journal reply is too large")
-      return .ok (none, result.message)
+    return (← readUnary endpoint deadline kind.name request maxPageBytes).map (none, ·)
   | some label =>
-    let call := endpoint.responseBefore deadline service kind.qualified (kind.wrap label.val request)
-      (maxPageBytes + envelopeBytes + 65536)
-    let response ← match ← call.toBaseIO with
-      | .error cause => return .error (.transport cause)
-      | .ok response => pure response
-    let status := _root_.Grpc.Client.statusFromHeaders response.headers response.trailers
-    unless status.code == .ok do return .error (.status status)
-    match ← (Hydra.Transport.Grpc.unaryBody kind.qualified (maxPageBytes + envelopeBytes) response).toBaseIO with
-    | .error cause => return .error (.invalidReply cause.toString)
-    | .ok bytes => return (kind.extract label bytes).mapError .invalidReply
+    let reply ← readUnary endpoint deadline kind.qualified (kind.wrap label.val request) (maxPageBytes + envelopeBytes)
+    return reply.bind fun bytes => (kind.extract label bytes).mapError .invalidReply
 
 private def decodeChunk (attempt : Attempt) (ordinal offset limit : Nat) (bytes : ByteArray) :
     Except String BytesChunk := do

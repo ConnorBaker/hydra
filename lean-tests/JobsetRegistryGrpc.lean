@@ -234,16 +234,23 @@ private def serveVolume (port : UInt16) (multiframe := false) : IO Unit := do
     ensure := fun _ _ _ _ => pure .conflict
     lookup := fun _ _ => pure none
     latest := fun _ => pure none
-    inventory := fun scope => pure (volumeRows (if scope == otherScope then 300 else 80))
+    inventory := fun scope => pure (volumeRows (if scope == otherScope then 300 else 256))
     page := fun scope after count => do
       let start := after.toNat
-      return (volumeRows (if scope == otherScope then 300 else 80)).extract start
+      return (volumeRows (if scope == otherScope then 300 else 256)).extract start
         (start + min count JobsetRunRegistry.maxPageSize) }
   let server := if multiframe then
       let payload := Proto.Wire.encodeUInt32 (envelope scope) 3 1
       Grpc.Server.empty.registerServerStream service "Latest" (fun _ => pure (#[payload, payload], .ok))
     else JobsetRunRegistry.Grpc.register Grpc.Server.empty authority.toUTF8 database
-  JobsetRunRegistry.Grpc.serveH2c server { host := "127.0.0.1", port }
+  -- Require identity encoding for Inventory. Otherwise the repeated bytes
+  -- compress to a few reads and never exercise the 200-receive cutoff.
+  let inventory := Grpc.Metadata.path service "Inventory"
+  let handler : H2.StreamHandler := server.handlerFor
+  Hydra.Transport.Grpc.listenH2c { host := "127.0.0.1", port } fun stream headers data ended sent =>
+    let headers := if headers.any (fun h => h.name == inventory.name && h.value == inventory.value)
+      then headers.filter (·.name != "grpc-accept-encoding".toUTF8) else headers
+    handler stream headers data ended sent
 
 private def volumeProbe (interpreter fixture : System.FilePath) : IO Unit := do
   let normal ← freePort
@@ -260,8 +267,9 @@ private def volumeProbe (interpreter fixture : System.FilePath) : IO Unit := do
     require (page.size == 80 && page.foldl (fun n entry => n + entry.2.binding.size) 0 > 4 * 1024 * 1024)
       "a complete recovery page above the library's default unary limit was not readable"
     let inventory ← client.inventory scope
-    require (inventory.size == 80 && inventory.back?.any (fun entry => entry.2.attempt.invocation == 80))
-      "a complete snapshot above the default unary limit lost entries"
+    require (inventory.size == 256 && inventory.back?.any (fun entry => entry.2.attempt.invocation == 256) &&
+        inventory.foldl (fun n entry => n + entry.2.binding.size) 0 == 15 * 1024 * 1024)
+      "a snapshot requiring more than 200 receives lost entries"
     let .error oversized ← (client.inventory otherScope).toBaseIO
       | throw (IO.userError "oversized inventory supplied an observation")
     require (oversized.toString.contains "reply exceeds its size limit")
@@ -279,7 +287,7 @@ private def volumeProbe (interpreter fixture : System.FilePath) : IO Unit := do
       return cause.toString.contains "requires one unary reply"
   finally
     stop peer
-  IO.println "Native registry reads complete replies above 4 MiB and rejects oversized or multiframe observations"
+  IO.println "Native registry reads a 15 MiB inventory and rejects oversized or multiframe observations"
 
 private def attachmentProbe (sqlite directory : System.FilePath) : IO Unit := do
   let database := directory / "guarded-registry.sqlite"

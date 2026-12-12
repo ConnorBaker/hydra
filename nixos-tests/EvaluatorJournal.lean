@@ -110,7 +110,7 @@ private def seedPageBudget (journal : BytesJournal) : IO Unit := do
   let .created ← journal.begin budgetAttempt source
     | throw (IO.userError "the page budget attempt was already present")
   let .appended ← journal.append budgetAttempt 0 firstReport.toUTF8
-    | throw (IO.userError "could not append the report preceding the retried offset")
+    | throw (IO.userError "could not append the report preceding the large reports")
   let .appended ← journal.append budgetAttempt 1 (largeReport 65)
     | throw (IO.userError "could not append the first large report")
   let .appended ← journal.append budgetAttempt 2 (largeReport 66)
@@ -130,8 +130,28 @@ private def seedPageBudget (journal : BytesJournal) : IO Unit := do
     | throw (IO.userError "could not seal an empty journal with oversized source metadata")
 
 private def verifyPageBudget (remote : Hydra.Evaluator.Grpc.Endpoint) : IO Unit := do
-  let .ok (.page pagePrefix) ← Hydra.Evaluator.Grpc.readPage remote budgetAttempt 0 3
-    | throw (IO.userError "a mixed-size page did not return its readable prefix")
+  let read := fun (selected : Journal.Attempt) (ordinal limit : Nat) => do
+    let started ← IO.monoMsNow
+    let result ← Hydra.Evaluator.Grpc.readPage remote selected ordinal limit
+    let elapsed := (← IO.monoMsNow) - started
+    let fail := fun (detail : String) => IO.userError
+      s!"ReadPage attempt={selected.number} offset={ordinal} limit={limit} elapsed={elapsed}ms: {detail}"
+    match result with
+    | .ok (.page page) => pure (some page)
+    | .ok .unknown => throw (fail "unknown attempt")
+    | .ok (.offsetAhead n) => throw (fail s!"offset ahead of {n}")
+    | .ok (.expired n) => throw (fail s!"expired before {n}")
+    | .error cause =>
+      if let .status status := cause then
+        if status.code == .resourceExhausted then return none
+      let kind := match cause with
+        | .transport _ => "transport"
+        | .status _ => "status"
+        | .invalidReply _ => "invalid reply"
+        | .invalidRequest _ => "invalid request"
+      throw (fail s!"{kind}: {cause.message}")
+  let some pagePrefix ← read budgetAttempt 0 3
+    | throw (IO.userError "ReadPage offset=0 limit=3 unexpectedly returned RESOURCE_EXHAUSTED")
   let #[first, second] := pagePrefix.reports
     | throw (IO.userError "the first two reports fit in the byte budget")
   require (pagePrefix.attempt == budgetAttempt && pagePrefix.source == source && pagePrefix.start == 0 &&
@@ -141,22 +161,21 @@ private def verifyPageBudget (remote : Hydra.Evaluator.Grpc.Endpoint) : IO Unit 
     pagePrefix.terminal.map (·.outcome) == some (IetsJournal.encodeTerminal .completed))
     "shortening the page changed the retained terminal marker"
   for (ordinal, byte) in [(1, 65), (2, 66)] do
-    let .ok (.page page) ← Hydra.Evaluator.Grpc.readPage remote budgetAttempt ordinal 2
-      | throw (IO.userError "expected a readable page after reducing its report limit")
+    let some page ← read budgetAttempt ordinal 2
+      | throw (IO.userError s!"ReadPage offset={ordinal} limit=2 unexpectedly returned RESOURCE_EXHAUSTED")
     let #[report] := page.reports
-      | throw (IO.userError "the byte budget must allow exactly one of the large reports")
+      | throw (IO.userError s!"expected exactly one large report at offset {ordinal}")
     require (page.attempt == budgetAttempt && page.source == source &&
       page.start == ordinal && report.ordinal == ordinal && report.report == largeReport byte)
-      "retry changed the attempt, source, offset, or report"
+      s!"page at offset {ordinal} changed the attempt, source, offset, or report"
     require (page.terminal.map (·.reportCount) == some 3 &&
       page.terminal.map (·.outcome) == some (IetsJournal.encodeTerminal .completed))
-      "retry changed the terminal observation"
-  let .error (.status status) ← Hydra.Evaluator.Grpc.readPage remote oversizedAttempt 0 2
+      s!"page at offset {ordinal} changed the terminal observation"
+  let .none ← read oversizedAttempt 0 2
     | throw (IO.userError "one oversized report must exhaust the byte budget")
-  require (status.code == .resourceExhausted) "single-report size refusal changed status"
-  let .error (.status status) ← Hydra.Evaluator.Grpc.readPage remote oversizedSourceAttempt 0 1
+  let .none ← read oversizedSourceAttempt 0 1
     | throw (IO.userError "a terminal page cannot truncate its oversized source binding")
-  require (status.code == .resourceExhausted) "source metadata size refusal changed status"
+  pure ()
 
 private def seedContradiction (journal : BytesJournal) (invocation binding positive : String) : IO Unit := do
   let some invocation := invocation.toNat?

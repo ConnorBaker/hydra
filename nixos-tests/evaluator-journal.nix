@@ -151,7 +151,7 @@ in
         ]), timeout=timeout)
         controller.succeed(f"${verifier} verify-iets {evaluator_address}", timeout=timeout)
 
-    with subtest("A byte-limited reply retries the same report offset with a smaller page"):
+    with subtest("A byte-limited reply preserves the fitting prefix and requested offsets"):
         evaluator.succeed("${verifier} seed-page-budget ${sqlite} ${reports}", timeout=timeout)
         controller.succeed(
             f"${pkgs.coreutils}/bin/env PATH=${pkgs.gzip}/bin ${verifier} verify-page-budget {evaluator_address}",

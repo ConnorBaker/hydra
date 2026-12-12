@@ -144,6 +144,18 @@ private def limitReceive (transport : H2.AsyncByteTransport) (limit : Nat) : Bas
       received.set next
     return chunk }
 
+/-- Send one unary request on an owned connection and await its complete HTTP/2
+response. Use inside `withConnectionBefore` with the same receive byte limit.
+The outer call enforces that limit and the absolute deadline. The caller
+checks status, message framing and decoded payload size. -/
+def boundedUnaryResponse (connection : H2.ClientConn) (maxReceivedWireBytes : Nat)
+    (service method authority : String) (request : ByteArray) : Async H2.Response := do
+  let (stream, _) ← _root_.Grpc.Client.startUnaryAsync connection service method authority request
+  -- The pinned unary wrapper allows 200 receives regardless of response size.
+  -- Each successful TCP read consumes at least one byte. The final step
+  -- inspects the completed stream before trying to receive again.
+  H2.Client.awaitResponseAsync connection stream (maxReceivedWireBytes + 1)
+
 private def before [Inhabited α] (deadline : Nat) (action : Async α) : IO α := do
   let result ← (do
     let remaining := deadline - (← IO.monoMsNow)

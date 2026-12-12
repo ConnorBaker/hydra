@@ -204,8 +204,8 @@ private def call (authority : ByteArray) (endpoint : IO Endpoint) (resolve : Hyd
   let ep ← endpoint
   let response ← ep.withConnectionBefore (← ep.deadline)
     (maxReceivedWireBytes := some maxReceivedWireBytes) (resolve := resolve) fun connection => do
-      let (stream, timeout) ← _root_.Grpc.Client.startUnaryAsync connection service command.method.name ep.authority request
-      let response ← H2.Client.awaitUnaryAsync connection stream timeout
+      let response ← Hydra.Transport.Grpc.boundedUnaryResponse connection maxReceivedWireBytes
+        service command.method.name ep.authority request
       Hydra.Transport.Grpc.unaryBody "trigger registry" maxReplyBytes response
   IO.ofExcept (decodeReply authority scope response)
 

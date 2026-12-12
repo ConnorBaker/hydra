@@ -366,8 +366,8 @@ private def callNativeBefore (host : String) (address : Std.Net.SocketAddressV4)
     IO (Except String _root_.Grpc.CallResult) :=
   Hydra.Transport.Grpc.withConnectionBefore address deadline
     (fun connection => do
-      let (stream, timeout) ← _root_.Grpc.Client.startUnaryAsync connection service method host request
-      let response ← H2.Client.awaitUnaryAsync connection stream timeout
+      let response ← Hydra.Transport.Grpc.boundedUnaryResponse connection limits.receiveWireBytes
+        service method host request
       unaryResponse limits.replyBytes response)
     (some limits.receiveWireBytes)
 

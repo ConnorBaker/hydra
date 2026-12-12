@@ -36,24 +36,28 @@ private def checkWireReceive : IO Unit := do
     listener.listen 4
     let .v4 endpoint ← listener.getSockName | throw (IO.userError "expected an IPv4 fixture socket")
     let calls ← IO.mkRef (0 : Nat)
+    let largeReply := ByteArray.mk (Array.replicate 4096 32)
     let server := Grpc.Server.empty
       |>.register service "Echo" (fun bytes => do
         calls.modify (· + 1)
         return (bytes, .ok))
       |>.register service "LargeReply" (fun _ =>
-        pure (ByteArray.mk (Array.replicate 4096 32), .ok))
+        pure (largeReply, .ok))
       |>.registerServerStream service "Stream" (fun bytes =>
         pure (#[bytes, "second".toUTF8], .ok))
+    -- Keep the reply at its original wire size regardless of installed codecs.
+    let identityOnly : H2.StreamHandler := fun stream fields =>
+      server.handlerFor none false stream (fields.filter (·.name != "grpc-accept-encoding".toUTF8))
     let peer ← IO.asTask (prio := .dedicated) do
-      for index in [:2] do
+      for index in [:3] do
         let socket ← listener.accept.block
         try
           let result ← ((H2.serveTransportAsync (H2.tcpTransportAsync socket)
-            (limitUnaryRequest 32 server.handlerFor)).block).toBaseIO
+            (limitUnaryRequest 32 identityOnly)).block).toBaseIO
           match result with
           | .ok () => pure ()
           | .error (.resourceVanished ..) =>
-            unless index == 1 do IO.ofExcept result
+            unless index == 2 do IO.ofExcept result
           | .error cause => throw cause
         finally
           socket.close
@@ -79,11 +83,26 @@ private def checkWireReceive : IO Unit := do
       unless status.code == .ok && values == #["first".toUTF8, "second".toUTF8] do
         throw (IO.userError "the connection no longer accepted an ordinary streaming response")
 
+    -- Even this 4 KiB reply takes more than the pinned client's 200 reads
+    -- when the transport returns at most sixteen bytes at a time.
+    let deadline := (← IO.monoMsNow) + 5000
+    let budget := 8192
+    withConnectionBefore endpoint deadline (maxReceivedWireBytes := some budget) fun connection => do
+      let reads ← IO.mkRef (0 : Nat)
+      let transport := { connection.transport with recv? := fun wanted => do
+        let bytes ← connection.transport.recv? (min 16 wanted)
+        if bytes.isSome then reads.modify (· + 1)
+        return bytes }
+      let response ← boundedUnaryResponse { connection with transport } budget service
+        "LargeReply" "localhost" ByteArray.empty
+      let bytes ← unaryBody "fragmented reply" 4096 response
+      unless (← reads.get) > 200 && bytes == largeReply do
+        throw (IO.userError "fragmented unary response lost bytes or did not cross the read limit")
+
     let deadline := (← IO.monoMsNow) + 5000
     let cut ← (withConnectionBefore endpoint deadline (maxReceivedWireBytes := some 1024)
-      fun connection => do
-        let request ← Grpc.Message.encodeIO ByteArray.empty
-        H2.Client.unaryAsync connection (headers "LargeReply") request).toBaseIO
+      fun connection =>
+        boundedUnaryResponse connection 1024 service "LargeReply" "localhost" ByteArray.empty).toBaseIO
     let .error reason := cut | throw (IO.userError "the client exceeded its configured HTTP/2 receive budget")
     unless reason.toString.contains "HTTP/2 receive budget exceeded" do throw reason
     IO.ofExcept (← IO.wait peer)
