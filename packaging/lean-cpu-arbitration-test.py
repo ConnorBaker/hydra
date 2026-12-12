@@ -2,7 +2,7 @@
 from contextlib import ExitStack
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import fcntl
 import io
 import os
@@ -143,3 +143,104 @@ for scenario in ("deadline", "stale", "aged during recheck", "restarted", "orpha
                  "already closed", "foreign",
                  "expired wrapper", "lost ack", "lost write", "lost arbiter", "replaced"):
     test(scenario)
+
+
+def standby_frames():
+    # An abandoned passive service cannot acquire the lease, spend a
+    # registration or touch the freezer. Treat partial frames as cancellation.
+    frame = adapter["REQUEST"].pack
+    message = frame(1, 20.0)
+    for data in [None, b"", message[:-1], message + b"+", frame(2, 20.0),
+                 frame(0, float("nan")), frame(0, 21.0), message]:
+        wait, run = Mock(return_value=data is not None), Mock()
+        with patch("os.write", return_value=1) as write, patch("os.read", return_value=data) as read, \
+                patch("time.monotonic", return_value=20.1), patch.dict(adapter, ready=wait, run_watchdog=run):
+            adapter["standby"]("a", "b")
+            write.assert_called_once_with(1, b"R")
+            wait.assert_called_once_with(0, 15.0)
+            assert read.call_count == int(data is not None)
+            if data == message:
+                run.assert_called_once_with(1, 20.0, "a", "b")
+            else:
+                run.assert_not_called()
+
+    # An expired sample must not even be sent to a ready watchdog.
+    child = Mock()
+    with patch("time.monotonic", return_value=20.5):
+        assert not adapter["request"](child, 1, 20.0)
+    child.stdin.write.assert_not_called()
+
+
+def delayed(case):
+    # The fake service takes four ticks to announce readiness. The old
+    # decision would be too old. Only a later, independently authorized
+    # decision may reach its control pipe.
+    pair = tuple(adapter["Target"](unit.replace("8-0-0", f"{i}-0-0"),
+                                   str(i) * 32, str(i + 2) * 32, 1, 1, i)
+                 for i in (1, 2))
+    policy, child = Mock(), Mock()
+    policy.stdin.write.side_effect = len
+    child.stdin = io.BytesIO()
+    child.stdout = io.BytesIO(b"R+")
+    child.poll.return_value = None
+    hold_first = b"hold\t" + pair[0].invocation.encode() + b"\n"
+    hold_second = b"hold\t" + pair[1].invocation.encode() + b"\n"
+    tick = 0
+    frames = []
+
+    def sample(held):
+        assert held == (pair[1] if case == "fresh" and tick >= 7 else None)
+        if tick == 0 or tick == 8 or (case == "missing" and tick == 2):
+            raise ValueError
+        if case == "changed" and tick == 6:
+            return pair[0], pair[1]._replace(ino=99)
+        return pair
+
+    def ready(stream, timeout):
+        if stream is policy.stdout:
+            return True
+        assert stream is child.stdout
+        if not timeout:
+            return tick == 5
+        assert timeout == adapter["FRESH"]
+        frames.append(adapter["REQUEST"].unpack(child.stdin.getvalue()))
+        return True
+
+    def sleep(_):
+        nonlocal tick
+        tick += 1
+        if tick == 1:
+            assert popen.call_count == 1  # no standby for the empty inventory
+        if tick == 2:
+            assert popen.call_count == 2  # prestarted before any hold suggestion
+        if tick == 9:
+            raise StopIteration
+
+    def response(_):
+        if tick == 2 and case == "missing":
+            return b"clear\n"
+        if 2 <= tick < 5:
+            return hold_first
+        if 6 <= tick < 8:
+            return hold_second
+        return b"clear\n"
+
+    policy.stdout.read.side_effect = response
+    with patch.dict(adapter, pair=sample, ready=ready, private_directory=lambda: None), \
+            patch("time.sleep", sleep), patch("time.monotonic", lambda: 10.0 + 0.2 * tick), \
+            patch("subprocess.Popen", side_effect=[policy, child]) as popen:
+        try:
+            adapter["arbitrate"]("2")
+        except StopIteration:
+            pass
+    assert tick == 9 and popen.call_count == 2
+    assert popen.call_args.args[0][-3:] == ["watchdog", *map(adapter["Target"].token, pair)]
+    assert child.stdin.closed
+    assert frames == ([(1, 11.2)] if case == "fresh" else [])
+    assert child.wait.call_count == int(case == "fresh")
+    print("late ready", case, frames)
+
+
+standby_frames()
+for scenario in ("fresh", "missing", "changed"):
+    delayed(scenario)

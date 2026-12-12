@@ -13,6 +13,7 @@ import re
 import secrets
 import select
 import stat
+import struct
 import subprocess
 import sys
 import time
@@ -28,6 +29,8 @@ CGROUPS = Path("/sys/fs/cgroup")
 LEASE = 2.0
 FRESH = 0.5
 TICK = 0.2
+STANDBY = 15.0  # Limit passive service lifetime even if the arbiter stops polling.
+REQUEST = struct.Struct("!Bd")  # pair index and original monotonic sample time
 
 # The package's Handoff.joinBuild and buildHelper? interface. Any other
 # command (including the outer executor) remains an ordinary systemd-run.
@@ -288,6 +291,39 @@ def ready(stream, timeout):
     return bool(select.select([stream], [], [], timeout)[0])
 
 
+def standby(first, second):
+    # No lease, registration consumption or freezer access until one
+    # complete request arrives. Keep the same pipe for withdrawal.
+    try:
+        if os.write(1, b"R") != 1 or not ready(0, STANDBY):
+            return
+        message = os.read(0, REQUEST.size + 1)
+    except OSError:
+        return
+    if len(message) != REQUEST.size:
+        return
+    index, sampled = REQUEST.unpack(message)
+    if index < 2 and 0 <= sampled <= time.monotonic():
+        run_watchdog(index, sampled, first, second)
+
+
+def request(lease, index, sampled):
+    # One writer, one unbuffered frame smaller than PIPE_BUF. A successful
+    # write is not a freeze acknowledgement. Never retry this request.
+    try:
+        fresh(sampled)
+        return (lease.stdin.write(REQUEST.pack(index, sampled)) == REQUEST.size
+                and ready(lease.stdout, FRESH) and lease.stdout.read(1) == b"+")
+    except (OSError, Stale):
+        return False
+
+
+def retire(lease):
+    lease.stdin.close()
+    lease.wait(timeout=3)
+    lease.stdout.close()
+
+
 def arbitrate(cpus):
     private_directory()
     policy = subprocess.Popen([POLICY, cpus], stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
@@ -295,6 +331,20 @@ def arbitrate(cpus):
     held = None
     try:
         while True:
+            # A delayed startup can only serve a subsequent sample. Never
+            # wait for readiness with an outstanding policy decision.
+            if lease and held is None:
+                if lease.stdin.closed:
+                    # Cancellation during slow startup. Reap without
+                    # blocking the sampler or starting a second service.
+                    if lease.poll() is not None:
+                        lease.stdout.close()
+                        lease = None
+                elif ready(lease.stdout, 0):
+                    if armed or lease.stdout.read(1) != b"R":
+                        lease.stdin.close()
+                    else:
+                        armed = True
             sampled = time.monotonic()
             try:
                 targets = pair(held)
@@ -307,24 +357,27 @@ def arbitrate(cpus):
             response = policy.stdout.read(128)
             wanted = next((t for t in targets if response == b"hold\t" + t.invocation.encode() + b"\n"), None)
             require(response == b"clear\n" or wanted is not None)
-            if lease and (held != wanted or ready(lease.stdout, 0)):
-                lease.stdin.close()
-                lease.wait(timeout=3)
-                lease = held = None
-            elif not lease and wanted:
-                # Even whole-unit failure of this client cannot kill the
-                # watchdog in the separate transient service.
+            if lease is None and targets:
+                # Start outside the eventual decision window. Bind both
+                # identities now and recheck them after the fresh decision.
                 lease = subprocess.Popen([
                     RUN, "--quiet", "--pipe", "--wait", "--collect", "--property=Type=exec",
-                    "--", sys.executable, "-I", __file__, "watchdog",
-                    str(targets.index(wanted)), str(sampled), *map(Target.token, targets),
+                    "--", sys.executable, "-I", __file__, "watchdog", *map(Target.token, targets),
                 ], stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
-                if ready(lease.stdout, FRESH) and lease.stdout.read(1) == b"+":
-                    held = wanted
-                else:
+                bound, armed = targets, False
+            elif held:
+                if targets != bound or held != wanted or ready(lease.stdout, 0):
+                    retire(lease)
+                    lease = held = None
+            elif lease and not lease.stdin.closed:
+                if targets != bound:
                     lease.stdin.close()
-                    lease.wait(timeout=3)
-                    lease = None
+                elif armed and wanted:
+                    if request(lease, targets.index(wanted), sampled):
+                        held = wanted
+                    else:
+                        retire(lease)
+                        lease = None
             time.sleep(max(0, sampled + TICK - time.monotonic()))
     finally:
         if lease:
@@ -339,6 +392,6 @@ if __name__ == "__main__":
     elif mode == "arbitrate":
         arbitrate(*arguments)
     elif mode == "watchdog":
-        run_watchdog(*arguments)
+        standby(*arguments)
     else:
         raise ValueError("unknown adapter")
