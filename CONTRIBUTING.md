@@ -5,8 +5,11 @@
 Start with the [Blueprint](./docs/manual/HydraDocs.lean) for current interfaces, proofs and open questions.
 Follow the [review process](./docs/manual/HydraDocs/Review.lean) when changing a component and [AGENTS.md](./AGENTS.md) for the pinned Lean tools and checks.
 
-For historical context, the [architecture study](./hydra-architecture.md) describes upstream Hydra at revision `2485b9e7`.
-The [V2 notes](./hydra-v2-notes.md) explain the [second design prototype](./HydraV2.lean).
+## Historical background
+
+The [architecture study](./docs/history/hydra-architecture.md) describes upstream Hydra at revision `2485b9e7`.
+The [V2 notes](./docs/history/hydra-v2-notes.md) explain the [second design prototype](./docs/history/HydraV2.lean).
+The prototype is outside the Lake build and fails to compile with the current pinned toolchain.
 
 ## Formatting Markdown
 
