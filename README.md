@@ -1,16 +1,16 @@
 # Hydra
 
-Hydra is a continuous integration service for Nix projects. This branch connects the Perl web UI to Lean orchestration, evaluator workers running `iets` or `nix-eval-jobs`, and realization workers running Nix. Standalone reference and HiGHS planners advise on placement. Independent tools collect worker telemetry, forecast demand and verify artifact transfers.
+Hydra is a continuous integration service for Nix projects. This branch connects the jobset pages of the Perl web UI to Lean orchestration over HTTP. Evaluator workers run `iets` or `nix-eval-jobs`, and realization workers run Nix. Standalone reference and HiGHS planners advise on placement. Independent tools collect worker telemetry, forecast demand and verify artifact transfers.
 
 ## Goals
 
-Define the observations and guarantees that let Hydra swap evaluators, schedulers, stores, and notification engines independently. Lean checks the role exchanges through choreographies and session types. Protobuf/gRPC is the current network adapter for those exchanges. The runnable Lean control plane exercises the design, and the checked interfaces and protocols can guide equivalent changes in upstream Rust.
+Define the observations and guarantees that let Hydra swap evaluators, schedulers, stores, and notification engines independently. Lean checks selected exchanges through choreographies and session types. The runnable Lean control plane exercises the design using Protobuf/gRPC for calls to remote workers. The checked interfaces and protocols can guide equivalent changes in upstream Rust.
 
 - **Compare evaluators.** Benchmark `iets` and alternatives on the same inputs under a common report contract. Start eligible builds as reports arrive, and let a scheduler place both evaluations and builds on compatible local or remote workers.
 - **Run locally.** Use `nix run` on NixOS and other Nix-supported systems with bundled tools and local SQLite.
 - **Run across hosts.** Let replicas accept and recover work without a designated head node, using replaceable ingress, persistence, and execution services.
 
-These examples motivate the interfaces. Each deployment can choose its own combination.
+These candidate deployments illustrate the choices the interfaces should support.
 
 | Responsibility | Local | AWS | On premises |
 | --- | --- | --- | --- |
@@ -31,7 +31,9 @@ export TMPDIR="$PWD/.lake/tmp"
 nix run .#hydra -- ./examples/local/deployment.json
 ```
 
-Open [local/hello](http://127.0.0.1:3000/jobset/local/hello), choose **Evaluate jobset**, then refresh to see the output. The example keeps run status in memory. The [deployment guide](./docs/manual/HydraDocs/Deployment.lean) covers `nix run .#hydra-web -- ./jobsets.json`, supervised scheduling with durable grants, remote evaluators and standalone workers.
+Open [local/hello](http://127.0.0.1:3000/jobset/local/hello) and choose **Evaluate jobset**. Refresh until the run and the `greeting` build both show `succeeded`. In the output directory shown in the table, run `cat greeting.txt` to see `Hello from Hydra!`. The example keeps run status in memory and resets it on restart.
+
+The [deployment guide](./docs/manual/HydraDocs/Deployment.lean) covers `nix run .#hydra-web -- ./jobsets.json`, supervised scheduling with durable grants, remote evaluators and standalone workers.
 
 [Compare Iets and `nix-eval-jobs` locally](./examples/evaluator-comparison/README.md) by checking whether both runs report the same output path for the greeting job.
 

@@ -23,7 +23,7 @@ tag := "hydra"
 Hydra coordinates discovery, realization, and publication of software artifacts. Its denotational design starts from what a caller can establish. The semantics give those observations mathematical meaning and laws for composing them. Interfaces state the observations each operation must supply. Protocols describe the legal exchanges that carry them, with global choreographies and local session types. Implementation correspondence relates concrete executions to those meanings and exchanges under a stated deployment and failure model.
 
 * {ref "completion-plan"}[Completion plan] gives the order of work and acceptance checks. {ref "status"}[Status and roadmap] tracks the checked design, runnable pieces and open proofs.
-* {ref "local-hydra-deployment"}[Run Hydra as local services] gives the Linux bundle. {ref "lean-web-deployment"}[Run the web app] gives the standalone gateway and jobset configuration.
+* {ref "local-hydra-deployment"}[Run Hydra as local services] gives the Linux bundle. {ref "local-evaluator-comparison"}[Compare two evaluators locally] runs the same greeting job with Iets and `nix-eval-jobs`. {ref "lean-web-deployment"}[Run the web app] gives the standalone gateway and jobset configuration.
 * {ref "design"}[Request semantics] gives the design questions, mathematical models, and laws.
 * {ref "interfaces"}[Interfaces] specifies what interchangeable components must supply.
 * {ref "protocols"}[Protocols and sessions] gives the choreographies, endpoint types, and generated diagrams.
