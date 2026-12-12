@@ -1,22 +1,20 @@
 module
 
-public import Hydra.Protocol.ShardDelegation
+public import Hydra.Protocol.AuthorityCall
 public import Hydra.Protocol.RequestReply
-import all Hydra.Protocol.ShardDelegation
 
 /-! Handoff of one selected result to one receiving authority. The caller
 retains the full selection throughout a call. The receiver can install an
 absent binding or attest a known live one. A tag describes one observation,
 so a successful retry can preserve the binding while changing the tag.
 
-Use the generic request/reply choreography and connection traces from
-ShardDelegation. Here the two roles are the requesting client and receiving
-registry. No shard operation or delegation policy is involved. -/
+The client and receiving registry use the correlated reply choreography
+and separate retry traces of AuthorityCall. -/
 
 namespace Hydra.Protocol.ReceiptHandoff
 
 open Cslib
-open ShardDelegation
+open AuthorityCall
 
 /-- The subject identifies the exact result and receiving scope. A known
 reference requests observation only. -/
@@ -57,10 +55,10 @@ public abbrev Message (q : Request S R) (T : Type) :=
   RequestReply.Message (Accepts (T := T) q)
 
 /-- One logical exchange with the requestor and receiving registry. -/
-public abbrev exchange (S R T : Type) := ShardDelegation.exchange (Request S R) (Option (Ack S R T))
+public abbrev exchange (S R T : Type) := AuthorityCall.exchange (Request S R) (Option (Ack S R T))
 
 /-- The two processes projected from the handoff choreography. -/
-public abbrev endpoints (S R T : Type) := ShardDelegation.endpoints (Request S R) (Option (Ack S R T))
+public abbrev endpoints (S R T : Type) := AuthorityCall.endpoints (Request S R) (Option (Ack S R T))
 
 /-- Reply only for the installed subject. A check with a known reference
 never installs a missing binding. -/
@@ -123,7 +121,7 @@ client's final cell. This is a possible exchange, not a liveness assertion. -/
 public def Delivered (q : Request S R) (a : Ack S R T) : Prop :=
   ∃ s : State S R T, ∀ old : Value (Request S R) (Option (Ack S R T)), ∃ final events,
     (endpointLts perform s).MTr (initial q old) events final ∧
-    (∀ role, final.net role = .nil) ∧ final.store .worker () = .response q (some a)
+    (∀ role, final.net role = .nil) ∧ final.store .client () = .response q (some a)
 
 /-- The projected exchange admits exactly the acknowledgements of the
 typed local session. The witness for sufficiency uses an active binding. -/
@@ -180,7 +178,7 @@ public theorem retained_retry (h : perform s q = (some a, t)) (later : State S R
     (∃ events, events.filterMap id = visible ∧
       (network perform q (fun old new => new.active = old.active)).MTr
         (s, .ready) events (later, .answered repeatAck)) ∧
-    (worker q (Supports perform q)).MTr .ready visible (.answered repeatAck) := by
+    (caller q (Supports perform q)).MTr .ready visible (.answered repeatAck) := by
   intro repeatAck visible
   obtain ⟨fits, active, _⟩ := performed h
   obtain ⟨events, calls, path⟩ := recovered_reply_trace

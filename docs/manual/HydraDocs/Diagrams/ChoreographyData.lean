@@ -8,7 +8,7 @@ import Hydra.Protocol.JobsetRegistration.Service
 import Hydra.Protocol.JobsetRegistryRead
 import Hydra.Protocol.Placement.Service
 import Hydra.Protocol.ReceiptHandoff
-import Hydra.Protocol.ShardDelegation
+import Hydra.Protocol.AuthorityCall
 import Hydra.Protocol.WorkerControl.Exchange
 
 /-! Communication arrows computed from the finite CSLib choreographies in the manual. -/
@@ -49,12 +49,12 @@ public def discovery : Except String (List Arrow) :=
 
 /-- Render the shared request and reply choreography at the caller's payload types. -/
 private def requestReplyArrows {Request Reply : Type}
-    (script : Choreography Hydra.Protocol.ShardDelegation.Role Unit
-      (Hydra.Protocol.ShardDelegation.Value Request Reply) Unit Empty Empty)
+    (script : Choreography Hydra.Protocol.AuthorityCall.Role Unit
+      (Hydra.Protocol.AuthorityCall.Value Request Reply) Unit Empty Empty)
     (caller service request operation : String) :
     Except String (List Arrow) :=
   messages
-    (fun | .worker => caller | .parent => service)
+    (fun | .client => caller | .service => service)
     (renderExpr (fun _ => request)
       (fun | .request _ => request | .response .. => "response")
       (fun _ => operation))
@@ -62,7 +62,7 @@ private def requestReplyArrows {Request Reply : Type}
     script
 
 private def requestReply (Request Reply : Type) :=
-  requestReplyArrows (Hydra.Protocol.ShardDelegation.exchange Request Reply)
+  requestReplyArrows (Hydra.Protocol.AuthorityCall.exchange Request Reply)
 
 /-- The exchange models a reply even if the receiving registry declines. -/
 public def receiptHandoff : Except String (List Arrow) :=

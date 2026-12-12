@@ -2,8 +2,8 @@ module
 
 public import Hydra.Denotation.Prelaunch
 public import Hydra.Evaluator.Prelaunch
-public import Hydra.Protocol.ShardDelegation
-import all Hydra.Protocol.ShardDelegation
+public import Hydra.Protocol.AuthorityCall
+import all Hydra.Protocol.AuthorityCall
 import all Init.System.IO
 import all Init.System.ST
 import Mathlib.Logic.Function.Basic
@@ -14,7 +14,7 @@ caller can cut the connection before or after the atomic operation. While
 disconnected, another command such as a delayed Start can win an unused
 attempt. We assume correlated replies and serialize each call against one
 authority snapshot. A replacement authority must retain every winner. We use the
-two-role request and correlated reply choreography from ShardDelegation,
+two-role request and correlated reply choreography from AuthorityCall,
 with the controller as sender and the evaluator as authority.
 
 These traces start after profile and token validation. Missing support,
@@ -85,7 +85,7 @@ public inductive Message : Phase → Phase → Type where
   | conflict : Message .awaiting .conflict
 
 /-- Every visible event retains the complete original request. -/
-public abbrev Event := ShardDelegation.Event Request PrelaunchResult
+public abbrev Event := AuthorityCall.Event Request PrelaunchResult
 
 private def Message.event (request : Request) {s t : Phase} : Message s t → Event
   | .submit | .retry => .call request
@@ -100,11 +100,11 @@ public def caller (request : Request) : LTS Phase Event :=
   ⟨fun s event t => ∃ message : Message s t, message.event request = event⟩
 
 /-- Authority application is hidden and only a delivered reply confirms it. -/
-public abbrev network (request : Request) := ShardDelegation.network perform request Preserves
+public abbrev network (request : Request) := AuthorityCall.network perform request Preserves
 
 /-- Forget which physical step is pending and distinguish the two sorts
 of negative replies. -/
-public def phase : ShardDelegation.Phase PrelaunchResult → Phase
+public def phase : AuthorityCall.Phase PrelaunchResult → Phase
   | .ready => .ready
   | .awaiting => .awaiting
   | .uncertain => .uncertain
@@ -116,7 +116,7 @@ variable {request : Request} {events : List (Option Event)}
 
 /-- Every finite asynchronous exchange projects to a controller session.
 Neither side of a cut can change the request carried by a retry. -/
-public theorem project_trace {s t : ShardDelegation.World perform request}
+public theorem project_trace {s t : AuthorityCall.World perform request}
     (trace : (network request).MTr s events t) :
     (caller request).MTr (phase s.2.phase) (events.filterMap id) (phase t.2.phase) := by
   induction trace with
@@ -136,12 +136,12 @@ public theorem project_trace {s t : ShardDelegation.World perform request}
 
 -- A bare connection's support witness need not mention the actual final
 -- history. Reachability gives the stronger correspondence at delivery.
-private def Linked (state : ShardDelegation.World perform request) : Prop :=
+private def Linked (state : AuthorityCall.World perform request) : Prop :=
   match state.2 with
   | .computed reply _ | .answered reply => ∃ before, perform before request = (reply, state.1)
   | _ => True
 
-private theorem linked_trace {s t : ShardDelegation.World perform request}
+private theorem linked_trace {s t : AuthorityCall.World perform request}
     (trace : (network request).MTr s events t) (initial : Linked s) : Linked t := by
   induction trace with
   | refl => exact initial
@@ -159,14 +159,14 @@ history. At that point the projected synchronous endpoints can communicate
 the same request and reply for any initial evaluator value. -/
 public theorem exchange_trace
     (trace : (network request).MTr (before, .ready) events (after, .answered answer))
-    (initial : ShardDelegation.Value Request PrelaunchResult) :
+    (initial : AuthorityCall.Value Request PrelaunchResult) :
     ∃ prior, perform prior request = (answer, after) ∧
-      ∃ final, (ShardDelegation.endpointLts perform prior).MTr (ShardDelegation.initial request initial)
-        [.com .worker .parent (.request request), .com .parent .worker (.response request answer)] final ∧
-        final.store .worker () = .response request answer ∧ ∀ role, final.net role = .nil := by
+      ∃ final, (AuthorityCall.endpointLts perform prior).MTr (AuthorityCall.initial request initial)
+        [.com .client .service (.request request), .com .service .client (.response request answer)] final ∧
+        final.store .client () = .response request answer ∧ ∀ role, final.net role = .nil := by
   obtain ⟨prior, step⟩ := linked_trace trace trivial
   refine ⟨prior, step, ?_⟩
-  simpa only [step] using ShardDelegation.exchange_trace (perform := perform) prior request initial
+  simpa only [step] using AuthorityCall.exchange_trace (perform := perform) prior request initial
 
 /-- Both positive observations and only those observations correspond to
 the exact unused-attempt seal in the history reached by the exchange. -/
@@ -227,7 +227,7 @@ public theorem lost_reply_replayed (request : Request) (before recovered : Histo
   have repeated : perform recovered request = (.replayed, recovered) := by
     simp only [perform, recorded, prelaunch, and_self, ↓reduceIte]
     rw [← recorded, Function.update_eq_self]
-  exact ⟨repeated, ShardDelegation.recovered_reply_trace before _ recovered _ _ created covered repeated⟩
+  exact ⟨repeated, AuthorityCall.recovered_reply_trace before _ recovered _ _ created covered repeated⟩
 
 /-- Two executions with identical controller observations through the cut.
 A delayed matching Start can create a producer after a cut before application.

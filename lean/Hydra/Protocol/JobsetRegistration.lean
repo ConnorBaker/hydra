@@ -1,7 +1,7 @@
 module
 
 public import Hydra.Controller.JobsetRunRegistry
-public import Hydra.Protocol.ShardDelegation
+public import Hydra.Protocol.AuthorityCall
 import Mathlib.Logic.Function.Basic
 
 /-! Registration observes a logical request and its original allocated run.
@@ -65,9 +65,9 @@ public theorem lost_reply_replayed (before after : Authority Address Request Bin
     (covered : Preserves (before.perform call).2 after) :
     let run : Run Request Binding Attempt := ⟨call.submission, binding, attempt⟩
     after.perform call = (.replayed run, after) ∧
-      ∃ events : List (Option (ShardDelegation.Event (Call Address Request) (Registration Request Binding Attempt))),
+      ∃ events : List (Option (AuthorityCall.Event (Call Address Request) (Registration Request Binding Attempt))),
         events.filterMap id = [.call call, .cut call, .call call, .response call (.replayed run)] ∧
-        (ShardDelegation.network Authority.perform call Preserves).MTr
+        (AuthorityCall.network Authority.perform call Preserves).MTr
           (before, .ready) events (after, .answered (.replayed run)) := by
   let run : Run Request Binding Attempt := ⟨call.submission, binding, attempt⟩
   let recorded := { before with history := Function.update before.history call.address (some run) }
@@ -77,7 +77,7 @@ public theorem lost_reply_replayed (before after : Authority Address Request Bin
     apply covered
     simp [first, recorded]
   have replayed : after.perform call = (.replayed run, after) := Authority.replays retained rfl
-  exact ⟨replayed, ShardDelegation.recovered_reply_trace (request := call) before recorded after
+  exact ⟨replayed, AuthorityCall.recovered_reply_trace (request := call) before recorded after
     (Registration.accepted run) (Registration.replayed run) first (by simpa [first] using covered) replayed⟩
 
 end Hydra.Protocol.JobsetRegistration

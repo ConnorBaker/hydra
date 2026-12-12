@@ -138,9 +138,9 @@ public theorem protected_registration_read
     (call.address, run) ∈ observe view (.inventory scope) ∧
     observe view (.page scope (cursor rows) 1) = #[(call.address, run)] ∧
     replacement.perform call = (.replayed run, replacement) ∧
-    ∃ events : List (Option (ShardDelegation.Event (Call Trigger Request) (Registration Request Binding))),
+    ∃ events : List (Option (AuthorityCall.Event (Call Trigger Request) (Registration Request Binding))),
       events.filterMap id = [.call call, .cut call, .call call, .response call (.replayed run)] ∧
-      (ShardDelegation.network Authority.perform call Preserves).MTr
+      (AuthorityCall.network Authority.perform call Preserves).MTr
         (before, .ready) events (replacement, .answered (.replayed run)) := by
   let run : Run Request Binding := ⟨call.submission, binding, attempt⟩
   have seen := protectedRows.trans (AuthorityPromotion.State.served_prefix_of_steps steps served)

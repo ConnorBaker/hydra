@@ -1,8 +1,8 @@
 module
 
 public import Hydra.Controller.ShardAuthority.SQLite
-public import Hydra.Protocol.ShardDelegation
-import all Hydra.Protocol.ShardDelegation
+public import Hydra.Protocol.AuthorityCall
+import all Hydra.Protocol.AuthorityCall
 public import Hydra.Denotation.ShardReportAuthority
 import all Hydra.Denotation.ShardAuthority
 import all Hydra.Denotation.ShardReportAuthority
@@ -72,28 +72,28 @@ replace the child while retaining the report history. -/
 /-- Reuse the request and reply choreography and its local retry session at
 the report receipt boundary. -/
 public noncomputable abbrev Contract.network (contract : Contract) (submitted : SQLite.Report) :=
-  ShardDelegation.network contract.perform submitted contract.replacement
+  AuthorityCall.network contract.perform submitted contract.replacement
 
 /-- A successfully delivered report receipt in the projected CSLib endpoints
 carries the parent's result for the exact submitted citation. -/
 public theorem exchange_trace (contract : Contract) (ledger : Ledger) (submitted : SQLite.Report)
-    (initial : ShardDelegation.Value SQLite.Report Reply) :
+    (initial : AuthorityCall.Value SQLite.Report Reply) :
     ∃ final,
-      (ShardDelegation.endpointLts contract.perform ledger).MTr (ShardDelegation.initial submitted initial)
-        [.com .worker .parent (.request submitted),
-         .com .parent .worker (.response submitted (contract.perform ledger submitted).1)] final ∧
-      final.store .worker () = .response submitted (contract.perform ledger submitted).1 ∧
+      (AuthorityCall.endpointLts contract.perform ledger).MTr (AuthorityCall.initial submitted initial)
+        [.com .client .service (.request submitted),
+         .com .service .client (.response submitted (contract.perform ledger submitted).1)] final ∧
+      final.store .client () = .response submitted (contract.perform ledger submitted).1 ∧
       ∀ role, final.net role = .nil :=
-  ShardDelegation.exchange_trace ledger submitted initial
+  AuthorityCall.exchange_trace ledger submitted initial
 
 /-- Hide the parent effects to recover the submitting role's well-typed
 session. Every retry sends the exact original report. -/
 public theorem project_trace {contract : Contract} {submitted : SQLite.Report}
-    {before after : ShardDelegation.World contract.perform submitted} {events}
+    {before after : AuthorityCall.World contract.perform submitted} {events}
     (trace : (contract.network submitted).MTr before events after) :
-    (ShardDelegation.worker submitted (ShardDelegation.Supports contract.perform submitted)).MTr
+    (AuthorityCall.caller submitted (AuthorityCall.Supports contract.perform submitted)).MTr
       before.2.phase (events.filterMap id) after.2.phase :=
-  ShardDelegation.trace_projection trace
+  AuthorityCall.trace_projection trace
 
 /-- The paired observations in the two sides of the cut. In both cases the
 caller retries the fixed report and then observes the reported outcome. -/
@@ -156,11 +156,11 @@ public theorem replacement_across_cut (contract : Contract) (ledger : Ledger) (s
   have replacedAfter : contract.replacement afterCommit recovered :=
     ⟨operation, submitted.shard, worker, obligation, freshClaim, found, by
       simp [afterCommit, recovered, installed, current]⟩
-  refine ⟨fenced, replayed, first.1, ?_, ShardDelegation.recovered_reply_trace ledger afterCommit recovered _ _
+  refine ⟨fenced, replayed, first.1, ?_, AuthorityCall.recovered_reply_trace ledger afterCommit recovered _ _
     recorded replacedAfter replayed⟩
   refine ⟨[some (.call submitted), some (.cut submitted), none, some (.call submitted), none,
     some (.response submitted .unauthorized)], rfl, ?_⟩
-  open ShardDelegation.Step in
+  open AuthorityCall.Step in
   exact .stepL (send ledger) (.stepL (cutBefore ledger) (.stepL (disconnected replacedBefore)
     (.stepL (retry replaced) (.stepL (apply fenced)
       (.stepL (deliver replaced (ShardReportIdentity.Reply.unauthorized : Reply) ⟨replaced, replaced, fenced⟩)

@@ -1,14 +1,14 @@
 module
 
 public import Hydra.Protocol.JobsetRegistration
-public import Hydra.Protocol.ShardDelegation
+public import Hydra.Protocol.AuthorityCall
 import all Hydra.Protocol.JobsetRegistration
 import Mathlib.Logic.Function.Basic
 
 /-!
 # Delivered jobset registration
 
-The caller and registry use the worker and parent projections, respectively.
+The registry supplies the service reply to each submitted command.
 At one logical registry the address includes the scope and trigger. Both
 messages identify the current candidate, even when a retry recovers a
 different binding. This correlation is logical. Routing, wire fidelity,
@@ -18,7 +18,7 @@ durable commit and the allocator's freshness and order remain external.
 namespace Hydra.Protocol.JobsetRegistration.Service
 
 open Hydra.Controller.JobsetRunRegistry (Registration Run)
-open ShardDelegation (endpointLts initial Value)
+open AuthorityCall (endpointLts initial Value)
 
 /-- All inputs of a single Register invocation at the chosen registry. -/
 public structure Command (Address Request Binding : Type) where
@@ -73,7 +73,7 @@ registry's initial message cell. The endpoint stores contain no history. -/
 public def Delivered (before : Registry) (cmd : Input) (reply : Reply) : Prop :=
   ∀ old : Value Input Reply, ∃ events final,
     (endpointLts perform before).MTr (initial cmd old) events final ∧
-    (∀ r, final.net r = .nil) ∧ final.store .worker () = .response cmd reply
+    (∀ r, final.net r = .nil) ∧ final.store .client () = .response cmd reply
 
 /-- The observed registration and the separately computed successor history
 have exactly the four cases allowed by the registration rules. -/
@@ -83,10 +83,10 @@ public theorem exchange_iff (before : Registry) (cmd : Input) (reply : Reply) (a
     constructor
     · intro delivered
       obtain ⟨_, _, run, done, heard⟩ := delivered (.request cmd)
-      have stored := (ShardDelegation.completed_trace run done).2.1
+      have stored := (AuthorityCall.completed_trace run done).2.1
       exact (Value.response.inj (stored.symm.trans heard)).2
     · rintro rfl old
-      obtain ⟨final, run, heard, done⟩ := ShardDelegation.exchange_trace (perform := perform) before cmd old
+      obtain ⟨final, run, heard, done⟩ := AuthorityCall.exchange_trace (perform := perform) before cmd old
       exact ⟨_, final, run, done, heard⟩
   rw [exactReply]
   suffices perform before cmd = (reply, after) ↔ Outcome before cmd reply after by

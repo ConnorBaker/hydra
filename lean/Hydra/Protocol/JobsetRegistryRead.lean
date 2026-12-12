@@ -3,7 +3,7 @@ module
 public import Hydra.Controller.JobsetRunRegistry
 public import Hydra.Controller.JobsetRunRegistry.Recovery
 public import Hydra.Protocol.RequestReply
-public import Hydra.Protocol.ShardDelegation
+public import Hydra.Protocol.AuthorityCall
 import all Hydra.Controller.JobsetRunRegistry
 import all Hydra.Controller.JobsetRunRegistry.Recovery
 
@@ -108,7 +108,7 @@ public theorem wrong_query (view : View) (sent other : Query) (changed : sent �
 public def perform (view : View) (query : Query) : Response × View :=
   (⟨query, observe view query⟩, view)
 
-open ShardDelegation in
+open AuthorityCall in
 /-- The projected Mech endpoints can deliver the same observation the
 caller accepts. The two generic roles act as caller and registry. -/
 public theorem exchange_trace (view : View) (query : Query) (old : Value Query Response)
@@ -116,10 +116,10 @@ public theorem exchange_trace (view : View) (query : Query) (old : Value Query R
     (trace : (RequestReply.caller query (Accepts view)).MTr .ready events (.accepted response)) :
     ∃ final : Configuration Query Response,
       (endpointLts perform view).MTr (initial query old)
-        [.com .worker .parent (.request query), .com .parent .worker (.response query response)] final ∧
-      final.store .worker () = .response query response ∧ ∀ role, final.net role = .nil := by
+        [.com .client .service (.request query), .com .service .client (.response query response)] final ∧
+      final.store .client () = .response query response ∧ ∀ role, final.net role = .nil := by
   rw [((accepted_iff _ _ _ _).mp trace).2]
-  exact ShardDelegation.exchange_trace (perform := perform) view query old
+  exact AuthorityCall.exchange_trace (perform := perform) view query old
 
 private theorem find_iff (rows : List Entry)
     (unique : rows.Pairwise (fun a b => a.1 ≠ b.1)) (trigger : Trigger) (run : Run Request Binding) :

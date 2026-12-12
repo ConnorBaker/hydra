@@ -17,6 +17,7 @@ import Hydra.Denotation.Delivery
 import Hydra.Evaluator.ReportDelivery
 import Hydra.Evaluator.ReportStream
 import Hydra.Protocol.AsyncEvaluationStart
+import Hydra.Protocol.AuthorityCall
 import Hydra.Protocol.CompletionRecovery
 import Hydra.Protocol.CompletionRecovery.Persistence
 import Hydra.Protocol.CompletionSession
@@ -107,6 +108,16 @@ Every finite run communicates a prefix and leaves the two programs for the remai
 :::
 
 Even an invalid transcript admits this literal exchange. A receive instruction stores a value without comparing it to the expected one. The {bpref "projected-range-session"}[range example] shows what happens when the two roles use different transcripts.
+
+:::theorem "authority-call-exchange" (parent := "protocols") (uses := "mech-syntax") (lean := "Hydra.Protocol.AuthorityCall.exchange, Hydra.Protocol.AuthorityCall.endpoints, Hydra.Protocol.AuthorityCall.serviceLts, Hydra.Protocol.AuthorityCall.service_trace, Hydra.Protocol.AuthorityCall.service_completed_trace, Hydra.Protocol.AuthorityCall.endpointLts, Hydra.Protocol.AuthorityCall.exchange_trace, Hydra.Protocol.AuthorityCall.completed_trace")
+A service relation specifies which replies are possible for each request. For any initial service cell, each permitted reply admits a terminating synchronous exchange. Every terminating exchange sends the original request and a permitted reply citing that same request. The client retains the reply and the service retains the request.
+
+Fixing an authority state and a deterministic operation fixes the reply. The service cell alone cannot establish that the authority committed the successor state.
+:::
+
+:::theorem "authority-call-retry" (parent := "protocols") (lean := "Hydra.Protocol.AuthorityCall.caller, Hydra.Protocol.AuthorityCall.network, Hydra.Protocol.AuthorityCall.trace_projection, Hydra.Protocol.AuthorityCall.cut_hides_application, Hydra.Protocol.AuthorityCall.recovered_reply_trace")
+The retry model keeps the exact request across a cut. Hiding application and permitted authority changes during disconnection projects every finite network trace to a legal caller trace. Cutting before application and cutting after application expose the same call and cut. After a lost reply, a permitted recovery followed by a retry that leaves the recovered state unchanged can deliver the retry’s reply. Equality with the original reply requires additional evidence.
+:::
 
 # Discovery and early dispatch
 
@@ -213,7 +224,7 @@ After authorization and profile validation, the caller asks the evaluator to bin
 
 {session_fsm Hydra.Protocol.EvaluationPrelaunch.Phase Hydra.Protocol.EvaluationPrelaunch.Message "Prelaunch caller phases generated from the Lean message constructors. The arrows omit the retained request."}
 
-:::theorem "evaluation-prelaunch-projection" (parent := "evaluation-start-protocol") (uses := "evaluation-prelaunch-session") (lean := "Hydra.Protocol.EvaluationPrelaunch.Preserves, Hydra.Protocol.EvaluationPrelaunch.network, Hydra.Protocol.EvaluationPrelaunch.phase, Hydra.Protocol.EvaluationPrelaunch.project_trace")
+:::theorem "evaluation-prelaunch-projection" (parent := "evaluation-start-protocol") (uses := "evaluation-prelaunch-session, authority-call-retry") (lean := "Hydra.Protocol.EvaluationPrelaunch.Preserves, Hydra.Protocol.EvaluationPrelaunch.network, Hydra.Protocol.EvaluationPrelaunch.phase, Hydra.Protocol.EvaluationPrelaunch.project_trace")
 Hiding the authority's internal actions from a finite network trace yields a legal trace of the caller session. The caller retains the same request across a cut. The network serializes each call and permits other writes only while disconnected. Such writes can fill unused attempts and must preserve existing winners.
 :::
 
@@ -223,8 +234,8 @@ On an unused attempt, the same call and cut can lead to two different answers on
 For a trace from ready to answered, exclusion holds exactly when the final history records the prelaunch win for the requested attempt, source and outcome. If the recovered history preserves every winner, matching ordinary begin replays and no source can acquire launch permission for that attempt. Two validated requests that both confirm exclusion of that attempt must be identical when the second final history preserves the winners of the first.
 :::
 
-:::theorem "evaluation-prelaunch-exchange" (parent := "evaluation-start-protocol") (uses := "evaluation-prelaunch-session, mech-syntax") (lean := "Hydra.Protocol.ShardDelegation.exchange, Hydra.Protocol.ShardDelegation.endpoints, Hydra.Protocol.EvaluationPrelaunch.exchange_trace")
-In the shared CSLib choreography the caller plays the worker role and the evaluator plays the parent role. Every network trace from ready to answered admits a prior history where applying the request yields the delivered reply and the actual final history. At that prior history the projected endpoints can deliver the request and its reply synchronously. The caller retains the correlated response and both roles terminate.
+:::theorem "evaluation-prelaunch-exchange" (parent := "evaluation-start-protocol") (uses := "evaluation-prelaunch-session, authority-call-exchange") (lean := "Hydra.Protocol.EvaluationPrelaunch.exchange_trace")
+Every network trace from ready to answered admits a prior history where applying the request yields the delivered reply and the actual final history. At that prior history the projected endpoints can deliver the request and its reply synchronously. The caller retains the correlated response and both roles terminate.
 :::
 
 {choreography_sequence HydraDocs.ChoreographyDiagramData.prelaunch "One delivered prelaunch exchange generated from the CSLib choreography"}
@@ -291,11 +302,11 @@ The diagram shows the outer phases. The starting and reading phases use the {bpr
 The session can publish a supplied scope claim when the exact journal is drained at the cited successful terminal count and the claim carries valid scope evidence. The projected synchronous endpoints deliver that claim to the parent. The publication path supplies the evidence. The parent program simply receives the value. Linking this exchange to asynchronous transport, durable settlement, and replacement authorization remains open.
 :::
 
-:::theorem "shard-settlement-receipt" (parent := "evaluation-shard-protocol") (uses := "scoped-shard-frontier, mech-syntax") (lean := "Hydra.Protocol.ShardDelegation.trace_projection, Hydra.Protocol.ShardDelegation.cut_hides_application, Hydra.Protocol.ShardDelegation.exact_receipt_after_cut, Hydra.Protocol.ShardDelegation.record_survives_commands, Hydra.Protocol.ShardDelegation.exchange_trace")
+:::theorem "shard-settlement-receipt" (parent := "evaluation-shard-protocol") (uses := "scoped-shard-frontier, authority-call-exchange, authority-call-retry") (lean := "Hydra.Protocol.ShardDelegation.exact_receipt_after_cut, Hydra.Protocol.ShardDelegation.record_survives_commands")
 Losing a settlement reply can expose the same local trace before or after the settlement takes effect. Hiding the authority's steps leaves a well-typed caller trace. If a recovered authority retains the operation record, retry returns the exact receipt without another ledger change. The CSLib exchange checks delivery of the modeled request and reply. Runtime channel correlation and replacement authority remain separate obligations.
 :::
 
-{session_fsm Hydra.Protocol.ShardDelegation.Phase Hydra.Protocol.ShardDelegation.Message "Shard settlement phases generated from the Lean session"}
+{session_fsm Hydra.Protocol.AuthorityCall.Phase Hydra.Protocol.AuthorityCall.Message "Shard settlement phases generated from the Lean session"}
 
 ### Report receipts across shard replacement
 
@@ -803,13 +814,13 @@ A successful observation carries the interpreted evidence from the joined record
 tag := "receipt-handoff"
 %%%
 
-:::theorem "receipt-handoff-session" (parent := "protocols") (uses := "mech-syntax") (lean := "Hydra.Protocol.ReceiptHandoff.Request, Hydra.Protocol.ReceiptHandoff.Ack, Hydra.Protocol.ReceiptHandoff.Accepts, Hydra.Protocol.ReceiptHandoff.Message, Hydra.Protocol.ReceiptHandoff.exchange, Hydra.Protocol.ReceiptHandoff.endpoints, Hydra.Protocol.ReceiptHandoff.delivered_iff, Hydra.Protocol.ReceiptHandoff.caller_iff")
+:::theorem "receipt-handoff-session" (parent := "protocols") (uses := "authority-call-exchange") (lean := "Hydra.Protocol.ReceiptHandoff.Request, Hydra.Protocol.ReceiptHandoff.Ack, Hydra.Protocol.ReceiptHandoff.Accepts, Hydra.Protocol.ReceiptHandoff.Message, Hydra.Protocol.ReceiptHandoff.exchange, Hydra.Protocol.ReceiptHandoff.endpoints, Hydra.Protocol.ReceiptHandoff.delivered_iff, Hydra.Protocol.ReceiptHandoff.caller_iff")
 A caller asks a receiving registry to retain a subject or to observe it under a known reference. An acknowledgment is possible in the completed projected exchange exactly when the typed caller can accept it. It must carry the same subject and match any supplied reference. This equivalence quantifies over possible receiving states. It leaves the state of the chosen receiver open.
 :::
 
 {choreography_sequence HydraDocs.ChoreographyDiagramData.receiptHandoff "One projected exchange. Supplying a receiving reference requests observation only. The reply carries either an acknowledgment or a refusal."}
 
-:::theorem "receipt-handoff-retry" (parent := "protocols") (uses := "receipt-handoff-session") (lean := "Hydra.Protocol.ReceiptHandoff.perform, Hydra.Protocol.ReceiptHandoff.install_cut, Hydra.Protocol.ReceiptHandoff.retained_retry, Hydra.Protocol.ReceiptHandoff.observe_read_only, Hydra.Protocol.ReceiptHandoff.observe_iff, Hydra.Protocol.ReceiptHandoff.replaced, Hydra.Protocol.ReceiptHandoff.stale")
+:::theorem "receipt-handoff-retry" (parent := "protocols") (uses := "receipt-handoff-session, authority-call-retry") (lean := "Hydra.Protocol.ReceiptHandoff.perform, Hydra.Protocol.ReceiptHandoff.install_cut, Hydra.Protocol.ReceiptHandoff.retained_retry, Hydra.Protocol.ReceiptHandoff.observe_read_only, Hydra.Protocol.ReceiptHandoff.observe_iff, Hydra.Protocol.ReceiptHandoff.replaced, Hydra.Protocol.ReceiptHandoff.stale")
 The caller sees the same interrupted trace before and after installation. If the receiver preserves the installed binding, a repeated request can recover the same reference with the current observation tag. An observation leaves the model state unchanged and succeeds exactly for the active subject and reference, returning the current tag. Replacing the binding can defeat recovery. Even with the binding intact, an old tag can pass the caller's checks while the receiver now returns a different tag.
 :::
 
@@ -838,8 +849,8 @@ An accepted CSLib caller trace has exactly two events. It submits the retained r
 The snapshot adapter uses exact validation as its acceptance relation. An accepted trace submits the complete original snapshot and returns a plan that satisfies its interpreted placement contract. A successful reference plan yields such a trace. Correlating a reply with the exact offers and held charges requires the full observation, even when identifiers coincide.
 :::
 
-:::theorem "snapshot-placement-service" (parent := "placement-protocol") (uses := "snapshot-placement-exchange, mech-syntax") (lean := "Hydra.Protocol.Placement.Service.Producer, Hydra.Protocol.Placement.Service.initial, Hydra.Protocol.Placement.Service.network, Hydra.Protocol.Placement.Service.labels, Hydra.Protocol.Placement.Service.completed_trace, Hydra.Protocol.Placement.Service.Delivered, Hydra.Protocol.Placement.Service.exchange_iff, Hydra.Protocol.Placement.Service.caller_trace, Hydra.Protocol.Placement.Service.firstFit, Hydra.Protocol.Placement.Service.firstFit_iff, Hydra.Protocol.Placement.Service.admissible_omission")
-A producer relates each snapshot to its possible proposals. In the shared choreography the client plays the worker role and the planner plays the parent role. Every synchronous trace that finishes both programs consists of the snapshot request and a reply for that same snapshot. The planner retains the request and the client retains the answer.
+:::theorem "snapshot-placement-service" (parent := "placement-protocol") (uses := "snapshot-placement-exchange, authority-call-exchange") (lean := "Hydra.Protocol.Placement.Service.Producer, Hydra.Protocol.Placement.Service.initial, Hydra.Protocol.Placement.Service.network, Hydra.Protocol.Placement.Service.labels, Hydra.Protocol.Placement.Service.completed_trace, Hydra.Protocol.Placement.Service.Delivered, Hydra.Protocol.Placement.Service.exchange_iff, Hydra.Protocol.Placement.Service.caller_trace, Hydra.Protocol.Placement.Service.firstFit, Hydra.Protocol.Placement.Service.firstFit_iff, Hydra.Protocol.Placement.Service.admissible_omission")
+A producer relates each snapshot to its possible proposals. Every synchronous trace that finishes both programs consists of the snapshot request and a reply for that same snapshot. The planner retains the request and the client retains the answer.
 
 An exchange delivering a particular plan exists for every initial planner cell exactly when the producer can propose that plan and it passes the snapshot's validity check. Delivery gives an accepted caller trace.
 
@@ -1021,22 +1032,22 @@ The check establishes no authority to force a trigger and supplies no record of 
 *Open correspondence.* Relate the HTTP request and response bytes to the {bpref "http-gateway-dispatch"}[decoded handler exchange] and justify the caller's authorization for a forced trigger. The handler proof establishes neither delivery nor reply order. A retry can reach its caller before the original reply. A gRPC adapter would need its own correspondence for the same observations. In the process-local service, retrying an anonymous trigger after a lost reply can coalesce with an active run or start a new run. The durable service requires a trigger identity. Recovery uses that same identity and exact request. Recovering run observations across service restart depends on the service's persistence contract.
 :::
 
-:::theorem "jobset-registration-service" (parent := "jobset-gateway-protocol") (uses := "scoped-jobset-registration, mech-syntax") (lean := "Hydra.Protocol.ShardDelegation.completed_trace, Hydra.Protocol.JobsetRegistration.Service.Command, Hydra.Protocol.JobsetRegistration.Service.State, Hydra.Protocol.JobsetRegistration.Service.perform, Hydra.Protocol.JobsetRegistration.Service.Outcome, Hydra.Protocol.JobsetRegistration.Service.Delivered, Hydra.Protocol.JobsetRegistration.Service.exchange_iff")
-A registration command pairs the scoped trigger and exact submission with a candidate input binding. The caller plays the worker role and the registry plays the parent role. Every completed synchronous exchange sends this command and returns the reply for that command. The caller retains the correlated reply. The parent retains the command.
+:::theorem "jobset-registration-service" (parent := "jobset-gateway-protocol") (uses := "scoped-jobset-registration, authority-call-exchange") (lean := "Hydra.Protocol.JobsetRegistration.Service.Command, Hydra.Protocol.JobsetRegistration.Service.State, Hydra.Protocol.JobsetRegistration.Service.perform, Hydra.Protocol.JobsetRegistration.Service.Outcome, Hydra.Protocol.JobsetRegistration.Service.Delivered, Hydra.Protocol.JobsetRegistration.Service.exchange_iff")
+A registration command pairs the scoped trigger and exact submission with a candidate input binding. Every completed synchronous exchange sends this command and returns the reply for that command. The caller retains the correlated reply. The registry retains the command.
 
 Delivery for every initial registry message cell, together with the successor state computed separately by the registration operation, characterizes exactly four outcomes. For a new trigger, successful allocation accepts the current candidate and records the submission, binding and attempt. If allocation fails, the registry reports exhaustion. For an existing trigger, a different submission conflicts. The original submission replays the recorded run even if the new candidate differs. Only fresh acceptance changes the binding map.
 :::
 
 The reply label includes the current candidate even when the run carries a different original binding. The endpoint stores alone establish neither a durable commit nor the freshness or order of allocated attempts.
 
-:::theorem "jobset-registration-protected-replay" (parent := "jobset-gateway-protocol") (uses := "scoped-jobset-registration") (lean := "Hydra.Protocol.JobsetRegistration.Authority.perform, Hydra.Protocol.JobsetRegistration.Preserves, Hydra.Protocol.JobsetRegistration.lost_reply_replayed")
+:::theorem "jobset-registration-protected-replay" (parent := "jobset-gateway-protocol") (uses := "scoped-jobset-registration, authority-call-retry") (lean := "Hydra.Protocol.JobsetRegistration.Authority.perform, Hydra.Protocol.JobsetRegistration.Preserves, Hydra.Protocol.JobsetRegistration.lost_reply_replayed")
 A first registration commits an exact scoped submission, input binding, and attempt. A caller can lose that reply and retry through a replacement that preserves the committed history. The replay recovers the original run and leaves the replacement's retained history unchanged, independently of its current input resolver. The proof gives a CSLib trace of the caller's submission, cut, retry, and receipt, without choosing a wire representation.
 :::
 
-:::theorem "jobset-registry-read-exchange" (parent := "jobset-gateway-protocol") (uses := "scoped-jobset-registration, accepted-placement-exchange, mech-syntax") (lean := "Hydra.Protocol.JobsetRegistryRead.Command, Hydra.Protocol.JobsetRegistryRead.Reply, Hydra.Protocol.JobsetRegistryRead.read, Hydra.Protocol.JobsetRegistryRead.Snapshot, Hydra.Protocol.JobsetRegistryRead.observe, Hydra.Protocol.JobsetRegistryRead.Accepts, Hydra.Protocol.JobsetRegistryRead.accepted_iff, Hydra.Protocol.JobsetRegistryRead.wrong_query, Hydra.Protocol.JobsetRegistryRead.exchange_trace")
+:::theorem "jobset-registry-read-exchange" (parent := "jobset-gateway-protocol") (uses := "scoped-jobset-registration, accepted-placement-exchange, authority-call-exchange") (lean := "Hydra.Protocol.JobsetRegistryRead.Command, Hydra.Protocol.JobsetRegistryRead.Reply, Hydra.Protocol.JobsetRegistryRead.read, Hydra.Protocol.JobsetRegistryRead.Snapshot, Hydra.Protocol.JobsetRegistryRead.observe, Hydra.Protocol.JobsetRegistryRead.Accepts, Hydra.Protocol.JobsetRegistryRead.accepted_iff, Hydra.Protocol.JobsetRegistryRead.wrong_query, Hydra.Protocol.JobsetRegistryRead.exchange_trace")
 Each query selects one of four registry methods. Interpret the reply against a snapshot with distinct triggers and strictly increasing positive invocation numbers in each scope. Inventory lists every receipt once in any order. Lookup gives the requested trigger's run if present. Latest gives the last registration in invocation order if any. A page takes the first receipts strictly after the cursor up to the capped limit.
 
-In the {bpref "accepted-placement-exchange"}[shared caller session], an accepted trace consists exactly of the request and the reply pairing that command with its observation in the snapshot. Even matching data for a different command cannot justify acceptance. The projected endpoints admit the corresponding synchronous exchange. In the shared choreography the caller plays the worker role and the registry plays the parent role.
+In the {bpref "accepted-placement-exchange"}[shared caller session], an accepted trace consists exactly of the request and the reply pairing that command with its observation in the snapshot. Even matching data for a different command cannot justify acceptance. The projected endpoints admit the corresponding synchronous exchange.
 :::
 
 :::theorem "jobset-registry-read-agreement" (parent := "jobset-gateway-protocol") (uses := "jobset-registry-read-exchange") (lean := "Hydra.Protocol.JobsetRegistryRead.lookup_iff, Hydra.Protocol.JobsetRegistryRead.lookup_retained, Hydra.Protocol.JobsetRegistryRead.page_at_cut, Hydra.Protocol.JobsetRegistryRead.skipped_first")

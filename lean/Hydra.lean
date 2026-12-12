@@ -161,6 +161,7 @@ public import Hydra.Evaluator.SQLiteJournal
 public import Hydra.Evaluator.ShardPlanner
 public import Hydra.Evaluator.Usage
 public import Hydra.Protocol.AsyncEvaluationStart
+public import Hydra.Protocol.AuthorityCall
 public import Hydra.Protocol.CompletionRecovery
 public import Hydra.Protocol.CompletionRecovery.Persistence
 public import Hydra.Protocol.CompletionSession

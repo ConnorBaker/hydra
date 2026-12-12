@@ -89,7 +89,7 @@ public theorem Commit.origin (c : Commit issued scope before epoch row) :
   let cmd : Input := ⟨⟨(scope, trigger), submission⟩, candidate⟩
   have delivered : Service.Delivered registry cmd (.accepted run) := by
     intro old
-    obtain ⟨final, run, heard, done⟩ := ShardDelegation.exchange_trace (perform := Service.perform) registry cmd old
+    obtain ⟨final, run, heard, done⟩ := AuthorityCall.exchange_trace (perform := Service.perform) registry cmd old
     exact ⟨_, final, run, done, heard.trans (congrArg _ accepted)⟩
   have outcome := (Service.exchange_iff registry cmd _ _).mp ⟨delivered, rfl⟩
   generalize h : (Service.perform registry cmd).2 = next at outcome
