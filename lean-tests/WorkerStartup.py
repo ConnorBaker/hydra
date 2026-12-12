@@ -153,3 +153,35 @@ reject(dict(direct, launchScopes=[dict(scope, derivationCache=cache + "?trusted=
 reject(dict(nix=sqlite, nixStore=sqlite, ledger={"pool": "other", "durableLaunches": True}, launchScopes=[scope]),
        "requires managed Nix execution or namedAuthority")
 print("Direct cache settings require a provisioned named route and one receiving store.")
+
+# A valid footprint configuration must reach listenAddress. No authority,
+# Nix store or managed execution directory is needed for these checks.
+identity = "host-a/store-1"
+listen = "expected IPv4 HOST:PORT"
+footprint = dict(warm, footprintScope=identity, launchScopes=[scope])
+local = dict(scope, originStore="local", targetStore="local")
+managed = dict(nix=sqlite, nixStore=sqlite, managedNix={"directory": str(root)},
+               ledger={"backend": "named-sqlite", "pool": "test", "claimant": "19", "durableLaunches": True},
+               footprintScope=identity, launchScopes=[local])
+reject(footprint, listen, instance=uid)
+plain = dict(scope, originStore="daemon", targetStore="daemon")
+reject(dict(direct, footprintScope=identity, launchScopes=[plain]), listen)
+reject(managed, listen)
+reject(dict(managed, launchScopes=[scope]), "managed Nix launch scopes require a prepared local store")
+reject(dict(managed, ledger={"pool": "test", "durableLaunches": True}),
+       "footprintScope requires a named claimant")
+reject(dict(managed, ledger={"pool": "test", "durableLaunches": True, "claimant": "19"}),
+       "footprintScope requires a named authority")
+for bad in (" ", "a" * 257, "a\x00b"):
+    reject(dict(footprint, footprintScope=bad), "footprintScope requires a valid identity", instance=uid)
+reject(dict(footprint, launchScopes=[]), "footprintScope requires a valid identity", instance=uid)
+
+other = dict(scope, key="other")
+reject(dict(footprint, launchScopes=[scope, other]), listen, instance=uid)
+for routes in ([dict(scope, derivationCache=cache + " path")], [dict(scope, derivationCache=cache + "\x00")],
+               [dict(scope, derivationCache=None)], [dict(scope, storeDir="/other")],
+               [scope, dict(other, derivationCache=None)],
+               [scope, dict(other, originStore="daemon", targetStore="daemon")],
+               [scope, dict(local, key="other")]):
+    reject(dict(footprint, launchScopes=routes), "footprintScope requires one target", instance=uid)
+print("Footprint startup checked the named claimant, identity, cache and destination store.")

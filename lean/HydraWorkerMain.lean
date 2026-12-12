@@ -322,25 +322,13 @@ private def selections (profiles : Array Profile) (nixStore : System.FilePath) :
 
 private def binaryCache (nixStore : System.FilePath) (field selector : String) :
     IO Store.Nix.Client := do
-  unless ["https://", "http://", "file://"].any (fun scheme =>
-      selector.startsWith scheme && selector.length > scheme.length) &&
-      !selector.contains '?' && !selector.contains '#' do
+  unless binaryCacheSelector selector do
     throw (IO.userError s!"expected a binary cache URL without store options in {field}")
   return ⟨nixStore, selector⟩
 
 private inductive WorkerSource where
   | ledger (config : LedgerConfig)
   | remote (config : RemoteConfig)
-
-private def storePathOption (selector option : String) : Bool :=
-  selector.startsWith option && !selector.toList.any fun c =>
-    c == '&' || c == '%' || c == '#' || c == '\x00' || c.isWhitespace
-
-private def localStore (selector : String) : Bool :=
-  selector == "local" || storePathOption selector "local?root=/"
-
-private def daemonStore (selector : String) : Bool :=
-  selector == "daemon" || storePathOption selector "daemon?real=/"
 
 -- A remote named worker verifies its own receiving store before asking for
 -- permission. A second transfer after claiming would defeat that check.
@@ -351,8 +339,7 @@ private def launchCache (policy : ScopeConfig) (nixStore : System.FilePath)
   if managed then return .managed cache
   let .remote _ := source
     | throw (IO.userError "derivationCache requires managed Nix execution or namedAuthority")
-  unless policy.originStore == policy.targetStore &&
-      (localStore policy.targetStore || daemonStore policy.targetStore) do
+  unless directStores policy.originStore policy.targetStore do
     throw (IO.userError "direct derivationCache requires one local or daemon store")
   return .direct cache
 
@@ -506,17 +493,11 @@ private def withFootprint (server : _root_.Grpc.Server) (identity : String) (cla
   let mut destination := none
   for (_, route) in scopes do
     let s := route.launch
-    unless s.storeDir.toString == "/nix/store" && localStore s.origin.store &&
-        localStore s.target.store && destination.all (· == s.target.store) do
-      throw (IO.userError "footprintScope requires local routes and one target store")
+    unless route.supportsFootprint && destination.all (· == s.target.store) do
+      throw (IO.userError
+        "footprintScope requires one target and local routes or a single daemon store with derivationCache")
     destination := some s.target.store
-  return Agent.Grpc.Footprint.register server claimant identity fun encoded => do
-    let .ok (descriptor, _) := Agent.LaunchDescriptor.NamedCapacity.interpret encoded | return none
-    let some route := scopeFor scopes descriptor | return none
-    let .ok ⟨expected, _⟩ := Agent.LaunchScope.resolve route.launch descriptor | return none
-    let source := route.cache.getD route.launch.origin
-    Store.DerivationFootprint.estimate nix source route.launch.target route.launch.storeDir
-      expected.derivationPath
+  return Agent.Grpc.Footprint.register server claimant identity (footprint nix scopes)
 
 private def runWorker (file : String) (action : Action) : IO Unit := do
   let json ← IO.ofExcept (Json.parse (← IO.FS.readFile file))

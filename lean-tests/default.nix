@@ -360,7 +360,8 @@ pkgs.runCommand "hydra-lean-laws" { } ''
   check_lean --run ${./WorkerDispatch.lean} ${pkgs.sqlite.bin}/bin/sqlite3 \
     "$PWD/controller-worker.sqlite3"
   check_lean --run ${./WorkerCompletionEcho.lean}
-  check_lean --run ${./WorkerFootprint.lean}
+  check_lean --run ${./WorkerFootprint.lean} ${pkgs.python3}/bin/python3 \
+    ${pkgs.coreutils}/bin/chmod ${./WorkerFootprintNix.py}
   check_lean --run ${./NamedRealizationScope.lean} ${pkgs.sqlite.bin}/bin/sqlite3 \
     ${pkgs.bash}/bin/bash ${pkgs.coreutils}/bin/ln "$TMPDIR/realization-scope"
   check_lean --run ${./JobsetPlacement.lean}
