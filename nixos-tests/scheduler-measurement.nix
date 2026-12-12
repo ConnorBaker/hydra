@@ -10,6 +10,18 @@ let
   pkgs = nixpkgs.legacyPackages.${system};
   python = "${pkgs.python3}/bin/python3";
   driver = ./scheduler-measurement.py;
+  # Each service is the whole background population for one fixture worker.
+  # Only the live trials start these units, after the paired benchmark.
+  meter = worker: {
+    serviceConfig.Type = "exec";
+    script = ''
+      read -r busy < /run/hydra-busy-worker
+      if [ "$busy" = "${worker}" ]; then
+        while :; do :; done
+      fi
+      exec ${pkgs.coreutils}/bin/sleep infinity
+    '';
+  };
   producer = pkgs.writeShellScript "meter-iets" ''
     exec ${python} ${driver} --meter ${pkgs.lib.getExe iets} "$@"
   '';
@@ -49,10 +61,13 @@ in
     };
     boot.kernel.sysctl."vm.overcommit_memory" = 1;
     nix.settings.substitute = false;
+    systemd.services.hydra-meter-a = meter "a";
+    systemd.services.hydra-meter-b = meter "b";
   };
   testScript = ''
     import json
     import os
+    import shlex
     from datetime import timedelta
     from pathlib import Path
 
@@ -70,5 +85,49 @@ in
     output = Path(os.environ["out"])
     output.mkdir(exist_ok=True)
     (output / "measurement.json").write_text(json.dumps(metrics, indent=2, sort_keys=True) + "\n")
+
+    # Capture identities independently of the Lean telemetry adapter.
+    def witness(unit: str) -> list[str]:
+        machine.succeed(f"systemctl is-active --quiet {unit}")
+        invocation = machine.succeed(f"systemctl show -p InvocationID --value {unit}").strip()
+        group = machine.succeed(f"systemctl show -p ControlGroup --value {unit}").strip()
+        assert invocation and group == f"/system.slice/{unit}", (unit, invocation, group)
+        return [unit, invocation, group]
+
+    boot = machine.succeed("cat /proc/sys/kernel/random/boot_id").strip()
+    assert boot
+    a, b = "hydra-meter-a.service", "hydra-meter-b.service"
+    live = []
+    for mode, busy, expected in [
+        ("busy-a", "a", ("B", 12, "changed", [0, 1, 1])),
+        ("busy-b", "b", ("A", 11, "preserved", [1, 0, 1])),
+        ("restart-a", "a", ("A", 11, "unavailable", [1, 0, 1])),
+    ]:
+        machine.succeed(f"echo {busy} > /run/hydra-busy-worker && systemctl restart {a} {b}")
+        first, second = witness(a), witness(b)
+        assert first[1] != second[1]
+        command = shlex.join([
+            "${leanLibrary}/bin/hydra-lean", "-DwarningAsError=true", "--run",
+            "${../lean-tests/MeasuredQueue.lean}", "--live", "${pkgs.sqlite.bin}/bin/sqlite3",
+            "${pkgs.lib.getExe iets}", "${pkgs.systemd}/bin/systemctl", "/sys/fs/cgroup",
+            boot, mode, *first, *second,
+        ])
+        trial_output = machine.succeed(command, timeout=timedelta(seconds=120))
+        print(trial_output, flush=True)
+        assert (witness(a)[1] != first[1]) == (mode == "restart-a")
+        assert witness(b) == second
+        machine.succeed(f"systemctl stop {a} {b}")
+        observation = json.loads(trial_output.strip().splitlines()[-1])
+        print("HYDRA_LIVE_PLACEMENT " + json.dumps(observation), flush=True)
+        assert observation["mode"] == mode
+        held_a, held_b = observation["held"]
+        if mode == "restart-a":
+            assert held_a is None and 0 <= held_b <= 100
+        else:
+            loaded, idle = (held_a, held_b) if busy == "a" else (held_b, held_a)
+            assert 100 < loaded <= 2000 and 0 <= idle <= 100
+        assert tuple(observation[key] for key in ("worker", "operation", "effect", "charges")) == expected
+        live.append({key: observation[key] for key in ("mode", "worker", "operation", "effect", "charges")})
+    (output / "live-placement.json").write_text(json.dumps(live, indent=2, sort_keys=True) + "\n")
   '';
 }

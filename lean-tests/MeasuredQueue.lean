@@ -1,3 +1,4 @@
+import Hydra.Usage.SystemdTelemetry
 import Hydra.Agent.ExecutionBoundary
 import Hydra.Agent.ExecutionAuthority
 import Hydra.Agent.LaunchDescriptor.NamedCapacity
@@ -14,7 +15,8 @@ import Hydra.Completion.ResourceReservedSQLite
 settlement. Evaluation runs Iets without instantiation. Realization uses
 a managed worker with a local Nix store on Linux and a synthetic callback
 in the two-argument portable test.
-The histories, clock and load samples are synthetic. -/
+Histories are synthetic. The optional guest placement probe replaces
+the fixture clock and background load with live CPU observations. -/
 
 open Hydra.Completion Hydra.Controller Hydra.Scheduler
 open Hydra.Controller.Planning
@@ -101,11 +103,11 @@ private def expected (key : Key) (kind : Snapshot.Kind) (w : String) (source : I
   return ⟨key, op, ⟨op + 100, none, descriptor⟩⟩
 
 -- Independent fixture histories for each work class and destination.
-private def history (kind : Snapshot.Kind) (w : String) : Recording :=
+private def history (kind : Snapshot.Kind) (w : String) (charge : Option Nat := none) : Recording :=
   let job := if kind == .evaluation then "eval" else "build"
   let run := job ++ "-" ++ w
   let cpu := if (kind == .evaluation) == (w == "A") then 600 else 300
-  ⟨⟨⟨run, w, job, 9⟩, ⟨"producer", "past", run⟩, #[⟨1000, some cpu, none, none⟩], some .elapsed,
+  ⟨⟨⟨run, w, job, 9⟩, ⟨"producer", "past", run⟩, #[⟨1000, some (charge.getD cpu), none, none⟩], some .elapsed,
     some ⟨"groups", run, .resourceGroup, none⟩,
     if kind == .evaluation then .evaluation else .realization⟩, .launch, 0, .sampleLimit⟩
 
@@ -125,7 +127,7 @@ private def policy (evaluation build : Key) (original : Inputs) (onFetch : IO Un
   prepare := fun _ => do
     let bindings := workers.map fun w => (⟨meter w, 1000, 1000, 1000⟩ : HeldLoad.Binding)
     let budgets := workers.map fun w => (⟨w, .cpuMilli, 1000, ⟨.resourceGroup, none⟩⟩ : HeldLoad.Budget)
-    let records := workers.map (history .evaluation) ++ workers.map (history .realization)
+    let records := workers.map (history .evaluation ·) ++ workers.map (history .realization ·)
     return (⟨"runs", ⟨"ignored", 10, 10, 12, bindings⟩, 1000, 1, budgets, #[]⟩, records)
   fetch := fun tag => do
     onFetch
@@ -217,9 +219,132 @@ private def evaluate (sqlite db : System.FilePath) (iets : String) (store : Reso
   let .ok (.settled _ .alreadyCommitted false) ← NamedCapacity.settle store endpoint call joined
     | throw (IO.userError "evaluation released twice")
 
+-- Only the guest's two disjoint background services count against its
+-- fixture budgets. Neither service contains the observer or proposed job.
+namespace Guest
+
+open Hydra.Usage.SystemdTelemetry
+
+private structure Witness where
+  unit : String
+  invocation : String
+  group : String
+
+private structure Fixture where
+  manager : System.FilePath
+  root : System.FilePath
+  boot : String
+  mode : String
+  a : Witness
+  b : Witness
+
+private def clock : IO Nat := do
+  return (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.val.toNat
+
+private def Witness.meter (w : Witness) (worker boot : String) : HeldLoad.Meter :=
+  ⟨worker, ⟨"linux-cgroup-v2", (w.group.drop 1).toString, .resourceGroup, some .charged⟩,
+    w.invocation, boot⟩
+
+private def pin (f : Fixture) (w : Witness) : IO Attachment := do
+  let some meter ← attach f.manager f.root w.unit (some w.invocation)
+    | throw (IO.userError s!"missing expected invocation for {w.unit}")
+  expect ("/" ++ meter.cgroup.toString == w.group) "unexpected service group"
+  return meter
+
+-- Independently check the interval average against the actual projection.
+private def cpu (s : HeldLoad.Sample) : IO Nat := do
+  let some start := s.first.cpuUsec | throw (IO.userError "missing initial CPU")
+  let some stop := s.last.cpuUsec | throw (IO.userError "missing final CPU")
+  let elapsed := s.last.clockUsec - s.first.clockUsec
+  expect (elapsed > 0 && start ≤ stop) "invalid CPU interval"
+  let value := (1000 * (stop - start) + elapsed - 1) / elapsed
+  IO.println s!"{s.meter.worker} {s.meter.incarnation} elapsed {elapsed} us CPU {start}..{stop} us = {value} milliCPU"
+  return value
+
+private def sample (f : Fixture) : IO (Array HeldLoad.Sample × Array (Option Nat)) := do
+  let boot := (← IO.FS.readFile "/proc/sys/kernel/random/boot_id").trimAscii.toString
+  expect (boot == f.boot && f.a.group != f.b.group && f.a.invocation != f.b.invocation)
+    "wrong clock or aliased meters"
+  let a ← pin f f.a
+  let b ← pin f f.b
+  for _ in [:5] do
+    let some a₀ ← a.read | throw (IO.userError "missing first A reading")
+    let some b₀ ← b.read | throw (IO.userError "missing first B reading")
+    IO.sleep 350
+    if f.mode == "restart-a" then
+      let result ← IO.Process.output { cmd := f.manager.toString, args := #["restart", "--", f.a.unit] }
+      expect (result.exitCode == 0) result.stderr
+    let a₁ ← a.read
+    let some b₁ ← b.read | throw (IO.userError "missing second B reading")
+    let sb : HeldLoad.Sample := ⟨⟨"B", b.scope, b.invocation, boot⟩, b₀, b₁⟩
+    let y ← cpu sb
+    if f.mode == "restart-a" then
+      let some fresh ← attach f.manager f.root f.a.unit | throw (IO.userError "missing replacement A")
+      expect (y ≤ 100) "expected an idle B service after restarting A"
+      expect (a₁.isNone && a.invocation != fresh.invocation && a.cgroup == fresh.cgroup && a₀.cpuUsec.isSome)
+        "old attachment survived restart or lost the original group"
+      IO.println s!"A restarted {a.invocation} -> {fresh.invocation}"
+      return (#[sb], #[none, some y])
+    let some last := a₁ | throw (IO.userError "missing second A reading")
+    let sa : HeldLoad.Sample := ⟨⟨"A", a.scope, a.invocation, boot⟩, a₀, last⟩
+    let x ← cpu sa
+    let (busy, idle) := if f.mode == "busy-a" then (x, y) else (y, x)
+    if 100 < busy && busy ≤ 2000 && idle ≤ 100 then
+      return (#[sa, sb], #[some x, some y])
+  throw (IO.userError "service CPU did not reach the expected busy/idle ranges")
+
+private abbrev Provider := Measured.Policy UInt64 UInt64 String
+
+private def compare (f : Fixture) (base : Provider) (onFetch : IO Unit) (observed : IO.Ref (Array (Option Nat)))
+    (planner : DurableQueue.Planner) (seen : IO.Ref (Array Snapshot)) : IO (Provider × DurableQueue.Planner) := do
+  let (samples, expectedHeld) ← sample f
+  -- Take both readings before the common cut. The challenge correlates
+  -- the retained response. It cannot establish counter continuity.
+  let cut := (← IO.monoNanosNow) / 1000
+  let now ← clock
+  let bindings := #[f.a.meter "A" f.boot, f.b.meter "B" f.boot].map fun m =>
+    (⟨m, cut, 5_000_000, 5_000_000⟩ : HeldLoad.Binding)
+  let budgets := workers.map fun w => (⟨w, .cpuMilli, 2000, ⟨.resourceGroup, none⟩⟩ : HeldLoad.Budget)
+  let config : HeldLoad.Config :=
+    ⟨"guest", ⟨"ignored", now, now, now + 3000, bindings⟩, 1000, 1, budgets, #[]⟩
+  expect (budgets.map (fun b => (HeldLoad.held config samples b)[0]!) == expectedHeld)
+    "meter attribution or CPU conversion changed"
+  -- The same synthetic one-slot recording costs 1900 on either worker.
+  -- Keep citation age at one millisecond even with a real UTC cut.
+  let provider : Provider := { base with
+    clock
+    select := fun req alt call => do
+      let some t ← base.select req alt call | return none
+      return some { t with selection.profile.recordedAtMs := now - 1 }
+    prepare := fun _ => pure (config, workers.map fun w =>
+      { (history .evaluation w (some 1900)) with profile.citation.recordedAtMs := now - 1 })
+    fetch := fun tag => do
+      onFetch
+      observed.set expectedHeld
+      return (tag, samples) }
+  return (provider, fun snapshot => do
+    seen.modify (·.push snapshot)
+    planner snapshot)
+
+private def check (held : Array (Option Nat)) (seen : Array Snapshot) : IO Unit := do
+  if let #[some x, some y] := held then
+    let #[snapshot] := seen | throw (IO.userError "missing measured comparison")
+    let #[request] := snapshot.requests | throw (IO.userError "unexpected compared work")
+    expect (snapshot.resources.map (·.held) == #[0, 0, 0, x, y] &&
+      snapshot.resources.map (·.limit) == #[1, 1, 1, 2000, 2000] &&
+      request.kind == .evaluation &&
+      request.alternatives == #[⟨"A", "A", #[1, 0, 1, 1900, 0]⟩, ⟨"B", "B", #[0, 1, 1, 0, 1900]⟩])
+      "wrong measured baseline or changed offers"
+  else
+    let #[none, some _] := held | throw (IO.userError "expected only A to be missing")
+    expect seen.isEmpty "unsupported CPU was compared"
+
+end Guest
+
 private inductive Trial where | swap | stale | expired | race | shared deriving DecidableEq, Repr
 
-private def runTrial (job : Build) (sqlite : System.FilePath) (iets : String) (trial : Trial) : IO Unit :=
+private def runTrial (job : Build) (sqlite : System.FilePath) (iets : String) (trial : Trial)
+    (guest : Option Guest.Fixture := none) : IO Unit :=
     IO.FS.withTempDir fun dir => do
   let registrations := dir / "registrations.sqlite"
   let ledger := dir / "ledger.sqlite"
@@ -253,8 +378,13 @@ private def runTrial (job : Build) (sqlite : System.FilePath) (iets : String) (t
       let .grant (.recorded (.granted _)) ← authority.grant rival 90 ⟨90, none, descriptor⟩
         | throw (IO.userError "competing grant failed")
   let plans ← IO.mkRef (#[] : Array (Array String × Array String × Option PhaseAdvice.Effect))
+  let held ← IO.mkRef #[]
+  let projected ← IO.mkRef #[]
   let live : DurableQueue.LiveComparison := fun lineage pool planner offers incumbent => do
     let provider := policy evaluation build original onFetch
+    let (provider, planner) ← match guest with
+      | some f => Guest.compare f provider onFetch held planner projected
+      | none => pure (provider, planner)
     let clock := if trial == .expired then pure 12 else provider.clock
     let advice ← Measured.refine { provider with clock } lineage pool planner offers incumbent
     let machines := fun (plan : Snapshot.Plan) => plan.selected.map (·.alternative.machine)
@@ -263,12 +393,14 @@ private def runTrial (job : Build) (sqlite : System.FilePath) (iets : String) (t
     return advice
   let .stopped ← DurableQueue.run config true (live := some live)
     | throw (IO.userError "queue cancelled")
-  -- Inline first fit considers evaluation first. Both incumbent destinations
-  -- need 600 + 500 milliCPU. The opposite placements need 300 + 500.
-  let fallback := trial == .stale || trial == .expired
+  -- Inline first fit considers evaluation first. In the deterministic trials
+  -- the incumbent needs 600 + 500 milliCPU, the opposite placement 300 + 500.
+  let mode := guest.map (·.mode)
+  let fallback := trial == .stale || trial == .expired || mode == some "restart-a"
+  let keep := fallback || mode == some "busy-b"
   let before := if trial == .shared then #["A"] else workers
-  let after := if trial == .shared then #["B"] else if fallback then workers else workers.reverse
-  let effect : PhaseAdvice.Effect := if fallback then .unavailable else .changed
+  let after := if keep then before else if trial == .shared then #["B"] else workers.reverse
+  let effect : PhaseAdvice.Effect := if fallback then .unavailable else if keep then .preserved else .changed
   let seen ← plans.get
   expect (seen == #[(before, after, some effect)] && (← fetched.get) == (trial != .stale))
     s!"unexpected advice for {repr trial}: {repr seen}"
@@ -284,8 +416,22 @@ private def runTrial (job : Build) (sqlite : System.FilePath) (iets : String) (t
     expect (← authority.dispatch build).isNone "comparison expanded the incumbent work"
   else
     checkGrant authority (← expected build .realization after[1]! original) .realization
-  expect ((← store.capacity).map (fun r => (r.name, r.held)) ==
-    #[("A", shared - 1), ("B", 1), ("shared", shared)]) "wrong named capacity charges"
+  let capacity ← store.capacity
+  let (a, b) := if trial == .shared && keep then (1, 0) else (shared - 1, 1)
+  expect (capacity.map (fun r => (r.name, r.held)) == #[("A", a), ("B", b), ("shared", shared)])
+    "wrong named capacity charges"
+  if let some f := guest then
+    Guest.check (← held.get) (← projected.get)
+    let some grant ← authority.dispatch evaluation | throw (IO.userError "missing evaluation")
+    let #[(_, #[worker], some outcome)] := seen | throw (IO.userError "missing guest plan")
+    let label ← match outcome with
+      | .unavailable => pure "unavailable"
+      | .preserved => pure "preserved"
+      | .changed => pure "changed"
+      | .declined => throw (IO.userError "unexpected decline")
+    IO.println (Json.mkObj [("mode", toJson f.mode), ("held", toJson (← held.get)),
+      ("worker", toJson worker), ("operation", toJson grant.operation.toNat),
+      ("effect", toJson label), ("charges", toJson (capacity.map (·.held)))]).compress
 
   if trial == .race then
     realize job sqlite ledger authority (← expected build .realization "A" original)
@@ -310,10 +456,18 @@ private def runTrial (job : Build) (sqlite : System.FilePath) (iets : String) (t
       (← journal.pending).isEmpty) "settled work left capacity charged or was proposed again"
 
 def main (args : List String) : IO Unit := do
+  let synthetic : Build := {
+    launch := { profile := "build", derivationPath := "/nix/store/fixture.drv", outputName := "out" }
+    execute := fun _ => pure () }
+  if let "--live" :: sqlite :: iets :: rest := args then
+    let [manager, root, boot, mode, a, ai, ag, b, bi, bg] := rest
+      | throw (IO.userError "expected systemctl, cgroup mount, boot, mode and two service witnesses")
+    expect (["busy-a", "busy-b", "restart-a"].contains mode) "unknown CPU trial"
+    return ← runTrial synthetic sqlite iets .shared
+      (some ⟨manager, root, boot, mode, ⟨a, ai, ag⟩, ⟨b, bi, bg⟩⟩)
   let sqlite :: iets :: options := args | throw (IO.userError "expected sqlite3 and iets")
   let job ← match options with
-    | [] => pure ({ launch := { profile := "build", derivationPath := "/nix/store/fixture.drv",
-                                 outputName := "out" }, execute := fun _ => pure () } : Build)
+    | [] => pure synthetic
     | [bin, bash, system, dir] => localBuild dir bin bash system
     | _ => throw (IO.userError "expected NIX_BIN BASH SYSTEM PRIVATE_DIRECTORY")
   for trial in [Trial.swap, .stale, .expired, .race, .shared] do runTrial job sqlite iets trial
