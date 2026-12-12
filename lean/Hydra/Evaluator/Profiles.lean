@@ -1,5 +1,6 @@
 module
 
+public import Hydra.Evaluator.InputStaging
 public import Hydra.Evaluator.IetsJournal
 public import Hydra.Evaluator.ManagedIets.Descriptor
 public import Hydra.Evaluator.IetsInventoryProfile
@@ -45,13 +46,40 @@ public def nixEvalJobsDescriptor (executable : String) (managed := false) : Exce
   let base := if managed then ManagedIets.profileDescriptor else Json.mkObj []
   return base.setObjVal! "nixEvalJobs" (toJson executable)
 
+/-- A staged profile binds exactly the root metadata alongside its provider
+and optional managed execution policy. Store routes are never profile data. -/
+public def Profile.inputArtifact? (profile : Profile) : Except String (Option InputStaging.Artifact) := do
+  let some descriptor := profile.bindingDescriptor | return none
+  let .ok raw := descriptor.getObjVal? "inputArtifact" | return none
+  let artifact : InputStaging.Artifact ← fromJson? raw
+  artifact.validate profile.source
+  let managed ← ManagedIets.enabled profile.bindingDescriptor
+  let expected ← match descriptor.getObjVal? "nixEvalJobs" with
+    | .ok value => do nixEvalJobsDescriptor (← value.getStr?) managed
+    | .error _ => pure (if managed then ManagedIets.profileDescriptor else Json.mkObj [])
+  unless descriptor == expected.setObjVal! "inputArtifact" (toJson artifact) do
+    throw "input staging requires an ordinary evaluator profile"
+  return some artifact
+
+/-- Check route agreement now, deferring the actual transfer until a fresh begin. -/
+public def Profile.prepareInput (profile : Profile) (route : Option InputStaging.Route) :
+    Except String (IO Unit) := do
+  match ← profile.inputArtifact?, route with
+  | none, none => return pure ()
+  | some artifact, some route =>
+    route.validate
+    unless route.profile == profile.key do throw "input staging route belongs to another profile"
+    return route.stage profile.source artifact
+  | _, _ => throw "input staging requires both a bound artifact and a configured route"
+
 /-- Legacy profiles without this descriptor continue to use Iets. -/
 public def Profile.nixEvalJobs (profile : Profile) : Except String (Option String) := do
   let some descriptor := profile.bindingDescriptor | return none
+  let staged := (← profile.inputArtifact?).isSome
   let .ok value := descriptor.getObjVal? "nixEvalJobs" | return none
   let executable ← value.getStr?
   let managed ← ManagedIets.enabled profile.bindingDescriptor
-  unless descriptor == (← nixEvalJobsDescriptor executable managed) do
+  unless staged || descriptor == (← nixEvalJobsDescriptor executable managed) do
     throw "nix-eval-jobs cannot be combined with another profile descriptor"
   return some executable
 
@@ -65,7 +93,7 @@ public def Profile.managedProvider (profile : Profile) (executable : String) :
       !profile.source.contains '\x00' && profile.evaluationArgs.all (!·.contains '\x00') do
     throw "invalid managed executable, source or argument"
   let some path ← profile.nixEvalJobs | do
-    unless profile.bindingDescriptor == some ManagedIets.profileDescriptor do
+    unless (← profile.inputArtifact?).isSome || profile.bindingDescriptor == some ManagedIets.profileDescriptor do
       throw "unexpected managed evaluator profile fields"
     return .iets
   unless path == executable do throw "managed evaluator differs from the profile executable"
@@ -161,6 +189,7 @@ public structure Service where
   private profiles : Std.HashMap String Profile
   private controlled : Std.HashMap String IetsContext.Launch
   private managed : Std.HashMap String ManagedStart
+  private staging : Std.HashMap String (IO Unit)
   private mixed : Std.HashMap String MixedProfile
   private executable : String
   private journal : Store ByteArray ByteArray ByteArray
@@ -177,12 +206,14 @@ public def openService (journal : Store ByteArray ByteArray ByteArray) (executab
     (profiles : Array Profile)
     (observeCapture : Attempt → CaptureResult → BaseIO Unit := fun _ _ => pure ())
     (controlledScratch : Option System.FilePath := none)
-    (managedIets : Option ManagedStart := none) : IO Service := do
+    (managedIets : Option ManagedStart := none)
+    (inputStaging : Array InputStaging.Route := #[]) : IO Service := do
   unless (System.FilePath.mk executable).isAbsolute do
     throw (IO.userError "evaluation profile worker requires an absolute Iets executable path")
   let mut byKey : Std.HashMap String Profile := {}
   let mut controlled : Std.HashMap String IetsContext.Launch := {}
   let mut managed : Std.HashMap String ManagedStart := {}
+  let mut staging : Std.HashMap String (IO Unit) := {}
   let mut mixed : Std.HashMap String MixedProfile := {}
   for profile in profiles do
     unless validKey profile.key && !profile.source.trimAscii.isEmpty && !profile.source.startsWith "-" do
@@ -190,6 +221,9 @@ public def openService (journal : Store ByteArray ByteArray ByteArray) (executab
     if byKey.contains profile.key then
       throw (IO.userError s!"duplicate evaluation profile {repr profile.key}")
     byKey := byKey.insert profile.key profile
+    let route := inputStaging.find? (·.profile == profile.key)
+    let prepare ← IO.ofExcept (profile.prepareInput route)
+    if route.isSome then staging := staging.insert profile.key prepare
     let (alternate, _) ← IO.ofExcept (profile.launchBinding executable)
     if ← IO.ofExcept (ManagedIets.enabled profile.bindingDescriptor) then
       let some start := managedIets | throw (IO.userError "managed evaluator profile requires managedIets")
@@ -209,7 +243,8 @@ public def openService (journal : Store ByteArray ByteArray ByteArray) (executab
     else if profile.evaluationArgs.any (fun arg => arg == "--emit-branch-inventory" ||
         arg.startsWith "--emit-branch-inventory=") then
       throw (IO.userError "Iets branch inventory requires a bound profile descriptor")
-  return ⟨byKey, controlled, managed, mixed, executable, journal, ← Std.Mutex.new #[], observeCapture⟩
+  unless staging.size == inputStaging.size do throw (IO.userError "unknown or duplicate input staging route")
+  return ⟨byKey, controlled, managed, staging, mixed, executable, journal, ← Std.Mutex.new #[], observeCapture⟩
 
 /-- Look up the same immutable bytes checked by Start without beginning a
 capture. A missing profile cannot authorize a new journal operation. -/
@@ -229,7 +264,9 @@ public def Service.start (service : Service) (request : Request)
   let controlled := service.controlled[request.profile]?
   let managed := service.managed[request.profile]?
   let mixed := service.mixed[request.profile]?
-  if (controlled.isSome || managed.isSome || mixed.isSome) && operation.isNone then return .error .invalidOperation
+  let prepare := service.staging[request.profile]?
+  if (controlled.isSome || managed.isSome || mixed.isSome || prepare.isSome) && operation.isNone then
+    return .error .invalidOperation
   let (nixEvalJobs, profileBinding) ← IO.ofExcept (profile.launchBinding service.executable)
   if expectedBinding.any (· != profileBinding) then return .error .bindingMismatch
   if let some token := operation then
@@ -252,11 +289,13 @@ public def Service.start (service : Service) (request : Request)
         profile.command.capture journal invocation.producer profile.mode.rowLimit
       | none =>
         let arguments := profile.evaluationArgs.push profile.source
-        match nixEvalJobs with
-        | some executable =>
-          Capture.run journal request.attempt binding (NixEvalJobs.backend executable arguments)
-            IetsJournal.encodeReport IetsJournal.observeTerminal
-        | none => IetsJournal.capture journal request.attempt binding service.executable arguments controlled
+        let backend := match nixEvalJobs with
+          | some executable => NixEvalJobs.backend executable arguments
+          | none => Iets.backend service.executable arguments (controlled := controlled)
+        Capture.run journal request.attempt binding { backend with run := fun emit => do
+          if let some stage := prepare then
+            try stage catch cause => return .error (.prelaunchRejected cause)
+          backend.run emit } IetsJournal.encodeReport IetsJournal.observeTerminal
     service.observeCapture request.attempt result
   service.active.atomically do
     let stillRunning ← (← get).filterM (fun active => return !(← IO.hasFinished active))

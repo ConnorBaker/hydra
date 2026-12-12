@@ -1,6 +1,7 @@
 import Hydra.Controller.ReportMaterialization
 import Hydra.Evaluator.Grpc
 import Hydra.Evaluator.Grpc.Start
+import Hydra.Evaluator.InputStaging
 import Hydra.Web.Jobsets.DurableEvaluator
 import Hydra.Web.Jobsets.EvaluationAdmission
 
@@ -13,11 +14,15 @@ namespace Hydra.Web.Jobsets.IetsDurableEvaluator
 open Lean Hydra.Controller Hydra.Evaluator
 open Hydra.Evaluator.Journal (Reader)
 
-/-- Use the worker's exact descriptor for either producer and execution mode. -/
-def bindingDescriptor (managed : Bool) (nixEvalJobs : Option String) : IO (Option Json) := do
-  if let some executable := nixEvalJobs then
-    return some (← IO.ofExcept (Profiles.nixEvalJobsDescriptor executable (managed := managed)))
-  return if managed then some ManagedIets.profileDescriptor else none
+/-- Bind the input artifact alongside the worker's provider and execution mode.
+Without an artifact, preserve the original descriptor, including its absence. -/
+def bindingDescriptor (managed : Bool) (nixEvalJobs : Option String)
+    (inputArtifact : Option InputStaging.Artifact := none) : IO (Option Json) := do
+  let descriptor ← match nixEvalJobs with
+    | some executable => some <$> IO.ofExcept (Profiles.nixEvalJobsDescriptor executable managed)
+    | none => pure (if managed then some ManagedIets.profileDescriptor else none)
+  let some artifact := inputArtifact | return descriptor
+  return some ((descriptor.getD (Json.mkObj [])).setObjVal! "inputArtifact" (toJson artifact))
 
 /-- Use the same executable selection as the worker for fresh and retained runs. -/
 def binding (profile : Profiles.Profile) (workerIets : String) : IO ByteArray := do

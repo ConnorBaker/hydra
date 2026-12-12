@@ -273,6 +273,34 @@ def run(gateway, evaluator, registry, sqlite, nix_eval_jobs=None, iets=None):
                 "profile": "jobs", "executable": executable, "bindingDescriptor": descriptor,
                 "source": source, "evaluationArgs": options,
             }
+
+        # Change only the declared size across a restart. Both evaluators
+        # remain offline, so these are registration facts, not verified NARs.
+        stop(resumed)
+        declared = {"narHash": "sha256-" + "A" * 43 + "=", "narSize": 128}
+        managed["remote"]["profiles"][0]["inputArtifact"] = declared
+        refused(managed, "artifact-outside-store", "exact /nix/store root")
+        root = "/nix/store/" + "0" * 32 + "-input.nix"
+        managed["jobsets"][0]["source"] = root
+        bound = launch(gateway, managed, web, "artifact")
+        ready(bound, web)
+        assert not request("artifact")["replayed"]
+        before = rows(managed_db)
+        stop(bound)
+        declared["narSize"] = 256
+        rotated = launch(gateway, managed, web, "artifact-rotated")
+        ready(rotated, web)
+        assert request("artifact")["replayed"] and rows(managed_db) == before
+        assert not request("new artifact")["replayed"]
+        after = rows(managed_db)
+        assert after[:-1] == before
+        for row, size in zip(after[-2:], (128, 256), strict=True):
+            producer_binding = json.loads(bytes.fromhex(row.split(":")[1]))["producer"]
+            profile = json.loads(bytes(producer_binding["journalSource"]))
+            assert profile["source"] == root
+            assert profile["bindingDescriptor"] == {
+                "managedExecution": "systemd-cgroup-v2", "inputArtifact": declared | {"narSize": size},
+            }
     print("Web trigger recovery survived registry listener and gateway replacement on one SQLite history")
 
 

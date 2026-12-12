@@ -38,25 +38,33 @@ def scheduler(command):
     return shlex.join([tools["scheduler"], command, f"{state}/queue.json", "--once"])
 
 
+def descriptor(provider, revision):
+    settings = {} if provider == "iets" else {"nixEvalJobs": tools["alternate"]}
+    return settings if staging is None else settings | staging.artifact(revision)
+
+
 def prepare(machine, provider):
     machine.wait_for_unit("nix-daemon.socket", timeout=timeout)
     machine.succeed(f"install -d -m 0700 {state} {builder['state']} && touch {state}/producers")
     machine.succeed(f"{builder['nix']} --store local path-info --all > {state}/baseline && "
                     f'grep -Fx "$(readlink -f /run/current-system)" {state}/baseline', timeout=timeout)
     route = {"host": "127.0.0.1", "port": 50060, "authority": f"{provider}-journal"}
-    override = {} if provider == "iets" else {"nixEvalJobs": tools["alternate"]}
-    descriptor = {"bindingDescriptor": override} if override else {}
+    if staging is not None:
+        machine.succeed(f"mkfifo {state}/start")
+    descriptors = {rev: descriptor(provider, rev) for rev in revisions}
     inputs = {rev: {"source": snapshots[rev], "evaluationArgs": args} for rev in revisions}
     configure(machine, f"{state}/evaluator.json", {
         "journal": journal, "iets": tools["iets"], "sqlite": tools["sqlite"],
-        "profiles": [inputs[rev] | {"key": rev} | descriptor for rev in revisions],
+        "profiles": [inputs[rev] | {"key": rev} |
+                     ({"bindingDescriptor": desc} if desc else {}) for rev, desc in descriptors.items()],
+        **(staging.config if staging is not None else {}),
     })
     configure(machine, f"{state}/gateway.json", {
         "tools": {"store": "local"},
         "jobsets": [inputs[rev] | {"project": "demo", "name": rev, "selections": selections} for rev in revisions],
         "remote": {
             "evaluator": route | {"iets": tools["iets"]},
-            "profiles": [{"project": "demo", "jobset": rev, "profile": rev} | override for rev in revisions],
+            "profiles": [{"project": "demo", "jobset": rev, "profile": rev} | descriptors[rev] for rev in revisions],
             "registry": {"backend": "sqlite", "database": registry, "executable": tools["sqlite"]},
             "namedQueue": pool | {"ledger": ledger, "evaluationPlacement": evaluation},
         },
@@ -204,12 +212,12 @@ def build_report(machine, provider, revision, invocation, source, ordinal, raw):
     return row
 
 
-def run_revision(machine, provider, revision, invocation, overlap):
+def submit(machine, provider, revision, invocation, earlier_builds, previous=None):
     url = f"{origin}/jobset/demo/{revision}"
     curl = [tools["curl"], "-fsS", "--max-time", "10", url]
     detail = shlex.join(curl + ["-H", "Accept: application/json"])
     machine.wait_until_succeeds(detail, timeout=timeout)
-    assert json.loads(machine.succeed(detail))["latest"] is None
+    assert json.loads(machine.succeed(detail))["latest"] == previous
     page = machine.succeed(shlex.join(curl + ["-H", "Accept: text/html"]))
     form = re.search(r'<form method="post"\s+action="([^"]+)">', page)
     field = re.search(r'<input type="hidden" name="triggerId"\s+value="([0-9a-f-]{36})">', page)
@@ -229,20 +237,96 @@ def run_revision(machine, provider, revision, invocation, overlap):
     executable = tools["iets"] if provider == "iets" else tools["alternate"]
     expected = {"profile": revision, "source": snapshots[revision],
                 "evaluationArgs": args, "executable": executable}
-    if provider != "iets":
-        expected["bindingDescriptor"] = {"nixEvalJobs": executable}
+    if desc := descriptor(provider, revision):
+        expected["bindingDescriptor"] = desc
+    assert retained["authority"] == f"{provider}-journal" and len(retained["operation"]) == 32
     assert json.loads(profile) == expected
     source = (b"\0hydra.jobset-operation.v1" + bytes(retained["operation"]) + profile).hex()
     assert read(machine, journal, "SELECT count(*) FROM hydra_eval_attempts") == str(invocation - 1)
-    assert read(machine, ledger, "SELECT count(*) FROM hydra_resource_reserved_grants") == str((1 + len(selections)) * (invocation - 1))
+    assert read(machine, ledger, "SELECT count(*) FROM hydra_resource_reserved_grants") == str(invocation - 1 + earlier_builds)
     machine.succeed(scheduler("reconcile"), timeout=timeout)
-    assert read(machine, ledger, "SELECT operation, slot_held FROM hydra_resource_reserved_grants "
-                f"WHERE request_id='{invocation}'") == "17|1"
-    expected_calls = [expected_launch(provider, rev) for rev in revisions[:invocation]]
+    grant = read(machine, ledger, "SELECT CAST(descriptor AS TEXT) FROM hydra_resource_reserved_grants "
+                 f"WHERE request_id='{invocation}' AND operation='17' AND generation='0' "
+                 "AND assignment='0' AND claimant='7' AND slot_held=1")
+    envelope = json.loads(grant)
+    assert envelope["demand"] == evaluation["demand"]
+    assert json.loads(envelope["work"]) == {
+        "invocation": str(invocation), "attempt": "0", "authority": retained["authority"],
+        "profile": revision, "profileBinding": profile.decode(), "operation": retained["operation"],
+    }
+    return detail, post, source
+
+
+def terminal(machine, detail):
+    deadline = time.monotonic() + timeout.total_seconds()
+    while True:
+        latest = json.loads(machine.succeed(detail))["latest"]
+        if latest["status"] != "pending" or time.monotonic() >= deadline:
+            return latest
+        time.sleep(0.2)
+
+
+def failed_history(machine, held=False):
+    assert read(machine, ledger, "SELECT slot_held FROM hydra_resource_reserved_grants "
+                "WHERE request_id='1'") == str(int(held))
+    if not held:
+        assert read(machine, ledger, "SELECT state FROM hydra_resource_reserved_requests "
+                    "WHERE request_id='1'") == "failed"
+    assert read(machine, journal, "SELECT count(*) FROM hydra_eval_reports WHERE invocation='1'") == "0"
+    assert read(machine, registry, "SELECT count(*) FROM hydra_realization_intents WHERE invocation='1'") == "0"
+    return (
+        read(machine, registry, "SELECT hex(trigger), hex(binding) FROM hydra_jobset_runs WHERE invocation=1"),
+        read(machine, ledger, "SELECT operation, generation, assignment, claimant, hex(descriptor) "
+             "FROM hydra_resource_reserved_grants WHERE request_id='1'"),
+        read(machine, journal, "SELECT number, next_ordinal, lower(hex(source)), hex(outcome) "
+             "FROM hydra_eval_attempts WHERE invocation='1'"),
+    )
+
+
+def reject_missing_input(machine, provider, stage):
+    detail, post, source = submit(machine, provider, "one", 1, 0)
+    stage.after_grant(machine, "one", withhold=True)
+    machine.succeed(scheduler("execute-evaluations"), timeout=timeout)
+    failed = terminal(machine, detail)
+    assert failed["id"] == 1 and not failed["builds"], failed
+    assert failed["status"] == failed["evaluation"]["status"] == "failed", failed
+    history = failed_history(machine, held=True)
+    assert history[1].startswith("17|0|0|7|"), history
+    number, ordinal, binding, outcome = history[2].split("|")
+    assert (number, ordinal, binding) == ("0", "0", source)
+    diagnostic = "evaluator input staging failed"
+    assert json.loads(bytes.fromhex(outcome)) == {"prelaunchRejected": {"diagnostic": diagnostic}}
+    assert diagnostic in failed["evaluation"]["message"], failed
+    assert not launches(machine)
+    # The second sweep can release a recorded prelaunch refusal, unlike
+    # a direct producer success without independent quiescence evidence.
+    machine.succeed(scheduler("execute-evaluations"), timeout=timeout)
+    assert failed_history(machine) == history
+    stage.repair(machine, "one")
+    assert machine.succeed(post) == f"303 {origin}/jobset/demo/one"
+    machine.succeed(scheduler("reconcile"), timeout=timeout)
+    machine.succeed(scheduler("execute-evaluations"), timeout=timeout)
+    assert json.loads(machine.succeed(detail))["latest"] == failed
+    assert not launches(machine) and failed_history(machine) == history
+    stage.offline(machine)
+    return failed, history
+
+
+def run_revision(machine, provider, revision, index, previous, overlap):
+    invocation = index + int(staging is not None)
+    detail, post, source = submit(machine, provider, revision, invocation, (index - 1) * len(selections), previous)
+    expected_calls = [expected_launch(provider, rev) for rev in revisions[:index]]
+    if previous is not None:
+        rejected = read(machine, journal, "SELECT lower(hex(source)) FROM hydra_eval_attempts WHERE invocation='1'")
+        assert source != rejected
     assert launches(machine) == expected_calls[:-1]
     attempt = f"invocation='{invocation}' AND number='0'"
     gate = arm(machine, revision) if overlap else None
+    if staging is not None:
+        staging.after_grant(machine, revision, withhold=False)
     machine.succeed(scheduler("execute-evaluations"), timeout=timeout)
+    if staging is not None:
+        staging.before_exec(machine, revision, index)
 
     if gate:
         directory, unit, command = gate
@@ -289,25 +373,22 @@ def run_revision(machine, provider, revision, invocation, overlap):
         assert set(sibling) == {"out"} and _worker_invalid(machine, builder, sibling["out"]) == {sibling["out"]}
 
     # The gateway accounts for retained reports asynchronously on read.
-    deadline = time.monotonic() + timeout.total_seconds()
-    final = json.loads(machine.succeed(detail))["latest"]
-    while final["status"] == "pending" and time.monotonic() < deadline:
-        time.sleep(0.2)
-        final = json.loads(machine.succeed(detail))["latest"]
+    final = terminal(machine, detail)
     assert final["id"] == invocation and final["status"] == final["evaluation"]["status"] == "succeeded", final
     check_builds(final, invocation, {names[label]: facts[names[label]] for label in selected})
-    assert machine.succeed(post) == f"303 {url}"
+    assert machine.succeed(post) == f"303 {origin}/jobset/demo/{revision}"
     for command in ("reconcile", "execute-evaluations", "execute-realizations"):
         machine.succeed(scheduler(command), timeout=timeout)
     assert json.loads(machine.succeed(detail))["latest"] == final
     assert launches(machine) == expected_calls
-    builds = invocation * len(selections)
+    builds = index * len(selections)
     assert read(machine, registry, "SELECT count(*) FROM hydra_jobset_runs") == str(invocation)
     assert read(machine, registry, "SELECT count(*) FROM hydra_realization_intents") == str(builds)
     launches_sql = "SELECT state FROM hydra_resource_worker_launches"
     assert read(machine, ledger, launches_sql).splitlines() == ["retired-claimed"] * builds
-    grants = "SELECT operation, slot_held FROM hydra_resource_reserved_grants ORDER BY operation"
-    assert read(machine, ledger, grants).splitlines() == ["17|1"] * invocation + ["29|0"] * builds
+    grants = "SELECT operation, slot_held FROM hydra_resource_reserved_grants ORDER BY operation, request_id"
+    rejected = [] if staging is None else ["17|0"]
+    assert read(machine, ledger, grants).splitlines() == rejected + ["17|1"] * index + ["29|0"] * builds
     return facts
 
 
@@ -315,9 +396,16 @@ results = {}
 for guest, name in ((primary, "iets"), (alternate, "nix-eval-jobs")):
     with subtest(f"Configure {name} with an independent store and queue"):
         prepare(guest, name)
+    previous = None
+    if staging is not None:
+        with subtest(f"{name} rejects the missing payload and preserves the rejection after repair"):
+            previous, rejected = reject_missing_input(guest, name, staging)
     for index, revision in enumerate(revisions, 1):
         with subtest(f"{name} builds the selected dev output for revision {revision}"):
-            results[name, revision] = run_revision(guest, name, revision, index, overlap)
+            results[name, revision] = run_revision(guest, name, revision, index, previous, overlap)
+            previous = None
+            if staging is not None:
+                assert failed_history(guest) == rejected
 
 for revision in revisions:
     assert results["iets", revision] == results["nix-eval-jobs", revision]

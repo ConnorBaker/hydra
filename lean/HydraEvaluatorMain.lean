@@ -19,6 +19,7 @@ private structure Config where
   sqlite : Option String := none
   journal : System.FilePath
   profiles : Array Profiles.Profile
+  inputStaging : Option (Array InputStaging.Route) := none
   controlledScratch : Option System.FilePath := none
   managedIets : Option ManagedConfig := none
   derivationPublication : Option DerivationPublication.Config := none
@@ -128,9 +129,10 @@ private def serve (file bind : String) : IO Unit := do
       ⟨⟨settings.directory, ⟨systemdRun⟩, ← IO.appPath⟩, sqlite, config.journal⟩
     authority.validate
     pure (authority.start journal.reader (publication := config.derivationPublication)
-      (journalAuthority := identity) (telemetry := settings.telemetry))
+      (journalAuthority := identity) (telemetry := settings.telemetry) (inputStaging := config.inputStaging.getD #[]))
   let worker ← Profiles.openService journal iets config.profiles reportCapture
     (controlledScratch := config.controlledScratch) (managedIets := managedIets)
+    (inputStaging := config.inputStaging.getD #[])
   let server := Hydra.Evaluator.Grpc.register (_root_.Grpc.Health.register _root_.Grpc.Server.empty)
     journal.reader (authority := identity)
   let server := Hydra.Evaluator.Grpc.registerChunks server chunks (authority := identity)

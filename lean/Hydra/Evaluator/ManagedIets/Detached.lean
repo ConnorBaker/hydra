@@ -40,6 +40,7 @@ private structure Handoff where
   publication : Option DerivationPublication.Config := none
   journalAuthority : Option String := none
   telemetry : Option Telemetry.Config := none
+  inputStaging : Option InputStaging.Route := none
   deriving FromJson, ToJson
 
 private def Handoff.attempt (request : Handoff) : Attempt :=
@@ -117,6 +118,7 @@ public def execute (file : String) : IO (Attempt × Profiles.CaptureResult) := d
   let wire ← IO.FS.readFile file
   let request : Handoff ← IO.ofExcept ((Json.parse wire).bind fromJson?)
   let provider ← request.check
+  let prepare ← IO.ofExcept (request.profile.prepareInput request.inputStaging)
   unless request.file == file do throw (IO.userError "managed capture handoff path mismatch")
   IO.FS.removeFile file
   let authority := request.authority
@@ -138,7 +140,7 @@ public def execute (file : String) : IO (Attempt × Profiles.CaptureResult) := d
       discard (IO.eprintln s!"unable to acknowledge managed capture: {error}").toBaseIO
     return result }
   let result ← ManagedIets.capture authority.execution acknowledging request.attempt request.source
-    request.producerExecutable (request.profile.evaluationArgs.push request.profile.source) telemetry provider
+    request.producerExecutable (request.profile.evaluationArgs.push request.profile.source) telemetry provider prepare
   return (request.attempt, result)
 
 /-- Confirm an exact existing binding, or submit a fresh transient owner and
@@ -151,20 +153,23 @@ public def Authority.start (authority : Authority)
     (reader : Reader ByteArray ByteArray ByteArray)
     (publication : Option DerivationPublication.Config := none)
     (journalAuthority : Option JournalAuthority.Id := none)
-    (telemetry : Option Telemetry.Config := none) : Profiles.ManagedStart :=
+    (telemetry : Option Telemetry.Config := none)
+    (inputStaging : Array InputStaging.Route := #[]) : Profiles.ManagedStart :=
   fun attempt profile executable operation => do
     let selected := telemetry.filter (·.profile == profile.key)
+    let route := inputStaging.find? (·.profile == profile.key)
     if selected.isSome && journalAuthority.isNone then
       throw (IO.userError "managed telemetry requires a protected capture journal")
     let request : Handoff := ⟨authority, attempt.invocation, attempt.number, profile,
       executable, operation.data.map UInt8.toNat, ← freshNonce, publication,
-      journalAuthority.map Subtype.val, selected⟩
+      journalAuthority.map Subtype.val, selected, route⟩
     match ← reader.readPage attempt 0 1 with
     | .page page =>
       unless page.attempt == attempt do throw (IO.userError "managed capture journal returned another attempt")
       return if page.source == request.source then .replayed else .conflict
     | .offsetAhead _ | .expired _ => throw (IO.userError "cannot inspect the original managed capture")
     | .unknown => pure ()
+    discard <| IO.ofExcept (profile.prepareInput route)
     let wire := (toJson request).compress
     writeHandoff request.file wire
     let child ← IO.Process.spawn {

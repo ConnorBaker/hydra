@@ -44,6 +44,8 @@ structure RemoteProfile where
   profile : String
   managedExecution : Option Bool := none
   nixEvalJobs : Option String := none
+  /-- Optional exact NAR identity of the source, retained with the evaluator profile. -/
+  inputArtifact : Option InputStaging.Artifact := none
   deriving FromJson
 
 inductive RemoteRegistry where
@@ -221,7 +223,8 @@ private def configuredProfile (config : RemoteConfig) (jobset : Jobset) : IO Pro
     key := profile.profile
     source := jobset.source
     evaluationArgs := jobset.evaluationArgs
-    bindingDescriptor := ← IetsDurableEvaluator.bindingDescriptor (profile.managedExecution.getD false) profile.nixEvalJobs }
+    bindingDescriptor := ← IetsDurableEvaluator.bindingDescriptor (profile.managedExecution.getD false)
+      profile.nixEvalJobs profile.inputArtifact }
 
 private structure WorkEvidence where
   derivationPath : String

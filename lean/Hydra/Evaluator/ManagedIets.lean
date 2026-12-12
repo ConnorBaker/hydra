@@ -177,15 +177,19 @@ private def Configuration.run (config : Configuration) (provider : Provider) (at
 
 /-- Commit each report through the existing journal capture path. Only a
 matching command receipt and a positive manager reply supply a joined marker.
-A matching observed command exit can still supply the logical marker by itself. -/
+A matching observed command exit can still supply the logical marker by itself.
+Only the fresh capture owner prepares the input, before launching the command. -/
 public def capture (config : Configuration) (store : Store ByteArray ByteArray ByteArray)
     (attempt : Attempt) (source : ByteArray) (executable : String) (arguments : Array String)
-    (telemetry : Option Telemetry.Attachment := none) (provider : Provider := .iets) :
+    (telemetry : Option Telemetry.Attachment := none) (provider : Provider := .iets)
+    (prepare : IO Unit := pure ()) :
     BaseIO (Except Capture.Error (Capture.Result (Except Iets.RunError Unit))) := do
   let observer ← IO.mkRef none
   let backend : Backend (Iets.Report × String) Iets.Job Iets.Diagnostic (RunResult × Option String) := {
     interpret := fun (report, _) => (report.name, report.result)
-    run := config.run provider attempt source executable arguments telemetry observer }
+    run := fun emit => do
+      try prepare catch cause => return (.error (.prelaunchRejected cause), none)
+      config.run provider attempt source executable arguments telemetry observer emit }
   let result ← Capture.run store attempt source backend IetsJournal.encodeReport fun (outcome, joined) => do
     let marker ← IetsJournal.observeTerminal outcome
     match joined with

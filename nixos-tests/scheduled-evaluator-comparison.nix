@@ -27,6 +27,13 @@ let
     pkgs.writeShellScript "scheduled-${name}" ''
       set -eu
       printf '%s %s\n' ${name} "$*" >> ${state}/producers
+      ${lib.optionalString (!overlap) ''
+        # Both paths must already exist on entry. Stop HTTP before exec.
+        test -f "''${!#}"
+        test -f "$(<${state}/payload)"
+        IFS= read -r -t 90 decision <> ${state}/start
+        test "$decision" = start
+      ''}
       exec ${executable} "$@"
     '';
   tools = {
@@ -103,13 +110,18 @@ in
       builder = ${builtins.toJSON builder.settings}
       start_all()
     ''
+    + builtins.readFile ./scheduled-evaluator-stage.py
     + (
       if overlap then
         ''
+          staging = None
           snapshots = ${builtins.toJSON (builtins.mapAttrs (_: toString) snapshots)}
         ''
       else
-        builtins.readFile ./scheduled-evaluator-stage.py
+        ''
+          staging = InputStaging(inputcache)
+          snapshots = staging.snapshots
+        ''
     )
     + builtins.readFile ./scheduled-evaluator-comparison.py;
 }
