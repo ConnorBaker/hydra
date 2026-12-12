@@ -10,6 +10,7 @@ public import Hydra.Denotation.BackendSubstitution
 public import Hydra.Denotation.Capacity
 public import Hydra.Denotation.CausalAdmission
 public import Hydra.Denotation.Completion
+public import Hydra.Denotation.CompletionContext
 public import Hydra.Denotation.CompletionFailover
 public import Hydra.Denotation.CompletionJournal
 public import Hydra.Denotation.ConcurrentGrants
@@ -49,8 +50,10 @@ public import Hydra.Denotation.PrefixService
 public import Hydra.Denotation.Prelaunch
 public import Hydra.Denotation.PreparedPlacement
 public import Hydra.Denotation.ProposalRetirement
+public import Hydra.Denotation.ProviderUsage
 public import Hydra.Denotation.Publication
 public import Hydra.Denotation.PublicationCompletion
+public import Hydra.Denotation.PublicationRetention
 public import Hydra.Denotation.PublishedRelease
 public import Hydra.Denotation.Realization
 public import Hydra.Denotation.RealizationAcceptance
@@ -70,6 +73,7 @@ public import Hydra.Denotation.ShardAuthority
 public import Hydra.Denotation.ShardReportAuthority
 public import Hydra.Denotation.ShardReportIdentity
 public import Hydra.Denotation.StandingDemand
+public import Hydra.Denotation.StandingObligation
 public import Hydra.Denotation.StandingPolicy
 public import Hydra.Denotation.StoreObservation
 public import Hydra.Denotation.UsageHistory
