@@ -1,0 +1,190 @@
+#!/usr/bin/env python3
+"""Compare two pinned evaluators on complete Nixpkgs release jobsets.
+
+The experiment is serial. Each process gets a new cache directory, but the
+host's store and page cache are shared. A deadline leaves a partial stream.
+Completion means the timeout wrapper exited successfully. It assumes that
+providers keep workers in their process group and join all report writers
+before success. This alone cannot establish exhaustive release coverage.
+"""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+
+ORDER = ("iets", "nix-eval-jobs", "nix-eval-jobs", "iets")
+SYSTEM = "x86_64-linux"
+
+
+def positive(value):
+    n = int(value)
+    if n < 1:
+        raise argparse.ArgumentTypeError("expected a positive integer")
+    return n
+
+
+def write_json(path, value):
+    pending = path.with_suffix(".pending")
+    pending.write_text(json.dumps(value, indent=2, sort_keys=True) + "\n")
+    pending.replace(path)
+
+
+def command(config, pin, provider, args):
+    # Match nixos-tests/nixpkgs-release-matrix.nix, including the checkout
+    # attributes used to construct the tarball derivation.
+    source, rev = pin["source"], pin["rev"]
+    checkout = (
+        f'{{ outPath = builtins.storePath {json.dumps(source)}; revCount = 1; '
+        f'shortRev = {json.dumps(pin["shortRev"])}; '
+        f'rev = {json.dumps(rev)}; revision = {json.dumps(rev)}; }}'
+    )
+    executable = [config["iets"], "eval-jobs"] if provider == "iets" else [config["nixEvalJobs"]]
+    return [
+        *executable, "--impure", "--no-instantiate", "--force-recurse",
+        "--workers", str(args.workers), "--max-memory-size", str(args.max_memory_size),
+        "--argstr", "system", SYSTEM, "--arg", "supportedSystems", json.dumps([SYSTEM]),
+        "--arg", "nixpkgs", checkout, "--option", "allow-import-from-derivation", "false",
+        f"{source}/pkgs/top-level/release.nix",
+    ]
+
+
+def environment(root):
+    for name in ("tmp", "cache", "nix-config", "user-config"):
+        (root / name).mkdir()
+    return dict(
+        os.environ, TMPDIR=str(root / "tmp"), XDG_CACHE_HOME=str(root / "cache"),
+        XDG_CONFIG_HOME=str(root / "user-config"), NIX_CONF_DIR=str(root / "nix-config"),
+        NIX_USER_CONF_FILES="", NIX_CONFIG="", NIX_PATH="", IETS_NIX_FALLBACK="never",
+        IETS_CACHE="false", LC_ALL="C",
+    )
+
+
+def usage(path):
+    # GNU time's maximum RSS is not an aggregate peak of concurrent workers.
+    # The outer timeout can terminate the meter before it writes anything.
+    try:
+        user, system, rss = path.read_text().split()
+        return {"userSeconds": float(user), "systemSeconds": float(system), "maxRssKiB": int(rss)}
+    except (OSError, ValueError):
+        return None
+
+
+def run(directory, config, pin, provider, index, args):
+    directory.mkdir()
+    stats = directory / "stats"
+    argv = command(config, pin, provider, args)
+    wrapped = [
+        config["timeout"], "--kill-after=10s", f"{args.timeout}s",
+        config["time"], "-q", "-f", "%U %S %M", "-o", str(stats), *argv,
+    ]
+    status = {
+        "revision": pin["rev"], "provider": provider, "position": index, "argv": argv,
+        "command": wrapped, "exit": None, "complete": False, "elapsed": None, "usage": None,
+    }
+    path = directory / "status.json"
+    write_json(path, status)
+    print(f"Starting {directory}", file=sys.stderr, flush=True)
+    with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as scratch:
+        env = environment(Path(scratch).resolve())
+        # Write directly to disk. The deadline covers the producer and its
+        # process group even when a descendant keeps a stream open.
+        with (directory / "reports.jsonl").open("xb") as reports, (directory / "stderr").open("xb") as errors:
+            start = time.monotonic()
+            try:
+                child = subprocess.Popen(wrapped, env=env, stdout=reports, stderr=errors, start_new_session=True)
+                try:
+                    # GNU time can exit on TERM before the producer, causing
+                    # timeout to skip its later KILL. Keep the group leader
+                    # unreaped until remaining writers have been signalled.
+                    os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOWAIT)
+                finally:
+                    try:
+                        os.killpg(child.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    status["exit"] = child.wait()
+                status["complete"] = status["exit"] == 0
+            except OSError as error:
+                status["error"] = str(error)
+            finally:
+                status["elapsed"] = time.monotonic() - start
+                status["usage"] = usage(stats)
+                write_json(path, status)
+    print(f"Finished {directory} wrapper exit={status['exit']} elapsed={status['elapsed']:.2f}s",
+          file=sys.stderr, flush=True)
+
+
+def experiment(config, args):
+    releases = ("earlier", "later") if args.release == "both" else (args.release,)
+    for name in ("iets", "nixEvalJobs", "time", "timeout", "comparator"):
+        tool = Path(config[name])
+        if not tool.is_absolute() or not tool.is_file() or (name != "comparator" and not os.access(tool, os.X_OK)):
+            raise ValueError(f"missing or invalid {name} path")
+    for release in releases:
+        pin = config["revisions"][release]
+        source = Path(pin["source"])
+        rev = pin["rev"]
+        if not source.is_absolute() or not (source / "pkgs/top-level/release.nix").is_file():
+            raise ValueError(f"missing {release} release file")
+        if len(rev) != 40 or any(c not in "0123456789abcdef" for c in rev) or pin["shortRev"] != rev[:12]:
+            raise ValueError(f"invalid {release} revision")
+
+    output = args.output.absolute()
+    output.mkdir(parents=True)
+    write_json(output / "config.json", config)
+    codes = {}
+    for release in releases:
+        directory = output / release
+        directory.mkdir()
+        pin = config["revisions"][release]
+        for i, provider in enumerate(ORDER, 1):
+            run(directory / f"{i}-{provider}", config, pin, provider, i, args)
+        comparison = subprocess.run([sys.executable, "-I", config["comparator"], directory])
+        codes[release] = comparison.returncode
+        print(f"{release} comparison exit={comparison.returncode} {directory / 'comparison/summary.json'}",
+              file=sys.stderr, flush=True)
+    write_json(output / "results.json", codes)
+    if any(code not in (0, 2) for code in codes.values()):
+        return 1
+    return max(codes.values())
+
+
+def interrupt(_signal, _frame):
+    raise KeyboardInterrupt
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        prog="hydra-compare-releases", description=__doc__, allow_abbrev=False,
+        formatter_class=argparse.ArgumentDefaultsHelpFormatter,
+    )
+    parser.add_argument("--config", required=True, type=Path, action="append", help=argparse.SUPPRESS)
+    parser.add_argument("--output", required=True, type=Path, help="new private results directory")
+    parser.add_argument("--release", choices=("earlier", "later", "both"), default="both", help="release pins")
+    parser.add_argument("--workers", type=positive, default=4, help="workers per invocation")
+    parser.add_argument("--max-memory-size", type=positive, default=1280,
+                        help="memory setting passed to both providers (enforcement differs)")
+    parser.add_argument("--timeout", type=positive, default=960, help="seconds per invocation")
+    args = parser.parse_args()
+    if len(args.config) != 1:
+        parser.error("expected exactly one pinned configuration")
+    os.umask(0o077)
+    signal.signal(signal.SIGTERM, interrupt)
+    try:
+        return experiment(json.loads(args.config[0].read_text()), args)
+    except KeyboardInterrupt:
+        print("Interrupted. Unfinished observations remain incomplete.", file=sys.stderr)
+        return 130
+    except (OSError, KeyError, TypeError, ValueError) as error:
+        parser.error(str(error))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

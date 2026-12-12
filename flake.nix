@@ -408,6 +408,13 @@
             nixTools = grpcNix;
           };
         }
+        // nixpkgs.lib.optionalAttrs (system == "x86_64-linux") {
+          hydra-compare-releases = import ./packaging/compare-releases.nix {
+            inherit pkgs;
+            inherit (hydraComponents) nix-eval-jobs;
+            iets = iets.packages.${system}.default;
+          };
+        }
         // nixpkgs.lib.optionalAttrs (system == "x86_64-linux") (
           nixpkgs.lib.mapAttrs' (
             crossSystem: packageSets:

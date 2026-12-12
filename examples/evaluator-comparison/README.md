@@ -34,3 +34,18 @@ loopback ports 3001, 8090 and 50061. Keep the SQLite files under
 `_out/evaluator-comparison` together. They retain trigger and evaluator
 history across restarts. Start fresh runs to compare paths after a
 restart, since the gateway can lose its local output path observation.
+
+## Compare full Nixpkgs releases
+
+On x86-64 Linux the following command runs both providers twice on each
+of two pinned release revisions. Use a new output directory for each trial.
+
+```sh
+nix run .#hydra-compare-releases -- --output _out/release-trial
+```
+
+This runs the evaluators directly without instantiating derivations. Each
+revision has a `comparison/summary.json` alongside the raw reports and
+timings. The runs share a store and page cache. See the
+[verification guide](../../docs/manual/HydraDocs/Verification.lean)
+for the comparison rules and resource limits.
