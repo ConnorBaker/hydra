@@ -2,6 +2,7 @@ module
 
 public import Hydra.Protocol.Placement
 public import Hydra.Protocol.ShardDelegation
+import Hydra.Protocol.EndpointSteps
 import all Hydra.Protocol.ShardDelegation
 import all Hydra.Scheduler.Snapshot
 
@@ -83,20 +84,7 @@ private theorem realizes (proposal : produces s p) (valid : s.Valid p) (previous
   · funext r; cases r <;> rfl
   · exact ⟨rfl, proposal, (s.validate_iff p).mpr valid⟩
 
-private theorem cfg_eq {a b : Configuration} (hn : a.net = b.net) (hs : a.store = b.store) :
-    a = b := by
-  cases a; cases b; simp_all
-
-private theorem noLocal {state next : Configuration} {r : Role}
-    (external : ∀ role {a k}, Process.lts.Tr (state.net role) a k → a.isInternal = false)
-    (step : (network produces).Tr state (.local r) next) : False := by
-  change Cfg.Tr _ _ _ _ _ at step
-  cases step with
-  | assign net | condThen net | condElse net =>
-    cases net with
-    | «local» internal act _ =>
-      rw [external r act] at internal
-      contradiction
+open Hydra.Protocol.EndpointSteps
 
 variable {l : Label} {next : Configuration}
 
@@ -104,7 +92,7 @@ private theorem only_request (h : (network produces).Tr (start s old) l next) :
     l = .com .worker .parent (.request s) ∧ next = pending s := by
   change Cfg.Tr _ _ _ _ _ at h
   cases l with
-  | «local» => exact (noLocal (by intro r _ _ a; cases r <;> cases a <;> rfl) h).elim
+  | «local» => exact (no_local (by intro r _ _ a; cases r <;> cases a <;> rfl) h).elim
   | sel _ _ v => cases v
   | com r _ _ =>
     cases h with
@@ -122,7 +110,7 @@ private theorem only_response (h : (network produces).Tr (pending s) l next) :
       produces s p ∧ s.Valid p := by
   change Cfg.Tr _ _ _ _ _ at h
   cases l with
-  | «local» => exact (noLocal (by intro r _ _ a; cases r <;> cases a <;> rfl) h).elim
+  | «local» => exact (no_local (by intro r _ _ a; cases r <;> cases a <;> rfl) h).elim
   | sel _ _ v => cases v
   | com r _ v =>
     cases h with
@@ -145,17 +133,6 @@ private theorem only_response (h : (network produces).Tr (pending s) l next) :
               exact ⟨p, rfl, cfg_eq (hn.trans (by funext r; cases r <;> rfl)) update,
                 produced, (Snapshot.validate_iff ..).mp valid⟩
 
-private theorem no_step (step : (network produces).Tr (finish s p) l next) : False := by
-  change Cfg.Tr _ _ _ _ _ at step
-  cases step with
-  | assign net | condThen net | condElse net =>
-    cases net with
-    | «local» _ act _ => cases act
-  | com net => cases net with
-    | com send _ _ => cases send
-  | sel net => cases net with
-    | sel send _ _ => cases send
-
 /-- Invert any trace in which both endpoints have finished, without assuming
 which plan was delivered, a trace length or a particular final store. -/
 public theorem completed_trace {events : List Label} {final : Configuration}
@@ -174,7 +151,7 @@ public theorem completed_trace {events : List Label} {final : Configuration}
       obtain ⟨p, rfl, rfl, produced, valid⟩ := only_response second
       cases tail with
       | refl => exact ⟨p, rfl, rfl, rfl, produced, valid⟩
-      | stepL step _ => exact (no_step step).elim
+      | stepL step _ => exact (no_step (s := finish s p) (fun _ => rfl) step).elim
 
 /-- The client can receive this answer in a completed exchange for every
 initial planner cell. -/

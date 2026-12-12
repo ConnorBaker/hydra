@@ -3,6 +3,7 @@ module
 public import Cslib.Languages.Mech.Choreography.Basic
 public import Cslib.Languages.StatefulProcesses.Network
 public import Hydra.Protocol.WorkerControl.Scoped
+import Hydra.Protocol.EndpointSteps
 import all Hydra.Protocol.WorkerControl
 import all Hydra.Denotation.WorkerExecution
 
@@ -144,20 +145,7 @@ private theorem response_step :
       ⟨endpoints o cs, returned o p c q s⟩ := by
   exact .com (.com .pre .pre (by funext r; cases r <;> rfl)) .var rfl
 
-private theorem cfg_eq {a b : Configuration} (hn : a.net = b.net) (hs : a.store = b.store) :
-    a = b := by
-  cases a; cases b; simp_all
-
-private theorem noLocal {state next : Configuration} {r : Role}
-    (external : ∀ p {a k}, Process.lts.Tr (state.net p) a k → a.isInternal = false)
-    (step : (network verified).Tr state (.local r) next) : False := by
-  change Cfg.Tr _ _ _ _ _ at step
-  cases step with
-  | assign net | condThen net | condElse net =>
-    cases net with
-    | «local» internal act _ =>
-      rw [external r act] at internal
-      contradiction
+open Hydra.Protocol.EndpointSteps
 
 variable {l : Label} {next : Configuration}
 
@@ -167,7 +155,7 @@ private theorem only_request
     next = ⟨execute (endpoints o cs), received o c s⟩ := by
   change Cfg.Tr _ _ _ _ _ at h
   cases l with
-  | «local» => exact (noLocal (by intro r _ _ a; cases r <;> cases a <;> rfl) h).elim
+  | «local» => exact (no_local (by intro r _ _ a; cases r <;> cases a <;> rfl) h).elim
   | com r _ _ =>
     cases h with
     | com net ev update =>
@@ -188,7 +176,7 @@ private theorem only_response
     next = ⟨endpoints o cs, returned o p c q s⟩ := by
   change Cfg.Tr _ _ _ _ _ at h
   cases l with
-  | «local» => exact (noLocal (by intro r _ _ a; cases r <;> cases a <;> rfl) h).elim
+  | «local» => exact (no_local (by intro r _ _ a; cases r <;> cases a <;> rfl) h).elim
   | com r _ _ =>
     cases h with
     | com net ev update =>
@@ -295,24 +283,6 @@ private theorem forward (h : Trace (verified o) p cs q)
       ih (s := returned o p c mid s) (old := some (p,c)) rfl (fun _ => rfl)
     exact ⟨_, _, .stepL request_step (.stepL (compute_step stored step)
       (.stepL response_step run)), done, reports_cons step obs⟩
-
-private theorem no_step {finish : Configuration} (halt : ∀ r, finish.net r = .nil)
-    (h : (network verified).Tr finish l next) : False := by
-  have impossible {r a k} : ¬ Process.lts.Tr (finish.net r) a k := by
-    rw [halt r]
-    intro h
-    cases h
-  change Cfg.Tr _ _ _ _ _ at h
-  cases h with
-  | assign net | condThen net | condElse net =>
-    cases net with
-    | «local» _ act _ => exact impossible act
-  | com net =>
-    cases net with
-    | com send _ _ => exact impossible send
-  | sel net =>
-    cases net with
-    | sel send _ _ => exact impossible send
 
 private theorem round_trip {owner : Origin} {events : List Label} {finish : Configuration}
     (stored : s .worker .state = .state owner old p)
