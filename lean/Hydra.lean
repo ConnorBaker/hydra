@@ -81,6 +81,7 @@ public import Hydra.Controller.Planning.LocalityFile
 public import Hydra.Controller.Planning.RecordingFile
 public import Hydra.Controller.Planning.Scope
 public import Hydra.Controller.Planning.SystemdBaseline
+public import Hydra.Controller.Planning.WorkerLocality
 public import Hydra.Controller.PositiveDiscovery
 public import Hydra.Controller.PostgresJobsetRunRegistry
 public import Hydra.Controller.PostgresRealizationRegistration
@@ -234,6 +235,7 @@ public import Hydra.Scheduler.RecordingForecast.Selection
 public import Hydra.Scheduler.Snapshot
 public import Hydra.Scheduler.Visits
 public import Hydra.Store.Capabilities
+public import Hydra.Store.DerivationFootprint
 public import Hydra.Store.DerivationReplica
 public import Hydra.Store.DerivationReplica.SQLite
 public import Hydra.Store.NamedReceipt

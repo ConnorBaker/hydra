@@ -1,0 +1,191 @@
+"""Compare newly registered input NAR bytes after real named worker dispatch."""
+
+from contextlib import ExitStack, closing
+import json
+import os
+from pathlib import Path
+import runpy
+import socket
+import sqlite3
+import subprocess
+import sys
+
+
+def tool(*args):
+    return subprocess.check_output(args, text=True, timeout=30).strip()
+
+
+def inventory(nix, store):
+    # These are tiny, otherwise empty private stores. Check independently of the probe.
+    data = tool(nix, "--store", store, "path-info", "--all", "--json", "--json-format", "2")
+    return {row["storeDir"] + "/" + name: (row["narSize"], row["narHash"])
+            for name, row in json.loads(data)["info"].items()}
+
+
+def check_grant(ledger, offer):
+    with closing(sqlite3.connect(ledger)) as db:
+        row, = db.execute("""
+            SELECT r.state, g.slot_held, l.state, g.request_id, g.generation, g.operation,
+                   g.claimant, g.assignment, g.descriptor
+            FROM hydra_resource_reserved_grants g
+            JOIN hydra_resource_reserved_requests r USING(request_id, generation)
+            LEFT JOIN hydra_resource_worker_launches l USING(request_id, generation, assignment)
+            WHERE r.winning_operation = g.operation
+        """)
+        assert row[3:8] == (str(2**63), "0", offer["operation"], offer["claimant"], "0"), row
+        assert json.loads(row[8]) == {"work": offer["descriptor"], "demand": offer["demand"]}
+        assert db.execute("""
+            SELECT request_id, generation, operation, CAST(resource AS TEXT), units
+            FROM hydra_resource_reserved_charges
+        """).fetchall() == [row[3:6] + ("slot", 1)]
+        return row[:3]
+
+
+def fixture(helpers, scheduler, worker, sqlite, nix, nix_store, system, bash, key, directory):
+    native = runpy.run_path(helpers)
+    work = Path(directory)
+    work.mkdir()
+    origin = f"local?root={work / 'origin'}"
+    os.environ["NIX_CONFIG"] += "\nsubstitute = false\n"
+    builder = tool(nix, "--store", origin, "store", "add-path", "--name", "builder", "--", bash)
+    job = tool(nix, "--store", origin, "eval", "--impure", "--json", "--expr", f"""
+      let d = derivation {{
+        name = "hydra-locality";
+        system = {json.dumps(system)};
+        builder = builtins.storePath {json.dumps(builder)};
+        payload = builtins.toFile "payload" "same job\\n";
+        args = [ "-c" ''set -eu; read -r line < "$payload"; printf %s "$line" > "$out"'' ];
+      }};
+      in {{ inherit (d) drvPath; output = d.outPath; }}
+    """)
+    paths = json.loads(job)
+    drv, output = paths["drvPath"], paths["output"]
+    tool(nix, "--store", origin, "store", "sign", "--recursive", "--key-file", key, "--", drv)
+    inputs = inventory(nix, origin)
+    assert set(inputs) == set(tool(nix_store, "--store", origin, "-qR", drv).splitlines())
+    assert len(inputs) == 3 and builder in inputs and drv in inputs and output not in inputs
+
+    payload, = inputs.keys() - {builder, drv}
+
+    def trial(stack, name, expected, advice, reverse=False):
+        root = work / name
+        root.mkdir()
+        ledger, registrations = root / "ledger.sqlite", root / "registrations.sqlite"
+        config = root / "queue.json"
+        limits = [{"name": "slot", "maximum": 1}]
+        targets = [f"local?root={root / label}" for label in ("first", "second")]
+        # Same missing path count at each worker. Reverse the two cached inputs
+        # to rule out a planner which always switches to the second worker.
+        seed = [builder, payload] if reverse else [payload, builder]
+        for target, path in zip(targets, seed):
+            tool(nix, "copy", "--from", origin, "--to", target, "--", path)
+        before = [inventory(nix, target) for target in targets]
+        assert before == [{path: inputs[path]} for path in seed], before
+        queue = {
+            "sqlite": sqlite, "ledger": str(ledger), "registrations": str(registrations),
+            "pool": "build", "resourceLimits": limits, "evaluationScopes": [],
+            "reportAuthority": name, "realizationWorkers": [],
+            "realizationEligibility": {"nix": nix, "nixStore": nix_store, "workers": []},
+        }
+
+        def run(command="reconcile"):
+            config.write_text(json.dumps(queue))
+            return tool(scheduler, command, config, "--once")
+
+        offers = []
+        for i, target in enumerate(targets):
+            label = ("first", "second")[i]
+            route = {"host": "127.0.0.1", "port": 1 + i, "claimant": str(19 + i)}
+            stores = {"originStore": origin, "targetStore": target, "storeDir": "/nix/store"}
+            scope = {"key": "builder", "systems": [system], **stores}
+            queue["realizationWorkers"].append(route)
+            queue["realizationEligibility"]["workers"].append({
+                **route, "footprintScope": label, "launchScopes": [scope],
+            })
+            launch = {"profile": "builder", "derivationPath": drv,
+                      "outputName": "out", "outputPath": output, **stores}
+            offers.append({
+                "id": label, "worker": label, "operation": str(29 + i), "claimant": route["claimant"],
+                "descriptor": "hydra-realization:1:" + json.dumps(launch, separators=(",", ":"), sort_keys=True),
+                "demand": [{"name": "slot", "units": 1}],
+            })
+
+        run()  # Initialize the ledger before workers open its protected history.
+        for route, policy in zip(queue["realizationWorkers"], queue["realizationEligibility"]["workers"]):
+            port = route["port"] = policy["port"] = native["allocate_port"]()
+            settings = root / f"worker-{port}.json"
+            settings.write_text(json.dumps({
+                "nix": nix, "nixStore": nix_store, "launchScopes": policy["launchScopes"],
+                "footprintScope": policy["footprintScope"],
+                "ledger": {"backend": "named-sqlite", "database": str(ledger), "executable": sqlite,
+                           "resourceLimits": limits, "pool": "build", "durableLaunches": True,
+                           "trustDirectSuccess": True, "claimant": route["claimant"]},
+            }))
+            process = subprocess.Popen([worker, settings, f"127.0.0.1:{port}"])
+            stack.callback(native["stop"], process)
+
+            def ready():
+                assert process.poll() is None
+                with socket.create_connection(("127.0.0.1", port), timeout=0.3):
+                    return True
+
+            native["wait_for"](ready, "worker listener")
+
+        with closing(sqlite3.connect(registrations)) as db, db:
+            db.execute("INSERT INTO hydra_realization_intents VALUES (0,'1','0',?,?, '0',?)",
+                       (b'["job"]', b"out", json.dumps({"placements": offers}).encode()))
+            db.execute("UPDATE hydra_realization_range SET next_request=1")
+        if advice:
+            queue["workerLocality"] = {"timeoutMs": 5000, "maxOffers": 8}
+        if advice == "unavailable":
+            queue["realizationEligibility"]["workers"][1]["footprintScope"] = "wrong-store"
+        events = [json.loads(line) for line in run().splitlines()]
+        plan, = [event for event in events if event["event"] == "planning" and event["readyRequests"]]
+        assert plan["mode"] == ("forecastConfigured" if advice else "inline"), plan
+        assert plan.get("phaseAdvice") == advice, plan
+        selected, = plan["selections"]
+        offer = offers[expected]
+        assert selected == {
+            "kind": "realization", "request": str(2**63), "generation": "0",
+            "machine": offer["worker"], "alternative": offer["id"],
+            "operation": offer["operation"], "charges": ["1"],
+        }, plan
+        assert check_grant(ledger, offer) == ("pending", 1, None)
+        assert [inventory(nix, target) for target in targets] == before
+
+        # Reconcile again without the provider. Even a changed selection is now durable.
+        queue.pop("workerLocality", None)
+        run()
+        assert check_grant(ledger, offer) == ("pending", 1, None)
+
+        def completed():
+            run("execute-realizations")
+            return check_grant(ledger, offer) == ("succeeded", 0, "retired-claimed")
+
+        native["wait_for"](completed, "named settlement")
+        assert completed()
+        after = [inventory(nix, target) for target in targets]
+        assert after[1 - expected] == before[1 - expected]
+        received = after[expected]
+        assert set(received) == set(inputs) | {output}, received
+        assert all(received[path] == info for path, info in inputs.items())
+        tool(nix_store, "--store", targets[expected], "--verify-path", "--", *received)
+        assert (root / offer["worker"] / output.lstrip("/")).read_bytes() == b"same job"
+        delta = inputs.keys() - before[expected].keys()
+        size = sum(received[path][0] for path in delta)
+        print(f"{name}: {offer['worker']}, {len(delta)} new input paths, {size} uncompressed NAR bytes")
+        return size
+
+    with ExitStack() as stack:
+        cold = trial(stack, "inline", 0, None)
+    with ExitStack() as stack:
+        warm = trial(stack, "locality", 1, "changed")
+    with ExitStack() as stack:
+        assert trial(stack, "scope-mismatch", 0, "unavailable") == cold
+    with ExitStack() as stack:
+        assert trial(stack, "reversed", 0, "declined", reverse=True) == warm
+    assert cold - warm == inputs[builder][0] - inputs[payload][0] > 0
+
+
+if __name__ == "__main__":
+    fixture(*sys.argv[1:])

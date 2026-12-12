@@ -9,7 +9,7 @@ import all Hydra.Completion.ResourceReservation
 import all Batteries.Data.Except
 import all Init.System.IO
 import all Init.System.ST
-import Hydra.Controller.NamedRealizationConsumer.SQLite
+public import Hydra.Controller.NamedRealizationConsumer.SQLite
 public import Std.Data.HashMap
 import Std.Data.HashSet.Basic
 public import Lean.Data.Json
@@ -37,6 +37,7 @@ private structure Worker where
   claimant : UInt64
   host : String
   port : Nat
+  footprintScope : Option String := none
   launchScopes : Array Launch
   deriving FromJson
 
@@ -56,6 +57,8 @@ public abbrev Resolver := {scope : LaunchScope.Scope} → {expected : LaunchDesc
 profile present in the exact grant. A planner's worker label is insufficient. -/
 public structure Policy where
   private mk ::
+  /-- Consumer endpoints already matched to the configured workers. -/
+  routes : Array (NamedRealizationConsumer.Route × Option String)
   resolve : Resolver
   scopes : Std.HashMap (UInt64 × String) (LaunchScope.Scope × Hydra.Store.Nix.Client)
 
@@ -78,15 +81,18 @@ public def read (queue : Json) : Except String (Option Policy) := do
       routes.size == config.workers.size do
     throw "realizationEligibility requires absolute tools and one entry per realization worker"
   let mut scopes : Std.HashMap (UInt64 × String) (LaunchScope.Scope × Hydra.Store.Nix.Client) := {}
+  let mut matched := #[]
   let mut claimants : Std.HashSet UInt64 := {}
   let mut endpoints : Std.HashSet (String × Nat) := {}
   for worker in config.workers do
     unless !worker.host.trimAscii.isEmpty && 0 < worker.port && worker.port < UInt16.size &&
         !worker.launchScopes.isEmpty && !claimants.contains worker.claimant &&
-        !endpoints.contains (worker.host, worker.port) &&
-        routes.any (fun route => route.claimant == worker.claimant && route.host == worker.host &&
-          route.port == worker.port && 0 < route.timeoutMs.getD 5000) do
+        !endpoints.contains (worker.host, worker.port) do
       throw "realizationEligibility requires distinct claimants and matching provisioned endpoints"
+    let some route := routes.find? (fun route => route.claimant == worker.claimant && route.host == worker.host &&
+        route.port == worker.port && 0 < route.timeoutMs.getD 5000)
+      | throw "realizationEligibility requires distinct claimants and matching provisioned endpoints"
+    matched := matched.push (route, worker.footprintScope)
     claimants := claimants.insert worker.claimant
     endpoints := endpoints.insert (worker.host, worker.port)
     for launch in worker.launchScopes do
@@ -100,7 +106,7 @@ public def read (queue : Json) : Except String (Option Policy) := do
       let scope : LaunchScope.Scope := ⟨launch.key, ⟨config.nixStore, launch.originStore⟩,
         ⟨config.nixStore, launch.targetStore⟩, launch.storeDir, launch.systems⟩
       scopes := scopes.insert key (scope, ⟨config.nixStore, launch.metadataStore.getD launch.originStore⟩)
-  return some ⟨fun launch source => launch.inspect config.nix source, scopes⟩
+  return some ⟨matched, fun launch source => launch.inspect config.nix source, scopes⟩
 
 
 /-- The exact reserved work and checked route selected before an origin read. -/

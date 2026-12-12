@@ -1,0 +1,25 @@
+syntax = "proto3";
+
+package hydra.footprint.v1;
+
+// Read-only advice before any grant. Use canonical, bounded messages.
+service WorkerFootprint {
+  rpc Observe(FootprintRequest) returns (FootprintReply);
+}
+
+message FootprintRequest {
+  bytes invocation = 1; // 32 fresh bytes per call
+  string store_scope = 2; // operator pin for one worker store incarnation
+  string claimant = 3; // canonical unsigned decimal
+  string descriptor = 4; // exact named reservation including the launch route
+  string request = 5;
+  string generation = 6;
+  string operation = 7;
+  string expected = 8; // canonical decimal, absent for first assignment
+}
+
+message FootprintReply {
+  string request_sha256 = 1; // lowercase SHA-256 of the exact request bytes
+  // Canonical decimal including "0". Unavailable observations fail the RPC.
+  string missing_nar_bytes = 2;
+}

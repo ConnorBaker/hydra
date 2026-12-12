@@ -852,6 +852,19 @@ The executable admission fixture starts with a prepared proposal, omits its scop
 
 The `lean-laws` {bpref "sqlite-reserved-evidence"}[joint authority] fixture reopens one SQLite ledger in three processes. A committed success retains its exact reference when its reply is lost, a stale assignment cannot replace it, and completion leaves the physical hold charged. The test separately releases a superseded assignment and races contenders for the last slot. Status-only, scoped evaluation, and unreserved evidence remain separate authorities. A private Nix store supplies a verified closure to the {bpref "shared-evidenced-realization-lease"}[evidenced shared lease]. After commit and before release, reopening recovers the same prepared reference and settles the hold without a new launch permission.
 
+## Comparing worker stores
+%%%
+tag := "worker-locality-checks"
+%%%
+
+Run `nix build -L --no-link .#checks.x86_64-linux.lean-laws` for the {ref "worker-locality-deployment"}[worker locality] checks. `WorkerFootprint.lean` must reject both an omitted byte count and a valid zero replayed for another invocation of the same proposal. To regenerate the protobuf bindings with the pinned `protoc` and a built `protocGenLean4Grpc` plugin, run `bash lean/Hydra/Agent/Grpc/Footprint/regenerate.sh`.
+
+`WorkerLocality.py` starts from a registered realization intent. It uses two direct named workers with `trustDirectSuccess` on loopback, a signed origin and separate private stores. Both workers lack the derivation. The first also lacks a static builder and the second a small data file. The path counts tie. The live comparison must move the inline planner’s choice to the second worker. Reverse the cached inputs and the first worker must win. With mismatched store identity the comparison must report `unavailable` and retain the first placement.
+
+The fixture checks the planning event against the exact grant and resource charge. Restart the scheduler without advice and require the same grant. Both target inventories must match their initial registrations immediately after planning. Verify settlement, output bytes and received paths at the winning worker and check that the other store stays unchanged. The test counts uncompressed NAR bytes of newly registered inputs, excluding the build output. It bypasses browser submission and evaluation.
+
+In a separate metadata probe with Nix 2.35.6, a two-path closure gave 262736, 480 and 0 missing NAR bytes on empty, partially populated and warm stores. A file in place of the store directory gave no estimate. The HTTP server recorded one cache information request and two path metadata requests. It hosted no archives. These observations concern the probe alone. Measuring network savings requires following the actual imports and verification through dispatch.
+
 ## Worker admission after controller replacement
 
 The `lean-laws` fixture `WorkerImports.lean` checks the combined import closure of the worker session, cache, observation and completion proofs, supervised execution, named consumer and generic observation projection. It rejects dependencies on selected Nix, Iets, database, gRPC and protobuf adapters, including private imports. This guard cannot establish physical quiescence. Code that opens SQLite histories imports `Hydra.Agent.Recovery` or `Hydra.Agent.ReservationScope` explicitly.

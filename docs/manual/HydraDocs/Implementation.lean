@@ -10,6 +10,8 @@ import Hydra.Agent.ExecutionBoundary
 import Hydra.Agent.LaunchScope
 import Hydra.Agent.Grpc
 import Hydra.Agent.Grpc.Completion
+import Hydra.Agent.Grpc.Footprint
+import Hydra.Controller.Planning.WorkerLocality.Grpc.Exchange
 import Hydra.Agent.LaunchDescriptor
 import Hydra.Agent.NamedAuthority.Nix
 import Hydra.Agent.NativeResult
@@ -60,6 +62,7 @@ import Hydra.Controller.Planning.Measured
 import Hydra.Controller.Planning.LocalityFile
 import Hydra.Controller.Planning.RecordingFile
 import Hydra.Controller.Planning.Scope
+import Hydra.Controller.Planning.WorkerLocality
 import Hydra.Controller.Planning.SystemdBaseline
 import Hydra.Controller.ManagedPublication
 import Hydra.Controller.ManagedPublication.Reclaim
@@ -160,6 +163,7 @@ import Hydra.Scheduler.Placement
 import Hydra.Scheduler.Placement.Refinement
 import Hydra.Scheduler.PlacementComposition
 import Hydra.Scheduler.Snapshot
+import Hydra.Store.DerivationFootprint
 import Hydra.Store.DerivationReplica
 import Hydra.Store.DerivationReplica.SQLite
 import Hydra.Store.NamedReceipt
@@ -714,6 +718,14 @@ In the {ref "verification"}[registration VM fixture], `nix copy --derivation` ex
 
 :::definition "nix-publication-capture" (parent := "nix-store-backend") (uses := "nix-store-queries, reference-closure-certificate") (lean := "Hydra.Store.PublicationEvidence.capture, Hydra.Store.PublicationEvidence.checkClosure_sound, Hydra.Store.PublicationEvidence.sameMetadata_lookup, Hydra.Store.PublicationEvidence.Receipt.usable")
 The checker compares exact roots and resolves every reference of the captured table. The adapter asks Nix to verify NAR contents and configured trust for all captured paths. A second read detects visible metadata drift. An optional origin table requires matching resolved identities throughout the closure. Given one coherent observation satisfying the interpretation premises, Lean proves usability at that destination. Retention needs a further observation or promise.
+:::
+
+:::theorem "derivation-footprint-estimate" (parent := "nix-store-backend") (uses := "nix-publication-capture") (lean := "Hydra.Store.DerivationFootprint.missing, Hydra.Store.DerivationFootprint.missing_eq_some_iff, Hydra.Store.DerivationFootprint.missing_zero_iff, Hydra.Store.DerivationFootprint.estimate")
+Given a list of required rows and a table of local registrations, the comparison returns a number exactly when each local match agrees on NAR hash, size and direct references. Repeated rows contribute repeatedly. The number sums uncompressed NAR sizes for the absent rows. With positive source sizes, zero means every required row has an exact match.
+
+The worker starts at one derivation and queries its direct references in batches. It expands each distinct path once, including the derivation itself. A successful local query must answer every request. Only an explicit JSON null counts as absent. Present registrations must include their references in the local store and the total must fit in 64 unsigned bits. A failed query, truncated answer or conflict makes the estimate unavailable. These are Nix adapter checks. A missing file can still have a registration, so zero cannot replace verification at launch.
+
+The score excludes build products outside the derivation’s reference closure, wire compression, cache verification and retries. For example, a warm worker may fetch every remote archive to verify its launch source even though no paths are missing. The observer can contact the cache for metadata. It performs no staging or archive verification. The operator must establish common source identity, the association with the intended destination store and freshness of the observations.
 :::
 
 :::theorem "nix-verified-derivation-replica" (parent := "nix-store-backend") (uses := "nix-derivation-handoff, nix-publication-capture, iets-derivation-correspondence") (lean := "Hydra.Store.DerivationReplica.Origin, Hydra.Store.DerivationReplica.observe, Hydra.Store.DerivationReplica.stage, Hydra.Store.DerivationReplica.Receipt.confirms, Hydra.Store.DerivationReplica.Receipt.metadata_eq, Hydra.Agent.realizeFromReplicas")
@@ -2029,7 +2041,7 @@ In `lean-tests/MeasuredAdmission.lean`, changing the source on an initially unse
 :::
 
 :::definition "queue-recording-forecast" (parent := "placement-implementation") (uses := "durable-queue-admission, scoped-load-observation, recorded-cpu-slots, forecast-selection-coverage") (lean := "Hydra.Controller.Planning.RecordingFile.Expected, Hydra.Controller.Planning.RecordingFile.matchesCalls, Hydra.Controller.Planning.RecordingFile.matchesCalls_iff, Hydra.Controller.Planning.RecordingFile.refine, Hydra.Controller.Planning.Measured.compareReport")
-Set the queue's `recordingForecast` to the path of a protected {bpref "aligned-recording-forecast"}[recording configuration]. Choose at most one of `forecast`, `recordingForecast`, `localityForecast` or a library comparison. The queue rereads the configuration for each nonempty checked plan. Protect it like the queue configuration. It contains local descriptors and selects the files the queue will read. Relative paths use the queue process's working directory.
+Set the queue's `recordingForecast` to the path of a protected {bpref "aligned-recording-forecast"}[recording configuration]. Choose at most one of `forecast`, `recordingForecast`, `localityForecast`, `workerLocality` or a library comparison. The queue rereads the configuration for each nonempty checked plan. Protect it like the queue configuration. It contains local descriptors and selects the files the queue will read. Relative paths use the queue process's working directory.
 
 Supply the reservation lineage's `domain` and identity (`ledger`), its `pool`, the parent `snapshotId` and an exclusive `validUntilMs`. On each recording offer include `operation` and `claimant` as canonical decimal strings and the exact first-grant `descriptor`, including the capacity binding for a named pool. Every listed request and alternative must match a captured call with these inputs. For each request in the incumbent, the comparison needs charges matching the worker and kind on every alternative. A changed descriptor on the second worker can therefore disable the comparison even when the first worker won and the planner sees an identical snapshot.
 
@@ -2046,7 +2058,7 @@ Set `localityForecast` to a protected JSON file. Supply the same reservation `do
 The queue asks the same planner once more, adding a resource named `transferBytes` with a limit one byte below the first sum. Unknown costs, a zero first sum, a resource name collision, an expired estimate or a partial reply leave the first plan intact. A complete reply must pass the {bpref "placement-transfer-estimate"}[strict comparison]. For example, a cheaper worker needing three cores cannot displace the first choice under a two-core limit. A different offer is possible only if it was eligible for the initial observation. The grant still uses the original binding and demand.
 :::
 
-The operator supplies comparable estimates for the actual stores and routes, including expected verification and import traffic. Even a warm store may require remote verification. A snapshot identifier can recur after restart. Keep estimates tied to the same worker instance and store history until expiry. Adding independent estimates can double-count a dependency shared by two jobs. The comparison establishes neither minimum cost nor actual network savings. Automatic inventory collection and agreement with traffic through dispatch remain open.
+The operator supplies comparable estimates for the actual stores and routes, including expected verification and import traffic. Even a warm store may require remote verification. A snapshot identifier can recur after restart. Keep estimates tied to the same worker instance and store history until expiry. Adding independent estimates can double-count a dependency shared by two jobs. The comparison establishes neither minimum cost nor actual network savings. For live derivation staging observations, see {bpref "queue-worker-locality"}[worker locality].
 
 :::theorem "metered-recording-cut" (parent := "placement-implementation") (uses := "queue-recording-forecast, held-load-projection") (lean := "Hydra.Controller.Planning.Baseline.Pair, Hydra.Controller.Planning.Baseline.Policy, Hydra.Controller.Planning.Baseline.bindAt, Hydra.Controller.Planning.Baseline.bindAt_window_iff, Hydra.Controller.Planning.Baseline.generate, Hydra.Scheduler.RecordingForecast.readHistory")
 For a metered baseline the queue reads history files and worker readings before taking a single UTC cut. That cut determines recording age and the start of the elapsed grid. The same execution, worker, kind, reference and deadline checks apply. The alignment records the proposed event offset, first-reading lag and exclusive end of the measured prefix (`observedEndUsec`) on the proposed grid. A sample limit leaves later demand unknown.
@@ -2065,7 +2077,7 @@ A conflicting receipt or claimant mismatch leaves the prepared proposal pending.
 :::definition "scheduler-admission-reporting" (parent := "placement-implementation") (uses := "validated-placement-candidates, scoped-grant-admission-loop, phase-advice-effect") (lean := "Hydra.Controller.Planning.OfferedRefinement, Hydra.Controller.Planning.candidates, Hydra.Controller.Planning.BoundSelection, Hydra.Controller.Planning.Observation, Hydra.Controller.Planning.Observation.phaseAdvice, Hydra.Controller.AdmissionReport.Session.observePlanning, Hydra.Controller.AdmissionReport.Session.finish")
 Placement reports record the hard limits and holds, elapsed time through planning, any comparison and local validation, and the proposals bound to the checked selections. The ready count describes the parent snapshot. A remote exchange can see a smaller window. Omission from a proposal establishes no eligibility or progress claim.
 
-For inline planning, `forecastConfigured` covers a manual forecast, a recording file, transfer estimates or a live comparison. The external planner mode remains `remote` with or without a forecast. The queue checks the first plan against the hard snapshot before running a comparison. For either mode, the two file adapters and `Measured.refine` report `phaseAdvice` after the controller validates a nonempty selection and binds every selected offer to its original grant call. Empty batches, failed initial plans and binding failures omit the field. A custom callback can also disable advice. A transport failure that leaves no second plan for comparison gives `unavailable`, even if the peer sent a malformed reply.
+For inline planning, `forecastConfigured` covers a manual forecast, a recording file, transfer estimates or a live comparison. The external planner mode remains `remote` with or without a forecast. The queue checks the first plan against the hard snapshot before running a comparison. For either mode, the file adapters, live worker probes and `Measured.refine` report `phaseAdvice` after the controller validates a nonempty selection and binds every selected offer to its original grant call. Empty batches, failed initial plans and binding failures omit the field. A custom callback can also disable advice. A transport failure that leaves no second plan for comparison gives `unavailable`, even if the peer sent a malformed reply.
 
 Admission reports separately record the authority's disposition and the caller journal's receipt settlement. A recovered receipt can describe an earlier sweep. An exact work operation joins a proposal to its submission and to later recovery across scheduler restarts. Reports can be lost on output failure, and dispatch, execution, and physical release require their own observations.
 :::
@@ -2090,6 +2102,44 @@ The optional policy filters fresh offers before planning and checks an exact cal
 *Open correspondence.* Establish that each registered offer describes the cited selection, that the metadata source agrees with the worker's origin on the exact derivation, and that the same scope and capability remain valid through commit. The resolver check alone cannot establish that an endpoint still serves that claimant, that a worker is reachable, or that it supports all required build features. Interrupted reads can delay progress.
 :::
 
+Two eligible workers can each lack two paths. One needs the derivation and a large builder. The other needs the same derivation and a small data file. Counting paths cannot distinguish them. Compare the uncompressed sizes of the missing inputs before committing either assignment.
+
+:::theorem "worker-footprint-reply" (parent := "placement-implementation") (uses := "placement-transfer-estimate") (lean := "Hydra.Agent.Grpc.Footprint.encodeRequest, Hydra.Agent.Grpc.Footprint.decodeRequest, Hydra.Agent.Grpc.Footprint.encodeReply, Hydra.Agent.Grpc.Footprint.decodeReply_exact, Hydra.Agent.Grpc.Footprint.register, Hydra.Agent.Grpc.Footprint.client")
+The unary body decoder accepts a number only in the canonical reply encoding for that number and the SHA-256 digest of the exact request bytes. Each request binds a fresh 32-byte challenge, the configured store scope and the proposed call including its claimant, generation, operation, replacement expectation and named descriptor. A zero requires the explicit decimal string `0`. The `WorkerFootprint.lean` fixture rejects a dropped count and a measured zero replayed for a different invocation of the same proposal.
+
+Requests carry at most 32 KiB and replies at most 132 bytes of protobuf data. The descriptor allows up to 16384 UTF-8 bytes and the count up to 64 decimal digits. The scalar counts missing uncompressed NAR bytes in the requested derivation closure. A trusted route, distinct challenges, stable canonical encoding, absence of digest collisions for the compared calls and a fixed store incarnation over the advice window remain assumptions. The digest authenticates no peer. This check establishes neither physical presence at execution nor actual traffic savings.
+:::
+
+:::theorem "worker-locality-probe" (parent := "placement-implementation") (uses := "named-realization-eligibility-adapter, validated-placement-candidates") (lean := "Hydra.Controller.Planning.WorkerLocality.Observe, Hydra.Controller.Planning.WorkerLocality.Target, Hydra.Controller.Planning.WorkerLocality.Observed, Hydra.Controller.Planning.WorkerLocality.probe, Hydra.Controller.Planning.WorkerLocality.probe_observed")
+Every score returned by a successful probe batch, including zero, has a successful observation for that captured offer. The call uses the exact request generation and named grant inputs, the endpoint and store scope for its claimant, and the comparison deadline. Matching this observation to a physical store requires trusted routing and worker evidence.
+:::
+
+:::theorem "worker-locality-comparison" (parent := "placement-implementation") (uses := "placement-transfer-estimate") (lean := "Hydra.Controller.Planning.WorkerLocality.finish, Hydra.Controller.Planning.WorkerLocality.finish_spec")
+Starting with a checked plan, the comparison preserves its ordered work and original hard limits. A change requires a strictly smaller reported sum and both planning clock readings in order, at or after the start and strictly before the deadline.
+:::
+
+:::definition "queue-worker-locality" (parent := "placement-implementation") (uses := "worker-locality-probe, worker-locality-comparison, worker-footprint-reply, derivation-footprint-estimate") (lean := "Hydra.Controller.Planning.WorkerLocality.Config, Hydra.Controller.Planning.WorkerLocality.Config.validate, Hydra.Controller.Planning.WorkerLocality.refine")
+For an eligible batch of realizations the queue requests each worker's {bpref "derivation-footprint-estimate"}[missing uncompressed NAR bytes] for staging the selected derivation closure. It checks all routes before asking. For one request, the alternatives must agree on the derivation path, output name, optional output path and store directory. Operators must ensure the origins agree on the actual derivation and its closure.
+
+The queue checks ledger lineage before probing and again after the second planner call. A missing {bpref "worker-footprint-reply"}[reply] or a failed comparison keeps the original placement. The extra dimension `transferBytes` carries only this staging measure. Admission checks the original binding, eligibility and resources. New probes cannot move an existing grant.
+:::
+
+The sum compares complete plans. If two jobs need the same missing 100-byte input at one store, their sum is 200 bytes. Separate stores needing 60 bytes each win the comparison even though 120 exceeds the 100-byte union. Some proposed grants can also lose a race. The estimate excludes source verification, compression, later substitutes and build traffic. Agreement with traffic and inventory through execution remains open.
+
+:::theorem "worker-footprint-exchange" (parent := "placement-implementation") (uses := "authority-call-exchange, worker-footprint-reply") (lean := "Hydra.Controller.Planning.WorkerLocality.Grpc.Exchange.Query, Hydra.Controller.Planning.WorkerLocality.Grpc.Exchange.answers, Hydra.Controller.Planning.WorkerLocality.Grpc.Exchange.Delivered, Hydra.Controller.Planning.WorkerLocality.Grpc.Exchange.exchange_iff, Hydra.Controller.Planning.WorkerLocality.Grpc.Exchange.caller_trace, Hydra.Controller.Planning.WorkerLocality.Grpc.Exchange.absent, Hydra.Controller.Planning.WorkerLocality.Grpc.Exchange.old_zero")
+The two projected endpoints can finish with the caller receiving a given count exactly when the request decodes back to the submitted proposal and the worker callback on its descriptor returns that count within the reply field bound. The request includes the store scope and challenge. Completion projects to the caller's request and correlated response. A missing reading cannot supply even zero. If a previous query is reused, a canonical zero can still decode under the codec assumption even when the new observation is missing.
+:::
+
+:::theorem "worker-footprint-observation" (parent := "placement-implementation") (uses := "worker-footprint-exchange, worker-locality-probe") (lean := "Hydra.Agent.Grpc.Footprint.fetch, Hydra.Controller.Planning.WorkerLocality.Grpc.endpoint, Hydra.Controller.Planning.WorkerLocality.Grpc.observe, Hydra.Controller.Planning.WorkerLocality.Grpc.Exchange.Paired, Hydra.Controller.Planning.WorkerLocality.Grpc.Exchange.Roundtrip, Hydra.Controller.Planning.WorkerLocality.Grpc.Exchange.client_ok, Hydra.Controller.Planning.WorkerLocality.Grpc.Exchange.stale, Hydra.Controller.Planning.WorkerLocality.Grpc.Exchange.handler_ok, Hydra.Controller.Planning.WorkerLocality.Grpc.Exchange.observed, Hydra.Controller.Planning.WorkerLocality.Grpc.Exchange.score")
+Each returned estimate using the scheduler's worker observer admits such an exchange at the captured claimant and store scope. The client validates its own request, fetches the reply and checks time again. A post-fetch reading at either deadline excludes every score. An OK handler response requires the corresponding callback to have returned a count.
+
+This bridge assumes that successful fetches for the checked requests correspond to OK handler runs on identical bytes at the provisioned worker and that bounded canonical reply values round-trip. Client and worker IO states are separate. The result gives a matching execution for each score, with no chronology across hosts or inventory guarantee at execution time. Protect routing, use distinct challenges and keep store identity fixed.
+:::
+
+:::theorem "worker-locality-correspondence" (parent := "placement-implementation") (uses := "queue-worker-locality, worker-footprint-observation, named-realization-eligibility-correspondence, nix-store-refinement") (tags := "open-obligation")
+*Open obligation.* Relate each observed registration to the configured worker’s actual store and to a common interpretation of the selected derivation at every origin. Account for changes between observation, admission and launch. To claim less network traffic, measure verification, compression, shared imports, retries and substitutions for the grants that actually won. A lower proposal sum alone cannot establish that claim.
+:::
+
 :::definition "retiring-live-admission" (parent := "placement-implementation") (uses := "live-first-grant-admission, sqlite-prepared-placement-retirement, prepared-placement-policy-change") (lean := "Hydra.Controller.RetiringAdmission.run")
 This opt-in controller reads the exact history for each pending preparation. A successful absent read can lead to an explicit and authorized permanent withdrawal. A confirmed exact retirement removes that operation from the pending view and from fresh offers. Other live preparations observed in the journal still block their generation. A failed withdrawal response leaves it blocked for the sweep, and a subsequent sweep reads the retained fence.
 
@@ -2105,7 +2155,7 @@ This ledger binding alone allows independent ledgers to read the same headless r
 
 The unit pool can use an optional startup withdrawal policy that invokes retirement-aware admission. Each permission identifies one complete first-grant call. A matching pending call requires a confirmed retirement to stop blocking alternate offers. A matching fresh call is deferred before preparation, and a payload mismatch withholds authorization. A missing enrollment keeps a pending preparation live. Once the ledger initializes retirement, restarts must continue to use its typed adapter. An empty policy resumes the adapter without supplying new withdrawals.
 
-Both inline and remote planning first ask for placement under the hard limits. An invalid first answer fails planning. Choose at most one of `forecast`, `recordingForecast`, `localityForecast` or a library comparison. For a comparison, the queue needs a complete vector for every alternative of every selected request. It checks the request and alternative identifiers, work kind and any supplied machine. A raw forecast row without a kind applies only to realizations. A duplicate request and alternative pair or an unreadable file disables comparison.
+Both inline and remote planning first ask for placement under the hard limits. An invalid first answer fails planning. Choose at most one of `forecast`, `recordingForecast`, `localityForecast`, `workerLocality` or a library comparison. For a comparison, the queue needs a complete vector for every alternative of every selected request. It checks the request and alternative identifiers, work kind and any supplied machine. A raw forecast row without a kind applies only to realizations. A duplicate request and alternative pair or an unreadable file disables comparison.
 
 For a nonempty first plan with a manual forecast the queue reads that file and applies the {bpref "phase-forecast-guard"}[forecast guard] to the original hard snapshot. A supplied identifier must match that parent exactly. The remote window and forecast projection have separate identifiers. For an expiring file the queue checks wall time before and after the advisory call. A malformed guard, mismatched identifier or missing required clock reading leaves the checked first plan in place. The same fallback applies if either reading falls outside the interval. Even a valid placement returned after expiry gives `unavailable` for the comparison.
 

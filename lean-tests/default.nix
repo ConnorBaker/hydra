@@ -356,6 +356,7 @@ pkgs.runCommand "hydra-lean-laws" { } ''
   check_lean --run ${./WorkerDispatch.lean} ${pkgs.sqlite.bin}/bin/sqlite3 \
     "$PWD/controller-worker.sqlite3"
   check_lean --run ${./WorkerCompletionEcho.lean}
+  check_lean --run ${./WorkerFootprint.lean}
   check_lean --run ${./NamedRealizationScope.lean} ${pkgs.sqlite.bin}/bin/sqlite3 \
     ${pkgs.bash}/bin/bash ${pkgs.coreutils}/bin/ln "$TMPDIR/realization-scope"
   check_lean --run ${./JobsetPlacement.lean}
@@ -472,6 +473,12 @@ pkgs.runCommand "hydra-lean-laws" { } ''
         ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store ${pkgs.stdenv.hostPlatform.system} \
         ${pkgs.pkgsStatic.bashNonInteractive}/bin/bash ${pkgs.coreutils}/bin/chmod \
         "$replica_dir/key" "$replica_dir" ${leanLibrary}/bin/hydra-run ${pkgs.sqlite.bin}/bin/sqlite3
+      echo "Checking automatic named placement against private Nix stores"
+      ${pkgs.coreutils}/bin/timeout --kill-after=5s 180s \
+        ${pkgs.python3}/bin/python3 ${./WorkerLocality.py} ${./NativeWorkerGateway.py} \
+        ${leanLibrary}/bin/hydra-scheduler ${leanLibrary}/bin/hydra-worker ${pkgs.sqlite.bin}/bin/sqlite3 \
+        ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store ${pkgs.stdenv.hostPlatform.system} \
+        ${pkgs.pkgsStatic.bashNonInteractive}/bin/bash "$replica_dir/key" "$TMPDIR/worker-locality"
     )
     NIX_CONFIG="$retention_nix_config" check_lean --run ${./RetainedPublication.lean} nix \
       ${pkgs.sqlite.bin}/bin/sqlite3 ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store "$TMPDIR/retained-publication"

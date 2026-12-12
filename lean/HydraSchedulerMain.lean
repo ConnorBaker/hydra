@@ -2,6 +2,7 @@ import Grpc.Health
 import Hydra.Scheduler.Grpc
 import Hydra.Scheduler.Grpc.Upload
 import Hydra.Controller.DurableQueue
+import Hydra.Controller.Planning.WorkerLocality.Grpc
 import Hydra.Controller.WarmPool.Command
 import Hydra.Controller.NamedEvaluationConsumer.SQLite
 import Hydra.Controller.NamedRealizationConsumer.SQLite
@@ -71,6 +72,7 @@ private def usage :=
 
 private def reconcile (file : String) (once : Bool) : IO UInt32 := do
   discard <| Hydra.Controller.DurableQueue.runFile file once (some openRemotePlanner)
+    (observeWorker := some Hydra.Controller.Planning.WorkerLocality.Grpc.observe)
   return 0
 
 private def evaluatorEndpoint (route : Hydra.Controller.NamedEvaluationConsumer.Route) :

@@ -3,6 +3,8 @@ import Hydra.Transport.Grpc
 import Hydra.Agent.NamedAuthority.Nix
 import Hydra.Agent.NamedAuthority.Grpc
 import Hydra.Agent.Grpc
+import Hydra.Agent.Grpc.Footprint
+import Hydra.Store.DerivationFootprint
 import Hydra.Agent.LaunchDescriptor.NamedCapacity
 import Hydra.Completion.ResourceReservedSQLite
 import Hydra.Completion.SQLiteHistory
@@ -89,6 +91,9 @@ private structure Config where
   nixStore : Option String := none
   profiles : Option (Array Profile) := none
   launchScopes : Option (Array ScopeConfig) := none
+  /-- Enable metadata advice for one operator-pinned destination store on
+  a trusted named worker listener. Change on replacement or restore. -/
+  footprintScope : Option String := none
   managedNix : Option ManagedNixConfig := none
   deriving FromJson
 
@@ -132,7 +137,7 @@ private structure RemoteConfig where
   trustDirectSuccess : Bool
 
 private def remoteConfig (json : Json) : Except String RemoteConfig := do
-  onlyFields json ["namedAuthority", "nix", "nixStore", "profiles", "launchScopes"]
+  onlyFields json ["namedAuthority", "nix", "nixStore", "profiles", "launchScopes", "footprintScope"]
   let raw ← json.getObjVal? "namedAuthority"
   onlyFields raw ["host", "port", "timeoutMs", "history", "scope", "claimant", "trustDirectSuccess"]
   let fields ← raw.getObj?
@@ -490,6 +495,33 @@ private inductive Action where
   | serve (bind : String)
   | retain (directory file : System.FilePath) (reference : Option String)
 
+private def footprintStore (selector : String) : Bool :=
+  selector == "local" ||
+    (selector.startsWith "local?root=/" && !selector.toList.any fun c =>
+      c == '&' || c == '%' || c == '#' || c == '\x00' || c.isWhitespace)
+
+/-- Only accept exact named work on a provisioned route. There is no RPC
+for an arbitrary path list or a store selector chosen by a caller. -/
+private def withFootprint (server : _root_.Grpc.Server) (identity : String) (claimant : UInt64)
+    (nix : System.FilePath) (scopes : Std.HashMap String ProvisionedScope) :
+    IO _root_.Grpc.Server := do
+  unless Agent.Grpc.Footprint.validScope identity && !scopes.isEmpty do
+    throw (IO.userError "footprintScope requires a valid identity and dynamic launch scopes")
+  let mut destination := none
+  for (_, route) in scopes do
+    let s := route.launch
+    unless s.storeDir.toString == "/nix/store" && footprintStore s.origin.store &&
+        footprintStore s.target.store && destination.all (· == s.target.store) do
+      throw (IO.userError "footprintScope requires local routes and one target store")
+    destination := some s.target.store
+  return Agent.Grpc.Footprint.register server claimant identity fun encoded => do
+    let .ok (descriptor, _) := Agent.LaunchDescriptor.NamedCapacity.interpret encoded | return none
+    let some route := scopeFor scopes descriptor | return none
+    let .ok ⟨expected, _⟩ := Agent.LaunchScope.resolve route.launch descriptor | return none
+    let source := route.cache.getD route.launch.origin
+    Store.DerivationFootprint.estimate nix source route.launch.target route.launch.storeDir
+      expected.derivationPath
+
 private def runWorker (file : String) (action : Action) : IO Unit := do
   let json ← IO.ofExcept (Json.parse (← IO.FS.readFile file))
   let config : Config ← IO.ofExcept (fromJson? json)
@@ -535,6 +567,15 @@ private def runWorker (file : String) (action : Action) : IO Unit := do
       | throw (IO.userError "worker profile or expected selection did not match")
     return selected
   let base := _root_.Grpc.Health.register _root_.Grpc.Server.empty
+  let base ← match config.footprintScope with
+    | none => pure base
+    | some identity => do
+      let claimant := match source with
+        | .ledger ledger => ledger.claimant
+        | .remote remote => some remote.route.claimant
+      let some principal := claimant | throw (IO.userError "footprintScope requires a named claimant")
+      unless named do throw (IO.userError "footprintScope requires a named authority")
+      withFootprint base identity principal nix scopes
   let accepts := fun descriptor => (selection descriptor).isSome
   let ledgerConfig ← match source with
     | .ledger ledger => pure ledger

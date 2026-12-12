@@ -4,6 +4,7 @@ public import Hydra.Controller.LiveAdmission
 public import Hydra.Controller.DurableQueue.RealizationEligibility
 public import Hydra.Controller.DurableQueue.Capacity
 public import Hydra.Controller.DurableQueue.SQLiteCursor
+public import Hydra.Controller.Planning.WorkerLocality
 public import Hydra.Scheduler.ForecastGuard
 public import Hydra.Scheduler.PhaseAdvice
 public import Hydra.Scheduler.RemotePlanner
@@ -104,6 +105,8 @@ public structure Config where
   recordingForecast : Option System.FilePath := none
   /-- Protected transfer estimates for one cheaper placement attempt. -/
   localityForecast : Option System.FilePath := none
+  /-- Observe missing derivation data on the eligible workers before comparison. -/
+  workerLocality : Option Planning.WorkerLocality.Config := none
   /-- Optional remote placement service in place of the inline planner. -/
   remotePlanner : Option RemotePlanner := none
   /-- Optional protobuf window size for the remote queue, within the client request limit. -/
@@ -139,6 +142,7 @@ public instance : FromJson Config where
       forecast := ← json.getObjValAs? (Option System.FilePath) "forecast"
       recordingForecast := ← json.getObjValAs? (Option System.FilePath) "recordingForecast"
       localityForecast := ← json.getObjValAs? (Option System.FilePath) "localityForecast"
+      workerLocality := ← (fields.get? "workerLocality").mapM fromJson?
       remotePlanner := ← json.getObjValAs? (Option RemotePlanner) "remotePlanner"
       plannerWindowBytes := ← json.getObjValAs? (Option Nat) "plannerWindowBytes"
       interval := ← json.getObjValAs? (Option Nat) "interval"
@@ -454,13 +458,25 @@ A live comparison replaces the manual forecast. It runs only for checked
 nonempty plans. A failed comparison retains the first proposal. -/
 public def run (config : Config) (once : Bool)
     (openRemote : Option OpenRemotePlanner := none)
-    (live : Option LiveComparison := none) : IO AdmissionLoop.Exit := do
+    (live : Option LiveComparison := none)
+    (observeWorker : Option Planning.WorkerLocality.Observe := none) : IO AdmissionLoop.Exit := do
   if live.isSome && config.recordingForecast.isSome then
     throw (IO.userError "configure either a recording forecast or a live comparison")
   let live := live <|> config.recordingForecast.map (Planning.RecordingFile.refine clockMs)
   if live.isSome && config.localityForecast.isSome then
     throw (IO.userError "configure localityForecast without a recording forecast or live comparison")
   let live := live <|> config.localityForecast.map (Planning.LocalityFile.refine clockMs)
+  let live ← match config.workerLocality with
+    | none => pure live
+    | some comparison => do
+      if live.isSome || config.forecast.isSome then
+        throw (IO.userError "configure workerLocality without other placement comparisons")
+      let some policy := config.realizationEligibility
+        | throw (IO.userError "workerLocality requires realizationEligibility")
+      let some observe := observeWorker
+        | throw (IO.userError "workerLocality requires a worker observation adapter")
+      IO.ofExcept (comparison.validate policy)
+      pure (some (Planning.WorkerLocality.refine IO.monoMsNow comparison policy observe))
   if live.isSome && config.forecast.isSome then
     throw (IO.userError "configure only one forecast or live comparison")
   let some sqlite ← (match config.sqlite with
@@ -649,7 +665,8 @@ public def run (config : Config) (once : Bool)
 /-- Read a queue configuration and run the configured admission scope. -/
 public def runFile (file : System.FilePath) (once : Bool)
     (openRemote : Option OpenRemotePlanner := none)
-    (live : Option LiveComparison := none) : IO AdmissionLoop.Exit :=
-  do run (← readJson file) once openRemote live
+    (live : Option LiveComparison := none)
+    (observeWorker : Option Planning.WorkerLocality.Observe := none) : IO AdmissionLoop.Exit :=
+  do run (← readJson file) once openRemote live observeWorker
 
 end Hydra.Controller.DurableQueue
