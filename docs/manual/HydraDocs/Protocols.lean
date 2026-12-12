@@ -15,6 +15,7 @@ import Hydra.Evaluator.ReportDelivery
 import Hydra.Evaluator.ReportStream
 import Hydra.Protocol.AsyncEvaluationStart
 import Hydra.Protocol.CompletionRecovery
+import Hydra.Protocol.CompletionRecovery.Persistence
 import Hydra.Protocol.CompletionSession
 import Hydra.Protocol.Discovery
 import Hydra.Protocol.DiscoveryProjection
@@ -530,13 +531,18 @@ For either variant, the projected synchronous network admits a complete trace th
 
 Commands, asynchronous calls, and polls can implement these read and recovery observations under the same history guarantees. An advisory wake-up can affect when a caller queries the authority. Progress after a missed wake-up requires eventual reconciliation and a responsive authority.
 
-:::theorem "recover-committed-completion" (parent := "protocols") (uses := "persistence-contract, notification-contract, sequential-completion-history")
-*Open refinement.* After a terminal commit is acknowledged or a terminal read exposes the decision, each subsequent authoritative read for that generation returns the observed decision, including after failures covered by the persistence contract. A conflicting retry leaves the committed outcome unchanged.
-Eventual recovery requires a waiter that retries, eventual connectivity, and a responsive read with the required visibility. A missed or duplicate wake-up leaves these guarantees unchanged.
+:::definition "completion-waiter" (parent := "protocols") (uses := "persistence-contract, notification-contract") (lean := "Hydra.Protocol.CompletionRecovery.Exposed, Hydra.Protocol.CompletionRecovery.Waiter, Hydra.Protocol.CompletionRecovery.Waiter.Received, Hydra.Protocol.CompletionRecovery.Waiter.Correlated, Hydra.Protocol.CompletionRecovery.Waiter.Reconciles, Hydra.Protocol.CompletionRecovery.Waiter.Responsive")
+A commit receipt, an agreeing replay receipt or a terminal read exposes a decision. A waiter watches one generation. For each answered read it started strictly after exposure, require a covered finite history containing the exposure, the read and that reply. Timer opportunities and notification counts can trigger reads. A responsive service delivers a definitive reply in finite time to each read submitted while connected. This condition leaves the answer unspecified.
 :::
 
-:::proof "recover-committed-completion" (uses := "completion-preserves-decisions")
-*Proof plan.* Use the preservation laws after relating recovery to a backend history that retains decisions exposed by authoritative operations and serves a read with the required visibility.
+:::theorem "recover-committed-completion" (parent := "protocols") (uses := "completion-waiter, completion-read-trace, persistent-terminal-visibility, completion-preserves-decisions") (lean := "Hydra.Protocol.CompletionRecovery.recovered_read, Hydra.Protocol.CompletionRecovery.recovered_conflict, Hydra.Protocol.CompletionRecovery.retained_retry, Hydra.Protocol.CompletionRecovery.Waiter.eventual, Hydra.Protocol.CompletionRecovery.overlapping_poll, Hydra.Protocol.CompletionRecovery.no_timer")
+In a covered linearizable history, every answered authoritative read of that generation started strictly after exposure returns the decision. At the read's position in one legal order, both projected networks admit a complete trace delivering that answer, with or without a wake-up. A later retry proposing a different decision gets a conflict if answered. Even if the reply is lost, the retry leaves the history unchanged in any legal order that includes it.
+
+After exposure, suppose the waiter starts a read at each position with a timer opportunity or one or more hints, unless a terminal reply to a post-exposure read has already arrived. With timer opportunities arbitrarily late, eventual continuous connectivity and responsive service, the waiter eventually receives the exposed decision. The hint count is unrestricted, including zero and duplicates. This progress result uses only terminal visibility and correlation for the read values.
+:::
+
+:::proof "recover-committed-completion" (uses := "persistent-terminal-visibility, completion-read-trace, completion-preserves-decisions")
+Response precedence puts the exposure before the later call. Preserve the decision up to that position and apply the sequential read or conflict law. Pick a timer opportunity after exposure and connectivity. Either a qualifying reply already arrived or the waiter submits a read and receives an answer. Terminal visibility fixes its value in both cases. An overlapping read may still return pending after a commit. A waiter relying solely on a missed wake-up can wait forever even with continuous connectivity and a responsive service. The model assumes the polling and service conditions and does not verify a running listener.
 :::
 
 :::definition "worker-completion-session" (parent := "protocols") (lean := "Hydra.Protocol.CompletionSession.Phase, Hydra.Protocol.CompletionSession.Message, Hydra.Protocol.CompletionSession.Path")
@@ -556,7 +562,7 @@ The two-step path reaches completion after issuing the identity carried by the r
 :::
 
 :::proof "completion-session-refinement" (uses := "recover-committed-completion")
-*Proof plan.* Relate the history returned after reconnection to the durable completion committed before the read. The history determines the terminal result.
+*Proof plan.* Place each delivered reply in a covered history containing the earlier exposure. Justify the timer, connectivity and response assumptions of the {bpref "completion-waiter"}[waiter] for the deployed caller and service.
 :::
 
 ## Worker execution control

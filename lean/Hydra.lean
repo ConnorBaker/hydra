@@ -60,6 +60,7 @@ public import Hydra.Controller.NamedRealizationConsumer.SQLite
 public import Hydra.Controller.NamedRetention
 public import Hydra.Controller.Notifications
 public import Hydra.Controller.Notifications.Refinement
+public import Hydra.Controller.Notifications.Runtime
 public import Hydra.Controller.ParallelEvaluation
 public import Hydra.Controller.Planning
 public import Hydra.Controller.Planning.Measured
@@ -145,6 +146,7 @@ public import Hydra.Evaluator.ShardPlanner
 public import Hydra.Evaluator.Usage
 public import Hydra.Protocol.AsyncEvaluationStart
 public import Hydra.Protocol.CompletionRecovery
+public import Hydra.Protocol.CompletionRecovery.Persistence
 public import Hydra.Protocol.CompletionSession
 public import Hydra.Protocol.Discovery
 public import Hydra.Protocol.DiscoveryProjection

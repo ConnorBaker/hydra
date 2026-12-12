@@ -7,6 +7,7 @@ import Hydra.Completion.Store
 import Hydra.Controller.GrantProposalJournal
 import Hydra.Controller.JobsetRunRegistry
 import Hydra.Controller.Notifications
+import Hydra.Controller.Notifications.Runtime
 import Hydra.Controller.RealizationHandoff
 import Hydra.Controller.ReportMaterialization.Ordered
 import Hydra.Controller.ReportMaterialization.Recovery
@@ -282,7 +283,7 @@ One legal order explaining the calls in a trace suffices to preserve each expose
 A caller reserves a generation and receives confirmation. A resolution records success but its reply is lost. An authoritative read returns success. If only the reservation is protected, a successor can serve a snapshot containing just that reservation. A read started after the first read returns can then report pending. The calls before promotion admit a legal order. The combined history loses an exposed decision and admits no legal order.
 :::
 
-A backend claiming linearizability must identify all the calls and authoritative replies in its scope, justify its initial state and establish the legal order for every possible trace under its declared crash and visibility assumptions. It must explain when a reply counts as an acknowledgement and how recovery preserves exposed decisions. The {bpref "sql-completion-refinement"}[SQL] and {bpref "database-failover-refinement"}[failover] obligations remain open. Eventual {bpref "recover-committed-completion"}[recovery] also needs a responsive authority and a caller that retries.
+A backend claiming linearizability must identify all the calls and authoritative replies in its scope, justify its initial state and establish the legal order for every possible trace under its declared crash and visibility assumptions. It must explain when a reply counts as an acknowledgement and how recovery preserves exposed decisions. The {bpref "sql-completion-refinement"}[SQL] and {bpref "database-failover-refinement"}[failover] obligations remain open. For eventual {bpref "recover-committed-completion"}[recovery], justify response and connectivity guarantees, correlate delivered replies with the caller’s reads and provide polling opportunities even when no hints arrive.
 
 [Herlihy and Wing, Linearizability](https://www.cs.cmu.edu/~wing/publications/HerlihyWing90.pdf)
 
@@ -386,8 +387,20 @@ tag := "backend-conformance"
 Backend refinement and substitution
 :::
 
-:::theorem "notification-backend-refinement" (parent := "backend-correctness") (uses := "notification-inventory-reconciliation, notification-hint-journal-refinement")
-Show that an adapter preserves the scoped pending inventory and the first exact acknowledgement through replacement. Relate a recipient's repeatable effect or evidence read to the acknowledgement when the original reply is lost. State which accepted work remains discoverable during an outage and which delivery progress depends on the recipient.
+:::theorem "notification-sweep-runtime" (parent := "backend-correctness") (uses := "notification-inventory-reconciliation") (lean := "Hydra.Controller.Notifications.Runtime.Walk, Hydra.Controller.Notifications.Runtime.reconcile_trace, Hydra.Controller.Notifications.Runtime.Walk.ids, Hydra.Controller.Notifications.Runtime.Walk.attempted, Hydra.Controller.Notifications.Runtime.complete_sweep, Hydra.Controller.Notifications.Runtime.acknowledgement_iff")
+A failed pending read returns its error before any attempt. Given a complete pending inventory with unique keys at a committed view, a returned sweep attempts each of those occurrences once. Hints can change the order. Missing, duplicate or unrelated hints leave the inventoried keys and their multiplicities unchanged. A row error appears alongside that key and the sweep continues. An attempt can stop before delivery if the binding has changed or already has a receipt.
+
+An attempt returns an acknowledgement result, even a refusal, exactly when a fresh lookup finds the exact pending binding, delivery returns a receipt, verification succeeds and the journal returns that result for the receipt.
+:::
+
+:::theorem "notification-replacement-sweep" (parent := "backend-correctness") (uses := "notification-sweep-runtime") (lean := "Hydra.Controller.Notifications.Runtime.Update, Hydra.Controller.Notifications.Runtime.retained_receipt")
+Suppose a receipt committed before its reply was lost. After any finite sequence of modeled records and acknowledgements in that scope, the journal retains the original binding and receipt. An exact acknowledgement retry returns `replayed` without changing the journal. A returned replacement sweep using a complete current pending inventory with unique keys omits that key. If delivery took effect but the occurrence is still pending, the next such sweep attempts it again.
+:::
+
+A caller can pass an empty list after a listener failure. A blocked listener can prevent the sweep from starting, and a blocked recipient can delay every later row. A hint cannot repair an omitted row. The store must preserve the modeled history and supply a complete view. The recipient must justify its receipt and deduplicate or reconcile retries if only one external effect is promised.
+
+:::theorem "notification-backend-refinement" (parent := "backend-correctness") (uses := "notification-replacement-sweep, notification-hint-journal-refinement")
+*Open refinement.* Show that an adapter preserves the scoped pending inventory and the first exact acknowledgement through replacement. Relate a recipient's repeatable effect or evidence read to the acknowledgement when the original reply is lost. State which accepted work remains discoverable during an outage and which delivery progress depends on the recipient.
 :::
 
 :::theorem "backend-refinement" (parent := "backend-correctness")
