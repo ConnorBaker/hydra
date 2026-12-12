@@ -82,6 +82,7 @@ pkgs.runCommand "hydra-lean-laws" { } ''
   check_lean --run ${./SQLitePrelaunch.lean} ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/unused.sqlite3"
   check_lean --run ${./Prelaunch.lean} ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/unused-profile.sqlite3"
   echo "Checking optional and attributed evaluation metrics"
+  check_lean ${./PortableImports.lean}
   mkdir "$TMPDIR/usage"
   ${pkgs.coreutils}/bin/timeout --kill-after=5s 60s \
     ${leanLibrary}/bin/hydra-lean -DwarningAsError=true --run ${./EvaluatorUsage.lean} \
@@ -96,6 +97,7 @@ pkgs.runCommand "hydra-lean-laws" { } ''
     ${leanLibrary}/bin/hydra-lean -DwarningAsError=true ${./PhaseAdvice.lean}
   check_lean --run ${./PhaseTelemetry.lean} ${pkgs.sqlite.bin}/bin/sqlite3 \
     "$PWD/phase-telemetry.sqlite" "$PWD/phase-forecast.json"
+  check_lean --run ${./RecordingForecast.lean} ${leanLibrary}/bin/hydra-phase-forecast
   mkdir "$TMPDIR/realization-telemetry"
   check_lean --run ${./RealizationTelemetry.lean} ${pkgs.bash}/bin/bash \
     ${pkgs.coreutils}/bin/chmod "$TMPDIR/realization-telemetry"

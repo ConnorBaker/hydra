@@ -1,6 +1,6 @@
 module
 
-public import Hydra.Evaluator.Journal
+public import Hydra.Evaluator.Usage.Execution
 import Hydra.Usage.CgroupV2
 
 /-! A resource observation belongs to one physical execution of an
@@ -11,18 +11,6 @@ are independent. -/
 namespace Hydra.Evaluator.Usage
 
 open Hydra.Usage.CgroupV2 (counter readCounter)
-
-/-- Names one physical execution under a journal authority. Replaying an
-observation retains this identity. Starting another execution needs a fresh
-identity, including when it serves the same logical invocation. -/
-public structure Execution where
-  /-- The evaluation authority that names the attempt. -/
-  authority : String
-  /-- The producer attempt whose execution was measured. -/
-  attempt : Journal.Attempt
-  /-- The distinct physical start within the authority. -/
-  id : String
-  deriving DecidableEq, Repr
 
 /-- Usage of the operator-owned scope, including its descendants. A metric
 can be unavailable independently of the others. A store daemon or remote IFD

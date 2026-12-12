@@ -23,7 +23,7 @@ public inductive Metric where
   | cpuMilli
   | runnableMilli
   | memoryBytes
-  deriving DecidableEq, BEq, Hashable, FromJson, ToJson
+  deriving DecidableEq, BEq, ReflBEq, LawfulBEq, Hashable, FromJson, ToJson
 
 /-- A measurement basis shared by independently identified providers. -/
 public structure Measurement where
@@ -163,6 +163,7 @@ public structure Config where
 
 public instance : FromJson Config where
   fromJson? json := do
+    if (← json.getObj?).contains "recordings" then throw "use the aligned recording configuration"
     let grid ← json.getObjValAs? Grid "grid"
     let declared ← ForecastGuard.parse json (some grid.originMs)
     return {
@@ -176,7 +177,8 @@ public instance : FromJson Config where
       validUntilMs := declared.validUntilMs
     }
 
-private def name (worker : String) (metric : Metric) (slot : Nat) : String :=
+/-- Shared forecast resource identity for a worker, metric and grid slot. -/
+public def name (worker : String) (metric : Metric) (slot : Nat) : String :=
   "phase:" ++ (toJson (worker, metric, slot)).compress
 
 /-- One omitted quantity, with its exact offer and dimension when applicable. -/
@@ -240,7 +242,8 @@ public instance : ToJson Report where
       ("name", toJson resource.name), ("limit", toJson resource.limit), ("held", toJson resource.held)])),
     ("offers", toJson report.offers), ("observed", toJson report.observed), ("issues", toJson report.issues)]
 
-private def pointValue (point : Point) : Metric → Option Nat
+/-- Round interval CPU averages up to milli-threads and keep sampled gauges in their original units. -/
+public def pointValue (point : Point) : Metric → Option Nat
   | .cpuMilli => do
     guard (point.runningUsec != 0)
     let cpuUsec ← point.cpuUsec
@@ -274,7 +277,8 @@ private def estimate (offer : Offer) (metric : Metric) (beginUsec endUsec profil
 private def issue (offer : Offer) (dimension : Option String) (reason : String) : Issue :=
   ⟨some offer.request, some offer.alternative, dimension, reason⟩
 
-private def checkMeasurement (clock : Option Clock) (series : Series) (offer : Offer)
+/-- Check a profile against the proposed clock, measurement domain and memory basis. -/
+public def checkMeasurement (clock : Option Clock) (series : Series) (offer : Offer)
     (profile : Profile) : Except String Unit := do
   let some expectedClock := clock | throw "grid clock is unavailable"
   let some profileClock := profile.clock | throw "profile clock is unavailable"
@@ -301,22 +305,27 @@ private def checkAttribution (offer : Offer) (profile : Profile) : Except String
     RetainedProfile.validate
       ⟨profile.citation, binding, profile.points, profile.clock, profile.scope, profile.kind⟩
 
+/-- Validate the history name, grid shape and unique worker metrics before projection. -/
+public def Grid.validate (grid : Grid) (history : String) : Except String Unit := do
+  unless !history.trimAscii.isEmpty && grid.slotUsec > 0 && grid.slots > 0 && !grid.series.isEmpty do
+    throw "expected a history, positive grid dimensions, and at least one worker metric"
+  let mut metrics : Std.HashSet (String × Metric) := {}
+  for series in grid.series do
+    unless !series.worker.trimAscii.isEmpty && series.held.size == grid.slots do
+      throw "each worker metric needs one held reading per slot"
+    if metrics.contains (series.worker, series.metric) then throw "duplicate worker metric"
+    metrics := metrics.insert (series.worker, series.metric)
+
 /-- Build the finite placement feed. Worker dimensions outside an offer's
 destination contribute zero. Destination readings use the grid clock and
 series measurement basis, with omissions reported per affected dimension.
 This projection is unguarded. Use generate for configured restrictions. -/
 public def project (history : String) (grid : Grid)
     (offers : Array (Offer × Except String Profile)) : Except String Report := do
-  unless !history.trimAscii.isEmpty && grid.slotUsec > 0 && grid.slots > 0 && !grid.series.isEmpty do
-    throw "expected a history, positive grid dimensions, and at least one worker metric"
-  let mut metrics : Std.HashSet (String × Metric) := {}
+  grid.validate history
   let mut resources := #[]
   let mut issues := #[]
   for series in grid.series do
-    unless !series.worker.trimAscii.isEmpty && series.held.size == grid.slots do
-      throw "each worker metric needs one held reading per slot"
-    if metrics.contains (series.worker, series.metric) then throw "duplicate worker metric"
-    metrics := metrics.insert (series.worker, series.metric)
     for (held, index) in series.held.zipIdx do
       let resource := name series.worker series.metric index
       match held with

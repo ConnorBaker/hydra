@@ -2,6 +2,7 @@ module
 
 public import Hydra.Evaluator.JournalAuthority
 public import Hydra.Evaluator.PhaseTelemetry
+import Hydra.Usage.PhaseRecording
 import Hydra.Usage.SystemdTelemetry
 
 /-! Observe the transient Iets service from its separate capture owner.
@@ -107,11 +108,6 @@ private def delay (ms : Nat) : IO Unit := do
     if now ≥ deadline || (← IO.checkCanceled) then return
     IO.sleep (min 25 (deadline - now)).toUInt32
 
-private def stopped : PhaseSampler.Stop → String
-  | .sampleLimit => "sampleLimit"
-  | .sourceUnavailable => "sourceUnavailable"
-  | .clockStalled => "clockStalled"
-
 /-- Observe from a dedicated task in the detached capture process. A successful
 first reading establishes the offset. Keep the offset and termination reason
 outside the native profile, in a recording envelope distinct from an array of
@@ -136,9 +132,8 @@ public def observe (attachment : Attachment) (directory : System.FilePath)
   let captured ← PhaseSampler.collect source config.intervals (delay config.intervalMs)
   let some profile := captured.profile | return
   let some offsetUsec ← offset.get | return
-  publish (config.directory / s!"{nonce}.json") (Json.mkObj [
-    ("unit", toJson unit), ("profile", toJson profile), ("offsetUsec", toJson offsetUsec),
-    ("stopped", toJson (stopped captured.stopped))])
+  let recording : PhaseRecording.Recording := ⟨profile, .postSpawn, offsetUsec, captured.stopped⟩
+  publish (config.directory / s!"{nonce}.json") ((toJson recording).setObjVal! "unit" (toJson unit))
 
 end Telemetry
 

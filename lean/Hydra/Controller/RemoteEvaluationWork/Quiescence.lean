@@ -1,7 +1,7 @@
 module
 
 public import Hydra.Controller.RemoteEvaluationWork
-import Hydra.Evaluator.ManagedIets
+import Hydra.Evaluator.ManagedIets.Descriptor
 
 namespace Hydra.Controller.RemoteEvaluationWork
 

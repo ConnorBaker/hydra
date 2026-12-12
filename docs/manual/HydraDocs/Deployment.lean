@@ -418,7 +418,7 @@ The {bpref "managed-evaluation-phase-observer"}[observer] runs in the detached c
 
 Look for `<command-nonce>.json` in the telemetry directory. Publication requires at least one complete interval and never overwrites an existing recording. A short execution, late start marker, lost attachment or write failure can leave no file. Inspect the command `unit`, native `profile`, initial delay `offsetUsec` and stop reason `stopped` together. The offset measures time from the helper's timestamp just after spawning Iets to the first successful reading. The observer stops at `sampleLimit`, `sourceUnavailable` or `clockStalled`. The capture owner can cancel sampling when journal capture ends. Use the journal and execution authority to check completion and capacity release.
 
-Keep this record intact. The forecast generator takes an array of profiles and aligns the first interval at slot zero. Extracting a late profile silently shifts its samples earlier. Withhold it from a launch-aligned forecast unless you can justify the alignment. Leave `assumeFinished` false for a partial recording. The collector does not update the queue's forecast.
+Keep this record intact with its `postSpawn` reference for {ref "aligned-recordings-deployment"}[forecasting from late recordings]. Extracting the profile into a bare array silently moves the first interval to the planning origin. The collector does not update the queue's forecast.
 
 ### Publishing derivations from a managed evaluator
 %%%
@@ -722,7 +722,7 @@ By default a managed worker can release capacity after a verified failed command
 
 ### Forecasts from evaluation and realization phases
 
-Upgrade every `hydra-phase-forecast` generator before supplying evaluation profiles. Older generators ignore `kind` and can label evaluation measurements as realization demand. Regenerate any affected forecasts. The current {bpref "phase-forecast-feed"}[feed] matches a native profile by its work kind and exact citation. Omitting `kind` in a profile or configuration offer means `realization`. An explicit `null` or unknown kind fails decoding.
+Upgrade every `hydra-phase-forecast` generator before supplying evaluation profiles. Older generators ignore `kind` and can label evaluation measurements as realization demand. Regenerate any affected forecasts. The current {bpref "phase-forecast-feed"}[feed] matches a native profile by its work kind and exact citation. For the bare profile array below, omitting `kind` in a profile or configuration offer means `realization`. An explicit `null` or unknown kind fails decoding.
 
 For example, save this evaluation prefix as `profiles.json`. The historical invocation and its physical start identify the measurement. The request to be placed can be a different invocation.
 
@@ -791,7 +791,67 @@ Each point supplies its interval length `runningUsec` in the declared clock. Opt
 
 The Tribuchet archive supplies realization profiles only. To import one, provide `database` in place of `profiles`, choose the `running` clock for the grid, and record `archiveMeasurement` on each offer whose historical population and memory basis are independently known. The declaration has the same shape as a series's `measurement`. The importer records it as a caller assumption because the archive omitted measurement scope. [Optional archive format](https://github.com/connorbaker/tribuchet/blob/efbdf3d82a1e869805195527d8cb106b3e47d780/crates/tribuchet/src/hub/record.rs#L61-L74)
 
-Use the exact alternative ID from the work's registered placements and the exact build, key, worker, and recording timestamp from the retained profile. Set `grid.originMs` to the planning observation's Unix milliseconds. Each `held` array and its `limit` use the series' measurement basis on the grid's clock. The clock and measurement population must match the profile, and a memory series additionally needs a matching basis such as `charged` or `physicalFootprint`. Use `null` for an unavailable held value. Missing held load disables the generated advice. With `assumeFinished` set to `false`, a slot past the tracked duration remains unavailable. The `true` setting forecasts zero charge beyond the tracked span as an explicit prediction. Recompute the file when the aligned baseline or proposed offers change. The native placement path checks original grants separately.
+Use the exact alternative ID from the work's registered placements and the exact build, key, worker, and recording timestamp from the retained profile. Set `grid.originMs` to the planning observation's Unix milliseconds. Each `held` array and its `limit` use the series' measurement basis on the grid's clock. The clock and measurement population must match the profile, and a memory series additionally needs a matching basis such as `charged` or `physicalFootprint`. Use `null` for an unavailable held value. In the bare profile and archive modes, missing held load disables the generated advice. With `assumeFinished` set to `false`, a slot past the tracked duration remains unavailable. The `true` setting forecasts zero charge beyond the tracked span as an explicit prediction. Recompute the file when the aligned baseline or proposed offers change. The native placement path checks original grants separately.
+
+### Align a late recording with a proposed start
+%%%
+tag := "aligned-recordings-deployment"
+%%%
+
+Save this illustrative evaluation recording as `evaluation.json`. In production, use an intact file from {ref "managed-evaluation-telemetry"}[managed Iets telemetry] or an equivalent provider. Supply one file per recording.
+
+```
+{
+  "unit": "example.service", "reference": "postSpawn",
+  "offsetUsec": 150000, "stopped": "sampleLimit",
+  "profile": {
+    "kind": "evaluation", "clock": "elapsed",
+    "citation": {"build":"meter-9", "worker":"worker-a",
+                 "key":"ci-evaluation", "recordedAtMs":1700000000000},
+    "execution": {"authority":"ci-journal", "attempt":"17/0", "occurrence":"start-9"},
+    "scope": {"provider":"local-meter", "identity":"group-9",
+              "domain":"resourceGroup", "memoryBasis":"charged"},
+    "points": [
+      {"runningUsec":1000000, "cpuUsec":250000, "memoryBytes":1048576},
+      {"runningUsec":1000000, "cpuUsec":750000, "memoryBytes":2097152}
+    ]
+  }
+}
+```
+
+Save the proposed placement as `aligned.json` in the same directory.
+
+```
+{
+  "history": "ci-executions", "recordings": ["evaluation.json"],
+  "cutMs": 1700000000500, "snapshotId": "1/0/0", "validUntilMs": 1700000003000,
+  "grid": {
+    "originMs": 1700000001000, "clock": "elapsed", "slotUsec": 1000000, "slots": 2,
+    "series": [
+      {"worker":"worker-a", "metric":"cpuMilli", "limit":8000, "held":[1000,1000],
+       "measurement":{"domain":"resourceGroup"}},
+      {"worker":"worker-a", "metric":"memoryBytes", "limit":8589934592, "held":[0,0],
+       "measurement":{"domain":"resourceGroup", "memoryBasis":"charged"}}
+    ]
+  },
+  "offers": [{
+    "request":"18/0", "alternative":"worker-a", "worker":"worker-a",
+    "kind":"evaluation", "workKey":"ci-evaluation", "maxAgeMs":1000,
+    "profile":{"build":"meter-9", "worker":"worker-a",
+               "key":"ci-evaluation", "recordedAtMs":1700000000000},
+    "execution":{"authority":"ci-journal", "attempt":"17/0", "occurrence":"start-9"},
+    "reference":"postSpawn", "offsetUsec":100000
+  }]
+}
+```
+
+From that directory, run `nix run .#hydra-phase-forecast -- aligned.json > aligned-forecast.json`. Inspect `alignment`, `observed` and the resulting resources. Expect `issues` for both metrics in slot zero. The proposed helper timestamp falls 100 ms after the grid origin. The first reading follows that timestamp by another 150 ms, so `alignedUsec` is 250000. Only the second one-second slot is fully covered. Both measured intervals overlap it. Taking the larger observed value per metric yields `[750,2097152]`. CPU values are interval averages rounded up to milli-threads. Memory values are sampled charged bytes. Neither bounds peaks between samples.
+
+* Use a unique citation across all recording files, even across kinds. Match the historical execution and reference exactly. The target worker, work key and explicit kind must agree with the recording. Use `postSpawn` for the helper's observation after spawn. Use `launch` only for a provider measuring delay from launch itself. The offer's offset predicts when that reference will occur. It does not schedule a start.
+* Choose a history cutoff `cutMs` no later than `grid.originMs`. The recording must end at or before the cutoff and be at most `maxAgeMs` old then. That limit applies to `recordedAtMs`, so individual samples can be older. The generator can read files later for replay. Its acquisition timestamp cannot establish which files were available at the cutoff. Retain that evidence separately.
+* Supply every eligible alternative. Estimate other work's load in each slot with `held`. Use worker-local resources only, since an offer contributes zero on other workers. Match the measured population and, for memory, accounting basis.
+* The generator keeps a metric and elapsed slot only when every destination has known held load and full measurements for its offers. A missing reading drops that metric and slot everywhere. One unmatched offer or no common measurements leaves no advice. No `stopped` value proves completion. Omit `assumeFinished` in this mode.
+* Before installing the file as `forecast`, replace the example snapshot and times. The queue checks the exact parent `snapshotId` and the interval from `originMs` inclusive to `validUntilMs` exclusive before and after comparison. The cutoff alone imposes no expiry. Original placement eligibility and capacity checks still apply.
 
 ### Collect a Linux realization profile
 

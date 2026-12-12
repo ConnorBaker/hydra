@@ -1,6 +1,7 @@
 module
 
 public import Hydra.Evaluator.IetsJournal
+public import Hydra.Evaluator.ManagedIets.Descriptor
 public import Hydra.Evaluator.ManagedIets.Telemetry
 
 /-! A Linux systemd execution boundary for a local Iets process tree.
@@ -11,8 +12,6 @@ supervisor can distinguish that exit from the manager's reply. -/
 namespace Hydra.Evaluator.ManagedIets
 
 open Lean Journal
-
-private def profileVersion := "systemd-cgroup-v2"
 
 /-- A fresh name for an invocation of the protected local system manager. -/
 public def freshNonce : IO String := do
@@ -25,17 +24,6 @@ public def writeHandoff (file : System.FilePath) (wire : String) : IO Unit := do
   let handle ← IO.FS.Handle.mk file .writeNew
   handle.putStr wire
   handle.flush
-
-/-- The producer opt-in is part of the exact profile's journal binding. -/
-public def profileDescriptor : Json :=
-  Json.mkObj [("managedExecution", toJson profileVersion)]
-
-/-- Recognize the opt-in and reject unknown versions of the same field. -/
-public def enabled (descriptor : Option Json) : Except String Bool := do
-  let some descriptor := descriptor | return false
-  let .ok requested := descriptor.getObjVal? "managedExecution" | return false
-  unless requested == toJson profileVersion do throw "unsupported managed evaluator boundary"
-  return true
 
 /-- The trusted system manager, helper, and private state directory. -/
 public structure Configuration where

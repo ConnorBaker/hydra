@@ -40,13 +40,13 @@ public inductive Domain where
   | process
   | ownedProcesses
   | resourceGroup
-  deriving DecidableEq, FromJson, ToJson
+  deriving DecidableEq, Hashable, FromJson, ToJson
 
 /-- The meaning of the bytes supplied by a memory meter. -/
 public inductive MemoryBasis where
   | charged
   | physicalFootprint
-  deriving DecidableEq, FromJson, ToJson
+  deriving DecidableEq, Hashable, FromJson, ToJson
 
 /-- The population and meter identity declared by the observing provider. -/
 public structure Scope where

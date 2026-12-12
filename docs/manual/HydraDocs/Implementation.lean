@@ -69,6 +69,7 @@ import Hydra.Controller.SharedRealization
 import Hydra.Controller.SQLiteGrantProposalJournal
 import Hydra.Controller.SQLiteRealizationRegistration
 import Hydra.Controller.StandingEvaluation
+import Hydra.Evaluator.ManagedIets.Descriptor
 import Hydra.Evaluator.ManagedIets.Detached
 import Hydra.Evaluator.ManagedIets.Telemetry
 import Hydra.Controller.WorkerDispatch.Grpc
@@ -92,11 +93,13 @@ import Hydra.Evaluator.PostgresJournal
 import Hydra.Evaluator.Prelaunch
 import Hydra.Protocol.EvaluationPrelaunch
 import Hydra.Scheduler
+import Hydra.Scheduler.CommonDimensions
 import Hydra.Scheduler.ForecastGuard
 import Hydra.Scheduler.Grpc
 import Hydra.Scheduler.Highs
 import Hydra.Scheduler.PhaseAdvice
 import Hydra.Scheduler.PhaseTelemetry
+import Hydra.Scheduler.RecordingForecast
 import Hydra.Scheduler.Placement
 import Hydra.Scheduler.Placement.Refinement
 import Hydra.Scheduler.PlacementComposition
@@ -107,6 +110,8 @@ import Hydra.Store.Nix
 import Hydra.Store.PublicationEvidence
 import Hydra.Transport.Grpc
 import Hydra.Usage.PhaseAccounting
+import Hydra.Usage.PhaseAlignment
+import Hydra.Usage.PhaseRecording
 import Hydra.Usage.SystemdTelemetry
 import Hydra.Web.Jobsets.DurableEvaluator
 import Hydra.Web.Jobsets.IetsDurableEvaluator
@@ -140,6 +145,7 @@ import Hydra.Evaluator.Remote
 import Hydra.Evaluator.SQLiteJournal
 import Hydra.Evaluator.ShardPlanner
 import Hydra.Evaluator.Usage
+import Hydra.Evaluator.Usage.Execution
 
 open Verso.Genre Manual
 open Informal
@@ -1306,10 +1312,14 @@ For a nonempty selection with comparison enabled, a missing forecast, unusable p
 
 The controls in `lean-tests/PhaseAdvice.lean` separate these observations. A valid reply to the projected snapshot can still reverse the selected requests and be declined. With all forecast charges zero, the planner can choose a different offer on the same machine and report a change. A change alone establishes neither its cause nor an improvement in execution time.
 
-:::definition "evaluation-phase-source" (parent := "placement-implementation") (uses := "phase-measurement-source") (lean := "Hydra.Evaluator.PhaseTelemetry.source, Hydra.Usage.PhaseProfile.Kind, Hydra.Usage.PhaseProfile.validateAttribution, Hydra.Usage.PhaseProfile.RetainedProfile.validate")
+### Measuring one execution
+
+:::definition "evaluation-phase-source" (parent := "placement-implementation") (uses := "phase-measurement-source") (lean := "Hydra.Evaluator.Usage.Execution, Hydra.Evaluator.ManagedIets.profileDescriptor, Hydra.Evaluator.ManagedIets.enabled, Hydra.Evaluator.PhaseTelemetry.source, Hydra.Usage.PhaseProfile.Kind, Hydra.Usage.PhaseProfile.validateAttribution, Hydra.Usage.PhaseProfile.RetainedProfile.validate")
+An evaluator client can identify a physical execution and recognize the managed profile policy without importing the Linux execution or meter adapters. The execution identity lives in `Hydra.Evaluator.Usage.Execution` and the policy descriptor in `Hydra.Evaluator.ManagedIets.Descriptor`. The `PortableImports.lean` check examines transitive imports of the evaluator profiles, telemetry and queue clients. It leaves the platform provider and its runtime behavior to separate checks.
+
 A provider can supply live readings for one evaluation. The adapter binds the journal authority, invocation, attempt number and physical execution identifier. The provider supplies the meter incarnation, worker, work key, clock and measurement scope. The sampler retains the work kind with the measured intervals. Attribution checks require nonblank names for the execution, incarnation, worker and work key, and for the provider and identity of a supplied scope.
 
-An unavailable reading, an I/O error while reading or a change of meter incarnation ends observation. The sampler retains only complete intervals. An error in the caller's wait action still propagates. Historical Iets wall time and arena allocation alone cannot supply the intervals.
+An unavailable reading, an I/O error while reading or a change of meter incarnation ends observation. The sampler retains only complete intervals. It computes CPU use by subtraction when both counters are present and the second is at least the first. Otherwise the increment is unknown. It assigns the ending reading’s memory and runnable gauges to the interval that just ended. A burst between readings can go unseen. An error in the caller's wait action still propagates. Historical Iets wall time and arena allocation alone cannot supply the intervals.
 :::
 
 :::theorem "consecutive-phase-accounting" (parent := "placement-implementation") (uses := "phase-measurement-source") (lean := "Hydra.Usage.PhaseAccounting.Chain, Hydra.Usage.PhaseAccounting.Chain.append, Hydra.Usage.PhaseAccounting.Chain.comparable, Hydra.Usage.PhaseAccounting.exists_chain_iff, Hydra.Usage.PhaseAccounting.Chain.elapsed, Hydra.Usage.PhaseAccounting.Advances, Hydra.Usage.PhaseAccounting.cpuTotal, Hydra.Usage.PhaseAccounting.Chain.cpu_exact, Hydra.Usage.PhaseAccounting.Chain.cpu_delta, Hydra.Usage.PhaseAccounting.cpuTotal_append, Hydra.Usage.PhaseAccounting.Chain.cpu_gap")
@@ -1335,7 +1345,7 @@ An evaluator with a protected journal can enable telemetry for one managed profi
 
 After spawning Iets, the helper can publish a marker containing the command nonce, the producer unit's invocation and a monotonic timestamp. A separate task in the capture service waits for that marker, derives the unit name from the same nonce and asks the meter for that invocation. The execution identity combines the journal authority, invocation and attempt number with the command nonce. The meter follows the systemd invocation of the producer service, including the helper and its descendants.
 
-With at least one complete interval, the observer can publish a recording containing the unit, profile, stop reason and offset from the helper's post-spawn timestamp to the first reading. This offset omits any time before that timestamp. Using the profile on a forecast grid requires accounting for the unmeasured start and any missing tail. A sample limit or lost meter gives no evidence of idle time or capacity release.
+With at least one complete interval, the observer can publish a recording containing the unit, profile, stop reason and `postSpawn` reference. Its `offsetUsec` measures the delay from the helper's post-spawn timestamp to the first reading. This offset omits any time before that timestamp. Using the profile on a forecast grid requires accounting for the unmeasured start and any missing tail. A sample limit or lost meter gives no evidence of idle time or capacity release.
 
 Capture requests cancellation after processing the journal outcome. An interrupted observation can still leave a measured prefix. Report delivery and sealing require no observer result. Timely shutdown assumes responsive local storage and bounded calls to the trusted manager.
 :::
@@ -1346,6 +1356,16 @@ Capture requests cancellation after processing the journal outcome. An interrupt
 Establish the integrity of the private marker and recording, the manager's invocation identity, the cgroup membership and the meter's clock and counter semantics. Account separately for work outside the service, including work delegated to the Nix daemon. The interval laws alone cannot establish these physical observations.
 :::
 
+:::definition "managed-realization-cgroup-telemetry" (parent := "placement-implementation") (uses := "linux-phase-meter, phase-forecast-feed, managed-worker-recovery") (lean := "Hydra.Agent.ExecutionBoundary.Boundary.observesUnjoinedAdmission, Hydra.Agent.NixExecutionBoundary.buildUnitName, Hydra.Agent.RealizationTelemetry.Target.openAdmitted, Hydra.Agent.RealizationTelemetry.openSystemd")
+The realization observer verifies the exact admitted assignment before a join is recorded and derives the build unit name from that occurrence. The managed executor owns the name. Run the observer outside the build cgroup. It pins the first invocation it sees at attachment. The exported bare profile identifies both the boundary occurrence and that invocation. It supplies no offset from launch. Observation can begin after launch and end before the build finishes. The observer issues no launch, settlement or result commands.
+:::
+
+:::theorem "macos-realization-telemetry" (parent := "placement-implementation") (uses := "phase-measurement-source, phase-forecast-feed") (tags := "open-obligation")
+*Open adapter correspondence.* A macOS observer can offer the same measurement interface for a supervised process or an explicitly owned process population. Its supervisor must bind that population to the retained execution and distinguish process incarnations before attributing readings. Sampled physical footprint can use its declared memory basis. A missing process observation leaves a whole-population reading unavailable when the provider cannot account for that process. A cumulative CPU counter over a changing population must account for exited processes included in its scope. A terminal `wait4` total and a largest-process RSS observation describe separate quantities from live interval metrics. Tribuchet's macOS worker illustrates both reaped usage and samples of an owned UID's footprint. Hydra's adapter and the runtime checks for its scope and identity remain open. [Reaped usage](https://github.com/connorbaker/tribuchet/blob/efbdf3d82a1e869805195527d8cb106b3e47d780/crates/tribuchet/src/worker/agent/rusage.rs#L1-L24) [Footprint sample](https://github.com/connorbaker/tribuchet/blob/efbdf3d82a1e869805195527d8cb106b3e47d780/crates/tribuchet/src/worker/agent/darwin.rs#L143-L171)
+:::
+
+### Projecting historical demand
+
 :::theorem "phase-forecast-guard" (parent := "placement-implementation") (lean := "Hydra.Scheduler.ForecastGuard, Hydra.Scheduler.ForecastGuard.validate, Hydra.Scheduler.ForecastGuard.parse, Hydra.Scheduler.ForecastGuard.accepts, Hydra.Scheduler.ForecastGuard.acceptsAt?, Hydra.Scheduler.ForecastGuard.accepts_expiring_iff")
 For a forecast with an explicit `validUntilMs`, the guard accepts a supplied time exactly when `originMs` is present, the time is at or after that origin and strictly before expiry, and any supplied `snapshotId` is nonblank and matches the parent snapshot exactly. Times are milliseconds since the Unix epoch. An expiring forecast requires a clock reading.
 
@@ -1353,34 +1373,64 @@ Without an expiry, only the optional identity restriction applies. The grid orig
 :::
 
 :::definition "phase-forecast-feed" (parent := "placement-implementation") (uses := "phase-advice-preserves-hard-plan, conservative-phase-envelope, phase-measurement-source, evaluation-phase-source, phase-forecast-guard") (lean := "Hydra.Scheduler.ForecastGuard.fields, Hydra.Usage.PhaseProfile.Kind.fromObject, Hydra.Scheduler.PhaseTelemetry.Measurement, Hydra.Scheduler.PhaseTelemetry.Offer, Hydra.Scheduler.PhaseTelemetry.readTribuchet, Hydra.Scheduler.PhaseTelemetry.project, Hydra.Scheduler.PhaseTelemetry.generate, Hydra.Scheduler.PhaseTelemetry.Report.forecast")
-The forecast app reads native profiles from collectors using the agreed units. A collector can compact intervals with the extracted `phase-profile` crate and pass the retained record to a separate reporting process. Each offer must identify exactly one record by work kind and citation. The citation includes the meter incarnation, worker, work key and recording time. The adapter records when it acquired the profile for projection. A missing or ambiguous match leaves the offer without a charge vector.
+The forecast app can read an array of native profiles without explicit timing offsets. For recordings with a known reference event, use the {bpref "aligned-recording-forecast"}[aligned projection]. A collector can compact intervals with the extracted `phase-profile` crate and pass the retained record to a separate reporting process. Each offer must identify exactly one record by work kind and citation. The citation includes the meter incarnation, worker, work key and recording time. The adapter records when it acquired the profile for projection. A missing or ambiguous match leaves the offer without a charge vector.
 
-An evaluation requires `"kind":"evaluation"` on both the native profile and the offer. An omitted kind means realization for compatibility with earlier profiles and offers. An explicit null or unknown kind fails decoding. Archive rows always describe realizations.
+On the profile array path an evaluation requires `"kind":"evaluation"` on both the native profile and the offer. An omitted kind means realization for compatibility with earlier profiles and offers. An explicit null or unknown kind fails decoding. Archive rows always describe realizations.
 
 The optional Tribuchet archive importer accepts profiles from successful recorded builds. It rejects an ambiguous result join and checks the archive build ID, record time, work key, and worker. The result row and acquisition time accompany the report. The archive omits the physical `RunId` and measurement scope. The caller can supply the recording's population and memory basis as an explicit per-offer archive assumption. This assumption stays in the report alongside the archive row. The archive read supplies no launch or recovery evidence. [Archive schema](https://github.com/connorbaker/tribuchet/blob/efbdf3d82a1e869805195527d8cb106b3e47d780/crates/tribuchet/src/hub/record.rs#L35-L74) [Record writer](https://github.com/connorbaker/tribuchet/blob/efbdf3d82a1e869805195527d8cb106b3e47d780/crates/tribuchet/src/hub/record/api.rs#L181-L198)
 
 A phase contributes consumed CPU averaged over its recorded interval, optional sampled runnable demand, or sampled memory in bytes. Each worker's slot uses the maximum of the projected phase values that overlap it. A Tribuchet profile uses its running clock, which excludes time spent frozen. The separate Linux collector records elapsed time. Work outside the measured scope and activity finer than one point remain unknown. The upstream archive uses zero when no runnable or memory reading is available, so its importer treats those zeroes as unknown. The native format and extracted `phase-profile` crate preserve an observed zero. [Tribuchet sampling and compaction](https://github.com/connorbaker/tribuchet/blob/efbdf3d82a1e869805195527d8cb106b3e47d780/crates/tribuchet/src/worker/arbiter/profile.rs#L6-L39)
 
-The caller supplies one clock for the future grid and a measurement population for each worker series. Memory series additionally declare charged bytes or physical-footprint bytes. Held values and limits use their series' declared basis. The projection places each evaluation or realization at slot zero on its historical worker. A projected reading requires the same clock and series basis, regardless of provider identity. The report retains the attribution, tracked duration, clock and scope of the observed profile. It distinguishes missing metadata from incompatible declarations and omits the affected offers. Older inputs can decode with missing metadata and leave advice unavailable. Clock conversion and calibration of historical observations remain open.
+The caller supplies one clock for the future grid and a measurement population for each worker series. Memory series additionally declare charged bytes or physical-footprint bytes. Held values and limits use their series' declared basis. For a bare profile or archive row, projection starts at slot zero on the historical worker. Removing a recording’s offset can shift its measured load into earlier slots. A projected reading requires the same clock and series basis, regardless of provider identity. The report retains the attribution, tracked duration, clock and scope of the observed profile. It distinguishes missing metadata from incompatible declarations and omits the affected offers. Older inputs can decode with missing metadata and leave advice unavailable. Clock conversion and calibration of historical observations remain open.
 
-The generator takes the origin from `grid.originMs` and rejects a second origin at the top level. It validates the declarations and copies the origin and optional restrictions into the report. Historical reports can be regenerated after expiry. The lower-level `project` operation alone adds no restrictions.
+The generator takes the origin from `grid.originMs` and rejects a second origin at the top level. It validates the declarations and copies the origin and optional restrictions into the report. Historical reports can be regenerated after expiry. The lower-level `PhaseTelemetry.project` operation alone adds no restrictions.
 
-For direct Lean callers, `Report.forecast` checks the identifier and time at conversion. If the guard fails or a required time is missing, the forecast supplies no usable charges. Convert the report again for each use because the resulting value has no clock.
+For direct Lean callers, `PhaseTelemetry.Report.forecast` checks the identifier and time at conversion. If the guard fails or a required time is missing, the forecast supplies no usable charges. Convert the report again for each use because the resulting value has no clock.
 
-An unknown held value leaves the whole forecast unavailable. The generated offers carry the worker and work kind through to the snapshot comparison. Choosing the historical runs and supplying a current fleet baseline remain the caller's responsibility.
+For bare profiles and archive rows, an unknown held value leaves the whole forecast unavailable. The generated offers carry the worker and work kind through to the snapshot comparison. Choosing the historical runs and supplying a current fleet baseline remain the caller's responsibility.
 :::
 
 :::theorem "phase-forecast-rejection" (parent := "placement-implementation") (uses := "phase-forecast-feed, phase-advice-effect") (lean := "Hydra.Scheduler.PhaseTelemetry.Report.forecastGuard, Hydra.Scheduler.PhaseAdvice.prepare_empty_dimensions, Hydra.Scheduler.PhaseTelemetry.Report.prepare_rejected")
 Suppose the first plan passes validation and the report's guard rejects the snapshot identifier or time. Converting that report for the same observation gives an empty set of forecast dimensions. Preparation succeeds with no comparison snapshot. For every possible second reply, `finishObserved` returns the exact first plan and `unavailable`. The separate {bpref "phase-advice-effect"}[reporting rule] omits the effect for an empty selection.
 :::
 
-:::definition "managed-realization-cgroup-telemetry" (parent := "placement-implementation") (uses := "linux-phase-meter, phase-forecast-feed, managed-worker-recovery") (lean := "Hydra.Agent.ExecutionBoundary.Boundary.observesUnjoinedAdmission, Hydra.Agent.NixExecutionBoundary.buildUnitName, Hydra.Agent.RealizationTelemetry.Target.openAdmitted, Hydra.Agent.RealizationTelemetry.openSystemd")
-The realization observer verifies the exact admitted assignment before a join is recorded and derives the build unit name from that occurrence. The managed executor owns the name. Run the observer outside the build cgroup. It pins the first invocation it sees at attachment. The exported prefix identifies both the boundary occurrence and that invocation. Observation can begin after launch and end before the build finishes. The observer issues no launch, settlement or result commands.
+### Aligning partial recordings
+
+:::theorem "recording-selection" (parent := "placement-implementation") (uses := "phase-measurement-source") (lean := "Hydra.Usage.PhaseRecording.Reference, Hydra.Usage.PhaseRecording.Recording, Hydra.Usage.PhaseRecording.Recording.validate, Hydra.Usage.PhaseRecording.Selection, Hydra.Usage.PhaseRecording.Selection.check, Hydra.Usage.PhaseRecording.Selection.check_ok_iff, Hydra.Usage.PhaseRecording.Selection.select")
+A recording identifies its reference event, the delay to the first reading, the profile and the reason sampling stopped. The reference can be the launch or a marker observed after spawning the producer. The {bpref "managed-evaluation-phase-observer"}[managed evaluator] supplies the latter. A recording requires an explicit work kind, a measured scope, an elapsed clock and at least one interval. Every duration must be positive.
+
+The requested citation must occur exactly once in the supplied history, even if only one of several matches would pass the remaining checks. For that candidate, the check succeeds exactly when the recording passes validation, its citation and historical execution match, the worker, workload key, work kind and reference event agree with the target, and the age test passes. The recording timestamp must be at or before `cutMs`, with age at that cut at most `maxAgeMs`. This age concerns the recording timestamp. Its earliest reading can be older.
 :::
 
-:::theorem "macos-realization-telemetry" (parent := "placement-implementation") (uses := "phase-measurement-source, phase-forecast-feed") (tags := "open-obligation")
-*Open adapter correspondence.* A macOS observer can offer the same measurement interface for a supervised process or an explicitly owned process population. Its supervisor must bind that population to the retained execution and distinguish process incarnations before attributing readings. Sampled physical footprint can use its declared memory basis. A missing process observation leaves a whole-population reading unavailable when the provider cannot account for that process. A cumulative CPU counter over a changing population must account for exited processes included in its scope. A terminal `wait4` total and a largest-process RSS observation describe separate quantities from live interval metrics. Tribuchet's macOS worker illustrates both reaped usage and samples of an owned UID's footprint. Hydra's adapter and the runtime checks for its scope and identity remain open. [Reaped usage](https://github.com/connorbaker/tribuchet/blob/efbdf3d82a1e869805195527d8cb106b3e47d780/crates/tribuchet/src/worker/agent/rusage.rs#L1-L24) [Footprint sample](https://github.com/connorbaker/tribuchet/blob/efbdf3d82a1e869805195527d8cb106b3e47d780/crates/tribuchet/src/worker/agent/darwin.rs#L143-L171)
+:::theorem "measured-slot-projection" (parent := "placement-implementation") (uses := "consecutive-phase-accounting") (lean := "Hydra.Usage.PhaseAlignment.Overlaps, Hydra.Usage.PhaseAlignment.estimate, Hydra.Usage.PhaseAlignment.estimate_eq_some_iff")
+Place consecutive intervals at a supplied offset. A slot has estimate `v` exactly when the slot has positive width, all interval durations are positive, the slot fits entirely in the recording, every overlapping interval supplies a value at most `v` and at least one attains `v`. Slots and intervals include their start and exclude their end. An interval that merely touches a slot at a boundary contributes nothing.
+
+The maximum bounds only the values assigned to intervals. It leaves peaks between readings and demand on a later execution unconstrained.
 :::
+
+:::theorem "common-forecast-support" (parent := "placement-implementation") (uses := "measured-slot-projection") (lean := "Hydra.Scheduler.CommonDimensions.Dimension, Hydra.Scheduler.CommonDimensions.Row, Hydra.Scheduler.CommonDimensions.Supported, Hydra.Scheduler.CommonDimensions.keep, Hydra.Scheduler.CommonDimensions.mem_keep_iff, Hydra.Scheduler.CommonDimensions.peer_kept, Hydra.Scheduler.CommonDimensions.keep_strict, Hydra.Scheduler.CommonDimensions.project?, Hydra.Scheduler.CommonDimensions.project_keep, Hydra.Scheduler.CommonDimensions.project_exact")
+Give each alternative one row of estimates and each worker and measurement key one column. A column has support when its held load and the value in every row are known. A column survives exactly when the matrix has the expected shape, it has support on an offered worker and every offered worker has support for that key. The corresponding columns on those workers also survive. Several alternatives can name the same worker. Retained indices are strictly increasing, so the projection preserves the original order without repeating a column.
+
+Projecting the baseline or any of the supplied rows succeeds even for an empty selection of columns. Each result contains exactly one value per retained index, equal to the known value at that index in the source row.
+
+The comparison operates on supplied keys. The caller must use distinct worker and key pairs and give equal keys the same measurement meaning.
+:::
+
+:::definition "aligned-recording-forecast" (parent := "placement-implementation") (uses := "recording-selection, common-forecast-support, phase-forecast-feed") (lean := "Hydra.Scheduler.RecordingForecast.Config, Hydra.Scheduler.RecordingForecast.Offer, Hydra.Scheduler.RecordingForecast.Alignment, Hydra.Scheduler.RecordingForecast.Report, Hydra.Scheduler.RecordingForecast.project, Hydra.Scheduler.RecordingForecast.generate, Hydra.Scheduler.PhaseTelemetry.Grid.validate, Hydra.Scheduler.PhaseTelemetry.pointValue, Hydra.Scheduler.PhaseTelemetry.checkMeasurement")
+In `recordings` mode the generator reads one recording per file. The operator chooses the history and an age cut no later than the grid origin. For each match the report distinguishes the time the operator chose for this comparison (`cutMs`) from the time the generator acquired the files (`acquiredAtMs`). A later replay can use the same cut. A timestamp before the cut cannot establish that the recording was already available then.
+
+For each matched offer, add the proposed delay from grid origin to the reference event and the measured delay from that event to the first reading. The report records both delays and their sum in microseconds. For example, a proposed post-spawn marker at 300 ms and a first reading 200 ms later place the first reading 500 ms after the grid origin. A slot starting at 400 ms lacks full coverage even if the recording extends past its end. The generator cannot fill either tail from a stop reason.
+
+The adapter averages CPU over each recorded interval, rounding up to milli-threads. The other metrics use the sampled gauges. A measurement key combines metric, slot and population, with the memory basis included for memory. Each destination needs the same key with a known baseline and complete estimates. Missing a reading or held quantity removes that key across destinations. A failed selection leaves the entire row unknown, so no key survives. Without common support, the report supplies no placement comparison.
+:::
+
+The zero assigned to an offer on another worker's column assumes that the demand is local. Suppose A has a CPU estimate and B has none. Keeping A's column alone would charge the offer on A while the offer on B contributes zero there. Requiring the key on both workers prevents that asymmetry. Neither worker's missing demand can be inferred from the other's reading.
+
+:::theorem "recording-forecast-correspondence" (parent := "placement-implementation") (uses := "aligned-recording-forecast, managed-evaluation-phase-attachment") (tags := "open-obligation")
+*Open correspondence.* Establish that the input history was available at the decision, that its reference events and measurement scopes describe comparable work, and that each worker's baseline accounts for concurrent demand. Justify the assumption that other destinations incur no charge, or model shared demand separately. Determine what coverage remains after dropping incomparable slots. The retained values can omit the busiest part of an execution. A physical bound needs separate reservations and enforcement.
+:::
+
+### Planner transport and queue admission
 
 :::definition "scheduler-payload-envelopes" (parent := "placement-implementation") (lean := "Hydra.Scheduler.Envelope.Limits, Hydra.Scheduler.Envelope.Limits.checked, Hydra.Scheduler.Envelope.Limits.requestWireBytes, Hydra.Scheduler.Envelope.Limits.receiveWireBytes")
 Each endpoint chooses a request and a reply limit for the serialized protobuf payload before compression and gRPC framing. Both default to 256 KiB and can be set independently up to the pinned native decoder's 4 MiB ceiling. A smaller receiving envelope can refuse an otherwise valid message. This leaves the snapshot and placement validation contract unchanged.

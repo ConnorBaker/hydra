@@ -1,10 +1,15 @@
-import Hydra.Scheduler.PhaseTelemetry
+import Hydra.Scheduler.RecordingForecast
 
 open Hydra.Scheduler.PhaseTelemetry
 open Lean
 
 private def run (file : String) : IO UInt32 := do
-  let config : Config ← IO.ofExcept (Json.parse (← IO.FS.readFile file) >>= fromJson?)
+  let json ← IO.ofExcept (Json.parse (← IO.FS.readFile file))
+  if (← IO.ofExcept json.getObj?).contains "recordings" then
+    let config ← IO.ofExcept (fromJson? json)
+    IO.println (toJson (← Hydra.Scheduler.RecordingForecast.generate config)).compress
+    return 0
+  let config : Config ← IO.ofExcept (fromJson? json)
   let sqlite := config.sqlite.or ((← IO.getEnv "HYDRA_SCHEDULER_SQLITE").map System.FilePath.mk)
   IO.println (toJson (← generate sqlite config)).compress
   return 0

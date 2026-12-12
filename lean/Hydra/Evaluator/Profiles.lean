@@ -1,7 +1,7 @@
 module
 
 public import Hydra.Evaluator.IetsJournal
-public import Hydra.Evaluator.ManagedIets
+public import Hydra.Evaluator.ManagedIets.Descriptor
 public import Hydra.Evaluator.IetsInventoryProfile
 import Hydra.Evaluator.NixEvalJobs
 import Std.Data.HashMap

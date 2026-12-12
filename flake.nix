@@ -451,7 +451,7 @@
                 exec ${packages.${system}.hydra-lean-runtime}/bin/hydra-phase-forecast "$@"
               ''
             );
-            meta.description = "Project recorded build profiles into placement advice";
+            meta.description = "Project evaluation and realization measurements into placement advice";
           };
           hydra-postgres-promote = {
             type = "app";

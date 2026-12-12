@@ -1,5 +1,6 @@
 module
 
+public import Hydra.Evaluator.ManagedIets
 public import Hydra.Evaluator.Profiles
 public import Hydra.Evaluator.JournalAuthority
 public import Hydra.Evaluator.DerivationPublication

@@ -158,11 +158,20 @@ def register (base : _root_.Grpc.Server) (limits : Limits := .default) : _root_.
   registerWithPlanner base
     (fun snapshot => pure ((Snapshot.plan snapshot).mapError fun reason => .invalidArgument reason)) limits
 
+/-- Share the transport's accepted-socket ownership and latency policy across
+ordinary and upload planners. Keep the scheduler's IPv4 and localhost address
+contract explicit instead of silently binding loopback for other names. -/
+def listenH2c (config : H2.ServerConfig) (handler : H2.StreamHandler) : IO Unit := do
+  let host := if config.host == "localhost" then "127.0.0.1" else config.host
+  unless (Std.Net.IPv4Addr.ofString host).isSome do
+    throw (IO.userError "planner listener requires a numeric IPv4 address or localhost")
+  Hydra.Transport.Grpc.listenH2c { config with host } handler
+
 /-- Serve the dedicated scheduler listener with an encoded request guard.
 Register its planner with the same endpoint limits for decoded messages. -/
 def serveH2c (server : _root_.Grpc.Server) (config : H2.ServerConfig)
     (limits : Limits := .default) : IO Unit :=
-  H2.Server.listen config (Hydra.Transport.Grpc.limitUnaryRequest limits.requestWireBytes server.handlerFor)
+  listenH2c config (Hydra.Transport.Grpc.limitUnaryRequest limits.requestWireBytes server.handlerFor)
 
 private def encodeVector (values : Array (String × Nat)) : ByteArray :=
   encodeEntries values fun (name, units) => hydra_scheduler_v1.Resource.encode ⟨name, toString units⟩

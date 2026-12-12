@@ -1,6 +1,6 @@
 module
 
-public import Hydra.Evaluator.Usage
+public import Hydra.Evaluator.Usage.Execution
 public import Hydra.Usage.PhaseSampler
 
 /-! Attribute a provider's live readings to an evaluation execution. The

@@ -106,6 +106,7 @@ public import Hydra.Evaluator.Ingestion
 public import Hydra.Evaluator.Journal
 public import Hydra.Evaluator.JournalAuthority
 public import Hydra.Evaluator.JournalAuthority.SQLite
+public import Hydra.Evaluator.ManagedIets
 public import Hydra.Evaluator.ManagedIets.Telemetry
 public import Hydra.Evaluator.NixEvalJobs
 public import Hydra.Evaluator.PhaseTelemetry
@@ -143,12 +144,14 @@ public import Hydra.Protocol.WorkerControl.ColdResult
 public import Hydra.Protocol.WorkerControl.Scoped
 public import Hydra.Scheduler
 public import Hydra.Scheduler.BudgetSelection
+public import Hydra.Scheduler.CommonDimensions
 public import Hydra.Scheduler.ForecastGuard
 public import Hydra.Scheduler.PhaseAdvice
 public import Hydra.Scheduler.PhaseTelemetry
 public import Hydra.Scheduler.Placement
 public import Hydra.Scheduler.PlacementComposition
 public import Hydra.Scheduler.Placement.Refinement
+public import Hydra.Scheduler.RecordingForecast
 public import Hydra.Scheduler.Snapshot
 public import Hydra.Store.Capabilities
 public import Hydra.Store.DerivationReplica
@@ -161,4 +164,6 @@ public import Hydra.Store.RealizationRefinement
 public import Hydra.Store.Retention
 public import Hydra.Store.VerifiedTransfer
 public import Hydra.Usage.PhaseAccounting
+public import Hydra.Usage.PhaseAlignment
+public import Hydra.Usage.PhaseRecording
 public import Hydra.Usage.SystemdTelemetry

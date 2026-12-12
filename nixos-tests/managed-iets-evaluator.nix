@@ -122,6 +122,7 @@ let
     nix = "${pkgs.nix}/bin/nix";
     nixStore = "${pkgs.nix}/bin/nix-store";
     evaluator = "${leanRuntime}/bin/hydra-lean-evaluator";
+    forecast = "${leanRuntime}/bin/hydra-phase-forecast";
     gateway = "${leanRuntime}/bin/hydra-web-gateway";
     launcher = toString launcher;
     burst = toString burst;

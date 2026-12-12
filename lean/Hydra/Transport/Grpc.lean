@@ -33,6 +33,13 @@ def bindAddress? (host : String) (port : UInt16) : Option SocketAddress := do
   if let some address := IPv4Addr.ofString host then return .v4 ⟨address, port⟩
   return .v6 ⟨← IPv6Addr.ofString host, port⟩
 
+-- H2 writes small control, header and data frames separately. Avoid waiting
+-- for an acknowledgement between writes on both sides of a unary exchange.
+-- This is a latency hint. If unavailable, keep the connected socket and the
+-- same deadline, framing and close policy.
+private def preferNoDelay (socket : TCP.Socket.Client) : IO Unit := do
+  discard <| socket.noDelay.toBaseIO
+
 /-- The pinned H2 listener substitutes IPv4 loopback for non-IPv4 input.
 Bind with Lean's TCP API and delegate each connection to H2. -/
 def listenH2c (config : H2.ServerConfig) (handler : H2.StreamHandler) : IO Unit := do
@@ -48,6 +55,7 @@ def listenH2c (config : H2.ServerConfig) (handler : H2.StreamHandler) : IO Unit 
         let client ← server.accept
         background (prio := .dedicated) do
           try
+            preferNoDelay client
             H2.serveConnAsync (H2.tcpTransportAsync client) handler
           catch cause =>
             IO.eprintln s!"conn error: {cause}"
@@ -161,6 +169,7 @@ private def withAddressesBefore [Inhabited α] (addresses : Array SocketAddress)
       | .error cause => failure := cause
       | .ok () =>
         return ← before deadline do
+          preferNoDelay socket
           let transport := H2.tcpTransportAsync socket
           let transport ← match maxReceivedWireBytes with
             | none => pure transport

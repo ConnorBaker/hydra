@@ -163,7 +163,8 @@ def recording(command):
 def check_profile(raw, marker, group, authority, attempt, reads, burst_cpu):
     record = json.loads(raw)
     assert record["unit"] == f"hydra-iets-{marker['nonce']}.service", record
-    assert record["stopped"] == "sampleLimit" and record["offsetUsec"] >= 0, record
+    assert record["stopped"] == "sampleLimit" and record["offsetUsec"] > 0, record
+    assert record["reference"] == "postSpawn", record
     profile = record["profile"]
     assert profile["kind"] == "evaluation" and profile["clock"] == "elapsed", profile
     assert profile["execution"] == {
@@ -190,6 +191,100 @@ def check_profile(raw, marker, group, authority, attempt, reads, burst_cpu):
     bracket = int(rows[-1][1]) - int(rows[0][1])
     measured = sum(point["cpuUsec"] for point in points)
     assert 10000 <= burst_cpu <= measured <= bracket, (burst_cpu, measured, bracket, points)
+
+
+def forecast(record, command):
+    profile = record["profile"]
+    points = profile["points"]
+    span = sum(p["runningUsec"] for p in points)
+    # Put the first reading one microsecond inside a slot. The last
+    # reading lands 1..100 microseconds inside another, leaving 99 full slots.
+    width = span // 100
+    lag = record["offsetUsec"]
+    offset = 2 * width - lag % width + 1
+    start = offset + lag
+    first = start // width
+    slots = first + 102
+    worker = "managed-worker"
+    offer = {
+        "request": "next-evaluation", "alternative": "local", "worker": worker,
+        "workKey": "gated-work", "kind": "evaluation", "profile": profile["citation"],
+        "execution": profile["execution"], "maxAgeMs": 60000,
+        "reference": "postSpawn", "offsetUsec": offset,
+    }
+    # The idle baseline and limits are fixture inputs. Withhold only one
+    # interior memory baseline and require CPU support in that same slot.
+    gap = first + 50
+    series = [
+        {"worker": worker, "metric": "cpuMilli", "limit": 2000, "held": [0] * slots,
+         "measurement": {"domain": "resourceGroup"}},
+        {"worker": worker, "metric": "memoryBytes", "limit": 2**31,
+         "held": [None if i == gap else 0 for i in range(slots)],
+         "measurement": {"domain": "resourceGroup", "memoryBasis": "charged"}},
+    ]
+    cut = int(machine.succeed("date +%s%3N"))
+    config = {
+        "history": "managed-iets", "recordings": [f"{recordings}/{command}.json"], "cutMs": cut,
+        "grid": {"originMs": cut, "slotUsec": width, "slots": slots, "clock": "elapsed", "series": series},
+    }
+
+    def project(candidate):
+        path = f"{state}/forecast.json"
+        write_config(path, config | {"offers": [candidate]})
+        return json.loads(machine.succeed(shlex.join([settings["forecast"], path]), timeout=timeout))
+
+    result = project(offer)
+    assert result["cutMs"] == cut and result["clock"] == "elapsed", result
+    assert (result["originMs"], result["slotUsec"], result["slots"]) == (cut, width, slots)
+    observed, = result["observed"]
+    assert observed["kind"] == "evaluation" and observed["clock"] == "elapsed", observed
+    assert observed["execution"] == profile["execution"] and observed["scope"] == profile["scope"], observed
+    assert observed["offer"]["profile"] == profile["citation"] and observed["trackedUsec"] == span, observed
+    alignment, = result["alignment"]
+    for field in ("request", "alternative", "worker", "workKey", "maxAgeMs"):
+        assert alignment[field] == offer[field], alignment
+    assert alignment["reference"] == "postSpawn" and alignment["stopped"] == "sampleLimit", alignment
+    assert (alignment["offsetUsec"], alignment["lagUsec"], alignment["alignedUsec"]) == (offset, lag, start)
+
+    # Each point already passed the independent cgroup counter brackets.
+    # Recompute peak rounded interval rates and sampled gauges per covered slot.
+    windows = []
+    left = start
+    for point in points:
+        duration = point["runningUsec"]
+        cpu = (1000 * point["cpuUsec"] + duration - 1) // duration
+        windows.append((left, left + duration, cpu, point["memoryBytes"]))
+        left += duration
+    expected = {}
+    for slot in range(first + 1, first + 100):
+        overlap = [(cpu, memory) for a, b, cpu, memory in windows if a < (slot + 1) * width and b > slot * width]
+        expected["cpuMilli", slot] = max(cpu for cpu, _ in overlap)
+        if slot != gap:
+            expected["memoryBytes", slot] = max(memory for _, memory in overlap)
+    placement, = result["offers"]
+    assert placement["request"] == offer["request"] and placement["alternative"] == offer["alternative"], placement
+    assert placement["machine"] == worker and placement["kind"] == "evaluation", placement
+    actual = {}
+    for resource, value in zip(result["resources"], placement["charges"], strict=True):
+        assert resource["name"].startswith("phase:"), resource
+        destination, (metric, slot) = json.loads(resource["name"].removeprefix("phase:"))
+        assert resource["limit"] == {"cpuMilli": 2000, "memoryBytes": 2**31}[metric], resource
+        assert destination == worker and resource["held"] == 0 and (metric, slot) not in actual
+        actual[metric, slot] = value
+    assert actual == expected, (actual, expected)
+    assert any(value > 0 for (metric, _), value in actual.items() if metric == "cpuMilli")
+    missing = f'phase:["{worker}",["memoryBytes",{gap}]]'
+    assert any(issue["reason"] == "held load is unavailable" and issue["dimension"] == missing
+               for issue in result["issues"]), result["issues"]
+
+    for mismatch, change in [
+        ("execution", {"execution": profile["execution"] | {"occurrence": command + "-other"}}),
+        ("workload", {"workKey": "other-work"}),
+        ("reference", {"reference": "launch"}),
+    ]:
+        rejected = project(offer | change)
+        assert not rejected["resources"] and not rejected["offers"], rejected
+        assert any(issue["reason"] == f"recording {mismatch} mismatch" for issue in rejected["issues"]), rejected
 
 
 with subtest("Stream actual Iets and wait for its detached process before releasing capacity"):
@@ -260,6 +355,9 @@ with subtest("Stream actual Iets and wait for its detached process before releas
     raw = recording(command)
     attempt = machine.succeed(query(reports, "SELECT invocation || '/' || number FROM hydra_eval_attempts")).strip()
     check_profile(raw, marker, group, journal_id, attempt, machine.succeed(f"cat {meter}"), burst_cpu)
+    with subtest("Project only supported slots from the still-open Iets producer"):
+        forecast(json.loads(raw), command)
+        assert recording(command) == raw
     assert producer(capture_unit, wrapper, child) == (marker, group)
     assert machine.succeed(grant).splitlines() == held
     assert service_process(capture_unit) == owner

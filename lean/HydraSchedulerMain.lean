@@ -59,7 +59,7 @@ private def serve (address : String) (options : List String) : IO UInt32 := do
       let some retainedBytes := value.toNat?
         | throw (IO.userError "expected a decimal byte count after --upload-bytes")
       let server ← Hydra.Scheduler.Grpc.Upload.register server { retainedBytes } limits planner
-      H2.Server.listen config (Hydra.Scheduler.Grpc.Upload.handler server limits)
+      Hydra.Scheduler.Grpc.listenH2c config (Hydra.Scheduler.Grpc.Upload.handler server limits)
     | _ => throw (IO.userError s!"unexpected server options: {remainder}")
   return 0
 

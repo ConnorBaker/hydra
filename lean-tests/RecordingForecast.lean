@@ -1,0 +1,181 @@
+import Hydra.Controller.DurableQueue
+import Hydra.Scheduler.RecordingForecast
+
+open Hydra.Scheduler Hydra.Scheduler.PhaseTelemetry
+open Hydra.Usage.PhaseRecording
+open Hydra.Controller
+open Lean (Json toJson fromJson?)
+
+private def expect (ok : Bool) (message : String) : IO Unit :=
+  unless ok do throw (IO.userError message)
+
+private def hard : Snapshot := ⟨"1/0/0", #[⟨"slots", 1, 0⟩],
+  #[⟨"1/0", .evaluation, #[⟨"a", "A", #[1]⟩, ⟨"b", "B", #[1]⟩]⟩]⟩
+
+private def recording (worker : String) (cpu : Array (Option Nat)) : Recording :=
+  let profile : RetainedProfile := {
+    citation := ⟨"capture-" ++ worker, worker, "jobs", 90⟩
+    execution := ⟨"history", "past", "observed-" ++ worker⟩
+    kind := .evaluation
+    points := cpu.map fun charge => ⟨100, charge, none, none⟩
+    clock := some .elapsed
+    scope := some ⟨"meter", "group-" ++ worker, .resourceGroup, some .charged⟩ }
+  ⟨profile, .postSpawn, 40, .sampleLimit⟩
+
+private def left := recording "A" #[some 95, none, some 80]
+private def right := recording "B" #[some 40, some 50, some 60]
+
+private def offer (id : String) (row : Recording) : Json :=
+  let selection : Selection := ⟨row.profile.citation.worker, "jobs", .evaluation,
+    row.profile.citation, row.profile.execution, .postSpawn, 5⟩
+  ((toJson selection).setObjVal! "request" (toJson "1/0")).setObjVal! "alternative" (toJson id)
+    |>.setObjVal! "offsetUsec" (toJson 60)
+
+private def onA := offer "a" left
+private def onB := offer "b" right
+
+private def cpu (worker : String) (held : Array (Option Nat)) : Series :=
+  ⟨worker, .cpuMilli, 1000, held, some ⟨.resourceGroup, none⟩⟩
+
+private def seriesA := cpu "A" #[some 0, some 100, some 0, some 0, some 0]
+private def seriesB := cpu "B" #[some 0, some 600, some 0, none, some 0]
+
+private def grid (series : Array Series) : Json := Json.mkObj [
+  ("originMs", toJson 100), ("clock", toJson "elapsed"), ("slotUsec", toJson 100),
+  ("slots", toJson 5), ("series", toJson series)]
+
+private def inputs (directory : System.FilePath) : IO Json := do
+  let a := directory / "a.json"
+  let b := directory / "b.json"
+  IO.FS.writeFile a (toJson left).compress
+  IO.FS.writeFile b (toJson right).compress
+  return Json.mkObj [
+    ("history", toJson "observations"), ("recordings", toJson #[a, b]),
+    ("cutMs", toJson 95), ("grid", grid #[seriesA, seriesB]), ("offers", toJson #[onA, onB]),
+    ("snapshotId", toJson hard.id), ("validUntilMs", toJson 200)]
+
+private def run (exe : String) (file : System.FilePath) (input : Json) : IO Json := do
+  IO.FS.writeFile file input.compress
+  let result ← IO.Process.output { cmd := exe, args := #[file.toString] }
+  expect (result.exitCode == 0 && result.stderr.isEmpty) s!"forecast failed: {result.stderr}"
+  IO.ofExcept (Json.parse result.stdout)
+
+private def chosen (id worker : String) : Snapshot.Plan :=
+  ⟨hard.id, #[⟨"1/0", .evaluation, ⟨id, worker, #[1]⟩⟩]⟩
+
+private def checkPlanner (directory : System.FilePath) (output : Json) : IO Unit := do
+  let path := directory / "forecast.json"
+  IO.FS.writeFile path output.compress
+  let incumbent ← IO.ofExcept hard.plan
+  expect (incumbent == chosen "a" "A") "unexpected hard placement"
+  let planner : DurableQueue.Planner := fun projected => pure projected.plan
+  let compare (now : Nat) := DurableQueue.refineForecastAt (pure now) (some path) planner hard incumbent
+  expect ((← compare 100).result == (chosen "b" "B", some .changed))
+    "serialized common cells did not move the same hard request to B"
+  expect ((← compare 200).result == (incumbent, some .unavailable))
+    "expired serialized recording changed the placement"
+
+-- Keep the native profile path available without requiring the new
+-- reference, offsets, age policy or separate envelope files.
+private def legacy (exe : String) (directory : System.FilePath) : IO Unit := do
+  let profiles := directory / "profiles.json"
+  IO.FS.writeFile profiles (toJson #[left.profile]).compress
+  let series := { seriesA with held := #[some 0], limit := 2000 }
+  let oldGrid := (grid #[series]).setObjVal! "slots" (toJson 1)
+  let old : Offer := ⟨"1/0", "a", false, left.profile.citation, none, .evaluation⟩
+  let result ← run exe (directory / "legacy.json") (Json.mkObj [
+    ("history", toJson "observations"), ("profiles", toJson profiles),
+    ("grid", oldGrid), ("offers", toJson #[old])])
+  let #[row] ← IO.ofExcept (result.getObjValAs? (Array Json) "offers")
+    | throw (IO.userError "legacy placement missing")
+  expect ((← IO.ofExcept (row.getObjValAs? (Array Nat) "charges")) == #[950] &&
+    !(result.getObjVal? "alignment").isOk) "changed legacy slot-zero projection"
+
+private def malformed (exe : String) (directory : System.FilePath) : IO Unit := do
+  let fields ← IO.ofExcept (toJson right.profile).getObj?
+  let missingKind := (toJson right).setObjVal! "profile" (.obj (fields.erase "kind"))
+  IO.FS.writeFile (directory / "b.json") missingKind.compress
+  let result ← IO.Process.output { cmd := exe, args := #[(directory / "config.json").toString] }
+  expect (result.exitCode != 0 && result.stdout.isEmpty)
+    "an unattributed envelope entered the placement feed"
+
+private def rejectionCases (input : Json) : IO Unit := do
+  let reject (label : String) (raw : Json) (rows : Array Recording := #[left, right]) : IO Unit := do
+    let config : RecordingForecast.Config ← IO.ofExcept (fromJson? raw)
+    let projection ← IO.ofExcept (RecordingForecast.project config rows 120)
+    let report := projection.report
+    expect (report.resources.isEmpty && report.offers.isEmpty && !report.issues.isEmpty &&
+      PhaseAdvice.plan hard (report.forecast hard.id (some 100)) == hard.plan)
+      s!"{label} produced usable placement advice"
+  let replaceB (offer : Json) := input.setObjVal! "offers" (toJson #[onA, offer])
+  for bad in [input.setObjVal! "profiles" (toJson "profiles.json"),
+      replaceB (onB.setObjVal! "offsetUsec" Json.null), replaceB (onB.setObjVal! "assumeFinished" (toJson true))] do
+    expect (!(fromJson? (α := RecordingForecast.Config) bad).isOk) "accepted ambiguous or unbound alignment"
+  let config : RecordingForecast.Config ← IO.ofExcept (fromJson? input)
+  expect (!(RecordingForecast.project { config with cutMs := 101 } #[left, right] 120).isOk)
+    "planning after the grid origin was accepted"
+  for (field, value) in [
+      ("maxAgeMs", toJson 4), ("reference", toJson "launch"), ("workKey", toJson "unrelated"),
+      ("kind", toJson "realization"), ("worker", toJson "A"), ("offsetUsec", toJson 61),
+      ("execution", toJson left.profile.execution)] do
+    reject field (replaceB (onB.setObjVal! field value))
+  reject "future profile" (input.setObjVal! "cutMs" (toJson 89))
+  reject "missing citation" input #[left]
+  let duplicate := { right with profile := { right.profile with kind := .realization } }
+  reject "duplicate citation" input #[left, right, duplicate]
+  for profile in [
+      { right.profile with clock := some .running }, { right.profile with scope := none },
+      { right.profile with scope := some ⟨"meter", "group-B", .process, none⟩ }] do
+    reject "incompatible recording" input #[left, { right with profile }]
+  let baseline (series : Array Series) := input.setObjVal! "grid" (grid series)
+  let process := { right.profile with scope := some ⟨"meter", "group-B", .process, none⟩ }
+  let processSeries := { seriesB with measurement := some ⟨.process, none⟩ }
+  reject "individually matched but incomparable populations"
+    (baseline #[seriesA, processSeries]) #[left, { right with profile := process }]
+  reject "missing worker" (baseline #[seriesA])
+  reject "missing held load" (baseline #[seriesA, { seriesB with held := Array.replicate 5 none }])
+  -- Each worker supports a cell, but no common slot remains.
+  reject "disjoint cells" (baseline #[seriesA, cpu "B" #[some 0, none, some 0, none, some 0]])
+
+private def fixture (exe : String) (directory : System.FilePath) : IO Unit := do
+  let input ← inputs directory
+  let config : RecordingForecast.Config ← IO.ofExcept (fromJson? input)
+  let result ← IO.ofExcept (RecordingForecast.project config #[right, left] 120)
+  let report := result.report
+  -- 60 to the proposed marker plus 40 to the first reading. The slot
+  -- before it and the unmeasured tail cannot contribute. Slot 2 lacks A's
+  -- charge and slot 3 lacks B's baseline. Only slot 1 supports both.
+  -- Both charges fit alone. With held load A exceeds 1000 and B exactly fits.
+  let dimension := fun worker slot => PhaseTelemetry.name worker .cpuMilli slot
+  expect (report.resources == #[⟨dimension "A" 1, 1000, 100⟩, ⟨dimension "B" 1, 1000, 600⟩] &&
+    report.offers.map (·.charges) == #[#[950, 0], #[0, 400]] &&
+    report.issues.any (·.dimension == some (dimension "A" 2)) &&
+    report.issues.any (·.dimension == some (dimension "B" 3)))
+    "projection lost known support or filled a gap with zero"
+  expect (result.alignment.size == 2 && result.alignment.all fun row =>
+      row.offsetUsec == 60 && row.lagUsec == 40 && row.alignedUsec == 100 &&
+      row.reference == .postSpawn && row.stopped == .sampleLimit)
+    "recorded lag, placement offset or observation stop lost"
+  expect (report.observed.map (·.execution) == #[some left.profile.execution, some right.profile.execution] &&
+    report.observed.all (fun row => row.acquiredAtMs == 120 && row.trackedUsec == 300))
+    "acquisition, tracked duration or historical occurrence lost"
+  let raw ← run exe (directory / "config.json") input
+  let expected := toJson result
+  for key in ["resources", "offers", "alignment", "issues", "snapshotId", "originMs", "validUntilMs", "cutMs"] do
+    expect ((← IO.ofExcept (raw.getObjVal? key)) == (← IO.ofExcept (expected.getObjVal? key)))
+      s!"file replay changed {key}"
+  checkPlanner directory raw
+  -- A measured zero restores slot 2 on both destinations.
+  let zero := recording "A" #[some 95, some 0, some 80]
+  let more ← IO.ofExcept (RecordingForecast.project config #[zero, right] 120)
+  expect (more.report.resources.map (·.name) ==
+      #[dimension "A" 1, dimension "A" 2, dimension "B" 1, dimension "B" 2] &&
+    more.report.offers.map (·.charges) == #[#[950, 0, 0, 0], #[0, 0, 400, 500]])
+    "a measured zero was treated as missing support"
+  rejectionCases input
+  malformed exe directory
+  legacy exe directory
+
+def main (args : List String) : IO Unit := do
+  let [exe] := args | throw (IO.userError "expected hydra-phase-forecast executable")
+  IO.FS.withTempDir (fixture exe)
