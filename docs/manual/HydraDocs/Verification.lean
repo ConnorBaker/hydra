@@ -220,6 +220,17 @@ A separate volume probe reads a complete recovery page and inventory above 4 MiB
 
 The {bpref "web-native-trigger-registration"}[gateway trigger fixture] accepts an HTTP trigger through two native listeners while its evaluator is unavailable. It removes the first listener, replays through the second, and then removes both. The gateway cannot register a fresh run during that outage. After reopening a listener and replacing the gateway, periodic recovery runs the original evaluation without another browser trigger. Exact retry keeps its receipt and a fresh trigger uses the next invocation. Startup refuses a listener on a copied database and a changed evaluator quota. A separate SQLite probe replaces the file at the same pathname and checks that an already attached handle refuses reads and writes against the substitute.
 
+### Publishing a managed evaluator’s selection before the journal seals
+%%%
+tag := "managed-publication-checks"
+%%%
+
+Run `nix build -L --no-link .#checks.x86_64-linux.managed-iets-evaluator` for the guest case `NativeWorkerGateway.py --managed-published`. The separate `--published` regression uses a scripted report. Here managed Iets instantiates a job through the guest daemon and waits after reporting it. The driver matches the registered operation and profile to the journal and checks the reported derivation and `out` path against the direct worker’s committed result.
+
+Withhold a worker reply after SQLite records success. Kill the gateway before publication and stop the worker. Keep the store shared by Iets and the worker available. The replacement gateway must {bpref "native-retained-publication"}[publish the closure] while evaluation is pending. The receiver trusts the worker’s public key. Its store has a separate physical root on the same guest with the same logical `/nix/store`. Compare NAR hashes, sizes and references in both stores. Read the received output and its referenced input.
+
+Release Iets, replay the trigger after success and check the terminal record. Require one producer launch and one worker `nix build` invocation. The direct worker’s slot stays charged. Delete the source output and recheck the receiving closure and its bytes. Remove the destination GC root. A fresh gateway must report success with `retained` false and hide the output path. The bytes remain readable and the success receipt and publication reference persist.
+
 ## Running a local scheduled jobset
 %%%
 tag := "local-scheduled-checks"
@@ -397,6 +408,9 @@ After the second run succeeds, replaying the first token must still identify the
 After replay the driver requires four distinct retention references. A sibling's reference must fail. The driver runs garbage collection and checks that the original derivations and remaining unselected `out` paths are gone. It verifies every selected closure before retrying with the original references and checks that the scheduler history is unchanged. These checks observe both ends of the root change. They do not cover collection during that change.
 
 ### Receiving the selected closures
+%%%
+tag := "scheduled-receiver-checks"
+%%%
 
 In all three comparisons, each provider’s evaluator guest shuts down before a fresh receiver starts. The receiver must lack all four selected outputs, their dependencies, the job derivations and the unselected outputs. The fixture serves the worker’s retained closures from a signed HTTP cache. The receiver has no configured substituters and disables local and remote builds. Without the signer’s key, Nix must reject verification of the shared input-addressed prerequisite.
 

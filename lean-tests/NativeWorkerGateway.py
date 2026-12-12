@@ -1,4 +1,4 @@
-"""Drive real HTTP, gRPC, SQLite and local Nix services with a fixed evaluator report."""
+"""Drive HTTP, gRPC, SQLite and local Nix with scripted reports or managed Iets in a guest."""
 
 from contextlib import ExitStack, closing, suppress
 import json
@@ -410,11 +410,17 @@ def fixture(gateway, evaluator, worker, sqlite, nix, nix_store, bash, system, di
     print("HTTP native worker dispatch kept one exact grant across migration, wrong scope, and a lost Start reply")
 
 
-def dynamic_fixture(gateway, evaluator, worker, sqlite, nix, nix_store, bash, system, directory, retained=False):
+def dynamic_fixture(gateway, evaluator, worker, sqlite, nix, nix_store, bash, system, directory,
+                    retained=False, managed=None):
     work = Path(directory).resolve(strict=True)
     store_root = work / "store"
     store = f"local?store={store_root}&state={work / 'nix-state'}&log={work / 'nix-log'}"
     database = work / "gateway.sqlite"
+    if managed:
+        # Iets instantiates through the guest daemon. The worker signs its
+        # build in the same source store. Only the receiver has another root.
+        assert retained and work == Path("/var/lib/hydra-managed-iets/publication")
+        store_root, store = Path("/nix/store"), "local"
     destination_root = work / "destination"
     roots = work / "publication-roots"
     environment = os.environ | {
@@ -460,34 +466,68 @@ def dynamic_fixture(gateway, evaluator, worker, sqlite, nix, nix_store, bash, sy
         drv = run_tool(Path(nix).with_name("nix-instantiate"), "--store", store, source)
         return drv, Path(run_tool(nix_store, "--store", store, "--query", "--outputs", drv))
 
-    first = derive("hydra-fresh-first", with_dependency=retained)
-    second = derive("hydra-fresh-second")
-    assert first[0] != second[0] and first[1] != second[1]
-    source = work / "current-report.jsonl"
-    producer = work / "report-producer"
     gate = work / "seal"
     invocations = work / "producers"
-    script = f"#!{bash}\nIFS= read -r line < {shlex.quote(str(source))}\nprintf '%s\\n' \"$line\"\n"
     if retained:
         os.mkfifo(gate)
-        script += f"""
+    if managed:
+        producer, source, systemd_run = managed
+    else:
+        first = derive("hydra-fresh-first", with_dependency=retained)
+        second = derive("hydra-fresh-second")
+        assert first[0] != second[0] and first[1] != second[1]
+        source = work / "current-report.jsonl"
+        producer = work / "report-producer"
+        script = f"#!{bash}\nIFS= read -r line < {shlex.quote(str(source))}\nprintf '%s\\n' \"$line\"\n"
+        if retained:
+            script += f"""
           printf '%s\\n' "$line" >> {shlex.quote(str(invocations))}
           if [[ "$line" == *{shlex.quote(first[0])}* ]]; then
             IFS= read -r -t 90 release <> {shlex.quote(str(gate))} && test "$release" = release
           fi
-        """
-    producer.write_text(script)
-    producer.chmod(0o700)
+            """
+        producer.write_text(script)
+        producer.chmod(0o700)
 
     def release():
         with open(os.open(gate, os.O_WRONLY | os.O_NONBLOCK), "w") as writer:
-            print("release", file=writer)
+            print('"release"' if managed else 'release', file=writer)
 
     def unblock():
         with suppress(OSError):
             release()
 
+    def managed_job(run_id, sealed):
+        with closing(sqlite3.connect(database)) as db:
+            (binding,), = db.execute("SELECT binding FROM hydra_jobset_runs WHERE invocation=?", (str(run_id),))
+        citation = json.loads(binding)["producer"]
+        profile = bytes(citation["journalSource"])
+        assert json.loads(profile) == dict(profile="evaluation", executable=producer, source=source,
+                                           evaluationArgs=args, bindingDescriptor=descriptor)
+        assert citation["authority"] == "fixture-evaluator" and len(citation["operation"]) == 32
+        expected = b"\0hydra.jobset-operation.v1" + bytes(citation["operation"]) + profile
+        with closing(sqlite3.connect(evaluator_config["journal"])) as journal:
+            row, = journal.execute(
+                "SELECT invocation, number, next_ordinal, ordinal, source, report, outcome "
+                "FROM hydra_eval_attempts JOIN hydra_eval_reports USING (invocation, number)"
+            )
+        assert row[:5] == (str(run_id), "0", "1", "0", expected), row
+        report = json.loads(row[5])
+        assert report["attrPath"] == ["job"] and report["system"] == system
+        assert invocations.read_text().splitlines() == ["launch"]
+        if sealed:
+            result = json.loads(row[6])
+            assert result["managedIets"] == 1 and result["outcome"] == "completed"
+            assert (result["invocation"], result["attempt"]) == (str(run_id), "0")
+            assert bytes(result["source"]) == expected
+        else:
+            assert row[6] is None
+        return report["drvPath"], Path(report["outputs"]["out"])
+
     def check_attempt(run_id, sealed):
+        if managed:
+            assert managed_job(run_id, sealed) == first
+            return
         with closing(sqlite3.connect(evaluator_config["journal"], timeout=1)) as journal:
             rows = journal.execute(
                 "SELECT invocation, number, next_ordinal, outcome IS NOT NULL, ordinal, report "
@@ -495,6 +535,13 @@ def dynamic_fixture(gateway, evaluator, worker, sqlite, nix, nix_store, bash, sy
             ).fetchall()
         assert rows == [(str(run_id), "0", "1", sealed, "0", source.read_bytes())], rows
         assert invocations.read_bytes() == source.read_bytes()
+
+    def publication_reference():
+        with closing(sqlite3.connect(database)) as ledger:
+            (result, reference), = ledger.execute(
+                "SELECT native_result, retention_reference FROM hydra_native_publications")
+        assert json.loads(result) == first_receipt and reference
+        return reference
 
     def closure_metadata(selector):
         entries = json.loads(run_tool(nix, "--store", selector, "path-info", "--recursive", "--json",
@@ -505,7 +552,8 @@ def dynamic_fixture(gateway, evaluator, worker, sqlite, nix, nix_store, bash, sy
     def select(drv):
         source.write_text(json.dumps({"attrPath": ["job"], "drvPath": drv, "outputs": {"out": None}}) + "\n")
 
-    select(first[0])
+    if not managed:
+        select(first[0])
     launch_log = work / "builds"
     wrapped_nix = work / "worker-nix"
     wrapped_nix.write_text(
@@ -528,6 +576,14 @@ def dynamic_fixture(gateway, evaluator, worker, sqlite, nix, nix_store, bash, sy
         "sqlite": sqlite, "iets": str(producer), "journal": str(work / "evaluation.sqlite"),
         "profiles": [{"key": "evaluation", "source": str(source)}],
     }
+
+    if managed:
+        directory = work / "managed"
+        directory.mkdir(mode=0o700)
+        args = ["--impure", "--workers", "1", "--force-recurse"]
+        descriptor = {"managedExecution": "systemd-cgroup-v2"}
+        evaluator_config["profiles"][0].update(evaluationArgs=args, bindingDescriptor=descriptor)
+        evaluator_config["managedIets"] = {"directory": str(directory), "systemdRun": systemd_run}
 
     def receipts():
         with closing(sqlite3.connect(database, timeout=1)) as ledger:
@@ -560,7 +616,7 @@ def dynamic_fixture(gateway, evaluator, worker, sqlite, nix, nix_store, bash, sy
         prefix = "hydra-realization:1:"
         assert descriptor.startswith(prefix)
         expected = json.loads(descriptor[len(prefix):])
-        assert expected["outputPath"] is None
+        assert expected["outputPath"] == (str(output) if managed else None)
         assert expected["derivationPath"] == result["derivationPath"] == drv
         assert expected["outputName"] == result["outputName"] == "out"
         assert result["targetStore"] == store and result["storeDir"] == str(store_root)
@@ -610,6 +666,10 @@ def dynamic_fixture(gateway, evaluator, worker, sqlite, nix, nix_store, bash, sy
                                       "dynamicScope": scope},
             },
         }
+        if managed:
+            gateway_config["jobsets"][0]["evaluationArgs"] = args
+            gateway_config["remote"]["profiles"][0]["managedExecution"] = True
+            gateway_config["remote"]["evaluationAdmission"] = {"pool": "evaluation", "slots": 1}
         if retained:
             gateway_config["remote"]["realizationWorker"]["publication"] = {
                 "sourceStore": store, "destination": "verified-receiver",
@@ -653,6 +713,8 @@ def dynamic_fixture(gateway, evaluator, worker, sqlite, nix, nix_store, bash, sy
         proxy.disconnect.set()
         stop(running_worker)
         cut_enabled.clear()
+        if managed:
+            first = managed_job(original["runId"], False)
         first_receipt, = receipts()
         verify_receipt(first_receipt, first)
         check_charges(first_receipt)
@@ -687,6 +749,7 @@ def dynamic_fixture(gateway, evaluator, worker, sqlite, nix, nix_store, bash, sy
             assert last_observation["id"] == original["runId"] and last_observation["evaluation"]["status"] == "pending"
             check_attempt(original["runId"], False)
             receiver = gateway_config["remote"]["realizationWorker"]["publication"]["store"]
+            reference = publication_reference()
             closure = closure_metadata(receiver)
             assert set(closure) == {str(first[1]), dependency}, closure
             assert closure == closure_metadata(store)
@@ -703,6 +766,9 @@ def dynamic_fixture(gateway, evaluator, worker, sqlite, nix, nix_store, bash, sy
             check_attempt(original["runId"], True)
             run_tool(nix, "--store", store, "store", "delete", "--ignore-liveness", str(first[1]))
             assert not first[1].exists() and succeeded(replacement_port, first[1])
+            if managed:
+                assert closure_metadata(receiver) == closure
+                assert received.read_text() == contents and received_input.read_text() == "dependency bytes"
             link, = roots.glob("*.root-0")
             link.unlink()
             cold_port, cold = start_gateway("gateway-after-root-loss")
@@ -713,10 +779,15 @@ def dynamic_fixture(gateway, evaluator, worker, sqlite, nix, nix_store, bash, sy
                 "destination": "verified-receiver", "retained": False, "message": "Current retention is unconfirmed",
             }
             assert received.read_text() == contents and not link.exists()
-            assert receipts() == [first_receipt]
+            assert receipts() == [first_receipt] and publication_reference() == reference
+            assert launch_log.read_text().splitlines() == ["build"]
             stop(cold)
 
         check_charges(first_receipt)
+        if managed:
+            print("Recovered the managed Iets selection before seal, verified its destination after source deletion "
+                  "and hid the path after root loss", flush=True)
+            return
         start(worker, worker_config, f"127.0.0.1:{worker_port}", "replacement-worker", worker_port)
         select(second[0])
         request(replacement_port, "second")
@@ -738,6 +809,8 @@ def dynamic_fixture(gateway, evaluator, worker, sqlite, nix, nix_store, bash, sy
 if __name__ == "__main__":
     if sys.argv[1] == "--dynamic":
         dynamic_fixture(*sys.argv[2:])
+    elif sys.argv[1] == "--managed-published":
+        dynamic_fixture(*sys.argv[5:], retained=True, managed=sys.argv[2:5])
     elif sys.argv[1] == "--published":
         dynamic_fixture(*sys.argv[2:], retained=True)
     else:

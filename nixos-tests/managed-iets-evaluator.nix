@@ -109,6 +109,24 @@ let
     ${systemdRun} "$@" | ${pkgs.coreutils}/bin/tail -n +2
     exit 37
   '';
+  publication = "${state}/publication";
+  publicationSource = pkgs.writeText "managed-publication.nix" ''
+    {
+      job = derivation {
+        name = "hydra-managed-publication";
+        system = "${system}";
+        builder = builtins.storePath "${pkgs.bash}" + "/bin/bash";
+        dependency = builtins.toFile "fixture-input" "dependency bytes";
+        allowSubstitutes = false;
+        args = [ "-ec" "printf 'hydra-fresh-first\\n%s' \"$dependency\" > \"$out\"" ];
+      };
+      waitForVerification = assert import ${publication}/seal == "release"; { };
+    }
+  '';
+  publicationProducer = pkgs.writeShellScript "managed-publication-iets" ''
+    echo launch >> ${publication}/producers
+    exec ${pkgs.lib.getExe iets} "$@"
+  '';
   testSettings = builtins.toJSON {
     inherit
       state
@@ -154,5 +172,15 @@ in
   testScript = ''
     settings = ${testSettings}
     ${builtins.readFile ./managed-iets-evaluator.py}
+
+    with subtest("Recover the native publication of a real job before the managed evaluator seals"):
+        machine.succeed("install -d -m 0700 ${publication}")
+        machine.succeed(shlex.join([
+            "${pkgs.python3}/bin/python3", "${../lean-tests/NativeWorkerGateway.py}",
+            "--managed-published", "${publicationProducer}", "${publicationSource}", "${systemdRun}",
+            settings["gateway"], settings["evaluator"], "${leanRuntime}/bin/hydra-worker",
+            settings["sqlite"], settings["nix"], settings["nixStore"],
+            "${pkgs.bash}/bin/bash", "${system}", "${publication}",
+        ]), timeout=timedelta(seconds=180))
   '';
 }
