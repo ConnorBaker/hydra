@@ -1,4 +1,4 @@
-import Hydra.Scheduler.PhaseAdvice
+import Hydra.Scheduler.Locality
 
 open Hydra.Scheduler
 
@@ -151,3 +151,39 @@ private def sameMachine : Except String PhaseAdvice.Effect := do
   return effect
 
 #guard sameMachine = .ok .changed
+
+-- Both jobs require a common path and a private path of equal size.
+-- Both stores lack either the common path or the two private paths.
+-- Only job two needs an extra 128 bytes already registered on B.
+private def overlap (sharedMissing : Bool) :
+    Except String (Nat × Nat × Nat × Nat) := do
+  let snapshot := { hard with requests := #["one", "two"].map fun id =>
+    ⟨id, .realization, #[buildOnA, buildOnB]⟩ }
+  let missing (s : Snapshot.Selection) : List (String × String × Nat) :=
+    let m := s.alternative.machine
+    let path := if sharedMissing then "shared" else s.requestId
+    [(m, path, 1024), (m, s.requestId ++ ".drv", 984)] ++
+      if m == "worker-a" && s.requestId == "two" then [(m, "extra", 128)] else []
+  let estimate : Locality.Estimate := fun s => some ((missing s).map (·.2.2)).sum
+  let scores := snapshot.requests.flatMap fun r =>
+    r.alternatives.map fun offer => estimate ⟨r.id, r.kind, offer⟩
+  unless scores == #[2008, 2008, 2136, 2008].map some do throw "unexpected offer estimates"
+  let distinct (p : Snapshot.Plan) := ((p.selected.toList.flatMap missing).eraseDups.map (·.2.2)).sum
+  let first ← snapshot.plan
+  let some costs := Locality.forecast estimate first | throw "missing comparison"
+  match h : PhaseAdvice.prepare snapshot first costs with
+  | .error e => throw e
+  | .ok comparison =>
+    let some projected := comparison.projection | throw "missing projection"
+    let advice : PhaseAdvice.Advice snapshot first :=
+      .compared comparison ⟨costs, h⟩ (some (← projected.plan))
+    let (second, some .changed) := (Locality.prefer estimate advice).result
+      | throw "expected a changed placement"
+    let some before := Locality.total estimate first | throw "missing first sum"
+    let some after := Locality.total estimate second | throw "missing second sum"
+    return (before, after, distinct first, distinct second)
+
+-- Identical per-offer estimates. The same change from A,A to A,B can
+-- raise or lower the distinct missing bytes across the two stores.
+#guard overlap true = .ok (4144, 4016, 3120, 4016)
+#guard overlap false = .ok (4144, 4016, 4144, 4016)
