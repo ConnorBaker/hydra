@@ -14,14 +14,15 @@ private def work : Json := .mkObj [
   ("derivationPath", .str "/nix/store/selected.drv"), ("output", .str "out"),
   ("expectedPath", .str "/nix/store/expected")]
 
-private def transcript (selected : Json) (build : String) : String :=
-  (Json.mkObj [("work", selected), ("derivation", .str derivation), ("report", .str build)]).compress
+private def transcript (selected : Json) (build : String) (document := derivation) : String :=
+  (Json.mkObj [("work", selected), ("derivation", .str document), ("report", .str build)]).compress
 
 private def handle : Handle UInt64 UInt64 String := ⟨⟨1, 0⟩, ⟨4, 7, 0, "fixture-profile"⟩⟩
 
 private def binding : Binding := ⟨handle.key, handle.dispatch⟩
 
-private def openReplay (directory : System.FilePath) :
+private def openReplay (directory : System.FilePath) (output := "out")
+    (path : Option String := some "/nix/store/expected") :
     IO (ManagedExecution UInt64 UInt64 String Hydra.Store.Realization.Bundle) := do
   -- Use an externally fenced ledger here. Historical replay uses only the
   -- transcript and the retained boundary binding, never the configured tools.
@@ -30,11 +31,53 @@ private def openReplay (directory : System.FilePath) :
   let adapter ← NixExecutionBoundary.openExecution {
     directory, nix := unused, systemdRun := unused, worker := unused,
     launches := .postgres ⟨unused, unused, "fixture"⟩ "pool" 1 } fun _ =>
-    pure ⟨client, client, "/nix/store", ⟨"/nix/store/selected.drv", #[("out", some "/nix/store/expected")]⟩, "out"⟩
+    pure ⟨client, client, "/nix/store", ⟨"/nix/store/selected.drv", #[(output, path)]⟩, output⟩
   adapter.pinLedger none
   return adapter
 
+-- The retained selection names dev but has no path. Only the joined result
+-- supplies that path. A sibling declaration alone cannot supply a result.
+private def exerciseFloating (root : System.FilePath) : IO Unit := do
+  let directory := root / "floating-result"
+  let boundary ← Boundary.openNew directory
+  boundary.pinLedger none
+  let document := r#"{"version":4,"derivations":{"selected.drv":{"version":4,"system":"fixture","outputs":{"out":{"hashAlgo":"sha256","method":"nar"},"dev":{"hashAlgo":"sha256","method":"nar"}},"inputs":{"drvs":{},"srcs":[]}}}}"#
+  let selected := (work.setObjVal! "output" (.str "dev")).setObjVal! "expectedPath" .null
+  let built := r#"[{"drvPath":"/nix/store/selected.drv","outputs":{"dev":"/nix/store/realized"}}]"#
+  -- A floating graph still cannot override an evaluator's explicit path or
+  -- supply an output that was never present in the evaluator's report.
+  let interpret := fun outputs => interpretRealization ⟨"unused", "local"⟩ "/nix/store"
+    ⟨"/nix/store/selected.drv", outputs⟩ "dev" document built
+  require ((interpret #[("dev", some "/nix/store/realized")]).isOk)
+    "the realized path did not confirm a matching prior observation"
+  require (!(interpret #[("dev", some "/nix/store/other")]).isOk)
+    "the realized path replaced a contradictory prior observation"
+  require (!(interpret #[("out", none)]).isOk)
+    "an omitted output was treated as a named output with unknown path"
+  let some () ← boundary.runRetaining binding (pure ((), some (transcript selected built document)))
+    | throw (IO.userError "could not record a floating result")
+  let adapter ← openReplay directory "dev" none
+  let some recover := adapter.recoverResult | throw (IO.userError "expected managed replay")
+  let identity := adapter.identity handle
+  let some bundle ← recover identity handle | throw (IO.userError "missing realized dev output")
+  require (bundle.outputs == #[("dev", "/nix/store/realized")])
+    "recovery lost the realized path or fabricated a sibling output"
+
+  let terminal := directory / s!"{binding.occurrence}.quiescence"
+  let receipt ← IO.ofExcept (Json.parse (← IO.FS.readFile terminal))
+  let invented := r#"[{"drvPath":"/nix/store/selected.drv","outputs":{"dev":"/nix/store/realized","ghost":"/nix/store/ghost"}}]"#
+  for (label, payload) in [
+    ("backfilled selection", transcript (selected.setObjVal! "expectedPath" (.str "/nix/store/realized")) built document),
+    ("changed selection", transcript (selected.setObjVal! "output" (.str "out")) built document),
+    ("missing declaration", transcript selected built (document.replace "dev" "other")),
+    ("sibling alone", transcript selected (built.replace "dev" "out") document),
+    ("missing realized path", transcript selected (built.replace "\"/nix/store/realized\"" "null") document),
+    ("invented output", transcript selected invented document)] do
+    IO.FS.writeFile terminal (receipt.setObjVal! "result" (.str payload)).compress
+    require ((← recover identity handle).isNone) s!"recovered floating result with {label}"
+
 private def exercise (root : System.FilePath) : IO Unit := do
+  exerciseFloating root
   let directory := root / "nix-result"
   let boundary ← Boundary.openNew directory
   boundary.pinLedger none

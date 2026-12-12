@@ -1,3 +1,4 @@
+import Std.Async.TCP
 import Hydra.Completion.Sql
 import Hydra.Evaluator.DerivationPublication.Repair
 import Hydra.Evaluator.JournalAuthority.SQLite
@@ -29,9 +30,46 @@ private def checkPage {id : JournalAuthority.Id} (reader : JournalAuthority.Read
   require (page.source == c.binding && first.ordinal == 0 && first.report == diagnostic &&
     second.ordinal == 1 && second.report == raw && page.terminal == terminal) "repair changed history"
 
+-- Start the evaluator with no producer or launch helper available.
+-- The sweep must finish even if an earlier report cannot be decoded.
+private def restart (evaluator sqlite root : System.FilePath) (id : JournalAuthority.Id)
+    (publication : Config) (profile : Profiles.Profile) (executable : String) : IO String := do
+  let file := root / "restart.json"
+  let settings := Json.mkObj [
+    ("journal", toJson (root / "journal")), ("prelaunchAuthority", toJson id.val),
+    ("profiles", toJson #[profile]), ("iets", toJson executable), ("sqlite", toJson sqlite),
+    ("managedIets", Json.mkObj [("directory", toJson root), ("systemdRun", toJson "/never-run-systemd")]),
+    ("derivationPublication", toJson publication), ("repairPublicationOnStartup", toJson true)]
+  IO.FS.writeFile file settings.compress
+  let listener ← Std.Async.TCP.Socket.Server.mk
+  let port ← try
+      listener.bind (.v4 ⟨Std.Net.IPv4Addr.ofParts 127 0 0 1, 0⟩)
+      pure (← listener.getSockName).port
+    finally listener.close
+  let child ← IO.Process.spawn {
+    cmd := evaluator.toString, args := #[file.toString, s!"127.0.0.1:{port}"]
+    stdin := .null, stdout := .null, stderr := .piped }
+  try
+    let output ← IO.asTask (prio := .dedicated) do
+      let mut log := ""
+      repeat
+        let line ← child.stderr.getLine
+        if line.isEmpty then throw (IO.userError s!"evaluator exited during startup repair: {log}")
+        if line.trimAscii.toString == "startup publication sweep complete" then break
+        log := log ++ line
+      return log
+    let deadline := (← IO.monoMsNow) + 20000
+    while !(← IO.hasFinished output) do
+      if (← IO.monoMsNow) ≥ deadline then throw (IO.userError "startup sweep timed out")
+      IO.sleep 20
+    return ← IO.ofExcept (← IO.wait output)
+  finally
+    if (← child.tryWait).isNone then child.kill
+    discard child.wait
+
 def main (args : List String) : IO Unit := do
-  let [nix, nixStore, system, sqlite, root] := args
-    | throw (IO.userError "expected NIX NIX-STORE SYSTEM SQLITE DIRECTORY")
+  let [nix, nixStore, system, sqlite, root, evaluator] := args
+    | throw (IO.userError "expected NIX NIX-STORE SYSTEM SQLITE DIRECTORY EVALUATOR")
   let root ← IO.FS.realPath root
   let store := s!"local?root={root / "origin"}"
   let cache := root / "cache"
@@ -65,6 +103,15 @@ def main (args : List String) : IO Unit := do
   let json := citationJson authority attempt binding report.name job
   let c ← IO.ofExcept (Repair.Citation.decode authority json)
   let diagnostic := r#"{"attrPath":["ci","job"],"error":"fixture","fatal":false}"#.toUTF8
+  -- The selected row lies beyond the first batch. Neither an unattributed
+  -- report nor one under another profile binding may acquire publication.
+  let legacy : Attempt := ⟨101, 0⟩
+  let .created ← journal.begin legacy (profile.binding executable) | throw (IO.userError "legacy begin")
+  for ordinal in [:63] do
+    let .appended ← journal.append legacy ordinal raw.toUTF8 | throw (IO.userError "legacy append")
+  let invalid : Attempt := ⟨100, 0⟩
+  let .created ← journal.begin invalid binding | throw (IO.userError "invalid row begin")
+  let .appended ← journal.append invalid 0 "not a report".toUTF8 | throw (IO.userError "invalid row append")
   let .created ← journal.begin attempt binding | throw (IO.userError "begin failed")
   let .appended ← journal.append attempt 0 diagnostic | throw (IO.userError "diagnostic failed")
   let .appended ← (onAppend config profile.key journal).append attempt 1 raw.toUTF8
@@ -110,6 +157,19 @@ def main (args : List String) : IO Unit := do
     IO.FS.writeFile file (Json.obj ((← IO.ofExcept json.getObj?).insert field value)).compress
     rejected cli s!"invalid citation field {field}"
   require (← (·.isEmpty) <$> cache.readDir) "unauthorized publication"
+  let history ← IO.FS.readBinFile database
+  let startup := restart evaluator sqlite root authority config
+  let drifted ← startup { profile with source := "/different.nix" } executable
+  require (!(drifted.contains "verified derivation publication") && (← cache.readDir).isEmpty)
+    "a changed profile authorized historical publication"
+  let recovered ← startup profile executable
+  let confirmations := (recovered.splitOn "\n").filter (·.startsWith "verified derivation publication")
+  require (confirmations == ["verified derivation publication for 99/4 report 1"] &&
+      recovered.contains "unconfirmed derivation publication for 100/0 report 0")
+    s!"startup did not recover only the eligible retained report: {recovered}"
+  require ((← IO.FS.readBinFile database) == history) "startup changed journal history"
+  require (((← cache.readDir).filter (·.fileName.endsWith ".narinfo")).size == 2)
+    "startup missed the cold closure"
   IO.FS.writeFile file json.compress
   cli
   let infos := (← cache.readDir).filter (·.fileName.endsWith ".narinfo")

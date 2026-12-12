@@ -1,6 +1,8 @@
 import Hydra.Agent.Grpc
 import Hydra.Agent.LaunchDescriptor.NamedCapacity
 import Hydra.Completion.ResourceReservedSQLite
+import Hydra.Completion.SQLiteHistory
+import Hydra.Controller.NamedRetention
 import Hydra.Agent.ReservationScope
 import Hydra.Agent.LaunchScope
 import Hydra.Agent.NixExecutionBoundary
@@ -68,7 +70,8 @@ private structure Config where
   deriving FromJson
 
 private def usage := "usage: hydra-worker CONFIG [HOST:PORT] (default 127.0.0.1:50070)\n" ++
-  "       hydra-worker --init-managed-nix DIRECTORY"
+  "       hydra-worker --init-managed-nix DIRECTORY\n" ++
+  "       hydra-worker --retain-named CONFIG REGISTRY REQUEST.json [REFERENCE]"
 
 private def absoluteTool (configured : Option String) (environment : String) : IO System.FilePath := do
   let some path ← (match configured with | some path => pure (some path) | none => IO.getEnv environment)
@@ -308,8 +311,67 @@ private def serveWorker (host : String) (port : UInt16) (managed : Bool)
   else
     _root_.Grpc.Server.serveH2c server { host, port }
 
-private def serve (file bind : String) : IO Unit := do
-  let (host, port) ← listenAddress bind
+-- Only the original comparison coordinates cross the CLI. Recover the
+-- complete descriptor, demand and claimant from the pinned grant inventory.
+private structure RetentionRequest where
+  history : String
+  scope : String
+  request : UInt64
+  generation : UInt64
+  operation : UInt64
+  assignment : String
+  deriving FromJson, ToJson
+
+private def retainNamed (config : Config) (nix nixStore : System.FilePath)
+    (resolve : String → IO NixSelection) (directory file : System.FilePath)
+    (reference : Option String) : IO Unit := do
+  let ledger := config.ledger
+  unless ledger.backend == some "named-sqlite" && ledger.durableLaunches == some true &&
+      ledger.slots.isNone && ledger.postgres.isNone && ledger.postgresRoute.isNone &&
+      ledger.evidencedResults != some true && directory.isAbsolute do
+    throw (IO.userError "retention requires a managed named-sqlite worker and absolute registry directory")
+  let some managed := config.managedNix | throw (IO.userError "retention requires managedNix")
+  let some limits := ledger.resourceLimits | throw (IO.userError "configure named resourceLimits")
+  let some claimant := ledger.claimant | throw (IO.userError "configure the named worker claimant")
+  let sqlite ← absoluteTool ledger.executable "HYDRA_WORKER_SQLITE"
+  let some path := ledger.database | throw (IO.userError "configure a named worker database")
+  let database := System.FilePath.mk path
+  unless database.isAbsolute do throw (IO.userError "expected an absolute ledger database path")
+  let json ← IO.ofExcept (Json.parse (← IO.FS.readFile file))
+  let request : RetentionRequest ← IO.ofExcept (fromJson? json)
+  unless json == toJson request do throw (IO.userError "unexpected named retention request fields")
+  let inspect := Agent.ReservationScope.observeSQLite sqlite database .named
+  unless (← inspect) == (request.history, some request.scope) do
+    throw (IO.userError "named retention ledger history or worker scope changed")
+  let id : Controller.NamedRealizationConsumer.Identity :=
+    ⟨"hydra_resource_reserved", request.history, request.scope⟩
+  let lineage := SQLiteHistory.atIdentity id.domain id.history sqlite database
+  let grant ← ResourceReservedSQLite.recordedGrant sqlite database
+    ⟨request.request, request.generation⟩ request.operation lineage
+  unless grant.call.request.claimant == claimant && toString grant.assignment == request.assignment do
+    throw (IO.userError "named retention grant claimant or assignment mismatch")
+  let store ← ResourceReservedSQLite.openPinnedStore sqlite database ledger.pool limits lineage
+  let journal ← Agent.Recovery.openNamedSQLite sqlite database (some lineage) (some id.scope)
+  let authority ← Controller.NamedRealizationConsumer.attach id store journal inspect
+  let boundary ← Agent.NixExecutionBoundary.openExecution
+    ⟨managed.directory, nix, ← absoluteTool managed.systemdRun "HYDRA_WORKER_SYSTEMD_RUN",
+      ← IO.appPath, .sqliteNamed sqlite database⟩ resolve
+  let (registry, _) ← Store.Retention.openLocal nix ⟨nixStore, "local"⟩ directory "local" "/nix/store"
+  let retained ← Controller.NamedRetention.retain authority boundary registry grant.call (reference.map String.toUTF8)
+  let some token := String.fromUTF8? retained.handle.reference
+    | throw (IO.userError "invalid retention reference encoding")
+  let observed := retained.observation
+  let roots := observed.roots.map fun root => Json.mkObj [
+    ("path", toJson root.path), ("narHash", toJson root.narHash), ("narSize", toJson root.narSize)]
+  let closure := Json.mkObj (observed.table.toList.map fun (path, metadata) => (path, toJson metadata))
+  IO.println (Json.mkObj [("reference", toJson token), ("tag", toJson observed.scope.observation),
+    ("roots", toJson roots), ("closure", closure)]).compress
+
+private inductive Action where
+  | serve (bind : String)
+  | retain (directory file : System.FilePath) (reference : Option String)
+
+private def runWorker (file : String) (action : Action) : IO Unit := do
   let config : Config ← IO.ofExcept ((Json.parse (← IO.FS.readFile file)).bind fromJson?)
   let nix ← absoluteTool config.nix
     (if config.managedNix.isSome then "HYDRA_WORKER_LOCAL_NIX" else "HYDRA_WORKER_NIX")
@@ -354,6 +416,10 @@ private def serve (file bind : String) : IO Unit := do
     let some selected := selection descriptor
       | throw (IO.userError "worker profile or expected selection did not match")
     return selected
+  let (host, port) ← match action with
+    | .serve bind => listenAddress bind
+    | .retain directory request reference =>
+      return ← retainNamed config nix nixStore resolve directory request reference
   let base := _root_.Grpc.Health.register _root_.Grpc.Server.empty
   let accepts := fun descriptor => (selection descriptor).isSome
   if config.ledger.evidencedResults == some true then
@@ -388,6 +454,14 @@ def main : List String → IO UInt32
   | ["--run-managed-nix-build", nix, unit, installable] => do
     IO.print (← Agent.NixExecutionBoundary.runBuildCommand nix unit installable)
     return 0
-  | [file] => serve file "127.0.0.1:50070" *> pure 0
-  | [file, bind] => serve file bind *> pure 0
+  | ["--run-managed-nix-ca-build", nix, unit, installable] => do
+    IO.print (← Agent.NixExecutionBoundary.runBuildCommand nix unit installable .floating)
+    return 0
+  | "--retain-named" :: file :: directory :: request :: rest => do
+    unless rest.length ≤ 1 do throw (IO.userError usage)
+    runWorker file (.retain directory request rest.head?)
+    return 0
+  | "--retain-named" :: _ => throw (IO.userError usage)
+  | [file] => runWorker file (.serve "127.0.0.1:50070") *> pure 0
+  | [file, bind] => runWorker file (.serve bind) *> pure 0
   | _ => throw (IO.userError usage)

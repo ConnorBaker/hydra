@@ -100,6 +100,7 @@ pkgs.runCommand "hydra-lean-laws" { } ''
   check_lean --run ${./RecordingForecast.lean} ${leanLibrary}/bin/hydra-phase-forecast
   check_lean --run ${./HeldLoad.lean}
   check_lean --run ${./MeasuredAdmission.lean} ${pkgs.sqlite.bin}/bin/sqlite3
+  check_lean --run ${./MeasuredQueue.lean} ${pkgs.sqlite.bin}/bin/sqlite3
   mkdir "$TMPDIR/realization-telemetry"
   check_lean --run ${./RealizationTelemetry.lean} ${pkgs.bash}/bin/bash \
     ${pkgs.coreutils}/bin/chmod "$TMPDIR/realization-telemetry" \
@@ -396,9 +397,9 @@ pkgs.runCommand "hydra-lean-laws" { } ''
     mkdir "$TMPDIR/publication-repair"
     NIX_CONFIG="$retention_nix_config" check_lean --run ${./PublicationRepair.lean} \
       ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store ${pkgs.stdenv.hostPlatform.system} \
-      ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/publication-repair"
+      ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/publication-repair" ${leanLibrary}/bin/hydra-lean-evaluator
     echo "Checking provisioned worker scopes for successive derivations"
-    NIX_CONFIG="$retention_nix_config" check_lean --run ${./LaunchScope.lean} \
+    NIX_CONFIG="$retention_nix_config"$'extra-experimental-features = ca-derivations\n' check_lean --run ${./LaunchScope.lean} \
       ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store ${pkgs.stdenv.hostPlatform.system} \
       "$TMPDIR/launch-scope-store"
     mkdir "$TMPDIR/native-worker-scope"
@@ -407,6 +408,8 @@ pkgs.runCommand "hydra-lean-laws" { } ''
       ${leanLibrary}/bin/hydra-worker ${pkgs.sqlite.bin}/bin/sqlite3 \
       ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store ${pkgs.bash}/bin/bash \
       ${pkgs.stdenv.hostPlatform.system} "$TMPDIR/native-worker-scope"
+    NIX_CONFIG="$retention_nix_config" check_lean --run ${./NamedRetention.lean} \
+      ${pkgs.sqlite.bin}/bin/sqlite3 ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store "$TMPDIR/named-retention"
     for mode in prepare recover release replace; do
       NIX_CONFIG="$retention_nix_config" check_lean --run ${./StoreRetention.lean} "$mode" \
         ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store "$TMPDIR/store-retention"

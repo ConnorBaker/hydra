@@ -1,4 +1,4 @@
-import Hydra.Evaluator.DerivationPublication.Repair
+import Hydra.Evaluator.DerivationPublication.Repair.SQLite
 import Hydra.Evaluator.Grpc
 import Hydra.Evaluator.Grpc.Start
 import Hydra.Evaluator.ManagedIets.Detached
@@ -22,6 +22,9 @@ private structure Config where
   controlledScratch : Option System.FilePath := none
   managedIets : Option ManagedConfig := none
   derivationPublication : Option DerivationPublication.Config := none
+  /-- Opt in to applying today's cache policy to prior matching committed
+  reports on every serve invocation, independently of API availability. -/
+  repairPublicationOnStartup : Option Bool := none
   prelaunchAuthority : Option String := none
   deriving FromJson
 
@@ -97,9 +100,16 @@ private def serve (file bind : String) : IO Unit := do
   let (host, port) ← address bind
   let (config, sqlite) ← readConfig file
   let iets ← tool config.iets "HYDRA_EVALUATOR_IETS"
-  if let some publication := config.derivationPublication then
-    discard <| publicationProfile config publication
+  let publicationProfile? ← config.derivationPublication.mapM (publicationProfile config)
   let identity ← config.prelaunchAuthority.mapM fun raw => IO.ofExcept (JournalAuthority.parse raw)
+  let startup : Option (IO Unit) ← if config.repairPublicationOnStartup.getD false then do
+      let some id := identity
+        | throw (IO.userError "startup publication repair requires a provisioned prelaunchAuthority")
+      let (some publication, some profile) := (config.derivationPublication, publicationProfile?)
+        | throw (IO.userError "startup publication repair requires derivationPublication")
+      let executable := (← IO.ofExcept profile.nixEvalJobs).getD iets
+      pure (some (DerivationPublication.Repair.SQLite.sweep sqlite config.journal id publication executable profile))
+    else pure none
   if let some telemetry := config.managedIets.bind (·.telemetry) then
     unless identity.isSome do
       throw (IO.userError "managedIets.telemetry requires a provisioned prelaunchAuthority")
@@ -125,7 +135,14 @@ private def serve (file bind : String) : IO Unit := do
     journal.reader (authority := identity)
   let server := Hydra.Evaluator.Grpc.registerChunks server chunks (authority := identity)
   let server := Hydra.Evaluator.Grpc.Start.register server worker prelaunch
-  H2.Server.listen { host, port } (Hydra.Evaluator.Grpc.Start.handlerFor server)
+  let listen := H2.Server.listen { host, port } (Hydra.Evaluator.Grpc.Start.handlerFor server)
+  let some sweep := startup | listen
+  let task ← IO.asTask (prio := .dedicated) do
+    try sweep catch cause => IO.eprintln s!"startup publication sweep interrupted: {cause}"
+  try listen
+  finally
+    IO.cancel task
+    discard (IO.wait task)
 
 def main : List String → IO Unit
   | ["--repair-publication", file, citation] => repair file citation

@@ -1,0 +1,89 @@
+module
+
+public import Hydra.Controller.NamedRealizationConsumer
+public import Hydra.Store.Retention
+public import Hydra.Agent.ExecutionAuthority
+import Hydra.Agent.LaunchDescriptor.NamedCapacity
+import Hydra.Agent.NativeResult
+
+/-!
+Worker-local retention for a successful managed named realization.
+The authority and its launch journal keep historical evidence after capacity
+release. The trusted execution boundary recovers only checked joined results.
+The local store supplies the first NAR observation here, potentially later
+than execution. Loss or replacement before that observation is outside the
+guarantee. The operator preserves the ledger, execution boundary, store and
+registry together and reserves this key namespace for this adapter.
+-/
+
+namespace Hydra.Controller.NamedRetention
+
+open Hydra.Completion Hydra.Agent Hydra.Controller.NamedRealizationConsumer
+open Hydra.Store Hydra.Agent.ExecutionAuthority
+
+private def joined {id : Identity} (ledger : Ledger id)
+    (boundary : ManagedExecution UInt64 UInt64 String Realization.Bundle)
+    (call : Hydra.GrantProposal.Call UInt64 UInt64 String) : IO Realization.Bundle := do
+  ledger.verify
+  let store := ledger.store.authority
+  let .terminal assignment .succeeded ← store.authority call.key
+    | throw (IO.userError "expected a successful named realization")
+  let .granted grant ← WorkerDispatch.recover store call
+    | throw (IO.userError "missing exact named grant")
+  let handle := grant.handle
+  unless handle.dispatch.assignment == assignment do
+    throw (IO.userError "named grant did not win the terminal assignment")
+  unless (← ledger.journal.read handle.key handle.dispatch) == .retiredClaimed do
+    throw (IO.userError "expected a retired managed launch claim")
+  let some journal := ledger.journal.managed
+    | throw (IO.userError "expected a managed launch journal")
+  let some claim ← journal.read handle.key handle.dispatch
+    | throw (IO.userError "missing managed launch claim")
+  unless claim.identity == boundary.identity handle && claim.quiescence.isSome do
+    throw (IO.userError "expected a quiescent claim at the original boundary")
+  let some recover := boundary.recoverResult
+    | throw (IO.userError "managed boundary cannot recover results")
+  boundary.pinLedger store.lineage
+  let some bundle ← recover claim.identity handle
+    | throw (IO.userError "missing checked joined output")
+  return bundle
+
+/-- Verify the live selected closure and register a recoverable indirect root.
+Retry the exact call after an uncertain reply. Supply the original reference
+when known to require that same binding, including across process restarts.
+The returned observation is separate from the historical completion. This
+operation neither authorizes release nor changes execution or grant state. -/
+public def retain {id : Identity} (ledger : Ledger id)
+    (boundary : ManagedExecution UInt64 UInt64 String Realization.Bundle)
+    (registry : Retention.Registry) (call : Hydra.GrantProposal.Call UInt64 UInt64 String)
+    (reference : Option ByteArray := none) : IO Retention.Retained := do
+  unless id.domain == "hydra_resource_reserved" && id.history.length == 64 do
+    throw (IO.userError "expected a named SQLite reservation history")
+  let (_, work) ← IO.ofExcept (LaunchDescriptor.NamedCapacity.interpret call.request.descriptor)
+  let bundle ← joined ledger boundary call
+  let some output := NativeResult.evidenceOf bundle
+    | throw (IO.userError "expected a single selected output")
+  unless work.derivationPath == output.derivationPath && work.outputName == output.outputName &&
+      work.outputPath.all (· == output.outputPath) && work.originStore.isSome &&
+      work.targetStore == some bundle.client.store && work.storeDir == some bundle.storeDir.toString &&
+      registry.client.store == bundle.client.store && registry.storeDir == bundle.storeDir do
+    throw (IO.userError "joined output or local registry does not match the named selection")
+  -- A generation has exactly one immutable terminal assignment. Check that
+  -- assignment's full grant above even when the caller knows the reference.
+  let key := s!"named-{id.history}-{call.key.request}-{call.key.generation}"
+  let tag := Lean.Json.compress (Lean.toJson ((← IO.getRandomBytes 16).data.map UInt8.toNat))
+  let (root, evidence) ← PublicationEvidence.captureAt registry.nix registry.client
+    ⟨registry.destination, tag, registry.storeDir⟩ output.outputPath
+  ledger.verify
+  let retained ← match reference with
+    | none => registry.ensure key evidence
+    | some bytes => do
+      unless ← registry.matchesReference key bytes #[root] do
+        throw (IO.userError "retention reference does not match the named result")
+      let .retained live ← registry.resumeReference bytes tag (some #[root])
+        | throw (IO.userError "named retention binding is missing or released")
+      pure live
+  ledger.verify
+  return retained
+
+end Hydra.Controller.NamedRetention

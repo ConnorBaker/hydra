@@ -50,6 +50,7 @@ public import Hydra.Controller.NamedEvaluationConsumer.SQLite
 public import Hydra.Controller.NamedEvaluationMaterialization.OpenPrefix
 public import Hydra.Controller.NamedEvaluationMaterialization.Refinement
 public import Hydra.Controller.NamedRealizationConsumer.SQLite
+public import Hydra.Controller.NamedRetention
 public import Hydra.Controller.Notifications
 public import Hydra.Controller.Notifications.Refinement
 public import Hydra.Controller.ParallelEvaluation
@@ -70,6 +71,7 @@ public import Hydra.Controller.RemoteEvaluationWork.NamedCapacity
 public import Hydra.Controller.RemoteJobset
 public import Hydra.Controller.ReportMaterialization
 public import Hydra.Controller.ReportMaterialization.Interrupted
+public import Hydra.Controller.ReportMaterialization.LostReply
 public import Hydra.Controller.ReportMaterialization.Ordered
 public import Hydra.Controller.ReportMaterialization.Recovery
 public import Hydra.Controller.ReportMaterialization.Runtime
@@ -97,6 +99,7 @@ public import Hydra.Evaluator.DerivationEvidence
 public import Hydra.Evaluator.DerivationJson
 public import Hydra.Evaluator.DerivationPublication
 public import Hydra.Evaluator.DerivationPublication.Repair
+public import Hydra.Evaluator.DerivationPublication.Repair.SQLite
 public import Hydra.Evaluator.Iets
 public import Hydra.Evaluator.IetsContext
 public import Hydra.Evaluator.IetsInventory

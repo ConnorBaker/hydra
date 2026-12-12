@@ -275,6 +275,20 @@ private def decodeRecordedGrant (line : String) : IO RecordedGrant := do
   let some assignment := assignment.toNat? | throw invalid
   return ⟨⟨key, operation, ⟨claimant, expected, descriptor⟩⟩, assignment⟩
 
+/-- Recover a successful grant in one pinned history, including after
+physical settlement. The caller still has to check the terminal assignment
+and managed execution before using this as a result attribution. -/
+public def recordedGrant (executable database : System.FilePath) (key : Key)
+    (operation : UInt64) (lineage : LedgerLineage) : IO RecordedGrant := do
+  unless lineage.domain == tablePrefix do throw (IO.userError "expected the named reservation ledger")
+  let row ← queryPinned lineage executable database s!"
+    SELECT json_array(request_id, generation, operation, claimant, expected, lower(hex(descriptor)), assignment)
+    FROM {tablePrefix}_grants
+    WHERE request_id = '{key.request}' AND generation = '{key.generation}'
+      AND operation = '{operation}' AND assignment IS NOT NULL;"
+  if row.isEmpty then throw (IO.userError "missing recorded named grant")
+  decodeRecordedGrant row
+
 /-- Read one ordered, bounded page of still-charged allocations in the
 supplied request range. Include superseded and logically terminal holds.
 The cursor orders request identities numerically, then generation and

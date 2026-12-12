@@ -226,9 +226,39 @@ private def Handoff.runService (handoff : Handoff) (role : String) (options : Ar
     throw (IO.userError s!"managed Nix {role} did not complete (exit {result.exitCode})\n{result.stderr}")
   return result.stdout
 
-private def buildOptions : Array String := #[
+/-- The transient command always resets the experimental feature set. The
+configured Nix client must first accept the derivation in the local store. -/
+public inductive BuildMode where
+  | standard
+  | floating
+  deriving DecidableEq
+
+/-- A missing reported path is insufficient. Only a checked declaration for
+the selected output can request content-addressed realization. -/
+public def BuildMode.ofDeclaration : Evaluator.DerivationJson.Output → BuildMode
+  | .floating .. => .floating
+  | _ => .standard
+
+/-- The extra feature requires a floating output under the requested name
+in the selected entry of the observed derivation document. -/
+public theorem BuildMode.floating_requires_declaration
+    {storeDir : System.FilePath} {job : Evaluator.Iets.Job} {name : String}
+    {request : Evaluator.DerivationEvidence.Request storeDir job name}
+    {document : Evaluator.DerivationJson.Document}
+    (observed : Evaluator.DerivationEvidence.Observation request document)
+    (mode : ofDeclaration observed.declaration = .floating) :
+    document.find? request.basename = some observed.derivation ∧
+      ∃ algorithm method, (name, .floating algorithm method) ∈ observed.derivation.outputs := by
+  refine ⟨observed.documents, ?_⟩
+  have declared := observed.declares
+  cases h : observed.declaration with
+  | floating algorithm method => exact ⟨algorithm, method, h ▸ declared⟩
+  | _ => simp [h, ofDeclaration] at mode
+
+private def buildOptions (mode : BuildMode) : Array String := #[
   "--store", "local",
-  "--option", "experimental-features", "nix-command",
+  "--option", "experimental-features",
+  if mode == .floating then "nix-command ca-derivations" else "nix-command",
   "--option", "plugin-files", "",
   "--option", "builders", "",
   "--option", "substitute", "false",
@@ -253,17 +283,19 @@ private structure CommandExit where
 
 /-- Main process of the trusted transient build service. The Nix subprocess's
 output stays behind a pipe, so only this helper can report its observed exit. -/
-public def runBuildCommand (nix : System.FilePath) (unit installable : String) : IO String := do
+public def runBuildCommand (nix : System.FilePath) (unit installable : String)
+    (mode : BuildMode := .standard) : IO String := do
   unless nix.isAbsolute do throw (IO.userError "managed Nix requires an absolute executable path")
   let result ← IO.Process.output {
     cmd := nix.toString
-    args := buildOptions ++ #["build", "--no-link", "--json", "--", installable]
+    args := buildOptions mode ++ #["build", "--no-link", "--json", "--", installable]
   }
   let observed : CommandExit := ⟨unit, result.exitCode.toNat, result.stdout⟩
   return (toJson observed).compress
 
-private def Handoff.joinBuild (handoff : Handoff) (installable : String) : IO CommandExit := do
+private def Handoff.joinBuild (handoff : Handoff) (installable : String) (mode : BuildMode) : IO CommandExit := do
   let unit := handoff.unitName "build"
+  let helper := if mode == .floating then "--run-managed-nix-ca-build" else "--run-managed-nix-build"
   let reply ← handoff.runService "build"
     #["--property=ExitType=cgroup", "--property=KillMode=control-group",
       "--property=ProtectControlGroups=yes", "--property=PrivateNetwork=yes",
@@ -271,7 +303,7 @@ private def Handoff.joinBuild (handoff : Handoff) (installable : String) : IO Co
       "--property=InaccessiblePaths=-/nix/var/nix/daemon-socket -/run/dbus/system_bus_socket",
       "--property=UnsetEnvironment=PGPASSWORD NIX_CONFIG NIX_REMOTE NIX_STORE_DIR NIX_STATE_DIR NIX_USER_CONF_FILES NIX_CONF_DIR"]
     handoff.configuration.worker
-    #["--run-managed-nix-build", handoff.configuration.nix.toString, unit, installable]
+    #[helper, handoff.configuration.nix.toString, unit, installable]
   let observed : CommandExit ← IO.ofExcept ((Json.parse reply).bind fromJson?)
   unless observed.unit == unit && observed.exitCode < UInt32.size do
     throw (IO.userError "invalid managed Nix command report")
@@ -307,7 +339,7 @@ public def execute (request : String) : IO ExecutionDisposition := do
   let some result ← boundary.runRetaining binding (do
     let .ok captured ← (Agent.observeDerivation config.nix selected.target request).toBaseIO
       | return (.error (IO.userError "managed Nix derivation could not be checked"), none)
-    let observed ← handoff.joinBuild installable
+    let observed ← handoff.joinBuild installable (.ofDeclaration captured.observation.declaration)
     if observed.exitCode != 0 then
       let failure : JoinedFailure := ⟨1, handoff.work, observed.exitCode⟩
       return (.error (IO.userError s!"managed Nix command exited {observed.exitCode}"),

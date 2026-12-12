@@ -186,7 +186,10 @@ private def verify (sqlite nix nixStore directory : System.FilePath) : IO Unit :
   discard <| sql "UPDATE hydra_native_publications SET retention_reference = (SELECT retention_reference FROM saved);
     DROP TABLE saved;"
   require (← publish journal destination completed) "the historical publication link was lost"
-  require (!(← link.path.pathExists)) "historical publication replay reinstalled the lost root"
+  -- The indirect link targets /nix/store in the relocated store. Following
+  -- that link on the host can report absence even when Nix installed it.
+  require (!((← config.rootDirectory.readDir).any (·.fileName == link.fileName)))
+    "historical publication replay reinstalled the lost root"
   -- This fixture issued no physical launch. It can settle the first grant
   -- independently of both historical success and current retention.
   let store ← ledger sqlite directory

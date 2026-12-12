@@ -157,6 +157,35 @@ public def run {id : JournalAuthority.Id} (config : Config) (executable : String
   let report ← read config executable profile reader citation
   let .verified ← publish config report | throw (IO.userError "publication skipped")
 
+/-- Recover a citation from a committed report at startup. The current
+operator authorizes all matching positive reports, including previously
+published ones. A fresh read in `run` must still match the complete citation
+before repeating the original cache effect. The selected output identifies
+the citation. Publication checks every configured output of this name. -/
+public def republish {id : JournalAuthority.Id} (config : Config) (executable : String)
+    (profile : Profiles.Profile) (reader : JournalAuthority.Reader id)
+    (attempt : Attempt) (ordinal : Nat) : IO Result := do
+  let .page page ← (IetsJournal.reader reader.reader).readPage attempt ordinal 1
+    | throw (IO.userError "publication report unavailable")
+  let #[entry] := page.reports | throw (IO.userError "expected one committed publication report")
+  unless page.attempt == attempt && page.start == ordinal && entry.ordinal == ordinal do
+    throw (IO.userError "unexpected publication coordinates")
+  let (report, _) := entry.report
+  let .ok job := report.result | return .skipped
+  let some selected := config.selections.find? (·.name == report.name) | return .skipped
+  let offset := (Profiles.journalBinding ByteArray.empty (some ByteArray.empty)).size
+  let token := page.source.extract offset (offset + 32)
+  unless Profiles.validOperation token &&
+      page.source == Profiles.journalBinding (profile.binding executable) (some token) do
+    return .skipped
+  let wire : Wire := {
+    authority := id.val, invocation := toString attempt.invocation, attempt := toString attempt.number
+    ordinal := toString ordinal, binding := Sql.encodeBlob page.source
+    name := report.name, output := selected.output, derivation := job.drvPath, outputs := job.outputs }
+  let citation ← IO.ofExcept (Citation.decode id (toJson wire))
+  run config executable profile reader citation
+  return .verified
+
 /-- Local operator command for an already authenticated journal reader. -/
 public def runFile {id : JournalAuthority.Id} (config : Config) (executable : String) (profile : Profiles.Profile)
     (reader : JournalAuthority.Reader id) (file : System.FilePath) : IO Unit := do
