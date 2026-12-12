@@ -203,6 +203,10 @@ class WebDeployment:
             join(["printf", "%s", manifest]) + " | " + join(["k3s", "kubectl", "apply", "-f", "-"]),
             timeout=self.timeout,
         )
+        if concurrent:
+            # Cold sandbox and init-container startup can consume the entire
+            # rollout budget before either application has served a probe.
+            self.wait_for_initial_pods()
         self.wait_for_frontend(self.active)
         if concurrent:
             self.wait_for_frontend("replacement")
@@ -211,6 +215,18 @@ class WebDeployment:
             for condition in ("Accepted", "ResolvedRefs"):
                 status = '{.status.parents[0].conditions[?(@.type=="' + condition + '")].status}'
                 self.kubectl("wait", f"--for=jsonpath={status}=True", route, "--timeout=120s")
+
+    def wait_for_initial_pods(self):
+        def both_pods():
+            pods = postgres_objects(self.kube, "pods", "-l", "app=hydra-web")["items"]
+            live = [pod["metadata"] for pod in pods if not pod["metadata"].get("deletionTimestamp")]
+            if sorted(meta["labels"]["replica"] for meta in live) == sorted(REPLICAS):
+                return ["pod/" + meta["name"] for meta in live]
+            return None
+
+        # Watch exact pod names so an empty or partial selector cannot pass.
+        pods = postgres_eventually(both_pods, "both initial frontend pods")
+        self.kubectl("wait", "--for=jsonpath={.status.phase}=Running", "--timeout=150s", *pods)
 
     def wait_for_frontend(self, replica):
         self.kubectl("rollout", "status", f"deployment/hydra-web-{replica}", "--timeout=120s")

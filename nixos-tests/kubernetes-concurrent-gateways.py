@@ -188,7 +188,13 @@ with subtest("Open concurrent gateways with one managed worker per jobset"):
         try:
             print("Frontend setup failed", observer.execute(
                 "k3s kubectl --request-timeout=5s get nodes; "
-                "k3s kubectl --request-timeout=5s -n hydra get pods -l app=hydra-web -o wide",
+                "k3s kubectl --request-timeout=5s -n hydra get pods -l app=hydra-web -o wide; "
+                "k3s kubectl --request-timeout=5s -n hydra get pods -l app=hydra-web "
+                "-o 'custom-columns=NAME:.metadata.name,CREATED:.metadata.creationTimestamp,"
+                "INIT-END:.status.initContainerStatuses[*].state.terminated.finishedAt,"
+                "CONTAINERS:.status.containerStatuses[*].name,READY:.status.containerStatuses[*].ready,"
+                "STARTED:.status.containerStatuses[*].state.running.startedAt,"
+                "WAITING:.status.containerStatuses[*].state.waiting.reason'",
                 timeout=timedelta(seconds=20),
             ), flush=True)
         except Exception as diagnostic:
