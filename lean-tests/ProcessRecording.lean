@@ -18,10 +18,17 @@ open Lean (Json toJson)
 private def check (ok : Bool) (reason : String) : IO Unit :=
   unless ok do throw (IO.userError reason)
 
+-- Hash a shared 4 KiB string after the known first digest. This gives
+-- Iets about 128 MiB of SHA work before the first byte without retaining
+-- a separate large input per digest. A short evaluation can consume less
+-- than one visible CPU tick even when elapsed time exceeds a tick.
 private def expression :=
-  r#"builtins.concatStringsSep "" (builtins.genList (n: builtins.hashString "sha256" (toString n)) 32768)"#
+  r#"let
+    pad = builtins.concatStringsSep "" (builtins.genList (_: "0123456789abcdef") 256);
+    digest = n: builtins.hashString "sha256" (if n == 0 then "0" else pad);
+  in builtins.concatStringsSep "" (builtins.genList digest 32768)"#
 
--- Linux stat fields 14 and 15 count this process, excluding child CPU.
+-- Linux stat fields 14 and 15 include all process threads, excluding child CPU.
 -- Field 22 preserves the start tick through exec. The command can change.
 private def readProcess (pid : UInt32) (hz : Nat) : IO PhaseSampler.Reading := do
   let stat ← IO.FS.readFile s!"/proc/{pid}/stat"
@@ -36,17 +43,18 @@ private def readProcess (pid : UInt32) (hz : Nat) : IO PhaseSampler.Reading := d
 
 private def record (bash iets worker : String) (hz : Nat) (authority : String) :
     IO (Recording × String) := do
-  -- Hold the child until the sampler takes its first reading. The 2 MiB
+  -- Wait for Bash to start and hold it until the sampler takes its first reading. The 2 MiB
   -- result exceeds a default Linux pipe. Read one byte so the producer
   -- stays observable until the second reading without a timed sleep.
   let child ← IO.Process.spawn {
     cmd := bash
-    args := #["-c", "read go && exec \"$@\"", "launch", iets, "eval", "--no-cache", "--workers", "1",
+    args := #["-c", "echo ready; read go && exec \"$@\"", "launch", iets, "eval", "--no-cache", "--workers", "1",
       "--raw", "-E", expression]
     stdin := .piped
     stdout := .piped }
   let event := (← IO.monoNanosNow) / 1000
   try
+    check ((← child.stdout.getLine) == "ready\n") "missing launcher"
     let read := readProcess child.pid hz
     let id := (← read).incarnation
     let source := Hydra.Evaluator.PhaseTelemetry.source ⟨authority, ⟨1, 0⟩, id⟩
