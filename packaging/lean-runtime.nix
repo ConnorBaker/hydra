@@ -82,6 +82,7 @@ pkgs.stdenv.mkDerivation (
               "Hydra.Scheduler.Grpc.Upload.Trace"
               "Hydra.Scheduler.Grpc.Upload.Session"
               "Hydra.Scheduler.Grpc.Upload.Global"
+              "Hydra.Scheduler.Grpc.Upload.Provenance"
               "Hydra.Web.Http.Observation"
               "Hydra.Web.Jobsets.NativeRegistration"
             ]

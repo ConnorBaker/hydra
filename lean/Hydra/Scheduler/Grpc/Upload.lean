@@ -2,7 +2,7 @@ import Hydra.Scheduler.Grpc.Upload.Client
 import Hydra.Protocol.PlacementUpload
 import Hydra.Scheduler.Grpc
 import Hydra.Scheduler.Grpc.UploadGenerated
-import Hydra.Scheduler.Grpc.Upload.Delivery
+import Hydra.Scheduler.Grpc.Upload.Server
 import Hydra.Completion.Sql
 import Std.Sync.Mutex
 
@@ -11,7 +11,7 @@ planner sees one sealed snapshot. The caller accepts only a complete plan. -/
 
 namespace Hydra.Scheduler.Grpc.Upload
 
-open Hydra.Protocol.Placement.Upload (Header Page assemble)
+open Hydra.Protocol.Placement.Upload (Header Page)
 open Hydra.Scheduler (Snapshot)
 open Hydra.Scheduler.Envelope (Limits)
 open hydra_scheduler_v1 (UploadHeader UploadInputPage UploadPosition UploadAck UploadOutputPage UploadId)
@@ -30,12 +30,13 @@ structure Policy where
 private abbrev Status := _root_.Grpc.Status
 private abbrev Transfer := ExceptT Status IO
 
-open Lifetime (Entry Close Entries)
+open Lifetime (Close Entries)
+open Server (entry failedPrecondition position ack)
 
 private structure State where
   policy : Policy
   entries : Std.Mutex Entries
-  planner : Snapshot → IO (Except Status Snapshot.Plan)
+  planner : Server.Planner
 
 private def edit (state : State) (operation : Nat → Entries → Except Status (α × Entries)) :
     Transfer α := ExceptT.mk do
@@ -48,22 +49,6 @@ private def edit (state : State) (operation : Nat → Entries → Except Status 
     | .ok (result, next) =>
       set next
       return .ok result
-
-private def entry (entries : Entries) (id : String) : Except Status Entry := do
-  let some upload := entries[id]?
-    | throw ⟨.notFound, "unknown or expired placement upload", none⟩
-  return upload
-
-private def failedPrecondition (message : String) : Status :=
-  ⟨.failedPrecondition, message, none⟩
-
-private def position (value : String) : Except Status Nat := do
-  let some number := value.toNat? | throw (.invalidArgument "invalid upload position or extent")
-  unless toString number == value do throw (.invalidArgument "upload positions require canonical decimal")
-  return number
-
-private def ack (id : String) (header : Header) (atPosition total : Nat) : UploadAck :=
-  ⟨id, header.id, toString atPosition, toString total⟩
 
 private def begin (state : State) (wire : UploadHeader) (bytes : Nat) : Transfer UploadAck := do
   let count ← ExceptT.mk (pure (position wire.request_count))
@@ -110,28 +95,13 @@ private def close (state : State) (wire : UploadPosition) :
     let (action, updated) ← Lifetime.finish now (← position wire.position) upload
     return ((upload.header, action), entries.insert wire.upload_id updated)
 
-private def solve (state : State) (header : Header) (pages : Array Page) :
-    IO (Except Status (Array ByteArray)) := do
-  let some snapshot := assemble header pages.toList
-    | return .error (failedPrecondition "placement upload closed before its exact extent")
-  if let .error cause := Snapshot.validate snapshot ⟨snapshot.id, #[]⟩ then
-    return .error (.invalidArgument cause)
-  let result ← (state.planner snapshot).toBaseIO
-  return do
-    let status ← result.mapError fun cause => .internal cause.toString
-    let plan ← status
-    (Snapshot.validate snapshot plan).mapError fun cause => .internal cause
-    let rows := Delivery.encodeRows plan
-    if rows.foldl (fun size row => size + row.size) 0 > state.policy.retainedBytes then
-      throw (.resourceExhausted "placement upload result retention limit")
-    return rows
-
 private def finish (state : State) (wire : UploadPosition) : Transfer UploadAck := do
   let (header, action) ← close state wire
   let result : Except Status (Array ByteArray) ← match action with
     | .retained result => pure result
     | .compute pages => do
-      let result ← liftM (m := IO) (solve state header pages)
+      let result ← liftM (m := IO)
+        (Server.solve state.planner state.policy.retainedBytes header pages)
       edit state fun now entries => do
         let upload ← entry entries wire.upload_id
         let finished ← Lifetime.complete now upload result
@@ -140,19 +110,9 @@ private def finish (state : State) (wire : UploadPosition) : Transfer UploadAck 
   return ack wire.upload_id header 0 rows.size
 
 private def read (state : State) (limits : Limits) (wire : UploadPosition) : Transfer UploadOutputPage := do
-  let (header, rows, offset) ← edit state fun now entries => do
-    let upload ← entry entries wire.upload_id
-    let offset ← position wire.position
-    let .finished result := upload.phase | throw (failedPrecondition "placement upload has no sealed plan")
-    let rows ← result
-    unless offset ≤ rows.size do throw (.outOfRange "placement selection offset is outside the plan")
-    return ((upload.header, rows, offset), entries.insert wire.upload_id { upload with touched := now })
-  let range := (ack wire.upload_id header offset rows.size).encode
-  let overhead := (UploadOutputPage.encode ⟨range, ByteArray.empty⟩).size
-  let selected := Delivery.pack rows offset overhead limits.replyBytes
-  if offset < rows.size && selected.isEmpty then
-    throw (.resourceExhausted "one placement selection exceeds the reply envelope")
-  return ⟨range, selected⟩
+  let view ← edit state (Server.lookup wire)
+  let (_, reply) ← ExceptT.mk (pure (Server.render wire.upload_id limits.replyBytes view))
+  return reply
 
 private def release (state : State) (wire : UploadId) : Transfer UploadAck :=
   edit state fun _ entries => do
