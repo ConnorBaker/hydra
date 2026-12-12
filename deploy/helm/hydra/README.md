@@ -68,7 +68,9 @@ archive=$(nix build --no-link --print-out-paths .#hydra-realization-worker-image
 tar -xOzf "$archive" manifest.json | jq -er '.[0].RepoTags[0]'
 ```
 
-Preload the exact image on each selected node for the default `imagePullPolicy: Never`. For a registry, set each worker's `image` to a published tag and `imagePullPolicy` to `IfNotPresent` or `Always`. Configure pull access separately. Replace the example nodes, authority addresses and pins. Each claimant needs a distinct protected listener on the ledger host. Enable `trustDirectSuccess` only when a successful return accounts for all delegated work.
+Preload the exact image on each selected node for the default `imagePullPolicy: Never`. For a registry, set each worker's `image` to a published tag and `imagePullPolicy` to `IfNotPresent` or `Always`. Configure pull access separately. Replace the example nodes, authority addresses and pins. Each claimant needs a distinct protected listener on the ledger host. Enable `trustDirectSuccess` only when a successful return accounts for all delegated work. Otherwise successful direct builds can stay charged and prevent scale-down.
+
+Run one scaler. Even `--once` enrolls claimants and can supersede the running process. Use SQLite directly and preserve the ledger and its enrollment counter. Stop the old scaler before replacement. Drain or fence all SQLite children before upgrading from a version without enrollment checks.
 
 Chart 0.2.0 keeps the image runtime at `/nix/store`. Each trusted Pod can invoke the host daemon and reads the host store at `/host/nix/store`. Set the admission rule's `originStore` and each placement's `targetStore` to `daemon?real=/host/nix/store`, matching the worker scope. Keep `storeDir` at `/nix/store`. Supply each eligible host with the derivation closure before dispatch. In the [jobset form test](../../../docs/manual/HydraDocs/Verification.lean), a host evaluator on each agent instantiates the same derivation. The second worker starts from zero replicas on a grant. The chart deploys only the workers for this test. Drain and fence workers using older `daemon` bindings before migrating.
 

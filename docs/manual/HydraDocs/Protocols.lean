@@ -867,13 +867,25 @@ Use the gRPC handler’s successful returns as the service relation for the requ
 
 An empty cell or a failed read cannot support this successful exchange. The projection assumes the relay receives the handler’s actual response. A sender that knows the challenge can encode a different pair. The operator must protect the route and bind the producer to the intended population.
 
+:::theorem "baseline-paired-poll" (parent := "worker-control-protocol") (uses := "baseline-latest-exchange, baseline-rpc-body") (lean := "Hydra.Controller.Planning.Baseline.Grpc.fetch, Hydra.Controller.Planning.Baseline.Grpc.same_nonce, Hydra.Controller.Planning.Baseline.Grpc.read_ok, Hydra.Controller.Planning.Baseline.Grpc.Correlation, Hydra.Controller.Planning.Baseline.Grpc.Paired, Hydra.Controller.Planning.Baseline.Grpc.Delivered, Hydra.Controller.Planning.Baseline.Grpc.read_trace, Hydra.Controller.Planning.Baseline.Grpc.expired, Hydra.Controller.Planning.Baseline.Grpc.old_reply")
+A successful client poll draws a challenge, fetches the response to the encoded request and decodes the pair. Its final monotonic clock sample is strictly before the client deadline. Even a valid body cannot rescue a poll at the deadline.
+
+Assume every successful fetch at this endpoint has a related invocation of the configured handler with the same request, the same response and a successful status. The relation records the endpoint, deadline, both bodies and both calls’ IO boundaries. Then the handler decoded the very 32 bytes the client drew. Its latest-value read returned the client’s pair, and the projected sessions terminate with those bodies.
+:::
+
+The deployment must supply that pairing. A previous response still decodes if the challenge repeats, even when the current source has changed and the handler cannot give that response now. Matching bytes alone cannot establish which invocation served the poll. The random draw does not prove uniqueness or sample freshness.
+
+:::theorem "baseline-published-poll" (parent := "worker-control-protocol") (uses := "baseline-paired-poll, baseline-publication-trace") (lean := "Hydra.Controller.Planning.Baseline.Grpc.published_trace")
+Apply the pairing assumption to the client at the relay’s configured host, port and timeout. When one relay turn returns a published pair, its poll and publication share the same pair and the same poll boundaries. The handler read that pair and the relay staged its encoded bytes before renaming the file.
+:::
+
 :::theorem "baseline-relay-replay" (parent := "worker-control-protocol") (uses := "baseline-latest-exchange, warm-pool-pressure-evidence") (lean := "Hydra.Controller.Planning.Baseline.Grpc.advances, Hydra.Controller.Planning.Baseline.Grpc.eligible, Hydra.Controller.Planning.Baseline.Grpc.repeated_read")
 When a relay has a retained pair, acceptance requires the same meter, a strictly later elapsed endpoint and a UTC endpoint no earlier than before. Without a retained pair, a pair that produces a positive pressure signal passes `Relay.accepts` for the same policy at the same cut.
 
 Suppose another successful poll reads that same pair. Even with a new challenge, the response decodes to the old observation. Keeping the previous file rules out accepting it again at any cut. Keeping the scheduler’s elapsed watermark independently rules out a second positive signal for that rule, even if demand changes. Remove both records and the checks can pass again at the original cut.
 :::
 
-Delivery deadlines, file size limits and successful publication are separate obligations. The two checks can occur at different times. A pair can expire between file publication and the {bpref "warm-pressure-activation"}[scheduler’s read]. The {bpref "baseline-file-relay"}[relay] must preserve the original observation through file replacement.
+Passing the relay policy alone says nothing about deadlines, file size limits or successful publication. The relay and scheduler can check the pair at different times. A pair can expire between file publication and the {bpref "warm-pressure-activation"}[scheduler’s read]. The {bpref "baseline-file-relay"}[relay] must preserve the original observation through file replacement.
 
 ### Recovering a managed launch
 

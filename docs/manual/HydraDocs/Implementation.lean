@@ -63,6 +63,7 @@ import Hydra.Controller.Planning.Baseline.Grpc
 import Hydra.Controller.Planning.Baseline.Json
 import Hydra.Controller.Planning.Baseline.Producer
 import Hydra.Controller.Planning.Baseline.Relay
+import Hydra.Controller.Planning.Baseline.Relay.Pressure
 import Hydra.Controller.Planning.Baseline.Relay.File
 import Hydra.Controller.Planning.Measured
 import Hydra.Controller.Planning.LocalityFile
@@ -104,6 +105,7 @@ import Hydra.Controller.SQLiteRealizationRegistration
 import Hydra.Controller.StandingEvaluation
 import Hydra.Controller.SweepWake
 import Hydra.Controller.WarmPool.Command
+import Hydra.Controller.WarmPool.History
 import Hydra.Controller.WarmPool.Kubernetes
 import Hydra.Controller.WarmPool.Pressure.Verified
 import Hydra.Controller.WarmPool.SQLite
@@ -2111,7 +2113,7 @@ The optional policy filters fresh offers before planning and checks an exact cal
 Two eligible workers can each lack two paths. One needs the derivation and a large builder. The other needs the same derivation and a small data file. Counting paths cannot distinguish them. Compare the uncompressed sizes of the missing inputs before committing either assignment.
 
 :::theorem "worker-footprint-reply" (parent := "placement-implementation") (uses := "placement-transfer-estimate") (lean := "Hydra.Agent.Grpc.Footprint.encodeRequest, Hydra.Agent.Grpc.Footprint.decodeRequest, Hydra.Agent.Grpc.Footprint.encodeReply, Hydra.Agent.Grpc.Footprint.decodeReply_exact, Hydra.Agent.Grpc.Footprint.register, Hydra.Agent.Grpc.Footprint.client")
-The unary body decoder accepts a number only in the canonical reply encoding for that number and the SHA-256 digest of the exact request bytes. Each request binds a fresh 32-byte challenge, the configured store scope and the proposed call including its claimant, generation, operation, replacement expectation and named descriptor. A zero requires the explicit decimal string `0`. The `WorkerFootprint.lean` fixture rejects a dropped count and a measured zero replayed for a different invocation of the same proposal.
+The unary body decoder accepts a number only in the canonical reply encoding for that number and the SHA-256 digest of the exact request bytes. Each request binds a 32-byte challenge, the configured store scope and the proposed call including its claimant, generation, operation, replacement expectation and named descriptor. A zero requires the explicit decimal string `0`. The `WorkerFootprint.lean` fixture rejects a dropped count and a measured zero replayed for a different invocation of the same proposal.
 
 Requests carry at most 32 KiB and replies at most 132 bytes of protobuf data. The descriptor allows up to 16384 UTF-8 bytes and the count up to 64 decimal digits. The scalar counts missing uncompressed NAR bytes in the requested derivation closure. A trusted route, distinct challenges, stable canonical encoding, absence of digest collisions for the compared calls and a fixed store incarnation over the advice window remain assumptions. The digest authenticates no peer. This check establishes neither physical presence at execution nor actual traffic savings.
 :::
@@ -2327,7 +2329,7 @@ A serial controller reconciles a fixed set of worker identities. It targets one 
 :::theorem "warm-pool-turns" (parent := "placement-implementation") (uses := "warm-pool-controller") (lean := "Hydra.Controller.WarmPool.scaledDown, Hydra.Controller.WarmPool.activated, Hydra.Controller.WarmPool.lostDown")
 A successful contraction first reads the charge history and the replica version. It receives a positive close for that grant count before the provider accepts a conditional request for zero replicas. With a matching retained idle sample, when the request to change one desired replica to zero loses its answer after the close, the controller returns the error without reopening. The write may still take effect.
 
-A successful activation requires a conditional request for one replica even if one was already desired. A subsequent observation of a different version must confirm both desired state and readiness before reopening. These statements follow the actual sequence of IO results. Excluding a delayed contraction requires one writer for that identity, single-use version checks, fresh reads after completed writes and the same protected gate across restarts. Readiness can change again after the observation.
+A successful activation requires a conditional request for one replica even if one was already desired. A subsequent observation of a different version must confirm both desired state and readiness before reopening. These statements follow the actual sequence of IO results. The delayed contraction result below concerns commit and requires one writer for that identity, single-use version checks, fresh reads after completed writes and the same protected gate across restarts. Readiness can change again after the observation.
 :::
 
 :::theorem "warm-pool-idle" (parent := "placement-implementation") (uses := "warm-pool-turns") (lean := "Hydra.Controller.WarmPool.Carries, Hydra.Controller.WarmPool.Origin, Hydra.Controller.WarmPool.Carries.origin, Hydra.Controller.WarmPool.grace, Hydra.Controller.WarmPool.uninterrupted, Hydra.Controller.WarmPool.continuous, Hydra.Controller.WarmPool.missedBurst")
@@ -2337,12 +2339,16 @@ Two idle observations alone miss a grant released between them. In an append-onl
 :::
 
 :::definition "warm-worker-launch-gate" (parent := "placement-implementation") (uses := "warm-pool-controller, named-direct-authority") (lean := "Hydra.Controller.WarmPool.SQLite.openLedger, Hydra.Agent.Recovery.openDirectNamedSQLite")
-Two empty reads can miss a grant and release between them. The named SQLite adapter counts all successful assignments for the claimant. It closes in a write transaction only at the supplied count and with no held grant. Even a superseded assignment, a terminal result or a request for zero units can still have a hold. A later grant can queue behind the closed gate. Consuming a fresh launch permission checks that gate in the same write. An ordinary journal cannot bypass enrollment.
+The named SQLite adapter counts all successful assignments for the claimant. It closes in a write transaction only at the supplied count and with no held grant. Even a superseded assignment, a terminal result or a request for zero units can still have a hold. A later grant can queue behind the closed gate. Consuming a fresh launch permission checks that gate in the same write. An ordinary journal cannot bypass enrollment.
+
+An orphaned SQLite command could otherwise reopen launches after a replacement closed the gate and requested zero replicas. The scaler first reads a retained counter. In a second transaction, enrollment checks that value and assigns its successor to the counter and the selected claimants together. A delayed enrollment with an old value fails. Even a lost reply can leave a committed replacement. Every gate read, close and reopen checks the claimant's current enrollment inside its transaction. Enrollment preserves the gate states and holds. Only the selected claimants change owners. See `lean/Hydra/Agent/Recovery/WarmSQLite.lean` for the transaction predicates.
 :::
 
 :::definition "kubernetes-warm-worker-scaling" (parent := "placement-implementation") (uses := "warm-worker-launch-gate, warm-pool-idle") (lean := "Hydra.Controller.WarmPool.Kubernetes.decode, Hydra.Controller.WarmPool.Kubernetes.provider, Hydra.Controller.WarmPool.runFile")
 The Kubernetes adapter checks the pinned Deployment UID, history and scope annotations, and the worker and claimant labels on the Deployment and Pod template. Each replica change supplies the UID and observed `resourceVersion`. Even a request to keep one replica changes a Deployment label. Otherwise a delayed request for zero could still match after reopening. Activation checks that the revision survived a fresh read, that Kubernetes observed the current generation and that one updated replica is ready and available. The Service may still be unreachable.
 :::
+
+#### From a meter to a standby
 
 :::theorem "systemd-baseline-export" (parent := "placement-implementation") (uses := "linux-phase-meter, metered-recording-cut") (lean := "Hydra.Controller.Planning.SystemdBaseline.collect, Hydra.Controller.Planning.SystemdBaseline.encode, Hydra.Controller.Planning.SystemdBaseline.endpointMs, Hydra.Controller.Planning.SystemdBaseline.endpointMs_iff")
 The Linux collector exports a pair of readings for one unit's charged cgroup population, including descendants. It checks the invocation and cgroup around both reads and the boot ID across the pair. Measured zero survives. Missing or decreasing CPU or a nonadvancing elapsed clock prevents export. A hidden reset followed by catch-up remains undetectable.
@@ -2375,19 +2381,47 @@ The command attaches to the configured unit for each new pair. A later start can
 :::
 
 :::theorem "baseline-rpc-body" (parent := "placement-implementation") (uses := "metered-recording-cut") (lean := "Hydra.Controller.Planning.Baseline.Grpc.decodeRequest_exact, Hydra.Controller.Planning.Baseline.Grpc.decodeReply_exact")
-Every accepted request body is the canonical encoding of its challenge. Every accepted reply body is the canonical encoding of the returned measurement pair and the reader's challenge. A read takes no unit or path. The challenge carries 32 fresh bytes, and the reply carries at most 16 KiB of protobuf data. A missing CPU field and the explicit decimal `0` give distinct observations.
+Every accepted request body is the canonical encoding of its challenge. Every accepted reply body is the canonical encoding of the returned measurement pair and the reader's challenge. A read takes no unit or path. The client requests 32 random bytes for its challenge. The reply carries at most 16 KiB of protobuf data. A missing CPU field and the explicit decimal `0` give distinct observations.
 
 Replaying a reply under a different challenge fails the check. Reading an unchanged cell under a new challenge can succeed with the same measurement and timestamp. The {bpref "warm-pool-pressure-evidence"}[pressure check] needs a separate elapsed watermark. The endpoint requires trusted routing, challenge freshness and independent evidence of meter identity and clock alignment.
 :::
 
-The reader generates the challenge for each poll. The decoder cannot establish freshness. A repeated 32-byte challenge in canonical form still passes request decoding.
+The decoder cannot establish freshness. A repeated 32-byte challenge in canonical form still passes request decoding.
 
 :::definition "baseline-file-relay" (parent := "placement-implementation") (uses := "warm-pool-pressure-command, baseline-sampling-task, baseline-rpc-body") (lean := "Hydra.Controller.Planning.Baseline.Pair.encode, Hydra.Controller.Planning.Baseline.Relay.compatible, Hydra.Controller.Planning.Baseline.Relay.accepts, Hydra.Controller.Planning.Baseline.Relay.relayOnce, Hydra.Controller.Planning.Baseline.Relay.runFile")
 The relay accepts a CPU interval from the expected meter, including a measured zero. It checks both age bounds and the local monotonic deadline on receipt and again after writing a temporary file, before replacement. The previous file supplies the elapsed end time and UTC stamp even after expiry. A later stamp on the same elapsed end could otherwise make an old reading appear fresh. Intervals may overlap. Their elapsed end must advance and their UTC stamp cannot regress. The producer must maintain counter continuity between intervals. File replacement relies on one trusted writer and atomic rename. Scheduling and rename can delay visibility beyond the check. The controller checks freshness and eligibility independently at use.
 :::
 
-:::theorem "warm-pool-correspondence" (parent := "placement-implementation") (uses := "kubernetes-warm-worker-scaling, warm-pool-contraction, warm-pool-activation, warm-pressure-activation, warm-pool-pressure-command, baseline-file-relay, baseline-relay-replay, worker-execution-refinement") (tags := "open-obligation")
-*Open obligation.* Relate the {bpref "warm-pool-projection"}[projected turns] to one durable grant and launch history and one ordered history of conditional writes per worker. Account for lost replies, restart and delayed writes. For pressure rules, justify the measured population, clock alignment and continuity across restart. For automatic delivery, relate the actual listener response to the retained file and the pair used at the decision cut. Account for failed publication, stale reads and loss of replay state. Show that contraction cannot interrupt an attempt still relying on this identity. A lost worker can leave a build running at its daemon. Prove service separately under explicit assumptions on provider availability, routing, retry and settlement.
+:::theorem "baseline-publication-trace" (parent := "placement-implementation") (uses := "baseline-file-relay, baseline-relay-replay, warm-pressure-activation") (lean := "Hydra.Controller.Planning.Baseline.Relay.Checked, Hydra.Controller.Planning.Baseline.Relay.Published, Hydra.Controller.Planning.Baseline.Relay.publication, Hydra.Controller.Planning.Baseline.Relay.Published.checks, Hydra.Controller.Planning.Baseline.Relay.Visible, Hydra.Controller.Planning.Baseline.Relay.published_pressure_iff, Hydra.Controller.Planning.Baseline.Relay.published_activation")
+When `relayOnce` returns a pair, its poll returned that pair. The relay staged at most 65,536 bytes of its encoded JSON and successfully renamed the file to the configured destination. Both checks accepted the pair against the same retained observation, if any. Both monotonic readings were below the same deadline. The second check precedes the rename. The deadline does not bound the rename or the pressure reader’s observation.
+
+Suppose the pressure rule reads that path and any successful decode at this read gives the same pair. The command returns a positive signal exactly when it reads the pair, checks the endpoint against startup, observes the source and satisfies the pressure rule at its own cut. Its new watermark is the elapsed endpoint. Under these premises, an activation of an uncharged standby outside the baseline requires this evidence.
+:::
+
+A single writer can replace a high interval with a measured zero before the read. The path and meter stay the same while the decision changes. Even exact agreement on the pair leaves the order of the two operations open. The same contents could already have been present. A failed read satisfies the agreement premise vacuously and yields no positive signal. The {bpref "baseline-published-poll"}[paired poll] addresses the separate question of which handler supplied the relay’s input.
+
+#### When can a delayed contraction commit?
+
+:::definition "warm-pool-history" (parent := "placement-implementation") (uses := "warm-pool-idle, destination-publication-authority, worker-execution-authority") (lean := "Hydra.Controller.WarmPool.History.Gate, Hydra.Controller.WarmPool.History.NoABA, Hydra.Controller.WarmPool.History.Openings, Hydra.Controller.WarmPool.History.Step")
+For one claimant, number the observations and commits in order. A provider version may persist, but cannot recur after changing. The activation turn observes the version before requesting one replica, then checks a new version and readiness. An enrollment epoch identifies the writer allowed to reopen the gate. A stale writer cannot reopen it. If an activation began before an idle close and remains in flight, it must belong to an earlier epoch and cannot reopen the gate after that close. This requires serialization through gate effects within each enrollment and fencing across replacement. The worker history tracks each distinct assignment separately, including unexercised permissions.
+:::
+
+:::theorem "warm-pool-commit-safety" (parent := "placement-implementation") (uses := "warm-pool-history, warm-pool-turns, worker-settlement-quiescence") (lean := "Hydra.Controller.WarmPool.History.reopen_suffix, Hydra.Controller.WarmPool.History.closed_until, Hydra.Controller.WarmPool.History.closed_step, Hydra.Controller.WarmPool.History.safe")
+The controller observes a provider version and closes an idle gate. Suppose a conditional write for zero replicas matches that version at commit. The comparison uses the state immediately before the write changes it. Under the history assumptions the gate remains closed from closure through comparison. For each assignment with no hold at close whose steps respect that gate, neither unused permission nor live execution can be outstanding anywhere in that interval. A new grant can wait. The write may be delayed and its reply may be lost.
+
+After a successful activation write and read, the controller attempts reopening only if it observes one desired replica, readiness and a different version. It propagates any error from the gate call. A lost reply can still leave an effective command. The history result assumes truthful accounting at close and an atomic gate check when issuing permission.
+:::
+
+:::theorem "warm-pool-retirement-limits" (parent := "placement-implementation") (uses := "warm-pool-commit-safety") (lean := "Hydra.Controller.WarmPool.History.missed_permission, Hydra.Controller.WarmPool.History.later_launch, Hydra.Controller.WarmPool.History.exampleGate, Hydra.Controller.WarmPool.History.orphan, Hydra.Controller.WarmPool.History.reused_version, Hydra.Controller.WarmPool.History.late_deletion")
+A pending permission missed at close can start through a closed gate. A delayed unconditional reopening by a previous writer can enable a new launch while the old version still matches. With version reuse even an authorized reopening can leave a delayed contraction able to commit.
+
+Physical deletion needs a separate guarantee. A zero write may commit at cut two and an activation may reopen the gate at five without reusing any version. Work can be active by cut seven. If deletion from the earlier write can still affect the worker serving this launch, safety at commit does not protect that work.
+:::
+
+:::theorem "warm-pool-correspondence" (parent := "placement-implementation") (uses := "warm-pool-contraction, baseline-published-poll, warm-pool-retirement-limits, worker-execution-refinement") (tags := "open-obligation")
+*Open obligation.* Show how the {bpref "warm-pool-projection"}[projected turns], SQLite enrollments, launch claims and provider writes give the ordered histories above, including uncertain outcomes and restarts. Establish that every pending permission and live attempt remains charged. Justify the provider’s version and readiness observations. A drain or an incarnation check must prevent delayed physical deletion from interrupting a later activation. A lost worker can leave a build running at its daemon.
+
+For pressure rules, justify the measured population, clock alignment and continuity across restarts. Establish network pairing and which file replacement a particular read observed. Account for failed publication, stale reads and loss of replay state. Prove service separately under explicit assumptions on provider availability, routing, retry and settlement.
 :::
 
 ## Placement inputs and alternatives
