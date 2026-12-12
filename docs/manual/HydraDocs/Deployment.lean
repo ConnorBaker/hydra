@@ -708,7 +708,9 @@ The evaluation endpoint in the packaged app owns a local SQLite journal. Trigger
 
 An HA deployment needs ingress that can reach surviving orchestration replicas and an available conditional authority in each shared scope. Evaluator journals and worker occurrence records also need recovery where running work is promised to survive. gRPC makes those roles callable from other hosts. Replica placement, protected history, and fencing determine which host failures the composed deployment can cover.
 
-The {ref "kubernetes-failure-checks"}[Kubernetes failure checks] distinguish ingress, database writer, evaluator journal, artifact source, and live worker observations. Use the same request and assignment across cuts so a new successful run cannot stand in for recovery of an accepted one.
+Check both routing to a surviving gateway and discovery of its replacement. A proxy can keep forwarding to a known backend while its controller is down. When a replacement pod gets a new address, ingress must learn that address and stop using obsolete endpoints. Keep the endpoint watcher and its route to the proxies available across the same host losses as the database and application.
+
+For the combined gateway and writer outage, the {ref "kubernetes-failure-checks"}[Kubernetes fixture] places two Envoy Gateway controllers on separate nodes in addition to two traffic proxies. Retry the original trigger through the unchanged ingress after replacing the last warm frontend. A successful retry before replacement could miss a stale route. Check the same request and assignment across failures so a new successful run cannot stand in for recovery of an accepted one.
 
 ## Scheduling and service boundaries
 

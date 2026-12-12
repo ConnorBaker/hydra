@@ -1,3 +1,4 @@
+import Hydra.Web.Jobsets.Gateway
 import Hydra.Web.Jobsets.Recovery
 import Hydra.Web.Jobsets.Sharded
 import Hydra.Web.Jobsets.SQLiteMode
@@ -527,19 +528,6 @@ private def RemoteService.reconcile (service : RemoteService) (run : DurableRece
       service.note retained fun observed => { observed with message := some cause.toString }
       return false) (automatic := automatic)
 
-private def RemoteService.trigger (service : RemoteService) (project name : String) (force : Bool)
-    (token : Option String) : IO TriggerResult := do
-  let some token := token.filter (fun value => !value.trimAscii.isEmpty)
-    | return .identityRequired
-  match ← service.durable.register (project, name) token force with
-  | .unknownJobset => return .unknown
-  | .disabled => return .disabled
-  | .conflict => return .triggerConflict
-  | .exhausted => return .exhausted
-  | .accepted receipt replayed =>
-    discard <| service.reconcile receipt
-    return .registered receipt.attempt.invocation.toNat replayed
-
 private def RemoteService.list (service : RemoteService) : IO (Array Summary) :=
   service.config.jobsets.mapM fun jobset => do
     let latest ← service.durable.latest (jobset.project, jobset.name)
@@ -800,7 +788,7 @@ private def configureRemoteService (config : Config) (remote : RemoteConfig) : I
     ← Std.Mutex.new {}, ← Recovery.create, ← Std.Mutex.new {}, shardDatabase⟩
 
 private def RemoteService.jobsets (service : RemoteService) : Hydra.Jobset.Service :=
-  ⟨service.list, service.read, service.trigger⟩
+  service.durable.gateway service.list service.read (fun run => service.reconcile run)
 
 /-- A configured remote evaluator with durable triggers and guarded early realization. -/
 def openRemoteService (config : Config) (remote : RemoteConfig) : IO Hydra.Jobset.Service := do

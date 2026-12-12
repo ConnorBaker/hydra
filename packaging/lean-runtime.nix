@@ -71,7 +71,7 @@ pkgs.stdenv.mkDerivation (
         lib.escapeShellArgs (
           apps
           ++ lib.optionals withFixtures (
-            # Interpreted checks use these modules through hydra-lean.
+            # Include adapter proofs and the modules used by interpreted fixtures.
             [
               "Hydra"
               "Hydra.Controller.JobsetRunRegistry.GrpcObservation"
@@ -79,6 +79,7 @@ pkgs.stdenv.mkDerivation (
               "Hydra.Controller.RemoteEvaluationWork.Grpc"
               "Hydra.Controller.WorkerDispatch"
               "Hydra.Scheduler.Grpc.Upload.Trace"
+              "Hydra.Web.Http.Observation"
             ]
             ++ verifiers
           )

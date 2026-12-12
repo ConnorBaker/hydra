@@ -1,0 +1,216 @@
+module
+
+public import Hydra.Web.Jobsets.Gateway
+import Hydra.EST
+import all Hydra.Web.Jobsets.Durable
+import all Hydra.Web.Jobsets.Gateway
+import all Init.System.ST
+import all Init.System.IO
+
+/-! The gateway checks which registration reached recovery. Whether
+the registry remembers that run across a retry is a separate assumption. -/
+
+namespace Hydra.Web.Jobsets.DurableService
+
+open Hydra.Controller.JobsetRunRegistry (Registry Run)
+
+local notation "Token" => ST.Internal.Void IO.RealWorld
+
+variable {service : DurableService} {wake : DurableReceipt → BaseIO Bool}
+  {project name token : String} {force replayed : Bool} {id : Nat} {s t : Token}
+
+/-- The exact command returned a durable registration precisely when
+registration accepted the checked receipt, its invocation number matched
+and reconciliation was called on that receipt. Its Boolean is immaterial. -/
+public theorem registered_iff (valid : ¬ token.trimAscii.isEmpty = true) :
+    service.trigger wake project name force (some token) s = .ok (.registered id replayed) t ↔
+      ∃ (r : Matched (project, name) token force) (u : Token),
+        service.register (project, name) token force s = .ok (.accepted r.val replayed) u ∧
+        r.val.attempt.invocation.toNat = id ∧ (wake r.val u).state = t := by
+  simp only [trigger, Option.filter, valid, Bool.not_false, ↓reduceIte]
+  constructor
+  · intro ok
+    obtain ⟨r, u, call, done⟩ := Hydra.EST.bind_ok.mp ok
+    cases r <;> try cases done
+    rename_i receipt flag
+    by_cases eq : receipt.scope = (project,name) ∧ receipt.triggerId = token ∧ receipt.force = force
+    · simp only [check, eq] at done
+      change EST.Out.ok (Jobset.TriggerResult.registered receipt.attempt.invocation.toNat flag)
+        (wake receipt u).state = EST.Out.ok (.registered id replayed) t at done
+      cases done
+      exact ⟨⟨receipt, eq⟩, u, call, rfl, rfl⟩
+    · simp only [check, eq, ↓reduceDIte] at done
+      cases done
+  · rintro ⟨⟨receipt, eq⟩, u, call, rfl, rfl⟩
+    refine Hydra.EST.bind_ok.mpr ⟨_, u, call, ?_⟩
+    simp only [check, eq]
+    rfl
+
+/-- The existing authority returned this run at the configured project,
+jobset and occurrence token, with the exact force request and successful
+decoding. No fresh profile resolution or admission is assumed. -/
+public def Retained (service : DurableService) (scope : Scope) (token : String) (force : Bool)
+    (r : DurableReceipt) (s t : Token) : Prop :=
+  ∃ run u, service.registry.lookup (encode scope) token.toUTF8 s = .ok (some run) u ∧
+    run.request.data = (encode force).data ∧ receipt scope token run u = .ok r t
+
+/-- A retained exact submission replays directly through registration,
+including when the jobset is disabled or absent in the new configuration. -/
+public theorem register_retained {scope : Scope} {r : DurableReceipt}
+    (valid : ¬ token.trimAscii.isEmpty = true)
+    (saved : service.Retained scope token force r s t) :
+    service.register scope token force s = .ok (.accepted r true) t := by
+  obtain ⟨run, u, lookup, same, decoded⟩ := saved
+  simp only [register, valid]
+  refine Hydra.EST.bind_ok.mpr ⟨_, u, lookup, ?_⟩
+  simp [same]
+  exact Hydra.EST.bind_ok.mpr ⟨_, t, decoded, rfl⟩
+
+/-- The underlying registry a service uses, independently of the
+configured producer resolver or current jobset selection. -/
+public def Uses (service : DurableService) (registry : Registry ByteArray ByteArray ByteArray ByteArray) :
+    Prop := service.registry = registry
+
+/-- Recover the actual registry used by the configured service. -/
+public theorem opened {jobsets registry resolve}
+    (opened : openDurable jobsets registry resolve s = .ok service t) :
+    service.Uses registry := by
+  unfold openDurable at opened
+  obtain ⟨_, _, _, created⟩ := Hydra.EST.bind_ok.mp opened
+  cases created
+  rfl
+
+/-- The existing scope representation at the registry call. -/
+public def scopeBytes (scope : Scope) : ByteArray := encode scope
+
+/-- The existing trigger request representation at the registry call. -/
+public def forceBytes (force : Bool) : ByteArray := encode force
+
+/-- The selected configuration and exact result of the resolver call
+between an empty lookup and a registration attempt. -/
+public def Candidate (service : DurableService) (scope : Scope) (bytes : ByteArray)
+    (s t : Token) : Prop :=
+  ∃ jobset producer,
+    service.jobsets.find? (fun j => (j.project, j.name) == scope) = some jobset ∧
+    service.resolve jobset s = .ok producer t ∧
+    bytes = encode (⟨jobset.source, jobset.arguments, jobset.selections, producer⟩ : LaunchBinding)
+
+/-- A positive trigger obtained its run by a scoped lookup or a scoped
+Ensure after an empty lookup. Fresh replies must return the actual candidate.
+A raced replay may return the binding from a different resolver. -/
+@[expose] public def Recorded (service : DurableService) (registry : Registry ByteArray ByteArray ByteArray ByteArray)
+    (scope : Scope) (token : String) (force replayed : Bool) (run : Run ByteArray ByteArray)
+    (s t : Token) : Prop :=
+  run.request.data = (forceBytes force).data ∧
+  ((registry.lookup (scopeBytes scope) token.toUTF8 s = .ok (some run) t ∧ replayed = true) ∨
+   (∃ u v candidate, registry.lookup (scopeBytes scope) token.toUTF8 s = .ok none u ∧
+      service.Candidate scope candidate u v ∧
+      registry.ensure (scopeBytes scope) token.toUTF8 (forceBytes force) candidate v =
+        .ok (if replayed then .replayed run else .accepted run) t ∧
+      (replayed = false → run.binding.data = candidate.data)))
+
+/-- Original decoding at the gateway. It is independent of later jobset configuration. -/
+public def Decodes (scope : Scope) (token : String) (run : Run ByteArray ByteArray)
+    (r : DurableReceipt) : Prop := r.attempt = run.attempt ∧ ∀ u, receipt scope token run u = .ok r u
+
+private theorem decode_ok {α} [Lean.FromJson α] {bytes : ByteArray} {x : α}
+    (ok : decode bytes s = .ok x t) : s = t ∧ ∀ u, decode bytes u = .ok x u := by
+  unfold decode at *
+  cases text : String.fromUTF8? bytes with
+  | none => rw [text] at ok; cases ok
+  | some str =>
+    rw [text] at ok
+    simp only at ok ⊢
+    cases d : Lean.Json.parse str >>= Lean.fromJson? (α := α) with
+    | error => rw [d] at ok; cases ok
+    | ok value => rw [d] at ok; cases ok; exact ⟨rfl, fun _ => rfl⟩
+
+private theorem receipt_ok {scope : Scope} {r : DurableReceipt} {run}
+    (ok : receipt scope token run s = .ok r t) : s = t ∧ Decodes scope token run r := by
+  unfold receipt at ok
+  obtain ⟨request, _, decodedRequest, next⟩ := Hydra.EST.bind_ok.mp ok
+  obtain ⟨binding, _, decodedBinding, done⟩ := Hydra.EST.bind_ok.mp next
+  obtain ⟨rfl, req⟩ := decode_ok decodedRequest
+  obtain ⟨rfl, data⟩ := decode_ok decodedBinding
+  cases done
+  refine ⟨rfl, rfl, fun u => ?_⟩
+  unfold receipt
+  exact Hydra.EST.bind_ok.mpr ⟨_, _, req u, Hydra.EST.bind_ok.mpr ⟨_, _, data u, rfl⟩⟩
+
+private abbrev Returns {α} (act : IO α) (x : α) (s t : Token) := act s = .ok x t
+
+/-- The registration attempt identifier is taken from the registry run. -/
+public theorem Decodes.attempt {scope token run r} (ok : Decodes scope token run r) :
+    r.attempt = run.attempt := ok.1
+
+/-- Exact registry calls behind any successful durable registration. -/
+public theorem register_recorded {scope : Scope} {r : DurableReceipt} {registry}
+    (uses : service.Uses registry)
+    (ok : service.register scope token force s = .ok (.accepted r replayed) t) :
+    ∃ run, Recorded service registry scope token force replayed run s t ∧ Decodes scope token run r := by
+  cases uses
+  unfold register at ok
+  split at ok
+  case isTrue => cases ok
+  obtain ⟨prior, u, lookup, rest⟩ := Hydra.EST.bind_ok.mp ok
+  cases prior with
+  | some run =>
+    simp only at rest
+    split at rest
+    case isTrue => cases rest
+    rename_i agrees
+    obtain ⟨_, _, read, done⟩ := Hydra.EST.bind_ok.mp rest
+    cases done
+    obtain ⟨rfl, decodes⟩ := receipt_ok read
+    exact ⟨run, ⟨by simpa [forceBytes] using agrees, .inl ⟨lookup, rfl⟩⟩, decodes⟩
+  | none =>
+    simp only at rest
+    change Returns _ _ u t at rest
+    split at rest
+    case h_2 => cases rest
+    rename_i jobset found
+    split at rest
+    case isTrue => cases rest
+    obtain ⟨producer, resolved, resolve, afterResolve⟩ := Hydra.EST.bind_ok.mp rest
+    split at afterResolve
+    case isTrue => cases afterResolve
+    split at afterResolve
+    case isTrue => cases afterResolve
+    obtain ⟨recorded, v, ensure, post⟩ := Hydra.EST.bind_ok.mp afterResolve
+    cases recorded with
+    | conflict | exhausted => cases post
+    | accepted run =>
+      simp only at post
+      split at post
+      case isFalse => cases post
+      rename_i same
+      simp at same
+      obtain ⟨_, _, read, done⟩ := Hydra.EST.bind_ok.mp post
+      cases done
+      obtain ⟨rfl, decodes⟩ := receipt_ok read
+      exact ⟨run, ⟨same.1, .inr ⟨u, resolved, _, lookup,
+        ⟨jobset, producer, found, resolve, rfl⟩, ensure, fun _ => same.2⟩⟩, decodes⟩
+    | replayed run =>
+      simp only at post
+      split at post
+      case isFalse => cases post
+      rename_i same
+      simp at same
+      obtain ⟨_, _, read, done⟩ := Hydra.EST.bind_ok.mp post
+      cases done
+      obtain ⟨rfl, decodes⟩ := receipt_ok read
+      exact ⟨run, ⟨same, .inr ⟨u, resolved, _, lookup,
+        ⟨jobset, producer, found, resolve, rfl⟩, ensure, by simp⟩⟩, decodes⟩
+
+/-- A subsequent lookup of that same raw run, possibly in a newly opened
+service, reconstitutes the same decoded receipt. -/
+public theorem retained_of_lookup {registry : Registry ByteArray ByteArray ByteArray ByteArray}
+    {scope run r} (uses : service.Uses registry)
+    (lookup : registry.lookup (scopeBytes scope) token.toUTF8 s = .ok (some run) t)
+    (same : run.request.data = (forceBytes force).data)
+    (decoded : Decodes scope token run r) :
+    service.Retained scope token force r s t := by
+  cases uses
+  exact ⟨run, t, lookup, same, decoded.2 t⟩
+
+end Hydra.Web.Jobsets.DurableService

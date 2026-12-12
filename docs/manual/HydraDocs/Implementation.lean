@@ -136,7 +136,9 @@ import Hydra.Usage.PhaseAlignment
 import Hydra.Usage.PhaseProjection
 import Hydra.Usage.PhaseRecording
 import Hydra.Usage.SystemdTelemetry
+import Hydra.Web.Http.Observation
 import Hydra.Web.Jobsets.DurableEvaluator
+import Hydra.Web.Jobsets.GatewayObservation
 import Hydra.Web.Jobsets.IetsDurableEvaluator
 import Hydra.Store.PublicationRecovery
 import Hydra.Store.PublicationRefinement
@@ -847,13 +849,27 @@ Jobset service and HTTP gateway
 :::definition "jobset-web-gateway" (parent := "jobset-web-implementation") (uses := "jobset-gateway-session, controller-with-evaluator, selected-job-admission") (lean := "Hydra.Web.Jobsets.openWith, Hydra.Web.Jobsets.openService, Hydra.Web.Http.serve")
 The process-local jobset runtime implements the shared list, read, and trigger interface. It keeps the latest run for each configured jobset and coalesces triggers while that run is active. The controller can start a configured realization as soon as a report supplies its selected output. Evaluation and build statuses remain separately observable.
 
-The HTTP adapter serves the same interface over JSON on IPv4 loopback. It maps an unknown jobset to HTTP 404, a disabled trigger to 409, and an accepted trigger to 202 with its run identity and reuse flag. The web application supplies operator authorization. The protocol correspondence and restart guarantees remain open. See {ref "lean-web-deployment"}[web deployment].
+The HTTP adapter serves the same interface over JSON on IPv4 loopback. It maps an unknown jobset to HTTP 404, a disabled trigger to 409, and an accepted trigger to 202 with its run identity. The local response reports reuse. A durable response reports replay. The web application supplies operator authorization. See {ref "lean-web-deployment"}[web deployment].
 :::
 
 :::theorem "jobset-recovery-no-skip" (parent := "jobset-web-implementation") (uses := "scoped-jobset-registration") (lean := "Hydra.Controller.JobsetRunRegistry.Recovery.resume_at_cut, Hydra.Controller.JobsetRunRegistry.Recovery.page_at_cut_empty_iff, Hydra.Controller.JobsetRunRegistry.Recovery.eventual_coverage, Hydra.Controller.JobsetRunRegistry.Recovery.advance_after_refusal_skips, Hydra.Controller.JobsetRunRegistry.Recovery.moving_cut_can_prevent_wraparound, Hydra.Controller.JobsetRunRegistry.Recovery.page_at_cut")
 With an immutable ordered inventory through a fixed cut, exact keyset pages retain the same eligible prefix as new registrations arrive above that cut. Advancing the cursor just through the confirmed prefix keeps every remaining receipt available in order from the next page. A positive-limit page with no eligible rows certifies that the remainder is empty. If every nonempty remainder eventually yields a nonempty confirmed prefix, finitely many steps observe the entire original sequence.
 
 Advancing to the last offered receipt after the first submission declines skips both receipts in a two-row example. An append-only history can also keep a moving cut ahead of the cursor forever, even when each page confirms its one receipt.
+:::
+
+:::theorem "typed-gateway-registration" (parent := "jobset-web-implementation") (uses := "jobset-web-gateway, scoped-jobset-registration") (lean := "Hydra.Web.Jobsets.DurableService.gateway, Hydra.Web.Jobsets.DurableService.check, Hydra.Web.Jobsets.DurableService.registered_iff, Hydra.Web.Jobsets.DurableService.opened, Hydra.Web.Jobsets.DurableService.Candidate, Hydra.Web.Jobsets.DurableService.Recorded, Hydra.Web.Jobsets.DurableService.register_recorded, Hydra.Web.Jobsets.DurableService.retained_of_lookup, Hydra.Web.Jobsets.DurableService.register_retained")
+For a nonblank trigger token, the durable gateway returns a registration exactly when registration accepts a receipt matching the project, jobset, token and force flag and the gateway calls reconciliation on that receipt. The reply carries its invocation number and replay flag. Reconciliation can return false, so the reply alone gives no scheduling guarantee.
+
+The proof traces acceptance to a scoped lookup or to an empty lookup followed by producer resolution and an Ensure call. Both paths check the exact force request bytes. Fresh acceptance also requires the exact binding bytes for the configured source, arguments, selections and resolved producer. A racing replay may return the original binding instead. Looking up that same run after restart replays the receipt even if the jobset has since been disabled or removed.
+
+The gateway supplies the scope and token when decoding a run. A misrouted registry could return another trigger's run with the same force flag. Attribution to the correct history still requires a faithful registry and route.
+:::
+
+:::theorem "http-gateway-dispatch" (parent := "jobset-web-implementation") (uses := "jobset-gateway-checked-reply, typed-gateway-registration") (lean := "Hydra.Web.Http.Observation.operation, Hydra.Web.Http.Observation.dispatch_outcome, Hydra.Web.Http.Observation.dispatch_exchange, Hydra.Web.Http.Observation.detail_iff, Hydra.Web.Http.Observation.registration_iff, Hydra.Web.Http.Observation.retry_registration, Hydra.Web.Http.Observation.exception_or_cut")
+Between HTTP decoding and response encoding, the handler calls the service operation for the exact command and checks its reply. A present detail comes from that read with both names matching. A service exception yields unavailability. Every returned result admits a caller trace and a complete exchange between the projected endpoints. A caller that loses the response ends its session at the cut.
+
+Suppose the durable handler returns a registration, even if the caller misses it. Retry the same project, jobset, nonblank token and force flag in a new session. If the new gateway looks up the same raw run under that key, it calls reconciliation with the identical receipt and returns the same invocation marked as replayed. The proof allows independent services and IO states. Preserving the keyed run, authenticating the caller and delivering the encoded reply remain external obligations.
 :::
 
 :::definition "remote-jobset-registration-recovery" (parent := "jobset-web-implementation") (uses := "jobset-web-gateway, jobset-recovery-no-skip, durable-jobset-evaluator-adapter, grpc-evaluation-start") (lean := "Hydra.Web.Jobsets.withRemoteService, Hydra.Web.Jobsets.Recovery.withPolling, Hydra.Web.Jobsets.Recovery.schedule, Hydra.Web.Jobsets.DurableService.inventoryPage, Hydra.Web.Jobsets.DurableEvaluator.Resolver.open")

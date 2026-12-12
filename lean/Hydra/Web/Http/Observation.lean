@@ -1,0 +1,147 @@
+import Hydra.Web.Http
+import Hydra.Web.Jobsets.GatewayObservation
+import Hydra.EST
+
+/-! Logical handler invocations after request decoding, before HTTP response
+serialization. The service, its authority and caller delivery are independent. -/
+
+namespace Hydra.Web.Http.Observation
+
+open Hydra.Protocol.JobsetGateway
+open Hydra.Jobset (Command Service)
+open Hydra.Web.Jobsets (DurableService DurableReceipt)
+open Hydra.Web.Jobsets.DurableService
+
+local notation "Token" => ST.Internal.Void IO.RealWorld
+
+/-- The service operation selected by the decoded command. -/
+def operation (service : Service) : (c : Command) → IO (ServiceReply c)
+  | .list => service.list
+  | .read p n => service.read p n
+  | .trigger p n f k => service.trigger p n f k
+
+variable {service : Service} {c : Command} {s t : Token}
+
+/-- The gateway returns the checked response to that exact service invocation.
+A service exception yields unavailability after logging. -/
+theorem dispatch_outcome (service : Service) (c : Command) (s : Token) :
+    dispatch service c s = match operation service c s with
+      | .ok raw u => .ok (checkReply c raw) u
+      | .error cause u =>
+        .ok .unavailable ((IO.eprintln s!"hydra-web-gateway: {cause}").toBaseIO u).state := by
+  have expand : dispatch service c = (do
+      match ← (operation service c).toBaseIO with
+      | .ok reply => return checkReply c reply
+      | .error cause =>
+        discard (IO.eprintln s!"hydra-web-gateway: {cause}").toBaseIO
+        return .unavailable) := by cases c <;> rfl
+  rw [expand]
+  have applyBase {α β} (x : BaseIO α) (f : α → IO β) :
+      (x.toIO >>= f) s = f (x s).val (x s).state := rfl
+  erw [applyBase]
+  unfold EIO.toBaseIO
+  cases operation service c s <;> rfl
+
+/-- The typed caller and both projected roles can make the exchange for
+each returned result, including the response after a service exception. -/
+theorem dispatch_exchange {answer : Result c} (old : Value)
+    (done : dispatch service c s = .ok answer t) :
+    (caller c).MTr .ready [.request, .response answer] answer.phase ∧
+    ∃ final : Configuration, (endpointLts admissible).MTr (initial c old)
+      [.com .caller .gateway (.command c), .com .gateway .caller (.result c answer)] final ∧
+      final.store .caller () = .result c answer ∧ ∀ role, final.net role = .nil := by
+  refine ⟨response_trace _, ?_⟩
+  rw [dispatch_outcome] at done
+  cases h : operation service c s with
+  | ok raw => rw [h] at done; cases done; exact checked_exchange c raw old
+  | error =>
+    rw [h] at done
+    cases done
+    apply exchange_trace
+    cases c <;> trivial
+
+/-- A present detail is precisely the one read with the requested names,
+without an intervening service call. The key proof travels with the value. -/
+theorem detail_iff {p n : String} (detail : {d : Hydra.Jobset.Detail // d.project = p ∧ d.name = n}) :
+    dispatch service (.read p n) s = .ok (.observed (some detail)) t ↔
+      service.read p n s = .ok (some detail.val) t := by
+  rw [dispatch_outcome]
+  simp only [operation]
+  cases hx : service.read p n s with
+  | error => simp
+  | ok raw u =>
+    cases raw with
+    | none => simp [checkReply, checkedRead]
+    | some d =>
+      by_cases matchesKey : d.project = p ∧ d.name = n
+      · simp [checkReply, checkedRead, matchesKey, Subtype.ext_iff]
+      · have diff : d ≠ detail.val := by rintro rfl; exact matchesKey detail.property
+        simp [checkReply, checkedRead, matchesKey, diff]
+
+variable {p n k : String} {f b : Bool} {runId : Nat}
+
+/-- A durable observation requires an actual registered response for
+the same command and an explicit nonblank token. -/
+theorem registration_iff :
+    dispatch service (.trigger p n f (some k)) s = .ok (.observed (.registered runId b)) t ↔
+      (¬ k.trimAscii.isEmpty = true) ∧
+      service.trigger p n f (some k) s = .ok (.registered runId b) t := by
+  rw [dispatch_outcome]
+  simp only [operation]
+  cases hx : service.trigger p n f (some k) s with
+  | error => simp
+  | ok raw u =>
+    cases raw <;> simp [checkReply, checkedTrigger]
+    split <;> simp_all
+
+open Hydra.Controller.JobsetRunRegistry (Registry)
+
+variable {first : DurableService} {old : Registry ByteArray ByteArray ByteArray ByteArray}
+    {wake : DurableReceipt → BaseIO Bool}
+
+/-- A successful handler can have an unheard response. If another configured
+handler reads the same raw run at this scope and token, it wakes recovery
+with the identical receipt and returns the same invocation as a replay.
+The second call can have different configuration and its own IO boundary.
+This theorem does not supply registry persistence, delivery or scheduling. -/
+theorem retry_registration {list read} (uses : first.Uses old)
+    (returned : dispatch (first.gateway list read wake) (.trigger p n f (some k)) s =
+      .ok (.observed (.registered runId b)) t) :
+    ∃ (r : Matched (p,n) k f) (run : Hydra.Controller.JobsetRunRegistry.Run ByteArray ByteArray)
+        (u : Token),
+      Recorded first old (p,n) k f b run s u ∧ Decodes (p,n) k run r.val ∧
+      (wake r.val u).state = t ∧ run.attempt.invocation.toNat = runId ∧
+      ∀ {retry current} (list' read' wake') (s' u' : Token), Uses retry current →
+        current.lookup (scopeBytes (p,n)) k.toUTF8 s' = .ok (some run) u' →
+        retry.register (p,n) k f s' = .ok (.accepted r.val true) u' ∧
+        dispatch (retry.gateway list' read' wake') (.trigger p n f (some k)) s' =
+          .ok (.observed (.registered runId true)) (wake' r.val u').state := by
+  obtain ⟨valid, ok⟩ := registration_iff.mp returned
+  obtain ⟨r, u, accepted, id, done⟩ :=
+    (registered_iff (service := first) (wake := wake) (project := p) (name := n)
+      (force := f) valid).mp ok
+  obtain ⟨run, record, dec⟩ := register_recorded uses accepted
+  refine ⟨r, run, u, record, dec, done, ?_, ?_⟩
+  · rw [← dec.attempt, id]
+  · intro retry current list' read' wake' s' u' configured lookup
+    have saved := retained_of_lookup configured lookup record.1 dec
+    refine ⟨register_retained valid saved, ?_⟩
+    refine registration_iff.mpr ⟨valid, ?_⟩
+    exact (registered_iff (service := retry) (wake := wake') (project := p) (name := n)
+      (force := f) valid).mpr ⟨r, u', register_retained valid saved, id, rfl⟩
+
+/-- An exception from the selected service does not abort the handler.
+The caller may receive an unavailable response or lose even that response.
+The session cannot reinterpret a cut as a later registration reply. -/
+theorem exception_or_cut {cause u} (failed : operation service c s = .error cause u) :
+    (∃ t, dispatch service c s = .ok .unavailable t) ∧
+    (caller c).MTr .ready [.request, .response .unavailable] .unavailable ∧
+    (caller c).MTr .ready [.request, .cut] .cut ∧
+    ∀ answer after, ¬ (caller c).MTr .cut [.response answer] after := by
+  refine ⟨?_, response_trace .unavailable, cut_trace c, ?_⟩
+  · rw [dispatch_outcome, failed]
+    exact ⟨_, rfl⟩
+  · intro answer after trace
+    cases (cut_ends trace).1
+
+end Hydra.Web.Http.Observation

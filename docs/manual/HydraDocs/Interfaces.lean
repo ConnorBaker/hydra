@@ -387,10 +387,10 @@ tag := "backend-conformance"
 Backend refinement and substitution
 :::
 
-:::theorem "notification-sweep-runtime" (parent := "backend-correctness") (uses := "notification-inventory-reconciliation") (lean := "Hydra.Controller.Notifications.Runtime.Walk, Hydra.Controller.Notifications.Runtime.reconcile_trace, Hydra.Controller.Notifications.Runtime.Walk.ids, Hydra.Controller.Notifications.Runtime.Walk.attempted, Hydra.Controller.Notifications.Runtime.complete_sweep, Hydra.Controller.Notifications.Runtime.acknowledgement_iff")
+:::theorem "notification-sweep-runtime" (parent := "backend-correctness") (uses := "notification-inventory-reconciliation") (lean := "Hydra.Controller.Notifications.Runtime.Walk, Hydra.Controller.Notifications.Runtime.reconcile_trace, Hydra.Controller.Notifications.Runtime.Walk.ids, Hydra.Controller.Notifications.Runtime.Walk.attempted, Hydra.Controller.Notifications.Runtime.complete_sweep, Hydra.Controller.Notifications.Runtime.acknowledgement_iff, Hydra.Controller.Notifications.Runtime.Walk.acknowledged")
 A failed pending read returns its error before any attempt. Given a complete pending inventory with unique keys at a committed view, a returned sweep attempts each of those occurrences once. Hints can change the order. Missing, duplicate or unrelated hints leave the inventoried keys and their multiplicities unchanged. A row error appears alongside that key and the sweep continues. An attempt can stop before delivery if the binding has changed or already has a receipt.
 
-An attempt returns an acknowledgement result, even a refusal, exactly when a fresh lookup finds the exact pending binding, delivery returns a receipt, verification succeeds and the journal returns that result for the receipt.
+An attempt returns an acknowledgement result, even a refusal, exactly when a fresh lookup finds the exact pending binding, delivery returns a receipt, verification succeeds and the journal returns that result for the receipt. Each acknowledgement in a returned sweep can be traced to these calls for an inventoried row with that key.
 :::
 
 :::theorem "notification-replacement-sweep" (parent := "backend-correctness") (uses := "notification-sweep-runtime") (lean := "Hydra.Controller.Notifications.Runtime.Update, Hydra.Controller.Notifications.Runtime.retained_receipt")

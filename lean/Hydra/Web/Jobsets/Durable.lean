@@ -134,9 +134,16 @@ public def DurableService.register (service : DurableService) (scope : Scope) (t
   if (producer.authority.isSome || producer.shards.isSome) && producer.operation.isNone then
     throw (IO.userError "a fresh remote evaluation requires an operation token")
   let binding : LaunchBinding := ⟨jobset.source, jobset.arguments, jobset.selections, producer⟩
-  match ← service.registry.ensure encodedScope trigger submission (encode binding) with
-  | .accepted run => return .accepted (← receipt scope triggerId run) false
-  | .replayed run => return .accepted (← receipt scope triggerId run) true
+  let candidate := encode binding
+  match ← service.registry.ensure encodedScope trigger submission candidate with
+  | .accepted run =>
+    unless run.request.data == submission.data && run.binding.data == candidate.data do
+      throw (IO.userError "fresh jobset registration differs from submission")
+    return .accepted (← receipt scope triggerId run) false
+  | .replayed run =>
+    unless run.request.data == submission.data do
+      throw (IO.userError "replayed jobset registration differs from submission")
+    return .accepted (← receipt scope triggerId run) true
   | .conflict => return .conflict
   | .exhausted => return .exhausted
 
