@@ -136,6 +136,7 @@ public import Hydra.Controller.SQLiteJobsetRunRegistry
 public import Hydra.Controller.SQLiteRealizationRegistration
 public import Hydra.Controller.StandingEvaluation
 public import Hydra.Controller.WarmPool.Command
+public import Hydra.Controller.WarmPool.Fleet
 public import Hydra.Controller.WarmPool.History
 public import Hydra.Controller.WarmPool.Kubernetes.Incarnation
 public import Hydra.Controller.WarmPool.Pressure
@@ -229,6 +230,7 @@ public import Hydra.Protocol.RequestReply
 public import Hydra.Protocol.ReservationGrant
 public import Hydra.Protocol.ShardDelegation
 public import Hydra.Protocol.WarmPool
+public import Hydra.Protocol.WarmPool.Fleet
 public import Hydra.Protocol.WorkerControl.ColdResult
 public import Hydra.Protocol.WorkerControl.Exchange
 public import Hydra.Protocol.WorkerControl.Scoped
