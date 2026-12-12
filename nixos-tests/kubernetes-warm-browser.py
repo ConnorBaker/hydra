@@ -1,6 +1,6 @@
 import re
 
-jobs = ("first", "second")
+jobs = ("first", "second", "third") if "cache" in tools else ("first", "second")
 placements: list[list[dict]] = []
 
 
@@ -59,7 +59,7 @@ def connect(managed=False):
               for i, name in enumerate(names)]
     # Both remote offers are usable through the cache. Without transfer,
     # only A has the first derivation, and B joins after its own evaluation.
-    choices = [builds if managed else builds[:1], builds]
+    choices = [builds for _ in jobs] if managed else [builds[:1], builds]
     config("/run/gateway.json", {
         "tools": {"store": "daemon"},
         "jobsets": [src | {"project": "demo", "name": job, "selections": [selection]}
@@ -76,9 +76,11 @@ def connect(managed=False):
     plan = queue.copy()
     if managed:
         policy = selector | {"key": "builder", "systems": [tools["system"]], "metadataStore": "file://" + published}
+        plan["reportAuthority"] = "warm-transfer"
         plan["realizationEligibility"] = {
             "nix": tools["nix"], "nixStore": tools["nixStore"],
-            "workers": [route | {"launchScopes": [policy]} for route in routes],
+            "workers": [route | {"launchScopes": [policy], "footprintScope": f"daemon-{route['claimant']}"}
+                        for route in routes],
         }
     config(queue_file, plan | {
         "evaluators": [route | {"claimant": offer["claimant"], "trustDirectSuccess": not managed, "enablePrelaunch": True}
@@ -157,8 +159,9 @@ def materialize(index):
 
 
 def grant(index):
-    once()
+    events = once()
     expect(index, "pending|1|")
+    return events
 
 
 def missing(guest, *paths):
@@ -168,6 +171,8 @@ def missing(guest, *paths):
 
 
 def result(index, drv, output, available=True):
+    worker = int(index != 0)
+
     def observed():
         run = json.loads(kube2.succeed(curl(jobs[index], "-H", "Accept: application/json")))["latest"]
         assert run["id"] == index + 1, run
@@ -179,14 +184,14 @@ def result(index, drv, output, available=True):
         assert build["derivationPath"] == drv and build["reportedPath"] == output, build
         assert build["publication"] is None
         if available and build["worker"] is None:
-            assert not (index == 1 and cold()), "B contracted before its live result was observed"
+            assert not (worker == 1 and cold()), "B contracted before its live result was observed"
             return False
-        assert build["worker"] == ("claimant " + claimants[index] if available else None), build
+        assert build["worker"] == ("claimant " + claimants[worker] if available else None), build
         assert build["outputPath"] == (output if available else None), build
         html = kube2.succeed(curl(jobs[index], "-H", "Accept: text/html"))
         assert f"Run {index+1}</h3>" in html and output in html
         if available:
-            return "claimant " + claimants[index] in html
+            return "claimant " + claimants[worker] in html
         assert "Evaluator-reported path" in html and "claimant " not in html
         return True
 
@@ -203,12 +208,14 @@ def snapshot():
     ]
 
 
-def replay(first, second, before_release):
+def replay(first, second, before_release, third=None):
     until(cold)
     assert float(kube2.succeed("cat /proc/uptime").split()[0]) - before_release >= grace - 0.1
     before = snapshot()
     submit("first", first)
     submit("second", second)
+    if third is not None:
+        submit("third", third)
     for role in ("reconcile", "execute-evaluations", "execute-realizations"):
         once(role)
     assert snapshot() == before

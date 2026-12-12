@@ -11,13 +11,17 @@ queue_file = "/run/queue.json"
 pool_file = "/run/pool.json"
 browser = "evaluator" in tools
 grant_only = not browser and "collector" not in tools
-grace = 35 if browser else 20
+# Keep both endpoints available while the transfer test rotates the
+# publication profile and evaluates a third job with no worker slot held.
+grace = 95 if "cache" in tools else 35 if browser else 20
 hosts = (kube1, kube3)
 names = ("hydra-worker-a", "hydra-worker-b")
 claimants = ("19", "20")
 port = 20070
 resources = (*names, "eval", "eval2") if browser else names
 scopes = ['["demo","first"]', '["demo","second"]'] if browser else []
+if "cache" in tools:
+    scopes.append('["demo","third"]')
 capacity = {"pool": "build", "resourceLimits": [{"name": name, "maximum": 1} for name in resources]}
 queue = capacity | {"sqlite": tools["sqlite"], "ledger": ledger, "registrations": registrations,
                     "evaluationScopes": scopes}
@@ -44,7 +48,7 @@ def get(*objects):
 
 
 def once(role="reconcile"):
-    kube2.succeed(shlex.join([tools["scheduler"], role, queue_file, "--once"]), timeout=timeout)
+    return kube2.succeed(shlex.join([tools["scheduler"], role, queue_file, "--once"]), timeout=timeout)
 
 
 def until(check):
@@ -154,6 +158,7 @@ with subtest("Install a baseline worker and an elastic worker at zero on the sam
                 "namedAuthority": pins | {"warmPool": True, "host": tools["server"], "port": authority_port,
                                           "claimant": claimant, "trustDirectSuccess": True},
                 "launchScopes": [scope],
+                **({"footprintScope": "daemon-" + claimant} if trusted is not None else {}),
             },
         })
         if trusted is not None:

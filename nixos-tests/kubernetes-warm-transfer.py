@@ -1,10 +1,11 @@
-# One journal and two managed profiles. Only the worker that receives a
-# grant should read that profile's missing inputs from the evaluator.
-labels = ("base", "burst")
-sources = [source_for(path) for path in (tools["jobs"], tools["burstJobs"])]
+# One journal and three managed profiles. Only the winning worker
+# should fetch payloads, even when both workers inspect the metadata.
+labels = ("base", "burst", "reuse")
+inputs = ("base", "burst", "burst")
+sources = [source_for(path) for path in (tools["jobs"], tools["burstJobs"], tools["reuseJobs"])]
 profiles = jobs
-journals = (kube2, kube2)
-route_index = (0, 0)
+journals = (kube2,) * len(jobs)
+route_index = (0,) * len(jobs)
 evaluator_file = f"{directory}/evaluator.json"
 settings = {
     "journal": f"{directory}/reports.sqlite", "iets": tools["iets"], "sqlite": tools["sqlite"],
@@ -19,6 +20,29 @@ def serve(index):
     config(evaluator_file, settings | {"derivationPublication": publication(profiles[index], [selection])})
     kube2.succeed("systemctl start scheduled-evaluator")
     kube2.wait_for_open_port(tools["evaluatorPort"], timeout=timeout)
+
+
+def planning(index, events):
+    rows = [json.loads(line) for line in events.splitlines() if line.startswith("{")]
+    (plan,) = [row for row in rows if row["event"] == "planning" and row["readyRequests"]]
+    assert plan["authority"] == "warm-transfer" and plan["status"] == "proposed", plan
+    assert type(plan["readyRequests"]) is int and plan["readyRequests"] == 1
+    assert plan["mode"] == ("inline" if index == 0 else "forecastConfigured")
+    assert plan.get("phaseAdvice") == (None if index == 0 else "changed"), plan
+    limits = plan["resources"]
+    assert len(limits) == len(resources) and {r["name"] for r in limits} == set(resources)
+    assert all(r["limit"] == "1" and r["held"] == "0" for r in limits), plan
+    offer = choices[index][int(index != 0)]
+    assert plan["selections"] == [{
+        "kind": "realization", "request": str(2**63 + index), "generation": "0",
+        "machine": offer["worker"], "alternative": offer["id"], "operation": offer["operation"],
+        "charges": [str(int(r["name"] == offer["worker"])) for r in limits],
+    }], plan
+    (receipt,) = [row for row in rows if row["event"] == "admission" and row["status"] == "grantReceipt"]
+    assert receipt["stage"] == "submission" and receipt["source"] == "authority" and receipt["assignment"] == "0"
+    assert all(receipt[k] == plan[k] for k in ("authority", "session", "pool", "sweep"))
+    assert all(receipt[k] == plan["selections"][0][k] for k in ("request", "generation", "operation"))
+    return plan
 
 
 def sealed(index):
@@ -42,15 +66,19 @@ def signed(index, drv, output):
     kube2.wait_until_succeeds(capture + " | grep -Fx " + quote(verified), timeout=timeout)
     refs = kube2.succeed(shlex.join([tools["nixStore"], "--store", "daemon", "-qR", drv])).splitlines()
     assert drv in refs and tools["bash"] in refs
-    (text,) = [p for p in refs if p.endswith(f"-hydra-warm-{labels[index]}-input")]
-    assert kube2.succeed("cat " + quote(text)) == f"from {labels[index]}\n"
+    (text,) = [p for p in refs if p.endswith(f"-hydra-warm-{inputs[index]}-input")]
+    assert kube2.succeed("cat " + quote(text)) == f"from {inputs[index]}\n"
     absent(kube2, output)
     kube2.succeed(f"test ! -e {published}/{narinfo(output)}")
-    for agent in hosts:
+    for i, agent in enumerate(hosts):
         for path in (drv, text, output):
             status, _ = agent.execute(f"grep -Fx {quote(path)} /run/before /run/paths")
             assert status == 1, path
-        absent(agent, drv, text, output)
+        if index == 2 and i == 1:
+            assert not missing(agent, text)
+            absent(agent, drv, output)
+        else:
+            absent(agent, drv, text, output)
 
     # Stock Nix can accept a content address independently of signatures.
     # Require the export's configured signer on every advertised entry.
@@ -76,7 +104,7 @@ def signed(index, drv, output):
     assert trusted is not None
     refused = kube2.fail(check("") + " 2>&1")
     assert refused.count("is untrusted") == 2, refused
-    kube2.succeed(check(trusted[index][0]))
+    kube2.succeed(check(trusted[int(index != 0)][0]))
     return text, urls
 
 
@@ -99,18 +127,20 @@ def addresses(index):
 
 
 def received(index, drv, text, output):
-    guest = hosts[index]
+    i = int(index != 0)
+    guest = hosts[i]
     assert missing(guest, drv, text, output) == {output}
     for path in (drv, text):
         guest.succeed(shlex.join([tools["nixStore"], "--store", "daemon", "--verify-path", path]))
-    assert guest.succeed("cat " + quote(text)) == f"from {labels[index]}\n"
-    absent(hosts[1-index], drv, text, output)
+    assert guest.succeed("cat " + quote(text)) == f"from {inputs[index]}\n"
+    absent(hosts[1-i], drv, text, output)
 
 
 with subtest("Provision one journal and two cold worker stores"):
     for i, agent in enumerate(hosts):
         inventory(agent)
         agent.succeed(f"mkfifo -m 0666 {gates}/{labels[i]}")
+    kube3.succeed(f"mkfifo -m 0666 {gates}/{labels[2]}")
     kube2.succeed("mkfifo " + gate)
     config(evaluator_file, settings)
     authority = kube2.succeed(shlex.join([tools["evaluator"], "--provision-journal", evaluator_file])).strip()
@@ -125,7 +155,7 @@ with subtest("The first signed job occupies A without populating B"):
     drv_a, out_a = materialize(0)
     until(lambda: sealed(0))
     text_a, urls_a = signed(0, drv_a, out_a)
-    grant(0)
+    primary = planning(0, grant(0))
     assert cold() and not reads()
     clients_a = addresses(0)
     expose()
@@ -183,7 +213,6 @@ with subtest("B settles before its evaluator can seal"):
     release(0, out_a)
     result(0, drv_a, out_a)
     absent(kube1, drv_b, text_b, out_b)
-    before_release = float(kube2.succeed("cat /proc/uptime").split()[0])
     release(1, out_b)
     open_second()
     kube2.succeed(f"""printf '%s\\n' '"release"' > {gate}""", timeout=timeout)
@@ -195,14 +224,8 @@ with subtest("B settles before its evaluator can seal"):
     assert sql("SELECT count(*) FROM hydra_resource_worker_launches") == "2"
 
 
-with subtest("Contraction and browser replay preserve both stores and do not fetch again"):
+with subtest("Each initial grant fetches only its own archives"):
     traffic = reads()
-    replay(first, second, before_release)
-    result(1, drv_b, out_b, available=False)
-    result(0, drv_a, out_a)
-    check_routes()
-    assert traffic == reads()
-    absent(kube2, out_a, out_b)
     assert all(addr in clients_a | clients_b for addr, _, _ in traffic)
     counts = []
     for i, (clients, urls, drv, text, output) in enumerate([
@@ -229,4 +252,101 @@ with subtest("Contraction and browser replay preserve both stores and do not fet
             "drvUrl": urls[drv], "inputUrl": urls[text], "bashUrl": urls[tools["bash"]],
             "archives": [{"url": url, "status": int(code)} for url, code in archive],
         })
+
+
+with subtest("A fresh derivation reuses the second job's input while both workers are idle"):
+    kube2.succeed("systemctl stop scheduled-evaluator")
+    serve(2)
+    third = submit("third")
+    assert third not in (first, second)
+    drv_c, out_c = materialize(2)
+    until(lambda: sealed(2))
+    text_c, urls_c = signed(2, drv_c, out_c)
+    assert text_c == text_b and urls_c[text_c] == urls_b[text_b]
+    assert drv_c not in (drv_a, drv_b) and out_c not in (out_a, out_b)
+    assert urls_c[drv_c] not in set(urls_a.values()) | set(urls_b.values())
+    assert choices[2] == choices[0] and [offer["worker"] for offer in choices[2]] == list(names)
+    assert sql("SELECT count(*),sum(slot_held) FROM hydra_resource_reserved_grants") == "5|0"
+    assert identity(0) == baseline and identity(1) == elastic
+    assert reads() == traffic
+
+    # Recompute expected staging costs from the publisher's recursive
+    # closure and each daemon's registrations. Neither is a wire count.
+    sizes = {}
+    for path in (drv_c, text_c):
+        lines = kube2.succeed(f"cat {published}/{narinfo(path)}").splitlines()
+        (size,) = [int(line.removeprefix("NarSize: ")) for line in lines if line.startswith("NarSize: ")]
+        assert size > 0
+        sizes[path] = size
+    gaps = [missing(agent, *urls_c) for agent in hosts]
+    assert gaps == [{drv_c, text_c}, {drv_c}], gaps
+
+
+with subtest("Both workers inspect metadata and locality changes the placement to B"):
+    ordinary = json.loads(kube2.succeed("cat " + queue_file))
+    config(queue_file, ordinary | {"workerLocality": {"timeoutMs": 30000, "maxOffers": 2}})
+    advised = planning(2, grant(2))
+    # A changed choice among exactly two alternatives ending at B also
+    # fixes the incumbent as A, as observed on the earlier inline plan.
+    assert advised["resources"] == primary["resources"]
+    assert identity(0) == baseline and identity(1) == elastic
+
+    def inspected():
+        readers = {addr for addr, url, code in reads() if url == narinfo(drv_c) and code == "200"}
+        return bool(readers & clients_a) and bool(readers & clients_b)
+
+    until(inspected)
+    # Advice can now disappear without moving the committed grant.
+    config(queue_file, ordinary)
+    once()
+    expect(2, "pending|1|")
+    assert not any(url.startswith("nar/") for _, url, _ in reads()[len(traffic):])
+    assert [missing(agent, *urls_c) for agent in hosts] == gaps
+    assert sql("SELECT count(*) FROM hydra_resource_worker_launches") == "2"
+
+
+with subtest("B imports only the missing derivation and builds the third output"):
+    launch(2)
+    received(2, drv_c, text_c, out_c)
+    before_release = float(kube2.succeed("cat /proc/uptime").split()[0])
+    release(2, out_c)
+    result(2, drv_c, out_c)
+    assert identity(0) == baseline and identity(1) == elastic
+    assert journal(0, attempt + " ORDER BY invocation") == "1|0|1|0\n2|0|1|0\n3|0|1|0"
+    assert sql("SELECT count(*),sum(slot_held) FROM hydra_resource_reserved_grants") == "6|0"
+    assert sql("SELECT count(*) FROM hydra_resource_worker_launches") == "3"
+    all_reads = reads()
+    assert all_reads[:len(traffic)] == traffic
+    later = all_reads[len(traffic):]
+    assert all(addr in clients_a | clients_b for addr, _, _ in later)
+    observed_workers = []
+    for i, clients in enumerate((clients_a, clients_b)):
+        bodies = [(url, code) for addr, url, code in later if addr in clients and url.startswith("nar/")]
+        assert set(bodies) == (set() if i == 0 else {(urls_c[drv_c], "200")}), bodies
+        observed_workers.append({
+            "name": names[i], "missingNarSize": sum(sizes[path] for path in gaps[i]),
+            "archives": [{"url": url, "status": int(code)} for url, code in bodies],
+        })
+
+
+with subtest("Contraction and browser replay preserve all three jobs without further requests"):
+    replay(first, second, before_release, third)
+    result(0, drv_a, out_a)
+    result(1, drv_b, out_b, available=False)
+    result(2, drv_c, out_c, available=False)
+    check_routes()
+    assert all_reads == reads()
+    absent(kube2, out_a, out_b, out_c)
+    kube2.succeed(f"test ! -e {published}/{narinfo(out_c)}")
+    assert not missing(kube1, drv_a, text_a, out_a)
+    assert not missing(kube3, drv_b, text_b, out_b, drv_c, out_c)
+    absent(kube1, drv_b, text_b, out_b, drv_c, out_c)
+    absent(kube3, drv_a, text_a, out_a)
+    assert kube1.succeed(f"cat {gates}/started") == "base\n"
+    assert kube3.succeed(f"cat {gates}/started") == "burst\nreuse\n"
     print("HYDRA_WARM_TRANSFER " + json.dumps({"workers": counts}, separators=(",", ":")), flush=True)
+    print("HYDRA_WARM_LOCALITY " + json.dumps({
+        "primary": primary["selections"][0]["machine"], "selected": advised["selections"][0]["machine"],
+        "phaseAdvice": advised["phaseAdvice"], "drvUrl": urls_c[drv_c], "inputUrl": urls_c[text_c],
+        "drvNarSize": sizes[drv_c], "inputNarSize": sizes[text_c], "workers": observed_workers,
+    }, separators=(",", ":")), flush=True)

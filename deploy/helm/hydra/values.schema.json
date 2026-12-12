@@ -126,6 +126,10 @@
       "properties": {
         "nix": {"$ref": "#/definitions/path"},
         "nixStore": {"$ref": "#/definitions/path"},
+        "footprintScope": {
+          "type": "string", "maxLength": 256,
+          "pattern": "[^\t\n\r ]", "not": {"pattern": "\u0000"}
+        },
         "namedAuthority": {
           "type": "object",
           "additionalProperties": false,

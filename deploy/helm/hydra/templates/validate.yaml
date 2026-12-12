@@ -37,8 +37,15 @@
     {{- fail (printf "Duplicate worker Service %s" .name) }}
   {{- end }}
   {{- $_ := set $services .name true }}
+  {{- $probe := hasKey .config "footprintScope" }}
+  {{- if and $probe (gt (len .config.footprintScope) 256) }}
+    {{- fail "footprintScope exceeds 256 UTF-8 bytes" }}
+  {{- end }}
   {{- $scopes := dict }}
   {{- range .config.launchScopes }}
+    {{- if and $probe (not .derivationCache) }}
+      {{- fail "footprintScope requires derivationCache on every launch scope" }}
+    {{- end }}
     {{- if or (hasKey $scopes .key) (hasPrefix "hydra-realization:" .key) (gt (len .key) 256) }}
       {{- fail "Invalid or duplicate worker launch scope" }}
     {{- end }}

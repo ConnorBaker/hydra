@@ -42,13 +42,14 @@ let
   # Only the burst profile and the original co-located jobset have a
   # second, independent gate that keeps discovery open during the build.
   browserJobs =
-    label: wait:
+    label: inputLabel: wait:
     let
       suffix = lib.optionalString transfer "-${label}";
-      value = if transfer then label else "the evaluator";
+      inputSuffix = lib.optionalString transfer "-${inputLabel}";
+      value = if transfer then inputLabel else "the evaluator";
     in
     pkgs.writeText "${name}${suffix}-jobs.nix" ''
-      let input = builtins.toFile "hydra-warm${suffix}-input" "from ${value}\n";
+      let input = builtins.toFile "hydra-warm${inputSuffix}-input" "from ${value}\n";
       in {
         ci.job = derivation {
           name = "hydra-warm-${label}";
@@ -72,7 +73,7 @@ let
     '';
   jobs =
     if browser then
-      browserJobs (if transfer then "base" else "job") (!transfer)
+      browserJobs (if transfer then "base" else "job") "base" (!transfer)
     else
       pkgs.writeText "${name}-jobs.nix" ''
         { label }: derivation {
@@ -238,7 +239,9 @@ in
       // lib.optionalAttrs transfer {
         inherit cachePort;
         cache = "http://${nodes.kube2.networking.primaryIPAddress}:${toString cachePort}";
-        burstJobs = toString (browserJobs "burst" true);
+        burstJobs = toString (browserJobs "burst" "burst" true);
+        # Same input as burst, independent derivation and realized output.
+        reuseJobs = toString (browserJobs "reuse" "burst" false);
         systemdRun = "${pkgs.systemd}/bin/systemd-run";
       }
       // lib.optionalAttrs pressure {

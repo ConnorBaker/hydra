@@ -254,6 +254,21 @@ def check(chart, directory):
         selected = [with_cache(url), cold]
         test_fleet.write_text(json.dumps({"workers": selected}))
         check_workers(render(package, "workers", test_fleet), selected)
+    cached = with_cache("https://cache.example.org/ci/")
+
+    def probed(scope):
+        return cached | {"config": cached["config"] | {"footprintScope": scope}}
+
+    selected = [probed("é" * 128), cold]
+    test_fleet.write_text(json.dumps({"workers": selected}))
+    check_workers(render(package, "workers", test_fleet), selected)
+    for scope in (None, 1, "", " \t\r\n", "a\x00b", "x" * 257, "é" * 129):
+        reject(package, {"workers": [probed(scope)]}, "footprintScope")
+    partial = probed("store-a-1")
+    partial["config"]["launchScopes"] = [
+        *partial["config"]["launchScopes"], config["launchScopes"][0] | {"key": "uncached"},
+    ]
+    reject(package, {"workers": [partial]}, "requires derivationCache")
     for url in ("file:///cache", "http://", "https://user@cache", "http://cache?trusted=1", "https://cache/#x"):
         reject(package, {"workers": [with_cache(url)]}, "derivationCache")
     for key in ("", "no-colon", "k:AAAA", keys[0][:-2] + "B=", keys[0] + "\nrequire-sigs = false"):
