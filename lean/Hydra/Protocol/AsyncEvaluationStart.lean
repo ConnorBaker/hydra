@@ -354,6 +354,25 @@ public theorem relabelled_admission_never_confirms (request : Request Profile Bi
   have heard := (trace_confirmation_matches trace confirmed).2
   exact Nat.noConfusion heard.1
 
+/-- When both calls observe a replay, changing only the retired call number
+gives exactly the current reply. The trace records values, so it cannot
+distinguish their physical origins. -/
+public theorem coincident_replay (request : Request Profile Binding) :
+    let observed : Observation Profile Binding := fun call submitted reply =>
+      call ≤ 1 ∧ submitted = request ∧ reply = .accepted .existing
+    let retired := Envelope.forStart request 0 .existing
+    let relabelled := { retired with call := 1 }
+    relabelled = Envelope.forStart request 1 .existing ∧
+      observed 0 request (.accepted retired.admission) ∧
+      (transport request observed).MTr .ready
+        [.submit 0, .cut 0, .submit 1, .discard retired, .confirm relabelled]
+        (.complete 1 .existing) := by
+  intro observed retired relabelled
+  refine ⟨rfl, ⟨by decide, rfl, rfl⟩, .stepL Step.submit (.stepL (Step.cut 0) (.stepL (Step.retry 0) ?_))⟩
+  refine .stepL (Step.discard ?_) (.stepL (Step.confirm ?_ ⟨le_rfl, rfl, rfl⟩) .refl)
+  · simp [State.accepts, Envelope.matches, retired, Envelope.forStart]
+  · exact ⟨rfl, rfl, rfl, rfl, rfl⟩
+
 /-- Same logical request, two physical calls. A delayed first-start response
 and a duplicate replay response are discarded. The current replay confirms. -/
 public theorem delayed_and_duplicate_reply (request : Request Profile Binding)
