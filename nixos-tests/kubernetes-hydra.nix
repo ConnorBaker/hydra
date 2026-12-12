@@ -94,10 +94,13 @@ in
       node
     ]
     ++ lib.optional (name == "kube4") producer.node
-    ++ lib.optional (builtins.elem name [
-      "kube1"
-      "kube3"
-    ]) builder.node;
+    ++ lib.optional (
+      builtins.elem name [
+        "kube1"
+        "kube3"
+      ]
+      || (loss == "gateways-writer" && name == "kube2")
+    ) builder.node;
     virtualisation.diskSize = lib.mkForce 20480;
   }) cluster.nodes;
 
@@ -132,7 +135,8 @@ in
               gatewayObjects
               ++ producer.workload.items
               ++ endpoint "builder-a" "kube1"
-              ++ endpoint "builder-b" "kube3";
+              ++ endpoint "builder-b" "kube3"
+              ++ lib.optionals (loss == "gateways-writer") (endpoint "builder-c" "kube2");
           };
         }
         // lib.optionalAttrs writerLoss {
