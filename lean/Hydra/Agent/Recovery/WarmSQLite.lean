@@ -36,9 +36,11 @@ private def active (scope : String) : String := s!"
 
 -- A held attempt contributes demand even after takeover or logical
 -- completion, including an attempt that requested no resource units.
+-- The named schema requires a held grant to have an assignment. State
+-- that implication here so SQLite can use the partial claimant index.
 private def charged (who : String) : String := s!"EXISTS (
     SELECT 1 FROM hydra_resource_reserved_grants AS g
-    WHERE g.claimant = {who} AND g.slot_held = 1)"
+    WHERE g.claimant = {who} AND g.slot_held = 1 AND g.assignment IS NOT NULL)"
 
 -- Sample before issuing the enrollment command so an orphaned command
 -- cannot replace a newer enrollment. Claimants are decimal UInt64s. The
