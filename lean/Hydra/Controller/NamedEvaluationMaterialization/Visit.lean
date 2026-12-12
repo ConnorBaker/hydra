@@ -1,0 +1,499 @@
+module
+
+public import Hydra.Controller.NamedEvaluationMaterialization.SQLite
+public import Hydra.Controller.ReportMaterialization.Runtime
+public import Hydra.Controller.RemoteEvaluationWork.NamedCapacity
+import Hydra.EST
+import all Hydra.Evaluator.Journal
+import all Hydra.Controller.ReportMaterialization.Runtime
+import all Hydra.Controller.NamedEvaluationMaterialization.OpenPrefix
+import all Hydra.Evaluator.Ingestion
+import all Hydra.Denotation.EvaluationIngestion
+import all Hydra.Controller.ReportMaterialization.Core
+import all Hydra.Controller.NamedEvaluationMaterialization
+import all Hydra.Controller.RemoteEvaluationWork
+import all Hydra.Controller.RemoteEvaluationWork.NamedCapacity
+import all Init.System.ST
+import all Init.System.IO
+
+/-! What has happened when the named consumer returns normally from one
+grant visit? Distinguish a returned append from an idle visit. Reconstruct
+the exact registrations before append, using the first answers that the
+journal actually returned. Interpreting these calls as durable effects
+requires a separate account of storage and authority. -/
+
+namespace Hydra.Controller.NamedEvaluationMaterialization.Visit
+
+open Hydra.Completion (Key)
+open Hydra.Completion.ResourceReservation (Limit Store)
+open Hydra.Completion.ResourceReservedSQLite (RecordedGrant)
+open Hydra.Controller.RemoteEvaluationWork
+open Hydra.Evaluator
+open Hydra.Evaluator.Journal (Attempt ReportAt)
+open Hydra.Controller.ReportMaterialization
+open Hydra.Controller.ReportMaterialization.Runtime (Rounds registerRows_returns appendRow)
+
+local notation "Token" => ST.Internal.Void IO.RealWorld
+local notation "Writer" => RealizationHandoff.Registry Attempt (List String) String ByteArray
+local notation "Event" => Iets.Report × String
+local notation "Table" => Ingestion.ReportTable GrantCall ByteArray String Iets.Job Iets.Diagnostic IetsJournal.TerminalOutcome
+local notation "Batch" => Journal.Page ByteArray (Iets.Report × String) IetsJournal.TerminalOutcome
+local notation "Pending" => Item (Except String ByteArray)
+local notation "Citation" => Core.AcceptedReport GrantCall ByteArray String Iets.Job
+
+private abbrev Ok {α} (act : IO α) (x : α) (u v : Token) := act u = .ok x v
+
+variable {ε : Type} {s t : Token} {store : Store} {endpoint : Endpoint ε} {grant : RecordedGrant}
+    {work : Descriptor} {registry : Writer} {journal : SQLite.Journal}
+
+private theorem ofExcept_ok {α} {x : Except String α} {a : α}
+    (ok : IO.ofExcept x s = .ok a t) : x = .ok a ∧ s = t := by
+  cases x <;> cases ok
+  exact ⟨rfl, rfl⟩
+
+private theorem confirmed_work {w : Descriptor} {assignment}
+    (read : NamedCapacity.interpret grant.call.request.descriptor = .ok work)
+    (confirmed : NamedCapacity.confirm store endpoint grant.call s = .ok (.ok (w, assignment)) t) :
+    w = work := by
+  unfold NamedCapacity.confirm confirmUsing at confirmed
+  obtain ⟨x, u, checked, done⟩ := EST.bind_ok.mp confirmed
+  unfold checkedUsing at checked
+  rw [read] at checked
+  obtain ⟨_, _, result, body⟩ := EST.bind_ok.mp checked
+  cases result
+  cases route : endpoint.check work with
+  | none =>
+    rw [route] at body
+    cases body
+    cases done
+  | some ep =>
+    rw [route] at body
+    simp only at body
+    split at body
+    · obtain ⟨r, _, _, reply⟩ := EST.bind_ok.mp body
+      change Ok _ _ _ _ at reply
+      split at reply <;> cases reply <;> cases done
+      rfl
+    · cases body; cases done
+
+/-- The realization registry groups outputs by logical request and generation. -/
+@[expose] public def parent (grant : RecordedGrant) : Attempt :=
+  ⟨grant.call.key.request, grant.call.key.generation⟩
+
+/-- Change only the attempt to the parent and install the extracted bytes.
+The citation ordinal, segmented name and selected output remain unchanged. -/
+@[expose] public def rekey (grant : RecordedGrant) (item : Pending) (bytes : ByteArray) :
+    Item ByteArray :=
+  ⟨{item.origin with attempt := parent grant}, item.ordinal, bytes⟩
+
+/-- An ordered sequence of positive calls to the underlying registry, with
+one evidence check per request. The consumer discards the keys. -/
+public inductive Confirmed (registry : Writer) (grant : RecordedGrant) (producer : Attempt)
+    (s : Token) : List Pending → Token → Prop where
+  /-- An empty request list consumes no registry actions. -/
+  | nil : Confirmed registry grant producer s [] s
+  /-- Check the producer and evidence before submitting the parent intent. -/
+  | push {earlier u t item bytes key}
+      (prior : Confirmed registry grant producer s earlier u)
+      (source : item.origin.attempt = producer)
+      (built : item.evidence = .ok bytes)
+      (receipt : registry.ensure (rekey grant item bytes) u = .ok (.registered key) t) :
+      Confirmed registry grant producer s (earlier ++ [item]) t
+
+private theorem attempt_eq {a b : Attempt} (h : (a == b) = true) : a = b := by
+  obtain ⟨x, y⟩ := a
+  obtain ⟨z, w⟩ := b
+  change ((x == z) && (y == w)) = true at h
+  simp_all
+
+private theorem positive {pairs : List (Pending × Key)} {producer : Attempt}
+    (rounds : Rounds (attributedRegistry registry (parent grant) producer) (fun _ _ => pure ())
+      s pairs t) :
+    Confirmed registry grant producer s (pairs.map Prod.fst) t := by
+  induction rounds with
+  | nil => exact .nil
+  | @push ps u v w item key _ registered returned ih =>
+    cases returned
+    simp only [attributedRegistry] at registered
+    split at registered
+    · rename_i belongs
+      obtain ⟨bytes, start, output, receipt⟩ := EST.bind_ok.mp registered
+      obtain ⟨built, rfl⟩ := ofExcept_ok output
+      rw [List.map_append]
+      exact .push ih (attempt_eq belongs) built receipt
+    · cases registered
+
+/-- An empty table for the confirmed grant and journal source. -/
+@[expose] public def initial (grant : RecordedGrant) (work : Descriptor) : Table :=
+  Ingestion.ReportTable.initial ⟨grant.call, work.source, work.authority⟩
+
+/-- Restore a prior answer for a name on the fresh page. -/
+@[expose] public def restore (prior : Table) (row : ReportAt Event) : Table :=
+  (prior.offer row.report.1.name row.report.1.result).2
+
+private def fetch (pos : SQLite.Position) (row : ReportAt Event) (table : Table) :
+    IO (ForInStep Table) := do
+  unless row.ordinal < pos.next do throw (IO.userError "another consumer advanced the report cursor")
+  pure (.yield (restore table row))
+
+private theorem restore_exact {pos : SQLite.Position} {prior : SQLite.Rows} {before after : Table}
+    (read : forIn prior before (fetch pos) s = .ok after t) :
+    (∀ row ∈ prior, row.ordinal < pos.next) ∧ prior.toList.foldl restore before = after ∧ s = t := by
+  rw [← Array.forIn_toList] at read
+  simp only [← Array.mem_toList_iff]
+  generalize prior.toList = rows at *
+  induction rows generalizing before with
+  | nil => rw [List.forIn_nil] at read; cases read; simp
+  | cons row rows ih =>
+    rw [List.forIn_cons] at read
+    obtain ⟨v, u, first, rest⟩ := EST.bind_ok.mp read
+    unfold fetch at first
+    split at first
+    · rename_i bound
+      cases first
+      obtain ⟨bounds, rebuilt, eq⟩ := ih rest
+      exact ⟨List.forall_mem_cons.mpr ⟨bound, bounds⟩, rebuilt, eq⟩
+    · cases first
+
+/-- The queue's own placement and evidence encoder, including its failures. -/
+public def build (limits : Array Limit) (rules : Array Rule) (grant : RecordedGrant) :
+    Citation → String → Except String ByteArray :=
+  evidence limits rules grant
+
+/-- The row classifier runs over the restored table with the selected
+producer's rules and the original grant's evidence builder. -/
+@[expose] public def Classified (limits : Array Limit) (rules : Array Rule) (grant : RecordedGrant)
+    (work : Descriptor) (prior rows : SQLite.Rows) (items : List Pending) : Prop :=
+  ∃ next, rows.toList.foldlM (appendRow (fun row : Event => (row.1.name, row.1.result))
+    observeJob work.attempt (fun c : Citation => selectedOutputs rules c.name c.job)
+    (build limits rules grant)) (prior.toList.foldl restore (initial grant work), []) =
+    some (next, items)
+
+/-- The prior read, positive registrations and append are adjacent in IO
+order. The append receives exactly the observed frontier, rows and marker. -/
+@[expose] public def Appended (journal : SQLite.Journal) (registry : Writer)
+    (limits : Array Limit) (rules : Array Rule) (grant : RecordedGrant)
+    (work : Descriptor) (pos : SQLite.Position) (page : Batch) (s t : Token) : Prop :=
+  ∃ prior u items v,
+    journal.prior grant page.reports s = .ok prior u ∧
+    (∀ row ∈ prior, row.ordinal < pos.next) ∧
+    Classified limits rules grant work prior page.reports items ∧
+    Confirmed registry grant work.attempt u items v ∧
+    journal.append grant pos page.reports page.terminal v = .ok () t
+
+/-- A normal return of the actual private action launched per grant by
+openSweep. This predicate makes no assertion about scheduling that action. -/
+public def Returned (sqlite registrations : System.FilePath) (store : Store)
+    (resolve : String → Option (Endpoint ε)) (journal : SQLite.Journal)
+    (registry : Writer) (limits : Array Limit) (config : Config) (grant : RecordedGrant)
+    (s t : Token) : Prop :=
+  advance sqlite registrations store resolve journal registry limits config grant s = .ok () t
+
+/-- The actual enrollment check returned normally for the filtered rules. -/
+public def Checked (sqlite registrations : System.FilePath) (grant : RecordedGrant)
+    (rules : Array Rule) (s t : Token) : Prop :=
+  checkSelections sqlite registrations grant rules s = .ok () t
+
+/-- The actual page poll was unknown, empty and unmarked, or led to
+a returned append. Even a page with just a marker follows the last branch. -/
+@[expose] public def Observed (endpoint : Endpoint ε) (journal : SQLite.Journal) (registry : Writer)
+    (limits : Array Limit) (rules : Array Rule) (grant : RecordedGrant) (work : Descriptor)
+    (limit : Nat) (s t : Token) : Prop :=
+  ∃ pos u result v,
+    journal.position grant s = .ok pos u ∧
+    Remote.pollFresh (IetsJournal.reader endpoint.reader) work.attempt work.source
+      pos.next pos.terminal limit u = .ok result v ∧
+    ((result = .error .unknownAttempt ∧ v = t) ∨
+      ∃ page, result = .ok page ∧
+        ((page.reports.isEmpty = true ∧ page.terminal = none ∧ v = t) ∨
+          ((page.reports.isEmpty && page.terminal.isNone) = false ∧
+          Appended journal registry limits rules grant work pos page v t)))
+
+variable {sqlite registrations : System.FilePath} {resolve : String → Option (Endpoint ε)}
+  {limits : Array Limit} {config : Config}
+
+/-- Invert the private visit at its input and output IO states. An empty
+policy finishes separately. A selected producer needs the matching route,
+confirmed descriptor and assignment before the consumer reads the journal. -/
+public theorem returned
+    (done : Returned sqlite registrations store resolve journal registry limits config grant s t) :
+    ∃ work rules u,
+      NamedCapacity.interpret grant.call.request.descriptor = .ok work ∧
+      rules = config.selections.filter (fun rule =>
+        rule.authority == work.authority && rule.profile == work.profile) ∧
+      Checked sqlite registrations grant rules s u ∧
+      ((rules.isEmpty = true ∧ journal.finishUnselected grant u = .ok () t) ∨
+        (rules.isEmpty = false ∧ ∃ endpoint v,
+          resolve work.authority = some endpoint ∧
+          NamedCapacity.confirm store endpoint grant.call u = .ok (.ok (work, grant.assignment)) v ∧
+          IetsInventoryProfile.ofBinding work.profileBinding = .ok none ∧
+          Observed endpoint journal registry limits rules grant work (config.reportPage.getD 32) v t)) := by
+  unfold Returned advance at done
+  obtain ⟨work, _, interpreted, next⟩ := EST.bind_ok.mp done
+  obtain ⟨parsed, rfl⟩ := ofExcept_ok interpreted
+  obtain ⟨⟨⟩, u, checked, body⟩ := EST.bind_ok.mp next
+  let rules := rulesFor config.selections work
+  refine ⟨work, rules, u, parsed, rfl, checked, ?_⟩
+  split at body
+  · rename_i empty
+    obtain ⟨⟨⟩, _, finish, ret⟩ := EST.bind_ok.mp body
+    cases ret
+    exact .inl ⟨empty, finish⟩
+  · rename_i active
+    refine .inr ⟨Bool.eq_false_iff.mpr active, ?_⟩
+    cases route : resolve work.authority with
+    | none => rw [route] at body; cases body
+    | some endpoint =>
+      rw [route] at body
+      obtain ⟨response, v, confirm, reply⟩ := EST.bind_ok.mp body
+      cases response with
+      | error => cases reply
+      | ok val =>
+        obtain ⟨w, assignment⟩ := val
+        have eq := confirmed_work parsed confirm
+        subst w
+        simp only at reply
+        split at reply
+        case isFalse => cases reply
+        rename_i same
+        have a : assignment = grant.assignment := eq_of_beq same
+        subst assignment
+        obtain ⟨mode, _, bound, poll⟩ := EST.bind_ok.mp reply
+        obtain ⟨modeEq, rfl⟩ := ofExcept_ok bound
+        cases mode with
+        | some => cases poll
+        | none =>
+          refine ⟨endpoint, v, rfl, confirm, modeEq, ?_⟩
+          obtain ⟨pos, z, position, reading⟩ := EST.bind_ok.mp poll
+          obtain ⟨seen, p, remote, post⟩ := EST.bind_ok.mp reading
+          refine ⟨pos, z, seen, p, position, remote, ?_⟩
+          cases seen with
+          | error cause =>
+            cases cause <;> cases post
+            exact .inl ⟨rfl, rfl⟩
+          | ok page =>
+            obtain ⟨_, _, lifted, proceed⟩ := EST.bind_ok.mp post
+            cases lifted
+            refine .inr ⟨page, rfl, ?_⟩
+            split at proceed
+            · rename_i idle
+              cases proceed
+              exact .inl ⟨(Bool.and_eq_true_iff.mp idle).1, by simpa using (Bool.and_eq_true_iff.mp idle).2, rfl⟩
+            · rename_i changed
+              refine .inr ⟨Bool.eq_false_iff.mpr changed, ?_⟩
+              obtain ⟨prior, a, previous, restoreLoop⟩ := EST.bind_ok.mp proceed
+              obtain ⟨table, _, restored, registering⟩ := EST.bind_ok.mp restoreLoop
+              obtain ⟨bounds, rfl, rfl⟩ := restore_exact
+                (pos := pos) (before := initial grant work) (prior := prior) restored
+              obtain ⟨receipt, b, registered, applied⟩ := EST.bind_ok.mp registering
+              cases receipt with
+              | error err => cases err <;> cases applied
+              | ok val =>
+                obtain ⟨after, pairs⟩ := val
+                obtain ⟨fold, rounds⟩ := registerRows_returns (fun row : Event => (row.1.name, row.1.result))
+                  observeJob (attributedRegistry registry (parent grant) work.attempt) work.attempt
+                  (fun c : Citation => selectedOutputs rules c.name c.job)
+                  (evidence limits rules grant) (fun _ _ => pure ())
+                  _ _ _ _ registered
+                exact ⟨prior, a, _, b, previous, bounds, ⟨after, fold⟩, positive rounds, applied⟩
+
+local notation "Row" => ReportAt (Iets.Report × String)
+local notation "Names" => List (List String)
+variable {names : Names} {rules : Array Rule}
+
+/-- Requests of a single previously unseen positive answer. The original
+job and ordinal supply evidence even if an output path is unresolved. -/
+@[expose] public def demand (limits : Array Limit) (rules : Array Rule) (grant : RecordedGrant)
+    (work : Descriptor) (seen : Names) (row : Row) : List Pending :=
+  let name := row.report.1.name
+  if name ∈ seen then [] else
+  match row.report.1.result with
+  | .error _ => []
+  | .ok job =>
+    (selectedOutputs rules name job).toList.map fun output =>
+      ⟨⟨work.attempt, name, output⟩, row.ordinal,
+        build limits rules grant ⟨work.attempt, ⟨grant.call, work.source, work.authority⟩,
+          row.ordinal, name, job⟩ output⟩
+
+/-- Compute the ordered requests directly from prior names and the fresh
+rows. Every answer occupies its name, including diagnostics. -/
+@[expose] public def due (limits : Array Limit) (rules : Array Rule) (grant : RecordedGrant)
+    (work : Descriptor) : Names → List Row → List Pending
+  | _, [] => []
+  | seen, row :: rest => demand limits rules grant work seen row ++
+      due limits rules grant work (row.report.1.name :: seen) rest
+
+private def Tracks (grant : RecordedGrant) (work : Descriptor) (table : Table) (names : Names) : Prop :=
+  table.phase = .open ∧ table.source = ⟨grant.call, work.source, work.authority⟩ ∧
+  ∀ n, table.reports[n]? = none ↔ n ∉ names
+
+private theorem restored (rows : List Row) :
+    Tracks grant work (rows.foldl restore (initial grant work)) (rows.map (·.report.1.name)) := by
+  induction rows using List.reverseRecOn with
+  | nil => simp [Tracks, initial, Ingestion.ReportTable.initial]
+  | append_singleton rs row ih =>
+    rw [List.foldl_append, List.foldl_cons, List.foldl_nil, List.map_append]
+    obtain ⟨phase, source, domain⟩ := ih
+    generalize rs.foldl restore (initial grant work) = table at *
+    cases old : table.reports[row.report.1.name]? with
+    | none =>
+      simp only [Tracks, restore, Ingestion.ReportTable.offer, phase, old, Evaluation.Phase.offerDisposition]
+      refine ⟨rfl, source, ?_⟩
+      intro n
+      by_cases same : row.report.1.name = n
+      · subst n; simp
+      · simp only [Std.HashMap.getElem?_insert, beq_iff_eq, same, ↓reduceIte, domain]
+        simp [Ne.symm same]
+    | some prev =>
+      have same : restore table row = table := by
+        simp [restore, Ingestion.ReportTable.offer, phase, old, Evaluation.Phase.offerDisposition]
+        split <;> simp
+      rw [same]
+      refine ⟨phase, source, ?_⟩
+      intro n
+      rw [domain]
+      have present := domain row.report.1.name
+      rw [old] at present
+      simp at present
+      simp
+      grind
+
+private theorem folded_due {state after : Table} {acc items : List Pending} {rows : List Row}
+    (start : Tracks grant work state names)
+    (fold : rows.foldlM (appendRow (fun row : Event => (row.1.name, row.1.result))
+      observeJob work.attempt (fun c : Citation => selectedOutputs rules c.name c.job)
+      (build limits rules grant)) (state, acc) = some (after, items)) :
+    items = acc ++ due limits rules grant work names rows := by
+  induction rows generalizing state names acc with
+  | nil => cases fold; simp [due]
+  | cons row rest ih =>
+    rw [List.foldlM_cons, Option.bind_eq_bind, Option.bind_eq_some_iff] at fold
+    obtain ⟨⟨table, pending⟩, one, tail⟩ := fold
+    unfold appendRow at one
+    cases sel : Core.selectRow observeJob work.attempt state
+        ⟨row.ordinal, row.report.1.name, row.report.1.result⟩ with
+    | error => simp [sel, Except.toOption] at one
+    | ok result =>
+      obtain ⟨next, cited⟩ := result
+      simp [sel, Except.toOption] at one
+      obtain ⟨rfl, rfl⟩ := one
+      have nextTracks : Tracks grant work next (row.report.1.name :: names) := by
+        obtain ⟨phase, source, _⟩ := OpenPrefix.advance sel start.1 []
+        refine ⟨phase, source.trans start.2.1, fun n => ?_⟩
+        rw [(OpenPrefix.advance sel start.1 n).2.2, start.2.2]
+        simp [eq_comm, and_comm]
+      rw [ih nextTracks tail, due, List.append_assoc]
+      congr 2
+      cases cited with
+      | none =>
+        by_cases seen : row.report.1.name ∈ names
+        · simp [Runtime.requests, demand, seen]
+        · have fresh := (start.2.2 _).mpr seen
+          simp [Core.selectRow, Ingestion.ReportTable.offer, start.1, fresh,
+            Evaluation.Phase.offerDisposition] at sel
+          cases h : row.report.1.result <;> simp_all [Runtime.requests, demand, Except.toOption]
+      | some citation =>
+        obtain ⟨_, absent, job, good, eq⟩ := (OpenPrefix.cited_iff ..).mp ⟨next, sel⟩
+        have fresh := (start.2.2 _).mp absent
+        simp only at eq fresh good
+        simp [Runtime.requests, demand, good, fresh, eq, start.2.1, Core.AcceptedReport.intent]
+
+/-- On successful classification only prior name membership determines
+which fresh rows contribute requests. Conflicting answers can still prevent
+classification from succeeding. -/
+public theorem Classified.exact {prior rows : SQLite.Rows} {items : List Pending}
+    (read : Classified limits rules grant work prior rows items) :
+    items = due limits rules grant work (prior.toList.map (·.report.1.name)) rows.toList := by
+  obtain ⟨_, fold⟩ := read
+  simpa using folded_due (restored _) fold
+
+private theorem demand_when {names : Names} {row : Row} :
+    demand limits rules grant work names row =
+    if row.report.1.name ∈ names then [] else demand limits rules grant work [] row := by
+  simp [demand]
+
+/-- Agreement on names capable of contributing requests on this page
+suffices. Neither the order of prior rows nor unrelated names matter. -/
+public theorem due_congr {seen known : Names} {rows : List Row}
+    (aligned : ∀ row ∈ rows, demand limits rules grant work [] row ≠ [] →
+      (row.report.1.name ∈ seen ↔ row.report.1.name ∈ known)) :
+    due limits rules grant work seen rows = due limits rules grant work known rows := by
+  induction rows generalizing seen known with
+  | nil => rfl
+  | cons row rows ih =>
+    rw [due, due, demand_when, demand_when (names := known)]
+    congr 1
+    · by_cases h : demand limits rules grant work [] row = []
+      · simp [h]
+      · simp only [aligned row (by simp) h]
+    · apply ih
+      intro x mem nonempty
+      simp only [List.mem_cons, aligned x (List.mem_cons_of_mem _ mem) nonempty]
+
+/-- Splitting a page leaves the ordered requests unchanged if the second
+part remembers the names from the first and keeps the original ordinals. -/
+public theorem due_append (known : Names) (first second : List Row) :
+    due limits rules grant work known (first ++ second) =
+      due limits rules grant work known first ++
+        due limits rules grant work (known ++ first.map (·.report.1.name)) second := by
+  induction first generalizing known with
+  | nil => simp [due]
+  | cons row rest ih =>
+    rw [List.cons_append, due, due, ih, List.append_assoc]
+    congr 2
+    apply due_congr
+    intro x _ _
+    simp [or_left_comm]
+
+/-- Given agreement with the independent prefix on relevant names, every
+request due on this page had a positive underlying registration before
+append. The theorem assumes no equality of keys between visits. -/
+public theorem Appended.confirmed {pos : SQLite.Position} {page : Batch}
+    (done : Appended journal registry limits rules grant work pos page s t)
+    (known : Names)
+    (aligned : ∀ prior u, journal.prior grant page.reports s = .ok prior u →
+      (∀ row ∈ prior, row.ordinal < pos.next) →
+      ∀ row ∈ page.reports.toList, demand limits rules grant work [] row ≠ [] →
+        (row.report.1.name ∈ prior.toList.map (·.report.1.name) ↔ row.report.1.name ∈ known)) :
+    ∃ prior u v, journal.prior grant page.reports s = .ok prior u ∧
+      Confirmed registry grant work.attempt u (due limits rules grant work known page.reports.toList) v ∧
+      journal.append grant pos page.reports page.terminal v = .ok () t := by
+  obtain ⟨prior, u, items, v, read, bounds, classified, receipts, append⟩ := done
+  rw [classified.exact, due_congr (aligned prior u read bounds)] at receipts
+  exact ⟨prior, u, v, read, receipts, append⟩
+
+/-- Locate a successful registration for a due request, including the
+actual evidence bytes and remapped parent identity. -/
+public theorem Confirmed.receipt {items : List Pending} {item : Pending} {producer : Attempt}
+    (done : Confirmed registry grant producer s items t) (selected : item ∈ items) :
+    item.origin.attempt = producer ∧ ∃ bytes key u v, item.evidence = .ok bytes ∧
+      registry.ensure (rekey grant item bytes) u = .ok (.registered key) v := by
+  induction done with
+  | nil => contradiction
+  | push _ source built registered ih =>
+    rcases List.mem_append.mp selected with earlier | last
+    · exact ih earlier
+    · obtain rfl := List.mem_singleton.mp last
+      exact ⟨source, _, _, _, _, built, registered⟩
+
+/-- At frontier one an invented matching answer at ordinal zero passes
+the ordinal bound and suppresses all requests from this selected answer.
+An independent prefix without this name would require a registration. -/
+public theorem false_prior (event : Event)
+    (selected : demand limits rules grant work [] ⟨1, event⟩ ≠ []) :
+    (∀ row ∈ (#[⟨0, event⟩] : SQLite.Rows), row.ordinal < 1) ∧
+    Classified limits rules grant work #[⟨0, event⟩] #[⟨1, event⟩] [] ∧
+    due limits rules grant work [] [⟨1, event⟩] ≠ [] := by
+  refine ⟨by simp, ?_, by simpa [due]⟩
+  let prior := restore (initial grant work) ⟨0, event⟩
+  refine ⟨prior, ?_⟩
+  have sel : Core.selectRow observeJob work.attempt prior
+      ⟨1, event.1.name, event.1.result⟩ = .ok (prior, none) := by
+    simp [prior, restore, initial, Ingestion.ReportTable.initial, Ingestion.ReportTable.offer,
+      Core.selectRow, Evaluation.Phase.offerDisposition]
+  change appendRow (fun row : Event => (row.1.name, row.1.result))
+    observeJob work.attempt (fun c : Citation => selectedOutputs rules c.name c.job)
+      (build limits rules grant) (prior, []) ⟨1, event⟩ >>= pure = some (prior, [])
+  simp [appendRow, sel, Except.toOption, Runtime.requests]
+
+end Hydra.Controller.NamedEvaluationMaterialization.Visit
