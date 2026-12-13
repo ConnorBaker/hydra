@@ -1,4 +1,4 @@
-import HydraWorker.Agent
+import HydraNixExecution.Agent
 import HydraNixExecution.NixExecutionBoundary.OutputRoot
 import HydraCompletion.ResourceReservedSQLite
 import HydraCompletion.SQLiteManagedRetention

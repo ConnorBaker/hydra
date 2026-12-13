@@ -1,5 +1,5 @@
 import Grpc
-import HydraWorker.Agent
+import HydraNix.Direct
 import HydraSql.Sql
 import HydraCompletion.SQLite
 import HydraQueue.ReportMaterialization

@@ -31,6 +31,10 @@ name = "hydra-lib-foundation"
 path = "../foundation"
 
 [[require]]
+name = "hydra-lib-nix"
+path = "../nix"
+
+[[require]]
 name = "hydra-lib-nix-execution"
 path = "../nix-execution"
 

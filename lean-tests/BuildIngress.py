@@ -1,0 +1,113 @@
+"""Exercise ad hoc registration and recovery against the headless named queue."""
+
+from contextlib import ExitStack, chdir, contextmanager
+from hashlib import sha256
+import json
+from pathlib import Path
+from runpy import run_path
+import sys
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+
+import grpc
+import build_ingress_pb2 as wire
+from build_ingress_pb2_grpc import BuildIngressStub
+
+
+def exercise(headless, tools, executable, stack):
+    job = headless.prepare(tools, stack)
+    scope = dict(authority="ci", **job.pins)
+    identity = wire.Identity(**scope, token="run-1/out")
+    digest = sha256(job.drv.read_bytes()).digest()
+    build = wire.BuildSpec(source="greeting", input_manifest_sha256=digest, store_dir=str(job.root),
+                           derivation_path=str(job.drv), output_name="out", expected_path=str(job.output),
+                           policy="default")
+    placement = dict(id="one", worker="builder", operation="42", claimant="19", profile="build",
+                     targetStore=job.store, demand=[dict(name="jobs", units=1)])
+    targets = [
+        dict(build=dict(source=build.source, inputManifestSha256=digest.hex(), storeDir=build.store_dir,
+                        derivationPath=build.derivation_path, outputName="out", expectedPath=build.expected_path,
+                        policy=policy), originStore=job.store, placements=[placement])
+        for policy in ("default", "alternative")
+    ]
+
+    @contextmanager
+    def start(allowed):
+        config = headless.config("ingress", **scope, queue=json.loads(job.queue.read_text()), targets=allowed)
+        port = headless.free_port()
+        with headless.serve(port, executable, config), grpc.insecure_channel(f"{headless.HOST}:{port}") as channel:
+            yield BuildIngressStub(channel)
+
+    def check_scope(call, message):
+        for field, value in scope.items():
+            changed = ("a" if value[0] != "a" else "b") + value[1:]
+            other = wire.Identity(**(scope | {field: changed}), token=identity.token)
+            try:
+                call(message(other), timeout=10)
+            except grpc.RpcError as error:
+                assert error.code() == grpc.StatusCode.FAILED_PRECONDITION, error
+            else:
+                raise AssertionError(f"accepted a different {field}")
+
+    request = wire.SubmitRequest(identity=identity, build=build)
+    query = wire.ObserveRequest(identity=identity)
+    with start(targets) as client:
+        check_scope(client.Submit, lambda other: wire.SubmitRequest(identity=other, build=build))
+        destination = wire.SubmitRequest(identity=identity, build=build)
+        destination.build.destination = "release-cache"
+        unapproved = wire.SubmitRequest(identity=identity, build=build)
+        unapproved.build.input_manifest_sha256 = sha256(b"other manifest").digest()
+        for unsupported in (destination, unapproved):
+            reply = client.Submit(unsupported, timeout=10)
+            assert reply == wire.SubmitReply(request=unsupported, rejected=wire.Marker()), reply
+        assert client.Observe(query, timeout=10) == wire.ObserveReply(query=query, absent=wire.Marker())
+        # Keep the reply only for the test oracle. Recovery has just the original identity.
+        first = client.Submit(request, timeout=10)
+
+    with start(targets) as client:
+        check_scope(client.Observe, lambda other: wire.ObserveRequest(identity=other))
+        other = wire.ObserveRequest(identity=wire.Identity(**scope, token="run-2/out"))
+        assert client.Observe(other, timeout=10) == wire.ObserveReply(query=other, absent=wire.Marker())
+        recovered = client.Observe(query, timeout=10)
+        key = recovered.registered.key
+        assert key.request >= 2**63 and key.generation == 0, recovered
+        registration = wire.Registration(key=key, build=build, decision=wire.Registration.UNKNOWN)
+        assert recovered == wire.ObserveReply(query=query, registered=registration), recovered
+        replay = wire.SubmitReply(request=request, registered=key)
+        assert first == replay, first
+        assert client.Submit(request, timeout=10) == replay
+        changed = wire.SubmitRequest(identity=identity, build=build)
+        changed.build.policy = "alternative"
+        assert client.Submit(changed, timeout=10) == wire.SubmitReply(request=changed, conflict=wire.Marker())
+        for other in (wire.Key(request=key.request, generation=1), wire.Key(request=key.request ^ 1)):
+            wrong = wire.ObserveRequest(identity=identity, expected_key=other)
+            assert client.Observe(wrong, timeout=10) == wire.ObserveReply(query=wrong, key_mismatch=wire.Marker())
+
+        receipt = headless.admit(job, str(key.request))
+        query.expected_key.CopyFrom(key)
+        registration.decision = wire.Registration.UNDECIDED
+        registration.grant.CopyFrom(wire.Grant(operation=int(receipt["operation"]), assignment=receipt["assignment"],
+                                               charge_held=True))
+        held = client.Observe(query, timeout=10)
+        assert held == wire.ObserveReply(query=query, registered=registration), held
+
+    # Finish without the ingress. Removing targets cannot erase an earlier registration.
+    headless.execute(tools, job)
+    with start([]) as client:
+        registration.decision = wire.Registration.SUCCEEDED
+        registration.grant.charge_held = False
+        terminal = client.Observe(query, timeout=10)
+        assert terminal == wire.ObserveReply(query=query, registered=registration), terminal
+        assert client.Submit(request, timeout=10) == replay
+        assert job.held() == 0
+        print(f"Recovered request {key.request} and verified assignment {receipt['assignment']} after restart.")
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise SystemExit("Run with assertions enabled")
+    _, example, tools_path, ingress = sys.argv
+    helpers = SimpleNamespace(**run_path(example))
+    binaries = SimpleNamespace(**json.loads(Path(tools_path).read_text()))
+    with TemporaryDirectory() as directory, chdir(directory), ExitStack() as services:
+        exercise(helpers, binaries, ingress, services)

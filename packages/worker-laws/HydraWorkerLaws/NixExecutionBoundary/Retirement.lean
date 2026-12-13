@@ -1,6 +1,6 @@
 module
 
-public import HydraWorker.ExecutionAuthority
+public import HydraNixExecution.ExecutionAuthority
 public import HydraWorkerLaws.ExecutionAuthority.Retirement
 public import HydraNixExecution.NixExecutionBoundary
 public import HydraWorkerLaws.RemoteExecution

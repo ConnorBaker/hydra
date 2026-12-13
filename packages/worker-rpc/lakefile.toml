@@ -27,6 +27,10 @@ name = "hydra-lib-jobset-api"
 path = "../jobset-api"
 
 [[require]]
+name = "hydra-lib-nix-execution"
+path = "../nix-execution"
+
+[[require]]
 name = "hydra-lib-store"
 path = "../store"
 

@@ -3,8 +3,8 @@ module
 public import HydraQueue.Planning.WorkerLocality
 public import HydraWorkerLaws.Protocol.NamedAuthority.Staging
 import all HydraQueue.DurableQueue.RealizationEligibility
-import all HydraWorker.LaunchScope.Preparation
-import all HydraWorker.LaunchScope
+import all HydraNixExecution.LaunchScope.Preparation
+import all HydraNixExecution.LaunchScope
 import all Init.System.IO
 import all Init.System.ST
 

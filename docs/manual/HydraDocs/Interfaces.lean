@@ -9,7 +9,7 @@ import HydraCompletionApi.Store
 import HydraRegistryLaws.DecisionRecovery
 import HydraAdmission.GrantProposalJournal
 import HydraRegistryLaws.GrantRecoveryTrace
-import HydraRegistry.JobsetRunRegistry
+import HydraRegistryApi.JobsetRunRegistry
 import HydraNotifications.Notifications
 import HydraNotifications.Notifications.Inbox
 import HydraNotifications.Notifications.Runtime

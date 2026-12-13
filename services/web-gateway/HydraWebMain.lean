@@ -1,12 +1,14 @@
 import HydraWebLocal.Command
 import HydraWeb.Jobsets.Remote
 import HydraPlacementRpc.Grpc
+import HydraNotificationsSQLite.SQLite
 
 open Lean Hydra.Web Std.Async
 
 private def usage := String.intercalate "\n" [
   "usage: hydra-web-gateway CONFIG [PORT] (default 8089, IPv4 loopback)",
   "       hydra-web-gateway --reconcile CONFIG (no listener)",
+  "       hydra-web-gateway --provision-notifications ABSOLUTE_DATABASE",
   "Set remote.headlessReconciliation to true for separate reconciliation.",
   "Requires PostgreSQL, evaluator admission and a fixed native worker with reservations.",
   "For remote.plannedRealization configure realizationPlanner only on --reconcile."]
@@ -55,6 +57,18 @@ private def withService (gateway : Gateway) (serve : Jobsets.Service → IO Bool
   | .direct config (some remote) =>
     Jobsets.withRemoteService config remote serve
 
+private def provisionNotifications (database : System.FilePath) : IO Unit := do
+  unless database.isAbsolute do
+    throw (IO.userError "notification provisioning requires an absolute database path")
+  let some configured ← IO.getEnv "HYDRA_WEB_SQLITE"
+    | throw (IO.userError "set HYDRA_WEB_SQLITE to the absolute SQLite client path")
+  let executable := System.FilePath.mk configured
+  unless executable.isAbsolute do
+    throw (IO.userError "notification provisioning requires an absolute SQLite client path")
+  let history ← Hydra.Controller.Notifications.SQLite.provision executable database
+  IO.println history.identity
+
 def main : List String → IO Unit
   | ["--reconcile", file] => Command.run usage readConfig reconcile file
+  | ["--provision-notifications", database] => provisionNotifications database
   | args => Command.listen usage readConfig withService args

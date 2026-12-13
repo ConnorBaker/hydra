@@ -1,4 +1,4 @@
-import HydraWorker.ActivityCache
+import HydraNixExecution.ActivityCache
 import HydraWorkerRpc.Grpc.Activities
 import HydraSessions.JointObservation
 

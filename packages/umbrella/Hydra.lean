@@ -1,8 +1,8 @@
 module
 
-public import HydraWorker.Agent
+public import HydraNixExecution.Agent
 public import HydraWorker.Control
-public import HydraWorker.ExecutionAuthority
+public import HydraNixExecution.ExecutionAuthority
 public import HydraWorkerLaws.ExecutionAuthority.Caches
 public import HydraWorker.ExecutionAuthority.Completion
 public import HydraWorker.ExecutionAuthority.CompletionHistory
@@ -14,11 +14,11 @@ public import HydraWorkerLaws.ExecutionAuthority.Report
 public import HydraWorkerLaws.ExecutionAuthority.Retirement
 public import HydraWorker.ExecutionBoundary
 public import HydraWorkerRpc.Grpc.Completion
-public import HydraWorker.LaunchDescriptor
-public import HydraWorker.LaunchScope
-public import HydraWorker.LaunchScope.Preparation
+public import HydraNixExecution.LaunchDescriptor
+public import HydraNixExecution.LaunchScope
+public import HydraNixExecution.LaunchScope.Preparation
 public import HydraNixExecution.NamedAuthority
-public import HydraWorker.NativeResult
+public import HydraNixExecution.NativeResult
 public import HydraNixExecution.NixExecutionBoundary
 public import HydraNixExecution.NixExecutionBoundary.OutputRoot
 public import HydraNixExecution.RealizationTelemetry

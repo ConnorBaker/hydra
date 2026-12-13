@@ -1,6 +1,6 @@
 module
 
-public import HydraWorker.LaunchScope
+public import HydraNixExecution.LaunchScope
 public import HydraAdmission.AdmissionLoop
 public import HydraWorker.LaunchDescriptor.NamedCapacity
 import all HydraWorker.LaunchDescriptor.NamedCapacity

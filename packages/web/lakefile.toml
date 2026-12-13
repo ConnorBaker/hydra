@@ -37,12 +37,28 @@ name = "hydra-lib-jobset-api"
 path = "../jobset-api"
 
 [[require]]
+name = "hydra-lib-nix-execution"
+path = "../nix-execution"
+
+[[require]]
+name = "hydra-lib-notifications"
+path = "../notifications"
+
+[[require]]
+name = "hydra-lib-notifications-sqlite"
+path = "../notifications-sqlite"
+
+[[require]]
 name = "hydra-lib-queue"
 path = "../queue"
 
 [[require]]
 name = "hydra-lib-registry"
 path = "../registry"
+
+[[require]]
+name = "hydra-lib-registry-api"
+path = "../registry-api"
 
 [[require]]
 name = "hydra-lib-sql"

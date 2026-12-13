@@ -46,6 +46,10 @@ name = "hydra-lib-ingestion"
 path = "../ingestion"
 
 [[require]]
+name = "hydra-lib-nix-execution"
+path = "../nix-execution"
+
+[[require]]
 name = "hydra-lib-nix-report-api"
 path = "../nix-report-api"
 
@@ -72,10 +76,6 @@ path = "../sessions"
 [[require]]
 name = "hydra-lib-sql"
 path = "../sql"
-
-[[require]]
-name = "hydra-lib-worker"
-path = "../worker"
 
 [[require]]
 name = "hydra-lib-worker-laws"

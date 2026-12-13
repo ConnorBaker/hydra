@@ -41,9 +41,12 @@ build_lean_checks kubernetes-managed-builders
 build_lean_checks jobset-distribution remote-jobset-gateway realization-worker-grpc
 build_lean_checks completion-history completion-failover reserved-grants
 build_lean_checks scheduler-grpc scheduler-highs worker-admission worker-recovery
+build_lean_checks build-ingress
 build_lean_checks managed-nix-worker managed-nix-evidence
 build_lean_checks postgres-native-worker-gateway postgres-external-route-gateway
 build_lean_checks postgres-evidenced-worker-gateway
 build_lean_checks postgres-routed-worker-gateway postgres-routed-worker-first-read
+build_lean_checks postgres-routed-evidenced-worker-gateway
+build_lean_checks scheduled-jobset-comparison-highs
 build_lean_checks sharded-jobset-gateway sharded-inventory-gateway
 exit "$result"

@@ -1,6 +1,6 @@
 module
 
-public import HydraWorker.NativeResult
+public import HydraNixExecution.NativeResult
 public import HydraWorker.Control
 public import HydraJobsetApi.Store.Realization.Activity
 import Std.Sync.Mutex

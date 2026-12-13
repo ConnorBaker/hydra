@@ -1,6 +1,6 @@
 module
 
-public import HydraWorker.ExecutionAuthority
+public import HydraNixExecution.ExecutionAuthority
 public import HydraWorker.LaunchDescriptor.Core
 
 /-! Compare a retained dispatch with the Nix selection offered by its profile. -/

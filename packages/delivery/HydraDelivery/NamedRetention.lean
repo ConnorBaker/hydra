@@ -3,9 +3,10 @@ module
 public import HydraQueue.NamedRealizationConsumer
 public import HydraStore.Retention
 public import HydraWorker.Protocol.WorkerControl
-public import HydraWorker.ExecutionAuthority
+public import HydraWorker.ExecutionAuthority.Core
+public import HydraNix.Realization
 import HydraWorker.LaunchDescriptor.NamedCapacity
-import HydraWorker.NativeResult
+import HydraNixExecution.NativeResult
 import HydraNixExecution.NixExecutionBoundary.OutputRoot
 
 /-!

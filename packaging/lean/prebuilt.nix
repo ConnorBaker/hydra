@@ -169,6 +169,15 @@ let
             best: candidate: if builtins.length candidate > builtins.length best then candidate else best
           ) [ ] (map (imports group) interfaceSets);
       common = if interfaceSets == null then imports group roots.base else [ ];
+      # The pinned Grpc and Proto roots already import these modules. Reuse
+      # their native objects without building another layer and relinking the
+      # same gRPC library. Interface profiles can omit both umbrella imports.
+      covered =
+        shared
+        ++ lib.optionals (interfaceSets == null && group.name == "grpc") [
+          "Grpc.Status"
+          "Proto.Wire"
+        ];
       remaining = lib.subtractLists common shared;
       extend =
         layers: extra:
@@ -186,7 +195,7 @@ let
           requested = imports group names;
           needsFull = common == [ ] || lib.intersectLists remaining requested != [ ];
         in
-        extend (if needsFull then full else base) (lib.subtractLists shared requested);
+        extend (if needsFull then full else base) (lib.subtractLists covered requested);
     };
   built = map prebuild groups;
   # Choose once for the whole consumer. Mathlib and CSLib already provide

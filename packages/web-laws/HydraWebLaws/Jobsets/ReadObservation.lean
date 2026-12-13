@@ -3,7 +3,7 @@ module
 public import HydraWeb.Jobsets.ReadDetail
 public import HydraRegistryLaws.Protocol.JobsetRegistryRead
 import all HydraJobsetApi.Service
-import all HydraRegistry.JobsetRunRegistry
+import all HydraRegistryApi.JobsetRunRegistry
 import all HydraRegistryLaws.Protocol.JobsetRegistryRead
 public import HydraWebLaws.Jobsets.GatewayObservation
 import HydraFoundation.EST

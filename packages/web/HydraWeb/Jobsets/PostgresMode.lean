@@ -1,6 +1,7 @@
 module
 
 public import HydraCompletion.Postgres
+public import HydraWorkerRecoveryPostgres.Routing
 import HydraRegistry.RegistrationSql
 
 /-! Persist the gateway's admission and completion policy in its PostgreSQL registration
@@ -24,16 +25,28 @@ public def bindingHex (workerRoute : Option ByteArray) (scope : Option String)
     encode (Json.mkObj [
       ("completion", toJson completionBinding), ("evaluation", toJson (encode policy))]).compress.toUTF8
 
-/-- A fixed managed ledger. The stored destination is the canonical policy
+/-- The durable route authority identifies the external route database
+independently of the current data writer and libpq service names. -/
+public def authority (route : Option Hydra.Agent.RecoveryPostgres.Routing.Target) : Option String :=
+  route.bind fun r => match r.provider with
+    | .postgres _ id _ => some (toJson id).compress
+    | .sqlite .. => none
+
+/-- A managed ledger. The stored destination is the canonical policy
 of the opened receiving adapter, including its retention directory. -/
 public structure Evidence where
   pool : String
   slots : UInt64
   identity : String
   destination : Option String
+  scope : Option String
+  authority : Option String
 
 private def blob (value : String) : String :=
   s!"decode('{Hydra.Controller.RegistrationSql.encodeHex value.toUTF8}', 'hex')"
+
+public def nullable (text : Option String) : String :=
+  text.elim "NULL" fun s => s!"convert_from({blob s}, 'UTF8')"
 
 -- NULL means publication is still unconfigured. Empty bytes cannot encode
 -- a native destination object and permanently select no publication.
@@ -42,8 +55,22 @@ private def Evidence.publication (policy : Evidence) : String :=
 
 private def Evidence.ledger (policy : Evidence) : String :=
   s!"p.singleton AND p.name = decode('ff', 'hex') || {blob policy.pool}
-    AND p.slots = {policy.slots} AND p.route_scope IS NULL AND p.route_authority IS NULL
+    AND p.slots = {policy.slots}
+    AND p.route_scope IS NOT DISTINCT FROM {nullable policy.scope}
+    AND p.route_authority IS NOT DISTINCT FROM {nullable policy.authority}
     AND convert_to(encode(uuid_send(p.lineage), 'hex'), 'UTF8') = {blob policy.identity}"
+
+/-- Registration and evaluator operations must follow the original managed
+history through promotion. The underlying transaction resolves and fences
+the selected writer before this check. -/
+public def Evidence.transaction (policy : Evidence) (execute : Transaction) : Transaction :=
+  fun statement _ => execute s!"
+    DO $pin_gateway$ BEGIN
+      IF NOT EXISTS (SELECT 1 FROM hydra_reserved_evidenced.slot_pool p WHERE {policy.ledger}) THEN
+        RAISE EXCEPTION 'PostgreSQL evidenced gateway ledger changed';
+      END IF;
+    END $pin_gateway$;
+    {statement}" false
 
 /-- Catalog and bootstrap compare the activation against both the original
 ledger and the full gateway policy in one snapshot. -/
@@ -54,9 +81,9 @@ private def Evidence.pinned (policy : Evidence) (binding : String) : String :=
     WHERE {policy.ledger} AND w.binding = decode('{binding}', 'hex')
       AND d.binding = {policy.publication})"
 
-/-- Check the exact worker and evaluator policy of a fixed service. -/
+/-- Check the exact worker and evaluator policy of the original service. -/
 public def Evidence.pins (policy : Evidence) (worker : ByteArray) (evaluation : Option ByteArray) : String :=
-  policy.pinned (bindingHex (some worker) none evaluation)
+  policy.pinned (bindingHex (some worker) policy.scope evaluation)
 
 -- Only the transaction which inserted the gateway policy may create the
 -- activation. An existing gateway with a missing scope must fail closed.

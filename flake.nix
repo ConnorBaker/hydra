@@ -271,6 +271,7 @@
         // (nixpkgs.lib.optionalAttrs (builtins.elem system linuxSystems) {
           cpu-policy = packages.${system}.hydra-cpu-policy.tests.unit;
           cpu-arbitration = packages.${system}.hydra-cpu-arbitration.tests.unit;
+          build-ingress = packages.${system}.hydra-headless-example.tests.build-ingress;
           completion-failover = hydraJobs.nixosTests.completion-failover.${system};
           completion-history = hydraJobs.nixosTests.completion-history.${system};
           evaluator-journal = hydraJobs.nixosTests.evaluator-journal.${system};
@@ -321,6 +322,8 @@
           postgres-routed-worker-first-read =
             hydraJobs.nixosTests.postgres-routed-worker-first-read.${system};
           postgres-routed-worker-gateway = hydraJobs.nixosTests.postgres-routed-worker-gateway.${system};
+          postgres-routed-evidenced-worker-gateway =
+            hydraJobs.nixosTests.postgres-routed-evidenced-worker-gateway.${system};
           realization-worker-grpc = hydraJobs.nixosTests.realization-worker-grpc.${system};
           remote-jobset-gateway = hydraJobs.nixosTests.remote-jobset-gateway.${system};
           sharded-jobset-gateway = hydraJobs.nixosTests.sharded-jobset-gateway.${system};
@@ -336,6 +339,10 @@
           worker-admission = hydraJobs.nixosTests.worker-admission.${system};
           worker-recovery = hydraJobs.nixosTests.worker-recovery.${system};
         })
+        // nixpkgs.lib.optionalAttrs (system == "x86_64-linux") {
+          scheduled-jobset-comparison-highs =
+            hydraJobs.nixosTests.scheduled-jobset-comparison-highs.${system};
+        }
         // nixpkgs.lib.optionalAttrs (builtins.elem system linuxSystems) (
           import ./packaging/lean/checks.nix {
             inherit pkgs;
@@ -391,6 +398,7 @@
           hydra-helm-examples = pkgs.callPackage ./nixos-tests/helm { };
           hydra-lean-runtime = leanRuntime;
           hydra-run = leanRuntime.components.hydra-run;
+          hydra-build-ingress = pkgs.callPackage programs.hydra-build-ingress.wrap { };
           hydra-nar-transfer = pkgs.callPackage ./subprojects/nar-transfer/package.nix {
             craneLib = crane.mkLib pkgs;
           };
@@ -552,6 +560,11 @@
             type = "app";
             program = "${packages.${system}.hydra-web}/bin/hydra-web";
             meta.description = "Run Hydra's Lean jobset backend and local web interface";
+          };
+          hydra-build-ingress = {
+            type = "app";
+            program = pkgs.lib.getExe packages.${system}.hydra-build-ingress;
+            meta.description = "Submit configured local builds to a Hydra queue";
           };
         }
         // nixpkgs.lib.optionalAttrs (builtins.elem system linuxSystems) {

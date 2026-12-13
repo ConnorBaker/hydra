@@ -3,7 +3,7 @@ module
 public import HydraAdmission.RemoteEvaluationWork.NamedCapacity
 public import HydraQueue.NamedEvaluationMaterialization.Selection
 import HydraSql.ResourceReservation
-import HydraWorker.LaunchDescriptor
+import HydraWorker.LaunchDescriptor.Core
 import HydraSql.Sql
 import HydraQueue.DurableQueue.Capacity
 import HydraQueue.DurableQueue.SQLiteCursor

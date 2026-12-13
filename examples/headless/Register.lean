@@ -1,6 +1,6 @@
 import HydraQueue.DurableQueue
 import HydraRegistry.SQLiteRealizationRegistration
-import HydraWorker.LaunchDescriptor
+import HydraWorker.LaunchDescriptor.Core
 
 open Hydra.Controller
 open Lean (Json toJson)

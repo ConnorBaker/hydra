@@ -1,6 +1,6 @@
 module
 
-public import HydraRegistry.JobsetRunRegistry
+public import HydraRegistryApi.JobsetRunRegistry
 public import HydraRegistry.JobsetRunRegistry.Allocation
 import HydraRegistry.JobsetRunRegistrySql
 import HydraRegistry.RegistrationSql

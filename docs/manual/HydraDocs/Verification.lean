@@ -217,7 +217,7 @@ Build the {bpref "direct-jobset-profile"}[direct gateway] alone with `nix build 
 * * Direct gateway imports
   * Additional client import
 * * `HydraNix.Direct` for selected builds
-  * `HydraWorker.Agent` for replica staging
+  * `HydraNixExecution.Agent` for replica staging
 * * `HydraPlacementApi.Snapshot.Basic` for indexed planning and validation
   * `HydraPlacement.Snapshot` for the reference model and the {bpref "snapshot-planner-equivalence"}[planner] and {bpref "snapshot-validation-equivalence"}[validator] proofs
 * * `HydraJobsetApi.Protocol.JobsetGateway.Core` for checked replies
@@ -292,6 +292,7 @@ Each cross-host comparison defines eight guests. After the input origin shuts do
 
 ```
 nix build -L --no-link .#hydraJobs.nixosTests.scheduled-jobset-comparison.x86_64-linux
+nix build -L --no-link .#checks.x86_64-linux.scheduled-jobset-comparison-highs
 nix build -L --no-link .#hydraJobs.nixosTests.scheduled-jobset-comparison-niks3.x86_64-linux
 nix build -L --no-link .#hydraJobs.nixosTests.scheduled-jobset-comparison-shared-slot.x86_64-linux
 nix build -L --no-link .#hydraJobs.nixosTests.scheduled-jobset-comparison-live.x86_64-linux

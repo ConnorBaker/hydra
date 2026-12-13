@@ -1,6 +1,6 @@
 module
 
-public import HydraWorkerRecoveryPostgres.Service
+public import HydraWorkerRecoveryPostgres.Evidence
 import HydraCompletion.PromotionRoute.SQLite
 
 /-! Configured route providers select a fenced data writer before every
@@ -107,6 +107,17 @@ public def openPool (target : Target) (pool : String) (slots : UInt64) :
     IO (ReservedStore × Recovery.Journal UInt64 UInt64 String) :=
   RecoveryPostgres.openWith (target.launchAuthority target.locate) pool slots
 
+/-- Route every store, journal and activation transaction through the same
+managed evidence authority. -/
+public def openEvidencePool (target : Target) (pool : String) (slots : UInt64) :
+    IO Postgres.Evidence.ManagedPool :=
+  Postgres.Evidence.openManagedPool (target.launchAuthority target.locate) pool slots
+
+/-- Verify or inspect the original evidence history without provisioning. -/
+public def detachedEvidence (target : Target) (pool : String) (slots : UInt64)
+    (origin : Option (String × String)) : IO Postgres.Evidence.Detached :=
+  detachedEvidenceWith (target.launchAuthority target.locate) pool slots origin
+
 /-- Confirm an exact launch claim through the resolved route and bound pool. -/
 public def readClaim (target : Target) (pool : String) (slots : UInt64) (key : Key)
     (dispatch : Dispatch UInt64 UInt64 String) : IO (Option ManagedPermission) :=
@@ -120,10 +131,10 @@ public inductive LaunchObservation where
   /-- A selected writer's exact launchability observation or uncertain error. -/
   | published (claim : Except IO.Error (Option ManagedPermission))
 
-/-- Observe launch eligibility on the current route. While the promotion
-is pending, the detached executor can wait without selecting a data writer. -/
-public def observeLaunch (target : Target) (pool : String) (slots : UInt64) (key : Key)
-    (dispatch : Dispatch UInt64 UInt64 String) : IO LaunchObservation := do
+-- Observe the route exactly once. Pin that writer and epoch for the
+-- application read, even if publication changes while connecting.
+private def observeWriter (target : Target)
+    (read : LaunchAuthority → IO (Option ManagedPermission)) : IO LaunchObservation := do
   target.validate
   match ← target.provider.observe target.scope with
   | .pending .. => return .pending
@@ -131,6 +142,22 @@ public def observeLaunch (target : Target) (pool : String) (slots : UInt64) (key
   | .active route _ =>
     let client ← target.clientFor route
     let authority := target.launchAuthority (pure (some (route, client)))
-    return .published (← (RecoveryPostgres.readLaunchableWith authority pool slots key dispatch).toBaseIO)
+    return .published (← (read authority).toBaseIO)
+
+/-- Observe launch eligibility on the current route. While the promotion
+is pending, the detached executor can wait without selecting a data writer. -/
+public def observeLaunch (target : Target) (pool : String) (slots : UInt64) (key : Key)
+    (dispatch : Dispatch UInt64 UInt64 String) : IO LaunchObservation :=
+  observeWriter target fun authority =>
+    RecoveryPostgres.readLaunchableWith authority pool slots key dispatch
+
+/-- A published writer must confirm both the original managed evidence
+history and current eligibility in one gated transaction. -/
+public def observeEvidenceLaunch (target : Target) (pool : String) (slots : UInt64)
+    (origin : Option (String × String)) (key : Key) (dispatch : Dispatch UInt64 UInt64 String) :
+    IO LaunchObservation :=
+  observeWriter target fun authority => do
+    let reader ← detachedEvidenceWith authority pool slots origin
+    reader.readLaunchable key dispatch
 
 end Hydra.Agent.RecoveryPostgres.Routing

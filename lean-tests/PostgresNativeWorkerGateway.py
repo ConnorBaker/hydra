@@ -504,7 +504,7 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
     if EVIDENCED:
         import PostgresWorkerEvidence as evidence
 
-        assert not headless and not routed
+        assert not headless and cut is None
         signing_key, public = work / "worker.key", work / "worker.pub"
         checked([nix_store, "--store", "local", "--generate-binary-cache-key", "fixture-worker-1",
                  signing_key, public], env=environment)
@@ -634,6 +634,8 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
         mixed_worker = json.loads(worker_config.read_text())
         mixed_worker["ledger"]["postgres"] = fixed
         expect_config_rejection(worker, mixed_worker, "mixed-worker-route", f"127.0.0.1:{worker_port}",
+                                "evidenced PostgreSQL requires exactly one of ledger.postgres and ledger.postgresRoute"
+                                if EVIDENCED else
                                 "ledger.postgresRoute requires durable managed PostgreSQL without ledger.postgres")
 
     with ExitStack() as cleanup:
@@ -667,6 +669,8 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
         first = gateway_at(first_port, "gateway-first")
         peer_gateway = gateway_at(second_port, "gateway-peer")
         assert query("SELECT mode FROM hydra_web_gateway.completion_mode") == "native-worker"
+        if EVIDENCED:
+            evidence.observe_releases(query)
 
         def locate_build(occurrence=None):
             units = checked([systemctl, "list-units", "--plain", "--no-legend", "--state=running",
@@ -782,7 +786,7 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
                 assert not locate_build() and not log_entries(dispatch_log) and not Path(output).exists()
 
             routed.promote(second_port, peer_gateway, during_pending if detached else None)
-            if routed.external:
+            if EVIDENCED or routed.external:
                 assert execution_snapshot(query) == held, "promotion changed the held execution"
             assert query(f"SELECT held::text FROM {LAUNCH_SCHEMA}.slot_grants") == "true"
             if evaluation_quota:
@@ -803,7 +807,7 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
         reopened = gateway_at(first_port, "gateway-reopened")
         same = http(first_port, trigger=True)
         assert same == replay, (same, replay)
-        if routed and routed.external:
+        if EVIDENCED or (routed and routed.external):
             assert execution_snapshot(query) == held, "gateway replay changed the held execution"
         if compete:
             repeated = http(first_port, True, other_trigger, route=other_route)
@@ -838,6 +842,8 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
             del fixed["remote"]["registry"]["postgresRoute"]
             fixed["remote"]["registry"]["postgres"] = {"service": routed.service, "serviceFile": service_file}
             expect_config_rejection(gateway, fixed, "fixed-connection", free_ports(1)[0],
+                                    "PostgreSQL evidenced pool has a different pool or routing authority"
+                                    if EVIDENCED else
                                     "PostgreSQL launch pool uses a different authority mode")
         elif not headless:
             ordinary = json.loads(json.dumps(web))
@@ -851,6 +857,7 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
         if EVIDENCED:
             expected_content += evidence.await_join(boundary, occurrence, handoff, output, until)
             assert execution_snapshot(query) == held and not query(f"SELECT 1 FROM {LAUNCH_SCHEMA}.publications")
+            assert not evidence.releases(query)
             assert not (work / "receiver" / output.lstrip("/")).exists()
             managed_worker = start(worker, worker_config, f"{bind}:{worker_port}", worker_port, "worker-reopened")
 
@@ -890,7 +897,8 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
 
         if EVIDENCED:
             publication = until(lambda: evidence.publication(query), "exact PostgreSQL publication")
-            evidence.check_settlement(held, execution_snapshot(query), publication, output, work, receiver,
+            completed = execution_snapshot(query)
+            evidence.check_settlement(held, completed, publication, output, work, receiver,
                                       nix, nix_store, environment, checked)
             evidence.reject_execution(worker, environment, handoff, "launch permission missing or ineligible")
             for process in (reopened, peer_gateway):
@@ -930,6 +938,10 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
         assert managed_worker.poll() is None, "the managed worker exited"
         if EVIDENCED:
             assert evidence.publication(query) == publication
+            assert execution_snapshot(query) == completed
+            assert evidence.releases(query) == [held[4]]
+            for suffix in ("decision", "quiescence"):
+                assert list(boundary.glob(f"*.{suffix}")) == [boundary / f"{occurrence}.{suffix}"]
         if headless:
             local = controller("controller-reopened")
             next_run = contend(psql, query_env, query, first_port)
@@ -978,8 +990,13 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
             assert execution_snapshot(query) == completed, "settlement changed the original binding or occurrence"
         if routed:
             routed.assert_old_writer_untouched()
-            if routed.external:
-                assert execution_snapshot(lambda sql: routed.admin("primary", sql)) == held
+            if EVIDENCED or routed.external:
+                def old_query(sql):
+                    return routed.admin("primary", sql)
+
+                assert execution_snapshot(old_query) == held
+                if EVIDENCED:
+                    assert not evidence.releases(old_query) and not evidence.publication(old_query)
                 assert execution_snapshot(query) == completed, "writer restart changed the successor settlement"
         if detached:
             assert query(claim_query) == original_claim, "settlement changed the original claim"

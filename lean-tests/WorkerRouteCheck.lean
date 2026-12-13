@@ -1,4 +1,17 @@
+import Lean.Meta.Basic
 import HydraWorkerRpc.Grpc.RouteCheck
+
+/- Native completion reads and captures NAR receipts. RPC invokes the worker
+interface without importing the implementation of launch or staging. -/
+open Lean in
+run_meta do
+  let loaded := (← getEnv).header.moduleNames
+  let forbidden := [`HydraNix.Direct, `HydraStore.DerivationReplica, `HydraNixExecution.Agent,
+    `HydraNixExecution.ExecutionAuthority, `HydraNixExecution.LaunchDescriptor,
+    `HydraNixExecution.LaunchScope, `HydraNixExecution.NixExecutionBoundary]
+  let found := loaded.filter fun name => forbidden.any (·.isPrefixOf name)
+  unless found.isEmpty do
+    throwError "Worker RPC imported Nix launch adapters: {found}"
 
 open Hydra.Agent Hydra.Agent.Grpc.RouteCheck
 

@@ -60,7 +60,7 @@ def config(name, **values):
     return path
 
 
-def demo(tools, stack):
+def prepare(tools, stack):
     work = Path.cwd()
     # DerivationEvidence reserves both delimiters in a named Nix installable.
     if "#" in str(work) or "^" in str(work):
@@ -128,9 +128,6 @@ sandbox = false
                                          storeDir=str(root), systems=[tools.system])])
     stack.enter_context(serve(worker, tools.worker, settings))
 
-    def register():
-        return command(tools.register, tools.sqlite, registry, drv, output, root, store)
-
     def held():
         plan, = reconcile()
         assert plan["readyRequests"] == 0 and plan["selections"] == []
@@ -138,28 +135,48 @@ sandbox = false
         assert resource["name"] == "jobs"
         return int(resource["held"])
 
-    request = register()
-    plan, receipt = reconcile()
+    return SimpleNamespace(queue=queue, pins=pins, registry=registry, store=store, root=root, drv=drv,
+                           output=output, reconcile=reconcile, held=held)
+
+
+def admit(job, request):
+    plan, receipt = job.reconcile()
     selection, = plan["selections"]
     assert plan["event"] == "planning" and plan["mode"] == "remote"
     assert selection["request"] == request and selection["machine"] == "builder" and selection["operation"] == "42"
     assert receipt["event"] == "admission" and receipt["status"] == "grantReceipt"
     assert receipt["request"] == request and receipt["operation"] == selection["operation"]
-    assert held() == 1 and not output.exists()
+    assert selection["kind"] == "realization" and selection["generation"] == receipt["generation"] == "0"
+    assert job.held() == 1 and not job.output.exists()
     print(f"Planner selected {selection['machine']}. Request {request} holds one slot.")
 
+    return receipt
+
+
+def execute(tools, job):
     for _ in range(100):
-        command(tools.scheduler, "execute-realizations", queue, "--once")
-        if held() == 0:
+        command(tools.scheduler, "execute-realizations", job.queue, "--once")
+        if job.held() == 0:
             break
         time.sleep(0.1)
     else:
         raise TimeoutError("Waiting for capacity release")
-    command(tools.nixStore, "--store", store, "--verify-path", output)
-    assert output.read_bytes() == b"Hello from Hydra!\n"
-    print(output.read_text().strip())
+    command(tools.nixStore, "--store", job.store, "--verify-path", job.output)
+    assert job.output.read_bytes() == b"Hello from Hydra!\n"
+    print(job.output.read_text().strip())
     print("Verified the output and observed the released slot.")
-    assert register() == request and held() == 0
+
+
+def demo(tools, stack):
+    job = prepare(tools, stack)
+
+    def register():
+        return command(tools.register, tools.sqlite, job.registry, job.drv, job.output, job.root, job.store)
+
+    request = register()
+    admit(job, request)
+    execute(tools, job)
+    assert register() == request and job.held() == 0
     print("Retry returned the same request with no new placement.")
 
 

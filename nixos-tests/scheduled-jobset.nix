@@ -14,6 +14,7 @@
   example ? null,
   repair ? false,
   paired ? false,
+  highs ? false,
   live ? false,
   nix-eval-jobs ? null,
   niks3 ? null,
@@ -23,6 +24,7 @@ assert !(repair && sharedSlot);
 assert example == null || !(competition || paired || repair || sharedSlot);
 assert !competition || !(paired || repair || sharedSlot);
 assert niks3 == null || (paired && !live);
+assert !highs || (paired && !sharedSlot && !live && niks3 == null);
 assert !live || (paired && !sharedSlot);
 assert !paired || (nix-eval-jobs != null && !repair);
 let
@@ -140,7 +142,7 @@ let
         StandardError = "journal";
       };
     };
-    systemd.services.scheduled-highs = lib.mkIf competition {
+    systemd.services.scheduled-highs = lib.mkIf (competition || highs) {
       serviceConfig = {
         Type = "exec";
         ExecStart = "${lib.getExe leanPrograms.hydra-scheduler-highs} ${pkgs.highs}/bin/highs ${pkgs.coreutils}/bin/timeout 127.0.0.1:${toString plannerPort}";
@@ -223,6 +225,7 @@ in
     + lib.optionalString competition "-competition"
     + lib.optionalString repair "-repair"
     + lib.optionalString paired "-comparison"
+    + lib.optionalString highs "-highs"
     + lib.optionalString (niks3 != null) "-niks3"
     + lib.optionalString live "-live"
     + lib.optionalString sharedSlot "-shared-slot";
@@ -274,7 +277,7 @@ in
         alternateProducer = nodes.alternateproducer.networking.primaryIPAddress;
       }
       // lib.optionalAttrs paired {
-        inherit gateDirectory receiverPort;
+        inherit gateDirectory receiverPort plannerPort;
         receiver = nodes.receiver.networking.primaryIPAddress;
         alternateReceiver = nodes.alternatereceiver.networking.primaryIPAddress;
         outputCache = if niks3 == null then "file" else "niks3";
@@ -319,6 +322,7 @@ in
             (builtins.readFile ./scheduled-evaluator-stage.py)
             (builtins.readFile ./scheduled-paired-input.py)
             ''
+              compare_planners = ${if highs then "True" else "False"}
               live = ${if live then "True" else "False"}
               staging = PairedInput(inputcache, inputreplica)
               snapshots = staging.snapshots

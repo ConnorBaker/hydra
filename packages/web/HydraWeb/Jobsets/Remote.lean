@@ -2,6 +2,7 @@ import HydraFoundation.EST
 import HydraWeb.Jobsets.ReadDetail
 import HydraWeb.Jobsets.Verdict
 import HydraWeb.Jobsets.Recovery
+import HydraWeb.Jobsets.Notifications
 import HydraWeb.Jobsets.Sharded
 import HydraWeb.Jobsets.SQLiteMode
 import HydraWeb.Jobsets.PostgresCatalog
@@ -92,6 +93,7 @@ structure RemoteConfig where
   shards : Array ShardConfig.Policy := #[]
   shardReplayReports : Option Nat := none
   registry : RemoteRegistry
+  notifications : Option BuildNotifications.Config := none
   triggerRegistry : Option JobsetRunRegistry.ColocatedSQLite.Route := none
   reservations : Option RemoteReservations := none
   publication : Option Publication.Config := none
@@ -119,6 +121,8 @@ instance : FromJson RemoteConfig where
       shards := (← (fields.get? "shards").mapM fromJson?).getD #[]
       shardReplayReports := (← (fields.get? "shardReplayReports").mapM (fromJson? (α := Option Nat))).join
       registry := ← json.getObjValAs? RemoteRegistry "registry"
+      notifications := (← (fields.get? "notifications").mapM
+        (fromJson? (α := Option BuildNotifications.Config))).join
       triggerRegistry := (← (fields.get? "triggerRegistry").mapM
         (fromJson? (α := Option JobsetRunRegistry.ColocatedSQLite.Route))).join
       reservations := (← (fields.get? "reservations").mapM (fromJson? (α := Option RemoteReservations))).join
@@ -262,20 +266,22 @@ private def RemoteRegistry.open (config : RemoteRegistry) (direct : Option Tools
     let route ← routed.mapM (·.resolve psql "HYDRA_WEB_SQLITE")
     let scope := route.map (·.scope)
     let evaluationPolicy ← IO.ofExcept (EvaluationAdmission.postgresPolicy evaluation managedEvaluation scope)
-    let execute := match route, service with
-      | some route, _ => route.transaction
-      | none, some service => service.transaction
-      | none, none => Hydra.Completion.Postgres.transactionOn { cmd := psql.toString }
+    let managed ← (worker.filter (·.dynamicScope.isSome)).mapM fun config => do
+      let some declared := reservations
+        | throw (IO.userError "dynamicScope requires a reservation pool")
+      NativeWorker.prepareEvidencePostgres service route declared.pool declared.slots.toUInt64 config tools
+    let execute := match managed, route, service with
+      | some prepared, _, _ => prepared.execute
+      | none, some route, _ => route.transaction
+      | none, none, some service => service.transaction
+      | none, none, none => Hydra.Completion.Postgres.transactionOn { cmd := psql.toString }
     let triggers ← PostgresJobsetRunRegistry.openWith execute
     let intents ← PostgresRealizationRegistration.openWith execute 0 last
     let completion ← Hydra.Completion.Postgres.openGuardedWith execute
-    if let some config := worker.filter (·.dynamicScope.isSome) then
-      let (some fixed, none, some declared) := (service, route, reservations)
-        | throw (IO.userError "dynamicScope requires a fixed PostgreSQL service and reservation pool")
-      let (native, binding, evidence, evaluation) ← NativeWorker.openEvidencePostgres
-        fixed declared.pool declared.slots.toUInt64 config tools evaluationPolicy
-      let catalog := PostgresCatalog.read execute native binding none evaluationPolicy.poolBinding
-        declared.pool declared.slots (readGrants := readGrants) (evidence := some evidence)
+    if let some prepared := managed then
+      let (native, binding, evidence, evaluation) ← NativeWorker.openEvidencePostgres prepared evaluationPolicy
+      let catalog := PostgresCatalog.read execute native binding route evaluationPolicy.poolBinding
+        evidence.pool evidence.slots.toNat (readGrants := readGrants) (evidence := some evidence)
       return ⟨triggers, intents, completion, none, none, none, evaluation, some native, none, some catalog⟩
     let native ← worker.mapM fun worker => do
       let some declared := reservations
@@ -1015,6 +1021,10 @@ private def configureRemoteService (jobsets : Array Jobset) (remote : RemoteConf
     throw (IO.userError "static sharded evaluation requires SQLite")
   unless remote.triggerRegistry.isNone || shardDatabase.isSome do
     throw (IO.userError "remote.triggerRegistry requires the gateway's colocated SQLite registry")
+  if remote.notifications.isSome then
+    unless shardDatabase.isSome && remote.namedQueue.isNone && remote.reservations.isNone &&
+        remote.publication.isNone && remote.realizationWorker.isNone do
+      throw (IO.userError "remote.notifications requires ordinary unscheduled SQLite realization")
   if remote.namedQueue.isSome then
     unless shardDatabase.isSome && remote.shards.isEmpty && remote.reservations.isNone &&
         remote.publication.isNone && remote.evaluationAdmission.isNone &&
@@ -1028,9 +1038,6 @@ private def configureRemoteService (jobsets : Array Jobset) (remote : RemoteConf
     worker.validate config.tools
     if worker.movableEndpoint == some true && shardDatabase.isNone then
       throw (IO.userError "movableEndpoint requires a SQLite jobset registry")
-    if worker.dynamicScope.isSome && shardDatabase.isNone then
-      let .postgres _ (some _) none := remote.registry
-        | throw (IO.userError "dynamicScope requires SQLite or a fixed PostgreSQL registry")
   let mut plans : Std.HashMap Scope ShardConfig.Plan := {}
   for policy in remote.shards do
     let scopeId := (policy.project, policy.jobset)
@@ -1214,7 +1221,12 @@ theorem RemoteService.operations_roster {service : RemoteService} {evaluators : 
 private def RemoteService.withPolling (service : RemoteService) (use : IO α) : IO α :=
   let scopes := service.targets.map fun jobset => (jobset.project, jobset.name)
   let submit := fun run => service.reconcile run (automatic := true)
-  service.recovery.withPolling scopes service.durable submit use
+  let serve := service.recovery.withPolling scopes service.durable submit use
+  match service.remote.notifications, service.remote.registry with
+  | some notifications, .sqlite database executable => do
+    let sqlite ← pinnedTool executable "HYDRA_WEB_SQLITE"
+    notifications.withPolling sqlite database scopes service.stores.completion serve
+  | _, _ => serve
 
 private def RemoteService.withGateway (service : RemoteService) (poll : IO α → IO α)
     (use : Hydra.Jobset.Service → IO α) : IO α := do
@@ -1245,6 +1257,8 @@ private def openDirect (config : Config) (remote : RemoteConfig) : IO RemoteServ
 
 /-- A configured remote evaluator with durable triggers and guarded early realization. -/
 def openRemoteService (config : Config) (remote : RemoteConfig) : IO Hydra.Jobset.Service := do
+  if remote.notifications.isSome then
+    throw (IO.userError "remote.notifications requires withRemoteService for polling")
   let service ← openDirect config remote
   service.withGateway id pure
 

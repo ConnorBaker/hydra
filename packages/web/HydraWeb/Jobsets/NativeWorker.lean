@@ -3,7 +3,7 @@ import HydraWebLocal.Jobsets.OutputPath
 import HydraWorker.Recovery
 import HydraWorkerRecoveryPostgres.Service
 import HydraWorkerRecoveryPostgres.Evidence
-import HydraWorker.LaunchScope
+import HydraNixExecution.LaunchScope
 import HydraCompletion.ReservedSQLite
 import HydraDelivery.NativePublication.SQLite
 import HydraDelivery.NativePublication.Postgres
@@ -245,28 +245,52 @@ def openPostgres (service : Hydra.Agent.RecoveryPostgres.Service) (pool : String
   let (store, _) ← Hydra.Agent.RecoveryPostgres.openService service pool slots
   openWith store config tools
 
-/-- Prepare a fixed managed route. The activation transaction binds the
-worker, ledger and destination alongside evaluator admission before a scoped
-client or publication journal becomes available to the gateway. -/
-def openEvidencePostgres (service : RecoveryPostgres.Service) (pool : String) (slots : UInt64)
-    (config : Config) (tools : Tools) (evaluation : EvaluationAdmission.PostgresPolicy) :
-    IO (Pool × ByteArray × PostgresMode.Evidence × Option EvaluationAdmission.Pool) := do
+/-- The gateway opens registration, evaluation and realization on one ledger. -/
+structure ManagedPostgres where
+  private mk ::
+  private managed : Postgres.Evidence.ManagedPool
+  private binding : ByteArray
+  private policy : PostgresMode.Evidence
+  private destination : Option NativePublication.Destination
+  private config : Config
+  private tools : Tools
+  execute : Postgres.Transaction
+
+/-- Capture the ledger identity before opening the gateway histories. Retain
+the logical route so each transaction selects its own current writer. -/
+def prepareEvidencePostgres (service : Option RecoveryPostgres.Service)
+    (route : Option RecoveryPostgres.Routing.Target) (pool : String) (slots : UInt64)
+    (config : Config) (tools : Tools) : IO ManagedPostgres := do
   config.validate tools
   let some scope := config.dynamicScope | throw (IO.userError "expected a dynamicScope")
   unless scope.originStore == "local" && scope.targetStore == "local" && tools.storeDir.toString == "/nix/store" do
     throw (IO.userError "managed PostgreSQL realization requires local stores under /nix/store")
   let destination ← config.publication.mapM (NativePublication.openDestination tools.nix tools.nixStore tools.storeDir)
-  let managed ← RecoveryPostgres.openEvidenceService service pool slots
-  let store := managed.pool.store
-  let some lineage := store.lineage | throw (IO.userError "missing managed PostgreSQL ledger")
-  let policy : PostgresMode.Evidence := ⟨pool, slots, lineage.identity, destination.map (·.binding)⟩
-  let route := config.evidenceBinding tools pool slots policy.destination
+  let (managed, execute) ← match service, route with
+    | some fixed, none => do
+      pure (← RecoveryPostgres.openEvidenceService fixed pool slots, fixed.transaction)
+    | none, some target => do
+      pure (← RecoveryPostgres.Routing.openEvidencePool target pool slots, target.transaction)
+    | _, _ => throw (IO.userError "dynamicScope requires one PostgreSQL service or route")
+  let some lineage := managed.pool.store.lineage | throw (IO.userError "missing managed PostgreSQL ledger")
+  let policy : PostgresMode.Evidence := ⟨pool, slots, lineage.identity, destination.map (·.binding),
+    route.map (·.scope), PostgresMode.authority route⟩
+  let route := config.evidenceBinding tools policy.pool policy.slots policy.destination
   let binding := (Json.mkObj [
     ("managedPostgres", toJson (RegistrationSql.encodeHex route)),
     ("domain", toJson lineage.domain), ("identity", toJson lineage.identity)
   ]).compress.toUTF8
-  let admission ← EvaluationAdmission.openPostgres service.transaction evaluation
-    (PostgresMode.statement (some binding) none evaluation.poolBinding (some policy))
+  return ⟨managed, binding, policy, destination, config, tools, policy.transaction execute⟩
+
+/-- The activation transaction binds the worker, ledger and destination
+alongside evaluator admission before a scoped client or publication journal
+becomes available to the gateway. -/
+def openEvidencePostgres (prepared : ManagedPostgres) (evaluation : EvaluationAdmission.PostgresPolicy) :
+    IO (Pool × ByteArray × PostgresMode.Evidence × Option EvaluationAdmission.Pool) := do
+  let ⟨managed, binding, policy, destination, config, tools, execute⟩ := prepared
+  let store := managed.pool.store
+  let admission ← EvaluationAdmission.openPostgres execute evaluation
+    (PostgresMode.statement (some binding) policy.scope evaluation.poolBinding (some policy))
   let token ← managed.readActivation
   let publication ← destination.mapM fun receiving => do
     return (⟨← NativePublication.Postgres.openJournal managed.pool receiving, receiving⟩ : Publication)

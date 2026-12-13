@@ -2,7 +2,7 @@ module
 
 public import HydraQueue.DurableQueue.RealizationEnrollment
 public import HydraQueue.DurableQueue.RealizationEligibility
-import all HydraWorker.LaunchScope
+import all HydraNixExecution.LaunchScope
 import all HydraQueue.DurableQueue.RealizationEligibility
 import HydraFoundation.EST
 import all Init.System.IO

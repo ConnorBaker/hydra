@@ -1,10 +1,10 @@
 module
 
-public import HydraRegistry.JobsetRunRegistry
+public import HydraRegistryApi.JobsetRunRegistry
 public import HydraRegistryLaws.JobsetRunRegistry.Recovery
 public import HydraSessions.RequestReply
 public import HydraSessions.AuthorityCall
-import all HydraRegistry.JobsetRunRegistry
+import all HydraRegistryApi.JobsetRunRegistry
 import all HydraRegistryLaws.JobsetRunRegistry.Recovery
 
 /-! A caller reads an already selected logical registry. Each successful

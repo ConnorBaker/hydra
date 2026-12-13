@@ -1,6 +1,6 @@
 module
 
-public import HydraWorker.ExecutionAuthority
+public import HydraNixExecution.ExecutionAuthority
 public import HydraNixExecution.NixExecutionBoundary.SystemdUnit
 public import HydraManagedBuild.NixExecutionBoundary.Build
 public import HydraNixExecution.NixExecutionBoundary.OutputRoot
@@ -9,7 +9,7 @@ public import HydraWorkerRecoveryPostgres.SQLiteRoute
 import HydraWorkerRecoveryPostgres.Evidence
 import HydraWorker.Recovery
 import HydraSql.SQLiteHistory
-import HydraWorker.LaunchDescriptor
+import HydraNixExecution.LaunchDescriptor
 import HydraWorker.LaunchDescriptor.NamedCapacity
 import HydraNixExecution.NixExecutionBoundary.Result
 
@@ -34,6 +34,7 @@ public inductive LaunchLedger where
   | sqliteNamed (executable database : System.FilePath)
   | postgres (service : RecoveryPostgres.Service) (pool : String) (slots : UInt64)
   | postgresEvidence (service : RecoveryPostgres.Service) (pool : String) (slots : UInt64)
+  | postgresEvidenceRouted (target : RecoveryPostgres.Routing.Target) (pool : String) (slots : UInt64)
   | postgresRouted (target : RecoveryPostgres.SQLiteRoute.Target) (pool : String) (slots : UInt64)
   | postgresRoutedAuthority (target : RecoveryPostgres.Routing.Target) (pool : String) (slots : UInt64)
   deriving FromJson, ToJson
@@ -44,11 +45,11 @@ private def LaunchLedger.validate : LaunchLedger → IO Unit
       throw (IO.userError "managed SQLite requires absolute executable and database paths")
   | .postgres service _ _ | .postgresEvidence service _ _ => service.validate
   | .postgresRouted target _ _ => target.validate
-  | .postgresRoutedAuthority target _ _ => target.validate
+  | .postgresRoutedAuthority target _ _ | .postgresEvidenceRouted target _ _ => target.validate
 
 private def LaunchLedger.domain : LaunchLedger → Option String
   | .sqlite .. => some "hydra_reserved"
-  | .sqliteEvidence .. | .postgresEvidence .. => some "hydra_reserved_evidenced"
+  | .sqliteEvidence .. | .postgresEvidence .. | .postgresEvidenceRouted .. => some "hydra_reserved_evidenced"
   | .sqliteNamed .. => some "hydra_resource_reserved"
   | _ => none
 
@@ -67,6 +68,8 @@ private def LaunchLedger.pin (ledger : LaunchLedger) (boundary : Boundary)
     discard <| SQLiteHistory.queryPinned expected executable database "SELECT 1;"
   | .postgresEvidence service pool slots =>
     (← RecoveryPostgres.detachedEvidence service pool slots origin).verify
+  | .postgresEvidenceRouted target pool slots =>
+    (← RecoveryPostgres.Routing.detachedEvidence target pool slots origin).verify
   | _ => pure ()
   boundary.pinLedger lineage
 
@@ -83,6 +86,8 @@ public def LaunchLedger.readClaim (ledger : LaunchLedger) (grant : Handle UInt64
     Recovery.readManagedSQLiteAt domain identity executable database grant.key grant.dispatch
   | .postgresEvidence service pool slots =>
     (← RecoveryPostgres.detachedEvidence service pool slots origin).readClaim grant.key grant.dispatch
+  | .postgresEvidenceRouted target pool slots =>
+    (← RecoveryPostgres.Routing.detachedEvidence target pool slots origin).readClaim grant.key grant.dispatch
   | .postgres service pool slots =>
     RecoveryPostgres.readClaim service pool slots grant.key grant.dispatch
   | .postgresRouted target pool slots =>
@@ -90,9 +95,15 @@ public def LaunchLedger.readClaim (ledger : LaunchLedger) (grant : Handle UInt64
   | .postgresRoutedAuthority target pool slots =>
     RecoveryPostgres.Routing.readClaim target pool slots grant.key grant.dispatch
 
-private def LaunchLedger.routed? : LaunchLedger → Option (RecoveryPostgres.Routing.Target × String × UInt64)
-  | .postgresRouted target pool slots => some (target.routing, pool, slots)
-  | .postgresRoutedAuthority target pool slots => some (target, pool, slots)
+private def LaunchLedger.routedObservation? (ledger : LaunchLedger) (grant : Handle UInt64 UInt64 String)
+    (origin : Option (String × String)) : Option (IO RecoveryPostgres.Routing.LaunchObservation) :=
+  match ledger with
+  | .postgresRouted target pool slots =>
+    some (RecoveryPostgres.Routing.observeLaunch target.routing pool slots grant.key grant.dispatch)
+  | .postgresRoutedAuthority target pool slots =>
+    some (RecoveryPostgres.Routing.observeLaunch target pool slots grant.key grant.dispatch)
+  | .postgresEvidenceRouted target pool slots =>
+    some (RecoveryPostgres.Routing.observeEvidenceLaunch target pool slots origin grant.key grant.dispatch)
   | _ => none
 
 private def LaunchLedger.workDescriptor (ledger : LaunchLedger) (descriptor : String) : Except String String :=
@@ -110,11 +121,12 @@ private def LaunchLedger.observeClaim (ledger : LaunchLedger) (grant : Handle UI
   if let .postgresEvidence service pool slots := ledger then
     let reader ← RecoveryPostgres.detachedEvidence service pool slots origin
     return .observed (← reader.readLaunchable grant.key grant.dispatch)
-  let some (target, pool, slots) := ledger.routed? | return .observed (← ledger.readClaim grant origin)
+  let some observe := ledger.routedObservation? grant origin
+    | return .observed (← ledger.readClaim grant origin)
   let deadline := (← IO.monoMsNow) + 60000
   repeat
     if ← IO.checkCanceled then throw (IO.userError "managed Nix claim observation canceled")
-    let observed ← RecoveryPostgres.Routing.observeLaunch target pool slots grant.key grant.dispatch
+    let observed ← observe
     if ← IO.checkCanceled then throw (IO.userError "managed Nix claim observation canceled")
     let expired := (← IO.monoMsNow) ≥ deadline
     match observed with
@@ -357,7 +369,7 @@ public def execute (request : String) : IO ExecutionDisposition := do
   return .completed (← IO.ofExcept result)
 
 private def LaunchLedger.executorOptions : LaunchLedger → Array String
-  | .postgresRouted .. | .postgresRoutedAuthority .. =>
+  | .postgresRouted .. | .postgresRoutedAuthority .. | .postgresEvidenceRouted .. =>
     #[s!"--property=RestartForceExitStatus={retryRouteExitStatus}", "--property=RestartSec=1s"]
   | _ => #[]
 

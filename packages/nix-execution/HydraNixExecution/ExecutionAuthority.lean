@@ -1,6 +1,6 @@
 module
 
-public import HydraWorker.Agent
+public import HydraNix.Direct
 public import HydraWorker.ExecutionAuthority.Core
 import all HydraWorker.ExecutionAuthority.Core
 

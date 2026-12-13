@@ -1,6 +1,6 @@
 module
 
-public import HydraWorker.LaunchDescriptor
+public import HydraNixExecution.LaunchDescriptor
 
 /-!
 A provisioned worker can accept new named derivations through one fixed

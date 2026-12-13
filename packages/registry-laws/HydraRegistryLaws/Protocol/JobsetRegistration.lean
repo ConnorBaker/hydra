@@ -1,6 +1,6 @@
 module
 
-public import HydraRegistry.JobsetRunRegistry
+public import HydraRegistryApi.JobsetRunRegistry
 public import HydraSessions.AuthorityCall
 import Mathlib.Logic.Function.Basic
 

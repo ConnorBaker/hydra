@@ -258,7 +258,7 @@ def check_direct(state, graph, root, opts):
     forbidden = {
         "HydraWeb.Jobsets.Remote", "HydraWeb.Jobsets.NativeWorker", "HydraWeb.Jobsets.Durable",
         "HydraWeb.Jobsets.PostgresMode", "HydraWeb.Jobsets.SQLiteMode", "HydraEvaluation.Remote",
-        "HydraPlacementRpc.Grpc", "HydraPlacement.Highs", "HydraWorker.Agent", "HydraStore.DerivationReplica",
+        "HydraPlacementRpc.Grpc", "HydraPlacement.Highs", "HydraNixExecution.Agent", "HydraStore.DerivationReplica",
         "HydraStore.PublicationEvidence", "HydraWebLaws.Protocol.JobsetGateway", "HydraCompletionApi.Capacity",
         "HydraStoreApi.Availability", "HydraPlacement.Placement", "HydraPlacement.Snapshot",
     }

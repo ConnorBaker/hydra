@@ -4,6 +4,7 @@ let
   inputs = (builtins.getFlake ("path:" + toString root + "/base")).inputs;
   system = "x86_64-linux";
   packages = [
+    "hydra-build-ingress"
     "hydra-run"
     "hydra-scheduler"
     "hydra-phase-forecast"

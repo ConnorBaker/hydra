@@ -5,7 +5,7 @@ public import HydraRegistryLaws.Protocol.JobsetRegistration
 public import HydraAuthority.AuthorityPromotion
 import all HydraRegistryLaws.Protocol.JobsetRegistryRead
 import all HydraRegistryLaws.Protocol.JobsetRegistration
-import all HydraRegistry.JobsetRunRegistry
+import all HydraRegistryApi.JobsetRunRegistry
 import all HydraRegistryLaws.JobsetRunRegistry.Recovery
 import all HydraAuthority.AuthorityPromotion
 import Mathlib.Logic.Function.Basic

@@ -45,7 +45,14 @@ def prepare(machine, producer, provider, address):
     authority = producer.succeed(shlex.join([tools["evaluator"], "--provision-journal", evaluator_config])).strip()
     assert re.fullmatch("hydra-journal-v1:[0-9a-f]{64}", authority), authority
     route = {"host": address, "port": tools["evaluatorPort"], "authority": authority}
-    configure(machine, f"{state}/queue.json", pool | {
+    planner = {}
+    if compare_planners:
+        planner["reportAuthority"] = pool["pool"]
+        if machine is alternatecontroller:
+            machine.succeed("systemctl start scheduled-highs")
+            machine.wait_for_open_port(tools["plannerPort"], addr="127.0.0.1", timeout=timeout)
+            planner["remotePlanner"] = {"host": "127.0.0.1", "port": tools["plannerPort"]}
+    configure(machine, f"{state}/queue.json", pool | planner | {
         "sqlite": tools["sqlite"], "ledger": ledger, "registrations": registry,
         "evaluationScopes": ['["demo","main"]'],
         "evaluators": [route | {"claimant": evaluation["claimant"], "enablePrelaunch": True}],
@@ -224,10 +231,43 @@ def check_blocked(machine, producer, client, invocation, request, fact):
     producer.fail(cache_requests(client, drv))
 
 
+def reconcile_selection(machine, kind, offer, expected):
+    if not compare_planners:
+        machine.succeed(scheduler("reconcile"), timeout=timeout)
+        return
+
+    def decisions():
+        return [json.loads(line) for line in machine.succeed(f"cat {state}/highs.log").splitlines()
+                if line.startswith("{")]
+
+    # Snapshot IDs can repeat across --once processes. Only count a fresh
+    # solver response from this pass, paired with its actual submission.
+    remote = machine is alternatecontroller
+    previous = len(decisions()) if remote else 0
+    output = machine.succeed(scheduler("reconcile"), timeout=timeout)
+    rows = [json.loads(line) for line in output.splitlines() if line.startswith("{")]
+    (plan,) = [row for row in rows if row["event"] == "planning"]
+    assert plan["mode"] == ("remote" if remote else "inline"), plan
+    assert plan["status"] == "proposed" and plan["readyRequests"] == 1, plan
+    if remote:
+        (decision,) = decisions()[previous:]
+        assert decision["snapshot"] == plan["snapshot"] + "/remote-window", decision
+        assert type(decision["selected"]) is int and decision["selected"] == 1, decision
+    (choice,) = plan["selections"]
+    assert choice["kind"] == kind and choice["request"] in expected, choice
+    assert choice["operation"] == offer["operation"] and choice["machine"] == offer["worker"], choice
+    assert choice["alternative"] == offer.get("id", offer["worker"]), choice
+    (receipt,) = [row for row in rows if row["event"] == "admission" and row["stage"] == "submission"
+                  and row["status"] == "grantReceipt"]
+    assert receipt["source"] == "authority" and receipt["assignment"] == choice["generation"] == "0"
+    assert all(receipt[k] == plan[k] for k in ("authority", "pool", "session", "sweep")), receipt
+    assert all(receipt[k] == choice[k] for k in ("request", "generation", "operation")), receipt
+
+
 def build_next(machine, producer, client, provider, revision, waiting, count, prerequisite):
     # With one shared slot both intents can be eligible after release. Accept
     # either order, removing only the exact request selected by the planner.
-    machine.succeed(scheduler("reconcile"), timeout=timeout)
+    reconcile_selection(machine, "realization", placement, waiting)
     request = read(machine, ledger, "SELECT request_id FROM hydra_resource_reserved_grants "
                    "WHERE operation='29' AND slot_held=1")
     assert request in waiting, (request, list(waiting))
@@ -481,7 +521,7 @@ def run_revision(machine, producer, provider, client, revision, invocation, sett
     else:
         assert read(producer, journal, "SELECT count(*) FROM hydra_eval_attempts") == str(invocation - 1)
         assert read(machine, ledger, "SELECT count(*) FROM hydra_resource_reserved_grants") == str((1 + len(selections)) * (invocation - 1))
-        machine.succeed(scheduler("reconcile"), timeout=timeout)
+        reconcile_selection(machine, "evaluation", evaluation, {str(invocation)})
     held = 0 if live else 1
     assert read(machine, ledger, "SELECT operation,generation,assignment,claimant,slot_held "
                 f"FROM hydra_resource_reserved_grants WHERE request_id='{invocation}'") == f"17|0|0|7|{held}"
@@ -544,21 +584,24 @@ def finish_receiver(machine, destination, client, deliveries, provider):
     destination.shutdown()
 
 
+alternate_case = "iets-highs" if compare_planners else "nix-eval-jobs"
 results = {}
 pending_delivery = None
 for host, remote, destination, name, address, client in (
     (controller, producer, receiver, "iets", tools["producer"], tools["controller"]),
-    (alternatecontroller, alternateproducer, alternatereceiver, "nix-eval-jobs",
+    (alternatecontroller, alternateproducer, alternatereceiver, alternate_case,
      tools["alternateProducer"], tools["alternateController"]),
 ):
+    provider = "iets" if compare_planners else name
     with subtest(f"Provision separate {name} evaluator and controller stores"):
-        settings = prepare(host, remote, name, address)
+        settings = prepare(host, remote, provider, address)
     first = None
     targets = []
     for index, revision in enumerate(revisions, 1):
         mode = "live scheduling" if live else ("one shared slot" if shared_slot else "spare build capacity")
         with subtest(f"{name} exports revision {revision} and builds both selections with {mode}"):
-            results[name, revision], replay, batch = run_revision(host, remote, name, client, revision, index, settings, first)
+            results[name, revision], replay, batch = run_revision(
+                host, remote, provider, client, revision, index, settings, first)
             targets.extend(batch)
             if index == 1:
                 first = replay
@@ -599,4 +642,4 @@ for host, remote, destination, name, address, client in (
     finish_receiver(host, destination, client, deliveries, name)
 
 assert pending_delivery is None
-compare(results)
+compare(results, alternate_case)

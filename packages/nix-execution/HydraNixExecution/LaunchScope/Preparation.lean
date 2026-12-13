@@ -1,6 +1,6 @@
 module
 
-public import HydraWorker.LaunchScope
+public import HydraNixExecution.LaunchScope
 public import HydraStore.DerivationReplica
 public import HydraStore.DerivationFootprint
 public import HydraWorker.LaunchDescriptor.NamedCapacity

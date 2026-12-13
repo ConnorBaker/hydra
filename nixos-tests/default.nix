@@ -72,6 +72,7 @@ let
       example ? null,
       repair ? false,
       paired ? false,
+      highs ? false,
       niks3 ? null,
       live ? false,
     }:
@@ -83,6 +84,7 @@ let
         example
         repair
         paired
+        highs
         niks3
         live
         ;
@@ -225,6 +227,10 @@ in
   scheduled-jobset-shared-slot.x86_64-linux = scheduledJobset { sharedSlot = true; };
   scheduled-jobset-repair.x86_64-linux = scheduledJobset { repair = true; };
   scheduled-jobset-comparison.x86_64-linux = scheduledJobset { paired = true; };
+  scheduled-jobset-comparison-highs.x86_64-linux = scheduledJobset {
+    paired = true;
+    highs = true;
+  };
   scheduled-jobset-comparison-niks3.x86_64-linux = scheduledJobset {
     paired = true;
     inherit niks3;
@@ -417,6 +423,17 @@ in
       leanPrograms = leanProgramsFor system;
       iets = ietsFor system;
       routed = true;
+    }
+  );
+
+  postgres-routed-evidenced-worker-gateway = forEachSystem (
+    system:
+    import ./postgres-native-worker-gateway.nix {
+      inherit system nixpkgs;
+      leanPrograms = leanProgramsFor system;
+      iets = ietsFor system;
+      routed = true;
+      evidenced = true;
     }
   );
 

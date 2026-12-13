@@ -1,6 +1,9 @@
 module
 
-public import HydraWorker.LaunchDescriptor
+public import HydraWorker.Control
+public import HydraWorker.LaunchDescriptor.Core
+public import HydraNix.DerivationEvidence
+public import HydraNix.Realization
 public import HydraWorker.Protocol.WorkerControl
 public import HydraStore.PublicationEvidence
 

@@ -17,15 +17,12 @@ private def invalid := IO.userError "inconsistent PostgreSQL catalog observation
 
 private def blob (bytes : ByteArray) : String := s!"decode('{Sql.encodeBlob bytes}', 'hex')"
 
-private def nullable (text : Option String) : String :=
-  text.elim "NULL" fun s => s!"convert_from({blob s.toUTF8}, 'UTF8')"
+open PostgresMode (nullable)
 
 private def pins (binding : ByteArray) (route : Option Routing.Target)
     (evaluation : Option ByteArray) (pool : String) (slots : Nat) (evidence : Option PostgresMode.Evidence) : String :=
   let scope := route.map (·.scope)
-  let identity := route.bind fun r => match r.provider with
-    | .postgres _ id _ => some (toJson id).compress
-    | .sqlite .. => none
+  let identity := PostgresMode.authority route
   let policy := PostgresMode.bindingHex (some binding) scope evaluation
   let evaluator := evaluation.elim "" fun bytes => s!"
     AND EXISTS (SELECT 1 FROM hydra_web_gateway.evaluation_mode
@@ -148,7 +145,8 @@ def read (execute : Postgres.Transaction) (worker : NativeWorker.Pool)
   if query.before.any (·.scope != token) then return .expired
   let scopes := targets.map fun target => (target.project, target.name)
   if let some policy := evidence then
-    unless route.isNone && policy.pool == pool && policy.slots.toNat == slots do throw invalid
+    unless policy.scope == route.map (·.scope) && policy.authority == PostgresMode.authority route &&
+        policy.pool == pool && policy.slots.toNat == slots do throw invalid
   let guard := pins binding route evaluation pool slots evidence
   let schema := if evidence.isSome then "hydra_reserved_evidenced" else "hydra_reserved_launch_completion"
   let reply ← execute (statement guard schema evaluation.isSome readGrants scopes query) true

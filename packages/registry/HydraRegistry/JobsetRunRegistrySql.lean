@@ -1,6 +1,6 @@
 module
 
-public import HydraRegistry.JobsetRunRegistry
+public import HydraRegistryApi.JobsetRunRegistry
 import HydraRegistry.RegistrationSql
 
 /-! Decode committed jobset registry rows from the SQLite and PostgreSQL clients. -/

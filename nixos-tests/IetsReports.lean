@@ -1,6 +1,6 @@
 module
 
-import HydraWorker.Agent
+import HydraNix.Direct
 import HydraDirect.Controller
 import HydraNix.DerivationJson
 import HydraNix.Iets

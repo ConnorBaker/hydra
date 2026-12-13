@@ -1,7 +1,7 @@
 module
 
 public import HydraAdmission.AdmissionLoop
-public import HydraRegistry.JobsetRunRegistry
+public import HydraRegistryApi.JobsetRunRegistry
 public import HydraPlanning.Planning
 public import HydraRegistry.RealizationHandoff
 import Std.Data.HashSet.Basic

@@ -1,5 +1,5 @@
 import HydraWorker.Recovery
-import HydraWorker.ExecutionAuthority
+import HydraWorker.ExecutionAuthority.Core
 import HydraCompletion.ReservedSQLite
 
 open Hydra.Agent.ExecutionAuthority Hydra.Agent.Recovery Hydra.Completion

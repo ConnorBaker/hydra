@@ -38,6 +38,10 @@ name = "hydra-lib-ingestion"
 path = "../ingestion"
 
 [[require]]
+name = "hydra-lib-registry-api"
+path = "../registry-api"
+
+[[require]]
 name = "hydra-lib-sql"
 path = "../sql"
 

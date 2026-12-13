@@ -1,6 +1,6 @@
 module
 
-public import HydraWorker.NativeResult
+public import HydraNixExecution.NativeResult
 public import HydraSql.ReservedEvidence
 public import HydraDelivery.RetainedPublication
 public import HydraWorker.WorkerDispatch

@@ -1,4 +1,4 @@
-import HydraWorker.Agent
+import HydraNixExecution.Agent
 import HydraDirect.Controller
 import HydraStore.DerivationReplica.SQLite
 

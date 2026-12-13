@@ -88,14 +88,14 @@ def facts_of(machine, reports, revision):
     return facts
 
 
-def compare(results):
+def compare(results, alternate):
     # Compare by structured name, keeping the original unresolved paths
     # separate from the worker and direct-build observations.
     for revision in ("one", "two"):
         result = results["iets", revision]
         for key in ("reports", "realized", "closures"):
             assert set(result[key]) == set(names.values())
-        assert result == results["nix-eval-jobs", revision], results
+        assert result == results[alternate, revision], results
     before, after = (results["iets", revision] for revision in ("one", "two"))
     assert before["prerequisite"] != after["prerequisite"]
     for name in names.values():

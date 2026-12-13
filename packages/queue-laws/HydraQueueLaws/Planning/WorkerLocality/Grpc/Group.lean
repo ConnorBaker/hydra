@@ -1,6 +1,6 @@
 import HydraQueueLaws.Planning.WorkerLocality.Grpc.Exchange
 import HydraWorkerRpc.Grpc.Footprint.Group
-import HydraWorker.LaunchScope.Preparation
+import HydraNixExecution.LaunchScope.Preparation
 
 /-! One grouped footprint exchange. The wire carries the ordered proposals.
 Only the worker projects these to descriptors and then to derivation roots.

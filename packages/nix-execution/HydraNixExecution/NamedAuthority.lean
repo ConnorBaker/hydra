@@ -1,6 +1,6 @@
 module
 
-public import HydraWorker.ExecutionAuthority
+public import HydraNixExecution.ExecutionAuthority
 public import HydraWorker.NamedAuthority.Completion
 
 /-! Direct Nix realization using a remote authority. -/

@@ -1,17 +1,17 @@
 module
 
 public import HydraWorkerLaws.ExecutionAuthority.Prelaunch
-public import HydraWorker.LaunchScope.Preparation
+public import HydraNixExecution.LaunchScope.Preparation
 public import HydraWorker.LaunchDescriptor.NamedCapacity
 public import HydraNixExecution.NamedAuthority
 public import HydraWorkerLaws.Protocol.NamedAuthority
 public import HydraStoreLaws.DerivationReplica.Advertised
-import all HydraWorker.LaunchScope
+import all HydraNixExecution.LaunchScope
 import HydraFoundation.EST
 import all HydraWorker.ExecutionAuthority.Core
 import all HydraWorker.ExecutionAuthority.Completion
 import all HydraWorkerLaws.ExecutionAuthority.Prelaunch
-import all HydraWorker.LaunchScope.Preparation
+import all HydraNixExecution.LaunchScope.Preparation
 import all HydraWorker.NamedAuthority.Worker
 import all Init.System.IO
 import all Init.System.ST

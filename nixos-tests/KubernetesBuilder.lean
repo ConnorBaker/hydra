@@ -1,5 +1,5 @@
 import HydraWorkerRpc.Grpc
-import HydraWorker.LaunchDescriptor
+import HydraWorker.LaunchDescriptor.Core
 import HydraCompletion.ReservedSQLite
 import HydraTransport.Grpc.Connection
 

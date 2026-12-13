@@ -212,6 +212,7 @@ With inspection enabled, retry JSON and HTML independently. Each must show both 
 A file lease blocks the second import. While the same reader waits, require exactly one report in the open journal, a matching realization intent and a charged evaluator.
 
 * `scheduled-jobset-comparison` and its {ref "scheduled-niks3-checks"}[niks3 variant] require first-build success and release of independent capacity before unblocking.
+* `scheduled-jobset-comparison-highs` keeps Iets and independent capacity on both stacks. Only the second queue calls HiGHS over gRPC. Check the planner mode, each fresh remote decision and the submission receipt for evaluation and both builds at each revision. Require equal derivations, reported paths, resolved outputs and verified closures for each segmented name. Each request has one placement, so this checks dispatch and retention under substitution. The competition fixture exercises placement choice.
 * `scheduled-jobset-comparison-shared-slot` requires a pending build after reconciliation and attempted dispatch. No grant, launch or derivation metadata request may occur. Evaluation must release the slot after unblocking and before either build. Build order is free.
 
 ## Observing live cross-host scheduling

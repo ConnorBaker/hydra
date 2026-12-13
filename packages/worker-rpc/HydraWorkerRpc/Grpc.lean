@@ -1,9 +1,9 @@
 import HydraTransport.Grpc
 import HydraFoundation.EST
 import HydraWorkerRpc.Grpc.Completion
-import HydraWorker.ExecutionAuthority
-import HydraWorker.LaunchDescriptor
-import HydraWorker.NativeResult
+import HydraWorker.ExecutionAuthority.Core
+import HydraWorker.LaunchDescriptor.Core
+import HydraNixExecution.NativeResult
 import HydraWorkerRpc.Grpc.Wire
 import HydraWorker.ReservationScope
 import HydraWorker.Protocol.WorkerControl

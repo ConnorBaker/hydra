@@ -17,9 +17,9 @@ open Lean
 
 run_meta do
   let loaded := (← getEnv).header.moduleNames
-  let adapters := [`HydraWorker.Agent, `HydraWorker.Recovery, `HydraWorker.ReservationScope,
+  let adapters := [`HydraWorker.Recovery, `HydraWorker.ReservationScope,
     `HydraSql.Sql]
-  let providers := [`HydraNix.Nix, `HydraNix.Iets, `HydraWorkerRpc, `HydraNixExecution, `Grpc, `Proto]
+  let providers := [`HydraNix, `HydraStore, `HydraWorkerRpc, `HydraNixExecution, `Grpc, `Proto]
   let found := loaded.filter fun name =>
     adapters.contains name || providers.any (·.isPrefixOf name) ||
       (name.getRoot.toString.startsWith "Hydra" &&

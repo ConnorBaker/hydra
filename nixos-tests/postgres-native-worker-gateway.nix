@@ -11,7 +11,7 @@
   externalRoute ? false,
 }:
 
-assert !evidenced || (!headless && !routed);
+assert !evidenced || (!headless && !beforeDetachedRead && !externalRoute);
 assert !planned || headless;
 assert !headless || !routed;
 assert !beforeDetachedRead || routed;
@@ -21,7 +21,9 @@ let
   inherit (pkgs) lib;
   postgres = pkgs.postgresql_17;
   name =
-    if evidenced then
+    if evidenced && routed then
+      "hydra-postgres-routed-evidenced-worker-gateway"
+    else if evidenced then
       "hydra-postgres-evidenced-worker-gateway"
     else if planned then
       "hydra-postgres-planned-reconciliation"
@@ -72,7 +74,7 @@ let
     ''}
   '';
   driver =
-    if headless || routed then
+    if headless || (routed && !evidenced) then
       ../lean-tests/PostgresNativeWorkerGateway.py
     else
       let

@@ -1,5 +1,5 @@
 import HydraFoundation.EST
-import HydraRegistry.JobsetRunRegistry
+import HydraRegistryApi.JobsetRunRegistry
 import HydraTransport.Grpc
 import Proto
 import Std.Data.HashSet.Lemmas

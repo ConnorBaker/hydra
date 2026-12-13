@@ -68,6 +68,20 @@ let
     ${runNativeWorkerGateway "published"}
     touch "$out"
   '';
+  runBuildNotifications = ''
+    mkdir "$TMPDIR/build-notifications"
+    ${pkgs.coreutils}/bin/timeout --kill-after=5s 120s \
+      ${pkgs.python3}/bin/python3 ${./BuildNotifications.py} ${./NativeWorkerGateway.py} \
+      ${pkgs.lib.getExe programs.hydra-web-gateway} ${pkgs.lib.getExe programs.hydra-lean-evaluator} \
+      ${pkgs.sqlite.bin}/bin/sqlite3 ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store \
+      ${pkgs.bash}/bin/bash ${pkgs.stdenv.hostPlatform.system} "$TMPDIR/build-notifications"
+  '';
+  buildNotifications = pkgs.runCommand "hydra-build-notifications" { } ''
+    export TMPDIR="$PWD/lean-tmp"
+    mkdir -p "$TMPDIR"
+    ${runBuildNotifications}
+    touch "$out"
+  '';
   runWorkerRouteCheck = ''
     mkdir "$TMPDIR/worker-route-check"
     ${pkgs.coreutils}/bin/timeout --kill-after=5s 60s \
@@ -81,6 +95,7 @@ let
     touch "$out"
   '';
   tests = {
+    build-notifications = buildNotifications;
     retained-publication = retainedPublication;
     worker-route-check = workerRouteCheck;
   };
@@ -484,6 +499,7 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
       ${pkgs.stdenv.hostPlatform.system} "$TMPDIR/native-worker-web"
     ${runNativeWorkerGateway "dynamic"}
     ${runNativeWorkerGateway "published"}
+    ${runBuildNotifications}
     mkdir "$TMPDIR/remote-evaluation-admission"
     ${pkgs.coreutils}/bin/timeout --kill-after=5s 120s \
       ${pkgs.python3}/bin/python3 ${./RemoteEvaluationAdmission.py} \

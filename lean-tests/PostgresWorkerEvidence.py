@@ -1,4 +1,4 @@
-"""Assertions for the fixed PostgreSQL managed evidence worker in the NixOS guest."""
+"""Assertions for fixed and routed PostgreSQL managed evidence workers in the NixOS guest."""
 
 import json
 from pathlib import Path
@@ -100,6 +100,26 @@ def publication(query):
     data = query("""SELECT row_to_json(p) FROM hydra_reserved_evidenced.publications p""")
     if data:
         return json.loads(data)
+
+
+def observe_releases(query):
+    # Replicate the observer with the grant. A final held=false alone could
+    # hide a release followed by another charge and release.
+    query("""
+        CREATE TABLE public.slot_releases (prior json);
+        CREATE FUNCTION public.record_release() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+          INSERT INTO public.slot_releases VALUES (row_to_json(OLD));
+          RETURN NULL;
+        END;
+        $$;
+        CREATE TRIGGER record_release AFTER UPDATE OF held ON hydra_reserved_evidenced.slot_grants
+          FOR EACH ROW WHEN (OLD.held AND NOT NEW.held) EXECUTE FUNCTION public.record_release();
+    """)
+
+
+def releases(query):
+    return [json.loads(row) for row in query("SELECT prior FROM public.slot_releases").splitlines()]
 
 
 def check_settlement(held, completed, publication, output, work, receiver, nix, nix_store, env, checked):

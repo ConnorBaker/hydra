@@ -9,12 +9,12 @@ name = "hydra-lib-direct"
 path = "../../packages/direct"
 
 [[require]]
-name = "hydra-lib-store"
-path = "../../packages/store"
+name = "hydra-lib-nix-execution"
+path = "../../packages/nix-execution"
 
 [[require]]
-name = "hydra-lib-worker"
-path = "../../packages/worker"
+name = "hydra-lib-store"
+path = "../../packages/store"
 
 [[lean_exe]]
 moreLinkArgs = [ "-lleanshared", "-lLake_shared" ]

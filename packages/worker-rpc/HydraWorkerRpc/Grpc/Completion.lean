@@ -2,9 +2,9 @@ module
 
 public import HydraWorker.ExecutionAuthority.Completion
 public import HydraWorker.ExecutionAuthority.CompletionHistory
-public import HydraWorker.NativeResult
+public import HydraNixExecution.NativeResult
 import HydraFoundation.EST
-import all HydraWorker.NativeResult
+import all HydraNixExecution.NativeResult
 import all HydraStore.PublicationEvidence
 import all Init.System.ST
 import all Init.System.IO

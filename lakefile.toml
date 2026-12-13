@@ -184,6 +184,10 @@ name = "hydra-lib-registry"
 path = "packages/registry"
 
 [[require]]
+name = "hydra-lib-registry-api"
+path = "packages/registry-api"
+
+[[require]]
 name = "hydra-lib-registry-laws"
 path = "packages/registry-laws"
 
@@ -246,6 +250,10 @@ path = "packages/worker-rpc"
 [[require]]
 name = "hydra-lib-umbrella"
 path = "packages/umbrella"
+
+[[require]]
+name = "hydra-build-ingress"
+path = "services/build-ingress"
 
 [[require]]
 name = "hydra-run"

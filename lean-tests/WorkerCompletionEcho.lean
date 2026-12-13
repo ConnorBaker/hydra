@@ -1,5 +1,6 @@
 import Batteries.Tactic.OpenPrivate
-import HydraWorker.ActivityCache
+import HydraNixExecution.ActivityCache
+import HydraNixExecution.ExecutionAuthority
 import HydraWorkerRpc.Grpc.Activities
 import HydraWorkerRpc.WorkerDispatch.Grpc
 import HydraEvaluationRpc.Grpc.Endpoint

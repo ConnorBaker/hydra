@@ -5,6 +5,10 @@ name           = "hydra-web-gateway"
 warningAsError = true
 
 [[require]]
+name = "hydra-lib-notifications-sqlite"
+path = "../../packages/notifications-sqlite"
+
+[[require]]
 name = "hydra-lib-placement-rpc"
 path = "../../packages/placement-rpc"
 

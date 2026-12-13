@@ -1,7 +1,7 @@
 module
 
-public import HydraWorker.ExecutionAuthority
-public import HydraWorker.NativeResult
+public import HydraNixExecution.ExecutionAuthority
+public import HydraNixExecution.NativeResult
 public import HydraWorker.Protocol.WorkerControl.ColdResult
 
 /-! Replay a retained Nix result under the original selection. The worker

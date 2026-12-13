@@ -6,7 +6,7 @@ import HydraWorkerRpc.NamedAuthority.Grpc
 import HydraWorkerRpc.Grpc
 import HydraWorkerRpc.Grpc.Activities
 import HydraWorkerRpc.Grpc.RouteCheck
-import HydraWorker.ActivityCache
+import HydraNixExecution.ActivityCache
 import HydraWorkerRpc.NamedObservationSQLite
 import HydraWorkerRpc.Grpc.Footprint
 import HydraWorkerRpc.Grpc.Footprint.Group
@@ -22,7 +22,7 @@ import HydraDelivery.NamedDelivery.SQLite.Registration
 import HydraDelivery.NamedDelivery.SQLite.Worker
 import HydraDelivery.Store.NamedReceipt.Receiver
 import HydraWorker.ReservationScope
-import HydraWorker.LaunchScope.Preparation
+import HydraNixExecution.LaunchScope.Preparation
 import HydraNixExecution.NixExecutionBoundary
 import HydraWorkerRecoveryPostgres.Evidence
 import HydraWorkerRecoveryPostgres.RouteConfig
@@ -320,12 +320,19 @@ private def openEvidenceLedger (config : LedgerConfig) (managed : Bool) :
   unless 0 < slots && slots < UInt64.size do
     throw (IO.userError "worker ledger slots must be a positive uint64")
   if config.backend == some "postgres" then
-    unless managed && config.database.isNone && config.postgresRoute.isNone do
-      throw (IO.userError "evidenced PostgreSQL requires managedNix and a fixed ledger.postgres service")
-    let some target := config.postgres
-      | throw (IO.userError "evidenced PostgreSQL requires ledger.postgres")
-    let service := target.connection (← absoluteTool config.executable "HYDRA_WORKER_PSQL")
-    let pool ← Agent.RecoveryPostgres.openEvidenceService service config.pool slots.toUInt64
+    unless managed && config.database.isNone do
+      throw (IO.userError "evidenced PostgreSQL requires managedNix and no ledger.database")
+    let executable ← absoluteTool config.executable "HYDRA_WORKER_PSQL"
+    let (pool, launches) ← match config.postgres, config.postgresRoute with
+      | some target, none => do
+        let service := target.connection executable
+        let pool ← Agent.RecoveryPostgres.openEvidenceService service config.pool slots.toUInt64
+        pure (pool, Agent.NixExecutionBoundary.LaunchLedger.postgresEvidence service config.pool slots.toUInt64)
+      | none, some route => do
+        let target ← route.resolve executable "HYDRA_WORKER_SQLITE"
+        let pool ← Agent.RecoveryPostgres.Routing.openEvidencePool target config.pool slots.toUInt64
+        pure (pool, Agent.NixExecutionBoundary.LaunchLedger.postgresEvidenceRouted target config.pool slots.toUInt64)
+      | _, _ => throw (IO.userError "evidenced PostgreSQL requires exactly one of ledger.postgres and ledger.postgresRoute")
     let ledger := pool.pool.store
     let some lineage := ledger.lineage
       | throw (IO.userError "missing PostgreSQL worker ledger identity")
@@ -338,10 +345,10 @@ private def openEvidenceLedger (config : LedgerConfig) (managed : Bool) :
         unless Agent.ReservationScope.valid activation do
           throw (IO.userError "invalid PostgreSQL worker activation")
         return (lineage.identity, some activation) }
-    return (ledger, (pool.journal, .postgresEvidence service config.pool slots.toUInt64), authority)
+    return (ledger, (pool.journal, launches), authority)
   unless config.backend.getD "sqlite" == "sqlite" &&
       config.postgres.isNone && config.postgresRoute.isNone do
-    throw (IO.userError "evidenced native results require SQLite or fixed managed PostgreSQL")
+    throw (IO.userError "evidenced native results require SQLite or managed PostgreSQL")
   let executable ← absoluteTool config.executable "HYDRA_WORKER_SQLITE"
   let some path := config.database | throw (IO.userError "SQLite requires a ledger database path")
   let database := System.FilePath.mk path

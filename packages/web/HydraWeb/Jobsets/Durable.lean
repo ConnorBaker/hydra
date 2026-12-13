@@ -2,7 +2,7 @@ module
 
 public import HydraWebLocal.Jobsets.Definition
 public import HydraWeb.Jobsets.ShardConfig
-public import HydraRegistry.JobsetRunRegistry
+public import HydraRegistryApi.JobsetRunRegistry
 public import HydraEvaluation.Profiles.Binding
 
 /-! Registration of an exact jobset trigger and observation of its evaluator

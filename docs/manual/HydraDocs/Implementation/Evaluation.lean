@@ -1,4 +1,4 @@
-import HydraWorker.Agent
+import HydraNixExecution.Agent
 import HydraCompletion.ReservedPostgres
 import HydraSql.ResourceReservation
 import HydraCompletion.ResourceReservedSQLite

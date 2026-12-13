@@ -3,7 +3,7 @@ import HydraRegistry.SQLiteJobsetRunRegistry
 import HydraRegistry.SQLiteRealizationRegistration
 import HydraCompletion.ResourceReservedSQLite
 import HydraAdmission.SQLiteGrantProposalJournal
-import HydraWorker.LaunchScope
+import HydraNixExecution.LaunchScope
 import HydraNixExecution.NixExecutionBoundary
 
 open Hydra.Agent
