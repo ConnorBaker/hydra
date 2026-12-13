@@ -1,5 +1,60 @@
-# One trusted operator order per provider. The test supplies the join to
-# the grant checked against the jobset, selection and worker transcript.
+# The operator chooses one recorded trigger and segmented selection. Only
+# the packaged issuer constructs the order, after worker garbage collection.
+def issue_order(host, row, receiver, directory, order, cache_env):
+    assert row.selection is not None
+    request = f"{state}/issue.json"
+    receipt = f"{state}/original.json"
+    issue = {
+        "receiver": receiver, "directory": directory, "source": row.reference,
+        "history": row.grant["history"], "scope": row.grant["scope"], "selection": row.selection,
+    }
+    configure(host, receipt, json.loads(row.receipt))
+    command = ["env", cache_env, tools["worker"], "--issue-named", f"{boundary}/worker.json",
+               f"{state}/retained", request, receipt]
+
+    # Both jobs exist on this run and print the same dotted spelling. The
+    # other job cannot authorize this receipt, even at a fresh order path.
+    job = row.selection["job"]
+    (other,) = [s["name"] for s in selections if s["name"] != job]
+    assert ".".join(job) == ".".join(other)
+    configure(host, request, issue | {"selection": row.selection | {"job": other}})
+    wrong = f"{state}/wrong-order.json"
+    refused(host, [*command, wrong], "worker retention does not match the winning selection")
+    for path in (wrong, f"{wrong}.issuance"):
+        host.succeed(f"test ! -e {path} && test ! -L {path}")
+
+    configure(host, request, issue)
+    issue_command = shlex.join([*command, order])
+    host.succeed(issue_command, timeout=timeout)
+    raw = host.succeed(f"cat {order}")
+    saved = host.succeed(f"cat {order}.issuance")
+    configure(host, request, issue | {"receiver": receiver + "-other"})
+    refused(host, [*command, order], "named delivery issuance changed")
+    assert host.succeed(f"cat {order}") == raw and host.succeed(f"cat {order}.issuance") == saved
+    configure(host, request, issue)
+    host.succeed(issue_command, timeout=timeout)
+    assert host.succeed(f"cat {order}") == raw
+    assert saved and host.succeed(f"cat {order}.issuance") == saved
+
+    # Independently check the issued fields against the original retained
+    # grant and the managed admission already linked to its jobset report.
+    issued = json.loads(raw)
+    record = json.loads(saved)
+    assert record["request"] == issue and record["order"] == issued
+    citation = record["citation"]
+    assert citation["job"] == job and citation["output"] == row.selection["output"]
+    assert str(citation["request"]) == row.grant["request"]
+    admission, _ = builder_join(host, builder, f"{row.grant['request']}-0-0")
+    assert admission["operation"] == row.grant["operation"]
+    assert all(issued[key] == value for key, value in row.grant.items())
+    assert issued["descriptor"] == admission["descriptor"] and issued["claimant"] == admission["claimant"]
+    assert issued["source"] == row.reference and issued["receipt"] == json.loads(row.receipt)
+    assert issued["receiver"] == receiver and issued["directory"] == directory
+    check_handover(host, row)
+    print(f"Issued the same order twice for {job!r} after rejecting {other!r}", flush=True)
+    return raw
+
+
 # The receiving guest gets no worker ledger or upload credentials.
 class RemoteDelivery:
     def __init__(self, host, dest, source, public, row):
@@ -13,19 +68,16 @@ class RemoteDelivery:
         self.address = tools["receiver"] if first else tools["alternateReceiver"]
         route = {"receiver": "receiver" if first else "alternatereceiver",
                  "host": self.address, "port": tools["receiverPort"], "maxBytes": 4194304}
-        admission, _ = builder_join(host, builder, f"{row.grant['request']}-0-0")
-        assert admission["operation"] == row.grant["operation"]
-        self.order = row.grant | {
-            "claimant": admission["claimant"], "descriptor": admission["descriptor"],
-            "receiver": route["receiver"], "directory": directory,
-            "source": row.reference, "receipt": json.loads(row.receipt),
-        }
         order = f"{state}/order.json"
         listener = f"{state}/listener.json"
         sender = f"{state}/sender.json"
         publisher = f"{state}/publish"
-        for machine in (host, dest):
-            configure(machine, order, self.order)
+        self.history = self.snapshot()
+        cache_env = host.succeed(f"cat {state}/cache.env").strip()
+        raw = issue_order(host, row, route["receiver"], directory, order, cache_env)
+        self.order = json.loads(raw)
+        dest.succeed("umask 077; " + shlex.join(["printf", "%s", raw]) + f" > {order}")
+        assert dest.succeed(f"cat {order}") == raw
         configure(dest, listener, route | {"directory": directory, "cache": source})
         configure(host, sender, route | {"directory": f"{state}/retained", "deadlineMs": 60000,
                                          "publisher": publisher})
@@ -48,12 +100,10 @@ if ! test -f {state}/uploaded; then
 fi
 """
         host.succeed(shlex.join(["printf", "%s", script]) + f" > {publisher} && chmod 700 {publisher}")
-        cache_env = host.succeed(f"cat {state}/cache.env").strip()
         env = ["env", cache_env, "NIX_REMOTE=local", f"NIKS3_SERVER_URL={output_url('127.0.0.1')}",
                "NIKS3_AUTH_TOKEN_FILE=/run/scheduled-niks3/token", tools["worker"]]
         self.deliver = [*env, "--deliver-named", sender, order, self.ack]
         self.check = [*env, "--check-named-delivery", sender, order, self.ack]
-        self.history = self.snapshot()
 
     def snapshot(self):
         grants = read(self.host, ledger, "SELECT request_id, generation, operation, claimant, assignment, slot_held "

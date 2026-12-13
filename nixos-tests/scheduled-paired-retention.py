@@ -13,6 +13,7 @@ class RetainedBuild(NamedTuple):
     provisional: str
     permanent: str
     grant: dict
+    selection: dict | None = None
 
     @property
     def reference(self) -> str:

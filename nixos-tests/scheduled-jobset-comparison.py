@@ -530,7 +530,11 @@ def run_revision(machine, producer, provider, client, revision, invocation, sett
     closures = check_direct_outputs(machine, producer, facts, prerequisite, realized)
     result = {"reports": facts, "realized": realized, "closures": closures, "prerequisite": prerequisite}
     assert all(retained[name].closure == closure for name, closure in closures.items())
-    return result, (post, url, detail, final, stored), list(retained.values())
+    # Keep the original trigger and job segments even after the next revision.
+    run = {"registrations": registry, "project": "demo", "jobset": "main", "trigger": field[1],
+           "invocation": str(invocation), "output": "dev"}
+    batch = [row._replace(selection=run | {"job": list(job)}) for job, row in retained.items()]
+    return result, (post, url, detail, final, stored), batch
 
 
 results = {}
