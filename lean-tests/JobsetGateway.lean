@@ -80,7 +80,7 @@ private def checkCommands (curl : System.FilePath) : IO Unit := do
   let catalog : Hydra.Jobset.Catalog := {
     source := .registry, scope := "17"
     runs := #[{ project := "fixture", name := "publication", handle := bound,
-                attempt := some 0, evaluation := ⟨none, none, none⟩, builds := #[] }]
+                attempt := some 0, evaluation := {}, builds := #[] }]
     next := some ⟨"17", 9⟩ }
   let tailPage := { catalog with runs := #[], next := none }
   let reads ← IO.mkRef 0

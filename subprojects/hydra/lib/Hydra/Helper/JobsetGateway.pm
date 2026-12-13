@@ -586,9 +586,20 @@ sub valid_catalog_cursor {
     return defined $id && !ref $id && $id =~ /\A[1-9][0-9]*\z/;
 }
 
+sub _decimal_string {
+    my ($value) = @_;
+    return _string($value) && $value =~ /\A(?:0|[1-9][0-9]*)\z/;
+}
+
+sub _uint64_string {
+    my ($value) = @_;
+    return _decimal_string($value) && compare_ids($value, '18446744073709551615') <= 0;
+}
+
 sub _catalog_work {
     my ($work, $source) = @_;
-    return 0 unless _record($work, qw(status assigned request));
+    my $has_grant = $source eq 'scheduled' && _record($work, qw(status assigned request grant));
+    return 0 unless $has_grant || _record($work, qw(status assigned request));
     my ($status, $assigned, $key) = @$work{qw(status assigned request)};
     if ($source eq 'direct') {
         return !defined $key && !defined $assigned && _status($work);
@@ -602,7 +613,17 @@ sub _catalog_work {
         && _nat($key->{request}) && _nat($key->{generation}));
     return 0 if defined $status && (!defined $key
         || $status !~ /\A(?:pending|succeeded|failed|cancelled|unconfirmed)\z/);
-    return !defined $assigned || (is_bool($assigned) && ($status // '') eq 'pending');
+    return 0 if defined $assigned && !(is_bool($assigned) && ($status // '') eq 'pending');
+    return 1 unless $has_grant;
+
+    # Pending grants require a current assignment. A retained terminal grant
+    # records the decision's placement. Neither establishes worker activity.
+    return 0 unless defined $status && ($status eq 'pending' ? $assigned
+        : $status =~ /\A(?:succeeded|failed|cancelled)\z/);
+    my $grant = $work->{grant};
+    return _record($grant, qw(operation claimant assignment held))
+        && _uint64_string($grant->{operation}) && _uint64_string($grant->{claimant})
+        && _decimal_string($grant->{assignment}) && is_bool($grant->{held});
 }
 
 sub _check_catalog_run {
@@ -673,8 +694,7 @@ sub _check_realization_routes {
     my %seen;
     for my $id (@$routes) {
         die "Invalid realization route\n"
-            unless _string($id) && $id =~ /\A(?:0|[1-9][0-9]*)\z/
-            && compare_ids($id, '18446744073709551615') <= 0 && !$seen{$id}++;
+            unless _uint64_string($id) && !$seen{$id}++;
     }
 }
 

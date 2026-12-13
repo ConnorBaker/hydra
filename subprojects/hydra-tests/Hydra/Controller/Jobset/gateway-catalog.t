@@ -63,6 +63,23 @@ like($html, qr{Pending</span>.*Assigned}s, 'assigned work remains pending');
 unlike($html, qr{/build/23/1/}, 'no local build links for scheduled work');
 is_deeply(decode_json(history('&view=running', 'application/json')->content)->{rows}, [], 'no running claim');
 
+unlike($html, qr/Grant reservation/, 'assignment alone supplies no reservation evidence');
+{
+    my $grant = {operation => '18446744073709551615', assignment => '18446744073709551616',
+                 claimant => '0', held => JSON::MaybeXS::true};
+    local $item->{builds}[0]{work} = {%$pending, grant => $grant};
+    local $item->{builds}[1]{work} = {status => 'failed', assigned => undef,
+        request => {request => 2, generation => 1}, grant => {%$grant, assignment => '0', held => JSON::MaybeXS::false}};
+    my $rows = history('&view=builds')->decoded_content;
+    like($rows, qr/Ordinal 0.*Assigned.*Grant reservation held.*Claimant 0.*Operation 18446744073709551615.*Assignment 18446744073709551616/s,
+        'grant identifiers survive without rounding');
+    like($rows, qr/Ordinal 1.*Grant reservation released.*Assignment 0/s, 'retained grant with released reservation');
+    unlike(history('&view=queue')->decoded_content, qr/Grant reservation released/, 'terminal grant stays out of queue');
+    unlike(history('&view=running')->decoded_content, qr/Grant reservation/, 'assignment does not establish execution');
+    my $list = decode_json(history('&view=builds', 'application/json')->content)->{rows};
+    is_deeply($list->[0]{grant}, $grant, 'grant belongs to the matching work');
+}
+
 $page->{source} = 'registry';
 $item->{evaluation} = {status => undef, assigned => undef, request => undef};
 $item->{builds} = [];

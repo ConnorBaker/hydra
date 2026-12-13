@@ -259,7 +259,7 @@ The gateway checks command and reply correlation. Durable replay requires the re
 * *Operations* returns a jobset listing, configured roles and any reported limits, usage and scheduler worker routes. Capacity and usage can be sampled separately from the listing.
 * *Steps* reports the latest visible run per configured jobset. A registration alone supplies no build list. A missing activity trace differs from an observed empty trace.
 * *Read* distinguishes an unknown jobset, a jobset with no run and a latest run. Evaluation and build outcomes are separate.
-* *Catalog* asks for visible invocations across jobsets. Each page identifies its evidence source. A continuation fixes the scope and excludes the previous boundary.
+* *Catalog* asks for visible invocations across jobsets. Each page identifies its evidence source. Scheduled rows can disclose a winning grant with its reservation state. A continuation fixes the scope and excludes the previous boundary.
 * *History* lists retained run handles for the project and jobset. A known jobset can have an empty history.
 * *History page* asks for a bounded list of handles. A continuation carries the last run number seen and the original upper handle. The gateway distinguishes an unknown jobset, an expired continuation and a page.
 * *Job page* selects an ordered list of name segments within one jobset. Each run keeps its own selected outputs, even when the current configuration differs.

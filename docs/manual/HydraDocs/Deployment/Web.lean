@@ -240,7 +240,7 @@ Open [local/hello](http://127.0.0.1:3011/jobset/local/hello), select *Evaluate j
 * * Machine status
   * The evaluator route and {bpref "scheduled-roster-projection"}[scheduler worker routes]. Each worker route lists its configured claimant ID.
 * * Run history
-  * Registrations and decisions. An assignment can still be pending.
+  * This example enables `remote.readGrants` in `gateway.json`. Under *Scheduling*, expand *Claimant* to inspect a {bpref "catalog-winning-grant"}[winning grant] when reported. A completed request can still hold a reservation.
 * * Shared queue capacity
   * Open *Machine status* or *Queue Runner Status*. This example enables `remote.namedQueue.readCapacity` in `gateway.json` to sample {bpref "scheduled-pool-resources"}[pool charges]. Each page reads separately.
 * * Scheduler stdout

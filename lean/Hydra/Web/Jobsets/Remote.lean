@@ -98,6 +98,8 @@ structure RemoteConfig where
   evaluationAdmission : Option EvaluationAdmission.Config := none
   realizationWorker : Option NativeWorker.Config := none
   namedQueue : Option NamedQueue.Config := none
+  /-- Publish winning grant identifiers and their reservation flags in catalog pages. -/
+  readGrants : Bool := false
   /-- Separate registration and reads from the controllers polling PostgreSQL. -/
   headlessReconciliation : Bool := false
   /-- Issue native realization grants only through the shared admission journal. -/
@@ -123,6 +125,7 @@ instance : FromJson RemoteConfig where
       publication := (← (fields.get? "publication").mapM (fromJson? (α := Option Publication.Config))).join
       evaluationAdmission := (← (fields.get? "evaluationAdmission").mapM
         (fromJson? (α := Option EvaluationAdmission.Config))).join
+      readGrants := ← fromJson? (fields.getD "readGrants" (toJson false))
       namedQueue := (← (fields.get? "namedQueue").mapM (fromJson? (α := Option NamedQueue.Config))).join
       realizationWorker := (← (fields.get? "realizationWorker").mapM
         (fromJson? (α := Option NativeWorker.Config))).join }
@@ -206,7 +209,7 @@ private def workerBinding (headless planned : Bool) (route : ByteArray) : ByteAr
 private def RemoteRegistry.open (config : RemoteRegistry) (direct : Option Tools)
     (reservations : Option RemoteReservations) (publication : Option Publication.Config)
     (evaluation : Option (EvaluationAdmission.Config × Array String))
-    (worker : Option NativeWorker.Config) (managedEvaluation scheduled headless planned : Bool)
+    (worker : Option NativeWorker.Config) (managedEvaluation scheduled headless planned readGrants : Bool)
     (planner : Option NativeAdmission.Planner) : IO Stores := do
   let last := UInt64.ofNatLT (UInt64.size - 1) (by decide)
   match config with
@@ -287,7 +290,7 @@ private def RemoteRegistry.open (config : RemoteRegistry) (direct : Option Tools
       let declared ← reservations
       let policy ← binding
       return PostgresCatalog.read execute worker policy route evaluationPolicy.poolBinding
-        declared.pool declared.slots
+        declared.pool declared.slots (readGrants := readGrants)
     return ⟨triggers, intents, completion, none, none, none, evaluation, native, admission, catalog⟩
 
 def RemoteEvaluator.endpoint (evaluator : RemoteEvaluator) : Grpc.Endpoint :=
@@ -1031,7 +1034,7 @@ private def configureRemoteService (jobsets : Array Jobset) (remote : RemoteConf
   let evaluation := remote.evaluationAdmission.map (·, authorities)
   let stores ← remote.registry.open (direct.map (·.tools)) remote.reservations remote.publication evaluation
     remote.realizationWorker managedEvaluation remote.namedQueue.isSome remote.headlessReconciliation
-    remote.plannedRealization planner
+    remote.plannedRealization remote.readGrants planner
   let stores := match attached with
     | none => stores
     | some (_, _, registry) => { stores with triggers := registry }
@@ -1047,7 +1050,7 @@ private def configureRemoteService (jobsets : Array Jobset) (remote : RemoteConf
         sqlite database queue stores.triggers WorkEvidence.encode
       -- Attached registrations must be observed through their own listener.
       let catalog := if remote.triggerRegistry.isSome then none else
-        some (NamedCatalog.read sqlite database queue lineage identity)
+        some (NamedCatalog.read sqlite database queue lineage identity (readGrants := remote.readGrants))
       pure (some gateway, { stores with catalog })
   let evaluator := DurableEvaluator.Resolver.combine <| routes.map fun route =>
     IetsDurableEvaluator.resolver route.authority route.endpoint stores.evaluation

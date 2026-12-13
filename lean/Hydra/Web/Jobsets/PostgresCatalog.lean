@@ -55,15 +55,29 @@ private def joins (schema key : String) := s!"
   LEFT JOIN {schema}.recoverable_grants AS g
     ON (g.request_id, g.generation, g.operation) = (r.request_id, r.generation, r.winning_operation)"
 
-private def statement (guard : String) (evaluation : Bool) (scopes : Array Scope)
+private def slot (schema : String) (enabled : Bool) : String :=
+  if !enabled then "" else s!"
+    LEFT JOIN {schema}.slot_grants AS s
+      ON (s.request_id, s.generation, s.operation) = (g.request_id, g.generation, g.operation)"
+
+private def winner (enabled : Bool) : String :=
+  if !enabled then "'-'" else "CASE
+    WHEN r.winning_operation IS NULL THEN '-'
+    WHEN s.held IS NOT NULL THEN concat(g.operation, ':', g.claimant, ':', g.assignment, ':', s.held::int)
+    ELSE 'invalid' END"
+
+private def statement (guard : String) (evaluation readGrants : Bool) (scopes : Array Scope)
     (query : CatalogQuery) : String :=
   let values := scopes.mapIdx fun i scope => s!"({i}, {blob (toJson scope).compress.toUTF8})"
   let configured := if values.isEmpty then "SELECT 0, NULL::bytea WHERE false"
     else "VALUES " ++ String.intercalate "," values.toList
   let upper := query.before.elim "" fun cursor => s!"AND invocation < {cursor.id}"
   let evaluate := if evaluation then authority else "'unknown|'"
-  let evaluator := if evaluation then joins "hydra_reserved_evaluation" "p.invocation" else ""
-  let realize := joins "hydra_reserved_launch_completion" "b.request_id"
+  let evalGrant := winner (readGrants && evaluation)
+  let evaluator := if evaluation then joins "hydra_reserved_evaluation" "p.invocation" ++
+    slot "hydra_reserved_evaluation" readGrants else ""
+  let realize := joins "hydra_reserved_launch_completion" "b.request_id" ++
+    slot "hydra_reserved_launch_completion" readGrants
   -- The indexed lateral seeks return only IDs, including one extra for
   -- continuation. Fetch bindings and decisions for the displayed IDs only.
   s!"WITH configured(idx, scope) AS ({configured}), candidates AS (
@@ -79,13 +93,13 @@ private def statement (guard : String) (evaluation : Bool) (scopes : Array Scope
       CASE WHEN {guard} THEN (SELECT count(*)::text FROM candidates) ELSE 'invalid' END AS line
     UNION ALL
     SELECT p.invocation, NULL, concat(p.idx, '|', encode(t.trigger_id, 'hex'), ':', p.invocation, ':',
-      encode(t.submission, 'hex'), ':', encode(t.binding, 'hex'), '|', {evaluate})
+      encode(t.submission, 'hex'), ':', encode(t.binding, 'hex'), '|', {evaluate}, '|', {evalGrant})
     FROM page p JOIN hydra_jobset_run_registry.runs t USING (invocation) {evaluator}
     UNION ALL
     SELECT p.invocation, b.request_id, concat('build|', b.invocation, ':', b.attempt, ':',
       encode(b.name, 'hex'), ':', encode(b.selection, 'hex'), ':', b.ordinal, ':',
       CASE WHEN r.winning_operation IS NOT NULL THEN encode(b.evidence, 'hex') END,
-      ':', b.request_id, '|', {authority})
+      ':', b.request_id, '|', {authority}, '|', {winner readGrants})
     FROM page p JOIN hydra_realization_registration.bindings b
       ON b.invocation = p.invocation AND b.attempt = 0 {realize}
   )
@@ -108,7 +122,7 @@ private def producer (run : DurableReceipt) : IO String := do
   return work.encode
 
 private def build (worker : NativeWorker.Pool) (run : DurableReceipt)
-    (encoded answer descriptor : String) : IO CatalogBuild := do
+    (encoded answer descriptor : String) (grant : Option String) : IO CatalogBuild := do
   let #[(intent, key)] ← RegistrationSql.decodeInventory RegistrationSql.decodeUInt64 encoded
     | throw invalid
   let selection : Selection := ⟨intent.origin.name, intent.origin.selection⟩
@@ -117,7 +131,8 @@ private def build (worker : NativeWorker.Pool) (run : DurableReceipt)
     let evidence ← WorkEvidence.decode intent
     let offer ← IO.ofExcept (worker.offer ⟨evidence.derivationPath, evidence.outputs⟩ selection.output)
     return offer.descriptor
-  return ⟨selection, some intent.ordinal, CatalogSql.work key entry⟩
+  let observed ← grant.elim (pure (CatalogSql.work key entry)) (CatalogSql.observe key entry)
+  return ⟨selection, some intent.ordinal, observed⟩
 
 /-- Read only through the transaction runner that opened the native worker.
 The same configured scopes and service token must be retained across calls.
@@ -126,29 +141,32 @@ registration with a previously allocated ID. -/
 def read (execute : Postgres.Transaction) (worker : NativeWorker.Pool)
     (binding : ByteArray) (route : Option Routing.Target) (evaluation : Option ByteArray)
     (pool : String) (slots : Nat) (targets : Array Jobset) (token : String)
-    (query : CatalogQuery) : IO CatalogResult := do
+    (query : CatalogQuery) (readGrants := false) : IO CatalogResult := do
   unless query.valid && query.limit ≤ maxHistoryPageSize do throw invalid
   if query.before.any (·.scope != token) then return .expired
   let scopes := targets.map fun target => (target.project, target.name)
   let guard := pins binding route evaluation pool slots
-  let reply ← execute (statement guard evaluation.isSome scopes query) true
+  let reply ← execute (statement guard evaluation.isSome readGrants scopes query) true
   let count :: rows := reply.splitOn "\n" | throw invalid
   let some total := count.toNat? | throw invalid
   let mut runs : Array CatalogRun := #[]
   let mut current : Option DurableReceipt := none
   for row in rows do
-    let [kind, encoded, answer, descriptor] := row.splitOn "|" | throw invalid
+    let [kind, encoded, answer, descriptor, winnerRow] := row.splitOn "|" | throw invalid
+    let grant := if readGrants then some winnerRow else none
     if kind == "build" then
       let some run := current | throw invalid
       let some previous := runs.back? | throw invalid
-      let item ← build worker run encoded answer descriptor
+      let item ← build worker run encoded answer descriptor grant
       runs := runs.pop.push { previous with builds := previous.builds.push item }
     else
       let some scope := kind.toNat?.bind (scopes[·]?) | throw invalid
       let (run, _) ← CatalogSql.parseRun scope encoded
       let key : Key := ⟨run.attempt.invocation, run.attempt.number⟩
       let entry ← check answer descriptor (producer run)
-      let observed := if evaluation.isSome then CatalogSql.work key entry else {}
+      let observed ← if evaluation.isSome then
+        grant.elim (pure (CatalogSql.work key entry)) (CatalogSql.observe key entry)
+        else pure {}
       runs := runs.push ⟨scope.1, scope.2, ⟨run.binding.producer.historyEpoch, key.request.toNat⟩,
         some key.generation.toNat, observed, #[]⟩
       current := some run

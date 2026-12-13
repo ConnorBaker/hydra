@@ -24,7 +24,8 @@
     <p>Newest registrations first, ordered by ID. Queue priority is unavailable. Filters apply to this page of runs across all jobsets.
       Status can change between reads.</p>
     [% IF gatewaySource == 'scheduled' %]
-      <p>Scheduled work. Assigned requests are pending. The service does not report whether a worker has started.</p>
+      <p>Scheduled work. Assigned requests are pending. Reservation status covers only the grant shown.
+        The service does not report whether a worker has started.</p>
     [% ELSIF gatewaySource == 'registry' %]
       <p>Registrations only. Execution and outcomes are unavailable.</p>
     [% ELSE %]
@@ -109,6 +110,14 @@
                     Request [% row.request.request %], generation [% row.request.generation %]
                     [% IF key == 'pending' %]
                       <br>[% IF !row.assigned.defined %]Assignment unknown[% ELSIF row.assigned %]Assigned[% ELSE %]Unassigned[% END %]
+                    [% END %]
+                    [% IF row.grant %]
+                      <div>Grant reservation [% IF row.grant.held %]held[% ELSE %]released[% END %]</div>
+                      <details>
+                        <summary>Claimant [% row.grant.claimant %]</summary>
+                        <div>Operation [% row.grant.operation %]</div>
+                        <div>Assignment [% row.grant.assignment %]</div>
+                      </details>
                     [% END %]
                   [% ELSIF !row.ordinal.defined %]&mdash;[% END %]
                 </td>

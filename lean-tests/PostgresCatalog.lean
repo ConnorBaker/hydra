@@ -78,6 +78,12 @@ def main (args : List String) : IO Unit := do
   let .page assigned ← page first | throw (IO.userError "missing pending decisions")
   require (assigned.runs.any fun r => r.evaluation.assigned == some true &&
     r.builds.any (·.work.assigned == some true)) "operation zero did not assign work"
+  let winners := fun held => do
+    let .page row ← PostgresCatalog.read tx worker binding none (some pool) "builds" 2 #[job] "101" first true
+      | throw (IO.userError "missing grant page")
+    require (row.runs.any fun r => r.evaluation.grant == some ⟨0, 0, 0, held⟩ &&
+      r.builds.any (·.work.grant == some ⟨0, 0, 0, true⟩)) "wrong grant or reservation"
+  winners true
   discard <| store.resolve key 0 0 .cancelled
   discard <| evaluations.resolve evalKey 0 0 .succeeded
   let .page settled ← page first | throw (IO.userError "missing terminal decisions")
@@ -85,6 +91,9 @@ def main (args : List String) : IO Unit := do
     r.evaluation.status == some .succeeded && r.evaluation.assigned.isNone &&
     r.builds.any fun b => b.work.status == some .cancelled && b.work.assigned.isNone)
     "slot charge was confused with pending work"
+  winners true
+  require (← evaluations.release evalKey 0) "could not settle evaluation grant"
+  winners false
   let .registered wrong ← intents.ensure ⟨⟨attempt, ["a", "b"], "out"⟩, 7, evidence⟩
     | throw (IO.userError "missing nested intent")
   store.reserve wrong

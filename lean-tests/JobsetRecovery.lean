@@ -57,6 +57,18 @@ private def catalog (sqlite database : System.FilePath) : IO Unit := do
   unless old.handle.id == key.request.toNat && old.evaluation.status == some .pending &&
       old.evaluation.assigned == some true do
     throw (IO.userError "assignment without launch lost its pending status")
+  let json := Lean.toJson old.evaluation
+  unless (json.getObjVal? "grant").toOption.isNone do
+    throw (IO.userError "disclosed a grant by default")
+  let winner := fun held => do
+    let .page { runs := #[run], .. } ← NamedCatalog.read sqlite source config lineage identity
+        targets "237" ⟨some next, 1⟩ true | throw (IO.userError "missing grant page")
+    unless run.evaluation.status == some .pending && run.evaluation.assigned == some true &&
+        run.evaluation.grant == some ⟨op, offer.claimant, 0, held⟩ do
+      throw (IO.userError "pending winner disagrees with exact reservation")
+  winner true
+  unless ← store.release key 0 do throw (IO.userError "missing grant reservation")
+  winner false
   let .expired ← read ⟨some { next with scope := "238" }, 1⟩
     | throw (IO.userError "continued a different catalog")
   let .grant (.recorded (.granted 1)) ← store.grant key 18 { offer with expected := some 0 }

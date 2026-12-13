@@ -82,22 +82,32 @@ private def registrations (sqlite database : System.FilePath) (config : NamedQue
     return (⟨run, roster, intents.filter (·.1.origin.attempt == run.attempt)⟩ : Enrollment)
   return (entries, runs.length > limit, binding)
 
+-- Read only the winner in the same pinned transaction as its decision.
+-- Historical charges can outlive a replacement or a terminal outcome.
+private def decision (readGrants : Bool) (key : Key) : String :=
+  authorityQuery tablePrefix key ++ if !readGrants then "" else s!"
+    SELECT COALESCE((
+      SELECT g.operation || ':' || g.claimant || ':' || g.assignment || ':' || g.slot_held
+      FROM {tablePrefix}_requests AS r {SQLiteHistory.winningGrantJoin tablePrefix}
+      WHERE {SQLiteHistory.keyCondition key "r."}
+    ), '-');"
+
 -- Each scalar statement produces one line. Keep the roster and intent
 -- order unchanged in a single guarded, deferred transaction.
-private def statements (e : Enrollment) : IO String := do
-  let mut sql := authorityQuery tablePrefix e.key
+private def statements (readGrants : Bool) (e : Enrollment) : IO String := do
+  let mut sql := decision readGrants e.key
   for (_, op, request) in e.roster do
     let bytes ← Sql.encodeDispatchDescriptor request.descriptor
     let receipt := grantReceiptQuery tablePrefix e.key op request bytes
     sql := sql ++ s!"\nSELECT COALESCE(({receipt}), 'unrecorded');"
   for (_, key) in e.intents do
-    sql := sql ++ "\n" ++ authorityQuery tablePrefix key
+    sql := sql ++ "\n" ++ decision readGrants key
   return sql
 
-private def ledger (sqlite database : System.FilePath) (lineage : LedgerLineage)
+private def ledger (readGrants : Bool) (sqlite database : System.FilePath) (lineage : LedgerLineage)
     (identity binding : String) (entries : Array Enrollment) : IO (List String) := do
   unless lineage.domain == tablePrefix do throw invalid
-  let sql ← entries.mapM statements
+  let sql ← entries.mapM (statements readGrants)
   let reply ← SQLiteHistory.queryPinned lineage sqlite database s!"
     BEGIN;
     SELECT lower(hex(evaluation)) || ':' || lower(hex(realization))
@@ -149,13 +159,20 @@ theorem correlated_terminal (n : Nat) (result : Outcome) (reads : List GrantRead
       rintro rfl rfl
       simp at ne
 
-private def decode (entries : Array Enrollment) (lines : List String) :
+private def decisionRow (readGrants : Bool) (key : Key) (lines : List String) :
+    IO (Authorized.Entry × Work × List String) := do
+  let line :: tail := lines | throw invalid
+  let entry ← Sql.parseAuthorityEntry line
+  unless readGrants do return (entry, CatalogSql.work key entry, tail)
+  let row :: rest := tail | throw invalid
+  return (entry, ← CatalogSql.observe key entry row, rest)
+
+private def decode (readGrants : Bool) (entries : Array Enrollment) (lines : List String) :
     IO (Array CatalogRun) := do
   let mut rest := lines
   let mut runs := #[]
   for e in entries do
-    let line :: xs := rest | throw invalid
-    let entry ← Sql.parseAuthorityEntry line
+    let (entry, evaluation, xs) ← decisionRow readGrants e.key rest
     rest := xs
     let mut reads := #[]
     for (authority, op, _) in e.roster do
@@ -167,16 +184,15 @@ private def decode (entries : Array Enrollment) (lines : List String) :
     for (intent, key) in e.intents do
       let some (authority, op, n) := grant | throw invalid
       discard <| IO.ofExcept (NamedQueue.citedReport e.run authority op n intent)
-      let line :: xs := rest | throw invalid
+      let (_, work, xs) ← decisionRow readGrants key rest
       rest := xs
-      let work := CatalogSql.work key (← Sql.parseAuthorityEntry line)
       builds := builds.push {
         selection := ⟨intent.origin.name, intent.origin.selection⟩,
         ordinal := some intent.ordinal, work : CatalogBuild }
     runs := runs.push {
       project := e.run.scope.1, name := e.run.scope.2,
       handle := DurableService.handle e.run, attempt := some e.run.attempt.number.toNat,
-      evaluation := CatalogSql.work e.key entry, builds : CatalogRun }
+      evaluation, builds : CatalogRun }
   unless rest.isEmpty do throw invalid
   return runs
 
@@ -213,14 +229,14 @@ from the same open gateway, its fixed visible targets and its lifetime token.
 The grant lookup follows the registration cut and can observe later progress. -/
 def read (sqlite database : System.FilePath) (config : NamedQueue.Config)
     (lineage : LedgerLineage) (identity : String) (targets : Array Jobset)
-    (token : String) (q : CatalogQuery) : IO CatalogResult := do
+    (token : String) (q : CatalogQuery) (readGrants := false) : IO CatalogResult := do
   unless q.valid && q.limit ≤ maxHistoryPageSize && Agent.ReservationScope.valid identity do
     throw invalid
   if q.before.any (fun c => c.scope != token || c.id > 9223372036854775807) then return .expired
   let scopes := targets.map fun job => (job.project, job.name)
   let (entries, more, binding) ← registrations sqlite database config identity scopes
     (q.before.map (·.id)) q.limit
-  let runs ← decode entries (← ledger sqlite config.ledger lineage identity binding entries)
+  let runs ← decode readGrants entries (← ledger readGrants sqlite config.ledger lineage identity binding entries)
   checkedPage .scheduled token q runs more
 
 end Hydra.Web.Jobsets.NamedCatalog

@@ -413,6 +413,28 @@ rejects('invalid jobset path component', $list, 200, {jobsets => [{%{$rows->[0]}
     my $decision = {%$pending, status => 'cancelled', assigned => undef};
     my $cancelled = {%$empty, runs => [{%$run, evaluation => $decision}]};
     is_deeply(reply($first, 200, $cancelled), $cancelled, 'explicit cancellation');
+    my $grant = {operation => '18446744073709551615', claimant => '0', assignment => '9' x 60, held => $yes};
+    my $placed = {%$pending, grant => $grant};
+    my $sample = {%$empty, runs => [{%$run, evaluation => $placed, builds => [
+        {%$registered, work => {%$decision, grant => {%$grant, operation => '0', assignment => '0', held => $no}}}
+    ]}]};
+    my $received = reply($first, 200, $sample);
+    is_deeply($received, $sample, 'current evaluation grant and retained build grant');
+    is(encode_json([@{$received->{runs}[0]{evaluation}{grant}}{qw(operation claimant assignment)}]),
+        encode_json(['18446744073709551615', '0', '9' x 60]), 'grant identities stay decimal strings');
+    for my $bad (undef, {%$grant, operation => '18446744073709551616'}, {%$grant, claimant => '01'},
+                 {%$grant, claimant => 0}, {%$grant, assignment => 1}, {%$grant, assignment => '-1'},
+                 {%$grant, held => 1}, {%$grant, extra => 'private'}) {
+        my $build = {%$registered, work => {%$placed, grant => $bad}};
+        rejects('invalid build grant', $first, 200, {%$empty, runs => [{%$run, builds => [$build]}]});
+    }
+    for my $bad ({assigned => $no}, {assigned => undef}, {request => undef}, {status => undef},
+                 {status => 'unconfirmed', assigned => undef}, {status => 'failed'}) {
+        rejects('grant conflicts with evaluation evidence', $first, 200,
+            {%$empty, runs => [{%$run, evaluation => {%$placed, %$bad}}]});
+    }
+    rejects('registration alone has no grant', $first, 200, {%$registry,
+        runs => [{%$unknown, evaluation => {%$unobserved, grant => $grant}}]});
     for my $bad ({%$decision, assigned => $no}, {%$pending, request => undef},
                  {%$pending, assigned => 0}, {%$pending, request => {request => 17}}) {
         rejects('invalid scheduling evidence', $first, 200, {%$empty, runs => [{%$run, evaluation => $bad}]});

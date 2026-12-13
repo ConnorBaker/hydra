@@ -10,6 +10,7 @@
   ],
   "tools": { "store": "daemon" },
   "remote": {
+    "readGrants": true,
     "registry": { "backend": "sqlite", "database": "../../_out/local-scheduled/registry.sqlite" },
     "evaluator": { "authority": "local-scheduled", "host": "127.0.0.1", "port": 50111 },
     "profiles": [{ "project": "local", "jobset": "hello", "profile": "hello" }],

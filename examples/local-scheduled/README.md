@@ -36,8 +36,14 @@ and builds.
    and **Recorded realization path**. Read `greeting.txt` there to check
    for `Hello from Hydra!`. Nix can reuse an output, so **Build steps**
    can be empty.
-3. Open **Status** → **Run history** to inspect scheduled work. An
-   assignment can still be pending. On **Machine status**, check the evaluator
+3. Open **Status** → **Run history**. Under **Scheduling**, expand
+   **Claimant 7** for evaluation (operation `17`) or **Claimant 19**
+   for realization (operation `29`) to see the winning assignment.
+   The example enables `remote.readGrants` in [gateway.json](gateway.json).
+   It defaults to `false`. A reservation can remain **held** after
+   completion. A **released** grant no longer reserves units. Neither
+   state tells you whether the worker is running.
+4. On **Machine status**, check the evaluator
    route and look for `19` under **Scheduler worker routes**.
 
 [deployment.json](deployment.json) enables `readSchedulerRoster`.

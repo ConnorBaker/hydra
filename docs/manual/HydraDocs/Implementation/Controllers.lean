@@ -249,6 +249,12 @@ A winning grant must match the retained work. A pending assignment and a charged
 This reading assumes the configured database retains one registration and completion history. Policy checks alone cannot detect a replacement database copied with the same settings. The page limit counts invocations, including all registered realizations for each. Separate pages need not share a database snapshot.
 :::
 
+:::theorem "catalog-winning-grant" (parent := "jobset-web-implementation") (uses := "scheduled-catalog-assignment, postgres-native-catalog") (lean := "Hydra.Jobset.GrantObservation, Hydra.Web.Jobsets.CatalogSql.matchesGrant_iff")
+The assignment check accepts a grant exactly when a pending assignment or a terminal decision carries its assignment number. The database adapter must supply the winning operation and its reservation for the same role, request and generation in one ledger observation. This correspondence depends on the protected history and the SQL joins.
+
+With `remote.readGrants` enabled, the named SQLite and native PostgreSQL catalogs can disclose that winner. Read the claimant ID within the operation’s role and authority. PostgreSQL uses claimant zero in both roles. No launch, physical host or worker availability follows. A pending grant may have released its reservation, a completed grant may still hold one and an earlier assignment may still contribute to the pool total.
+:::
+
 The direct service records the owning jobset index when it assigns a number. A reused trigger appends nothing. Each page reads that index and the jobset histories from one snapshot. The next page can observe changed statuses.
 
 The gateway fails the run if a selection is missing, even when the evaluator finished successfully. It preserves the evaluator’s status.

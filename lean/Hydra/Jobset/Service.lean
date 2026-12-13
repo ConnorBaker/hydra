@@ -735,6 +735,23 @@ public structure WorkKey where
   generation : Nat
   deriving ToJson, Repr
 
+/-- The current winning assignment in this role's ledger. The reservation
+belongs to that assignment alone, independently of the work's outcome. -/
+public structure GrantObservation where
+  /-- Operation that obtained the winning grant. -/
+  operation : UInt64
+  /-- Identity authorized by the grant, scoped to its role and authority. -/
+  claimant : UInt64
+  /-- Assignment number for this request and generation. -/
+  assignment : Nat
+  /-- Whether this assignment still reserves capacity at the time of the read. -/
+  held : Bool
+  deriving BEq, Repr
+
+public instance : ToJson GrantObservation := ⟨fun g => Json.mkObj [
+  ("operation", toJson (toString g.operation)), ("claimant", toJson (toString g.claimant)),
+  ("assignment", toJson (toString g.assignment)), ("held", toJson g.held)]⟩
+
 /-- Registration alone supplies no decision. Assignment is a separate
 observation on pending work and does not attest a live worker. -/
 public structure Work where
@@ -744,7 +761,14 @@ public structure Work where
   assigned : Option Bool := none
   /-- Scheduling identity when known. -/
   request : Option WorkKey := none
-  deriving ToJson, Repr
+  /-- Optional disclosure of the winner, including after settlement. -/
+  grant : Option GrantObservation := none
+  deriving Repr
+
+-- Preserve the original wire shape when grant disclosure is absent.
+public instance : ToJson Work := ⟨fun w => Json.mkObj ([
+  ("status", toJson w.status), ("assigned", toJson w.assigned), ("request", toJson w.request)] ++
+  w.grant.toList.map fun g => ("grant", toJson g))⟩
 
 /-- One admitted realization, preserving the original selection. -/
 public structure CatalogBuild where
@@ -820,11 +844,13 @@ public def CatalogQuery.valid (query : CatalogQuery) : Bool :=
   0 < query.limit && query.before.all CatalogCursor.valid
 
 private def Work.valid (work : Work) : CatalogSource → Bool
-  | .direct => work.request.isNone && work.assigned.isNone &&
+  | .direct => work.grant.isNone && work.request.isNone && work.assigned.isNone &&
       work.status.any (· != .cancelled)
-  | .registry => work.request.isNone && work.assigned.isNone && work.status.isNone
+  | .registry => work.grant.isNone && work.request.isNone && work.assigned.isNone && work.status.isNone
   | .scheduled => (work.assigned.isNone || work.status == some .pending) &&
-      work.status.all (fun s => s != .running && work.request.isSome)
+      work.status.all (fun s => s != .running && work.request.isSome) &&
+      (work.grant.isNone || work.assigned == some true ||
+        work.status.any fun s => [.succeeded, .failed, .cancelled].contains s)
 
 /-- Check page boundaries and evidence shape. Only a provider can establish
 completeness, provenance and the stability of its registration scope. -/
