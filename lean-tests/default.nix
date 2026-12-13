@@ -183,10 +183,11 @@ pkgs.runCommand "hydra-lean-laws" { passthru.tests.retained-publication = retain
     ${leanLibrary}/bin/hydra-web-gateway ${leanLibrary}/bin/hydra-lean-evaluator \
     ${leanLibrary}/bin/hydra-trigger-registry ${pkgs.sqlite.bin}/bin/sqlite3
   ${pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
-    echo "Checking both journal winners after PostgreSQL promotion"
-    ${pkgs.coreutils}/bin/timeout --kill-after=5s 120s \
+    echo "Checking evaluator decisions and a held launch after PostgreSQL promotion"
+    ${pkgs.coreutils}/bin/timeout --kill-after=5s 180s \
       ${pkgs.python3}/bin/python3 ${./PostgresPrelaunchPromotion.py} ${./PostgresPromotion.py} \
-      ${leanLibrary}/bin/hydra-lean ${./PostgresPrelaunch.lean} ${pkgs.postgresql_17}/bin ${dropPrelaunchReply}
+      ${leanLibrary}/bin/hydra-lean ${./PostgresPrelaunch.lean} ${pkgs.postgresql_17}/bin ${dropPrelaunchReply} \
+      ${./PostgresLaunchRecovery.lean} ${dropLaunchReply}
     echo "Checking promotion with an applied WAL watermark and persistent writer fence"
     ${pkgs.coreutils}/bin/timeout --kill-after=5s 90s \
       ${pkgs.python3}/bin/python3 ${./PostgresPromotion.py} \

@@ -160,6 +160,10 @@ private def loseReply (executable : System.FilePath) : IO Unit := do
   let journal' ← managed journal
   let unobserved ← (journal'.claim original.key original.dispatch (identity original)).toBaseIO
   require (!unobserved.isOk) "fixture did not lose the committed claim reply"
+  let some claim ← journal'.read original.key original.dispatch
+    | throw (IO.userError "claim failed before commit")
+  require (claim.identity = identity original ∧ claim.quiescence = none)
+    "lost reply did not leave the exact uncertain occurrence"
 
 private def recover (executable : System.FilePath) : IO Unit := do
   let (store, journal) ← Hydra.Agent.RecoveryPostgres.openStore executable pool slots
@@ -169,11 +173,29 @@ private def recover (executable : System.FilePath) : IO Unit := do
   let journal' ← managed journal
   let exact := identity original
   let receipt : Quiescence := ⟨exact, "checked closed and drained:\n|\x00"⟩
+  let backend : ManagedExecution UInt64 UInt64 String Unit := {
+    scope := boundary
+    occurrence := fun attempt => (identity attempt).occurrence
+    execute := fun _ _ => throw (IO.userError "a recovering worker launched again")
+    quiesce := fun _ _ => throw (IO.userError "a recovering worker repeated retained evidence")
+  }
+  -- Check the still-current dispatch before any retirement or replacement.
+  let recovering ← openManagedWorker store journal backend
+  require ((← recovering.bind original) = .bound) "cold worker failed to bind the live claim"
+  let some observed ← recovering.observe original | throw (IO.userError "missing recovered claim")
+  require (observed.phase = .active ∧ observed.reply.isNone) "replay invented a result or lost the active claim"
+  require ((← recovering.start original) = .unavailable) "cold worker could relaunch the claimed occurrence"
+  require ((← recovering.settle original) = .busy) "uncertain occurrence settled without evidence"
+  require ((← store.held).contains (original.key, original.dispatch.assignment))
+    "replay released the original slot"
   require ((← journal'.claim original.key original.dispatch exact) = .alreadyClaimed)
     "restart or lost reply reissued launch permission"
   let current ← journal'.unsettled boundary
-  require (current.size = 2 ∧ current.any (·.occurrence == exact.occurrence))
-    "a cold process could not reconstruct the held managed occurrences"
+  require (current.size = 2) "unexpected number of held managed occurrences"
+  for attempt in [original, racing] do
+    require (current.any fun entry => entry.key == attempt.key && entry.dispatch == attempt.dispatch &&
+      entry.occurrence == (identity attempt).occurrence)
+      "a cold process could not reconstruct an exact held managed occurrence"
   let installed ← journal'.recordQuiet original.key original.dispatch receipt
   require (installed = false) "evidence was accepted before retirement"
   let replacement : Attempt := {
@@ -191,12 +213,6 @@ private def recover (executable : System.FilePath) : IO Unit := do
     "exact positive evidence was refused"
   let contradictory ← journal'.recordQuiet original.key original.dispatch { receipt with evidence := "changed" }
   require (contradictory = false) "a different receipt replaced the first settlement evidence"
-  let backend : ManagedExecution UInt64 UInt64 String Unit := {
-    scope := boundary
-    occurrence := fun attempt => (identity attempt).occurrence
-    execute := fun _ _ => throw (IO.userError "a recovering worker launched again")
-    quiesce := fun _ _ => throw (IO.userError "a recovering worker repeated retained evidence")
-  }
   let worker ← openManagedWorker store journal backend
   require ((← worker.bind original) = .bound) "cold worker could not recover the exact occurrence"
   require ((← worker.settle original) = .settled true) "retained evidence did not settle the exact hold"
@@ -205,7 +221,7 @@ private def recover (executable : System.FilePath) : IO Unit := do
   require (held.contains (replacement.key, replacement.dispatch.assignment) &&
     held.contains (racing.key, racing.dispatch.assignment) && held.size = 2)
     "settlement disturbed another assignment"
-  IO.println "PostgreSQL launch claims, retirement, and exact settlement survived writer restart."
+  IO.println "PostgreSQL launch claims, retirement, and exact settlement survived writer recovery."
 
 def main (args : List String) : IO Unit := do
   let [phase, executable] := args | throw (IO.userError "expected seed|lose-reply|recover PSQL")

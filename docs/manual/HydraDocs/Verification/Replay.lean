@@ -105,7 +105,9 @@ An ordinary zero-report terminal can match cancellation byte for byte. In `Durab
   * An identical ordinary marker and a successor sharing the old attempt each retain their charge. A winning Start launches once on the original listener and needs separate release evidence.
 :::
 
-Promotion assumes controlled writer access and explicit endpoint change. The promotion Start case ends at journal admission before producer execution.
+The same promotion test discards the reply to an independent {ref "check-grant-retry"}[worker launch claim] committed during the replay pause. The standby receives the log while still showing the held slot without its claim. After replay, a fresh worker must recover both active bindings, refuse another start and keep the original slot charged. Only the successor records the supplied quiescence evidence and releases that slot. The restarted old writer retains its earlier claim and rejects the client role.
+
+This test fences a shared database role and changes endpoints explicitly. It checks separate decisions on one writer. It stops at evaluator admission and supplies worker evidence without running a physical build.
 
 # Replacing an interrupted producer
 
