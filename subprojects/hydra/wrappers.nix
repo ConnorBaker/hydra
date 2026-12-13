@@ -46,7 +46,11 @@ let
       pname,
       description,
       scripts,
-      source ? hydra-perl,
+      source ? hydra-perl.override {
+        inherit scripts;
+        releaseVersion = version;
+      },
+      wrapperVersion ? version,
       programs ? hydraPrograms.programs,
       extraWrapperArgs ? [ ],
     }:
@@ -87,7 +91,7 @@ let
     in
     stdenv.mkDerivation {
       inherit pname;
-      inherit (source) version;
+      version = wrapperVersion;
 
       dontUnpack = true;
 
@@ -151,6 +155,8 @@ assert lib.assertMsg (
     pname = "hydra";
     description = "Hydra's web app and admin tools";
     scripts = hydraScripts;
+    # Only the full web wrapper advertises the checkout release.
+    wrapperVersion = releaseVersion;
     extraWrapperArgs = webFooter releaseVersion;
   };
 

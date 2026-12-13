@@ -6,6 +6,7 @@
 
   rawSrc,
   serverOnly ? false,
+  scripts ? if serverOnly then [ "hydra-server" ] else null,
 
   perlPackages,
 
@@ -117,7 +118,9 @@ stdenv.mkDerivation (finalAttrs: {
       ../../subprojects/hydra/meson.build
       ../../subprojects/hydra/package.nix
       ../../subprojects/hydra/root
-      (if serverOnly then ./script/hydra-server else ./script)
+      (
+        if scripts == null then ./script else lib.fileset.unions (map (name: ./script + "/${name}") scripts)
+      )
       ../../subprojects/hydra/sql/hydra.sql
       ../../subprojects/hydra/sql/meson.build
       ../../subprojects/hydra/sql/migrations

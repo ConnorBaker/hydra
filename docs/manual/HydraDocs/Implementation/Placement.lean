@@ -59,6 +59,7 @@ import Hydra.Scheduler.Grpc.Upload.Lifetime
 import Hydra.Scheduler.Grpc.Upload.Ordered
 import Hydra.Scheduler.Grpc.Upload.Provenance
 import Hydra.Scheduler.Grpc.Upload.Read
+import Hydra.Scheduler.Grpc.Upload.Receipts
 import Hydra.Scheduler.Grpc.Upload.Response
 import Hydra.Scheduler.Grpc.Upload.Server
 import Hydra.Scheduler.Grpc.Upload.Session
@@ -82,6 +83,7 @@ import Hydra.Scheduler.RecordingForecast
 import Hydra.Scheduler.RecordingForecast.Coverage
 import Hydra.Scheduler.RecordingForecast.Duration
 import Hydra.Scheduler.RecordingForecast.Rate
+import Hydra.Scheduler.RecordingForecast.Cpu
 import Hydra.Scheduler.RecordingForecast.Selection
 import Hydra.Scheduler.Snapshot
 import Hydra.Usage.Pause
@@ -448,7 +450,7 @@ Even rejected edits sweep. Expiry or successful release prevents further copies 
 :::
 
 :::theorem "placement-upload-allocation" (parent := "planner-rpc-implementation") (uses := "placement-upload-table, placement-upload-client") (lean := "Hydra.Hex.encode_injective, Hydra.Scheduler.Grpc.Upload.Server.draw, Hydra.Scheduler.Grpc.Upload.Server.draw_ok, Hydra.Scheduler.Grpc.Upload.Server.begin_ok, Hydra.Scheduler.Grpc.Upload.Edit.commit, Hydra.Scheduler.Grpc.Upload.Server.Log, Hydra.Scheduler.Grpc.Upload.Server.Log.after_begin, Hydra.Scheduler.Grpc.Upload.Server.Log.history, Hydra.Scheduler.Grpc.Upload.Server.Log.reuse, Hydra.Scheduler.Grpc.Upload.Server.Log.stale_release, Hydra.Scheduler.Grpc.Upload.Server.release_effect, Hydra.Scheduler.Grpc.Upload.Server.Log.cleanup")
-`Begin` draws 32 bytes before locking. Count committed allocations in one handler, even with lost or oversized replies. Exclude refusals. Avoiding the original draw on later allocations ensures the {bpref "placement-upload-table"}[single-generation condition]. Other draws may repeat. Releasing a removed key again requires reallocating the original bytes.
+`Begin` draws 32 bytes before locking. Count committed allocations in one handler, even when replies are lost. Exclude refusals. Avoiding the original draw on later allocations ensures the {bpref "placement-upload-table"}[single-generation condition]. Other draws may repeat. Releasing a removed key again requires reallocating the original bytes.
 
 With freshness from completion through delivered release, the key disappears despite reply loss. During planning, release preserves it. Other keys undergo only the idle sweep.
 :::
@@ -456,6 +458,16 @@ With freshness from completion through delivered release, the key disappears des
 Commit order can differ from draw order. Restart creates a separate table. Relating a history to concurrent calls requires continuity from allocation through completion. A {bpref "placement-upload-client"}[cleanup attempt] cannot establish deletion.
 
 Delayed release can delete a replacement after key reuse. Freshness, routing, clocks, interleaving, delivery and eventual progress require separate evidence.
+
+:::theorem "placement-upload-begin" (parent := "planner-rpc-implementation") (uses := "native-placement-routes, placement-upload-allocation") (lean := "Hydra.Scheduler.Grpc.Upload.Server.openHeader, Hydra.Scheduler.Grpc.Upload.Edit.Applied, Hydra.Scheduler.Grpc.Upload.Server.begin_refused, Hydra.Scheduler.Grpc.Upload.Server.begin_receipt, Hydra.Scheduler.Grpc.Upload.Client.begin_failed")
+After validating a single Begin request, the native handler draws a handle. If its encoded acknowledgment exceeds the listener’s reply budget, the handler returns resource exhaustion at the end of the draw, before entering the table edit.
+
+An OK return identifies the draw, the edit on the registered table and the initial receiving entry written under that handle. Its encoded acknowledgment fits. Subsequent edits can expire or remove the entry.
+
+For a valid snapshot, an error returned by the Begin endpoint ends the caller at that call. A transport cut can hide a successful allocation. Later methods have separate reply checks. In particular, an Append can advance the cursor before its reply exceeds the limit.
+:::
+
+In `lean-tests/PlacementUpload.lean`, the listener has one slot. An oversized Begin acknowledgment leaves room for an exact fit. Dropping that successful reply leaves the slot occupied.
 
 ## Validating inputs and finishing the upload
 
@@ -630,6 +642,14 @@ Before common filtering, an in-range CPU slot on the proposed worker has a rate 
 The least integer rate in milli-threads satisfies `1000 × CPU increase ≤ rate × elapsed μs` for every full overlapping interval. Ten CPU microseconds over twenty give two ten-microsecond slots 500 each. A boundary sample could reveal 1000 then zero. Bursts remain unbounded.
 :::
 
+:::theorem "recorded-cpu-bound" (parent := "forecast-implementation") (uses := "recorded-cpu-slots, recording-selection, usage-profile-cpu") (lean := "Hydra.Scheduler.RecordingForecast.Offer.cpu_bound, Hydra.Scheduler.RecordingForecast.same_rates_different_usage")
+Select one recording at a cut with both offsets zero. Suppose the proposed worker’s CPU series has at least one slot, tiles the recorded prefix exactly and yields a rate in every slot before common filtering. Multiply each rate by slot width in microseconds and sum. This bounds 1000 times the CPU microseconds recorded for that execution and scope in this segment. Equality holds exactly when every overlapping sample interval has the slot’s exact rate without rounding.
+
+Two ten-microsecond slots can both estimate 1000 milli-threads for either 10 or 20 CPU microseconds. Keep the first and last five microseconds busy. The middle ten can be idle or busy. A missing middle increment leaves both estimates and the charge unknown.
+
+The series length comes from the held array, irrespective of its readings. Filtering can remove slots. Reusing one recording across offers gives no additional measured usage.
+:::
+
 :::theorem "duration-and-cpu-totals" (parent := "forecast-implementation") (uses := "recorded-cpu-slots") (lean := "Hydra.Scheduler.RecordingForecast.totals_hide_phase")
 Fix valid scoped attribution, metadata and samples at 0, 10 and 20 μs. Ten CPU microseconds can fall entirely before or after the middle reading.
 
@@ -652,8 +672,8 @@ Carry forward rounded-up milli-threads or the last memory or runnable gauge. Eve
 `project` takes no readings. It supplies snapshot ID and exclusive deadline for {bpref "phase-forecast-feed"}[checks at use]. Operators align UTC and elapsed clocks, maintain counter continuity and cover competing work, including superseded executions, with disjoint populations excluding proposals.
 :::
 
-:::theorem "recording-forecast-correspondence" (parent := "forecast-implementation") (uses := "recorded-cpu-slots, held-load-projection, forecast-selection-coverage, managed-evaluation-phase-attachment, queue-recording-forecast") (tags := "open-obligation")
-*Open obligation.* Establish history availability, comparable events and scopes, concurrent baseline coverage and locality of demand. Model shared demand separately. Dropping incompatible slots can omit the busiest phase. Physical limits require reservations and enforcement.
+:::theorem "recording-forecast-correspondence" (parent := "forecast-implementation") (uses := "recorded-cpu-slots, recorded-cpu-bound, held-load-projection, forecast-selection-coverage, managed-evaluation-phase-attachment, queue-recording-forecast") (tags := "open-obligation")
+*Open obligation.* Establish history availability, comparable events and scopes, concurrent baseline coverage and locality of demand. Model shared demand separately. The {bpref "recorded-cpu-bound"}[CPU bound] needs a complete grid. Dropping incompatible slots can omit the busiest phase. Physical limits require reservations and enforcement.
 :::
 
 ## Checking live readings and historical forecasts

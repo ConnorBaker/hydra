@@ -484,4 +484,74 @@ theorem client_uncertain {authority : ByteArray} {endpoint : IO Endpoint}
   dsimp only
   exact EST.bind_error.mpr (.inl failed)
 
+/-- The successful body actually consumed by this Register call, before
+reply decoding or the client's submission and binding checks. -/
+def RegisterBody (authority : ByteArray) (endpoint : IO Endpoint)
+    (resolve : Hydra.Transport.Grpc.AddressResolver) (scope trigger submission candidate body : ByteArray)
+    (s t : ST.Internal.Void IO.RealWorld) : Prop :=
+  receive authority endpoint resolve scope (.register trigger submission candidate) s = .ok body t
+
+private def entriesFor (trigger : ByteArray) :
+    Registration ByteArray ByteArray → Result × Array Entry
+  | .accepted run => (.accepted, #[(trigger, run)])
+  | .replayed run => (.replayed, #[(trigger, run)])
+  | .conflict => (.conflict, #[])
+  | .exhausted => (.exhausted, #[])
+
+/-- Codec agreement for this one receipt. Refusals carry no row. -/
+def DecodesRegistration (authority scope trigger body : ByteArray)
+    (answer : Registration ByteArray ByteArray) : Prop :=
+  decodeReply authority scope body = .ok (entriesFor trigger answer)
+
+/-- A decoded result survives the remaining checks if successful runs
+match the submission and fresh acceptances bind the offered candidate.
+A replay is allowed to recover a different binding. -/
+theorem client_registration {authority : ByteArray} {endpoint : IO Endpoint}
+    {resolve : Hydra.Transport.Grpc.AddressResolver}
+    {scope trigger submission candidate body : ByteArray}
+    {s t : ST.Internal.Void IO.RealWorld} {answer : Registration ByteArray ByteArray}
+    (heard : RegisterBody authority endpoint resolve scope trigger submission candidate body s t)
+    (decoded : DecodesRegistration authority scope trigger body answer)
+    (valid : match answer with
+      | .accepted run => run.request = submission ∧ run.binding = candidate
+      | .replayed run => run.request = submission
+      | _ => True) :
+    (client authority endpoint resolve).ensure scope trigger submission candidate s = .ok answer t := by
+  unfold RegisterBody at heard
+  unfold DecodesRegistration at decoded
+  have called : call authority endpoint resolve scope (.register trigger submission candidate) s =
+      .ok (entriesFor trigger answer) t := by
+    unfold call
+    erw [EST.bind_of_ok _ heard]
+    rw [decoded]
+    rfl
+  unfold client
+  dsimp only
+  erw [EST.bind_of_ok _ called]
+  cases answer with
+  | accepted run =>
+    obtain ⟨request, binding⟩ := valid
+    change (do
+      validRegistration trigger submission (trigger, run)
+      unless run.binding == candidate do
+        throw (IO.userError "fresh trigger registry reply changed the candidate binding")
+      pure (Registration.accepted run)) t = _
+    simp [validRegistration, request, binding]
+    rfl
+  | replayed run =>
+    change run.request = submission at valid
+    change (validRegistration trigger submission (trigger, run) >>= fun _ =>
+      pure (Registration.replayed run)) t = _
+    simp [validRegistration, valid]
+    rfl
+  | conflict | exhausted => rfl
+
+/-- Correlating the authority, scope and decoded result cannot distinguish
+two triggers whose requests were refused in the same way. -/
+theorem refusal_omits_trigger (authority scope first second : ByteArray) :
+    encodeRegistration authority scope first .conflict =
+      encodeRegistration authority scope second .conflict ∧
+    encodeRegistration authority scope first .exhausted =
+      encodeRegistration authority scope second .exhausted := ⟨rfl, rfl⟩
+
 end Hydra.Controller.JobsetRunRegistry.Grpc

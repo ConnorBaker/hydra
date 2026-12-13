@@ -389,14 +389,14 @@ At finite request seal check inventories for contradictions. Each name still nee
 
 * Attribution. Run `iets` beside its daemon with fixed inputs and context. Bind each report to its invocation. Equal input keys can admit incompatible discoveries. Replacement needs a distinct identity or evidence of one admissible prefix extension.
 
-* Dispatch. Eligible reports suffice before closure. Stage after assignment if necessary. Establish closure usability at consumption. The {bpref "single-job-controller"}[one-shot controller] pairs one evaluator with local work. Replacement needs durable invocation and report observations.
+* Dispatch. A selected positive can justify registration before closure. Assignment still requires current authority and capacity. Stage after assignment if necessary. Establish closure usability at consumption. The {bpref "single-job-controller"}[one-shot controller] pairs one evaluator with local work. Replacement needs durable invocation and report observations.
 
 * Closure. Account for every promised occurrence, for example by invocation and ordinal over the final range. Preserve each acknowledged prefix through covered failures. A terminal can precede the sole report for `b`. Keep `b` unknown and accept the late report under its original authority. Absence requires coverage. Process exit cannot establish delivery.
 
-:::theorem "remote-discovery-refinement" (parent := "deployment-refinement") (uses := "accepted-report-prefix, job-membership, reference-closure, report-delivery-refinement") (tags := "open-obligation")
+:::theorem "remote-discovery-refinement" (parent := "deployment-refinement") (uses := "accepted-report-prefix, job-membership, reference-closure, report-delivery-refinement, open-report-citation") (tags := "open-obligation")
 *Open obligation.* Relate reordered, replayed and interrupted deliveries to the assigned observation’s accepted prefix. Repeats and reports lacking current invocation authority preserve the accepted view. Justify abstract close from delivery accounting and independent coverage. Prove dispatch from known reports while open and derivation closure usability at the consuming store.
 :::
 
 :::proof "remote-discovery-refinement" (uses := "accepted-report-preservation")
-*Proof plan.* Relate runtime deliveries and retained cursors to the checked receiver projection. Justify attribution, stable identities and any coverage certificate. The `iets` case also requires {bpref "iets-derivation-correspondence"}[derivation correspondence].
+*Proof plan.* Extend {bpref "open-report-citation"}[registration from protected open pages] to interrupted deliveries and durable cursors. Establish producer authority, stable identities and any coverage certificate. Show how registered work reaches admission and dispatch. The `iets` case also requires {bpref "iets-derivation-correspondence"}[derivation correspondence].
 :::

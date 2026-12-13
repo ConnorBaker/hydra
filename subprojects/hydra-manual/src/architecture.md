@@ -77,6 +77,7 @@ Solid arrows are normal dependencies; dashed arrows are dev (test-only) dependen
 
 ```mermaid
 graph BT
+    hydra-phase-profile
     binary-cache --> daemon-client-utils
     nix-support --> store-path-utils
     db --> nix-support

@@ -11,7 +11,7 @@ import tomllib
 
 # Consumers whose names differ from their executable. Linux embeds the managed
 # build helper in NixExecutionBoundary, imported by both worker and collector.
-local = {"hydra-local", "hydra"}
+local = {"hydra-local", "hydra", "default"}
 web = local | {"hydra-local-web"}
 gateways = web | {"hydra-web", "hydra-web-grpc-store"}
 headless = {"hydra-headless-example"}
@@ -26,13 +26,35 @@ users = {
     "hydra-headless-register": headless,
     "hydra-managed-build": {"hydra-cpu-arbitration"},
 }
+# Change the provider again after adding or removing an import. Editing
+# the reader itself cannot show whether the dependency actually changed.
+after = {
+    "new-reader": "imports",
+    "forecast-api": "forecast-local",
+    "sqlite-api": "sqlite-local",
+    "former-reader": "forecast-remove",
+}
+mathlib = "Mathlib.Data.Nat.Prime.Basic"
+additions = {
+    "imports": "HydraCompletionSession",
+    "forecast-local": "Hydra.Store.DerivationFootprint",
+    "sqlite-local": "Hydra.Store.DerivationFootprint",
+    "forecast-math": mathlib,
+    "sqlite-math": mathlib,
+}
 other = {
-    "private": {"hydra-design-manual"},
-    "docs": {"hydra-design-manual"},
+    **dict.fromkeys(
+        ("private", "docs", "forecast-api", "sqlite-api", "sqlite-local", "sqlite-math", "former-reader"),
+        {"hydra-design-manual"},
+    ),
     "rust": {"hydra-ws"},
     "wrapper": web,
-    "perl": gateways | {"hydra-perl", "hydra-server", "hydra-gateway-server"},
-    "admin": {"hydra-perl"},
+    "perl": gateways | {
+        "hydra-perl", "hydra-server", "hydra-gateway-server", "hydra-admin", "hydra-notify", "hydra-evaluator-helpers",
+    },
+    "admin": {"hydra-perl", "hydra-admin"},
+    "notify": {"hydra-perl", "hydra-notify"},
+    "fetch": {"hydra-perl", "hydra-evaluator-helpers"},
 }
 
 
@@ -45,11 +67,13 @@ def verify(results, roots, cases):
     for case, state in {"base": baseline, **results}.items():
         if state["raw"].keys() != roots.keys() or state["outputs"].keys() != roots.keys():
             raise SystemExit(f"{case}: component names differ from lakefile.toml")
+        if state["apps"].get("default") != state["apps"]["hydra"]:
+            raise SystemExit("The default app must launch hydra")
         if state["apps"]["hydra-run"] != state["outputs"]["hydra-run"] + "/bin/hydra-run":
             raise SystemExit("hydra-run must directly select its own binary")
         direct = cases.get(case, (None, set()))[1]
         affected = direct.union(other.get(case, set()), *(users.get(n, set()) for n in direct))
-        reference = results["imports"] if case == "new-reader" else baseline
+        reference = results[after[case]] if case in after else baseline
         for section, paths in reference.items():
             current = state[section]
             if current.keys() != paths.keys():
@@ -76,6 +100,8 @@ def check(base):
         raise SystemExit("Missing flake.lock")
     if (base / manifest).read_bytes() != imports(base):
         raise SystemExit("Stale imports. Run python3 scripts/check-lean.py --update-imports.")
+    if any(mathlib in row["external"] for row in json.loads((base / manifest).read_bytes()).values()):
+        raise SystemExit(f"Choose a fresh Mathlib import to replace {mathlib}")
     entries = tomllib.loads((base / "lakefile.toml").read_text())["lean_exe"]
     roots = {
         t["name"]: t["srcDir"] + "/" + t.get("root", t["name"]).replace(".", "/") + ".lean"
@@ -85,7 +111,21 @@ def check(base):
         raise SystemExit("Duplicate Lake executable name")
     cases = {name: (path, {name}) for name, path in roots.items()}
     cases["hydra-managed-build"][1].update({"hydra-phase-collect", "hydra-worker"})
+    forecast = "hydra-phase-forecast"
+    replica = "lean/Hydra/Store/DerivationReplica/SQLite.lean"
+    footprint = "lean/Hydra/Store/DerivationFootprint.lean"
     cases.update({
+        "forecast-local": (roots[forecast], {forecast}),
+        "forecast-math": (roots[forecast], {forecast}),
+        "forecast-remove": (roots[forecast], {forecast}),
+        "former-reader": (
+            "lean/Hydra/Scheduler/RecordingForecast/Coverage.lean",
+            {"hydra-scheduler", "hydra-web-gateway", "hydra-worker", "hydra-headless-register"},
+        ),
+        "forecast-api": (footprint, {"hydra-worker", forecast}),
+        "sqlite-local": (replica, {"hydra-run"}),
+        "sqlite-math": (replica, {"hydra-run"}),
+        "sqlite-api": (footprint, {"hydra-worker", "hydra-run"}),
         "fixture": ("nixos-tests/HydraCompletionSession.lean", {"hydra-lean-grpc-server"}),
         "imports": (roots["hydra-check-nix-store"], {"hydra-check-nix-store"}),
         "new-reader": ("nixos-tests/HydraCompletionSession.lean", {"hydra-lean-grpc-server", "hydra-check-nix-store"}),
@@ -95,21 +135,30 @@ def check(base):
         "wrapper": ("packaging/lean-local.py", set()),
         "perl": ("subprojects/hydra/lib/Hydra/Helper/JobsetGateway.pm", set()),
         "admin": ("subprojects/hydra/script/hydra-create-user", set()),
+        "notify": ("subprojects/hydra/script/hydra-notify", set()),
+        "fetch": ("subprojects/hydra/script/hydra-fetch-input", set()),
     })
     for name, (path, _) in cases.items():
-        # A library edit must also reach a verifier that has just begun importing it.
-        source = base.parent / "imports" if name == "new-reader" else base
+        source = base.parent / after.get(name, "base")
         tree = shutil.copytree(source, base.parent / name, symlinks=True, copy_function=os.link)
         file = tree / path
         text = file.read_text()
         file.unlink()  # Break the hard link before writing a variant.
-        if name == "imports":
-            header, body = text.split("\n", 1)
-            file.write_text(header + "\nimport HydraCompletionSession\n" + body)
+        if name in additions or name == "forecast-remove":
+            if name == "forecast-remove":
+                file.write_text("def main : IO Unit := pure ()\n")
+            else:
+                header = "module\n" if text.startswith("module\n") else ""
+                file.write_text(header + f"import {additions[name]}\n" + text.removeprefix(header))
+            updated = imports(tree)
+            if updated == (tree / manifest).read_bytes():
+                raise SystemExit(f"{name}: import graph did not change")
             (tree / manifest).unlink()
-            (tree / manifest).write_bytes(imports(tree))
+            (tree / manifest).write_bytes(updated)
+        elif path == footprint:
+            file.write_text(text + "\npublic def Hydra.Store.DerivationFootprint.isolationProbe : Nat := 1\n")
         else:
-            edit = dict.fromkeys(("wrapper", "perl", "admin"), "# changed")
+            edit = dict.fromkeys(("wrapper", "perl", "admin", "notify", "fetch"), "# changed")
             edit.update(rust="// changed", docs="-- changed")
             file.write_text(text + "\n" + edit.get(name, "example : True := True.intro") + "\n")
 

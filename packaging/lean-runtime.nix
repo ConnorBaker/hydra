@@ -19,23 +19,24 @@ let
     ]
   ) (builtins.fromJSON (builtins.readFile ./lean-imports.json));
   config = builtins.fromTOML (builtins.readFile ../lakefile.toml);
-  plan =
-    dir:
-    import ./lean-components.nix {
-      inherit lib graph;
-      base = if dir == "lean" then { } else production.groups;
-    };
-  select = dir: plan dir (builtins.filter (target: target.srcDir == dir) config.lean_exe);
-  production = select "lean";
-  verification = select "nixos-tests";
-  example = select "examples/headless";
+  production = import ./lean-components.nix {
+    inherit lib graph;
+    roles = import ./lean-roles.nix;
+  } [ ];
+  plan = import ./lean-components.nix {
+    inherit lib graph;
+    base = production.groups;
+  };
+  targets = dir: builtins.filter (target: target.srcDir == dir) config.lean_exe;
+  verification = plan (targets "nixos-tests");
+  example = plan (targets "examples/headless");
   allFiles = unit: unit.files ++ unit.inputs;
   external = files: lib.unique (lib.concatMap (file: graph.${file}.external) files);
-  productionImports = external (lib.concatMap allFiles (builtins.attrValues production.programs));
+  # A private import must not invalidate other applications' external artifacts.
+  shared = lib.filterAttrs (_: unit: unit.shared) production.groups;
   setupLake = import ./lean-prebuilt.nix {
     inherit pkgs leanToolchain;
-    modules = productionImports;
-    extraModules = external (builtins.attrNames graph);
+    modules = external (lib.concatMap (unit: unit.files) (builtins.attrValues shared));
   };
   helper = "hydra-managed-build";
   boundary = "lean/Hydra/Agent/NixExecutionBoundary.lean";
@@ -72,6 +73,9 @@ let
       program = unit.target.name;
       targets = if link then [ program ] else map (file: "+${graph.${file}.module}:o") unit.files;
     in
+    assert lib.assertMsg (
+      !(isLinux && link && program == helper && builtins.elem boundary unit.inputs)
+    ) "The managed build helper cannot import its execution boundary.";
     pkgs.stdenv.mkDerivation (
       {
         pname = if link then program else "hydra-module-${graph.${builtins.head unit.files}.module}";
@@ -105,7 +109,6 @@ let
           ${setupLake.prepare {
             inherit modules;
             config = localConfig;
-            withFixtures = lib.any (name: !(builtins.elem name productionImports)) modules;
           }}
           lake build ${lib.escapeShellArgs targets}
           runHook postBuild
@@ -161,7 +164,11 @@ let
       programs = lib.mapAttrs (_: build groups) profile.programs;
     };
   productionGroups = (compile production).groups;
-  apps = (compile production).programs;
+  apps = lib.listToAttrs (
+    map (target: lib.nameValuePair target.name (compile (plan [ target ])).programs.${target.name}) (
+      targets "lean"
+    )
+  );
   verifiers = (compile verification).programs;
   components = apps // verifiers // (compile example).programs;
   farm =
@@ -184,7 +191,8 @@ let
       "nixos-tests"
     ]
   ) config.lean_lib;
-  compiled = lib.concatMap (group: group.files) (builtins.attrValues production.groups);
+  inventory = plan (targets "lean");
+  compiled = lib.concatMap (group: group.files) (builtins.attrValues inventory.groups);
   residual = builtins.filter (
     file: lib.any (library: owns library file) libraries && !(builtins.elem file compiled)
   ) (builtins.attrNames graph);
@@ -210,14 +218,13 @@ let
     dontConfigure = true;
     buildPhase = ''
       runHook preBuild
-      ${stage (builtins.attrValues productionGroups)}
+      ${stage (builtins.attrValues (compile inventory).groups)}
       ${setupLake.prepare {
         modules = external (builtins.attrNames graph);
         config = config // {
           lean_lib = libraries;
           lean_exe = [ ];
         };
-        withFixtures = true;
       }}
       lake build ${lib.escapeShellArgs (map (library: library.name) libraries)}
       runHook postBuild

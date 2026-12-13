@@ -35,16 +35,25 @@ private def edit (state : State) (operation : Edit α) :
     set next
     return response
 
-private def begin (state : State) (wire : UploadHeader) (bytes : Nat) : Transfer UploadAck := do
-  let count ← ExceptT.mk (pure (position wire.request_count))
-  let header ← ExceptT.mk (pure ((Grpc.decodeRequest wire.snapshot).mapError fun cause =>
-    .invalidArgument cause))
+/-- Decode and validate the resource header and exact request count before allocation. -/
+def Server.openHeader (wire : UploadHeader) : Except _root_.Grpc.Status Header := do
+  let count ← position wire.request_count
+  let header ← (Grpc.decodeRequest wire.snapshot).mapError fun cause => .invalidArgument cause
   unless header.requests.isEmpty do throw (.invalidArgument "upload header cannot carry requests")
   if let .error cause := Snapshot.validate header ⟨header.id, #[]⟩ then
     throw (.invalidArgument cause)
-  let header : Header := ⟨header.id, header.resources, count⟩
-  let token ← Server.draw
-  edit state (.begin token header bytes)
+  return ⟨header.id, header.resources, count⟩
+
+private def begin (state : State) (limits : Limits) (wire : UploadHeader) (bytes : Nat) :
+    Transfer UploadAck := ExceptT.mk do
+  match Server.openHeader wire with
+  | .error cause => return .error cause
+  | .ok header =>
+    let token ← Server.draw
+    -- The caller needs the handle to release the slot.
+    if (Server.ack token header 0 header.requestCount).encode.size > limits.replyBytes then
+      return .error (.resourceExhausted "scheduler upload reply is too large")
+    (edit state (.begin token header bytes)).run
 
 private def append (state : State) (wire : UploadInputPage) (bytes : Nat) : Transfer UploadAck :=
   edit state (.append wire bytes)
@@ -108,7 +117,7 @@ def register (server : _root_.Grpc.Server) (policy : Policy) (limits : Limits)
     throw (IO.userError "configure positive planner upload activity, retention, and idle limits")
   let state : State := ⟨policy, ← Std.Mutex.new {}, planner⟩
   let server := registerMethod server limits "Begin" #[nested, text] UploadHeader.decode
-    (begin state) UploadAck.encode
+    (begin state limits) UploadAck.encode
   let server := registerMethod server limits "Append" #[text, text, nested] UploadInputPage.decode
     (append state) UploadAck.encode
   let server := registerMethod server limits "Finish" #[text, text] UploadPosition.decode

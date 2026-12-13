@@ -291,7 +291,7 @@ After protection, a model-consistent replacement writer must replay the original
 The client preserves a decoded replay matching trigger and submission. IO failure propagates without a receipt.
 :::
 
-Deployment must justify invocation identity, timing, distinctness and commits after unconfirmed calls. Handler-to-client correspondence remains a {bpref "native-trigger-registry-refinement"}[transport obligation].
+Deployment must justify {bpref "native-trigger-registry-refinement"}[transport correlation and codec agreement], invocation identity, timing, distinctness and commits after unconfirmed calls.
 
 :::definition "web-native-trigger-registration" (parent := "jobset-web-implementation") (uses := "native-trigger-registry, remote-jobset-registration-recovery") (lean := "Hydra.Controller.SQLiteJobsetRunRegistry.openAttachedRegistry, Hydra.Controller.JobsetRunRegistry.ColocatedSQLite.Route.open, Hydra.Web.Jobsets.withRemoteService")
 Native gateway listeners register, read latest and page the SQLite database shared with completion and admission. Authority and correlation identity qualify the canonical path. Each attached transaction checks identity. Startup checks completion and evaluator policies.
@@ -325,6 +325,12 @@ In a serial explanation every binding has a submitted candidate despite reply lo
 Under unchanged allocation all serving views after protection retain the run. The active writer replays an exact submission despite candidate changes.
 :::
 
+:::theorem "native-registration-transfer" (parent := "jobset-web-implementation") (uses := "native-registration-handler, native-registration-client, reserved-registration-history") (lean := "Hydra.Controller.JobsetRunRegistry.Grpc.RegisterBody, Hydra.Controller.JobsetRunRegistry.Grpc.DecodesRegistration, Hydra.Controller.JobsetRunRegistry.Grpc.client_registration, Hydra.Controller.JobsetRunRegistry.Grpc.refusal_omits_trigger, Hydra.Controller.JobsetRunRegistry.GrpcObservation.RegisterExchange, Hydra.Controller.JobsetRunRegistry.GrpcObservation.RegisterExchange.client, Hydra.Controller.JobsetRunRegistry.GrpcObservation.RegisterExchange.accepted, Hydra.Controller.JobsetRunRegistry.GrpcObservation.RegisterExchange.protected_retry")
+Suppose the listener admits this command, the client receives that handler’s successful body and decoding preserves this receipt. If the registry call agrees with the chosen serial cut, the client returns the model’s acceptance, replay, conflict or exhaustion. Refusal bodies omit the trigger, so matching authority and scope alone cannot establish this correspondence.
+
+With one reserved allocation, a fresh acceptance identifies the run stored after that command, including its submission and first binding. Protect that owner’s prefix across scopes. After promotion every serving view retains the run. Under the same exchange assumptions, retrying the same scoped trigger and submission against the active writer replays the original binding and in-range invocation even if the candidate changed.
+:::
+
 :::theorem "reserved-registration-reconstruction" (parent := "jobset-web-implementation") (uses := "reserved-registration-history") (lean := "Hydra.Protocol.JobsetRegistration.AllocationHistory.recover_iff, Hydra.Protocol.JobsetRegistration.AllocationHistory.scoped_view_reuses_invocation")
 Under the same range assignment, a replacement recovers the exact allocator state from the owner’s complete table at the cut. Use the lower bound for an empty table and one past the maximum otherwise. Replays and refusals need no separate log for these decisions.
 
@@ -343,7 +349,7 @@ Within one valid realization registry, request and generation determine owner, s
 Separate realization registries can issue key `(0,0)` to different scopes with identical token and output. Forks can reuse a parent invocation. Applications must justify parent, report and evidence. Replacement attempts may differ. Execution and publication require further observations.
 :::
 
-:::theorem "durable-journal-invocation-allocation" (parent := "jobset-web-implementation") (uses := "journal-invocation-namespace, remote-jobset-registration-recovery, durable-evaluation-operation-attribution, reserved-registration-reconstruction, registration-order-fork") (tags := "open-obligation")
+:::theorem "durable-journal-invocation-allocation" (parent := "jobset-web-implementation") (uses := "journal-invocation-namespace, remote-jobset-registration-recovery, durable-evaluation-operation-attribution, reserved-registration-reconstruction, registration-order-fork, native-registration-transfer") (tags := "open-obligation")
 *Open obligation.* Distinguish all accepted triggers reaching one journal. Bind admission, launch and retries to the original allocator, key and authority. Serialize shared allocation. Recover lost replies by allocator and trigger identity.
 
 Fixed writers share a sequence across jobsets. Separate registries need separate journals or disjoint ranges enforced on every route through failover. Key order across ranges need not reflect commit order.

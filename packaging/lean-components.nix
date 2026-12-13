@@ -4,6 +4,7 @@
   lib,
   graph,
   base ? { },
+  roles ? null,
 }:
 targets:
 let
@@ -19,9 +20,17 @@ let
       }
     );
   byName = lib.listToAttrs (map (target: lib.nameValuePair target.name target) targets);
-  libraries = lib.mapAttrs (
-    _: target: closure graph.${root target}.local (path: graph.${path}.local)
-  ) byName;
+  sources =
+    if roles == null then
+      lib.mapAttrs (_: target: graph.${root target}.local) byName
+    else
+      lib.mapAttrs (
+        _: modules:
+        builtins.filter (file: graph ? ${file}) (
+          map (name: "lean/${lib.replaceStrings [ "." ] [ "/" ] name}.lean") modules
+        )
+      ) roles;
+  libraries = lib.mapAttrs (_: paths: closure paths (path: graph.${path}.local)) sources;
   consumers = builtins.groupBy (edge: edge.path) (
     lib.concatLists (
       lib.mapAttrsToList (name: paths: map (path: { inherit path name; }) paths) libraries
@@ -62,6 +71,7 @@ in
     id: files:
     describe files (lib.tail (closure [ id ] imports))
     // {
+      shared = builtins.length consumers.${builtins.head files} > 1;
       reuse = retained.${builtins.head files} or null;
     }
   ) groups;

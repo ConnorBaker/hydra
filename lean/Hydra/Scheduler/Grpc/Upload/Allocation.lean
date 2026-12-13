@@ -27,7 +27,7 @@ theorem draw_ok (ok : draw before = .ok token after) :
   exact ⟨bytes, heard, rfl, _, _, heard⟩
 
 /-- Handler edits in mutex order. Record the draws of committed Begins
-even when the reply is too large or lost. A refused allocation leaves the
+even when the reply is lost. A refused allocation leaves the
 list unchanged even if the generator ran. Only the Reads matched to the
 caller mark observations. -/
 inductive Log (policy : Policy) (token : String) :

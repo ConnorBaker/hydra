@@ -1,4 +1,5 @@
 import Hydra.Controller.JobsetRunRegistry.Grpc
+import Hydra.Protocol.JobsetRegistration.AllocationHistory
 import Hydra.Protocol.JobsetRegistration.Promotion
 import Hydra.Protocol.JobsetRegistryRead.Projection
 import Grpc.Health
@@ -194,5 +195,103 @@ theorem page_projection {endpoint : IO Grpc.Endpoint} {resolve : Hydra.Transport
   intro view old q
   rw [Hydra.Protocol.AuthorityCall.projected_iff, decoded]
   simp [accepted_iff]
+
+/-- One successful Register transfer. The caller consumed the exact
+body sent for this admitted request. Only the actual successful encoding
+at this port must decode faithfully. The client result is not assumed. -/
+structure RegisterExchange (authority : ByteArray) (cmd : Input) (i : Invocation)
+    (endpoint : IO Grpc.Endpoint) (resolve : Hydra.Transport.Grpc.AddressResolver) (s t : Token) : Prop where
+  /-- The handler accepts the invocation bytes as this exact registration command. -/
+  admitted : Admitted authority i.bytes cmd.call.address.1 cmd.call.address.2
+    cmd.call.submission cmd.candidate
+  /-- The handler and caller share one successful reply body. Decoding must
+  recover the answer produced at this invocation. -/
+  transferred : ∃ body finish,
+    registerHandler authority i.registry i.bytes i.start = .ok (body, .ok) finish ∧
+    Grpc.RegisterBody authority endpoint resolve cmd.call.address.1 cmd.call.address.2
+      cmd.call.submission cmd.candidate body s t ∧
+    ∀ answer, i.registry.ensure cmd.call.address.1 cmd.call.address.2
+        cmd.call.submission cmd.candidate i.start = .ok answer finish →
+      Grpc.encodeRegistration authority cmd.call.address.1 cmd.call.address.2 answer = .ok body →
+      Grpc.DecodesRegistration authority cmd.call.address.1 cmd.call.address.2 body answer
+
+variable {i : Invocation} {endpoint : IO Grpc.Endpoint}
+  {resolve : Hydra.Transport.Grpc.AddressResolver} {s t : Token}
+
+/-- For every registration outcome, the native client returns the
+registration prescribed at the handler's linearization point. The two
+world tokens here belong to the client, independently of listener IO. -/
+theorem RegisterExchange.client {cmd : Input} {state}
+    (exchange : RegisterExchange authority cmd i endpoint resolve s t)
+    (adapter : Corresponds i.registry i.start state cmd) :
+    (Grpc.client authority endpoint resolve).ensure cmd.call.address.1 cmd.call.address.2
+      cmd.call.submission cmd.candidate s = .ok (Service.perform state cmd).1 t := by
+  obtain ⟨body, finish, sent, received, codec⟩ := exchange.transferred
+  obtain ⟨answer, last, port, response⟩ := invoked (i := i) exchange.admitted
+  unfold EIO.toBaseIO at port
+  cases result : i.registry.ensure cmd.call.address.1 cmd.call.address.2
+      cmd.call.submission cmd.candidate i.start with
+  | error e u =>
+    rw [result] at port
+    cases port
+    rw [response] at sent
+    cases sent
+  | ok reply u =>
+    rw [result] at port
+    cases port
+    rw [response] at sent
+    simp only [registrationResponse] at sent
+    split at sent <;> cases sent
+    rename_i encoded
+    have decoded := codec reply result encoded
+    rw [← adapter reply _ result] at decoded
+    generalize h : (Service.perform state cmd).1 = answer at decoded ⊢
+    apply Grpc.client_registration received decoded
+    simp [Service.perform, Authority.perform] at h
+    split at h
+    · split at h <;> subst answer <;> simp_all
+    · cases fresh : state.allocate state.history cmd.call <;> simp [fresh] at h <;> subst answer <;> simp
+
+open Hydra.Protocol.JobsetRegistration.AllocationHistory
+
+/-- A fresh client receipt fixes the stored run at the extended cut,
+including its submission and first binding. -/
+theorem RegisterExchange.accepted {a : Allocation} {log : List Input} {cmd : Input}
+    {run : Run ByteArray ByteArray}
+    (exchange : RegisterExchange authority cmd i endpoint resolve s t)
+    (adapter : Corresponds i.registry i.start (registry a (recover a log)) cmd)
+    (returned : (Grpc.client authority endpoint resolve).ensure cmd.call.address.1 cmd.call.address.2
+      cmd.call.submission cmd.candidate s = .ok (.accepted run) t) :
+    (recover a (log ++ [cmd])).history cmd.call.address = some run ∧
+    run.request = cmd.call.submission ∧ run.binding = cmd.candidate := by
+  have answer : (AllocationHistory.register a (recover a log) cmd).1 = .accepted run :=
+    (EST.Out.ok.inj ((exchange.client adapter).symm.trans returned)).1
+  rw [show recover a (log ++ [cmd]) = (AllocationHistory.register a (recover a log) cmd).2 by
+    simp [recover, List.foldl_append]]
+  generalize recover a log = s at answer ⊢
+  simp [AllocationHistory.register, Service.perform, Authority.perform, registry] at answer ⊢
+  split at answer <;> split at answer <;> simp_all
+  subst run
+  simp
+
+/-- Across replacement, retrying a protected run on the same allocation
+recovers its invocation and binding even with a new candidate. -/
+theorem RegisterExchange.protected_retry {a : Allocation} {log : List Input}
+    {before after : Hydra.AuthorityPromotion.State Input} {epoch : Nat} {view : List Input}
+    {run : Run ByteArray ByteArray}
+    (stored : (recover a log).history (scope, trigger) = some run)
+    (protectedCalls : log <+: before.protectedLog)
+    (steps : Relation.ReflTransGen Hydra.AuthorityPromotion.State.Step before after)
+    (served : after.CanServe epoch view)
+    (exchange : RegisterExchange authority ⟨⟨(scope, trigger), run.request⟩, candidate⟩ i endpoint resolve s t)
+    (adapter : Corresponds i.registry i.start (registry a (recover a after.writer.observation))
+      ⟨⟨(scope, trigger), run.request⟩, candidate⟩) :
+    run.attempt.invocation.toNat ∈ Set.Icc a.first a.last ∧
+    (recover a view).history (scope, trigger) = some run ∧
+    (Grpc.client authority endpoint resolve).ensure scope trigger run.request candidate s =
+      .ok (.replayed run) t := by
+  obtain ⟨visible, replay⟩ := AllocationHistory.protected_retry stored protectedCalls steps served candidate
+  refine ⟨in_assignment stored, visible, ?_⟩
+  exact (exchange.client adapter).trans (congrArg (fun pair => EST.Out.ok pair.1 t) replay)
 
 end Hydra.Controller.JobsetRunRegistry.GrpcObservation

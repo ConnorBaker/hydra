@@ -78,6 +78,37 @@ private def checkUnaryReply : IO Unit := do
     | throw (IO.userError "accepted an oversized reply")
 
 open Hydra.Scheduler.Grpc in
+private def invokeUpload (server : _root_.Grpc.Server) (name : String) (input : ByteArray) :
+    IO (ByteArray × _root_.Grpc.Status) := do
+  let some method := server.methods.find? (fun m => m.service == Upload.service && m.method == name)
+    | throw (IO.userError s!"missing {name}")
+  let .clientStream handler := method.handler | throw (IO.userError "expected a whole request check")
+  handler #[input]
+
+open Hydra.Scheduler.Grpc in
+private def checkBeginBudget : IO Unit := do
+  let size := (UploadAck.encode ⟨String.ofList (List.replicate 64 'a'), "s", "0", "0"⟩).size
+  let limits ← IO.ofExcept (Hydra.Scheduler.Envelope.Limits.checked 2048 size)
+  let server ← Upload.register (nativeServer firstFitPlanner limits)
+    { active := 1, retainedBytes := 65536 } limits firstFitPlanner
+  let snapshot : Snapshot := ⟨"s", #[⟨"cpu", 1, 0⟩], #[]⟩
+  let submit := fun id => invokeUpload server "Begin" (Upload.Client.header { snapshot with id }).encode
+  let (body, refused) ← submit "é"
+  expect (body.isEmpty && refused.code == .resourceExhausted) "oversized Begin receipt accepted"
+  -- Drop the successful acknowledgment between the handler and the caller.
+  let cut : Upload.Read.Call := fun method request => do
+    expect (method == "Begin") "the caller used a handle it never received"
+    let (payload, status) ← invokeUpload server method request
+    let opened ← IO.ofExcept (UploadAck.decode payload)
+    expect (status.code == .ok && payload.size == size && opened.snapshot_id == "s" &&
+      Upload.Client.tokenShape opened.upload_id) "refused Begin consumed the only upload slot"
+    return .error (.transport (IO.userError "lost Begin reply"))
+  let .error (.transport _) ← Upload.Client.run (fun _ => cut) 1000 snapshot limits
+    | throw (IO.userError "lost Begin reply was confirmed")
+  let (_, full) ← submit "s"
+  expect (full.code == .resourceExhausted) "lost Begin reply unexpectedly freed the slot"
+
+open Hydra.Scheduler.Grpc in
 private def checkUploadError : IO Unit := do
   let calls ← IO.mkRef 0
   let planner : Upload.Server.Planner := fun _ => do
@@ -85,11 +116,7 @@ private def checkUploadError : IO Unit := do
     return .error .ok
   let server ← Upload.register (nativeServer planner .default) { retainedBytes := 65536 }
     .default planner
-  let invoke := fun (name : String) (input : ByteArray) => do
-    let some method := server.methods.find? (fun m => m.service == Upload.service && m.method == name)
-      | throw (IO.userError s!"missing {name}")
-    let .clientStream handler := method.handler | throw (IO.userError "expected a whole request check")
-    handler #[input]
+  let invoke := invokeUpload server
   let snapshot : Snapshot := ⟨"failure", #[⟨"cpu", 1, 0⟩], #[]⟩
   let (payload, status) ← invoke "Begin" (Upload.Client.header snapshot).encode
   expect (status.code == .ok) "opening an empty upload failed"
@@ -376,6 +403,7 @@ private def withServer (expected : Snapshot)
 def main : IO Unit := do
   checkUnaryReply
   checkUploadError
+  checkBeginBudget
   checkBegin
   checkResults
   checkLifetime

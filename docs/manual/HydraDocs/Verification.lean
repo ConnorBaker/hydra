@@ -91,7 +91,11 @@ tag := "verification-focused"
 
 An edit confined to one program should leave unrelated programs’ derivations unchanged. Build the scheduler with `nix build -L --no-link .#hydra-lean-runtime.components.hydra-scheduler`. The scheduler app also supplies the SQLite executable. The `hydra-lean-runtime.production` package collects all production executables.
 
-Nix follows each Lean executable’s imports through `packaging/lean-imports.json`, groups local modules by the production programs that use them and links each program separately. Shared dependencies and helpers can still affect several builds. The five Rust workspace programs build separately with the same workspace features.
+Nix follows each Lean executable’s imports through `packaging/lean-imports.json` and links it separately. The five Rust workspace programs build separately with the same workspace features.
+
+`packaging/lean-roles.nix` lists library imports shared by production roles. Nix uses these hints to group modules for caching. A program reuses a group only if it needs all its sources and prerequisites. A smaller import can compile a subset separately. Private imports can extend the cached external packages for one program. Changes to the hints, shared dependencies or helpers can affect several programs.
+
+Leave the hints in place when adding an import. If you rename or remove a listed library, update its hint. The isolation check flags missing libraries.
 
 In the pinned Lean shell, regenerate the graph after changing imports, source paths or Lake targets with `python3 scripts/check-lean.py --update-imports`. Run `nix build --no-link .#checks.x86_64-linux.lean-imports` to compare it with source headers. With flake inputs cached, run `python3 scripts/check-isolation.py` in the same shell to compare package paths after edits to temporary copies of tracked files. Build the affected component and run its fixtures to check linking and execution.
 

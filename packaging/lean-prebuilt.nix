@@ -2,7 +2,6 @@
   pkgs,
   leanToolchain,
   modules,
-  extraModules ? [ ],
 }:
 let
   inherit (pkgs) lib;
@@ -109,29 +108,29 @@ let
   prebuild =
     group:
     let
-      production = imports group modules;
-      full = imports group (modules ++ extraModules);
-      base = if production == [ ] then null else build group production null;
+      shared = imports group modules;
+      base = if shared == [ ] then null else build group shared null;
     in
     group
     // {
-      inherit base;
-      fixtures = if production == full then base else build group full base;
+      # Add only the requested imports absent from this family's common set.
+      # Lake resolves their transitive imports against the cached artifacts.
+      forModules =
+        names:
+        let
+          extra = lib.subtractLists shared (imports group names);
+        in
+        if extra == [ ] then base else build group extra base;
     };
   built = map prebuild groups;
 in
 {
   hasGrpc = modules: imports grpc modules != [ ];
   prepare =
-    {
-      modules,
-      config,
-      withFixtures ? false,
-    }:
+    { modules, config }:
     let
       selected = builtins.filter (group: imports group modules != [ ]) built;
-      prebuilt = map (group: if withFixtures then group.fixtures else group.base) selected;
+      prebuilt = map (group: group.forModules modules) selected;
     in
-    assert lib.all (dep: dep != null) prebuilt;
     setupLake ((settings selected config) // { inherit prebuilt; });
 }

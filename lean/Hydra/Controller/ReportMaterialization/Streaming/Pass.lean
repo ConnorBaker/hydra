@@ -1,5 +1,7 @@
 module
 
+public import Hydra.Controller.PositiveDiscovery
+import all Hydra.Controller.PositiveDiscovery
 public import Hydra.Controller.ReportMaterialization.Streaming
 import all Hydra.Controller.ReportMaterialization.Streaming
 import all Hydra.Controller.ReportMaterialization.Runtime
@@ -375,4 +377,154 @@ public theorem Exact.first_callback {item : Item Evidence} {key : Key}
       simp only [List.length_take_of_le bound.le]
       refine ⟨e,row,?_,job,rule,path,good,mem,same,provides,rfl⟩
       simpa using fresh
+
+private theorem first_answer {table : Table}
+    (classified : rebuild attempt source events = some table) (name : List String) :
+    table.phase = .open ∧ table.reports[name]? =
+      (events.find? (fun e => e.1.name == name)).map fun e => e.1.result := by
+  induction events using List.reverseRecOn generalizing table with
+  | nil =>
+    simp [rebuild] at classified
+    subst table
+    simp [Ingestion.ReportTable.initial]
+  | append_singleton prior event ih =>
+    unfold rebuild at classified
+    rw [List.zipIdx_append, List.foldlM_append] at classified
+    cases before : rebuild attempt source prior with
+    | none =>
+      unfold rebuild at before
+      simp [before] at classified
+    | some prev =>
+      obtain ⟨phase, lookup⟩ := ih before
+      unfold rebuild at before
+      simp only [before, Option.bind_eq_bind, Option.bind_some, List.zipIdx_singleton,
+        List.foldlM_cons, List.foldlM_nil, Nat.zero_add] at classified
+      cases priorRow : prev.reports[event.1.name]? with
+      | none =>
+        simp [Core.selectRow, Ingestion.ReportTable.offer, phase, priorRow,
+          Hydra.Evaluation.Phase.offerDisposition, Except.toOption] at classified
+        subst table
+        refine ⟨rfl, ?_⟩
+        by_cases same : event.1.name = name
+        · subst name
+          rw [priorRow] at lookup
+          simp [List.find?_append, Option.map_eq_none_iff.mp lookup.symm]
+        · simp [Std.HashMap.getElem?_insert, same, lookup, List.find?_append]
+      | some old =>
+        have eq : table = prev := by
+          cases old <;> cases answer : event.1.result <;>
+            simp [Core.selectRow, Ingestion.ReportTable.offer, phase, priorRow, answer,
+              Hydra.Evaluation.Phase.offerDisposition, Except.toOption] at classified <;>
+            split_ifs at classified <;> simp_all
+        subst table
+        refine ⟨phase, ?_⟩
+        by_cases same : event.1.name = name
+        · subst name
+          rw [priorRow] at lookup
+          cases found : prior.find? (fun e => e.1.name == event.1.name) <;>
+            simp [List.find?_append, found, priorRow] at lookup ⊢
+          exact lookup
+        · simp [same, lookup, List.find?_append]
+
+open Hydra.Controller.PositiveDiscovery (firstOrdinal check)
+
+private theorem first_at {event : Event} {i : Nat}
+    (row : state.cursor.received.toList[i]? = some event) :
+    firstOrdinal state event.1.name = some i ↔
+      ∀ e ∈ state.cursor.received.toList.take i, e.1.name ≠ event.1.name := by
+  obtain ⟨bound, atRow⟩ := List.getElem?_eq_some_iff.mp row
+  have asList : firstOrdinal state event.1.name =
+      state.cursor.received.toList.findIdx? (fun e => e.1.name == event.1.name) := by
+    rw [← List.findIdx?_toArray, Array.toArray_toList]
+    rfl
+  rw [asList, List.findIdx?_eq_some_iff_getElem]
+  constructor
+  · rintro ⟨_, _, earlier⟩ e mem
+    obtain ⟨j, lt, rfl⟩ := List.mem_take_iff_getElem.mp mem
+    simpa using earlier j (Nat.lt_of_lt_of_le lt (Nat.min_le_left ..))
+  · intro prior
+    refine ⟨bound, by simp [atRow], fun j h => ?_⟩
+    simpa using prior _ (List.mem_take_iff_getElem.mpr
+      ⟨j, Nat.lt_min.mpr ⟨h, Nat.lt_trans h bound⟩, rfl⟩)
+
+private theorem checked {n : List String} {i : Nat} {job : Iets.Job} {line : String}
+    (result : Exact attempt source encode registry rules make note bytes events pairs state)
+    (row : state.cursor.received.toList[i]? = some (⟨n, .ok job⟩, line))
+    (prior : ∀ e ∈ state.cursor.received.toList.take i, e.1.name ≠ n) :
+    ∃ c, check state attempt (encode source) i n = some c ∧ c.job = job := by
+  have first : firstOrdinal state n = some i := (first_at row).mpr prior
+  have accepted : state.table.reports[n]? = some (.ok job) := by
+    rw [(first_answer result.rebuilt n).2, ← result.received]
+    obtain ⟨bound, atRow⟩ := List.getElem?_eq_some_iff.mp row
+    have found : state.cursor.received.toList.find? (fun e => e.1.name == n) =
+        some (⟨n, .ok job⟩, line) := by
+      refine List.find?_eq_some_iff_getElem.mpr ⟨by simp, i, bound, atRow, ?_⟩
+      intro j h
+      simpa using prior _ (List.mem_take_iff_getElem.mpr
+        ⟨j, Nat.lt_min.mpr ⟨h, Nat.lt_trans h bound⟩, rfl⟩)
+    rw [found]
+    rfl
+  rw [Array.getElem?_toList] at row
+  unfold check
+  simp only [dite_eq_left result.attemptEq.symm, dite_eq_left result.binding.symm, dite_eq_left first]
+  split
+  · rename_i actual value text same
+    rw [same] at row
+    cases row
+    rw [dite_eq_left accepted]
+    exact ⟨_, rfl, rfl⟩
+  · grind
+
+/-- At a completed open checkpoint, receipt membership together with its
+returned callback is equivalent to successful positive citation, selection
+and the exact evidence. A callback alone may precede a failed page gate.
+Neither side requires an output path or end marker. -/
+public theorem Run.receipt_iff
+    (run : Run attempt source encode journal authority registry rules make note gate bytes events pairs state)
+    (i : Nat) (name : List String) (output : String) (evidence : Evidence) :
+    let item : Item Evidence := ⟨⟨attempt, name, output⟩, i, evidence⟩
+    (∃ key u v w, (item, key) ∈ pairs ∧ registry.ensure item u = .ok (.registered key) v ∧
+      note item key v = .ok () w) ↔
+    ∃ c, check state attempt (encode source) i name = some c ∧
+      state.table.interpret.result.membership name = some (source, c.job) ∧
+      output ∈ selectedOutputs rules name c.job ∧ evidence = make c.acceptedReport output := by
+  intro item
+  have result := run.exact
+  constructor
+  · rintro ⟨key, _, _, _, inPass, _⟩
+    obtain ⟨_, ⟨⟨n, ans⟩, line⟩, row, first, job, rule, path, positive, member, same, provides, eq⟩ :=
+      result.first_callback inPass
+    change ans = .ok job at positive
+    subst ans
+    change (⟨⟨attempt, name, output⟩, i, evidence⟩ : Item Evidence) =
+      ⟨⟨attempt, n, rule.output⟩, i, make ⟨attempt,source,i,n,job⟩ rule.output⟩ at eq
+    cases eq
+    obtain ⟨c, ok, value⟩ := checked result row first
+    refine ⟨c, ok, by rw [c.membership, result.input], ?_, ?_⟩
+    · rw [value]
+      exact (mem_selectedOutputs_iff ..).mpr ⟨⟨rule, member, same, rfl⟩, path, provides⟩
+    · simp [PositiveDiscovery.Citation.acceptedReport, value, result.input]
+  · rintro ⟨c, _, _, chosen, eq⟩
+    have row : state.cursor.received.toList[i]? = some (⟨name, .ok c.job⟩, c.line) := by
+      rw [Array.getElem?_toList, c.received]
+    have fresh : ∀ e ∈ state.cursor.received.toList.take i, e.1.name ≠ name :=
+      (first_at row).mp c.first
+    have member : item ∈ pairs.map Prod.fst := by
+      rw [result.order, ← result.received]
+      apply List.mem_flatMap.mpr
+      refine ⟨(_,i), List.mem_zipIdx_iff_getElem?.mpr row, ?_⟩
+      change item ∈ firstRow attempt source rules make (state.cursor.received.toList.take i)
+        (⟨name, .ok c.job⟩, c.line)
+      have absent : (state.cursor.received.toList.take i).any (fun e => e.1.name == name) = false := by
+        simpa using fresh
+      unfold firstRow
+      simp only [absent, Bool.false_eq_true, ↓reduceIte]
+      apply List.mem_map.mpr
+      refine ⟨output, Array.mem_toList_iff.mpr chosen, ?_⟩
+      have bound := (List.getElem?_eq_some_iff.mp row).choose
+      simp [item, List.length_take_of_le bound.le, eq, PositiveDiscovery.Citation.acceptedReport, result.input]
+    obtain ⟨⟨intent, key⟩, mem, rfl⟩ := List.mem_map.mp member
+    obtain ⟨u, v, w, ensured, returned⟩ := result.receipts _ mem
+    exact ⟨key, u, v, w, mem, ensured, returned⟩
+
 end Hydra.Controller.ReportMaterialization.Streaming

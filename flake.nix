@@ -247,12 +247,14 @@
           clippy = packages.${system}.hydra-clippy;
           clippyAll = packages.${system}.hydra-clippy-all;
           rustTests = packages.${system}.hydra-rust-tests;
+          nar-transfer = packages.${system}.hydra-nar-transfer.tests.integration;
           dbix-up-to-date = pkgs.callPackage ./packaging/check-dbix-up-to-date.nix {
             inherit (packages.${system}) hydra;
           };
           formatter = (treefmtEval system).config.build.check self;
           dependency-diagram = pkgs.callPackage ./packaging/check-dependency-diagram.nix {
-            src = self;
+            # cargo metadata --no-deps only needs manifests and target paths.
+            src = packages.${system}.hydra-cargo-deps.src;
           };
         }
         // (nixpkgs.lib.optionalAttrs (builtins.elem system linuxSystems) {
@@ -300,7 +302,6 @@
           };
           managed-nix-worker = hydraJobs.nixosTests.managed-nix-worker.${system};
           managed-nix-evidence = hydraJobs.nixosTests.managed-nix-evidence.${system};
-          nar-transfer = packages.${system}.hydra-nar-transfer.tests.integration;
           nixpkgs-release-journal = hydraJobs.nixosTests.nixpkgs-release-journal.${system};
           postgres-headless-reconciliation = hydraJobs.nixosTests.postgres-headless-reconciliation.${system};
           postgres-planned-reconciliation = hydraJobs.nixosTests.postgres-planned-reconciliation.${system};
@@ -475,6 +476,7 @@
           pkgs = nixpkgs.legacyPackages.${system};
         in
         {
+          default = apps.${system}.hydra;
           hydra-run = {
             type = "app";
             program = pkgs.lib.getExe leanRuntime.components.hydra-run;

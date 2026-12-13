@@ -3,6 +3,13 @@ let
   root = builtins.toPath (builtins.getEnv "CASES");
   inputs = (builtins.getFlake ("path:" + toString root + "/base")).inputs;
   system = "x86_64-linux";
+  # A stale sharing hint must fail the check, without making individual builds depend on all hints.
+  graph = builtins.fromJSON (builtins.readFile (root + "/base/packaging/lean-imports.json"));
+  roles = import (root + "/base/packaging/lean-roles.nix");
+  libraries = builtins.map (file: graph.${file}.module) (
+    builtins.filter (file: builtins.match "lean/Hydra/.*" file != null) (builtins.attrNames graph)
+  );
+  known = name: builtins.elem name libraries || throw "Unknown Lean role module: ${name}";
   packages = [
     "hydra-scheduler-highs"
     "hydra-local"
@@ -20,6 +27,8 @@ let
     "hydra-server"
     "hydra-gateway-server"
     "hydra-perl"
+    "hydra-notify"
+    "hydra-evaluator-helpers"
     "hydra-design-manual"
     "hydra-ws"
     "hydra-builder"
@@ -44,12 +53,17 @@ let
         p.drvPath
       ) components;
       outputs = builtins.mapAttrs (_: p: p.outPath) components;
-      wrapped = builtins.listToAttrs (
-        map (name: {
-          inherit name;
-          value = pkgs.${name}.drvPath;
-        }) packages
-      );
+      wrapped =
+        builtins.listToAttrs (
+          map (name: {
+            inherit name;
+            value = pkgs.${name}.drvPath;
+          }) packages
+        )
+        // {
+          # The hydra app launches hydra-local. The hydra package includes admin tools.
+          hydra-admin = pkgs.hydra.drvPath;
+        };
       apps = builtins.mapAttrs (_: a: a.program) self.apps.${system};
     in
     {
@@ -61,4 +75,5 @@ let
         ;
     };
 in
+assert builtins.all known (builtins.concatLists (builtins.attrValues roles));
 builtins.mapAttrs probe (builtins.readDir root)

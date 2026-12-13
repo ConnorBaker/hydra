@@ -1,3 +1,5 @@
+import Hydra.Controller.NamedEvaluationMaterialization
+import Hydra.Evaluator.Grpc.ReportRanges.Reader
 import Hydra.Controller.PositiveDiscovery
 
 open Hydra.Controller.PositiveDiscovery
@@ -41,7 +43,68 @@ private def require (condition : Bool) (message : String) : IO Unit :=
 private def document (root outputBasename : String) : IO DerivationJson.Document :=
   IO.ofExcept ((DerivationJson.parse (graph root outputBasename)).mapError (IO.userError ∘ reprStr))
 
+open Hydra.Evaluator.Grpc.ReportRanges (Request Fragment pull)
+open Hydra.Controller.NamedEvaluationMaterialization (Rule selectedOutputs)
+open Hydra.Controller.ReportMaterialization.Core (notify)
+
+-- Change only the second fragment. A failed pull supplies no page to the classifier.
+private def ranges (ordinal : Nat) (line : String) (edit : Fragment → Fragment := id) := do
+  let bytes := line.toUTF8
+  let req : Request := ⟨some "producer", attempt, ordinal, (bytes.size + 1) / 2⟩
+  pull req 2 (fun offset => do
+    let fragment : Fragment := ⟨req.authority, ⟨attempt, ordinal, offset, bytes.size, binding,
+      none, bytes.extract offset (offset + req.limit)⟩⟩
+    return .ok (if offset == 0 then fragment else edit fragment)) id
+
+private def checkReplay : IO Unit := do
+  for edit in ([
+      fun f => { f with echo := some "other" },
+      fun f => { f with chunk.attempt := ⟨42, 4⟩ },
+      fun f => { f with chunk.offset := 0 },
+      fun f => { f with chunk.ordinal := 1 }] : List (Fragment → Fragment)) do
+    let .error _ ← ranges 0 job edit
+      | throw (IO.userError "a misattributed or reordered range produced a page")
+  let initial : State ByteArray Nat String String := State.initial attempt input (fun _ => binding)
+  let rule : Rule := {
+    authority := "producer", profile := "ci", name, output := "debug",
+    originStore := "local", placements := #[] }
+  let model ← IO.mkRef (Hydra.Realization.Registration.State.empty 17 :
+    Hydra.Realization.Registration.State Attempt (List String) String Iets.Job)
+  let registry : Registry Attempt (List String) String Iets.Job :=
+    ⟨fun intent => model.modifyGet (·.ensure 18 intent), pure #[]⟩
+  let receipts ← IO.mkRef (#[] : Array Hydra.Completion.Key)
+  let apply := fun state line => do
+    let reader : Reader ByteArray ByteArray ByteArray := ⟨fun _ ordinal _ => do
+      let (_, page) ← IO.ofExcept ((← ranges ordinal line).mapError IO.userError)
+      return page⟩
+    step (IetsJournal.reader reader) registry state 1
+      (fun c => selectedOutputs #[rule] c.name c.job) (fun c _ => c.job)
+      (fun _ key => receipts.modify (·.push key))
+
+  let .ok first ← apply initial job | throw (IO.userError "missing first registration")
+  let #[(item, _)] := first.registrations | throw (IO.userError "expected one registration")
+  require (item.origin == ⟨attempt, name, "debug"⟩ && item.ordinal == 0)
+    "the registration changed the selected unresolved output or its origin"
+  let (prior, .error (.io _)) ← notify initial first (fun _ => throw (IO.userError "cut"))
+    | throw (IO.userError "a failed notification advanced the checkpoint")
+  require ((check prior attempt binding 0 name).isNone && (← receipts.get) == #[⟨17, 0⟩])
+    "a receipt alone exposed a citation or was lost at the cut"
+  let .ok retry ← apply prior job | throw (IO.userError "lost registration on retry")
+  let (saved, .ok ()) ← notify prior retry (fun _ => pure ())
+    | throw (IO.userError "could not save the retried page")
+  let duplicate := r#"{"attrPath":["ci","job"],"drvPath":"/nix/store/job.drv","outputs":{"debug":null,"out":"/nix/store/job"}}"#
+  let .ok later ← apply saved duplicate | throw (IO.userError "incompatible duplicate")
+  let some cited := check later.state attempt binding 0 name
+    | throw (IO.userError "lost the original positive citation")
+  require (item.evidence == cited.job && cited.job.outputs.contains ("debug", none))
+    "the registration did not cite the unresolved output of the original job"
+  require (later.state.cursor.outcome.isNone && cited.line == job &&
+    (check later.state attempt binding 1 name).isNone && later.registrations.isEmpty &&
+    (← receipts.get) == #[⟨17, 0⟩, ⟨17, 0⟩])
+    "replay changed the key or a duplicate replaced the first positive"
+
 def main : IO Unit := do
+  checkReplay
   let registry : Registry Attempt (List String) Unit Unit := ⟨
     fun _ => throw (IO.userError "unexpected registration in the fixture"), pure #[]⟩
   let initial : State ByteArray Nat String String := State.initial attempt input (fun _ => binding)
