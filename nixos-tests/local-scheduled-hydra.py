@@ -179,9 +179,20 @@ with subtest("The packaged scheduler realizes the reported job while the evaluat
     output = report["outputs"]["out"]
     assert machine.succeed(shlex.join(["cat", output])) == "scheduled\n"
     wait_settlement(1)
-    decisions = [json.loads(line) for line in machine.succeed(planner_log).splitlines() if line.startswith('{"selected":')]
+    # The launcher shares a journal stream across roles. Match the HiGHS
+    # decision by its fields regardless of how the JSON keys were ordered.
+    decisions = []
+    for line in machine.succeed(planner_log).splitlines():
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(row, dict) and "selected" in row:
+            decisions.append(row)
     assert any(
-        type(row["selected"]) is int and row["selected"] == 1 and row["snapshot"].endswith("/remote-window")
+        type(row["selected"]) is int and row["selected"] == 1
+        and isinstance(row.get("snapshot"), str) and row["snapshot"].endswith("/remote-window")
+        and row.get("optimalityVerified") is False
         for row in decisions
     ), decisions
     receipt = read(ledger, execution)
