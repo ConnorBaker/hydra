@@ -5,7 +5,7 @@
       [% FOREACH selection IN selections %]
         [% url = gatewayBuildUrl(selection) %]
         <tr>
-          <td><code>[% HTML.escape(gatewayJobName(selection.name)) %]</code></td>
+          <td>[% INCLUDE "jobset-gateway-job-link.tt" projectName=gatewayJobsetName.0 jobsetName=gatewayJobsetName.1 segments=selection.name %]</td>
           <td>[% HTML.escape(selection.output) %]</td>
           <td>[% IF url %]<a [% HTML.attributes(href => url) %]>View build</a>[% ELSE %]—[% END %]</td>
         </tr>

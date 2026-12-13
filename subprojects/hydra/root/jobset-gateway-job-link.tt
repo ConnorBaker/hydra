@@ -1,0 +1,2 @@
+[% urlJob = c.controller('Job').gatewayJobUrl(c, projectName, jobsetName, segments) %]
+<a [% HTML.attributes(href => urlJob) %] title="Job history"><code>[% HTML.escape(gatewayJobName(segments)) %]</code></a>

@@ -44,6 +44,8 @@ my $html = request(GET $url, Accept => 'text/html')->decoded_content;
 is_deeply(\@requests, ['GET /api/v1/steps'], 'one steps operation for all jobsets');
 like($html, qr{/jobset/p/j/build/42/0/W1siYS5iIl0sIm91dCJd#tabs-steps}, 'literal dot and zero ID');
 like($html, qr{/jobset/p/j/build/42/0/W1siYSIsImIiXSwib3V0Il0#tabs-steps}, 'nested name');
+like($html, qr{/job/p/j/WyJhLmIiXQ"}, 'literal dot is one job segment');
+is(scalar(() = $html =~ m{/job/p/j/WyJhIiwiYiJd"}g), 2, 'both nested outputs link to the same job');
 like($html, qr/>build<.*>copy<.*>substitute<.*>build</s, 'ordered repeated activity');
 like($html, qr/&lt;dep&gt;.*0 ms.*Closed.*Unknown/s, 'closure with no outcome');
 like($html, qr/No build steps were observed/, 'empty trace');

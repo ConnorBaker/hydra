@@ -1,0 +1,42 @@
+[% USE HTML %]
+[% WRAPPER layout.tt title="Queue summary" hideHeader=1 %]
+  <h1 class="page-header">Queue summary</h1>
+  <p>Counts cover reported builds from each jobset’s latest run. Earlier runs can still be active.
+    The service does not report queue age or priority order.</p>
+  <p><a [% HTML.attributes(href => c.uri_for('/status', { view => 'queue' })) %]>View pending and running work</a></p>
+  [% IF gatewayQueue.size %]
+    [% jobsets = c.controller('Jobset') %]
+    <div class="gateway-results table-responsive">
+      <table class="table table-striped table-condensed gateway-records">
+        <thead>
+          <tr><th>Project / Jobset</th><th>Run</th><th>Evaluation</th><th>Pending builds</th><th>Running builds</th></tr>
+        </thead>
+        <tbody>
+          [% FOREACH row IN gatewayQueue %]
+            <tr>
+              <td data-field="Project / Jobset" class="text-break">
+                <a [% HTML.attributes(href => c.controller('Project').gatewayProjectUrl(c, row.project)) %]>[% HTML.escape(row.project) %]</a> /
+                <a [% HTML.attributes(href => jobsets.gatewayJobsetUrl(c, row.project, row.name)) %]>[% HTML.escape(row.name) %]</a>
+                [% UNLESS row.enabled %] <span class="badge badge-secondary">Disabled</span>[% END %]
+              </td>
+              <td data-field="Run">
+                [% IF row.epoch.defined %]
+                  <a [% HTML.attributes(href => jobsets.gatewayJobsetUrl(c, row.project, row.name, 'run', row.epoch, row.runId)) %]>#[% row.runId %]</a>
+                [% ELSIF row.runId.defined %]#[% row.runId %][% ELSE %]&mdash;[% END %]
+              </td>
+              [% IF row.evaluation %]
+                <td data-field="Evaluation">[% HTML.escape(row.evaluation) %]</td>
+                <td data-field="Pending builds">[% row.pending %]</td>
+                <td data-field="Running builds">[% row.running %]</td>
+              [% ELSE %]
+                <td colspan="3">[% IF row.runId.defined %]Activity unavailable[% ELSE %]No run[% END %]</td>
+              [% END %]
+            </tr>
+          [% END %]
+        </tbody>
+      </table>
+    </div>
+  [% ELSE %]
+    <p>No jobsets are configured.</p>
+  [% END %]
+[% END %]

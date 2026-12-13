@@ -285,18 +285,15 @@ private def LocalService.history (service : LocalService) (project name : String
 
 /-- Seek within one immutable snapshot, outside the mutex. The first
 page fixes the last visible run even if subsequent triggers append work. -/
-private def LocalService.historyPage (service : LocalService) (project name : String)
+private def Entry.historyPage (entry : Entry) (epoch : String)
     (cursor : Option HistoryCursor) (limit : Nat) : IO HistoryResult := do
-  unless 0 < limit && limit ≤ maxHistoryPageSize do throw (IO.userError "invalid history page width")
-  let some entry ← service.state.atomically do
-      return (← get).entries.find? (fun e => (e.jobset.project, e.jobset.name) == (project, name))
-    | return .unknown
+  let (project, name) := (entry.jobset.project, entry.jobset.name)
   let some last := entry.latest
     | return if cursor.isSome then .expired else .page ⟨project, name, #[], 0, none, none⟩
-  let handle := fun id => (⟨some service.epoch, id⟩ : RunHandle)
+  let handle := fun id => (⟨some epoch, id⟩ : RunHandle)
   let after := cursor.elim 0 (·.after)
   let bound := cursor.elim (handle last.id) (·.through)
-  if cursor.isSome && (after == 0 || after ≥ bound.id || bound.epoch != some service.epoch ||
+  if cursor.isSome && (after == 0 || after ≥ bound.id || bound.epoch != some epoch ||
       (bound.id != last.id && !entry.previous.contains bound.id)) then return .expired
   let mut runs := #[]
   for (id, _) in entry.previous[after<...*] do
@@ -306,14 +303,38 @@ private def LocalService.historyPage (service : LocalService) (project name : St
   if runs.size < limit && last.id == bound.id then runs := runs.push bound
   historySlice project name cursor limit bound runs
 
+private def LocalService.snapshot (service : LocalService) (project name : String) : IO (Option Entry) :=
+  service.state.atomically do
+    return (← get).entries.find? (fun e => (e.jobset.project, e.jobset.name) == (project, name))
+
+private def Entry.lookup (entry : Entry) (id : Nat) : Option Run :=
+  entry.latest.filter (·.id == id) <|> entry.previous.get? id
+
+private def LocalService.historyPage (service : LocalService) (project name : String)
+    (cursor : Option HistoryCursor) (limit : Nat) : IO HistoryResult := do
+  unless 0 < limit && limit ≤ maxHistoryPageSize do throw (IO.userError "invalid history page width")
+  let some entry ← service.snapshot project name | return .unknown
+  entry.historyPage service.epoch cursor limit
+
+private def LocalService.jobPage (service : LocalService) (project name : String)
+    (job : List String) (cursor : Option HistoryCursor) (limit : Nat) : IO JobResult := do
+  unless validJob job do throw (IO.userError "invalid job name")
+  unless 0 < limit && limit ≤ maxHistoryPageSize do throw (IO.userError "invalid history page width")
+  let some entry ← service.snapshot project name | return .unknown
+  match ← entry.historyPage service.epoch cursor limit with
+  | .unknown => return .unknown
+  | .expired => return .expired
+  | .page page =>
+    let outputs := outputsFor entry.jobset.selections job
+    let rows : Array JobRun := page.runs.map fun key =>
+      ⟨key, outputs, (entry.lookup key.id).map (·.observeJob job)⟩
+    return .page ⟨job, outputs, page, rows⟩
+
 private def LocalService.run (service : LocalService) (project name epoch : String) (id : Nat) :
     IO (Option RunDetail) := do
   unless epoch == service.epoch do return none
-  let some entry ← service.state.atomically do
-      return (← get).entries.find? (fun e => (e.jobset.project, e.jobset.name) == (project, name))
-    | return none
-  let found := entry.latest.filter (·.id == id) <|> entry.previous.get? id
-  return found.map fun run => ⟨project, name, epoch, entry.jobset.selections, run⟩
+  let some entry ← service.snapshot project name | return none
+  return (entry.lookup id).map fun run => ⟨project, name, epoch, entry.jobset.selections, run⟩
 
 private def LocalService.updateRun (service : LocalService) (index id : Nat) (update : Run → Run) : IO Unit :=
   service.state.atomically do
@@ -451,7 +472,7 @@ public def openWith (jobsets : Array Jobset) (runtime : Runtime) : IO Service :=
   return ⟨service.list, service.read, (fun project name force _ => service.trigger project name force),
     service.history, service.run, service.historyPage,
     (do return { mode := .local, machines := ← runtime.machines, jobsets := ← service.list }),
-    service.steps⟩
+    service.steps, service.jobPage⟩
 
 /-- Check the static operator configuration and use the configured Iets and Nix tools. -/
 public def openService (config : Config) : IO Service := do

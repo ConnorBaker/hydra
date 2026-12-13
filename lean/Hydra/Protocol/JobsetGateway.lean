@@ -234,7 +234,7 @@ public theorem checked_exchange (request : Command) (raw : ServiceReply request)
   apply exchange_trace
   cases request with
   | list | operations | steps => trivial
-  | read | history | historyPage | run => trivial
+  | read | history | historyPage | jobPage | run => trivial
   | trigger project name force identity =>
     cases raw <;> try exact True.intro
     by_cases h : identity.any (fun id => !id.trimAscii.isEmpty) = true <;>

@@ -37,6 +37,39 @@ sub page {
     return request(GET("http://localhost$path", Accept => $type // 'text/html'));
 }
 
+{
+    local $activity->{status} = 'failed';
+    local $activity->{builds} = [$build,
+        map { +{selection => {name => [$_], output => 'out'}, status => $_} }
+        qw(running failed unconfirmed succeeded pending)];
+    my $registered = {%$latest, name => 'registered', activity => undef};
+    my $empty = {%$latest, name => 'empty', activity => {%$activity, builds => []}};
+    push @jobsets, $registered, $empty;
+    for my $path ('/', '/project/p') {
+        @reads = ();
+        my $index = page($path)->decoded_content;
+        is_deeply(\@reads, ['GET /api/v1/jobsets'], "$path uses one summary read");
+        like($index, qr{/jobset/p/j/run/45/0">Run 0</a>\s*<span[^>]+>Failed</span>}, "$path links exact failed run");
+        like($index, qr{data-field="Evaluation"><span[^>]+>Succeeded</span>}, "$path independent evaluation");
+        like($index, qr{>2 running</span>}, "$path counts repeated outcomes");
+        for my $status (qw(failed unconfirmed succeeded pending)) {
+            like($index, qr{>1 $status</span>}, "$path counts $status");
+        }
+        like($index, qr{>Disabled</span>}, "$path keeps disabled jobsets visible");
+        like($index, qr{/registered/run/45/0">Run 0</a>\s*<span[^>]+>Registered</span>}, "$path registration only");
+        like($index, qr{data-field="Reported builds">Unavailable}, "$path missing activity");
+        like($index, qr{data-field="Reported builds">\s*0\s*</td>}, "$path observed zero builds");
+        unlike($index, qr{/legacy/run/}, "$path cannot link a run without its epoch");
+        if ($path eq '/') {
+            like($index, qr{>No run[\s<]}, 'never triggered');
+        } else {
+            unlike($index, qr{/jobset/q/}, 'project scope');
+        }
+    }
+    splice @jobsets, -2;
+    @reads = ();
+}
+
 like(page('/')->decoded_content, qr{href="[^"]*/status"}, 'navigation to status');
 my $html = page('/status')->decoded_content;
 is_deeply(\@reads, [('GET /api/v1/jobsets') x 2], 'one summary request per page');
@@ -83,6 +116,10 @@ is_deeply(\@reads, [], 'no upstream command');
     is_deeply($builds->{rows}, $running->{rows}, 'builds in the chosen jobset');
     is($builds->{unavailable}, 0, 'outside jobsets excluded');
     like(page($path)->decoded_content, qr{jobset=j}, 'scope retained in links');
+    my $scoped = page('/status?jobset=j&state=running&project=p&view=builds')->decoded_content;
+    like($scoped, qr{/job/p/j/WyJhLmIiXQ"}, 'job and output have separate links');
+    like($scoped, qr{dropdown-item active"[^>]+jobset=j[^>]*>Latest builds</a>}, 'scope highlights builds regardless of filter order');
+    like($scoped, qr{/jobset/p/j/runs"[^>]*>\s*Evaluations}, 'jobset menu opens evaluation history');
     is(page($url . 'builds&project=q&jobset=j')->code, 404, 'project mismatch');
     is(page($url . 'builds&jobset=j')->code, 400, 'jobset needs project');
     is(page($path . '&project=q')->code, 400, 'duplicate scope');

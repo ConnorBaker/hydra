@@ -35,7 +35,17 @@ private def checkCommands (curl : System.FilePath) : IO Unit := do
     jobsets := #[]
     machines := #[{ role := .evaluation, name := "host" }, { role := .realization, name := "host" }] }
   let first ← IO.mkRef true
+  let bound : Hydra.Jobset.RunHandle := ⟨some "71", 9⟩
+  let page : Hydra.Jobset.JobPage := {
+    job := ["a.b"]
+    configured := #["dev"]
+    history := ⟨"fixture", "publication", #[bound], 0, some bound, none⟩
+    rows := #[⟨bound, #["out", "dev"], some ⟨.running, .succeeded, #[⟨"out", .succeeded⟩]⟩⟩] }
   let service := { service with
+    jobPage := fun _ _ _ cursor limit => do
+      unless limit == 1 do throw (IO.userError "changed page width")
+      if cursor.isSome then return .expired
+      return .page page
     operations := pure status
     steps := do
       unless ← first.swap false do throw (IO.userError "private steps diagnostic")
@@ -58,6 +68,13 @@ private def checkCommands (curl : System.FilePath) : IO Unit := do
     request "steps" 500 failure #[]
     let check := fun (path : String) => request s!"jobsets/{path}"
     check "fixture/publication" 200 (Json.mkObj [("jobset", toJson detail)]) #[]
+    let jobs := "fixture/publication/jobs/"
+    let dotted := jobs ++ "%5B%22a.b%22%5D/page/1/"
+    check (dotted ++ "first") 200 (toJson page) #[]
+    -- A response for ["a.b"] cannot answer ["a", "b"].
+    check (jobs ++ "%5B%22a%22%2C%22b%22%5D/page/1/first") 500 failure #[]
+    check (dotted ++ "8/9/71") 404 (Json.mkObj [("error", toJson "history cursor expired"),
+      ("code", toJson "expired_history")]) #[]
     let missing := Json.mkObj [("error", toJson "unknown jobset"), ("code", toJson "unknown_jobset")]
     check "fixture/absent" 404 missing #[]
     check "fixture/absent/trigger" 404 missing #["--json", "{\"force\":false}"]
@@ -322,6 +339,13 @@ private def checkEnrollment : IO Unit := do
   let stale := { cursor with through := { cursor.through with epoch := some "214" } }
   let .expired ← extended.historyPage #[updated] "demo" "one" (some stale) 2
     | throw (IO.userError "accepted replacement history")
+  let .page prior ← extended.jobPage #[updated] "demo" "one" ["job"] (some cursor) 2
+    | throw (IO.userError "lost retained job page")
+  unless prior.valid (some cursor) 2 && prior.configured.isEmpty &&
+      prior.rows == #[⟨⟨some "213", 4⟩, #["out"], none⟩] do
+    throw (IO.userError "job history used current selections or inferred a build from registration")
+  let .expired ← extended.jobPage #[updated] "demo" "one" ["job"] (some stale) 2
+    | throw (IO.userError "resumed a job page across a replaced bound")
   let read := reopened.readHistory #[updated] (fun r =>
     pure ⟨{ id := r.attempt.invocation.toNat, source := r.binding.source }, rfl, rfl⟩)
   for (epoch, id) in [("213", 2), ("213", 3), ("214", 4), ("213", UInt64.size + 4)] do
@@ -548,6 +572,13 @@ private def checkLocal : IO Unit := do
   unless run.status == .failed && run.evaluation.status == .succeeded &&
       build.status == .unconfirmed && build.selection.name == ["job"] && (← effects.get) == 4 do
     throw (IO.userError s!"unexpected missing selection outcome: {(toJson run).compress}")
+  for (name, builds) in [("job", (#[⟨"out", .unconfirmed⟩] : Array Hydra.Jobset.JobBuild)), ("missing", #[])] do
+    let .page jobs ← service.jobPage "demo" partialJob.name [name] none 1
+      | throw (IO.userError "missing local job page")
+    let #[item] := jobs.rows | throw (IO.userError "missing local job row")
+    unless jobs.valid none 1 && item.handle.id == id && item.outputs == #["out"] &&
+        item.observation == some ⟨.failed, .succeeded, builds⟩ do
+      throw (IO.userError "job page confused an omitted build with an unconfirmed result")
   let #[one, two] ← service.list | throw (IO.userError "missing jobset summaries")
   unless one.runId == some 3 && one.epoch == some epoch && two.runId == some id &&
       one.activity.any (·.status == .unconfirmed) && two.activity.any (fun a =>

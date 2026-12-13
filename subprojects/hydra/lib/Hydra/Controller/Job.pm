@@ -8,9 +8,32 @@ use Hydra::Helper::Nix;
 use Hydra::Helper::CatalystUtils;
 use JSON::MaybeXS;
 use Net::Prometheus;
+use Hydra::Helper::JobsetGateway;
+use JSON::PP ();
+use MIME::Base64 qw(encode_base64url decode_base64url);
+use URI::Escape qw(uri_escape_utf8);
+
+# A dot can belong to a segment. Never reconstruct the path from a display name.
+sub gatewayJobUrl {
+    my ($self, $c, $project, $name, $segments) = @_;
+    return $c->uri_for('/job', uri_escape_utf8($project), uri_escape_utf8($name),
+        encode_base64url(encode_json($segments)));
+}
+
 
 sub job : Chained('/') PathPart('job') CaptureArgs(3) {
     my ($self, $c, $projectName, $jobsetName, $jobName) = @_;
+
+    if ($c->stash->{jobsetGatewayOnly}) {
+        notFound($c, 'This job page is unavailable.') unless $c->action->name eq 'overview';
+        my $segments = eval { JSON::PP->new->utf8->allow_bignum->decode(decode_base64url($jobName)) };
+        notFound($c, 'Invalid job name.')
+            unless Hydra::Helper::JobsetGateway::valid_segmented_name($segments)
+                && encode_base64url(encode_json($segments)) eq $jobName;
+        $c->stash->{gatewayJobsetName} = [$projectName, $jobsetName];
+        $c->stash->{gatewayJobSegments} = $segments;
+        return;
+    }
 
     $c->stash->{jobset} = $c->model('DB::Jobsets')->find({ project => $projectName, name => $jobsetName });
 
@@ -116,8 +139,54 @@ sub prometheus : Chained('job') PathPart('prometheus') Args(0) {
     $c->forward('Hydra::View::Plain');
 }
 
+sub _gatewayOverview {
+    my ($self, $c) = @_;
+    my $stash = $c->stash;
+    my $name = $stash->{gatewayJobsetName};
+    my $segments = $stash->{gatewayJobSegments};
+    my $jobsets = $c->controller('Jobset');
+    my $query = $c->req->query_parameters;
+    my $cursor;
+    $cursor = $jobsets->gatewayHistoryCursor($c, $query->{cursor}) if exists $query->{cursor};
+    my $page = $jobsets->gatewayRequest($c, sub { $_[0]->read_job_page(@$name, $segments, $cursor) });
+    notFound($c, "This jobset doesn't exist.") unless defined $page;
+    notFound($c, 'This history page has expired. Reopen the job from the jobset.')
+        if ($page->{code} // '') eq 'expired_history';
+
+    my $url = $self->gatewayJobUrl($c, @$name, $segments);
+    my $next = $page->{history}->{next};
+    $stash->{gatewayHistoryFirst} = $url if $cursor;
+    $stash->{gatewayHistoryNext} = $jobsets->gatewayHistoryPageUrl($url, $next) if $next;
+    $stash->{gatewayJobsetUrl} = $jobsets->gatewayJobsetUrl($c, @$name);
+    $stash->{gatewayJobName} = \&Hydra::Controller::Jobset::gatewayJobName;
+    $stash->{gatewayJobPage} = $page;
+
+    my @rows;
+    for my $run (@{$page->{rows}}) {
+        my ($epoch, $id) = @{$run->{handle}}{qw(epoch id)};
+        my $seen = $run->{observation};
+        my $row = { id => $id, observation => $seen, outputs => [] };
+        push @rows, $row;
+        $row->{url} = $jobsets->gatewayJobsetUrl($c, @$name, 'run', $epoch, $id) if defined $epoch;
+        my %builds = $seen ? (map { $_->{output} => $_->{status} } @{$seen->{builds}}) : ();
+        for my $output (@{$run->{outputs}}) {
+            my $entry = { name => $output, status => $builds{$output} };
+            push @{$row->{outputs}}, $entry;
+            next unless defined $epoch && defined $entry->{status};
+            $entry->{url} = $jobsets->gatewayBuildUrl($c, @$name, $epoch, $id,
+                { name => $segments, output => $output });
+        }
+    }
+    $stash->{gatewayJobRows} = \@rows;
+    $stash->{template} = 'gateway-job.tt';
+    return $self->status_ok($c, entity => $page);
+}
+
+
 sub overview : Chained('job') PathPart('') Args(0) {
     my ($self, $c) = @_;
+
+    return $self->_gatewayOverview($c) if $c->stash->{jobsetGatewayOnly};
 
     $c->stash->{template} = 'job.tt';
 

@@ -7,7 +7,7 @@ use JSON::MaybeXS qw(encode_json is_bool);
 use JSON::PP ();
 use LWP::UserAgent;
 use URI;
-use URI::Escape qw(uri_escape_utf8);
+use URI::Escape qw(uri_escape uri_escape_utf8);
 
 sub only {
     my ($config) = @_;
@@ -76,7 +76,7 @@ sub _json_object {
     my $result = eval { JSON::PP->new->utf8->allow_bignum->decode($response->content) };
     die "Jobset gateway returned an invalid JSON object\n" unless ref $result eq 'HASH';
     # Each reply selects one operation result or a tagged error.
-    my @tags = grep { exists $result->{$_} } qw(jobset jobsets runs run steps operations accepted code);
+    my @tags = grep { exists $result->{$_} } qw(jobset jobsets runs run job steps operations accepted code);
     die "Jobset gateway returned an ambiguous reply\n"
         unless @tags == 1 && ($tags[0] eq 'code' || !exists $result->{error});
     return $result;
@@ -120,15 +120,23 @@ sub _status {
         && ($value->{status} // '') =~ /\A(?:pending|running|succeeded|failed|unconfirmed)\z/;
 }
 
+sub valid_segmented_name {
+    my ($segments) = @_;
+    return ref $segments eq 'ARRAY' && @$segments && !grep { !_string($_) || !length $_ } @$segments;
+}
+
+sub _valid_output {
+    my ($output) = @_;
+    return _string($output) && $output =~ /[^\t\n\r ]/ && $output ne '*' && $output !~ /[,^#]/;
+}
+
 sub _check_selections {
     my ($selections) = @_;
     my %seen;
     for my $selection (@$selections) {
         die "Jobset gateway returned an invalid selection\n"
-            unless ref $selection eq 'HASH' && ref $selection->{name} eq 'ARRAY'
-            && @{$selection->{name}} && !grep({ !_string($_) || !length $_ } @{$selection->{name}})
-            && _string($selection->{output}) && $selection->{output} =~ /[^\t\n\r ]/
-            && $selection->{output} ne '*' && $selection->{output} !~ /[,^#]/;
+            unless ref $selection eq 'HASH' && valid_segmented_name($selection->{name})
+            && _valid_output($selection->{output});
         # Preserve segment boundaries, including dots inside a segment.
         my $key = encode_json([$selection->{name}, $selection->{output}]);
         die "Jobset gateway returned a duplicate selection\n" if $seen{$key}++;
@@ -284,7 +292,7 @@ sub read_jobset {
 
 sub _history_reply {
     my ($self, $project, $name, $suffix, $absent, $continuation) = @_;
-    my $path = _jobset_path($project, $name) . '/runs' . $suffix;
+    my $path = _jobset_path($project, $name) . $suffix;
     my $response = $self->_request('GET', $path);
     if ($response->code == 404) {
         my $code = _json_object($response)->{code} // '';
@@ -292,9 +300,11 @@ sub _history_reply {
         return {code => $code} if $continuation && $code eq 'expired_history';
     }
     my $result = _json_reply($response);
+    my $scope = exists $result->{job} ? $result->{history} : $result;
     die "Jobset gateway returned a different jobset\n"
-        unless !exists $result->{code} && _string($result->{project}) && _string($result->{name})
-        && $result->{project} eq $project && $result->{name} eq $name;
+        unless !exists $result->{code} && ref $scope eq 'HASH'
+        && _string($scope->{project}) && _string($scope->{name})
+        && $scope->{project} eq $project && $scope->{name} eq $name;
     return $result;
 }
 
@@ -326,7 +336,7 @@ sub _check_runs {
 
 sub read_history {
     my ($self, $project, $name) = @_;
-    my $history = $self->_history_reply($project, $name, '', 'unknown_jobset') // return undef;
+    my $history = $self->_history_reply($project, $name, '/runs', 'unknown_jobset') // return undef;
     _check_runs($history->{runs});
     # Legacy full replies omit the page fields. Never accept a partial list.
     die "Jobset gateway returned a partial history\n"
@@ -341,8 +351,58 @@ sub _same_handle {
         && ($row->{epoch} // '') eq ($through->{epoch} // '');
 }
 
+sub _check_outputs {
+    my ($outputs) = @_;
+    die "Jobset gateway returned invalid outputs\n" unless ref $outputs eq 'ARRAY';
+    my %selected;
+    for my $output (@$outputs) {
+        die "Jobset gateway returned an invalid job output\n"
+            unless _valid_output($output) && !$selected{$output}++;
+    }
+    return \%selected;
+}
+
+sub _check_job_rows {
+    my ($result, $job, $handles) = @_;
+    my $invalid = "Jobset gateway returned an invalid job page\n";
+    my $rows = $result->{rows};
+    die $invalid unless keys %$result == 4 && valid_segmented_name($result->{job})
+        && encode_json($result->{job}) eq encode_json($job)
+        && ref $rows eq 'ARRAY' && @$rows == @$handles;
+    _check_outputs($result->{configured});
+
+    # A row exists for each run, even if the job was not selected.
+    # Current configuration can differ from any of those earlier selections.
+    for my $i (0 .. $#$rows) {
+        my $row = $rows->[$i];
+        die $invalid unless ref $row eq 'HASH' && keys %$row == 3
+            && _same_handle($row->{handle}, $handles->[$i]) && exists $row->{observation};
+        my $selected = _check_outputs($row->{outputs});
+        my $obs = $row->{observation};
+        next unless defined $obs;
+        die $invalid unless _status($obs) && keys %$obs == 3
+            && _status({status => $obs->{evaluation}}) && ref $obs->{builds} eq 'ARRAY';
+        for my $build (@{$obs->{builds}}) {
+            # Each reported build consumes one selection. Others may have no report.
+            die $invalid unless _status($build) && keys %$build == 2
+                && _string($build->{output}) && delete $selected->{$build->{output}};
+        }
+    }
+}
+
+sub read_job_page {
+    my ($self, $project, $name, $job, $cursor) = @_;
+    die "Invalid segmented job name\n" unless valid_segmented_name($job);
+    return $self->_read_page($project, $name, $cursor, $job);
+}
+
 sub read_history_page {
     my ($self, $project, $name, $cursor) = @_;
+    return $self->_read_page($project, $name, $cursor, undef);
+}
+
+sub _read_page {
+    my ($self, $project, $name, $cursor, $job) = @_;
     my $limit = 32;
     my ($after, $path) = (0, "/page/$limit/first");
     if (defined $cursor) {
@@ -356,17 +416,26 @@ sub read_history_page {
             && compare_ids($after, $id) < 0 && (!defined $epoch || _epoch($epoch));
         $path = "/page/$limit/$after/$id" . (defined $epoch ? "/$epoch" : '');
     }
-    my $page = $self->_history_reply($project, $name, $path, 'unknown_jobset', defined $cursor)
+    my $prefix = defined $job ? '/jobs/' . uri_escape(encode_json($job)) : '/runs';
+    my $result = $self->_history_reply($project, $name, $prefix . $path, 'unknown_jobset', defined $cursor)
         // return undef;
-    return $page if exists $page->{code};
+    return $result if exists $result->{code};
+    my $page = defined $job ? $result->{history} : $result;
+    _check_history_page($page, $cursor, $limit, $after);
+    _check_job_rows($result, $job, $page->{runs}) if defined $job;
+    return $result;
+}
 
+sub _check_history_page {
+    my ($page, $cursor, $limit, $after) = @_;
+    die "Jobset gateway returned no history page\n" unless ref $page eq 'HASH';
     my $invalid = "Jobset gateway returned an invalid history page\n";
     my ($runs, $through, $next) = @{$page}{qw(runs through next)};
     die $invalid unless keys %$page == 6 && _nat($page->{after}) && compare_ids($page->{after}, $after) == 0
         && ref $runs eq 'ARRAY' && @$runs <= $limit
         && exists $page->{through} && exists $page->{next};
     _check_runs($runs, $after);
-    return $page if !$after && !@$runs && !defined $through && !defined $next;
+    return if !$after && !@$runs && !defined $through && !defined $next;
     die $invalid unless @$runs && _handle($through, 1)
         && (!$cursor || _same_handle($through, $cursor->{through}));
 
@@ -380,7 +449,6 @@ sub read_history_page {
     } else {
         die $invalid unless _same_handle($last, $through);
     }
-    return $page;
 }
 
 sub read_run {
@@ -388,7 +456,7 @@ sub read_run {
     die "Invalid run identity\n"
         unless defined $epoch && !ref $epoch && $epoch =~ /\A[1-9][0-9]{0,39}\z/
         && defined $id && !ref $id && $id =~ /\A(?:0|[1-9][0-9]*)\z/;
-    my $detail = $self->_history_reply($project, $name, "/$epoch/$id", 'unknown_run') // return undef;
+    my $detail = $self->_history_reply($project, $name, "/runs/$epoch/$id", 'unknown_run') // return undef;
     die "Jobset gateway returned a different run\n"
         unless _epoch($detail->{epoch}) && $detail->{epoch} eq $epoch
         && ref $detail->{run} eq 'HASH'

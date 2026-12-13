@@ -150,6 +150,7 @@ second command. -/
 def followRun? (index : Nat) : Value → Option Command
   | .result (.history p n) (.observed (some history)) => selectRun? p n index history.val.runs
   | .result (.historyPage p n _ _) (.observed ⟨.page page, _⟩) => selectRun? p n index page.runs
+  | .result (.jobPage p n _ _ _) (.observed ⟨.page page, _⟩) => selectRun? p n index page.history.runs
   | _ => none
 
 private theorem selectRun_iff {p n epoch : String} {id index : Nat} {runs : Array Jobset.RunHandle} :
@@ -285,5 +286,46 @@ theorem page_run_iff (first second : Service) (s t : Token) (old next : Value)
     obtain ⟨final, lookup⟩ :=
       (run_exchange_iff (service := second) (t := t) answer next).mpr read
     exact ⟨listed, final, trace, by rw [stored]; exact selectRun_iff.mpr picked, lookup⟩
+
+/-- A job page can be delivered by the projected endpoints precisely when
+the selected callback returns it, the scope and every name segment match,
+and it passes the page checks. This does not authenticate the provider's
+attribution of observations to registrations. -/
+theorem job_page_iff (service : Service) (s : Token) (old : Value)
+    (p n : String) (job : List String) (cursor : Option Jobset.HistoryCursor) (limit : Nat)
+    (page : Jobset.JobPage) :
+    let query := Command.jobPage p n job cursor limit
+    (∃ (valid : jobPageMatches p n job cursor limit (.page page)), ∃ final,
+      (endpointLts (dispatched service s)).MTr (initial query old)
+        [.com .caller .gateway (.command query),
+         .com .gateway .caller (.result query (.observed ⟨.page page, valid⟩))] final) ↔
+      page.history.project = p ∧ page.history.name = n ∧ page.job = job ∧
+      page.valid cursor limit ∧ ∃ t, service.jobPage p n job cursor limit s = .ok (.page page) t := by
+  intro query
+  have checked : jobPageMatches p n job cursor limit (.page page) ↔
+      page.history.project = p ∧ page.history.name = n ∧ page.job = job ∧
+      page.valid cursor limit := by simp [jobPageMatches, and_assoc]
+  constructor
+  · rintro ⟨valid, final, trace⟩
+    obtain ⟨hp, hn, hj, shape⟩ := checked.mp valid
+    refine ⟨hp, hn, hj, shape, ?_⟩
+    obtain ⟨_, _, _, _, _, _, eq, ⟨t, done⟩, _⟩ := exchange_inv trace
+    cases eq
+    rw [dispatch_outcome] at done
+    simp only [operation, query, invoke] at done
+    cases seen : service.jobPage p n job cursor limit s with
+    | error => rw [seen] at done; cases done
+    | ok raw u =>
+      rw [seen] at done
+      simp only [checkReply] at done
+      split at done <;> cases done
+      exact ⟨_, rfl⟩
+  · rintro ⟨hp, hn, hj, shape, t, read⟩
+    have valid := checked.mpr ⟨hp, hn, hj, shape⟩
+    refine ⟨valid, (exchange_trace (dispatched service s) query old
+      (.observed ⟨.page page, valid⟩) ?_).imp (fun _ h => h.1)⟩
+    refine ⟨t, ?_⟩
+    rw [dispatch_outcome]
+    simp [operation, query, invoke, read, checkReply, valid]
 
 end Hydra.Web.Http.Observation

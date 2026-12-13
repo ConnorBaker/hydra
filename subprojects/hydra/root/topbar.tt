@@ -6,15 +6,22 @@
     </div>
   </li>
 [% END %]
+[% BLOCK gatewayMenuItem %]
+  <a class="dropdown-item[% IF selected %] active[% END %]"
+     [%+ HTML.attributes(href => uri) %]>[% HTML.escape(title) %]</a>
+[% END %]
 [% IF jobsetGatewayOnly %]
 <ul class="navbar-nav mr-auto">
   [% INCLUDE navItem uri=c.uri_for('/') title="Projects" %]
   [% WRAPPER makeSubMenu title="Status" %]
     [% INCLUDE menuItem uri=c.uri_for('/status', { view => 'queue' }) title="Queue" %]
+    [% INCLUDE menuItem uri=c.uri_for('/queue-summary') title="Queue summary" %]
     [% INCLUDE menuItem uri=c.uri_for('/status', { view => 'running' }) title="Running builds" %]
     [% INCLUDE menuItem uri=c.uri_for('/machines') title="Machine status" %]
     [% INCLUDE menuItem uri=c.uri_for('/status', { view => 'evals' }) title="Latest evaluations" %]
-    [% INCLUDE menuItem uri=c.uri_for('/status', { view => 'builds' }) title="Latest builds" %]
+    [% INCLUDE gatewayMenuItem title="Latest builds"
+        uri=c.uri_for('/status', { view => 'builds' })
+        selected=(gatewayView == 'builds' && !gatewayProjectName.defined) %]
     [% INCLUDE menuItem uri=c.uri_for('/steps') title="Latest steps" %]
     [% INCLUDE menuItem uri=c.uri_for('/queue-runner-status') title="Queue Runner Status" %]
     <div class="dropdown-divider"></div>
@@ -28,7 +35,9 @@
       <h6 class="dropdown-header">[% HTML.escape(gatewayProjectName) %]</h6>
       <div class="dropdown-divider"></div>
       [% INCLUDE menuItem uri=c.controller('Project').gatewayProjectUrl(c, gatewayProjectName) title="Overview" %]
-      [% INCLUDE menuItem uri=c.uri_for('/status', { view => 'builds', project => gatewayProjectName }) title="Latest builds" %]
+      [% INCLUDE gatewayMenuItem title="Latest builds"
+        uri=c.uri_for('/status', { view => 'builds', project => gatewayProjectName })
+        selected=(gatewayView == 'builds' && !gatewayJobsetName) %]
     [% END %]
   [% END %]
   [% IF gatewayJobsetName %]
@@ -37,12 +46,26 @@
       <h6 class="dropdown-header">[% HTML.escape(gatewayJobsetName.1) %]</h6>
       <div class="dropdown-divider"></div>
       [% INCLUDE menuItem uri=jobsetUrl title="Overview" %]
-      [% INCLUDE menuItem uri=jobsetUrl _ '#tabs-evaluations' title="Evaluations" %]
+      [% INCLUDE gatewayMenuItem title="Evaluations"
+        uri=c.controller('Jobset').gatewayJobsetUrl(c, gatewayProjectName, gatewayJobsetName.1, 'runs')
+        selected=(c.action.name == 'gateway_runs') %]
       [% INCLUDE menuItem uri=jobsetUrl _ '#tabs-jobs' title="Jobs" %]
       [% INCLUDE menuItem uri=jobsetUrl _ '#tabs-builds' title="Builds" %]
-      [% INCLUDE menuItem uri=c.uri_for('/status', { view => 'builds', project => gatewayProjectName, jobset => gatewayJobsetName.1 }) title="Latest builds" %]
+      [% INCLUDE gatewayMenuItem title="Latest builds"
+        uri=c.uri_for('/status', { view => 'builds', project => gatewayProjectName, jobset => gatewayJobsetName.1 })
+        selected=(gatewayView == 'builds') %]
       [% INCLUDE menuItem uri=jobsetUrl _ '#tabs-status' title="Status" %]
       [% INCLUDE menuItem uri=jobsetUrl _ '#tabs-configuration' title="Configuration" %]
+    [% END %]
+    [% segments = gatewayJobSegments || gatewayBuild.selection.name %]
+    [% IF segments %]
+      [% WRAPPER makeSubMenu title="Job" %]
+        <h6 class="dropdown-header text-wrap text-break">[% HTML.escape(gatewayJobName(segments)) %]</h6>
+        <div class="dropdown-divider"></div>
+        [% INCLUDE gatewayMenuItem title="Job history"
+          uri=c.controller('Job').gatewayJobUrl(c, gatewayProjectName, gatewayJobsetName.1, segments)
+          selected=gatewayJobSegments %]
+      [% END %]
     [% END %]
   [% END %]
 </ul>

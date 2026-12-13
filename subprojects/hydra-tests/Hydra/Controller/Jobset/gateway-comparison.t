@@ -55,6 +55,7 @@ sub get_page {
 my $page_json = get_page('runs', 'application/json')->content;
 unlike($page_json, qr/"(?:id|after)"\s*:\s*"/, 'row and cursor IDs remain numeric');
 my $history = get_page('runs')->decoded_content;
+like($history, qr{dropdown-item active"[^>]+/runs">Evaluations</a>}, 'history highlights Evaluations');
 like($history, qr/value="10-1"\s+selected/, 'select previous addressable run by default');
 unlike($history, qr{<option[^>]*>Run 3</option>}, 'skip an unaddressable run');
 like($history, qr{/run/70/37">Latest run 37}, 'latest exact run visible from the first page');
@@ -81,6 +82,7 @@ like($html, qr/source&lt;1&gt;.*source&lt;37&gt;/s, 'both original sources escap
 like($html, qr/Status changed.*Derivation path changed/s, 'both changes visible');
 my @links = $html =~ m{href="[^"]*/jobset/p/j/((?:run|build)/[^"]+)"}g;
 is(scalar @links, 4, 'links to both runs and builds');
+like($html, qr{/job/p/j/WyJhLmIiXQ"}, 'compare by output and open the scoped job');
 is(get_page($_)->code, 200, "opens $_") for @links;
 is(get_page('runs?base=70-37&target=10-1')->code, 200, 'opposite comparison direction');
 like(get_page('runs?base=10-0&target=20-2', 'application/json')->content,

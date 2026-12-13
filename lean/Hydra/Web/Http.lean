@@ -83,7 +83,7 @@ private def decimal? (segment : String) : Option Nat := do
   return value
 
 private def historyPage (service : Jobset.Service) (p n width : String)
-    (resume : Option (String × String × Option String)) :
+    (resume : Option (String × String × Option String)) (encodedJob : Option String := none) :
     ContextAsync (Response Body.Full) := do
   let invalid := errorResponse .badRequest "invalid history page request" (code := some "invalid_page")
   let some limit := if width == "default" then some Jobset.maxHistoryPageSize else decimal? width
@@ -96,10 +96,22 @@ private def historyPage (service : Jobset.Service) (p n width : String)
       let some id := decimal? bound | return ← invalid
       unless 0 < after && after < id && !epoch.any (·.trimAscii.isEmpty) do return ← invalid
       pure (some (⟨after, ⟨epoch, id⟩⟩ : Jobset.HistoryCursor))
+  let unknown := errorResponse .notFound "unknown jobset" (code := some "unknown_jobset")
+  let expired := errorResponse .notFound "history cursor expired" (code := some "expired_history")
+  if let some encoded := encodedJob then
+    let invalidJob := errorResponse .badRequest "expected a nonempty array of nonempty job segments"
+      (code := some "invalid_job")
+    let .ok job := Json.parse encoded >>= fromJson? (α := List String) | return ← invalidJob
+    unless Jobset.validJob job do return ← invalidJob
+    let .observed answer ← dispatch service (.jobPage p n job cursor limit) | return ← unavailable
+    return ← match answer.val with
+      | .unknown => unknown
+      | .expired => expired
+      | .page page => jsonResponse .ok (toJson page)
   let .observed answer ← dispatch service (.historyPage p n cursor limit) | unavailable
   match answer.val with
-  | .unknown => errorResponse .notFound "unknown jobset" (code := some "unknown_jobset")
-  | .expired => errorResponse .notFound "history cursor expired" (code := some "expired_history")
+  | .unknown => unknown
+  | .expired => expired
   | .page page => jsonResponse .ok (toJson page)
 
 private def route (service : Jobset.Service) (request : Request Body.Stream) :
@@ -128,6 +140,12 @@ private def route (service : Jobset.Service) (request : Request Body.Stream) :
     match answer with
     | some history => jsonResponse .ok (toJson history.val)
     | none => errorResponse .notFound "unknown jobset" (code := some "unknown_jobset")
+  | #["api", "v1", "jobsets", p, n, "jobs", job, "page", width, "first"], .get =>
+    historyPage service p n width none (some job)
+  | #["api", "v1", "jobsets", p, n, "jobs", job, "page", width, after, bound], .get =>
+    historyPage service p n width (some (after, bound, none)) (some job)
+  | #["api", "v1", "jobsets", p, n, "jobs", job, "page", width, after, bound, epoch], .get =>
+    historyPage service p n width (some (after, bound, some epoch)) (some job)
   | #["api", "v1", "jobsets", p, n, "runs", "page", width, "first"], .get =>
     historyPage service p n width none
   | #["api", "v1", "jobsets", p, n, "runs", "page", width, after, bound], .get =>
@@ -150,6 +168,9 @@ private def route (service : Jobset.Service) (request : Request Body.Stream) :
   | #["api", "v1", "jobsets"], _ | #["api", "v1", "jobsets", _, _], _
   | #["api", "v1", "jobsets", _, _, "runs"], _
   | #["api", "v1", "jobsets", _, _, "runs", _, _], _
+  | #["api", "v1", "jobsets", _, _, "jobs", _, "page", _, "first"], _
+  | #["api", "v1", "jobsets", _, _, "jobs", _, "page", _, _, _], _
+  | #["api", "v1", "jobsets", _, _, "jobs", _, "page", _, _, _, _], _
   | #["api", "v1", "jobsets", _, _, "runs", "page", _, "first"], _
   | #["api", "v1", "jobsets", _, _, "runs", "page", _, _, _], _
   | #["api", "v1", "jobsets", _, _, "runs", "page", _, _, _, _], _ =>

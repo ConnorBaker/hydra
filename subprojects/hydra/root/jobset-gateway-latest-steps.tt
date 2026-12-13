@@ -28,8 +28,8 @@
         [% FOREACH build IN row.builds %]
           [% url = jobsets.gatewayBuildUrl(c, row.project, row.name, row.epoch, row.runId, build.selection) %]
           <h3>
-            <a [% HTML.attributes(href => url _ '#tabs-steps') %]><code>[% HTML.escape(gatewayJobName(build.selection.name)) %]</code>
-              / <code>[% HTML.escape(build.selection.output) %]</code></a>
+            [% INCLUDE "jobset-gateway-job-link.tt" projectName=row.project jobsetName=row.name segments=build.selection.name %]
+            / <a [% HTML.attributes(href => url _ '#tabs-steps') %] title="Build steps"><code>[% HTML.escape(build.selection.output) %]</code></a>
           </h3>
           [% INCLUDE "jobset-gateway-steps.tt" grouped=1 %]
         [% END %]

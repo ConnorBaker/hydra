@@ -7,7 +7,7 @@
     <div class="gateway-results table-responsive">
       <table class="table table-condensed table-striped gateway-records">
         <thead>
-          <tr><th>Name</th><th>Role</th><th>Systems</th><th>Profiles</th><th>Pool slots</th><th>In use</th></tr>
+          <tr><th>Name</th><th>Role</th><th>Systems</th><th>Fixed profiles</th><th>Pool slots</th><th>In use</th></tr>
         </thead>
         <tbody>
           [% FOREACH machine IN inventory.machines %]
@@ -20,7 +20,7 @@
                 [% END %]
                 [% UNLESS machine.systems.size %]Not advertised[% END %]
               </td>
-              <td data-field="Profiles">[% IF machine.profiles.defined %][% machine.profiles %][% ELSE %]Unknown[% END %]</td>
+              <td data-field="Fixed profiles">[% IF machine.profiles.defined %][% machine.profiles %][% ELSE %]Unknown[% END %]</td>
               <td data-field="Pool slots">[% IF machine.slots.defined %][% machine.slots %][% ELSE %]Unknown[% END %]</td>
               <td data-field="In use">[% IF machine.inUse.defined %][% machine.inUse %][% ELSE %]Unknown[% END %]</td>
             </tr>
@@ -28,7 +28,7 @@
         </tbody>
       </table>
     </div>
-    <p>Profiles count configured choices. Pool slots limit concurrent calls from this gateway.
+    <p>A dynamic worker can accept jobs without any fixed profiles. Pool slots limit concurrent calls from this gateway.
       In use counts outstanding calls in that pool.</p>
   [% ELSE %]
     <p>The service reported no machine roles.</p>

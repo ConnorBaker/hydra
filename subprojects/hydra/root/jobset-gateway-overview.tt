@@ -1,0 +1,53 @@
+[% projects = c.controller('Project') %]
+[% jobsets = c.controller('Jobset') %]
+[% colours = { running = 'primary', pending = 'warning', failed = 'danger', unconfirmed = 'warning', succeeded = 'success' } %]
+<div class="gateway-results table-responsive">
+  <table class="table table-sm table-striped clickable-rows gateway-records">
+    <thead>
+      <tr>
+        [% IF showProject %]<th>Project</th>[% END %]
+        <th>Jobset</th><th>Latest run</th><th>Evaluation</th><th>Reported builds</th>
+      </tr>
+    </thead>
+    <tbody>
+      [% FOREACH p IN groups %]
+        [% FOREACH j IN p.jobsets %]
+          <tr class="jobset">
+            [% IF showProject %]
+              <td data-field="Project" class="text-break">
+                <a [% HTML.attributes(href => projects.gatewayProjectUrl(c, p.name)) %]><tt>[% HTML.escape(p.name) %]</tt></a>
+              </td>
+            [% END %]
+            <td data-field="Jobset" class="text-break">
+              <a class="row-link" [% HTML.attributes(href => jobsets.gatewayJobsetUrl(c, p.name, j.name)) %]><tt>[% HTML.escape(j.name) %]</tt></a>
+              [% UNLESS j.enabled %]<span class="badge badge-secondary ml-1">Disabled</span>[% END %]
+            </td>
+            <td data-field="Latest run" class="text-break">
+              [% IF j.epoch.defined %]
+                <a [% HTML.attributes(href => jobsets.gatewayJobsetUrl(c, p.name, j.name, 'run', j.epoch, j.runId)) %]>Run [% j.runId %]</a>
+              [% ELSIF j.runId.defined %]Run [% j.runId %][% ELSE %]No run[% END %]
+              [% IF j.activity %]
+                [% state = j.activity.status %]
+                <span class="badge badge-[% colours.$state %] ml-1">[% state | ucfirst %]</span>
+              [% ELSIF j.runId.defined %]<span class="badge badge-secondary ml-1">Registered</span>[% END %]
+            </td>
+            [% IF j.activity %]
+              [% state = j.activity.evaluation %]
+              <td data-field="Evaluation"><span class="badge badge-[% colours.$state %]">[% state | ucfirst %]</span></td>
+              <td data-field="Reported builds">
+                [% counts = jobsets.gatewayBuildCounts(j.activity.builds) %]
+                [% FOREACH key IN ['failed', 'unconfirmed', 'running', 'pending', 'succeeded'] %]
+                  [% IF counts.$key %]<span class="badge badge-[% colours.$key %] mr-1">[% counts.$key _ ' ' _ key %]</span>[% END %]
+                [% END %]
+                [% UNLESS j.activity.builds.size %]0[% END %]
+              </td>
+            [% ELSE %]
+              <td data-field="Evaluation">[% IF j.runId.defined %]Unavailable[% ELSE %]&mdash;[% END %]</td>
+              <td data-field="Reported builds">[% IF j.runId.defined %]Unavailable[% ELSE %]&mdash;[% END %]</td>
+            [% END %]
+          </tr>
+        [% END %]
+      [% END %]
+    </tbody>
+  </table>
+</div>

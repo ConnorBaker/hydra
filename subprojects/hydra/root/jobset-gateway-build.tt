@@ -15,7 +15,9 @@
       <table class="info-table">
         <tr><th>Jobset</th><td><a [% HTML.attributes(href => gatewayJobsetUrl) %]>[% HTML.escape(name) %]</a></td></tr>
         <tr><th>Evaluation</th><td><a [% HTML.attributes(href => gatewayRunUrl) %]>Run [% HTML.escape(gatewayRun.id) %]</a></td></tr>
-        <tr><th>Job</th><td><code>[% HTML.escape(job) %]</code></td></tr>
+        <tr><th>Job</th><td>
+          [% INCLUDE "jobset-gateway-job-link.tt" projectName=gatewayJobsetName.0 jobsetName=gatewayJobsetName.1 segments=build.selection.name %]
+        </td></tr>
         <tr><th>Output</th><td>[% HTML.escape(build.selection.output) %]</td></tr>
         <tr><th>Build status</th><td>[% HTML.escape(build.status) %][% IF build.publication %] (recorded)[% END %]</td></tr>
         [% IF build.worker.length %]<tr><th>Realization worker</th><td>[% HTML.escape(build.worker) %]</td></tr>[% END %]

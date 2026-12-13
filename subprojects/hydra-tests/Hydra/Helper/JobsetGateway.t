@@ -8,10 +8,11 @@ use Hydra::Helper::JobsetGateway;
 
 # Exercise the actual reply interpretation without contacting a service.
 my ($response, @request);
+my $reads = 0;
 {
     package ScriptedGateway;
     use parent 'Hydra::Helper::JobsetGateway';
-    sub _request { shift; @request = @_; return $response }
+    sub _request { shift; ++$reads; @request = @_; return $response }
 }
 my $gateway = ScriptedGateway->new('http://localhost');
 my ($yes, $no) = (JSON::MaybeXS::true, JSON::MaybeXS::false);
@@ -250,6 +251,57 @@ rejects('invalid jobset path component', $list, 200, {jobsets => [{%{$rows->[0]}
     @request = ();
     eval { $gateway->read_history_page('p', 'j', {%$next, after => '064'}) };
     ok($@ && !@request, 'reject malformed cursor before requesting');
+}
+{
+    $reads = 0;
+    my $job = ['a.b', "x /+%\x{3b2}"];
+    my $path = '/api/v1/jobsets/p/j/jobs/%5B%22a.b%22%2C%22x%20%2F%2B%25%CE%B2%22%5D/page/32';
+    my $first = sub { $gateway->read_job_page('p', 'j', $job) };
+    my $old = {id => 2, epoch => undef};
+    my $end = {id => 7, epoch => '17'};
+    my $history = {project => 'p', name => 'j', after => 0, runs => [$old, $end],
+        through => $end, next => undef};
+    my $build = {output => 'out', status => 'succeeded'};
+    my $obs = {status => 'failed', evaluation => 'succeeded', builds => [$build]};
+    my $earlier = {handle => $old, outputs => [], observation => undef};
+    my $last = {handle => $end, outputs => ['dev', 'out'], observation => $obs};
+    my $page = {job => $job, configured => ['doc'], history => $history, rows => [$earlier, $last]};
+    is_deeply(reply($first, 200, $page), $page, 'current, submitted and observed outputs can differ');
+    is_deeply(\@request, ['GET', "$path/first"], 'one UTF-8 JSON path segment for the job');
+    my $empty = {%$page, configured => [], rows => [], history => {%$history, through => undef, runs => []}};
+    is_deeply(reply($first, 200, $empty), $empty, 'no matching evidence in an empty page');
+    my $cursor = {after => '2', through => $end};
+    my $more = sub { $gateway->read_job_page('p', 'j', $job, $cursor) };
+    my $final = {%$page, history => {%$history, after => 2, runs => [$end]}, rows => [$last]};
+    is_deeply(reply($more, 200, $final), $final, 'continue the same run history');
+    is_deeply(\@request, ['GET', "$path/2/7/17"], 'continuation pins epoch and ID');
+    is($reads, 3, 'one request each for populated, empty and continuation pages');
+    my $mixed = {%$page, rows => [
+        {%$earlier, observation => {%$obs, builds => []}}, {%$last, observation => undef},
+    ]};
+    is_deeply(reply($first, 200, $mixed), $mixed, 'selection and run observation are independent');
+    my $expiry = {code => 'expired_history'};
+    is_deeply(reply($more, 404, $expiry), $expiry, 'expired job cursor');
+    is(reply($first, 404, {code => 'unknown_jobset'}), undef, 'unknown jobset');
+    rejects('wrong absence scope', $first, 404, {code => 'unknown_run'});
+    rejects('mixed job and absence', $first, 404, {%$page, code => 'unknown_jobset'});
+    rejects('other jobset', $first, 200, {%$page, history => {%$history, name => 'other'}});
+    rejects('wrong lower bound', $more, 200, $page);
+    rejects('flattened job name', $first, 200, {%$page, job => ['a', 'b', $job->[1]]});
+    rejects('duplicate current output', $first, 200, {%$page, configured => ['out', 'out']});
+    rejects('missing run', $first, 200, {%$page, rows => [$last]});
+    rejects('reordered rows', $first, 200, {%$page, rows => [$last, $earlier]});
+    for my $bad ({handle => {%$end, epoch => '18'}}, {outputs => ['out', 'out']}, {outputs => ['*']},
+                 {observation => {%$obs, evaluation => 'queued'}}, {observation => {%$obs, builds => [$build, $build]}},
+                 {observation => {%$obs, builds => [{%$build, output => 'doc'}]}},
+                 {observation => {%$obs, builds => [{%$build, status => 'unknown'}]}}) {
+        rejects('invalid job evidence', $first, 200, {%$page, rows => [$earlier, {%$last, %$bad}]});
+    }
+    for my $bad ([], [''], [0], [undef], 'a.b') {
+        @request = ();
+        eval { $gateway->read_job_page('p', 'j', $bad) };
+        ok($@ && !@request, 'invalid job name rejected before request');
+    }
 }
 $run->{status} = 'other';
 rejects('unknown run status', $read, 200, $latest);

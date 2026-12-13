@@ -68,23 +68,35 @@ nix run .#hydra-web -- ./jobsets.json
 
 Open [example/main](http://127.0.0.1:3000/jobset/example/main) and choose *Evaluate jobset*. Refresh for evaluation, build status and store paths.
 
-Open the *Status* menu to inspect each jobset’s latest run. *Queue* shows pending and running evaluations and builds. *Running builds* excludes evaluations. Use *Latest builds* in the *Project* or *Jobset* menu to narrow the list.
+## Check progress
 
-*Jobset status* distinguishes *No run* from *Unavailable*. The durable gateway lists registrations without progress. Follow a run link when available. Older work can still be active. These views cannot tell you queue positions.
+*Projects* lists each jobset’s latest run, including disabled jobsets. *Registered* means the service supplied a run number without a progress report. Follow the run link when available.
+
+Open the *Status* menu to inspect the latest runs. *Jobset status* distinguishes *No run* from *Unavailable*. *Queue* shows pending and running evaluations and builds. *Running builds* excludes evaluations. Use *Latest builds* in the *Project* or *Jobset* menu to narrow the list.
+
+*Queue summary* (`/queue-summary`) counts pending and running builds separately from evaluation. *Activity unavailable* differs from zero builds and *No run*. Older runs can still be active. Queue age, priority order and per-system totals remain unknown.
+
+Classic browser bookmarks `/queue`, `/evals` and `/all` open *Queue*, *Latest evaluations* and *Latest builds*. Builds can be unfinished. `/project/P/all` and `/jobset/P/J/all` keep their scope. `/jobset/P/J/evals` opens evaluation history. Use these links without query parameters for HTML only.
 
 Use *Search* for a case-insensitive literal match on project and jobset names. For builds in the latest summaries, it also matches the displayed job, output or worker name. Each page reads fresh summaries and shows up to 50 matches. Results can move between pages.
 
 From the *Status* menu, open any of these views. Each makes a {bpref "jobset-status-replacement"}[separate request]. The runs can change between reads.
 
-* *Latest steps* shows reported starts in order within each local build. Choose a job and output to open *Build steps*. For remote registrations, follow the run link when available.
+* *Latest steps* shows reported starts in order within each local build. Select the output to open *Build steps*. For remote registrations, follow the run link when available.
 * *Machine status* lists configured roles. For direct worker pools, *In use* counts outstanding calls from this gateway. A listed role can be offline.
 * *Queue Runner Status* shows the service mode, shared limits when available and latest progress counts. Select a linked count to inspect the matching evaluations or builds. These counts cannot establish queue depth or free capacity.
 
-Open *Evaluation history* to browse up to 32 runs per page, oldest first. *Next page* keeps the first page’s {bpref "jobset-history-page"}[upper bound]. To include newer runs, select *Restart history* or refresh the first page. If a page expires, reopen the history from the jobset.
+## Follow a job across runs
+
+On *Jobs* or *Builds*, select a job name to open its {bpref "jobset-job-page-exchange"}[history]. The page lists currently selected outputs above the outputs selected in each retained run. A page can contain only *Not selected* rows. Use *Next page* when available. For a reported build, select its linked output to inspect the build.
+
+From the *Jobset* menu, choose *Evaluations* to browse up to 32 runs per page, oldest first. *Next page* keeps the first page’s {bpref "jobset-history-page"}[upper bound]. To include newer runs, select *Restart history* or refresh the first page. If a page expires, reopen the history from the jobset.
 
 Choose two different linked runs under *Base run* and *Compare with*, then select *Compare runs*. To compare across pages, use *Keep for comparison* to carry a run to the next page.
 
 The Perl site reads the runs separately. It matches each selected output by job name segments and output name. `"a.b"` is one segment and `a.b` is two. *No build reported* means the run selected that output but has no build record for it. *Not selected* says nothing about whether the job exists. Equal source strings can resolve to different inputs.
+
+## Trigger and shutdown behavior
 
 * *Trigger.* The local gateway keeps runs in memory until restart. {bpref "jobset-trigger-coalescing"}[Repeating a trigger] during an active run returns its ID. Restart recovery requires a durable binding to evaluation and work.
 * *Success.* Selected builds can start on accepted reports. Evaluation and every selection must succeed. A missing selection fails the run. Proving absence requires coverage.

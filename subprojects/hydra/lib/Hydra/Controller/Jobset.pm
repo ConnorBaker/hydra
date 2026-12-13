@@ -94,6 +94,14 @@ sub gatewayBuildUrl {
 }
 
 
+sub gatewayBuildCounts {
+    my ($self, $builds) = @_;
+    my %counts;
+    $counts{$_->{status}}++ for @$builds;
+    return \%counts;
+}
+
+
 sub _gatewayView {
     my ($self, $c, $epoch, $run) = @_;
     my $stash = $c->stash;
@@ -105,7 +113,7 @@ sub _gatewayView {
     return unless $run;
     my @handle = ($epoch, $run->{id});
     $stash->{gatewayRun} = $run;
-    $stash->{gatewayCounts}->{$_->{status}}++ for @{$run->{builds}};
+    $stash->{gatewayCounts} = $self->gatewayBuildCounts($run->{builds});
     # Legacy observations without a service epoch have no stable links.
     return unless length $epoch;
     $stash->{gatewayRunUrl} = $self->gatewayJobsetUrl($c, @$name, 'run', @handle);
@@ -152,8 +160,20 @@ sub _gatewayCompare {
 }
 
 
-sub _historyPageUrl {
-    my ($url, $cursor, $keep) = @_;
+sub gatewayHistoryCursor {
+    my ($self, $c, $value) = @_;
+    badRequest($c, 'Invalid history page.')
+        unless defined $value && !ref $value
+            && $value =~ /\A([1-9][0-9]*)-([1-9][0-9]*)-(0|[1-9][0-9]{0,39})\z/;
+    my $cursor = { after => $1, through => { id => $2, epoch => $3 || undef } };
+    badRequest($c, 'Invalid history page.')
+        unless Hydra::Helper::JobsetGateway::compare_ids($cursor->{after}, $cursor->{through}->{id}) < 0;
+    return $cursor;
+}
+
+
+sub gatewayHistoryPageUrl {
+    my ($self, $url, $cursor, $keep) = @_;
     my $page = $url->clone;
     # Stringify copies so the original cursor stays numeric in JSON.
     my $after = $cursor->{after};
@@ -175,13 +195,7 @@ sub gateway_runs :Chained('jobsetChain') :PathPart('runs') :Args(0) {
 
     my ($cursor, $kept);
     if (exists $query->{cursor}) {
-        my $value = $query->{cursor};
-        badRequest($c, 'Invalid history page.')
-            unless defined $value && !ref $value
-                && $value =~ /\A([1-9][0-9]*)-([1-9][0-9]*)-(0|[1-9][0-9]{0,39})\z/;
-        $cursor = { after => $1, through => { id => $2, epoch => $3 || undef } };
-        badRequest($c, 'Invalid history page.')
-            unless Hydra::Helper::JobsetGateway::compare_ids($cursor->{after}, $cursor->{through}->{id}) < 0;
+        $cursor = $self->gatewayHistoryCursor($c, $query->{cursor});
         if (exists $query->{keep}) {
             $kept = _historyHandle($c, $query->{keep});
             badRequest($c, 'Choose a run from an earlier page.')
@@ -200,7 +214,7 @@ sub gateway_runs :Chained('jobsetChain') :PathPart('runs') :Args(0) {
     my $next = $history->{next};
     my $through = $history->{through};
     $stash->{gatewayHistoryFirst} = $url if $cursor;
-    $stash->{gatewayHistoryNext} = _historyPageUrl($url, $next, $query->{keep}) if $next;
+    $stash->{gatewayHistoryNext} = $self->gatewayHistoryPageUrl($url, $next, $query->{keep}) if $next;
     if ($through && defined $through->{epoch}) {
         $stash->{gatewayLatestUrl} = $self->gatewayJobsetUrl($c, @$name, 'run', @$through{qw(epoch id)});
     }
@@ -213,12 +227,12 @@ sub gateway_runs :Chained('jobsetChain') :PathPart('runs') :Args(0) {
         push @rows, $entry;
         next unless defined $epoch;
         $entry->{url} = $self->gatewayJobsetUrl($c, @$name, 'run', $epoch, $id);
-        $entry->{keepUrl} = _historyPageUrl($url, $next, "$epoch-$id") if $next;
+        $entry->{keepUrl} = $self->gatewayHistoryPageUrl($url, $next, "$epoch-$id") if $next;
         push @choices, $entry;
     }
     if ($kept) {
         $stash->{gatewayKept} = $kept;
-        $stash->{gatewayClearUrl} = _historyPageUrl($url, $cursor);
+        $stash->{gatewayClearUrl} = $self->gatewayHistoryPageUrl($url, $cursor);
         unshift @choices, $kept;
     }
     $stash->{gatewayHistoryRows} = \@rows;

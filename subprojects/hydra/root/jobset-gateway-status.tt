@@ -62,7 +62,8 @@
               </td>
               <td class="text-break" data-field="Work">
                 [% IF row.selection %]
-                  <a [% HTML.attributes(href => jobsets.gatewayBuildUrl(c, row.project, row.name, row.epoch, row.runId, row.selection)) %]><tt>[% HTML.escape(gatewayJobName(row.selection.name)) %]</tt>
+                  [% INCLUDE "jobset-gateway-job-link.tt" projectName=row.project jobsetName=row.name segments=row.selection.name %]
+                  <a [% HTML.attributes(href => jobsets.gatewayBuildUrl(c, row.project, row.name, row.epoch, row.runId, row.selection)) %] title="Build details">
                     <span class="badge badge-light text-wrap">[% HTML.escape(row.selection.output) %]</span></a>
                 [% ELSIF runState %]Evaluation[% ELSIF row.runId.defined %]Registered run[% ELSE %]&mdash;[% END %]
               </td>

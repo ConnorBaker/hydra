@@ -27,7 +27,7 @@ accepts an absolute `tools.iets` path to override the bundled evaluator.
 1. Open [local/hello](http://127.0.0.1:3000/jobset/local/hello) and click
    **Evaluate jobset**.
 2. Refresh until the run and the `greeting` build show `succeeded`.
-3. Open **Builds**, select **greeting**, then open **Build steps**.
+3. Open **Builds**, select **out** for the `greeting` job, then open **Build steps**.
    On a cold build, look for `hydra-local-greeting-files.drv` followed
    by `hydra-local-greeting.drv`. A step can show `Unknown` even when
    the overall build succeeded.
@@ -43,7 +43,8 @@ Open **Status** to inspect the queue, running builds, latest evaluations,
 builds and steps. **Machine status** shows the configured roles. **Queue
 Runner Status** reports the limits and usage the gateway can observe.
 These pages cover each jobset’s latest run. For earlier runs, use
-**Evaluation history**. Search for `greeting` to reopen its latest build.
+**Evaluation history**. Search for `greeting` and select the job name to
+see its history or the output name to inspect a particular build.
 
 ## Compare two runs
 

@@ -43,7 +43,7 @@ nix run .#hydra-local-direct -- ./examples/local/deployment.json
 
 1. Open [Projects](http://127.0.0.1:3000/), select **local** and [hello](http://127.0.0.1:3000/jobset/local/hello), then choose **Evaluate jobset**.
 2. Refresh until the run and the `greeting` build both show `succeeded`.
-3. Open **greeting** and inspect **Build steps**. A cached result can have no recorded steps.
+3. On **Builds**, choose **out** for `greeting` and inspect **Build steps**. A cached result can have no recorded steps.
 4. Read `greeting.txt` in the output directory shown on the page.
    Expect `Hello from Hydra!`.
 

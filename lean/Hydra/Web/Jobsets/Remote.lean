@@ -1113,6 +1113,7 @@ private def RemoteService.withGateway (service : RemoteService) (poll : IO Î± â†
         steps := service.steps
         history := service.durable.history service.targets
         historyPage := service.durable.historyPage service.targets
+        jobPage := service.durable.jobPage service.targets
         run := service.durable.readHistory service.targets service.readRun }
 
 /-- A scheduled gateway observes work through its queue. Its only executable

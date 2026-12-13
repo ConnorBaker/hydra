@@ -122,6 +122,32 @@ open Hydra.Jobset Hydra.Protocol.JobsetRegistryRead
 public theorem history_width : maxHistoryPageSize = Hydra.Controller.JobsetRunRegistry.maxPageSize := by
   decide +kernel
 
+/-- The durable projection preserves the ordinary history page and its
+final state. No run or build status follows from these registrations. -/
+public theorem job_history {jobs : Array Jobset} {p n job cursor limit page}
+    (visible : service.jobPage jobs p n job cursor limit s = .ok (.page page) t) :
+    service.historyPage jobs p n cursor limit s = .ok (.page page.history) t ∧
+      ∀ row ∈ page.rows, row.observation = none := by
+  unfold DurableService.jobPage at visible
+  split at visible
+  case isFalse => cases visible
+  dsimp only at visible
+  split at visible
+  case isFalse => cases visible
+  rename_i valid width
+  cases found : jobs.find? (fun j => (j.project, j.name) == (p, n)) <;> rw [found] at visible
+  · cases visible
+  have member : jobs.any (fun j => (j.project, j.name) == (p, n)) = true := by
+    rw [← Array.isSome_find?]
+    simp [found]
+  unfold DurableService.historyPage
+  simp only [width, member, ↓reduceIte]
+  obtain ⟨⟨result, receipts⟩, u, read, rest⟩ := Hydra.EST.bind_ok.mp visible
+  cases result <;> cases rest
+  constructor
+  · exact Hydra.EST.bind_ok.mpr ⟨_, _, read, rfl⟩
+  · simp
+
 /-- Given an exact page observation, resuming at a still observable upper
 handle checks the same page as reading at the original cut. Later
 registrations need only extend this jobset's history. The two registry
@@ -148,8 +174,9 @@ public theorem resume_at_cut {jobs : Array Jobset} {p n limit} (cursor : History
           (fun x => ⟨x.2.binding.producer.historyEpoch, invocation x⟩)).toArray t := by
   have cutPage := page_at_cut before later (p, n) cursor.after.toUInt64 limit cut latest extendsScope
   rw [← exactPage, List.takeWhile_map] at cutPage
-  simp only [historyPage, width.1, width.2, configured, range.1, range.2.1, range.2.2,
+  simp only [historyPage, readPage, width.1, width.2, configured, range.1, range.2.1, range.2.2,
     decide_true, Bool.and_self, ↓reduceIte]
+  erw [Hydra.EST.bind_apply]
   erw [Hydra.EST.bind_of_ok _ recheck]
   have sameHandle : (cursor.through == cursor.through) = true := by
     rcases cursor.through with ⟨e,i⟩
@@ -161,6 +188,11 @@ public theorem resume_at_cut {jobs : Array Jobset} {p n limit} (cursor : History
   simp only [Option.elim]
   erw [Hydra.EST.bind_of_ok _ read]
   rw [← cutPage, List.map_map, bound]
+  erw [Hydra.EST.bind_apply]
+  cases hs : historySlice p n (some cursor) limit
+    ⟨cut.2.binding.producer.historyEpoch, invocation cut⟩
+    ((rows.toList.takeWhile fun r => r.attempt.invocation.toNat ≤ invocation cut).map handle).toArray t
+  all_goals erw [hs]
   rfl
 
 end Hydra.Web.Jobsets.DurableService

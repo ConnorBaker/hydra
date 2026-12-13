@@ -1,0 +1,66 @@
+[% USE HTML %]
+[% label = gatewayJobName(gatewayJobSegments) %]
+[% scope = gatewayJobsetName.0 _ '/' _ gatewayJobsetName.1 %]
+[% colours = { running = 'primary', pending = 'warning', failed = 'danger',
+               unconfirmed = 'warning', succeeded = 'success' } %]
+[% WRAPPER layout.tt title="Job $scope/$label" hideHeader=1 %]
+  <div class="page-header gateway-header text-break" role="heading" aria-level="1">
+    Job <a [% HTML.attributes(href => gatewayJobsetUrl) %]>[% HTML.escape(scope) %]</a>
+    / <tt>[% HTML.escape(label) %]</tt>
+  </div>
+  [% IF gatewayJobPage.configured.size %]
+    <p class="text-break">Currently selected outputs
+      [% FOREACH output IN gatewayJobPage.configured %]
+        <code>[% HTML.escape(output) %]</code>[% UNLESS loop.last %], [% END %]
+      [% END %]
+    </p>
+  [% ELSE %]
+    <p class="alert alert-warning">This job is not selected in the current jobset configuration.</p>
+  [% END %]
+  <h2>Build history</h2>
+  [% IF gatewayJobRows.size %]
+    <p>Oldest run first. Each run lists the outputs selected at the time.
+      A selected output can have no reported build.</p>
+    <div class="gateway-results table-responsive">
+      <table id="job-history" class="table table-striped table-condensed gateway-records">
+        <thead><tr><th>Run</th><th>Evaluation</th><th>Outputs and builds</th></tr></thead>
+        <tbody>
+          [% FOREACH row IN gatewayJobRows %]
+            <tr>
+              <td data-field="Run">
+                [% IF row.url %]
+                  <a [% HTML.attributes(href => row.url) %]>#[% row.id %]</a>
+                [% ELSE %]#[% row.id %] (details unavailable)[% END %]
+                [% IF row.observation %]&nbsp;([% HTML.escape(row.observation.status) %])[% END %]
+              </td>
+              <td data-field="Evaluation">
+                [% IF row.observation %][% HTML.escape(row.observation.evaluation) %][% ELSE %]Unavailable[% END %]
+              </td>
+              <td data-field="Outputs" class="text-break">
+                [% FOREACH output IN row.outputs %]
+                  [% IF output.url %]
+                    <a [% HTML.attributes(href => output.url) %]><tt>[% HTML.escape(output.name) %]</tt></a>
+                  [% ELSE %]<tt>[% HTML.escape(output.name) %]</tt>[% END %]
+                  [% IF output.status %]
+                    [% state = output.status %]
+                    <span class="badge badge-[% colours.$state %]">[% HTML.escape(state) %]</span>
+                  [% ELSIF row.observation %]
+                    <span class="text-muted">No build reported</span>
+                  [% ELSE %]
+                    <span class="text-muted">Build status unavailable</span>
+                  [% END %]
+                  [% UNLESS loop.last %]<br>[% END %]
+                [% END %]
+                [% UNLESS row.outputs.size %]Not selected[% END %]
+              </td>
+            </tr>
+          [% END %]
+        </tbody>
+      </table>
+    </div>
+  [% ELSE %]
+    <p>No runs are available for this jobset.</p>
+  [% END %]
+  [% IF gatewayHistoryFirst %]<a class="btn btn-outline-secondary" [% HTML.attributes(href => gatewayHistoryFirst) %]>Restart history</a>[% END %]
+  [% IF gatewayHistoryNext %]<a class="btn btn-secondary" rel="next" [% HTML.attributes(href => gatewayHistoryNext) %]>Next page</a>[% END %]
+[% END %]

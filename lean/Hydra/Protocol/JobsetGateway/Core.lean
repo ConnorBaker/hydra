@@ -7,7 +7,7 @@ HTTP gateway and its session semantics. -/
 
 namespace Hydra.Protocol.JobsetGateway
 
-open Hydra.Jobset (Command Summary Operations StepSummary Detail History HistoryResult HistoryCursor RunDetail TriggerResult Service)
+open Hydra.Jobset (Command Summary Operations StepSummary Detail History HistoryResult HistoryCursor JobResult RunDetail TriggerResult Service)
 
 /-- Check a returned page against the scoped request. Only a continuation
 can report that the original upper bound has expired. -/
@@ -16,6 +16,15 @@ public def pageMatches (p n : String) (cursor : Option HistoryCursor) (limit : N
   | .unknown => true
   | .expired => cursor.isSome
   | .page page => page.project == p && page.name == n && page.valid cursor limit
+
+/-- A job page preserves the segmented name as well as the enclosing
+jobset and page request. No output is chosen by this lookup. -/
+public def jobPageMatches (p n : String) (job : List String) (cursor : Option HistoryCursor)
+    (limit : Nat) : JobResult → Bool
+  | .unknown => true
+  | .expired => cursor.isSome
+  | .page page => page.history.project == p && page.history.name == n &&
+      page.job == job && page.valid cursor limit
 
 /-- The result type of a successful observation. An absent detail applies to
 the requested key. Any present detail identifies that exact key. -/
@@ -26,6 +35,7 @@ public abbrev Reply : Command → Type
   | .read project name => Option { detail : Detail // detail.project = project ∧ detail.name = name }
   | .history p n => Option { h : History // h.project = p ∧ h.name = n }
   | .historyPage p n cursor limit => { r : HistoryResult // pageMatches p n cursor limit r }
+  | .jobPage p n job cursor limit => { r : JobResult // jobPageMatches p n job cursor limit r }
   | .run p n epoch id => Option { d : RunDetail // d.project = p ∧ d.name = n ∧
       d.epoch = epoch ∧ d.run.id = id ∧ ¬epoch.trimAscii.isEmpty = true }
   | .trigger _ _ _ _ => TriggerResult
@@ -83,6 +93,7 @@ public abbrev ServiceReply : Command → Type
   | .read .. => Option Detail
   | .history .. => Option History
   | .historyPage .. => HistoryResult
+  | .jobPage .. => JobResult
   | .run .. => Option RunDetail
   | .trigger .. => TriggerResult
 
@@ -95,6 +106,8 @@ public def checkReply : (request : Command) → ServiceReply request → Result 
   | .history p n, history => checkedHistory p n history
   | .historyPage p n cursor limit, raw =>
     if h : pageMatches p n cursor limit raw then .observed ⟨raw, h⟩ else .unavailable
+  | .jobPage p n job cursor limit, raw =>
+    if h : jobPageMatches p n job cursor limit raw then .observed ⟨raw, h⟩ else .unavailable
   | .run p n epoch id, detail => checkedRun p n epoch id detail
   | .trigger project name force identity, answer => checkedTrigger project name force identity answer
 
@@ -106,6 +119,7 @@ public def invoke (service : Service) : (c : Command) → IO (ServiceReply c)
   | .read p n => service.read p n
   | .history p n => service.history p n
   | .historyPage p n cursor limit => service.historyPage p n cursor limit
+  | .jobPage p n job cursor limit => service.jobPage p n job cursor limit
   | .run p n epoch id => service.run p n epoch id
   | .trigger p n f k => service.trigger p n f k
 

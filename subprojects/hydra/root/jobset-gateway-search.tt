@@ -52,7 +52,8 @@
               <td class="text-break"><a [% HTML.attributes(href => jobset.gatewayJobsetUrl(c, b.project, b.name)) %]>[% HTML.escape(b.project) %] / [% HTML.escape(b.name) %]</a></td>
               <td data-field="Run"><a [% HTML.attributes(href => jobset.gatewayJobsetUrl(c, b.project, b.name, 'run', b.epoch, b.runId)) %]>#[% b.runId %]</a></td>
               <td data-field="Job and output" class="text-break">
-                <a [% HTML.attributes(href => jobset.gatewayBuildUrl(c, b.project, b.name, b.epoch, b.runId, b.selection)) %]><tt>[% HTML.escape(gatewayJobName(b.selection.name)) %]</tt>
+                [% INCLUDE "jobset-gateway-job-link.tt" projectName=b.project jobsetName=b.name segments=b.selection.name %]
+                <a [% HTML.attributes(href => jobset.gatewayBuildUrl(c, b.project, b.name, b.epoch, b.runId, b.selection)) %] title="Build details">
                   <span class="badge badge-light text-wrap">[% HTML.escape(b.selection.output) %]</span></a>
               </td>
               <td data-field="Worker" class="text-break">[% IF b.worker.length %][% HTML.escape(b.worker) %][% ELSE %]&mdash;[% END %]</td>

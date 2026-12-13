@@ -18,7 +18,7 @@
 
   <body>
 
-    <nav class="navbar navbar-expand-md navbar-light bg-light">
+    <nav class="navbar [% jobsetGatewayOnly ? 'navbar-expand-lg' : 'navbar-expand-md' %] navbar-light bg-light">
       <div class="container">
         <a class="navbar-brand" [% HTML.attributes(href => c.uri_for(c.controller('Root').action_for('index'))) %]>
           [% IF !logo %]

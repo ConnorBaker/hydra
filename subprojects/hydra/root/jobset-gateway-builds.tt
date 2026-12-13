@@ -11,11 +11,13 @@
         [% url = gatewayBuildUrl(build.selection) %]
         <tr>
           <td data-field="Job">
-            [% IF url %]<a class="row-link" [% HTML.attributes(href => url) %]>[% END %]
-            <code>[% HTML.escape(gatewayJobName(build.selection.name)) %]</code>
+            [% INCLUDE "jobset-gateway-job-link.tt" projectName=gatewayJobsetName.0 jobsetName=gatewayJobsetName.1 segments=build.selection.name %]
+          </td>
+          <td data-field="Output">
+            [% IF url %]<a class="row-link" [% HTML.attributes(href => url) %] title="Build details">[% END %]
+            [% HTML.escape(build.selection.output) %]
             [% IF url %]</a>[% END %]
           </td>
-          <td data-field="Output">[% HTML.escape(build.selection.output) %]</td>
           <td>[% HTML.escape(build.status) %][% IF build.publication %] (recorded)[% END %]</td>
           <td data-field="Realization worker">[% IF build.worker.length %][% HTML.escape(build.worker) %][% ELSE %]—[% END %]</td>
           [% IF showPaths %]<td class="gateway-path">[% INCLUDE "jobset-gateway-path.tt" %]</td>[% END %]

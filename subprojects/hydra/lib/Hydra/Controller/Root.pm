@@ -18,6 +18,7 @@ use Encode;
 use File::Basename;
 use JSON::MaybeXS;
 use HTML::Entities;
+use HTTP::Negotiate ();
 use LWP::UserAgent;
 use List::Util qw[min max];
 use List::SomeUtils qw{any};
@@ -93,6 +94,38 @@ sub checkPostOrigin {
         unless substr("$referer/", 0, length $base) eq $base;
 }
 
+# Browser bookmarks only. Classic page numbers, filters and JSON replies
+# have no equivalent in the latest-run views.
+sub _gatewayBookmark {
+    my ($c) = @_;
+    my $req = $c->req;
+    my $action = $c->action->reverse;
+    my %views = (queue => 'queue', evals => 'evals', all => 'builds',
+                 'project/all' => 'builds', 'jobset/all' => 'builds');
+    return unless exists $views{$action} || $action eq 'jobset/evals' || $action eq 'queue_summary';
+    return unless $req->method eq 'GET' || $req->method eq 'HEAD';
+    return if @{$req->arguments} || keys %{$req->query_parameters};
+    my $format = HTTP::Negotiate::choose([
+        ['html', 1, 'text/html'], ['json', 1, 'application/json'], ['json', 1, 'text/x-json'],
+    ], $req->headers);
+    return unless defined $format && $format eq 'html';
+    return 1 if $action eq 'queue_summary';
+
+    my @names = @{$req->captures};
+    my $uri;
+    if ($action eq 'jobset/evals') {
+        $uri = $c->controller('Jobset')->gatewayJobsetUrl($c, @names, 'runs');
+    } else {
+        my %query = (view => $views{$action});
+        $query{project} = $names[0] if @names;
+        $query{jobset} = $names[1] if @names == 2;
+        $uri = $c->uri_for('/status', \%query);
+    }
+    $c->response->redirect($uri);
+    $c->detach;
+}
+
+
 sub begin :Private {
     my ($self, $c, @args) = @_;
 
@@ -120,19 +153,23 @@ sub begin :Private {
             unless defined $origin
                 ? $c->req->base->as_string eq "$origin/"
                 : ($host eq '127.0.0.1' || $host eq '::1' || $host eq 'localhost');
+        $c->response->headers->header('Vary', 'Accept');
+        $c->response->headers->header('Cache-Control', 'no-store');
+        notFound($c, 'Invalid scope name.')
+            if grep { $_ eq '.' || $_ eq '..' || m{/} || !length } @{$c->req->captures};
+        return if _gatewayBookmark($c);
         my $path = $c->req->path;
         my $jobset = $path =~ m{\Ajobset/[^/]+/[^/]+\z};
         notFound($c, 'This page is unavailable in jobset gateway mode.')
             unless $path eq '' || $jobset
             || $path =~ m{\A(?:search|status|steps|machines|queue-runner-status|project/[^/]+|static/.+)\z}
+            || $path =~ m{\Ajob/[^/]+/[^/]+/[A-Za-z0-9_-]+\z}
             || $path =~ m{\Ajobset/[^/]+/[^/]+/(?:runs|run/[0-9]+/[0-9]+|build/[0-9]+/[0-9]+/[A-Za-z0-9_-]+)\z};
         checkPostOrigin($c);
         if (!$jobset && $c->req->method ne 'GET' && $c->req->method ne 'HEAD') {
             $c->response->header('Allow', 'GET, HEAD');
             error($c, 'This page is read-only.', 405);
         }
-        $c->response->headers->header('Vary', 'Accept');
-        $c->response->headers->header('Cache-Control', 'no-store');
         return;
     }
 
@@ -245,6 +282,23 @@ sub queue_GET {
 
 sub queue_summary :Local :Path('queue-summary') :Args(0) {
     my ($self, $c) = @_;
+    if ($c->stash->{jobsetGatewayOnly}) {
+        my $jobsets = $c->controller('Jobset')->gatewayRequest($c, sub { $_[0]->list_jobsets });
+        my @rows;
+        for my $j (@$jobsets) {
+            my %row = map { $_ => $j->{$_} } qw(project name enabled epoch runId);
+            if (my $activity = $j->{activity}) {
+                $row{evaluation} = $activity->{evaluation};
+                for my $state (qw(pending running)) {
+                    $row{$state} = grep { $_->{status} eq $state } @{$activity->{builds}};
+                }
+            }
+            push @rows, \%row;
+        }
+        $c->stash->{gatewayQueue} = \@rows;
+        $c->stash->{template} = 'jobset-gateway-queue-summary.tt';
+        return;
+    }
     $c->stash->{template} = 'queue-summary.tt';
 
     $c->stash->{queued} = dbh($c)->selectall_arrayref(

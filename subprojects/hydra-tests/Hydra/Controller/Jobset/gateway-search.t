@@ -43,6 +43,7 @@ my $html = page('/search?query=WORKER')->decoded_content;
 is_deeply(\@reads, ['GET /api/v1/jobsets'], 'one summary read across all jobsets');
 like($html, qr{/jobset/p/j/run/45/0}, 'exact run zero');
 like($html, qr{/jobset/p/j/build/45/0/W1siYS5iIl0sIm91dCJd}, 'exact segmented build link');
+like($html, qr{/job/p/j/WyJhLmIiXQ"}, 'job retains the literal dot in its name');
 like($html, qr{&lt;worker&gt;}, 'worker escaped');
 like($html, qr{latest run}, 'search scope visible');
 like(page('/search?query=a.b')->decoded_content, qr{/jobset/p/j/build/}, 'displayed name');

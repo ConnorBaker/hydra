@@ -221,7 +221,8 @@ in
             (project, "gated"), (project, "other"),
         } and len(listing) == 2, listing
         index = request("/", accept="text/html")
-        assert "Jobsets" in index and all(path(name) in index for name in ("gated", "other")), index
+        assert "Projects" in index and "Reported builds" in index, index
+        assert all(web_url + path(name) in links(index, "/") for name in ("gated", "other")), index
         project_path = f"/project/{project}"
         assert web_url + project_path in links(index, "/"), index
         project_page = request(project_path, accept="text/html")
@@ -229,6 +230,15 @@ in
             assert web_url + path(name) in links(project_page, project_path), project_page
             assert detail(name).get("latest") is None
             assert "Evaluate jobset" in request(path(name), accept="text/html")
+        # Follow the configured job before any evaluation has produced a build.
+        other = path("other")
+        configured = links(request(other, accept="text/html"), other)
+        (job_url,) = [url for url in configured if url.startswith(web_url + "/job/")]
+        job_path = job_url.removeprefix(web_url)
+        cold = json.loads(request(job_path))
+        assert cold["job"] == ["ci", "job"] and cold["configured"] == ["out"], cold
+        assert (cold["history"]["project"], cold["history"]["name"]) == (project, "other"), cold
+        assert cold["rows"] == [], cold
         server.succeed(
             "! systemctl is-active --quiet postgresql.service && "
             "! systemctl is-active --quiet hydra-evaluator.service",
@@ -297,6 +307,20 @@ in
         destinations = links(request(route, accept="text/html"), route)
         for destination in (old_run, new_run, old_build, new_build):
             assert web_url + destination in destinations, destinations
+
+    with subtest("Project status and job history link to the observed runs"):
+        project_page = request(project_path, accept="text/html")
+        assert web_url + new_run in links(project_page, project_path), project_page
+        assert project_page.count("1 succeeded") == 2, project_page
+        assert job_url in destinations, destinations
+        job = json.loads(request(job_path))
+        assert job["job"] == cold["job"] and job["configured"] == cold["configured"], job
+        assert [row["handle"] for row in job["rows"]] == handles, job
+        job_links = links(request(job_path, accept="text/html"), job_path)
+        for destination in (old_run, new_run, old_build, new_build):
+            assert web_url + destination in job_links, job_links
+        queue = request("/queue-summary", accept="text/html")
+        assert web_url + new_run in links(queue, "/queue-summary"), queue
 
     with subtest("Search and latest steps link to the current build"):
         search = "/search?query=CI.JOB"

@@ -112,6 +112,10 @@ has 'hydra_plugins' => (
 # deployment error worth dying for.
 after setup_finalize => sub {
     my $class = shift;
+    # PATH_INFO has already been unescaped by PSGI. Start from the encoded
+    # path so Catalyst decodes gateway scope names exactly once.
+    $class->config->{use_request_uri_for_path} = 1
+        if Hydra::Helper::JobsetGateway::only($class->config);
     resolveOIDCConfig($class->config->{oidc});
 };
 

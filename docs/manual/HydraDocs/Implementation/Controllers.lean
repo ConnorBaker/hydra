@@ -143,15 +143,15 @@ Jobset service and HTTP gateway
 
 ## What the gateway shows
 
-In the {ref "local-hydra-deployment"}[local example], open *Projects*, then *local*, then *hello*. Choose *Evaluate jobset* and refresh. On the *Builds* tab, follow the link for `greeting`, output `out`, to *Build steps* when available.
+In the {ref "local-hydra-deployment"}[local example], open *Projects*, then *local*, then *hello*. Choose *Evaluate jobset* and refresh. On the *Builds* tab, select `greeting` for job history or `out` for the build and its *Build steps* tab.
 
 :::table +header
 * * Task
   * Gateway evidence
   * Still missing in gateway mode
 * * Find a project
-  * Browse configured jobsets. Search projects, jobsets and reported builds in the latest summaries.
-  * Projects without jobsets, descriptions and project creation
+  * Browse jobsets, latest evaluations and reported build counts. Search projects, jobsets and reported builds.
+  * Projects without jobsets, project descriptions and creation
 * * Configure a jobset
   * Read the source, enabled state and selected outputs.
   * Edit inputs, clone or delete
@@ -159,14 +159,14 @@ In the {ref "local-hydra-deployment"}[local example], open *Projects*, then *loc
   * Open retained runs and compare selected outputs, statuses, source strings and derivation paths.
   * Full job and input changes, comparisons across jobsets and site-wide history
 * * Follow a job
-  * Configured selections and their reported builds
-  * All evaluated jobs, per-job history and charts
+  * Currently selected outputs and {bpref "jobset-job-page-exchange"}[selections by run], with reported builds when available
+  * All evaluated jobs, aggregate constituents and charts
 * * Inspect build steps
   * Latest local steps per jobset and reported activities on linked builds
-  * Live progress, ordering across builds, step pages and logs
+  * Live progress, ordering and step comparisons across builds, individual step pages and logs
 * * Check status
-  * Latest reported evaluations and builds, configured roles, limits and observed pool usage
-  * Older active work, queue positions, worker liveness and free capacity
+  * Latest evaluations, pending and running build counts, configured roles, limits and pool usage
+  * Earlier active work, queue order, worker liveness and free capacity
 * * Trace dependencies
   * Derivation and output paths when supplied
   * Build and runtime dependency graphs and reverse links
@@ -279,6 +279,26 @@ Each page reads in increasing invocation order, starting after the previous page
 
 A cursor selects a range. It cannot establish what a caller has seen. An insertion behind the cursor can be missed, and deleting an intermediate registration can leave both the cursor and the upper handle unchanged. The provider must preserve the earlier scoped history.
 
+:::theorem "jobset-job-projection" (parent := "jobset-web-implementation") (uses := "jobset-service-interface, jobset-history-page") (lean := "Hydra.Jobset.outputsFor, Hydra.Jobset.Run.observeJob, Hydra.Jobset.JobPage.valid, Hydra.Jobset.outputsFor_mem_iff, Hydra.Jobset.Run.observeJob_mem_iff, Hydra.Jobset.JobPage.valid_row")
+At an exact segmented name, the output list contains precisely the selected names. The projected build list contains an output and status together exactly when a build of that job has both. Selection alone supplies no build status, even `unconfirmed`.
+
+For each row of a valid page, the handle matches the history at that position and every displayed build names an output selected in that row. The current configuration can differ.
+:::
+
+Two runs can select the same output. Swapping their build statuses can preserve these checks. The provider must associate each observation with its own run.
+
+:::theorem "jobset-job-history" (parent := "jobset-web-implementation") (uses := "jobset-job-projection, jobset-history-page") (lean := "Hydra.Web.Jobsets.DurableService.jobPage, Hydra.Web.Jobsets.DurableService.job_history")
+Whenever the durable job read returns a page, the ordinary history read from the same initial state returns its history and reaches the same final state. Every row leaves progress unobserved. The gateway uses the registrations already read for paging. It need not contact a worker for each run.
+:::
+
+The local adapter can also show progress from one snapshot of its retained runs. A run can select a job before any build for it appears. Even a successful run status alone cannot identify the outcome of a particular output. A run link with an epoch allows a separate observation, which can see later progress.
+
+:::theorem "jobset-job-page-exchange" (parent := "jobset-web-implementation") (uses := "jobset-history-page, jobset-job-projection") (lean := "Hydra.Protocol.JobsetGateway.jobPageMatches, Hydra.Web.Http.Observation.job_page_iff")
+The projected endpoints can deliver a job page exactly when the requested service call returns it, its project, jobset and ordered job segments match, and the page passes the checks for this cursor and width. The service must still justify the attribution of each row to its registration.
+:::
+
+The names `["a.b"]` and `["a","b"]` would both print as `a.b` if joined with dots. A page for either name fails the other request. A cursor bounds the run numbers, so the caller repeats the job name on every page.
+
 :::theorem "jobset-history-lookup" (parent := "jobset-web-implementation") (uses := "jobset-service-interface, typed-gateway-registration") (lean := "Hydra.Web.Jobsets.DurableService.history_iff")
 For a configured jobset and positive `UInt64` run number, request one registration after the preceding number. A read returns a run exactly when the first receipt matches the number and epoch and the reader successfully observes that receipt. The reply carries its original selections, run number and source.
 :::
@@ -300,6 +320,8 @@ If dispatch returned durable replay, local reuse with the same run number and Bo
 `GET /api/v1/jobsets` lists summaries. `GET /api/v1/jobsets/{project}/{name}` returns the current settings and latest run, if any. Append `/runs` to list handles for that jobset, then `/{epoch}/{id}` to inspect one run and its original selections. The gateway requires a nonblank epoch and a canonical unsigned decimal run number. It returns 500 for a service failure or mismatched reply.
 
 For bounded traversal, append `/runs/page/{limit}/first` to the jobset URL. Use a canonical positive decimal limit up to 256 or `default` for the registry maximum of 256. When `next` is present, request `/runs/page/{limit}/{after}/{throughID}/{throughEpoch}` using `next.after` and both fields of `next.through`. The run numbers must satisfy `0 < after < throughID`. Omit the last segment for a legacy upper bound with a null epoch. On these routes invalid field values return 400 with `invalid_page`. An expired continuation returns 404 with `expired_history`.
+
+For one job, append `/jobs/{job}/page/{limit}/first` to the jobset URL. Encode `{job}` as a UTF-8 JSON array of nonempty strings, percent-encoded as one path segment. After path decoding and page validation, an empty array or malformed job name gives 400 with `invalid_job`. The reply contains `job`, current outputs in `configured`, the run page in `history` and one entry in `rows` per run. Use `history.next` to replace `first` with the same continuation fields as above. Each row gives the handle, selected outputs and an optional observation. Empty outputs on this page cannot establish that the job never existed.
 
 The {ref "check-browser-replay"}[Perl client] expects strictly increasing run numbers and, when present, a positive decimal epoch of up to 40 digits without leading zeros. The client accepts a 404 as absence only with `unknown_jobset` for detail or history and `unknown_run` for an exact lookup. Route errors, partial replies and service failures leave the observation unavailable.
 

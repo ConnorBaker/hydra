@@ -54,9 +54,7 @@ public def validateJobsets (jobsets : Array Jobset) : IO Unit := do
       throw (IO.userError s!"jobset {jobset.project}/{jobset.name} requires a source and selected outputs")
     let mut selections : Std.HashSet (List String × String) := {}
     for selection in jobset.selections do
-      unless !selection.name.isEmpty && !selection.name.any String.isEmpty &&
-          !selection.output.trimAscii.isEmpty && !selection.output.contains ',' &&
-          !selection.output.contains '^' && !selection.output.contains '#' && selection.output != "*" do
+      unless validJob selection.name && validOutput selection.output do
         throw (IO.userError s!"invalid output selection in {jobset.project}/{jobset.name}")
       let pair := (selection.name, selection.output)
       if selections.contains pair then

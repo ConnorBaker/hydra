@@ -268,7 +268,7 @@ public structure RunHandle where
   epoch : Option String := none
   /-- The invocation number within the jobset history. -/
   id : Nat
-  deriving ToJson, BEq, Repr, DecidableEq
+  deriving ToJson, BEq, Repr, DecidableEq, ReflBEq, LawfulBEq
 
 /-- Maximum requested page width, shared with the registry adapter. -/
 public def maxHistoryPageSize : Nat := 256
@@ -327,6 +327,123 @@ public inductive HistoryResult where
   /-- The service returned a page of retained invocation handles. -/
   | page (history : HistoryPage)
   deriving Repr
+
+/-- Exact attribute segments. A dotted segment remains one component. -/
+public def validJob (job : List String) : Bool :=
+  !job.isEmpty && !job.any String.isEmpty
+
+/-- A single output accepted by the jobset selection interface. -/
+public def validOutput (output : String) : Bool :=
+  !output.trimAscii.isEmpty && !output.contains ',' && !output.contains '^' &&
+    !output.contains '#' && output != "*"
+
+/-- A build observed for this name. An output can be selected before
+there is such an observation. -/
+public structure JobBuild where
+  /-- Selected output for this build. -/
+  output : String
+  /-- Observed status of the admitted build. -/
+  status : Status
+  deriving ToJson, BEq, Repr
+
+/-- The aggregate run and evaluation outcomes and just this job's builds. -/
+public structure JobObservation where
+  /-- Aggregate status of the enclosing run, including other jobs. -/
+  status : Status
+  /-- Status of the complete evaluation. -/
+  evaluation : Status
+  /-- Admitted builds observed at this name, possibly none. -/
+  builds : Array JobBuild
+  deriving ToJson, BEq, Repr
+
+/-- One registration, its original selections for the job and any available
+observation. No selections and no observation are independent. -/
+public structure JobRun where
+  /-- Invocation and its link identity when available. -/
+  handle : RunHandle
+  /-- Output names selected at registration for this job. -/
+  outputs : Array String
+  /-- Build and run evidence when the page reader has it. -/
+  observation : Option JobObservation
+  deriving ToJson, BEq, Repr
+
+/-- A page includes every invocation, even when the job was not selected. -/
+public structure JobPage where
+  /-- Requested attribute path as exact segments. -/
+  job : List String
+  /-- Outputs selected by the current configuration. -/
+  configured : Array String
+  /-- The retained page that supplied these invocations. -/
+  history : HistoryPage
+  /-- One observation per handle in the same order. -/
+  rows : Array JobRun
+  deriving ToJson, Repr
+
+/-- Absence concerns the jobset. Empty selections on this page cannot
+establish that a job has never existed. -/
+public inductive JobResult where
+  /-- The jobset is outside this scope. -/
+  | unknown
+  /-- The continuation cannot be recovered. -/
+  | expired
+  /-- An observed page, including an empty initial page. -/
+  | page (value : JobPage)
+  deriving Repr
+
+/-- Preserve the original selection order for one exact attribute path. -/
+public def outputsFor (selections : Array Selection) (job : List String) : Array String :=
+  (selections.filter (·.name == job)).map (·.output)
+
+/-- Preserve each observed status without inferring a build from a selection. -/
+public def Run.observeJob (run : Run) (job : List String) : JobObservation :=
+  ⟨run.status, run.evaluation.status,
+    (run.builds.filter (·.selection.name == job)).map fun b => ⟨b.selection.output, b.status⟩⟩
+
+private def distinct (outputs : Array String) : Bool :=
+  outputs.toList.eraseDups.length == outputs.size
+
+/-- The rows must correspond in order to the complete page of handles.
+Checking membership binds each displayed build to a selected output.
+Attribution to committed registrations still depends on the provider. -/
+public def JobPage.valid (page : JobPage) (cursor : Option HistoryCursor) (limit : Nat) : Bool :=
+  validJob page.job && page.history.valid cursor limit &&
+  page.rows.map (·.handle) == page.history.runs &&
+  page.configured.all validOutput && distinct page.configured &&
+  page.rows.all fun row =>
+    row.outputs.all validOutput && distinct row.outputs &&
+    row.observation.all fun observed =>
+      let built := observed.builds.map (·.output)
+      distinct built && built.all row.outputs.contains
+
+/-- A configured or retained list contributes exactly the outputs selected
+at this path. Segment boundaries matter even when the dotted text agrees. -/
+public theorem outputsFor_mem_iff {selections : Array Selection} {job : List String} {out : String} :
+    out ∈ outputsFor selections job ↔ ∃ s ∈ selections, s.name = job ∧ s.output = out := by
+  simp [outputsFor, Array.mem_filter, Array.mem_map, and_assoc]
+
+/-- Each projected status comes from an observed build of this job and
+output. A selection alone contributes no build, even an unconfirmed one. -/
+public theorem Run.observeJob_mem_iff {run : Run} {job : List String} {b : JobBuild} :
+    b ∈ (run.observeJob job).builds ↔
+      ∃ actual ∈ run.builds, actual.selection.name = job ∧
+        actual.selection.output = b.output ∧ actual.status = b.status := by
+  cases b
+  simp [Run.observeJob, Array.mem_map, Array.mem_filter, and_assoc]
+
+/-- At each page position the handle matches the original page and any
+displayed build belongs to the row's own output list. -/
+public theorem JobPage.valid_row {page : JobPage} {cursor : Option HistoryCursor} {limit i : Nat}
+    {row : JobRun} (valid : page.valid cursor limit) (atRow : page.rows[i]? = some row) :
+    page.history.runs[i]? = some row.handle ∧
+      ∀ ob, row.observation = some ob → ∀ b ∈ ob.builds, b.output ∈ row.outputs := by
+  simp only [JobPage.valid, Bool.and_eq_true, beq_iff_eq, Array.all_eq_true_iff_forall_mem] at valid
+  obtain ⟨⟨⟨⟨_, handles⟩, _⟩, _⟩, rows⟩ := valid
+  constructor
+  · rw [← handles, Array.getElem?_map, atRow]; rfl
+  · intro ob seen b built
+    have checked := (rows row (Array.mem_of_getElem? atRow)).2
+    simp only [seen, Option.all_some, Bool.and_eq_true, Array.all_eq_true_iff_forall_mem] at checked
+    exact Array.mem_of_contains_eq_true (checked.2 _ (Array.mem_map_of_mem built))
 
 /-- Retained invocation keys for one jobset. -/
 public structure History where
@@ -446,6 +563,8 @@ public inductive Command where
   | history (project name : String)
   /-- Traverse a bounded portion of a retained history. -/
   | historyPage (project name : String) (cursor : Option HistoryCursor) (limit : Nat)
+  /-- Observe one segmented job across a bounded history page. -/
+  | jobPage (project name : String) (job : List String) (cursor : Option HistoryCursor) (limit : Nat)
   /-- Read an exact invocation in one jobset history. -/
   | run (project name epoch : String) (runId : Nat)
   /-- Trigger one exact jobset with the supplied force request. -/
@@ -475,5 +594,9 @@ public structure Service where
   operations : IO Operations := throw (IO.userError "operations unavailable")
   /-- Read step observations available for the latest runs. -/
   steps : IO (Array StepSummary) := throw (IO.userError "step observations unavailable")
+
+  /-- Project the configured and retained selections for one job. -/
+  jobPage : String → String → List String → Option HistoryCursor → Nat → IO JobResult :=
+    fun _ _ _ _ _ => throw (IO.userError "job history unavailable")
 
 end Hydra.Jobset

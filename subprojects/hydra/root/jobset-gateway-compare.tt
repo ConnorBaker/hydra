@@ -35,7 +35,8 @@
         <tbody>
           [% FOREACH row IN pair.rows %]
             <tr>
-              <td data-field="Job and output"><code>[% HTML.escape(gatewayJobName(row.selection.name)) %]</code>
+              <td data-field="Job and output">
+                [% INCLUDE "jobset-gateway-job-link.tt" projectName=gatewayJobsetName.0 jobsetName=gatewayJobsetName.1 segments=row.selection.name %]
                 / <code>[% HTML.escape(row.selection.output) %]</code></td>
               [% FOREACH side IN ['base', 'target'] %]
                 [% run = pair.$side %]
