@@ -233,6 +233,37 @@ public theorem projected_observations_connect_mono {Spec Public : Type*}
       (List.filterMap observe) '' observations (connect client spec) (state, specified) :=
   Set.image_mono (observations_connect_mono client state backend actual spec specified refines)
 
+/-- One finite specification trace explains the ordered public events.
+Every public prefix comes from a cut of that trace shared by all callers.
+Private steps can occur on either side of the cut. -/
+public theorem joint_prefixes {Spec Public Caller : Type*}
+    {View : Caller → Type*}
+    (client : LTS Client (Option (Interface ⊕ Local))) (state : Client)
+    (backend : LTS Backend (Option Interface)) (actual : Backend)
+    (spec : LTS Spec (Option Interface)) (specified : Spec)
+    (publish : Interface ⊕ Local → Option Public)
+    (view : ∀ c, Public → Option (View c))
+    (refines : observations backend actual ⊆ observations spec specified)
+    {seen : List Public}
+    (observed : seen ∈ List.filterMap publish '' observations (connect client backend) (state, actual)) :
+    ∃ raw finish, (connect client spec).MTr (state, specified) raw finish ∧
+      seen = raw.filterMap (fun e => e.bind publish) ∧
+      ∀ p, p <+: seen → ∃ before after middle,
+        raw = before ++ after ∧
+        (connect client spec).MTr (state, specified) before middle ∧
+        (connect client spec).MTr middle after finish ∧
+        p = before.filterMap (fun e => e.bind publish) ∧
+        ∀ c, p.filterMap (view c) = before.filterMap (fun e => (e.bind publish).bind (view c)) := by
+  obtain ⟨events, ⟨finish, visible⟩, rfl⟩ :=
+    projected_observations_connect_mono client state backend actual spec specified publish refines observed
+  obtain ⟨raw, rfl, run⟩ := (observes_iff_erases _ _ _ _).mp visible
+  rw [List.filterMap_filterMap]
+  refine ⟨raw, finish, run, rfl, ?_⟩
+  intro p shorter
+  obtain ⟨before, ⟨after, rfl⟩, rfl⟩ := List.prefix_filterMap_iff.mp shorter
+  obtain ⟨middle, left, right⟩ := (LTS.MTr.append_iff _).mp run
+  exact ⟨before, after, middle, rfl, left, right, rfl, fun _ => List.filterMap_filterMap⟩
+
 section Completion
 
 open Hydra.Completion (History Key Observation)
