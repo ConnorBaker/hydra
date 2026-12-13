@@ -1,0 +1,15 @@
+<dl>
+  [% IF showSource || run.source != gatewayJobset.source %]
+    <dt>Run source</dt><dd><code>[% HTML.escape(run.source) %]</code></dd>
+  [% END %]
+  <dt>Run status</dt><dd>[% HTML.escape(run.status) %]</dd>
+  <dt>Evaluator status</dt><dd>[% HTML.escape(run.evaluation.status) %]</dd>
+</dl>
+[% IF run.message.length %]<p>[% HTML.escape(run.message) %]</p>[% END %]
+[% IF run.evaluation.message.length %]<pre>[% HTML.escape(run.evaluation.message) %]</pre>[% END %]
+[% IF run.builds.size %]
+  [% INCLUDE "jobset-gateway-builds.tt" showPaths=1 %]
+  <p>A recorded path may no longer be available. This page does not check your access to the files.</p>
+[% ELSE %]
+  <p>No builds are available for this run.</p>
+[% END %]

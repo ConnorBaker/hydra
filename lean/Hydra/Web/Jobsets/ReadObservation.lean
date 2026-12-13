@@ -73,4 +73,43 @@ public theorem detail_origin {registry jobs trigger p n detail}
     cases eq
     exact r.property.2
 
+/-- Exact successful historical reads. The selected page, checked handle
+and observation of the original receipt lead to one reply. The registry
+still has to implement scoped pages and preserve its committed bindings. -/
+public theorem history_iff {jobs p n epoch id detail} :
+    service.readHistory jobs reader p n epoch id s = .ok (some detail) t ↔
+      jobs.any (fun job => (job.project, job.name) == (p, n)) = true ∧
+      0 < id ∧ id < UInt64.size ∧
+      ∃ rows u receipt, ∃ (shown : Displayed receipt),
+        service.inventoryPage (p, n) (id - 1).toUInt64 1 s = .ok rows u ∧
+        rows[0]? = some receipt ∧ receipt.attempt.invocation.toNat = id ∧
+        receipt.binding.producer.historyEpoch = some epoch ∧
+        reader receipt u = .ok shown t ∧
+        detail = ⟨p, n, epoch, receipt.binding.selections, shown.val⟩ := by
+  unfold readHistory
+  constructor
+  · intro ok
+    split at ok
+    case isFalse => cases ok
+    rename_i found
+    split at ok
+    case isFalse => cases ok
+    rename_i valid
+    obtain ⟨rows, u, page, rest⟩ := Hydra.EST.bind_ok.mp ok
+    cases first : rows[0]? <;> simp only [first] at rest
+    · cases rest
+    rename_i receipt
+    split at rest
+    case isFalse => cases rest
+    rename_i matched
+    obtain ⟨shown, _, seen, done⟩ := Hydra.EST.bind_ok.mp rest
+    cases done
+    simp at valid matched
+    exact ⟨found, valid.1, valid.2, rows, u, receipt, shown, page, first, matched.1, matched.2, seen, rfl⟩
+  · rintro ⟨found, pos, bounded, rows, u, receipt, shown, page, first, number, handle, seen, rfl⟩
+    simp only [found, pos, bounded, decide_true, Bool.and_self, ↓reduceIte]
+    refine Hydra.EST.bind_ok.mpr ⟨rows, u, page, ?_⟩
+    simp only [first, number, handle, beq_self_eq_true, Bool.and_self, ↓reduceIte]
+    exact Hydra.EST.bind_ok.mpr ⟨shown, t, seen, rfl⟩
+
 end Hydra.Web.Jobsets.DurableService

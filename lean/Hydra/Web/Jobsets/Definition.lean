@@ -66,4 +66,12 @@ public def validateJobsets (jobsets : Array Jobset) : IO Unit := do
 /-- The run identity, configured source, and actual evaluator arguments. -/
 public abbrev Invocation := Evaluation.InputObservation Nat String (Array String)
 
+/-- Public link identity, independent of producer tokens. The leading digit
+separates process lifetimes from durable registrations. Uniqueness across
+independent openings or registrations relies on fresh random bytes. -/
+public def freshEpoch (durable : Bool) : IO String := do
+  let bytes ← IO.getRandomBytes 16
+  let number := bytes.foldl (init := 0) fun n byte => n * 256 + byte.toNat
+  return (if durable then "2" else "1") ++ toString number
+
 end Hydra.Web.Jobsets

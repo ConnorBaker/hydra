@@ -1,0 +1,17 @@
+[% USE HTML %]
+[% run = gatewayRun %]
+[% name = gatewayJobsetName.0 _ '/' _ gatewayJobsetName.1 %]
+[% WRAPPER layout.tt title="Run $run.id of $name" hideHeader=1 %]
+  <div class="page-header gateway-header text-break" role="heading" aria-level="1">
+    Run [% HTML.escape(run.id) %] of jobset
+    <a [% HTML.attributes(href => gatewayJobsetUrl) %]>[% HTML.escape(name) %]</a>
+  </div>
+  <div class="gateway-results">
+    <p><a [% HTML.attributes(href => gatewayHistoryUrl) %]>Evaluation history</a></p>
+    [% INCLUDE "jobset-gateway-results.tt" showSource=1 %]
+    [% IF gatewaySelections.size %]
+      <h3>Requested outputs</h3>
+      [% INCLUDE "jobset-gateway-selections.tt" selections=gatewaySelections %]
+    [% END %]
+  </div>
+[% END %]

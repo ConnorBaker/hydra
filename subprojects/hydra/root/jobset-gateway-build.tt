@@ -1,0 +1,36 @@
+[% USE HTML %]
+[% build = gatewayBuild %]
+[% job = gatewayJobName(build.selection.name) %]
+[% name = gatewayJobsetName.0 _ '/' _ gatewayJobsetName.1 %]
+[% WRAPPER layout.tt title="Build of $job in $name" hideHeader=1 %]
+  <div class="page-header gateway-header text-break" role="heading" aria-level="1">
+    Build of <code>[% HTML.escape(job) %]</code> / [% HTML.escape(build.selection.output) %]
+  </div>
+  <ul class="nav nav-tabs">
+    <li class="nav-item"><a class="nav-link active" href="#tabs-summary" data-toggle="tab">Summary</a></li>
+    <li class="nav-item"><a class="nav-link" href="#tabs-steps" data-toggle="tab">Build steps</a></li>
+  </ul>
+  <div class="tab-content gateway-results" id="generic-tabs">
+    <div class="tab-pane active" id="tabs-summary">
+      <table class="info-table">
+        <tr><th>Jobset</th><td><a [% HTML.attributes(href => gatewayJobsetUrl) %]>[% HTML.escape(name) %]</a></td></tr>
+        <tr><th>Evaluation</th><td><a [% HTML.attributes(href => gatewayRunUrl) %]>Run [% HTML.escape(gatewayRun.id) %]</a></td></tr>
+        <tr><th>Job</th><td><code>[% HTML.escape(job) %]</code></td></tr>
+        <tr><th>Output</th><td>[% HTML.escape(build.selection.output) %]</td></tr>
+        <tr><th>Build status</th><td>[% HTML.escape(build.status) %][% IF build.publication %] (recorded)[% END %]</td></tr>
+        [% IF build.worker.length %]<tr><th>Realization worker</th><td>[% HTML.escape(build.worker) %]</td></tr>[% END %]
+        [% IF build.derivationPath.length %]
+          <tr><th>Derivation</th><td><code>[% HTML.escape(build.derivationPath) %]</code></td></tr>
+        [% END %]
+        [% IF build.publication || build.outputPath.length || build.reportedPath.length %]
+          <tr><th>Output path and publication</th><td>[% INCLUDE "jobset-gateway-path.tt" detail=1 %]</td></tr>
+        [% END %]
+      </table>
+      [% IF build.message.length %]<pre>[% HTML.escape(build.message) %]</pre>[% END %]
+      <p>A recorded path may no longer be available. This page does not check your access to the files.</p>
+    </div>
+    <div class="tab-pane" id="tabs-steps">
+      [% INCLUDE "jobset-gateway-steps.tt" %]
+    </div>
+  </div>
+[% END %]

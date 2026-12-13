@@ -1,76 +1,76 @@
 [% USE HTML %]
 [% heading = gatewayJobset.project _ '/' _ gatewayJobset.name %]
 [% WRAPPER layout.tt title=heading hideHeader=1 %]
-  <p><a [% HTML.attributes(href => c.uri_for('/')) %]>All jobsets</a></p>
-  <h1>[% HTML.escape(heading) %]</h1>
-  <dl><dt>Configured source</dt><dd><code>[% HTML.escape(gatewayJobset.source) %]</code></dd></dl>
+  <div class="page-header gateway-header text-break" role="heading" aria-level="1">
+    Jobset <a [% HTML.attributes(href => c.controller('Project').gatewayProjectUrl(c, gatewayJobset.project)) %]>[% HTML.escape(gatewayJobset.project) %]</a>
+    / [% HTML.escape(gatewayJobset.name) %]
+  </div>
   [% IF gatewayJobset.enabled %]
-    [% jobsetController = c.controller('Jobset') %]
-    <form method="post" [% HTML.attributes(action => jobsetController.gatewayJobsetUrl(c, gatewayJobset.project, gatewayJobset.name)) %]>
+    <form method="post" [% HTML.attributes(action => gatewayJobsetUrl) %]>
       <input type="hidden" name="triggerId" [% HTML.attributes(value => gatewayTriggerId) %]>
-      <button type="submit" class="btn btn-primary">Evaluate jobset</button>
+      <button type="submit" class="btn btn-primary mb-3">Evaluate jobset</button>
     </form>
   [% ELSE %]
     <p>Evaluation is disabled for this jobset.</p>
   [% END %]
 
-  <h2>Latest evaluation run</h2>
+  <ul class="nav nav-tabs">
+    <li class="nav-item"><a class="nav-link active" href="#tabs-evaluations" data-toggle="tab">Evaluations</a></li>
+    <li class="nav-item"><a class="nav-link" href="#tabs-jobs" data-toggle="tab">Jobs</a></li>
+    <li class="nav-item"><a class="nav-link" href="#tabs-builds" data-toggle="tab">Builds</a></li>
+    <li class="nav-item"><a class="nav-link" href="#tabs-status" data-toggle="tab">Status</a></li>
+    <li class="nav-item"><a class="nav-link" href="#tabs-configuration" data-toggle="tab">Configuration</a></li>
+  </ul>
   [% run = gatewayJobset.latest %]
-  [% IF run %]
-    <h3>Run [% HTML.escape(run.id) %]</h3>
-    <dl>
-      [% IF run.source != gatewayJobset.source %]
-        <dt>Run source</dt><dd><code>[% HTML.escape(run.source) %]</code></dd>
+  <div class="tab-content gateway-results" id="generic-tabs">
+    <div class="tab-pane active" id="tabs-evaluations">
+      <p><a [% HTML.attributes(href => gatewayHistoryUrl) %]>Evaluation history</a></p>
+      <h2>Latest evaluation run</h2>
+      [% IF run %]
+        [% IF gatewayRunUrl %]<a class="float-right" [% HTML.attributes(href => gatewayRunUrl) %]>View run</a>[% END %]
+        <h3>Run [% HTML.escape(run.id) %]</h3>
+        [% INCLUDE "jobset-gateway-results.tt" %]
+      [% ELSE %]
+        <p>No run is available for this jobset.</p>
       [% END %]
-      <dt>Run status</dt><dd>[% HTML.escape(run.status) %]</dd>
-      <dt>Evaluator status</dt><dd>[% HTML.escape(run.evaluation.status) %]</dd>
-    </dl>
-    [% IF run.message %]<p>[% HTML.escape(run.message) %]</p>[% END %]
-    [% IF run.evaluation.message %]<pre>[% HTML.escape(run.evaluation.message) %]</pre>[% END %]
-    [% IF run.builds.size %]
-      <p>A recorded path may no longer be available. This page does not check your access to the files.</p>
-      <table class="table table-striped">
-        <thead>
-          <tr><th>Job</th><th>Output</th><th>Build status</th><th>Realization worker</th><th>Output path and publication</th></tr>
-        </thead>
-        <tbody>
-          [% FOREACH build IN run.builds %]
-            <tr>
-              <td><code>[% HTML.escape(gatewayJobName(build.selection.name)) %]</code></td>
-              <td>[% HTML.escape(build.selection.output) %]</td>
-              <td>[% HTML.escape(build.status) %][% IF build.publication %] (recorded)[% END %]</td>
-              <td>[% IF build.worker %][% HTML.escape(build.worker) %][% END %]</td>
-              <td>
-                [% IF build.publication %]
-                  <div>Publication destination <strong>[% HTML.escape(build.publication.destination) %]</strong></div>
-                  [% IF build.publication.retained %]
-                    <div>Current retention verified for this read</div>
-                    [% IF build.outputPath.length %]<code>[% HTML.escape(build.outputPath) %]</code>[% END %]
-                  [% ELSE %]
-                    <div>Current retention is unconfirmed</div>
-                    [% IF build.publication.message && build.publication.message != 'Current retention is unconfirmed' %]
-                      <div>Gateway message <code>[% HTML.escape(build.publication.message) %]</code></div>
-                    [% END %]
-                  [% END %]
-                [% ELSIF build.outputPath.length %]
-                  <div>Recorded realization path <code>[% HTML.escape(build.outputPath) %]</code></div>
-                [% ELSIF build.status == 'succeeded' && build.derivationPath %]
-                  [% IF build.reportedPath.length %]
-                    <div>Evaluator-reported path <code>[% HTML.escape(build.reportedPath) %]</code></div>
-                    <div>Current availability and retention are unverified.</div>
-                  [% END %]
-                  <div>Derivation <code>[% HTML.escape(build.derivationPath) %]</code></div>
-                [% END %]
-              </td>
-            </tr>
-            [% IF build.message %]
-              <tr><td colspan="5"><pre>[% HTML.escape(build.message) %]</pre></td></tr>
-            [% END %]
+    </div>
+
+    <div class="tab-pane" id="tabs-jobs">
+      <h3>Configured jobs</h3>
+      [% INCLUDE "jobset-gateway-selections.tt" selections=gatewayJobset.selections %]
+    </div>
+
+    <div class="tab-pane" id="tabs-builds">
+      [% IF run.builds.size %]
+        <h3>Builds for run [% HTML.escape(run.id) %]</h3>
+        [% INCLUDE "jobset-gateway-builds.tt" %]
+      [% ELSE %]
+        <p>No builds are available.</p>
+      [% END %]
+    </div>
+
+    <div class="tab-pane" id="tabs-status">
+      [% IF run %]
+        <h3>Build status for run [% HTML.escape(run.id) %]</h3>
+        [% UNLESS run.builds.size %]<p>No builds are available for this run.</p>[% END %]
+        <table class="info-table">
+          [% FOREACH state IN ['succeeded', 'failed', 'running', 'pending', 'unconfirmed'] %]
+            [% IF gatewayCounts.$state %]<tr><th>[% state %]</th><td>[% gatewayCounts.$state %]</td></tr>[% END %]
           [% END %]
-        </tbody>
+        </table>
+      [% ELSE %]
+        <p>No run is available for this jobset.</p>
+      [% END %]
+    </div>
+
+    <div class="tab-pane" id="tabs-configuration">
+      <h3>Configuration</h3>
+      <table class="info-table">
+        <tr><th>Project</th><td>[% HTML.escape(gatewayJobset.project) %]</td></tr>
+        <tr><th>Jobset</th><td>[% HTML.escape(gatewayJobset.name) %]</td></tr>
+        <tr><th>Evaluation</th><td>[% IF gatewayJobset.enabled %]Enabled[% ELSE %]Disabled[% END %]</td></tr>
+        <tr><th>Configured source</th><td><code>[% HTML.escape(gatewayJobset.source) %]</code></td></tr>
       </table>
-    [% END %]
-  [% ELSE %]
-    <p>No run is available for this jobset.</p>
-  [% END %]
+    </div>
+  </div>
 [% END %]

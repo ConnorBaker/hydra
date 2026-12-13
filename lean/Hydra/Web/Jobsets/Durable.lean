@@ -29,17 +29,20 @@ public structure ProducerBinding where
   operation : Option ByteArray := none
   /-- A fixed producer inventory when the parent has several journals. -/
   shards : Option ShardConfig.Plan := none
+  /-- Public link identity for this registration. Earlier bindings omit it. -/
+  historyEpoch : Option String := none
   deriving BEq
 
 /-- The exact attributed source that must appear in authoritative report pages. -/
 public def ProducerBinding.reportSource (binding : ProducerBinding) : ByteArray :=
   Profiles.journalBinding binding.journalSource binding.operation
 
-public instance : ToJson ProducerBinding := ⟨fun binding => Json.mkObj [
+public instance : ToJson ProducerBinding := ⟨fun binding => Json.mkObj <| [
   ("profile", toJson binding.profile), ("journalSource", toJson (binding.journalSource.data.map UInt8.toNat)),
   ("authority", toJson binding.authority),
   ("operation", toJson (binding.operation.map fun token => token.data.map UInt8.toNat)),
-  ("shards", toJson binding.shards)]⟩
+  ("shards", toJson binding.shards)] ++
+  binding.historyEpoch.toList.map fun epoch => ("historyEpoch", toJson epoch)⟩
 
 public instance : FromJson ProducerBinding where
   fromJson? json := do
@@ -49,12 +52,16 @@ public instance : FromJson ProducerBinding where
     let authority ← (fields.get? "authority").mapM (fromJson? (α := Option String))
     let encoded ← (fields.get? "operation").mapM (fromJson? (α := Option (Array Nat)))
     let shards ← (fields.get? "shards").mapM (fromJson? (α := Option ShardConfig.Plan))
+    let historyEpoch ← (fields.get? "historyEpoch").mapM (fromJson? (α := String))
+    if let some epoch := historyEpoch then
+      unless epoch.startsWith "2" && epoch.length > 1 && epoch.length ≤ 40 && epoch.toList.all Char.isDigit do
+        throw "invalid retained jobset history epoch"
     let operation ← encoded.join.mapM fun token => do
       unless token.all (· < 256) do throw "invalid byte in the retained evaluation operation"
       let decoded : ByteArray := ⟨token.map UInt8.ofNat⟩
       unless Profiles.validOperation decoded do throw "invalid retained evaluation operation token"
       return decoded
-    return ⟨← json.getObjValAs? String "profile", ⟨bytes.map UInt8.ofNat⟩, authority.join, operation, shards.join⟩
+    return ⟨← json.getObjValAs? String "profile", ⟨bytes.map UInt8.ofNat⟩, authority.join, operation, shards.join, historyEpoch⟩
 
 /-- Original target, arguments, and work selection, retained independently of current config. -/
 public structure LaunchBinding where

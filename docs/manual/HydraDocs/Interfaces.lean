@@ -30,6 +30,7 @@ import Hydra.Denotation.Persistence
 import Hydra.Denotation.ScopedCompletionObservations
 import Hydra.Evaluator.Backend
 import Hydra.Evaluator.Journal
+import Hydra.Jobset.ActivityObservation
 import Hydra.Jobset.Service
 import Hydra.Scheduler.Snapshot
 import Hydra.Store.Capabilities
@@ -58,7 +59,7 @@ Each interface defines operations, observable results and obligations after inte
   * Observable result
 * * {bpref "jobset-service-interface"}[Jobset]
   * Configured scope and command
-  * Summary, detail or trigger result
+  * Jobsets, run history, selected builds or trigger result
 * * {ref "evaluation-interface"}[Evaluation]
   * Invocation and job name
   * Attributed job or diagnostic. Absence requires coverage
@@ -109,10 +110,18 @@ Terminal status records how evaluation ended. A missing name establishes {bpref 
 Evaluation interface
 :::
 
-:::definition "jobset-service-interface" (parent := "evaluation-contracts") (lean := "Hydra.Jobset.Service, Hydra.Jobset.TriggerResult")
-`list` returns summaries. `read` returns detail for a project and jobset or reports absence. The caller authorizes `trigger` for the project, jobset, force flag and optional trigger identity. An I/O error can hide a committed trigger.
+:::definition "jobset-service-interface" (parent := "evaluation-contracts") (lean := "Hydra.Jobset.Service, Hydra.Jobset.Detail, Hydra.Jobset.History, Hydra.Jobset.RunHandle, Hydra.Jobset.RunDetail, Hydra.Jobset.TriggerResult")
+Callers can group the summaries from `list` by project name. `read` reports whether the jobset exists. For a configured jobset it gives the enabled flag, source, selected outputs and latest run if available. The latest run can have an earlier source and different selections.
 
-The {bpref "jobset-gateway-session"}[gateway] distinguishes reuse of an active run from replay of a durable registration. Only the latter requires recovery by trigger identity.
+`history` lists retained run numbers for the project and jobset. A handle with an epoch supports an exact `run` request using both fields. The reply includes the original selections. A missing epoch leaves the number visible without a stable link. Retention depends on the provider. A failed read cannot establish absence.
+
+The caller authorizes `trigger` for the project, jobset, force flag and optional trigger identity. An I/O error can hide a committed trigger. The {bpref "jobset-gateway-session"}[gateway] distinguishes reuse of an active run from replay of a durable registration. Only the latter requires recovery by trigger identity.
+:::
+
+:::theorem "jobset-activity-attribution" (parent := "evaluation-contracts") (uses := "jobset-service-interface") (lean := "Hydra.Jobset.Build, Hydra.Store.Realization.Activity, Hydra.Jobset.RunDetail.activity_iff, Hydra.Jobset.Build.scheduled_no_activities")
+In one run detail, a step lookup returns an activity exactly when the project, jobset, nonblank epoch and run number match, the original selection includes the segmented job name and output, exactly one build matches that selection and its trace contains that activity at the requested position. Repeated starts for the same subject have distinct positions. Using a position across reads requires the provider to preserve it.
+
+A scheduled decision alone supplies no trace. An empty trace records zero observed starts. Observing an activity end leaves its outcome open unless the provider reports a result.
 :::
 
 :::definition "evaluator-report-interface" (parent := "evaluation-contracts") (uses := "accepted-report-prefix") (lean := "Hydra.Evaluator.Backend")

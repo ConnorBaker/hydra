@@ -427,3 +427,73 @@ table.pressureTable td {
         color: #fafafa !important;
     }
 }
+
+/* Keep job and status columns readable when a store path is very long. */
+.gateway-results .info-table th,
+.gateway-results .table thead th {
+    white-space: nowrap;
+}
+
+.gateway-results .gateway-path {
+    width: 50%;
+    min-width: 16rem;
+}
+
+div.page-header.gateway-header,
+.gateway-header code,
+.gateway-results code {
+    color: inherit;
+}
+
+.gateway-results .gateway-path,
+.gateway-results .info-table td,
+.gateway-results dd {
+    overflow-wrap: anywhere;
+}
+
+.gateway-results .gateway-builds .row-link {
+    text-decoration: underline;
+}
+
+@media (max-width: 767px) {
+    .gateway-results .info-table,
+    .gateway-results .gateway-records,
+    .gateway-results .info-table tbody,
+    .gateway-results .gateway-records > tbody,
+    .gateway-results .info-table tr,
+    .gateway-results .gateway-records > tbody > tr,
+    .gateway-results .info-table th,
+    .gateway-results .info-table td,
+    .gateway-results .gateway-records > tbody > tr > td {
+        display: block;
+    }
+
+    .gateway-results .info-table td {
+        margin-bottom: .75rem;
+    }
+
+    .gateway-results .gateway-records > thead {
+        position: absolute;
+        clip-path: inset(50%);
+        width: 1px;
+        overflow: hidden;
+    }
+
+    .gateway-results .gateway-records > tbody > tr > td {
+        border: none;
+        width: auto;
+        min-width: 0;
+        padding-block: .35rem;
+        overflow-wrap: anywhere;
+    }
+
+    .gateway-results .gateway-records > tbody > tr > td[data-field]::before {
+        content: attr(data-field) " ";
+        font-weight: bold;
+    }
+
+    .gateway-results .gateway-builds > tbody > tr > td:nth-child(3)::before {
+        content: "Build status ";
+        font-weight: bold;
+    }
+}

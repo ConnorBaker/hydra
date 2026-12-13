@@ -1,0 +1,42 @@
+[% USE HTML %]
+[% name = gatewayJobsetName.0 _ '/' _ gatewayJobsetName.1 %]
+[% WRAPPER layout.tt title="Evaluation history of $name" hideHeader=1 %]
+  <div class="page-header gateway-header text-break" role="heading" aria-level="1">
+    Evaluation history of jobset
+    <a [% HTML.attributes(href => gatewayJobsetUrl) %]>[% HTML.escape(name) %]</a>
+  </div>
+  [% IF gatewayCompareChoices.size >= 2 %]
+    <form method="get" class="form-row align-items-end mb-3" [% HTML.attributes(action => gatewayHistoryUrl) %]>
+      [% FOREACH side IN ['base', 'target'] %]
+        <div class="col-sm-auto mb-2">
+          <label for="compare-[% side %]">[% IF side == 'base' %]Base run[% ELSE %]Compare with[% END %]</label>
+          <select class="custom-select" id="compare-[% side %]" name="[% side %]">
+            [% FOREACH choice IN gatewayCompareChoices %]
+              <option [% HTML.attributes(value => choice.epoch _ '-' _ choice.id) %]
+                [% IF side == 'base' && loop.index == 1 %] selected[% END %]>Run [% HTML.escape(choice.id) %]</option>
+            [% END %]
+          </select>
+        </div>
+      [% END %]
+      <div class="col-sm-auto mb-2"><button type="submit" class="btn btn-primary">Compare runs</button></div>
+    </form>
+  [% END %]
+  [% IF gatewayHistoryRows.size %]
+    <table class="table table-striped table-condensed clickable-rows">
+      <thead><tr><th>Evaluation</th></tr></thead>
+      <tbody>
+        [% FOREACH row IN gatewayHistoryRows %]
+          <tr><td>
+            [% IF row.url %]
+              <a class="row-link" [% HTML.attributes(href => row.url) %]>Run [% HTML.escape(row.id) %]</a>
+            [% ELSE %]
+              Run [% HTML.escape(row.id) %] (details unavailable)
+            [% END %]
+          </td></tr>
+        [% END %]
+      </tbody>
+    </table>
+  [% ELSE %]
+    <p>No runs are available for this jobset.</p>
+  [% END %]
+[% END %]

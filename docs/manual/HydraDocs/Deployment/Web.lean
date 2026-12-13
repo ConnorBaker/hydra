@@ -68,12 +68,16 @@ nix run .#hydra-web -- ./jobsets.json
 
 Open [example/main](http://127.0.0.1:3000/jobset/example/main) and choose *Evaluate jobset*. Refresh for evaluation, build status and store paths.
 
-* *Trigger.* The local gateway keeps only the latest run per jobset in memory. An active run returns its existing ID on {bpref "jobset-trigger-coalescing"}[repeat submission]. Restart recovery requires a durable binding to evaluation and work.
+Open *Evaluation history* to inspect earlier runs. If two or more runs have links, choose different runs under *Base run* and *Compare with*, then select *Compare runs*. Follow either run or a reported build for details.
+
+The Perl site reads the runs separately. It matches each selected output by job name segments and output name. `"a.b"` is one segment and `a.b` is two. *No build reported* means the run selected that output but has no build record for it. *Not selected* says nothing about whether the job exists. Equal source strings can resolve to different inputs.
+
+* *Trigger.* The local gateway keeps runs in memory until restart. {bpref "jobset-trigger-coalescing"}[Repeating a trigger] during an active run returns its ID. Restart recovery requires a durable binding to evaluation and work.
 * *Success.* Selected builds can start on accepted reports. Evaluation and every selection must succeed. A missing selection fails the run. Proving absence requires coverage.
 * *Unconfirmed.* If the gateway could not establish a build outcome, the worker might still be running. Triggering again after local observation ends can repeat work, even with the same token.
 * *Shutdown.* TERM or INT stops admission. The local gateway terminates and waits for its evaluators. A remote gateway cancels local reconciliation. Outstanding calls and remote work can survive shutdown.
 
-The `jobset-gateway` VM checks two runs through rendered results and bytes. Launcher shutdown checks that the evaluator group stops and an independent evaluator survives. See {ref "verification"}[early dispatch checks].
+The {ref "check-browser-replay"}[`jobset-gateway` VM] checks three runs across two jobsets, including links to an older run and build. Launcher shutdown must stop the evaluator group and leave an independent evaluator running.
 
 # Reconcile without the web process
 %%%

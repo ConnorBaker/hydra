@@ -184,13 +184,14 @@ public def Pool.run (pool : Pool) (system : String) (work : Worker → IO Value)
 observe the requested output at that worker's store. Publishing at another
 destination requires a separate transfer and destination observation. -/
 public def Pool.realize (pool : Pool) (nix : System.FilePath) (origin : Nix.Client)
-    (storeDir : System.FilePath) (job : Iets.Job) (output : String) :
+    (storeDir : System.FilePath) (job : Iets.Job) (output : String)
+    (observer : Option Realization.Observer := none) :
     BaseIO (Except Error (Observed Realization.Bundle)) := do
   match ← (Agent.requiredSystem nix origin storeDir job output).toBaseIO with
   | .error cause => return .error (.requirementFailed cause)
   | .ok system =>
     pool.run system (request := s!"{job.drvPath}^{output}") fun worker =>
-      Agent.realizeFrom nix origin { origin with store := worker.store } storeDir job output
+      Agent.realizeFrom nix origin { origin with store := worker.store } storeDir job output observer
 
 private def Error.failure : Error → Failure
   | .requirementFailed cause | .placementFailed cause => .unconfirmed cause.toString
@@ -203,9 +204,9 @@ private def Error.failure : Error → Failure
 client error does not identify a terminal worker outcome. -/
 public def Pool.dispatch {Id Key Provenance : Type*} (pool : Pool)
     (nix : System.FilePath) (origin : Nix.Client)
-    (storeDir : System.FilePath) (admission : Scheduler.Admission Id Key Provenance) :
-    IO (Except Failure Realization.Bundle) := do
-  let observation ← pool.realize nix origin storeDir admission.job admission.selection.output
+    (storeDir : System.FilePath) (observer : Option Realization.Observer)
+    (admission : Scheduler.Admission Id Key Provenance) : IO (Except Failure Realization.Bundle) := do
+  let observation ← pool.realize nix origin storeDir admission.job admission.selection.output observer
   return (observation.map (·.value)).mapError Error.failure
 
 end Hydra.Controller.JobsetDispatch

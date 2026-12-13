@@ -63,7 +63,7 @@ private def addFixture (tools : Tools) (directory : System.FilePath) :
     "in builtins.toFile \"root\" \"reference ${leaf}\"")
   IO.FS.writeFile (directory / "root-path") root
   let bundle ← checkedBuild tools root
-  let runtime := { tools.runtime with dispatch := fun _ => pure (.ok bundle) }
+  let runtime := { tools.runtime with dispatch := fun _ _ => pure (.ok bundle) }
   return (root, runtime)
 
 private def record (sqlite nix nixStore directory : System.FilePath) : IO Unit := do
@@ -154,7 +154,7 @@ private def recordReserved (sqlite nix nixStore directory : System.FilePath) : I
   let otherRoot ← addArtifact tools "builtins.toFile \"elsewhere\" \"different build\""
   let otherAdmission := admissionFor otherRoot
   let otherBundle ← checkedBuild tools otherRoot
-  let .ok unrelated ← ({ runtime with dispatch := fun _ => pure (.ok otherBundle) }).observeBundle otherAdmission
+  let .ok unrelated ← ({ runtime with dispatch := fun _ _ => pure (.ok otherBundle) }).observeBundle otherAdmission
     | throw (IO.userError "expected an independently checked different realization")
   let .error _ ← (destination.propose lease tools.store 0 otherAdmission unrelated).toBaseIO
     | throw (IO.userError "a different realization was allowed to prepare the retained grant")

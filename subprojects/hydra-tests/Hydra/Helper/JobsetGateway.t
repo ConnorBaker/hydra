@@ -7,11 +7,11 @@ use JSON::MaybeXS qw(encode_json);
 use Hydra::Helper::JobsetGateway;
 
 # Exercise the actual reply interpretation without contacting a service.
-my $response;
+my ($response, @request);
 {
     package ScriptedGateway;
     use parent 'Hydra::Helper::JobsetGateway';
-    sub _request { return $response }
+    sub _request { shift; @request = @_; return $response }
 }
 my $gateway = ScriptedGateway->new('http://localhost');
 my ($yes, $no) = (JSON::MaybeXS::true, JSON::MaybeXS::false);
@@ -111,6 +111,98 @@ $build->{publication}->{retained} = $no;
     is_deeply(reply($read, 200, $latest), $latest->{jobset}, 'reported path alone after success');
     local $build->{status} = 'pending';
     rejects('unfinished build with a reported path', $read, 200, $latest);
+}
+{
+    my $jobset = $latest->{jobset};
+    my $dotted = {name => ['a.b'], output => 'out'};
+    my $nested = {name => ['a', 'b'], output => 'out'};
+    local $jobset->{selections} = [$dotted, $nested, {%$nested, output => 'dev'}];
+    local $jobset->{epoch} = '17';
+    is_deeply(reply($read, 200, $latest), $jobset,
+        'preserve segmented names and multiple outputs even when latest uses older settings');
+    for my $invalid ([$dotted, $dotted], [{name => [], output => 'out'}],
+                     [{name => [''], output => 'out'}], [{name => [1], output => 'out'}],
+                     [{name => ['a'], output => 1}], [{name => ['a'], output => '*'}]) {
+        local $jobset->{selections} = $invalid;
+        rejects('invalid selection list', $read, 200, $latest);
+    }
+    {
+        local $run->{builds} = [$build, {%$build, status => 'failed', publication => undef}];
+        rejects('two observations for the same build selection', $read, 200, $latest);
+    }
+    for my $row ($run, $run->{evaluation}, $build, $build->{publication}) {
+        local $row->{message} = [];
+        rejects('diagnostic must be a string', $read, 200, $latest);
+    }
+    for my $field (qw(worker derivationPath)) {
+        local $build->{$field} = 2;
+        rejects("invalid $field", $read, 200, $latest);
+    }
+    local $jobset->{epoch} = 17;
+    rejects('epoch must be a string', $read, 200, $latest);
+}
+{
+    my $step = {kind => 'copy', subject => 'drv', closed => $no, elapsedMs => 0};
+    for my $activities (undef, [], [$step, {%$step, kind => 'build', closed => $yes,
+            provider => 'local', status => 'failed'}, {%$step, kind => 'substitute'}]) {
+        local $build->{activities} = $activities;
+        is_deeply(reply($read, 200, $latest), $latest->{jobset},
+            'preserve unavailable, empty and ordered observations');
+    }
+    local $build->{activities} = [$step];
+    for my $bad ([kind => 'unknown'], [subject => {}], [closed => 'false'],
+                 [elapsedMs => -1], [provider => 5], [status => 'unconfirmed']) {
+        local $step->{$bad->[0]} = $bad->[1];
+        rejects("invalid activity $bad->[0]", $read, 200, $latest);
+    }
+}
+rejects('duplicate jobset', $list, 200, {jobsets => [@$rows, @$rows]});
+rejects('invalid jobset path component', $list, 200, {jobsets => [{%{$rows->[0]}, project => 'a/b'}]});
+{
+    my $epoch = '9' x 40;
+    local $latest->{jobset}->{epoch} = $epoch;
+    is(reply($read, 200, $latest)->{epoch}, $epoch, 'long epoch stays a string');
+    my $json = encode_json($latest);
+    $json =~ s/"$epoch"/$epoch/;
+    $response = HTTP::Response->new(200, undef, [], $json);
+    eval { $read->() };
+    ok($@, 'a large integer cannot masquerade as an epoch string');
+}
+{
+    my $list_runs = sub { $gateway->read_history('p', 'j') };
+    my $get_run = sub { $gateway->read_run('p', 'j', '17', '0') };
+    my $history = {project => 'p', name => 'j', runs => [
+        {epoch => '17', id => 0}, {epoch => undef, id => 2}, {epoch => '19', id => 10}]};
+    my $saved = {project => 'p', name => 'j', epoch => '17', selections => [$selection], run => $run};
+    my $observed = reply($list_runs, 200, $history);
+    is_deeply($observed, $history, "history with a legacy record");
+    is(encode_json([map { $_->{id} } @{$observed->{runs}}]), "[0,2,10]", "history IDs remain numbers");
+    is_deeply(\@request, ['GET', '/api/v1/jobsets/p/j/runs'], 'jobset history route');
+    my $reply = reply($get_run, 200, $saved);
+    is_deeply($reply, $saved, "original run and selections");
+    is(encode_json([$reply->{run}->{id}]), "[0]", "run ID remains numeric after correlation");
+    is_deeply(\@request, ['GET', '/api/v1/jobsets/p/j/runs/17/0'], 'scoped run route');
+    is_deeply(reply($list_runs, 200, {%$history, runs => []})->{runs}, [], 'empty history');
+    is(reply($list_runs, 404, {code => 'unknown_jobset'}), undef, 'unknown jobset history');
+    is(reply($get_run, 404, {code => 'unknown_run'}), undef, 'unknown run');
+    rejects('wrong absence tag', $get_run, 404, {code => 'unknown_jobset'});
+    rejects('contradictory run absence', $get_run, 404, {%$saved, code => 'unknown_run'});
+    rejects('mixed history and run', $list_runs, 200, {%$saved, %$history});
+    rejects('unavailable history', $list_runs, 500, {error => 'failed'});
+    rejects('other jobset', $list_runs, 200, {%$history, name => 'other'});
+    rejects('other project', $get_run, 200, {%$saved, project => 'other'});
+    rejects('wrong epoch', $get_run, 200, {%$saved, epoch => '18'});
+    rejects('wrong run', $get_run, 200, {%$saved, run => {%$run, id => 1}});
+    rejects('unselected build', $get_run, 200, {%$saved, selections => []});
+    for my $ids ([1, 0], [1, 1], ['0']) {
+        rejects('invalid run list', $list_runs, 200, {%$history, runs => [map { +{id => $_} } @$ids]});
+    }
+    for my $epoch (0, '01', '', '1' x 41) {
+        rejects('invalid run scope', $list_runs, 200, {%$history, runs => [{id => 1, epoch => $epoch}]});
+    }
+    @request = ();
+    eval { $gateway->read_run('p', 'j', '17', '00') };
+    ok($@ && !@request, 'reject a noncanonical ID before calling the gateway');
 }
 $run->{status} = 'other';
 rejects('unknown run status', $read, 200, $latest);

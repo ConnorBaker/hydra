@@ -10,9 +10,12 @@ my $template = Template->new({
 });
 
 sub render {
-    my ($build) = @_;
+    my ($build, $page) = @_;
     my $html;
-    $template->process('jobset-gateway.tt', {
+    $template->process($page // 'jobset-gateway.tt', {
+        gatewayBuild => $build,
+        gatewayJobsetName => ['example', 'jobs'],
+        gatewayRun => {id => 7},
         c => {uri_for => sub {'/'}},
         gatewayJobName => sub {join '.', @{$_[0]}},
         gatewayJobset => {
@@ -80,6 +83,22 @@ for my $status (qw(pending failed unconfirmed)) {
     unlike($html, qr/reported/, "no reported result for $status");
     like($html, qr/<dt>Run status<\/dt><dd>\Q$status\E<\/dd>/, "run shows $status");
     like($html, qr/<td>\Q$status\E<\/td>/, "build shows $status");
+}
+
+# Legacy observations have no epoch. Their activities remain accessible on
+# the jobset itself, with the same distinctions as the linked build page.
+for my $page (qw(jobset-gateway.tt jobset-gateway-build.tt)) {
+    like(render({%build, activities => undef}, $page), qr/Build step information is unavailable/,
+        "$page distinguishes an absent activity trace");
+    like(render({%build, activities => []}, $page), qr/No build steps were observed/,
+        "$page reports an observed empty trace");
+    my $steps = render({%build, activities => [
+        {kind => 'copy', subject => 'input<1>', provider => 'cache&2', closed => JSON::PP::true, elapsedMs => 0},
+        {kind => 'build', subject => 'job', closed => JSON::PP::false},
+    ]}, $page);
+    like($steps, qr/copy.*input&lt;1&gt;.*cache&amp;2.*0 ms.*Closed.*Unknown.*Open.*Unknown/s,
+        "$page preserves order and zero duration without inferring an outcome");
+    unlike($steps, qr{/(?:run|build)/}, "$page invents no link without an epoch");
 }
 
 done_testing;

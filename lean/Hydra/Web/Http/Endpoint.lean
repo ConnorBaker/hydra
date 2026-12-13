@@ -64,6 +64,28 @@ theorem failed_read_is_not_absence {service : Service} {s u : Token} {p n : Stri
     cases ok
   · cases bad
 
+/-- A service might reuse a run number after replacement. If it returns
+another epoch, both projected roles can complete with unavailability and
+no successful observation (even absence) fits this invocation. -/
+theorem wrong_epoch {service : Service} {s t : Token} {p n epoch : String} {id : Nat}
+    {detail : Jobset.RunDetail}
+    (read : service.run p n epoch id s = .ok (some detail) t)
+    (wrong : detail.epoch ≠ epoch) (old : Value) :
+    let c := Command.run p n epoch id
+    (∃ final, (endpointLts (dispatched service s)).MTr (initial c old)
+      [.com .caller .gateway (.command c), .com .gateway .caller (.result c .unavailable)] final) ∧
+      ∀ answer, [.request, .response (.observed answer)] ∉ callerTraces (dispatched service s) c := by
+  intro c
+  have failed : dispatch service c s = .ok .unavailable t := by
+    rw [dispatch_outcome]
+    simp [operation, c, invoke, read, checkReply, checkedRun, wrong]
+  refine ⟨(exchange_trace (dispatched service s) c old .unavailable ⟨t, failed⟩).imp
+    (fun _ h => h.1), ?_⟩
+  intro answer seen
+  obtain ⟨_, delivered⟩ := seen.2 (.observed answer) (by simp)
+  rw [failed] at delivered
+  cases delivered
+
 /-- Another frontend using the same checked handler and service in the same
 initial state has the same one-call trace language, allowing reply loss.
 Only the error reporter varies. -/
@@ -98,5 +120,77 @@ theorem reuse_is_not_replay {service : Service} {s t : Token} {p n k : String} {
     dsimp only [localReply, c] at bad
     rw [done] at bad
     cases bad
+
+/-- Follow one position of a delivered history. Only a handle with a
+nonblank epoch supplies a second command. The position is local to this
+response and does not have to survive a later change of history. -/
+def followRun? (index : Nat) : Value → Option Command
+  | .result (.history p n) (.observed (some history)) => do
+    let handle ← history.val.runs[index]?
+    let epoch ← handle.epoch
+    guard (!epoch.trimAscii.isEmpty)
+    return .run p n epoch handle.id
+  | _ => none
+
+private theorem selected_iff {p n epoch : String} {id index : Nat}
+    (answer : Result (.history p n)) :
+    followRun? index (.result (.history p n) answer) = some (.run p n epoch id) ↔
+      ∃ h : { h : Jobset.History // h.project = p ∧ h.name = n },
+        answer = .observed (some h) ∧
+        h.val.runs[index]? = some ⟨some epoch, id⟩ ∧ ¬epoch.trimAscii.isEmpty = true := by
+  cases answer with
+  | unavailable => simp [followRun?]
+  | observed reply =>
+    cases reply with
+    | none => simp [followRun?]
+    | some h =>
+      cases selected : h.val.runs[index]? with
+      | none => simp [followRun?, selected]
+      | some handle =>
+        obtain ⟨e, i⟩ := handle
+        cases e with
+        | none => simp [followRun?, selected]
+        | some e =>
+          by_cases blank : e.trimAscii.isEmpty = true <;>
+            simp [followRun?, selected, blank, guard] <;> rintro rfl _ <;> simpa using blank
+
+/-- A caller selects the second request from its cell at the end of the
+first exchange. This pair of exchanges returns a typed observation exactly
+when the first service discloses that handle and the second service gives
+that observation. The two services and their initial states can differ.
+The second answer may be explicit absence. -/
+theorem history_run_iff (first second : Service) (s t : Token) (old next : Value)
+    (p n epoch : String) (id index : Nat) (answer : Reply (.run p n epoch id)) :
+    let query := Command.history p n
+    let run := Command.run p n epoch id
+    (∃ received listed final,
+      (endpointLts (dispatched first s)).MTr (initial query old)
+        [.com .caller .gateway (.command query), .com .gateway .caller received] listed ∧
+      followRun? index (listed.store .caller ()) = some run ∧
+      (endpointLts (dispatched second t)).MTr (initial run next)
+        [.com .caller .gateway (.command run),
+         .com .gateway .caller (.result run (.observed answer))] final) ↔
+      (∃ h u, first.history p n s = .ok (some h) u ∧ h.project = p ∧ h.name = n ∧
+        h.runs[index]? = some ⟨some epoch, id⟩) ∧ ¬epoch.trimAscii.isEmpty = true ∧
+      ∃ v, second.run p n epoch id t = .ok (answer.map Subtype.val) v := by
+  intro query run
+  constructor
+  · rintro ⟨received, listed, final, history, selection, lookup⟩
+    obtain ⟨_, _, _, _, _, response, rfl, ⟨u, seen⟩, stored, _⟩ := exchange_inv history
+    rw [stored] at selection
+    obtain ⟨h, rfl, member, valid⟩ := (selected_iff response).mp selection
+    obtain ⟨_, _, _, _, _, result, eq, ⟨v, read⟩, _⟩ := exchange_inv lookup
+    cases eq
+    exact ⟨⟨h.val, u, (history_iff _).mp seen, h.property.1, h.property.2, member⟩,
+      valid, v, (run_iff answer).mp read⟩
+  · rintro ⟨⟨h, u, seen, hp, hn, member⟩, valid, v, read⟩
+    let reply : Reply query := some ⟨h, hp, hn⟩
+    obtain ⟨listed, history, stored, _⟩ := exchange_trace (dispatched first s) query old
+      (.observed reply) ⟨u, (history_iff reply).mpr seen⟩
+    obtain ⟨final, lookup, _⟩ := exchange_trace (dispatched second t) run next
+      (.observed answer) ⟨v, (run_iff answer).mpr read⟩
+    refine ⟨_, listed, final, history, ?_, lookup⟩
+    rw [stored]
+    exact (selected_iff _).mpr ⟨⟨h, hp, hn⟩, rfl, member, valid⟩
 
 end Hydra.Web.Http.Observation

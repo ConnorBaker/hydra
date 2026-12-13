@@ -6,6 +6,45 @@
     </div>
   </li>
 [% END %]
+[% IF jobsetGatewayOnly %]
+<ul class="navbar-nav mr-auto">
+  [% INCLUDE navItem uri=c.uri_for('/') title="Projects" %]
+  [% IF gatewayJobsetName %]
+    [% gatewayProjectName = gatewayJobsetName.0 %]
+  [% END %]
+  [% IF gatewayProjectName.defined %]
+    [% WRAPPER makeSubMenu title="Project" %]
+      <h6 class="dropdown-header">[% HTML.escape(gatewayProjectName) %]</h6>
+      <div class="dropdown-divider"></div>
+      [% INCLUDE menuItem uri=c.controller('Project').gatewayProjectUrl(c, gatewayProjectName) title="Overview" %]
+    [% END %]
+  [% END %]
+  [% IF gatewayJobsetName %]
+    [% jobsetUrl = c.controller('Jobset').gatewayJobsetUrl(c, gatewayJobsetName.0, gatewayJobsetName.1) %]
+    [% WRAPPER makeSubMenu title="Jobset" %]
+      <h6 class="dropdown-header">[% HTML.escape(gatewayJobsetName.1) %]</h6>
+      <div class="dropdown-divider"></div>
+      [% INCLUDE menuItem uri=jobsetUrl title="Overview" %]
+      [% INCLUDE menuItem uri=jobsetUrl _ '#tabs-evaluations' title="Evaluations" %]
+      [% INCLUDE menuItem uri=jobsetUrl _ '#tabs-jobs' title="Jobs" %]
+      [% INCLUDE menuItem uri=jobsetUrl _ '#tabs-builds' title="Builds" %]
+      [% INCLUDE menuItem uri=jobsetUrl _ '#tabs-status' title="Status" %]
+      [% INCLUDE menuItem uri=jobsetUrl _ '#tabs-configuration' title="Configuration" %]
+    [% END %]
+  [% END %]
+</ul>
+[% IF gatewayJobsetName %]
+  <script>
+    // common.js selects a tab on page load. The same page can also be
+    // reached from the Jobset menu with just a change of fragment.
+    $(window).on('hashchange', function () {
+      $('.nav-tabs a[data-toggle="tab"]').filter(function () {
+        return this.hash === window.location.hash;
+      }).tab('show');
+    });
+  </script>
+[% END %]
+[% ELSE %]
 [% showPrivate = (isPrivateHydra && c.user_exists) || ! isPrivateHydra %]
 
 [% IF showPrivate %]
@@ -157,3 +196,4 @@
   [% END %]
 
 </ul>
+[% END %]

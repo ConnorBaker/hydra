@@ -116,6 +116,8 @@ in
     import re
     import shlex
     from datetime import timedelta
+    from html import unescape
+    from urllib.parse import urljoin
 
     timeout = timedelta(seconds=60)
     web_url = "http://127.0.0.1:${toString webPort}"
@@ -135,6 +137,9 @@ in
 
     def request(route, *args, accept="application/json"):
         return server.succeed(request_command(route, *args, accept=accept), timeout=timeout)
+
+    def links(page, route):
+        return {urljoin(web_url + route, href) for href in re.findall(r'<a\b[^>]*\shref="([^"]+)"', page)}
 
     def detail(name):
         row = json.loads(request(path(name)))
@@ -170,14 +175,38 @@ in
         server.wait_until_succeeds(f"{request_command(path(name))} | {check}", timeout=timeout)
         return detail(name)["latest"]
 
-    def successful_run(name, expected_contents):
-        run = wait_for_run(name, '.latest.status == "succeeded"')
+    def successful_run(name, expected_contents, *, after=None):
+        condition = '.latest.status == "succeeded"'
+        if after is not None:
+            condition += f" and .latest.id > {after}"
+        run = wait_for_run(name, condition)
         assert run["evaluation"]["status"] == "succeeded", run
         verify_build(run, expected_contents)
         html = request(path(name), accept="text/html")
         assert "Latest evaluation run" in html and f"Run {run['id']}" in html, html
         assert "ci.job" in html and "succeeded" in html.lower(), html
-        return run["id"]
+        # Follow the links rendered by the Perl UI. The selection token is opaque.
+        handle = f"{detail(name)['epoch']}/{run['id']}"
+        run_path = f"{path(name)}/run/{handle}"
+        build_prefix = f"{path(name)}/build/{handle}/"
+        assert web_url + run_path in links(html, path(name)), html
+        (build_url,) = [url for url in links(html, path(name)) if url.startswith(web_url + build_prefix)]
+        run_page = request(run_path, accept="text/html")
+        assert build_url in links(run_page, run_path), run_page
+        build_path = build_url.removeprefix(web_url)
+        build_page = request(build_path, accept="text/html")
+        assert "Build steps" in build_page and "ci.job" in build_page, build_page
+        assert build_url + "#tabs-steps" in links(build_page, build_path), build_page
+        (build,) = run["builds"]
+        assert build["outputPath"] in build_page, build_page
+        steps = re.findall(
+            r'<tr>\s*<td\b[^>]*>([^<]*)</td>\s*<td\b[^>]*><code>([^<]*)</code>', build_page,
+        )
+        expected = [(row["kind"], row["subject"]) for row in build.get("activities") or []]
+        assert [(kind, unescape(subject)) for kind, subject in steps] == expected, build_page
+        assert json.loads(request(run_path)) == run
+        assert json.loads(request(build_path)) == build
+        return run["id"], run_path, build_path
 
     server.start()
     server.wait_for_unit("nix-daemon.socket", timeout=timeout)
@@ -193,7 +222,11 @@ in
         } and len(listing) == 2, listing
         index = request("/", accept="text/html")
         assert "Jobsets" in index and all(path(name) in index for name in ("gated", "other")), index
+        project_path = f"/project/{project}"
+        assert web_url + project_path in links(index, "/"), index
+        project_page = request(project_path, accept="text/html")
         for name in ("gated", "other"):
+            assert web_url + path(name) in links(project_page, project_path), project_page
             assert detail(name).get("latest") is None
             assert "Evaluate jobset" in request(path(name), accept="text/html")
         server.succeed(
@@ -212,13 +245,47 @@ in
         assert detail("other").get("latest") is None
         release = shlex.quote('"release"')
         server.succeed(f"printf '%s\\n' {release} > {shlex.quote(gate)}", timeout=timeout)
-        gated_id = successful_run("gated", "first-artifact")
+        gated_id, _, _ = successful_run("gated", "first-artifact")
         assert gated_id == running["id"], (gated_id, running)
 
     with subtest("The other jobset keeps its own work and artifact"):
         trigger("other")
-        successful_run("other", "second-artifact")
+        first, old_run, old_build = successful_run("other", "second-artifact")
         assert detail("gated")["latest"]["id"] == gated_id
+
+    with subtest("A fresh local realization reports a closed build activity"):
+        (artifact,) = json.loads(request(old_run))["builds"]
+        assert any(
+            row["kind"] == "build" and row["subject"] == artifact["derivationPath"]
+            and row["closed"] and row.get("status") is None
+            for row in artifact["activities"]
+        ), artifact
+
+    with subtest("Evaluation history keeps the original run and build after a later trigger"):
+        previous = json.loads(request(old_run))
+        trigger("other")
+        second, new_run, new_build = successful_run("other", "second-artifact", after=first)
+        route = path("other")
+        history = route + "/runs"
+        assert web_url + history in links(request(route, accept="text/html"), route)
+        handles = json.loads(request(history))["runs"]
+        assert [row["id"] for row in handles] == [first, second], handles
+        entries = links(request(history, accept="text/html"), history)
+        assert {web_url + old_run, web_url + new_run} <= entries, entries
+        assert web_url + old_build in links(request(old_run, accept="text/html"), old_run)
+        assert json.loads(request(old_run)) == previous
+        assert json.loads(request(old_build)) == previous["builds"][0]
+
+    with subtest("Compare the two retained evaluations in the chosen order"):
+        base, target = [f"{row['epoch']}-{row['id']}" for row in reversed(handles)]
+        route = f"{history}?base={base}&target={target}"
+        comparison = json.loads(request(route))
+        assert (comparison["base"]["id"], comparison["target"]["id"]) == (second, first), comparison
+        (row,) = comparison["rows"]
+        assert row["selection"] == artifact["selection"] and row["derivationComparison"] == "same", row
+        destinations = links(request(route, accept="text/html"), route)
+        for destination in (old_run, new_run, old_build, new_build):
+            assert web_url + destination in destinations, destinations
 
     with subtest("The plain launcher reaps its gated evaluator on TERM"):
         server.succeed(shlex.join([

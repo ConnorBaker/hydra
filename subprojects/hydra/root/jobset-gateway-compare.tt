@@ -1,0 +1,76 @@
+[% USE HTML %]
+[% pair = gatewayComparison %]
+[% name = pair.project _ '/' _ pair.name %]
+[% WRAPPER layout.tt title="Compare runs of $name" hideHeader=1 %]
+  <div class="page-header gateway-header text-break" role="heading" aria-level="1">
+    Compare runs of <a [% HTML.attributes(href => gatewayJobsetUrl) %]>[% HTML.escape(name) %]</a>
+  </div>
+  <div class="gateway-results text-break">
+    <p><a [% HTML.attributes(href => gatewayHistoryUrl) %]>Evaluation history</a></p>
+    <p>These runs were read separately. A run in progress can change after this comparison.</p>
+    <div class="row">
+      [% FOREACH side IN ['base', 'target'] %]
+        [% run = pair.$side %]
+        [% url = c.controller('Jobset').gatewayJobsetUrl(c, pair.project, pair.name, 'run', run.epoch, run.id) %]
+        <div class="col-md-6">
+          <h2>[% IF side == 'base' %]Base[% ELSE %]Target[% END %] &middot;
+            <a [% HTML.attributes(href => url) %]>Run [% HTML.escape(run.id) %]</a>
+          </h2>
+          <dl>
+            <dt>Source</dt><dd><code>[% HTML.escape(run.source) %]</code></dd>
+            <dt>Evaluator status</dt><dd>[% HTML.escape(run.evaluationStatus) %]</dd>
+            <dt>Run status</dt><dd>[% HTML.escape(run.status) %]</dd>
+          </dl>
+        </div>
+      [% END %]
+    </div>
+    <p>[% IF pair.sourceComparison == 'changed' %]The source strings differ.[% ELSE %]The source strings match.[% END %]</p>
+    <h2>Selected outputs</h2>
+    [% IF pair.rows.size %]
+      <p>Each column uses that run’s original selections. An unselected output can still exist.</p>
+      <table class="table table-striped table-condensed gateway-records">
+        <thead>
+          <tr><th scope="col">Job and output</th><th scope="col">Base</th><th scope="col">Target</th><th scope="col">Comparison</th></tr>
+        </thead>
+        <tbody>
+          [% FOREACH row IN pair.rows %]
+            <tr>
+              <td data-field="Job and output"><code>[% HTML.escape(gatewayJobName(row.selection.name)) %]</code>
+                / <code>[% HTML.escape(row.selection.output) %]</code></td>
+              [% FOREACH side IN ['base', 'target'] %]
+                [% run = pair.$side %]
+                [% build = row.$side %]
+                <td data-field="[% IF side == 'base' %]Base[% ELSE %]Target[% END %]">
+                  [% IF build.state == 'reported' %]
+                    [% url = c.controller('Jobset').gatewayJobsetUrl(c, pair.project, pair.name, 'build', run.epoch, run.id, gatewaySelectionToken(row.selection)) %]
+                    <a [% HTML.attributes(href => url) %]>Run [% HTML.escape(run.id) %] build</a>
+                    &middot; [% HTML.escape(build.status) %]
+                    [% IF build.derivationPath.length %]<div><code>[% HTML.escape(build.derivationPath) %]</code></div>[% END %]
+                  [% ELSIF build.state == 'unreported' %]
+                    No build reported
+                  [% ELSE %]
+                    Not selected
+                  [% END %]
+                </td>
+              [% END %]
+              <td data-field="Comparison">
+                [% IF row.statusComparison %]
+                  <div>[% IF row.statusComparison == 'changed' %]<strong>Status changed</strong>[% ELSE %]Same status[% END %]</div>
+                  [% IF row.derivationComparison == 'changed' %]<strong>Derivation path changed</strong>
+                  [% ELSIF row.derivationComparison == 'same' %]Same derivation path
+                  [% ELSE %]Derivation path unavailable[% END %]
+                [% ELSIF row.base.state == 'not_selected' || row.target.state == 'not_selected' %]
+                  Selection changed
+                [% ELSE %]
+                  Insufficient build evidence
+                [% END %]
+              </td>
+            </tr>
+          [% END %]
+        </tbody>
+      </table>
+    [% ELSE %]
+      <p>Neither run selected any outputs.</p>
+    [% END %]
+  </div>
+[% END %]

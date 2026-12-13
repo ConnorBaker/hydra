@@ -8,10 +8,22 @@ use Hydra::Helper::Nix;
 use Hydra::Helper::CatalystUtils;
 use Hydra::Config;
 use Hydra::ExternalLink;
+use URI::Escape qw(uri_escape_utf8);
+
+
+sub gatewayProjectUrl {
+    my ($self, $c, $name) = @_;
+    return $c->uri_for('/project', uri_escape_utf8($name));
+}
 
 
 sub projectChain :Chained('/') :PathPart('project') :CaptureArgs(1) {
     my ($self, $c, $projectName) = @_;
+    if ($c->stash->{jobsetGatewayOnly}) {
+        notFound($c, 'This project page is unavailable.') unless $c->action->name eq 'project';
+        $c->stash->{gatewayProjectName} = $projectName;
+        return;
+    }
     $c->stash->{params}->{name} //= $projectName;
 
     my $isCreate = $c->action->name eq "project" && $c->request->method eq "PUT";
@@ -29,6 +41,17 @@ sub project :Chained('projectChain') :PathPart('') :Args(0) :ActionClass('REST::
 
 sub project_GET {
     my ($self, $c) = @_;
+
+    if ($c->stash->{jobsetGatewayOnly}) {
+        my $name = $c->stash->{gatewayProjectName};
+        my $all = $c->controller('Jobset')->gatewayRequest($c, sub { $_[0]->list_jobsets });
+        my @jobsets = grep { $_->{project} eq $name } @$all;
+        notFound($c, 'This project does not exist.') unless @jobsets;
+        my $project = { name => $name, jobsets => \@jobsets };
+        $c->stash->{gatewayProject} = $project;
+        $c->stash->{template} = 'project-gateway.tt';
+        return $self->status_ok($c, entity => $project);
+    }
 
     $c->stash->{template} = 'project.tt';
 

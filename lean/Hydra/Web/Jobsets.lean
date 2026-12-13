@@ -14,7 +14,7 @@ import all Init.System.ST
 /-!
 A process-local service for operator-configured jobsets. An invocation has one
 input binding and can start work for each configured named output as its report
-arrives. The service retains the latest invocation for each jobset.
+arrives. The service retains all invocations for its lifetime.
 -/
 
 namespace Hydra.Web.Jobsets
@@ -54,13 +54,19 @@ public instance : FromJson Config where
 /-- One selected output with its accepted Iets report and invocation binding. -/
 public abbrev Admission := Scheduler.Admission Nat String (Array String)
 
+/-- Realize a single admission, optionally reporting its observed activities. -/
+public abbrev AdmissionDispatch := Option Store.Realization.Observer → Admission →
+  IO (Except Failure Store.Realization.Bundle)
+
 /-- Evaluation and realization effects used by the jobset workflow. -/
 public structure Runtime where
   evaluate : Invocation → Backend (Iets.Report × String) Iets.Job Iets.Diagnostic (Except Iets.RunError Unit)
-  dispatch : Admission → IO (Except Failure Hydra.Store.Realization.Bundle)
+  /-- The same dispatcher handles local admissions with or without an
+  activity observer. Providers without activity evidence can ignore it. -/
+  dispatch : AdmissionDispatch
   workerName : Hydra.Store.Realization.Bundle → Option String := fun _ => none
   /-- Dispatch work cited from a particular trusted evaluator store. -/
-  dispatchFrom : Option (String → Admission → IO (Except Failure Hydra.Store.Realization.Bundle)) := none
+  dispatchFrom : Option (String → AdmissionDispatch) := none
 
 /-- A successful realization observation at its configured worker. -/
 public structure Realized where
@@ -106,14 +112,16 @@ private def Runtime.checkRealization (runtime : Runtime) (admission : Admission)
   else throw (.unconfirmed "the realization observation belongs to a different derivation")
 
 /-- Observe the admitted bundle, including the worker store and its exact
-derivation and selected output bindings. -/
-public def Runtime.observeBundleFrom (runtime : Runtime) (store : Option String) (admission : Admission) :
+derivation and selected output bindings. Pass the optional observer to
+the dispatcher selected by the origin. -/
+public def Runtime.observeBundleFrom (runtime : Runtime) (store : Option String) (admission : Admission)
+    (observer : Option Store.Realization.Observer := none) :
     BaseIO (Except Failure (ObservedRealization admission)) := do
   let dispatch ← match store, runtime.dispatchFrom with
     | none, _ => pure runtime.dispatch
     | some origin, some dispatch => pure (dispatch origin)
     | some _, none => return .error (.unconfirmed "this runtime cannot stage work from the cited evaluator store")
-  let observed ← (dispatch admission).toBaseIO
+  let observed ← (dispatch observer admission).toBaseIO
   return match observed with
     | .error cause => .error (.unconfirmed cause.toString)
     | .ok outcome => outcome >>= runtime.checkRealization admission
@@ -122,13 +130,13 @@ public def Runtime.observeBundleFrom (runtime : Runtime) (store : Option String)
 admission. Its selected path has one matching evaluator entry and belongs
 to that call's partial interpretation. The origin selects the dispatcher. -/
 public theorem Runtime.observeBundleFrom_sound {runtime : Runtime} {store : Option String}
-    {admission : Admission} {r : ObservedRealization admission}
+    {observer : Option Store.Realization.Observer} {admission : Admission} {r : ObservedRealization admission}
     {s t : ST.Internal.Void IO.RealWorld}
-    (seen : runtime.observeBundleFrom store admission s = ⟨.ok r, t⟩) :
+    (seen : runtime.observeBundleFrom store admission observer s = ⟨.ok r, t⟩) :
     (match store with
-    | none => runtime.dispatch admission s = .ok (.ok r.bundle) t
+    | none => runtime.dispatch observer admission s = .ok (.ok r.bundle) t
     | some origin => ∃ dispatch, runtime.dispatchFrom = some dispatch ∧
-        dispatch origin admission s = .ok (.ok r.bundle) t) ∧
+        dispatch origin observer admission s = .ok (.ok r.bundle) t) ∧
     r.result.worker = runtime.workerName r.bundle ∧
     r.bundle.interpretation.output admission.job.drvPath admission.selection.output = some r.result.path ∧
     OutputPath.agrees admission.job.outputs admission.selection.output r.result.path = true := by
@@ -162,14 +170,14 @@ public theorem Runtime.observeBundleFrom_sound {runtime : Runtime} {store : Opti
   have path := (r.bundle.interpretation_output_iff ..).mpr ⟨r.derivation.symm, r.selected⟩
   cases store with
   | none =>
-    obtain ⟨called, worker⟩ := step (runtime.dispatch admission) seen
+    obtain ⟨called, worker⟩ := step (runtime.dispatch observer admission) seen
     exact ⟨called, worker, path, r.declared⟩
   | some origin =>
     cases h : runtime.dispatchFrom with
     | none => simp only [observeBundleFrom, h] at seen; cases seen
     | some dispatch =>
       simp only [observeBundleFrom, h] at seen
-      obtain ⟨called, worker⟩ := step (dispatch origin admission) seen
+      obtain ⟨called, worker⟩ := step (dispatch origin observer admission) seen
       exact ⟨⟨dispatch, rfl, called⟩, worker, path, r.declared⟩
 
 /-- Observe the admitted bundle from the default evaluation store. -/
@@ -192,13 +200,14 @@ public def Runtime.realize (runtime : Runtime) (admission : Admission) : IO Real
 /-- Invoke Iets and realize through the configured Nix store. -/
 public def Tools.runtime (tools : Tools) (processes : Option Iets.Processes := none) : Runtime where
   evaluate input := Iets.backend tools.iets input.provenance processes
-  dispatch admission := Except.ok <$> Agent.realize tools.nix ⟨tools.nixStore, tools.store⟩ tools.storeDir
-    admission.job admission.selection.output
-  dispatchFrom := some fun origin admission => Except.ok <$> Agent.realizeFrom tools.nix
-    ⟨tools.nixStore, origin⟩ ⟨tools.nixStore, tools.store⟩ tools.storeDir admission.job admission.selection.output
+  dispatch observer admission := Except.ok <$> Agent.realize tools.nix ⟨tools.nixStore, tools.store⟩
+    tools.storeDir admission.job admission.selection.output observer
+  dispatchFrom := some fun origin observer admission => Except.ok <$> Agent.realizeFrom tools.nix
+    ⟨tools.nixStore, origin⟩ ⟨tools.nixStore, tools.store⟩ tools.storeDir admission.job admission.selection.output observer
 
 private structure Entry where
   jobset : Jobset
+  previous : Array Run := #[]
   latest : Option Run := none
   task : Option (Task (Except IO.Error Unit)) := none
 
@@ -212,6 +221,7 @@ public abbrev Service := Hydra.Jobset.Service
 private structure LocalService where
   runtime : Runtime
   state : Std.Mutex State
+  epoch : String
 
 /-- Configure Iets and the Nix realization effect. A configured pool is shared
 by all jobsets. Its worker stores receive derivations from the evaluation store. -/
@@ -243,7 +253,25 @@ private def LocalService.read (service : LocalService) (project name : String) :
     let entry ← pure ((← get).entries.find? (fun entry => entry.jobset.project == project && entry.jobset.name == name))
     return entry.map fun entry =>
       ⟨entry.jobset.project, entry.jobset.name, entry.jobset.enabled, entry.jobset.source,
-        entry.jobset.selections, entry.latest⟩
+        entry.jobset.selections, entry.latest, entry.latest.map fun _ => service.epoch⟩
+
+private def LocalService.history (service : LocalService) (project name : String) :
+    IO (Option History) := do
+  let some entry ← service.state.atomically do
+      return (← get).entries.find? (fun e => (e.jobset.project, e.jobset.name) == (project, name))
+    | return none
+  let handle := fun (run : Run) => (⟨some service.epoch, run.id⟩ : RunHandle)
+  let runs := entry.previous.map handle
+  return some ⟨project, name, entry.latest.elim runs fun last => runs.push (handle last)⟩
+
+private def LocalService.run (service : LocalService) (project name epoch : String) (id : Nat) :
+    IO (Option RunDetail) := do
+  unless epoch == service.epoch do return none
+  let some entry ← service.state.atomically do
+      return (← get).entries.find? (fun e => (e.jobset.project, e.jobset.name) == (project, name))
+    | return none
+  let found := entry.latest.filter (·.id == id) <|> entry.previous.find? (·.id == id)
+  return found.map fun run => ⟨project, name, epoch, entry.jobset.selections, run⟩
 
 private def LocalService.updateRun (service : LocalService) (index id : Nat) (update : Run → Run) : IO Unit :=
   service.state.atomically do
@@ -284,7 +312,11 @@ private def LocalService.realize (service : LocalService) (index id : Nat) (sele
   let derivationPath := admission.job.drvPath
   service.updateRun index id fun run =>
     { run with builds := run.builds.push { selection, status := .running, derivationPath } }
-  let result := localBuild selection derivationPath (← service.runtime.observeRealization admission)
+  let activities ← IO.mkRef none
+  let observation ← service.runtime.observeBundleFrom none admission
+    (some fun rows => activities.set (some rows))
+  let observed := localBuild selection derivationPath (observation.map ObservedRealization.result)
+  let result := { observed with activities := ← activities.get }
   service.updateRun index id fun run => { run with builds := run.builds.map fun build =>
     if build.selection == selection then result else build }
 
@@ -359,7 +391,8 @@ private def LocalService.trigger (service : LocalService) (project name : String
       if run.status == .running then return .accepted run.id true
     let run : Run := { id := state.nextRunId, source := entry.jobset.source }
     let task ← IO.asTask (prio := .dedicated) (service.execute index entry.jobset run)
-    let entries := state.entries.set! index { entry with latest := some run, task := some task }
+    let previous := entry.latest.elim entry.previous entry.previous.push
+    let entries := state.entries.set! index { entry with previous, latest := some run, task := some task }
     set (⟨entries, state.nextRunId + 1⟩ : State)
     return .accepted run.id false
 
@@ -371,8 +404,10 @@ Forcing a trigger bypasses the enabled policy. -/
 public def openWith (jobsets : Array Jobset) (runtime : Runtime) : IO Service := do
   validateJobsets jobsets
   let entries := jobsets.map (fun jobset : Jobset => ({ jobset } : Entry))
-  let service : LocalService := ⟨runtime, ← Std.Mutex.new { entries }⟩
-  return ⟨service.list, service.read, fun project name force _ => service.trigger project name force⟩
+  let epoch ← freshEpoch false
+  let service : LocalService := ⟨runtime, ← Std.Mutex.new { entries }, epoch⟩
+  return ⟨service.list, service.read, (fun project name force _ => service.trigger project name force),
+    service.history, service.run⟩
 
 /-- Check the static operator configuration and use the configured Iets and Nix tools. -/
 public def openService (config : Config) : IO Service := do

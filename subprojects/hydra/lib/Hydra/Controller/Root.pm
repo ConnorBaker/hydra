@@ -119,9 +119,15 @@ sub begin :Private {
                 ? $c->req->base->as_string eq "$origin/"
                 : ($host eq '127.0.0.1' || $host eq '::1' || $host eq 'localhost');
         my $path = $c->req->path;
+        my $jobset = $path =~ m{\Ajobset/[^/]+/[^/]+\z};
         notFound($c, 'This page is unavailable in jobset gateway mode.')
-            unless $path eq '' || $path =~ m{\A(?:jobset/[^/]+/[^/]+|static/.+)\z};
+            unless $path eq '' || $jobset || $path =~ m{\A(?:project/[^/]+|static/.+)\z}
+            || $path =~ m{\Ajobset/[^/]+/[^/]+/(?:runs|run/[0-9]+/[0-9]+|build/[0-9]+/[0-9]+/[A-Za-z0-9_-]+)\z};
         checkPostOrigin($c);
+        if (!$jobset && $c->req->method ne 'GET' && $c->req->method ne 'HEAD') {
+            $c->response->header('Allow', 'GET, HEAD');
+            error($c, 'This page is read-only.', 405);
+        }
         $c->response->headers->header('Vary', 'Accept');
         $c->response->headers->header('Cache-Control', 'no-store');
         return;
@@ -202,7 +208,11 @@ sub index :Path :Args(0) {
     if ($c->stash->{jobsetGatewayOnly}) {
         my $jobsets = $c->controller('Jobset')->gatewayRequest($c, sub { $_[0]->list_jobsets });
         $c->stash->{template} = 'jobset-gateway-index.tt';
-        $c->stash->{gatewayJobsets} = $jobsets;
+        my %projects;
+        push @{$projects{$_->{project}}}, $_ for @$jobsets;
+        $c->stash->{gatewayProjects} = [
+            map { +{ name => $_, jobsets => $projects{$_} } } sort keys %projects
+        ];
         return $self->status_ok($c, entity => { jobsets => $jobsets });
     }
     $c->stash->{template} = 'overview.tt';

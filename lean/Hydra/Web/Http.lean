@@ -92,9 +92,26 @@ private def route (service : Jobset.Service) (request : Request Body.Stream) :
     match answer with
     | some jobset => jsonResponse .ok (Json.mkObj [("jobset", toJson jobset.val)])
     | none => errorResponse .notFound "unknown jobset" (code := some "unknown_jobset")
+  | #["api", "v1", "jobsets", project, name, "runs"], .get =>
+    let .observed answer ← dispatch service (.history project name) | unavailable
+    match answer with
+    | some history => jsonResponse .ok (toJson history.val)
+    | none => errorResponse .notFound "unknown jobset" (code := some "unknown_jobset")
+  | #["api", "v1", "jobsets", project, name, "runs", epoch, id], .get =>
+    let some runId := id.toNat?
+      | errorResponse .badRequest "expected a decimal run ID" (code := some "invalid_run")
+    if epoch.trimAscii.isEmpty || toString runId != id then
+      return ← errorResponse .badRequest "expected a nonblank epoch and canonical run ID"
+        (code := some "invalid_run")
+    let .observed answer ← dispatch service (.run project name epoch runId) | unavailable
+    match answer with
+    | some detail => jsonResponse .ok (toJson detail.val)
+    | none => errorResponse .notFound "unknown run" (code := some "unknown_run")
   | #["api", "v1", "jobsets", project, name, "trigger"], .post =>
     trigger service project name request
-  | #["api", "v1", "jobsets"], _ | #["api", "v1", "jobsets", _, _], _ =>
+  | #["api", "v1", "jobsets"], _ | #["api", "v1", "jobsets", _, _], _
+  | #["api", "v1", "jobsets", _, _, "runs"], _
+  | #["api", "v1", "jobsets", _, _, "runs", _, _], _ =>
     errorResponse .methodNotAllowed "expected GET" (some "GET")
   | #["api", "v1", "jobsets", _, _, "trigger"], _ =>
     errorResponse .methodNotAllowed "expected POST" (some "POST")

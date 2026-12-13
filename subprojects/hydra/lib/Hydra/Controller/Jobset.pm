@@ -7,8 +7,10 @@ use base 'Hydra::Base::Controller::ListBuilds';
 use Hydra::Helper::Nix;
 use Hydra::Helper::CatalystUtils;
 use Hydra::Helper::JobsetGateway;
+use Hydra::Helper::JobsetComparison qw(compare_runs);
 use Hydra::Config;
 use JSON::MaybeXS ();
+use MIME::Base64 qw(encode_base64url);
 use URI::Escape qw(uri_escape_utf8);
 use UUID::URandom qw(create_uuid_string);
 
@@ -40,17 +42,19 @@ sub gatewayJobName {
 sub jobsetChain :Chained('/') :PathPart('jobset') :CaptureArgs(2) {
     my ($self, $c, $projectName, $jobsetName) = @_;
 
+    my $detail = $c->action->name =~ /\Agateway_(?:runs?|build)\z/;
     if ($c->stash->{jobsetGatewayOnly}) {
-        notFound($c, "This jobset page is unavailable.") unless $c->action->name eq 'jobset';
+        notFound($c, "This jobset page is unavailable.") unless $detail || $c->action->name eq 'jobset';
         my $method = $c->request->method;
-        if ($method ne 'GET' && $method ne 'HEAD' && $method ne 'POST') {
-            $c->response->header('Allow', 'GET, HEAD, POST');
+        if ($method ne 'GET' && $method ne 'HEAD' && ($detail || $method ne 'POST')) {
+            $c->response->header('Allow', $detail ? 'GET, HEAD' : 'GET, HEAD, POST');
             error($c, "This method is unavailable for the jobset.", 405);
         }
         $c->stash->{gatewayJobsetName} = [$projectName, $jobsetName];
         return;
     }
 
+    notFound($c, "This jobset page is unavailable.") if $detail;
     my $project = $c->model('DB::Projects')->find($projectName);
 
     notFound($c, "Project ‘$projectName’ doesn't exist.") if !$project;
@@ -76,6 +80,115 @@ sub jobsetChain :Chained('/') :PathPart('jobset') :CaptureArgs(2) {
 
 sub jobset :Chained('jobsetChain') :PathPart('') :Args(0) :ActionClass('REST::ForBrowsers') { }
 
+# A selection identifies one output of one segmented attribute path. Compare
+# the canonical token from the service instead of parsing the rendered label.
+sub _selectionToken {
+    my ($selection) = @_;
+    return encode_base64url(JSON::MaybeXS::encode_json([$selection->{name}, $selection->{output}]));
+}
+
+
+sub _gatewayView {
+    my ($self, $c, $epoch, $run) = @_;
+    my $stash = $c->stash;
+    my $name = $stash->{gatewayJobsetName};
+    $stash->{gatewayJobName} = \&gatewayJobName;
+    $stash->{gatewayJobsetUrl} = $self->gatewayJobsetUrl($c, @$name);
+
+    $stash->{gatewayHistoryUrl} = $self->gatewayJobsetUrl($c, @$name, 'runs');
+    return unless $run;
+    my @handle = ($epoch, $run->{id});
+    $stash->{gatewayRun} = $run;
+    $stash->{gatewayCounts}->{$_->{status}}++ for @{$run->{builds}};
+    # Legacy observations without a service epoch have no stable links.
+    return unless length $epoch;
+    $stash->{gatewayRunUrl} = $self->gatewayJobsetUrl($c, @$name, 'run', @handle);
+    my %links;
+    for my $build (@{$run->{builds}}) {
+        my $token = _selectionToken($build->{selection});
+        $links{$token} = $self->gatewayJobsetUrl($c, @$name, 'build', @handle, $token);
+    }
+    $stash->{gatewayBuildUrl} = sub { $links{_selectionToken($_[0])} };
+}
+
+
+sub gateway_runs :Chained('jobsetChain') :PathPart('runs') :Args(0) {
+    my ($self, $c) = @_;
+    my $name = $c->stash->{gatewayJobsetName};
+    my $history = $self->gatewayRequest($c, sub { $_[0]->read_history(@$name) });
+    notFound($c, "This jobset doesn't exist.") unless defined $history;
+    $self->_gatewayView($c);
+    $c->stash->{gatewayHistoryRows} = [
+        map {
+            my ($epoch, $id) = @$_{qw(epoch id)};
+            +{ id => $id, epoch => $epoch,
+               url => defined $epoch ? $self->gatewayJobsetUrl($c, @$name, 'run', $epoch, $id) : undef }
+        } reverse @{$history->{runs}}
+    ];
+    my @linked = grep { defined $_->{url} } @{$c->stash->{gatewayHistoryRows}};
+    $c->stash->{gatewayCompareChoices} = \@linked;
+    my $query = $c->req->query_parameters;
+    if (exists $query->{base} || exists $query->{target}) {
+        my ($base, $target) = @{$query}{qw(base target)};
+        for ($base, $target) {
+            badRequest($c, 'Choose two runs from the evaluation history.')
+                unless defined && !ref && /\A[1-9][0-9]{0,39}-(?:0|[1-9][0-9]*)\z/;
+        }
+        badRequest($c, 'Choose two different runs.') if $base eq $target;
+        my %handles = map { ("$_->{epoch}-$_->{id}" => $_) } @linked;
+        notFound($c, 'A selected run is no longer in the evaluation history.')
+            unless $handles{$base} && $handles{$target};
+        my @details;
+        for my $key ($base, $target) {
+            my $detail = $self->gatewayRequest($c, sub {
+                $_[0]->read_run(@$name, @{$handles{$key}}{qw(epoch id)})
+            });
+            notFound($c, 'A selected run is no longer available.') unless defined $detail;
+            push @details, $detail;
+        }
+        my $comparison = compare_runs(@details);
+        $c->stash->{gatewayComparison} = $comparison;
+        $c->stash->{gatewaySelectionToken} = \&_selectionToken;
+        $c->stash->{template} = 'jobset-gateway-compare.tt';
+        return $self->status_ok($c, entity => $comparison);
+    }
+    $c->stash->{template} = 'jobset-gateway-runs.tt';
+    $self->status_ok($c, entity => $history);
+}
+
+
+sub _gatewayRun {
+    my ($self, $c, $epoch, $id) = @_;
+    notFound($c, 'This run is unavailable.')
+        unless $epoch =~ /\A[1-9][0-9]{0,39}\z/ && $id =~ /\A(?:0|[1-9][0-9]*)\z/;
+    my $name = $c->stash->{gatewayJobsetName};
+    my $detail = $self->gatewayRequest($c, sub { $_[0]->read_run(@$name, $epoch, $id) });
+    notFound($c, 'This run is unavailable.') unless defined $detail;
+    $self->_gatewayView($c, $detail->{epoch}, $detail->{run});
+    $c->stash->{gatewaySelections} = $detail->{selections};
+    return $detail->{run};
+}
+
+
+sub gateway_run :Chained('jobsetChain') :PathPart('run') :Args(2) {
+    my ($self, $c, $epoch, $id) = @_;
+    my $run = $self->_gatewayRun($c, $epoch, $id);
+    $c->stash->{template} = 'jobset-gateway-run.tt';
+    $self->status_ok($c, entity => $run);
+}
+
+
+sub gateway_build :Chained('jobsetChain') :PathPart('build') :Args(3) {
+    my ($self, $c, $epoch, $id, $token) = @_;
+    my $run = $self->_gatewayRun($c, $epoch, $id);
+    my ($build) = grep { _selectionToken($_->{selection}) eq $token } @{$run->{builds}};
+    notFound($c, 'This build is unavailable.') unless $build;
+    $c->stash->{gatewayBuild} = $build;
+    $c->stash->{template} = 'jobset-gateway-build.tt';
+    $self->status_ok($c, entity => $build);
+}
+
+
 sub jobset_GET {
     my ($self, $c) = @_;
 
@@ -84,7 +197,7 @@ sub jobset_GET {
         notFound($c, "This jobset doesn't exist.") unless defined $jobset;
         $c->stash->{template} = 'jobset-gateway.tt';
         $c->stash->{gatewayJobset} = $jobset;
-        $c->stash->{gatewayJobName} = \&gatewayJobName;
+        $self->_gatewayView($c, $jobset->{epoch}, $jobset->{latest});
         $c->stash->{gatewayTriggerId} = create_uuid_string() if $jobset->{enabled};
         return $self->status_ok($c, entity => $jobset);
     }

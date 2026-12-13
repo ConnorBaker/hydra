@@ -47,13 +47,13 @@ private theorem Pool.run_refusal {α} (pool : Pool) (system : String) (work : Wo
 fixed inventory. It leaves the world token returned by the requirement check. -/
 public theorem Pool.dispatch_failed_iff {Id Key Provenance : Type*} (pool : Pool)
     (nix : System.FilePath) (origin : Store.Nix.Client) (storeDir : System.FilePath)
-    (a : Scheduler.Admission Id Key Provenance) (s t : Token) (m : String) :
-    pool.dispatch nix origin storeDir a s = .ok (.error (.failed m)) t ↔
+    (observer : Option Store.Realization.Observer) (a : Scheduler.Admission Id Key Provenance) (s t : Token) (m : String) :
+    pool.dispatch nix origin storeDir observer a s = .ok (.error (.failed m)) t ↔
       ∃ system, Agent.requiredSystem nix origin storeDir a.job a.selection.output s = .ok system t ∧
         pool.supports system = false ∧ m = s!"no configured realization worker supports {system}" := by
-  let x := pool.realize nix origin storeDir a.job a.selection.output
+  let x := pool.realize nix origin storeDir a.job a.selection.output observer
   have observation :
-      pool.dispatch nix origin storeDir a s = .ok (.error (.failed m)) t ↔
+      pool.dispatch nix origin storeDir observer a s = .ok (.error (.failed m)) t ↔
       ∃ e, x s = ⟨.error e, t⟩ ∧ e.failure = .failed m := by
     change EST.Out.ok (Except.mapError Error.failure (Except.map Observed.value (x s).val))
       (x s).state = _ ↔ _
@@ -116,11 +116,11 @@ private theorem Runtime.call_failed (r : Runtime) (a : Admission)
 /-- A typed refusal comes exactly from the selected callback. Unavailable
 staging, IO exceptions and inconsistent success bundles cannot create one. -/
 public theorem Runtime.observeBundleFrom_failed_iff (r : Runtime) (a : Admission)
-    (store : Option String) (s t : Token) (m : String) :
-    r.observeBundleFrom store a s = ⟨.error (.failed m), t⟩ ↔
+    (store : Option String) (observer : Option Store.Realization.Observer) (s t : Token) (m : String) :
+    r.observeBundleFrom store a observer s = ⟨.error (.failed m), t⟩ ↔
       match store with
-      | none => r.dispatch a s = .ok (.error (.failed m)) t
-      | some origin => ∃ f, r.dispatchFrom = some f ∧ f origin a s = .ok (.error (.failed m)) t := by
+      | none => r.dispatch observer a s = .ok (.error (.failed m)) t
+      | some origin => ∃ f, r.dispatchFrom = some f ∧ f origin observer a s = .ok (.error (.failed m)) t := by
   unfold Runtime.observeBundleFrom
   cases store with
   | none => exact r.call_failed a _ s t m
@@ -131,7 +131,7 @@ public theorem Runtime.observeBundleFrom_failed_iff (r : Runtime) (a : Admission
       intro bad; cases bad
     | some f =>
       simp only [Option.some.injEq, exists_eq_left']
-      exact r.call_failed a (f origin a) s t m
+      exact r.call_failed a (f origin observer a) s t m
 
 private theorem ioBind {α β} {x : IO α} {f : α → IO β} {s t : Token} {b : β} :
     (x >>= f) s = .ok b t ↔ ∃ a u, x s = .ok a u ∧ f a u = .ok b t :=
@@ -153,8 +153,8 @@ for the requirement read at the selected origin, including an explicit store. -/
 public theorem Config.runtime_failed_iff (c : Config) (processes : Option Evaluator.Iets.Processes)
     (planner : Option Planner) (workers : Array Worker) (configured : c.workers = some workers)
     (r : Runtime) (u v : Token) (started : c.runtime processes planner u = .ok r v)
-    (a : Admission) (store : Option String) (s t : Token) (m : String) :
-    r.observeBundleFrom store a s = ⟨.error (.failed m), t⟩ ↔
+    (a : Admission) (store : Option String) (observer : Option Store.Realization.Observer) (s t : Token) (m : String) :
+    r.observeBundleFrom store a observer s = ⟨.error (.failed m), t⟩ ↔
       ∃ system, Agent.requiredSystem c.tools.nix ⟨c.tools.nixStore, store.getD c.tools.store⟩
           c.tools.storeDir a.job a.selection.output s = .ok system t ∧
         workers.any (·.systems.contains system) = false ∧
@@ -180,8 +180,8 @@ public theorem Config.runtime_failed_iff (c : Config) (processes : Option Evalua
 /-- Two callbacks with identical diagnostics can disagree on whether to
 keep recovering. The throwing convenience API erases that distinction. -/
 public theorem Runtime.realize_forgets_failure (r : Runtime) (a : Admission) (m : String) (s : Token) :
-    let refused := { r with dispatch := fun _ => pure (.error (.failed m)) }
-    let uncertain := { r with dispatch := fun _ => pure (.error (.unconfirmed m)) }
+    let refused := { r with dispatch := fun _ _ => pure (.error (.failed m)) }
+    let uncertain := { r with dispatch := fun _ _ => pure (.error (.unconfirmed m)) }
     refused.observeRealization a s = ⟨.error (.failed m), s⟩ ∧
     uncertain.observeRealization a s = ⟨.error (.unconfirmed m), s⟩ ∧
     refused.realize a s = uncertain.realize a s := by

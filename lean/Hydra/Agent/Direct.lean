@@ -1,5 +1,6 @@
 module
 
+public import Hydra.Agent.NixActivities
 public import Hydra.Evaluator.DerivationEvidence
 public import Hydra.Store.Realization
 import Std.Data.HashMap
@@ -13,14 +14,19 @@ namespace Hydra.Agent
 
 open Hydra.Evaluator Hydra.Store
 
-private def runNix (nix : System.FilePath) (client : Nix.Client) (args : Array String) : IO String := do
-  let result ← IO.Process.output {
+private def runNix (nix : System.FilePath) (client : Nix.Client) (args : Array String)
+    (trace : Option (System.FilePath × NixActivities.Observer) := none) : IO String := do
+  let command : IO.Process.SpawnArgs := {
     cmd := nix.toString
     args := #["--store", client.store, "--extra-experimental-features", "nix-command"] ++ args
   }
+  let result ← match trace with
+    | none => IO.Process.output command
+    | some (dir, observe) => NixActivities.output command dir observe
   unless result.exitCode == 0 do
     let command := args[0]?.getD "command"
-    throw (IO.userError s!"Nix {command} exited with code {result.exitCode}\n{result.stderr}")
+    let details := if result.stderr.isEmpty then "" else "\n" ++ result.stderr
+    throw (IO.userError s!"Nix {command} exited with code {result.exitCode}{details}")
   return result.stdout
 
 private def select (storeDir : System.FilePath) (job : Iets.Job) (output : String) :
@@ -164,20 +170,24 @@ public def selectedInstallable (storeDir : System.FilePath) (job : Iets.Job)
 
 private def buildSelected (nix : System.FilePath) (origin client : Nix.Client)
     {storeDir : System.FilePath} {job : Iets.Job} {output : String}
-    (selected : DerivationEvidence.Request storeDir job output) : IO Realization.Bundle := do
+    (selected : DerivationEvidence.Request storeDir job output)
+    (observer : Option NixActivities.Observer := none) : IO Realization.Bundle := do
   let observed ← observeDerivation nix client selected
   let evaluation := if origin.store == client.store then #[] else #["--eval-store", origin.store]
+  let logging := if observer.isSome then #["--log-format", "internal-json"] else #[]
   let build ← runNix nix client
-    (#["build", "--no-link", "--json"] ++ evaluation ++ #["--", s!"{job.drvPath}^{output}"])
+    (#["build", "--no-link", "--json"] ++ evaluation ++ logging ++ #["--", s!"{job.drvPath}^{output}"])
+    (observer.map (storeDir, ·))
   IO.ofExcept (interpretSelected client storeDir observed.document job output selected.reportedPath build)
 
 /-- Ask Nix to realize one declared output and check the report against the
 version 4 derivation document from the selected store. The same output name and
 any output path known on admission must agree with the build report. -/
 public def realize (nix : System.FilePath) (client : Nix.Client) (storeDir : System.FilePath)
-    (job : Iets.Job) (output : String) : IO Realization.Bundle := do
+    (job : Iets.Job) (output : String) (observer : Option NixActivities.Observer := none) :
+    IO Realization.Bundle := do
   let selected ← select storeDir job output
-  buildSelected nix client client selected
+  buildSelected nix client client selected observer
 
 /-- Hand an admitted derivation from its evaluation store to its build store
 when consuming the job. Both selected stores must use the same namespace.
@@ -186,11 +196,11 @@ names that origin as its evaluation store, and the agent reads the derivation
 and checks the named build result at the build store. A failed transfer can
 leave objects registered there. -/
 public def realizeFrom (nix : System.FilePath) (origin target : Nix.Client)
-    (storeDir : System.FilePath) (job : Iets.Job) (output : String) :
-    IO Realization.Bundle := do
+    (storeDir : System.FilePath) (job : Iets.Job) (output : String)
+    (observer : Option NixActivities.Observer := none) : IO Realization.Bundle := do
   let selected ← select storeDir job output
   unless origin.store == target.store do
     origin.copyDerivationTo nix target job.drvPath
-  buildSelected nix origin target selected
+  buildSelected nix origin target selected observer
 
 end Hydra.Agent

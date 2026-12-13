@@ -70,7 +70,7 @@ private def Fixture.exactHistory (fixture : Fixture) : IO Unit := do
   let built ← IO.ofExcept <| Hydra.Store.Realization.observeBuild
     ⟨tools.nixStore, "actual worker store"⟩ tools.storeDir graph drv
     r#"[{"drvPath":"/nix/store/selected.drv","outputs":{"out":"/nix/store/actual"}}]"#
-  let runtime := { tools.runtime with dispatch := fun _ => pure (.ok built), workerName := fun _ => some "original worker" }
+  let runtime := { tools.runtime with dispatch := fun _ _ => pure (.ok built), workerName := fun _ => some "original worker" }
   let .ok observed ← runtime.observeBundle work | throw (IO.userError "fixture output was not checked")
   let description := Hydra.Web.Jobsets.Publication.describe tools.store 7 work
   let pool ← openEvidenceSQLite fixture.sqlite database "direct evidence" 1

@@ -41,13 +41,14 @@ export TMPDIR="$PWD/.lake/tmp"
 nix run .#hydra-local-direct -- ./examples/local/deployment.json
 ```
 
-1. Open [local/hello](http://127.0.0.1:3000/jobset/local/hello) and choose **Evaluate jobset**.
+1. Open [Projects](http://127.0.0.1:3000/), select **local** and [hello](http://127.0.0.1:3000/jobset/local/hello), then choose **Evaluate jobset**.
 2. Refresh until the run and the `greeting` build both show `succeeded`.
-3. Read `greeting.txt` in the output directory shown on the page.
+3. Open **greeting** and inspect **Build steps**. A cached result can have no recorded steps.
+4. Read `greeting.txt` in the output directory shown on the page.
    Expect `Hello from Hydra!`.
 
 Press Ctrl+C to stop Hydra.
-This example uses the local daemon directly and loses run status on restart.
+This example uses the local daemon directly. **Evaluation history** lasts until the gateway restarts.
 Use `nix run .#hydra-local-web -- ./examples/local/deployment.json` for the same job through the general gateway, which can also connect to separately run services.
 The dot selects this checkout. A bare `nix run hydra` uses the flake registry and can select upstream Hydra.
 Use `nix run . -- ./deployment.json` (equivalent to `nix run .#hydra -- ./deployment.json`) for deployments that also start an evaluator service, worker, planner or scheduler.

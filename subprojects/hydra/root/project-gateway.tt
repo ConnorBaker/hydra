@@ -1,0 +1,23 @@
+[% USE HTML %]
+[% WRAPPER layout.tt title="Project " _ gatewayProject.name %]
+  [% jobsetController = c.controller('Jobset') %]
+  <h2>Jobsets</h2>
+  <div class="gateway-results table-responsive">
+    <table class="table table-condensed table-striped clickable-rows gateway-records">
+      <thead>
+        <tr><th>Jobset</th><th>Evaluation</th><th>Latest run</th></tr>
+      </thead>
+      <tbody>
+        [% FOREACH j IN gatewayProject.jobsets %]
+          <tr class="jobset">
+            <td data-field="Jobset">
+              <a class="row-link" [% HTML.attributes(href => jobsetController.gatewayJobsetUrl(c, gatewayProject.name, j.name)) %]><tt>[% HTML.escape(j.name) %]</tt></a>
+            </td>
+            <td data-field="Evaluation">[% IF j.enabled %]Enabled[% ELSE %]<span class="badge badge-secondary">Disabled</span>[% END %]</td>
+            <td data-field="Latest run">[% IF j.runId.defined %]Run [% HTML.escape(j.runId) %][% ELSE %]<em>None</em>[% END %]</td>
+          </tr>
+        [% END %]
+      </tbody>
+    </table>
+  </div>
+[% END %]

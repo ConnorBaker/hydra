@@ -226,6 +226,7 @@ public import Hydra.Evaluator.ReportStream
 public import Hydra.Evaluator.SQLiteJournal
 public import Hydra.Evaluator.ShardPlanner
 public import Hydra.Evaluator.Usage
+public import Hydra.Jobset.ActivityObservation
 public import Hydra.Protocol.AsyncEvaluationStart
 public import Hydra.Protocol.AuthorityCall
 public import Hydra.Protocol.AuthorityCall.Projection

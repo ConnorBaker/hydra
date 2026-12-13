@@ -26,17 +26,28 @@ accepts an absolute `tools.iets` path to override the bundled evaluator.
 
 1. Open [local/hello](http://127.0.0.1:3000/jobset/local/hello) and click
    **Evaluate jobset**.
-2. Refresh the page until the run and the `greeting` build show
-   `succeeded`.
-3. Copy the output directory path from the table. Run `cat` on
-   `greeting.txt` inside that directory to see `Hello from Hydra!`.
+2. Refresh until the run and the `greeting` build show `succeeded`.
+3. Open **Builds**, select **greeting**, then open **Build steps**.
+   On a cold build, look for `hydra-local-greeting-files.drv` followed
+   by `hydra-local-greeting.drv`. A step can show `Unknown` even when
+   the overall build succeeded.
+4. In **Summary**, copy the output directory path. Run `cat` on
+   `greeting.txt` inside it to see `Hello from Hydra!`.
 
-The gateway runs the packaged Iets evaluator on [jobs.nix](jobs.nix)
-and asks the Nix daemon to realize the selected output directly. Nix’s
-`builtin:buildenv` links [greeting.txt](files/greeting.txt) into the output
-directory without a shell or a package download for the job.
+Iets evaluates [jobs.nix](jobs.nix) and reports one job. Nix first
+packages [greeting.txt](files/greeting.txt), then links that package
+into the selected output. Both steps use `builtin:buildenv` without a
+shell or a package download.
 
-## Stop or run again
+## Compare two runs
+
+Evaluate the jobset again. Open **Evaluation history**, choose the two
+runs and click **Compare runs**. With unchanged inputs, expect the same
+derivation path. Open each run’s build to compare steps. Nix can reuse
+existing outputs even on your first run, so you may see fewer steps or
+none. An empty list alone cannot confirm a cache hit.
+
+## Stop
 
 Press Ctrl+C in the launch terminal to free loopback ports 3000 (web UI)
 and 8089 (gateway). The launcher keeps private web state in

@@ -605,7 +605,7 @@ BLOCK makePopover %]
 
 BLOCK menuItem %]
   <a class="dropdown-item[% IF "${root}${curUri}" == uri %] active[% END %]"
-    [% HTML.attributes(href => uri) %] [%+ IF modal %]data-toggle="modal"[% END %]
+    [%+ HTML.attributes(href => uri) %] [%+ IF modal %]data-toggle="modal"[% END %]
     [% IF confirmmsg %]onclick="javascript:return confirm('[% confirmmsg %]')"[% END %]>
     [% IF icon %]<i class="[% icon %] icon-black"></i> [%+ END %]
     [% title %]
@@ -616,7 +616,7 @@ BLOCK menuItem %]
 BLOCK navItem %]
   <li class="nav-item">
     <a class="nav-link[% IF "${root}${curUri}" == uri %] active[% END %]"
-      [% HTML.attributes(href => uri) %]>
+      [%+ HTML.attributes(href => uri) %]>
       [% HTML.escape(title) %]
     </a>
   </li>

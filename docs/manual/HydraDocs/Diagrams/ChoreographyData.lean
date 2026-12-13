@@ -7,6 +7,7 @@ public import Hydra.Protocol.CompletionRecovery
 public import Hydra.Protocol.Discovery
 import Hydra.Protocol.EvaluationRecovery
 import Hydra.Protocol.ExecutorRegistration
+import Hydra.Protocol.JobsetGateway
 import Hydra.Protocol.JobsetRegistration.Service
 import Hydra.Protocol.JobsetRegistryRead
 import Hydra.Protocol.JointObservation
@@ -144,6 +145,18 @@ public def activateWorker : Except String (List Arrow) := do
   let fresh ← Hydra.Agent.WorkerInstance.parse "B"
   poolMessages (Hydra.Protocol.WarmPool.activation
     ⟨7, false⟩ ⟨true, none, 4⟩ ⟨"v6", false, none⟩ ⟨"v9", true, some fresh⟩ fresh)
+
+/-- Two jobset gateway calls in caller order. The caller takes one
+epoch and run number from the first reply as inputs to the second. -/
+public def jobsetHistory : Except String (List Arrow) := do
+  let query := fun label => messages
+    (fun | .caller => "Caller" | .gateway => "Gateway")
+    (renderExpr (fun _ => label)
+      (fun | .command _ => label | .result .. => "result") (fun _ => "reply"))
+    Empty.elim Hydra.Protocol.JobsetGateway.exchange
+  let list ← query "history(p, n)"
+  let read ← query "run(p, n, epoch, id)"
+  return list ++ read
 
 /-- Two independently projected calls shown in caller order. Use opaque
 bytes for the scope, trigger, submission and input binding. -/

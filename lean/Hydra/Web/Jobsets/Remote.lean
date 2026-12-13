@@ -1017,11 +1017,13 @@ private def configureRemoteService (jobsets : Array Jobset) (remote : RemoteConf
   let resolvedPlans := plans
   let durable ← openDurable jobsets stores.triggers fun jobset => do
     let operation ← IO.getRandomBytes 32
+    let historyEpoch ← freshEpoch true
     if let some plan := resolvedPlans[(jobset.project, jobset.name)]? then
       return {
         profile := "static-shards"
         journalSource := ByteArray.empty
         operation := some operation
+        historyEpoch := some historyEpoch
         shards := some plan }
     let some evaluator := single | throw (IO.userError "No single evaluator is configured")
     let profile ← configuredProfile remote jobset
@@ -1030,6 +1032,7 @@ private def configureRemoteService (jobsets : Array Jobset) (remote : RemoteConf
       journalSource := ← profileBinding profile evaluator fallback
       authority := if remote.namedQueue.any (·.evaluationPlacements.isSome) then none else some evaluator.authority
       operation := some operation
+      historyEpoch := some historyEpoch
     }
   let durable := scheduled.elim durable (·.enroll durable)
   return ⟨jobsets, remote, durable, evaluator, stores, scheduled, runtime,
@@ -1043,7 +1046,10 @@ private def RemoteService.withPolling (service : RemoteService) (use : IO α) : 
 private def RemoteService.withGateway (service : RemoteService) (poll : IO α → IO α)
     (use : Hydra.Jobset.Service → IO α) : IO α :=
   service.remote.withGateway service.durable service.list service.read
-    (fun run => service.reconcile run) poll use
+    (fun run => service.reconcile run) poll fun gateway =>
+      use { gateway with
+        history := service.durable.history service.targets
+        run := service.durable.readHistory service.targets service.readRun }
 
 /-- A scheduled gateway observes work through its queue. Its only executable
 binding for evaluation is the path on the producer host. -/

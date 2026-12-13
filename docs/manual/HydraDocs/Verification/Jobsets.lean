@@ -34,7 +34,11 @@ tag := "check-browser-replay"
 * * Input or failure
   * Response or effect
 * * The Perl helper test `JobsetGateway.t` supplies partial reads, untagged route errors and ambiguous receipts.
-  * Require a complete HTTP 200 read or a 404 tagged `unknown_jobset` for absence. Keep local reuse distinct from durable replay. Only registration requires a nonblank trigger identity.
+  * Require a complete HTTP 200 reply for a successful read. Accept absence only on a 404 tagged `unknown_jobset` for detail or history, or `unknown_run` for an exact run. Keep local reuse distinct from durable replay.
+* * Read history after changing the configured source and selections in `JobsetGateway.lean`.
+  * List the older row without an epoch. Reject a gap and a stale epoch. The exact handle returns the registered source and selections.
+* * `JobsetComparison.t` compares selections from two runs.
+  * Preserve name segments and output names. Distinguish an unselected output from a selection with no reported build. Compare status and derivation path only when both sides supply them.
 * * `JobsetGateway.t` reads successive replies for one build.
   * Accept success without a path. The Perl helper allows `outputPath`, `reportedPath` and `publication` only on successful builds. Both paths and the destination must be nonblank strings when present. With a publication, `retained` must match the presence of `outputPath`. A reported literal alone cannot confirm retention.
 * * Scripted loopback service returns the wrong project or jobset, or returns registration for an anonymous trigger.
@@ -55,7 +59,11 @@ The callback check covers one process and establishes no scheduling progress.
 * * Linux guest scenario
   * Observation
 * * `jobset-gateway` sends a Perl form to the packaged {bpref "jobset-web-gateway"}[Lean gateway].
-  * The UI shows the named local output’s success while native Iets waits. The run ID survives evaluation close. A second jobset has a distinct run and artifact. Only a local Nix daemon is needed for builds.
+  * While native Iets waits, the selected build succeeds and its output has the expected bytes. Closing evaluation preserves the run ID. A second jobset produces its own artifact.
+* * Follow the run and build links, then trigger the second jobset again.
+  * Compare the rendered step kinds and subjects in order with the reported activities. A fresh local build must show a closed build step for its derivation with no reported step outcome. History must link both runs. The original run and build links must still return the same JSON data.
+* * Compare the two runs with the newer one as the base.
+  * Preserve the chosen order. Report the same selection and derivation path. Link to both runs and both builds.
 * * `local-hydra` runs the {ref "local-hydra-deployment"}[bundle] with warm binaries from pinned Lean.
   * Independent gRPC health probes reach the standalone evaluator and bundled evaluator and worker. The form produces an Iets report and a managed local Nix build.
 * * The same guest runs `hydra-local-direct` on `examples/local/deployment.json`.

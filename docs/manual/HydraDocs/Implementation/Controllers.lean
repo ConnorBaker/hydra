@@ -141,10 +141,48 @@ For one job and output, the report callback can start a separate Lean task durin
 Jobset service and HTTP gateway
 :::
 
+## What the gateway shows
+
+In the {ref "local-hydra-deployment"}[local example], open *Projects*, then *local*, then *hello*. Choose *Evaluate jobset* and refresh. On the *Builds* tab, follow the link for `greeting`, output `out`, to *Build steps* when available.
+
+:::table +header
+* * Task
+  * Gateway evidence
+  * Still missing in gateway mode
+* * Find a project
+  * Projects group the jobsets returned by the service. An empty list shows a message.
+  * Projects without jobsets, descriptions and project creation
+* * Configure a jobset
+  * Read the source, enabled state and selected outputs.
+  * Edit inputs, clone or delete
+* * Inspect an evaluation
+  * Open retained runs and compare selected outputs, statuses, source strings and derivation paths.
+  * Full job and input changes, comparisons across jobsets and site-wide history
+* * Follow a job
+  * Configured selections and their reported builds
+  * All evaluated jobs, per-job history and charts
+* * Inspect build steps
+  * A linked build can show reported builds, substitutions and copies.
+  * Live progress, step pages, build and step logs
+* * Check status
+  * Counts for the selected builds in the latest run
+  * Site-wide queue, running work, machine status and latest steps
+* * Trace dependencies
+  * Derivation and output paths when supplied
+  * Build and runtime dependency graphs and reverse links
+* * Obtain a result
+  * {bpref "gateway-retained-publication"}[Publication and retention] when checked
+  * Product downloads, channels and cache access
+:::
+
+The local gateway reads structured diagnostics alongside the result of the selected Nix build. Once the client returns, the gateway reports build, substitution and copy starts in order. A failed dependency can close before the requested derivation starts. The step list omits raw log messages and store addresses.
+
+A missing trace means the service supplied no step information. An empty trace records zero observed starts. Neither establishes a cache hit. Closing a step alone gives no verdict. The gateway also lacks site search, reproduction instructions and controls to keep, cancel, restart or reprioritize builds. Account management and administration remain outside the local gateway.
+
 ## From a trigger to a durable run
 
-:::definition "jobset-web-gateway" (parent := "jobset-web-implementation") (uses := "jobset-gateway-session, controller-with-evaluator, selected-job-admission") (lean := "Hydra.Web.Jobsets.openWith, Hydra.Web.Jobsets.openService, Hydra.Web.Http.serve")
-The local service lists jobsets, reads the latest run per jobset and coalesces active triggers. Selected work can start on its report. Evaluation and build statuses remain separate. An inconclusive worker observation leaves the build `unconfirmed`.
+:::definition "jobset-web-gateway" (parent := "jobset-web-implementation") (uses := "jobset-gateway-session, jobset-activity-attribution, controller-with-evaluator, selected-job-admission") (lean := "Hydra.Web.Jobsets.openWith, Hydra.Web.Jobsets.openService, Hydra.Web.Http.serve")
+The local service lists jobsets, retains runs in memory and coalesces active triggers. Selected work can start on its report. Evaluation and build statuses remain separate. An inconclusive worker observation leaves the build `unconfirmed`. A {bpref "jobset-activity-attribution"}[step] belongs to one observed build in a run.
 
 The IPv4 loopback gateway returns 409 for a disabled trigger. The {ref "lean-web-deployment"}[Perl site] checks loopback access and request origin. The deployment must restrict access to authorized callers.
 :::
@@ -209,13 +247,37 @@ Fix the decoded command, configured service and initial IO state. Constrain repl
 When a read raises an exception, checking the key alone would allow an absent jobset. The handler admits unavailability and excludes absence.
 :::
 
+:::theorem "jobset-gateway-run-lookup" (parent := "jobset-web-implementation") (uses := "jobset-gateway-endpoint, jobset-gateway-checked-reply") (lean := "Hydra.Web.Http.Observation.history_iff, Hydra.Web.Http.Observation.run_iff, Hydra.Web.Http.Observation.wrong_epoch")
+At a decoded history or run command, dispatch returns a well-keyed answer exactly when the service returns those same data. This includes explicit absence. The history keeps the service’s order.
+
+Suppose two epochs both contain run 7. If the service answers a request for the first epoch with the second epoch’s record, the projected roles can exchange unavailability. The caller cannot observe a run or even absence from that invocation.
+:::
+
+:::theorem "jobset-history-follow-up" (parent := "jobset-web-implementation") (uses := "jobset-gateway-run-lookup, jobset-gateway-exchange") (lean := "Hydra.Web.Http.Observation.followRun?, Hydra.Web.Http.Observation.history_run_iff")
+The caller selects one entry from the history reply in its local cell. The two projected exchanges admit a given run observation exactly when the first service lists that nonblank epoch and run number together at the chosen position for this jobset, and the second service returns that observation at the selected key.
+
+For example, a history containing only `(101, 7)` and `(102, 8)` cannot supply a link to `(101, 8)`. A missing epoch supplies no link. The services and their initial states can differ. Even a disclosed handle can yield explicit absence on the next call. Unavailability and a cut remain distinct.
+:::
+
+:::theorem "jobset-history-lookup" (parent := "jobset-web-implementation") (uses := "jobset-service-interface, typed-gateway-registration") (lean := "Hydra.Web.Jobsets.DurableService.history_iff")
+For a configured jobset and positive `UInt64` run number, request one registration after the preceding number. A read returns a run exactly when the first receipt matches the number and epoch and the reader successfully observes that receipt. The reply carries its original selections, run number and source.
+:::
+
+For example, if runs 2 and 4 are present, a seek for 3 can return row 4. Even the epoch for 4 cannot make that row answer a request for 3.
+
+The local service draws a fresh random epoch on startup. The durable gateway saves a public epoch with each new registration. It sorts the jobset’s full inventory by run number and lists older rows without epochs as unlinked numbers. An exact read can show new progress or lose a gateway-local result. Historical success alone establishes no current retention.
+
+Recovering a link across replicas requires fresh random identifiers, faithful decoding, correctly scoped registry pages and preserved registration and work histories.
+
 :::theorem "jobset-gateway-reuse-replay" (parent := "jobset-web-implementation") (uses := "jobset-gateway-substitution, jobset-gateway-endpoint") (lean := "Hydra.Web.Http.Observation.callerTraces_eq, Hydra.Web.Http.Observation.reuse_is_not_replay")
 For the same service, initial IO state and loss model, the HTTP dispatcher and the shared handler with any error reporter allow the same one-call traces. Later IO effects, termination and delivery remain separate obligations.
 
 If dispatch returned durable replay, local reuse with the same run number and Boolean passes the command checks. The caller may observe replay or a cut. Reporting reuse would change the trace.
 :::
 
-`GET /api/v1/jobsets` lists summaries. `GET /api/v1/jobsets/{project}/{name}` returns one detail. The {ref "check-browser-replay"}[Perl client] recognizes absence only on a 404 tagged `unknown_jobset`. A route error, a 206 partial response or a 500 service error leaves the observation unavailable.
+`GET /api/v1/jobsets` lists summaries. `GET /api/v1/jobsets/{project}/{name}` returns the current settings and latest run, if any. Append `/runs` to list handles for that jobset, then `/{epoch}/{id}` to inspect one run and its original selections. The gateway requires a nonblank epoch and a canonical unsigned decimal run number. It returns 500 for a service failure or mismatched reply.
+
+The {ref "check-browser-replay"}[Perl client] expects strictly increasing run numbers and, when present, a positive decimal epoch of up to 40 digits without leading zeros. The client accepts a 404 as absence only with `unknown_jobset` for detail or history and `unknown_run` for an exact lookup. Route errors, partial replies and service failures leave the observation unavailable.
 
 A successful `POST /api/v1/jobsets/{project}/{name}/trigger` returns 202 and `runId`. Local `reused: true` means this trigger joined an active run. With `durable: true`, `replayed: true` means the service previously registered this submission.
 

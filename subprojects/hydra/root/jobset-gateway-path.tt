@@ -1,0 +1,20 @@
+[% IF build.publication %]
+  <div>Publication destination <strong>[% HTML.escape(build.publication.destination) %]</strong></div>
+  [% IF build.publication.retained %]
+    <div>Current retention verified for this read</div>
+    [% IF build.outputPath.length %]<code>[% HTML.escape(build.outputPath) %]</code>[% END %]
+  [% ELSE %]
+    <div>Current retention is unconfirmed</div>
+    [% IF build.publication.message.length && build.publication.message != 'Current retention is unconfirmed' %]
+      <div>Gateway message <code>[% HTML.escape(build.publication.message) %]</code></div>
+    [% END %]
+  [% END %]
+[% ELSIF build.outputPath.length %]
+  <div>Recorded realization path <code>[% HTML.escape(build.outputPath) %]</code></div>
+[% ELSIF build.status == 'succeeded' && build.derivationPath.length %]
+  [% IF build.reportedPath.length %]
+    <div>Evaluator-reported path <code>[% HTML.escape(build.reportedPath) %]</code></div>
+    <div>Current availability and retention are unverified.</div>
+  [% END %]
+  [% UNLESS detail %]<div>Derivation <code>[% HTML.escape(build.derivationPath) %]</code></div>[% END %]
+[% END %]

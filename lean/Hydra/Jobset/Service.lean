@@ -2,6 +2,7 @@ module
 
 public import Init.System.IO
 public import Lean.Data.Json
+public import Hydra.Store.Realization.Activity
 
 /-! The caller-facing observations and operations of a configured jobset service. -/
 
@@ -72,6 +73,9 @@ public structure Build where
   publication : Option Publication := none
   /-- A literal path in the admitted report, without a current store observation. -/
   reportedPath : Option String := none
+  /-- Observations from this realization in start order. Absence means no
+  activity trace is available. An empty trace records zero observed starts. -/
+  activities : Option (Array Hydra.Store.Realization.Activity) := none
   deriving ToJson
 
 /-- Combine a scheduled decision with its selected report. A floating output
@@ -144,6 +148,31 @@ public structure Detail where
   selections : Array Selection
   /-- The latest run visible at this observation. -/
   latest : Option Run
+  /-- The history scope used for links to retained runs, if supported. -/
+  epoch : Option String := none
+  deriving ToJson
+
+/-- An invocation key within one project and jobset. -/
+public structure RunHandle where
+  epoch : Option String := none
+  id : Nat
+  deriving ToJson, BEq, Repr
+
+/-- Retained invocation keys for one jobset. -/
+public structure History where
+  project : String
+  name : String
+  runs : Array RunHandle
+  deriving ToJson
+
+/-- One retained invocation and its original selection, independent of the
+current configuration or a later invocation in the same history. -/
+public structure RunDetail where
+  project : String
+  name : String
+  epoch : String
+  selections : Array Selection
+  run : Run
   deriving ToJson
 
 /-- The authoritative reply to a jobset trigger. -/
@@ -170,6 +199,10 @@ public inductive Command where
   | list
   /-- Read one named jobset's observation. -/
   | read (project name : String)
+  /-- List the retained run identities for a jobset. -/
+  | history (project name : String)
+  /-- Read an exact invocation in one jobset history. -/
+  | run (project name epoch : String) (runId : Nat)
   /-- Trigger one exact jobset with the supplied force request. -/
   | trigger (project name : String) (force : Bool) (triggerId : Option String := none)
 
@@ -184,5 +217,9 @@ public structure Service where
   /-- Submit a trigger for the exact project and jobset. A durable service correlates
   retries by the supplied identity. A process-local service can coalesce active runs. -/
   trigger : (project name : String) → (force : Bool) → (triggerId : Option String := none) → IO TriggerResult
+  /-- Observe one scoped list of retained invocations. -/
+  history : String → String → IO (Option History) := fun _ _ => throw (IO.userError "run history unavailable")
+  /-- Observe one retained invocation by its full history key. -/
+  run : String → String → String → Nat → IO (Option RunDetail) := fun _ _ _ _ => throw (IO.userError "run history unavailable")
 
 end Hydra.Jobset

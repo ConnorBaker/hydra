@@ -20,7 +20,7 @@ open Hydra.Controller.JobsetDispatch (Pool Planner Worker)
 local notation "Token" => ST.Internal.Void IO.RealWorld
 
 /-- A service wrapper dropping durable trigger IDs at the service boundary.
-It preserves the jobset, force bit, reads and listings. -/
+It preserves the jobset, force bit, listings, history and exact run reads. -/
 public def forgetTriggerId (service : Service) : Service :=
   {service with trigger := fun p n force _ => service.trigger p n force none}
 
@@ -30,6 +30,7 @@ public theorem openWith_forgets {jobsets : Array Jobset} {runtime : Runtime}
     {service : Service} {s t : Token} (opened : openWith jobsets runtime s = .ok service t) :
     forgetTriggerId service = service := by
   unfold openWith at opened
+  obtain ⟨_, _, _, opened⟩ := EST.bind_ok.mp opened
   obtain ⟨_, _, _, opened⟩ := EST.bind_ok.mp opened
   obtain ⟨_, _, _, opened⟩ := EST.bind_ok.mp opened
   cases opened

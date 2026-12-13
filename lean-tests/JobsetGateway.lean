@@ -9,7 +9,7 @@ open Lean
 -- Inject mismatched service replies and simulate a lost reply after
 -- registration. Check the HTTP status and full JSON body over loopback.
 private def checkCommands (curl : System.FilePath) : IO Unit := do
-  let detail : Hydra.Jobset.Detail := ⟨"fixture", "publication", true, "private-source", #[], none⟩
+  let detail : Hydra.Jobset.Detail := ⟨"fixture", "publication", true, "private-source", #[], none, none⟩
   let calls ← IO.mkRef 0
   let service : Hydra.Jobset.Service := {
     list := pure #[]
@@ -229,12 +229,13 @@ private def checkEnrollment : IO Unit := do
     evaluation := .single placement }
   let producer : ProducerBinding := {
     profile := "jobs", journalSource := "{}".toUTF8, authority := some "evaluator"
+    historyEpoch := some "213"
     operation := some "12345678901234567890123456789012".toUTF8 }
   let job : Jobset := ⟨"demo", "one", true, "source", #[], #[⟨["job"], "out"⟩]⟩
   let saved ← IO.mkRef (none : Option (Hydra.Controller.JobsetRunRegistry.Run ByteArray ByteArray))
   let registry : Hydra.Controller.JobsetRunRegistry.Registry ByteArray ByteArray ByteArray ByteArray := {
     ensure := fun _ _ req candidate => do
-      let run := ⟨req, candidate, ⟨1, 0⟩⟩
+      let run := ⟨req, candidate, ⟨4, 0⟩⟩
       saved.set (some run)
       return .accepted run
     lookup := fun _ _ => saved.get
@@ -250,6 +251,25 @@ private def checkEnrollment : IO Unit := do
   let some row ← saved.get | throw (IO.userError "no committed enrollment")
   let expected := (toJson receipt.binding).setObjVal! "evaluationPlacement" (toJson placement)
   unless row.binding == expected.compress.toUTF8 do throw (IO.userError "enrollment bytes differ")
+  -- Reopen after changing the configured source and outputs. A seek at a
+  -- gap also returns row 4, but only its exact handle may observe it.
+  let updated := { job with source := "new", selections := #[⟨["other"], "dev"⟩] }
+  let old := { receipt.binding with producer := { producer with historyEpoch := none } }
+  let legacy := { row with attempt := ⟨2,0⟩, binding := (toJson old).compress.toUTF8 }
+  let reopened ← openDurable #[updated] {
+    ensure := registry.ensure, lookup := registry.lookup, latest := registry.latest
+    inventory := fun _ => pure #[("x".toUTF8, row), ("legacy".toUTF8, legacy)] }
+    fun _ => throw (IO.userError "historical read resolved current inputs")
+  let some history ← reopened.history #[updated] "demo" "one"
+    | throw (IO.userError "missing history")
+  unless history.runs == #[⟨none, 2⟩, ⟨some "213", 4⟩] do throw (IO.userError "wrong run handles")
+  let read := reopened.readHistory #[updated] (fun r =>
+    pure ⟨{ id := r.attempt.invocation.toNat, source := r.binding.source }, rfl, rfl⟩)
+  for (epoch, id) in [("213", 2), ("213", 3), ("214", 4), ("213", UInt64.size + 4)] do
+    unless (← read "demo" "one" epoch id).isNone do throw (IO.userError "resolved stale handle")
+  let some shown ← read "demo" "one" "213" 4 | throw (IO.userError "lost registered run")
+  unless shown.run.source == job.source && shown.selections == job.selections do
+    throw (IO.userError "changed registered inputs")
   let changed := { config with evaluation := .single { placement with operation := 999 } }
   let raced ← openDurable #[job] { registry with
       lookup := fun _ _ => pure none
@@ -277,7 +297,7 @@ private def checkDirect : IO Unit := do
     "/nix/store" doc drv report.compress)
   let runtime : Runtime := {
     evaluate := fun _ => ⟨fun (r, _) => (r.name, r.result), fun _ => pure (.ok ())⟩
-    dispatch := fun _ => pure (.ok bundle)
+    dispatch := fun _ _ => pure (.ok bundle)
     workerName := fun b => some b.client.store }
   let admit := fun outputs => (⟨⟨1, "source", #[]⟩, ⟨["job"], "out"⟩, ⟨drv, outputs⟩⟩ : Admission)
   let known := ("out", some path)
@@ -325,6 +345,61 @@ private def checkDirect : IO Unit := do
       unless shown.outputPath.isNone && shown.worker.isNone do
         throw (IO.userError "displayed a conflicting historical output")
 
+-- IDs above the JavaScript integer range remain distinct inside the adapter.
+-- A failed child also emits a stop. No status follows from closure.
+private def checkActivities : IO Unit := do
+  let drv := "/nix/store/00000000000000000000000000000000-child.drv"
+  let path := "/nix/store/11111111111111111111111111111111-input"
+  let start := fun (id code : Nat) (subject : String) =>
+    "@nix " ++ (Json.mkObj [("action", toJson "start"), ("id", toJson id),
+      ("type", toJson code), ("fields", toJson #[subject, "private-endpoint"])]).compress
+  let a := start 9007199254740992 105 drv
+  let b := start 9007199254740993 108 path
+  let c := start 4 100 path
+  let stop := r#"@nix {"action":"stop","id":9007199254740993}"#
+  let line := r#"@nix {"action":"result","id":9007199254740992,"type":101,"fields":["private-log"]}"#
+  let parse := Hydra.Agent.NixActivities.parse "/nix/store"
+  let some rows := parse (String.intercalate "\n" [a, b, line, c, stop, start 7 105 drv])
+    | throw (IO.userError "missing activity evidence")
+  unless rows.map (·.subject) == #[drv, path, path, drv] &&
+      rows.map (·.kind) == #[.build, .substitute, .copy, .build] &&
+      rows.map (·.closed) == #[false, true, false, false] &&
+      rows.all (fun r => r.status.isNone && r.provider.isNone && r.elapsedMs.isNone) &&
+      !(toJson rows).compress.contains "private" do
+    throw (IO.userError "misattributed activity or exposed private Nix fields")
+  let empty := parse r#"@nix {"action":"start","id":1,"type":102}"#
+  unless empty.any (·.isEmpty) && (parse line).isNone && (parse (a ++ "\n" ++ a)).isNone &&
+      (parse (start 1 105 path)).isNone && (parse (start 1 108 "/private/other")).isNone do
+    throw (IO.userError "invented or ambiguous activity evidence")
+  let job : Jobset := ⟨"demo", "steps", true, "source", #[], #[⟨["child"], "out"⟩]⟩
+  let calls ← IO.mkRef (0 : Nat)
+  -- Replacing a configured dispatcher must also replace its observed path.
+  let tools : Tools := ⟨"/unused", "/unused", "/unused", "fixture", "/nix/store"⟩
+  let runtime : Runtime := { tools.runtime with
+    evaluate := fun _ => {
+      interpret := fun (report, _) => (report.name, report.result)
+      run := fun emit => do
+        emit (⟨["child"], .ok ⟨drv, #[("out", none)]⟩⟩, "")
+        return .ok () }
+    dispatch := fun observer _ => do
+      calls.modify (· + 1)
+      if let some observe := observer then observe rows
+      throw (IO.userError "client failure") }
+  let service ← openWith #[job] runtime
+  let .accepted id false ← service.trigger job.project job.name false none
+    | throw (IO.userError "activity test did not start")
+  for _ in [:200] do
+    if let some detail ← service.read job.project job.name then
+      if let some run := detail.latest then
+        if run.id == id && run.status != .running then
+          let #[build] := run.builds | throw (IO.userError "missing traced build")
+          unless (← calls.get) == 1 && build.status == .unconfirmed && build.outputPath.isNone &&
+              toJson build.activities == toJson rows do
+            throw (IO.userError "lost activities or inferred a terminal outcome")
+          return
+    IO.sleep 10
+  throw (IO.userError "activity test timed out")
+
 -- The same diagnostic must not make a missing reply look like a refusal.
 -- Reusing the form token after local observation ends is a fresh trigger.
 private def checkLocal : IO Unit := do
@@ -336,7 +411,7 @@ private def checkLocal : IO Unit := do
       run := fun emit => do
         emit (⟨["job"], .ok ⟨"job.drv", #[("out", none)]⟩⟩, "")
         return .ok () }
-    dispatch := fun _ => do
+    dispatch := fun _ _ => do
       let n ← effects.modifyGet fun n => (n, n + 1)
       match n with
       | 0 => return .error (.unconfirmed "no result")
@@ -361,6 +436,17 @@ private def checkLocal : IO Unit := do
         build.outputPath.isNone && build.publication.isNone && build.message.isSome do
       throw (IO.userError s!"unexpected local outcome: {(toJson run).compress}")
 
+  let some detail ← service.read "demo" "one" | throw (IO.userError "missing local detail")
+  let some epoch := detail.epoch | throw (IO.userError "missing local epoch")
+  let some history ← service.history "demo" "one" | throw (IO.userError "missing local history")
+  unless history.runs == #[1, 2, 3].map (fun id => ⟨some epoch, id⟩) do
+    throw (IO.userError "wrong local history")
+  let some first ← service.run "demo" "one" epoch 1 | throw (IO.userError "lost first invocation")
+  unless first.run.id == 1 && first.run.status == .unconfirmed &&
+      (← service.run "demo" "two" epoch 1).isNone &&
+      (← service.run "demo" "one" (epoch ++ "0") 1).isNone do
+    throw (IO.userError "mixed local invocations")
+
   -- An omitted selection fails the run even when evaluation succeeded
   -- and the only dispatched build still has an uncertain outcome.
   let .accepted id false ← service.trigger "demo" partialJob.name false none
@@ -372,5 +458,5 @@ private def checkLocal : IO Unit := do
     throw (IO.userError s!"unexpected missing selection outcome: {(toJson run).compress}")
 
 def main : List String → IO Unit
-  | [curl] => checkCommands curl *> checkDirect *> checkLocal *> checkDurable *> checkEnrollment
+  | [curl] => checkCommands curl *> checkDirect *> checkLocal *> checkActivities *> checkDurable *> checkEnrollment
   | _ => throw (IO.userError "expected CURL")

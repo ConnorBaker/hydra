@@ -65,6 +65,51 @@ theorem detail_iff {p n : String} (detail : {d : Hydra.Jobset.Detail // d.projec
       · have diff : d ≠ detail.val := by rintro rfl; exact matchesKey detail.property
         simp [checkReply, checkedRead, matchesKey, diff]
 
+/-- A history response is the supplied service's exact list at the requested
+jobset, or its explicit absence. The gateway does not sort or filter handles. -/
+theorem history_iff {p n : String} (answer : Reply (.history p n)) :
+    dispatch service (.history p n) s = .ok (.observed answer) t ↔
+      service.history p n s = .ok (answer.map Subtype.val) t := by
+  rw [dispatch_outcome]
+  simp only [operation, invoke]
+  cases service.history p n s with
+  | error => simp
+  | ok raw u =>
+    cases raw with
+    | none => cases answer <;> simp [checkReply, checkedHistory]
+    | some h =>
+      simp only [checkReply, checkedHistory]
+      split
+      · cases answer <;> simp [Subtype.ext_iff]
+      · cases answer with
+        | none => simp
+        | some a =>
+          have diff : h ≠ a.val := by rintro rfl; exact ‹¬_› a.property
+          simp [diff]
+
+/-- A returned run has the requested jobset, epoch and invocation. All
+fields come from the service observation at that key. A missing run requires
+a successful absence observation at that same key. -/
+theorem run_iff {p n epoch : String} {id : Nat} (answer : Reply (.run p n epoch id)) :
+    dispatch service (.run p n epoch id) s = .ok (.observed answer) t ↔
+      service.run p n epoch id s = .ok (answer.map Subtype.val) t := by
+  rw [dispatch_outcome]
+  simp only [operation, invoke]
+  cases service.run p n epoch id s with
+  | error => simp
+  | ok raw u =>
+    cases raw with
+    | none => cases answer <;> simp [checkReply, checkedRun]
+    | some d =>
+      simp only [checkReply, checkedRun]
+      split
+      · cases answer <;> simp [Subtype.ext_iff]
+      · cases answer with
+        | none => simp
+        | some a =>
+          have diff : d ≠ a.val := by rintro rfl; exact ‹¬_› a.property
+          simp [diff]
+
 variable {p n k : String} {f b : Bool} {runId : Nat}
 
 /-- A durable observation requires an actual registered response for

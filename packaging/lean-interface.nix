@@ -100,7 +100,10 @@ let
       passthru = { inherit leanToolchain roots; };
     };
   interfaces = {
-    jobset = [ "Hydra.Jobset.Service" ];
+    jobset = [
+      "Hydra.Jobset.Service"
+      "Hydra.Jobset.ActivityObservation"
+    ];
     evaluation = [
       "Hydra.Evaluator.Backend"
       "Hydra.Evaluator.Journal"

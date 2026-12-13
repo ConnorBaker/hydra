@@ -27,14 +27,13 @@
             <img src="[% c.uri_for(logo) %]" alt="Hydra Logo" class="logo" />
           [% END %]
         </a>
-        [% UNLESS jobsetGatewayOnly %]
-          <button type="button" class="navbar-toggler" data-toggle="collapse" data-target="#navbarSupportedContent">
-            <span class="navbar-toggler-icon"></span>
-          </button>
-          <div class="collapse navbar-collapse" id="navbarSupportedContent">
-            [% PROCESS topbar.tt %]
-          </div>
-        [% END %]
+        <button type="button" class="navbar-toggler" data-toggle="collapse" data-target="#navbarSupportedContent"
+                aria-controls="navbarSupportedContent" aria-expanded="false" aria-label="Toggle navigation">
+          <span class="navbar-toggler-icon"></span>
+        </button>
+        <div class="collapse navbar-collapse" id="navbarSupportedContent">
+          [% PROCESS topbar.tt %]
+        </div>
       </div>
     </nav>
 

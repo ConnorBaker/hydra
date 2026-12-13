@@ -38,6 +38,6 @@ public def trigger (service : DurableService) (reconcile : DurableReceipt → Ba
 /-- The command interface used by the remote gateway. -/
 @[expose] public def gateway (service : DurableService) (list : IO (Array Summary))
     (read : String → String → IO (Option Detail)) (reconcile : DurableReceipt → BaseIO Bool) : Service :=
-  ⟨list, read, service.trigger reconcile⟩
+  { list, read, trigger := service.trigger reconcile }
 
 end Hydra.Web.Jobsets.DurableService

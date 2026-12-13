@@ -1,15 +1,29 @@
 [% USE HTML %]
-[% WRAPPER layout.tt title='Jobsets' hideHeader=1 %]
-  <h1>Jobsets</h1>
-  [% jobsetController = c.controller('Jobset') %]
-  [% IF gatewayJobsets.size %]
-    <ul>
-      [% FOREACH jobset IN gatewayJobsets %]
-        <li>
-          <a [% HTML.attributes(href => jobsetController.gatewayJobsetUrl(c, jobset.project, jobset.name)) %]>[% HTML.escape(jobset.project _ '/' _ jobset.name) %]</a>
-        </li>
-      [% END %]
-    </ul>
+[% WRAPPER layout.tt title="Projects" %]
+  [% IF gatewayProjects.size %]
+    [% projectController = c.controller('Project') %]
+    [% jobsetController = c.controller('Jobset') %]
+    <table class="table table-condensed table-striped clickable-rows">
+      <thead>
+        <tr><th>Project</th><th>Jobsets</th></tr>
+      </thead>
+      <tbody>
+        [% FOREACH p IN gatewayProjects %]
+          <tr class="project">
+            <td>
+              <a class="row-link" [% HTML.attributes(href => projectController.gatewayProjectUrl(c, p.name)) %]><tt>[% HTML.escape(p.name) %]</tt></a>
+            </td>
+            <td>
+              [% FOREACH j IN p.jobsets %]
+                <span class="[% UNLESS j.enabled %]disabled-jobset[% END %]">
+                  <a [% HTML.attributes(href => jobsetController.gatewayJobsetUrl(c, p.name, j.name)) %]><tt>[% HTML.escape(j.name) %]</tt>[% UNLESS j.enabled %]<span class="sr-only"> (disabled)</span>[% END %]</a>
+                </span>[% UNLESS loop.last %], [% END %]
+              [% END %]
+            </td>
+          </tr>
+        [% END %]
+      </tbody>
+    </table>
   [% ELSE %]
     <p>No jobsets are configured.</p>
   [% END %]

@@ -1,0 +1,26 @@
+[% IF build.activities.size %]
+  <p>Steps appear in the order reported. A closed step can have an unknown outcome.</p>
+  <div class="table-responsive">
+    <table class="table table-striped table-condensed gateway-records">
+      <thead>
+        <tr><th>Step</th><th>Subject</th><th>Provider</th><th>Duration</th><th>Activity</th><th>Status</th></tr>
+      </thead>
+      <tbody>
+        [% FOREACH step IN build.activities %]
+          <tr>
+            <td data-field="Step">[% HTML.escape(step.kind) %]</td>
+            <td data-field="Subject" class="gateway-path"><code>[% HTML.escape(step.subject) %]</code></td>
+            <td data-field="Provider">[% IF step.provider.length %][% HTML.escape(step.provider) %][% ELSE %]—[% END %]</td>
+            <td data-field="Duration">[% IF step.elapsedMs.length %][% HTML.escape(step.elapsedMs) %] ms[% ELSE %]—[% END %]</td>
+            <td data-field="Activity">[% IF step.closed %]Closed[% ELSE %]Open[% END %]</td>
+            <td data-field="Status">[% IF step.status %][% HTML.escape(step.status) %][% ELSE %]Unknown[% END %]</td>
+          </tr>
+        [% END %]
+      </tbody>
+    </table>
+  </div>
+[% ELSIF build.defined('activities') %]
+  <p>No build steps were observed.</p>
+[% ELSE %]
+  <p>Build step information is unavailable for this build.</p>
+[% END %]
