@@ -13,6 +13,10 @@ set_option verso.blueprint.project "HydraDocs"
 1. Per revision, run pinned Iets then `nix-eval-jobs` with identical arguments and `--no-instantiate`. Require exactly `hello.x86_64-linux`, `coreutils.x86_64-linux` and `tarball` once each without errors. Check system and compare derivation and all output paths by segmented name.
 2. Rerun only Iets for registration and journaling. Check those fields in SQLite. A controller reads names, derivations and outputs over native Lean gRPC. Source bindings differ, package derivations match and tarball derivations change.
 3. Restart the service and recover both revisions' receipts. A fresh reader presents the later successful seal to the {bpref "standing-evaluation-snapshot-plan"}[standing policy]. Both accepted rechecks clear. Only the earlier revision's exact request remains until its successful seal arrives. The fixture controls accepted requests and observation order.
+4. For each recovered binding select `hello.x86_64-linux` and compare its derivation and `out` path with an independent stock Nix evaluation. The evaluator guest has the build inputs. Require the first output to be absent before a local sandboxed build with substitution disabled. Both revisions select the same derivation. Use `--rebuild` on the second to check reproducibility.
+5. Copy each result through a signed HTTP cache into a separate empty controller store. Require verification to fail without the public key. Stop the cache and verify a trusted signature on every path and compare the contents with the expected closure by path, NAR hash, size and references. Run the greeting inside each receiving root.
+
+Run `nix build -L --no-link .#checks.x86_64-linux.nixpkgs-release-journal`. The driver hands the journal selection to Nix and supplies the verification key. Automatic scheduling, publication authority and long-term retention remain separate obligations.
 
 # Traverse the unfiltered release
 

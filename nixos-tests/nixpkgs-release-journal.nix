@@ -13,6 +13,8 @@ let
   server = pkgs.lib.getExe leanPrograms.hydra-check-evaluator-journal;
   sqlite = "${pkgs.sqlite}/bin/sqlite3";
   port = 50055;
+  cachePort = 50056;
+  cache = "/var/lib/hydra-release-cache";
   stateDirectory = "hydra-nixpkgs-release-journal";
   database = "/var/lib/${stateDirectory}/reports.sqlite";
   runtime = "/run/${stateDirectory}";
@@ -74,7 +76,13 @@ in
 
   nodes.evaluator = {
     virtualisation.memorySize = 4096;
+    virtualisation.writableStore = true;
     virtualisation.additionalPaths = [
+      # Seed build inputs only. Both releases currently use this toolchain.
+      pkgs.stdenv
+      pkgs.bashNonInteractive
+      pkgs.versionCheckHook
+      pkgs.hello.src
       pins.earlier.source
       pins.later.source
       iets
@@ -82,10 +90,21 @@ in
       leanPrograms.hydra-check-nixpkgs-release-journal
     ];
     boot.kernel.sysctl."vm.overcommit_memory" = 1;
-    networking.firewall.allowedTCPPorts = [ port ];
+    networking.firewall.allowedTCPPorts = [
+      port
+      cachePort
+    ];
+    systemd.services.hydra-release-cache.serviceConfig = {
+      Type = "exec";
+      ExecStart = "${pkgs.python3}/bin/python3 -m http.server --directory ${cache} ${toString cachePort}";
+    };
+    nix.distributedBuilds = false;
     nix.settings = {
       experimental-features = [ "nix-command" ];
       substitute = false;
+      allow-import-from-derivation = false;
+      sandbox = true;
+      sandbox-build-dir = "/build";
     };
     environment.etc."${stateDirectory}/nix.conf".text = ''
       experimental-features = nix-command
@@ -101,6 +120,7 @@ in
 
   nodes.controller = {
     virtualisation.memorySize = 1024;
+    nix.settings.experimental-features = [ "nix-command" ];
     boot.kernel.sysctl."vm.overcommit_memory" = 1;
     virtualisation.additionalPaths = [
       leanPrograms.hydra-check-nixpkgs-release-journal
@@ -189,6 +209,8 @@ in
         paths = [drv for drv, _ in expected.values()]
         absent = invalid_derivations(paths)
         assert tarball in absent, absent
+        if not expect_package_reuse:
+            assert expected[("hello", "${system}")][0] in absent, absent
         if expect_package_reuse:
             assert absent == {tarball}, absent
         print(f"{run['invocation']}: absent before journal capture: {sorted(absent)}")
@@ -245,5 +267,90 @@ in
             verifier, "verify-standing", endpoint, earlier_invocation, source_for(earlier),
             later_invocation, source_for(later),
         ]), timeout=rpc_timeout)
+
+    nix = "${pkgs.nix}/bin/nix"
+    source = "http://${nodes.evaluator.networking.primaryIPAddress}:${toString cachePort}"
+    cache = "${cache}"
+    key = "${runtime}/release.key"
+
+    def closure(machine, store, output, *trust):
+        local = [nix, "--store", store, "--offline", *trust]
+        info = [*local, "path-info", "--recursive", "--json", "--json-format", "1", "--", output]
+        paths = json.loads(machine.succeed(shlex.join(info), timeout=timeout))
+        assert output in paths and len(paths) > 1
+        policy = ["--sigs-needed", "1"] if trust else ["--no-trust"]
+        verify = [*local, "store", "verify", "--recursive", *policy, "--", output]
+        machine.succeed(shlex.join(verify), timeout=timeout)
+        return {path: (item["narHash"], item["narSize"], sorted(item["references"]))
+                for path, item in paths.items()}
+
+    def realize(run, rebuild):
+        receipt = observe(run)
+        (job,) = [row for row in receipt["jobs"] if row["name"] == ["hello", "${system}"]]
+        drv = job["drvPath"]
+        output = job["outputs"]["out"]
+        # Independently select the release attribute without either stream parser.
+        oracle = """
+          { manifest }:
+          let
+            pin = builtins.fromJSON manifest;
+            release = import pin.release {
+              inherit (pin) system;
+              supportedSystems = [ pin.system ];
+              nixpkgs = {
+                inherit (pin) rev revCount shortRev;
+                revision = pin.rev;
+                outPath = builtins.storePath pin.nixpkgs;
+              };
+            };
+            hello = builtins.getAttr pin.system release.hello;
+          in [ hello.drvPath hello.out.outPath ]
+        """
+        stock = ["${pkgs.nix}/bin/nix-instantiate", "--eval", "--json", "--strict", "--expr", oracle,
+                 "--argstr", "manifest", source_for(run)]
+        assert json.loads(evaluator.succeed(shlex.join(stock), timeout=timeout)) == [drv, output]
+        assert invalid_derivations([output]) == (set() if rebuild else {output})
+        command = [nix, "--store", "daemon", "--offline", "build", "--no-link", "--json", "--no-substitute"]
+        if rebuild:
+            command.append("--rebuild")
+        (built,) = json.loads(evaluator.succeed(shlex.join([*command, "--", drv + "^out"]), timeout=timeout))
+        assert built["drvPath"] == drv and built["outputs"] == {"out": output}, built
+        return output, closure(evaluator, "daemon", output)
+
+    def transfer(run, output, expected):
+        invocation = run["invocation"]
+        directory = f"{cache}/{invocation}"
+        origin = f"{source}/{invocation}"
+        root = f"/var/lib/receiver-{invocation}"
+        store = f"local?root={root}"
+        evaluator.succeed(shlex.join([nix, "copy", "--from", "daemon", "--to",
+                                      f"file://{directory}?secret-key={key}", "--", output]), timeout=timeout)
+        evaluator.succeed("systemctl start hydra-release-cache")
+        controller.wait_until_succeeds(shlex.join([
+            "${pkgs.curl}/bin/curl", "-fsS", "--max-time", "5", origin + "/nix-cache-info",
+        ]), timeout=rpc_timeout)
+        status, reason = controller.execute(shlex.join([
+            nix, "--store", origin, "--option", "trusted-public-keys", "",
+            "store", "verify", "--no-contents", "--sigs-needed", "1", output,
+        ]) + " 2>&1", timeout=timeout)
+        assert status != 0 and "is untrusted" in reason, reason
+        assert not controller.succeed(shlex.join([nix, "--store", store, "path-info", "--all"])).strip()
+        trust = ["--option", "trusted-public-keys", public]
+        controller.succeed(shlex.join([nix, *trust, "copy", "--from", origin, "--to", store, "--", output]),
+                           timeout=timeout)
+        evaluator.succeed("systemctl stop hydra-release-cache")
+        assert closure(controller, store, output, *trust) == expected
+        greeting = controller.succeed(shlex.join(["chroot", root, output + "/bin/hello"]))
+        assert greeting == "Hello, world!\n", greeting
+        print(f"{run['source']['rev']} verified {len(expected)} paths for {output} in {store}", flush=True)
+
+    with subtest("Rebuild the journaled hello and verify two independent signed transfers"):
+        evaluator.succeed(f"umask 077; {nix} key generate-secret --key-name release > {key}")
+        public = evaluator.succeed(f"{nix} key convert-secret-to-public < {key}").strip()
+        original = realize(earlier, False)
+        transfer(earlier, *original)
+        repeated = realize(later, True)
+        assert repeated == original
+        transfer(later, *repeated)
   '';
 }
