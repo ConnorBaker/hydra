@@ -166,14 +166,15 @@ private theorem session_pull {marker : Journal.Terminal EvaluationOutcome}
   | error err => cases done; cases err <;> cases last
   | ok p =>
     cases done
-    cases retained : p.cursor.terminal <;> simp only [Except.map, retained] at last <;> cases last
-    obtain ⟨_, page, call, accepted, _, _, next⟩ := Remote.Poll.observed rfl pulled
-    obtain ⟨_, raw, got, reply, evidence⟩ := Remote.Poll.response rfl pulled
-    rw [call] at got
-    cases got
-    have terminal := congrArg EvaluationPages.Cursor.terminal next
-    exact ⟨page, call, terminal.symm.trans retained, accepted, ⟨_, reply, evidence⟩,
-      EvaluationPages.exchange_trace (EvaluationPages.Cursor.initial _ _) 1 (.page page)⟩
+    cases retained : p.terminal <;> simp only [Except.map, retained] at last <;> cases last
+    let cursor : EvaluationPages.Cursor ByteArray EvaluationOutcome :=
+      .initial run.attempt ev.source
+    obtain ⟨_, page, call, accepted, rfl⟩ := Remote.Poll.fresh (before := cursor) pulled
+    refine ⟨page, call, retained, accepted, ?_,
+      EvaluationPages.exchange_trace cursor 1 (.page page)⟩
+    by_cases drained : (cursor.advance page).Drained
+    · exact ⟨_, .finish _ _ _ accepted drained, rfl⟩
+    · exact ⟨_, .more _ _ _ accepted drained, rfl⟩
 
 variable {session : DurableEvaluator.Session ByteArray}
   {marker : Journal.Terminal EvaluationOutcome}

@@ -13,9 +13,13 @@ deriving instance ToJson for PhaseSampler.Reading, Scheduler.HeldLoad.Meter, Pai
 
 /-- Operator configuration for a protected sample file. Retain the original flat JSON fields. -/
 public structure FilePolicy where
+  /-- The configured meter identity and measurement basis. -/
   expected : Scheduler.HeldLoad.Meter
+  /-- Maximum age of the first reading at the decision cut, in microseconds. -/
   maxAgeUsec : Nat
+  /-- Maximum interval from the final reading to the end of a predicted slot, in microseconds. -/
   persistUsec : Nat
+  /-- The protected file containing the pair supplied to the binding policy. -/
   sample : System.FilePath
   deriving FromJson
 

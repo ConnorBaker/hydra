@@ -20,10 +20,15 @@ open Lean
 
 /-- The operator assigns a sample file to each standby independently of the lane layout. -/
 public structure Pressure.FileRule where
+  /-- Claimant whose held work and meter supply the pressure evidence. -/
   source : UInt64
+  /-- Claimant to warm when the rule accepts that evidence. -/
   standby : UInt64
+  /-- The expected meter, timing bounds and file selection for the rule. -/
   meter : Planning.Baseline.FilePolicy
+  /-- Minimum duration of the measured interval in microseconds. -/
   minIntervalUsec : Nat
+  /-- Minimum rounded-up CPU rate in milli-threads. -/
   cpuMilli : Nat
   deriving FromJson
 
