@@ -85,6 +85,7 @@ import Hydra.Controller.WarmPool.Verified
 import Hydra.Controller.WorkerDispatch
 import Hydra.Controller.WorkerDispatch.Grpc
 import Hydra.Controller.WorkerDispatch.GrpcHistory
+import Hydra.Controller.WorkerDispatch.Interval
 import Hydra.Controller.WorkerDispatch.GrpcObservation
 import Hydra.Controller.WorkerDispatch.Observation
 import Hydra.Scheduler.Grpc
@@ -328,6 +329,16 @@ Provision the launch journal and reservation identity before admission. First ac
 
 {bpref "held-grant-rounds"}[Held rounds] revisit charged work. {bpref "bounded-registration-pages"}[Registration cuts] cover fresh admission only. Publication requires separate evidence.
 :::
+
+:::theorem "recovered-dispatch-interval" (parent := "queue-admission-implementation") (uses := "headless-named-realization-consumer, worker-dispatch-observation, grant-receipt-replay, execution-settlement-history") (lean := "Hydra.Completion.GrantRecovery.State.pending_of_later, Hydra.Controller.WorkerDispatch.recovered_interval, Hydra.Controller.WorkerDispatch.lagging_assignment")
+Suppose a grant history records an operation for a key. If the dispatch for that operation is pending at a later cut, it was pending at every intervening cut.
+
+Suppose the named realization consumer recovers a grant, reads the winner and finds the recovered dispatch pending and held. Assume the receipt, winning operation and record, and pending dispatch reflect three ordered cuts of one grant history. Require an execution history that agrees on the initial assignment for this key and records the final hold.
+
+The winner must be the recovered dispatch. The execution history holds the assignment throughout the interval. Without initial agreement, even a safe execution history can acquire the hold only at the end.
+:::
+
+The {bpref "assignment-grant-recovery"}[deployment obligation] includes justifying these observations across replacement. Workers still check launch permission at use.
 
 :::theorem "named-queue-pin-observation" (parent := "queue-admission-implementation") (uses := "headless-named-realization-consumer") (lean := "Hydra.Controller.DurableQueue.Pins.decode, Hydra.Controller.DurableQueue.Pins.decode_ok")
 Acceptance entails distinct valid registration role IDs matching the ordered ledger binding. History and scope come from one valid row. A supplied source pin must equal scope. Substituting a different history fails.
@@ -752,10 +763,12 @@ In `WarmPool.lean`, deleting only the gate formerly allowed an ordinary claim. T
 
 ## From a meter to a standby
 
-:::theorem "systemd-baseline-export" (parent := "warm-pool-implementation") (uses := "linux-phase-meter, metered-recording-cut") (lean := "Hydra.Controller.Planning.SystemdBaseline.collect, Hydra.Controller.Planning.SystemdBaseline.encode, Hydra.Controller.Planning.SystemdBaseline.endpointMs, Hydra.Controller.Planning.SystemdBaseline.endpointMs_iff")
-Export a pair for one charged unit cgroup including descendants. Check invocation and cgroup around both reads and boot ID across them. Preserve zero. Reject missing or decreasing CPU and nonadvancing elapsed time. Reset followed by catch-up can escape detection.
+:::theorem "systemd-baseline-export" (parent := "warm-pool-implementation") (uses := "linux-phase-meter, metered-recording-cut") (lean := "Hydra.Controller.Planning.SystemdBaseline.collect, Hydra.Controller.Planning.SystemdBaseline.accepts, Hydra.Controller.Planning.SystemdBaseline.accepts_iff, Hydra.Controller.Planning.SystemdBaseline.encode, Hydra.Controller.Planning.SystemdBaseline.endpointMs, Hydra.Controller.Planning.SystemdBaseline.endpointMs_iff")
+Measure one unit’s cgroup including descendants. Check the invocation and cgroup around each reading and the boot ID across both. The interval requires the same incarnation and advancing elapsed time. Accept two nondecreasing CPU counters, including zero. If either counter is missing, only the one-shot collector with `--allow-memory-only` can accept a final charged-memory reading instead. A measured CPU decrease always fails. A reset followed by catch-up can escape detection.
 
-Read UTC then elapsed time. Subtract elapsed delay since the last meter sample and floor to Unix milliseconds. The theorem gives the exact interval. With aligned clocks, 200 ms manager delay uses 200 ms of freshness. Account for synchronization, suspend, drift, sampling gaps and population continuity. Rates and concurrent charges establish neither job attribution nor full-interval charging.
+In `lean-tests/RealizationTelemetry.lean` a missing CPU counter leaves the forecast with just charged memory. An initial memory reading alone cannot supply the final gauge.
+
+Read UTC then elapsed time. Subtract elapsed delay since the last meter sample and floor to Unix milliseconds. `endpointMs_iff` gives the exact calibration interval. With aligned clocks, 200 ms manager delay uses 200 ms of freshness. Account for synchronization, suspend, drift, sampling gaps and population continuity. Rates and concurrent charges establish neither job attribution nor full-interval charging.
 :::
 
 :::definition "warm-pool-pressure" (parent := "warm-pool-implementation") (uses := "warm-pool-controller, phase-measurement-source") (lean := "Hydra.Controller.WarmPool.Pressure.Rule, Hydra.Controller.WarmPool.Pressure.identified, Hydra.Controller.WarmPool.Pressure.rate, Hydra.Controller.WarmPool.Pressure.evaluate, Hydra.Controller.WarmPool.Pressure.effective")

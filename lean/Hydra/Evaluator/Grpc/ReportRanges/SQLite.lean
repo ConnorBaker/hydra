@@ -119,7 +119,7 @@ public theorem protected_reads {id : JournalAuthority.Id} {handle : Protected id
   obtain ⟨ops, _, _, packed⟩ := returns_bind opened
   obtain ⟨rfl, _⟩ := returns_pure packed
   unfold Protected.reportChunks
-  rw [(operationsBox id).property]
+  rw [(operationsBox id).get_wrap]
   exact reads_at rows
 
 /-- The ordinary local handler has the same range contract. -/

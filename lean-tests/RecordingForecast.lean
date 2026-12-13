@@ -193,6 +193,25 @@ private def checkCalls (directory : System.FilePath) (input : Json) : IO Unit :=
     let changed := { complete with report.resources := resources }
     let .error (.incomplete 2 2) := changed.checkCoverage .complete
       | throw (IO.userError "matching counts concealed a repeated or misplaced dimension")
+  -- Both destinations have full baselines and counters, including B's
+  -- measured zero. Delay only B by one microsecond on either timeline.
+  let early := directory / "early.json"
+  let late := directory / "late.json"
+  IO.FS.writeFile early (toJson { recording "A" #[some 95, some 95] with offsetUsec := 0 }).compress
+  for (lag, offset) in [(0, 0), (1, 0), (0, 1)] do
+    IO.FS.writeFile late (toJson { recording "B" #[some 0, some 0] with offsetUsec := lag }).compress
+    let delayed := aligned.set! 1 (aligned[1]!.setObjVal! "offsetUsec" (toJson offset))
+    let test := strict.setObjVal! "recordings" (toJson #[early, late])
+      |>.setObjVal! "offers" (toJson delayed)
+    let both := grid #[cpu "A" #[some 100, some 100], cpu "B" #[some 600, some 600]]
+    let longer := test.setObjVal! "grid" (both.setObjVal! "slots" (toJson 2))
+    let timely := lag + offset == 0
+    check longer "B inputs" timely
+    check (longer.setObjVal! "coverage" (toJson "common")) "B inputs" true
+    check (test.setObjVal! "coverage" (toJson "common")) "B inputs" timely
+    let feed ← RecordingForecast.generate (← IO.ofExcept (fromJson? longer))
+    expect (feed.required.size == 4 && feed.report.resources.size == (if timely then 4 else 2))
+      "late alignment must remove the first slot on both workers"
   check (raw.setObjVal! "coverage" (toJson "common")) "B inputs" true
   for mode in [toJson "complete", toJson "unknown", Json.null] do
     check (raw.setObjVal! "coverage" mode) "B inputs" false

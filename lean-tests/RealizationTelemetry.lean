@@ -32,6 +32,28 @@ private def view (root : System.FilePath) (invocation unit : String) : IO Unit :
   IO.FS.writeFile (root / "systemctl-fixture.view")
     s!"InvocationID={invocation}\nControlGroup=/system.slice/{unit}\n"
 
+private def checkMemoryForecast (sample : Baseline.Pair) (bytes : Nat) : IO Unit := do
+  let pair : Baseline.Pair ← IO.ofExcept (fromJson? (SystemdBaseline.encode sample))
+  let cut := pair.lastAtMs
+  let meter := pair.meter
+  let policy : Baseline.Policy := ⟨meter, pair.last.clockUsec - pair.first.clockUsec, 100, "unused"⟩
+  let some binding := Baseline.bindAt cut policy pair | throw (IO.userError "baseline binding")
+  let profile : Hydra.Usage.PhaseProfile.RetainedProfile :=
+    ⟨⟨"history", meter.worker, "eval", cut⟩, ⟨"journal", "1/0", "occurrence"⟩,
+      #[⟨100, some 1, none, some 7⟩], some .elapsed, some meter.scope, .evaluation⟩
+  let config : Hydra.Scheduler.HeldLoad.Config :=
+    ⟨"history", ⟨"snapshot", cut, cut, cut + 1, #[binding]⟩, 100, 1,
+      #[⟨meter.worker, .cpuMilli, 1000, ⟨.resourceGroup, none⟩⟩,
+        ⟨meter.worker, .memoryBytes, 4096, ⟨.resourceGroup, some .charged⟩⟩],
+      #[⟨"next", "here", 0, ⟨meter.worker, "eval", .evaluation,
+        profile.citation, profile.execution, .postSpawn, 0⟩⟩]⟩
+  let result ← IO.ofExcept (Hydra.Scheduler.HeldLoad.project config
+    #[⟨meter, pair.first, pair.last⟩] #[⟨profile, .postSpawn, 0, .sampleLimit⟩] cut)
+  let #[only] := result.report.resources | throw (IO.userError "expected only charged memory")
+  expect (only.name == Hydra.Scheduler.PhaseTelemetry.name meter.worker .memoryBytes 0 &&
+      only.held == bytes && result.report.offers.map (·.charges) == #[#[7]])
+    "memory-only projection lost the endpoint gauge or invented CPU load"
+
 private def checkAttachment (manager root : System.FilePath) : IO Unit := do
   let unit := "meter-fixture.service"
   let first := "11111111111111111111111111111111"
@@ -88,6 +110,21 @@ private def checkAttachment (manager root : System.FilePath) : IO Unit := do
   expect (!(← (sample (usage 100)).toBaseIO).isOk) "counter reset became a reading"
   expect (!(← (sample (IO.FS.removeFile (meter / "cpu.stat"))).toBaseIO).isOk)
     "missing CPU became zero"
+  let memory := meter / "memory.current"
+  let optional := fun wait => SystemdBaseline.collect replacement "primary" (pure boot) wait (allowMemoryOnly := true)
+  for bytes in [0, 1024] do
+    IO.FS.writeFile memory s!"{bytes}\n"
+    expect (!(← (sample (pure ())).toBaseIO).isOk) "default export lost the CPU requirement"
+    checkMemoryForecast (← optional (pure ())) bytes
+  expect (!(← (optional (IO.FS.removeFile memory)).toBaseIO).isOk)
+    "the first memory reading stood in for a missing endpoint"
+  usage 100
+  IO.FS.writeFile memory "0\n"
+  expect (!(← (optional (usage 0)).toBaseIO).isOk) "a memory reading hid a CPU reset"
+  checkMemoryForecast (← optional (IO.FS.removeFile (meter / "cpu.stat"))) 0
+  expect (!(← (optional (view root first unit)).toBaseIO).isOk)
+    "a memory gauge survived a change of invocation"
+  view root second unit
   usage 100
   expect (!(← (sample (view root first unit)).toBaseIO).isOk)
     "a different service invocation completed the original pair"

@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import shlex
+import signal
 import socket
 import socketserver
 import sqlite3
@@ -58,8 +59,11 @@ class DropWorkerReply(socketserver.ThreadingTCPServer):
 
     daemon_threads = True
 
-    def __init__(self, worker_port, drop):
-        super().__init__(("127.0.0.1", 0), WorkerReplyHandler)
+    def __init__(self, worker_port, drop, *, paused=False):
+        super().__init__(("127.0.0.1", 0), WorkerReplyHandler, bind_and_activate=not paused)
+        if paused:
+            # Reserve the port without listening. No old request can queue for later delivery.
+            self.server_bind()
         self.worker_port = worker_port
         self.drop = drop
         self.connections = 0
@@ -536,6 +540,23 @@ def dynamic_fixture(gateway, evaluator, worker, sqlite, nix, nix_store, bash, sy
         assert rows == [(str(run_id), "0", "1", sealed, "0", source.read_bytes())], rows
         assert invocations.read_bytes() == source.read_bytes()
 
+    def citation_and_grant():
+        with closing(sqlite3.connect(database)) as db:
+            db.execute("BEGIN")
+            intents = db.execute(
+                "SELECT request_id, invocation, attempt_number, job_name, selection, ordinal, evidence "
+                "FROM hydra_realization_intents"
+            ).fetchall()
+            grants = db.execute(
+                "SELECT request_id, generation, operation, claimant, descriptor, assignment, slot_held "
+                "FROM hydra_reserved_evidenced_grants"
+            ).fetchall()
+        if not grants:
+            return None
+        intent, = intents
+        grant, = grants
+        return intent, grant
+
     def publication_reference():
         with closing(sqlite3.connect(database)) as ledger:
             (result, reference), = ledger.execute(
@@ -647,10 +668,9 @@ def dynamic_fixture(gateway, evaluator, worker, sqlite, nix, nix_store, bash, sy
 
         cut_enabled = threading.Event()
         cut_enabled.set()
-        proxy = cleanup.enter_context(DropWorkerReply(worker_port, lambda _: cut_enabled.is_set() and receipts()))
-        forwarding = threading.Thread(target=proxy.serve_forever, daemon=True)
-        forwarding.start()
-        cleanup.callback(proxy.shutdown)
+        proxy = cleanup.enter_context(DropWorkerReply(
+            worker_port, lambda _: cut_enabled.is_set() and receipts(), paused=bool(managed),
+        ))
         gateway_config = {
             "tools": {"iets": str(producer), "nix": nix, "nixStore": nix_store,
                       "store": store, "storeDir": str(store_root)},
@@ -676,6 +696,10 @@ def dynamic_fixture(gateway, evaluator, worker, sqlite, nix, nix_store, bash, sy
                 "store": f"local?root={destination_root}&store={store_root}", "rootDirectory": str(roots),
                 "authority": 81,
             }
+
+        def interrupt(process):
+            process.kill()
+            assert process.wait(timeout=3) == -signal.SIGKILL
 
         def start_gateway(label):
             port = allocate_port()
@@ -706,15 +730,36 @@ def dynamic_fixture(gateway, evaluator, worker, sqlite, nix, nix_store, bash, sy
             # publication by recovering the committed receipt from SQLite.
             proxy.disconnect.clear()
             cleanup.callback(proxy.disconnect.set)
-        original = request(gateway_port, "first")
+        if managed:
+            original = request(gateway_port, "first")
+            assert original["durable"] and not original["replayed"], original
+            saved = wait_for(citation_and_grant, "the first cited job has a held grant")
+            interrupt(first_gateway)
+            assert citation_and_grant() == saved
+            first = managed_job(original["runId"], False)
+            intent, grant = saved
+            assert intent[1:6] == (str(original["runId"]), "0", b'["job"]', b"out", "0"), intent
+            assert json.loads(intent[6]) == {"derivationPath": first[0], "outputs": [["out", str(first[1])]]}
+            # SQLite biases unsigned request keys into signed integers.
+            assert grant[0] == str(intent[0] + 2**63) and grant[-1] == 1, grant
+            with closing(sqlite3.connect(database)) as db:
+                assert not db.execute("SELECT 1 FROM hydra_evidenced_worker_launches").fetchall()
+            assert not receipts() and not launch_log.exists() and not first[1].exists()
+            proxy.server_activate()
+
+        threading.Thread(target=proxy.serve_forever, daemon=True).start()
+        cleanup.callback(proxy.shutdown)
+        if managed:
+            gateway_port, first_gateway = start_gateway("gateway-after-citation")
+        else:
+            original = request(gateway_port, "first")
         assert proxy.cut.wait(timeout=30), request(gateway_port)["jobset"]["latest"]
-        first_gateway.kill()
-        first_gateway.wait(timeout=3)
+        interrupt(first_gateway)
         proxy.disconnect.set()
         stop(running_worker)
         cut_enabled.clear()
         if managed:
-            first = managed_job(original["runId"], False)
+            assert citation_and_grant() == saved
         first_receipt, = receipts()
         verify_receipt(first_receipt, first)
         check_charges(first_receipt)
@@ -735,7 +780,22 @@ def dynamic_fixture(gateway, evaluator, worker, sqlite, nix, nix_store, bash, sy
         if not retained:
             run_tool(nix, "--store", store, "store", "delete", "--ignore-liveness", str(first[1]))
             assert not first[1].exists()
-        replacement_port, _ = start_gateway("gateway-after-cut")
+        replacement_port, publisher = start_gateway("gateway-after-cut")
+        if managed:
+            # Observe the commit directly, before any status request to this gateway.
+            def committed():
+                with closing(sqlite3.connect(database)) as db:
+                    return db.execute("SELECT 1 FROM hydra_native_publications").fetchone()
+
+            wait_for(committed, "publication commit with the worker offline")
+            committed_reference = publication_reference()
+            interrupt(publisher)
+            assert publication_reference() == committed_reference
+            check_attempt(original["runId"], False)
+            source_closure = closure_metadata(store)
+            run_tool(nix, "--store", store, "store", "delete", "--ignore-liveness", str(first[1]))
+            assert not first[1].exists()
+            replacement_port, _ = start_gateway("gateway-after-publication")
 
         def await_success(output, label, run_status="succeeded"):
             try:
@@ -752,7 +812,11 @@ def dynamic_fixture(gateway, evaluator, worker, sqlite, nix, nix_store, bash, sy
             reference = publication_reference()
             closure = closure_metadata(receiver)
             assert set(closure) == {str(first[1]), dependency}, closure
-            assert closure == closure_metadata(store)
+            if managed:
+                assert reference == committed_reference and closure == source_closure
+                assert citation_and_grant() == saved and not first[1].exists()
+            else:
+                assert closure == closure_metadata(store)
             assert received.read_text() == contents
             assert received_input.read_text() == "dependency bytes"
             release()
@@ -764,9 +828,11 @@ def dynamic_fixture(gateway, evaluator, worker, sqlite, nix, nix_store, bash, sy
             assert replay["durable"] and replay["replayed"] and replay["runId"] == original["runId"], replay
             assert last_observation["id"] == original["runId"] and last_observation["evaluation"]["status"] == "succeeded"
             check_attempt(original["runId"], True)
-            run_tool(nix, "--store", store, "store", "delete", "--ignore-liveness", str(first[1]))
+            if not managed:
+                run_tool(nix, "--store", store, "store", "delete", "--ignore-liveness", str(first[1]))
             assert not first[1].exists() and succeeded(replacement_port, first[1])
             if managed:
+                assert citation_and_grant() == saved
                 assert closure_metadata(receiver) == closure
                 assert received.read_text() == contents and received_input.read_text() == "dependency bytes"
             link, = roots.glob("*.root-0")

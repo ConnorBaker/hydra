@@ -77,7 +77,7 @@ The {ref "lean-web-deployment"}[launcher] combines the Perl UI and Lean jobset g
 * *Recovery.* The {ref "managed-publication-checks"}[managed evaluator test] replaces the gateway and publishes a recorded result to another store on the same guest. Gateway and direct worker share SQLite.
 * *Retention.* {ref "named-retention-deployment"}[Local protection] requires the journal and selected bytes through capture, then source protection through confirmation. {ref "scheduled-receiver-checks"}[Cross-host tests] check the transferred closure.
 * *Issuance.* {ref "named-order-deployment"}[`--issue-named`] reads local registrations and the worker ledger on the original managed `named-sqlite` worker. The first report for the name must be positive and checkpointed. Evaluation may remain open. A {bpref "named-delivery-worker-read"}[winning grant] must have no predecessor. The {bpref "named-delivery-issuance"}[issuer] checks the {bpref "named-delivery-attribution"}[offer and retained output] against the selection. `--resume-named` recovers the original request and receipt from the protected issuance record and rechecks both histories and live retention.
-* *Delivery.* The operator, independently of the scheduler and gateway, provisions both ends with one {ref "named-delivery-deployment"}[order] for a retained output and initiates retries. While pending, `--deliver-named` probes first and pushes to niks3 only on request. After confirmation is recorded, both `--deliver-named` and `--check-named-delivery` only ask the receiver to recheck the saved reference. Neither {bpref "named-delivery-command"}[command] releases roots.
+* *Delivery.* The operator provisions both ends with one {ref "named-delivery-deployment"}[order] per retained output. Retry manually or use a {bpref "named-delivery-reconciliation-report"}[timer] over a protected inventory. While pending, `--deliver-named` probes first and pushes to niks3 only on request. After confirmation, both `--deliver-named` and `--check-named-delivery` only ask the receiver to recheck the saved reference. Neither {bpref "named-delivery-command"}[command] releases roots.
 
 # Checked models and open specifications
 %%%
@@ -212,8 +212,8 @@ htmlSplit := .never
 ## What still separates the examples from the goals
 
 * *Tested across hosts.* {ref "scheduled-cross-host-checks"}[Both evaluators] feed scheduled builds. For each, change source and profile between runs of one jobset. Gated cases drop the first trigger reply after commit and restart the gateway with its registry intact. Replay must recover the first binding while the second run stays latest.
-* *{ref "scheduled-niks3-checks"}[niks3 fixture].* Issue a local order for one output per provider. Recheck the original retention reference after collection. Reject different job segments with identical dotted spelling. Recover the same order after blocking export and removing both inputs. Retry a successful upload reported as failed. With niks3 offline, interrupt the confirmation write and require a timer-driven {bpref "named-delivery-reconciliation-report"}[retry] to confirm the order from saved sender state.
-* *Open.* Verify {bpref "named-delivery-deployment-refinement"}[attribution] and account for every pending order, including those missing from the retry inventory. Recover the original order across hosts when a later run yields identical bytes. Interrupt {bpref "named-output-handover"}[handover] and account for provisional roots on restart. Compare the signed cache with bounded direct transfer between Nix daemons. Interrupt transfer, authorize source collection separately, recheck the destination independently after collection and then remove destination protection. Distinguish historical success from current availability.
+* *{ref "scheduled-niks3-checks"}[niks3 fixture].* Start with one order per provider. Reject a different segmented name with identical dotted spelling. Recover the order after export fails and both inputs disappear. Retry a successful upload reported as failed. Recheck retention after collection. The first receiver must refuse another controller’s order for the same output. Separately, interrupt the sender’s confirmation write with niks3 offline. Require a {bpref "named-delivery-reconciliation-report"}[timer retry] to recover the original reference from the receiver.
+* *Open.* Verify {bpref "named-delivery-deployment-refinement"}[attribution] and account for every pending order, including those missing from the retry inventory. Within one history, recover the original order across hosts when a later run yields identical bytes. Interrupt {bpref "named-output-handover"}[handover] and account for provisional roots on restart. Compare the signed cache with bounded direct transfer between Nix daemons. Interrupt transfer, authorize source collection separately, recheck the destination independently after collection and then remove destination protection. Distinguish historical success from current availability.
 
 ## Integration checks
 
@@ -239,7 +239,7 @@ htmlSplit := .never
 ## Schedule and execute both kinds of work
 
 * *Discovery.* One report per page, selected job on page two, fresh `--once` process per visit. Lose the committed registration reply. Recover the {bpref "named-report-visit"}[same key and first citation] even after evaluator capacity is released.
-* *Admission.* Give both planners {bpref "placement-snapshot-interface"}[identical offers]. Change eligibility after planning. Race two controllers for the last unit. Check eligibility and capacity at grant. Lose the reply and recover without relaunch. Revisit old deferred work under continuous arrivals.
+* *Admission.* Give both planners {bpref "placement-snapshot-interface"}[identical offers]. Change eligibility after planning. Race two controllers for the last unit. Check eligibility and capacity at grant. Lose the reply and recover without relaunch. Under continued arrivals, distinguish {bpref "bounded-registration-pages"}[deferred registrations] from {bpref "held-grant-revisit"}[already charged grants]. A revisit guarantees neither dispatch nor release.
 * *Placement.* Hold offers and limits fixed. Compare forecasts on and off, reverse load and check fallback after meter replacement between readings. Compare {ref "worker-locality-deployment"}[shared input estimates] with traffic. Change stores between probe and dispatch. For each planner measure planning, validation, wait and execution separately as offers, selections and resources grow.
 
 ## Make the local workflow repeatable
@@ -276,7 +276,8 @@ htmlSplit := .never
 ## Fixed writer with replaceable gateways
 
 * *Tested.* `postgres-native-worker-gateway` retains writer, registry, worker and journal during gateway replacement. Replay recovers trigger and result. Quiescence precedes slot release.
-* *Open.* Interrupt the {ref "remote-evaluator-deployment"}[remote workflow] after first citation and after publication commit. Recover both through a replacement gateway. Distinguish address changes from registry replacement at one address.
+* *{ref "managed-publication-checks"}[Managed Iets].* Preserve SQLite histories on one guest. Interrupt the gateway after the first citation and grant, after worker success and after publication. The third replacement must recover the published path with the worker offline and the source output deleted.
+* *Open.* Repeat these interruptions on independent hosts. Distinguish address changes from registry replacement at one address.
 
 ## Cooperative authority handoff
 

@@ -28,7 +28,8 @@ queue = capacity | {"sqlite": tools["sqlite"], "ledger": ledger, "registrations"
 # Keep the image's runtime in /nix/store. The daemon client reads node
 # derivations through the read-only physical store at the second mount.
 daemon = "daemon?real=/host/nix/store"
-trusted = setup_cache(kube2, hosts) if "cache" in tools else None
+assert (setup_cache is not None) == ("cache" in tools)
+trusted = setup_cache(kube2, hosts) if setup_cache is not None else None
 selector = {"originStore": daemon, "targetStore": daemon, "storeDir": "/nix/store"}
 
 

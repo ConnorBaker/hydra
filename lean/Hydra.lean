@@ -147,6 +147,7 @@ public import Hydra.Controller.ReportMaterialization.Resumed
 public import Hydra.Controller.ReportMaterialization.Runtime
 public import Hydra.Controller.ReportMaterialization.Streaming
 public import Hydra.Controller.ReportMaterialization.Streaming.Pass
+public import Hydra.Controller.ReportMaterialization.Streaming.Replay
 public import Hydra.Controller.ReportMaterializationRefinement
 public import Hydra.Controller.ReservationGrantTrace
 public import Hydra.Controller.RetainedPublication
@@ -178,6 +179,7 @@ public import Hydra.Controller.WarmPool.SQLite
 public import Hydra.Controller.WarmPool.SQLite.Inspection
 public import Hydra.Controller.WarmPool.Verified
 public import Hydra.Controller.WorkerDispatch
+public import Hydra.Controller.WorkerDispatch.Interval
 public import Hydra.Controller.WorkerDispatch.Projected
 public import Hydra.Denotation
 public import Hydra.Evaluator.Backend
@@ -302,6 +304,7 @@ public import Hydra.Scheduler.Placement.Refinement
 public import Hydra.Scheduler.RecordingForecast
 public import Hydra.Scheduler.RecordingForecast.Coverage
 public import Hydra.Scheduler.RecordingForecast.Duration
+public import Hydra.Scheduler.RecordingForecast.Lag
 public import Hydra.Scheduler.RecordingForecast.Rate
 public import Hydra.Scheduler.RecordingForecast.Selection
 public import Hydra.Scheduler.Snapshot

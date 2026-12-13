@@ -181,33 +181,37 @@ private def prelaunchMethod := "Prelaunch"
 private def authorityMethod := "StartAtAuthority"
 -- The authority field adds one tag and at most two length bytes.
 private def maxAuthorityRequestBytes := maxRequestBytes + maxJournalLabelBytes + 3
-private def maxAuthorityReplyBytes := maxAuthorityRequestBytes + 2
+/-- Allow the two-byte admission tag in addition to the full request. -/
+def maxAuthorityReplyBytes := maxAuthorityRequestBytes + 2
 
 /-- A provisioned logical journal label. Caller authorization and single-writer
 continuity belong to the deployment. The label alone establishes neither. -/
 def validAuthority (authority : String) : Bool :=
   validJournalLabel authority
 
-private def decodeAuthorityStart (bytes : ByteArray) : Except String (String × Prelaunch.Request) := do
+/-- Decode the canonical authority-qualified Start request. -/
+def Authority.decodeRequest (bytes : ByteArray) : Except String (String × Prelaunch.Request) := do
   let wire ← StartAtAuthorityRequest.decode bytes
   unless wire.encode == bytes do throw "noncanonical authority start request"
   return (wire.authority, ⟨⟨← identifier wire.invocation, ← identifier wire.attempt⟩,
     wire.profile, wire.expected_binding, wire.operation⟩)
 
-private def encodeAuthorityAdmission (authority : String) (request : Prelaunch.Request)
+/-- Echo every field of the accepted request with its admission. -/
+def Authority.encodeReply (authority : String) (request : Prelaunch.Request)
     (answer : Admission) : ByteArray :=
   let code := match answer with | .admitted => 1 | .existing => 2
   StartAtAuthorityReply.encode ⟨toString request.attempt.invocation, toString request.attempt.number,
     request.profile, request.profileBinding, request.operation, authority, code⟩
 
-private def decodeAuthorityAdmission (authority : JournalAuthority.Id) (request : Prelaunch.Request)
+/-- Check a canonical admission against the original request and authority. -/
+def Authority.decodeReply (authority : JournalAuthority.Id) (request : Prelaunch.Request)
     (bytes : ByteArray) : Except String (JournalAuthority.Receipt authority Admission) := do
   let wire ← StartAtAuthorityReply.decode bytes
   let answer ← match wire.admission with
     | 1 => pure Admission.admitted
     | 2 => pure Admission.existing
     | _ => throw "unknown authority start admission"
-  unless encodeAuthorityAdmission authority.val request answer == bytes do
+  unless Authority.encodeReply authority.val request answer == bytes do
     throw "authority start reply does not match the exact request and canonical encoding"
   JournalAuthority.Wire.checked authority wire.authority answer
 
@@ -243,27 +247,34 @@ private def decodePrelaunchReply (authority : JournalAuthority.Id) (request : Pr
     throw "prelaunch reply does not match the exact request and canonical encoding"
   JournalAuthority.Wire.checked authority wire.authority result
 
-private def registerMutation (server : _root_.Grpc.Server) (worker : Service) (authority method : String)
+/-- Check the submitted identity and current profile before a journal mutation. -/
+def handleMutation (worker : Service) (authority : String)
     (decode : ByteArray → Except String (String × Prelaunch.Request))
-    (apply : Prelaunch.Request → IO (ByteArray × _root_.Grpc.Status)) : _root_.Grpc.Server :=
+    (apply : Prelaunch.Request → IO (ByteArray × _root_.Grpc.Status))
+    (frames : Array ByteArray) : IO (ByteArray × _root_.Grpc.Status) := do
   -- The pinned unary handler discards all but the first request frame.
   -- Check the entire half-closed request before touching the journal.
-  server.registerClientStream serviceName method fun frames => do
-    let #[bytes] := frames
-      | return (ByteArray.empty, .invalidArgument "expected one evaluator request")
-    unless bytes.size ≤ maxAuthorityRequestBytes do
-      return (ByteArray.empty, .resourceExhausted "oversized evaluator request")
-    let .ok (expected, request) := decode bytes
-      | return (ByteArray.empty, .invalidArgument "invalid evaluator request")
-    unless validAuthority expected && request.validate.isOk do
-      return (ByteArray.empty, .invalidArgument "invalid evaluator identity")
-    unless expected == authority do
-      return (ByteArray.empty, { code := .failedPrecondition, message := "wrong evaluator authority" })
-    let .ok (some binding) := worker.profileBinding? request.profile
-      | return (ByteArray.empty, { code := .notFound, message := "unknown evaluation profile" })
-    unless binding == request.profileBinding do
-      return (ByteArray.empty, { code := .failedPrecondition, message := "wrong evaluator profile binding" })
-    apply request
+  let #[bytes] := frames
+    | return (ByteArray.empty, .invalidArgument "expected one evaluator request")
+  unless bytes.size ≤ maxAuthorityRequestBytes do
+    return (ByteArray.empty, .resourceExhausted "oversized evaluator request")
+  let .ok (expected, request) := decode bytes
+    | return (ByteArray.empty, .invalidArgument "invalid evaluator request")
+  unless validAuthority expected && request.validate.isOk do
+    return (ByteArray.empty, .invalidArgument "invalid evaluator identity")
+  unless expected == authority do
+    return (ByteArray.empty, { code := .failedPrecondition, message := "wrong evaluator authority" })
+  let .ok (some binding) := worker.profileBinding? request.profile
+    | return (ByteArray.empty, { code := .notFound, message := "unknown evaluation profile" })
+  unless binding == request.profileBinding do
+    return (ByteArray.empty, { code := .failedPrecondition, message := "wrong evaluator profile binding" })
+  apply request
+
+/-- The callback registered for StartAtAuthority. -/
+def Authority.handle (worker : Service) (id : JournalAuthority.Id) :=
+  handleMutation worker id.val Authority.decodeRequest fun request =>
+    beginReply worker ⟨request.attempt, request.profile⟩ (some request.profileBinding) (some request.operation)
+      (Authority.encodeReply id.val request)
 
 /-- Install exactly one Start policy. A provisioned authority requires the
 authority-qualified method for every start and serves Prelaunch at the same
@@ -278,13 +289,12 @@ def register (server : _root_.Grpc.Server) (worker : Service)
   | none => registerStart server worker
   | some (id, decideUnused) =>
     let authority := id.val
-    let server := registerMutation server worker authority authorityMethod decodeAuthorityStart fun request =>
-      beginReply worker ⟨request.attempt, request.profile⟩ (some request.profileBinding) (some request.operation)
-        (encodeAuthorityAdmission authority request)
-    registerMutation server worker authority prelaunchMethod decodePrelaunch fun request => do
-      match ← (Prelaunch.apply decideUnused request).toBaseIO with
-      | .ok result => return (encodePrelaunchReply authority request result, .ok)
-      | .error _ => return (ByteArray.empty, .unavailable "prelaunch decision could not be confirmed")
+    let server := server.registerClientStream serviceName authorityMethod (Authority.handle worker id)
+    server.registerClientStream serviceName prelaunchMethod <|
+      handleMutation worker authority decodePrelaunch fun request => do
+        match ← (Prelaunch.apply decideUnused request).toBaseIO with
+        | .ok result => return (encodePrelaunchReply authority request result, .ok)
+        | .error _ => return (ByteArray.empty, .unavailable "prelaunch decision could not be confirmed")
 
 /-- Serve the evaluator through this handler to check raw framing before
 the library decodes requests. Each Start or Prelaunch mutation accepts
@@ -326,14 +336,17 @@ private def callMutation (endpoint : Endpoint) (authority : JournalAuthority.Id)
   | .error cause => return .error (.invalidReply cause.toString)
   | .ok message => return (decode authority request message).mapError .invalidReply
 
+/-- Exact request body used at the selected authority. -/
+def Authority.encode (id : JournalAuthority.Id) (q : Prelaunch.Request) : ByteArray :=
+  StartAtAuthorityRequest.encode ⟨toString q.attempt.invocation, toString q.attempt.number,
+    q.profile, q.profileBinding, q.operation, id.val⟩
+
 /-- Start only at the selected journal, requiring the full attributed request
 and authority in the receipt. A missing method never triggers legacy Start. -/
 def startAtAuthorityOn (endpoint : Endpoint) (authority : JournalAuthority.Id) (request : Request)
     (expectedBinding operation : ByteArray) : IO (Except Error (JournalAuthority.Receipt authority Admission)) :=
   let identity : Prelaunch.Request := ⟨request.attempt, request.profile, expectedBinding, operation⟩
-  let bytes := StartAtAuthorityRequest.encode ⟨toString request.attempt.invocation, toString request.attempt.number,
-    request.profile, expectedBinding, operation, authority.val⟩
-  callMutation endpoint authority authorityMethod identity bytes decodeAuthorityAdmission
+  callMutation endpoint authority authorityMethod identity (Authority.encode authority identity) Authority.decodeReply
 
 /-- Ask the provisioned Start journal to bind and seal this unused attempt.
 Only the dedicated created and replayed receipts identify that decision.

@@ -176,7 +176,7 @@ with subtest("Provision one journal and two cold worker stores"):
     settings["prelaunchAuthority"] = authority
     serve(0)
     evaluators = [{"host": tools["server"], "port": tools["evaluatorPort"], "authority": authority}]
-    offers, choices = connect(managed=True)
+    offers, choices = connect(published=published)
 
 
 with subtest("The first signed job occupies A without populating B"):

@@ -87,6 +87,7 @@ import Hydra.Scheduler.PlacementComposition
 import Hydra.Scheduler.RecordingForecast
 import Hydra.Scheduler.RecordingForecast.Coverage
 import Hydra.Scheduler.RecordingForecast.Duration
+import Hydra.Scheduler.RecordingForecast.Lag
 import Hydra.Scheduler.RecordingForecast.Rate
 import Hydra.Scheduler.RecordingForecast.Cpu
 import Hydra.Scheduler.RecordingForecast.Selection
@@ -705,7 +706,7 @@ Carry forward rounded-up milli-threads or the last memory or runnable gauge. Eve
 `project` takes no readings. It supplies snapshot ID and exclusive deadline for {bpref "phase-forecast-feed"}[checks at use]. Operators align UTC and elapsed clocks, maintain counter continuity and cover competing work, including superseded executions, with disjoint populations excluding proposals.
 :::
 
-:::theorem "recording-forecast-correspondence" (parent := "forecast-implementation") (uses := "recorded-cpu-slots, recorded-cpu-bound, held-load-projection, forecast-selection-coverage, managed-evaluation-phase-attachment, queue-recording-forecast") (tags := "open-obligation")
+:::theorem "recording-forecast-correspondence" (parent := "forecast-implementation") (uses := "recorded-cpu-slots, recorded-cpu-bound, recording-first-slot, held-load-projection, forecast-selection-coverage, managed-evaluation-phase-attachment, queue-recording-forecast") (tags := "open-obligation")
 *Open obligation.* Establish history availability, comparable events and scopes, concurrent baseline coverage and locality of demand. Model shared demand separately. The {bpref "recorded-cpu-bound"}[CPU bound] needs a complete grid. Dropping incompatible slots can omit the busiest phase. Physical limits require reservations and enforcement.
 :::
 
@@ -726,6 +727,14 @@ On refusal only the observer runs and advice is unavailable. A successful projec
 
 In `lean-tests/MeasuredAdmission.lean` A exceeds its forecast limit early and B late. Full evidence keeps A. Losing B’s late reading from history or live coverage removes the late slot everywhere. `common` then recommends B. `complete` keeps A with two of four dimensions and skips the second planner. Neither policy establishes that the configured grid covers every physical demand.
 :::
+
+:::theorem "recording-first-slot" (parent := "forecast-implementation") (uses := "recording-grid-coverage, aligned-recording-forecast, common-forecast-support") (lean := "Hydra.Scheduler.RecordingForecast.Offer.aligned, Hydra.Scheduler.RecordingForecast.project_alignment, Hydra.Scheduler.RecordingForecast.complete_refused, Hydra.Scheduler.RecordingForecast.single_refused")
+For any successfully selected offer, each resource returned by projection comes from a slot starting at or after the proposed event offset plus the recording delay. This holds across destinations because retaining a slot requires support on the offer’s own worker. A measured zero needs the same coverage.
+
+A positive sum excludes slot zero. If every grid column is required whenever any survive, `complete` refuses the projection. If every series has at most one slot, both modes return `noCommon`.
+:::
+
+In `lean-tests/RecordingForecast.lean` both workers have full CPU readings. Delaying B by one microsecond through either offset removes the first slot on both workers. With two slots, `common` still moves the work to B. `complete` keeps A without calling the planner again.
 
 :::definition "scoped-load-observation" (parent := "forecast-implementation") (uses := "validated-placement-candidates, scoped-load-exchange, held-load-projection, recording-grid-coverage") (lean := "Hydra.Controller.DurableQueue.LiveComparison, Hydra.Controller.Planning.OfferedRefinement, Hydra.Controller.Planning.Measured.Policy, Hydra.Controller.Planning.Measured.refineWithCoverage, Hydra.Controller.Planning.Measured.refine, Hydra.Controller.Planning.Scope.Capture.check, Hydra.Controller.Planning.Scope.Capture.check_eq_some_iff")
 A live comparison in `DurableQueue.run` excludes file inputs. `Measured.refineWithCoverage` takes a policy and refusal observer. `Measured.refine` silently uses `common`. For a nonempty validated plan it verifies lineage. Policy selects recording targets from original calls for every alternative of selected requests. The adapter checks request, alternative, machine and kind, replacing template offers and snapshot ID with the capture.

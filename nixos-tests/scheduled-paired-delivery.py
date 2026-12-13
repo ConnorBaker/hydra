@@ -125,11 +125,15 @@ class RemoteDelivery:
         cache_env = host.succeed(f"cat {state}/cache.env").strip()
         raw = issue_order(host, retained, route["receiver"], directory, order, cache_env)
         self.order = json.loads(raw)
+        self.order_path, self.export = order, raw
+        self.resume = ["env", cache_env, tools["worker"], "--resume-named", f"{boundary}/worker.json",
+                       f"{state}/retained", order]
+        self.first = first
+        self.sender = route | {"directory": f"{state}/retained", "deadlineMs": 60000, "publisher": publisher}
         dest.succeed("umask 077; " + shlex.join(["printf", "%s", raw]) + f" > {order}")
         assert dest.succeed(f"cat {order}") == raw
         configure(dest, listener, route | {"directory": directory, "cache": source})
-        configure(host, sender, route | {"directory": f"{state}/retained", "deadlineMs": 60000,
-                                         "publisher": publisher})
+        configure(host, sender, self.sender)
         dest.succeed(shlex.join([
             "systemd-run", "--unit=delivery", "--service-type=exec", "/run/current-system/sw/bin/env",
             f"NIX_CONFIG=extra-trusted-public-keys = {public}", tools["worker"],
@@ -172,6 +176,19 @@ fi
         self.check_calls(1)
 
     def install(self):
+        if self.first:
+            # The first push failed after upload. Block only the sender's
+            # confirmation write on retry, leaving a real pending order.
+            self.host.succeed(f"mkdir {self.ack}.new")
+            refused(self.host, self.deliver, "expected a regular named delivery file")
+            self.host.succeed(f"rmdir {self.ack}.new && cmp {self.ack} {self.ack}.pending")
+            self.prior = self.dest.succeed(f"cat {self.record}")
+            received = json.loads(self.prior)
+            assert received["order"] == self.order and received["report"] is not None
+            raw = json.dumps(received["report"])
+            check_receipt(raw, self.row.output, self.row.closure)
+            self.check_calls(2)
+            return raw
         raw = retain_selected(self.host, self.deliver, self.row.output, self.row.closure)
         confirmed = {"order": self.order, "report": json.loads(raw)}
         assert json.loads(self.host.succeed(f"cat {self.ack}")) == confirmed
@@ -180,15 +197,73 @@ fi
         self.check_calls(2)
         return json.dumps(saved["report"])
 
-    def replay(self, original):
-        # Simulate lost caller confirmation by restoring only its pre-call
-        # file. The worker, receiver and their registry histories never roll back.
-        prior = self.dest.succeed(f"cat {self.record}")
+    def stop_cache(self):
         self.host.succeed("systemctl stop niks3.socket niks3.service", timeout=timeout)
+        assert self.dest.execute(input_probe(self.source))[0] in (7, 28)
+
+    def challenge(self, later_host, retained):
+        # Report order varies by evaluator. Match the structured job and
+        # invocation in the other controller's independent history.
+        assert self.row.selection is not None
+        (other,) = [r for r in retained if r.selection and r.selection["invocation"] == "1"
+                    and r.selection["job"] == self.row.selection["job"]]
+        assert other.output == self.row.output and other.closure == self.row.closure
+        assert other.reference != self.row.reference
+        assert other.grant["history"] != self.order["history"] and other.grant["scope"] != self.order["scope"]
+        check_handover(later_host, other)
+        check_handover(self.host, self.row)
+
+        # Obtain a real second order naming the first receiver and directory.
+        # Only the sender sees the trigger, citation and ledger.
+        root = f"{state}/cross"
+        request, receipt, order = (f"{root}-{part}.json" for part in ("issue", "receipt", "order"))
+        config, ack = f"{root}-sender.json", f"{root}-ack.json"
+        cache_env = later_host.succeed(f"cat {state}/cache.env").strip()
+        worker = ["env", cache_env, tools["worker"]]
+        configure(later_host, request, {
+            "receiver": self.order["receiver"], "directory": self.order["directory"],
+            "history": other.grant["history"], "scope": other.grant["scope"],
+            "selection": other.selection, "source": other.reference,
+        })
+        configure(later_host, receipt, json.loads(other.receipt))
+        later_host.succeed(shlex.join([*worker, "--issue-named", f"{boundary}/worker.json",
+                                       f"{state}/retained", request, receipt, order]), timeout=timeout)
+        issued = json.loads(later_host.succeed(f"cat {order}"))
+        assert all(issued[k] == self.order[k] for k in ("receiver", "directory", "descriptor", "claimant"))
+        assert all(issued[k] == v for k, v in other.grant.items())
+        assert issued["receipt"] == json.loads(other.receipt) and issued["source"] == other.reference
+
+        publisher = f"{root}-publish"
+        script = f"#!/bin/sh\n: > {root}-called\nexit 1\n"
+        later_host.succeed(shlex.join(["printf", "%s", script]) + f" > {publisher} && chmod 700 {publisher}")
+        configure(later_host, config, self.sender | {"publisher": publisher})
+        refused(later_host, [*worker, "--deliver-named", config, order, ack], "named delivery refused")
+        assert json.loads(later_host.succeed(f"cat {ack}")) == {"order": issued, "report": None}
+        later_host.succeed(f"test ! -e {root}-called")
+        key = json.loads(other.reference)["key"]
+        self.dest.succeed(f"test ! -e {issued['directory']}/received-{key}.delivery.json")
+        self.dest.succeed(f"test ! -L {issued['directory']}/received-{key}.root-0")
+        self.host.succeed(f"cmp {self.ack} {self.ack}.pending")
+        assert self.dest.succeed(f"cat {self.record}") == self.prior
+        self.check_calls(2)
+
+    def replay(self, original):
+        prior = self.dest.succeed(f"cat {self.record}")
+        if self.first:
+            # Recover the original export only after the later issuance.
+            order = self.order_path
+            saved = self.host.succeed(f"cat {order}.issuance")
+            self.host.succeed(f"unlink {order}")
+            self.host.succeed(shlex.join(self.resume), timeout=timeout)
+            assert self.host.succeed(f"cat {order}") == self.export
+            assert self.host.succeed(f"cat {order}.issuance") == saved
+        else:
+            self.stop_cache()
+            # Simulate loss on the second controller only.
+            self.host.succeed(f"cp {self.ack}.pending {self.ack}")
         assert self.dest.execute(input_probe(self.source))[0] in (7, 28)
         self.dest.succeed("systemctl restart delivery", timeout=timeout)
         self.dest.wait_for_open_port(tools["receiverPort"], addr=self.address, timeout=timeout)
-        self.host.succeed(f"cp {self.ack}.pending {self.ack}")
         observed = json.loads(retain_selected(self.host, self.deliver, self.row.output, self.row.closure))
         assert observed["reference"] == original.token and observed["tag"] != original.tag
         caller = self.host.succeed(f"cat {self.ack}")
@@ -200,7 +275,7 @@ fi
         self.check_calls(2)
         assert self.snapshot() == self.history
         check_handover(self.host, self.row)
-        print(f"Recovered {self.row.output} after simulated caller loss with niks3 offline", flush=True)
+        print(f"Recovered {self.row.output} from pending sender state with niks3 offline", flush=True)
         self.reconcile(original, prior, {original.tag, observed["tag"], fresh["tag"]})
 
     def reconcile(self, original, prior, tags):

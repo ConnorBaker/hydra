@@ -50,7 +50,8 @@ def submit(name, token=None):
     return token
 
 
-def connect(managed=False):
+def connect(*, published=None):
+    managed = published is not None
     offers = [{"authority": route["authority"], "worker": jobs[i], "claimant": str(7 + i),
                "operation": str(17 + i), "demand": [{"name": resource, "units": 1}]}
               for i, (route, resource) in enumerate(zip(evaluators, ("eval", "eval2")))]

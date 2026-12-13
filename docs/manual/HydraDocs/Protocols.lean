@@ -12,6 +12,7 @@ import Hydra.Controller.ReportMaterialization.LostReply
 import Hydra.Controller.ReportMaterialization.Resumed
 import Hydra.Controller.ReportMaterialization.Runtime
 import Hydra.Controller.ReportMaterialization.Streaming.Pass
+import Hydra.Controller.ReportMaterialization.Streaming.Replay
 import Hydra.Controller.ReservationGrantTrace
 import Hydra.Controller.WorkerDispatch
 import Hydra.Controller.WorkerDispatch.Projected
@@ -487,7 +488,7 @@ A wrong token alone prevents confirmation and permits discard. Authoritative evi
 
 {bpref "durable-evaluation-operation-attribution"}[Operation identity] must distinguish invocations sharing an attempt key. Allocation and encoding belong to the gateway adapter.
 
-The {bpref "legacy-start-trace"}[original unary reply] omits the binding. Given faithful codecs and journal decisions, matching admission to its submission yields the projected exchange. A transport error leaves commitment unknown. A retained unseen begin yields replay on a matched successful retry. {bpref "evaluation-start-transport-refinement"}[Delivery, order and authority] also require justification for `StartAtAuthority`.
+The {bpref "legacy-start-trace"}[original unary reply] omits the binding. Given faithful codecs and journal decisions, matching admission to its submission yields the projected exchange. A transport error leaves commitment unknown. A retained unseen begin yields replay on a matched successful retry. The {bpref "authority-start-trace"}[authority-qualified method] also checks the binding and journal identity. {bpref "evaluation-start-transport-refinement"}[Delivery, order and journal continuity] remain external.
 
 Prelaunch and replacement validate grant data using shared profile, token and terminal types. The evaluator must compare the full expected binding with its configured profile and executable.
 
@@ -873,6 +874,12 @@ IO order holds within pages. Intervening actions and {bpref "report-materializat
 
 :::theorem "open-report-citation" (parent := "report-registration-protocol") (uses := "open-report-pass, iets-positive-discovery-refinement, retained-report-chunk-reader") (lean := "Hydra.Controller.ReportMaterialization.Streaming.Run.receipt_iff")
 In a completed {bpref "open-report-pass"}[open pass], the item appears with some registered key and a successful receipt callback exactly when the checkpoint confirms that the name’s first report is positive at the cited ordinal, the job belongs to the original input observation, the rules select that output and the evidence matches. The output path can still be unknown.
+:::
+
+:::theorem "open-report-replay" (parent := "report-registration-protocol") (uses := "open-report-citation, ordered-runtime-inventory, protected-authority-promotion-history") (lean := "Hydra.Controller.ReportMaterialization.Streaming.Run.replay_citation, Hydra.Controller.ReportMaterialization.Streaming.Run.replay_receipt, Hydra.Controller.ReportMaterialization.Streaming.independent_registries")
+Restart an {bpref "open-report-pass"}[open pass] from zero with the same attempt, input, encoding, rules and evidence function. Fix a positive citation. Every matching open snapshot allowed on replay that reaches its ordinal must come from an authority protecting the encoded input and original report bytes through that row. The new checkpoint confirms the same job and original line exactly when the cursor passes the ordinal.
+
+For an item registered in the first pass, require the second registration inventory to extend the first by a checked prefix comparison under the same bounds. Include the original receipt in the first inventory and all replay receipts for this item in the second. Replay returns the item exactly when the cursor passes that row, always with the original key. Callbacks can repeat. Independent registries can assign different keys to identical evidence.
 :::
 
 In `lean-tests/PositiveDiscovery.lean` a wrong authority echo, attempt, ordinal or repeated offset prevents reconstruction. With valid ranges the callback can return before notification fails. The old checkpoint then has no citation. Replay recovers the same key and a compatible repeat leaves the first citation intact.

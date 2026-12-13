@@ -2,6 +2,7 @@ module
 
 public import Hydra.Controller.Planning.Baseline.Json
 public import Hydra.Usage.SystemdTelemetry
+import all Hydra.Usage.PhaseSampler
 import Std.Time
 
 /-! Observe a dedicated allocation on a Linux host. This mode never
@@ -38,12 +39,33 @@ private def validBoot (id : String) : Bool :=
     id.all (fun c => c == '-' || c.isDigit || ('a' ≤ c && c ≤ 'f')) &&
     id.any (fun c => c != '-' && c != '0')
 
+/-- Require a valid CPU interval unless the caller explicitly accepts
+a final memory gauge when a CPU endpoint is unavailable. Never ignore
+a measured decrease. -/
+public def accepts (allowMemoryOnly : Bool) (first last : PhaseSampler.Reading) : Bool :=
+  (PhaseSampler.interval first last).any fun point =>
+    point.cpuUsec.isSome ||
+      (allowMemoryOnly && (first.cpuUsec.isNone || last.cpuUsec.isNone) && point.memoryBytes.isSome)
+
+/-- Exact readings required by the collector after checking the service
+and boot identities. A measured zero satisfies either observation. -/
+public theorem accepts_iff (allowMemoryOnly : Bool) (first last : PhaseSampler.Reading) :
+    accepts allowMemoryOnly first last = true ↔
+      first.incarnation = last.incarnation ∧ first.clockUsec < last.clockUsec ∧
+        ((∃ a b, first.cpuUsec = some a ∧ last.cpuUsec = some b ∧ a ≤ b) ∨
+          (allowMemoryOnly = true ∧ (first.cpuUsec = none ∨ last.cpuUsec = none) ∧
+            last.memoryBytes.isSome = true)) := by
+  cases h : first.cpuUsec <;> cases k : last.cpuUsec <;>
+    simp [accepts, PhaseSampler.interval, h, k, guard]
+  all_goals split <;> simp_all
+  split <;> simp_all
+
 /-- Read a single interval from a pinned systemd unit. Both endpoint
-reads recheck the manager's invocation and cgroup. A missing CPU counter
-or a changed epoch supplies no evidence, even when memory is available.
+reads recheck the manager's invocation and cgroup. CPU is required by default.
+The CLI exposes memory-only fallback for one-shot forecasts only.
 The caller supplies the host's Linux boot UUID and a worker label. -/
 public def collect (source : SystemdTelemetry.Attachment) (worker : String)
-    (bootId : IO String) (wait : IO Unit) : IO Baseline.Pair := do
+    (bootId : IO String) (wait : IO Unit) (allowMemoryOnly : Bool := false) : IO Baseline.Pair := do
   let boot := (← bootId).trimAscii.toString
   unless !worker.trimAscii.isEmpty && validBoot boot do
     throw (IO.userError "expected worker name and valid Linux boot ID")
@@ -57,7 +79,8 @@ public def collect (source : SystemdTelemetry.Attachment) (worker : String)
     | throw (IO.userError "invalid observation time")
   unless (← bootId).trimAscii.toString == boot do
     throw (IO.userError "Linux boot ID changed")
-  unless ((PhaseSampler.interval first last).bind (·.cpuUsec)).isSome do
+  unless accepts allowMemoryOnly first last do
+    if allowMemoryOnly then throw (IO.userError "invalid population interval or missing measurement")
     throw (IO.userError "expected advancing time and nondecreasing measured CPU")
   return ⟨⟨worker, source.scope, source.invocation, boot⟩, first, last, stamp⟩
 

@@ -24,6 +24,7 @@ import Hydra.Controller.RemoteEvaluationWork.NamedCapacity
 import Hydra.Controller.RemoteEvaluationWork.NamedCapacity.Binding
 import Hydra.Controller.RemoteEvaluationWork.NamedCapacity.Restart
 import Hydra.Controller.RemoteEvaluationWork.NamedCapacity.Restart.Edit
+import Hydra.Controller.RemoteEvaluationWork.NamedCapacity.Restart.Grpc
 import Hydra.Controller.RemoteEvaluationWork.NamedCapacity.StartObservation
 import Hydra.Controller.RemoteEvaluationWork.Quiescence
 import Hydra.Controller.ReportMaterialization
@@ -280,6 +281,14 @@ Matched unknown profile yields projected refusal with unchanged service world an
 
 Legacy replies omit the binding. Token, attempt and profile cannot identify a physical call. Failed precondition can mean profile mismatch or journal conflict. Failure can straddle commit. Delivery, callback attribution, call identity and order, authority and history continuity remain external.
 
+:::theorem "authority-start-trace" (parent := "journal-evaluator-implementation") (uses := "legacy-start-trace, start-operation-correlation, grpc-evaluation-start") (lean := "Hydra.Evaluator.JournalAuthority.Wire.checked_value, Hydra.Evaluator.Grpc.Start.Authority.handle, Hydra.Evaluator.Grpc.Start.Authority.issued, Hydra.Evaluator.Grpc.Start.Authority.decoded, Hydra.Evaluator.Grpc.Start.Authority.Delivered, Hydra.Evaluator.Grpc.Start.Authority.attributed, Hydra.Evaluator.Grpc.Start.Authority.accepted, Hydra.Evaluator.Grpc.Start.Authority.retry")
+The `StartAtAuthority` decoder accepts only the canonical reply bytes for the journal identity, invocation, attempt, profile, binding, operation and returned admission. Suppose the request decodes as sent and the designated handler returned this call’s response body successfully. Then the handler’s authority matches and the worker applied that request with the reported result.
+
+If the worker follows the journal begin rule, the admission yields the projected exchange. Now suppose a transport error hides a successful handler call. Retry the identical request at the same authority, possibly through another endpoint. If both calls follow the rule, the journal preserves the first decision and the retry response is paired as above, a successful retry reports `existing`. The trace confirms only the retry.
+:::
+
+A previous admission still decodes on the identical retry. Physical attribution and journal continuity require independent evidence.
+
 :::theorem "managed-start-recovery" (parent := "journal-evaluator-implementation") (uses := "grpc-evaluation-start, evaluation-start-exchange, evaluation-recovery-projection, prelaunch-winner") (lean := "Hydra.Evaluator.Profiles.Service.managedAt_iff, Hydra.Evaluator.Profiles.Service.managed_admission, Hydra.Controller.RemoteEvaluationWork.NamedCapacity.begin_sent, Hydra.Controller.RemoteEvaluationWork.NamedCapacity.Restart.Invocation.Handled.decision, Hydra.Controller.RemoteEvaluationWork.NamedCapacity.Restart.Invocation.Handled.observed, Hydra.Controller.RemoteEvaluationWork.NamedCapacity.Restart.Invocation.Handled.existing, Hydra.Controller.RemoteEvaluationWork.NamedCapacity.Restart.accepted, Hydra.Controller.RemoteEvaluationWork.NamedCapacity.Restart.recovered")
 For a decoded charged descriptor, protected named-capacity Begin returning Start admission or error implies prior winning receipt lookup, exact dispatch check and authority-indexed adapter call. The checks can occur separately. An error leaves it unclear whether Start reached the evaluator.
 
@@ -289,6 +298,12 @@ If error hides a successful managed begin whose winner persists, retry the ident
 :::
 
 Two pre-use journal copies can admit the same attempt under one authority name. Replay can observe a prelaunch seal. Neither admission nor replay proves producer liveness.
+
+:::theorem "managed-start-grpc-pairing" (parent := "journal-evaluator-implementation") (uses := "authority-start-trace, managed-start-recovery") (lean := "Hydra.Controller.RemoteEvaluationWork.NamedCapacity.Restart.Grpc.Delivered, Hydra.Controller.RemoteEvaluationWork.NamedCapacity.Restart.Grpc.paired")
+For a successful protected gRPC call, match the response to the handler invoked after the grant receipt and dispatch reads. Assume the request decodes as sent, the profile is managed and its callback follows the journal begin rule. This gives the service invocation required by {bpref "managed-start-recovery"}[managed recovery].
+:::
+
+Changing only the claimant leaves the underlying Start call unchanged. The controller’s grant checks prevent that other claimant from using the same charged proposal.
 
 :::theorem "managed-start-profile-edit" (parent := "journal-evaluator-implementation") (uses := "managed-start-recovery, evaluation-start-profile-edit") (lean := "Hydra.Controller.RemoteEvaluationWork.NamedCapacity.Restart.edit_after_queued_start")
 For a decoded descriptor, pair a successful protected Start with its managed handler under the journal begin rule. At the same authority, a replacement inventory admits that reply and journal transition for this attempt exactly when the profile lookup returns the descriptor’s binding bytes. A retry still needs a working handler and delivery.
@@ -320,8 +335,8 @@ Upgrade endpoints and helpers first because older Iets adapters can ignore the a
 Equal attributed bindings imply equal valid operation tokens and equal profile bytes. Distinct tokens separate otherwise identical attempts and profiles.
 :::
 
-:::theorem "evaluation-start-transport-refinement" (parent := "journal-evaluator-implementation") (uses := "legacy-start-trace, managed-start-recovery, evaluation-start-page-binding, evaluation-start-refusal, start-operation-correlation, attributed-evaluation-binding-injective") (tags := "open-obligation")
-*Open obligation.* For {bpref "legacy-start-trace"}[original Start] and {bpref "managed-start-recovery"}[managed recovery], establish codec, delivery, authorization, reply correlation and a common immutable profile and journal binding across admissions, endpoints, pages and failures. Classify definitive authority refusals. Timeouts and uncorroborated failures can hide effects.
+:::theorem "evaluation-start-transport-refinement" (parent := "journal-evaluator-implementation") (uses := "legacy-start-trace, managed-start-grpc-pairing, evaluation-start-page-binding, evaluation-start-refusal, start-operation-correlation, attributed-evaluation-binding-injective") (tags := "open-obligation")
+*Open obligation.* For {bpref "legacy-start-trace"}[original Start] and {bpref "managed-start-recovery"}[managed recovery], establish the codec assumptions and verify physical delivery, authorization, reply correlation and a common immutable profile and journal binding across admissions, endpoints, pages and failures. Classify definitive authority refusals. Timeouts and uncorroborated failures can hide effects.
 :::
 
 ## Reading pages and reconstructing large reports

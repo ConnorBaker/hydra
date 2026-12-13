@@ -36,6 +36,11 @@ def check_handover(machine, row):
 def retain_selected(machine, command, output, expected, reference=None):
     args = command if reference is None else [*command, reference]
     raw = machine.succeed(shlex.join(args), timeout=timeout).strip()
+    check_receipt(raw, output, expected, reference)
+    return raw
+
+
+def check_receipt(raw, output, expected, reference=None):
     receipt = json.loads(raw)
     assert isinstance(receipt["reference"], str) and receipt["reference"]
     assert isinstance(receipt["tag"], str) and receipt["tag"]
@@ -46,7 +51,6 @@ def retain_selected(machine, command, output, expected, reference=None):
     observed = {path: (info["narHash"], info["narSize"], sorted(info["references"]))
                 for path, info in receipt["closure"].items()}
     assert observed == expected, receipt
-    return raw
 
 
 def retain_build(machine, request, drv, outputs, shared, first):
@@ -241,9 +245,7 @@ def receive_outputs(host, dest, client, retained):
         print(f"Receiver retained {row.output} with exact closure before worker shutdown", flush=True)
     check_absent(dest, *controls)
     assert len({delivery.token for delivery in delivered}) == len(retained)
-    if remote is not None:
-        remote.replay(delivered[0])
-    return delivered
+    return delivered, remote
 
 
 def check_received(dest, client, delivered):

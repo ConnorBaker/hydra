@@ -537,7 +537,15 @@ def run_revision(machine, producer, provider, client, revision, invocation, sett
     return result, (post, url, detail, final, stored), batch
 
 
+def finish_receiver(machine, destination, client, deliveries, provider):
+    machine.shutdown()
+    with subtest(f"{provider} receiver verifies retained closures after worker shutdown and collection"):
+        check_received(destination, client, deliveries)
+    destination.shutdown()
+
+
 results = {}
+pending_delivery = None
 for host, remote, destination, name, address, client in (
     (controller, producer, receiver, "iets", tools["producer"], tools["controller"]),
     (alternatecontroller, alternateproducer, alternatereceiver, "nix-eval-jobs",
@@ -569,11 +577,26 @@ for host, remote, destination, name, address, client in (
     # Each provider has its own empty destination. The two evaluator
     # guests also built these paths independently for the direct comparison.
     remote.shutdown()
+    if pending_delivery is not None:
+        first_transfer, prior_deliveries = pending_delivery
+        with subtest("Recover the Iets order after another controller retains the same output"):
+            first_transfer.challenge(host, targets)
+            first_transfer.replay(prior_deliveries[0])
+        finish_receiver(controller, receiver, tools["controller"], prior_deliveries, "iets")
+        pending_delivery = None
     with subtest(f"{name} delivers selected closures to a cold receiver"):
-        deliveries = receive_outputs(host, destination, client, targets)
-    host.shutdown()
-    with subtest(f"{name} receiver verifies retained closures after worker shutdown and collection"):
-        check_received(destination, client, deliveries)
-    destination.shutdown()
+        deliveries, transfer = receive_outputs(host, destination, client, targets)
+        if tools["outputCache"] == "niks3":
+            assert transfer is not None
+            assert transfer.first == (host is controller)
+            if transfer.first:
+                # Keep the original pending sender and live receiver until
+                # the second provider finishes. Leave the cache offline.
+                transfer.stop_cache()
+                pending_delivery = transfer, deliveries
+                continue
+            transfer.replay(deliveries[0])
+    finish_receiver(host, destination, client, deliveries, name)
 
+assert pending_delivery is None
 compare(results)

@@ -5,8 +5,10 @@ import Hydra.Denotation.Prelaunch
 import Hydra.Evaluator.Profiles.ManagedObservation
 import Hydra.Protocol.AsyncEvaluationStart
 
-/-! A checked legacy Start traces back to the service under explicit transport
-and codec premises. Logical begin and recovery require provider evidence. -/
+/-! The legacy and authority-qualified methods share the logical Start exchange.
+Both require request decoding and physical call attribution. For the qualified
+method, the canonical reply check determines the reported admission. Logical
+begin and recovery require provider evidence. -/
 
 namespace Hydra.Evaluator.Grpc.Start.Legacy
 
@@ -214,16 +216,13 @@ theorem refused {status : _root_.Grpc.Status}
   unfold Invocation.heard
   exact ⟨by simp [Submission.logical, absent]; rfl, rfl⟩
 
-/-- A checked positive reply identifies the exact service application and
-configured binding. Its journal interpretation belongs to the provider. -/
-theorem accepted
-    (run : startAttributedOn endpoint q.request q.binding q.operation s = .ok (.ok a) t)
-    (paired : Delivered i q endpoint s t) (codec : q.Codec) (faithful : i.Faithful q prior) :
+/-- Project one applied Start to the logical exchange, independently of
+the method used to deliver it. -/
+theorem Invocation.exchange (exactCall : i.applied q (.ok a)) (faithful : i.Faithful q prior) :
     let after := (Hydra.Evaluation.Prelaunch.begin prior q.source).2
     i.applied q (.ok a) ∧ i.worker.profileBinding? q.request.profile = .ok (some q.binding) ∧
     i.heard q prior after q.logical (.accepted (admission a)) ∧
     Exchange i q prior after (.accepted (admission a)) := by
-  have exactCall := (attributed (i := i) run) paired codec
   have configured := (Profiles.Service.attributed exactCall).1 _ rfl
   have decision := faithful a exactCall
   refine ⟨exactCall, configured, ?_⟩
@@ -238,6 +237,17 @@ theorem accepted
     simp [Hydra.Evaluation.Prelaunch.begin, Profiles.Service.decision, Submission.view,
       Submission.logical] at decision ⊢
   all_goals first | rfl | exact decision.symm | split at decision <;> contradiction
+
+/-- A checked positive reply identifies the exact service application and
+configured binding. Its journal interpretation belongs to the provider. -/
+theorem accepted
+    (run : startAttributedOn endpoint q.request q.binding q.operation s = .ok (.ok a) t)
+    (paired : Delivered i q endpoint s t) (codec : q.Codec) (faithful : i.Faithful q prior) :
+    let after := (Hydra.Evaluation.Prelaunch.begin prior q.source).2
+    i.applied q (.ok a) ∧ i.worker.profileBinding? q.request.profile = .ok (some q.binding) ∧
+    i.heard q prior after q.logical (.accepted (admission a)) ∧
+    Exchange i q prior after (.accepted (admission a)) := by
+  exact Invocation.exchange ((attributed (i := i) run) paired codec) faithful
 
 /-- The callback law for the selected managed owner suffices for the
 journal interpretation. No law about unrelated requests is needed. -/
@@ -258,6 +268,32 @@ def retryObservation (i : Invocation) (q : Submission) (prior : Entry) :
     AsyncEvaluationStart.Observation String ByteArray :=
   fun call request reply => call = 1 ∧
     i.heard q prior (Hydra.Evaluation.Prelaunch.begin prior q.source).2 request reply
+
+/-- A retained decision precludes fresh admission on the exact retry.
+The physical order and delivery of the calls remain external. -/
+theorem Invocation.retry {initial : Entry}
+    (applied : i.applied q (.ok a)) (faithful : i.Faithful q prior)
+    (kept : Hydra.Evaluation.Prelaunch.Extends
+      (Hydra.Evaluation.Prelaunch.begin initial q.source).2 prior) :
+    a = .existing ∧
+    (transport q.logical (retryObservation i q prior)).MTr .ready
+      [.submit 0, .cut 0, .submit 1, .confirm (Envelope.forStart q.logical 1 .existing)]
+      (.complete 1 .existing) := by
+  have occupied : prior ≠ none := by
+    rcases initial with _ | ⟨source | ⟨source, terminal⟩⟩
+    · rw [kept (.producer q.source) rfl]; intro h; cases h
+    · rw [kept (.producer source) rfl]; intro h; cases h
+    · rw [kept (.stopped source terminal) rfl]; intro h; cases h
+  obtain ⟨_, _, observed, _⟩ := Invocation.exchange applied faithful
+  have replay : a = .existing := by
+    cases a with
+    | existing => rfl
+    | admitted => exact (occupied ((Hydra.Evaluation.Prelaunch.begin_created_iff _ _).mp
+        (faithful _ applied))).elim
+  subst a
+  refine ⟨rfl, .stepL Step.submit (.stepL (Step.cut 0)
+    (.stepL (Step.retry 0) (.stepL (Step.confirm ?_ ⟨rfl, observed⟩) .refl)))⟩
+  exact ⟨rfl, rfl, rfl, rfl, rfl⟩
 
 /-- A transport error, followed by an exact retry. If the first handler
 actually succeeded and its journal entry survived, a matched second success
@@ -282,19 +318,198 @@ theorem retry {old : Endpoint} {x y : Token} {cause : IO.Error} {bytes : ByteArr
       (.complete 1 .existing) := by
   obtain ⟨original, effect⟩ := issued codec hidden
   have decision := start original effect
-  have occupied : prior ≠ none := by
-    rcases initial with _ | ⟨source | ⟨source, terminal⟩⟩
-    · rw [kept (.producer q.source) rfl]; intro h; cases h
-    · rw [kept (.producer source) rfl]; intro h; cases h
-    · rw [kept (.stopped source terminal) rfl]; intro h; cases h
-  obtain ⟨applied, _, observed, _⟩ := accepted run paired codec faithful
-  have replay : a = .existing := by
-    cases a with
-    | existing => rfl
-    | admitted => exact (occupied ((Hydra.Evaluation.Prelaunch.begin_created_iff _ _).mp
-        (faithful _ applied))).elim
-  subst a
-  refine ⟨attributed (i := first) cut, ⟨original, effect, decision⟩, rfl, .stepL Step.submit (.stepL (Step.cut 0)
-    (.stepL (Step.retry 0) (.stepL (Step.confirm ?_ ⟨rfl, observed⟩) .refl)))⟩
-  exact ⟨rfl, rfl, rfl, rfl, rfl⟩
+  exact ⟨attributed (i := first) cut, ⟨original, effect, decision⟩,
+    Invocation.retry ((attributed (i := i) run) paired codec) faithful kept⟩
+
 end Hydra.Evaluator.Grpc.Start.Legacy
+
+namespace Hydra.Evaluator.Grpc.Start.Authority
+
+open Hydra.Protocol Hydra.Evaluator.JournalAuthority
+open Profiles (Admission)
+open Legacy (Invocation Submission Entry)
+open hydra_evaluator_v1 (StartAtAuthorityReply)
+local notation "Token" => ST.Internal.Void IO.RealWorld
+
+/-- Immutable input shared by StartAtAuthority and Prelaunch. -/
+def identity (q : Submission) : Prelaunch.Request :=
+  ⟨q.request.attempt, q.request.profile, q.binding, q.operation⟩
+
+variable {id server : Id} {q : Submission} {i : Invocation} {bytes : ByteArray}
+  {receipt : Receipt id Admission} {s t : Token} {endpoint : Endpoint}
+
+/-- Invert the actual registered callback. The request decoder assumption
+concerns only this submission. The server identity is an output. -/
+theorem issued (codec : decodeRequest (encode id (identity q)) = .ok (id.val, identity q))
+    (ok : handle i.worker server #[encode id (identity q)] i.initial = .ok (bytes, .ok) i.final) :
+    server = id ∧ ∃ a, i.applied q (.ok a) ∧ encodeReply id.val (identity q) a = bytes := by
+  unfold handle handleMutation at ok
+  change ((if _ then _ else _) : IO _) i.initial = _ at ok
+  split at ok
+  case isFalse => cases ok
+  dsimp only at ok
+  erw [codec] at ok
+  dsimp only at ok
+  split at ok
+  case isFalse => cases ok
+  split at ok
+  case isFalse => cases ok
+  rename_i same
+  have eq : server = id := Subtype.ext (beq_iff_eq.mp same).symm
+  subst server
+  refine ⟨rfl, ?_⟩
+  split at ok
+  case h_2 => cases ok
+  split at ok
+  case isFalse => cases ok
+  obtain ⟨res, _, seen, rest⟩ := Hydra.EST.bind_ok.mp ok
+  have effect := Legacy.of_lift seen
+  cases res with
+  | error => cases rest
+  | ok outcome =>
+    cases outcome with
+    | error reason => cases reason <;> cases rest
+    | ok observed => cases rest; exact ⟨observed, effect, rfl⟩
+
+/-- An accepted receipt fixes the complete canonical response body. -/
+theorem decoded {request : Prelaunch.Request}
+    (ok : decodeReply id request bytes = .ok receipt) :
+    encodeReply id.val request receipt.value = bytes := by
+  unfold decodeReply at ok
+  cases d : StartAtAuthorityReply.decode bytes with
+  | error => simp [d, Bind.bind, Except.bind] at ok
+  | ok wire =>
+    simp only [d, Bind.bind, Except.bind, Pure.pure, Except.pure] at ok
+    split at ok
+    all_goals repeat' first | split at ok | cases ok
+    all_goals try contradiction
+    all_goals rw [(Wire.checked_value ok).2]; exact beq_iff_eq.mp (by assumption)
+
+-- The canonical StartAtAuthority reply ends with field 9. The two
+-- admission tags differ independently of the preceding echoed fields.
+private def finalByte (x : _root_.Id ByteArray) := x.run.data.back?
+
+private theorem last (answer : Admission) (name request) :
+    (encodeReply name request answer).data.back? = some
+      (match answer with | .admitted => 1 | .existing => 2) := by
+  have one (x : ByteArray) : finalByte (pure (Proto.Wire.encodeUInt32 x 9 1)) = some 1 := by
+    change (Proto.Wire.encodeUInt32 x 9 1).data.back? = _
+    simp [Proto.Wire.encodeUInt32, Proto.Wire.encodeVarint, ByteArray.push]
+  have two (x : ByteArray) : finalByte (pure (Proto.Wire.encodeUInt32 x 9 2)) = some 2 := by
+    change (Proto.Wire.encodeUInt32 x 9 2).data.back? = _
+    simp [Proto.Wire.encodeUInt32, Proto.Wire.encodeVarint, ByteArray.push]
+  cases answer <;> unfold encodeReply StartAtAuthorityReply.encode <;> change finalByte _ = _
+  all_goals simp [apply_ite finalByte, one, two]
+
+private theorem unique {a b : Admission} {name request}
+    (same : encodeReply name request a = encodeReply name request b) : a = b := by
+  have eq := congrArg (fun b => b.data.back?) same
+  simp only [last] at eq
+  cases a <;> cases b <;> first | rfl | cases eq
+
+/-- The exact request routed to this endpoint under the caller's deadline. -/
+def receive (endpoint : Endpoint) (deadline : Nat) (bytes : ByteArray) :=
+  endpoint.responseBefore deadline "hydra.evaluator.v1.JobsetEvaluation" "StartAtAuthority"
+    bytes (2 * maxAuthorityReplyBytes)
+
+/-- Match the received body to the designated handler on this physical call.
+This premise needs independent evidence even for a canonical response. -/
+def Delivered (i : Invocation) (server id : Id) (q : Submission) (endpoint : Endpoint)
+    (s t : Token) : Prop :=
+  ∀ deadline u response v bytes, (liftM endpoint.deadline : IO Nat) s = .ok deadline u →
+    receive endpoint deadline (encode id (identity q)) u = .ok response v →
+    Hydra.Transport.Grpc.unaryBody "StartAtAuthority" maxAuthorityReplyBytes response v = .ok bytes t →
+    handle i.worker server #[encode id (identity q)] i.initial = .ok (bytes, .ok) i.final
+
+/-- Match a positive observation to the worker, or identify a failed
+transport attempt without inferring whether the worker ran. -/
+def Result (i : Invocation) (server id : Id) (q : Submission) (endpoint : Endpoint)
+    (s t : Token) : Except Error (Receipt id Admission) → Prop
+  | .ok r => Delivered i server id q endpoint s t →
+      decodeRequest (encode id (identity q)) = .ok (id.val, identity q) →
+      server = id ∧ i.applied q (.ok r.value)
+  | .error (.transport cause) => ∃ deadline u, (liftM endpoint.deadline : IO Nat) s = .ok deadline u ∧
+      receive endpoint deadline (encode id (identity q)) u = .error cause t
+  | _ => True
+
+/-- Invert the qualified client. No round-trip law for reply bytes is needed. -/
+theorem attributed {answer}
+    (run : startAtAuthorityOn endpoint id q.request q.binding q.operation s = .ok answer t) :
+    Result i server id q endpoint s t answer := by
+  change ((if _ then _ else _) : IO (Except Error (Receipt id Admission))) s = _ at run
+  split at run
+  case isTrue => cases run; trivial
+  split at run
+  case h_1 => cases run; trivial
+  obtain ⟨deadline, u, clock, rest⟩ := Hydra.EST.bind_ok.mp run
+  obtain ⟨view, v, seen, last⟩ := Hydra.EST.bind_ok.mp rest
+  cases view with
+  | error => cases last; exact ⟨_, _, clock, Legacy.of_lift seen⟩
+  | ok response =>
+    obtain ⟨reply, u, eq, last⟩ := Hydra.EST.bind_ok.mp last
+    cases eq
+    split at last
+    case isFalse => cases last; trivial
+    obtain ⟨payload, w, body, result⟩ := Hydra.EST.bind_ok.mp last
+    cases payload with
+    | error => cases result; trivial
+    | ok bytes =>
+      dsimp only at result
+      change EST.Out.ok ((decodeReply id (identity q) bytes).mapError Error.invalidReply) w = _ at result
+      cases ok : decodeReply id (identity q) bytes <;> rw [ok] at result <;> cases result
+      · trivial
+      intro paired codec
+      have call : handle i.worker server #[encode id (identity q)] i.initial = .ok (bytes, .ok) i.final :=
+        paired _ _ _ _ _ clock (Legacy.of_lift seen) (Legacy.of_lift body)
+      obtain ⟨same, answer, effect, encoded⟩ := issued codec call
+      have eq := unique (encoded.trans (decoded ok).symm)
+      exact ⟨same, eq ▸ effect⟩
+
+variable {prior : Entry}
+
+/-- Project the checked admission at the selected journal. The logical
+exchange retains the binding and operation but erases the authority. -/
+theorem accepted
+    (run : startAtAuthorityOn endpoint id q.request q.binding q.operation s = .ok (.ok receipt) t)
+    (paired : Delivered i server id q endpoint s t)
+    (codec : decodeRequest (encode id (identity q)) = .ok (id.val, identity q))
+    (faithful : i.Faithful q prior) :
+    let after := (Hydra.Evaluation.Prelaunch.begin prior q.source).2
+    server = id ∧ i.applied q (.ok receipt.value) ∧
+    i.worker.profileBinding? q.request.profile = .ok (some q.binding) ∧
+    i.heard q prior after q.logical (.accepted (Legacy.admission receipt.value)) ∧
+    Legacy.Exchange i q prior after (.accepted (Legacy.admission receipt.value)) := by
+  obtain ⟨same, effect⟩ := (attributed (i := i) (server := server) run) paired codec
+  exact ⟨same, Invocation.exchange effect faithful⟩
+
+open AsyncEvaluationStart (transport Envelope)
+
+/-- A qualified retry can use a different endpoint. The successful hidden
+handler and retention of its decision must be established separately from
+the client's transport failure and the two matching authority labels. -/
+theorem retry {old : Endpoint} {x y : Token} {cause : IO.Error}
+    {first : Invocation} {original : Id} {initial : Entry}
+    (cut : startAtAuthorityOn old id q.request q.binding q.operation x = .ok (.error (.transport cause)) y)
+    (hidden : handle first.worker original #[encode id (identity q)] first.initial = .ok (bytes, .ok) first.final)
+    (start : first.Faithful q initial)
+    (kept : Hydra.Evaluation.Prelaunch.Extends
+      (Hydra.Evaluation.Prelaunch.begin initial q.source).2 prior)
+    (run : startAtAuthorityOn endpoint id q.request q.binding q.operation s = .ok (.ok receipt) t)
+    (paired : Delivered i server id q endpoint s t)
+    (codec : decodeRequest (encode id (identity q)) = .ok (id.val, identity q))
+    (faithful : i.Faithful q prior) :
+    (∃ deadline u, (liftM old.deadline : IO Nat) x = .ok deadline u ∧
+      receive old deadline (encode id (identity q)) u = .error cause y) ∧
+    original = id ∧ server = id ∧
+    (∃ a, first.applied q (.ok a) ∧
+      (Hydra.Evaluation.Prelaunch.begin initial q.source).1 = Profiles.Service.decision a) ∧
+    receipt.value = .existing ∧
+    (transport q.logical (Legacy.retryObservation i q prior)).MTr .ready
+      [.submit 0, .cut 0, .submit 1, .confirm (Envelope.forStart q.logical 1 .existing)]
+      (.complete 1 .existing) := by
+  obtain ⟨oldId, a, applied, _⟩ := issued codec hidden
+  obtain ⟨newId, effect⟩ := (attributed (i := i) (server := server) run) paired codec
+  exact ⟨attributed (i := first) (server := original) cut, oldId, newId,
+    ⟨a, applied, start a applied⟩, Invocation.retry effect faithful kept⟩
+
+end Hydra.Evaluator.Grpc.Start.Authority

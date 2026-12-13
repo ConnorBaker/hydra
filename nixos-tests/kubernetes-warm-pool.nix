@@ -304,8 +304,12 @@ in
       inherit pkgs;
       builders = [ ];
     }
-    + builtins.readFile ./scheduled-cache.py
-    + builtins.readFile ./kubernetes-warm-cache.py
+    + (
+      if transfer then
+        builtins.readFile ./scheduled-cache.py + builtins.readFile ./kubernetes-warm-cache.py
+      else
+        "setup_cache = None\n"
+    )
     + builtins.readFile ./kubernetes-warm-pool.py
     + (
       if browser then

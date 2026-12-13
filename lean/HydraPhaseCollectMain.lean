@@ -36,7 +36,7 @@ private structure Population where
   systemctl : Option System.FilePath
   deriving FromJson
 
-private def openSampler (file : String) : IO (IO Baseline.Pair) := do
+private def openSampler (file : String) (allowMemoryOnly : Bool := false) : IO (IO Baseline.Pair) := do
   let raw ← IO.ofExcept (Json.parse (← IO.FS.readFile file))
   for (key, _) in ← IO.ofExcept raw.getObj? do
     unless ["worker", "unit", "intervalMs", "systemctl"].contains key do
@@ -54,10 +54,10 @@ private def openSampler (file : String) : IO (IO Baseline.Pair) := do
     let some source ← Hydra.Usage.SystemdTelemetry.attach systemctl "/sys/fs/cgroup" config.unit
       | throw (IO.userError "dedicated systemd population is unavailable")
     SystemdBaseline.collect source config.worker (IO.FS.readFile "/proc/sys/kernel/random/boot_id")
-      (Baseline.Producer.pause interval)
+      (Baseline.Producer.pause interval) allowMemoryOnly
 
-private def baseline (file : String) : IO UInt32 := do
-  let sample ← openSampler file
+private def baseline (file : String) (allowMemoryOnly : Bool := false) : IO UInt32 := do
+  let sample ← openSampler file allowMemoryOnly
   IO.println (SystemdBaseline.encode (← sample)).compress
   return 0
 
@@ -97,12 +97,13 @@ private def run (file : String) (recording : Bool) : IO UInt32 := do
   return 0
 
 private def usage :=
-  "usage: hydra-phase-collect [--recording|--baseline] CONFIG | --serve-baseline CONFIG IPv4:PORT | --relay-baseline CONFIG [--once]"
+  "usage: hydra-phase-collect [--recording] CONFIG | --baseline CONFIG [--allow-memory-only] | --serve-baseline CONFIG IPv4:PORT | --relay-baseline CONFIG [--once]"
 
 def main : List String → IO UInt32
   | ["--help"] | ["-h"] => IO.println usage *> pure 0
   | ["--recording", file] => run file true
   | ["--baseline", file] => baseline file
+  | ["--baseline", file, "--allow-memory-only"] => baseline file true
   | ["--serve-baseline", file, address] => serveBaseline file address
   | ["--relay-baseline", file] => Baseline.Relay.runFile file false
   | ["--relay-baseline", file, "--once"] => Baseline.Relay.runFile file true

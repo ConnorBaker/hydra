@@ -343,34 +343,33 @@ private structure Operations where
 
 -- Keep the representation private while exposing the adapter's own round trip
 -- to proofs about the handle returned by openProtected.
-private opaque operationsBox (_id : JournalAuthority.Id) :
-    { box : JournalAuthority.Box Operations // ∀ ops, box.get (box.wrap ops) = ops } :=
-  ⟨⟨_, id, id⟩, fun _ => rfl⟩
+private opaque operationsBox (_id : JournalAuthority.Id) : JournalAuthority.Box Operations :=
+  ⟨_, id, id, fun _ => rfl⟩
 
 /-- A service handle to one provisioned journal. Every operation checks
 that identity within its own transaction, even after a pathname changes. -/
-public def Protected (id : JournalAuthority.Id) := (operationsBox id).val.carrier
+public def Protected (id : JournalAuthority.Id) := (operationsBox id).carrier
 
 variable {id : JournalAuthority.Id}
 
 /-- Producer operations in this protected history. -/
 public def Protected.store (handle : Protected id) : Store ByteArray ByteArray ByteArray :=
-  Operations.journal ((operationsBox id).val.get handle)
+  Operations.journal ((operationsBox id).get handle)
 
 /-- The operation competing with begin on this same protected journal. -/
 public def Protected.prelaunch (handle : Protected id) : Prelaunch ByteArray ByteArray :=
-  Operations.reject ((operationsBox id).val.get handle)
+  Operations.reject ((operationsBox id).get handle)
 
 /-- Large report slices in this protected history. -/
 public def Protected.reportChunks (handle : Protected id) : ReportChunks ByteArray ByteArray :=
-  Operations.chunks ((operationsBox id).val.get handle)
+  Operations.chunks ((operationsBox id).get handle)
 
 /-- Open a previously provisioned service without creating missing storage.
 A writable connection lets SQLite recover interrupted transactions. -/
 public def openProtected (executable database : System.FilePath) (id : JournalAuthority.Id) :
     IO (Protected id) := do
   let journal ← openAt executable database (some id)
-  return (operationsBox id).val.wrap
+  return (operationsBox id).wrap
     ⟨journal, prelaunchAt executable database (some id), reportChunksAt executable database (some id)⟩
 
 end Hydra.Evaluator.SQLiteJournal

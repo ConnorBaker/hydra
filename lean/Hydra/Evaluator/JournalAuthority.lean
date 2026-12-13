@@ -30,8 +30,9 @@ private structure Box (α : Type) where
   carrier : Type
   wrap : α → carrier
   get : carrier → α
+  get_wrap (a : α) : get (wrap a) = a
 
-private opaque box (_id : Id) (α : Type) : Box α := ⟨α, id, id⟩
+private opaque box (_id : Id) (α : Type) : Box α := ⟨α, id, id, fun _ => rfl⟩
 
 /-- A reply validated for one journal authority by its adapter. -/
 public def Receipt (id : Id) (α : Type) := (box id α).carrier
@@ -41,7 +42,7 @@ public def Receipt.value {id : Id} {α : Type} (receipt : Receipt id α) : α :=
   (box id α).get receipt
 
 private opaque readerBox (_id : Id) : Box (Journal.Reader ByteArray ByteArray ByteArray) :=
-  ⟨_, id, id⟩
+  ⟨_, id, id, fun _ => rfl⟩
 
 /-- A reader tied to the authority checked on every page. Storage adapters
 with access to the private constructor must enforce that check atomically. -/

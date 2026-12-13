@@ -291,6 +291,7 @@ In `queue.json`, `recordingForecast` names a protected {bpref "queue-recording-f
 
 * *Queue.* Add `domain`, `ledger` and `pool`. For a named queue use `hydra_resource_reserved`, the {ref "named-authority-deployment"}[history identity] and configured pool. In `queue.json` the same `ledger` key denotes a path.
 * *Window.* Keep `history`, `recordings`, exact `snapshotId` and exclusive `validUntilMs`. For every `alternative` of each selected `request` add the first grant’s decimal strings `operation` and `claimant`, plus the exact `descriptor` including capacity binding.
+* *Coverage.* Choose `"coverage":"complete"` to keep the first plan when any required slot is missing. Even a {bpref "recording-first-slot"}[one-microsecond delay] can exclude slot zero. Widening the slot leaves that gap. The default `"common"` can compare later fully covered slots if the remaining grid is nonempty. Preserve both offsets and leave missing readings unknown.
 * *Time.* Fixed comparisons retain `grid` and `cutMs`. For a {bpref "metered-recording-cut"}[queue-time measurement] replace both with `baseline` below and omit `originMs` and all `held` values. Standalone `hydra-phase-forecast` requires a supplied grid.
 
 ```
@@ -321,7 +322,7 @@ Publish one complete sample per binding. The example uses `/run/hydra/worker-a.j
 
 The provider links the last elapsed reading to Unix `lastAtMs`, preserves counter continuity and counts competing work once. The queue reads recordings and samples before the cut.
 
-Here 25000 µs of CPU over 100000 µs gives 250 milli-threads. At a cut 100 ms after the last reading, the first is 200 ms old and the final slot ends 500 ms after the last reading. The limits cover all four background slots. The recording starts 250 ms into the grid, so only slot four has full coverage. Rates can change. Missing or stale evidence can preserve the first plan.
+Here 25000 µs of CPU over 100000 µs gives 250 milli-threads. At a cut 100 ms after the last reading, the first is 200 ms old and the final slot ends 500 ms after the last reading. The limits cover all four background slots. The recording starts 250 ms into the grid, so only the fourth slot (index 3) has full coverage. Rates can change. Missing or stale evidence can preserve the first plan.
 
 # Collect a Linux realization profile
 

@@ -208,19 +208,21 @@ tag := "managed-publication-checks"
 
 `nix build -L --no-link .#checks.x86_64-linux.managed-iets-evaluator` runs `NativeWorkerGateway.py --managed-published`. Managed Iets instantiates through the guest daemon and waits after reporting. The separate `--published` regression scripts its report.
 
+Iets and the direct worker share a store. The receiving store trusts the worker key and uses a separate physical root with the same logical `/nix/store`. Interrupt the gateway three times on one guest, preserving its SQLite histories.
+
 :::table +header
-* * Scenario
+* * Interruption or action
   * Required observation
-* * Iets and the direct worker share a store.
-  * Registered operation and profile match the journal. Reported derivation and `out` path match committed worker success.
-* * Withhold success after SQLite commit, kill the gateway before publication and stop the worker. Keep the store available.
-  * The replacement {bpref "native-retained-publication"}[publishes the closure] during pending evaluation.
-* * Receiver trusts the worker key and uses another physical root on the guest with the same logical `/nix/store`.
-  * NAR hashes, sizes and references agree. Output and referenced input are readable.
-* * Release Iets and replay after success.
-  * Terminal record, one producer launch and one worker `nix build`. The direct slot stays charged.
-* * Delete the source output, then remove the destination GC root.
-  * Receiving closure and bytes survive source deletion. A fresh gateway reports success with `retained` false and hides the path after root removal. Bytes remain readable. Success receipt and publication reference persist.
+* * Keep the worker proxy closed. Kill the gateway after the first citation and grant commit. Open the proxy and restart the gateway.
+  * At interruption, the operation and profile match the open journal. No worker launch or output exists. The replacement uses the same citation and grant to build the reported derivation’s `out`.
+* * Withhold the worker’s reply after it records success. Kill the gateway before publication. Stop the worker but keep its store available.
+  * The receiving store initially lacks the output and its dependency. The replacement {bpref "native-retained-publication"}[publishes the closure] and records the retention reference.
+* * Kill the gateway after publication commits but before querying status. Delete the source output, then restart the gateway.
+  * While Iets waits, the new gateway displays the retained path for the same run. The retention reference is unchanged. NAR hashes, sizes and references match the original closure. Both files are readable.
+* * Release Iets and replay the trigger after success.
+  * The same run seals with one producer launch and one worker `nix build`. The direct slot stays charged.
+* * Remove the destination GC root.
+  * A fresh gateway reports success with `retained` false and hides the path. Output bytes remain readable. The success receipt and publication reference persist.
 :::
 
 ## Recover a registration without another submission

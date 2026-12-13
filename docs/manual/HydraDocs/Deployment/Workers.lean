@@ -168,6 +168,8 @@ Single-evaluator routes require a fresh registry, `remote.reservations` and `rem
 
 For {bpref "native-retained-publication"}[automatic publication] on dynamic SQLite, set `remote.realizationWorker.publication` before admission. Keep `remote.reservations` and omit `remote.publication`. Give the gateway access to `sourceStore` (worker target) and preserve the closure until delivery. Include `destination` label, local receiving `store`, absolute protected GC `rootDirectory` and distinct unsigned 64-bit `authority` per registry sharing that directory. The {ref "managed-publication-checks"}[test] uses two stores on one host.
 
+For gateway replacement in this configuration, preserve the SQLite registry, reservation history, evaluator journal and destination roots. The gateway may still need to publish a committed worker result. It checks retention before displaying the path.
+
 Registration pins completion policy and worker configuration. Service paths and roles can differ while targeting the same protected writer. A redirected file can violate this condition. Fixed gateways lack promotion fencing. Provide retention and cross-host execution recovery separately.
 
 For SQLite endpoint changes set `remote.realizationWorker.movableEndpoint` and `ledger.durableLaunches` to `true`. Preserve ledger, profiles and execution boundary. To migrate an address-bound registry, upgrade the worker, then restart the gateway with `previousEndpoint` holding the former `host` and `port`. Migration compares the full prior policy. Exact retries preserve scope and grants. After success remove `previousEndpoint` and use the current IPv4 address and port.

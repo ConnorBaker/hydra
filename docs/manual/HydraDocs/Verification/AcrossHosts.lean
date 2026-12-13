@@ -326,15 +326,25 @@ Probe the niks3 HTTP read proxy with `curl`. Each positive response must identif
   * Both records pending. Receiver has no selected paths. `--check-named-delivery` fails. HTTP 200 only for the first closure.
 * * Three more uploads
   * HTTP 200 for all selected paths. Derivations and unselected outputs return 404.
-* * Retry same order
-  * Second publisher call, only first closure installed, matching confirmations on both guests. Deliver other outputs manually.
-* * Cache stopped, receiving listener restarted, only caller record reset to pending
-  * Delivery and subsequent check return fresh observations of the original destination reference without a third publisher call.
+* * Retry the same order, blocking the Iets sender’s confirmation write
+  * After a second publisher call, the receiver installs only the first closure. For Iets, the receiver confirms while the sender stays pending. For `nix-eval-jobs`, both records agree. Deliver the remaining outputs manually.
+* * Stop the cache and restart the receiver
+  * Retry the pending Iets delivery. For `nix-eval-jobs`, first restore the pending sender record. Delivery and check must each return a fresh observation of the original destination reference without a third publisher call.
 :::
+
+*Same output, different histories.* Before retrying the pending Iets delivery, keep its receiver online with niks3 stopped.
+
+1. On the second controller, match the segmented job name in invocation one. The descriptor, claimant, output path and closure must agree. The ledger history, scope and source retention reference must differ.
+2. Issue a second order for the first receiver. The first receiver must refuse the probe. The publisher stays idle and no new receiving record or root appears. The first sender stays pending and its receiver’s confirmation stays unchanged.
+3. Delete the first controller’s exported order. Require `--resume-named` to reproduce it byte for byte before retrying delivery.
+
+Each issuer checks its own registration and worker evidence. The receiver trusts its provisioned order and channel and cannot inspect either ledger. A later run producing the same output within one history remains untested.
+
+During the overlap, two controllers, one evaluator, one receiver and the input replica have a combined 10,752 MiB of guest memory, plus host overhead.
 
 Grant IDs, slot holds and build log stay fixed. The {ref "scheduled-receiver-checks"}[offline checks] cover the first receipt after controller shutdown.
 
-For each evaluator, keep the original delivery order while changing only its assignment in a negative control. The source, receipt and closure match. The altered order must stay unresolved while the next entry confirms.
+*Timer retries.* For each evaluator, change only the assignment in a copy of the original order. Keep the source, receipt and closure fixed. This entry must stay unresolved while the next entry confirms.
 
 With niks3 offline and the receiver restarted, restore the pending sender record. Block the local confirmation write and let the sender exit. Remove the sender’s exported order and input files. Keep its issuance record. A timer invokes `--reconcile-named` on a protected inventory. The first pass leaves both entries unresolved. Restore writable storage without issuing another command to the sender. Require a fresh tag, the same receiver reference, the original order and the full closure. Stop the receiver. A later pass must skip the saved confirmation and leave both records unchanged.
 
