@@ -36,6 +36,10 @@ path = "../worker"
 name = "hydra-lib-worker-recovery-postgres"
 path = "../worker-recovery-postgres"
 
+[[require]]
+name = "hydra-lib-worker-recovery-sqlite"
+path = "../worker-recovery-sqlite"
+
 [[lean_lib]]
 globs = [ "HydraNixExecution.+" ]
 name  = "HydraNixExecution"

@@ -42,6 +42,10 @@ path = "../worker"
 name = "hydra-lib-worker-recovery"
 path = "../worker-recovery"
 
+[[require]]
+name = "hydra-lib-worker-recovery-sqlite"
+path = "../worker-recovery-sqlite"
+
 [[lean_lib]]
 globs = [ "HydraElasticity.+" ]
 name  = "HydraElasticity"

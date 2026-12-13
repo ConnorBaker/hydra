@@ -1,6 +1,6 @@
 module
 
-public import HydraSql.ResourceReservation
+public import HydraCompletionApi.ResourceReservation.Json
 public import HydraAdmission.RemoteEvaluationWork.Descriptor
 
 /-! Shared checks on the charged evaluator payload and the proposed

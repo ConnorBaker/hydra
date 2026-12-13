@@ -24,10 +24,6 @@ name = "hydra-lib-authority"
 path = "../authority"
 
 [[require]]
-name = "hydra-lib-completion"
-path = "../completion"
-
-[[require]]
 name = "hydra-lib-completion-api"
 path = "../completion-api"
 
@@ -38,10 +34,6 @@ path = "../foundation"
 [[require]]
 name = "hydra-lib-sessions"
 path = "../sessions"
-
-[[require]]
-name = "hydra-lib-sql"
-path = "../sql"
 
 [[require]]
 name = "hydra-lib-worker-recovery"

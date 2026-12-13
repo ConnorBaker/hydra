@@ -1,4 +1,5 @@
-import HydraWorker.Recovery
+import HydraWorkerRecoverySQLite.Recovery
+import HydraWorkerRecoverySQLite.ReservationScope
 import HydraWorkerRpc.Grpc
 import HydraCompletion.ReservedSQLite
 import HydraAdmission.SQLiteGrantProposalJournal

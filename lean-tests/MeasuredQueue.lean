@@ -1,4 +1,4 @@
-import HydraWorker.Recovery
+import HydraWorkerRecoverySQLite.Recovery
 import HydraMetering.SystemdTelemetry
 import HydraWorker.ExecutionBoundary
 import HydraNixExecution.ExecutionAuthority

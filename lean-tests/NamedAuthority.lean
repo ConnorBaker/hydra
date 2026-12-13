@@ -1,7 +1,7 @@
 import HydraWorker.NamedAuthority.Worker
 import HydraElasticity.WarmPool.SQLite
-import HydraWorker.Recovery
-import HydraWorker.ReservationScope
+import HydraWorkerRecoverySQLite.Recovery
+import HydraWorkerRecoverySQLite.ReservationScope
 import HydraCompletion.ResourceReservedSQLite
 
 /-! Test both orders of direct retirement and a conflicting managed claim

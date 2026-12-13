@@ -151,7 +151,7 @@ A local Lake `require` resolves its `path` relative to the `lakefile.toml` that 
 
 Review the module and declaration at each edge. For example, `HydraWorkerLaws.WorkerDispatch.Interval` takes a named reservation interface from `HydraCompletionApi.ResourceReservation`. The SQLite adapter can implement that interface and import the JSON codec separately. Realization eligibility uses the route types directly. Production composition and proofs about a particular adapter can use provider modules when they need the provider’s behavior. Reexported declarations and instances can still pull dependencies into a module’s closure.
 
-`worker-recovery` owns the portable worker identity and direct launch capability. `worker-recovery-postgres` owns libpq service selection and the managed journal adapter. The named authority command and reply types and their execution projection live in `worker`. The gRPC codec and Nix realization adapter live in `worker-rpc` and `nix-execution` respectively.
+`worker` owns the named authority exchange and its execution projection. `worker-recovery` defines worker identity and the direct launch capability. `worker-recovery-sqlite` implements recovery and scope binding with SQLite. `worker-recovery-postgres` provides PostgreSQL service selection and the managed journal adapter. The gRPC exchange lives in `worker-rpc` and Nix realization lives in `nix-execution`.
 
 ## Trace a flake target
 

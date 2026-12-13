@@ -50,8 +50,8 @@ name = "hydra-lib-sql"
 path = "../sql"
 
 [[require]]
-name = "hydra-lib-worker"
-path = "../worker"
+name = "hydra-lib-worker-recovery-sqlite"
+path = "../worker-recovery-sqlite"
 
 [[lean_lib]]
 globs = [ "HydraAdmission.+" ]

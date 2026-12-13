@@ -1,7 +1,7 @@
 module
 
 public import HydraAdmission.RemoteEvaluationWork.Descriptor
-public import HydraSql.ResourceReservation
+public import HydraCompletionApi.ResourceReservation.Json
 
 /-! Freeze the scheduler's choices with the trigger. Only the registry can
 supply the invocation. The eventual grant selects the journal authority. -/

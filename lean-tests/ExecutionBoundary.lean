@@ -1,4 +1,4 @@
-import HydraWorker.Recovery
+import HydraWorkerRecoverySQLite.Recovery
 import HydraWorker.ExecutionBoundary
 import HydraNixExecution.NixExecutionBoundary
 import HydraWorkerLaws.SupervisedExecution

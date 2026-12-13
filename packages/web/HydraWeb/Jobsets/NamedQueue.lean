@@ -1,6 +1,6 @@
 import HydraWorkerRpc.NamedObservationSQLite
-import HydraWorker.Recovery
-import HydraWorker.ReservationScope
+import HydraWorkerRecoverySQLite.Recovery
+import HydraWorkerRecoverySQLite.ReservationScope
 import HydraCompletion.ResourceReservedSQLite
 import HydraQueue.DurableQueue
 import HydraQueue.DurableQueue.SQLiteIdentity

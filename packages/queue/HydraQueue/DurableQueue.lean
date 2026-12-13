@@ -14,8 +14,8 @@ import HydraPlanning.Planning.RecordingFile
 import HydraPlanning.Planning.LocalityFile
 import HydraAdmission.SweepWake
 import HydraMetering.PhaseProfile
-import HydraWorker.Recovery
-import HydraWorker.ReservationScope
+import HydraWorkerRecoverySQLite.Recovery
+import HydraWorkerRecoverySQLite.ReservationScope
 import HydraCompletion.ReservedSQLite
 import HydraCompletion.ResourceReservedSQLite
 import HydraSql.SQLiteHistory

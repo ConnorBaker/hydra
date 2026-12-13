@@ -1,8 +1,8 @@
 import HydraDelivery.NamedDelivery.Issuance
 import HydraDelivery.NamedDelivery.Command
 import HydraDelivery.NamedDelivery.SQLite.Worker
-import HydraWorker.Recovery
-import HydraWorker.ReservationScope
+import HydraWorkerRecoverySQLite.Recovery
+import HydraWorkerRecoverySQLite.ReservationScope
 import HydraDelivery.NamedRetention
 import HydraCompletion.ResourceReservedSQLite
 import HydraWorker.ExecutionBoundary

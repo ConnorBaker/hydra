@@ -2,7 +2,7 @@ module
 
 import HydraSql.SQLiteHistory
 import HydraSql.Sql
-import HydraWorker.ReservationScope
+import HydraWorkerRecoverySQLite.ReservationScope
 
 /-! Bind the completion policy to the same SQLite registry that allocates its
 work identifiers. Changing the policy on a live registry could offer already

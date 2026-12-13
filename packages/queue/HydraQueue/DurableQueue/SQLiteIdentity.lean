@@ -1,6 +1,6 @@
 module
 
-import HydraWorker.ReservationScope
+import HydraWorkerRecoverySQLite.ReservationScope
 import HydraSql.SQLiteHistory
 import HydraSql.Sql
 

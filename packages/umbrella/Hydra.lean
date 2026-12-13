@@ -22,7 +22,7 @@ public import HydraNixExecution.NativeResult
 public import HydraNixExecution.NixExecutionBoundary
 public import HydraNixExecution.NixExecutionBoundary.OutputRoot
 public import HydraNixExecution.RealizationTelemetry
-public import HydraWorker.Recovery
+public import HydraWorkerRecoverySQLite.Recovery
 public import HydraWorkerRecovery.Recovery.Core
 public import HydraWorkerRecoveryPostgres.Service
 public import HydraWorkerLaws.RemoteExecution
@@ -45,7 +45,7 @@ public import HydraSql.ReservedEvidence
 public import HydraCompletion.ReservedPostgres
 public import HydraCompletion.ReservedSQLite
 public import HydraCompletion.ReservedSQLite.Retirement
-public import HydraSql.ResourceReservation
+public import HydraCompletionApi.ResourceReservation.Json
 public import HydraCompletion.ResourceReservedSQLite
 public import HydraCompletion.SQLite
 public import HydraSql.SQLiteEvidence

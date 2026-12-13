@@ -1,7 +1,7 @@
 import HydraWorkerRpc.Grpc
 import HydraWorkerLaws.NamedObservation.Replay
 import HydraWorkerRecoveryPostgres.Routing
-import HydraWorker.ReservationScope
+import HydraWorkerRecoverySQLite.ReservationScope
 import HydraWorker.ReservationScope.Core
 import HydraCompletionApi.Execution
 import HydraCompletionApi.Reserved

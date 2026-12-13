@@ -1,6 +1,6 @@
 module
 
-public import HydraWorker.Recovery
+public import HydraWorkerRecoverySQLite.Recovery
 import HydraCompletion.ReservedSQLite
 
 /-! Guard gateway-issued synchronous realization calls with one durable

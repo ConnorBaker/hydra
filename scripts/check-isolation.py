@@ -56,6 +56,7 @@ other = {
     ),
     "package-options": {"hydra-design-manual"},
     "observation": {"hydra-design-manual"},
+    "worker-recovery-sqlite": {"hydra-design-manual"},
     "rust": {"hydra-ws"},
     "cpu-policy": {"hydra-cpu-policy", "hydra-cpu-arbitration", "cpu-policy-test", "cpu-arbitration-test"},
     "cpu-policy-test": {"cpu-policy-test"},
@@ -369,6 +370,10 @@ def check(base):
         "package-options": (placement / "lakefile.toml", placement_users),
         "observation": ("packages/worker-rpc/HydraWorkerRpc/NamedObservationSQLite.lean",
                         {"hydra-web-gateway", "hydra-worker"}),
+        "worker-recovery-sqlite": (
+            "packages/worker-recovery-sqlite/HydraWorkerRecoverySQLite/Recovery/WarmSQLite.lean",
+            {"hydra-build-ingress", "hydra-scheduler", "hydra-web-gateway", "hydra-worker"},
+        ),
         "forecast-local": (roots[forecast], {forecast}),
         "forecast-math": (roots[forecast], {forecast}),
         "direct-math": (roots[direct], {direct}),

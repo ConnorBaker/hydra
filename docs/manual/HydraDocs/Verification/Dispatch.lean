@@ -618,7 +618,7 @@ Two Nix 2.35.6 probes distinguish registrations from contents. Network savings r
 tag := "check-worker-recovery"
 %%%
 
-`lean-laws` checks import closure in `WorkerImports.lean`. Worker session, cache, observation and completion proofs, supervised execution, named consumer and generic projection must exclude selected Nix, Iets, database, gRPC and protobuf adapters even privately. SQLite histories require explicit `HydraWorker.Recovery` or `HydraWorker.ReservationScope`. Imports cannot establish physical quiescence.
+`lean-laws` checks import closure in `WorkerImports.lean`. Worker session, cache, observation and completion proofs, supervised execution, named consumer and generic projection must exclude selected Nix, Iets, database, gRPC and protobuf adapters even privately. SQLite histories require explicit `HydraWorkerRecoverySQLite.Recovery` or `HydraWorkerRecoverySQLite.ReservationScope`. Imports cannot establish physical quiescence.
 
 Three-guest `worker-admission` passed with one native Lean gRPC worker process and SQLite holds throughout.
 

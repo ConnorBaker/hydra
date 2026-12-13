@@ -2,7 +2,7 @@ module
 
 public import HydraWorker.Control
 public import HydraCompletionApi.Reserved
-import all HydraWorker.Recovery
+import all HydraWorkerRecoverySQLite.Recovery
 import HydraWorker.ReservationScope.Core
 import HydraSql.SQLiteHistory
 import HydraSql.Sql

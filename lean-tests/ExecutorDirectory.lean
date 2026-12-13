@@ -4,7 +4,7 @@ import HydraQueue.DurableQueue
 import HydraAdmission.RemoteEvaluationWork.Descriptor
 import HydraAdmission.SQLiteGrantProposalJournal
 import HydraWorker.LaunchDescriptor.Core
-import HydraWorker.ReservationScope
+import HydraWorkerRecoverySQLite.ReservationScope
 import HydraCompletion.ResourceReservedSQLite
 
 open Hydra.Controller Hydra.Controller.ExecutorDirectory

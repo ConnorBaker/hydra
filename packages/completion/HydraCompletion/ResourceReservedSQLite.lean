@@ -1,6 +1,6 @@
 module
 
-public import HydraSql.ResourceReservation
+public import HydraCompletionApi.ResourceReservation.Json
 public import HydraAuthority.GrantProposal
 import all HydraCompletion.ReservedSQLite
 import HydraSql.SQLiteHistory

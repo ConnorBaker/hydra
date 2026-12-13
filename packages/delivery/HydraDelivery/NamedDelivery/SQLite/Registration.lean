@@ -1,7 +1,7 @@
 module
 
 public import HydraDelivery.NamedDelivery.Issue
-public import HydraSql.ResourceReservation
+public import HydraCompletionApi.ResourceReservation.Json
 import all HydraQueue.DurableQueue
 import all HydraQueue.DurableQueue.Pins
 import all HydraQueue.NamedEvaluationMaterialization

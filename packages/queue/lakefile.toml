@@ -78,6 +78,10 @@ name = "hydra-lib-worker-recovery"
 path = "../worker-recovery"
 
 [[require]]
+name = "hydra-lib-worker-recovery-sqlite"
+path = "../worker-recovery-sqlite"
+
+[[require]]
 name = "hydra-lib-worker-rpc"
 path = "../worker-rpc"
 

@@ -1,4 +1,5 @@
 import HydraWorkerRpc.NamedObservationSQLite
+import HydraWorkerRecoverySQLite.ReservationScope
 import HydraCompletion.ResourceReservedSQLite
 
 /-! Reopen the actual named ledger after recording the same output on

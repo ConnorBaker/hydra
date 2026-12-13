@@ -1,6 +1,6 @@
 import HydraDelivery.NamedDelivery.Command
 import HydraDelivery.NamedDelivery.Grpc
-import HydraSql.ResourceReservation
+import HydraCompletionApi.ResourceReservation.Json
 
 /-! Exercise the controller, protobuf adapter and unary handler without a
 network or Nix store. The synthetic receiver remembers an installation. -/

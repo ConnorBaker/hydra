@@ -29,13 +29,13 @@ import HydraNixExecution.NixExecutionBoundary
 import HydraManagedBuild.NixExecutionBoundary.Build
 import HydraNixExecution.NixExecutionBoundary.Result
 import HydraWorkerLaws.NixExecutionBoundary.Retirement
-import HydraWorker.Recovery
+import HydraWorkerRecoverySQLite.Recovery
 import HydraWorkerRecovery.Recovery.Core
 import HydraWorkerRecoveryPostgres.Evidence
 import HydraWorkerRecoveryPostgres.Service
 import HydraWorkerRecoveryPostgres.Routing
 import HydraWorkerLaws.RemoteExecution
-import HydraWorker.ReservationScope
+import HydraWorkerRecoverySQLite.ReservationScope
 import HydraWorker.ReservationScope.Core
 import HydraWorkerLaws.SupervisedExecution
 import HydraWorkerRecovery.WorkerInstance

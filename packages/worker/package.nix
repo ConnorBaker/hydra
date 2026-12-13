@@ -2,5 +2,5 @@
 
 mkLeanLibrary {
   src = ./.;
-  meta.description = "Worker dispatch, execution authority and recovery";
+  meta.description = "Worker dispatch, execution authority and control protocols";
 }

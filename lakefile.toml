@@ -244,6 +244,10 @@ name = "hydra-lib-worker-recovery-postgres"
 path = "packages/worker-recovery-postgres"
 
 [[require]]
+name = "hydra-lib-worker-recovery-sqlite"
+path = "packages/worker-recovery-sqlite"
+
+[[require]]
 name = "hydra-lib-worker-rpc"
 path = "packages/worker-rpc"
 

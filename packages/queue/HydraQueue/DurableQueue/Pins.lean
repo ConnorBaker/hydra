@@ -4,7 +4,7 @@ public import HydraQueue.DurableQueue
 public import HydraQueue.NamedRealizationConsumer
 import all HydraCompletion.ResourceReservedSQLite
 import HydraSql.Sql
-import HydraWorker.ReservationScope
+import HydraWorkerRecoverySQLite.ReservationScope
 import Lean.Data.Json
 
 /-! Observe an existing queue without opening its provisioning or admission

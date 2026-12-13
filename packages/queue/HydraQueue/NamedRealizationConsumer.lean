@@ -1,7 +1,7 @@
 module
 
 public import HydraWorker.WorkerDispatch
-public import HydraSql.ResourceReservation
+public import HydraCompletionApi.ResourceReservation.Json
 public import HydraWorker.ReservationScope.Core
 public import HydraWorkerRecovery.Recovery.Core
 import HydraWorker.LaunchDescriptor.NamedCapacity

@@ -2,7 +2,7 @@ module
 
 public import HydraAdmission.RemoteEvaluationWork.NamedCapacity
 public import HydraQueue.NamedEvaluationMaterialization.Selection
-import HydraSql.ResourceReservation
+import HydraCompletionApi.ResourceReservation.Json
 import HydraWorker.LaunchDescriptor.Core
 import HydraSql.Sql
 import HydraQueue.DurableQueue.Capacity

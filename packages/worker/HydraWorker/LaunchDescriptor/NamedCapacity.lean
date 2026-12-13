@@ -1,7 +1,7 @@
 module
 
 public import HydraWorker.LaunchDescriptor.Core
-import HydraSql.ResourceReservation
+import HydraCompletionApi.ResourceReservation.Json
 
 /-! Interpret a named reservation's work at the execution adapter. The
 outer descriptor stays unchanged in grants and worker control messages. -/

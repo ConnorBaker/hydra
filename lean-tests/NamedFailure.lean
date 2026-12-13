@@ -1,4 +1,4 @@
-import HydraWorker.Recovery
+import HydraWorkerRecoverySQLite.Recovery
 import HydraNixExecution.NixExecutionBoundary
 import HydraNixExecution.LaunchDescriptor
 import HydraWorker.LaunchDescriptor.NamedCapacity

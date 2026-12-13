@@ -1,7 +1,7 @@
 import HydraWorker.NamedAuthority
 import HydraWorkerRpc.NamedAuthority.Grpc
-import HydraWorker.Recovery
-import HydraWorker.ReservationScope
+import HydraWorkerRecoverySQLite.Recovery
+import HydraWorkerRecoverySQLite.ReservationScope
 import HydraCompletion.ResourceReservedSQLite
 import HydraDirectory.ExecutorDirectory.Kubernetes
 import HydraElasticity.WarmPool.SQLite

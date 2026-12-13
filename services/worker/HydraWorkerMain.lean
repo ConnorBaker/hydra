@@ -1,4 +1,4 @@
-import HydraWorker.Recovery
+import HydraWorkerRecoverySQLite.Recovery
 import HydraTransport.Grpc
 import HydraWorkerRecovery.WorkerInstance
 import HydraNixExecution.NamedAuthority
@@ -21,7 +21,7 @@ import HydraDelivery.NamedDelivery.Issuance
 import HydraDelivery.NamedDelivery.SQLite.Registration
 import HydraDelivery.NamedDelivery.SQLite.Worker
 import HydraDelivery.Store.NamedReceipt.Receiver
-import HydraWorker.ReservationScope
+import HydraWorkerRecoverySQLite.ReservationScope
 import HydraNixExecution.LaunchScope.Preparation
 import HydraNixExecution.NixExecutionBoundary
 import HydraWorkerRecoveryPostgres.Evidence

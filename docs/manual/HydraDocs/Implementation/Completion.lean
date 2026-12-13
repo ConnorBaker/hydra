@@ -4,7 +4,7 @@ import HydraCompletion.PromotionRoute.Spec
 import HydraCompletion.ReservedPostgres
 import HydraCompletion.ReservedSQLite
 import HydraCompletion.ReservedSQLite.Retirement
-import HydraSql.ResourceReservation
+import HydraCompletionApi.ResourceReservation.Json
 import HydraCompletion.ResourceReservedSQLite
 import HydraCompletion.SQLite
 import HydraSql.SQLiteEvidence

@@ -1,6 +1,6 @@
 import HydraAdmission.LiveAdmission
 import HydraWebLocal.Jobsets.OutputPath
-import HydraWorker.Recovery
+import HydraWorkerRecoverySQLite.Recovery
 import HydraWorkerRecoveryPostgres.Service
 import HydraWorkerRecoveryPostgres.Evidence
 import HydraNixExecution.LaunchScope

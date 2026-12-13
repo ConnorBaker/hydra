@@ -42,6 +42,10 @@ path = "../transport"
 name = "hydra-lib-worker"
 path = "../worker"
 
+[[require]]
+name = "hydra-lib-worker-recovery-sqlite"
+path = "../worker-recovery-sqlite"
+
 [[lean_lib]]
 globs = [ "HydraWorkerRpc.+" ]
 name  = "HydraWorkerRpc"

@@ -2,11 +2,11 @@ module
 
 public import HydraQueue.NamedRealizationConsumer
 public import HydraQueue.NamedRealizationConsumer.Route
-public import HydraWorker.Recovery
-public import HydraWorker.ReservationScope
-public import HydraSql.ResourceReservation
+public import HydraWorkerRecoverySQLite.Recovery
+public import HydraWorkerRecoverySQLite.ReservationScope
+public import HydraCompletionApi.ResourceReservation.Json
 import HydraCompletion.ResourceReservedSQLite
-import all HydraWorker.ReservationScope
+import all HydraWorkerRecoverySQLite.ReservationScope
 import all HydraQueue.NamedRealizationConsumer
 import HydraFoundation.EST
 import all Init.System.IO

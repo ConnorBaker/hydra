@@ -5,7 +5,7 @@ public import HydraAdmission.AdmissionLoop
 public import HydraWorker.LaunchDescriptor.NamedCapacity
 import all HydraWorker.LaunchDescriptor.NamedCapacity
 import all HydraWorker.LaunchDescriptor.Core
-import all HydraSql.ResourceReservation
+import all HydraCompletionApi.ResourceReservation.Json
 import all Batteries.Data.Except
 import all Init.System.IO
 import all Init.System.ST

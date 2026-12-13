@@ -5,7 +5,7 @@ import HydraWorker.ExecutionAuthority.Core
 import HydraWorker.LaunchDescriptor.Core
 import HydraNixExecution.NativeResult
 import HydraWorkerRpc.Grpc.Wire
-import HydraWorker.ReservationScope
+import HydraWorker.ReservationScope.Core
 import HydraWorker.Protocol.WorkerControl
 
 /-! The live worker control plane uses native unary gRPC. The worker resolves a

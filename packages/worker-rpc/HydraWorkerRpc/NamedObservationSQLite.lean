@@ -1,5 +1,5 @@
 import HydraWorkerRpc.NamedObservation
-import HydraWorker.Recovery.DirectObservation
+import HydraWorkerRecoverySQLite.Recovery.DirectObservation
 
 /-! Optional history for a direct worker sharing the named SQLite ledger.
 Only the worker that checked the successful bundle may submit the observation.

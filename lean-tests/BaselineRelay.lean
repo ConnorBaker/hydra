@@ -1,5 +1,5 @@
-import HydraWorker.ReservationScope
-import HydraWorker.Recovery
+import HydraWorkerRecoverySQLite.ReservationScope
+import HydraWorkerRecoverySQLite.Recovery
 import HydraCompletion.ResourceReservedSQLite
 import HydraPlanning.Planning.Baseline.Producer
 import HydraPlanning.Planning.Baseline.Grpc

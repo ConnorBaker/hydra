@@ -1,6 +1,6 @@
 import HydraNixExecution.Agent
 import HydraCompletion.ReservedPostgres
-import HydraSql.ResourceReservation
+import HydraCompletionApi.ResourceReservation.Json
 import HydraCompletion.ResourceReservedSQLite
 import HydraQueue.DurableQueue.SQLiteCursor
 import HydraQueue.NamedEvaluationConsumer

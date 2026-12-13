@@ -2,7 +2,7 @@ module
 
 public import HydraElasticity.WarmPool
 public import HydraCompletionApi.Reserved
-import all HydraWorker.Recovery.WarmSQLite
+import all HydraWorkerRecoverySQLite.Recovery.WarmSQLite
 import HydraWorker.ReservationScope.Core
 import HydraSql.Sql
 
