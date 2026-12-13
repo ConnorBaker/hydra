@@ -1,0 +1,14 @@
+defaultTargets = [ "hydra-scheduler-highs" ]
+name           = "hydra-scheduler-highs"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-core"
+path = "../../lean"
+
+[[lean_exe]]
+moreLinkArgs = [ "-lssl", "-lcrypto", "-lleanshared", "-lLake_shared" ]
+name         = "hydra-scheduler-highs"
+root         = "HydraSchedulerHighsMain"

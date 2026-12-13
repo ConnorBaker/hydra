@@ -1,0 +1,14 @@
+defaultTargets = [ "hydra-web-gateway" ]
+name           = "hydra-web-gateway"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-core"
+path = "../../lean"
+
+[[lean_exe]]
+moreLinkArgs = [ "-lssl", "-lcrypto", "-lleanshared", "-lLake_shared" ]
+name         = "hydra-web-gateway"
+root         = "HydraWebMain"

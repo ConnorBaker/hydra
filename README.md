@@ -56,7 +56,7 @@ Use `nix run . -- ./deployment.json` (equivalent to `nix run .#hydra -- ./deploy
 [Compare Iets and `nix-eval-jobs`](./examples/evaluator-comparison/README.md) on the same input, or [queue a build without the web UI](./examples/headless/README.md).
 The [operator guide](./docs/manual/HydraDocs/Deployment.lean) covers durable grants and remote execution.
 
-Build individual services by app name. For example, `nix build .#hydra-scheduler` provides `result/bin/hydra-scheduler`.
+The [Lean library](./lean/lakefile.toml) owns the shared modules. Each [service](./services/) has its own Lake package and Nix derivation. For example, `nix build .#hydra-scheduler` provides `result/bin/hydra-scheduler`.
 Use `nix build .#hydra-scheduler-unwrapped` for the native executable or `nix build .#hydra-lean-placement-interface` for the Lean planning types. See [package outputs and client checks](./docs/manual/HydraDocs/Verification.lean).
 To build the launcher used by `nix run .` and `nix run .#hydra`, use `nix build .#hydra-local`.
 `nix build .#hydra` builds the original web app and administration tools and `nix build .` builds the test suite.

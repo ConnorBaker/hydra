@@ -6,7 +6,9 @@ let
     root = ../.;
     fileset = fileset.unions [
       ../lakefile.toml
+      ../lean/lakefile.toml
       (leanSources ../lean)
+      (fileset.fileFilter (file: file.name == "lakefile.toml" || file.hasExt "lean") ../services)
       (leanSources ../lean-tests)
       (leanSources ../nixos-tests)
       (leanSources ../examples/headless)

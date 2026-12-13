@@ -8,6 +8,8 @@ import subprocess
 import tempfile
 import tomllib
 
+from lean_workspace import executables
+
 
 # Consumers whose names differ from their executable. Linux embeds the managed
 # build helper in NixExecutionBoundary, imported by both worker and collector.
@@ -49,6 +51,7 @@ other = {
         ("private", "docs", "forecast-api", "sqlite-api", "sqlite-local", "sqlite-math", "former-reader"),
         {"hydra-design-manual"},
     ),
+    "core-options": {"hydra-design-manual"},
     "rust": {"hydra-ws"},
     "remote": {"hydra-design-manual"},
     "http": {"hydra-design-manual"},
@@ -101,15 +104,15 @@ def imports(tree):
     return subprocess.check_output(["lean", "-DwarningAsError=true", "--run", "packaging/LeanImports.lean"], cwd=tree)
 
 
-def check_laws(states, entries, opts):
+def check_laws(states, expected, opts):
     state = states["base"]
     laws = state.pop("laws")
-    if states["hydra-check-nix-store"].pop("laws") != laws:
-        raise SystemExit("VM verifier edit changed lean-laws")
+    for case in ("hydra-check-nix-store", "verifier-options"):
+        if states[case].pop("laws") != laws:
+            raise SystemExit("VM verifier edit changed lean-laws")
     paths = set(subprocess.check_output(["nix-store", *opts, "-qR", laws["check"]], text=True).splitlines())
     if not {laws["library"], laws["farm"]} <= paths:
         raise SystemExit("lean-laws must use the production library and executables")
-    expected = {t["name"] for t in entries if t["srcDir"] == "lean"}
     products = {name for name, drv in state["raw"].items() if drv in paths}
     for kind, names in (("closure", products), ("modules", laws["modules"]), ("binaries", laws["binaries"])):
         if set(names) != expected:
@@ -138,7 +141,10 @@ def check_direct(state, graph, root, opts):
     for path in paths:
         if path.endswith("-source"):
             files = subprocess.check_output(["nix", "store", "ls", "--offline", *opts, "-R", path], text=True)
-            staged.update(str(Path(f)) for f in files.splitlines() if f.startswith("./lean/") and f.endswith(".lean"))
+            staged.update(
+                str(Path(f)) for f in files.splitlines()
+                if f.startswith(("./lean/", "./services/")) and f.endswith(".lean")
+            )
     expected, pending = set(), [root]
     while pending:
         file = pending.pop()
@@ -173,6 +179,27 @@ def check_direct(state, graph, root, opts):
         raise SystemExit(f"Direct Mathlib prebuild differs from imports: {sorted(prepared ^ needed)}")
 
 
+def target_options(text, kind, name):
+    # Scope a real compiler option to one target, even in the multi-target root.
+    marker = f"[[{kind}]]"
+    parts = text.split(marker)
+    (index,) = (i for i, target in enumerate(tomllib.loads(text)[kind], 1) if target["name"] == name)
+    parts[index] = '\nmoreLeanArgs = ["-Dpp.universes=true"]' + parts[index]
+    return marker.join(parts)
+
+
+def require_mathlib(tree, package):
+    # A direct service import needs the same pinned requirement as the core.
+    config = package.read_text()
+    if any(dep["name"] == "mathlib" for dep in tomllib.loads(config)["require"]):
+        return
+    core = tomllib.loads((tree / "lean/lakefile.toml").read_text())
+    dep = next(req for req in core["require"] if req["name"] == "mathlib")
+    fields = "".join(f"{key} = {json.dumps(value)}\n" for key, value in dep.items())
+    package.unlink()  # Break the hard link to the unmodified package.
+    package.write_text(config + "\n[[require]]\n" + fields)
+
+
 def check(base):
     manifest = "packaging/lean-imports.json"
     if not (base / "flake.lock").is_file():
@@ -182,11 +209,13 @@ def check(base):
     graph = json.loads((base / manifest).read_bytes())
     if any(mathlib in row["external"] for row in graph.values()):
         raise SystemExit(f"Choose a fresh Mathlib import to replace {mathlib}")
-    entries = tomllib.loads((base / "lakefile.toml").read_text())["lean_exe"]
+    entries = list(executables(base))
     roots = {
-        t["name"]: t["srcDir"] + "/" + t.get("root", t["name"]).replace(".", "/") + ".lean"
-        for t in entries
+        t["name"]: str(directory / t.get("srcDir", ".") / (t.get("root", t["name"]).replace(".", "/") + ".lean"))
+        for _, directory, t in entries
     }
+    programs = {t["name"] for _, directory, t in entries if directory != Path(".")}
+    verifiers = {t["name"] for _, _, t in entries if t.get("srcDir") == "nixos-tests"}
     if len(roots) != len(entries):
         raise SystemExit("Duplicate Lake executable name")
     cases = {name: (path, {name}) for name, path in roots.items()}
@@ -194,7 +223,14 @@ def check(base):
     forecast = "hydra-phase-forecast"
     replica = "lean/Hydra/Store/DerivationReplica/SQLite.lean"
     footprint = "lean/Hydra/Store/DerivationFootprint.lean"
+    private = "hydra-scheduler-highs"
+    service = Path(roots[private]).with_name("lakefile.toml")
+    verifier = "hydra-check-nix-store"
     cases.update({
+        "service-options": (service, {private}),
+        "service-comment": (service, set()),
+        "verifier-options": ("lakefile.toml", {verifier}),
+        "core-options": ("lean/lakefile.toml", set(roots)),
         "forecast-local": (roots[forecast], {forecast}),
         "forecast-math": (roots[forecast], {forecast}),
         "forecast-remove": (roots[forecast], {forecast}),
@@ -232,11 +268,19 @@ def check(base):
             else:
                 header = "module\n" if text.startswith("module\n") else ""
                 file.write_text(header + f"import {additions[name]}\n" + text.removeprefix(header))
+            if name == "forecast-math":
+                require_mathlib(tree, file.with_name("lakefile.toml"))
             updated = imports(tree)
             if updated == (tree / manifest).read_bytes():
                 raise SystemExit(f"{name}: import graph did not change")
             (tree / manifest).unlink()
             (tree / manifest).write_bytes(updated)
+        elif name == "service-comment":
+            file.write_text(text + "\n# changed\n")
+        elif name == "core-options":
+            file.write_text(target_options(text, "lean_lib", "Hydra"))
+        elif name in ("service-options", "verifier-options"):
+            file.write_text(target_options(text, "lean_exe", private if name == "service-options" else verifier))
         elif path == footprint:
             file.write_text(text + "\npublic def Hydra.Store.DerivationFootprint.isolationProbe : Nat := 1\n")
         else:
@@ -254,7 +298,10 @@ def check(base):
     # Ask the evaluation store, which may differ from the build store.
     store = subprocess.check_output(["nix", "config", "show", "eval-store"], text=True).strip()
     opts = ["--store", store] if store else []
-    check_laws(states, entries, opts)
+    for case, state in states.items():
+        if state.pop("profiles") != {"programs": sorted(programs), "verifiers": sorted(verifiers)}:
+            raise SystemExit(f"{case}: Linux target profiles differ from Lake packages")
+    check_laws(states, programs, opts)
     check_direct(states["base"], graph, roots["hydra-direct-gateway"], opts)
     verify(states, roots, cases)
 

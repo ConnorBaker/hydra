@@ -1,7 +1,7 @@
 module
 
 public import Hydra.Controller.NamedEvaluationMaterialization.SQLite
-public import Hydra.Controller.ReportMaterialization.Runtime
+public import Hydra.Controller.NamedEvaluationMaterialization.Runtime
 public import Hydra.Controller.RemoteEvaluationWork.NamedCapacity
 import Hydra.EST
 import all Hydra.Evaluator.Journal

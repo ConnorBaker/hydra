@@ -4,7 +4,7 @@
 { pkgs, leanToolchain }:
 let
   inherit (pkgs) lib;
-  lake = builtins.fromTOML (builtins.readFile ../lakefile.toml);
+  lake = (import ./lean-workspace.nix { inherit lib; }).config;
   graph = builtins.fromJSON (builtins.readFile ./lean-imports.json);
   owns =
     target: file:
@@ -16,12 +16,8 @@ let
     file: row: lib.hasPrefix "Hydra." row.module && lib.any (target: owns target file) lake.lean_lib
   ) graph;
   paths = lib.mapAttrs' (file: row: lib.nameValuePair row.module file) library;
-  setup = import ./lean-prebuilt.nix {
-    inherit pkgs leanToolchain;
-    modules = [ ];
-  };
-  build =
-    name: modules:
+  select =
+    modules:
     let
       roots = lib.sort builtins.lessThan (lib.unique modules);
       files = map (n: n.key) (
@@ -33,6 +29,22 @@ let
         }
       );
       external = lib.unique (lib.concatMap (file: library.${file}.external) files);
+    in
+    {
+      inherit roots files external;
+    };
+  build =
+    name: modules:
+    let
+      inherit (select modules) roots files external;
+      # A seed may depend only on profiles requested in full. Unrelated
+      # profile imports must not invalidate this build.
+      included = lib.filter (ms: lib.all (m: builtins.elem m roots) ms) (builtins.attrValues interfaces);
+      setup = import ./lean-prebuilt.nix {
+        inherit pkgs leanToolchain;
+        modules = [ ];
+        interfaceSets = map (ms: (select ms).external) included;
+      };
       grpc = setup.hasGrpc external;
       selected = lib.filter (target: lib.any (owns target) files) lake.lean_lib;
       config = {
@@ -58,7 +70,6 @@ let
         ${setup.prepare {
           inherit config;
           modules = external;
-          usePrebuilt = false;
         }}
         lake build ${lib.escapeShellArgs (map (module: "+${module}:irArts") roots)}
         runHook postBuild

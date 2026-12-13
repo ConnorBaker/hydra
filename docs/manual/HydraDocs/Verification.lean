@@ -98,6 +98,8 @@ The other `hydra-lean-<domain>-interface` packages provide the evaluator backend
 
 Use `hydra-lean-interfaces` for all five. Lean searches the first matching `Hydra` directory. For a smaller combination, request one tree from the flake’s `lib.mkLeanInterface` with `system` and a list of `modules`, for example `[ "Hydra.Jobset.Service" "Hydra.Evaluator.Backend" ]`. Choosing an adapter also includes its imports.
 
+The build caches external Lean imports separately from Hydra sources. A combined client can reuse a cache from a fully selected interface and add the remaining imports. The installed tree still contains the import, editor and interpreter artifacts for the full selection.
+
 These packages support checking Lean clients and interpreting Lean code. Native executables require a separate Lake build with object files and any external libraries.
 
 Run `nix build --no-link .#checks.x86_64-linux.hydra-lean-interface-client` to compile and run the example in `packaging/InterfaceClient.lean`. The proof shows that a scheduled build has no realized path. The executable checks that it can still report a path.
@@ -106,6 +108,15 @@ Run `nix build --no-link .#checks.x86_64-linux.hydra-lean-interface-client` to c
 %%%
 tag := "service-packages"
 %%%
+
+Run Lake from the workspace root. Its manifest pins dependencies for the manual, fixtures, `hydra-core` and each service under `services/`. The core package owns the `Hydra` module tree so that independent imports cannot hide one another on the Lean search path. Each service has a Lake package containing its executable target and entry point.
+
+```
+lake build Hydra
+lake build hydra-scheduler/hydra-scheduler
+```
+
+The Nix build projects each target from these package declarations. The checked import graph in `packaging/lean-imports.json` selects its sources, including transitive imports. Common modules can be reused across derivations. `python3 scripts/check-isolation.py` changes sources and package settings in private copies and checks which derivations change.
 
 Choose the output that matches the consumer.
 

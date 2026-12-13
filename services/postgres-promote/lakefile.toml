@@ -1,0 +1,14 @@
+defaultTargets = [ "hydra-postgres-promote" ]
+name           = "hydra-postgres-promote"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-core"
+path = "../../lean"
+
+[[lean_exe]]
+moreLinkArgs = [ "-lleanshared", "-lLake_shared" ]
+name         = "hydra-postgres-promote"
+root         = "HydraPostgresPromotionMain"

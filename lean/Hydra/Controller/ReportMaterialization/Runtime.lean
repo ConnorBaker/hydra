@@ -1,11 +1,10 @@
 module
 
-public import Hydra.Controller.NamedEvaluationMaterialization.OpenPrefix
+public import Hydra.Controller.ReportMaterialization.Core
 public import Hydra.Controller.ReportMaterialization.Ordered
 import all Init.System.ST
 import all Init.System.IO
 import all Hydra.Controller.ReportMaterialization.Core
-import all Hydra.Controller.NamedEvaluationMaterialization.OpenPrefix
 
 /-! Successful and interrupted registration loops in the ordered consumer session. -/
 
@@ -379,38 +378,5 @@ public theorem ordered_checkpoint [DecidableEq Source] [DecidableEq Event] [Deci
   · exact .inl ⟨accepted, .inr returned.2, (checkpoint_iff _ _).mpr ⟨rfl, cursor, kept⟩⟩
   · exact .inr ⟨e, failed, retained, (Cslib.LTS.MTr.append_iff _).mpr
       ⟨_, prefix_trace p kept, .stepL (.pageFailed p present) .refl⟩⟩
-
-section Named
-
-open Hydra.Controller.NamedEvaluationMaterialization (Rule selectedOutputs Answer First)
-open Hydra.Controller.NamedEvaluationMaterialization.OpenPrefix (Offers offers_after_prefix_iff)
-
-variable {JId JInput JProvenance Outcome : Type}
-local notation "IetsTable" => Ingestion.ReportTable JId JInput JProvenance Iets.Job Iets.Diagnostic Outcome
-
-/-- Specialize the exact request list used by `appendRow` to named Iets
-selections. At this frontier no later step, seal or output path resolution
-is required. The caller supplies the rules for this producer. -/
-public theorem requests_iff (rules : Array Rule)
-    (make : Core.AcceptedReport JId JInput JProvenance Iets.Job → String → Evidence)
-    (rows : Array (ReportAt Answer)) (tables : Nat → IetsTable)
-    (initial : (tables 0).phase = .open) (i : Fin rows.size)
-    (steps : ∀ j : Fin rows.size, j < i → ∃ selected,
-      Core.selectRow observeJob attempt (tables j.val) rows[j] = .ok (tables (j.val + 1), selected))
-    (report : Option (Core.AcceptedReport JId JInput JProvenance Iets.Job))
-    (here : Core.selectRow observeJob attempt (tables i.val) rows[i] =
-      .ok (tables (i.val + 1), report))
-    (item : Intent Attempt (List String) String Evidence) :
-    item ∈ requests (fun r => selectedOutputs rules r.name r.job) make report ↔
-      First (tables 0).interpret rows i ∧
-      ∃ (job : Iets.Job) (rule : Rule) (path : Option String), rows[i].report.2 = .ok job ∧
-        rule ∈ rules ∧ rule.name = rows[i].report.1 ∧ (rule.output, path) ∈ job.outputs ∧
-        item = ⟨⟨attempt, rows[i].report.1, rule.output⟩, rows[i].ordinal,
-          make ⟨attempt, (tables 0).source, rows[i].ordinal, rows[i].report.1, job⟩ rule.output⟩ := by
-  rw [← offers_after_prefix_iff rules make attempt rows tables initial i steps item]
-  simp only [Offers, here]
-  cases report <;> simp [requests, eq_comm]
-
-end Named
 
 end Hydra.Controller.ReportMaterialization.Runtime

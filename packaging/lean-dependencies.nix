@@ -2,7 +2,7 @@
   pkgs,
   packages ? null,
   directPackages ? null,
-  config ? builtins.fromTOML (builtins.readFile ../lakefile.toml),
+  config ? (import ./lean-workspace.nix { inherit (pkgs) lib; }).config,
   prebuilt ? [ ],
   extend ? false,
 }:
@@ -17,7 +17,10 @@ let
     in
     (packages == null || builtins.elem name packages)
     && (directPackages == null || dependency.inherited or false || builtins.elem name directPackages);
-  dependencies = builtins.filter selected manifest.packages;
+  # Local libraries and services are targets of the projected project.
+  # Only external packages become entries under .lake/packages.
+  external = builtins.filter (dep: dep.type == "git") manifest.packages;
+  dependencies = builtins.filter selected external;
   # The Lake manifest selects the Git revisions. Nix verifies the fetched trees.
   hashes = {
     Cli = "sha256-j8AEbo1Hqoz3XvDyT0H4zF/TGbpe9DP2Az+d9QPixu0=";
@@ -42,6 +45,25 @@ let
     "verso-slides" = "sha256-G0zVrN1wF+e+9V+HU6p59vpoLd4jMLHvHnboIIK7ByE=";
   };
   directory = name: lib.removePrefix "«" (lib.removeSuffix "»" name);
+  required = (builtins.fromTOML (builtins.readFile ../lakefile.toml)).require;
+  locked = map (
+    dep:
+    {
+      name = directory dep.name;
+    }
+    // (
+      if dep.type == "git" then
+        {
+          git = dep.url;
+          rev = dep.inputRev;
+        }
+      else
+        {
+          path = dep.dir;
+        }
+    )
+  ) (builtins.filter (dep: !dep.inherited) manifest.packages);
+  byName = lib.sort (a: b: a.name < b.name);
   localPath = name: ".lake/packages/${directory name}";
   localManifest = pkgs.writeText "hydra-local-lake-manifest.json" (
     builtins.toJSON (
@@ -108,6 +130,18 @@ let
       ''
   ) prebuilt;
 in
+assert lib.assertMsg (
+  byName required == byName locked
+  && builtins.all (
+    dep: dep.type == "git" || (dep.type == "path" && !dep.inherited && !dep.copy)
+  ) manifest.packages
+) "Lake manifest disagrees with root requirements";
+assert lib.assertMsg (
+  lib.sort builtins.lessThan (map (dep: directory dep.name) external) == builtins.attrNames hashes
+) "Lake Git dependencies disagree with pinned Nix hashes";
+assert lib.assertMsg (builtins.all (
+  dep: !(dep ? path)
+) config.require) "Use the projected Lake configuration when staging local packages";
 ''
   # Lake and the Blueprint generator use Lean’s task pool. stdenv normalizes the core count.
   export LEAN_NUM_THREADS="$NIX_BUILD_CORES"

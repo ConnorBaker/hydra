@@ -3,6 +3,8 @@
   leanToolchain,
   modules,
   commonModules ? [ ],
+  # Interface clients need interpreter artifacts but no native executable.
+  interfaceSets ? null,
 }:
 let
   inherit (pkgs) lib;
@@ -104,12 +106,20 @@ let
         ${lib.concatMapStringsSep "\n" (name: "import ${name}") names}
         def main : IO Unit := pure ()
         LEAN
-        lake build dependencies
+        lake build ${if interfaceSets == null then "dependencies" else "+Dependencies:irArts"}
       '';
   prebuild =
     group:
     let
-      shared = imports group modules;
+      # The combined interface can extend the largest set of direct imports
+      # from a selected profile in this family, without building any Hydra code.
+      shared =
+        if interfaceSets == null then
+          imports group modules
+        else
+          lib.foldl' (
+            best: candidate: if builtins.length candidate > builtins.length best then candidate else best
+          ) [ ] (map (imports group) interfaceSets);
       # Start with the shared imports used by the smaller role. Other
       # readers can extend the same package tree with the remaining imports.
       common = imports group commonModules;
@@ -138,11 +148,10 @@ in
     {
       modules,
       config,
-      usePrebuilt ? true,
     }:
     let
       selected = builtins.filter (group: imports group modules != [ ]) built;
-      prebuilt = lib.optionals usePrebuilt (map (group: group.forModules modules) selected);
+      prebuilt = map (group: group.forModules modules) selected;
     in
     setupLake ((settings selected config) // { inherit prebuilt; });
 }

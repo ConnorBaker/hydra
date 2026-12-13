@@ -2,8 +2,9 @@
 
 import argparse
 import subprocess
-import tomllib
 from pathlib import Path
+
+from lean_workspace import packages
 
 root = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser(description=__doc__)
@@ -23,15 +24,18 @@ if not manifest.is_file() or manifest.read_bytes() != imports:
         "Stale packaging/lean-imports.json. Run python3 scripts/check-lean.py --update-imports."
     )
 
-config = tomllib.loads((root / "lakefile.toml").read_text())
-targets = config["lean_lib"] + config["lean_exe"]
-subprocess.run(["lake", "build", *(t["name"] for t in targets)], cwd=root, check=True)
+# Qualify dependency targets explicitly. The workspace also has root
+# libraries and executable fixtures outside the packages under services/.
+targets = []
+built = set()
+for directory, config in packages(root):
+    for target in config.get("lean_lib", []) + config.get("lean_exe", []):
+        name = target["name"]
+        targets.append(name if directory == Path(".") else f"{config['name']}/{name}")
+        module = target.get("root", name).replace(".", "/")
+        built.add(root / directory / target.get("srcDir", ".") / f"{module}.lean")
+subprocess.run(["lake", "build", *targets], cwd=root, check=True)
 
-# Match the fixture roots used by packaging/lean-runtime.nix.
-built = {
-    root / t.get("srcDir", ".") / (t.get("root", t["name"]).replace(".", "/") + ".lean")
-    for t in targets
-}
 for source in sorted(set((root / "nixos-tests").glob("*.lean")) - built):
     # Its #eval needs the SQLite executable substituted by lean-denotation.nix.
     if source.name == "lean-denotation.lean":

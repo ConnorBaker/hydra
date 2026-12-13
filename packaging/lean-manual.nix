@@ -25,7 +25,7 @@ let
   };
   # setupLake writes both local Lake files. Keep the two libraries used by
   # the manual without registering application, example or test targets.
-  lake = builtins.fromTOML (builtins.readFile ../lakefile.toml);
+  lake = (import ./lean-workspace.nix { inherit lib; }).config;
   setupLake = import ./lean-dependencies.nix {
     inherit pkgs;
     directPackages = [

@@ -1,4 +1,4 @@
-defaultTargets = [ "Hydra" ]
+defaultTargets = [ "HydraDocs" ]
 name           = "hydra"
 
 [leanOptions]
@@ -39,10 +39,57 @@ git  = "https://github.com/RileyBetts/lean-grpc.git"
 name = "lean-grpc"
 rev  = "2e7712ae2f43a26a03790b573e2d788616cef655"
 
-[[lean_lib]]
-globs  = [ "Hydra.*" ]
-name   = "Hydra"
-srcDir = "lean"
+[[require]]
+name = "hydra-core"
+path = "lean"
+
+[[require]]
+name = "hydra-run"
+path = "services/run"
+
+[[require]]
+name = "hydra-scheduler"
+path = "services/scheduler"
+
+[[require]]
+name = "hydra-phase-forecast"
+path = "services/phase-forecast"
+
+[[require]]
+name = "hydra-phase-collect"
+path = "services/phase-collect"
+
+[[require]]
+name = "hydra-scheduler-highs"
+path = "services/scheduler-highs"
+
+[[require]]
+name = "hydra-postgres-promote"
+path = "services/postgres-promote"
+
+[[require]]
+name = "hydra-trigger-registry"
+path = "services/trigger-registry"
+
+[[require]]
+name = "hydra-direct-gateway"
+path = "services/direct-gateway"
+
+[[require]]
+name = "hydra-web-gateway"
+path = "services/web-gateway"
+
+[[require]]
+name = "hydra-lean-evaluator"
+path = "services/lean-evaluator"
+
+[[require]]
+name = "hydra-worker"
+path = "services/worker"
+
+[[require]]
+name = "hydra-managed-build"
+path = "services/managed-build"
 
 [[lean_lib]]
 moreLeanArgs = [
@@ -115,66 +162,6 @@ srcDir = "nixos-tests"
 name   = "hydra-lean-grpc-server"
 root   = "HydraCompletionServer"
 srcDir = "nixos-tests"
-
-[[lean_exe]]
-name   = "hydra-run"
-root   = "HydraMain"
-srcDir = "lean"
-
-[[lean_exe]]
-name   = "hydra-scheduler"
-root   = "HydraSchedulerMain"
-srcDir = "lean"
-
-[[lean_exe]]
-name   = "hydra-phase-forecast"
-root   = "HydraPhaseForecastMain"
-srcDir = "lean"
-
-[[lean_exe]]
-name   = "hydra-phase-collect"
-root   = "HydraPhaseCollectMain"
-srcDir = "lean"
-
-[[lean_exe]]
-name   = "hydra-scheduler-highs"
-root   = "HydraSchedulerHighsMain"
-srcDir = "lean"
-
-[[lean_exe]]
-name   = "hydra-postgres-promote"
-root   = "HydraPostgresPromotionMain"
-srcDir = "lean"
-
-[[lean_exe]]
-name   = "hydra-trigger-registry"
-root   = "HydraTriggerRegistryMain"
-srcDir = "lean"
-
-[[lean_exe]]
-name   = "hydra-direct-gateway"
-root   = "HydraDirectGatewayMain"
-srcDir = "lean"
-
-[[lean_exe]]
-name   = "hydra-web-gateway"
-root   = "HydraWebMain"
-srcDir = "lean"
-
-[[lean_exe]]
-name   = "hydra-lean-evaluator"
-root   = "HydraEvaluatorMain"
-srcDir = "lean"
-
-[[lean_exe]]
-name   = "hydra-worker"
-root   = "HydraWorkerMain"
-srcDir = "lean"
-
-[[lean_exe]]
-name   = "hydra-managed-build"
-root   = "HydraManagedBuildMain"
-srcDir = "lean"
 
 [[lean_exe]]
 name   = "hydra-headless-register"

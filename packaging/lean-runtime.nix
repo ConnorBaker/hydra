@@ -13,12 +13,14 @@ let
     file: _:
     lib.any (prefix: lib.hasPrefix prefix file) [
       "lean/"
+      "services/"
       "lean-tests/"
       "nixos-tests/"
       "examples/headless/"
     ]
   ) (builtins.fromJSON (builtins.readFile ./lean-imports.json));
-  config = builtins.fromTOML (builtins.readFile ../lakefile.toml);
+  workspace = import ./lean-workspace.nix { inherit lib; };
+  inherit (workspace) config;
   production = import ./lean-components.nix {
     inherit lib graph;
     roles = import ./lean-roles.nix;
@@ -27,7 +29,7 @@ let
     inherit lib graph;
     base = production.groups;
   };
-  targets = dir: builtins.filter (target: target.srcDir == dir) config.lean_exe;
+  targets = dir: builtins.filter (target: target.srcDir == dir) workspace.root.lean_exe;
   verification = plan (targets "nixos-tests");
   example = plan (targets "examples/headless");
   allFiles = unit: unit.files ++ unit.inputs;
@@ -69,35 +71,52 @@ let
       grpc = setupLake.hasGrpc modules;
       path = file: ../. + "/${file}";
       selected = builtins.filter (library: lib.any (owns library) (allFiles unit)) config.lean_lib;
+      service = lib.hasPrefix "services/" unit.target.srcDir;
+      sharedFlags =
+        lib.optionals grpc [
+          "-lssl"
+          "-lcrypto"
+        ]
+        ++ [
+          "-lleanshared"
+          "-lLake_shared"
+        ];
+      declared = unit.target.moreLinkArgs or [ ];
       localConfig = config // {
         lean_lib = selected;
-        # On Linux Lake puts moreLinkArgs before its default Lean archives.
+        # Service targets declare the libraries. Fixture targets inherit them here on Linux.
         lean_exe = lib.optional link (
           unit.target
-          // lib.optionalAttrs isLinux {
-            moreLinkArgs =
-              (unit.target.moreLinkArgs or [ ])
-              ++ [ "-Wl,--as-needed" ]
-              # Resolve the gRPC adapter against the same OpenSSL used for
-              # its headers before Lean exposes its own crypto symbols.
-              ++ lib.optionals grpc [
-                "-L${lib.getLib pkgs.openssl}/lib"
-                "-Wl,-rpath,${lib.getLib pkgs.openssl}/lib"
-                "-lssl"
-                "-lcrypto"
-              ]
-              ++ [
-                "-lleanshared"
-                "-lLake_shared"
-                "-Wl,-rpath,${leanShared}/lib"
-                "-Wl,-rpath,${leanShared.lake}/lib"
-              ];
+          // lib.optionalAttrs (isLinux || service) {
+            moreLinkArgs = [
+              (if isLinux then "-Wl,--as-needed" else "-Wl,-dead_strip_dylibs")
+            ]
+            # Resolve the gRPC adapter against the same OpenSSL used for
+            # its headers before Lean exposes its own crypto symbols.
+            ++ lib.optionals grpc [
+              "-L${lib.getLib pkgs.openssl}/lib"
+              "-Wl,-rpath,${lib.getLib pkgs.openssl}/lib"
+            ]
+            ++ declared
+            ++ lib.optionals (!service) sharedFlags
+            ++ (
+              if isLinux then
+                [
+                  "-Wl,-rpath,${leanShared}/lib"
+                  "-Wl,-rpath,${leanShared.lake}/lib"
+                ]
+              else
+                [ "-Wl,-rpath,${leanToolchain}/lib/lean" ]
+            );
           }
         );
       };
       program = unit.target.name;
       targets = if link then [ program ] else map (file: "+${graph.${file}.module}:o") unit.files;
     in
+    assert lib.assertMsg (
+      !link || !service || lib.take (builtins.length sharedFlags) declared == sharedFlags
+    ) "Check shared library order for ${program} against its imports.";
     assert lib.assertMsg (
       !(isLinux && link && program == helper && builtins.elem boundary unit.inputs)
     ) "The managed build helper cannot import its execution boundary.";
@@ -189,11 +208,7 @@ let
       programs = lib.mapAttrs (_: build groups) profile.programs;
     };
   productionGroups = (compile production).groups;
-  apps = lib.listToAttrs (
-    map (target: lib.nameValuePair target.name (compile (plan [ target ])).programs.${target.name}) (
-      targets "lean"
-    )
-  );
+  apps = lib.mapAttrs (name: target: (compile (plan [ target ])).programs.${name}) workspace.services;
   verifiers = (compile verification).programs;
   components = apps // verifiers // (compile example).programs;
   farm =
@@ -216,7 +231,7 @@ let
       "nixos-tests"
     ]
   ) config.lean_lib;
-  inventory = plan (targets "lean");
+  inventory = plan workspace.programs;
   compiled = lib.concatMap (group: group.files) (builtins.attrValues inventory.groups);
   residual = builtins.filter (
     file: lib.any (library: owns library file) libraries && !(builtins.elem file compiled)

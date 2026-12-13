@@ -31,6 +31,8 @@
 
 # Lean tools
 /.lake/
+/lean/.lake/
+/services/*/.lake/
 /.beam/
 /_out/
 

@@ -665,6 +665,14 @@
             # Beam finds the compiler named in lean-toolchain using this layout.
             ELAN_HOME = leanBeamSelection;
             LEAN_CC = "${pkgs.stdenv.cc}/bin/cc";
+            # Search the same OpenSSL used for the gRPC headers before the
+            # toolchain's bundled libraries. Load only the libraries in use.
+            NIX_CFLAGS_LINK = "-L${pkgs.lib.getLib pkgs.openssl}/lib";
+            NIX_LDFLAGS_BEFORE =
+              if pkgs.stdenv.hostPlatform.isDarwin then
+                "-dead_strip_dylibs -rpath ${leanToolchain}/lib/lean"
+              else
+                "--as-needed";
           };
 
           default = import ./packaging/dev-shell.nix {

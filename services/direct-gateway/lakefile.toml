@@ -1,0 +1,14 @@
+defaultTargets = [ "hydra-direct-gateway" ]
+name           = "hydra-direct-gateway"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-core"
+path = "../../lean"
+
+[[lean_exe]]
+moreLinkArgs = [ "-lleanshared", "-lLake_shared" ]
+name         = "hydra-direct-gateway"
+root         = "HydraDirectGatewayMain"

@@ -1,0 +1,14 @@
+defaultTargets = [ "hydra-managed-build" ]
+name           = "hydra-managed-build"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-core"
+path = "../../lean"
+
+[[lean_exe]]
+moreLinkArgs = [ "-lleanshared", "-lLake_shared" ]
+name         = "hydra-managed-build"
+root         = "HydraManagedBuildMain"

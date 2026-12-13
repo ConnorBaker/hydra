@@ -5,9 +5,8 @@
 }:
 
 let
-  lake = builtins.fromTOML (builtins.readFile ../lakefile.toml);
-  applications = builtins.filter (target: (target.srcDir or ".") == "lean") lake.lean_exe;
-  roots = map (target: target.root or target.name) applications;
+  workspace = import ../packaging/lean-workspace.nix { inherit (pkgs) lib; };
+  roots = map (target: target.root or target.name) workspace.programs;
   boundedRegistrationReads = pkgs.writeShellScript "bounded-registration-reads" ''
     input="$(${pkgs.coreutils}/bin/cat)"
     case "$input" in
@@ -178,7 +177,7 @@ pkgs.runCommand "hydra-lean-laws" { } ''
     ${pkgs.coreutils}/bin/timeout --kill-after=5s 90s \
       ${pkgs.python3}/bin/python3 ${./PostgresPromotion.py} route-authority \
       ${leanLibrary}/bin/hydra-lean ${./PromotionRouteComposition.lean} \
-      ${../lean/HydraPostgresPromotionMain.lean} ${pkgs.postgresql_17}/bin ${pkgs.sqlite.bin}/bin/sqlite3
+      ${leanLibrary}/bin/hydra-postgres-promote ${pkgs.postgresql_17}/bin ${pkgs.sqlite.bin}/bin/sqlite3
     echo "Checking promotion through independent fencing after PostgreSQL endpoint loss"
     ${pkgs.coreutils}/bin/timeout --kill-after=5s 90s \
       ${pkgs.python3}/bin/python3 ${./PostgresPartition.py} ${./PostgresPromotion.py} \

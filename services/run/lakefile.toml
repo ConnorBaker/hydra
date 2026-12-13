@@ -1,0 +1,14 @@
+defaultTargets = [ "hydra-run" ]
+name           = "hydra-run"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-core"
+path = "../../lean"
+
+[[lean_exe]]
+moreLinkArgs = [ "-lleanshared", "-lLake_shared" ]
+name         = "hydra-run"
+root         = "HydraMain"

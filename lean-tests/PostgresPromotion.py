@@ -466,8 +466,7 @@ def run_route_authority(lean, driver, promoter, pg_bin, sqlite, root):
                            check=True, timeout=35)
 
         def promote_cli(operation, *extra, check=True):
-            return subprocess.run([lean, "-DwarningAsError=true", "--run", promoter, psql, sqlite,
-                                   operation, *map(str, extra), str(plan)],
+            return subprocess.run([promoter, psql, sqlite, operation, *map(str, extra), str(plan)],
                                   check=check, capture_output=True, text=True, timeout=35)
 
         stale_file = root / "invalid-route.sqlite"

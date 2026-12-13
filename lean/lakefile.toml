@@ -1,0 +1,34 @@
+defaultTargets = [ "Hydra" ]
+name           = "hydra-core"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+git  = "https://github.com/leanprover-community/mathlib4.git"
+name = "mathlib"
+rev  = "31ce06eaadf4a200c0e1407c5f10953cf606b8f8"
+
+[[require]]
+git  = "https://github.com/leanprover/cslib.git"
+name = "cslib"
+rev  = "9e39574834fb71045320561c54dd2408e95edda8"
+
+[[require]]
+git  = "https://github.com/RileyBetts/lean-grpc.git"
+name = "lean-grpc"
+rev  = "2e7712ae2f43a26a03790b573e2d788616cef655"
+
+[[require]]
+git  = "https://github.com/ejgallego/lean-vir"
+name = "lean_vir"
+rev  = "1a7ce9a1110dcb79f175d9405fc102534d855c8f"
+
+[[require]]
+git  = "https://github.com/leanprover-community/batteries"
+name = "batteries"
+rev  = "87486d547af639cb39c01f0d2f8025aa47d7dde1"
+
+[[lean_lib]]
+globs = [ "Hydra.*" ]
+name  = "Hydra"

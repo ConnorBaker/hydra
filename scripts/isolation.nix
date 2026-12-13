@@ -57,6 +57,9 @@ let
       components = rt.components;
       raw = builtins.mapAttrs (
         name: p:
+        assert (rt.programs ? ${name}) == (pkgs ? "${name}-unwrapped");
+        assert !(rt.programs ? ${name}) || rt.programs.${name}.outPath == p.outPath;
+        assert !(rt.verifiers ? ${name}) || rt.verifiers.${name}.outPath == p.outPath;
         assert !(rt.programs ? ${name}) || pkgs."${name}-unwrapped".outPath == p.outPath;
         assert
           p.meta.outputsToInstall == [ "out" ] && p.outPath == p.out.outPath && p.meta.mainProgram == name;
@@ -84,6 +87,10 @@ let
       ) self.apps.${system};
     in
     {
+      profiles = {
+        programs = builtins.attrNames rt.programs;
+        verifiers = builtins.attrNames rt.verifiers;
+      };
       inherit
         raw
         outputs
@@ -98,6 +105,7 @@ let
           && builtins.elem name [
             "base"
             "hydra-check-nix-store"
+            "verifier-options"
           ]
         )
         {

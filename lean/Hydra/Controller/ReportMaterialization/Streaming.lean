@@ -1,5 +1,6 @@
 module
 
+public import Hydra.Controller.NamedEvaluationMaterialization.Runtime
 public import Hydra.Controller.ReportMaterialization.History
 public import Hydra.Evaluator.Grpc.ReportRanges.JournalPull
 import Hydra.EST
