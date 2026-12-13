@@ -1,3 +1,4 @@
+import Hydra.Controller.NamedDelivery.SQLite.Worker
 import Hydra.Agent.Recovery
 import Hydra.Agent.ReservationScope
 import Hydra.Controller.NamedRetention
@@ -161,7 +162,7 @@ def main (args : List String) : IO Unit := do
   let execution := replay boundary client output
   let .acquired ← managed.claim call.key dispatch (boundary.identity binding)
     | throw (IO.userError "missing claim")
-  let (registry, release) ← Retention.openLocal cmd client (dir / "pins") "fixture" "/nix/store"
+  let (registry, release) ← Retention.openLocal cmd client (dir / "pins") "local" "/nix/store"
   let retain := fun proposal ref => NamedRetention.retain ledger execution registry proposal ref
   let report := (r#"[{"drvPath":"/nix/store/selected.drv","outputs":{"dev":"EXPECTED"}}]"#).replace "EXPECTED" output
   let some () ← boundary.runRetaining binding (pure ((), some report))
@@ -184,7 +185,7 @@ def main (args : List String) : IO Unit := do
   refuses (retain { call with request := altered } none) "missing exact named grant"
   refuses (NamedRetention.retain ledger { execution with recoverResult := some fun _ _ => pure none }
     registry call) "missing checked joined output"
-  let (foreign, _) ← Retention.openLocal cmd ⟨storeCmd, "local?root=" ++ (dir / "foreign").toString⟩ registry.directory "fixture" "/nix/store"
+  let (foreign, _) ← Retention.openLocal cmd ⟨storeCmd, "local?root=" ++ (dir / "foreign").toString⟩ registry.directory "local" "/nix/store"
   refuses (NamedRetention.retain ledger execution foreign call) "does not match the named selection"
   refuses (retain call (some ByteArray.empty)) "retention reference does not match"
   -- A reserved occurrence directory and unrooted build bytes cannot justify
@@ -202,12 +203,49 @@ def main (args : List String) : IO Unit := do
   let missing ← run storeCmd uri #["--check-validity", "--print-invalid", "--", output, dependency, other]
   require (missing.trimAscii.toString == other) "GC must collect only the unselected control"
   let fresh ← ExecutionBoundary.Boundary.reopen (dir / "boundary")
-  let (reopened, _) ← Retention.openLocal cmd client registry.directory "fixture" "/nix/store"
+  let (reopened, _) ← Retention.openLocal cmd client registry.directory "local" "/nix/store"
   let retry := fun ref => NamedRetention.retain ledger (replay fresh client output) reopened call ref
   refuses (retry (some (bytes ++ " ".toUTF8))) "retention reference does not match"
   let live ← retry (some bytes)
   require (live.handle.reference == bytes && (← retry none).handle.reference == bytes)
     "recovery changed the original binding"
+  -- Retention accepts the replacement above. Scheduled issuance needs an
+  -- original offer, even if a replacement with the same descriptor succeeded.
+  let source ← IO.ofExcept (NamedReceipt.encode first >>= (·.getObjValAs? String "reference"))
+  let read := fun who => NamedDelivery.SQLite.Worker.read sql db who ledger (replay fresh client output) reopened
+  refuses (read 4 call.key source) "missing exact named grant"
+  -- Another generation selects the identical artifact on its first grant.
+  let original := { prior with key := ⟨5, 0⟩ }
+  store.authority.reserve original.key
+  let .grant (.recorded (.granted 0)) ←
+      store.authority.grant original.key original.operation original.request
+    | throw (IO.userError "missing scheduled grant")
+  let some won ← store.authority.dispatch original.key | throw (IO.userError "missing scheduled dispatch")
+  let selected := ExecutionBoundary.Binding.mk original.key won
+  let .acquired ← managed.claim original.key won (fresh.identity selected)
+    | throw (IO.userError "missing scheduled claim")
+  let some () ← fresh.runRetaining selected (pure ((), some report))
+    | throw (IO.userError "missing scheduled result")
+  let .committed ← store.authority.resolve original.key 4 0 .succeeded
+    | throw (IO.userError "missing scheduled decision")
+  let .claimed ← journal.retire original.key won | throw (IO.userError "missing scheduled retirement")
+  let some stopped ← fresh.retire selected | throw (IO.userError "missing scheduled drain")
+  require (← managed.recordQuiet original.key won stopped) "missing scheduled quiescence"
+  require (← store.authority.release original.key 0) "missing scheduled settlement"
+  let held ← retain original none
+  let ref ← IO.ofExcept (NamedReceipt.encode held >>= (·.getObjValAs? String "reference"))
+  refuses (read 4 original.key source) "does not match the winning selection"
+  refuses (read 9 original.key ref) "belongs to another worker"
+  let winner ← read 4 original.key ref
+  let claim ← IO.ofExcept (NamedReceipt.decode winner.retained ref)
+  require (winner.history == history && winner.scope == scope && winner.request == 5 &&
+    winner.generation == 0 && winner.assignment == 0 && winner.offer.operation == original.operation &&
+    winner.offer.claimant == 4 && winner.offer.descriptor == original.request.descriptor &&
+    winner.derivation == drv && winner.output == "dev" && winner.path == output &&
+    claim.root.path == output && PublicationEvidence.sameMetadata claim.table held.original)
+    "issuance lost the terminal grant or selected root"
+  require (← release.release held.handle) "lost scheduled retention"
+  refuses (read 4 original.key ref) "requires active worker retention"
   -- Exercise the post-removal retry with the real registered successor.
   require ((← handover (some bytes)).handle.reference == bytes) "handover retry changed the binding"
   let handed ← IO.mkRef false

@@ -64,6 +64,11 @@ public import Hydra.Controller.LiveAdmission
 public import Hydra.Controller.ManagedPublication
 public import Hydra.Controller.ManagedPublication.Reclaim
 public import Hydra.Controller.NamedDelivery.Confirmation
+public import Hydra.Controller.NamedDelivery.Issue
+public import Hydra.Controller.NamedDelivery.Issue.Delivery
+public import Hydra.Controller.NamedDelivery.Issuance
+public import Hydra.Controller.NamedDelivery.SQLite.Registration
+public import Hydra.Controller.NamedDelivery.SQLite.Worker
 public import Hydra.Controller.NamedEvaluationConsumer
 public import Hydra.Controller.NamedEvaluationConsumer.SQLite
 public import Hydra.Controller.NamedEvaluationMaterialization.OpenPrefix

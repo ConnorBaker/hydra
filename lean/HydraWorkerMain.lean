@@ -13,6 +13,9 @@ import Hydra.Completion.SQLiteHistory
 import Hydra.Controller.NamedRetention
 import Hydra.Controller.NamedDelivery.Command
 import Hydra.Controller.NamedDelivery.Grpc
+import Hydra.Controller.NamedDelivery.Issuance
+import Hydra.Controller.NamedDelivery.SQLite.Registration
+import Hydra.Controller.NamedDelivery.SQLite.Worker
 import Hydra.Store.NamedReceipt.Receiver
 import Hydra.Agent.ReservationScope
 import Hydra.Agent.LaunchScope.Preparation
@@ -106,6 +109,7 @@ private structure Config where
 private def usage := "usage: hydra-worker CONFIG [HOST:PORT] (default 127.0.0.1:50070)\n" ++
   "       hydra-worker --serve-named-authority CONFIG HOST:PORT\n" ++
   "       hydra-worker --init-managed-nix DIRECTORY\n" ++
+  "       hydra-worker --issue-named CONFIG REGISTRY ISSUE.json RECEIPT.json ORDER.json\n" ++
   "       hydra-worker --retain-named CONFIG REGISTRY REQUEST.json [REFERENCE]\n" ++
   "       hydra-worker --serve-named-receiver CONFIG ORDER.json\n" ++
   "       hydra-worker --deliver-named CONFIG ORDER.json ACK.json\n" ++
@@ -421,9 +425,13 @@ private structure RetentionRequest where
   assignment : String
   deriving FromJson, ToJson
 
-private def retainNamed (config : Config) (ledger : LedgerConfig) (nix nixStore : System.FilePath)
+private inductive RetentionAction where
+  | retain (reference : Option String)
+  | issue (receipt destination : System.FilePath)
+
+private def namedResult (config : Config) (ledger : LedgerConfig) (nix nixStore : System.FilePath)
     (resolve : String → IO NixSelection) (directory file : System.FilePath)
-    (reference : Option String) : IO Unit := do
+    (action : RetentionAction) : IO Unit := do
   unless ledger.backend == some "named-sqlite" && ledger.durableLaunches == some true &&
       ledger.slots.isNone && ledger.postgres.isNone && ledger.postgresRoute.isNone &&
       ledger.evidencedResults != some true && directory.isAbsolute do
@@ -438,30 +446,48 @@ private def retainNamed (config : Config) (ledger : LedgerConfig) (nix nixStore 
   let some path := ledger.database | throw (IO.userError "configure a named worker database")
   let database := System.FilePath.mk path
   unless database.isAbsolute do throw (IO.userError "expected an absolute ledger database path")
-  let json ← IO.ofExcept (Json.parse (← IO.FS.readFile file))
-  let request : RetentionRequest ← IO.ofExcept (fromJson? json)
-  unless json == toJson request do throw (IO.userError "unexpected named retention request fields")
   let inspect := Agent.ReservationScope.observeSQLite sqlite database .named
-  unless (← inspect) == (request.history, some request.scope) do
-    throw (IO.userError "named retention ledger history or worker scope changed")
-  let id : Controller.NamedRealizationConsumer.Identity :=
-    ⟨"hydra_resource_reserved", request.history, request.scope⟩
-  let lineage := SQLiteHistory.atIdentity id.domain id.history sqlite database
-  let grant ← ResourceReservedSQLite.recordedGrant sqlite database
-    ⟨request.request, request.generation⟩ request.operation lineage
-  unless grant.call.request.claimant == claimant && toString grant.assignment == request.assignment do
-    throw (IO.userError "named retention grant claimant or assignment mismatch")
-  let store ← ResourceReservedSQLite.openPinnedStore sqlite database ledger.pool limits lineage
-  let journal ← Agent.Recovery.openNamedSQLite sqlite database (some lineage) (some id.scope)
-  let authority ← Controller.NamedRealizationConsumer.attach id store journal inspect
-  let boundary ← Agent.NixExecutionBoundary.openExecution
-    ⟨managed.directory, nix, ← absoluteTool managed.systemdRun "HYDRA_WORKER_SYSTEMD_RUN",
-      ← IO.appPath, .sqliteNamed sqlite database⟩ resolve managed.retentionDirectory.isSome
-  let (registry, _) ← Store.Retention.openLocal nix ⟨nixStore, "local"⟩ directory "local" "/nix/store"
-  let handover := if managed.retentionDirectory.isSome then some managed.directory else none
-  let retained ← Controller.NamedRetention.retain authority boundary registry grant.call
-    (reference.map String.toUTF8) handover
-  IO.println (← IO.ofExcept (Store.NamedReceipt.encode retained)).compress
+  let pinned (history scope : String) : IO Controller.NamedRealizationConsumer.Identity := do
+    unless (← inspect) == (history, some scope) do
+      throw (IO.userError "named retention ledger history or worker scope changed")
+    return ⟨"hydra_resource_reserved", history, scope⟩
+  let openSource (id : Controller.NamedRealizationConsumer.Identity) := do
+    let lineage := SQLiteHistory.atIdentity id.domain id.history sqlite database
+    let store ← ResourceReservedSQLite.openPinnedStore sqlite database ledger.pool limits lineage
+    let journal ← Agent.Recovery.openNamedSQLite sqlite database (some lineage) (some id.scope)
+    let authority ← Controller.NamedRealizationConsumer.attach id store journal inspect
+    let boundary ← Agent.NixExecutionBoundary.openExecution
+      ⟨managed.directory, nix, ← absoluteTool managed.systemdRun "HYDRA_WORKER_SYSTEMD_RUN",
+        ← IO.appPath, .sqliteNamed sqlite database⟩ resolve managed.retentionDirectory.isSome
+    let (registry, _) ← Store.Retention.openLocal nix ⟨nixStore, "local"⟩ directory "local" "/nix/store"
+    return (authority, boundary, registry)
+  match action with
+  | .retain reference =>
+    let json ← IO.ofExcept (Json.parse (← IO.FS.readFile file))
+    let request : RetentionRequest ← IO.ofExcept (fromJson? json)
+    unless json == toJson request do throw (IO.userError "unexpected named retention request fields")
+    let id ← pinned request.history request.scope
+    let lineage := SQLiteHistory.atIdentity id.domain id.history sqlite database
+    let grant ← ResourceReservedSQLite.recordedGrant sqlite database
+      ⟨request.request, request.generation⟩ request.operation lineage
+    unless grant.call.request.claimant == claimant && toString grant.assignment == request.assignment do
+      throw (IO.userError "named retention grant claimant or assignment mismatch")
+    let (authority, boundary, registry) ← openSource id
+    let handover := if managed.retentionDirectory.isSome then some managed.directory else none
+    let retained ← Controller.NamedRetention.retain authority boundary registry grant.call
+      (reference.map String.toUTF8) handover
+    IO.println (← IO.ofExcept (Store.NamedReceipt.encode retained)).compress
+  | .issue receipt destination =>
+    let (request, invocation) ← Controller.NamedDelivery.Issuance.read file
+    let original ← IO.ofExcept (Json.parse (← IO.FS.readFile receipt))
+    let id ← pinned request.history request.scope
+    let sel := request.selection
+    let read := Controller.NamedDelivery.SQLite.Registration.read sqlite sel.registrations database
+      id.history id.scope limits sel.project sel.jobset sel.trigger invocation sel.job sel.output
+    Controller.NamedDelivery.Issuance.run destination request original read fun key => do
+      let (authority, boundary, registry) ← openSource id
+      Controller.NamedDelivery.SQLite.Worker.read sqlite database claimant authority boundary registry
+        key request.source
 
 private inductive DestinationAction where
   | receive (selector : String)
@@ -509,7 +535,7 @@ private def deliverNamed (file orderFile ack : System.FilePath) (observeOnly : B
 
 private inductive Action where
   | serve (bind : String)
-  | retain (directory file : System.FilePath) (reference : Option String)
+  | retained (directory file : System.FilePath) (action : RetentionAction)
 
 /-- Only accept exact named work on a provisioned route. There is no RPC
 for an arbitrary path list or a store selector chosen by a caller. -/
@@ -610,8 +636,8 @@ private def runWorker (file : String) (action : Action) : IO Unit := do
     throw (IO.userError "managed Nix requires independent quiescence evidence")
   let (host, port) ← match action with
     | .serve bind => listenAddress bind
-    | .retain directory request reference =>
-      return ← retainNamed config ledgerConfig nix nixStore resolve directory request reference
+    | .retained directory request op =>
+      return ← namedResult config ledgerConfig nix nixStore resolve directory request op
   if ledgerConfig.evidencedResults == some true then
     unless profiles.isEmpty && !scopes.isEmpty do
       throw (IO.userError "evidenced native results require launch scopes without fixed profiles")
@@ -643,9 +669,12 @@ def main : List String → IO UInt32
     | .retryPendingRoute =>
       IO.eprintln "managed Nix launch route is still pending after the observation budget"
       return Agent.NixExecutionBoundary.retryRouteExitStatus
+  | ["--issue-named", file, directory, request, receipt, destination] =>
+    runWorker file (.retained directory request (.issue receipt destination)) *> pure 0
+  | "--issue-named" :: _ => throw (IO.userError usage)
   | "--retain-named" :: file :: directory :: request :: rest => do
     unless rest.length ≤ 1 do throw (IO.userError usage)
-    runWorker file (.retain directory request rest.head?)
+    runWorker file (.retained directory request (.retain rest.head?))
     return 0
   | "--retain-named" :: _ => throw (IO.userError usage)
   | ["--serve-named-receiver", config, order] => serveReceiver config order *> pure 0

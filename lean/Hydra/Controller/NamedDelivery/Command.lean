@@ -40,7 +40,8 @@ private structure Record where
   report : Option Json
   deriving FromJson, ToJson
 
-private def readExact [FromJson α] [ToJson α] (path : System.FilePath) : IO α := do
+/-- Read a delivery document without silently dropping extra fields. -/
+public def readExact [FromJson α] [ToJson α] (path : System.FilePath) : IO α := do
   let json ← IO.ofExcept (Json.parse (← IO.FS.readFile path))
   let value : α ← IO.ofExcept (fromJson? json)
   unless json == toJson value do throw (IO.userError "unexpected named delivery fields")
@@ -100,7 +101,8 @@ public def publish (config : Sender) (nix nixStore : System.FilePath) (order : O
     env := #[("NIX_REMOTE", some "local"), ("PATH", some bin.toString)] }
   unless pushed.exitCode == 0 do throw (IO.userError "named delivery cache publication failed")
 
-private def regular (path : System.FilePath) : IO Bool := do
+/-- Missing is distinct from an inaccessible path or a symlink. -/
+public def regular (path : System.FilePath) : IO Bool := do
   match ← path.symlinkMetadata.toBaseIO with
   | .error (.noFileOrDirectory ..) => return false
   | .error error => throw error
@@ -108,13 +110,24 @@ private def regular (path : System.FilePath) : IO Bool := do
     unless info.type == .file do throw (IO.userError "expected a regular named delivery file")
     return true
 
-private def save (path : System.FilePath) (value : Record) : IO Unit := do
+/-- Publish a complete JSON value by same-directory rename under the caller’s lock. -/
+public def save [ToJson α] (path : System.FilePath) (value : α) : IO Unit := do
   let staging := System.FilePath.mk (path.toString ++ ".new")
   discard <| regular staging
   IO.FS.withFile staging .write fun file => do
     file.putStr (toJson value).compress
     file.flush
   IO.FS.rename staging path
+
+/-- Cooperating local writers reserve one companion lock per protected file. -/
+public def withLock (path : System.FilePath) (action : IO α) : IO α := do
+  let lock := System.FilePath.mk (path.toString ++ ".lock")
+  discard <| regular lock
+  IO.FS.withFile lock .append fun handle => do
+    unless ← handle.tryLock do throw (IO.userError "named delivery is in progress")
+    try
+      action
+    finally handle.unlock
 
 private def recover (order : Order) (path : System.FilePath) : IO (Option String) := do
   let saved : Record ← readExact path
@@ -133,17 +146,12 @@ public def run (order : Order) (path : System.FilePath) (observeOnly : Bool)
     unless ← regular path do throw (IO.userError "missing named delivery state")
     let some reference ← recover order path | throw (IO.userError "no confirmed named delivery")
     return ← deliver order (some reference) call stage
-  let lock := System.FilePath.mk (path.toString ++ ".lock")
-  discard <| regular lock
-  IO.FS.withFile lock .append fun handle => do
-    unless ← handle.tryLock do throw (IO.userError "named delivery is in progress")
-    try
-      let expected ← if ← regular path then recover order path else do
-        save path ⟨order, none⟩
-        pure none
-      let report ← deliver order expected call stage
-      if expected.isNone then save path ⟨order, some report⟩
-      return report
-    finally handle.unlock
+  withLock path do
+    let expected ← if ← regular path then recover order path else do
+      save path (Record.mk order none)
+      pure none
+    let report ← deliver order expected call stage
+    if expected.isNone then save path (Record.mk order (some report))
+    return report
 
 end Hydra.Controller.NamedDelivery.Command
