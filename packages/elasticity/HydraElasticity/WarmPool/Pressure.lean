@@ -18,13 +18,12 @@ public structure Rule where
   source : UInt64
   /-- Sole worker this rule may warm. -/
   standby : UInt64
-  /-- Expected identity, maximum age, persistence horizon and input location. -/
+  /-- Expected identity, maximum age and persistence horizon. -/
   meter : Baseline.Policy
   /-- Minimum elapsed time over which to measure CPU. -/
   minIntervalUsec : Nat
   /-- Inclusive threshold on the rounded-up average in milli-threads. -/
   cpuMilli : Nat
-  deriving Lean.FromJson
 
 /-- Reject unidentifiable populations, even if both inputs omit the same field. -/
 public def identified (meter : HeldLoad.Meter) : Bool :=

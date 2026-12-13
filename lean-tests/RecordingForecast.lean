@@ -1,4 +1,4 @@
-import HydraPlanning.Planning.Baseline
+import HydraPlanning.Planning.Baseline.File
 import HydraPlanning.Planning.RecordingFile
 import HydraQueue.DurableQueue
 import HydraForecast.RecordingForecast.Coverage

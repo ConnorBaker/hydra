@@ -275,6 +275,7 @@ private def pgTest (mode : String) (psql nix nixStore directory : System.FilePat
     let .stale ← store.resolve key 8 assignment (.succeeded receipt) | throw (IO.userError "wrong claimant")
     let .stale ← store.resolve key 9 (assignment + 1) (.succeeded receipt) | throw (IO.userError "wrong stamp")
     fails (Postgres.Evidence.openPool (.fixed (pure client)) "native" 1) "fixed client adopted a routed pool"
+    fails (Postgres.Evidence.openManagedPool scope "native" 1) "managed journal adopted a standalone pool"
     fails (Postgres.Evidence.openPool scope "native" 2) "quota changed across reopen"
     let other ← openDestination nix nixStore "/nix/store" { settings directory with authority := 82 }
     fails (NativePublication.Postgres.openJournal pool other) "changed destination policy reopened"

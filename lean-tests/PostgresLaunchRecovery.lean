@@ -1,3 +1,4 @@
+import HydraCompletion.Postgres.Evidence
 import HydraWorker.ExecutionAuthority
 import HydraWorkerRecovery.RecoveryPostgres
 import HydraCompletion.ReservedPostgres
@@ -29,7 +30,7 @@ private def managed (journal : Hydra.Agent.Recovery.Journal UInt64 UInt64 String
   | some managed => pure managed
   | none => throw (IO.userError "expected a managed PostgreSQL journal")
 
-private def grant (store : ReservedStore) (attempt : Attempt)
+private def grant (store : ReservedStore UInt64 UInt64 String Decision Read) (attempt : Attempt)
     (expected : Option Authorized.Assignment := none) : IO Unit := do
   let dispatch := attempt.dispatch
   store.reserve attempt.key
@@ -129,10 +130,77 @@ private def lastSlot (psql : System.FilePath) (store : ReservedStore) : IO Unit 
     "the refused operation could not take the released slot"
   checkAndRetire loser
 
+-- An ordinary evidence pool cannot be promoted by a caller.
+example (_pool : Postgres.Evidence.Pool) : True := by
+  fail_if_success have : Postgres.Evidence.ManagedPool := _pool
+  fail_if_success
+    suffices Postgres.Evidence.ManagedPool from trivial
+    constructor
+  trivial
+
+private def fixed (psql : System.FilePath) : Hydra.Agent.RecoveryPostgres.LaunchAuthority :=
+  .fixed (pure { cmd := psql.toString })
+
+private def result := "retained native result".toUTF8
+private def occurrence : ExecutionIdentity := ⟨"evidence", "first"⟩
+
+private def rejected (action : IO α) (reason : String) : IO Unit := do
+  let .error error ← action.toBaseIO | throw (IO.userError s!"expected rejection: {reason}")
+  require (error.toString.contains reason) s!"unexpected rejection: {error}"
+
+private def seedEvidence (psql : System.FilePath) : IO Unit := do
+  let authority ← Postgres.Evidence.openManagedPool (fixed psql) pool 1
+  let store := authority.pool.store
+  let guard ← managed authority.journal
+  let ⟨key, dispatch⟩ := original
+  -- An identical scalar grant is already held, but grants and permissions
+  -- in that namespace cannot be consumed in this one.
+  require ((← guard.claim key dispatch occurrence) = .refused) "claimed the scalar grant"
+  grant store original
+  require ((← guard.claim key dispatch occurrence) = .acquired) "missing managed evidenced permission"
+  let some live ← authority.readLaunchable key dispatch | throw (IO.userError "no current claim")
+  require (live.identity = occurrence ∧ live.quiescence.isNone) "wrong launchable occurrence"
+  rejected (store.release key dispatch.assignment) "slot settlement requires exact launch closure"
+  let .committed ← store.resolve key dispatch.claimant dispatch.assignment (.succeeded result)
+    | throw (IO.userError "missing evidenced decision")
+  require ((← authority.readLaunchable key dispatch).isNone) "terminal claim remained launchable"
+  rejected (store.release key dispatch.assignment) "slot settlement requires exact launch closure"
+
+private def recoverEvidence (psql : System.FilePath) : IO Unit := do
+  let client := fixed psql
+  rejected (Postgres.Evidence.openPool client pool 1) "different pool or routing authority"
+  let authority ← Postgres.Evidence.openManagedPool client pool 1
+  let store := authority.pool.store
+  let guard ← managed authority.journal
+  let ⟨key, dispatch⟩ := original
+  let some lineage := store.lineage | throw (IO.userError "missing evidence lineage")
+  require (authority.journal.lineage.any fun pin =>
+    pin.domain == lineage.domain && pin.identity == lineage.identity) "launch and result histories differ"
+  let .terminal (.succeeded bytes) ← store.read key | throw (IO.userError "lost terminal evidence")
+  require (bytes == result) "altered terminal evidence"
+  let #[attempt] ← guard.unsettled occurrence.boundary | throw (IO.userError "lost held occurrence")
+  require (attempt.key = key ∧ attempt.dispatch = dispatch ∧ attempt.occurrence = occurrence.occurrence)
+    "held occurrence changed on restart"
+  require (← guard.retireUnsettled key dispatch occurrence) "could not retire terminal claim"
+  require (!(← guard.recordQuiet key dispatch ⟨identity original, "joined"⟩)) "accepted scalar occurrence"
+  rejected (store.release key dispatch.assignment) "slot settlement requires exact launch closure"
+  let sql := fun command => Postgres.transactionOn { cmd := psql.toString } command false
+  discard <| sql "ALTER TABLE hydra_reserved_evidenced.slot_grants DISABLE TRIGGER require_launch_settlement"
+  rejected (store.release key dispatch.assignment) "evidenced ledger changed"
+  rejected (Postgres.Evidence.openManagedPool client pool 1) "different pool or routing authority"
+  discard <| sql "ALTER TABLE hydra_reserved_evidenced.slot_grants ENABLE TRIGGER require_launch_settlement;
+    ALTER TABLE hydra_reserved_evidenced.launches RENAME TO missing"
+  rejected (Postgres.Evidence.openManagedPool client pool 1) "different pool or routing authority"
+  discard <| sql "ALTER TABLE hydra_reserved_evidenced.missing RENAME TO launches"
+  require (← guard.recordQuiet key dispatch ⟨occurrence, "joined"⟩) "missing exact quiescence"
+  require (← store.release key dispatch.assignment) "could not release the closed grant"
+  require (!(← store.release key dispatch.assignment)) "released the same grant twice"
+
 private def seed (executable : System.FilePath) : IO Unit := do
   let (store, journal) ← Hydra.Agent.RecoveryPostgres.openStore executable pool slots
   let plain ← ReservedPostgres.openStore executable pool slots
   grant store original
+  seedEvidence executable
   require ((← plain.read original.key) = .unknown) "ordinary reserved store accessed launch history"
   let closed ← (store.release original.key original.dispatch.assignment).toBaseIO
   require (!closed.isOk) "release bypassed durable launch closure"
@@ -166,6 +234,7 @@ private def loseReply (executable : System.FilePath) : IO Unit := do
     "lost reply did not leave the exact uncertain occurrence"
 
 private def recover (executable : System.FilePath) : IO Unit := do
+  recoverEvidence executable
   let (store, journal) ← Hydra.Agent.RecoveryPostgres.openStore executable pool slots
   for a in [left, right] do
     require ((← receipt store a) = some (.recorded (.granted 0)) ∧ (← store.dispatch a.key) = none)

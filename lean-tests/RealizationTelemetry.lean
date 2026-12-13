@@ -32,11 +32,11 @@ private def view (root : System.FilePath) (invocation unit : String) : IO Unit :
   IO.FS.writeFile (root / "systemctl-fixture.view")
     s!"InvocationID={invocation}\nControlGroup=/system.slice/{unit}\n"
 
-private def checkMemoryForecast (sample : Baseline.Pair) (bytes : Nat) : IO Unit := do
+private def checkMemoryForecast (meter : Hydra.Scheduler.HeldLoad.Meter)
+    (sample : Baseline.Pair) (bytes : Nat) : IO Unit := do
   let pair : Baseline.Pair ← IO.ofExcept (fromJson? (SystemdBaseline.encode sample))
   let cut := pair.lastAtMs
-  let meter := pair.meter
-  let policy : Baseline.Policy := ⟨meter, pair.last.clockUsec - pair.first.clockUsec, 100, "unused"⟩
+  let policy : Baseline.Policy := ⟨meter, pair.last.clockUsec - pair.first.clockUsec, 100⟩
   let some binding := Baseline.bindAt cut policy pair | throw (IO.userError "baseline binding")
   let profile : Hydra.Usage.PhaseProfile.RetainedProfile :=
     ⟨⟨"history", meter.worker, "eval", cut⟩, ⟨"journal", "1/0", "occurrence"⟩,
@@ -112,16 +112,17 @@ private def checkAttachment (manager root : System.FilePath) : IO Unit := do
     "missing CPU became zero"
   let memory := meter / "memory.current"
   let optional := fun wait => SystemdBaseline.collect replacement "primary" (pure boot) wait (allowMemoryOnly := true)
+  let expected : Hydra.Scheduler.HeldLoad.Meter := ⟨"primary", replacement.scope, second, boot⟩
   for bytes in [0, 1024] do
     IO.FS.writeFile memory s!"{bytes}\n"
     expect (!(← (sample (pure ())).toBaseIO).isOk) "default export lost the CPU requirement"
-    checkMemoryForecast (← optional (pure ())) bytes
+    checkMemoryForecast expected (← optional (pure ())) bytes
   expect (!(← (optional (IO.FS.removeFile memory)).toBaseIO).isOk)
     "the first memory reading stood in for a missing endpoint"
   usage 100
   IO.FS.writeFile memory "0\n"
   expect (!(← (optional (usage 0)).toBaseIO).isOk) "a memory reading hid a CPU reset"
-  checkMemoryForecast (← optional (IO.FS.removeFile (meter / "cpu.stat"))) 0
+  checkMemoryForecast expected (← optional (IO.FS.removeFile (meter / "cpu.stat"))) 0
   expect (!(← (optional (view root first unit)).toBaseIO).isOk)
     "a memory gauge survived a change of invocation"
   view root second unit

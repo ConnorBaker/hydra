@@ -20,6 +20,7 @@ import HydraDirect.JobsetDispatch
 import HydraAdmission.LiveAdmission
 import HydraPlanning.Planning
 import HydraPlanning.Planning.Baseline
+import HydraPlanning.Planning.Baseline.File
 import HydraPlanning.Planning.LocalityFile
 import HydraPlanning.Planning.Measured
 import HydraPlacementLaws.Planning.Measured.Trace
@@ -756,12 +757,14 @@ Pin lineage `domain`, identity `ledger`, `pool`, parent `snapshotId` and exclusi
 Lineage checks bracket reading and planning. Time checks follow projection and bracket planning. Failure preserves the first plan. Planners see projected resources and alternatives without grant descriptor, claimant or operation. Local reports may include operation. Snapshots and calls can recur. Supplied grids use the configured age cut. Operators ensure baseline relevance, comparable authentic history and bounded reads.
 :::
 
-:::theorem "metered-recording-cut" (parent := "forecast-implementation") (uses := "queue-recording-forecast, held-load-projection") (lean := "Hydra.Controller.Planning.Baseline.Pair, Hydra.Controller.Planning.Baseline.Policy, Hydra.Controller.Planning.Baseline.bindAt, Hydra.Controller.Planning.Baseline.bindAt_window_iff, Hydra.Controller.Planning.Baseline.generate, Hydra.Scheduler.RecordingForecast.readHistory")
-Metered projection reads history and worker samples before one UTC cut determining recording age and grid origin. Execution, worker, kind, reference and deadline checks persist. Alignment retains event offset, first-reading lag and exclusive `observedEndUsec`. Later demand remains unknown.
+:::theorem "metered-window-policy" (parent := "forecast-implementation") (uses := "held-load-projection") (lean := "Hydra.Controller.Planning.Baseline.Pair, Hydra.Controller.Planning.Baseline.Policy, Hydra.Controller.Planning.Baseline.bindAt, Hydra.Controller.Planning.Baseline.bindAt_window_iff")
+For increasing elapsed readings, binding and windows pass iff the meter matches, the cut follows or equals the final reading, interval plus delay fits age, and delay plus time to slot end fits persistence. A 100 μs interval, 1 ms delay and 200 μs slot require 1100 μs age and 1200 μs persistence. Missing counters preclude CPU estimates.
+:::
 
-For increasing elapsed readings, binding and windows pass iff the meter matches and final-reading delay to cut is nonnegative, interval plus delay fits age and delay plus time to slot end fits persistence. A 100 μs interval, 1 ms delay and 200 μs slot require 1100 μs age and 1200 μs persistence. Missing counters preclude CPU estimates.
+:::definition "metered-recording-cut" (parent := "forecast-implementation") (uses := "queue-recording-forecast, metered-window-policy") (lean := "Hydra.Controller.Planning.Baseline.FilePolicy, Hydra.Controller.Planning.Baseline.FilePolicy.toPolicy, Hydra.Controller.Planning.Baseline.FilePolicy.bindAt_set_sample, Hydra.Controller.Planning.Baseline.generate, Hydra.Scheduler.RecordingForecast.readHistory")
+The file adapter reads history and sample pairs before one UTC cut. It passes the expected meter and timing limits into the binding policy. At a fixed cut and pair, changing the sample path leaves the binding identical.
 
-Providers align final readings to UTC including drift, offset and rounding. Operators ensure continuous counters, disjoint competing populations, historical attribution and bounded reads. Repeated files can pass. Replies can precede expiry yet miss the predicted slot. Comparison grants no capacity.
+Projection retains the execution, worker, kind, event offset, first-reading lag and exclusive `observedEndUsec`. It checks the reference and deadline. Later demand remains unknown. Providers supply aligned clocks, continuous counters and comparable populations. Comparison grants no capacity.
 :::
 
 # Comparing worker stores

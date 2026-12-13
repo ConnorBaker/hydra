@@ -5,6 +5,7 @@ import HydraPlanning.Planning.Baseline.Producer
 import HydraPlanning.Planning.Baseline.Grpc
 import HydraElasticity.Planning.Baseline.Relay.File
 import HydraElasticity.WarmPool.Command
+import HydraElasticity.WarmPool.Inspection
 import HydraElasticity.WarmPool.SQLite
 import Std.Time
 
@@ -44,7 +45,13 @@ private def exercise (sqlite dir : System.FilePath) : IO Unit := do
     check (!rejected.isOk) "a reserved staging name was accepted as a destination"
   for name in [".hydra-0123", ".hydra-0000000000000000000000000000000x"] do
     check (target name).validate.isOk "unrelated destination was rejected"
-  let rule : Pressure.Rule := ⟨19, 20, config.meter, 1000, 500⟩
+  -- Two standbys share the same source and meter, but read distinct files.
+  let cold := dir / "cold.json"
+  let files : Array Pressure.FileRule := #[
+    ⟨19, 21, {config.meter with sample := cold}, 1000, 500⟩,
+    ⟨19, 20, config.meter, 1000, 500⟩]
+  let sources := Pressure.fileSources files
+  let some (rule, readHot) := sources 20 | throw (IO.userError "missing pressure rule")
   let worker : Worker := ⟨20, false⟩
   let view ← IO.mkRef (⟨"a", false, none⟩ : View)
   let provider : Provider := {
@@ -85,7 +92,7 @@ private def exercise (sqlite dir : System.FilePath) : IO Unit := do
     else
       check (result.isNone && before == (← contents)) "bad update crossed the relay"
   let step := fun (seen : Nat) (expected : Option Nat) (action : Action) => do
-    let (next, signal) ← checkPressure pool rule worker (some (now - 2000)) seen
+    let (next, signal) ← checkPressure pool readHot rule worker (some (now - 2000)) seen
     check (signal == expected) "wrong pressure"
     let (_, actual) ← reconcile pool provider 10 (pure 0) (Pressure.effective worker signal) none
     check (!(← pool.observe 19).openForLaunch) "pressure opened the source"
@@ -113,8 +120,38 @@ private def exercise (sqlite dir : System.FilePath) : IO Unit := do
   reserve ledger 19
   deliver (some high) false
   discard <| step seen none .cold
-  check ((← checkPressure pool rule worker (some (now - 2000)) 0) == (high.last.clockUsec, some 500))
+  check ((← checkPressure pool readHot rule worker (some (now - 2000)) 0) == (high.last.clockUsec, some 500))
     "missing high interval before replacement"
+  let start := some (now - 2000)
+  let expected := (high.last.clockUsec, some 500)
+  check ((← checkPressure pool (pure (some high)) rule worker start 0) == expected)
+    "same observation changed with delivery method"
+  for meter' in [{meter with clockId := "other"}, {meter with scope := {meter.scope with memoryBasis := none}}] do
+    let crossed := {high with meter := meter'}
+    check (bindAt now rule.meter crossed).isNone "accepted a mismatched meter"
+    check ((← checkPressure pool (pure (some crossed)) rule worker start 1) == (1, none))
+      "crossed observation advanced the pressure watermark"
+  for unavailable in [pure none, throw (IO.userError "sample lost")] do
+    check ((← checkPressure pool unavailable rule worker start 1) == (1, none))
+      "missing measurement changed the watermark"
+  let zero := pair 2 0
+  IO.FS.writeFile cold zero.encode.compress
+  let charged ← pool.observe 19
+  check (Inspection.pressure rule worker charged zero now == some (0, false))
+    "inspection lost measured zero"
+  let unknown := {zero with last := {zero.last with cpuUsec := none}}
+  check (Inspection.pressure rule worker charged unknown now).isNone "inspection invented zero CPU"
+  let roster ← #[20, 21].mapM fun id => do
+    let some (link, _) := sources id | throw (IO.userError "missing standby")
+    return (⟨⟨id, false⟩, toString id, provider, some link⟩ : Fleet.Descriptor)
+  for lane in (Fleet.lanes 2 roster).reverse do
+    for state in lane do
+      let target := state.descriptor.worker
+      let some link := state.descriptor.link | throw (IO.userError "missing pressure link")
+      let some (_, sampleFor) := sources link.standby | throw (IO.userError "missing reader")
+      let actual ← checkPressure pool sampleFor link target start 0
+      check (actual == if target.claimant == 20 then expected else (zero.last.clockUsec, none))
+        "pressure followed source or lane position instead of standby"
   -- A relay restart must retain the cumulative CPU boundary. Each new
   -- interval alone has a valid high rate, including the hidden reset.
   let interval := fun (start cpuStart cpuEnd : Nat) =>
@@ -125,14 +162,14 @@ private def exercise (sqlite dir : System.FilePath) : IO Unit := do
   for inconsistent in [interval 4000 0 500, interval 4000 1400 2100,
       interval 3000 1600 2600, interval 2500 900 2500, interval 2500 1600 3000] do
     deliver (some inconsistent) false
-  check (Relay.accepts config.meter (some high) (interval 2500 1200 2000) now)
+  check (Relay.accepts config.meter.toPolicy (some high) (interval 2500 1200 2000) now)
     "a consistent overlap was rejected"
-  check (Relay.accepts config.meter (some high) (interval 3000 1500 1500) now)
+  check (Relay.accepts config.meter.toPolicy (some high) (interval 3000 1500 1500) now)
     "a matching boundary with zero CPU was rejected"
   let low := pair 2 0
   deliver (some low) true
   -- Same path and meter, but the intervening zero now determines the decision.
-  let (newer, changed) ← checkPressure pool rule worker (some (now - 2000)) 0
+  let (newer, changed) ← checkPressure pool readHot rule worker (some (now - 2000)) 0
   check (newer == low.last.clockUsec && changed.isNone) "scaler reused a superseded high interval"
   deliver (some high) false
   deliver (some { high with lastAtMs := now }) false

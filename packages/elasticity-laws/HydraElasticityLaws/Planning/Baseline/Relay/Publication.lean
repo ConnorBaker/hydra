@@ -69,11 +69,11 @@ public def Published (config : Config) (pair : Pair) (s c d t : Token) : Prop :=
     IO.ofExcept config.validate s = .ok () a ∧
     retained policy a = .ok previous b ∧
     (liftM IO.monoMsNow : IO Nat) b = .ok start c ∧
-    Checked policy previous pair (start + config.timeoutMs) d e ∧
+    Checked policy.toPolicy previous pair (start + config.timeoutMs) d e ∧
     policy.sample.parent = some parent ∧ IO.getRandomBytes 16 e = .ok nonce f ∧
     path = parent / (".hydra-" ++ Hydra.Hex.encode nonce) ∧
     stage path bytes f = .ok () g ∧
-    Checked policy previous pair (start + config.timeoutMs) g h ∧
+    Checked policy.toPolicy previous pair (start + config.timeoutMs) g h ∧
     IO.FS.rename path policy.sample h = .ok () i ∧
     (discard (liftM (IO.FS.removeFile path).toBaseIO : IO _) : IO Unit) i = .ok () t
 
@@ -122,7 +122,7 @@ assumed. This also gives the size bound and the actual rename. -/
 public theorem Published.checks {a b : Token} (published : Published config pair s a b t) :
     pair.encode.compress.toUTF8.size ≤ 65536 ∧
     ∃ previous receipt final path u v,
-      accepts config.meter previous pair receipt ∧ accepts config.meter previous pair final ∧
+      accepts config.meter.toPolicy previous pair receipt ∧ accepts config.meter.toPolicy previous pair final ∧
       IO.FS.rename path config.meter.sample u = .ok () v := by
   obtain ⟨size, previous, _, _, _, path, _, _, _, _, _, u, v, _, _, _, first, _, _, _, _,
     second, rename, _⟩ := published

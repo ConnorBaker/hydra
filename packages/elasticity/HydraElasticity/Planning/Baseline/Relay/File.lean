@@ -1,7 +1,7 @@
 module
 
 public import HydraElasticity.Planning.Baseline.Relay.Core
-import HydraPlanning.Planning.Baseline.Json
+public import HydraPlanning.Planning.Baseline.Json
 import HydraFoundation.Hex
 import Std.Time
 
@@ -20,7 +20,7 @@ public structure Config where
   port : Nat
   timeoutMs : Nat
   intervalMs : Nat
-  meter : Policy
+  meter : FilePolicy
   deriving FromJson
 
 /-- Validate the independent route and the scaler's policy before polling. -/
@@ -47,7 +47,7 @@ public def Config.validate (config : Config) : Except String Unit := do
 
 -- Absent means initial publication. Never treat corrupt, oversized or
 -- unrelated state as a reset of the replay boundary.
-private def retained (policy : Policy) : IO (Option Pair) := do
+private def retained (policy : FilePolicy) : IO (Option Pair) := do
   let path := policy.sample
   match ← path.symlinkMetadata.toBaseIO with
   | .error (.noFileOrDirectory ..) => return none
@@ -59,7 +59,7 @@ private def retained (policy : Policy) : IO (Option Pair) := do
     unless (← file.read 1).isEmpty do throw (IO.userError "oversized relay sample")
     let some text := String.fromUTF8? bytes | throw (IO.userError "invalid relay sample encoding")
     let pair ← IO.ofExcept (Json.parse text >>= fromJson?)
-    unless compatible policy pair do throw (IO.userError "invalid or unrelated retained meter")
+    unless compatible policy.toPolicy pair do throw (IO.userError "invalid or unrelated retained meter")
     return some pair
 
 private def timely (policy : Policy) (previous : Option Pair) (pair : Pair)
@@ -76,9 +76,9 @@ private def stage (path : System.FilePath) (bytes : ByteArray) : IO Unit :=
       discard <| (IO.FS.removeFile path).toBaseIO
       throw error
 
-private def replace (policy : Policy) (previous : Option Pair) (pair : Pair)
+private def replace (policy : FilePolicy) (previous : Option Pair) (pair : Pair)
     (deadline : Nat) (staging : System.FilePath) : IO (Option Pair) := do
-  unless ← timely policy previous pair deadline do return none
+  unless ← timely policy.toPolicy previous pair deadline do return none
   IO.FS.rename staging policy.sample
   return some pair
 
@@ -92,7 +92,7 @@ public def relayOnce (config : Config) (read : IO (Option Pair)) : IO (Option Pa
   let previous ← retained policy
   let deadline := (← IO.monoMsNow) + config.timeoutMs
   let .ok (some pair) ← read.toBaseIO | return none
-  unless ← timely policy previous pair deadline do return none
+  unless ← timely policy.toPolicy previous pair deadline do return none
   let bytes := pair.encode.compress.toUTF8
   if bytes.size > 65536 then return none
   let some parent := policy.sample.parent | throw (IO.userError "missing sample directory")

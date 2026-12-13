@@ -136,6 +136,8 @@ The [pinned Lean implementation](https://github.com/leanprover/lean4/blob/0b77e1
 
 Like [Nix’s store library](https://github.com/NixOS/nix/blob/2.34.0/src/libstore/package.nix), each component keeps its recipe beside its sources. Hydra uses the checked imports in `packaging/lean-imports.json` to select modules and their dependencies. A program can use part of a library. Changing a module outside the selected imports should leave that program’s derivation unchanged.
 
+Each native consumer uses one Batteries provider. A Batteries-only import graph gets a small independent provider. A graph that also uses Mathlib or CSLib gets Batteries from their shared provider so libraries linked into the same process agree on module ownership.
+
 ## Check package boundaries
 
 A local Lake `require` resolves its `path` relative to the `lakefile.toml` that declares it. The root file indexes the workspace. Each child file lists the direct packages its modules import. `python3 scripts/check-lean.py --check-imports` checks both missing and unused child requirements using Lean’s import parser. It checks the workspace package paths and external pins too.

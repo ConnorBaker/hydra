@@ -44,6 +44,27 @@ private def recover (sqlite database : System.FilePath) : IO Unit := do
   let .accepted fresh ← registry.ensure scope "new trigger".toUTF8 request binding
     | throw (IO.userError "fresh trigger for the same inputs did not allocate a run")
   require (fresh.attempt == ⟨2, 0⟩) "fresh trigger reused the original invocation"
+  -- Capture opaque events without assigning them job names or interpreting their bytes.
+  let produce := fun (input : ByteArray) (emit : ByteArray → IO Unit) => do
+    require (input.data == binding.data) "producer received the wrong input"
+    emit trigger
+    emit request
+    return binding
+  let .ok (.sealed committed) ← EvaluationWork.runStream journal fresh.descriptor produce id some
+    | throw (IO.userError "opaque stream was not sealed")
+  require (committed.terminal == ⟨2, binding⟩) "opaque stream lost its terminal observation"
+  let replay : ByteArray → (ByteArray → IO Unit) → IO ByteArray := fun _ _ =>
+    throw (IO.userError "replay restarted an existing producer")
+  let .ok (.sealed recovered) ← EvaluationWork.runStream journal fresh.descriptor replay id some
+    | throw (IO.userError "a one-report page did not recover the full stream seal")
+  require (recovered.terminal == committed.terminal && recovered.descriptor.attempt == fresh.attempt &&
+      recovered.descriptor.input.data == binding.data) "replay changed the stream evidence"
+  let .page retained ← journal.reader.readPage fresh.attempt 0 2
+    | throw (IO.userError "opaque stream disappeared")
+  let #[⟨0, firstBytes⟩, ⟨1, secondBytes⟩] := retained.reports
+    | throw (IO.userError "opaque stream lost report ordinals")
+  require (firstBytes.data == trigger.data && secondBytes.data == request.data)
+    "capture changed the opaque report bytes"
   let .accepted other ← registry.ensure "different scope".toUTF8 trigger request binding
     | throw (IO.userError "same trigger in different scope did not allocate independently")
   require (other.attempt == ⟨3, 0⟩) "different scope reused an evaluator invocation"

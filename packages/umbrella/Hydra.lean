@@ -103,6 +103,7 @@ public import HydraNotifications.Notifications.Subscribers.Recovery
 public import HydraEvaluationShards.ParallelEvaluation
 public import HydraPlanning.Planning
 public import HydraPlanning.Planning.Baseline
+public import HydraPlanning.Planning.Baseline.File
 public import HydraPlanning.Planning.Baseline.Json
 public import HydraPlanning.Planning.Baseline.Producer
 public import HydraElasticity.Planning.Baseline.Relay.Core

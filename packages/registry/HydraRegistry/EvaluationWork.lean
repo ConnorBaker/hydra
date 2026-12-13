@@ -53,25 +53,29 @@ public inductive Error where
 the marker and its count. This observation does not require the worker to
 read the entire report history. The caller can inspect a known attempt even
 after completion removed its dispatch from the inventory. -/
-public def observe [DecidableEq Input] [DecidableEq Report] [DecidableEq RecordedOutcome]
+public def observe [DecidableEq Input] [DecidableEq RecordedOutcome]
     (reader : Reader Input Report RecordedOutcome) (descriptor : Descriptor Input) :
     IO (Except Remote.Error (Observation Input RecordedOutcome)) := do
-  let cursor := Remote.Cursor.initial descriptor.attempt descriptor.input
-  return (← Remote.poll reader cursor 1).map fun progress =>
-    match progress.cursor.terminal with
+  -- A single fresh page has no overlap to compare and can already carry the seal.
+  return (← Remote.pollFresh reader descriptor.attempt descriptor.input 0 none 1).map fun page =>
+    match page.terminal with
     | none => .pending
     | some terminal => .sealed ⟨descriptor, terminal⟩
 
 /-- Let the winner of the attempt's original binding run its producer. A later
 call for the same binding reads the journal and can recover an existing seal.
 An existing open attempt remains pending. Replacing an abandoned run requires
-a fresh attempt identity supplied by the caller. -/
-public def run [DecidableEq Input] [DecidableEq Report] [DecidableEq RecordedOutcome]
+a fresh attempt identity supplied by the caller.
+
+The producer delivers events serially, stops on a consumer exception and
+finishes all callbacks before returning or raising an I/O error. Capture
+needs the encoded events and terminal projection only. -/
+public def runStream [DecidableEq Input] [DecidableEq RecordedOutcome]
     (store : Store Input Report RecordedOutcome) (descriptor : Descriptor Input)
-    (start : Input → Backend Event Job Diagnostic Outcome) (encode : Event → Report)
+    (start : Input → (Event → IO Unit) → IO Outcome) (encode : Event → Report)
     (observeTerminal : Outcome → Option RecordedOutcome) :
     BaseIO (Except Error (Observation Input RecordedOutcome)) := do
-  match ← Capture.run store descriptor.attempt descriptor.input (start descriptor.input) encode observeTerminal with
+  match ← Capture.runStream store descriptor.attempt descriptor.input (start descriptor.input) encode observeTerminal with
   | .error cause => return .error (.capture cause)
   | .ok .existing =>
     match ← (observe store.reader descriptor).toBaseIO with
@@ -81,6 +85,14 @@ public def run [DecidableEq Input] [DecidableEq Report] [DecidableEq RecordedOut
   | .ok (.sealed count outcome) =>
     let some recorded := observeTerminal outcome | return .error .missingOutcome
     return .ok (.sealed ⟨descriptor, ⟨count, recorded⟩⟩)
+
+/-- Capture a named-job backend using only its producer stream. -/
+public def run [DecidableEq Input] [DecidableEq RecordedOutcome]
+    (store : Store Input Report RecordedOutcome) (descriptor : Descriptor Input)
+    (start : Input → Backend Event Job Diagnostic Outcome) (encode : Event → Report)
+    (observeTerminal : Outcome → Option RecordedOutcome) :
+    BaseIO (Except Error (Observation Input RecordedOutcome)) :=
+  runStream store descriptor (fun input => (start input).run) encode observeTerminal
 
 private def Error.asIOError : Error → IO.Error
   | .capture (.beginFailed cause) | .capture (.appendFailed _ cause)
@@ -96,15 +108,24 @@ private def Error.asIOError : Error → IO.Error
 
 /-- Worker callback for recoverable dispatch. A pending attempt supplies no
 evidence and leaves completion pending. The recoverable runner applies the
-caller policy to a seal and resolves with the dispatch's original authority. -/
-public def work [DecidableEq Input] [DecidableEq Report] [DecidableEq RecordedOutcome]
+caller policy to a seal and resolves with the dispatch's original authority. The
+producer follows the serial callback contract of `runStream`. -/
+public def workStream [DecidableEq Input] [DecidableEq RecordedOutcome]
     (store : Store Input Report RecordedOutcome)
-    (start : Input → Backend Event Job Diagnostic Outcome) (encode : Event → Report)
+    (start : Input → (Event → IO Unit) → IO Outcome) (encode : Event → Report)
     (observeTerminal : Outcome → Option RecordedOutcome) (_key : Key)
     (dispatch : Dispatch OperationId Claimant (Descriptor Input)) : IO (Option (Evidence Input RecordedOutcome)) := do
-  match ← run store dispatch.descriptor start encode observeTerminal with
+  match ← runStream store dispatch.descriptor start encode observeTerminal with
   | .error cause => throw cause.asIOError
   | .ok .pending => return none
   | .ok (.sealed evidence) => return some evidence
+
+/-- Adapt a named-job backend to the recoverable dispatch callback. -/
+public def work [DecidableEq Input] [DecidableEq RecordedOutcome]
+    (store : Store Input Report RecordedOutcome)
+    (start : Input → Backend Event Job Diagnostic Outcome) (encode : Event → Report)
+    (observeTerminal : Outcome → Option RecordedOutcome) (_key : Key)
+    (dispatch : Dispatch OperationId Claimant (Descriptor Input)) : IO (Option (Evidence Input RecordedOutcome)) :=
+  workStream store (fun input => (start input).run) encode observeTerminal _key dispatch
 
 end Hydra.Controller.EvaluationWork

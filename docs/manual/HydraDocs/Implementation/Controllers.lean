@@ -757,7 +757,13 @@ The PostgreSQL adapter reserves a separate pool for decisions carrying exact suc
 
 The delivery adapter submits scoped checkpoint inputs. The pool owns the SQL and rechecks the destination and original success with each read or commit. If either publication table is absent and the completion pool is intact, completion reads still work and opening the publication journal fails. Fresh pools provision those tables before accepting work. An older pool with both tables absent needs an explicit migration to publish.
 
-This adapter requires a trusted claimant and checked receipt. Connecting a managed worker, its physical settlement and the gateway to this pool remains open. Existing PostgreSQL deployments record status alone and cannot recover a receipt from a displayed output path.
+This adapter requires a trusted claimant and checked receipt. Existing PostgreSQL deployments record status alone. An output path supplies no success receipt for publication.
+:::
+
+:::definition "postgres-evidenced-launch-authority" (parent := "jobset-web-implementation") (uses := "postgres-native-publication, postgres-managed-worker-launches") (lean := "Hydra.Completion.Postgres.Evidence.openManagedPool, Hydra.Completion.Postgres.Evidence.ManagedPool.pool, Hydra.Completion.Postgres.Evidence.ManagedPool.journal, Hydra.Completion.Postgres.Evidence.ManagedPool.readLaunchable")
+One managed pool supplies the launch journal, completion history and publication authority. Claim checks use the current assignment in that history. Settlement requires an unused permission closed against later claims or a matching retained quiescence attestation. PostgreSQL checks the attestation's identity. The worker supplies evidence of actual termination.
+
+Provision a fresh managed history. Reopening checks its mode, pool and quota and requires its launch and release guards. Connecting the detached executor, managed worker and gateway to this mode remains open.
 :::
 
 ### Replacing a worker or moving its endpoint
@@ -851,8 +857,8 @@ A registration receipt with key and attempt supplies the original input descript
 
 ## Evaluation work from a dispatch
 
-:::definition "evaluation-dispatch-work" (parent := "recoverable-dispatch-implementation") (uses := "recoverable-generation-runner, evaluator-journal-capture, remote-evaluation-cursor") (lean := "Hydra.Controller.EvaluationWork.Descriptor, Hydra.Controller.EvaluationWork.run, Hydra.Controller.EvaluationWork.observe, Hydra.Controller.EvaluationWork.work")
-Descriptors bind immutable inputs to an attempt. Only fresh journal binding starts production. Replay observes the same attempt and any stored seal. Unsealed attempts give no terminal evidence. Reruns require new identities.
+:::definition "evaluation-dispatch-work" (parent := "recoverable-dispatch-implementation") (uses := "recoverable-generation-runner, evaluator-journal-capture, remote-evaluation-cursor") (lean := "Hydra.Controller.EvaluationWork.Descriptor, Hydra.Controller.EvaluationWork.runStream, Hydra.Controller.EvaluationWork.workStream, Hydra.Controller.EvaluationWork.observe")
+Descriptors bind immutable inputs to an attempt. Only fresh journal binding starts production. The registry takes a producer callback, an event encoder and a terminal projection. Job interpretation belongs to its consumers. Replay observes the same attempt and any stored seal. Unsealed attempts give no terminal evidence. Reruns require new identities.
 One bounded page checks attempt and input binding. Evidence pairs descriptor with committed outcome and exclusive report count. Live reads permit partial delivery. Completeness and coverage need separate evidence. `runClassified` can propose failure from sealed unsuccessful exit under original authority. Capture I/O errors skip resolution.
 {bpref "discovery-session-refinement"}[Discovery] and {bpref "completion-session-refinement"}[completion] still require traces connecting starts, callbacks, durable observations and guarded resolution through interruption, replay and replacement.
 :::

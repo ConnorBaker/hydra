@@ -1,7 +1,7 @@
 module
 
 public import HydraPlanning.Planning.Measured
-import HydraPlanning.Planning.Baseline
+import HydraPlanning.Planning.Baseline.File
 import Lean.Data.Json
 
 /-! Bind a trusted recording forecast configuration to local grants before

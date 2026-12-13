@@ -5,6 +5,8 @@ import HydraElasticity.WarmPool.SQLite
 import HydraElasticity.WarmPool.SQLite.Inspection
 import HydraElasticity.WarmPool.Inspection
 public import HydraElasticity.WarmPool.Fleet
+public import HydraPlanning.Planning.Baseline.Json
+import Std.Data.HashMap.Basic
 import Std.Sync.Mutex
 import Std.Time
 import HydraWorker.ReservationScope.Core
@@ -16,6 +18,15 @@ namespace Hydra.Controller.WarmPool
 
 open Lean
 
+/-- The operator assigns a sample file to each standby independently of the lane layout. -/
+public structure Pressure.FileRule where
+  source : UInt64
+  standby : UInt64
+  meter : Planning.Baseline.FilePolicy
+  minIntervalUsec : Nat
+  cpuMilli : Nat
+  deriving FromJson
+
 private structure Config where
   sqlite : Option System.FilePath := none
   ledger : System.FilePath
@@ -26,14 +37,14 @@ private structure Config where
   graceMs : Nat
   kubernetes : Kubernetes.Config
   workers : Array Kubernetes.Target
-  pressure : Option (Array Pressure.Rule) := none
+  pressure : Option (Array Pressure.FileRule) := none
   deriving FromJson
 
 private def onlyFields (json : Json) (allowed : List String) : Except String Unit := do
   for (key, _) in ← json.getObj? do
     unless allowed.contains key do throw s!"unexpected warm pool field {key}"
 
-private def validateRule (workers : List Kubernetes.Target) (rule : Pressure.Rule) : Except String Unit := do
+private def validateRule (workers : List Kubernetes.Target) (rule : Pressure.FileRule) : Except String Unit := do
   let some source := workers.find? (·.claimant == rule.source)
     | throw "unknown pressure source"
   let some standby := workers.find? (·.claimant == rule.standby)
@@ -105,9 +116,9 @@ private def utcMs : IO (Option Nat) := do
   let .ofNat ms := stamp.toMillisecondsSinceUnixEpoch.val | return none
   return some ms
 
--- The operator publishes a complete pair by atomic replacement in a
--- protected directory. A meter outage must not interrupt hard demand.
-private def readPair (path : System.FilePath) : IO (Option Planning.Baseline.Pair) := do
+/-- The operator publishes a complete pair by atomic replacement in a
+protected directory. A meter outage must not interrupt hard demand. -/
+public def Pressure.readFile (path : System.FilePath) : IO (Option Planning.Baseline.Pair) := do
   unless (← path.metadata).type == .file do return none
   IO.FS.withFile path .read fun file => do
     let bytes ← file.read 65536
@@ -115,15 +126,27 @@ private def readPair (path : System.FilePath) : IO (Option Planning.Baseline.Pai
     let some text := String.fromUTF8? bytes | return none
     return ((Json.parse text).bind fromJson?).toOption
 
+/-- Bind a policy and its reader to the same standby. Two standbys may
+measure the same source through different files. The command validates
+standby uniqueness before creating the index. -/
+public def Pressure.fileSources (rules : Array Pressure.FileRule) :
+    UInt64 → Option (Pressure.Rule × IO (Option Planning.Baseline.Pair)) :=
+  let sources := rules.foldl (fun index file =>
+    let rule : Pressure.Rule := ⟨file.source, file.standby, file.meter.toPolicy, file.minIntervalUsec, file.cpuMilli⟩
+    index.insert file.standby (rule, Pressure.readFile file.meter.sample))
+    (∅ : Std.HashMap UInt64 (Pressure.Rule × IO (Option Planning.Baseline.Pair)))
+  fun standby => sources[standby]?
+
 /-- Read one optional reason to prewarm. Only readings newer than the
 controller startup time are eligible. Keep the previous elapsed watermark
 when the sample, source observation or clock is unavailable. -/
-public def checkPressure (ledger : Ledger) (rule : Pressure.Rule) (worker : Worker)
+public def checkPressure (ledger : Ledger) (read : IO (Option Planning.Baseline.Pair))
+    (rule : Pressure.Rule) (worker : Worker)
     (started : Option Nat) (seen : Nat) : IO (Nat × Option Nat) := do
   let noneAvailable : Nat × Option Nat := (seen, none)
   let some start := started | return noneAvailable
   let acquire : IO (Nat × Option Nat) := do
-    let some pair ← readPair rule.meter.sample | return noneAvailable
+    let some pair ← read | return noneAvailable
     unless pair.lastAtMs > start do return noneAvailable
     let source ← ledger.observe rule.source
     let some cut ← utcMs | return noneAvailable
@@ -149,8 +172,9 @@ private def pause (intervalMs : Nat) : BaseIO Unit := do
     remaining := remaining - chunk
 
 private def runLane (ledger : Ledger) (graceMs intervalMs : Nat) (started : Option Nat)
+    (read : UInt64 → IO (Option Planning.Baseline.Pair))
     (write : Bool → String → IO Unit) (once : Bool) (lane : Array Fleet.State) : IO UInt32 := do
-  let check := fun rule worker => checkPressure ledger rule worker started
+  let check := fun (rule : Pressure.Rule) worker => checkPressure ledger (read rule.standby) rule worker started
   let mut progress := lane
   repeat
     let mut next := #[]
@@ -191,7 +215,8 @@ private def supervise (jobs : Array (IO Unit)) : IO Unit := do
     for task in tasks do discard <| IO.wait task
 
 private def Config.prepare (config : Config) :
-    IO (System.FilePath × Array Fleet.Descriptor × Completion.LedgerLineage) := do
+    IO (System.FilePath × Array Fleet.Descriptor × Completion.LedgerLineage ×
+      (UInt64 → IO (Option Planning.Baseline.Pair))) := do
   let some sqlite ← (match config.sqlite with
     | some path => pure (some path)
     | none => return (← IO.getEnv "HYDRA_SCHEDULER_SQLITE").map System.FilePath.mk)
@@ -199,13 +224,13 @@ private def Config.prepare (config : Config) :
   unless sqlite.isAbsolute && config.ledger.isAbsolute && !sqlite.toString.contains '\x00' &&
       !config.ledger.toString.contains '\x00' do
     throw (IO.userError "expected absolute sqlite and ledger paths")
-  let rules := config.pressure.getD #[]
+  let sources := Pressure.fileSources (config.pressure.getD #[])
   let roster ← config.workers.mapM fun target => do
     let provider ← Kubernetes.provider config.kubernetes config.history config.scope target
-    let link := rules.find? (·.standby == target.claimant)
+    let link := (sources target.claimant).map Prod.fst
     return (⟨⟨target.claimant, target.baseline⟩, target.name, provider, link⟩ : Fleet.Descriptor)
   let lineage := Completion.SQLiteHistory.atIdentity "hydra_resource_reserved" config.history sqlite config.ledger
-  return (sqlite, roster, lineage)
+  return (sqlite, roster, lineage, fun standby => ((sources standby).map Prod.snd).getD (pure none))
 
 private def providerJson (observation : Option (View × Bool)) : Json :=
   match observation with
@@ -215,11 +240,11 @@ private def providerJson (observation : Option (View × Bool)) : Json :=
       ("ready", toJson view.ready), ("serving", toJson (view.serving.map (·.text))),
       ("matched", toJson matched)]
 
-private def pressureJson (snapshot : Array (UInt64 × Nat × Demand))
+private def pressureJson (read : IO (Option Planning.Baseline.Pair)) (snapshot : Array (UInt64 × Nat × Demand))
     (worker : Worker) (rule : Pressure.Rule) : IO Json := do
   let sample : IO Json := do
     let some (_, _, source) := snapshot.find? (·.1 == rule.source) | return .null
-    let some pair ← readPair rule.meter.sample | return .null
+    let some pair ← read | return .null
     let some cut ← utcMs | return .null
     let some (rate, candidate) := Inspection.pressure rule worker source pair cut | return .null
     return Json.mkObj [("clockUsec", toJson pair.last.clockUsec),
@@ -232,7 +257,7 @@ A failed provider read preserves the ledger observation and yields a
 nonzero exit after the pass. Pressure is optional. -/
 public def inspectFile (file : System.FilePath) : IO UInt32 := do
   let config ← IO.ofExcept ((Json.parse (← IO.FS.readFile file)).bind parseConfig)
-  let (sqlite, roster, lineage) ← config.prepare
+  let (sqlite, roster, lineage, read) ← config.prepare
   let snapshot ← SQLite.inspect sqlite config.ledger lineage config.scope (config.workers.map (·.claimant))
   unless snapshot.map Prod.fst == roster.map (·.worker.claimant) do
     throw (IO.userError "unexpected warm pool inspection roster")
@@ -243,7 +268,7 @@ public def inspectFile (file : System.FilePath) : IO UInt32 := do
       IO.eprintln s!"hydra-scheduler: warm-pool {descriptor.name}: provider observation unavailable"
       failed := true
     let pressure ← descriptor.link.toList.mapM fun rule => do
-      return ("pressure", ← pressureJson snapshot descriptor.worker rule)
+      return ("pressure", ← pressureJson (read rule.standby) snapshot descriptor.worker rule)
     let row := Json.mkObj ([("claimant", toJson claimant), ("name", toJson descriptor.name),
       ("epoch", toJson epoch), ("charged", toJson demand.charged),
       ("generation", toJson demand.generation), ("admitted", toJson (demand.admitted.map (·.text))),
@@ -260,7 +285,7 @@ public def runFile (file : System.FilePath) (once : Bool) : IO UInt32 := do
   -- Never reuse a reading from before this process. Pressure requires
   -- synchronized clocks and a UTC cut that cannot regress across restarts.
   let started ← if config.pressure.isSome then utcMs else pure none
-  let (sqlite, roster, lineage) ← config.prepare
+  let (sqlite, roster, lineage, read) ← config.prepare
   let ledger ← SQLite.openLedger sqlite config.ledger lineage config.scope (config.workers.map (·.claimant))
   let out ← IO.getStdout
   let err ← IO.getStderr
@@ -270,7 +295,7 @@ public def runFile (file : System.FilePath) (once : Bool) : IO UInt32 := do
     stream.putStrLn line
     stream.flush
   let lanes := Fleet.lanes (if once then 1 else config.parallelism) roster
-  let run := runLane ledger config.graceMs config.intervalMs started write once
+  let run := runLane ledger config.graceMs config.intervalMs started read write once
   if let #[lane] := lanes then return ← run lane
   supervise (lanes.map fun lane => discard (run lane))
   return 0

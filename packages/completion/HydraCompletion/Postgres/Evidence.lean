@@ -9,7 +9,9 @@ import all HydraCompletion.ReservedPostgres
 import HydraSql.Sql
 
 /-! A separate PostgreSQL reservation pool for evidence-bearing decisions.
-Status-only grants and launch permissions do not belong to this history. -/
+Standalone pools rely on caller-supplied settlement. Managed pools
+couple the launch permission and its settlement guard to this history.
+Neither mode can adopt a status-only grant. -/
 
 namespace Hydra.Completion.Postgres.Evidence
 
@@ -77,16 +79,42 @@ public def Pool.store (pool : Pool) : ReservedEvidenceStore UInt64 UInt64 String
     held := ReservedPostgres.held table execute
   }
 
-/-- Provision the immutable pool binding and return its identity in the
-same transaction. Every subsequent operation requires a writable primary
-and checks that binding and identity inside the selected transaction.
-A fixed client must still exclude divergent writable copies of the history.
-An explicitly routed client also checks its selected writer epoch. -/
-public def openPool (authority : LaunchAuthority) (name : String) (slots : UInt64) : IO Pool := do
+private inductive Settlement where
+  | standalone
+  | managed
+
+-- Existing names are exact UTF-8 bytes. A leading FF cannot occur in
+-- that encoding, even for names containing NUL. Pin the mode in the
+-- original immutable key so an old standalone opener also rejects it.
+private def Settlement.encode (mode : Settlement) (name : String) : IO String := do
   let encoded ← Sql.encodeDispatchDescriptor name
+  return match mode with
+    | .standalone => encoded
+    | .managed => "ff" ++ encoded
+
+-- Require the original journal and an enabled guard even for a cached
+-- client. Reopening a partially restored pool cannot mint new permissions.
+private def Settlement.check : Settlement → String
+  | .standalone => ""
+  | .managed => s!"
+    AND to_regclass('{table}.launches') IS NOT NULL
+    AND to_regprocedure('{table}.claim_launch(numeric,numeric,numeric,numeric,text,bytea,bytea,bytea)') IS NOT NULL
+    AND current_setting('session_replication_role') <> 'replica'
+    AND EXISTS (
+      SELECT 1 FROM pg_catalog.pg_trigger
+      WHERE tgrelid = '{table}.slot_grants'::regclass AND tgname = 'require_launch_settlement'
+        AND tgfoid = to_regprocedure('{table}.require_launch_settlement()')
+        AND tgenabled IN ('O', 'A'))"
+
+private def provisionPool (mode : Settlement) (authority : LaunchAuthority)
+    (name : String) (slots : UInt64) : IO Pool := do
+  let encoded ← mode.encode name
+  let launches := match mode with
+    | .standalone => ""
+    | .managed => s!"EXECUTE $managed${Hydra.Agent.RecoveryPostgres.schema .evidenced}$managed$;"
   let (route, provider) ← modeLiterals authority.mode
   let binding := s!"singleton AND name = decode('{encoded}', 'hex') AND slots = {slots}
-    AND route_scope IS NOT DISTINCT FROM {route} AND route_authority IS NOT DISTINCT FROM {provider}"
+    AND route_scope IS NOT DISTINCT FROM {route} AND route_authority IS NOT DISTINCT FROM {provider}{mode.check}"
   -- Capture freshness under the schema lock before issuing any DDL. A
   -- partial restore must not rebind existing grants to a new authority.
   let provision := s!"
@@ -108,6 +136,7 @@ public def openPool (authority : LaunchAuthority) (name : String) (slots : UInt6
         ALTER TABLE {table}.slot_pool ADD COLUMN route_authority text;
         INSERT INTO {table}.slot_pool (singleton, name, slots, route_scope, route_authority)
         VALUES (true, decode('{encoded}', 'hex'), {slots}, {route}, {provider});
+        {launches}
         CREATE TABLE {table}.publication_policy (
           singleton boolean PRIMARY KEY CHECK (singleton), binding bytea);
         INSERT INTO {table}.publication_policy VALUES (true, NULL);
@@ -135,6 +164,43 @@ public def openPool (authority : LaunchAuthority) (name : String) (slots : UInt6
     {sql}" false
   let lineage : LedgerLineage := ⟨table, identity, discard (execute "SELECT 1" true)⟩
   return representation.2 ⟨lineage, execute⟩
+
+/-- Provision the immutable pool binding and return its identity in the
+same transaction. Every subsequent operation requires a writable primary
+and checks that binding and identity inside the selected transaction.
+A fixed client must still exclude divergent writable copies of the history.
+An explicitly routed client also checks its selected writer epoch. -/
+public def openPool (authority : LaunchAuthority) (name : String) (slots : UInt64) : IO Pool :=
+  provisionPool .standalone authority name slots
+
+private opaque managedRepresentation : Σ carrier : Type, Pool ≃ carrier := ⟨Pool, Equiv.refl _⟩
+
+/-- One evidenced reservation authority with managed physical settlement.
+A standalone pool cannot supply this capability. -/
+public def ManagedPool := managedRepresentation.1
+
+/-- Provision the journal and settlement guard only on a new history.
+A reopen requires the same mode, route, pool and quota. -/
+public def openManagedPool (authority : LaunchAuthority) (name : String) (slots : UInt64) :
+    IO ManagedPool := do
+  return managedRepresentation.2 (← provisionPool .managed authority name slots)
+
+/-- The same pinned pool for grants, exact terminal decisions and publication. -/
+public def ManagedPool.pool (managed : ManagedPool) : Pool := managedRepresentation.2.symm managed
+
+/-- The worker is trusted to attest actual whole-occurrence quiescence.
+The database checks the identity and rejects release without that retained
+attestation or an unused permission closed against future claims. -/
+public def ManagedPool.journal (managed : ManagedPool) : Hydra.Agent.Recovery.Journal UInt64 UInt64 String :=
+  let adapter := managed.pool.adapter
+  launchJournal .evidenced adapter.execute (some adapter.lineage)
+
+/-- Observe a pending, held, unretired claim on this history before
+entering the independent local execution gate. -/
+public def ManagedPool.readLaunchable (managed : ManagedPool) (key : Key)
+    (dispatch : GrantRecovery.Dispatch UInt64 UInt64 String) :
+    IO (Option Hydra.Agent.Recovery.ManagedPermission) :=
+  readLaunchableIn .evidenced managed.pool.adapter.execute key dispatch "true"
 
 open Hydra.Completion.Postgres.Publication (Authorization Target Link)
 

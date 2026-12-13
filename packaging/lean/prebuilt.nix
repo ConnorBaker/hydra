@@ -65,6 +65,12 @@ let
     require = [ "lean-grpc" ];
     inherited = [ ];
   };
+  batteries = {
+    name = "batteries";
+    roots = [ "Batteries" ];
+    require = [ "batteries" ];
+    inherited = [ ];
+  };
   groups = [
     grpc
     {
@@ -183,7 +189,17 @@ let
         extend (if needsFull then full else base) (lib.subtractLists shared requested);
     };
   built = map prebuild groups;
-  select = modules: builtins.filter (group: imports group modules != [ ]) built;
+  # Choose once for the whole consumer. Mathlib and CSLib already provide
+  # Batteries, so a mixed graph must use their copy on every dependency path.
+  select =
+    modules:
+    map (
+      group:
+      if group.name == "mathlib" && imports group modules == imports batteries modules then
+        prebuild batteries
+      else
+        group
+    ) (builtins.filter (group: imports group modules != [ ]) built);
 in
 {
   hasGrpc = modules: imports grpc modules != [ ];

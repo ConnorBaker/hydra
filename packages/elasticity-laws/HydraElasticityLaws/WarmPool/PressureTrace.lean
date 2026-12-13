@@ -19,7 +19,7 @@ local notation "Token" => ST.Internal.Void IO.RealWorld
 
 variable {worker : Worker} {ledger : Ledger} {provider : Provider} {graceMs : Nat}
   {clock : IO Nat} {since idle : Option Idle} {s u t : Token}
-  {rule : Rule} {started : Option Nat} {seen mark value : Nat}
+  {input : IO (Option Planning.Baseline.Pair)} {rule : Rule} {started : Option Nat} {seen mark value : Nat}
 
 private theorem caught {action : IO (Nat × Option Nat)}
     (ok : (tryCatch action fun _ => pure (seen, none)) s = .ok (mark, some value) t) :
@@ -37,9 +37,9 @@ private theorem caught {action : IO (Nat × Option Nat)}
   · cases ok
 
 private theorem read_pressure
-    (ok : checkPressure ledger rule worker started seen s = .ok (mark, some value) t) :
+    (ok : checkPressure ledger input rule worker started seen s = .ok (mark, some value) t) :
     ∃ start pair source cut a b, started = some start ∧
-      readPair rule.meter.sample s = .ok (some pair) a ∧ start < pair.lastAtMs ∧
+      input s = .ok (some pair) a ∧ start < pair.lastAtMs ∧
       ledger.observe rule.source a = .ok source b ∧ utcMs b = .ok (some cut) t ∧
       evaluate rule worker source pair cut seen = (mark, some value) := by
   cases started with
@@ -47,7 +47,7 @@ private theorem read_pressure
   | some start =>
     simp only [checkPressure] at ok
     have result := caught ok
-    obtain ⟨pair, a, file, more⟩ := EST.bind_ok.mp result
+    obtain ⟨pair, a, acquired, more⟩ := EST.bind_ok.mp result
     cases pair with
     | none => cases more
     | some pair =>
@@ -61,21 +61,22 @@ private theorem read_pressure
         | some cut =>
           change EST.Out.ok (evaluate rule worker source pair cut seen) finish = _ at done
           obtain ⟨eq, rfl⟩ := EST.Out.ok.inj done
-          exact ⟨start, pair, source, cut, a, b, rfl, file, later, read, utc, eq⟩
+          exact ⟨start, pair, source, cut, a, b, rfl, acquired, later, read, utc, eq⟩
       · cases more
 
-/-- The CLI read a post-start meter pair, observed the configured source
+/-- The reader supplied a post-start meter pair, observed the configured source
 and took its UTC cut, in that order. -/
-public def Sampled (ledger : Ledger) (rule : Rule) (start : Nat) (pair : Planning.Baseline.Pair)
+public def Sampled (ledger : Ledger) (input : IO (Option Planning.Baseline.Pair))
+    (rule : Rule) (start : Nat) (pair : Planning.Baseline.Pair)
     (source : Demand) (cut : Nat) (s t : Token) : Prop :=
-  ∃ a b, readPair rule.meter.sample s = .ok (some pair) a ∧ start < pair.lastAtMs ∧
+  ∃ a b, input s = .ok (some pair) a ∧ start < pair.lastAtMs ∧
     ledger.observe rule.source a = .ok source b ∧ utcMs b = .ok (some cut) t
 
 /-- For a worker outside the warm floor with no charge of its own, activation
 after the command's pressure check requires accepted evidence from a distinct
 source. Provider writes, readiness and gate reopening concern the standby. -/
 public theorem prewarmed_trace {demand : Demand} {signal : Option Nat} {before : Token}
-    (sample : checkPressure ledger rule worker started seen before = .ok (mark, signal) s)
+    (sample : checkPressure ledger input rule worker started seen before = .ok (mark, signal) s)
     (standby : worker.baseline = false)
     (observed : ledger.observe worker.claimant s = .ok demand u)
     (uncharged : demand.charged = false)
@@ -83,7 +84,7 @@ public theorem prewarmed_trace {demand : Demand} {signal : Option Nat} {before :
       .ok (idle, .activated) t) :
     ∃ start pair source cut cpu now view fresh c v p q,
       started = some start ∧ signal = some cpu ∧
-      Sampled ledger rule start pair source cut before s ∧
+      Sampled ledger input rule start pair source cut before s ∧
       Accepted rule worker source pair cut seen cpu ∧ clock u = .ok now c ∧
       provider.observe worker.claimant c = .ok view v ∧
       provider.set worker.claimant view.version true v = .ok () p ∧

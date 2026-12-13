@@ -837,10 +837,10 @@ Retained end excludes replay. Forgetting it permits reuse at the same cut. Requi
 A successful extra-target turn returns running, warming or activated and resets idle history. Absent pressure preserves ordinary behavior. The idle invariant survives changing signals. Signal loss cannot revive old grace or remove charges. Contraction still needs authority close.
 :::
 
-:::definition "warm-pool-pressure-command" (parent := "warm-pool-implementation") (uses := "warm-pool-fleet-turn, warm-pool-pressure-evidence, warm-pool-pressure-grace, kubernetes-warm-worker-scaling") (lean := "Hydra.Controller.WarmPool.checkPressure, Hydra.Controller.WarmPool.runFile")
+:::definition "warm-pool-pressure-command" (parent := "warm-pool-implementation") (uses := "warm-pool-fleet-turn, warm-pool-pressure-evidence, warm-pool-pressure-grace, kubernetes-warm-worker-scaling") (lean := "Hydra.Controller.WarmPool.Pressure.FileRule, Hydra.Controller.WarmPool.Pressure.fileSources, Hydra.Controller.WarmPool.checkPressure, Hydra.Controller.WarmPool.runFile")
 Enroll the full roster before polling. Supply shared ledger and startup time. Continuous lanes own consecutive groups and sleep independently. First lanes receive one extra worker each until balanced. Report reconciliation errors, reset only that worker’s idle evidence and continue. Serialize output through flush. Unexpected lane exit cancels and joins all tasks. Cancellation during sleep or between workers cannot bound outstanding calls.
 
-Each standby has at most one source. Check sample against startup, observe source charges then reread UTC. Missing observations preserve ordinary demand. Keep elapsed watermark even on provider failure to prevent repeated warming. Require protected bounded local reads, meter continuity and trusted UTC across restarts. Attribution and clock alignment remain external.
+Each standby has at most one source. The file command binds a reader by standby identity for continuous polling and inspection. Pressure accepts a reader returning an optional pair. It checks the sample against startup, observes source charges and then rereads UTC. Missing observations preserve demand and the elapsed watermark. Attribution and clock alignment remain external.
 :::
 
 ## Sampling and forwarding the baseline

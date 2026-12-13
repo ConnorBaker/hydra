@@ -85,6 +85,8 @@ Two independent Lean sweeps started both callbacks on one held assignment. Accou
 
 The {bpref "postgres-managed-worker-launches"}[PostgreSQL launch fixture] races independent clients for one held grant. Lose the acquired permission reply and restart the writer immediately. A fresh Lean process recovers the occurrence and settles using the fixture’s supplied quiescence evidence. Delayed claims cannot reopen unused retirement. Another grant cannot reuse the occurrence. Unrelated capacity stays charged. Promoted-writer correspondence remains open.
 
+The same fixture exercises the {bpref "postgres-evidenced-launch-authority"}[managed evidence pool]. A grant in a separate status history supplies no permission there. Exact terminal bytes survive restart while capacity stays held. A matching retired occurrence with fixture-supplied quiescence permits release. Wrong occurrence, mode, missing journal or disabled settlement trigger cause refusal.
+
 The configured worker uses native gRPC and SCRAM PostgreSQL. Despite conflicting ambient settings, supervisor and detached reader agree on authenticated service and claim. The reader rejects another pool. Injected systemd and Nix commands check absence of the ambient password and supply checked output for completion and settlement. The managed Nix VM exercises actual processes.
 
 :::table +header

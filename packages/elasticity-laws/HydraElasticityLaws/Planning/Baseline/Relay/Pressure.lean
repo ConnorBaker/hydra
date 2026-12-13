@@ -18,13 +18,13 @@ open Hydra.Controller.WarmPool
 local notation "Token" => ST.Internal.Void IO.RealWorld
 
 variable {ledger : Ledger} {rule : Pressure.Rule} {worker : Worker}
-  {started : Option Nat} {seen mark cpu : Nat} {u v : Token}
+  {path : System.FilePath} {started : Option Nat} {seen mark cpu : Nat} {u v : Token}
 
 /-- File coherence for this poll and this reader cut. The reader can fail.
 Any successful observation must give the same pair, possibly from another write.
 A later replacement between these operations can invalidate this premise. -/
 public def Visible (path : System.FilePath) (pair : Pair) (u : Token) : Prop :=
-  ∀ other w, readPair path u = .ok (some other) w → other = pair
+  ∀ other w, Pressure.readFile path u = .ok (some other) w → other = pair
 
 private theorem successful {α : Type} {action : IO α} {handle : IO.Error → IO α}
     {x : α} (ok : action u = .ok x v) :
@@ -34,8 +34,8 @@ private theorem successful {α : Type} {action : IO α} {handle : IO.Error → I
   rw [ok]
 
 private theorem use_sample {start : Nat} {pair : Pair} {source : Demand} {cut : Nat}
-    (sample : Sampled ledger rule start pair source cut u v) :
-    checkPressure ledger rule worker (some start) seen u =
+    (sample : Sampled ledger (Pressure.readFile path) rule start pair source cut u v) :
+    checkPressure ledger (Pressure.readFile path) rule worker (some start) seen u =
       .ok (Pressure.evaluate rule worker source pair cut seen) v := by
   obtain ⟨a, b, file, later, observed, time⟩ := sample
   simp only [checkPressure]
@@ -58,18 +58,18 @@ private theorem marked {source : Demand} {pair : Pair} {cut : Nat}
 
 /-- Under agreement on the decoded pair, a successful publication contributes
 a positive pressure signal exactly when the command reads it after startup,
-observes the source charge and passes the rule at its own cut. The two
-policies need only share the destination. The elapsed endpoint becomes
-the mark, even if a later provider operation fails. -/
+observes the source charge and passes the rule at its own cut. The reader
+uses the relay destination. The relay and command apply their own policies.
+The elapsed endpoint becomes the mark even if a later provider operation fails. -/
 public theorem published_pressure_iff {config : Config} {read : IO (Option Pair)}
     {pair : Pair} {s t : Token}
     (poll : relayOnce config read s = .ok (some pair) t)
-    (same : rule.meter.sample = config.meter.sample)
+    (same : path = config.meter.sample)
     (visible : Visible config.meter.sample pair u) :
-    checkPressure ledger rule worker started seen u = .ok (mark, some cpu) v ↔
+    checkPressure ledger (Pressure.readFile path) rule worker started seen u = .ok (mark, some cpu) v ↔
       ∃ a b start source cut,
         read a = .ok (some pair) b ∧ Published config pair s a b t ∧
-        started = some start ∧ Sampled ledger rule start pair source cut u v ∧
+        started = some start ∧ Sampled ledger (Pressure.readFile path) rule start pair source cut u v ∧
         Pressure.Accepted rule worker source pair cut seen cpu ∧ mark = pair.last.clockUsec := by
   constructor
   · intro ok
@@ -93,9 +93,9 @@ public theorem published_activation {config : Config} {read : IO (Option Pair)}
     {pair : Pair} {s t w x : Token} {signal : Option Nat} {demand : Demand}
     {provider : Provider} {graceMs : Nat} {clock : IO Nat} {since idle : Option Idle}
     (poll : relayOnce config read s = .ok (some pair) t)
-    (same : rule.meter.sample = config.meter.sample)
+    (same : path = config.meter.sample)
     (visible : Visible config.meter.sample pair u)
-    (sample : checkPressure ledger rule worker started seen u = .ok (mark, signal) v)
+    (sample : checkPressure ledger (Pressure.readFile path) rule worker started seen u = .ok (mark, signal) v)
     (outside : worker.baseline = false)
     (observed : ledger.observe worker.claimant v = .ok demand w)
     (uncharged : demand.charged = false)
@@ -103,7 +103,7 @@ public theorem published_activation {config : Config} {read : IO (Option Pair)}
       .ok (idle, .activated) x) :
     ∃ a b start source cut value,
       read a = .ok (some pair) b ∧ Published config pair s a b t ∧
-      started = some start ∧ Sampled ledger rule start pair source cut u v ∧
+      started = some start ∧ Sampled ledger (Pressure.readFile path) rule start pair source cut u v ∧
       signal = some value ∧ Pressure.Accepted rule worker source pair cut seen value ∧
       mark = pair.last.clockUsec := by
   obtain ⟨_, _, _, _, value, _, _, _, _, _, _, _, _, yes, _⟩ :=
