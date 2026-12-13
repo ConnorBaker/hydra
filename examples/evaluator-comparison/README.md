@@ -168,5 +168,5 @@ nix run .#hydra-compare-releases -- --output _out/release-trial
 This runs the evaluators directly without instantiating derivations. Each
 revision has a `comparison/summary.json` alongside the raw reports and
 timings. The runs share a store and page cache. See the
-[verification guide](../../docs/manual/HydraDocs/Verification.lean)
+[verification guide](../../docs/manual/HydraDocs/Verification/Releases.lean)
 for the comparison rules and resource limits.
