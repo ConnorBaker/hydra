@@ -64,6 +64,22 @@ def AuthorityReply.decode (b : ByteArray) : Except String AuthorityReply := do
     result := (Proto.Wire.fieldUInt32? fields 2).getD 0
   }
 
+structure WorkerRouteReceipt where
+  echo : ByteArray := ByteArray.empty
+  deriving Inhabited
+
+def WorkerRouteReceipt.encode (m : WorkerRouteReceipt) : ByteArray :=
+  Id.run do
+    let mut acc := ByteArray.empty
+    if !m.echo.isEmpty then acc := Proto.Wire.encodeBytes acc 1 m.echo
+    return acc
+
+def WorkerRouteReceipt.decode (b : ByteArray) : Except String WorkerRouteReceipt := do
+  let fields ← Proto.Wire.decodeFields (Bytes.Slice.ofByteArray b)
+  return {
+    echo := (Proto.Wire.fieldBytes? fields 1).getD ByteArray.empty
+  }
+
 /-- Service `NamedAuthority` client stub (typed). -/
 structure NamedAuthorityStub where
   channel : Grpc.Channel
@@ -93,5 +109,35 @@ def registerNamedAuthorityInvokeWithContext (s : Grpc.Server)
     (h : Grpc.ServerCallContext → AuthorityRequest → IO (AuthorityReply × Grpc.Status)) : Grpc.Server :=
   Grpc.Server.registerTypedWithContext s "hydra.authority.v1.NamedAuthority" "Invoke"
     AuthorityRequest.decode AuthorityReply.encode h
+
+/-- Service `WorkerRoute` client stub (typed). -/
+structure WorkerRouteStub where
+  channel : Grpc.Channel
+
+namespace WorkerRouteStub
+
+/-- Unary `Check`: `AuthorityRequest` → `WorkerRouteReceipt`. -/
+def Check (self : WorkerRouteStub) (req : AuthorityRequest) : IO (Except String WorkerRouteReceipt) := do
+  let res ← Grpc.Channel.unary self.channel "hydra.authority.v1.WorkerRoute" "Check" (AuthorityRequest.encode req)
+  if res.status.code != .ok then return .error res.status.message
+  return WorkerRouteReceipt.decode res.message
+
+end WorkerRouteStub
+
+/-- Register a typed unary handler for `WorkerRoute/Check`. -/
+def registerWorkerRouteCheck (s : Grpc.Server)
+    (h : AuthorityRequest → IO (WorkerRouteReceipt × Grpc.Status)) : Grpc.Server :=
+  Grpc.Server.register s "hydra.authority.v1.WorkerRoute" "Check" fun reqBytes => do
+    match AuthorityRequest.decode reqBytes with
+    | .error e => return (ByteArray.empty, Grpc.Status.invalidArgument e)
+    | .ok req =>
+      let (resp, st) ← h req
+      return (WorkerRouteReceipt.encode resp, st)
+
+/-- Register a typed unary handler with `ServerCallContext` for `WorkerRoute/Check`. -/
+def registerWorkerRouteCheckWithContext (s : Grpc.Server)
+    (h : Grpc.ServerCallContext → AuthorityRequest → IO (WorkerRouteReceipt × Grpc.Status)) : Grpc.Server :=
+  Grpc.Server.registerTypedWithContext s "hydra.authority.v1.WorkerRoute" "Check"
+    AuthorityRequest.decode WorkerRouteReceipt.encode h
 
 end hydra_authority_v1

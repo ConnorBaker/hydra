@@ -5,7 +5,7 @@ public import HydraRegistry.RealizationHandoff
 public import HydraEvaluationShards.ShardAuthority.JournalBinding
 public import HydraEvaluationShards.ShardAuthority.SQLite
 public import HydraEvaluation.IetsJournal
-import HydraSql.Sql
+import HydraFoundation.Hex
 
 /-!
 # Materialization of accepted shard reports
@@ -19,7 +19,6 @@ namespace Hydra.Controller.ShardAuthority.Materialize
 
 open Lean
 open Hydra.Controller
-open Hydra.Completion.Sql (encodeBlob)
 open Hydra.Evaluator
 open Hydra.Evaluator.Journal (Attempt)
 open Hydra.Realization.Registration (Intent Result)
@@ -33,13 +32,13 @@ public def parentId (attempt : Attempt) : String :=
 parent request. The controller is responsible for authenticating this binding
 before placing work. -/
 public def parentInput (input : ParallelEvaluation.Input) : String :=
-  let snapshot := encodeBlob input.snapshot
-  let context := encodeBlob input.context
+  let snapshot := Hex.encode input.snapshot
+  let context := Hex.encode input.context
   if let some limit := input.inventoryRowLimit then
-    (toJson (input.source, snapshot, context, input.operation.map encodeBlob, "branchInventory-v1", limit)).compress
+    (toJson (input.source, snapshot, context, input.operation.map Hex.encode, "branchInventory-v1", limit)).compress
   else match input.operation with
   | none => (toJson (input.source, snapshot, context)).compress
-  | some operation => (toJson (input.source, snapshot, context, encodeBlob operation)).compress
+  | some operation => (toJson (input.source, snapshot, context, Hex.encode operation)).compress
 
 /-- The immutable shard authority record for the accepted parent. -/
 public def parentFor (attempt : Attempt) (input : ParallelEvaluation.Input) (root : SQLite.Obligation) :

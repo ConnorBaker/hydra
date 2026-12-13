@@ -1,3 +1,4 @@
+import HydraFoundation.Hex
 import HydraFoundation.Injective
 import HydraPlacementRpc.Grpc.Upload.Transaction
 import HydraPlacementLaws.Grpc.Upload.Ordered
@@ -16,7 +17,7 @@ variable {token : String} {before after : World}
 /-- The actual bytes supplied by one successful draw before taking
 the mutex. The IO worlds here do not order concurrent operations. -/
 def Drawn (token : String) (raw : ByteArray) : Prop :=
-  token = Hydra.Completion.Sql.encodeBlob raw ∧
+  token = Hydra.Hex.encode raw ∧
   ∃ first final, IO.getRandomBytes 32 first = .ok raw final
 
 /-- The handle generator uses all returned bytes. -/

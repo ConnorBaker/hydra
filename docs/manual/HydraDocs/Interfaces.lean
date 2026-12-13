@@ -1,5 +1,5 @@
 import HydraWorkerRpc.NamedAuthority
-import HydraCompletion.Discovery
+import HydraAuthority.Discovery
 import HydraCompletionApi.Evidence
 import HydraCompletionApi.LaunchRecovery
 import HydraSql.ManagedRetention

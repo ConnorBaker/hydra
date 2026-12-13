@@ -1,7 +1,7 @@
 module
 
 public import HydraWorkerRpc.WorkerDispatch
-public import HydraSql.ResourceReservation
+public import HydraCompletionApi.ResourceReservation
 public import HydraExecutionLaws.ExecutionSettlement
 import all HydraCompletionApi.GrantRecovery
 import all HydraCompletionApi.AuthorizedCompletion

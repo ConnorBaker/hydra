@@ -1,6 +1,7 @@
 module
 
 public import HydraQueue.NamedRealizationConsumer
+public import HydraQueue.NamedRealizationConsumer.Route
 public import HydraWorker.Recovery
 public import HydraWorker.ReservationScope
 public import HydraSql.ResourceReservation
@@ -22,14 +23,6 @@ namespace Hydra.Controller.NamedRealizationConsumer
 open Hydra.Completion
 open Hydra.Agent
 open Lean (FromJson Json fromJson?)
-
-/-- Endpoint for one claimant of a protected worker ledger. -/
-public structure Route where
-  claimant : UInt64
-  host : String
-  port : Nat
-  timeoutMs : Option Nat := none
-  deriving FromJson
 
 /-- Admission and consumer configurations may share a file. -/
 public structure Config where

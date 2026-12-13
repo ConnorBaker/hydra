@@ -23,10 +23,6 @@ name = "hydra-lib-authority"
 path = "../authority"
 
 [[require]]
-name = "hydra-lib-completion"
-path = "../completion"
-
-[[require]]
 name = "hydra-lib-completion-api"
 path = "../completion-api"
 
@@ -51,6 +47,10 @@ name = "hydra-lib-ingestion"
 path = "../ingestion"
 
 [[require]]
+name = "hydra-lib-nix"
+path = "../nix"
+
+[[require]]
 name = "hydra-lib-queue"
 path = "../queue"
 
@@ -61,10 +61,6 @@ path = "../registry"
 [[require]]
 name = "hydra-lib-sessions"
 path = "../sessions"
-
-[[require]]
-name = "hydra-lib-worker"
-path = "../worker"
 
 [[lean_lib]]
 globs = [ "HydraRegistryLaws.+" ]

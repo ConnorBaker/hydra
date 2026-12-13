@@ -21,6 +21,7 @@ import HydraRegistryLaws.JobsetRunRegistry.GrpcObservation
 import HydraRegistryLaws.JobsetRunRegistry.Recovery
 import HydraRegistryLaws.JobsetRunRegistry.Revisits
 import HydraDelivery.NativePublication
+import HydraDelivery.NativePublication.Postgres
 import HydraDelivery.NativePublication.SQLite
 import HydraNotifications.Notifications
 import HydraNotifications.Notifications.Refinement
@@ -742,11 +743,17 @@ Worker artifact and success commit together. After reply loss a replacement matc
 :::
 
 :::definition "native-retained-publication" (parent := "jobset-web-implementation") (uses := "web-dynamic-worker-realization, worker-ledger-continuity, nix-verified-output-transfer, nix-retention-registry") (lean := "Hydra.Controller.NativePublication.readCompleted, Hydra.Controller.NativePublication.Journal.read, Hydra.Controller.NativePublication.publish, Hydra.Store.Retention.Registry.matchesReference, Hydra.Controller.NativePublication.observe, Hydra.Controller.NativePublication.Current.exactRoot, Hydra.Controller.NativePublication.SQLite.openJournal, Hydra.Web.Jobsets.NativeWorker.Pool.advance, Hydra.Web.Jobsets.NativeWorker.Pool.observePublication")
-Publication of a historical native success requires the pinned SQLite family and identity. Each journal read and commit checks terminal success, winning assignment, operation, claimant, descriptor and receipt. Only matching success without a reference counts as unpublished.
+Publication of a historical native success requires the pinned completion ledger. The dynamic gateway uses SQLite. Each journal read and commit checks terminal success, winning assignment, operation, claimant, descriptor and receipt. Only matching success without a reference counts as unpublished.
 
 Recovery resumes prepared roots. Replay after commit reply loss checks durable reference, destination policy and artifact without source contact or root repair. Current checks require canonical reference, registered retention and agreement with worker path, NAR hash and size. Missing indirect roots hide the published path despite remaining bytes. Success persists. Settlement remains separate.
 
 Receipts bind the root. Copy checks both full closures. Use distinct authority namespaces per root directory and bind destination policy before dispatch. Preserve dependencies since realization, selector meanings and protected roots. A point check cannot guarantee future retention.
+:::
+
+:::definition "postgres-native-publication" (parent := "jobset-web-implementation") (uses := "native-retained-publication, postgres-routed-launch-authority") (lean := "Hydra.Completion.Postgres.Evidence.openPool, Hydra.Completion.Postgres.Evidence.Pool.store, Hydra.Controller.NativePublication.Postgres.openJournal")
+The PostgreSQL adapter reserves a separate pool for decisions carrying exact success receipts. Each operation checks the ledger identity and authority binding in the transaction. Routed calls also check the writer epoch. A fixed endpoint requires exclusive writable history. The publication journal binds one destination policy and links a retained reference only to the exact successful grant.
+
+This adapter requires a trusted claimant and checked receipt. Connecting a managed worker, its physical settlement and the gateway to this pool remains open. Existing PostgreSQL deployments record status alone and cannot recover a receipt from a displayed output path.
 :::
 
 ### Replacing a worker or moving its endpoint

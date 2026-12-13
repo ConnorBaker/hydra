@@ -1,4 +1,7 @@
 import HydraCompletion.ReservedSQLite
+import HydraCompletion.ReservedPostgres
+import HydraDelivery.NativePublication.Postgres
+import HydraSql.Sql
 import HydraSql.SQLiteHistory
 import HydraDelivery.NativePublication.SQLite
 import HydraNix.Realization
@@ -70,7 +73,8 @@ private def openFixture (sqlite nix nixStore directory : System.FilePath) (avail
   let destination ← openDestination nix nixStore "/nix/store" (settings directory available)
   return (completed, journal, destination)
 
-private def seed (sqlite nix nixStore directory : System.FilePath) : IO Unit := do
+private def seedWith (store : ReservedEvidenceStore UInt64 UInt64 String ByteArray)
+    (nix nixStore directory : System.FilePath) (beforeResolve : IO Unit) : IO Unit := do
   let root ← IO.Process.run {
     cmd := nix.toString
     args := #["--store", source directory, "eval", "--raw", "--expr",
@@ -81,7 +85,6 @@ private def seed (sqlite nix nixStore directory : System.FilePath) : IO Unit := 
     ("drvPath", toJson derivation), ("outputs", Json.mkObj [("out", toJson root)])]]).compress
   let bundle ← IO.ofExcept (Realization.observeBuild ⟨nixStore, source directory⟩ "/nix/store"
     document derivation report)
-  let store ← ledger sqlite directory
   let call ← proposal directory
   store.reserve key
   let .grant (.recorded (.granted assignment)) ← store.grant key call.operation call.request
@@ -93,15 +96,18 @@ private def seed (sqlite nix nixStore directory : System.FilePath) : IO Unit := 
   let some receipt ← NativeResult.capture nix handle ⟨derivation, "out", root⟩ bundle
     | throw (IO.userError "Nix did not supply the exact native receipt")
   IO.FS.writeBinFile (directory / "original-receipt") receipt.encode
-  -- No other writer runs in this fixture. Retain a stale copy with the
-  -- same identity and grant but without the terminal receipt.
-  IO.FS.writeBinFile (directory / "pending.sqlite") (← IO.FS.readBinFile (directory / "ledger.sqlite"))
+  beforeResolve
   let uncertain := (do
     let .committed ← store.resolve key call.request.claimant assignment (.succeeded receipt.encode)
       | throw (IO.userError "native completion refused")
     throw (IO.userError "native success reply lost") : IO Unit)
   let .error (.userError "native success reply lost") ← uncertain.toBaseIO
     | throw (IO.userError "expected the worker's lost outcome reply")
+
+private def seed (sqlite nix nixStore directory : System.FilePath) : IO Unit := do
+  seedWith (← ledger sqlite directory) nix nixStore directory do
+    -- Retain a copy with the same identity and grant but without the receipt.
+    IO.FS.writeBinFile (directory / "pending.sqlite") (← IO.FS.readBinFile (directory / "ledger.sqlite"))
 
 private def prepare (sqlite nix nixStore directory : System.FilePath) : IO Unit := do
   let (completed, journal, destination) ← openFixture sqlite nix nixStore directory
@@ -206,13 +212,121 @@ private def verify (sqlite nix nixStore directory : System.FilePath) : IO Unit :
   let (_, _, _) ← openFixture sqlite nix nixStore directory
   IO.println "Native publication reopens the exact first success and withholds its path after root loss."
 
+private def fails (action : IO α) (message : String) : IO Unit := do
+  if let .ok _ ← action.toBaseIO then throw (IO.userError message)
+
+private def fenced (action : IO α) : IO Unit := do
+  let .error error ← action.toBaseIO | throw (IO.userError "cached client passed a closed writer gate")
+  require (error.toString.contains "Hydra writer incarnation is closed or stale")
+    s!"operation failed outside the writer gate: {error}"
+
+private def pgScope := "native-publication"
+private def primary : Promotion.Route := ⟨"writer", 0⟩
+
+private def pgTest (mode : String) (psql nix nixStore directory : System.FilePath) : IO Unit := do
+  let some database ← IO.getEnv "PGDATABASE" | throw (IO.userError "expected PGDATABASE")
+  let admin : Postgres.Gate.Connection := ⟨psql, database⟩
+  let client : IO.Process.SpawnArgs := { cmd := psql.toString }
+  let scope := RecoveryPostgres.LaunchAuthority.routed pgScope (pure (some (primary, client)))
+  let sql := fun command => Postgres.transactionOn client command false
+  let call ← proposal directory
+  if mode == "pg-seed" then
+    require (← Postgres.Gate.provision admin pgScope primary "") "could not provision the writer"
+    -- A status-only success under the identical key has no receipt.
+    let plain ← ReservedPostgres.openStore psql "native" 1
+    plain.reserve key
+    let .grant (.recorded (.granted assignment)) ← plain.grant key call.operation call.request
+      | throw (IO.userError "missing scalar grant")
+    let .committed ← plain.resolve key call.request.claimant assignment .succeeded
+      | throw (IO.userError "missing scalar success")
+  let pool ← Postgres.Evidence.openPool scope "native" 1
+  let store := pool.store
+  if mode == "pg-seed" then
+    let .unknown ← store.read key | throw (IO.userError "status-only success supplied evidence")
+    seedWith store nix nixStore directory (pure ())
+    return
+  let (.terminal .succeeded, some completed) ← readCompleted store call
+    | throw (IO.userError "lost exact native success")
+  let receipt := completed.receipt.encode
+  require (receipt == (← IO.FS.readBinFile (directory / "original-receipt"))) "native result changed"
+  let destination ← openDestination nix nixStore "/nix/store" (settings directory)
+  let journal ← NativePublication.Postgres.openJournal pool destination
+  let assignment := completed.handle.dispatch.assignment
+  let resolve := store.resolve key call.request.claimant assignment
+  match mode with
+  | "pg-prepare" =>
+    let .alreadyCommitted ← resolve (.succeeded receipt) | throw (IO.userError "lost completion replay")
+    let .conflict ← resolve (.succeeded (receipt.push 0)) | throw (IO.userError "changed receipt replayed")
+    let .stale ← store.resolve key 8 assignment (.succeeded receipt) | throw (IO.userError "wrong claimant")
+    let .stale ← store.resolve key 9 (assignment + 1) (.succeeded receipt) | throw (IO.userError "wrong stamp")
+    fails (Postgres.Evidence.openPool (.fixed (pure client)) "native" 1) "fixed client adopted a routed pool"
+    fails (Postgres.Evidence.openPool scope "native" 2) "quota changed across reopen"
+    let other ← openDestination nix nixStore "/nix/store" { settings directory with authority := 82 }
+    fails (NativePublication.Postgres.openJournal pool other) "changed destination policy reopened"
+    rejected (publish journal other completed) "changed destination policy"
+    discard <| sql "CREATE TABLE hydra_reserved_evidenced.saved AS SELECT lineage FROM hydra_reserved_evidenced.slot_pool;
+      UPDATE hydra_reserved_evidenced.slot_pool SET lineage = gen_random_uuid();"
+    fails (store.read key) "stale completion handle read another history"
+    rejected (publish journal destination completed) "stale publication handle"
+    let otherPool ← Postgres.Evidence.openPool scope "native" 1
+    let foreignJournal ← NativePublication.Postgres.openJournal otherPool destination
+    rejected (publish foreignJournal destination completed) "matching bytes under another ledger identity"
+    discard <| sql "UPDATE hydra_reserved_evidenced.slot_pool SET lineage = (SELECT lineage FROM hydra_reserved_evidenced.saved);
+      UPDATE hydra_reserved_evidenced.recoverable_requests SET success_reference = 'changed';"
+    rejected (publish journal destination completed) "changed terminal receipt"
+    require (!(← (directory / "receiver").pathExists) && (← (directory / "roots").readDir).isEmpty)
+      "retention began before authority checks"
+    discard <| sql s!"UPDATE hydra_reserved_evidenced.recoverable_requests
+      SET success_reference = decode('{Sql.encodeBlob receipt}', 'hex');
+      CREATE FUNCTION hydra_reserved_evidenced.interrupt() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN RAISE EXCEPTION 'interrupted publication'; END $$;
+      CREATE TRIGGER interrupt BEFORE INSERT ON hydra_reserved_evidenced.publications
+        FOR EACH ROW EXECUTE FUNCTION hydra_reserved_evidenced.interrupt();"
+    let .error error ← (publish journal destination completed).toBaseIO
+      | throw (IO.userError "expected publication commit failure")
+    require (error.toString.contains "interrupted publication") "transfer failed before publication commit"
+    discard <| sql "DROP TRIGGER interrupt ON hydra_reserved_evidenced.publications"
+    require (← (·.isNone) <$> observe journal destination completed) "preparation implied publication"
+    IO.FS.rename (directory / "source") (directory / "offline")
+  | "pg-commit" =>
+    require (← publish journal destination completed) "could not commit from the retained preparation"
+    -- Lose the successful operator reply before the next process opens.
+  | "pg-verify" =>
+    require (← publish journal destination completed) "lost exact publication replay"
+    let some current ← observe journal destination completed | throw (IO.userError "lost live publication")
+    require (current.retained.observation.roots == #[completed.receipt.result.artifact] &&
+      current.retained.observation.table.toList.length == 2) "wrong retained closure"
+    let some link := (← (directory / "roots").readDir).find? (·.fileName.endsWith ".root-0")
+      | throw (IO.userError "missing publication root")
+    IO.FS.removeFile link.path
+    require (← (·.isNone) <$> observe journal destination completed) "missing root still available"
+    require (← publish journal destination completed) "root loss erased publication history"
+    require (!(← (directory / "roots").readDir).any (·.fileName == link.fileName)) "replay recreated lost root"
+    require ((← store.held) == #[(key, assignment)]) "publication released physical capacity"
+    -- A partial restore must not let an opener rebind retained history.
+    discard <| sql "CREATE TABLE hydra_reserved_evidenced.policy_copy AS
+      TABLE hydra_reserved_evidenced.publication_policy;
+      DELETE FROM hydra_reserved_evidenced.publication_policy"
+    fails (NativePublication.Postgres.openJournal pool destination) "replaced a missing publication policy"
+    discard <| sql "INSERT INTO hydra_reserved_evidenced.publication_policy
+      TABLE hydra_reserved_evidenced.policy_copy"
+    let request : Promotion.Request := ⟨"close", pgScope, primary, ⟨"next", 1⟩, ⟨"publication", 0⟩⟩
+    let some _ ← Postgres.Gate.close admin request "" | throw (IO.userError "failed to close writer")
+    fenced (journal.read completed)
+    fenced (store.release key assignment)
+    fenced (resolve (.succeeded receipt))
+    discard <| sql "DELETE FROM hydra_reserved_evidenced.slot_pool"
+    fails (Postgres.Evidence.openPool (.fixed (pure client)) "new" 2) "relabelled retained grants"
+    IO.println "PostgreSQL native publication preserved the exact success and detected root loss and fencing."
+  | _ => throw (IO.userError "unexpected PostgreSQL publication fixture mode")
+
 def main : List String → IO Unit
-  | [mode, sqlite, nix, nixStore, directory] => do
+  | [mode, client, nix, nixStore, directory] => do
     let directory ← IO.FS.realPath directory
     match mode with
-    | "seed" => seed sqlite nix nixStore directory
-    | "prepare" => prepare sqlite nix nixStore directory
-    | "commit" => commit sqlite nix nixStore directory
-    | "verify" => verify sqlite nix nixStore directory
-    | _ => throw (IO.userError "expected seed, prepare, commit, or verify")
-  | _ => throw (IO.userError "expected MODE SQLITE NIX NIX_STORE DIRECTORY")
+    | "seed" => seed client nix nixStore directory
+    | "prepare" => prepare client nix nixStore directory
+    | "commit" => commit client nix nixStore directory
+    | "verify" => verify client nix nixStore directory
+    | _ => pgTest mode client nix nixStore directory
+  | _ => throw (IO.userError "expected MODE SQL_CLIENT NIX NIX_STORE DIRECTORY")

@@ -44,10 +44,6 @@ name = "hydra-lib-sessions"
 path = "../sessions"
 
 [[require]]
-name = "hydra-lib-sql"
-path = "../sql"
-
-[[require]]
 name = "hydra-lib-store-laws"
 path = "../store-laws"
 

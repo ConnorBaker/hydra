@@ -26,10 +26,6 @@ name = "hydra-lib-placement-session"
 path = "../placement-session"
 
 [[require]]
-name = "hydra-lib-sql"
-path = "../sql"
-
-[[require]]
 name = "hydra-lib-transport"
 path = "../transport"
 

@@ -4,6 +4,7 @@ public import HydraAdmission.LiveAdmission
 public import HydraQueue.DurableQueue.RealizationEligibility
 public import HydraQueue.DurableQueue.RealizationEnrollment
 public import HydraQueue.DurableQueue.Capacity
+public import HydraQueue.NamedRealizationConsumer.SQLite
 public import HydraQueue.DurableQueue.SQLiteCursor
 public import HydraQueue.Planning.WorkerLocality.Grouped
 public import HydraForecast.ForecastGuard

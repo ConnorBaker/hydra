@@ -284,6 +284,14 @@ Successful observe matches history and reads active retention with its own tag. 
 Lookup and observation lock separately. Observed release ends either call with an inactive error before transfer. Observe also rejects pending or missing bindings. A pending receive may copy before installation detects release. An earlier success can arrive after release.
 :::
 
+:::theorem "named-recheck-recovery" (parent := "retained-publication-implementation") (uses := "saved-receipt-recheck, named-receipt-active-retry, nix-publication-recovery") (lean := "Hydra.Store.NamedReceipt.Handoff.recheck_recovery_iff")
+A successful local recheck matches the binding, generates the reply tag and reads active retention with that tag. Compare an earlier confirmation for the same worker claim. The recovery check at the new tag passes exactly when the saved reference matches the earlier one and the registry matches the earlier logical destination, store directory and store selector. The two confirmations already agree on the selected root and closure metadata.
+:::
+
+Changing only the earlier capture’s store selector leaves the saved report unchanged but can invalidate recovery. Preserve the original receiving scope independently. With an earlier destination check, {bpref "nix-publication-recovery"}[recovery] restores that check at the new tag.
+
+Authenticate the earlier exchange and receiver. A local return cannot establish delivery. Tags can repeat and give no clock bound. Establish capture coherence for use at that observation and continuous protection for any promised interval.
+
 ## Delivering one retained output
 
 :::definition "named-delivery-controller" (parent := "retained-publication-implementation") (uses := "named-receipt-handoff") (lean := "Hydra.Controller.NamedDelivery.Order, Hydra.Controller.NamedDelivery.Order.check, Hydra.Controller.NamedDelivery.prepare, Hydra.Controller.NamedDelivery.perform, Hydra.Controller.NamedDelivery.Request.accept, Hydra.Controller.NamedDelivery.Session.send, Hydra.Controller.NamedDelivery.Session.run, Hydra.Controller.NamedDelivery.deliver")

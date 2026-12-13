@@ -27,7 +27,7 @@ public import HydraWorkerRecovery.RecoveryPostgres
 public import HydraWorkerLaws.RemoteExecution
 public import HydraWorkerLaws.SupervisedExecution
 public import HydraWorkerRecovery.WorkerInstance
-public import HydraCompletion.Discovery
+public import HydraAuthority.Discovery
 public import HydraCompletionApi.Evidence
 public import HydraCompletionApi.Execution
 public import HydraSql.ManagedRetention

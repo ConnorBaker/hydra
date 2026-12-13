@@ -17,6 +17,10 @@ name = "hydra-lib-evaluation-api"
 path = "../evaluation-api"
 
 [[require]]
+name = "hydra-lib-foundation"
+path = "../foundation"
+
+[[require]]
 name = "hydra-lib-placement"
 path = "../placement"
 

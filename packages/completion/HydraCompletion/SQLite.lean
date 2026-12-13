@@ -1,6 +1,6 @@
 module
 
-public import HydraCompletion.Discovery
+public import HydraAuthority.Discovery
 public import HydraCompletionApi.Store
 import HydraSql.Sql
 import HydraSql.SQLiteHistory

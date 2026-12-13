@@ -230,6 +230,8 @@ In `NamedFailure.lean` two ledgers record identical grants and claims. The secon
 * Prefix the recorded reference with a space. Current observation and replay both fail. Restore the reference and remove the root. Bytes remain, current retention disappears.
 * Reject replay with changed destination, authority, store selector, namespace or root directory, absent or altered binding, or malformed reference. Exact replay recovers history without reinstalling the root.
 
+The {bpref "postgres-native-publication"}[PostgreSQL adapter] runs a separate four-process check. A status-only success at the same key leaves the evidenced pool empty. Recover the committed receipt, reject changed evidence, claimant, ledger and destination, and interrupt publication after the copy. With the source offline, commit the prepared reference and verify its closure. Removing the root invalidates current availability while the slot stays held. A closed writer gate rejects reads, resolution replay and release. Missing policy or pool rows cannot authorize rebinding.
+
 Lean prevents reusing a current observation for another completion or destination. Deployment must protect ledger and registry and preserve origin dependencies through transfer. The one-slot fixture requires explicit settlement before reuse. Unmanaged HTTP leaves both charges held.
 
 # Measurements behind a placement decision

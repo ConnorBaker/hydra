@@ -69,3 +69,14 @@ message AuthorityReply {
   AuthorityRequest echo = 1;
   Result result = 2;
 }
+
+// Served only on an opted-in worker listener. Accepts VERIFY alone.
+service WorkerRoute {
+  rpc Check(AuthorityRequest) returns (WorkerRouteReceipt);
+}
+
+// A different wire shape from AuthorityReply. The worker checked the
+// pinned history, active reservation scope and its own claimant.
+message WorkerRouteReceipt {
+  AuthorityRequest echo = 1;
+}

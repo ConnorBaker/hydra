@@ -68,8 +68,24 @@ let
     ${runNativeWorkerGateway "published"}
     touch "$out"
   '';
+  runWorkerRouteCheck = ''
+    mkdir "$TMPDIR/worker-route-check"
+    ${pkgs.coreutils}/bin/timeout --kill-after=5s 60s \
+      ${pkgs.python3}/bin/python3 ${./WorkerRouteCheckNative.py} \
+      ${pkgs.lib.getExe programs.hydra-worker} ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/worker-route-check"
+  '';
+  workerRouteCheck = pkgs.runCommand "hydra-worker-route-check" { } ''
+    export TMPDIR="$PWD/lean-tmp"
+    mkdir -p "$TMPDIR"
+    ${runWorkerRouteCheck}
+    touch "$out"
+  '';
+  tests = {
+    retained-publication = retainedPublication;
+    worker-route-check = workerRouteCheck;
+  };
 in
-pkgs.runCommand "hydra-lean-laws" { passthru.tests.retained-publication = retainedPublication; } ''
+pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
   export TMPDIR="$PWD/lean-tmp"
   mkdir -p "$TMPDIR"
   check_lean() {
@@ -100,6 +116,8 @@ pkgs.runCommand "hydra-lean-laws" { passthru.tests.retained-publication = retain
     check_lean --run ${./GrpcRegistrations.lean} "$root"
   done
   check_lean --run ${./GrpcReceiveBudget.lean}
+  check_lean --run ${./WorkerRouteCheck.lean}
+  ${runWorkerRouteCheck}
   check_lean --run ${./PlacementUpload.lean}
   check_lean ${./PlacementBoundary.lean}
   check_lean --run ${./EvaluatorReportChunks.lean} ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/report-chunks.sqlite3"
@@ -262,6 +280,16 @@ pkgs.runCommand "hydra-lean-laws" { passthru.tests.retained-publication = retain
     echo "Checking exact PostgreSQL worker launch recovery"
     check_lean --run ${./PostgresLaunchRecovery.lean} seed "$pg_bin/psql"
     check_lean --run ${./PostgresLaunchRecovery.lean} lose-reply ${dropLaunchReply}
+    echo "Checking PostgreSQL evidenced completion and native publication"
+    "$pg_bin/createdb" native_publication
+    mkdir "$TMPDIR/native-publication-pg"
+    check_pg_publication() {
+      PGDATABASE=native_publication NIX_CONFIG=$'experimental-features = nix-command\nplugin-files =\nsubstitute = false\n' \
+        check_lean --run ${./NativePublication.lean} "$1" "$pg_bin/psql" \
+        ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store "$TMPDIR/native-publication-pg"
+    }
+    check_pg_publication pg-seed
+    check_pg_publication pg-prepare
     echo "Checking PostgreSQL evaluation journal recovery after a lost reply"
     "$pg_bin/createdb" evaluation_prelaunch
     PGDATABASE=evaluation_prelaunch check_lean --run ${./PostgresPrelaunch.lean} seed "$pg_bin/psql"
@@ -278,6 +306,10 @@ pkgs.runCommand "hydra-lean-laws" { passthru.tests.retained-publication = retain
     PGDATABASE=evaluation_prelaunch check_lean --run ${./PostgresPrelaunch.lean} recover "$pg_bin/psql"
     PGDATABASE=invocation_ranges check_lean --run ${./PostgresInvocationRanges.lean} recover \
       "$pg_bin/psql" ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/ranges.sqlite"
+    check_pg_publication pg-commit
+    ${pkgs.coreutils}/bin/timeout --kill-after=5s 30s "$pg_bin/pg_ctl" \
+      -w -m immediate -l "$TMPDIR/postgres.log" restart
+    check_pg_publication pg-verify
     echo "Checking the configured detached PostgreSQL worker"
     "$pg_bin/psql" --no-psqlrc --set ON_ERROR_STOP=1 \
       --command "CREATE ROLE launch_worker LOGIN PASSWORD 'fixture-passfile-secret'" \

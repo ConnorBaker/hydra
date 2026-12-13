@@ -1,6 +1,6 @@
 module
 
-public import HydraWorker.Agent
+public import HydraNix.Direct
 public import HydraQueue.ReportMaterialization
 import all HydraIngestion.Ingestion
 import all HydraIngestion.EvaluationIngestion

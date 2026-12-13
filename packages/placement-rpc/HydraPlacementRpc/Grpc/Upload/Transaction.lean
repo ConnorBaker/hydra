@@ -1,5 +1,5 @@
 import HydraPlacementRpc.Grpc.Upload.Table
-import HydraSql.Sql
+import HydraFoundation.Hex
 
 /-! Random generation precedes the lock. Expiry, refusal or successful
 mutation all take effect before response encoding and delivery. -/
@@ -12,7 +12,7 @@ open _root_.Grpc (Status)
 /-- Draw the opaque handle for a new upload. A collision with an active
 entry is checked later under the table lock. -/
 def Server.draw : IO String := do
-  return Hydra.Completion.Sql.encodeBlob (← IO.getRandomBytes 32)
+  return Hydra.Hex.encode (← IO.getRandomBytes 32)
 
 /-- Both success and failure retain the idle sweep. -/
 def Edit.commit (op : Edit α) (policy : Policy) (now : Nat) (table : Entries) :

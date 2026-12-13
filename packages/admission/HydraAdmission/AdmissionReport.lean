@@ -1,7 +1,7 @@
 module
 
 public import HydraAdmission.RetiringAdmission
-import HydraSql.Sql
+import HydraFoundation.Hex
 public import Lean.Data.Json
 
 /-! Public observations of scheduler advice and reservation authority. The
@@ -130,7 +130,7 @@ public structure Session where
   private planning : IO.Ref (Array Json)
 
 public def Session.open (authority pool : String) (mode : PlannerMode) : IO Session := do
-  let sessionId := Hydra.Completion.Sql.encodeBlob (← IO.getRandomBytes 16)
+  let sessionId := Hydra.Hex.encode (← IO.getRandomBytes 16)
   pure ⟨authority, pool, sessionId, mode, ← IO.mkRef #[]⟩
 
 private def Session.event (session : Session) (sweep : Nat) (kind : String) (fields : Fields) : Json :=

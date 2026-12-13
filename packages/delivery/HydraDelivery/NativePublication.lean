@@ -57,14 +57,15 @@ private structure Adapter where
   lineage : LedgerLineage
   read : Completed → IO (Option ByteArray)
   commit : Completed → ByteArray → IO Bool
+  destinationBinding : Option String
 
 /-- An adapter to the same protected history as the original reservation.
 Only a verified publication may submit a reference for commitment. -/
 public def Journal := (box Adapter).carrier
 
 private def Journal.openAdapter (lineage : LedgerLineage) (read : Completed → IO (Option ByteArray))
-    (commit : Completed → ByteArray → IO Bool) : Journal :=
-  (box Adapter).wrap ⟨lineage, read, commit⟩
+    (commit : Completed → ByteArray → IO Bool) (destinationBinding : Option String := none) : Journal :=
+  (box Adapter).wrap ⟨lineage, read, commit, destinationBinding⟩
 
 /-- Observe a committed reference only after confirming the exact original
 terminal receipt and grant in this ledger. Missing history is an error.
@@ -116,6 +117,11 @@ public def Destination.name (destination : Destination) : String := destination.
 
 /-- Bind this policy before handing out native publication operations. -/
 public def Destination.binding (destination : Destination) : String := (toJson destination.data.config).compress
+
+private def Journal.checkDestination (journal : Journal) (destination : Destination) : IO Unit := do
+  if let some binding := ((box Adapter).get journal).destinationBinding then
+    unless binding == destination.binding do
+      throw (IO.userError "native publication journal belongs to another destination policy")
 
 private def Destination.operationKey (destination : Destination) (result : Completed) : String :=
   s!"native-{RetainedPublication.nixKey destination.data.config.authority.toUInt64
@@ -173,6 +179,7 @@ may leave a prepared root or the committed link. Replaying after a committed
 link checks its immutable binding and receiving store policy without requiring
 a live GC root, reaching the source store, or installing a replacement root. -/
 public def publish (journal : Journal) (destination : Destination) (result : Completed) : IO Bool := do
+  journal.checkDestination destination
   destination.checkNamespace result
   let key := destination.operationKey result
   if let some committed ← journal.read result then
@@ -198,6 +205,7 @@ public def publish (journal : Journal) (destination : Destination) (result : Com
 unregistered indirect root leaves the first native result intact. -/
 public def observe (journal : Journal) (destination : Destination) (result : Completed) :
     IO (Option (Current destination result)) := do
+  journal.checkDestination destination
   destination.checkNamespace result
   let some reference ← journal.read result | return none
   destination.observeReference result reference

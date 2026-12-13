@@ -1,6 +1,6 @@
 module
 
-public import HydraCompletion.Discovery
+public import HydraAuthority.Discovery
 public import HydraAdmission.Recoverable
 import Init.Data.Array.QSort
 import Std.Data.HashSet.Basic

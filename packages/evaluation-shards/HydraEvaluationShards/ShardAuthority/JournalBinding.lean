@@ -2,7 +2,7 @@ module
 
 public import HydraEvaluationApi.Journal
 public import Lean.Data.Json
-import HydraSql.Sql
+import HydraFoundation.Hex
 
 /-! The producer journal identity persisted by the authority when assigning a
 scope. Deployments resolve its authority through their configured routes. -/
@@ -10,7 +10,6 @@ scope. Deployments resolve its authority through their configured routes. -/
 namespace Hydra.Controller.ShardAuthority.JournalBinding
 
 open Lean
-open Hydra.Completion.Sql (encodeBlob decodeBlob)
 open Hydra.Evaluator.Journal (Attempt)
 
 /-- One provisioned evaluator journal and artifact origin. The journal's source
@@ -31,7 +30,7 @@ public structure Identity where
 
 public def Identity.ofAttempt (authority : String) (attempt : Attempt) (originStore : String)
     (source : ByteArray) : Identity :=
-  ⟨authority, attempt.invocation, attempt.number, originStore, encodeBlob source⟩
+  ⟨authority, attempt.invocation, attempt.number, originStore, Hex.encode source⟩
 
 /-- The authority persists this canonical value as the assignment's worker. -/
 public def Identity.worker (identity : Identity) : String :=
@@ -41,13 +40,13 @@ public def Identity.producerAttempt (identity : Identity) : Attempt :=
   ⟨identity.invocation, identity.attempt⟩
 
 public def Identity.source (identity : Identity) : Option ByteArray :=
-  decodeBlob identity.binding
+  Hex.decode identity.binding
 
 /-- Require the exact serialized identity supplied at provisioning. -/
 public def Identity.parse (worker : String) : Except String Identity := do
   let identity : Identity ← Json.parse worker >>= fromJson?
   let some source := identity.source | throw "invalid producer journal binding"
-  unless identity.worker == worker && encodeBlob source == identity.binding do
+  unless identity.worker == worker && Hex.encode source == identity.binding do
     throw "noncanonical producer journal identity"
   return identity
 

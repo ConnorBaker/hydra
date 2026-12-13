@@ -30,6 +30,10 @@ name = "hydra-lib-evaluation-rpc"
 path = "../evaluation-rpc"
 
 [[require]]
+name = "hydra-lib-foundation"
+path = "../foundation"
+
+[[require]]
 name = "hydra-lib-planning"
 path = "../planning"
 

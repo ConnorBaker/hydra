@@ -5,6 +5,7 @@ import HydraWorkerRpc.NamedAuthority.Nix
 import HydraWorkerRpc.NamedAuthority.Grpc
 import HydraWorkerRpc.Grpc
 import HydraWorkerRpc.Grpc.Activities
+import HydraWorkerRpc.Grpc.RouteCheck
 import HydraWorker.ActivityCache
 import HydraWorkerRpc.NamedObservationSQLite
 import HydraWorkerRpc.Grpc.Footprint
@@ -106,6 +107,8 @@ private structure Config where
   /-- Enable metadata advice for one operator-pinned destination store on
   a trusted named worker listener. Change on replacement or restore. -/
   footprintScope : Option String := none
+  /-- Allow read-only challenges on this named worker's trusted listener. -/
+  enableRouteCheck : Option Bool := none
   /-- Publish the direct build command's observed activities on this named listener. -/
   recordActivities : Option Bool := none
   /-- Preserve checked direct results for the shared named SQLite history. -/
@@ -115,6 +118,7 @@ private structure Config where
   deriving FromJson
 
 private def usage := "usage: hydra-worker CONFIG [HOST:PORT] (default 127.0.0.1:50070)\n" ++
+  "       hydra-worker --check-route FILE\n" ++
   "       hydra-worker --serve-named-authority CONFIG HOST:PORT\n" ++
   "       hydra-worker --init-managed-nix DIRECTORY\n" ++
   "       hydra-worker --issue-named CONFIG REGISTRY ISSUE.json RECEIPT.json ORDER.json\n" ++
@@ -154,6 +158,23 @@ private def namedRoute (json : Json) (claimant : UInt64) : Except String Agent.N
     throw "expected 64 lowercase hexadecimal digits each for history and scope"
   return ⟨history, scope, claimant⟩
 
+private def checkRoute (file : String) : IO UInt32 := do
+  let json ← IO.ofExcept (Json.parse (← IO.FS.readFile file))
+  IO.ofExcept (onlyFields json ["host", "port", "timeoutMs", "history", "scope", "claimant"])
+  let host ← IO.ofExcept (json.getObjValAs? String "host")
+  let port ← IO.ofExcept (json.getObjValAs? Nat "port")
+  let timeoutMs ← IO.ofExcept (json.getObjValAs? Nat "timeoutMs")
+  unless !host.isEmpty && !host.toList.any (fun c => c.toNat ≤ 32 || c.toNat == 127) &&
+      0 < port && port < UInt16.size && 0 < timeoutMs && timeoutMs ≤ 60000 do
+    throw (IO.userError "expected a worker host, port in 1 through 65535 and timeoutMs in 1 through 60000")
+  let claimant ← IO.ofExcept (json.getObjValAs? String "claimant")
+  let some id := claimant.toNat? | throw (IO.userError "expected a decimal claimant")
+  unless toString id.toUInt64 == claimant do throw (IO.userError "expected a canonical UInt64 claimant")
+  let route ← IO.ofExcept (namedRoute json id.toUInt64)
+  let responded ← Agent.Grpc.RouteCheck.client ⟨host, port.toUInt16, timeoutMs⟩ route
+  IO.println (Json.mkObj [("claimant", toJson claimant), ("responded", toJson responded)]).compress
+  return if responded then 0 else 1
+
 private structure RemoteConfig where
   route : Agent.NamedAuthority.Route
   endpoint : Transport.Grpc.Endpoint
@@ -171,7 +192,7 @@ private def claimSource (warm : Bool) (presented : Option String) :
   | true, some text => .bound <$> Agent.WorkerInstance.parse text
 
 private def remoteConfig (json : Json) (presented : Option String) : Except String RemoteConfig := do
-  onlyFields json ["namedAuthority", "nix", "nixStore", "profiles", "launchScopes", "footprintScope", "recordActivities", "activityCacheEntries", "retainObservations"]
+  onlyFields json ["namedAuthority", "nix", "nixStore", "profiles", "launchScopes", "footprintScope", "enableRouteCheck", "recordActivities", "activityCacheEntries", "retainObservations"]
   let raw ← json.getObjVal? "namedAuthority"
   onlyFields raw ["host", "port", "timeoutMs", "history", "scope", "claimant", "trustDirectSuccess", "warmPool"]
   let fields ← raw.getObj?
@@ -627,6 +648,8 @@ private def runWorker (file : String) (action : Action) : IO Unit := do
   let (named, durable) := match source with
     | .ledger ledger => (ledger.backend == some "named-sqlite", ledger.durableLaunches == some true)
     | .remote _ => (true, true)
+  if config.enableRouteCheck == some true && !named then
+    throw (IO.userError "enableRouteCheck requires a named authority")
   if config.retainObservations == some true then
     unless named && durable && config.managedNix.isNone &&
         (match source with
@@ -685,6 +708,10 @@ private def runWorker (file : String) (action : Action) : IO Unit := do
       if config.activityCacheEntries.isSome then
         throw (IO.userError "activityCacheEntries requires recordActivities")
       pure none
+  let withCheck := fun server pinned (authority : Option Agent.Grpc.RouteAuthority) =>
+    match config.enableRouteCheck, authority with
+    | some true, some route => Agent.Grpc.RouteCheck.register server pinned route
+    | _, _ => server
   let ledgerConfig ← match source with
     | .ledger ledger => pure ledger
     | .remote remote =>
@@ -697,6 +724,7 @@ private def runWorker (file : String) (action : Action) : IO Unit := do
       let authority : Agent.Grpc.RouteAuthority :=
         ⟨remote.route.observe call, remote.route.claimant⟩
       let server := Agent.Grpc.register base worker accepts (some authority)
+      let server := withCheck server worker.ledgerIdentity (some authority)
       return ← serveWorker host port false worker (withActivities server cache worker accepts (some authority))
   if config.managedNix.any (·.retentionDirectory.isSome) && !named then
     throw (IO.userError "managedNix.retentionDirectory requires a named-sqlite worker")
@@ -732,10 +760,13 @@ private def runWorker (file : String) (action : Action) : IO Unit := do
       pure (worker.withTerminalJoinedFailure claimant)
     else pure worker
     let server := Agent.Grpc.register base worker accepts authority
+    let server := withCheck server worker.ledgerIdentity authority
     serveWorker host port config.managedNix.isSome worker (withActivities server cache worker accepts authority)
 
 def main : List String → IO UInt32
   | ["--help"] | ["-h"] => IO.println usage *> pure 0
+  | ["--check-route", file] => checkRoute file
+  | "--check-route" :: _ => throw (IO.userError usage)
   | ["--serve-named-authority", file, bind] => serveNamedAuthority file bind *> pure 0
   | "--serve-named-authority" :: _ => throw (IO.userError usage)
   | ["--init-managed-nix", directory] => do

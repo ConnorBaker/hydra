@@ -13,6 +13,7 @@ import HydraWorkerLaws.ExecutionAuthority.Retirement
 import HydraWorker.ExecutionBoundary
 import HydraWorkerRpc.Grpc
 import HydraWorkerRpc.Grpc.Completion
+import HydraWorkerRpc.Grpc.RouteCheck
 import HydraWorker.LaunchDescriptor
 import HydraWorker.LaunchDescriptor.Core
 import HydraWorker.LaunchDescriptor.NamedCapacity
@@ -425,6 +426,20 @@ The {ref "named-result-handoff"}[named result handoff] covers protection after r
 
 :::group "worker-control-implementation"
 Live worker authority and transport
+:::
+
+## Checking a named worker route
+
+:::theorem "worker-route-check" (parent := "worker-control-implementation") (uses := "named-authority-exchange") (lean := "Hydra.Agent.Grpc.RouteCheck.matchesRoute, Hydra.Agent.Grpc.RouteCheck.matchesRoute_iff")
+The route comparison succeeds exactly when the worker pins the requested history, its configured claimant matches and the authority reports that history with the requested active scope. A replacement ledger at the same address can fail this check.
+:::
+
+:::definition "worker-route-response" (parent := "worker-control-implementation") (uses := "worker-route-check") (lean := "Hydra.Agent.Grpc.RouteCheck.handle, Hydra.Agent.Grpc.RouteCheck.register, Hydra.Agent.Grpc.RouteCheck.client, Hydra.Agent.Grpc.RouteCheck.accepts")
+Enable `enableRouteCheck` on a trusted named worker listener. The packaged command `hydra-realization-worker --check-route FILE` takes a JSON object with the worker’s `host`, numeric `port`, `timeoutMs` from 1 to 60000, decimal string `claimant` and the provisioned `history` and `scope` as 64 lowercase hexadecimal digits each.
+
+The client draws a fresh 32-byte challenge. The worker accepts only a verification request and reads the route without claiming work. Only an exact worker receipt before the deadline yields `responded: true` and exit 0. A generic health check or an authority reply cannot supply that receipt. A missing response leaves the route unconfirmed.
+
+A configured route can outlast a listener. Retained results can outlast a worker. A response establishes neither job eligibility nor future availability. Freshness and trusted delivery remain assumptions.
 :::
 
 ## Checking a launch before claiming it

@@ -1,6 +1,7 @@
 module
 
 public import HydraQueue.NamedEvaluationConsumer
+public import HydraQueue.NamedEvaluationConsumer.Route
 public import HydraQueue.NamedEvaluationMaterialization
 import HydraCompletion.ResourceReservedSQLite
 import HydraSql.SQLiteHistory
@@ -23,26 +24,6 @@ open Hydra.Completion.ResourceReservation (Limit)
 open Hydra.Controller.RemoteEvaluationWork
 open Hydra.Evaluator
 open Lean (FromJson Json fromJson?)
-
-/-- A route to the trusted evaluator journal that owns an enrolled profile. -/
-public structure Route where
-  /-- Stable journal label retained in the evaluator descriptor. -/
-  authority : String
-  /-- The claimant admitted to this route. -/
-  claimant : UInt64
-  /-- IPv4 evaluator endpoint. -/
-  host : String
-  /-- Native evaluator port. -/
-  port : Nat
-  /-- Per-call deadline in milliseconds. -/
-  timeoutMs : Option Nat := none
-  /-- Explicit trust in successful exit of a direct, non-managed producer
-  as whole-attempt evidence for this route. -/
-  trustDirectSuccess : Option Bool := none
-  /-- Permit atomic refusal of superseded unused attempts. Requires unique
-  journal attempts across all grants and a matching evaluator authority. -/
-  enablePrelaunch : Option Bool := none
-  deriving FromJson
 
 /-- Configuration for reading an existing named-capacity queue and routing
 its granted evaluation work. -/

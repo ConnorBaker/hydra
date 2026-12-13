@@ -2,6 +2,7 @@ import Cslib.Languages.Mech.Choreography.Basic
 import HydraWorkerLaws.ExecutionAuthority.Caches
 import HydraWorkerLaws.ExecutionAuthority.CompletionSession
 import HydraWorkerLaws.ExecutionAuthority.Report
+import HydraWorkerLaws.Grpc.RouteCheck
 import HydraQueueLaws.NamedEvaluationMaterialization.Visit
 import HydraNotifications.Notifications.Subscribers.Recovery
 import HydraRegistryLaws.ReconciliationTrace
@@ -1204,6 +1205,14 @@ Substitution before the read fails the cache comparison even if token and claima
 :::
 
 The {bpref "worker-ledger-continuity"}[interpreter] must preserve cache origin, effect destination, trusted responder and a single writable history per lineage across restart. Route tokens are optional within a lineage. Copying an identity to independent writers breaks continuity.
+
+:::theorem "worker-route-check-exchange" (parent := "worker-control-protocol") (uses := "worker-route-check, unary-caller-projection") (lean := "Hydra.Agent.Grpc.RouteCheck.Answers, Hydra.Agent.Grpc.RouteCheck.accepted_unique, Hydra.Agent.Grpc.RouteCheck.projected_read, Hydra.Agent.Grpc.RouteCheck.matching_read, Hydra.Agent.Grpc.RouteCheck.stale_echo")
+One receipt can pass the caller’s check for only one encoded request. For a decoded route check, pairing that accepted trace with the worker handler’s projection establishes the cache pin, claimant and one read of the requested history and active scope. Conversely, a matching read with that pin and claimant realizes the trace for an accepted receipt and a request within the 256-byte bound.
+
+Replay the identical request and receipt. The local check still passes when a worker with the same claimant and cache pin reads another history or always fails to read. Neither worker can supply the projected success.
+:::
+
+Each retry needs a fresh challenge that changes the request bytes. Codec fidelity, attribution to this invocation and timely delivery remain deployment obligations. The read grants no permission to launch and supplies no guarantee about the next call.
 
 ## Exchanging commands with one worker
 

@@ -1,6 +1,6 @@
 module
 
-public import HydraCompletion.Discovery
+public import HydraAuthority.Discovery
 public import HydraCompletionApi.Store
 public import HydraCompletion.Postgres.Gate
 import HydraSql.Sql
@@ -107,12 +107,14 @@ private inductive RecoverableNamespace where
   | reserved
   | reservedLaunch
   | reservedEvaluation
+  | reservedEvidence
 
 private def RecoverableNamespace.sqlName : RecoverableNamespace → String
   | .ordinary => "hydra_completion"
   | .reserved => "hydra_reserved_completion"
   | .reservedLaunch => "hydra_reserved_launch_completion"
   | .reservedEvaluation => "hydra_reserved_evaluation"
+  | .reservedEvidence => "hydra_reserved_evidenced"
 
 private def classifyGrantReceipt (record claimant expected descriptor : String) : String := s!"CASE
   WHEN {record}.claimant IS DISTINCT FROM {claimant} THEN 'claimant-mismatch'
@@ -123,6 +125,11 @@ END"
 
 private def recoverableSchema (scope : RecoverableNamespace) : String :=
   let schemaName := scope.sqlName
+  -- Only the evidenced namespace accepts a success reference. Other
+  -- schemas keep their original function signatures and status semantics.
+  let evidence := fun (sql : String) => match scope with
+    | .reservedEvidence => sql
+    | _ => ""
   s!"
 SELECT pg_advisory_xact_lock(hashtext('{schemaName}.schema'));
 CREATE SCHEMA IF NOT EXISTS {schemaName};
@@ -131,6 +138,8 @@ CREATE TABLE IF NOT EXISTS {schemaName}.recoverable_requests (
   generation numeric(20, 0) NOT NULL CHECK (generation BETWEEN 0 AND 18446744073709551615),
   state text NOT NULL CHECK (state IN ('unknown', 'pending', 'succeeded', 'failed', 'cancelled')),
   winning_operation numeric(20, 0),
+  {evidence "success_reference bytea CHECK (octet_length(success_reference) <= 16384),
+    CHECK ((state = 'succeeded') = (success_reference IS NOT NULL)),"}
   CHECK (state IN ('unknown', 'pending') OR winning_operation IS NOT NULL),
   CHECK (state <> 'unknown' OR winning_operation IS NULL),
   PRIMARY KEY (request_id, generation)
@@ -211,16 +220,17 @@ $grant$;
 
 CREATE OR REPLACE FUNCTION {schemaName}.resolve_recoverable_request(
   input_request numeric, input_generation numeric, input_claimant numeric,
-  proposed_assignment text, proposed_state text
+  proposed_assignment text, proposed_state text{evidence ", proposed_reference bytea"}
 ) RETURNS text
 LANGUAGE plpgsql
 AS $resolve$
 DECLARE
-  current_state text;
+  current_state text;{evidence " current_reference bytea;"}
   current_winner numeric;
   winner {schemaName}.recoverable_grants%ROWTYPE;
 BEGIN
-  SELECT state, winning_operation INTO current_state, current_winner
+  SELECT state, winning_operation{evidence ", success_reference"}
+    INTO current_state, current_winner{evidence ", current_reference"}
   FROM {schemaName}.recoverable_requests
   WHERE request_id = input_request AND generation = input_generation
   FOR UPDATE;
@@ -237,7 +247,7 @@ BEGIN
       OR winner.assignment::text IS DISTINCT FROM proposed_assignment THEN
     RETURN 'stale';
   END IF;
-  IF current_state = proposed_state THEN
+  IF current_state = proposed_state{evidence " AND current_reference IS NOT DISTINCT FROM proposed_reference"} THEN
     RETURN 'already-committed';
   END IF;
   IF current_state <> 'pending' THEN
@@ -245,7 +255,7 @@ BEGIN
   END IF;
 
   UPDATE {schemaName}.recoverable_requests
-  SET state = proposed_state
+  SET state = proposed_state{evidence ", success_reference = proposed_reference"}
   WHERE request_id = input_request AND generation = input_generation;
   RETURN 'committed';
 END;
