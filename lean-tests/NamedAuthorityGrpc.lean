@@ -36,6 +36,19 @@ private def checkResult (cmd : Command) (expected : Reply) (tag : Nat) : IO Byte
       encodeRequest (token 0) { route with scope := route.history } cmd,
       encodeRequest (token 0) { route with history := route.scope } cmd] do
     if let .ok _ := decodeReply other bytes then throw (IO.userError "replayed receipt")
+  -- Keep the invocation and all other coordinates fixed, including the decision.
+  let crossed := { held with dispatch := { held.dispatch with descriptor := "other" } }
+  let changed : Option Command := match cmd with
+    | .claim _ => some (.claim crossed)
+    | .resolve _ decision => some (.resolve crossed decision)
+    | .release _ => some (.release crossed)
+    | _ => none
+  if let some command := changed then
+    let other := encodeRequest (token 0) route command
+    unless (← IO.ofExcept (decodeRequest other)) = (route, command) do
+      throw (IO.userError "changed descriptor did not round-trip")
+    if let .ok _ := decodeReply other bytes then
+      throw (IO.userError s!"authority receipt {tag} crossed descriptors")
   return bytes
 
 private def checkInterrupted (cmd : Command) : IO Unit := do
@@ -89,11 +102,6 @@ def main : IO Unit := do
     discard <| checkResult cmd expected tag
   checkBound
   let claim := encodeRequest (token 0) route (.claim held)
-  let crossed := { held with dispatch := { held.dispatch with descriptor := "other" } }
-  let other := encodeRequest (token 0) route (.claim crossed)
-  let _ ← IO.ofExcept (decodeRequest other)
-  if let .ok _ := decodeReply other (encodeReply claim (.claim .acquired)) then
-    throw (IO.userError "claim receipt crossed descriptors")
   for bad in [claim ++ ByteArray.mk #[40, 4], encodeRequest (token 0) {route with claimant := 6} (.claim held)] do
     let called ← IO.mkRef false
     let (_, status) ← handle (fun _ _ => do called.set true; return .claim .acquired) bad
