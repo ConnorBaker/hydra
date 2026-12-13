@@ -291,6 +291,12 @@ In a serial explanation every binding has a submitted candidate despite reply lo
 Under unchanged allocation all serving views after protection retain the run. The active writer replays an exact submission despite candidate changes.
 :::
 
+:::theorem "reserved-registration-reconstruction" (parent := "jobset-web-implementation") (uses := "reserved-registration-history") (lean := "Hydra.Protocol.JobsetRegistration.AllocationHistory.recover_iff, Hydra.Protocol.JobsetRegistration.AllocationHistory.scoped_view_reuses_invocation")
+Under the same range assignment, a replacement recovers the exact allocator state from the owner’s complete table at the cut. Use the lower bound for an empty table and one past the maximum otherwise. Replays and refusals need no separate log for these decisions.
+
+With one key, scope A can look empty before and after losing scope B’s registration. Rebuilding from A alone then issues B’s key to A despite exhaustion.
+:::
+
 :::theorem "registration-order-fork" (parent := "jobset-web-implementation") (uses := "reserved-registration-history") (lean := "Hydra.Protocol.JobsetRegistration.AllocationHistory.incompatible_orders")
 One owner has one key. Two unanswered calls in different scopes can each win in different serial orders. Independent explanations per cut can disagree on ownership.
 :::
@@ -303,7 +309,7 @@ Within one valid realization registry, request and generation determine owner, s
 Separate realization registries can issue key `(0,0)` to different scopes with identical token and output. Forks can reuse a parent invocation. Applications must justify parent, report and evidence. Replacement attempts may differ. Execution and publication require further observations.
 :::
 
-:::theorem "durable-journal-invocation-allocation" (parent := "jobset-web-implementation") (uses := "journal-invocation-namespace, remote-jobset-registration-recovery, durable-evaluation-operation-attribution, registration-order-fork") (tags := "open-obligation")
+:::theorem "durable-journal-invocation-allocation" (parent := "jobset-web-implementation") (uses := "journal-invocation-namespace, remote-jobset-registration-recovery, durable-evaluation-operation-attribution, reserved-registration-reconstruction, registration-order-fork") (tags := "open-obligation")
 *Open obligation.* Distinguish all accepted triggers reaching one journal. Bind admission, launch and retries to the original allocator, key and authority. Serialize shared allocation. Recover lost replies by allocator and trigger identity.
 
 Fixed writers share a sequence across jobsets. Separate registries need separate journals or disjoint ranges enforced on every route through failover. Key order across ranges need not reflect commit order.
@@ -383,6 +389,14 @@ The display keeps a retained path exactly when the current observation confirms 
 A local result can rule out a conflicting path for a floating output. Without that result, either currently confirmed path can agree with the declaration. The registration and retention authorities must preserve the exact binding across restart.
 :::
 
+:::theorem "direct-output-observation" (parent := "jobset-web-implementation") (uses := "retained-output-path") (lean := "Hydra.Web.Jobsets.Runtime.observeBundleFrom_sound, Hydra.Web.Jobsets.ObservedRealization.reported, Hydra.Web.Jobsets.Realized.confirm, Hydra.Web.Jobsets.Realized.confirm_iff")
+A successful direct observation traces to the dispatcher called with that admission and any specified origin. Its bundle supplies the selected path under the admitted derivation. The evaluator must declare this output exactly once. Any literal path must agree. A floating declaration can leave the path to the worker. A missing or repeated declaration leaves a returned bundle unconfirmed.
+
+The direct history filter returns a candidate exactly when it is present, the decision succeeded and its path agrees with the unique output declaration.
+:::
+
+Without a worker or publication backend, the gateway applies this filter to the shared result or, for ordinary history, the local result. A missing result leaves the decision intact. The registered work and the worker’s account of the store still need verification. These checks establish neither artifact identity nor current availability.
+
 :::theorem "displayed-bundle-check" (parent := "jobset-web-implementation") (uses := "durable-run-verdict, retained-output-path") (lean := "Hydra.Web.Jobsets.PublicationReads.request, Hydra.Web.Jobsets.PublicationReads.matchesBundle, Hydra.Web.Jobsets.PublicationReads.matchesBundle_iff")
 For one segmented job name, take the direct outputs in the original registration. A separate comparison checks each displayed row against the cited derivation and one terminal bundle. Each output must occur once in the job report. Its realized path must match the bundle and any known literal.
 :::
@@ -407,10 +421,10 @@ Shared SQLite gateways charge one slot for a registered generation and exact syn
 An unavailable reply keeps the charge through replacement. Independent daemon work and pool continuity through promotion need separate guarantees. Process tests cover last-slot contention, replay, conflicting proposals and restart after uncertainty.
 :::
 
-:::definition "shared-gateway-historical-realizations" (parent := "jobset-web-implementation") (uses := "shared-gateway-realization, nix-realization-observations, realization-dispatch-binding") (lean := "Hydra.Web.Jobsets.SharedResult.complete, Hydra.Web.Jobsets.SharedResult.observe, Hydra.Web.Jobsets.SharedResult.recover, Hydra.Controller.SharedRealization.Pool.terminalDispatch")
-Guarded success commits worker scope, historical name when known and checked path. The dispatcher associates name with observed store selector. Recovery matches the receipt, including selector and name, to the generation and exact winning dispatch before finishing release without relaunch. Missing terminal evidence permits retry. Inconsistency yields a diagnostic.
+:::definition "shared-gateway-historical-realizations" (parent := "jobset-web-implementation") (uses := "shared-gateway-realization, nix-realization-observations, realization-dispatch-binding, direct-output-observation") (lean := "Hydra.Web.Jobsets.SharedResult.complete, Hydra.Web.Jobsets.SharedResult.observe, Hydra.Web.Jobsets.SharedResult.recover, Hydra.Controller.SharedRealization.Pool.terminalDispatch")
+Guarded success commits worker scope, historical name when known and checked path. The dispatcher associates name with observed store selector. For success, recovery checks the receipt’s grant binding against the generation and winning dispatch before release. It relies on the recorded worker identity. Missing terminal evidence leaves the hold unchanged. A mismatched success receipt supplies no result or release.
 
-HTTP projects historical name and path with empty publication. Current availability needs fresh evidence. Version checks refuse older status-only registries without migration. A foreign generation supplies neither result nor release. Ordinary and mixed shard tests recover the left result on replacement while the right evaluator waits.
+After the {bpref "direct-output-observation"}[direct history check], HTTP projects the historical path and any worker name with empty publication. Current availability needs fresh evidence. Version checks refuse older status-only registries without migration. A foreign generation supplies neither result nor release. Ordinary and mixed shard tests recover the left result on replacement while the right evaluator waits.
 :::
 
 :::definition "web-native-worker-realization" (parent := "jobset-web-implementation") (uses := "remote-jobset-registration-recovery, controller-worker-dispatch, exact-worker-launch-descriptor, sql-unit-reserved-grants, postgres-managed-worker-launches") (lean := "Hydra.Web.Jobsets.withRemoteService, Hydra.Web.Jobsets.NativeWorker.Config.binding, Hydra.Web.Jobsets.NativeWorker.openWith, Hydra.Web.Jobsets.NativeWorker.openSQLite, Hydra.Web.Jobsets.NativeWorker.openPostgres, Hydra.Web.Jobsets.PostgresMode.bind, Hydra.Web.Jobsets.NativeWorker.Pool.advance, Hydra.Web.Jobsets.NativeWorker.Pool.observe")

@@ -1,5 +1,6 @@
 import Hydra.Web.Jobsets
 import Hydra.Web.Jobsets.NamedQueue
+import Hydra.Web.Jobsets.Remote
 import Hydra.Web.Jobsets.Gateway
 import Hydra.Web.Http
 
@@ -179,6 +180,39 @@ private def checkEnrollment : IO Unit := do
   let .error _ ← (register (NamedQueue.enroll changed wrong)).toBaseIO
     | throw (IO.userError "fresh acceptance replaced submitted placement")
 
+-- A worker can report a path even when the evaluator's declaration is
+-- missing or ambiguous. Such a reply leaves the selected work unconfirmed.
+private def checkDirect : IO Unit := do
+  let base := "00000000000000000000000000000000-job.drv"
+  let drv := "/nix/store/" ++ base
+  let path := "/nix/store/11111111111111111111111111111111-job"
+  let doc : Hydra.Evaluator.DerivationJson.Document :=
+    ⟨#[(base, ⟨"x86_64-linux", #[("out", .deferred)], #[], #[]⟩)]⟩
+  let report := Json.arr #[Json.mkObj [("drvPath", .str drv), ("outputs", Json.mkObj [("out", .str path)])]]
+  let bundle ← IO.ofExcept (Hydra.Store.Realization.observeBuild ⟨"nix-store", "worker"⟩
+    "/nix/store" doc drv report.compress)
+  let runtime : Runtime := {
+    evaluate := fun _ => ⟨fun (r, _) => (r.name, r.result), fun _ => pure (.ok ())⟩
+    dispatch := fun _ => pure (.ok bundle)
+    workerName := fun b => some b.client.store }
+  let admit := fun outputs => (⟨⟨1, "source", #[]⟩, ⟨["job"], "out"⟩, ⟨drv, outputs⟩⟩ : Admission)
+  let known := ("out", some path)
+  let stale := ("out", some "/nix/store/22222222222222222222222222222222-other")
+  let other : String × Option String := ("dev", none)
+  for outputs in [#[known], #[("out", none)], #[other, known]] do
+    let .ok r ← runtime.observeBundle (admit outputs) | throw (IO.userError "matching output rejected")
+    let some shown := Realized.confirm outputs "out" .succeeded (some r.result)
+      | throw (IO.userError "missing historical output")
+    unless shown.path == path && shown.worker == some "worker" &&
+        (Realized.confirm outputs "out" .pending (some r.result)).isNone &&
+        (Realized.confirm outputs "out" .succeeded none).isNone do
+      throw (IO.userError "incorrect historical output")
+  for outputs in [#[], #[other], #[stale], #[known, known], #[known, stale]] do
+    let .error (.unconfirmed _) ← runtime.observeBundle (admit outputs)
+      | throw (IO.userError s!"wrong outcome for declarations {repr outputs}")
+    unless (Realized.confirm outputs "out" .succeeded (some ⟨path, some "worker"⟩)).isNone do
+      throw (IO.userError "displayed a conflicting historical output")
+
 -- The same diagnostic must not make a missing reply look like a refusal.
 -- Reusing the form token after local observation ends is a fresh trigger.
 private def checkLocal : IO Unit := do
@@ -226,5 +260,5 @@ private def checkLocal : IO Unit := do
     throw (IO.userError s!"unexpected missing selection outcome: {(toJson run).compress}")
 
 def main : List String → IO Unit
-  | [curl] => checkCommands curl *> checkLocal *> checkDurable *> checkEnrollment
+  | [curl] => checkCommands curl *> checkDirect *> checkLocal *> checkDurable *> checkEnrollment
   | _ => throw (IO.userError "expected CURL")

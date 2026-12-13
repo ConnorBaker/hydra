@@ -1,5 +1,8 @@
 import Hydra.Agent.Grpc
 import Hydra.Completion.ReservedSQLite
+import Hydra.Transport.Grpc.Connection
+
+open Hydra.Transport.Grpc (UnaryChannel)
 
 open Hydra.Agent.Grpc Hydra.Completion
 
@@ -21,14 +24,14 @@ private def verify (sqlite path pool : String) : IO Unit := do
   expect "committed success" (← ledger.read handle.key) (.terminal .succeeded)
   expect "physical reservation still held" (← ledger.held) #[(handle.key, handle.dispatch.assignment)]
 
-private def command (channel : _root_.Grpc.Channel) (op : Command) : IO Reply := do
+private def command (channel : UnaryChannel) (op : Command) : IO Reply := do
   match ← callOn channel ⟨handle, op⟩ with
   | .ok reply => return reply
   | .error (.transport cause) => throw cause
   | .error (.status status) => throw (IO.userError status.message)
   | .error (.invalidRequest reason) | .error (.invalidReply reason) => throw (IO.userError reason)
 
-private def awaitOutput (channel : _root_.Grpc.Channel) : IO Evidence := do
+private def awaitOutput (channel : UnaryChannel) : IO Evidence := do
   for _ in [0:1200] do
     match ← command channel .observe with
     | .observation (some ⟨_, some (.ok evidence)⟩) => return evidence
@@ -37,8 +40,7 @@ private def awaitOutput (channel : _root_.Grpc.Channel) : IO Evidence := do
   throw (IO.userError "timed out awaiting named Nix output")
 
 private def drive (host : String) (port : UInt16) (drv output : String) : IO Unit := do
-  let channel ← _root_.Grpc.Channel.connectH2c host port
-  try
+  UnaryChannel.withH2c host port fun channel => do
     expect "bind requested profile" (← command channel .bind) (.binding .bound)
     expect "start named realization" (← command channel .start) (.start .started)
     expect "observe exact repeated start" (← command channel .start) (.start .existing)
@@ -52,8 +54,6 @@ private def drive (host : String) (port : UInt16) (drv output : String) : IO Uni
     expect "local return supplies no positive quiescence observation"
       (← command channel .confirmQuiescence) (.phase (some .stopping))
     expect "settlement remains blocked" (← command channel .settle) (.settlement .busy)
-  finally
-    _root_.Grpc.Channel.close channel
 
 def main : List String → IO Unit
   | ["seed", sqlite, path, pool] => seed sqlite path pool

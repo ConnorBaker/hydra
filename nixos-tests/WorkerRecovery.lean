@@ -1,5 +1,8 @@
 import Hydra.Agent.Grpc
 import Hydra.Completion.ReservedSQLite
+import Hydra.Transport.Grpc.Connection
+
+open Hydra.Transport.Grpc (UnaryChannel)
 
 open Hydra.Agent.Grpc Hydra.Completion
 
@@ -27,7 +30,7 @@ private def seed (ledger : ReservedStore) : IO Unit := do
     expect "reserve and grant original worker work" (← grant ledger handle) (.grant (.recorded (.granted 0)))
   expectHeld ledger #[running, unused]
 
-private def command (channel : _root_.Grpc.Channel) (handle : DispatchHandle)
+private def command (channel : UnaryChannel) (handle : DispatchHandle)
     (operation : Command) : IO Reply := do
   match ← callOn channel ⟨handle, operation⟩ with
   | .ok reply => return reply
@@ -35,14 +38,14 @@ private def command (channel : _root_.Grpc.Channel) (handle : DispatchHandle)
   | .error (.status status) => throw (IO.userError status.message)
   | .error (.invalidRequest reason) | .error (.invalidReply reason) => throw (IO.userError reason)
 
-private def startOriginal (channel : _root_.Grpc.Channel) : IO Unit := do
+private def startOriginal (channel : UnaryChannel) : IO Unit := do
   expect "bind the unused permit" (← command channel unused .bind) (.binding .bound)
   expect "revoke before any start" (← command channel unused .revoke) (.phase (some .quiescent))
   expect "bind the running permit" (← command channel running .bind) (.binding .bound)
   expect "start the gated external build" (← command channel running .start) (.start .started)
   expect "exact start replay on the live worker" (← command channel running .start) (.start .existing)
 
-private def recover (ledger : ReservedStore) (channel : _root_.Grpc.Channel) : IO Unit := do
+private def recover (ledger : ReservedStore) (channel : UnaryChannel) : IO Unit := do
   expectHeld ledger #[running, unused]
   expect "replacement cannot bind a claimed permit"
     (← command channel running .bind) (.binding .unavailable)
@@ -68,17 +71,16 @@ private def recover (ledger : ReservedStore) (channel : _root_.Grpc.Channel) : I
   expect "contender can use the released slot" (← grant ledger contender) (.grant (.recorded (.granted 0)))
   expectHeld ledger #[running, contender]
 
-private def verifyAfterExit (ledger : ReservedStore) (channel : _root_.Grpc.Channel) : IO Unit := do
+private def verifyAfterExit (ledger : ReservedStore) (channel : UnaryChannel) : IO Unit := do
   expect "the worker has no attestation just because its old client has vanished"
     (← command channel running .confirmQuiescence) (.phase none)
   expect "a build completing in the external daemon does not settle its hold"
     (← command channel running .settle) (.settlement .unknown)
   expectHeld ledger #[running, contender]
 
-private def withWorker (portText : String) (run : _root_.Grpc.Channel → IO Unit) : IO Unit := do
+private def withWorker (portText : String) (run : UnaryChannel → IO Unit) : IO Unit := do
   let some port := portText.toNat? | throw (IO.userError "expected an IPv4 TCP port")
-  let channel ← _root_.Grpc.Channel.connectH2c "127.0.0.1" port.toUInt16
-  try run channel finally _root_.Grpc.Channel.close channel
+  UnaryChannel.withH2c "127.0.0.1" port.toUInt16 run
 
 private def openLedger (sqlite path pool : String) : IO ReservedStore :=
   ReservedSQLite.openStore sqlite path pool 2

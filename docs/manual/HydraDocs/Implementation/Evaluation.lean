@@ -6,6 +6,7 @@ import Hydra.Controller.DurableQueue.SQLiteCursor
 import Hydra.Controller.NamedEvaluationConsumer
 import Hydra.Controller.NamedEvaluationConsumer.SQLite
 import Hydra.Controller.NamedEvaluationMaterialization
+import Hydra.Controller.NamedEvaluationMaterialization.Interrupted
 import Hydra.Controller.NamedEvaluationMaterialization.OpenPrefix
 import Hydra.Controller.NamedEvaluationMaterialization.Prior
 import Hydra.Controller.NamedEvaluationMaterialization.Refinement
@@ -21,6 +22,7 @@ import Hydra.Controller.RemoteEvaluationWork.Grpc
 import Hydra.Controller.RemoteEvaluationWork.NamedCapacity
 import Hydra.Controller.RemoteEvaluationWork.NamedCapacity.Binding
 import Hydra.Controller.RemoteEvaluationWork.NamedCapacity.Restart
+import Hydra.Controller.RemoteEvaluationWork.NamedCapacity.Restart.Edit
 import Hydra.Controller.RemoteEvaluationWork.NamedCapacity.StartObservation
 import Hydra.Controller.RemoteEvaluationWork.Quiescence
 import Hydra.Controller.ReportMaterialization
@@ -48,6 +50,7 @@ import Hydra.Evaluator.Grpc.ReportRanges
 import Hydra.Evaluator.Grpc.ReportRanges.Conversation
 import Hydra.Evaluator.Grpc.ReportRanges.History
 import Hydra.Evaluator.Grpc.ReportRanges.JournalPull
+import Hydra.Evaluator.Grpc.ReportRanges.Poll
 import Hydra.Evaluator.Grpc.ReportRanges.Reader
 import Hydra.Evaluator.Grpc.ReportRanges.Refinement
 import Hydra.Evaluator.Grpc.ReportRanges.SQLite
@@ -283,6 +286,10 @@ If error hides a successful managed begin whose winner persists, retry the ident
 
 Two pre-use journal copies can admit the same attempt under one authority name. Replay can observe a prelaunch seal. Neither admission nor replay proves producer liveness.
 
+:::theorem "managed-start-profile-edit" (parent := "journal-evaluator-implementation") (uses := "managed-start-recovery, evaluation-start-profile-edit") (lean := "Hydra.Controller.RemoteEvaluationWork.NamedCapacity.Restart.edit_after_queued_start")
+For a decoded descriptor, pair a successful protected Start with its managed handler under the journal begin rule. At the same authority, a replacement inventory admits that reply and journal transition for this attempt exactly when the profile lookup returns the descriptor’s binding bytes. A retry still needs a working handler and delivery.
+:::
+
 :::definition "durable-evaluation-operation-attribution" (parent := "journal-evaluator-implementation") (uses := "evaluation-start-session, remote-evaluation-page-session") (lean := "Hydra.Evaluator.Profiles.journalBinding, Hydra.Evaluator.Grpc.Start.startAttributedOn, Hydra.Web.Jobsets.ProducerBinding.reportSource")
 Each fresh registration draws 32 OS-random bytes. Start checks the configured profile and echoes the token on admission or exact replay. Gateway page checks require both in the journal binding. Tokenless receipts lack attribution. Assume distinct tokens and coordinate attempt numbers or partition namespaces for shared-journal progress.
 :::
@@ -381,8 +388,8 @@ Assume each SQLite query row decodes to one permitted applied snapshot’s sourc
 
 SQLite transactions, joins and BLOB slicing remain trusted. Joining only on ordinal can cross attempts.
 
-:::theorem "grpc-evaluation-large-record-transport" (parent := "journal-evaluator-implementation") (uses := "sqlite-journal-range-reads") (tags := "open-obligation")
-*Open obligation.* Ensure every admitted record fits the promised transport. SQLite ranges bound one report with bounded metadata. Larger bindings and outcomes need ranges or admission limits. Bound ordinary row reads before wire sizing and recover interrupted reconstructions.
+:::theorem "grpc-evaluation-large-record-transport" (parent := "journal-evaluator-implementation") (uses := "sqlite-journal-range-reads, protected-range-poll") (tags := "open-obligation")
+*Open obligation.* Ensure every admitted record fits the promised transport. SQLite ranges bound one report with bounded metadata. Larger bindings and outcomes need ranges or admission limits. Bound ordinary row reads before wire sizing and recover interrupted reconstructions. Tie fallback selection to the {bpref "protected-range-poll"}[page reader’s result].
 :::
 
 :::definition "remote-evaluation-cursor" (parent := "journal-evaluator-implementation") (uses := "durable-evaluation-journal, remote-evaluation-page-cursor") (lean := "Hydra.Evaluator.Remote.Cursor.acceptPage, Hydra.Evaluator.Remote.Progress, Hydra.Evaluator.Remote.Progress.delivery, Hydra.Evaluator.Remote.poll, Hydra.Evaluator.Remote.backend")
@@ -402,6 +409,14 @@ At completion, equality with the full list additionally requires its length to m
 :::
 
 The caller must establish one history and the provenance and interpretation of its rows. Actual callback and dispatch effects remain open.
+
+:::theorem "protected-range-poll" (parent := "journal-evaluator-implementation") (uses := "protected-journal-pull, runtime-page-delivery, resumed-report-prefix") (lean := "Hydra.Evaluator.Grpc.ReportRanges.History.Compatible, Hydra.Evaluator.Grpc.ReportRanges.History.protected_poll")
+Assume a successful protected pull and a page reader returning that value. An open report cursor accepts exactly when the report limit is positive, attempt, source and ordinal agree, any two visible seals match and any retained or returned count permits the next row.
+
+Success appends exactly the protected report and advances one ordinal, even for empty bytes. The updated rows form a prefix of the protected rows exactly when the prior rows did.
+:::
+
+In `EvaluatorReportChunks.lean` a conflicting seal at byte zero rejects the page. A seal seen only later stays hidden from the poller. The cursor can still expose the prior outcome when it reaches that count. Authenticate outcomes across reads. The value link leaves fallback selection and transport attribution open.
 
 # Durable shard discovery
 
@@ -776,6 +791,14 @@ Chain returned appends from zero for fixed grant, descriptor, policy and registr
 :::
 
 Establish participating visits, producer history, pinned policy and SQL response contract separately. Requested names cannot expose loss of unrelated reports or prior registrations. A commit hidden by error needs independent storage evidence.
+
+:::theorem "named-report-interruption" (parent := "evaluation-admission-implementation") (uses := "named-report-visit, report-registration-lost-reply") (lean := "Hydra.Controller.NamedEvaluationMaterialization.Visit.Interrupted, Hydra.Controller.NamedEvaluationMaterialization.Visit.Interrupted.requests, Hydra.Controller.NamedEvaluationMaterialization.Visit.Failed, Hydra.Controller.NamedEvaluationMaterialization.Visit.Interrupted.aborts, Hydra.Controller.NamedEvaluationMaterialization.Visit.Interrupted.retry")
+For a non-inventory profile, after the enrollment, grant, page and prior-row checks pass, a registration I/O error stops this visit before append. Earlier requests have positive replies in order. Either placement evidence failed locally or the parent registry call raised an error.
+
+Retry under the same grant, work descriptor, rules and limits. Keep the fresh rows through the interruption and prior membership for names that can contribute requests there. A successful append then proves both passes called the registry with the same parent intent after the same preceding requests. No seal or common suffix is needed.
+:::
+
+An invalid output path can fail before the registry sees that selection. A lost reply can hide a committed key. Key continuity requires a surviving registry history.
 
 :::definition "named-report-checkpoint" (parent := "evaluation-admission-implementation") (uses := "headless-named-evaluation-consumer, selection-from-open-prefix, iets-report-materialization, report-registration-lost-reply, named-sqlite-replay") (lean := "Hydra.Controller.NamedEvaluationMaterialization.openSweep, Hydra.Controller.NamedEvaluationMaterialization.SQLite.openJournal, Hydra.Controller.NamedEvaluationMaterialization.SQLite.Journal.readRound, Hydra.Controller.DurableQueue.SQLiteCursor.openReportSweep, Hydra.Evaluator.Remote.pollFresh, Hydra.Controller.ReportMaterialization.Core.registerRows")
 The optional sweep scans unfinished initial grants even after release. The {bpref "finite-report-sweep"}[bound on visits] assumes a finite set of possible keys per round and counts successful advances. Each round fixes the highest request ID among initial evaluation grants. Saving that bound with the last visited grant prevents higher IDs from extending the round across restarts. An empty suffix starts a new round, including late grants behind the cursor.

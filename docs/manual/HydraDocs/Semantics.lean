@@ -29,8 +29,11 @@ import Hydra.Denotation.UsageWindow
 import Hydra.Denotation.WorkerExecution
 import Hydra.Scheduler.Admission
 import Hydra.Scheduler.BudgetSelection
+import Hydra.Usage.Attribution
 import Hydra.Usage.Pause
 import Hydra.Usage.ProfileCharge
+import Hydra.Denotation.Configuration
+import HydraDocs.Diagrams.Identity
 import VersoBlueprint
 import VersoManual
 
@@ -61,6 +64,10 @@ file := "Semantics"
 * * {ref "design-measurements"}[Measurements]
   * {ref "design-admission"}[Admission], progress and {ref "design-accounting"}[accounting]
 :::
+
+{flow_chart HydraDocs.IdentityFlow.diagram "What identifies the outputs of a published job?"}
+
+In a fixed history, the invocation and job name together locate a {bpref "job-membership"}[positive report] when one exists. For an {bpref "attributed-job-publication"}[attributed publication], one allowed interpretation resolves the derivation chain and supplies every selected output. One destination view must support the roots and their references together.
 
 # Evidence and composition
 %%%
@@ -835,8 +842,19 @@ Recheck all reasons at cancellation. Authorized withdrawal retires a pending per
 Withdrawing demand supplies neither a grant nor interruption authority. In the guarded race between cancellation and qualifying success, the first decision stands and the other conflicts.
 :::
 
-:::theorem "shared-work-cancellation" (parent := "standing-policies") (uses := "standing-execution-races") (tags := "open-obligation")
-*Open obligation.* Verify owner authentication, immutable terms, complete sharing and rechecks at the effect. Recovery must preserve grant attribution on late reports, subscriber retry keys, accepted evidence, acknowledgments and all live reasons. Justify interruption, publication removal, window freshness, continuous retention and eventual delivery separately.
+:::theorem "shared-work-recovery" (parent := "standing-policies") (uses := "standing-execution-races") (lean := "Hydra.StandingObligation.liveReasons, Hydra.StandingObligation.retire_after_ack_iff, Hydra.StandingObligation.retirement_safe_iff, Hydra.StandingObligation.survivor_keeps_phase, Hydra.StandingObligation.same_subscribers_lost_start")
+Fix one execution and observation time. Suppose interruption is permitted. Two conditions are equivalent.
+
+* For every subset of subscribers that remain active and every common set of acknowledgments, the recovered check retires a pending permission only if the original check does.
+* Recovery preserves every live pair of subscriber generation and occurrence supporting this execution.
+
+Necessity uses a batch acknowledging every recovered live pair. When these conditions hold, a surviving live pair outside the batch keeps the execution phase unchanged. Extra reasons can delay retirement.
+
+Two journals list the same subscribers. One loses the second occurrence for a subscriber. After the other subscriber withdraws and the survivor acknowledges its first occurrence, only the complete journal still permits launch.
+:::
+
+:::theorem "shared-work-cancellation" (parent := "standing-policies") (uses := "shared-work-recovery") (tags := "open-obligation")
+*Open obligation.* Verify owner authentication, immutable terms, complete sharing and rechecks at the effect. A {bpref "exact-prepared-proposal-retirement"}[retired grant proposal] alone cannot establish that all subscriber claims have lapsed. Recovery must preserve grant attribution on late reports, subscriber retry keys, accepted evidence, acknowledgments and all live reasons. Justify interruption, publication removal, window freshness, continuous retention and eventual delivery separately.
 :::
 
 ## Dispatch and delivery
@@ -1255,10 +1273,13 @@ tag := "design-accounting"
 Administration and accounting
 :::
 
-:::theorem "configuration-edit-composition" (parent := "administration") (uses := "authority-and-capacity") (tags := "open-obligation")
-*Open obligation.* For partial edits, `apply (g ∘ f) = apply g ∘ apply f`.
-Independent writes, authorization and validation suffice for commutation. Editing one key can invalidate an edit to another.
+:::theorem "configuration-edit-composition" (parent := "administration") (lean := "Hydra.Configuration.Edit, Hydra.Configuration.step, Hydra.Configuration.apply, Hydra.Configuration.apply_append, Hydra.Configuration.swap_iff, Hydra.Configuration.apply_perm")
+Each edit checks authorization and validity in the configuration it receives. A batch yields a final configuration only if every check passes. A following batch starts from that result.
+
+When two writes commute, swapping the edits preserves this partial result exactly when both orders succeed or both fail. Any permutation preserves the result if, in every configuration, writes commute pairwise and each allowed edit leaves every other distinct edit’s check unchanged, including a failed check.
 :::
+
+The comparison hides intermediate effects and implies no rollback. See {bpref "evaluation-start-profile-edit"}[the retained Start] for a change that invalidates another operation.
 
 ## Usage windows and refresh
 
@@ -1318,12 +1339,22 @@ On selected live records require `sum of owner charges = meter reading = physica
 Given a sampler chain, the CPU query returns the endpoint increase iff the retained profile validates, attribution fields are nonempty, scope, clock, execution, kind, worker and key match, and the nonempty chain has present nondecreasing counters. A distinct retry occurrence fails that match. Names alone cannot authenticate incarnation or segment.
 :::
 
+:::theorem "usage-subtotal" (parent := "administration") (uses := "usage-provider-partitions") (lean := "Hydra.UsageWindow.Agrees, Hydra.UsageWindow.Partitions.subtotal_iff")
+Fix a partition of physical increments. Allow any natural costs consistent with the available readings, and assume at least one such assignment exists. The readings determine a selected subtotal exactly when every record touching the selection is measured and either wholly selected or measured at zero.
+:::
+
+:::theorem "usage-owner-attribution" (parent := "administration") (uses := "usage-subtotal, usage-profile-cpu") (lean := "Hydra.Usage.PhaseProfile.owner_totals_iff, Hydra.Usage.PhaseProfile.handoff_observations")
+For one execution, assign each increment to one owner. Under the same assumptions, segment CPU charges alone determine all owner totals exactly when every nonempty segment is measured and each positive segment belongs to one owner.
+
+A counter rises from 0 to 10. A handoff reading of 1 or 9 distinguishes two splits with that same total. A missing handoff reading leaves both adjacent charges unavailable. Adding the coarse charge to its two parts gives 20 and cannot describe a single chain between those endpoints.
+:::
+
 :::theorem "paused-accounting" (parent := "administration") (uses := "usage-profile-cpu") (lean := "Hydra.Usage.Pause.durations, Hydra.Usage.Pause.accounting")
 For consecutive elapsed readings with an accepted split, `elapsed = paused + eligible`. Lock waits can count as eligible throughout. CPU charge still requires an unbroken counter chain and equals its endpoint increase.
 
 Align cumulative pause readings to one incarnation. Reject increases exceeding elapsed time. Completed-pause meters must withhold readings during open pauses. Counting a pause from 2 to 7 at completion adds five between 5 and 15 despite only two overlapping.
 :::
 
-:::theorem "usage-conservation" (parent := "administration") (uses := "usage-profile-cpu, usage-provider-conservation, usage-window-refresh") (tags := "open-obligation")
-*Open obligation.* Verify identities, segment boundaries, units, clocks and meter epochs. Justify provider partitions, measurement fidelity, coverage before and after sampling and owner allocations. Establish coherent concurrent updates and recovery without lost charges, including required refreshes.
+:::theorem "usage-conservation" (parent := "administration") (uses := "usage-owner-attribution, usage-provider-conservation, usage-window-refresh") (tags := "open-obligation")
+*Open obligation.* Verify identities, segment boundaries, units, clocks and meter epochs. Justify provider partitions, measurement fidelity, coverage before and after sampling and owner allocations. For a positive segment shared across owners, justify the split with finer measurements or an allocation rule. Establish coherent concurrent updates and recovery without lost charges, including required refreshes.
 :::

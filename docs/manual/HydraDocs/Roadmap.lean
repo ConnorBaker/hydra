@@ -1,3 +1,4 @@
+import Hydra.Denotation.JobsetFlow
 import Hydra.Denotation.JobPublication
 import Hydra.Denotation.JobPublication.Reads
 import VersoBlueprint
@@ -131,6 +132,14 @@ An attributed publication is admissible exactly when three witnesses agree.
 2. One allowed interpretation resolves the generated derivation chain and supplies all selected outputs.
 3. One certificate accepted at the destination contains those outputs and resolves every reference within the certificate.
 :::
+
+:::theorem "proposal-attribution" (parent := "end-to-end") (uses := "standing-evaluation-evidence, rotating-admission, causal-admission-safety, membership-history, attributed-job-publication") (lean := "Hydra.JobsetFlow.History, Hydra.JobsetFlow.Input, Hydra.JobsetFlow.proposal_attribution")
+Suppose each rotating proposal takes effect in the next frame. For one proposal, let history accept the evaluation prefix and let the request permit its source and effective inputs. The next frame has the live assignment. Counting that prefix as evaluation evidence discharges the evaluation request. The recorded invocation and name identify the same source and job.
+
+For the selected direct output, cited publication holds exactly when the answer is admissible and its artifacts are usable together at the destination. The grant alone establishes neither execution nor availability.
+:::
+
+The {bpref "web-jobset-publication"}[gateway] must still connect this request to the actual trigger.
 
 :::definition "publication-reads" (parent := "end-to-end") (uses := "service-denotation, service-prefixes") (lean := "Hydra.JobPublication.reads")
 For a successful publication, a caller pins the source and asks for selected output names in order. The replies are prefixes of the values supplied by one attributed answer. Without an answer for that source there are no such prefixes.

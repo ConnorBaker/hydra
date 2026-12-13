@@ -1,3 +1,4 @@
+import Mathlib.Data.Nat.Pairing
 import Hydra.Controller.Notifications.Subscribers
 
 open Hydra.Controller.Notifications
@@ -175,8 +176,39 @@ private def subscribers (sqlite dir : String) : IO Unit := do
       s!"duplicate admission at {path}"
   IO.println "Recovered separate subscriber receipts after both replies and all hints were lost."
 
+-- Both senders own local event 5 and owe the same subscriber the same
+-- payload. Reopen both journals after interruption before the sender write.
+private def publishers (sqlite dir : String) (withOrigin : Bool) : IO Unit := do
+  let basePath := dir ++ (if withOrigin then "/scoped-" else "/unscoped-")
+  let path := basePath ++ "shared"
+  for origin in [11, 12] do
+    let event := if withOrigin then Nat.pair origin 5 else 5
+    let row := Subscribers.occurrence event 17 42
+    let file := basePath ++ toString origin
+    let sender ← openDB sqlite file
+    let inbox ← openDB sqlite path
+    require ((← sender.record row) == .recorded) "expected an independent publication"
+    let cut := {sender with acknowledge := fun _ _ => throw (IO.userError "interrupted")}
+    let .ok [(_, .error cause)] ← reconcile cut (Subscribers.receiver fun _ => inbox) []
+      | throw (IO.userError "expected an interrupted sender write")
+    require (cause.toString == "interrupted" && (← sender.pending) == [row])
+      "the sender lost its pending publication"
+    let retry ← openDB sqlite file
+    let shared ← openDB sqlite path
+    let .ok [(id, .ok (.acknowledgement .recorded))] ←
+        reconcile retry (Subscribers.receiver fun _ => shared) []
+      | throw (IO.userError "expected a verified inbox admission")
+    require (id == row.id && (← retry.lookup id) == some ⟨row.binding, some row⟩)
+      "the sender did not retain its exact receipt"
+  let admissions ← db sqlite path "SELECT count(*) FROM admissions;"
+  require (admissions == (if withOrigin then "2" else "1")) "unexpected number of shared inbox admissions"
+  let key := if withOrigin then "publisher and event" else "local event alone"
+  IO.println s!"Using {key}, two publishers acknowledged {admissions} inbox admission(s)."
+
 def main (args : List String) : IO Unit := do
   let [sqlite] := args | throw (IO.userError "expected the SQLite executable")
   IO.FS.withTempDir fun root => do
     exercise sqlite root.toString
     subscribers sqlite root.toString
+    publishers sqlite root.toString false
+    publishers sqlite root.toString true

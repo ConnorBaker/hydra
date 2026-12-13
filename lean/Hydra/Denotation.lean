@@ -14,11 +14,13 @@ public import Hydra.Denotation.CausalAdmission.Recovery
 public import Hydra.Denotation.Completion
 public import Hydra.Denotation.CompletionContext
 public import Hydra.Denotation.CompletionFailover
+public import Hydra.Denotation.Configuration
 public import Hydra.Denotation.CompletionJournal
 public import Hydra.Denotation.ConcurrentGrants
 public import Hydra.Denotation.Delivery
 public import Hydra.Denotation.DeliveryRecovery
 public import Hydra.Denotation.Demand
+public import Hydra.Denotation.Demand.Shared
 public import Hydra.Denotation.DiscoveryCoverage
 public import Hydra.Denotation.DispatchDiscovery
 public import Hydra.Denotation.DistributedEvaluation
@@ -39,6 +41,7 @@ public import Hydra.Denotation.GrantProposal
 public import Hydra.Denotation.GrantRecovery
 public import Hydra.Denotation.InvocationHistory
 public import Hydra.Denotation.InvocationNamespace
+public import Hydra.Denotation.JobsetFlow
 public import Hydra.Denotation.JobsetObservation
 public import Hydra.Denotation.JobsetRun
 public import Hydra.Denotation.JobPublication

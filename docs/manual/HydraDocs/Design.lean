@@ -10,6 +10,7 @@ import Hydra.Denotation.ObservationKeys
 import Hydra.Denotation.Publication
 import Hydra.Denotation.Service
 import Hydra.Denotation.StandingDemand
+import HydraDocs.Diagrams.Shared
 import HydraDocs.Publishing.Formula
 import VersoBlueprint
 import VersoManual
@@ -107,6 +108,12 @@ The continuation `next` selects a demand based on the first answer. The same fac
 {formula}`Hydra.Demand.mem_bind`
 
 {bpref "reuse-accepted-evidence"}[Supplying facts early] gives {inlineFormula}`Hydra.Demand.residual_apply`. {bpref "finite-support-monotonicity"}[Finite positive supports] imply monotonicity while the acceptance context stays fixed.
+
+{flow_chart HydraDocs.Shared.diagram "An arrow points from a required input to a package that needs it."}
+
+:::theorem "shared-prerequisites" (parent := "demand") (uses := "finite-evidence-supports, reuse-accepted-evidence") (lean := "Hydra.Demand.Shared.prerequisites, Hydra.Demand.Shared.ready, Hydra.Demand.Shared.edges, Hydra.Demand.Shared.edge_iff, Hydra.Demand.Shared.after_compiler, Hydra.Demand.Shared.library_only")
+In this example a package is ready when every incoming arrow has an accepted input. With just the compiler, A is ready. The same compiler evidence counts toward B, so B and C now need only the library. With just the library, only C is ready. Readiness says nothing about how many builds run.
+:::
 
 # When two answers belong together
 %%%

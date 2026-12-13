@@ -25,12 +25,16 @@ private def withPeer (server : _root_.Grpc.Server) (run : Grpc.Endpoint → IO U
             (H2.serveTransportAsync (H2.tcpTransportAsync socket) server.handlerFor).block
           finally
             socket.close
-    try
-      run ⟨"127.0.0.1", endpoint.port, 20000⟩
-    finally
-      stopped.set true
-      listener.close
-      IO.ofExcept (← IO.wait peer)
+    -- A deadline can close the socket while the peer is still writing.
+    -- Preserve the caller's failure alongside any resulting peer error.
+    let result ← (run ⟨"127.0.0.1", endpoint.port, 20000⟩).toBaseIO
+    stopped.set true
+    listener.close
+    match result, ← IO.wait peer with
+    | .error caller, .error responder =>
+      throw (IO.userError s!"report caller: {caller}\nreport peer: {responder}")
+    | .error cause, _ | _, .error cause => throw cause
+    | _, _ => pure ()
   finally
     listener.close
 
@@ -90,20 +94,26 @@ private def checkSQLite (sqlite : String) (database : System.FilePath) : IO Unit
     offsets.modify (·.push offset)
     SQLiteJournal.reportChunks sqlite database requested ordinal offset limit metadataBytes
   withPeer server fun endpoint => do
-    let reader := Grpc.reader endpoint
-    let .page first ← reader.readPage attempt 0 2
+    -- One deadline covers two oversized page reads and all five ranges.
+    let endpoint := { endpoint with timeoutMs := 90000 }
+    let reader : Journal.Reader ByteArray ByteArray ByteArray := ⟨fun key start limit => do
+      let raw ← (Grpc.reader endpoint).readPage key start limit
+      if let .page page := raw then
+        require (page.terminal == some marker) "retained page omitted its original terminal"
+      return raw⟩
+    let .ok first ← Remote.poll reader (.initial attempt source) 2
       | throw (IO.userError "the large retained report was not recovered")
     let #[entry] := first.reports | throw (IO.userError "recovery must return one whole report")
     let some line := String.fromUTF8? entry.report | throw (IO.userError "reconstructed JSON is not UTF-8")
     let report ← IO.ofExcept (Iets.parseLine line)
-    require (first.attempt == attempt && first.start == 0 && first.source == source &&
+    require (first.cursor.attempt == attempt && first.cursor.next == 1 && first.cursor.source == source &&
         entry.ordinal == 0 && entry.report == largeReport && report.name == ["fixture", "large"] &&
-        first.terminal == some marker) "reconstruction changed the report or its attribution"
-    let .page next ← reader.readPage attempt 1 2
+        first.cursor.terminal == some marker && first.cursor.outcome.isNone) "reconstruction changed the report or its attribution"
+    let .ok next ← Remote.poll reader first.cursor 2
       | throw (IO.userError "normal paging did not resume at the next ordinal")
     let #[entry] := next.reports | throw (IO.userError "the next page changed its report count")
-    require (next.start == 1 && entry.ordinal == 1 && entry.report == tail &&
-        next.source == source && next.terminal == some marker) "the large report shifted the physical cursor"
+    require (next.cursor.next == 2 && entry.ordinal == 1 && entry.report == tail &&
+        next.cursor.source == source && next.cursor.outcome == some marker.outcome) "the large report shifted the physical cursor"
     require ((← offsets.get) == (List.range 5).toArray.map (· * Grpc.maxChunkBytes))
       "recovery used a skipped, overlapping, or out-of-range byte cursor"
   checkSplice journal.reader
@@ -138,6 +148,22 @@ private def checkProgress : IO Unit := do
 private inductive Change where
   | binding | size | lostSeal | outcome | count | missing | laterSeal | lateConflict | stable
   deriving BEq, Repr
+
+-- Deliberately break journal continuity. A page that began open omits a
+-- conflicting later marker. A conflict at byte zero reaches the poller.
+private def checkPrior (page : Journal.Page ByteArray ByteArray ByteArray) : IO Unit := do
+  let old := { marker with outcome := "earlier outcome".toUTF8 }
+  let initial : Remote.Cursor ByteArray ByteArray ByteArray := .initial attempt source
+  let .ok prior := initial.acceptPage ⟨attempt, source, 0, #[⟨0, .empty⟩], some old⟩ 1
+    | throw (IO.userError "expected a cursor carrying an earlier terminal marker")
+  let result ← Remote.poll ⟨fun _ _ _ => pure (.page page)⟩ prior.cursor 1
+  if page.terminal.isSome then
+    let .error .conflictingTerminal := result | throw (IO.userError "accepted a conflicting page seal")
+  else
+    let .ok progress := result | throw (IO.userError "rejected a page with no marker")
+    require (progress.cursor.received[0]? == some .empty && progress.cursor.next == 2 &&
+        progress.cursor.outcome == some old.outcome)
+      "the original terminal marker was lost"
 
 private def checkObservations : IO Unit := do
   let mode ← IO.mkRef Change.stable
@@ -182,6 +208,7 @@ private def checkObservations : IO Unit := do
             page.terminal == (if stable then some marker else none) && entry.ordinal == 1 &&
             entry.report == ByteArray.mk (Array.replicate total (if stable then 98 else 97)))
           "a retry reused a discarded prefix or promoted a later seal"
+        checkPrior page
       | _, _ => throw (IO.userError s!"unexpected retained read under {repr change}")
 
 open Hydra.Controller.ParallelEvaluation in

@@ -631,6 +631,18 @@ private def RemoteService.readAccounting (service : RemoteService) (receipt : Du
   set (recorded.insert receipt.scope (expected, .checking task))
   return pending
 
+/-- Only a successful decision with a matching direct result supplies a
+historical path and worker label. No path is inferred from the report. -/
+def Realized.confirm (outputs : Array (String × Option String)) (name : String)
+    (status : Status) (candidate : Option Realized) : Option Realized :=
+  candidate.filter fun r => status == .succeeded && OutputPath.agrees outputs name r.path
+
+/-- Exact conditions under which a direct result remains visible in history. -/
+theorem Realized.confirm_iff (outputs name status candidate) (r : Realized) :
+    Realized.confirm outputs name status candidate = some r ↔
+      candidate = some r ∧ status = .succeeded ∧ OutputPath.agrees outputs name r.path = true := by
+  simp [Realized.confirm, Option.filter_eq_some_iff]
+
 private def RemoteService.readUnreserved (service : RemoteService) (observed : Option RunObservation)
     (intent : SelectedIntent) (key : Key) : IO Build := do
   let evidence ← WorkEvidence.decode intent
@@ -658,7 +670,12 @@ private def RemoteService.readUnreserved (service : RemoteService) (observed : O
     | .terminal .succeeded => Status.succeeded
     | .terminal _ => .failed
     | _ => if localWork.any (·.active) then .running else .pending
-  let realized := historicalResult.or (result.bind Except.toOption)
+  let realized :=
+    if service.stores.worker.isSome || service.stores.publication.isSome ||
+        service.stores.reservedPublication.isSome then historicalResult.or (result.bind Except.toOption)
+    else
+      let candidate := if service.stores.shared.isSome then historicalResult else result.bind Except.toOption
+      Realized.confirm evidence.outputs intent.origin.selection status candidate
   let message := result.bind fun value => match value with | .error cause => some cause | .ok _ => none
   return {
     selection := ⟨intent.origin.name, intent.origin.selection⟩

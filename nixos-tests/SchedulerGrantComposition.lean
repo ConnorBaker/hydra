@@ -4,6 +4,9 @@ import Hydra.Controller.PreparedGrant
 import Hydra.Controller.SQLiteGrantProposalJournal
 import Hydra.Completion.ReservedSQLite
 import Std.Sync.Mutex
+import Hydra.Transport.Grpc.Connection
+
+open Hydra.Transport.Grpc (UnaryChannel)
 
 open Hydra.Scheduler (Snapshot)
 open Hydra.Controller
@@ -53,16 +56,13 @@ private def plan (host : String) (port : UInt16) (id : String) (kind : Snapshot.
     IO Proposal := do
   let offers ← IO.ofExcept (Planning.Offers.capture s!"snapshot-{id}" #[⟨"shared slots", 1, 0⟩]
     #[offered kind call])
-  let channel ← Grpc.Channel.connectH2c host port
-  try
+  UnaryChannel.withH2c host port fun channel => do
     match ← Planning.candidates offers (Hydra.Scheduler.Grpc.planOn channel) with
     | .ok #[candidate] =>
       expect (decide (candidate = call)) s!"planner mutated the bound call for {id}"
       return candidate
     | .ok _ => throw (IO.userError s!"planner did not propose one candidate for {id}")
     | .error error => throw (IO.userError s!"planner for {id}: {plannerFailure error}")
-  finally
-    channel.close
 
 private def hasExact (entries : Array Proposal) (proposal : Proposal) : Bool :=
   entries.any fun entry => decide (entry = proposal)
@@ -143,15 +143,14 @@ private def peerSnapshot (id : String) : Snapshot :=
   ⟨id, #[⟨"shared slots", 1, 0⟩], #[⟨"evaluation", .evaluation, #[evaluationOffer]⟩,
     ⟨"realization", .realization, #[⟨"realize", "worker-b", #[1]⟩]⟩]⟩
 
-private def checkInvalidReply (channel : Grpc.Channel) (scenario reason : String) : IO Unit := do
+private def checkInvalidReply (channel : UnaryChannel) (scenario reason : String) : IO Unit := do
   match ← Hydra.Scheduler.Grpc.planOn channel (peerSnapshot scenario) with
   | .error (.invalidReply actual) => expect (actual == reason) s!"{scenario}: {actual}"
   | .error error => throw (IO.userError s!"{scenario}: {plannerFailure (.plannerRejected error)}")
   | .ok _ => throw (IO.userError s!"accepted invalid scheduler reply for {scenario}")
 
 private def checkPeer (host : String) (oraclePort noStatusPort : UInt16) : IO Unit := do
-  let oracle ← Grpc.Channel.connectH2c host oraclePort
-  try
+  UnaryChannel.withH2c host oraclePort fun oracle => do
     let .ok result ← Hydra.Scheduler.Grpc.planOn oracle (peerSnapshot "valid")
       | throw (IO.userError "the native client could not read the independent peer's valid plan")
     let expected : Snapshot.Plan := ⟨"valid", #[⟨"evaluation", .evaluation, evaluationOffer⟩]⟩
@@ -160,13 +159,10 @@ private def checkPeer (host : String) (oraclePort noStatusPort : UInt16) : IO Un
     checkInvalidReply oracle "wrong-machine" "reply selected an alternative outside the request's offers"
     checkInvalidReply oracle "overcapacity"
       "plan must select exact offered alternatives at most once per request and fit the resource limits"
-  finally
-    oracle.close
-  let noStatus ← Grpc.Channel.connectH2c host noStatusPort
-  try
-    checkInvalidReply noStatus "status-missing" "successful call requires grpc-status trailers"
-  finally
-    noStatus.close
+  UnaryChannel.withH2c host noStatusPort fun noStatus => do
+    let .error (.transport cause) ← Hydra.Scheduler.Grpc.planOn noStatus (peerSnapshot "status-missing")
+      | throw (IO.userError "expected the transport to reject the missing status")
+    expect (cause.toString == "unary reply requires a successful grpc-status trailer") cause.toString
   IO.println "The native client accepted an exact offer and rejected each invalid reply."
 
 /-- Leave the scheduler's valid body and other metadata intact while omitting grpc-status. -/

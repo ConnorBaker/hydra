@@ -1,6 +1,7 @@
 import HydraDocs.Background
 import HydraDocs.Deployment
 import HydraDocs.Design
+import HydraDocs.Diagrams.JobsetFlow
 import HydraDocs.DistributionStudy
 import HydraDocs.Guide
 import HydraDocs.Implementation
@@ -27,6 +28,12 @@ tag := "hydra"
 Hydra derives work from changes to a jobset’s inputs and from explicit requests. Policy determines which observations satisfy each request and which obligations remain. A reported job, a committed outcome and a usable artifact are distinct observations.
 
 The {ref "design"}[denotational design] specifies the allowed observations. Every finite history a replacement exposes must be permitted by the policy. The {bpref "finite-backend-substitution"}[substitution law] preserves that inclusion for a fixed client. {ref "design-progress"}[Eventual service] requires additional assumptions.
+
+{flow_chart HydraDocs.JobsetFlow.diagram "Evidence for one selected output. The planner can propose a build while evaluation continues."}
+
+The {bpref "proposal-attribution"}[fresh grant] authorizes an assignment. Evaluation itself can also be scheduled. Publication can reuse accepted outputs and also requires destination evidence. The optional {bpref "notification-contract"}[notice] applies only if policy records a delivery obligation for that grant.
+
+See the {ref "system-architecture"}[deployment diagrams] for one host, remote evaluators and builders, and replicated databases. The {ref "semantics"}[publication diagram] traces the evidence behind an answer.
 
 :::table +header
 * * Responsibility

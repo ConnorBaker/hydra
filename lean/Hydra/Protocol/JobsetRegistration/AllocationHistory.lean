@@ -161,6 +161,49 @@ public theorem next_number (a : Allocation) (log : List Input) :
     have info := (ok.known k r found).2
     exact False.elim ((Nat.not_le.mpr info.2) (eq ▸ (Set.mem_Icc.mp info.1).1))
 
+/-- Reconstruct exactly the cursor for a cut from all the owner's retained
+rows and their maximum invocation. The replacement need not store the
+log of replays, conflicts or exhausted calls. Under the same assignment,
+cursor equality gives identical decisions for every continuation. -/
+public theorem recover_iff (a : Allocation) (log : List Input) (s : State) :
+    s = recover a log ↔
+      (∀ k, s.history k = (recover a log).history k) ∧
+      (∀ k r, s.history k = some r → r.attempt.invocation.toNat < s.next) ∧
+      ((s.next = a.first ∧ ∀ k, s.history k = none) ∨
+        ∃ k r, s.history k = some r ∧ r.attempt.invocation.toNat + 1 = s.next) := by
+  constructor
+  · rintro rfl
+    exact ⟨fun _ => rfl, next_number a log⟩
+  rintro ⟨rows, above, bound⟩
+  obtain ⟨higher, greatest⟩ := next_number a log
+  have equal : s.next = (recover a log).next := by
+    rcases bound with ⟨start, empty⟩ | ⟨k, r, stored, last⟩ <;>
+      rcases greatest with ⟨start', empty'⟩ | ⟨j, t, kept, top⟩
+    · exact start.trans start'.symm
+    · cases (empty j).symm.trans ((rows j).trans kept)
+    · cases stored.symm.trans ((rows k).trans (empty' k))
+    · have h := higher k r ((rows k).symm.trans stored)
+      have l := above j t ((rows j).trans kept)
+      omega
+  exact congrArg₂ Cursor.mk (funext rows) equal
+
+/-- With a one-key allocation, losing another scope's only registration
+preserves this scope's empty view. Reconstructing from that view assigns
+the same run to a different scope under the original assignment. -/
+public theorem scoped_view_reuses_invocation (a : Allocation) (single : a.first = a.last) :
+    let cmd : Bool → Service.Command (Bool × Unit) Unit Unit := fun b => ⟨⟨(b, ()), ()⟩, ()⟩
+    let run : Run Unit Unit := ⟨(), (), ⟨a.first.toUInt64, 0⟩⟩
+    let prior := recover a [cmd false]
+    let restored := recover a ([] : List (Service.Command (Bool × Unit) Unit Unit))
+    (∀ trigger, prior.history (true, trigger) = restored.history (true, trigger)) ∧
+      prior.history (false, ()) = some run ∧
+      (register a restored (cmd true)).1 = .accepted run ∧
+      (register a prior (cmd true)).1 = .exhausted := by
+  intro cmd run prior restored
+  have full : ¬ a.last + 1 ≤ a.last := by omega
+  simp [prior, restored, recover, register, registry, empty, Service.perform, Authority.perform,
+    cmd, run, single, full, Function.update]
+
 variable {address : Scope × Trigger} {run : Run Request Binding}
 
 /-- Each run retained by replay uses a number inside the checked inclusive

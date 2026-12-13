@@ -1,3 +1,4 @@
+import HydraDocs.Implementation.Architecture
 import HydraDocs.Implementation.Transports
 import HydraDocs.Implementation.Controllers
 import HydraDocs.Implementation.Evaluation
@@ -20,7 +21,7 @@ set_option verso.blueprint.externalCode.strictResolve true
 tag := "implementations"
 %%%
 
-The {ref "local-hydra-deployment"}[`hydra` supervisor] starts the web UI, gateway and configured local services. The {ref "backend-conformance"}[conformance criteria] apply to each adapter at the scope it claims.
+The {ref "system-architecture"}[deployment diagrams] show how the services connect and {ref "executor-discovery"}[how they find executors]. The {ref "local-hydra-deployment"}[`hydra` supervisor] starts the web UI, gateway and configured local services. The {ref "backend-conformance"}[conformance criteria] apply to each adapter at the scope it claims.
 
 :::table +header
 * * Responsibility
@@ -56,6 +57,8 @@ The {ref "local-hydra-deployment"}[`hydra` supervisor] starts the web UI, gatewa
 :::
 
 The {ref "transport-implementations"}[transport catalog] separates service calls from {ref "transport-artifacts"}[artifact transfers].
+
+{include 0 HydraDocs.Implementation.Architecture}
 
 {include 0 HydraDocs.Implementation.Transports}
 

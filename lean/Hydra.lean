@@ -73,6 +73,7 @@ public import Hydra.Controller.NamedDelivery.SQLite.Registration
 public import Hydra.Controller.NamedDelivery.SQLite.Worker
 public import Hydra.Controller.NamedEvaluationConsumer
 public import Hydra.Controller.NamedEvaluationConsumer.SQLite
+public import Hydra.Controller.NamedEvaluationMaterialization.Interrupted
 public import Hydra.Controller.NamedEvaluationMaterialization.OpenPrefix
 public import Hydra.Controller.NamedEvaluationMaterialization.Prior
 public import Hydra.Controller.NamedEvaluationMaterialization.Refinement
@@ -119,6 +120,7 @@ public import Hydra.Controller.Recoverable
 public import Hydra.Controller.RemoteEvaluationWork
 public import Hydra.Controller.RemoteEvaluationWork.NamedCapacity
 public import Hydra.Controller.RemoteEvaluationWork.NamedCapacity.Restart
+public import Hydra.Controller.RemoteEvaluationWork.NamedCapacity.Restart.Edit
 public import Hydra.Controller.RemoteEvaluationWork.NamedCapacity.StartObservation
 public import Hydra.Controller.RemoteJobset
 public import Hydra.Controller.ReportMaterialization
@@ -174,6 +176,7 @@ public import Hydra.Evaluator.DerivationPublication.Repair.SQLite
 public import Hydra.Evaluator.Grpc.ReportRanges.Conversation
 public import Hydra.Evaluator.Grpc.ReportRanges.History
 public import Hydra.Evaluator.Grpc.ReportRanges.JournalPull
+public import Hydra.Evaluator.Grpc.ReportRanges.Poll
 public import Hydra.Evaluator.Grpc.ReportRanges.Reader
 public import Hydra.Evaluator.Grpc.ReportRanges.SQLite
 public import Hydra.Evaluator.Grpc.ReportRanges.Seal
@@ -220,8 +223,9 @@ public import Hydra.Protocol.EvaluationPages
 public import Hydra.Protocol.EvaluationPrelaunch
 public import Hydra.Protocol.EvaluationRecovery
 public import Hydra.Protocol.EvaluationSettlement
-public import Hydra.Protocol.EvaluationSweeps
 public import Hydra.Protocol.EvaluationShard
+public import Hydra.Protocol.EvaluationStartEdit
+public import Hydra.Protocol.EvaluationSweeps
 public import Hydra.Protocol.EvaluationSweeps.Causality
 public import Hydra.Protocol.JobsetGateway
 public import Hydra.Protocol.JobsetGateway.Handler
@@ -307,6 +311,7 @@ public import Hydra.Store.Realization
 public import Hydra.Store.RealizationRefinement
 public import Hydra.Store.Retention
 public import Hydra.Store.VerifiedTransfer
+public import Hydra.Usage.Attribution
 public import Hydra.Usage.Pause
 public import Hydra.Usage.PhaseAccounting
 public import Hydra.Usage.PhaseAlignment

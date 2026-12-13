@@ -213,7 +213,7 @@ A final registry justifying the session permits a fresh replay. Earlier writes a
 
 ### Recovering after an interrupted page
 
-:::theorem "report-materialization-runtime" (parent := "report-materialization-refinement") (uses := "ordered-registration-correspondence, report-receipt-checkpoint-counterexample, selection-from-open-prefix, ordered-runtime-retry, ordered-runtime-lost-reply, ordered-runtime-resumed, ordered-runtime-selection, open-report-pass, named-report-visit, named-sqlite-replay") (tags := "open-obligation")
+:::theorem "report-materialization-runtime" (parent := "report-materialization-refinement") (uses := "ordered-registration-correspondence, report-receipt-checkpoint-counterexample, selection-from-open-prefix, ordered-runtime-retry, ordered-runtime-lost-reply, ordered-runtime-resumed, ordered-runtime-selection, open-report-pass, named-report-visit, named-sqlite-replay, named-report-interruption") (tags := "open-obligation")
 *Open obligation.* Preserve citations and keys across interruption, duplication, page splits and sealing.
 
 *Established.* The {bpref "ordered-runtime-page"}[successful step] relates a proposed checkpoint to its poll, classification and ordered registrations. The {bpref "ordered-runtime-selection"}[selection rule] uses the first report for a name when it supplies the requested output.
@@ -226,7 +226,7 @@ A final registry justifying the session permits a fresh replay. Earlier writes a
 
 Confirmed pairs recur in order. A binding present after the new poll fixes the interrupted request’s key without identifying who allocated it.
 
-A {bpref "open-report-pass"}[pass from zero] reconstructs checkpoints for successful single-report pulls starting on an open journal. The {bpref "named-report-visit"}[named consumer] registers due requests before appending each page. Successful classification respects page splits given fixed policy, work, ordinals and agreement on relevant prior names.
+A {bpref "open-report-pass"}[pass from zero] reconstructs checkpoints for successful single-report pulls starting on an open journal. The {bpref "named-report-visit"}[named consumer] registers due requests before appending each page. Successful classification respects page splits given fixed policy, work, ordinals and agreement on relevant prior names. A {bpref "named-report-interruption"}[retry through an interrupted row] can confirm the same parent intent without proving key continuity.
 
 *Provider obligations.* For {bpref "named-sqlite-replay"}[durable replay], authenticate the producer and prefix, justify each first-answer query against that prefix and establish which append committed. Unique callback delivery needs independent evidence.
 :::
@@ -663,7 +663,7 @@ Start with both pending and commit one exact acknowledgement. After modeled send
 Register subscriptions, preserve routes and independent histories and schedule further sweeps. An event key alone conflates subscribers. An empty replacement inbox can admit a duplicate.
 :::
 
-:::theorem "notification-backend-refinement" (parent := "backend-correctness") (uses := "notification-replacement-sweep, notification-inbox-replay, notification-subscriber-recovery, notification-hint-journal-refinement") (tags := "open-obligation")
+:::theorem "notification-backend-refinement" (parent := "backend-correctness") (uses := "notification-replacement-sweep, notification-inbox-replay, notification-subscriber-recovery, notification-publisher-identity, notification-hint-journal-refinement") (tags := "open-obligation")
 *Open obligation.* Preserve scoped inventory and first exact acknowledgement through replacement. After reply loss, relate repeatable recipient effects or observations to the acknowledgement. Specify outage visibility and recipient assumptions for progress.
 :::
 

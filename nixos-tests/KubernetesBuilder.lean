@@ -1,6 +1,9 @@
 import Hydra.Agent.Grpc
 import Hydra.Agent.LaunchDescriptor
 import Hydra.Completion.ReservedSQLite
+import Hydra.Transport.Grpc.Connection
+
+open Hydra.Transport.Grpc (UnaryChannel)
 
 open Hydra Agent.Grpc Completion
 
@@ -27,14 +30,14 @@ private def seed (sqlite path pool drv output : String) : IO Unit := do
     ⟨handle.dispatch.claimant, none, handle.dispatch.descriptor⟩)
     (.grant (.recorded (.granted 0)))
 
-private def command (channel : _root_.Grpc.Channel) (handle : DispatchHandle) (op : Command) : IO Reply := do
+private def command (channel : UnaryChannel) (handle : DispatchHandle) (op : Command) : IO Reply := do
   match ← callOn channel ⟨handle, op⟩ with
   | .ok reply => return reply
   | .error (.transport cause) => throw cause
   | .error (.status status) => throw (IO.userError status.message)
   | .error (.invalidReply reason) | .error (.invalidRequest reason) => throw (IO.userError reason)
 
-private def observe (channel : _root_.Grpc.Channel) (handle : DispatchHandle) : IO Evidence := do
+private def observe (channel : UnaryChannel) (handle : DispatchHandle) : IO Evidence := do
   for _ in [:600] do
     match ← command channel handle .observe with
     | .observation (some ⟨_, some (.ok result)⟩) => return result
@@ -44,8 +47,7 @@ private def observe (channel : _root_.Grpc.Channel) (handle : DispatchHandle) : 
 
 private def exercise (mode host : String) (port : UInt16) (drv output : String) : IO Unit := do
   let handle ← request drv output
-  let channel ← _root_.Grpc.Channel.connectH2c host port
-  try
+  UnaryChannel.withH2c host port fun channel => do
     if mode == "wrong" then
       let .error (.status status) ← callOn channel ⟨handle, .bind⟩
         | throw (IO.userError "the other worker accepted a profile for different work")
@@ -72,8 +74,6 @@ private def exercise (mode host : String) (port : UInt16) (drv output : String) 
     let .settlement (.settled _) ← call .settle
       | throw (IO.userError "the managed worker did not settle the exact reservation")
     expect "replay released grant" (← call .start) (.start .unavailable)
-  finally
-    _root_.Grpc.Channel.close channel
 
 def main : List String → IO Unit
   | ["seed", sqlite, path, pool, drv, output] => seed sqlite path pool drv output

@@ -5,8 +5,11 @@ public import Hydra.Controller
 public import Hydra.Controller.JobsetDispatch
 public import Hydra.Web.Jobsets.Definition
 public import Hydra.Web.Jobsets.Inventory
+public import Hydra.Web.Jobsets.OutputPath
 public import Hydra.Scheduler.RemotePlanner
 import Std.Sync.Mutex
+import all Init.System.IO
+import all Init.System.ST
 
 /-!
 A process-local service for operator-configured jobsets. An invocation has one
@@ -75,9 +78,20 @@ public structure ObservedRealization (admission : Admission) where
   derivation : bundle.derivationPath = admission.job.drvPath
   /-- The bundle named the selected output at this path. -/
   selected : bundle.output? admission.selection.output = some result.path
-  /-- The accepted evaluator's output path agrees whenever known. -/
-  reported : ((admission.job.outputs.find? (·.1 == admission.selection.output)).bind Prod.snd).all
-    (· == result.path) = true
+  /-- Exactly one declaration, with any known literal equal to the observed path. -/
+  declared : OutputPath.agrees admission.job.outputs admission.selection.output result.path = true
+
+/-- In particular the original first-match lookup agrees with the path. -/
+public theorem ObservedRealization.reported {admission : Admission} (r : ObservedRealization admission) :
+    ((admission.job.outputs.find? (·.1 == admission.selection.output)).bind Prod.snd).all
+      (· == r.result.path) = true := by
+  obtain ⟨expected, unique, valid⟩ := (OutputPath.agrees_iff ..).mp r.declared
+  have first := congrArg List.head? unique
+  rw [List.head?_map, Array.toList_filter, List.head?_filter, Array.find?_toList] at first
+  cases found : admission.job.outputs.find? (·.1 == admission.selection.output) <;>
+    simp [found] at first
+  subst expected
+  simpa [Option.all_eq_true] using valid
 
 private def Runtime.checkRealization (runtime : Runtime) (admission : Admission)
     (bundle : Hydra.Store.Realization.Bundle) : Except Failure (ObservedRealization admission) := do
@@ -86,10 +100,9 @@ private def Runtime.checkRealization (runtime : Runtime) (admission : Admission)
     match selected : bundle.output? output with
     | none => throw (.unconfirmed "the selected output was absent from its realization observation")
     | some path =>
-      let expected := (admission.job.outputs.find? (·.1 == output)).bind Prod.snd
-      if reported : expected.all (· == path) = true then
-        return ⟨bundle, ⟨path, runtime.workerName bundle⟩, derivation, selected, reported⟩
-      else throw (.unconfirmed "the realized output path differs from the accepted report")
+      if declared : OutputPath.agrees admission.job.outputs output path = true then
+        return ⟨bundle, ⟨path, runtime.workerName bundle⟩, derivation, selected, declared⟩
+      else throw (.unconfirmed "expected one matching output in the accepted report")
   else throw (.unconfirmed "the realization observation belongs to a different derivation")
 
 /-- Observe the admitted bundle, including the worker store and its exact
@@ -104,6 +117,60 @@ public def Runtime.observeBundleFrom (runtime : Runtime) (store : Option String)
   return match observed with
     | .error cause => .error (.unconfirmed cause.toString)
     | .ok outcome => outcome >>= runtime.checkRealization admission
+
+/-- A successful direct observation comes from a successful call for this
+admission. Its selected path has one matching evaluator entry and belongs
+to that call's partial interpretation. The origin selects the dispatcher. -/
+public theorem Runtime.observeBundleFrom_sound {runtime : Runtime} {store : Option String}
+    {admission : Admission} {r : ObservedRealization admission}
+    {s t : ST.Internal.Void IO.RealWorld}
+    (seen : runtime.observeBundleFrom store admission s = ⟨.ok r, t⟩) :
+    (match store with
+    | none => runtime.dispatch admission s = .ok (.ok r.bundle) t
+    | some origin => ∃ dispatch, runtime.dispatchFrom = some dispatch ∧
+        dispatch origin admission s = .ok (.ok r.bundle) t) ∧
+    r.result.worker = runtime.workerName r.bundle ∧
+    r.bundle.interpretation.output admission.job.drvPath admission.selection.output = some r.result.path ∧
+    OutputPath.agrees admission.job.outputs admission.selection.output r.result.path = true := by
+  have step (call : IO (Except Failure Hydra.Store.Realization.Bundle))
+      (ok : (do
+        let observed ← call.toBaseIO
+        return match observed with
+          | .error cause => .error (.unconfirmed cause.toString)
+          | .ok outcome => outcome >>= runtime.checkRealization admission : BaseIO (Except Failure (ObservedRealization admission))) s = ⟨.ok r, t⟩) :
+      call s = .ok (.ok r.bundle) t ∧ r.result.worker = runtime.workerName r.bundle := by
+    change ST.Out.mk (σ := IO.RealWorld) (match (call.toBaseIO s).val with
+      | .error cause => Except.error (Failure.unconfirmed cause.toString)
+      | .ok outcome => outcome >>= runtime.checkRealization admission) (call.toBaseIO s).state = _ at ok
+    unfold EIO.toBaseIO at ok
+    cases h : call s with
+    | error => rw [h] at ok; cases ok
+    | ok value u =>
+      rw [h] at ok
+      cases value with
+      | error => cases ok
+      | ok bundle =>
+        change ST.Out.mk (σ := IO.RealWorld) (runtime.checkRealization admission bundle) u = _ at ok
+        unfold Runtime.checkRealization at ok
+        split at ok
+        · dsimp only at ok
+          split at ok
+          · cases ok
+          · split at ok <;> cases ok
+            exact ⟨rfl, rfl⟩
+        · cases ok
+  have path := (r.bundle.interpretation_output_iff ..).mpr ⟨r.derivation.symm, r.selected⟩
+  cases store with
+  | none =>
+    obtain ⟨called, worker⟩ := step (runtime.dispatch admission) seen
+    exact ⟨called, worker, path, r.declared⟩
+  | some origin =>
+    cases h : runtime.dispatchFrom with
+    | none => simp only [observeBundleFrom, h] at seen; cases seen
+    | some dispatch =>
+      simp only [observeBundleFrom, h] at seen
+      obtain ⟨called, worker⟩ := step (dispatch origin admission) seen
+      exact ⟨⟨dispatch, rfl, called⟩, worker, path, r.declared⟩
 
 /-- Observe the admitted bundle from the default evaluation store. -/
 public def Runtime.observeBundle (runtime : Runtime) (admission : Admission) :

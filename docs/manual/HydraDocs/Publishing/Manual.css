@@ -165,3 +165,55 @@ main pre:not([class]) {
     max-inline-size: 100%;
   }
 }
+
+main .flow-chart {
+  margin: 1.4rem 0;
+  font: .9375rem/1.4 "DejaVu Sans", sans-serif;
+  color: #193955;
+}
+main .flow-chart figcaption { font-weight: 600; }
+main .flow-chart > div {
+  margin-block: .5rem;
+  overflow-x: auto;
+  background:
+    linear-gradient(to right, #f6f8fb 50%, transparent) left / 24px 100% no-repeat local,
+    linear-gradient(to left, #f6f8fb 50%, transparent) right / 24px 100% no-repeat local,
+    linear-gradient(to right, #19395530, transparent) left / 12px 100% no-repeat,
+    linear-gradient(to left, #19395530, transparent) right / 12px 100% no-repeat #f6f8fb;
+  /* Keep the entire linked box in view when keyboard focus moves across the diagram. */
+  scroll-padding-inline: 47%;
+}
+main .flow-chart svg {
+  display: block;
+  margin-inline: auto;
+  max-width: none;
+  font: 13px "DejaVu Sans", sans-serif;
+}
+main .flow-chart a rect { fill: #e6f1fd; stroke: #618cb4; rx: 6px; }
+main .flow-chart a text {
+  font-size: 14px;
+  font-weight: 600;
+  fill: #104f87;
+  text-decoration: underline;
+}
+main .flow-chart a:is(:hover, :focus-visible) rect {
+  fill: #cfe7ff;
+  stroke: #104f87;
+  stroke-width: 3;
+}
+main .flow-edge polyline { fill: none; stroke: #48647e; stroke-width: 1.6; }
+main .flow-edge polygon { fill: #48647e; }
+main .flow-edge text {
+  fill: #193955;
+  paint-order: stroke;
+  stroke: #f6f8fb;
+  stroke-width: 6;
+  stroke-linejoin: round;
+}
+@media (forced-colors: active) {
+  main .flow-chart a rect, main .flow-chart a:is(:hover, :focus-visible) rect { fill: Canvas; stroke: LinkText; }
+  main .flow-chart a text { fill: LinkText; }
+  main .flow-edge polyline { stroke: CanvasText; }
+  main .flow-edge polygon { fill: CanvasText; }
+  main .flow-edge text { fill: CanvasText; stroke: Canvas; }
+}

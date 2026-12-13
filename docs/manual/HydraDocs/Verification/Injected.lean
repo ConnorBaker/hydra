@@ -131,6 +131,8 @@ In `NotificationInbox.lean`, two {bpref "notification-subscriber-recovery"}[subs
   * No retry. Require one admission per inbox and both sender receipts.
 :::
 
+Two independent {bpref "notification-publisher-identity"}[publishers] use local event 5 with separate sender journals and one shared inbox. For each publisher, interrupt the acknowledgement write and retry without wake-ups. Both record receipts for one inbox admission. Pairing the publishing authority with its local event gives two admissions.
+
 Capability checks reject incomplete generated selections and preserve checked selection across failed destination observation. Publication proof fixtures reject incompatible provenance and mixed destination snapshots.
 
 # Verify inputs and resume a gated evaluation

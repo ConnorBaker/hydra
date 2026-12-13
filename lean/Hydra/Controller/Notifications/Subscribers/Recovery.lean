@@ -99,4 +99,43 @@ public theorem repeated_sweeps_without_acknowledgement (cause : IO.Error) :
   rw [order]
   rfl
 
+section Publishers
+
+variable {Origin Event Subscriber Payload : Type}
+    [DecidableEq Event] [DecidableEq Subscriber] [DecidableEq Payload]
+
+/-- Two publications have the same subscriber and payload. From fresh slots,
+the second admission is a replay exactly when their event keys agree. -/
+public theorem second_admission {Evidence : Type}
+    (inbox : State (Event × Subscriber) Subscriber Payload Evidence)
+    (first second : Event) (sub : Subscriber) (body : Payload)
+    (left : inbox (first, sub) = none) (right : inbox (second, sub) = none) :
+    ((inbox.record (occurrence first sub body)).2.record (occurrence second sub body)).1 =
+      if first = second then .replayed else .recorded := by
+  by_cases same : first = second
+  · subst second
+    simp [State.record, occurrence, left]
+  · simp [State.record, occurrence, left, Function.update, Ne.symm same, right, same]
+
+/-- Within one logical inbox, a stable event key distinguishes all
+independent publications exactly when it is injective on their identities.
+An identity can include both the publishing authority and its local event. -/
+public theorem independent_admissions_iff (Evidence : Type)
+    (key : Origin → Event) (sub : Subscriber) (body : Payload) :
+    Function.Injective key ↔
+      ∀ x y, x ≠ y → ∀ inbox : State (Event × Subscriber) Subscriber Payload Evidence,
+        inbox (key x, sub) = none → inbox (key y, sub) = none →
+        ((inbox.record (occurrence (key x) sub body)).2.record
+          (occurrence (key y) sub body)).1 = .recorded := by
+  constructor
+  · intro separate x y distinct inbox left right
+    rw [second_admission inbox _ _ _ _ left right, ite_eq_right (separate.ne distinct)]
+  · intro admit x y collision
+    by_contra distinct
+    have both := admit x y distinct (fun _ => none) rfl rfl
+    rw [second_admission _ _ _ _ _ rfl rfl, ite_eq_left collision] at both
+    contradiction
+
+end Publishers
+
 end Hydra.Controller.Notifications.Subscribers

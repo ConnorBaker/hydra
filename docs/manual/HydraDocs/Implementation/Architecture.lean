@@ -1,0 +1,92 @@
+import HydraDocs.Diagrams.Local
+import HydraDocs.Diagrams.Replicated
+import HydraDocs.Diagrams.Scheduled
+import VersoBlueprint
+import VersoManual
+
+open Verso.Genre Manual
+open Informal
+
+set_option verso.blueprint.project "HydraDocs"
+set_option verso.blueprint.autoDeps.expandUntagged false
+set_option verso.blueprint.externalCode.strictResolve true
+
+#doc (Manual) "System architecture" =>
+%%%
+tag := "system-architecture"
+%%%
+
+These deployments implement different parts of the {ref "hydra"}[jobset flow]. Each box links to a responsibility or an open obligation. The arrows describe the wiring in the named example. The {ref "protocols"}[session diagrams] specify the allowed message sequences.
+
+:::table +header
+* * Deployment
+  * Evaluators
+  * Builders
+  * Shared decisions
+* * {ref "local-system-map"}[One host]
+  * One selected profile
+  * One local worker
+  * SQLite registry and ledger
+* * {ref "scheduled-system-map"}[Three hosts]
+  * Two remote
+  * Two remote
+  * Registry and ledger on the controller
+* * {ref "replicated-system-map"}[Four K3s guests]
+  * One shared journal
+  * Two on separate hosts
+  * PostgreSQL writer and two standbys
+:::
+
+# How executors are found
+%%%
+tag := "executor-discovery"
+htmlSplit := .never
+%%%
+
+A worker can evaluate, build or do both. Operators configure which workers can serve each request. A connection alone never enrolls a new worker. The direct gateway can use a local store or a configured backend. In the scheduled queue, three decisions determine where work runs.
+
+* *Placement.* Evaluation enrollment and build policy supply alternatives for their respective phases. The planner can propose one of them. The {bpref "named-realization-eligibility-adapter"}[optional eligibility check] compares a build’s required system with the configured worker. Only the grant authority can commit capacity.
+* *Routing.* Named consumers read routes at startup. They poll for {bpref "current-grant-discovery-interface"}[granted work] and check authority before launch. The {bpref "headless-named-realization-consumer"}[named build consumer] can resolve a hostname on each gRPC call. Its evaluation counterpart accepts IPv4 or `localhost`. A missing route can leave work waiting with capacity still charged.
+* *Replacement.* A Kubernetes Service can route to a new Pod for an existing worker. The optional {ref "warm-worker-deployment"}[scaler] checks readiness and binds the Pod UID before the first claim. In the {ref "warm-worker-checks"}[replacement test], a new Pod can claim an unused grant after admission. Replacing the Pod alone leaves an unresolved claim charged.
+
+# One host
+%%%
+tag := "local-system-map"
+htmlSplit := .never
+%%%
+
+{flow_chart HydraDocs.Local.diagram "One Linux host running the scheduled evaluator comparison"}
+
+The {ref "local-hydra-deployment"}[supervisor] starts the web pair, one evaluator, one worker and three independent `hydra-scheduler` processes. Configuration fixes the routes. The numbers mark HTTP and gRPC ports on loopback.
+
+* `reconcile` reads triggers and build requests from `registry.sqlite` and plans inline. It checks capacity in `ledger.sqlite`, which allows one evaluation slot and one build slot.
+* `execute-evaluations` follows grants, starts the selected Iets or `nix-eval-jobs` profile and registers requested outputs as reports arrive. A build can enter the queue before evaluation ends.
+* `execute-realizations` sends granted work to the worker. The evaluator and worker share the existing Nix daemon.
+
+The UI shows the evaluator’s reported path when known. Follow the {ref "local-scheduled-comparison"}[scheduled comparison] to run `examples/evaluator-comparison/scheduled.json` and check the output in the store.
+
+# Scheduling on three hosts
+%%%
+tag := "scheduled-system-map"
+htmlSplit := .never
+%%%
+
+In the {ref "scheduled-host-competition"}[three-host check], the controller runs the site, gateway, scheduler commands and two worker authorities. Its SQLite registry holds triggers and build requests. A separate SQLite ledger records grants, launch claims and decisions.
+
+{flow_chart HydraDocs.Scheduled.diagram "Arrows point from callers to the services, stores and local functions they use. Each remote host runs one evaluator, report journal, build worker and Nix daemon."}
+
+The gateway registers triggers and reads results. The test runs three scheduler commands. `reconcile` asks the inline planner for advice and submits grant proposals. `execute-evaluations` and `execute-realizations` drive the remote services over gRPC. Each worker calls its authority on the controller to claim work and report completion.
+
+The first jobset evaluates on A and builds on B. The second reverses the roles. Both evaluators create the same derivation locally before either build starts. The outputs stay on the workers. The test stops A’s worker. The second run still shows success, but its {bpref "scheduled-worker-result"}[worker result] disappears even though B holds the same path.
+
+# Replicated gateways and databases
+%%%
+tag := "replicated-system-map"
+htmlSplit := .never
+%%%
+
+Three K3s servers each host a PostgreSQL instance. The writer streams its write-ahead log (WAL) to two standbys and waits for one acknowledgement. Each standby host also runs a web Pod serving both jobsets and a {bpref "kubernetes-managed-builder-endpoints"}[managed builder] dedicated to one. Each jobset has its own database. Both share one evaluator and its SQLite journal on the fourth guest.
+
+{flow_chart HydraDocs.Replicated.diagram "Four K3s guests before the replying frontend and the PostgreSQL writer go offline."}
+
+The elected Envoy controller runs on the writer host. Its peer runs on the evaluator host. The two proxies carry browser requests through the {ref "kubernetes-helm-deployment"}[Helm release’s routes]. The {ref "check-concurrent-gateways"}[combined outage test] removes the answering frontend, then powers off the writer host with the reply unread. After promotion and controller takeover, retry through the same ingress returns the original run ID. The test keeps the evaluator disk and both builders.

@@ -1,6 +1,9 @@
 import Hydra.Agent.Recovery
 import Hydra.Agent.Grpc
 import Hydra.Completion.ReservedSQLite
+import Hydra.Transport.Grpc.Connection
+
+open Hydra.Transport.Grpc (UnaryChannel)
 
 open Hydra.Agent.Grpc Hydra.Completion
 
@@ -15,7 +18,7 @@ private def expectHeld (store : ReservedStore) (expected : Bool) : IO Unit := do
   expect "retains exact capacity hold"
     ((← store.held).contains (build.key, build.dispatch.assignment)) expected
 
-private def command (channel : _root_.Grpc.Channel) (operation : Command) : IO Reply := do
+private def command (channel : UnaryChannel) (operation : Command) : IO Reply := do
   match ← callOn channel ⟨build, operation⟩ with
   | .ok reply => return reply
   | .error (.transport cause) => throw cause
@@ -24,8 +27,7 @@ private def command (channel : _root_.Grpc.Channel) (operation : Command) : IO R
 
 private def exercise (mode : String) (port : UInt16) (sqlite database pool : String) : IO Unit := do
   let store ← ReservedSQLite.openStore sqlite database pool 1
-  let channel ← _root_.Grpc.Channel.connectH2c "127.0.0.1" port
-  try
+  UnaryChannel.withH2c "127.0.0.1" port fun channel => do
     match mode with
     | "start" =>
       store.reserve build.key
@@ -91,8 +93,6 @@ private def exercise (mode : String) (port : UInt16) (sqlite database pool : Str
       expect "independent waiter can retry and acquire the released slot" (← store.grant waiting 0 ⟨17, none, "gated"⟩)
         (.grant (.recorded (.granted 0)))
     | _ => throw (IO.userError "expected a managed Nix worker fixture mode")
-  finally
-    _root_.Grpc.Channel.close channel
 
 def main : List String → IO Unit
   | [mode, port, sqlite, database, pool] => do

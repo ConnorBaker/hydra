@@ -78,6 +78,7 @@ import Hydra.Protocol.WorkerControl.Scoped
 import HydraDocs.Diagrams.RangeData
 import HydraDocs.Diagrams.Render
 import Hydra.Protocol.AuthorityCall.Reply
+import Hydra.Protocol.EvaluationStartEdit
 import VersoBlueprint
 import VersoManual
 
@@ -416,8 +417,14 @@ A fresh begin binds an unused attempt to the configured profile and retained tok
 Refusal preserves the attempt binding even for an unknown profile. Projection requires authoritative evidence for this call. Status alone can leave the effect unknown.
 :::
 
+:::theorem "evaluation-start-profile-edit" (parent := "evaluation-start-protocol") (uses := "configuration-edit-composition, evaluation-start-binding, evaluation-start-refusal") (lean := "Hydra.Protocol.EvaluationStart.change_commutes_iff, Hydra.Protocol.EvaluationStart.changed_profile_replies")
+Fix an accepted Start with an expected binding, including its attempt, operation, reply and journal transition. Moving an inventory replacement before this transition preserves acceptance exactly when the selected profile still supplies the expected binding.
+
+A different binding under the same key rules out even an `existing` reply. The only confirmed reply is a binding mismatch that preserves the attempt’s entry. Unavailability leaves the effect unknown.
+:::
+
 :::theorem "evaluation-start-cut-replay" (parent := "evaluation-start-protocol") (uses := "evaluation-start-binding") (lean := "Hydra.Protocol.EvaluationStart.replay_after_cut")
-After a call and cut, exact retry can return a historical reply if the binding exists at retry. The cut identifies no winning call.
+After a call and cut, exact retry can report `existing` when the profile still matches and the journal retains the attributed binding. The cut identifies no winning call.
 
 In {bpref "detached-managed-evaluator-capture"}[managed capture] only a fresh committed begin authorizes the independent owner to launch. Deployment must serialize contenders on one protected attempt row, attribute appends to the winner and exclude relaunch on replay, even if the supervisor loses the reply.
 :::
@@ -1464,7 +1471,13 @@ After a pending lookup, inbox admission or replay and a matching read, the subsc
 In a single-row example, the inbox replays a verified deposit and the sender’s acknowledgment always fails before commit. Every hint list yields the same row error and leaves the sender’s obligation pending.
 :::
 
-:::theorem "replay-unacknowledged-delivery" (parent := "protocol-delivery-recovery") (uses := "notification-contract, recoverable-dispatch, delivery-record-refinement") (tags := "open-obligation")
+:::theorem "notification-publisher-identity" (parent := "protocol-delivery-recovery") (uses := "notification-subscriber-recovery") (lean := "Hydra.Controller.Notifications.Subscribers.second_admission, Hydra.Controller.Notifications.Subscribers.independent_admissions_iff")
+Fix one subscriber and payload. Record two publications consecutively in a shared inbox with both keys initially absent. The second deposit replays the first exactly when the keys agree. Distinct publications always get separate admissions exactly when the key function is injective on publication identities.
+:::
+
+Preserve the publishing authority and local event across replacement and retry. The {ref "check-notification-inbox"}[SQLite fixture] shows how a local event alone can merge two publications.
+
+:::theorem "replay-unacknowledged-delivery" (parent := "protocol-delivery-recovery") (uses := "notification-contract, recoverable-dispatch, delivery-record-refinement, notification-publisher-identity") (tags := "open-obligation")
 *Open obligation.* Specify which records survive each failure. A claim can preserve the occurrence identity or enough information to reconstruct it. Recovery must reproduce pending occurrences and acknowledgments even after a crash between effect and acknowledgment.
 A {bpref "exactly-once-recovery-counterexample"}[pending occurrence] admits both a missing effect and a lost acknowledgment after success. Exactly-once effects require a retry key tied to destination deduplication state that survives the covered failures.
 Reassignment changes eligibility. Acknowledgment still requires evidence of the effect. Progress concerns obligations still owed and eligible.

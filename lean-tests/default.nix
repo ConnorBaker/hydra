@@ -61,7 +61,10 @@ pkgs.runCommand "hydra-lean-laws" { } ''
     if [[ "$1" == --run ]]; then source="$2"; fi
     local file="''${source##*/}"
     echo "Checking ''${file#*-}"
-    ${pkgs.coreutils}/bin/timeout --verbose --kill-after=5s 60s \
+    local duration=60s
+    # The SQLite-backed recovery poll alone has a 90-second deadline.
+    if [[ "''${file#*-}" == EvaluatorReportChunks.lean ]]; then duration=180s; fi
+    ${pkgs.coreutils}/bin/timeout --verbose --kill-after=5s "$duration" \
       ${leanLibrary}/bin/hydra-lean -DwarningAsError=true "$@"
   }
   echo "Checking SQLite transaction rollback after a batch error"

@@ -21,7 +21,7 @@ tag := "hydra-vocabulary"
 * * Term
   * Meaning
 * * {deftech}[project]
-  * Namespace for jobsets with shared administration. {bpref "configuration-edit-composition"}[Configuration and authorization] remain an open obligation.
+  * Namespace for jobsets with shared administration. The {bpref "configuration-edit-composition"}[partial edit law] assumes checks at each edit. Project permissions still need justification.
 * * {deftech}[jobset]
   * Named policy for selecting inputs, evaluating jobs and deciding when {bpref "standing-evaluation-evidence"}[new evidence is due].
 * * {deftech}[job]

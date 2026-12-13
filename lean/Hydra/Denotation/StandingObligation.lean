@@ -275,4 +275,104 @@ public theorem decision_race :
   refine ⟨⟨rfl,rfl⟩, ?_, rfl, rfl, rfl, rfl⟩
   simp [Request.withdraw, Request.authorizesWithdrawal, req]
 
+
+/-- Live reasons for this execution are indexed by subscriber and
+occurrence. Several such reasons can belong to one generation. -/
+public def liveReasons (policy : Policy Occurrence Work)
+    (journal : Delivery.Journal (Key × Occurrence)) (now : Nat)
+    (active : Set Key) (work : Work) : Set (Key × Occurrence) :=
+  {r | r.1 ∈ active ∧ r ∈ journal.recover.pending ∧
+    policy.opens r ≤ now ∧ now < policy.expires r ∧ (r, work) ∈ policy.supports}
+
+/-- Fix the cut and allow interruption. A receipt batch permits retirement
+exactly when it covers every live reason. Unknown receipts have no effect. -/
+public theorem retire_after_ack_iff (receipts : Set (Key × Occurrence)) :
+    reconcile True (owing policy (journal.acknowledge receipts) now) active work .pending =
+        .quiescent ↔ liveReasons policy journal now active work ⊆ receipts := by
+  classical
+  have missing : work ∈ (owing policy (journal.acknowledge receipts) now).image active ↔
+      ¬ liveReasons policy journal now active work ⊆ receipts := by
+    rw [Set.not_subset]
+    simp only [StandingPolicy.mem_image_iff_reasons, Set.nonempty_def, StandingPolicy.mem_reasons_iff,
+      owing, Delivery.Journal.recover_acknowledge, Delivery.Queue.acknowledge, Set.mem_ofPred_eq,
+      Set.mem_sdiff, liveReasons]
+    constructor
+    · rintro ⟨k, live, c, ⟨due, unpaid⟩, window⟩
+      exact ⟨(k, c), ⟨live, due, window⟩, unpaid⟩
+    · rintro ⟨⟨k, c⟩, ⟨live, due, window⟩, unpaid⟩
+      exact ⟨k, live, c, ⟨due, unpaid⟩, window⟩
+  simp [reconcile, missing, Phase.advance]
+
+/-- At a fixed observation, a recovered check permits no premature
+retirement after any withdrawals and acknowledgments exactly when it
+preserves each live reason for this execution. Extra reasons are safe for
+this implication. Necessity allows arbitrary sets of matching receipts. -/
+public theorem retirement_safe_iff
+    (policy index : Policy Occurrence Work)
+    (original recovered : Delivery.Journal (Key × Occurrence))
+    (now : Nat) (active : Set Key) (work : Work) :
+    (∀ survivors ⊆ active, ∀ receipts,
+      reconcile True (owing index (recovered.acknowledge receipts) now) survivors work .pending =
+          .quiescent →
+      reconcile True (owing policy (original.acknowledge receipts) now) survivors work .pending =
+          .quiescent) ↔
+    liveReasons policy original now active work ⊆ liveReasons index recovered now active work := by
+  simp only [retire_after_ack_iff]
+  constructor
+  · intro safe
+    exact safe active Set.Subset.rfl _ Set.Subset.rfl
+  · rintro cover survivors sub receipts done event ⟨remaining, live⟩
+    exact done ⟨remaining, (cover ⟨sub remaining, live⟩).2⟩
+
+/-- A recovered check covering an unacknowledged survivor changes no
+execution phase, even when interruption would otherwise be permitted. -/
+public theorem survivor_keeps_phase
+    {index : Policy Occurrence Work} {original recovered : Delivery.Journal (Key × Occurrence)}
+    {survivors : Set Key} {receipts : Set (Key × Occurrence)} {event : Key × Occurrence}
+    (cover : liveReasons policy original now active work ⊆ liveReasons index recovered now active work)
+    (live : event ∈ liveReasons policy original now active work)
+    (remains : event.1 ∈ survivors) (unpaid : event ∉ receipts) (phase : Phase) :
+    reconcile permission (owing index (recovered.acknowledge receipts) now) survivors work phase =
+      phase := by
+  obtain ⟨_, due, window⟩ := cover live
+  have keep : work ∈ (owing index (recovered.acknowledge receipts) now).image survivors := by
+    refine ⟨event.1, remains, event.2, ?_, window⟩
+    rw [Delivery.Journal.recover_acknowledge]
+    exact ⟨due, unpaid⟩
+  simp [reconcile, keep]
+
+/-- The same subscriber list can hide a lost second occurrence. After one
+owner withdraws and the remaining subscriber acknowledges its first effect,
+only the complete journal still allows a start. -/
+public theorem same_subscribers_lost_start (owner other : Key) (different : other ≠ owner) :
+    let request : Request Unit Unit Nat := ⟨owner, (), (), none, none⟩
+    let terms : Policy Bool Unit := ⟨fun _ => 0, fun _ => 1, Set.univ⟩
+    let recovered : Delivery.Journal (Key × Bool) :=
+      ⟨{(owner, false), (other, false)}, ∅, Set.empty_subset _⟩
+    let original := recovered.record {(other, true)}
+    let remaining := request.withdraw owner () {owner, other}
+    let after := fun (log : Delivery.Journal (Key × Bool)) =>
+      reconcile True (owing terms (log.acknowledge {(other, false)}) 0) remaining () .pending
+    owing terms original 0 = owing terms recovered 0 ∧
+      (after original).start = (.started, .active) ∧
+      (after recovered).start = (.unavailable, .quiescent) := by
+  intro request terms recovered original remaining after
+  have active : remaining = {other} := by
+    ext k
+    simp [remaining, Request.withdraw, Request.authorizesWithdrawal, request]
+    grind
+  have live : () ∈ (owing terms (original.acknowledge {(other, false)}) 0).image remaining := by
+    refine ⟨other, by simp [active], true, pending_ack.mpr ⟨?_, by simp⟩,
+      Nat.le_refl _, Nat.zero_lt_succ _, trivial⟩
+    exact pending_record.mpr ⟨Or.inr rfl, by simp [recovered]⟩
+  have retired : after recovered = .quiescent := by
+    apply (retire_after_ack_iff _).mpr
+    rintro ⟨k, x⟩
+    simp [liveReasons, active, terms, recovered, Delivery.Journal.recover, Delivery.Journal.pending]
+    grind
+  refine ⟨?_, by simp [after, reconcile, live, Phase.start], by rw [retired]; rfl⟩
+  ext ⟨k, w⟩
+  simp [owing, terms, original, recovered, Delivery.Journal.record,
+    Delivery.Journal.recover, Delivery.Journal.pending, Bool.exists_bool]
+
 end Hydra.StandingObligation
