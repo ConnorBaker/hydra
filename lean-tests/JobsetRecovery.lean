@@ -1,3 +1,5 @@
+import Hydra.Completion.SQLite
+import Hydra.Web.Jobsets.NamedCatalog
 import Hydra.Controller.SQLiteJobsetRunRegistry
 import Hydra.Web.Jobsets.Recovery
 
@@ -16,6 +18,53 @@ private def register (service : DurableService) (scope : Scope) (token : String)
   let .accepted receipt false ← service.register scope token false
     | throw (IO.userError s!"expected a new durable registration for {token}")
   return receipt
+
+open Hydra.Completion in
+private def catalog (sqlite database : System.FilePath) : IO Unit := do
+  let source := database.addExtension "registrations"
+  let ledger := database.addExtension "ledger"
+  let config : NamedQueue.Config := ⟨ledger, "fixture", #[⟨"cpu", 4⟩],
+    .single ⟨"evaluator", 17, 7, #[⟨"cpu", 1⟩]⟩, none, false⟩
+  let registry ← SQLiteJobsetRunRegistry.openRegistry sqlite source
+  discard <| SQLiteRealizationRegistration.openRegistration sqlite source
+    DurableQueue.firstRealization DurableQueue.lastRealization
+  discard <| SQLite.openGuardedStore sqlite source
+  let (gateway, lineage, identity) ← NamedQueue.openSQLiteWithIdentity sqlite source config
+    registry (fun drv _ => drv.toUTF8)
+  let store := (← ResourceReservedSQLite.openStore sqlite ledger config.pool config.resourceLimits).authority
+  let profile : Hydra.Evaluator.Profiles.Profile := { key := "jobs", source := "source" }
+  let targets := #[configured busy, configured waiting]
+  let durable := gateway.enroll (← openDurable targets registry fun _ => pure {
+    profile := profile.key, journalSource := profile.binding "fixture", authority := some "journal"
+    operation := some ⟨Array.replicate 32 1⟩, historyEpoch := some "221" })
+  let first ← register durable busy "old"
+  let key : Key := ⟨first.attempt.invocation, first.attempt.number⟩
+  let #[(_, op, offer)] ← NamedQueue.registeredOffers registry config first
+    | throw (IO.userError "missing evaluator enrollment")
+  store.reserve key
+  let .grant (.recorded (.granted 0)) ← store.grant key op offer
+    | throw (IO.userError "missing original grant")
+  discard <| register durable waiting "other"
+  let read := NamedCatalog.read sqlite source config lineage identity targets "237"
+  let .page { runs := #[head], next := some next, .. } ← read ⟨none, 1⟩
+    | throw (IO.userError "missing catalog cursor")
+  unless head.name == waiting.2 && head.evaluation.status.isNone do
+    throw (IO.userError "registration alone supplied a status")
+  discard <| register durable busy "new"
+  let .page { runs := #[old], next := none, .. } ← read ⟨some next, 1⟩
+    | throw (IO.userError "a fresh registration displaced the earlier attempt")
+  unless old.handle.id == key.request.toNat && old.evaluation.status == some .pending &&
+      old.evaluation.assigned == some true do
+    throw (IO.userError "assignment without launch lost its pending status")
+  let .expired ← read ⟨some { next with scope := "238" }, 1⟩
+    | throw (IO.userError "continued a different catalog")
+  let .grant (.recorded (.granted 1)) ← store.grant key 18 { offer with expected := some 0 }
+    | throw (IO.userError "missing successor")
+  let .committed ← store.resolve key offer.claimant 1 .failed
+    | throw (IO.userError "successor decision missing")
+  let .error _ ← (read ⟨some next, 1⟩).toBaseIO
+    | throw (IO.userError "attributed a successor decision to the original enrollment")
+  IO.println "Named catalog preserved the earlier attempt and rejected a successor decision."
 
 private def waitUntil (condition : BaseIO Bool) (timeout : Nat) : BaseIO Bool := do
   let deadline := (← IO.monoMsNow) + timeout
@@ -48,6 +97,12 @@ private def run (sqlite database : System.FilePath) : IO Unit := do
   let accounted ← (List.range 4).mapM fun index => register durable busy s!"accounted-{index}"
   let nextBusy ← register durable busy "next-pressure-page"
   let retained ← register durable waiting "wait-for-capacity"
+  let .page { source := .registry, runs := #[row], next := some _, .. } ←
+      NamedCatalog.readRegistry sqlite database #[configured busy] "249" ⟨none, 1⟩
+    | throw (IO.userError "missing registry-only catalog")
+  unless row.handle.id == nextBusy.attempt.invocation.toNat && row.evaluation.status.isNone &&
+      row.evaluation.request.isNone && row.evaluation.assigned.isNone && row.builds.isEmpty do
+    throw (IO.userError "registry-only observation changed scope or inferred progress")
   let recovery ← Recovery.create
   for receipt in accounted do
     unless ← recovery.schedule receipt (fun _ => pure true) do
@@ -91,5 +146,7 @@ private def run (sqlite database : System.FilePath) : IO Unit := do
   IO.println "The exact deferred receipt recovered before the busy scope could refill its slots."
 
 def main : List String → IO Unit
-  | [sqlite, database] => run sqlite database
+  | [sqlite, database] => do
+    catalog sqlite database
+    run sqlite database
   | _ => throw (IO.userError "expected SQLITE DATABASE")

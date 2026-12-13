@@ -590,12 +590,57 @@ public structure Machine where
   inUse : Option Nat := none
   deriving ToJson, BEq, Repr
 
+/-- How a configured gateway delegates evaluation. -/
+public inductive EvaluationPath where
+  /-- Invoke the configured evaluator tool. -/
+  | tool
+  /-- Request evaluation from a configured service. -/
+  | service
+  /-- Enroll evaluation for a scheduler to dispatch. -/
+  | scheduled
+  deriving ToJson, BEq, Repr
+
+/-- Where the gateway directs realization requests. -/
+public inductive RealizationPath where
+  /-- Invoke the configured store without a gateway worker pool. -/
+  | store
+  /-- Dispatch to one of the configured worker stores. -/
+  | pool
+  /-- Send work to a designated realization service. -/
+  | worker
+  /-- Leave dispatch to a separate scheduler. -/
+  | scheduled
+  deriving ToJson, BEq, Repr
+
+/-- How the service chooses a realization route. -/
+public inductive Placement where
+  /-- Use the configured destination directly. -/
+  | direct
+  /-- Apply the reference planner to the worker pool. -/
+  | reference
+  /-- Request and validate advice from a supplied planner. -/
+  | advisory
+  /-- Delegate placement to a separate scheduler. -/
+  | scheduled
+  deriving ToJson, BEq, Repr
+
+/-- Execution paths configured for this service. They do not locate
+physical execution or establish availability. -/
+public structure Topology where
+  /-- How inputs are evaluated. -/
+  evaluation : EvaluationPath
+  /-- How selected outputs are realized. -/
+  realization : RealizationPath
+  /-- Who selects the realization route. -/
+  placement : Placement
+  deriving ToJson, BEq, Repr
+
 /-- Configured roles, shared limits and one jobset listing. Pool usage and
 the listing are separate observations. No cross-provider snapshot is assumed. -/
 public structure Operations where
   /-- Configured delegation mode. -/
   mode : OperationMode
-  /-- Configured routes visible here. -/
+  /-- Configured execution routes visible here. Tools and stores alone add no entries. -/
   machines : Array Machine
   /-- One summary per configured jobset. -/
   jobsets : Array Summary
@@ -603,7 +648,142 @@ public structure Operations where
   evaluationSlots : Option Nat := none
   /-- Shared realization limit, if configured. -/
   realizationSlots : Option Nat := none
+  /-- The delegation paths, absent when the runtime does not report them. -/
+  topology : Option Topology := none
   deriving ToJson
+
+/-- The evidence consulted for a cross-jobset observation. -/
+public inductive CatalogSource where
+  /-- Observations recorded by the invoking service. -/
+  | direct
+  /-- Registrations and available decisions from the scheduling authority. -/
+  | scheduled
+  /-- Only registrations are observable. -/
+  | registry
+  deriving ToJson, BEq, Repr
+
+/-- Progress of a single operation. A cancelled decision is distinct from
+both failure and an observation that ended without a result. -/
+public inductive WorkStatus where
+  | running | pending | failed | succeeded | unconfirmed | cancelled
+  deriving ToJson, BEq, Repr
+
+/-- An operation identity within one role and scheduling authority. -/
+public structure WorkKey where
+  /-- Request identifier within the authority. -/
+  request : Nat
+  /-- Generation of this request. -/
+  generation : Nat
+  deriving ToJson, Repr
+
+/-- Registration alone supplies no decision. Assignment is a separate
+observation on pending work and does not attest a live worker. -/
+public structure Work where
+  /-- Observed operation status, if established. -/
+  status : Option WorkStatus := none
+  /-- Whether a current assignment was observed for pending work. -/
+  assigned : Option Bool := none
+  /-- Scheduling identity when known. -/
+  request : Option WorkKey := none
+  deriving ToJson, Repr
+
+/-- One admitted realization, preserving the original selection. -/
+public structure CatalogBuild where
+  /-- Segmented name and output of this realization. -/
+  selection : Selection
+  /-- Registration ordinal within the attempt, if supplied. -/
+  ordinal : Option Nat := none
+  /-- Evidence for this build. -/
+  work : Work
+  deriving ToJson, Repr
+
+/-- A retained invocation. Realizations need not exhaust configured selections. -/
+public structure CatalogRun where
+  /-- Project at registration. -/
+  project : String
+  /-- Jobset within that project. -/
+  name : String
+  /-- Invocation identity for a history lookup. -/
+  handle : RunHandle
+  /-- Registered attempt number, if available. -/
+  attempt : Option Nat := none
+  /-- Progress of evaluation independent of any builds. -/
+  evaluation : Work
+  /-- Realizations known for this invocation. -/
+  builds : Array CatalogBuild
+  deriving ToJson, Repr
+
+/-- Continue strictly below an admission ID in the same catalog lifetime. -/
+public structure CatalogCursor where
+  /-- Opaque catalog lifetime, independent of individual history links. -/
+  scope : String
+  /-- Exclusive upper bound. -/
+  id : Nat
+  deriving ToJson, BEq, Repr, DecidableEq
+
+/-- Request up to a positive number of invocations. -/
+public structure CatalogQuery where
+  /-- Omit on the first page. -/
+  before : Option CatalogCursor
+  /-- Requested width. Adapters may reject excessive requests. -/
+  limit : Nat
+  deriving BEq, Repr, DecidableEq
+
+/-- One page of visible registrations in decreasing invocation order.
+Separate reads need not share a snapshot or a completion order. -/
+public structure Catalog where
+  /-- Evidence available to this observer. -/
+  source : CatalogSource
+  /-- Lifetime of the visible registration namespace. -/
+  scope : String
+  /-- One entry per visible invocation on this page. -/
+  runs : Array CatalogRun
+  /-- Optional continuation below the final invocation. It can return an empty page. -/
+  next : Option CatalogCursor
+  deriving ToJson, Repr
+
+/-- Missing capability, expired cursor and a successful empty page differ. -/
+public inductive CatalogResult where
+  | unsupported
+  | expired
+  | page (value : Catalog)
+  deriving Repr
+
+private def catalogScope (s : String) : Bool :=
+  s.length ≤ 40 && s.toNat?.any fun n => 0 < n && toString n == s
+
+/-- Check the positive bound and decimal scope token. -/
+public def CatalogCursor.valid (cursor : CatalogCursor) : Bool :=
+  0 < cursor.id && catalogScope cursor.scope
+
+/-- The semantic width is positive regardless of an adapter's maximum. -/
+public def CatalogQuery.valid (query : CatalogQuery) : Bool :=
+  0 < query.limit && query.before.all CatalogCursor.valid
+
+private def Work.valid (work : Work) : CatalogSource → Bool
+  | .direct => work.request.isNone && work.assigned.isNone &&
+      work.status.any (· != .cancelled)
+  | .registry => work.request.isNone && work.assigned.isNone && work.status.isNone
+  | .scheduled => (work.assigned.isNone || work.status == some .pending) &&
+      work.status.all (fun s => s != .running && work.request.isSome)
+
+/-- Check page boundaries and evidence shape. Only a provider can establish
+completeness, provenance and the stability of its registration scope. -/
+public def Catalog.valid (page : Catalog) (query : CatalogQuery) : Bool := Id.run do
+  unless query.valid && catalogScope page.scope && page.runs.size ≤ query.limit &&
+      query.before.all (·.scope == page.scope) do return false
+  let mut previous := query.before.map (·.id)
+  for row in page.runs do
+    unless 0 < row.handle.id && previous.all (row.handle.id < ·) &&
+        !row.handle.epoch.any (·.trimAscii.isEmpty) && row.evaluation.valid page.source &&
+        (page.source != .direct || row.attempt.isNone) do return false
+    for build in row.builds do
+      unless validJob build.selection.name && validOutput build.selection.output &&
+          build.work.valid page.source && (page.source != .direct || build.ordinal.isNone) do
+        return false
+    previous := some row.handle.id
+  return page.next.all fun cursor =>
+    page.runs.size == query.limit && cursor.scope == page.scope && some cursor.id == previous
 
 /-- A decoded command for the configured jobset scope. -/
 public inductive Command where
@@ -613,6 +793,8 @@ public inductive Command where
   | operations
   /-- Observe activities for the latest visible runs. -/
   | steps
+  /-- Inspect retained registrations across visible jobsets. -/
+  | catalog (query : CatalogQuery)
   /-- Read a provider log addressed through a retained invocation. -/
   | log (key : LogKey)
   /-- Read one named jobset's observation. -/
@@ -659,6 +841,9 @@ public structure Service where
 
   /-- Optional derivation log provider scoped to this service's observations. -/
   logReader : Option (LogKey → IO (Option BuildLog)) := none
+
+  /-- Read one page of admission history with available work observations. -/
+  catalog : CatalogQuery → IO CatalogResult := fun _ => pure .unsupported
 
 /-- Capability alone says nothing about whether a particular log exists. -/
 public def Service.logsEnabled (service : Service) : Bool :=

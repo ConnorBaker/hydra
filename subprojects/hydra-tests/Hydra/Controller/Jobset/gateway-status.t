@@ -74,6 +74,8 @@ like(page('/')->decoded_content, qr{href="[^"]*/status"}, 'navigation to status'
 my $html = page('/status')->decoded_content;
 is_deeply(\@reads, [('GET /api/v1/jobsets') x 2], 'one summary request per page');
 like($html, qr{/jobset/p/j/run/45/0}, 'run zero with epoch');
+like($html, qr/class="nav-link active"\s+aria-current="page"\s+href=/, 'active filter has separate attributes');
+like($html, qr/class="nav-link"\s+href="[^"]*state=running/, 'other filters keep a separate href');
 like($html, qr{/jobset/p/j/build/45/0/W1siYS5iIl0sIm91dCJd}, 'exact segmented build link');
 like($html, qr{&lt;worker&gt;}, 'worker escaped');
 like($html, qr{Disabled}, 'disabled jobset retains observations');

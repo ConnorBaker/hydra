@@ -43,7 +43,7 @@ sub new {
     }, $class;
 }
 
-sub _route_name {
+sub valid_route_name {
     my ($name) = @_;
     return defined $name && !ref $name && $name =~ /[^\t\n\r ]/
         && $name ne '.' && $name ne '..' && index($name, '/') == -1;
@@ -53,7 +53,7 @@ sub _jobset_path {
     my ($project, $name) = @_;
     for my $segment ($project, $name) {
         die "Invalid jobset identity\n"
-            unless _route_name($segment);
+            unless valid_route_name($segment);
     }
     return '/api/v1/jobsets/' . uri_escape_utf8($project) . '/' . uri_escape_utf8($name);
 }
@@ -208,8 +208,8 @@ sub _jobset {
     my ($value) = @_;
     die "Jobset gateway returned an invalid jobset\n"
         unless ref $value eq 'HASH'
-        && _string($value->{project}) && _route_name($value->{project})
-        && _string($value->{name}) && _route_name($value->{name})
+        && _string($value->{project}) && valid_route_name($value->{project})
+        && _string($value->{name}) && valid_route_name($value->{name})
         && is_bool($value->{enabled});
     return $value;
 }
@@ -523,6 +523,87 @@ sub read_run {
     return $detail;
 }
 
+# Catalog optionals are explicit nulls. Pass only the checked record to the UI.
+sub _record {
+    my $row = shift;
+    return ref $row eq 'HASH' && keys %$row == @_ && !grep { !exists $row->{$_} } @_;
+}
+
+sub valid_catalog_cursor {
+    my ($cursor) = @_;
+    return 0 unless _record($cursor, qw(scope id)) && _epoch($cursor->{scope});
+    # A browser cursor has decimal text. Service replies must carry a JSON Nat.
+    my $id = $cursor->{id};
+    return defined $id && !ref $id && $id =~ /\A[1-9][0-9]*\z/;
+}
+
+sub _catalog_work {
+    my ($work, $source) = @_;
+    return 0 unless _record($work, qw(status assigned request));
+    my ($status, $assigned, $key) = @$work{qw(status assigned request)};
+    if ($source eq 'direct') {
+        return !defined $key && !defined $assigned && _status($work);
+    }
+    if ($source eq 'registry') {
+        return !defined $key && !defined $assigned && !defined $status;
+    }
+    # In a scheduled service, assignment is evidence about a pending
+    # request. It never establishes that a worker is running.
+    return 0 if defined $key && !(_record($key, qw(request generation))
+        && _nat($key->{request}) && _nat($key->{generation}));
+    return 0 if defined $status && (!defined $key
+        || $status !~ /\A(?:pending|succeeded|failed|cancelled|unconfirmed)\z/);
+    return !defined $assigned || (is_bool($assigned) && ($status // '') eq 'pending');
+}
+
+sub _check_catalog_run {
+    my ($row, $source) = @_;
+    my $invalid = "Jobset gateway returned an invalid catalog run\n";
+    die $invalid unless _record($row, qw(project name handle attempt evaluation builds))
+        && _string($row->{project}) && valid_route_name($row->{project})
+        && _string($row->{name}) && valid_route_name($row->{name})
+        && _handle($row->{handle}, 1) && $row->{handle}{id} > 0
+        && (!defined $row->{attempt} || ($source ne 'direct' && _nat($row->{attempt})))
+        && _catalog_work($row->{evaluation}, $source) && ref $row->{builds} eq 'ARRAY';
+    # Preserve every registration. Distinct ordinals can select the same output.
+    for my $build (@{$row->{builds}}) {
+        die $invalid unless _record($build, qw(selection ordinal work))
+            && valid_selection($build->{selection})
+            && (!defined $build->{ordinal} || ($source ne 'direct' && _nat($build->{ordinal})))
+            && _catalog_work($build->{work}, $source);
+    }
+}
+
+sub catalog {
+    my ($self, $cursor) = @_;
+    my $limit = 32;
+    my $path = "/api/v1/catalog/page/$limit";
+    die "Invalid catalog cursor\n" if defined $cursor && !valid_catalog_cursor($cursor);
+    my ($before, $scope) = $cursor ? @$cursor{qw(id scope)} : ();
+    my $response = $self->_request('GET', $path . ($cursor ? "/$before/$scope" : '/first'));
+    if ($response->code == 501 || ($cursor && $response->code == 404)) {
+        my $code = $response->code == 501 ? 'unsupported_catalog' : 'expired_catalog';
+        return {code => $code} if (_json_object($response)->{code} // '') eq $code;
+    }
+    my $page = _json_reply($response);
+    my $invalid = "Jobset gateway returned an invalid catalog page\n";
+    die $invalid unless _record($page, qw(source scope runs next))
+        && ($page->{source} // '') =~ /\A(?:direct|scheduled|registry)\z/
+        && _epoch($page->{scope}) && (!$cursor || $scope eq $page->{scope})
+        && ref $page->{runs} eq 'ARRAY' && @{$page->{runs}} <= $limit;
+    for my $row (@{$page->{runs}}) {
+        _check_catalog_run($row, $page->{source});
+        my $id = $row->{handle}{id};
+        die $invalid if defined $before && compare_ids($id, $before) >= 0;
+        $before = $id;
+    }
+    my $next = $page->{next};
+    die $invalid if defined $next && !(@{$page->{runs}} == $limit
+        && valid_catalog_cursor($next) && _nat($next->{id})
+        && $next->{scope} eq $page->{scope} && compare_ids($next->{id}, $before) == 0);
+    return $page;
+}
+
 sub operations {
     my ($self) = @_;
     my $ops = _json_reply($self->_request('GET', '/api/v1/operations'))->{operations};
@@ -534,18 +615,35 @@ sub operations {
         die "Invalid operation limit\n"
             unless exists $ops->{$field} && (!defined $ops->{$field} || _nat($ops->{$field}));
     }
+    my $topology = $ops->{topology};
+    if (defined $topology) {
+        die "Invalid execution topology\n"
+            unless ref $topology eq 'HASH'
+            && ($topology->{evaluation} // '') =~ /\A(?:tool|service|scheduled)\z/
+            && ($topology->{realization} // '') =~ /\A(?:store|pool|worker|scheduled)\z/
+            && ($topology->{placement} // '') =~ /\A(?:direct|reference|advisory|scheduled)\z/;
+        $ops->{topology} = { map { $_ => $topology->{$_} } qw(evaluation realization placement) };
+    }
     my %seen;
     for my $machine (@{$ops->{machines}}) {
         die "Invalid machine description\n"
             unless ref $machine eq 'HASH' && ($machine->{role} // '') =~ /\A(?:evaluation|realization)\z/
             && _nonblank_string($machine->{name}) && ref $machine->{systems} eq 'ARRAY'
             && !grep { !_nonblank_string($_) } @{$machine->{systems}};
+        if ($topology) {
+            die "Executor route conflicts with execution topology\n"
+                if $machine->{role} eq 'evaluation' ? $topology->{evaluation} eq 'tool'
+                    : $topology->{realization} =~ /\A(?:store|scheduled)\z/;
+        }
         die "Duplicate machine name within a role\n" if $seen{$machine->{role}}{$machine->{name}}++;
         for my $field (qw(profiles slots inUse)) {
             die "Invalid machine capacity\n"
                 unless exists $machine->{$field} && (!defined $machine->{$field} || _nat($machine->{$field}));
         }
     }
+    # Older peers mixed local tools with executor routes in the same array.
+    # Their display names cannot tell us which entries represent executors.
+    $ops->{machines} = [] unless $topology;
     return $ops;
 }
 

@@ -7,7 +7,8 @@ HTTP gateway and its session semantics. -/
 
 namespace Hydra.Protocol.JobsetGateway
 
-open Hydra.Jobset (Command Summary Operations StepSummary LogKey BuildLog Detail History HistoryResult HistoryCursor JobResult RunDetail TriggerResult Service)
+open Hydra.Jobset (Command Summary Operations StepSummary CatalogQuery CatalogResult
+  LogKey BuildLog Detail History HistoryResult HistoryCursor JobResult RunDetail TriggerResult Service)
 
 /-- Check a returned page against the scoped request. Only a continuation
 can report that the original upper bound has expired. -/
@@ -32,6 +33,14 @@ public def logMatches (key : LogKey) (log : BuildLog) : Bool :=
   decide (log.key = key) && !log.source.trimAscii.isEmpty && !log.derivationPath.isEmpty &&
     log.text.utf8ByteSize ≤ 65536 && key.step.all (·.subject == log.derivationPath)
 
+/-- The unsupported reply differs from an empty page. Only a continuation
+can expire. Check page order and scope against this invocation. -/
+public def catalogMatches (query : CatalogQuery) (answer : CatalogResult) : Bool :=
+  query.valid && match answer with
+    | .unsupported => true
+    | .expired => query.before.isSome
+    | .page page => page.valid query
+
 /-- The result type of a successful observation. An absent detail applies to
 the requested key. Any present detail identifies that exact key. Present jobset and run
 details also advertise whether the gateway provides log lookup. -/
@@ -39,6 +48,7 @@ public abbrev Reply : Command → Type
   | .list => Array Summary
   | .operations => Operations
   | .steps => Array StepSummary
+  | .catalog query => { r : CatalogResult // catalogMatches query r }
   | .log key => Option { log : BuildLog // logMatches key log }
   | .read project name => Option ({ detail : Detail // detail.project = project ∧ detail.name = name } × Bool)
   | .history p n => Option { h : History // h.project = p ∧ h.name = n }
@@ -98,6 +108,7 @@ public abbrev ServiceReply : Command → Type
   | .list => Array Summary
   | .operations => Operations
   | .steps => Array StepSummary
+  | .catalog .. => CatalogResult
   | .log .. => Option BuildLog
   | .read .. => Option Detail
   | .history .. => Option History
@@ -111,6 +122,8 @@ public def checkReply (enabled : Bool) : (request : Command) → ServiceReply re
   | .list, summaries => .observed summaries
   | .operations, status => .observed status
   | .steps, steps => .observed steps
+  | .catalog query, raw =>
+    if h : catalogMatches query raw then .observed ⟨raw, h⟩ else .unavailable
   | .log _, none => .observed none
   | .log key, some log =>
     if h : logMatches key log then .observed (some ⟨log, h⟩) else .unavailable
@@ -128,6 +141,7 @@ public def invoke (service : Service) : (c : Command) → IO (ServiceReply c)
   | .list => service.list
   | .operations => service.operations
   | .steps => service.steps
+  | .catalog query => service.catalog query
   | .log key => service.log key
   | .read p n => service.read p n
   | .history p n => service.history p n

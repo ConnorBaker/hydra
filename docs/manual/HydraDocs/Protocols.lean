@@ -259,6 +259,7 @@ The gateway checks command and reply correlation. Durable replay requires the re
 * *Operations* returns the configured roles, pool limits and usage where known, and a jobset listing. Pool usage and the listing may come from different reads.
 * *Steps* reports the latest visible run per configured jobset. A registration alone supplies no build list. A missing activity trace differs from an observed empty trace.
 * *Read* distinguishes an unknown jobset, a jobset with no run and a latest run. Evaluation and build outcomes are separate.
+* *Catalog* asks for visible invocations across jobsets. Each page identifies its evidence source. A continuation fixes the scope and excludes the previous boundary.
 * *History* lists retained run handles for the project and jobset. A known jobset can have an empty history.
 * *History page* asks for a bounded list of handles. A continuation carries the last run number seen and the original upper handle. The gateway distinguishes an unknown jobset, an expired continuation and a page.
 * *Job page* selects an ordered list of name segments within one jobset. Each run keeps its own selected outputs, even when the current configuration differs.
@@ -295,7 +296,7 @@ The shared handler checks the service answer. On an exception it tries to report
 
 Force authorization and a {bpref "jobset-registration-protected-replay"}[retained submission] require separate evidence.
 
-:::theorem "jobset-gateway-transport-refinement" (parent := "jobset-gateway-protocol") (uses := "jobset-gateway-substitution, jobset-gateway-endpoint, jobset-status-replacement, jobset-gateway-run-lookup, jobset-history-follow-up, jobset-history-page, jobset-job-page-exchange, jobset-log-exchange, jobset-history-lookup, jobset-registration-protected-replay") (tags := "open-obligation")
+:::theorem "jobset-gateway-transport-refinement" (parent := "jobset-gateway-protocol") (uses := "jobset-gateway-substitution, jobset-gateway-endpoint, jobset-status-replacement, jobset-gateway-run-lookup, jobset-history-follow-up, jobset-history-page, jobset-job-page-exchange, jobset-catalog-exchange, jobset-log-exchange, jobset-history-lookup, jobset-registration-protected-replay") (tags := "open-obligation")
 *Open obligation.* Relate HTTP bytes to the {bpref "http-gateway-dispatch"}[handler exchange] and justify forced triggers. Preserve the log capability and complete diagnostic key. Establish delivery and reply order separately. A retry may answer first. Anonymous local retries can reuse an active run or start another. Durable retries require the same identity and exact submission. Show that replicas preserve each {bpref "jobset-history-lookup"}[run handle and its original selections] across recovery. A gRPC adapter needs its own correspondence.
 :::
 

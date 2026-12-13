@@ -40,6 +40,31 @@ def wait_latest(predicate):
     return json.loads(machine.succeed(detail))["latest"]
 
 
+def observe(path):
+    return json.loads(machine.succeed(shlex.join([
+        tools["curl"], "-fsS", "--max-time", "10", "-H", "Accept: application/json", origin + path,
+    ]), timeout=timeout))
+
+
+def check_history(evaluation_state):
+    page = observe("/status?history=1")
+    assert page["source"] == "scheduled" and page["next"] is None, page
+    assert page["hasUnknownStatus"] is False, page
+    evaluation, build = page["rows"]
+    for row in page["rows"]:
+        assert (row["project"], row["name"], row["runId"], row["attempt"]) == ("demo", "scheduled", 1, 0), row
+    assert evaluation["selection"] is None and build["assigned"] is None, page
+    assert evaluation["status"] == evaluation_state and build["status"] == "succeeded", page
+    assert build["selection"] == selection and build["ordinal"] == 0, build
+    expected_assignment = True if evaluation_state == "pending" else None
+    assert evaluation["assigned"] is expected_assignment, evaluation
+    # Check the catalog against the two grants retained by the queue.
+    keys = read(ledger, "SELECT request_id, generation FROM hydra_resource_reserved_grants ORDER BY operation")
+    assert keys.splitlines() == [
+        f"{row['request']['request']}|{row['request']['generation']}" for row in page["rows"]
+    ], page
+
+
 def submit(token):
     post = shlex.join(curl + [
         "-H", "Accept: text/html", "-H", f"Origin: {origin}", "--referer", url,
@@ -179,6 +204,18 @@ with subtest("The packaged scheduler realizes the reported job while the evaluat
     output = report["outputs"]["out"]
     assert machine.succeed(shlex.join(["cat", output])) == "scheduled\n"
     wait_settlement(1)
+    check_history("pending")
+    # The catalog reads the grants. The latest summary only sees the registration.
+    latest = observe("/status")
+    runner = observe("/queue-runner-status")
+    inventory = observe("/machines")
+    assert latest["unavailable"] == runner["unavailable"] == 1 and runner["observed"] == 0, (latest, runner)
+    assert inventory["mode"] == runner["mode"] == "scheduled", (inventory, runner)
+    assert inventory["topology"] == runner["topology"] == {
+        "evaluation": "scheduled", "realization": "scheduled", "placement": "scheduled",
+    }, inventory
+    (executor,) = inventory["machines"]
+    assert executor["role"] == "evaluation" and executor["profiles"] == 1, executor
     # The launcher shares a journal stream across roles. Match the HiGHS
     # decision by its fields regardless of how the JSON keys were ordered.
     decisions = []
@@ -224,6 +261,7 @@ with subtest("Losing a scheduler loop stops the bundle and a restart preserves t
     assert read(registry, runs) == f"1|{token}"
     assert read(journal, attempts) == "1|0|1|0"
     assert read(ledger, execution) == receipt
+    check_history("succeeded")
     assert read(ledger, claims) == "17|0\n29|0"
     reference_log = unit_journal()
     machine.succeed(f"kill -KILL {reference}")

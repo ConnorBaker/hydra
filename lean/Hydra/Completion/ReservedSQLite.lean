@@ -124,9 +124,8 @@ private def discover (execute : String → IO String) (tablePrefix : String) : I
     WHERE r.state = 'pending' AND g.slot_held = 1;"
   Sql.parseDispatchKeys (← execute sql)
 
-private def authority (execute : String → IO String) (tablePrefix : String) (key : Key) :
-    IO Authorized.Entry := do
-  let sql := s!"SELECT COALESCE((
+private def authorityQuery (tablePrefix : String) (key : Key) : String :=
+  s!"SELECT COALESCE((
     SELECT CASE
       WHEN r.state = 'unknown' OR (r.state = 'pending' AND r.winning_operation IS NULL) THEN r.state
       ELSE r.state || ':' || COALESCE(g.assignment, 'invalid')
@@ -134,7 +133,10 @@ private def authority (execute : String → IO String) (tablePrefix : String) (k
     FROM {tablePrefix}_requests AS r {winningGrantJoin tablePrefix}
     WHERE {keyCondition key "r."}
   ), 'unknown');"
-  Sql.parseAuthorityEntry (← execute sql)
+
+private def authority (execute : String → IO String) (tablePrefix : String) (key : Key) :
+    IO Authorized.Entry := do
+  Sql.parseAuthorityEntry (← execute (authorityQuery tablePrefix key))
 
 private def decodeUInt64 (text : String) : IO UInt64 := do
   let error := IO.userError "invalid completion key in SQLite held slots"

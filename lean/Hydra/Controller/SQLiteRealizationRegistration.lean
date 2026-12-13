@@ -94,10 +94,12 @@ private def ensure (executable database : System.FilePath) (intent : SelectedInt
     COMMIT;"
   decodeResult decodeRequest (← query executable database sql)
 
-private def selectionRows : String := "
+private def selectionColumns : String := "
     SELECT invocation || ':' || attempt_number || ':' || lower(hex(job_name)) || ':'
-      || lower(hex(selection)) || ':' || ordinal || ':' || lower(hex(evidence)) || ':' || request_id
-    FROM hydra_realization_intents"
+      || lower(hex(selection)) || ':' || ordinal || ':' || lower(hex(evidence)) || ':' || request_id"
+
+private def selectionRows : String :=
+  selectionColumns ++ " FROM hydra_realization_intents"
 
 private def readRows (executable database : System.FilePath) (suffix : String) :
     IO (Array (SelectedIntent × Hydra.Completion.Key)) := do

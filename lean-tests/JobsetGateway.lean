@@ -64,6 +64,25 @@ private def checkCommands (curl : System.FilePath) : IO Unit := do
     steps := do
       unless ← first.swap false do throw (IO.userError "private steps diagnostic")
       return #[] }
+  let catalog : Hydra.Jobset.Catalog := {
+    source := .registry, scope := "17"
+    runs := #[{ project := "fixture", name := "publication", handle := bound,
+                attempt := some 0, evaluation := ⟨none, none, none⟩, builds := #[] }]
+    next := some ⟨"17", 9⟩ }
+  let tailPage := { catalog with runs := #[], next := none }
+  let reads ← IO.mkRef 0
+  let service := { service with catalog := fun query => do
+    reads.modify (· + 1)
+    match query.before with
+    | none =>
+      if query.limit == 1 then return .page catalog
+      if query.limit == 2 then return .expired
+      return .unsupported
+    | some cursor =>
+      if cursor.scope == "16" then return .expired
+      if cursor.id == 10 || query.limit == 1 then return .page catalog
+      if cursor.id == 9 then return .page tailPage
+      throw (IO.userError "private catalog diagnostic") }
   Hydra.Web.Http.withServer service 0 fun server => do
     let some (.v4 address) := server.localAddr | throw (IO.userError "fixture HTTP address unavailable")
     let request := fun (path : String) (status : Nat) (expected : Json) (args : Array String) => do
@@ -77,6 +96,21 @@ private def checkCommands (curl : System.FilePath) : IO Unit := do
     let failure := Json.mkObj [("error", toJson "gateway request failed")]
     for path in ["operations", "steps"] do
       request path 405 (Json.mkObj [("error", toJson "expected GET")]) #["--request", "POST"]
+    let fetch := fun (path : String) => request ("catalog/page/" ++ path)
+    fetch "1/first" 200 (toJson catalog) #[]
+    fetch "default/9/17" 200 (toJson tailPage) #[]
+    fetch "1/9/16" 404 (Json.mkObj [("error", toJson "catalog cursor expired"),
+      ("code", toJson "expired_catalog")]) #[]
+    fetch "default/first" 501 (Json.mkObj [("error", toJson "catalog unavailable here"),
+      ("code", toJson "unsupported_catalog")]) #[]
+    -- Expiring a first request, crossing scopes or repeating the boundary
+    -- cannot be reported as an empty page or an expired continuation.
+    for path in ["2/first", "1/10/18", "1/9/17", "2/8/17"] do fetch path 500 failure #[]
+    for path in ["0/first", "257/first", "1/09/17", "1/9/017"] do
+      fetch path 400 (Json.mkObj [("error", toJson "invalid catalog request"),
+        ("code", toJson "invalid_catalog")]) #[]
+    fetch "1/first" 405 (Json.mkObj [("error", toJson "expected GET")]) #["--request", "POST"]
+    unless (← reads.get) == 8 do throw (IO.userError "unexpected catalog request count")
     request "operations" 200 (Json.mkObj [("operations", toJson status)]) #[]
     request "steps" 200 (Json.mkObj [("steps", Json.arr #[])]) #[]
     request "steps" 500 failure #[]
@@ -127,18 +161,25 @@ private def checkOperations : IO Unit := do
   let config : Hydra.Web.Jobsets.Config := {
     tools := ⟨"/missing/iets", "/missing/nix", "/missing/nix-store", "private", "/nix/store"⟩
     jobsets := #[⟨"fixture", "build", true, "private", #[], #[⟨["job"], "out"⟩]⟩] }
-  let issuer : Hydra.Jobset.Machine := { role := .evaluation, name := "Iets" }
-  let service ← openService config
-  let plain ← service.operations
-  unless plain.mode == .local && plain.machines == #[issuer, { role := .realization, name := "Nix store" }] do
-    throw (IO.userError "inferred capacity from a configured store")
-  let direct ← openService { config with workers := some #[⟨"builder", "private", #["linux"], 2⟩] }
+  let plain ← (← openService config).operations
+  unless plain.mode == .local && plain.topology == some ⟨.tool, .store, .direct⟩ &&
+      plain.machines.isEmpty && !(toJson plain).compress.contains "private" do
+    throw (IO.userError "configured tools became executors")
+  let custom ← (← openWith config.jobsets config.tools.runtime).operations
+  unless custom.topology.isNone && custom.machines.isEmpty do
+    throw (IO.userError "inferred execution paths for an unreported runtime")
+  let roster := { config with workers := some #[⟨"builder", "private", #["linux"], 2⟩] }
+  let direct ← openService roster
   let pool ← direct.operations
-  unless pool.machines == #[issuer,
-      { role := .realization, name := "builder", systems := #["linux"], slots := some 2, inUse := some 0 }] &&
+  unless pool.topology == some ⟨.tool, .pool, .reference⟩ && pool.machines ==
+      #[{ role := .realization, name := "builder", systems := #["linux"], slots := some 2, inUse := some 0 }] &&
       pool.evaluationSlots.isNone && pool.realizationSlots.isNone &&
       toJson pool.jobsets == toJson (← direct.list) && !(toJson pool).compress.contains "private" do
     throw (IO.userError "misreported direct worker configuration or activity")
+  let supplied ← roster.runtime (planner := some fun _ => throw (IO.userError "unexpected advice request"))
+  let observed ← (← openWith roster.jobsets supplied).operations
+  unless observed.topology == some ⟨.tool, .pool, .advisory⟩ && observed.machines == pool.machines do
+    throw (IO.userError "confused supplied placement advice with worker inventory")
 
 -- The split controller must reject an implicit writer or an omitted admission
 -- authority before opening either pool. Parse the actual gateway settings.
@@ -640,6 +681,14 @@ private def checkLocal : IO Unit := do
       (← service.run "demo" "one" (epoch ++ "0") 1).isNone do
     throw (IO.userError "mixed local invocations")
 
+  -- Query again after an admission in another jobset. The continuation
+  -- must still name the older invocation omitted from the latest listing.
+  let .page recent ← service.catalog ⟨none, 2⟩ | throw (IO.userError "no work catalog")
+  let some boundary := recent.next | throw (IO.userError "lost catalog continuation")
+  unless recent.valid ⟨none, 2⟩ && recent.runs.map (·.handle.id) == #[3, 2] &&
+      boundary.scope == epoch && boundary.id == 2 do
+    throw (IO.userError "catalog omitted prior work or used the wrong order")
+
   -- An omitted selection fails the run even when evaluation succeeded
   -- and the only dispatched build still has an uncertain outcome.
   let .accepted id false ← service.trigger "demo" partialJob.name false none
@@ -662,6 +711,18 @@ private def checkLocal : IO Unit := do
         a.status == .failed && a.builds.size == 1 &&
         a.builds[0]?.any (fun b => b.status == .unconfirmed && b.selection.name == ["job"])) do
     throw (IO.userError "summary mixed runs, synthesized omitted work or replaced a build status")
+  let .page older ← service.catalog ⟨some boundary, 2⟩ | throw (IO.userError "lost catalog page")
+  let .page fresh ← service.catalog ⟨none, 4⟩ | throw (IO.userError "lost new admission")
+  unless older.valid ⟨some boundary, 2⟩ && older.next.isNone && fresh.valid ⟨none, 4⟩ &&
+      older.runs.map (·.handle.id) == #[1] &&
+      fresh.runs.map (·.name) == #["two", "one", "one", "one"] &&
+      fresh.runs.all (·.evaluation.status == some .succeeded) &&
+      fresh.runs.map (fun row => row.builds.map (·.work.status)) ==
+        #[#[some .unconfirmed], #[some .unconfirmed], #[some .failed], #[some .unconfirmed]] &&
+      (← effects.get) == 4 do
+    throw (IO.userError "catalog conflated admission, evaluation or realization outcomes")
+  let stale := { boundary with scope := if epoch == "1" then "2" else "1" }
+  let .expired ← service.catalog ⟨some stale, 2⟩ | throw (IO.userError "accepted foreign cursor")
 
 def main : List String → IO Unit
   | [curl] =>

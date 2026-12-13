@@ -144,6 +144,24 @@ private def logRequest (service : Jobset.Service) (project name epoch id encoded
   | some log => jsonResponse .ok (Json.mkObj [("log", toJson log.val)])
   | none => errorResponse .notFound "unknown log" (code := some "unknown_log")
 
+private def catalog (service : Jobset.Service) (width : String) (resume : Option (String × String)) :
+    ContextAsync (Response Body.Full) := do
+  let invalid := errorResponse .badRequest "invalid catalog request" (code := some "invalid_catalog")
+  let some limit := if width == "default" then some Jobset.maxHistoryPageSize else decimal? width
+    | invalid
+  let before ← match resume with
+    | none => pure none
+    | some (position, scope) =>
+      let some id := decimal? position | return ← invalid
+      pure (some (⟨scope, id⟩ : Jobset.CatalogCursor))
+  let query : Jobset.CatalogQuery := ⟨before, limit⟩
+  unless query.valid && limit ≤ Jobset.maxHistoryPageSize do return ← invalid
+  let .observed answer ← dispatch service (.catalog query) | unavailable
+  match answer.val with
+  | .unsupported => errorResponse .notImplemented "catalog unavailable here" (code := some "unsupported_catalog")
+  | .expired => errorResponse .notFound "catalog cursor expired" (code := some "expired_catalog")
+  | .page page => jsonResponse .ok (toJson page)
+
 private def route (service : Jobset.Service) (request : Request Body.Stream) :
     ContextAsync (Response Body.Full) := do
   let .originForm path _ := request.line.uri
@@ -151,6 +169,10 @@ private def route (service : Jobset.Service) (request : Request Body.Stream) :
   let some parts := path.segments.mapM URI.EncodedSegment.decode
     | errorResponse .badRequest "expected UTF-8 path segments"
   match parts, request.line.method with
+  | #["api", "v1", "catalog", "page", width, "first"], .get =>
+    catalog service width none
+  | #["api", "v1", "catalog", "page", width, before, scope], .get =>
+    catalog service width (some (before, scope))
   | #["api", "v1", "operations"], .get =>
     let .observed status ← dispatch service .operations | unavailable
     jsonResponse .ok (Json.mkObj [("operations", toJson status)])
@@ -198,6 +220,8 @@ private def route (service : Jobset.Service) (request : Request Body.Stream) :
     logRequest service p n epoch id selection (some step)
   | #["api", "v1", "jobsets", project, name, "trigger"], .post =>
     trigger service project name request
+  | #["api", "v1", "catalog", "page", _, "first"], _
+  | #["api", "v1", "catalog", "page", _, _, _], _
   | #["api", "v1", "operations"], _ | #["api", "v1", "steps"], _
   | #["api", "v1", "jobsets"], _ | #["api", "v1", "jobsets", _, _], _
   | #["api", "v1", "jobsets", _, _, "logs", _, _, _], _

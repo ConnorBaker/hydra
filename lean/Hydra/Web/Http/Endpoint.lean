@@ -381,4 +381,26 @@ theorem log_support_visible {service other : Service} {s t : Token} (u : Token)
   obtain ⟨_, done⟩ := (compatible possible).2 answer (by simp)
   exact changed ((detail_iff (detail, service.logsEnabled)).mp done).2
 
+/-- Both projected roles can exchange a catalog result exactly when the
+selected reader returned that result and it matches the request. This
+includes explicit refusal of unsupported reads and expired continuations. -/
+theorem catalog_exchange_iff (service : Service) (s : Token) (old : Value)
+    (query : Jobset.CatalogQuery) (answer : Jobset.CatalogResult) :
+    let c := Command.catalog query
+    (∃ (valid : catalogMatches query answer), ∃ final,
+      (endpointLts (dispatched service s)).MTr (initial c old)
+        [.com .caller .gateway (.command c),
+         .com .gateway .caller (.result c (.observed ⟨answer, valid⟩))] final) ↔
+      catalogMatches query answer ∧ ∃ t, service.catalog query s = .ok answer t := by
+  simp only [endpoint_iff, operation, invoke]
+  cases service.catalog query s with
+  | error => simp
+  | ok raw t =>
+    by_cases valid : catalogMatches query raw
+    · simp [checkReply, valid]
+      exact fun _ => eq_comm
+    · simp [checkReply, valid]
+      rintro h rfl
+      exact valid h
+
 end Hydra.Web.Http.Observation

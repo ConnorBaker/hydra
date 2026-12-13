@@ -4,15 +4,21 @@
   <p>Service mode <strong>[% runner.mode %]</strong> &middot;
     Configured jobsets <strong>[% runner.configured %]</strong> &middot;
     Enabled for ordinary triggers <strong>[% runner.enabled %]</strong></p>
-  <h2>Shared slot limits</h2>
-  <dl class="row">
-    <dt class="col-sm-3">Evaluation</dt>
-    <dd class="col-sm-9">[% IF runner.evaluationSlots.defined %][% runner.evaluationSlots %][% ELSE %]Unknown[% END %]</dd>
-    <dt class="col-sm-3">Realization</dt>
-    <dd class="col-sm-9">[% IF runner.realizationSlots.defined %][% runner.realizationSlots %][% ELSE %]Unknown[% END %]</dd>
-  </dl>
-  <p>Limits apply across the service. See <a [% HTML.attributes(href => c.uri_for('/machines')) %]>Machine status</a>
-    for worker roles and reported pool usage.</p>
+  [% IF runner.evaluationSlots.defined || runner.realizationSlots.defined %]
+    <h2>Shared slot limits</h2>
+    <dl class="row">
+      [% IF runner.evaluationSlots.defined %]
+        <dt class="col-sm-3">Evaluation</dt>
+        <dd class="col-sm-9">[% runner.evaluationSlots %]</dd>
+      [% END %]
+      [% IF runner.realizationSlots.defined %]
+        <dt class="col-sm-3">Realization</dt>
+        <dd class="col-sm-9">[% runner.realizationSlots %]</dd>
+      [% END %]
+    </dl>
+  [% END %]
+  <p>See <a [% HTML.attributes(href => c.uri_for('/machines')) %]>Machine status</a>
+    for the execution setup and any reported pool usage.</p>
   <h2>Latest runs</h2>
   <p>Jobsets with progress reports <strong>[% runner.observed %]</strong> &middot;
     Registered without progress data <strong>[% runner.unavailable %]</strong> &middot;

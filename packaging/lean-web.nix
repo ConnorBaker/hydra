@@ -107,6 +107,7 @@ pkgs.writeShellApplication {
     trap 'exit 130' INT
     trap 'exit 143' TERM
 
+    printf 'Starting %s on 127.0.0.1:%s.\n' '${baseNameOf gateway}' "$gateway_port"
     ${gateway} "$config" "$gateway_port" &
     gateway_pid=$!
     children+=("$gateway_pid")
@@ -129,7 +130,7 @@ pkgs.writeShellApplication {
       exit 1
     fi
 
-    printf 'Hydra is available at http://127.0.0.1:%s/\n' "$web_port"
+    printf 'Starting the Hydra web UI at http://127.0.0.1:%s/\n' "$web_port"
     ${hydra}/bin/hydra-server --host 127.0.0.1 --port "$web_port" &
     children+=("$!")
     wait -n "''${children[@]}"

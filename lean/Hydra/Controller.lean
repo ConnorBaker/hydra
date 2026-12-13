@@ -3,6 +3,9 @@ module
 public import Batteries.Data.Except
 public import Hydra.Evaluator.Backend
 public import Hydra.Scheduler
+import all Hydra.Evaluator.Ingestion
+import all Hydra.Denotation.EvaluationIngestion
+import Std.Sync.Mutex
 
 /-!
 Run one evaluation for one selected output. The controller accepts evidence
@@ -27,14 +30,35 @@ public structure BackendResult
   /-- The admission evidence and result of the selected work, if dispatched. -/
   work : Option (Admission × Except IO.Error Output)
 
+/-- Any suffix of reports offered after sealing leaves the invocation unchanged.
+Each offer in that suffix takes the closed branch, before selection or observation. -/
+public theorem sealed_reports {Id Key Provenance Job Diagnostic : Type}
+    [DecidableEq (Except Diagnostic Job)]
+    (table : ReportTable Id Key Provenance Job Diagnostic Unit)
+    (events : List (List String × Except Diagnostic Job)) :
+    events.foldl (fun t e => (t.offer e.1 e.2).2) (table.finish ()) = table.finish () ∧
+    ∀ name answer, ((table.finish ()).offer name answer).1 = .closed := by
+  have step (name answer) :
+      (table.finish ()).offer name answer = (.closed, table.finish ()) := by
+    cases h : table.phase <;>
+      simp [ReportTable.offer, ReportTable.finish, h, Evaluation.Phase.finish,
+        Evaluation.Phase.offerDisposition]
+  refine ⟨?_, fun name answer => by rw [step]⟩
+  induction events with
+  | nil => rfl
+  | cons e es ih => simp only [List.foldl_cons, step, ih]
+
 /-- Accept reports for an attributed invocation and dispatch at most one task.
 
 The caller supplies the source attribution. After each fresh binding, the
 selection policy can use the accepted table to justify work. The controller
 spawns the worker task before invoking the observer. Earlier bindings survive
-a conflicting report. Even when evaluation fails, the controller joins any
-spawned task and returns its result separately.
--/
+a conflicting report. On either backend exit, seal the table and wait for
+accepted observers and the selected worker, even when evaluation fails.
+
+The backend must still serialize delivery for ordered observations and propagate
+consumer errors. Overlapping emissions can run observers concurrently. Each
+observer and worker must be able to finish without waiting for this call to return. -/
 public def runWith {Id Key Provenance Event Job Diagnostic Outcome Admission Output : Type}
     [DecidableEq (Except Diagnostic Job)]
     (backend : Backend Event Job Diagnostic Outcome)
@@ -42,30 +66,43 @@ public def runWith {Id Key Provenance Event Job Diagnostic Outcome Admission Out
     (select : List String → ReportTable Id Key Provenance Job Diagnostic Unit → Option Admission)
     (dispatch : Admission → IO Output) (onReport : Event → IO Unit := fun _ => pure ()) :
     IO (BackendResult Id Key Provenance Job Diagnostic Outcome Admission Output) := do
-  let table ← IO.mkRef
-    (ReportTable.initial (Job := Job) (Diagnostic := Diagnostic) (Terminal := Unit) source)
-  let worker ← IO.mkRef (none : Option (Admission × Task (Except IO.Error Output)))
-  let evaluation : Except IO.Error Outcome ← try
-    let outcome ← backend.run fun event => do
-      let (name, answer) := backend.interpret event
-      let (disposition, accepted) := (← table.get).offer name answer
+  let initial := ReportTable.initial (Job := Job) (Diagnostic := Diagnostic) (Terminal := Unit) source
+  let gate ← Std.Mutex.new (initial, (none : Option (Admission × Task (Except IO.Error Output))), 0)
+  let drained ← IO.Promise.new (α := Unit)
+  let evaluation ← (backend.run fun event => do
+    let (name, answer) := backend.interpret event
+    let inserted ← gate.atomically do
+      let (table, worker, active) ← get
+      let (disposition, accepted) := table.offer name answer
       match disposition with
       | .inserted =>
-        table.set accepted
-        if (← worker.get).isNone then
+        let mut selected := worker
+        if worker.isNone then
           if let some admission := select name accepted then
             let task ← IO.asTask (prio := .dedicated) (dispatch admission)
-            worker.set (some (admission, task))
-        onReport event
-      | .duplicate => pure ()
+            selected := some (admission, task)
+        set (accepted, selected, active + 1)
+        return true
+      | .duplicate => return false
       | .conflict => throw (IO.userError s!"conflicting evaluator reports for {repr name}")
       | .closed => throw (IO.userError "evaluator reported after its invocation closed")
-    pure (.ok outcome)
-  catch cause =>
-    pure (.error cause)
-  let work ← (← worker.get).mapM fun (admission, task) => do
+    if inserted then
+      try onReport event
+      finally
+        gate.atomically do
+          let (table, worker, active) ← get
+          set (table, worker, active - 1)
+          if let .sealed .. := table.phase then
+            if active == 1 then drained.resolve ()).toBaseIO
+  let (table, worker, active) ← gate.atomically do
+    let (table, worker, active) ← get
+    let closed := (table.finish (), worker, active)
+    set closed
+    return closed
+  if active != 0 then IO.wait drained.result!
+  let work ← worker.mapM fun (admission, task) => do
     return (admission, ← IO.wait task)
-  return ⟨(← table.get).finish (), evaluation, work⟩
+  return ⟨table, evaluation, work⟩
 
 /-- Observations of an evaluation and its optional selected work. -/
 public structure RunResult (Id Key Provenance Output : Type) where

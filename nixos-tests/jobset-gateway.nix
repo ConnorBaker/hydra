@@ -324,6 +324,17 @@ in
         latest = links(request(status, accept="text/html"), status)
         assert web_url + new_build in latest and web_url + old_build not in latest, latest
 
+    with subtest("Build history includes the previous run while latest builds omit it"):
+        across = status + "&history=1"
+        catalog = json.loads(request(across))
+        assert catalog["source"] == "direct" and catalog["next"] is None, catalog
+        assert [(row["runId"], row["epoch"]) for row in catalog["rows"]] == [
+            (handle["id"], handle["epoch"]) for handle in reversed(handles)
+        ], catalog
+        entries = links(request(across, accept="text/html"), across)
+        for run, build in ((new_run, new_build), (old_run, old_build)):
+            assert {web_url + run, web_url + build, web_url + build + "#tabs-steps"} <= entries, entries
+
     with subtest("Compare the two retained evaluations in the chosen order"):
         base, target = [f"{row['epoch']}-{row['id']}" for row in reversed(handles)]
         route = f"{history}?base={base}&target={target}"
@@ -362,12 +373,15 @@ in
         runner = json.loads(request("/queue-runner-status"))
         assert machines["mode"] == runner["mode"] == "local", (machines, runner)
         assert runner["configured"] == runner["observed"] == 2, runner
-        roles = {(row["role"], row["name"]) for row in machines["machines"]}
-        assert roles == {("evaluation", "Iets"), ("realization", "Nix store")}, machines
-        overview = request("/queue-runner-status", accept="text/html")
-        assert "<h2>Shared slot limits</h2>" in overview, overview
+        topology = {"evaluation": "tool", "realization": "store", "placement": "direct"}
+        assert machines["topology"] == runner["topology"] == topology, (machines, runner)
+        assert machines["machines"] == [], machines
         inventory = request("/machines", accept="text/html")
-        assert all(name in inventory for _, name in roles), inventory
+        assert "No external Hydra executors are configured" in inventory and "<table" not in inventory, inventory
+        assert "Iets on demand" in inventory and "Nix store" in inventory, inventory
+        overview = request("/queue-runner-status", accept="text/html")
+        assert "Shared slot limits" not in overview and "<h2>Latest runs</h2>" in overview, overview
+        assert runner["unavailable"] == runner["withoutRun"] == 0, runner
 
     with subtest("The plain launcher reaps its gated evaluator on TERM"):
         server.succeed(shlex.join([

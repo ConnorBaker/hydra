@@ -233,7 +233,7 @@ public theorem checked_exchange (enabled : Bool) (request : Command) (raw : Serv
       ∀ role, final.net role = .nil := by
   apply exchange_trace
   cases request with
-  | list | operations | steps => trivial
+  | list | operations | steps | catalog => trivial
   | read | history | historyPage | jobPage | run | log => trivial
   | trigger project name force identity =>
     cases raw <;> try exact True.intro

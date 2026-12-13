@@ -24,18 +24,43 @@ It preserves the jobset, force bit, listings, history and exact run reads. -/
 public def forgetTriggerId (service : Service) : Service :=
   {service with trigger := fun p n force _ => service.trigger p n force none}
 
-/-- For arbitrary evaluation and realization effects, opening the local
-interpreter already makes trigger IDs unobservable by the service. -/
-public theorem openWith_forgets {jobsets : Array Jobset} {runtime : Runtime}
+private theorem openWith_view {jobsets : Array Jobset} {runtime : Runtime}
     {reader : Option LogReader} {service : Service} {s t : Token}
     (opened : openWith jobsets runtime reader s = .ok service t) :
-    forgetTriggerId service = service := by
+    forgetTriggerId service = service ∧
+    service.operations = (do return {
+      mode := .local, topology := runtime.topology
+      machines := ← runtime.machines, jobsets := ← service.list }) := by
   unfold openWith at opened
   obtain ⟨_, _, _, opened⟩ := EST.bind_ok.mp opened
   obtain ⟨_, _, _, opened⟩ := EST.bind_ok.mp opened
   obtain ⟨_, _, _, opened⟩ := EST.bind_ok.mp opened
   cases opened
-  rfl
+  exact ⟨rfl, rfl⟩
+
+/-- For arbitrary evaluation and realization effects, opening the local
+interpreter already makes trigger IDs unobservable by the service. -/
+public theorem openWith_forgets {jobsets : Array Jobset} {runtime : Runtime}
+    {reader : Option LogReader} {service : Service} {s t : Token}
+    (opened : openWith jobsets runtime reader s = .ok service t) :
+    forgetTriggerId service = service :=
+  (openWith_view opened).1
+
+/-- A local operations read preserves the supplied topology, including its
+absence. Machine counters precede the listing, with no shared cut assumed. -/
+public theorem openWith_operations {jobsets : Array Jobset} {runtime : Runtime}
+    {reader : Option LogReader} {service : Service} {s t a b : Token} {status : Jobset.Operations}
+    (opened : openWith jobsets runtime reader s = .ok service t)
+    (read : service.operations a = .ok status b) :
+    status.mode = .local ∧ status.topology = runtime.topology ∧
+      ∃ u, runtime.machines a = ⟨status.machines, u⟩ ∧ service.list u = .ok status.jobsets b := by
+  rw [(openWith_view opened).2] at read
+  obtain ⟨machines, u, sample, read⟩ := EST.bind_ok.mp read
+  obtain ⟨rows, _, listing, read⟩ := EST.bind_ok.mp read
+  cases read
+  change EST.Out.ok (runtime.machines a).val (runtime.machines a).state = _ at sample
+  cases sample
+  exact ⟨rfl, rfl, _, rfl, listing⟩
 
 /-- For any client of this service, stripping trigger IDs at every
 service invocation leaves the complete scoped IO program unchanged. -/
@@ -65,17 +90,18 @@ public theorem withLocalService_forgets (config : Config) (use : Service → IO 
       | ok service w => simp [Function.comp, openWith_forgets next]
 
 /-- With no planner supplied, successful setup excludes any configured
-planner endpoint. Without a roster the runtime labels the two local tools
-and leaves capacity unknown. Dispatch uses the selected tools directly or the
+planner endpoint. Without a roster the runtime reports tool evaluation
+and direct store access without machine rows. Dispatch uses those tools or the
 configured workers with the finite reference planner. -/
 public theorem Config.runtime_direct {config : Config} {processes : Option Hydra.Evaluator.Iets.Processes}
     {runtime : Runtime} {s t : Token} (opened : config.runtime processes none s = .ok runtime t) :
     config.realizationPlanner = none ∧
     runtime.evaluate = (config.tools.runtime processes).evaluate ∧
       match config.workers with
-      | none => runtime = { config.tools.runtime processes with machines := pure #[
-          { role := .evaluation, name := "Iets" }, { role := .realization, name := "Nix store" }] } ∧ s = t
-      | some workers => ∃ pool, Pool.openWith workers (pure ∘ Hydra.Scheduler.Snapshot.plan) s = .ok pool t ∧
+      | none => runtime = { config.tools.runtime processes with
+          topology := some ⟨.tool, .store, .direct⟩ } ∧ runtime.machines = pure #[] ∧ s = t
+      | some workers => runtime.topology = some ⟨.tool, .pool, .reference⟩ ∧
+          ∃ pool, Pool.openWith workers (pure ∘ Hydra.Scheduler.Snapshot.plan) s = .ok pool t ∧
           runtime.dispatch = pool.dispatch config.tools.nix ⟨config.tools.nixStore, config.tools.store⟩
             config.tools.storeDir := by
   unfold Config.runtime at opened
@@ -84,13 +110,35 @@ public theorem Config.runtime_direct {config : Config} {processes : Option Hydra
   · cases workers : config.workers <;> cases planner : config.realizationPlanner <;>
       simp only [workers, planner, Option.isSome, Option.isNone, Bool.true_and, Bool.false_and,
         Bool.true_or, Bool.false_or, Bool.false_eq_true, ↓reduceIte] at opened ⊢
-    · cases opened; exact ⟨trivial, rfl, rfl, rfl⟩
+    · cases opened; exact ⟨trivial, rfl, rfl, rfl, rfl⟩
     · cases opened
     · obtain ⟨pool, _, used, opened⟩ := EST.bind_ok.mp opened
       cases opened
       rw [Hydra.Scheduler.Snapshot.plan_eq_fast]
-      exact ⟨trivial, rfl, pool, used, rfl⟩
+      exact ⟨trivial, rfl, rfl, pool, used, rfl⟩
     · cases opened
+  · cases opened
+
+/-- With either planner each worker contributes exactly one realization row,
+in order, preserving its name, systems and slot count. -/
+public theorem Config.runtime_roster {config : Config} {processes : Option Hydra.Evaluator.Iets.Processes}
+    {planner : Option Planner} {runtime : Runtime} {s t : Token} {workers : Array Worker}
+    (opened : config.runtime processes planner s = .ok runtime t)
+    (roster : config.workers = some workers) (a : Token) :
+    ((runtime.machines a).val.map fun m => (m.role, m.name, m.systems, m.slots)) =
+      workers.map fun w => (.realization, w.name, w.systems, some w.slots) := by
+  unfold Config.runtime at opened
+  simp only [roster] at opened
+  split at opened
+  · split at opened
+    · cases opened
+    · obtain ⟨pool, _, _, opened⟩ := EST.bind_ok.mp opened
+      cases opened
+      have bind {α β} (x : BaseIO α) (f : α → BaseIO β) :
+          (x >>= f) a = f (x a).val (x a).state := rfl
+      have val {α} (x : α) (u) : ((pure x : BaseIO α) u).val = x := rfl
+      simp only [directMachines, bind, val]
+      ext i <;> simp
   · cases opened
 
 /-- The full gateway's local branch may prepare a planner transport.
@@ -126,7 +174,7 @@ private theorem replan {workers : Array Worker} {planner : Planner} {pool : Pool
 
 /-- Without a configured planner endpoint the library can still install
 arbitrary advice. For a configured roster, injecting a planner preserves
-startup and the evaluator at the same IO boundary. -/
+startup and evaluation and reports supplied advice, regardless of its algorithm. -/
 public theorem Config.runtime_injected {config : Config} {processes : Option Hydra.Evaluator.Iets.Processes}
     {runtime : Runtime} {s t : Token} (opened : config.runtime processes none s = .ok runtime t)
     (other : Planner) :
@@ -135,6 +183,8 @@ public theorem Config.runtime_injected {config : Config} {processes : Option Hyd
     | some workers => ∃ replacement pool,
       config.runtime processes (some other) s = .ok replacement t ∧
       Pool.openWith workers other s = .ok pool t ∧ replacement.evaluate = runtime.evaluate ∧
+      runtime.topology = some ⟨.tool, .pool, .reference⟩ ∧
+      replacement.topology = some ⟨.tool, .pool, .advisory⟩ ∧
       replacement.dispatch = pool.dispatch config.tools.nix ⟨config.tools.nixStore, config.tools.store⟩
         config.tools.storeDir := by
   obtain ⟨absent, eval, pool⟩ := runtime_direct opened
@@ -146,15 +196,15 @@ public theorem Config.runtime_injected {config : Config} {processes : Option Hyd
     cases roster : config.workers with
     | none =>
       rw [roster] at pool
-      rw [pool.2]
+      rw [pool.2.2]
       exact ⟨_, by simp only [absent, Option.isSome, Bool.false_or, ↓reduceIte]; rfl⟩
     | some workers =>
       rw [roster] at pool
-      obtain ⟨base, before, _⟩ := pool
+      obtain ⟨topology, base, before, _⟩ := pool
       have used := replan before other
       simp only [absent, Option.isSome, Bool.false_and, Bool.false_eq_true, ↓reduceIte, Option.elim]
       erw [EST.bind_of_ok _ used]
-      exact ⟨_, _, rfl, used, eval.symm, rfl⟩
+      exact ⟨_, _, rfl, used, eval.symm, topology, rfl, rfl⟩
   · cases opened
 
 /-- The durable interpreter requires a nonblank trigger ID.

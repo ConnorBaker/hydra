@@ -132,6 +132,7 @@ pkgs.runCommand "hydra-lean-laws" { } ''
     fi
   ''}
   echo "Checking jobset registration and evaluator journal recovery across processes"
+  check_lean --run ${./ControllerLifecycle.lean}
   check_lean --run ${./JobsetGateway.lean} ${pkgs.lib.getExe pkgs.curl}
   (
     root="$TMPDIR/jobset-logs"
@@ -202,6 +203,8 @@ pkgs.runCommand "hydra-lean-laws" { } ''
     ${pkgs.coreutils}/bin/timeout --kill-after=5s 30s "$pg_bin/pg_ctl" -w -l "$TMPDIR/postgres.log" start
     "$pg_bin/createdb" native_admission
     PGDATABASE=native_admission check_lean --run ${./PostgresNativeAdmission.lean} "$pg_bin/psql"
+    "$pg_bin/createdb" native_catalog
+    PGDATABASE=native_catalog check_lean --run ${./PostgresCatalog.lean} "$pg_bin/psql"
     echo "Checking executor directory comparisons and recovery across controller restarts"
     "$pg_bin/createdb" executor_directory
     for mode in seed recover; do

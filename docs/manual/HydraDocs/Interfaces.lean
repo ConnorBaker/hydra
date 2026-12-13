@@ -110,16 +110,26 @@ Terminal status records how evaluation ended. A missing name establishes {bpref 
 Evaluation interface
 :::
 
-:::definition "jobset-service-interface" (parent := "evaluation-contracts") (lean := "Hydra.Jobset.Service, Hydra.Jobset.Detail, Hydra.Jobset.History, Hydra.Jobset.RunHandle, Hydra.Jobset.RunDetail, Hydra.Jobset.TriggerResult, Hydra.Jobset.Operations, Hydra.Jobset.Machine, Hydra.Jobset.StepSummary")
+:::definition "jobset-service-interface" (parent := "evaluation-contracts") (lean := "Hydra.Jobset.Service, Hydra.Jobset.Detail, Hydra.Jobset.History, Hydra.Jobset.RunHandle, Hydra.Jobset.RunDetail, Hydra.Jobset.TriggerResult, Hydra.Jobset.Operations, Hydra.Jobset.Topology, Hydra.Jobset.Machine, Hydra.Jobset.StepSummary")
 Callers can group the summaries from `list` by project name. `read` reports whether the jobset exists. For a configured jobset it gives the enabled flag, source, selected outputs and latest run if available. The latest run can have an earlier source and different selections.
 
-`operations` pairs one listing with the gateway’s configured evaluation and realization routes. A route can advertise systems or fixed profiles without being reachable. A direct worker’s `inUse` counts outstanding calls from this gateway’s pool. A failed call can release a slot while remote work continues. Shared reservation limits apply across routes. The listing and the counters can come from different instants.
+`operations` pairs one listing with the configured execution routes. When available, `topology` describes how the gateway delegates evaluation, realization and placement. An evaluator command and a store selector can suffice to execute work with no separate executors in `machines`.
+
+A route can advertise systems or fixed profiles without being reachable. A direct worker’s `inUse` counts outstanding calls from this gateway’s pool. A failed call can release a slot while remote work continues. Shared reservation limits apply across routes. The listing and the counters can come from different instants.
 
 `steps` reports the latest run for each configured jobset where available. Registration alone leaves the build list unknown. Earlier runs may still be active.
 
 `history` lists retained run numbers for the project and jobset. A handle with an epoch supports an exact `run` request using both fields. The reply includes the original selections. A missing epoch leaves the number visible without a stable link. Retention depends on the provider. A failed read cannot establish absence.
 
 The caller authorizes `trigger` for the project, jobset, force flag and optional trigger identity. An I/O error can hide a committed trigger. The {bpref "jobset-gateway-session"}[gateway] distinguishes reuse of an active run from replay of a durable registration. Only the latter requires recovery by trigger identity.
+:::
+
+:::definition "jobset-work-catalog" (parent := "evaluation-contracts") (uses := "jobset-service-interface") (lean := "Hydra.Jobset.CatalogQuery, Hydra.Jobset.CatalogCursor, Hydra.Jobset.Catalog, Hydra.Jobset.CatalogRun, Hydra.Jobset.CatalogBuild, Hydra.Jobset.Work, Hydra.Jobset.WorkKey, Hydra.Jobset.Catalog.valid")
+`catalog` pages through retained invocations across visible jobsets in decreasing admission number, including earlier runs of the same jobset. Each page reports evaluation and admitted builds separately. An empty build list cannot establish that all selections were handled. Use the project, jobset and history handle with its epoch for run detail.
+
+A direct status records the caller’s observation. A registry alone supplies no outcome. A scheduled observation can report a decision or an assignment on pending work. Interpret request and generation together within the role and authority. A current assignment can change before display. None of these observations establishes worker occupancy or a stop time. Two jobs can finish in either order and leave identical results.
+
+A continuation requests smaller numbers under the same catalog scope. A replacement service can expire it. An unsupported query, expiry, a failed read and a successful empty page are distinct. Page checks enforce order, width, scope and evidence shape. The provider must justify attribution and coverage. A later commit can fill a gap above a cursor that has already passed it.
 :::
 
 :::theorem "jobset-activity-attribution" (parent := "evaluation-contracts") (uses := "jobset-service-interface") (lean := "Hydra.Jobset.Build, Hydra.Store.Realization.Activity, Hydra.Jobset.RunDetail.activity_iff, Hydra.Jobset.Build.scheduled_no_activities")

@@ -340,3 +340,4 @@ public import Hydra.Usage.PhaseProjection
 public import Hydra.Usage.PhaseRecording
 public import Hydra.Usage.ProfileCharge
 public import Hydra.Usage.SystemdTelemetry
+public import Hydra.Web.Jobsets.LocalObservation

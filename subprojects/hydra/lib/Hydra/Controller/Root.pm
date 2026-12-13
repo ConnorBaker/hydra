@@ -316,6 +316,75 @@ sub queue_summary :Local :Path('queue-summary') :Args(0) {
 
 sub status :Local :Args(0) :ActionClass('REST') { }
 
+# The cursor pages registrations across the service. Keep registration order
+# and apply view filters only after reading the page, even on a scoped link.
+sub _gatewayCatalog {
+    my ($self, $c, $params, $states) = @_;
+    my ($view, $project, $jobset, $state) = @$params{qw(view project jobset state)};
+    for my $name ($project, $jobset) {
+        badRequest($c, 'Invalid run history scope.')
+            if defined $name && !Hydra::Helper::JobsetGateway::valid_route_name($name);
+    }
+    my $before = $c->req->query_parameters->{before};
+    my $cursor;
+    if (defined $before) {
+        badRequest($c, 'Invalid run history cursor.') unless !ref $before && $before =~ /\A([0-9]+)-([0-9]+)\z/;
+        $cursor = { scope => $1, id => $2 };
+        badRequest($c, 'Invalid run history cursor.') unless Hydra::Helper::JobsetGateway::valid_catalog_cursor($cursor);
+    }
+    my $page = $c->controller('Jobset')->gatewayRequest($c, sub { $_[0]->catalog($cursor) });
+    my $stash = $c->stash;
+    my %titles = (all => 'Run history', builds => 'Build history', evals => 'Evaluation history',
+                  queue => 'Pending and running work', running => 'Running builds');
+    $stash->{gatewayTitle} = $titles{$view};
+    $stash->{gatewayHistory} = 1;
+    $stash->{gatewayRestart} = $c->uri_for('/status', { %$params, history => 1 }) if $cursor;
+    if ($page->{code}) {
+        $stash->{gatewayCatalogError} = $page->{code};
+        return $self->status_ok($c, entity => $page);
+    }
+    $stash->{gatewaySource} = $page->{source};
+    if (my $next = $page->{next}) {
+        my $id = $next->{id}; # Preserve numeric ID in JSON.
+        $stash->{gatewayOlder} = $c->uri_for('/status', {
+            %$params, history => 1, before => "$next->{scope}-$id",
+        });
+    }
+    my @rows;
+    my $unknown = 0;
+    for my $run (@{$page->{runs}}) {
+        next if defined $project && $run->{project} ne $project;
+        next if defined $jobset && $run->{name} ne $jobset;
+        my @work = $view eq 'evals' ? () : @{$run->{builds}};
+        unshift @work, {work => $run->{evaluation}} unless $view eq 'builds' || $view eq 'running';
+        for my $entry (@work) {
+            my $work = $entry->{work};
+            my $key = $work->{status} // 'unavailable';
+            $unknown = 1 if $key eq 'unavailable';
+            next unless grep { $_ eq $key } @$states;
+            next unless $state eq 'all' || $state eq $key;
+            push @rows, {
+                (map { $_ => $run->{$_} } qw(project name attempt)),
+                runId => $run->{handle}{id}, epoch => $run->{handle}{epoch},
+                selection => $entry->{selection}, ordinal => $entry->{ordinal},
+                %$work, status => $key,
+            };
+        }
+    }
+    $stash->{gatewayFilters} = [
+        map { +{ key => $_, url => $c->uri_for('/status', {
+            %$params, history => 1, state => $_, (defined $before ? (before => $before) : ()),
+        }) } } ('all', @$states)
+    ];
+    $stash->{gatewayRows} = \@rows;
+    $stash->{gatewayUnknown} = $unknown;
+    return $self->status_ok($c, entity => {
+        source => $page->{source}, rows => \@rows, next => $page->{next},
+        hasUnknownStatus => $unknown ? JSON::MaybeXS::true : JSON::MaybeXS::false,
+    });
+}
+
+
 sub _gatewayStatus {
     my ($self, $c) = @_;
     my $query = $c->req->query_parameters;
@@ -328,24 +397,41 @@ sub _gatewayStatus {
         if ref $project || ref $jobset || (defined $jobset && !defined $project)
             || (defined $project && $view ne 'builds');
 
+    my $history = $query->{history};
+    badRequest($c, 'Invalid run history request.')
+        if (defined $history && (ref $history || $history ne '1')) || (!$history && exists $query->{before});
     my @states = qw(running pending failed unconfirmed succeeded);
-    push @states, qw(unavailable idle) if $view eq 'all';
+    push @states, qw(unavailable idle) if !$history && $view eq 'all';
+    push @states, qw(cancelled unavailable) if $history;
     @states = qw(running pending) if $view eq 'queue';
     @states = qw(running) if $view eq 'running';
     my $state = $query->{state} // 'all';
     badRequest($c, 'Unknown status filter.')
         unless !ref $state && grep { $_ eq $state } ('all', @states);
 
-    my $jobsets = $c->controller('Jobset')->gatewayRequest($c, sub { $_[0]->list_jobsets });
     my %scopeQuery;
     if (defined $project) {
-        $jobsets = [grep { $_->{project} eq $project && (!defined $jobset || $_->{name} eq $jobset) } @$jobsets];
-        notFound($c, 'No such project or jobset.') unless @$jobsets;
         $c->stash->{gatewayProjectName} = $scopeQuery{project} = $project;
         if (defined $jobset) {
             $scopeQuery{jobset} = $jobset;
             $c->stash->{gatewayJobsetName} = [$project, $jobset];
         }
+    }
+    $c->stash->{template} = 'jobset-gateway-status.tt';
+    $c->stash->{gatewayJobName} = \&Hydra::Controller::Jobset::gatewayJobName;
+    $c->stash->{gatewayView} = $view;
+    $c->stash->{gatewayState} = $state;
+    my %params = (%scopeQuery, view => $view, state => $state);
+    my $alternate = $state eq 'all' || grep { $_ eq $state } qw(running pending failed succeeded unconfirmed);
+    $c->stash->{gatewaySwitch} = $c->uri_for('/status', {
+        %params, state => $alternate ? $state : 'all', ($history ? () : (history => 1)),
+    });
+    return $self->_gatewayCatalog($c, \%params, \@states) if $history;
+
+    my $jobsets = $c->controller('Jobset')->gatewayRequest($c, sub { $_[0]->list_jobsets });
+    if (defined $project) {
+        $jobsets = [grep { $_->{project} eq $project && (!defined $jobset || $_->{name} eq $jobset) } @$jobsets];
+        notFound($c, 'No such project or jobset.') unless @$jobsets;
     }
     my %groups;
     for my $j (@$jobsets) {
@@ -369,15 +455,11 @@ sub _gatewayStatus {
     }
     my @rows = map { @{$groups{$_} // []} } @states;
     my $visible = $state eq 'all' ? \@rows : $groups{$state} // [];
-    $c->stash->{template} = 'jobset-gateway-status.tt';
-    $c->stash->{gatewayJobName} = \&Hydra::Controller::Jobset::gatewayJobName;
     my $unavailable = scalar @{$groups{unavailable} // []};
     $c->stash->{gatewayUnavailable} = $unavailable;
     $c->stash->{gatewayHasJobsets} = scalar @$jobsets;
-    $c->stash->{gatewayView} = $view;
     $c->stash->{gatewayTitle} = $titles{$view};
     $c->stash->{gatewayRows} = $visible;
-    $c->stash->{gatewayState} = $state;
     $c->stash->{gatewayFilters} = [
         map { +{
             key => $_,
@@ -407,7 +489,7 @@ sub status_GET {
 sub _gatewayRunner {
     my ($self, $c) = @_;
     my $ops = $c->controller('Jobset')->gatewayRequest($c, sub { $_[0]->operations });
-    my %overview = map { $_ => $ops->{$_} } qw(mode evaluationSlots realizationSlots);
+    my %overview = map { $_ => $ops->{$_} } qw(mode topology evaluationSlots realizationSlots);
     my $jobsets = $ops->{jobsets};
     $overview{configured} = scalar @$jobsets;
     $overview{enabled} = 0 + grep { $_->{enabled} } @$jobsets;
@@ -464,7 +546,15 @@ sub machines :Local Args(0) {
             my $machine = $_;
             +{ map { $_ => $machine->{$_} } qw(role name systems profiles slots inUse) }
         } @{$ops->{machines}};
-        my $result = {mode => $ops->{mode}, machines => \@roles};
+        my $result = {mode => $ops->{mode}, topology => $ops->{topology}, machines => \@roles};
+        my %columns;
+        for my $role (@roles) {
+            $columns{systems} = 1 if @{$role->{systems}};
+            $columns{noFixedProfiles} = 1 if $role->{role} eq 'realization'
+                && defined $role->{profiles} && $role->{profiles} == 0;
+            $columns{$_} = 1 for grep { defined $role->{$_} } qw(profiles slots inUse);
+        }
+        $c->stash->{machineColumns} = \%columns;
         $c->stash->{template} = 'jobset-gateway-machines.tt';
         $c->stash->{inventory} = $result;
         return $self->status_ok($c, entity => $result);

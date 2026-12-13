@@ -4,6 +4,7 @@ import Hydra.Web.Jobsets.Verdict
 import Hydra.Web.Jobsets.Recovery
 import Hydra.Web.Jobsets.Sharded
 import Hydra.Web.Jobsets.SQLiteMode
+import Hydra.Web.Jobsets.PostgresCatalog
 import Hydra.Web.Jobsets.PostgresMode
 import Hydra.Web.Jobsets.Publication
 import Hydra.Web.Jobsets.OutputPath
@@ -13,6 +14,7 @@ import Hydra.Web.Jobsets.IetsDurableEvaluator
 import Hydra.Web.Jobsets.NativeWorker
 import Hydra.Web.Jobsets.NativeAdmission
 import Hydra.Web.Jobsets.NamedQueue
+import Hydra.Web.Jobsets.NamedCatalog
 import Hydra.Agent.RecoveryPostgres.RouteConfig
 import Hydra.Controller.JobsetRunRegistry.ColocatedSQLite
 import Hydra.Controller.SharedRealization
@@ -179,6 +181,7 @@ private structure Stores where
   evaluation : Option EvaluationAdmission.Pool
   worker : Option NativeWorker.Pool
   admission : Option NativeAdmission.Controller
+  catalog : Option (Array Jobset → String → CatalogQuery → IO CatalogResult) := none
 
 private def pinnedTool (executable : Option System.FilePath) (environment : String) : IO System.FilePath := do
   let path ← match executable with
@@ -215,31 +218,31 @@ private def RemoteRegistry.open (config : RemoteRegistry) (direct : Option Tools
     let intents ← SQLiteRealizationRegistration.openRegistration sqlite database first last
     let completion ← Hydra.Completion.SQLite.openGuardedStore sqlite database
     if scheduled then
-      return ⟨triggers, intents, completion, none, none, none, none, none, none⟩
+      return ⟨triggers, intents, completion, none, none, none, none, none, none, none⟩
     let some tools := direct | throw (IO.userError "missing direct execution tools")
     if let some worker := worker then
       let some declared := reservations | throw (IO.userError "native worker dispatch requires a reservation pool")
       unless worker.movableEndpoint == some true || worker.dynamicScope.isSome do
         SQLiteMode.bind sqlite database (.nativeWorker (worker.binding tools))
       let native ← NativeWorker.openSQLite sqlite database declared.pool declared.slots.toUInt64 worker tools
-      return ⟨triggers, intents, completion, none, none, none, evaluation, some native, none⟩
+      return ⟨triggers, intents, completion, none, none, none, evaluation, some native, none, none⟩
     match reservations, publication with
     | some declared, some configuration =>
       let destination ← Publication.openDestination tools configuration
       let pool ← SharedRealization.openEvidenceSQLite sqlite database declared.pool declared.slots.toUInt64
       SQLiteMode.bind sqlite database (.reservedRetained destination.binding)
-      return ⟨triggers, intents, completion, none, none, some ⟨destination, pool⟩, evaluation, none, none⟩
+      return ⟨triggers, intents, completion, none, none, some ⟨destination, pool⟩, evaluation, none, none, none⟩
     | some declared, none =>
       SQLiteMode.bind sqlite database (.sharedResult (SharedResult.binding tools))
       let shared ← SharedRealization.openEvidenceSQLite sqlite database declared.pool declared.slots.toUInt64
-      return ⟨triggers, intents, completion, some shared, none, none, evaluation, none, none⟩
+      return ⟨triggers, intents, completion, some shared, none, none, evaluation, none, none, none⟩
     | none, some configuration =>
       let gateway ← Publication.openGateway sqlite database tools configuration
       SQLiteMode.bind sqlite database (.retained gateway.binding)
-      return ⟨triggers, intents, completion, none, some gateway, none, evaluation, none, none⟩
+      return ⟨triggers, intents, completion, none, some gateway, none, evaluation, none, none, none⟩
     | none, none =>
       SQLiteMode.bind sqlite database .ordinary
-      return ⟨triggers, intents, completion, none, none, none, evaluation, none, none⟩
+      return ⟨triggers, intents, completion, none, none, none, evaluation, none, none, none⟩
   | .postgres executable target routed =>
     let some tools := direct | throw (IO.userError "missing direct execution tools")
     if worker.isSome && target.isNone && routed.isNone then
@@ -279,7 +282,13 @@ private def RemoteRegistry.open (config : RemoteRegistry) (direct : Option Tools
       let (some pool, some worker) := (reservations, native)
         | throw (IO.userError "planned realization requires a reserved native worker")
       NativeAdmission.openWith execute pool.pool pool.slots worker plan
-    return ⟨triggers, intents, completion, none, none, none, evaluation, native, admission⟩
+    let catalog := do
+      let worker ← native
+      let declared ← reservations
+      let policy ← binding
+      return PostgresCatalog.read execute worker policy route evaluationPolicy.poolBinding
+        declared.pool declared.slots
+    return ⟨triggers, intents, completion, none, none, none, evaluation, native, admission, catalog⟩
 
 def RemoteEvaluator.endpoint (evaluator : RemoteEvaluator) : Grpc.Endpoint :=
   { host := evaluator.host, port := evaluator.port.toUInt16 }
@@ -1026,9 +1035,20 @@ private def configureRemoteService (jobsets : Array Jobset) (remote : RemoteConf
   let stores := match attached with
     | none => stores
     | some (_, _, registry) => { stores with triggers := registry }
-  let scheduled ← remote.namedQueue.mapM fun queue => do
-    let some (sqlite, database) := shardDatabase | throw (IO.userError "no SQLite queue source")
-    NamedQueue.openSQLite sqlite database queue stores.triggers WorkEvidence.encode
+  let (scheduled, stores) ← match remote.namedQueue with
+    | none =>
+      let catalog := match shardDatabase, remote.triggerRegistry with
+        | some (sqlite, database), none => some (NamedCatalog.readRegistry sqlite database)
+        | _, _ => stores.catalog
+      pure (none, { stores with catalog })
+    | some queue => do
+      let some (sqlite, database) := shardDatabase | throw (IO.userError "no SQLite queue source")
+      let (gateway, lineage, identity) ← NamedQueue.openSQLiteWithIdentity
+        sqlite database queue stores.triggers WorkEvidence.encode
+      -- Attached registrations must be observed through their own listener.
+      let catalog := if remote.triggerRegistry.isSome then none else
+        some (NamedCatalog.read sqlite database queue lineage identity)
+      pure (some gateway, { stores with catalog })
   let evaluator := DurableEvaluator.Resolver.combine <| routes.map fun route =>
     IetsDurableEvaluator.resolver route.authority route.endpoint stores.evaluation
       (fun job _ => WorkEvidence.encode job.drvPath job.outputs)
@@ -1084,15 +1104,19 @@ private def RemoteService.operations (service : RemoteService) (evaluators : Arr
   let mode := if service.scheduled.isSome then OperationMode.scheduled
     else if remote.headlessReconciliation then .headless else .remote
   -- Scheduled result routes support historical reads only.
-  let workers ← match remote.realizationWorker, service.direct with
+  let (topology, workers) ← match remote.realizationWorker, service.direct with
     | some worker, _ =>
-      pure #[{ role := .realization, name := worker.name, profiles := some worker.profiles.size
-               systems := (worker.dynamicScope.map (·.systems)).getD #[] : Machine }]
-    | none, some (runtime, _) => do
-      pure ((← runtime.machines).filter (·.role == .realization))
-    | none, none => pure #[]
+      let placement := if remote.plannedRealization then Placement.advisory else .direct
+      pure (some (⟨.service, .worker, placement⟩ : Topology),
+        #[{ role := .realization, name := worker.name, profiles := some worker.profiles.size
+            systems := (worker.dynamicScope.map (·.systems)).getD #[] : Machine }])
+    | none, some (runtime, _) =>
+      pure (runtime.topology.map (fun t => { t with evaluation := .service }), ← runtime.machines)
+    | none, none =>
+      pure (if service.scheduled.isSome then some ⟨.scheduled, .scheduled, .scheduled⟩ else none, #[])
   return {
     mode
+    topology
     machines := evaluators ++ workers
     jobsets := ← service.list
     evaluationSlots := remote.evaluationAdmission.map (·.slots)
@@ -1104,11 +1128,15 @@ private def RemoteService.withPolling (service : RemoteService) (use : IO α) : 
   service.recovery.withPolling scopes service.durable submit use
 
 private def RemoteService.withGateway (service : RemoteService) (poll : IO α → IO α)
-    (use : Hydra.Jobset.Service → IO α) : IO α :=
+    (use : Hydra.Jobset.Service → IO α) : IO α := do
   let evaluators := service.remote.evaluationMachines service.targets
+  let catalog : CatalogQuery → IO CatalogResult ← match service.stores.catalog with
+    | none => pure fun _ => pure CatalogResult.unsupported
+    | some read => do pure (read service.targets (← freshEpoch true))
   service.remote.withGateway service.durable service.list service.read
     (fun run => service.reconcile run) poll fun gateway =>
       use { gateway with
+        catalog
         operations := service.operations evaluators
         steps := service.steps
         history := service.durable.history service.targets

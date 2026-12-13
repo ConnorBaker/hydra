@@ -72,9 +72,13 @@ Open [example/main](http://127.0.0.1:3000/jobset/example/main) and choose *Evalu
 
 *Projects* lists each jobset’s latest run, including disabled jobsets. *Registered* means the service supplied a run number without a progress report. Follow the run link when available.
 
-Open the *Status* menu to inspect the latest runs. *Jobset status* distinguishes *No run* from *Unavailable*. *Queue* shows pending and running evaluations and builds. *Running builds* excludes evaluations. Use *Latest builds* in the *Project* or *Jobset* menu to narrow the list.
+In the *Status* menu, *Jobset status* distinguishes *No run* from *Unavailable*. *Queue* shows pending and running evaluations and builds from each jobset’s latest run. *Running builds* excludes evaluations. Use *Latest builds* in the *Project* or *Jobset* menu to narrow the list.
 
-*Queue summary* (`/queue-summary`) counts pending and running builds separately from evaluation. *Activity unavailable* differs from zero builds and *No run*. Older runs can still be active. Queue age, priority order and per-system totals remain unknown.
+*Queue summary* (`/queue-summary`) counts pending and running builds separately from evaluation. *Activity unavailable* differs from zero builds and *No run*. Earlier work can outlive an unconfirmed result. Queue age, priority order and per-system totals remain unknown.
+
+Choose *Run history* or *Browse across runs* for {bpref "jobset-catalog-exchange"}[work across jobsets]. Registrations appear in descending ID order. Filters apply to one page, so use *Older runs* when available even after an empty result. Progress can change between pages. If a page expires, reopen *Run history*.
+
+In direct runs, *Running* means the gateway observed a start and still awaits a result. Scheduled work can be assigned while pending. Assignment alone cannot establish that execution began. A registry alone reports no progress.
 
 Classic browser bookmarks `/queue`, `/evals` and `/all` open *Queue*, *Latest evaluations* and *Latest builds*. Builds can be unfinished. `/project/P/all` and `/jobset/P/J/all` keep their scope. `/jobset/P/J/evals` opens evaluation history. Use these links without query parameters for HTML only.
 
@@ -83,8 +87,8 @@ Use *Search* for a case-insensitive literal match on project and jobset names. F
 From the *Status* menu, open any of these views. Each makes a {bpref "jobset-status-replacement"}[separate request]. The runs can change between reads.
 
 * *Latest steps* shows reported starts in order within each local build. Select the output to open *Build steps*. For remote registrations, follow the run link when available.
-* *Machine status* lists configured roles. For direct worker pools, *In use* counts outstanding calls from this gateway. A listed role can be offline.
-* *Queue Runner Status* shows the service mode, shared limits when available and latest progress counts. Select a linked count to inspect the matching evaluations or builds. These counts cannot establish queue depth or free capacity.
+* *Machine status* distinguishes gateway tools from configured executors. For a direct worker pool, slots limit concurrent calls from this gateway and *In use* counts outstanding calls. Check CPU load and executor health separately.
+* *Queue Runner Status* shows the service mode, shared slot limits when available and counts from the latest run per jobset. Select a linked count to inspect the matching evaluations or builds. These counts cannot establish queue depth or free capacity.
 
 ## Inspect a build
 
@@ -158,13 +162,30 @@ Keep the UTF-8 encoding of `native-realization/` followed by the pool name withi
 tag := "local-hydra-deployment"
 %%%
 
-For the local greeting, run `nix run .#hydra-local-direct -- ./examples/local/deployment.json`. It starts the site and `hydra-direct-gateway`. The gateway file requires `jobsets`. Optional fields include `tools`, `workers` and `localBuildLogs`. Omit `realizationPlanner` or set it to `null`. Every other top-level field, including `remote`, is rejected. The store selectors in `tools` and `workers` can still point to remote Nix stores. The gateway retains each jobset’s runs in memory until restart and counts outstanding calls to configured workers.
+From the checkout root, run `nix run .#hydra -- ./examples/local/deployment.json`. Omitting `#hydra` selects the same app. The supervisor resolves `gateway.json` beside the deployment file and starts the Perl site on port 3000 and the Lean gateway on 8089. The greeting configures no other services. To start an evaluator, a worker and scheduler processes as well, follow the {ref "local-scheduled-comparison"}[scheduled comparison].
 
-Use `hydra-local-web` for the general `hydra-web-gateway`, including remote jobsets or a planner running separately. Both launchers reject requests to start extra services. The greeting uses the same {bpref "jobset-web-gateway"}[local jobset service] through either gateway. The {bpref "jobset-trigger-coalescing"}[trigger law] concerns that service. Package selection and launcher wiring require separate checks.
+:::table +header
+* * App
+  * Gateway
+  * Other services the supervisor can start
+* * `hydra` (default)
+  * `hydra-web-gateway`
+  * Configured evaluators, realization worker, planner and scheduler processes
+* * `hydra-local-web`
+  * `hydra-web-gateway`
+  * None. The gateway can contact separate services.
+* * `hydra-local-direct`
+  * `hydra-direct-gateway`
+  * None. Use gateway tools or a direct worker pool.
+:::
+
+All three use the same {bpref "jobset-web-gateway"}[local jobset service] for this file. *Evaluate jobset* starts Iets on demand. Once Iets reports `greeting`, the gateway can ask the Nix daemon to realize `out` while evaluation continues. These tools add no executor rows to *Machine status*. Nix can reuse an output or delegate a build. The gateway keeps runs in memory until restart and {bpref "jobset-trigger-coalescing"}[reuses an active run] on a repeated trigger.
+
+The direct gateway requires `jobsets`. Optional fields include `tools`, `workers` and `localBuildLogs`. Omit `realizationPlanner` or set it to `null`. Every other top-level field, including `remote`, is rejected. Store selectors can still point to remote Nix stores.
 
 Nix selects the packaged executables before the launcher reads the deployment file. With Hydra as a flake input named `hydra`, use `hydra.lib.mkLocalHydra { inherit system; scheduler = true; }` to include the scheduler and reference planner. The other independent options are `evaluator` for one or more evaluator services, `worker` for a realization worker and `highsPlanner` for the HiGHS planner. All four default to false.
 
-The full launcher includes all four options. `nix run . -- ./deployment.json` (equivalently `nix run .#hydra -- ./deployment.json`) starts the site and gateway after the bundled workers and planner pass gRPC health checks. This configuration uses gateway dispatch.
+The full launcher packages all four options. With the following deployment, it waits for the evaluator and worker to pass gRPC health checks before starting the web app. The gateway dispatches work directly.
 
 ```
 {

@@ -5,11 +5,11 @@ public import Hydra.Controller
 public import Hydra.Controller.JobsetDispatch
 public import Hydra.Web.Jobsets.Definition
 public import Hydra.Web.Jobsets.Inventory
+public import Hydra.Web.Jobsets.LocalHistory
 public import Hydra.Web.Jobsets.OutputPath
 public import Hydra.Scheduler.RemotePlanner
 import Hydra.Store.Nix.Log
 import Std.Sync.Mutex
-import Std.Data.TreeMap
 import all Init.System.IO
 import all Init.System.ST
 
@@ -74,6 +74,8 @@ public structure Runtime where
   dispatchFrom : Option (String → AdmissionDispatch) := none
   /-- Configured roles and any live per-route call counters. -/
   machines : BaseIO (Array Machine) := pure #[]
+  /-- A custom dispatcher need not reveal its execution paths. -/
+  topology : Option Topology := none
 
 /-- A successful realization observation at its configured worker. -/
 public structure Realized where
@@ -212,15 +214,14 @@ public def Tools.runtime (tools : Tools) (processes : Option Iets.Processes := n
   dispatchFrom := some fun origin observer admission => Except.ok <$> Agent.realizeFrom tools.nix
     ⟨tools.nixStore, origin⟩ ⟨tools.nixStore, tools.store⟩ tools.storeDir admission.job admission.selection.output observer
 
-private structure Entry where
+private structure Entry extends LocalHistory where
   jobset : Jobset
-  previous : Std.TreeMap Nat Run := {}
-  latest : Option Run := none
   task : Option (Task (Except IO.Error Unit)) := none
 
 private structure State where
   entries : Array Entry
-  nextRunId : Nat := 1
+  /-- Entry index at invocation ID minus one. Histories own the observations. -/
+  owners : Array Nat := #[]
 
 /-- The caller-facing jobset operations supplied by the local implementation. -/
 public abbrev Service := Hydra.Jobset.Service
@@ -232,10 +233,9 @@ private structure LocalService where
 
 private def directMachines (workers : Array Worker) (pool : Pool) : BaseIO (Array Machine) := do
   let load ← pool.load
-  let routes := workers.mapIdx fun i worker =>
+  return workers.mapIdx fun i worker =>
     { role := .realization, name := worker.name, systems := worker.systems, slots := some worker.slots
       inUse := load[i]?.map (·.held) : Machine }
-  return #[{ role := .evaluation, name := "Iets" }] ++ routes
 
 /-- Configure Iets and the Nix realization effect. A configured pool is shared
 by all jobsets. Its worker stores receive derivations from the evaluation store. -/
@@ -249,12 +249,12 @@ public def Config.runtime (config : Config) (processes : Option Iets.Processes :
   let some workers := config.workers | do
     if config.realizationPlanner.isSome || planner.isSome then
       throw (IO.userError "realizationPlanner requires a configured direct worker inventory")
-    return { runtime with machines := pure #[
-      { role := .evaluation, name := "Iets" }, { role := .realization, name := "Nix store" }] }
+    return { runtime with topology := some ⟨.tool, .store, .direct⟩ }
   if config.realizationPlanner.isSome && planner.isNone then
     throw (IO.userError "the gateway must supply its configured planner transport")
   let pool ← planner.elim (Pool.open workers) (Pool.openWith workers)
   return { runtime with
+    topology := some ⟨.tool, .pool, if planner.isSome then .advisory else .reference⟩
     machines := directMachines workers pool
     dispatch := pool.dispatch tools.nix ⟨tools.nixStore, tools.store⟩ tools.storeDir
     dispatchFrom := some fun origin => pool.dispatch tools.nix ⟨tools.nixStore, origin⟩ tools.storeDir
@@ -264,12 +264,68 @@ private def LocalService.list (service : LocalService) : IO (Array Summary) := d
   let entries ← service.state.atomically do return (← get).entries
   return entries.map fun entry =>
     ⟨entry.jobset.project, entry.jobset.name, entry.jobset.enabled,
-      entry.latest.map fun run => .observed run.id service.epoch run.summary⟩
+      entry.summary service.epoch⟩
 
 private def LocalService.steps (service : LocalService) : IO (Array StepSummary) := do
   let entries ← service.state.atomically do return (← get).entries
   return entries.map fun entry => StepSummary.ofLatest entry.jobset.project entry.jobset.name
     entry.jobset.enabled service.epoch entry.latest
+
+/-- Number of IDs visible below an optional exclusive bound in the direct
+service's dense, append-only index. Position zero owns ID one. -/
+public def catalogUpper (owners : Array Nat) (before : Option Nat) : Nat :=
+  before.elim owners.size fun id => min owners.size (id - 1)
+
+/-- After a non-final page, appending any number of registrations preserves
+the remaining interval and the owner of each ID in it. Statuses may change. -/
+public theorem catalog_continue (owners later : Array Nat) (before : Option Nat) (limit : Nat)
+    (positive : 0 < limit) (more : limit < catalogUpper owners before) :
+    let high := catalogUpper owners before
+    0 < high - limit ∧ high - limit < high ∧
+    catalogUpper (owners ++ later) (some (high - limit + 1)) = high - limit ∧
+      ∀ id, 0 < id → id ≤ high - limit → (owners ++ later)[id - 1]? = owners[id - 1]? := by
+  have bounded : catalogUpper owners before ≤ owners.size := by
+    cases before <;> simp [catalogUpper]
+    omega
+  refine ⟨by omega, by omega, ?_, ?_⟩
+  · change min _ (_ + 1 - 1) = _
+    rw [Nat.add_sub_cancel, Array.size_append, Nat.min_eq_right (by omega)]
+  · intro id pos mem
+    apply Array.getElem?_append_left
+    omega
+
+private def directWork (status : Status) : Work :=
+  { status := some (match status with
+      | .pending => .pending
+      | .running => .running
+      | .succeeded => .succeeded
+      | .failed => .failed
+      | .unconfirmed => .unconfirmed) }
+
+/-- Capture the index and histories in one observation. Resolve only this
+page's IDs against the same immutable snapshot after releasing the mutex. -/
+private def LocalService.catalog (service : LocalService) (query : CatalogQuery) :
+    IO CatalogResult := do
+  unless query.valid && query.limit ≤ maxHistoryPageSize do
+    throw (IO.userError "invalid catalog query")
+  let scope := service.epoch
+  if query.before.any (·.scope != scope) then return .expired
+  let state ← service.state.atomically get
+  let upper := catalogUpper state.owners (query.before.map (·.id))
+  let count := min upper query.limit
+  let mut runs : Array CatalogRun := #[]
+  for offset in [:count] do
+    let id := upper - offset
+    let some entry := state.owners[id - 1]?.bind fun index => state.entries[index]?
+      | throw (IO.userError "missing catalog owner")
+    let some run := entry.lookup id | throw (IO.userError "missing catalog invocation")
+    let builds := run.builds.map fun build =>
+      { selection := build.selection, work := directWork build.status : CatalogBuild }
+    runs := runs.push {
+      project := entry.jobset.project, name := entry.jobset.name,
+      handle := ⟨some scope, run.id⟩, evaluation := directWork run.evaluation.status, builds }
+  let next : Option CatalogCursor := if count < upper then some ⟨scope, upper - count + 1⟩ else none
+  return .page ⟨.direct, scope, runs, next⟩
 
 private def LocalService.read (service : LocalService) (project name : String) : IO (Option Detail) :=
   service.state.atomically do
@@ -311,9 +367,6 @@ private def LocalService.snapshot (service : LocalService) (project name : Strin
   service.state.atomically do
     return (← get).entries.find? (fun e => (e.jobset.project, e.jobset.name) == (project, name))
 
-private def Entry.lookup (entry : Entry) (id : Nat) : Option Run :=
-  entry.latest.filter (·.id == id) <|> entry.previous.get? id
-
 private def LocalService.historyPage (service : LocalService) (project name : String)
     (cursor : Option HistoryCursor) (limit : Nat) : IO HistoryResult := do
   unless 0 < limit && limit ≤ maxHistoryPageSize do throw (IO.userError "invalid history page width")
@@ -343,7 +396,7 @@ private def LocalService.run (service : LocalService) (project name epoch : Stri
 private def LocalService.updateRun (service : LocalService) (index id : Nat) (update : Run → Run) : IO Unit :=
   service.state.atomically do
     modify fun state => { state with entries := state.entries.modify index fun entry =>
-      { entry with latest := entry.latest.map fun run => if run.id == id then update run else run } }
+      { entry with toLocalHistory := entry.update fun run => if run.id == id then update run else run } }
 
 private def evaluationStatus : Except IO.Error (Except Iets.RunError Unit) → EvaluationStatus
   | .ok (.ok ()) => ⟨.succeeded, none⟩
@@ -389,7 +442,7 @@ private def LocalService.realize (service : LocalService) (index id : Nat) (sele
 
 private def LocalService.evaluate (service : LocalService) (index : Nat) (jobset : Jobset) (run : Run) : IO Unit := do
   let source : Invocation := ⟨run.id, jobset.source, jobset.arguments⟩
-  let tasks ← IO.mkRef (#[] : Array (Task (Except IO.Error Unit)))
+  let tasks ← Std.Mutex.new (#[] : Array (Task (Except IO.Error Unit)))
   let backend := service.runtime.evaluate source
   let result ← Controller.runWith (Admission := Unit) (Output := Unit) backend source
     (fun _ _ => none) (fun _ => pure ()) fun event => do
@@ -402,10 +455,10 @@ private def LocalService.evaluate (service : LocalService) (index : Nat) (jobset
         for selection in selections do
           if let some admission := Scheduler.admit ⟨selection.name, selection.output⟩ accepted then
             let task ← IO.asTask (prio := .dedicated) (service.realize index run.id selection admission)
-            tasks.modify (·.push task)
+            tasks.atomically do modify (·.push task)
   service.updateRun index run.id fun run => { run with evaluation := evaluationStatus result.evaluation }
   let mut failure := none
-  for task in ← tasks.get do
+  for task in ← tasks.atomically get do
     if let .error cause ← IO.wait task then
       failure := failure.or (some cause)
   if let some cause := failure then throw cause
@@ -435,7 +488,7 @@ private def LocalService.execute (service : LocalService) (index : Nat) (jobset 
   let evaluated ← (service.evaluate index jobset run).toBaseIO
   service.state.atomically do
     modify fun state => { state with entries := state.entries.modify index fun entry =>
-      let latest := entry.latest.map fun observed =>
+      let history := entry.update fun observed =>
         let missing := !(exactSelections jobset.selections observed.builds)
         let discoveryFailed := !evaluated.isOk || missing || observed.evaluation.status != .succeeded
         let message := match evaluated with
@@ -445,7 +498,7 @@ private def LocalService.execute (service : LocalService) (index : Nat) (jobset 
         let evaluation : EvaluationStatus :=
           if observed.evaluation.status == .running then ⟨.failed, message⟩ else observed.evaluation
         { observed with status, evaluation, message }
-      { entry with latest, task := none } }
+      { entry with toLocalHistory := history, task := none } }
 
 private def LocalService.trigger (service : LocalService) (project name : String) (force : Bool) : IO TriggerResult :=
   service.state.atomically do
@@ -453,14 +506,11 @@ private def LocalService.trigger (service : LocalService) (project name : String
     let some index := state.entries.findIdx? (fun entry => entry.jobset.project == project && entry.jobset.name == name)
       | return .unknown
     let some entry := state.entries[index]? | return .unknown
-    if !entry.jobset.enabled && !force then return .disabled
-    if let some run := entry.latest then
-      if run.status == .running then return .accepted run.id true
-    let run : Run := { id := state.nextRunId, source := entry.jobset.source }
+    if let some result := entry.reply entry.jobset.enabled force then return result
+    let run : Run := { id := state.owners.size + 1, source := entry.jobset.source }
     let task ← IO.asTask (prio := .dedicated) (service.execute index entry.jobset run)
-    let previous := entry.latest.elim entry.previous fun run => entry.previous.insert run.id run
-    let entries := state.entries.set! index { entry with previous, latest := some run, task := some task }
-    set (⟨entries, state.nextRunId + 1⟩ : State)
+    let entries := state.entries.set! index { entry with toLocalHistory := entry.start run, task := some task }
+    modify fun current => { entries, owners := current.owners.push index }
     return .accepted run.id false
 
 /-- A trusted reader for the local realization store, keyed by derivation. -/
@@ -482,8 +532,8 @@ private def Config.logReader (config : Config) : IO (Option LogReader) := do
 
 /-- Open a process-local service with caller-supplied evaluation and realization.
 Accepted triggers share the active invocation while it is running. The next
-trigger after observation ends creates a new invocation, even with the same
-token and an unconfirmed result. Earlier work can outlive its observation.
+permitted trigger after observation ends creates a new invocation, even with
+the same token and an unconfirmed result. Earlier work can outlive its observation.
 Forcing a trigger bypasses the enabled policy. -/
 public def openWith (jobsets : Array Jobset) (runtime : Runtime)
     (logReader : Option LogReader := none) : IO Service := do
@@ -493,8 +543,9 @@ public def openWith (jobsets : Array Jobset) (runtime : Runtime)
   let service : LocalService := ⟨runtime, ← Std.Mutex.new { entries }, epoch⟩
   return ⟨service.list, service.read, (fun project name force _ => service.trigger project name force),
     service.history, service.run, service.historyPage,
-    (do return { mode := .local, machines := ← runtime.machines, jobsets := ← service.list }),
-    service.steps, service.jobPage, logReader.map service.log⟩
+    (do return { mode := .local, topology := runtime.topology,
+                 machines := ← runtime.machines, jobsets := ← service.list }),
+    service.steps, service.jobPage, logReader.map service.log, service.catalog⟩
 
 /-- Check the static operator configuration and use the configured Iets and Nix tools. -/
 public def openService (config : Config) : IO Service := do

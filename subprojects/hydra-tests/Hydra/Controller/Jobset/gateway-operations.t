@@ -24,7 +24,9 @@ my $build = {selection => {name => ['test'], output => 'out'}, status => 'runnin
 my $activity = {status => 'failed', evaluation => 'failed', builds => [$build]};
 my $row = {project => 'p', name => 'j', enabled => JSON::MaybeXS::true, runId => 0,
            epoch => '45', activity => $activity};
-my $ops = {mode => 'local', machines => [$worker, $evaluator],
+my $pool = {evaluation => 'service', realization => 'pool', placement => 'advisory'};
+my $direct = {evaluation => 'tool', realization => 'store', placement => 'direct'};
+my $ops = {mode => 'remote', topology => $pool, machines => [$worker, $evaluator],
            evaluationSlots => undef, realizationSlots => undef,
            jobsets => [$row, {%$row, name => 'new', runId => undef, epoch => undef, activity => undef}]};
 my @reads;
@@ -51,7 +53,7 @@ ok(!exists $roles->[0]{endpoint}, 'unrecognized fields stay private');
 my $runner = '/queue-runner-status';
 my $status = decode_json(page($runner, 'application/json')->content);
 is_deeply([@$status{qw(mode configured observed withoutRun unavailable)}],
-          ['local', 2, 1, 1, 0], 'progress scope');
+          ['remote', 2, 1, 1, 0], 'progress scope');
 is($status->{rows}[0]{builds}, 1, 'running build counted despite failed run');
 is($status->{rows}[2]{evaluations}, 1, 'failed evaluation counted separately');
 like(page($runner)->decoded_content, qr{Running.*view=builds}s, 'build status drill-down');
@@ -69,7 +71,56 @@ for my $path ('/machines', $runner) {
     ok(!exists $remote->{rows}, 'no invented zero counts');
     like(page($runner)->decoded_content, qr{Evaluation</dt>\s*<dd[^>]*>3</dd>}, 'remote quota');
 }
-for my $bad ({mode => 'bad'}, {machines => [$worker, $worker]}, {machines => [{%$worker, slots => '2'}]},
+{
+    local $ops->{mode} = 'local';
+    local $ops->{topology} = $direct;
+    local $ops->{machines} = [];
+    my $html = page('/machines')->decoded_content;
+    like($html, qr{No external Hydra executors are configured.*Iets on demand.*Nix store}s, 'describe direct execution');
+    unlike($html, qr{<table|Unknown|Pool slots}, 'no invented machine rows or capacity');
+    like($html, qr{href="[^"]*/queue-runner-status"}, 'runner details');
+    unlike(page($runner)->decoded_content, qr{Shared slot limits|Unknown}, 'omit absent service limits');
+    my $inventory = decode_json(page('/machines', 'application/json')->content);
+    is_deeply($inventory->{machines}, [], 'tools are not machines');
+    is_deeply($inventory->{topology}, $direct, 'typed mechanisms');
+    is_deeply(decode_json(page($runner, 'application/json')->content)->{topology}, $direct, 'runner reports same mechanisms');
+}
+{
+    local $ops->{machines} = [{%$worker, name => 'Nix store'}, {%$evaluator, name => 'Iets'}];
+    my $html = page('/machines')->decoded_content;
+    like($html, qr{Configured executors.*Nix store.*Iets}s, 'real routes are identified by configuration, not labels');
+    local $ops->{topology} = undef;
+    unlike(page('/machines')->decoded_content, qr{Nix store|Iets|No external Hydra}, 'unknown topology does not identify tools or workers');
+    delete $ops->{topology};
+    my $legacy = decode_json(page('/machines', 'application/json')->content);
+    is_deeply($legacy->{machines}, [], 'legacy tool rows are ambiguous');
+    ok(!defined $legacy->{topology}, 'legacy topology unavailable');
+}
+{
+    local $ops->{mode} = 'remote';
+    local $ops->{topology} = {evaluation => 'service', realization => 'worker', placement => 'direct', private => 'secret'};
+    local $ops->{machines} = [{%$evaluator, profiles => undef}];
+    my $html = page('/machines')->decoded_content;
+    like($html, qr{Configured executors.*&lt;agent&gt;}s, 'configured route still visible without capacities');
+    unlike($html, qr{Pool slots|Fixed profiles|Not advertised|In use}, 'omit entirely unavailable columns');
+    unlike(page('/machines', 'application/json')->content, qr{private|secret}, 'no unrecognized topology fields');
+    local $ops->{evaluationSlots} = 0;
+    like(page($runner)->decoded_content, qr{Evaluation</dt>\s*<dd[^>]*>0</dd>}, 'reported zero is visible');
+}
+{
+    local $ops->{mode} = 'scheduled';
+    local $ops->{topology} = {map { $_ => 'scheduled' } qw(evaluation realization placement)};
+    local $ops->{machines} = [$evaluator];
+    like(page('/machines')->decoded_content, qr{does not list its workers}, 'scheduled workers remain outside this inventory');
+}
+{
+    local $ops->{topology} = {evaluation => 'service', realization => 'worker', placement => 'direct'};
+    local $ops->{machines} = [$evaluator, {%$worker, profiles => 0, slots => undef, inUse => undef}];
+    like(page('/machines')->decoded_content, qr{dynamic worker can accept jobs}, 'zero fixed profiles does not rule out dynamic work');
+}
+for my $bad ({topology => $direct}, {topology => {}}, {topology => {%$pool, realization => 'other'}},
+             {topology => {%$pool, placement => 'other'}}, {topology => {%$pool, evaluation => 'other'}},
+             {mode => 'bad'}, {machines => [$worker, $worker]}, {machines => [{%$worker, slots => '2'}]},
              {evaluationSlots => -1}, {jobsets => [$row, $row]}) {
     local @$ops{keys %$bad} = values %$bad;
     is(page('/machines')->code, 502, 'reject malformed service response');

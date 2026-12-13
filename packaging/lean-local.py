@@ -363,6 +363,22 @@ def planner_service(value, gateway, queue, scheduler, highs):
     return command, number
 
 
+def launch_summary(producers, worker_config, queue, planner_backend):
+    services = []
+    if producers:
+        services.append("1 evaluator" if len(producers) == 1 else f"{len(producers)} evaluators")
+    if worker_config:
+        services.append("1 realization worker")
+    if queue is not None:
+        services.append("the scheduler")
+    if planner_backend:
+        services.append({"reference": "the reference planner", "highs": "the HiGHS planner"}[planner_backend])
+    if services:
+        roles = ["the web UI", "the gateway", *services]
+        return "Hydra will launch " + ", ".join(roles[:-1]) + " and " + roles[-1] + "."
+    return "Hydra will launch the web UI and gateway without a separate evaluator, realization worker, scheduler or planner."
+
+
 def run(deployment, web, evaluator, worker, probe, scheduler, highs):
     root = deployment.parent
     config = read_config(deployment)
@@ -381,6 +397,7 @@ def run(deployment, web, evaluator, worker, probe, scheduler, highs):
         require(worker, "worker", "worker")
     if "scheduler" in config:
         require(scheduler, "scheduler", "scheduler")
+    backend = None
     if "planner" in config:
         backend = object_value(config["planner"], "planner").get("backend")
         if backend == "reference":
@@ -454,6 +471,7 @@ def run(deployment, web, evaluator, worker, probe, scheduler, highs):
         signal.signal(signal.SIGINT, supervisor.request_stop)
         signal.signal(signal.SIGTERM, supervisor.request_stop)
         try:
+            print(launch_summary(producers, worker_config, queue, backend), flush=True)
             if "planner" in config:
                 supervisor.start(
                     "planner", planner_command,
@@ -482,6 +500,8 @@ def run(deployment, web, evaluator, worker, probe, scheduler, highs):
                 "web", [web, gateway, str(web_port), str(gateway_port)],
                 lambda: web_ready(web_port),
             )
+            if supervisor.stop_signal is None:
+                print(f"See Machine status at http://{LOOPBACK}:{web_port}/machines for configured roles.", flush=True)
             # The gateway opens and binds the named ledger before serving.
             # These long-lived scheduler commands have no readiness endpoint.
             if queue is not None:

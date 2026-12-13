@@ -16,11 +16,12 @@ export TMPDIR="$PWD/.lake/tmp"
 nix run .#hydra-local-direct -- ./examples/local/deployment.json
 ```
 
-The launcher starts the Perl site and `hydra-direct-gateway` using
-[gateway.json](gateway.json). The `hydra-local-web` launcher uses the same
-jobset service for this file. Use it to connect to a separate Hydra
-evaluation service or planner. For local evaluation, either gateway
-accepts an absolute `tools.iets` path to override the bundled evaluator.
+You can also run `nix run .#hydra -- ./examples/local/deployment.json`.
+The full launcher packages additional services. This deployment starts
+only the Perl site and Lean gateway. Both `hydra` and `hydra-local-web`
+use `hydra-web-gateway`. The `hydra-local-direct` launcher uses
+`hydra-direct-gateway`. All three read [gateway.json](gateway.json).
+An absolute `tools.iets` path overrides the bundled evaluator.
 
 ## Check the result
 
@@ -34,17 +35,18 @@ accepts an absolute `tools.iets` path to override the bundled evaluator.
 4. In **Summary**, copy the output directory path. Run `cat` on
    `greeting.txt` inside it to see `Hello from Hydra!`.
 
-Iets evaluates [jobs.nix](jobs.nix) and reports one job. Nix first
+When triggered, the gateway starts Iets to evaluate [jobs.nix](jobs.nix)
+and asks the Nix daemon to realize the selected output. Nix first
 packages [greeting.txt](files/greeting.txt), then links that package
 into the selected output. Both steps use `builtin:buildenv` without a
 shell or a package download.
 
-Open **Status** to inspect the queue, running builds, latest evaluations,
-builds and steps. **Machine status** shows the configured roles. **Queue
-Runner Status** reports the limits and usage the gateway can observe.
-These pages cover each jobset’s latest run. For earlier runs, use
-**Evaluation history**. Search for `greeting` and select the job name to
-see its history or the output name to inspect a particular build.
+Under **Status**, **Machine status** shows no external Hydra executors
+or pool slots for this example.
+**Queue Runner Status** counts the latest reported evaluations and builds.
+A short build can finish between refreshes. Choose **Run history** to see
+earlier runs. Search for `greeting` and select the job name for its
+history or the output for a build.
 
 ## Compare two runs
 
@@ -73,7 +75,8 @@ and 8089 (gateway). The launcher keeps private web state in
 `_out/local-hydra`. Run status lives in the gateway process and resets
 on restart. Nix can reuse the output.
 
-For the same job with two selectable evaluator profiles, see the
-[Iets and nix-eval-jobs comparison](../evaluator-comparison/README.md).
+To start an evaluator, a worker and scheduler processes, follow the
+[scheduled comparison](../evaluator-comparison/README.md#run-the-comparison-through-the-scheduler)
+with [scheduled.json](../evaluator-comparison/scheduled.json).
 
 To queue a build without the UI, try the [headless example](../headless/README.md).

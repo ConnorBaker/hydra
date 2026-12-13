@@ -350,6 +350,64 @@ rejects('invalid jobset path component', $list, 200, {jobsets => [{%{$rows->[0]}
         ok($@ && !@request, 'reject an invalid log key before sending');
     }
 }
+{
+    my $key = {request => 17, generation => 0};
+    my $pending = {request => $key, status => 'pending', assigned => $yes};
+    my $unobserved = {request => undef, status => undef, assigned => undef};
+    my $registered = {selection => {name => ['a.b'], output => 'out'}, ordinal => 0, work => $pending};
+    my $run = {project => 'p', name => 'j', attempt => 0, handle => {id => 44, epoch => '7'},
+        evaluation => {%$pending, assigned => $no},
+        builds => [$registered, {%$registered, ordinal => 1, work => {%$pending, assigned => undef}}]};
+    my $row = sub { +{%$run, handle => {id => $_[0], epoch => '7'}} };
+    my $next = {id => 13, scope => '944'};
+    my $page = {source => 'scheduled', scope => '944', runs => [map { $row->(44 - $_) } 0 .. 31], next => $next};
+    my $first = sub { $gateway->catalog };
+    $reads = 0;
+    my $result = reply($first, 200, $page);
+    is_deeply($result, $page, 'keep admissions, repeated selections and assignment evidence');
+    is_deeply(\@request, ['GET', '/api/v1/catalog/page/32/first'], 'catalog from the latest admission');
+    my $more = sub { $gateway->catalog($result->{next}) };
+    my $empty = {%$page, runs => [], next => undef};
+    is_deeply(reply($more, 200, $empty), $empty, 'continuation can be empty');
+    is_deeply(\@request, ['GET', '/api/v1/catalog/page/32/13/944'], 'exclusive bound in the catalog scope');
+    is($reads, 2, 'one request per catalog page');
+    is(encode_json([$result->{next}{id}, $result->{runs}[0]{handle}{id}]), '[13,44]', 'numeric IDs');
+    my $expired = {code => 'expired_catalog'};
+    my $unsupported = {code => 'unsupported_catalog'};
+    is_deeply(reply($more, 404, $expired), $expired, 'expired cursor');
+    is_deeply(reply($first, 501, $unsupported), $unsupported, 'catalog unavailable here');
+    rejects('unexpected first-page expiry', $first, 404, $expired);
+    rejects('unsupported with wrong status', $first, 500, $unsupported);
+    rejects('mixed error and page', $more, 404, {%$empty, %$expired});
+    rejects('other scope', $more, 200, {%$empty, scope => '7'});
+    rejects('repeated boundary', $more, 200, {%$empty, runs => [$row->(13)]});
+    rejects('duplicate admissions', $more, 200, {%$empty, runs => [$row->(8), $row->(8)]});
+    rejects('out of order', $more, 200, {%$empty, runs => [$row->(8), $row->(9)]});
+    rejects('zero admission ID', $more, 200, {%$empty, runs => [$row->(0)]});
+    rejects('short nonfinal page', $first, 200, {%$page, runs => [$row->(13)]});
+    rejects('wrong continuation', $first, 200, {%$page, next => {%$next, id => 12}});
+    my $unknown = {%$run, evaluation => $unobserved, builds => [{%$registered, work => $unobserved}]};
+    my $registry = {%$empty, source => 'registry', runs => [$unknown]};
+    is_deeply(reply($first, 200, $registry), $registry, 'registration alone');
+    rejects('assignment without an authority', $first, 200, {%$registry, runs => [$run]});
+    my $local = {%$unknown, attempt => undef, evaluation => {%$unobserved, status => 'running'}, builds => []};
+    my $direct = {%$empty, source => 'direct', runs => [$local]};
+    is_deeply(reply($first, 200, $direct), $direct, 'direct observation');
+    rejects('local operation without status', $first, 200, {%$direct, runs => [{%$local, evaluation => $unobserved}]});
+    rejects('assigned does not mean running', $first, 200, {%$empty, runs => [$local]});
+    my $decision = {%$pending, status => 'cancelled', assigned => undef};
+    my $cancelled = {%$empty, runs => [{%$run, evaluation => $decision}]};
+    is_deeply(reply($first, 200, $cancelled), $cancelled, 'explicit cancellation');
+    for my $bad ({%$decision, assigned => $no}, {%$pending, request => undef},
+                 {%$pending, assigned => 0}, {%$pending, request => {request => 17}}) {
+        rejects('invalid scheduling evidence', $first, 200, {%$empty, runs => [{%$run, evaluation => $bad}]});
+    }
+    for my $bad ({%$next, id => '01'}, {%$next, scope => '0'}, {%$next, scope => 944}) {
+        @request = ();
+        eval { $gateway->catalog($bad) };
+        ok($@ && !@request, 'invalid catalog boundary rejected locally');
+    }
+}
 $run->{status} = 'other';
 rejects('unknown run status', $read, 200, $latest);
 is(reply($read, 404, {code => 'unknown_jobset'}), undef, 'absent jobset');

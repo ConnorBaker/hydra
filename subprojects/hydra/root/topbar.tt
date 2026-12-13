@@ -21,7 +21,8 @@
     [% INCLUDE menuItem uri=c.uri_for('/status', { view => 'evals' }) title="Latest evaluations" %]
     [% INCLUDE gatewayMenuItem title="Latest builds"
         uri=c.uri_for('/status', { view => 'builds' })
-        selected=(gatewayView == 'builds' && !gatewayProjectName.defined) %]
+        selected=(!gatewayHistory && gatewayView == 'builds' && !gatewayProjectName.defined) %]
+    [% INCLUDE gatewayMenuItem uri=c.uri_for('/status', { history => 1 }) title="Run history" selected=gatewayHistory %]
     [% INCLUDE menuItem uri=c.uri_for('/steps') title="Latest steps" %]
     [% INCLUDE menuItem uri=c.uri_for('/queue-runner-status') title="Queue Runner Status" %]
     <div class="dropdown-divider"></div>
@@ -37,7 +38,7 @@
       [% INCLUDE menuItem uri=c.controller('Project').gatewayProjectUrl(c, gatewayProjectName) title="Overview" %]
       [% INCLUDE gatewayMenuItem title="Latest builds"
         uri=c.uri_for('/status', { view => 'builds', project => gatewayProjectName })
-        selected=(gatewayView == 'builds' && !gatewayJobsetName) %]
+        selected=(!gatewayHistory && gatewayView == 'builds' && !gatewayJobsetName) %]
     [% END %]
   [% END %]
   [% IF gatewayJobsetName %]
@@ -53,7 +54,7 @@
       [% INCLUDE menuItem uri=jobsetUrl _ '#tabs-builds' title="Builds" %]
       [% INCLUDE gatewayMenuItem title="Latest builds"
         uri=c.uri_for('/status', { view => 'builds', project => gatewayProjectName, jobset => gatewayJobsetName.1 })
-        selected=(gatewayView == 'builds') %]
+        selected=(!gatewayHistory && gatewayView == 'builds') %]
       [% INCLUDE menuItem uri=jobsetUrl _ '#tabs-status' title="Status" %]
       [% INCLUDE menuItem uri=jobsetUrl _ '#tabs-configuration' title="Configuration" %]
     [% END %]

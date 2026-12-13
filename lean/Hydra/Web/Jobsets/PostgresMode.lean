@@ -12,20 +12,25 @@ namespace Hydra.Web.Jobsets.PostgresMode
 open Hydra.Completion.Postgres (Transaction)
 open Lean (Json toJson)
 
+/-- The same byte comparison guards provisioning and later catalog reads. -/
+public def bindingHex (workerRoute : Option ByteArray) (scope : Option String)
+    (evaluationPolicy : Option ByteArray) : String :=
+  let encode := Hydra.Controller.RegistrationSql.encodeHex
+  let binding := encode (workerRoute.getD .empty)
+  let completionBinding := scope.elim binding fun name =>
+    encode (Json.mkObj [
+      ("scope", toJson name), ("workerBinding", toJson binding)]).compress.toUTF8
+  evaluationPolicy.elim completionBinding fun policy =>
+    encode (Json.mkObj [
+      ("completion", toJson completionBinding), ("evaluation", toJson (encode policy))]).compress.toUTF8
+
 /-- Bind the exact gateway policy inside the transaction that provisions its
 admission authority. This statement returns no rows and raises on mismatch.
 The gateway history tables and any native worker pool must already exist. -/
 public def statement (workerRoute : Option ByteArray) (scope : Option String := none)
     (evaluationPolicy : Option ByteArray := none) : String :=
-  let encode := Hydra.Controller.RegistrationSql.encodeHex
   let mode := if workerRoute.isSome then "native-worker" else "ordinary"
-  let binding := encode (workerRoute.getD .empty)
-  let completionBinding := scope.elim binding fun name =>
-    encode (Json.mkObj [
-      ("scope", toJson name), ("workerBinding", toJson binding)]).compress.toUTF8
-  let binding := evaluationPolicy.elim completionBinding fun policy =>
-    encode (Json.mkObj [
-      ("completion", toJson completionBinding), ("evaluation", toJson (encode policy))]).compress.toUTF8
+  let binding := bindingHex workerRoute scope evaluationPolicy
   let permitsHistory := if workerRoute.isNone && evaluationPolicy.isNone then "true" else "false"
   let unusedPool := if workerRoute.isSome then
     "AND NOT EXISTS (SELECT 1 FROM hydra_reserved_launch_completion.recoverable_requests)"

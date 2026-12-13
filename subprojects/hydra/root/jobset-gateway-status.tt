@@ -1,13 +1,39 @@
 [% USE HTML %]
-[% labels = { all = 'All', running = 'Running', pending = 'Pending', failed = 'Failed',
+[% labels = { all = 'All', running = 'Running', pending = 'Pending', failed = 'Failed', cancelled = 'Cancelled',
               unconfirmed = 'Unconfirmed', succeeded = 'Succeeded', unavailable = 'Unavailable', idle = 'No run' } %]
-[% colours = { running = 'primary', pending = 'warning', failed = 'danger', unconfirmed = 'warning',
+[% colours = { running = 'primary', pending = 'warning', failed = 'danger', cancelled = 'secondary', unconfirmed = 'warning',
                succeeded = 'success', unavailable = 'secondary', idle = 'light' } %]
-[% WRAPPER layout.tt title=gatewayTitle %]
+[% WRAPPER layout.tt title=gatewayTitle hideHeader=1 %]
+  <h1 class="page-header">[% HTML.escape(gatewayTitle) %]</h1>
   [% IF gatewayProjectName.defined %]
     <p class="text-break">Project <strong>[% HTML.escape(gatewayProjectName) %]</strong>
       [% IF gatewayJobsetName %] / Jobset <strong>[% HTML.escape(gatewayJobsetName.1) %]</strong>[% END %]</p>
   [% END %]
+  <p>
+    <a [% HTML.attributes(href => gatewaySwitch) %]>
+      [% IF gatewayHistory %]Latest run per jobset[% ELSE %]Browse across runs[% END %]
+    </a>
+  </p>
+  [% IF gatewayCatalogError %]
+    <p class="alert alert-warning">
+      [% IF gatewayCatalogError == 'expired_catalog' %]This history page has expired.
+      [% ELSE %]This service does not provide run history across jobsets.[% END %]
+    </p>
+  [% ELSE %]
+  [% IF gatewayHistory %]
+    <p>Newest registrations first, ordered by ID. Queue priority is unavailable. Filters apply to this page of runs across all jobsets.
+      Status can change between reads.</p>
+    [% IF gatewaySource == 'scheduled' %]
+      <p>Scheduled work. Assigned requests are pending. The service does not report whether a worker has started.</p>
+    [% ELSIF gatewaySource == 'registry' %]
+      <p>Registrations only. Execution and outcomes are unavailable.</p>
+    [% ELSE %]
+      <p>Direct runs. Running means the gateway observed a start without a result yet.</p>
+    [% END %]
+    [% IF gatewayUnknown && gatewaySource != 'registry' %]
+      <p class="alert alert-warning">Some registrations on this page lack progress reports.</p>
+    [% END %]
+  [% ELSE %]
   <p>
     [% IF gatewayView == 'queue' %]
       Pending and running evaluations and builds from each jobset’s latest run.
@@ -26,14 +52,15 @@
   [% IF gatewayView != 'all' && gatewayUnavailable %]
     <p class="alert alert-warning">Activity unavailable for [% gatewayUnavailable %]&nbsp;[% IF gatewayUnavailable == 1 %]jobset[% ELSE %]jobsets[% END %] in this view.</p>
   [% END %]
+  [% END %]
   [% UNLESS gatewayView == 'running' %]
     <nav aria-label="Filter by status" class="nav nav-pills mb-3">
       [% FOREACH filter IN gatewayFilters %]
         [% key = filter.key %]
         <a class="nav-link[% IF gatewayState == key %] active[% END %]"
-           [% IF gatewayState == key %]aria-current="page"[% END %]
-           [% HTML.attributes(href => filter.url) %]>[% labels.$key %]
-          <span class="badge badge-light">[% filter.count %]</span></a>
+           [% IF gatewayState == key %] aria-current="page"[% END %]
+           [%+ HTML.attributes(href => filter.url) %]>[% labels.$key %]
+          [% IF filter.count.defined %]<span class="badge badge-light">[% filter.count %]</span>[% END %]</a>
       [% END %]
     </nav>
   [% END %]
@@ -42,38 +69,59 @@
     <div class="gateway-results table-responsive">
       <table class="table table-condensed table-striped gateway-records" id="gateway-status">
         <thead>
-          <tr><th>Project / Jobset</th><th>Run</th><th>Work</th><th>Status</th><th>Worker</th></tr>
+          <tr><th>Project / Jobset</th><th>Run</th><th>Work</th><th>Status</th>[% IF !gatewayHistory %]<th>Worker</th>[% ELSIF gatewaySource != 'direct' %]<th>Scheduling</th>[% END %]</tr>
         </thead>
         <tbody>
           [% FOREACH row IN gatewayRows %]
             [% key = row.status %]
             [% runState = row.runStatus %]
             <tr>
-              <td class="text-break">
+              <td class="text-break" data-field="Project / Jobset">
                 <a [% HTML.attributes(href => c.controller('Project').gatewayProjectUrl(c, row.project)) %]>[% HTML.escape(row.project) %]</a> /
                 <a [% HTML.attributes(href => jobsets.gatewayJobsetUrl(c, row.project, row.name)) %]>[% HTML.escape(row.name) %]</a>
-                [% UNLESS row.enabled %]<span class="badge badge-secondary">Disabled</span>[% END %]
+                [% IF row.enabled.defined && !row.enabled %]<span class="badge badge-secondary">Disabled</span>[% END %]
               </td>
-              <td data-field="Run">
+              <td data-field="Run" class="text-break">
                 [% IF row.epoch.defined %]
                   <a [% HTML.attributes(href => jobsets.gatewayJobsetUrl(c, row.project, row.name, 'run', row.epoch, row.runId)) %]>#[% row.runId %]</a>
                 [% ELSIF row.runId.defined %]#[% row.runId %][% ELSE %]&mdash;[% END %]
+                [% IF row.attempt.defined %]<br>Attempt [% row.attempt %][% END %]
                 [% IF runState %]&nbsp;([% labels.$runState %])[% END %]
               </td>
               <td class="text-break" data-field="Work">
                 [% IF row.selection %]
                   [% INCLUDE "jobset-gateway-job-link.tt" projectName=row.project jobsetName=row.name segments=row.selection.name %]
-                  <a [% HTML.attributes(href => jobsets.gatewayBuildUrl(c, row.project, row.name, row.epoch, row.runId, row.selection)) %] title="Build details">
-                    <span class="badge badge-light text-wrap">[% HTML.escape(row.selection.output) %]</span></a>
-                [% ELSIF runState %]Evaluation[% ELSIF row.runId.defined %]Registered run[% ELSE %]&mdash;[% END %]
+                  [% IF row.epoch.defined && (!gatewayHistory || gatewaySource == 'direct') %]
+                    [% buildUrl = jobsets.gatewayBuildUrl(c, row.project, row.name, row.epoch, row.runId, row.selection) %]
+                    <a [% HTML.attributes(href => buildUrl) %] title="Build details">
+                      <span class="badge badge-light text-wrap">[% HTML.escape(row.selection.output) %]</span></a>
+                    [% IF gatewayHistory %]<a [% HTML.attributes(href => buildUrl _ '#tabs-steps') %]>Build steps</a>[% END %]
+                  [% ELSE %]
+                    <code>[% HTML.escape(row.selection.output) %]</code>
+                  [% END %]
+                [% ELSIF gatewaySource == 'registry' %]Registered run[% ELSIF gatewayHistory || runState %]Evaluation[% ELSIF row.runId.defined %]Registered run[% ELSE %]&mdash;[% END %]
               </td>
               <td data-field="Status"><span class="badge badge-[% colours.$key %]">[% labels.$key %]</span></td>
+              [% IF gatewayHistory && gatewaySource != 'direct' %]
+                <td class="text-break" data-field="Scheduling">
+                  [% IF row.ordinal.defined %]Ordinal [% row.ordinal %]<br>[% END %]
+                  [% IF row.request %]
+                    Request [% row.request.request %], generation [% row.request.generation %]
+                    [% IF key == 'pending' %]
+                      <br>[% IF !row.assigned.defined %]Assignment unknown[% ELSIF row.assigned %]Assigned[% ELSE %]Unassigned[% END %]
+                    [% END %]
+                  [% ELSIF !row.ordinal.defined %]&mdash;[% END %]
+                </td>
+              [% ELSIF !gatewayHistory %]
               <td class="text-break" data-field="Worker">[% IF row.worker.length %][% HTML.escape(row.worker) %][% ELSE %]&mdash;[% END %]</td>
+              [% END %]
             </tr>
           [% END %]
         </tbody>
       </table>
     </div>
+  [% ELSIF gatewayHistory %]
+    <p>No matching work was reported on this page.</p>
   [% ELSIF gatewayFilters.0.count %]
     <p>No entries match this status.</p>
   [% ELSIF gatewayHasJobsets %]
@@ -81,4 +129,7 @@
   [% ELSE %]
     <p>No jobsets are configured.</p>
   [% END %]
+  [% END %]
+  [% IF gatewayRestart %]<a class="btn btn-outline-secondary" [% HTML.attributes(href => gatewayRestart) %]>Newest runs</a>[% END %]
+  [% IF gatewayOlder %]<a class="btn btn-secondary" rel="next" [% HTML.attributes(href => gatewayOlder) %]>Older runs</a>[% END %]
 [% END %]

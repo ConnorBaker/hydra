@@ -116,15 +116,16 @@ def winner (registry : JobsetRunRegistry.Registry ByteArray ByteArray ByteArray 
     return (authority, operation, ← store.lookupGrantReceipt key operation request)
   IO.ofExcept (EvaluationEnrollment.selectGrant reads.toList)
 
-private def citation (run : DurableReceipt) (authority : String) (operation : UInt64) (assignment : Nat)
-    (encode : String → Array (String × Option String) → ByteArray) (intent : SelectedIntent) :
-    Except String SelectedIntent := do
+/-- Check the cited producer grant, report identity, selection and output
+before using an intent as evidence for this registered invocation. -/
+def citedReport (run : DurableReceipt) (authority : String) (operation : UInt64) (assignment : Nat)
+    (intent : SelectedIntent) : Except String (String × Array (String × Option String)) := do
   let reference ← (← parse intent.evidence).getObjVal? "headlessReport"
   let field := fun name => reference.getObjValAs? String name
   let producer := run.binding.producer
   let name ← reference.getObjValAs? (List String) "name"
   let output ← field "output"
-  unless authority == (← field "authority") &&
+  unless intent.origin.attempt == run.attempt && authority == (← field "authority") &&
       (← field "invocation") == toString run.attempt.invocation &&
       (← field "attempt") == toString run.attempt.number &&
       (← field "binding") == Sql.encodeBlob producer.reportSource &&
@@ -134,7 +135,7 @@ private def citation (run : DurableReceipt) (authority : String) (operation : UI
     throw "scheduled realization does not cite this trigger's evaluation grant and selection"
   let outputs ← reference.getObjValAs? (Array (String × Option String)) "outputs"
   unless outputs.any (·.1 == output) do throw "the scheduled report lacks the selected output"
-  return { intent with evidence := encode (← field "derivation") outputs }
+  return (← field "derivation", outputs)
 
 private def selected (sqlite database : System.FilePath)
     (encode : String → Array (String × Option String) → ByteArray) (run : DurableReceipt)
@@ -142,7 +143,8 @@ private def selected (sqlite database : System.FilePath)
     IO (Array (SelectedIntent × Key)) := do
   let rows ← SQLiteRealizationRegistration.byAttempt sqlite database run.attempt
   rows.mapM fun (intent, key) => do
-    return (← IO.ofExcept (citation run authority operation assignment encode intent), key)
+    let (drv, outputs) ← IO.ofExcept (citedReport run authority operation assignment intent)
+    return ({ intent with evidence := encode drv outputs }, key)
 
 private def progress (store : ReservedStore) (launches : Agent.Recovery.Journal UInt64 UInt64 String)
     (key : Key) : IO (Authorized.Entry × Option String) := do
@@ -195,9 +197,9 @@ def readAssignment (registry : JobsetRunRegistry.Registry ByteArray ByteArray By
 /-- Open the queue's two protected histories and pin the registry to its
 configured completion authority. Jobsets share this single named ledger.
 Each deployment preserves both histories, including their identity binding. -/
-def openSQLite (sqlite database : System.FilePath) (config : Config)
+def openSQLiteWithIdentity (sqlite database : System.FilePath) (config : Config)
     (registry : JobsetRunRegistry.Registry ByteArray ByteArray ByteArray ByteArray)
-    (encode : String → Array (String × Option String) → ByteArray) : IO Gateway := do
+    (encode : String → Array (String × Option String) → ByteArray) : IO (Gateway × LedgerLineage × String) := do
   unless config.ledger.isAbsolute do throw (IO.userError "expected an absolute named queue ledger path")
   let mode := DurableQueue.Capacity.Mode.named config.resourceLimits
   IO.ofExcept (mode.validate config.pool)
@@ -220,6 +222,13 @@ def openSQLite (sqlite database : System.FilePath) (config : Config)
   let (results, activityRoute) ← openResults sqlite config.ledger store.authority identity (config.resultWorkers.getD #[])
     config.readActivities
   let evaluation := readAssignment registry config store.authority (selected sqlite database encode)
-  return ⟨enroll config, evaluation, progress store.authority launches, results, activityRoute⟩
+  let some lineage := store.authority.lineage | throw (IO.userError "missing named queue lineage")
+  return (⟨enroll config, evaluation, progress store.authority launches, results, activityRoute⟩, lineage, identity)
+
+/-- Open the scheduled observations without a batched reader. -/
+def openSQLite (sqlite database : System.FilePath) (config : Config)
+    (registry : JobsetRunRegistry.Registry ByteArray ByteArray ByteArray ByteArray)
+    (encode : String → Array (String × Option String) → ByteArray) : IO Gateway := do
+  return (← openSQLiteWithIdentity sqlite database config registry encode).1
 
 end Hydra.Web.Jobsets.NamedQueue

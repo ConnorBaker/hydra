@@ -52,8 +52,11 @@ import Hydra.Web.Jobsets.DurableEvaluator
 import Hydra.Web.Jobsets.Gateway
 import Hydra.Web.Jobsets.GatewayObservation
 import Hydra.Web.Jobsets.IetsDurableEvaluator
+import Hydra.Web.Jobsets.LocalObservation
+import Hydra.Web.Jobsets.NamedCatalog
 import Hydra.Web.Jobsets.NamedQueue
 import Hydra.Web.Jobsets.NamedResult
+import Hydra.Web.Jobsets.PostgresCatalog
 import Hydra.Web.Jobsets.NativeAdmission
 import Hydra.Web.Jobsets.NativeRegistration
 import Hydra.Web.Jobsets.NativeWorker
@@ -127,8 +130,14 @@ With matching source, admission holds exactly for a positive job declaring the s
 :::
 
 :::definition "controller-with-evaluator" (parent := "one-shot-roles") (uses := "evaluator-report-interface, report-table-refinement") (lean := "Hydra.Controller.runWith, Hydra.Controller.BackendResult")
-The evaluator must serialize callbacks and finish delivery before returning or raising an I/O error. Each fresh binding exposes the table to admission under caller-supplied source attribution. At most one task starts, before observer notification. Equal duplicates change nothing. Conflicts preserve the binding and raise a consumer error. The controller joins work, separates both outcomes and seals without coverage.
+The evaluator must serialize callbacks and finish delivery before returning or raising an I/O error. Until a task is selected, each fresh binding exposes the table to admission under caller-supplied source attribution. At most one task starts, before observer notification. Equal duplicates change nothing. Conflicts preserve the binding and raise a consumer error. On either evaluator exit the controller seals without coverage, waits for admitted observers and joins the selected task. It returns the evaluation and work outcomes separately.
 :::
+
+:::theorem "controller-sealed-reports" (parent := "one-shot-roles") (uses := "controller-with-evaluator") (lean := "Hydra.Controller.sealed_reports")
+Every offer to the sealed table returns the closed disposition. Any finite sequence of further offers leaves the table unchanged.
+:::
+
+The controller serializes admission and sealing for one invocation. Observers run outside the lock. The `ControllerLifecycle` fixture holds an observer across evaluator exit and checks that late delivery fails. Completion still depends on observers and workers returning.
 
 :::definition "single-job-controller" (parent := "one-shot-roles") (uses := "controller-with-evaluator, selected-job-admission, iets-evaluation-backend") (lean := "Hydra.Controller.runOne, Hydra.Controller.RunResult")
 For one job and output, the report callback can start a separate Lean task during one `iets` invocation. The caller provides source attribution.
@@ -158,7 +167,7 @@ In the {ref "local-hydra-deployment"}[local example], open *Projects*, then *loc
   * Edit inputs, clone or delete
 * * Inspect an evaluation
   * Open retained runs and compare selected outputs, statuses, source strings and derivation paths.
-  * Full job and input changes, comparisons across jobsets and site-wide history
+  * Full job and input changes, comparisons across jobsets
 * * Follow a job
   * Currently selected outputs and {bpref "jobset-job-page-exchange"}[selections by run], with reported builds when available
   * All evaluated jobs, aggregate constituents and charts
@@ -166,8 +175,8 @@ In the {ref "local-hydra-deployment"}[local example], open *Projects*, then *loc
   * Latest local steps per jobset, numbered activity pages on linked builds and optional {bpref "jobset-log-exchange"}[local derivation logs]
   * Live progress, ordering and step comparisons across builds, and attempt-specific logs
 * * Check status
-  * Latest evaluations, pending and running build counts, configured roles, limits and pool usage
-  * Earlier active work, queue order, worker liveness and free capacity
+  * Latest counts, {bpref "jobset-catalog-exchange"}[work across runs], configured executors, limits and pool usage
+  * Queue order, worker liveness and free capacity
 * * Trace dependencies
   * Derivation and output paths when supplied
   * Build and runtime dependency graphs and reverse links
@@ -200,6 +209,38 @@ Two callbacks can return the same message with `failed` and `unconfirmed`. The t
 A local build is unconfirmed exactly when its dispatch observation is unconfirmed. If any build is unconfirmed, the aggregate reports failure when the discovery check or a build failed. Otherwise the aggregate is unconfirmed.
 :::
 
+:::theorem "local-running-history" (parent := "jobset-web-implementation") (uses := "jobset-web-gateway, local-jobset-uncertainty") (lean := "Hydra.Web.Jobsets.LocalHistory.Ordered, Hydra.Web.Jobsets.LocalHistory.initial, Hydra.Web.Jobsets.LocalHistory.Ordered.advance, Hydra.Web.Jobsets.LocalHistory.Ordered.update, Hydra.Web.Jobsets.LocalHistory.archive, Hydra.Web.Jobsets.LocalHistory.Ordered.start, Hydra.Web.Jobsets.LocalHistory.Ordered.visible, Hydra.Web.Jobsets.LocalHistory.Ordered.reuse, Hydra.Web.Jobsets.LocalHistory.Ordered.launch, Hydra.Web.Jobsets.LocalHistory.unchecked_start")
+At one local jobset snapshot, the latest summary shows exactly the retained run whose aggregate is `running`, if any. An enabled or forced trigger reuses that run. Otherwise an allowed trigger starts a fresh invocation and preserves every earlier lookup.
+
+The empty history satisfies the ordering invariant. Progress, completion and launches here or in other jobsets preserve it. Bypassing reuse could hide a running invocation even with increasing identifiers.
+:::
+
+This concerns the aggregate observation. A run can remain open while the service joins tasks after an evaluation failure. A worker can continue after an unconfirmed result. A durable registration alone gives no progress evidence for that run or earlier runs.
+
+:::theorem "local-catalog-continuation" (parent := "jobset-web-implementation") (uses := "local-running-history, jobset-work-catalog") (lean := "Hydra.Web.Jobsets.catalogUpper, Hydra.Web.Jobsets.catalog_continue")
+For a dense local index, a positive page width smaller than the remaining count leaves a strictly smaller, nonempty interval. Continuing below the last displayed number preserves that interval and every remaining number’s owner even if more entries have been appended.
+:::
+
+:::theorem "scheduled-catalog-assignment" (parent := "jobset-web-implementation") (uses := "jobset-work-catalog") (lean := "Hydra.Web.Jobsets.CatalogSql.work_assigned, Hydra.Web.Jobsets.NamedCatalog.correlated_terminal")
+Both SQL adapters mark a pending request as assigned exactly when the authority records a current assignment for it. The named queue also checks the original evaluator offers. For a terminal evaluation the check accepts a particular offer exactly when its assignment matches the decision and every other offer was absent or refused. A replacement can decide the same request under a different assignment. In that case the gateway rejects the page.
+:::
+
+The named SQLite gateway reads a page of configured invocations and their selected intents, then checks the bound ledger for those keys. A decision may arrive between the reads. Build rows require a citation of the original evaluation grant, report ordinal and selected output. The page width counts invocations. One invocation can have many builds. A terminal decision can still hold capacity.
+
+The gateway relies on a single retained history for each identity. Copies of one history can diverge while retaining the same identity. An attached trigger registry needs its own batch reader and currently reports this operation as unsupported.
+
+The ordinary SQLite gateway without a named queue reads registrations only. It can show a run and its attempt without reporting any build rows, request keys, assignments or statuses. A continuation stays with one gateway instance. After a restart or a change of replica, start again from the newest registrations.
+
+:::definition "postgres-native-catalog" (parent := "jobset-web-implementation") (uses := "jobset-work-catalog") (lean := "Hydra.Web.Jobsets.PostgresCatalog.read, Hydra.Web.Jobsets.PostgresMode.bindingHex, Hydra.Web.Jobsets.CatalogSql.work")
+The native PostgreSQL gateway reads the configured scopes and both available decision authorities in one statement through the same writer route. A page selects registrations by invocation number. The realization registry assigns requests at generation zero within the exact invocation and attempt. The optional evaluator pool uses the invocation and attempt as its own key. These authorities can use the same numbers independently.
+
+A winning grant must match the retained work. A pending assignment and a charged slot answer different questions. For example, a cancelled realization can still hold its slot. Missing decisions stay unknown. No evaluator slot observation is inferred when evaluation admission is disabled.
+
+This reading assumes the configured database retains one registration and completion history. Policy checks alone cannot detect a replacement database copied with the same settings. The page limit counts invocations, including all registered realizations for each. Separate pages need not share a database snapshot.
+:::
+
+The direct service records the owning jobset index when it assigns a number. A reused trigger appends nothing. Each page reads that index and the jobset histories from one snapshot. The next page can observe changed statuses.
+
 The gateway fails the run if a selection is missing, even when the evaluator finished successfully. It preserves the evaluator’s status.
 
 :::theorem "jobset-recovery-no-skip" (parent := "jobset-web-implementation") (uses := "scoped-jobset-registration") (lean := "Hydra.Controller.JobsetRunRegistry.Recovery.resume_at_cut, Hydra.Controller.JobsetRunRegistry.Recovery.page_at_cut_empty_iff, Hydra.Controller.JobsetRunRegistry.Recovery.eventual_coverage, Hydra.Controller.JobsetRunRegistry.Recovery.advance_after_refusal_skips, Hydra.Controller.JobsetRunRegistry.Recovery.moving_cut_can_prevent_wraparound, Hydra.Controller.JobsetRunRegistry.Recovery.page_at_cut")
@@ -224,10 +265,12 @@ On a miss for a nonblank trigger, a resolver offering a token of length other th
 The gateway supplies scope and token to the decoder. A misrouted reply with matching force can pass. Attribution requires a faithful route and registry.
 :::
 
-:::theorem "direct-jobset-profile" (parent := "jobset-web-implementation") (uses := "jobset-web-gateway, direct-gateway-placement, typed-gateway-registration") (lean := "Hydra.Web.Jobsets.forgetTriggerId, Hydra.Web.Jobsets.openWith_forgets, Hydra.Web.Jobsets.withLocalService, Hydra.Web.Jobsets.withLocalService_forgets, Hydra.Web.Jobsets.Config.runtime_direct, Hydra.Web.Jobsets.direct_eq, Hydra.Web.Jobsets.Config.runtime_injected, Hydra.Web.Jobsets.DurableService.omission_iff")
-Fix the decoded configuration. If runtime setup succeeds without a supplied planner, there is no planner endpoint. The full gateway’s process-local branch then runs the same service program as the direct gateway for any client. Dispatch uses the configured tools or the configured workers with the finite planner. Nix stores may be remote.
+:::theorem "direct-jobset-profile" (parent := "jobset-web-implementation") (uses := "jobset-web-gateway, direct-gateway-placement, typed-gateway-registration") (lean := "Hydra.Web.Jobsets.forgetTriggerId, Hydra.Web.Jobsets.openWith_forgets, Hydra.Web.Jobsets.openWith_operations, Hydra.Web.Jobsets.withLocalService, Hydra.Web.Jobsets.withLocalService_forgets, Hydra.Web.Jobsets.Config.runtime_direct, Hydra.Web.Jobsets.Config.runtime_roster, Hydra.Web.Jobsets.direct_eq, Hydra.Web.Jobsets.Config.runtime_injected, Hydra.Web.Jobsets.DurableService.omission_iff")
+Fix the decoded configuration. If runtime setup succeeds without a supplied planner, there is no planner endpoint. The full gateway’s process-local branch then runs the same service program as the direct gateway for any client. Evaluation uses the configured tool. Direct store dispatch lists no machines. With a roster, the gateway uses the reference planner. Nix stores may be remote.
 
-The library can still inject arbitrary advice. With a worker roster this preserves successful setup and the evaluator. Without a roster, injection fails.
+Injecting a planner without a roster fails. With a roster it preserves successful setup and evaluation but changes the reported placement to advisory, even if the callback implements the reference plan. Either way, the pool reports exactly the configured workers in order with their names, systems and slot counts.
+
+A successful local Operations read returns the runtime’s declared execution paths, if supplied, and samples machines before listing jobsets. A custom runtime must describe its callbacks faithfully. Changing only the reported placement already distinguishes {bpref "jobset-status-replacement"}[successful Operations reads].
 
 Dropping every trigger ID at the local service boundary preserves the whole client program. At the durable service, only a missing ID or one empty after ASCII trimming behaves like omission. This comparison fixes the initial IO state. It does not compare successive triggers or erase IDs from caller requests.
 :::
@@ -279,6 +322,12 @@ The first page fixes the latest registration as the upper bound. On continuation
 Each page reads in increasing invocation order, starting after the previous page's last run. The HTTP adapter lets the caller choose 1 to 256 handles per page without limiting the total history. A missing or changed upper handle expires the continuation. An empty first page has no continuation. A legacy bound with no epoch cannot distinguish a replacement that reuses its number.
 
 A cursor selects a range. It cannot establish what a caller has seen. An insertion behind the cursor can be missed, and deleting an intermediate registration can leave both the cursor and the upper handle unchanged. The provider must preserve the earlier scoped history.
+
+:::theorem "jobset-catalog-exchange" (parent := "jobset-web-implementation") (uses := "jobset-work-catalog, jobset-gateway-endpoint") (lean := "Hydra.Protocol.JobsetGateway.catalogMatches, Hydra.Web.Http.Observation.catalog_exchange_iff")
+The projected endpoints can deliver a catalog result exactly when the reader returns that result for this query and the checks pass. Only a continuation can expire. An unsupported reader and a successful empty page give different replies.
+:::
+
+A continuation rejects a page whose scope differs from the cursor’s. The provider must keep that token tied to one registration namespace. Within one scope the reader can observe a decision between requests. The order follows invocation numbers and says nothing about completion times.
 
 :::theorem "jobset-job-projection" (parent := "jobset-web-implementation") (uses := "jobset-service-interface, jobset-history-page") (lean := "Hydra.Jobset.outputsFor, Hydra.Jobset.Run.observeJob, Hydra.Jobset.JobPage.valid, Hydra.Jobset.outputsFor_mem_iff, Hydra.Jobset.Run.observeJob_mem_iff, Hydra.Jobset.JobPage.valid_row")
 At an exact segmented name, the output list contains precisely the selected names. The projected build list contains an output and status together exactly when a build of that job has both. Selection alone supplies no build status, even `unconfirmed`.
@@ -334,11 +383,13 @@ If dispatch returned durable replay, local reuse with the same run number and Bo
 
 `GET /api/v1/jobsets` lists summaries. `GET /api/v1/jobsets/{project}/{name}` returns the current settings and latest run, if any. Append `/runs` to list handles for that jobset, then `/{epoch}/{id}` to inspect one run and its original selections. The gateway requires a nonblank epoch and a canonical unsigned decimal run number. It returns 500 for a service failure or mismatched reply.
 
+`GET /api/v1/catalog/page/{limit}/first` lists visible invocations across jobsets in decreasing order. Use 1 to 256 or `default` for 256. To continue below the last number, replace `first` with `{id}/{scope}` from `next`. Use positive decimal numbers without leading zeros. The scope has at most 40 digits. Invalid values give 400 with `invalid_catalog`. An expired cursor gives 404 with `expired_catalog`. A service without this capability gives 501 with `unsupported_catalog`. A failed read or invalid reply gives 500.
+
 For bounded traversal, append `/runs/page/{limit}/first` to the jobset URL. Use a canonical positive decimal limit up to 256 or `default` for the registry maximum of 256. When `next` is present, request `/runs/page/{limit}/{after}/{throughID}/{throughEpoch}` using `next.after` and both fields of `next.through`. The run numbers must satisfy `0 < after < throughID`. Omit the last segment for a legacy upper bound with a null epoch. On these routes invalid field values return 400 with `invalid_page`. An expired continuation returns 404 with `expired_history`.
 
 For one job, append `/jobs/{job}/page/{limit}/first` to the jobset URL. Encode `{job}` as a UTF-8 JSON array of nonempty strings, percent-encoded as one path segment. After path decoding and page validation, an empty array or malformed job name gives 400 with `invalid_job`. The reply contains `job`, current outputs in `configured`, the run page in `history` and one entry in `rows` per run. Use `history.next` to replace `first` with the same continuation fields as above. Each row gives the handle, selected outputs and an optional observation. Empty outputs on this page cannot establish that the job never existed.
 
-The {ref "check-browser-replay"}[Perl client] expects strictly increasing run numbers and, when present, a positive decimal epoch of up to 40 digits without leading zeros. The client accepts a 404 as absence only with `unknown_jobset` for detail or history and `unknown_run` for an exact lookup. Route errors, partial replies and service failures leave the observation unavailable.
+For jobset history the {ref "check-browser-replay"}[Perl client] expects strictly increasing run numbers and, when present, a positive decimal epoch of up to 40 digits without leading zeros. The client accepts a 404 as absence only with `unknown_jobset` for detail or history and `unknown_run` for an exact lookup. Route errors, partial replies and service failures leave the observation unavailable.
 
 A successful `POST /api/v1/jobsets/{project}/{name}/trigger` returns 202 and `runId`. Local `reused: true` means this trigger joined an active run. With `durable: true`, `replayed: true` means the service previously registered this submission.
 

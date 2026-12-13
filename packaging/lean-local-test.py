@@ -1,5 +1,7 @@
 """Check launcher routing, readiness and shutdown without starting services."""
 
+from contextlib import redirect_stdout
+from io import StringIO
 import json
 import os
 from pathlib import Path
@@ -66,12 +68,14 @@ def check(root):
         save("gateway", dict(remote=gateway))
         save("queue", queue | dict(evaluators=evaluators))
         with (
+            redirect_stdout(StringIO()) as output,
             patch.dict(run.__globals__, ensure_port_free=lambda _: None, web_ready=lambda _: True),
             patch("signal.signal"), patch("subprocess.Popen", spawn), patch("subprocess.run", probe),
             patch("os.waitid", status), patch("os.killpg", stop), patch("os.kill", stop),
             patch.object(launcher["Supervisor"], "wait", lambda self: 0),
         ):
             run(root / "deployment", *commands)
+        return output.getvalue().splitlines()
 
     def reject(**case):
         try:
@@ -98,7 +102,13 @@ def check(root):
         else:
             raise AssertionError(extra)
 
-    start(local, commands=web_only)
+    # A fully equipped launcher with no bundled roles starts the same plan.
+    summary = start(local, commands=web_only)
+    assert start(local) == summary
+    assert summary == [
+        "Hydra will launch the web UI and gateway without a separate evaluator, realization worker, scheduler or planner.",
+        "See Machine status at http://127.0.0.1:3000/machines for configured roles.",
+    ], summary
     assert actions == [["web", root / "gateway", "3000", "8089"], ("wait", 1)], actions
 
     reject(settings=config | dict(evaluators=["one"]))
@@ -116,9 +126,26 @@ def check(root):
         ["eval", root / "one", "127.0.0.1:50100"],
         ["probe", "-addr=127.0.0.1:50100"],
     ]
-    start()
+    summary = start()
+    assert summary[0] == "Hydra will launch the web UI, the gateway, 2 evaluators and the scheduler.", summary
     assert actions[:4] == expected and actions[4][0] == "web"
     assert [cmd[1] for cmd in actions[5:8]] == ["reconcile", "execute-evaluations", "execute-realizations"]
+
+    # The summary describes local commands only, without authority or file names.
+    save("worker", dict(ledger=dict(**capacity, database="ledger", claimant="19",
+                                    backend="named-sqlite", durableLaunches=True)))
+    queue["remotePlanner"] = dict(host="127.0.0.1", port=50300)
+    for backend, label in [("reference", "reference"), ("highs", "HiGHS")]:
+        settings = config | dict(webPort=3200, worker="worker", allowUnsettledWorker=True,
+                                 planner=queue["remotePlanner"] | dict(backend=backend))
+        summary = start(settings)
+        assert summary == [
+            "Hydra will launch the web UI, the gateway, 2 evaluators, 1 realization worker, "
+            f"the scheduler and the {label} planner.",
+            "See Machine status at http://127.0.0.1:3200/machines for configured roles.",
+        ], summary
+        assert actions[0][0] == ("scheduler" if backend == "reference" else "highs")
+        assert any(command[0] == "worker" for command in actions)
 
     # Losing the first child during the second probe must prevent web startup.
     interrupt = True
