@@ -233,8 +233,8 @@ public theorem checked_exchange (request : Command) (raw : ServiceReply request)
       ∀ role, final.net role = .nil := by
   apply exchange_trace
   cases request with
-  | list => trivial
-  | read | history | run => trivial
+  | list | operations | steps => trivial
+  | read | history | historyPage | run => trivial
   | trigger project name force identity =>
     cases raw <;> try exact True.intro
     by_cases h : identity.any (fun id => !id.trimAscii.isEmpty) = true <;>

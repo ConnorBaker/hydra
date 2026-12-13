@@ -610,7 +610,9 @@ private def RemoteService.reconcile (service : RemoteService) (run : DurableRece
 private def RemoteService.list (service : RemoteService) : IO (Array Summary) :=
   service.targets.mapM fun jobset => do
     let latest ← service.durable.latest (jobset.project, jobset.name)
-    return ⟨jobset.project, jobset.name, jobset.enabled, latest.map (·.attempt.invocation.toNat)⟩
+    -- Listing registrations must not start detail reads against evaluators or workers.
+    return ⟨jobset.project, jobset.name, jobset.enabled, latest.map fun r =>
+      .registered r.attempt.invocation.toNat r.binding.producer.historyEpoch⟩
 
 abbrev EvaluationRead := Except IO.Error
   (DurableEvaluator.Session ByteArray × Except Remote.Error DurableEvaluation)
@@ -893,6 +895,11 @@ private def RemoteService.readRun (service : RemoteService) (receipt : DurableRe
       | none, message => pure (.pending message)
   return displayRun receipt evaluation builds accounting (observed.bind (·.message))
 
+-- A retained run link allows an explicit detail read without probing
+-- every worker or evaluator to serve the overview.
+private def RemoteService.steps (service : RemoteService) : IO (Array StepSummary) := do
+  return (← service.list).map Summary.registrationSteps
+
 private def RemoteService.read (service : RemoteService) : String → String → IO (Option Detail) :=
   service.durable.readDetail service.targets service.readRun
 
@@ -1038,6 +1045,48 @@ private def configureRemoteService (jobsets : Array Jobset) (remote : RemoteConf
   return ⟨jobsets, remote, durable, evaluator, stores, scheduled, runtime,
     ← Std.Mutex.new {}, ← Recovery.create, ← Std.Mutex.new {}, shardDatabase⟩
 
+-- Count the distinct profiles selected by the current configuration for
+-- each evaluator authority. Retained read routes alone are not placements.
+private def RemoteConfig.evaluationMachines (remote : RemoteConfig)
+    (targets : Array Jobset) : Array Machine := Id.run do
+  let single : Array String := match remote.namedQueue.bind (·.evaluationPlacements) with
+    | some placements => placements.map (·.authority)
+    | none => remote.evaluator.toList.toArray.map (·.authority)
+  let mut keys : Std.HashSet String := {}
+  for profile in remote.profiles do
+    if targets.any (fun job => job.project == profile.project && job.name == profile.jobset) then
+      keys := keys.insert profile.profile
+  let mut profiles : Std.HashMap String (Std.HashSet String) := {}
+  if !keys.isEmpty then
+    for authority in single do
+      profiles := profiles.insert authority keys
+  for shard in remote.shards do
+    for worker in shard.plan.workers do
+      let group := profiles.getD worker.authority {}
+      profiles := profiles.insert worker.authority (group.insert worker.profile)
+  return profiles.toArray.mapIdx fun i (_, group) =>
+    { role := .evaluation, name := s!"Evaluator {i + 1}", profiles := some group.size }
+
+private def RemoteService.operations (service : RemoteService) (evaluators : Array Machine) :
+    IO Operations := do
+  let remote := service.remote
+  let mode := if service.scheduled.isSome then OperationMode.scheduled
+    else if remote.headlessReconciliation then .headless else .remote
+  -- Scheduled result routes support historical reads only.
+  let workers ← match remote.realizationWorker, service.direct with
+    | some worker, _ =>
+      pure #[{ role := .realization, name := worker.name, profiles := some worker.profiles.size
+               systems := (worker.dynamicScope.map (·.systems)).getD #[] : Machine }]
+    | none, some (runtime, _) => do
+      pure ((← runtime.machines).filter (·.role == .realization))
+    | none, none => pure #[]
+  return {
+    mode
+    machines := evaluators ++ workers
+    jobsets := ← service.list
+    evaluationSlots := remote.evaluationAdmission.map (·.slots)
+    realizationSlots := remote.reservations.map (·.slots) }
+
 private def RemoteService.withPolling (service : RemoteService) (use : IO α) : IO α :=
   let scopes := service.targets.map fun jobset => (jobset.project, jobset.name)
   let submit := fun run => service.reconcile run (automatic := true)
@@ -1045,10 +1094,14 @@ private def RemoteService.withPolling (service : RemoteService) (use : IO α) : 
 
 private def RemoteService.withGateway (service : RemoteService) (poll : IO α → IO α)
     (use : Hydra.Jobset.Service → IO α) : IO α :=
+  let evaluators := service.remote.evaluationMachines service.targets
   service.remote.withGateway service.durable service.list service.read
     (fun run => service.reconcile run) poll fun gateway =>
       use { gateway with
+        operations := service.operations evaluators
+        steps := service.steps
         history := service.durable.history service.targets
+        historyPage := service.durable.historyPage service.targets
         run := service.durable.readHistory service.targets service.readRun }
 
 /-- A scheduled gateway observes work through its queue. Its only executable

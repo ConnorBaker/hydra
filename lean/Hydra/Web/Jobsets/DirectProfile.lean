@@ -58,14 +58,16 @@ public theorem withLocalService_forgets (config : Config) (use : Service → IO 
     | ok service v => simp [Function.comp, openWith_forgets next]
 
 /-- With no planner supplied, successful setup excludes any configured
-planner endpoint. Dispatch uses the selected tools directly or the
+planner endpoint. Without a roster the runtime labels the two local tools
+and leaves capacity unknown. Dispatch uses the selected tools directly or the
 configured workers with the finite reference planner. -/
 public theorem Config.runtime_direct {config : Config} {processes : Option Hydra.Evaluator.Iets.Processes}
     {runtime : Runtime} {s t : Token} (opened : config.runtime processes none s = .ok runtime t) :
     config.realizationPlanner = none ∧
     runtime.evaluate = (config.tools.runtime processes).evaluate ∧
       match config.workers with
-      | none => runtime = config.tools.runtime processes ∧ s = t
+      | none => runtime = { config.tools.runtime processes with machines := pure #[
+          { role := .evaluation, name := "Iets" }, { role := .realization, name := "Nix store" }] } ∧ s = t
       | some workers => ∃ pool, Pool.openWith workers (pure ∘ Hydra.Scheduler.Snapshot.plan) s = .ok pool t ∧
           runtime.dispatch = pool.dispatch config.tools.nix ⟨config.tools.nixStore, config.tools.store⟩
             config.tools.storeDir := by

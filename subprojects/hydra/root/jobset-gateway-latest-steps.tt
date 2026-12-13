@@ -1,0 +1,40 @@
+[% USE HTML %]
+[% WRAPPER layout.tt title="Latest steps" %]
+  <p>Each jobset shows its latest run. Earlier runs can still be active. Steps appear in start order within each build.
+    A closed step can have an unknown outcome.</p>
+  [% jobsets = c.controller('Jobset') %]
+  [% FOREACH row IN gatewaySteps %]
+    <section class="gateway-results text-break mb-4">
+      <h2>
+        <a [% HTML.attributes(href => c.controller('Project').gatewayProjectUrl(c, row.project)) %]>[% HTML.escape(row.project) %]</a> /
+        <a [% HTML.attributes(href => jobsets.gatewayJobsetUrl(c, row.project, row.name)) %]>[% HTML.escape(row.name) %]</a>
+        [% UNLESS row.enabled %] <span class="badge badge-secondary">Disabled</span>[% END %]
+        [% IF row.epoch.defined %]
+          &middot; <a [% HTML.attributes(href => jobsets.gatewayJobsetUrl(c, row.project, row.name, 'run', row.epoch, row.runId)) %]>Run [% row.runId %]</a>
+        [% ELSIF row.runId.defined %]
+          &middot; Run [% row.runId %]
+        [% END %]
+      </h2>
+      [% IF !row.runId.defined %]
+        <p>No run is available for this jobset.</p>
+      [% ELSIF !row.defined('builds') %]
+        <p>This listing shows only the registration.
+          [% IF row.epoch.defined %] Open the run to check for build details.
+          [% ELSE %] A link to this run is unavailable.[% END %]
+        </p>
+      [% ELSIF !row.builds.size %]
+        <p>No builds were reported for this run.</p>
+      [% ELSE %]
+        [% FOREACH build IN row.builds %]
+          [% url = jobsets.gatewayBuildUrl(c, row.project, row.name, row.epoch, row.runId, build.selection) %]
+          <h3>
+            <a [% HTML.attributes(href => url _ '#tabs-steps') %]><code>[% HTML.escape(gatewayJobName(build.selection.name)) %]</code>
+              / <code>[% HTML.escape(build.selection.output) %]</code></a>
+          </h3>
+          [% INCLUDE "jobset-gateway-steps.tt" grouped=1 %]
+        [% END %]
+      [% END %]
+    </section>
+  [% END %]
+  [% UNLESS gatewaySteps.size %]<p>No jobsets are configured.</p>[% END %]
+[% END %]

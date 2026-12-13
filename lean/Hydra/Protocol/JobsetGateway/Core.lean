@@ -7,14 +7,25 @@ HTTP gateway and its session semantics. -/
 
 namespace Hydra.Protocol.JobsetGateway
 
-open Hydra.Jobset (Command Summary Detail History RunDetail TriggerResult Service)
+open Hydra.Jobset (Command Summary Operations StepSummary Detail History HistoryResult HistoryCursor RunDetail TriggerResult Service)
+
+/-- Check a returned page against the scoped request. Only a continuation
+can report that the original upper bound has expired. -/
+public def pageMatches (p n : String) (cursor : Option HistoryCursor) (limit : Nat) :
+    HistoryResult → Bool
+  | .unknown => true
+  | .expired => cursor.isSome
+  | .page page => page.project == p && page.name == n && page.valid cursor limit
 
 /-- The result type of a successful observation. An absent detail applies to
 the requested key. Any present detail identifies that exact key. -/
 public abbrev Reply : Command → Type
   | .list => Array Summary
+  | .operations => Operations
+  | .steps => Array StepSummary
   | .read project name => Option { detail : Detail // detail.project = project ∧ detail.name = name }
   | .history p n => Option { h : History // h.project = p ∧ h.name = n }
+  | .historyPage p n cursor limit => { r : HistoryResult // pageMatches p n cursor limit r }
   | .run p n epoch id => Option { d : RunDetail // d.project = p ∧ d.name = n ∧
       d.epoch = epoch ∧ d.run.id = id ∧ ¬epoch.trimAscii.isEmpty = true }
   | .trigger _ _ _ _ => TriggerResult
@@ -67,24 +78,34 @@ public def checkedTrigger (project name : String) (force : Bool) (identity : Opt
 /-- Service response before correlating a detail with the requested key. -/
 public abbrev ServiceReply : Command → Type
   | .list => Array Summary
+  | .operations => Operations
+  | .steps => Array StepSummary
   | .read .. => Option Detail
   | .history .. => Option History
+  | .historyPage .. => HistoryResult
   | .run .. => Option RunDetail
   | .trigger .. => TriggerResult
 
 /-- Interpret one service response at the original decoded command. -/
 public def checkReply : (request : Command) → ServiceReply request → Result request
   | .list, summaries => .observed summaries
+  | .operations, status => .observed status
+  | .steps, steps => .observed steps
   | .read project name, detail => checkedRead project name detail
   | .history p n, history => checkedHistory p n history
+  | .historyPage p n cursor limit, raw =>
+    if h : pageMatches p n cursor limit raw then .observed ⟨raw, h⟩ else .unavailable
   | .run p n epoch id, detail => checkedRun p n epoch id detail
   | .trigger project name force identity, answer => checkedTrigger project name force identity answer
 
 /-- Select the service action with the complete decoded command. -/
 public def invoke (service : Service) : (c : Command) → IO (ServiceReply c)
   | .list => service.list
+  | .operations => service.operations
+  | .steps => service.steps
   | .read p n => service.read p n
   | .history p n => service.history p n
+  | .historyPage p n cursor limit => service.historyPage p n cursor limit
   | .run p n epoch id => service.run p n epoch id
   | .trigger p n f k => service.trigger p n f k
 

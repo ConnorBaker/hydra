@@ -26,17 +26,37 @@ private def checkCommands (curl : System.FilePath) : IO Unit := do
       calls.modify (· + 1)
       if (← calls.get) == 1 then throw (IO.userError "private commit diagnostic")
       return .registered 7 true }
+  let .unavailable ← Hydra.Web.Http.dispatch service .steps
+    | throw (IO.userError "unsupported steps looked like an empty scope")
+  let .observed #[] ← Hydra.Web.Http.dispatch { service with steps := pure #[] } .steps
+    | throw (IO.userError "empty steps scope treated as unavailable")
+  let status : Hydra.Jobset.Operations := {
+    mode := .scheduled
+    jobsets := #[]
+    machines := #[{ role := .evaluation, name := "host" }, { role := .realization, name := "host" }] }
+  let first ← IO.mkRef true
+  let service := { service with
+    operations := pure status
+    steps := do
+      unless ← first.swap false do throw (IO.userError "private steps diagnostic")
+      return #[] }
   Hydra.Web.Http.withServer service 0 fun server => do
     let some (.v4 address) := server.localAddr | throw (IO.userError "fixture HTTP address unavailable")
-    let check := fun (path : String) (status : Nat) (expected : Json) (args : Array String) => do
+    let request := fun (path : String) (status : Nat) (expected : Json) (args : Array String) => do
       let raw ← IO.Process.run {
         cmd := curl.toString
         args := #["--disable", "--noproxy", "*", "--silent", "--show-error", "--max-time", "10",
-          "--write-out", "%{http_code}", s!"http://127.0.0.1:{address.port}/api/v1/jobsets/{path}"] ++ args }
+          "--write-out", "%{http_code}", s!"http://127.0.0.1:{address.port}/api/v1/{path}"] ++ args }
       let actual ← IO.ofExcept (Json.parse (raw.dropEnd 3).toString)
       unless raw.endsWith (toString status) && actual == expected do
         throw (IO.userError s!"unexpected gateway response for {path} (expected {status}): {raw}")
     let failure := Json.mkObj [("error", toJson "gateway request failed")]
+    for path in ["operations", "steps"] do
+      request path 405 (Json.mkObj [("error", toJson "expected GET")]) #["--request", "POST"]
+    request "operations" 200 (Json.mkObj [("operations", toJson status)]) #[]
+    request "steps" 200 (Json.mkObj [("steps", Json.arr #[])]) #[]
+    request "steps" 500 failure #[]
+    let check := fun (path : String) => request s!"jobsets/{path}"
     check "fixture/publication" 200 (Json.mkObj [("jobset", toJson detail)]) #[]
     let missing := Json.mkObj [("error", toJson "unknown jobset"), ("code", toJson "unknown_jobset")]
     check "fixture/absent" 404 missing #[]
@@ -58,6 +78,25 @@ private def checkCommands (curl : System.FilePath) : IO Unit := do
       #["--json", "{\"force\":false}"]
 
 open Hydra.Web.Jobsets Hydra.Web.Http
+
+-- Merely configuring a machine gives no evidence that the tools can run.
+-- Only calls from this direct pool contribute to its live counter.
+private def checkOperations : IO Unit := do
+  let config : Hydra.Web.Jobsets.Config := {
+    tools := ⟨"/missing/iets", "/missing/nix", "/missing/nix-store", "private", "/nix/store"⟩
+    jobsets := #[⟨"fixture", "build", true, "private", #[], #[⟨["job"], "out"⟩]⟩] }
+  let issuer : Hydra.Jobset.Machine := { role := .evaluation, name := "Iets" }
+  let service ← openService config
+  let plain ← service.operations
+  unless plain.mode == .local && plain.machines == #[issuer, { role := .realization, name := "Nix store" }] do
+    throw (IO.userError "inferred capacity from a configured store")
+  let direct ← openService { config with workers := some #[⟨"builder", "private", #["linux"], 2⟩] }
+  let pool ← direct.operations
+  unless pool.machines == #[issuer,
+      { role := .realization, name := "builder", systems := #["linux"], slots := some 2, inUse := some 0 }] &&
+      pool.evaluationSlots.isNone && pool.realizationSlots.isNone &&
+      toJson pool.jobsets == toJson (← direct.list) && !(toJson pool).compress.contains "private" do
+    throw (IO.userError "misreported direct worker configuration or activity")
 
 -- The split controller must reject an implicit writer or an omitted admission
 -- authority before opening either pool. Parse the actual gateway settings.
@@ -257,12 +296,32 @@ private def checkEnrollment : IO Unit := do
   let old := { receipt.binding with producer := { producer with historyEpoch := none } }
   let legacy := { row with attempt := ⟨2,0⟩, binding := (toJson old).compress.toUTF8 }
   let reopened ← openDurable #[updated] {
-    ensure := registry.ensure, lookup := registry.lookup, latest := registry.latest
+    ensure := registry.ensure, lookup := registry.lookup
+    latest := fun _ => pure (some ("x".toUTF8, row))
     inventory := fun _ => pure #[("x".toUTF8, row), ("legacy".toUTF8, legacy)] }
     fun _ => throw (IO.userError "historical read resolved current inputs")
   let some history ← reopened.history #[updated] "demo" "one"
     | throw (IO.userError "missing history")
   unless history.runs == #[⟨none, 2⟩, ⟨some "213", 4⟩] do throw (IO.userError "wrong run handles")
+  let .page start ← reopened.historyPage #[updated] "demo" "one" none 1
+    | throw (IO.userError "missing first page")
+  let some cursor := start.next | throw (IO.userError "missing history continuation")
+  -- The next query can see newer rows. Only the original cut is eligible.
+  let newProducer := { producer with historyEpoch := some "215", operation := some (← IO.getRandomBytes 32) }
+  let late := { row with attempt := ⟨5,0⟩, binding := (toJson { old with producer := newProducer }).compress.toUTF8 }
+  let extended ← openDurable #[updated] { registry with
+    inventory := fun _ => throw (IO.userError "paged through full inventory")
+    page := fun _ after limit => do
+      let rows := #[("legacy".toUTF8, legacy), ("x".toUTF8, row), ("y".toUTF8, late)]
+      return (rows.filter (·.2.attempt.invocation > after)).take limit }
+    fun _ => throw (IO.userError "paged through current inputs")
+  let .page last ← extended.historyPage #[updated] "demo" "one" (some cursor) 2
+    | throw (IO.userError "lost history continuation")
+  unless start.runs ++ last.runs == history.runs && last.next.isNone do
+    throw (IO.userError "history moved after a fresh registration")
+  let stale := { cursor with through := { cursor.through with epoch := some "214" } }
+  let .expired ← extended.historyPage #[updated] "demo" "one" (some stale) 2
+    | throw (IO.userError "accepted replacement history")
   let read := reopened.readHistory #[updated] (fun r =>
     pure ⟨{ id := r.attempt.invocation.toNat, source := r.binding.source }, rfl, rfl⟩)
   for (epoch, id) in [("213", 2), ("213", 3), ("214", 4), ("213", UInt64.size + 4)] do
@@ -386,6 +445,18 @@ private def checkActivities : IO Unit := do
       if let some observe := observer then observe rows
       throw (IO.userError "client failure") }
   let service ← openWith #[job] runtime
+  let #[never] ← service.list | throw (IO.userError "missing untriggered summary")
+  let registered := { never with latest := some (.registered 1 none) }
+  unless never.latest.isNone && registered.runId == some 1 && registered.epoch.isNone &&
+      registered.activity.isNone && toJson never != toJson registered do
+    throw (IO.userError "confused absence and registration without progress")
+  let #[before] ← service.steps | throw (IO.userError "missing configured steps row")
+  let retained := registered.registrationSteps
+  let empty := Hydra.Jobset.StepSummary.ofLatest job.project job.name true "12"
+    (some { id := 1, source := "source" })
+  unless before.runId.isNone && before.builds.isNone && retained.runId == some 1 &&
+      retained.builds.isNone && empty.builds.any (·.isEmpty) do
+    throw (IO.userError "steps folded absence, registration and observed empty inventory together")
   let .accepted id false ← service.trigger job.project job.name false none
     | throw (IO.userError "activity test did not start")
   for _ in [:200] do
@@ -396,6 +467,22 @@ private def checkActivities : IO Unit := do
           unless (← calls.get) == 1 && build.status == .unconfirmed && build.outputPath.isNone &&
               toJson build.activities == toJson rows do
             throw (IO.userError "lost activities or inferred a terminal outcome")
+          let #[summary] ← service.list | throw (IO.userError "missing activity summary")
+          let expected ← IO.ofExcept (Json.parse r#"{
+            "status":"unconfirmed","evaluation":"succeeded","builds":[
+              {"selection":{"name":["child"],"output":"out"},"status":"unconfirmed","worker":null}]
+          }"#)
+          let body := toJson summary
+          unless (← IO.ofExcept (body.getObjVal? "runId")) == toJson id &&
+              (← IO.ofExcept (body.getObjVal? "epoch")) == toJson detail.epoch && detail.epoch.isSome &&
+              (← IO.ofExcept (body.getObjVal? "activity")) == expected do
+            throw (IO.userError "summary changed progress or disclosed build details")
+          let #[steps] ← service.steps | throw (IO.userError "missing latest steps")
+          let some #[trace] := steps.builds | throw (IO.userError "missing latest build")
+          unless steps.project == job.project && steps.name == job.name && steps.runId == some id &&
+              steps.epoch == detail.epoch && trace.selection == build.selection &&
+              toJson trace.activities == toJson rows && (← calls.get) == 1 do
+            throw (IO.userError "steps changed identity, evidence or repeated dispatch")
           return
     IO.sleep 10
   throw (IO.userError "activity test timed out")
@@ -441,6 +528,11 @@ private def checkLocal : IO Unit := do
   let some history ← service.history "demo" "one" | throw (IO.userError "missing local history")
   unless history.runs == #[1, 2, 3].map (fun id => ⟨some epoch, id⟩) do
     throw (IO.userError "wrong local history")
+  let .page start ← service.historyPage "demo" "one" none 2 | throw (IO.userError "lost local page")
+  let some cursor := start.next | throw (IO.userError "lost local continuation")
+  let .page last ← service.historyPage "demo" "one" (some cursor) 1 | throw (IO.userError "lost local end")
+  unless start.runs ++ last.runs == history.runs && last.next.isNone do
+    throw (IO.userError "wrong local page boundary")
   let some first ← service.run "demo" "one" epoch 1 | throw (IO.userError "lost first invocation")
   unless first.run.id == 1 && first.run.status == .unconfirmed &&
       (← service.run "demo" "two" epoch 1).isNone &&
@@ -456,7 +548,14 @@ private def checkLocal : IO Unit := do
   unless run.status == .failed && run.evaluation.status == .succeeded &&
       build.status == .unconfirmed && build.selection.name == ["job"] && (← effects.get) == 4 do
     throw (IO.userError s!"unexpected missing selection outcome: {(toJson run).compress}")
+  let #[one, two] ← service.list | throw (IO.userError "missing jobset summaries")
+  unless one.runId == some 3 && one.epoch == some epoch && two.runId == some id &&
+      one.activity.any (·.status == .unconfirmed) && two.activity.any (fun a =>
+        a.status == .failed && a.builds.size == 1 &&
+        a.builds[0]?.any (fun b => b.status == .unconfirmed && b.selection.name == ["job"])) do
+    throw (IO.userError "summary mixed runs, synthesized omitted work or replaced a build status")
 
 def main : List String → IO Unit
-  | [curl] => checkCommands curl *> checkDirect *> checkLocal *> checkActivities *> checkDurable *> checkEnrollment
+  | [curl] =>
+    checkCommands curl *> checkOperations *> checkDirect *> checkLocal *> checkActivities *> checkDurable *> checkEnrollment
   | _ => throw (IO.userError "expected CURL")

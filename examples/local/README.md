@@ -39,6 +39,12 @@ packages [greeting.txt](files/greeting.txt), then links that package
 into the selected output. Both steps use `builtin:buildenv` without a
 shell or a package download.
 
+Open **Status** to inspect the queue, running builds, latest evaluations,
+builds and steps. **Machine status** shows the configured roles. **Queue
+Runner Status** reports the limits and usage the gateway can observe.
+These pages cover each jobset’s latest run. For earlier runs, use
+**Evaluation history**. Search for `greeting` to reopen its latest build.
+
 ## Compare two runs
 
 Evaluate the jobset again. Open **Evaluation history**, choose the two

@@ -76,7 +76,7 @@ sub _json_object {
     my $result = eval { JSON::PP->new->utf8->allow_bignum->decode($response->content) };
     die "Jobset gateway returned an invalid JSON object\n" unless ref $result eq 'HASH';
     # Each reply selects one operation result or a tagged error.
-    my @tags = grep { exists $result->{$_} } qw(jobset jobsets runs run accepted code);
+    my @tags = grep { exists $result->{$_} } qw(jobset jobsets runs run steps operations accepted code);
     die "Jobset gateway returned an ambiguous reply\n"
         unless @tags == 1 && ($tags[0] eq 'code' || !exists $result->{error});
     return $result;
@@ -198,19 +198,71 @@ sub _jobset {
     return $value;
 }
 
-sub list_jobsets {
-    my ($self) = @_;
-    my $result = _json_reply($self->_request('GET', '/api/v1/jobsets'));
-    die "Jobset gateway returned an invalid jobset list\n" unless ref $result->{jobsets} eq 'ARRAY';
+sub _check_run_handle {
+    my ($row) = @_;
+    die "Jobset gateway returned an invalid summary\n"
+        unless exists $row->{runId} && (!defined $row->{runId} || _nat($row->{runId}))
+        && (!defined $row->{epoch} || (defined $row->{runId} && _epoch($row->{epoch})));
+}
+
+# Older peers can omit activity. A registry entry alone says nothing
+# about a run's progress, even if it already has an epoch.
+sub _check_summary {
+    my ($row) = @_;
+    my $activity = $row->{activity};
+    return unless defined $activity;
+    die "Jobset gateway returned invalid run activity\n"
+        unless defined $row->{epoch} && _status($activity)
+        && _status({status => $activity->{evaluation}}) && ref $activity->{builds} eq 'ARRAY';
+    for my $build (@{$activity->{builds}}) {
+        die "Jobset gateway returned invalid build activity\n"
+            unless _status($build) && _optional_strings($build, 'worker');
+    }
+    _check_selections([map { $_->{selection} } @{$activity->{builds}}]);
+}
+
+sub _check_jobsets {
+    my ($rows, $check) = @_;
+    $check //= \&_check_summary;
+    die "Jobset gateway returned an invalid jobset list\n" unless ref $rows eq 'ARRAY';
     my %seen;
-    for my $row (@{$result->{jobsets}}) {
+    for my $row (@$rows) {
         _jobset($row);
         my $key = encode_json([$row->{project}, $row->{name}]);
         die "Jobset gateway returned a duplicate jobset\n" if $seen{$key}++;
-        die "Jobset gateway returned an invalid summary\n"
-            unless exists $row->{runId} && (!defined $row->{runId} || _nat($row->{runId}));
+        _check_run_handle($row);
+        $check->($row);
     }
-    return $result->{jobsets};
+    return $rows;
+}
+
+sub list_jobsets {
+    my ($self) = @_;
+    my $result = _json_reply($self->_request('GET', '/api/v1/jobsets'));
+    return _check_jobsets($result->{jobsets});
+}
+
+# A registration can be visible before any build observation. A present
+# array, even an empty one, requires the exact run handle.
+sub _check_steps {
+    my ($row) = @_;
+    die "Jobset gateway returned an incomplete steps row\n"
+        unless exists $row->{epoch} && exists $row->{builds};
+    return unless defined $row->{builds};
+    die "Jobset gateway returned steps without a run\n"
+        unless defined $row->{epoch} && ref $row->{builds} eq 'ARRAY';
+    for my $build (@{$row->{builds}}) {
+        die "Jobset gateway returned incomplete build steps\n"
+            unless ref $build eq 'HASH' && exists $build->{activities};
+        _check_activities($build->{activities});
+    }
+    _check_selections([map { $_->{selection} } @{$row->{builds}}]);
+}
+
+sub latest_steps {
+    my ($self) = @_;
+    my $result = _json_reply($self->_request('GET', '/api/v1/steps'));
+    return _check_jobsets($result->{steps}, \&_check_steps);
 }
 
 sub read_jobset {
@@ -231,31 +283,104 @@ sub read_jobset {
 }
 
 sub _history_reply {
-    my ($self, $project, $name, $suffix, $absent) = @_;
+    my ($self, $project, $name, $suffix, $absent, $continuation) = @_;
     my $path = _jobset_path($project, $name) . '/runs' . $suffix;
     my $response = $self->_request('GET', $path);
-    return undef if $response->code == 404 && (_json_object($response)->{code} // '') eq $absent;
+    if ($response->code == 404) {
+        my $code = _json_object($response)->{code} // '';
+        return undef if $code eq $absent;
+        return {code => $code} if $continuation && $code eq 'expired_history';
+    }
     my $result = _json_reply($response);
     die "Jobset gateway returned a different jobset\n"
-        unless _string($result->{project}) && _string($result->{name})
+        unless !exists $result->{code} && _string($result->{project}) && _string($result->{name})
         && $result->{project} eq $project && $result->{name} eq $name;
     return $result;
+}
+
+# Compare canonical decimal IDs without rounding large URL parameters or
+# stringifying the original JSON numbers returned to the caller.
+sub compare_ids {
+    my ($a, $b) = @_;
+    return length($a) <=> length($b) || $a cmp $b;
+}
+
+sub _handle {
+    my ($row, $paged) = @_;
+    return ref $row eq 'HASH' && _nat($row->{id})
+        && (!$paged || (exists $row->{epoch} && keys %$row == 2))
+        && (!defined $row->{epoch} || _epoch($row->{epoch}));
+}
+
+sub _check_runs {
+    my ($runs, $previous) = @_;
+    die "Jobset gateway returned an invalid history\n" unless ref $runs eq 'ARRAY';
+    my $paged = defined $previous;
+    for my $handle (@$runs) {
+        die "Jobset gateway returned an invalid run handle\n" unless _handle($handle, $paged);
+        die "Jobset gateway returned an unordered history\n"
+            if defined $previous && compare_ids($handle->{id}, $previous) <= 0;
+        $previous = $handle->{id};
+    }
 }
 
 sub read_history {
     my ($self, $project, $name) = @_;
     my $history = $self->_history_reply($project, $name, '', 'unknown_jobset') // return undef;
-    die "Jobset gateway returned an invalid history\n" unless ref $history->{runs} eq 'ARRAY';
-    my $previous;
-    for my $handle (@{$history->{runs}}) {
-        die "Jobset gateway returned an invalid run handle\n"
-            unless ref $handle eq 'HASH' && _nat($handle->{id})
-            && (!defined $handle->{epoch} || _epoch($handle->{epoch}));
-        die "Jobset gateway returned an unordered history\n"
-            if defined $previous && $handle->{id} <= $previous;
-        $previous = $handle->{id};
-    }
+    _check_runs($history->{runs});
+    # Legacy full replies omit the page fields. Never accept a partial list.
+    die "Jobset gateway returned a partial history\n"
+        if defined $history->{through} || defined $history->{next}
+        || (exists $history->{after} && (!_nat($history->{after}) || $history->{after} != 0));
     return $history;
+}
+
+sub _same_handle {
+    my ($row, $through) = @_;
+    return _handle($row, 1) && compare_ids($row->{id}, $through->{id}) == 0
+        && ($row->{epoch} // '') eq ($through->{epoch} // '');
+}
+
+sub read_history_page {
+    my ($self, $project, $name, $cursor) = @_;
+    my $limit = 32;
+    my ($after, $path) = (0, "/page/$limit/first");
+    if (defined $cursor) {
+        die "Invalid history cursor\n" unless ref $cursor eq 'HASH' && ref $cursor->{through} eq 'HASH';
+        $after = $cursor->{after};
+        my ($id, $epoch) = @{$cursor->{through}}{qw(id epoch)};
+        # URL parameters are strings. Check them before constructing the path.
+        die "Invalid history cursor\n"
+            unless defined $after && !ref $after && $after =~ /\A[1-9][0-9]*\z/
+            && defined $id && !ref $id && $id =~ /\A[1-9][0-9]*\z/
+            && compare_ids($after, $id) < 0 && (!defined $epoch || _epoch($epoch));
+        $path = "/page/$limit/$after/$id" . (defined $epoch ? "/$epoch" : '');
+    }
+    my $page = $self->_history_reply($project, $name, $path, 'unknown_jobset', defined $cursor)
+        // return undef;
+    return $page if exists $page->{code};
+
+    my $invalid = "Jobset gateway returned an invalid history page\n";
+    my ($runs, $through, $next) = @{$page}{qw(runs through next)};
+    die $invalid unless keys %$page == 6 && _nat($page->{after}) && compare_ids($page->{after}, $after) == 0
+        && ref $runs eq 'ARRAY' && @$runs <= $limit
+        && exists $page->{through} && exists $page->{next};
+    _check_runs($runs, $after);
+    return $page if !$after && !@$runs && !defined $through && !defined $next;
+    die $invalid unless @$runs && _handle($through, 1)
+        && (!$cursor || _same_handle($through, $cursor->{through}));
+
+    # Gaps are legal. Continue from exactly the last row, or finish on the pinned handle.
+    my $last = $runs->[-1];
+    if (defined $next) {
+        die $invalid unless @$runs == $limit && $last->{id} < $through->{id}
+            && ref $next eq 'HASH' && keys %$next == 2
+            && _nat($next->{after}) && $next->{after} == $last->{id}
+            && _same_handle($next->{through}, $through);
+    } else {
+        die $invalid unless _same_handle($last, $through);
+    }
+    return $page;
 }
 
 sub read_run {
@@ -276,6 +401,32 @@ sub read_run {
     # jobset page can instead show current settings beside an older run.
     die "Jobset gateway returned an unselected build\n" if grep { !$selected->{$_} } keys %$builds;
     return $detail;
+}
+
+sub operations {
+    my ($self) = @_;
+    my $ops = _json_reply($self->_request('GET', '/api/v1/operations'))->{operations};
+    die "Jobset gateway returned invalid operations\n"
+        unless ref $ops eq 'HASH' && ($ops->{mode} // '') =~ /\A(?:local|remote|headless|scheduled)\z/
+        && ref $ops->{machines} eq 'ARRAY';
+    _check_jobsets($ops->{jobsets});
+    for my $field (qw(evaluationSlots realizationSlots)) {
+        die "Invalid operation limit\n"
+            unless exists $ops->{$field} && (!defined $ops->{$field} || _nat($ops->{$field}));
+    }
+    my %seen;
+    for my $machine (@{$ops->{machines}}) {
+        die "Invalid machine description\n"
+            unless ref $machine eq 'HASH' && ($machine->{role} // '') =~ /\A(?:evaluation|realization)\z/
+            && _nonblank_string($machine->{name}) && ref $machine->{systems} eq 'ARRAY'
+            && !grep { !_nonblank_string($_) } @{$machine->{systems}};
+        die "Duplicate machine name within a role\n" if $seen{$machine->{role}}{$machine->{name}}++;
+        for my $field (qw(profiles slots inUse)) {
+            die "Invalid machine capacity\n"
+                unless exists $machine->{$field} && (!defined $machine->{$field} || _nat($machine->{$field}));
+        }
+    }
+    return $ops;
 }
 
 sub trigger_jobset {

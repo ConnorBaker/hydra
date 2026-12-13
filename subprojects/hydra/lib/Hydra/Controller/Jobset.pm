@@ -88,6 +88,12 @@ sub _selectionToken {
 }
 
 
+sub gatewayBuildUrl {
+    my ($self, $c, $project, $name, $epoch, $id, $selection) = @_;
+    return $self->gatewayJobsetUrl($c, $project, $name, 'build', $epoch, $id, _selectionToken($selection));
+}
+
+
 sub _gatewayView {
     my ($self, $c, $epoch, $run) = @_;
     my $stash = $c->stash;
@@ -112,47 +118,112 @@ sub _gatewayView {
 }
 
 
+sub _historyHandle {
+    my ($c, $value) = @_;
+    badRequest($c, 'Choose a run from the evaluation history.')
+        unless defined $value && !ref $value && $value =~ /\A([1-9][0-9]{0,39})-(0|[1-9][0-9]*)\z/;
+    return { epoch => $1, id => $2 };
+}
+
+
+sub _gatewayCompare {
+    my ($self, $c, $query) = @_;
+    badRequest($c, 'Choose two runs without a page cursor.')
+        if exists $query->{cursor} || exists $query->{keep};
+    my @pair = map { _historyHandle($c, $query->{$_}) } qw(base target);
+    badRequest($c, 'Choose two different runs.') if $query->{base} eq $query->{target};
+
+    # Membership in the current page says nothing about a choice made on
+    # another page. Resolve each exact handle in this jobset independently.
+    my $name = $c->stash->{gatewayJobsetName};
+    my @details;
+    for my $handle (@pair) {
+        my $detail = $self->gatewayRequest($c, sub {
+            $_[0]->read_run(@$name, @$handle{qw(epoch id)})
+        });
+        notFound($c, 'A selected run is no longer available.') unless defined $detail;
+        push @details, $detail;
+    }
+    my $comparison = compare_runs(@details);
+    $c->stash->{gatewayComparison} = $comparison;
+    $c->stash->{gatewaySelectionToken} = \&_selectionToken;
+    $c->stash->{template} = 'jobset-gateway-compare.tt';
+    return $self->status_ok($c, entity => $comparison);
+}
+
+
+sub _historyPageUrl {
+    my ($url, $cursor, $keep) = @_;
+    my $page = $url->clone;
+    # Stringify copies so the original cursor stays numeric in JSON.
+    my $after = $cursor->{after};
+    my ($id, $epoch) = @{$cursor->{through}}{qw(id epoch)};
+    # Epoch zero is reserved here for an unaddressable legacy upper bound.
+    my $token = join '-', $after, $id, $epoch // '0';
+    $page->query_form(cursor => $token, defined $keep ? (keep => $keep) : ());
+    return $page;
+}
+
+
 sub gateway_runs :Chained('jobsetChain') :PathPart('runs') :Args(0) {
     my ($self, $c) = @_;
-    my $name = $c->stash->{gatewayJobsetName};
-    my $history = $self->gatewayRequest($c, sub { $_[0]->read_history(@$name) });
-    notFound($c, "This jobset doesn't exist.") unless defined $history;
-    $self->_gatewayView($c);
-    $c->stash->{gatewayHistoryRows} = [
-        map {
-            my ($epoch, $id) = @$_{qw(epoch id)};
-            +{ id => $id, epoch => $epoch,
-               url => defined $epoch ? $self->gatewayJobsetUrl($c, @$name, 'run', $epoch, $id) : undef }
-        } reverse @{$history->{runs}}
-    ];
-    my @linked = grep { defined $_->{url} } @{$c->stash->{gatewayHistoryRows}};
-    $c->stash->{gatewayCompareChoices} = \@linked;
+    my $stash = $c->stash;
+    my $name = $stash->{gatewayJobsetName};
     my $query = $c->req->query_parameters;
-    if (exists $query->{base} || exists $query->{target}) {
-        my ($base, $target) = @{$query}{qw(base target)};
-        for ($base, $target) {
-            badRequest($c, 'Choose two runs from the evaluation history.')
-                unless defined && !ref && /\A[1-9][0-9]{0,39}-(?:0|[1-9][0-9]*)\z/;
+    $self->_gatewayView($c);
+    return $self->_gatewayCompare($c, $query) if exists $query->{base} || exists $query->{target};
+
+    my ($cursor, $kept);
+    if (exists $query->{cursor}) {
+        my $value = $query->{cursor};
+        badRequest($c, 'Invalid history page.')
+            unless defined $value && !ref $value
+                && $value =~ /\A([1-9][0-9]*)-([1-9][0-9]*)-(0|[1-9][0-9]{0,39})\z/;
+        $cursor = { after => $1, through => { id => $2, epoch => $3 || undef } };
+        badRequest($c, 'Invalid history page.')
+            unless Hydra::Helper::JobsetGateway::compare_ids($cursor->{after}, $cursor->{through}->{id}) < 0;
+        if (exists $query->{keep}) {
+            $kept = _historyHandle($c, $query->{keep});
+            badRequest($c, 'Choose a run from an earlier page.')
+                unless Hydra::Helper::JobsetGateway::compare_ids($kept->{id}, $cursor->{after}) <= 0;
         }
-        badRequest($c, 'Choose two different runs.') if $base eq $target;
-        my %handles = map { ("$_->{epoch}-$_->{id}" => $_) } @linked;
-        notFound($c, 'A selected run is no longer in the evaluation history.')
-            unless $handles{$base} && $handles{$target};
-        my @details;
-        for my $key ($base, $target) {
-            my $detail = $self->gatewayRequest($c, sub {
-                $_[0]->read_run(@$name, @{$handles{$key}}{qw(epoch id)})
-            });
-            notFound($c, 'A selected run is no longer available.') unless defined $detail;
-            push @details, $detail;
-        }
-        my $comparison = compare_runs(@details);
-        $c->stash->{gatewayComparison} = $comparison;
-        $c->stash->{gatewaySelectionToken} = \&_selectionToken;
-        $c->stash->{template} = 'jobset-gateway-compare.tt';
-        return $self->status_ok($c, entity => $comparison);
+    } elsif (exists $query->{keep}) {
+        badRequest($c, 'Choose a run before continuing to the next page.');
     }
-    $c->stash->{template} = 'jobset-gateway-runs.tt';
+
+    my $history = $self->gatewayRequest($c, sub { $_[0]->read_history_page(@$name, $cursor) });
+    notFound($c, "This jobset doesn't exist.") unless defined $history;
+    notFound($c, 'This history page has expired. Reopen evaluation history from the jobset.')
+        if ($history->{code} // '') eq 'expired_history';
+
+    my $url = $stash->{gatewayHistoryUrl};
+    my $next = $history->{next};
+    my $through = $history->{through};
+    $stash->{gatewayHistoryFirst} = $url if $cursor;
+    $stash->{gatewayHistoryNext} = _historyPageUrl($url, $next, $query->{keep}) if $next;
+    if ($through && defined $through->{epoch}) {
+        $stash->{gatewayLatestUrl} = $self->gatewayJobsetUrl($c, @$name, 'run', @$through{qw(epoch id)});
+    }
+    $stash->{gatewayHistoryThrough} = $through;
+
+    my (@rows, @choices);
+    for my $row (@{$history->{runs}}) {
+        my ($epoch, $id) = @$row{qw(epoch id)};
+        my $entry = { id => $id, epoch => $epoch };
+        push @rows, $entry;
+        next unless defined $epoch;
+        $entry->{url} = $self->gatewayJobsetUrl($c, @$name, 'run', $epoch, $id);
+        $entry->{keepUrl} = _historyPageUrl($url, $next, "$epoch-$id") if $next;
+        push @choices, $entry;
+    }
+    if ($kept) {
+        $stash->{gatewayKept} = $kept;
+        $stash->{gatewayClearUrl} = _historyPageUrl($url, $cursor);
+        unshift @choices, $kept;
+    }
+    $stash->{gatewayHistoryRows} = \@rows;
+    $stash->{gatewayCompareChoices} = [reverse @choices];
+    $stash->{template} = 'jobset-gateway-runs.tt';
     $self->status_ok($c, entity => $history);
 }
 

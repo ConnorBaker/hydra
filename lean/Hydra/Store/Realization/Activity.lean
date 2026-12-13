@@ -33,6 +33,7 @@ public instance : ToJson ActivityOutcome := ⟨fun status => toJson (match statu
 /-- One observed activity in start order. Repeated work on the same subject
 has separate positions within the request. -/
 public structure Activity where
+  /-- Whether the provider started a build, substitution or copy. -/
   kind : ActivityKind
   /-- The exact derivation or object named by this observation. -/
   subject : String

@@ -1,0 +1,37 @@
+[% USE HTML %]
+[% WRAPPER layout.tt title="Machine status" hideHeader=1 %]
+  <h1 class="page-header">Machine status</h1>
+  <p>Configured roles in the <strong>[% inventory.mode %]</strong> jobset service.
+    A role identifies an evaluator or builder. Its configuration does not establish that it is online.</p>
+  [% IF inventory.machines.size %]
+    <div class="gateway-results table-responsive">
+      <table class="table table-condensed table-striped gateway-records">
+        <thead>
+          <tr><th>Name</th><th>Role</th><th>Systems</th><th>Profiles</th><th>Pool slots</th><th>In use</th></tr>
+        </thead>
+        <tbody>
+          [% FOREACH machine IN inventory.machines %]
+            <tr>
+              <td data-field="Name" class="text-break">[% HTML.escape(machine.name) %]</td>
+              <td data-field="Role">[% IF machine.role == 'evaluation' %]Evaluation[% ELSE %]Realization[% END %]</td>
+              <td class="text-break" data-field="Systems">
+                [% FOREACH system IN machine.systems %]
+                  <div>[% HTML.escape(system) %]</div>
+                [% END %]
+                [% UNLESS machine.systems.size %]Not advertised[% END %]
+              </td>
+              <td data-field="Profiles">[% IF machine.profiles.defined %][% machine.profiles %][% ELSE %]Unknown[% END %]</td>
+              <td data-field="Pool slots">[% IF machine.slots.defined %][% machine.slots %][% ELSE %]Unknown[% END %]</td>
+              <td data-field="In use">[% IF machine.inUse.defined %][% machine.inUse %][% ELSE %]Unknown[% END %]</td>
+            </tr>
+          [% END %]
+        </tbody>
+      </table>
+    </div>
+    <p>Profiles count configured choices. Pool slots limit concurrent calls from this gateway.
+      In use counts outstanding calls in that pool.</p>
+  [% ELSE %]
+    <p>The service reported no machine roles.</p>
+  [% END %]
+  <a [% HTML.attributes(href => c.uri_for('/queue-runner-status')) %]>Queue Runner Status</a>
+[% END %]

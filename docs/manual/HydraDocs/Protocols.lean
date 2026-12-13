@@ -256,13 +256,16 @@ The gateway checks command and reply correlation. Durable replay requires the re
 
 :::definition "jobset-gateway-session" (parent := "jobset-gateway-protocol") (uses := "jobset-trigger-coalescing") (lean := "Hydra.Jobset.Command, Hydra.Protocol.JobsetGateway.Reply, Hydra.Protocol.JobsetGateway.Phase, Hydra.Protocol.JobsetGateway.Message, Hydra.Protocol.JobsetGateway.caller")
 * *List* returns the configured jobsets, possibly none.
+* *Operations* returns the configured roles, pool limits and usage where known, and a jobset listing. Pool usage and the listing may come from different reads.
+* *Steps* reports the latest visible run per configured jobset. A registration alone supplies no build list. A missing activity trace differs from an observed empty trace.
 * *Read* distinguishes an unknown jobset, a jobset with no run and a latest run. Evaluation and build outcomes are separate.
 * *History* lists retained run handles for the project and jobset. A known jobset can have an empty history.
+* *History page* asks for a bounded list of handles. A continuation carries the last run number seen and the original upper handle. The gateway distinguishes an unknown jobset, an expired continuation and a page.
 * *Run* looks up one invocation by project, jobset, epoch and run number. A later invocation can change the latest detail without changing this key.
 * *Trigger* supplies a name, force flag and optional occurrence identity. Local acceptance starts or reuses an active run. Durable acceptance reports registration and replay status. Other results distinguish unknown or disabled jobsets, missing or conflicting identities and exhaustion.
 :::
 
-{session_fsm Hydra.Protocol.JobsetGateway.Phase Hydra.Protocol.JobsetGateway.Message "Each list, read, history, run or trigger command starts a separate caller session."}
+{session_fsm Hydra.Protocol.JobsetGateway.Phase Hydra.Protocol.JobsetGateway.Message "Each gateway command starts a separate caller session. Operations and Steps can observe different runs."}
 
 :::theorem "jobset-gateway-replies" (parent := "jobset-gateway-protocol") (uses := "jobset-gateway-session") (lean := "Hydra.Protocol.JobsetGateway.detail_matches, Hydra.Protocol.JobsetGateway.response_trace, Hydra.Protocol.JobsetGateway.cut_trace, Hydra.Protocol.JobsetGateway.cut_ends")
 A typed read fixes the project and jobset of every present detail. The adapter must verify both. A delivered reply, including unavailability, completes the two-event session. A cut ends it after the request alone. Either failure can leave a trigger’s effect unknown.
@@ -290,7 +293,7 @@ The shared handler checks the service answer. On an exception it tries to report
 
 Force authorization and a {bpref "jobset-registration-protected-replay"}[retained submission] require separate evidence.
 
-:::theorem "jobset-gateway-transport-refinement" (parent := "jobset-gateway-protocol") (uses := "jobset-gateway-substitution, jobset-gateway-endpoint, jobset-gateway-run-lookup, jobset-history-follow-up, jobset-history-lookup, jobset-registration-protected-replay") (tags := "open-obligation")
+:::theorem "jobset-gateway-transport-refinement" (parent := "jobset-gateway-protocol") (uses := "jobset-gateway-substitution, jobset-gateway-endpoint, jobset-status-replacement, jobset-gateway-run-lookup, jobset-history-follow-up, jobset-history-page, jobset-history-lookup, jobset-registration-protected-replay") (tags := "open-obligation")
 *Open obligation.* Relate HTTP bytes to the {bpref "http-gateway-dispatch"}[handler exchange] and justify forced triggers. Establish delivery and reply order separately. A retry may answer first. Anonymous local retries can reuse an active run or start another. Durable retries require the same identity and exact submission. Show that replicas preserve each {bpref "jobset-history-lookup"}[run handle and its original selections] across recovery. A gRPC adapter needs its own correspondence.
 :::
 

@@ -8,6 +8,7 @@ public import Hydra.Web.Jobsets.Inventory
 public import Hydra.Web.Jobsets.OutputPath
 public import Hydra.Scheduler.RemotePlanner
 import Std.Sync.Mutex
+import Std.Data.TreeMap
 import all Init.System.IO
 import all Init.System.ST
 
@@ -67,6 +68,8 @@ public structure Runtime where
   workerName : Hydra.Store.Realization.Bundle → Option String := fun _ => none
   /-- Dispatch work cited from a particular trusted evaluator store. -/
   dispatchFrom : Option (String → AdmissionDispatch) := none
+  /-- Configured roles and any live per-route call counters. -/
+  machines : BaseIO (Array Machine) := pure #[]
 
 /-- A successful realization observation at its configured worker. -/
 public structure Realized where
@@ -207,7 +210,7 @@ public def Tools.runtime (tools : Tools) (processes : Option Iets.Processes := n
 
 private structure Entry where
   jobset : Jobset
-  previous : Array Run := #[]
+  previous : Std.TreeMap Nat Run := {}
   latest : Option Run := none
   task : Option (Task (Except IO.Error Unit)) := none
 
@@ -223,6 +226,13 @@ private structure LocalService where
   state : Std.Mutex State
   epoch : String
 
+private def directMachines (workers : Array Worker) (pool : Pool) : BaseIO (Array Machine) := do
+  let load ← pool.load
+  let routes := workers.mapIdx fun i worker =>
+    { role := .realization, name := worker.name, systems := worker.systems, slots := some worker.slots
+      inUse := load[i]?.map (·.held) : Machine }
+  return #[{ role := .evaluation, name := "Iets" }] ++ routes
+
 /-- Configure Iets and the Nix realization effect. A configured pool is shared
 by all jobsets. Its worker stores receive derivations from the evaluation store. -/
 public def Config.runtime (config : Config) (processes : Option Iets.Processes := none)
@@ -235,18 +245,27 @@ public def Config.runtime (config : Config) (processes : Option Iets.Processes :
   let some workers := config.workers | do
     if config.realizationPlanner.isSome || planner.isSome then
       throw (IO.userError "realizationPlanner requires a configured direct worker inventory")
-    return runtime
+    return { runtime with machines := pure #[
+      { role := .evaluation, name := "Iets" }, { role := .realization, name := "Nix store" }] }
   if config.realizationPlanner.isSome && planner.isNone then
     throw (IO.userError "the gateway must supply its configured planner transport")
   let pool ← planner.elim (Pool.open workers) (Pool.openWith workers)
   return { runtime with
+    machines := directMachines workers pool
     dispatch := pool.dispatch tools.nix ⟨tools.nixStore, tools.store⟩ tools.storeDir
     dispatchFrom := some fun origin => pool.dispatch tools.nix ⟨tools.nixStore, origin⟩ tools.storeDir
     workerName := fun bundle => (workers.find? (·.store == bundle.client.store)).map (·.name) }
 
-private def LocalService.list (service : LocalService) : IO (Array Summary) := service.state.atomically do
-  return (← get).entries.map fun entry =>
-    ⟨entry.jobset.project, entry.jobset.name, entry.jobset.enabled, entry.latest.map (·.id)⟩
+private def LocalService.list (service : LocalService) : IO (Array Summary) := do
+  let entries ← service.state.atomically do return (← get).entries
+  return entries.map fun entry =>
+    ⟨entry.jobset.project, entry.jobset.name, entry.jobset.enabled,
+      entry.latest.map fun run => .observed run.id service.epoch run.summary⟩
+
+private def LocalService.steps (service : LocalService) : IO (Array StepSummary) := do
+  let entries ← service.state.atomically do return (← get).entries
+  return entries.map fun entry => StepSummary.ofLatest entry.jobset.project entry.jobset.name
+    entry.jobset.enabled service.epoch entry.latest
 
 private def LocalService.read (service : LocalService) (project name : String) : IO (Option Detail) :=
   service.state.atomically do
@@ -261,8 +280,31 @@ private def LocalService.history (service : LocalService) (project name : String
       return (← get).entries.find? (fun e => (e.jobset.project, e.jobset.name) == (project, name))
     | return none
   let handle := fun (run : Run) => (⟨some service.epoch, run.id⟩ : RunHandle)
-  let runs := entry.previous.map handle
+  let runs := entry.previous.toArray.map fun (_, run) => handle run
   return some ⟨project, name, entry.latest.elim runs fun last => runs.push (handle last)⟩
+
+/-- Seek within one immutable snapshot, outside the mutex. The first
+page fixes the last visible run even if subsequent triggers append work. -/
+private def LocalService.historyPage (service : LocalService) (project name : String)
+    (cursor : Option HistoryCursor) (limit : Nat) : IO HistoryResult := do
+  unless 0 < limit && limit ≤ maxHistoryPageSize do throw (IO.userError "invalid history page width")
+  let some entry ← service.state.atomically do
+      return (← get).entries.find? (fun e => (e.jobset.project, e.jobset.name) == (project, name))
+    | return .unknown
+  let some last := entry.latest
+    | return if cursor.isSome then .expired else .page ⟨project, name, #[], 0, none, none⟩
+  let handle := fun id => (⟨some service.epoch, id⟩ : RunHandle)
+  let after := cursor.elim 0 (·.after)
+  let bound := cursor.elim (handle last.id) (·.through)
+  if cursor.isSome && (after == 0 || after ≥ bound.id || bound.epoch != some service.epoch ||
+      (bound.id != last.id && !entry.previous.contains bound.id)) then return .expired
+  let mut runs := #[]
+  for (id, _) in entry.previous[after<...*] do
+    if id > bound.id then break
+    runs := runs.push (handle id)
+    if runs.size == limit then break
+  if runs.size < limit && last.id == bound.id then runs := runs.push bound
+  historySlice project name cursor limit bound runs
 
 private def LocalService.run (service : LocalService) (project name epoch : String) (id : Nat) :
     IO (Option RunDetail) := do
@@ -270,7 +312,7 @@ private def LocalService.run (service : LocalService) (project name epoch : Stri
   let some entry ← service.state.atomically do
       return (← get).entries.find? (fun e => (e.jobset.project, e.jobset.name) == (project, name))
     | return none
-  let found := entry.latest.filter (·.id == id) <|> entry.previous.find? (·.id == id)
+  let found := entry.latest.filter (·.id == id) <|> entry.previous.get? id
   return found.map fun run => ⟨project, name, epoch, entry.jobset.selections, run⟩
 
 private def LocalService.updateRun (service : LocalService) (index id : Nat) (update : Run → Run) : IO Unit :=
@@ -391,7 +433,7 @@ private def LocalService.trigger (service : LocalService) (project name : String
       if run.status == .running then return .accepted run.id true
     let run : Run := { id := state.nextRunId, source := entry.jobset.source }
     let task ← IO.asTask (prio := .dedicated) (service.execute index entry.jobset run)
-    let previous := entry.latest.elim entry.previous entry.previous.push
+    let previous := entry.latest.elim entry.previous fun run => entry.previous.insert run.id run
     let entries := state.entries.set! index { entry with previous, latest := some run, task := some task }
     set (⟨entries, state.nextRunId + 1⟩ : State)
     return .accepted run.id false
@@ -407,7 +449,9 @@ public def openWith (jobsets : Array Jobset) (runtime : Runtime) : IO Service :=
   let epoch ← freshEpoch false
   let service : LocalService := ⟨runtime, ← Std.Mutex.new { entries }, epoch⟩
   return ⟨service.list, service.read, (fun project name force _ => service.trigger project name force),
-    service.history, service.run⟩
+    service.history, service.run, service.historyPage,
+    (do return { mode := .local, machines := ← runtime.machines, jobsets := ← service.list }),
+    service.steps⟩
 
 /-- Check the static operator configuration and use the configured Iets and Nix tools. -/
 public def openService (config : Config) : IO Service := do

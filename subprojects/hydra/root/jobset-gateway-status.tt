@@ -1,0 +1,83 @@
+[% USE HTML %]
+[% labels = { all = 'All', running = 'Running', pending = 'Pending', failed = 'Failed',
+              unconfirmed = 'Unconfirmed', succeeded = 'Succeeded', unavailable = 'Unavailable', idle = 'No run' } %]
+[% colours = { running = 'primary', pending = 'warning', failed = 'danger', unconfirmed = 'warning',
+               succeeded = 'success', unavailable = 'secondary', idle = 'light' } %]
+[% WRAPPER layout.tt title=gatewayTitle %]
+  [% IF gatewayProjectName.defined %]
+    <p class="text-break">Project <strong>[% HTML.escape(gatewayProjectName) %]</strong>
+      [% IF gatewayJobsetName %] / Jobset <strong>[% HTML.escape(gatewayJobsetName.1) %]</strong>[% END %]</p>
+  [% END %]
+  <p>
+    [% IF gatewayView == 'queue' %]
+      Pending and running evaluations and builds from each jobset’s latest run.
+      The service does not report queue positions.
+    [% ELSIF gatewayView == 'running' %]
+      Builds reported as running in each jobset’s latest run.
+    [% ELSIF gatewayView == 'evals' %]
+      Evaluation results and progress for the latest run of each jobset.
+    [% ELSIF gatewayView == 'builds' %]
+      Reported builds from the latest run of each jobset.
+    [% ELSE %]
+      Each jobset shows its latest run. Filters count individual evaluations and reported builds.
+      The service does not report queue positions.
+    [% END %]
+  </p>
+  [% IF gatewayView != 'all' && gatewayUnavailable %]
+    <p class="alert alert-warning">Activity unavailable for [% gatewayUnavailable %]&nbsp;[% IF gatewayUnavailable == 1 %]jobset[% ELSE %]jobsets[% END %] in this view.</p>
+  [% END %]
+  [% UNLESS gatewayView == 'running' %]
+    <nav aria-label="Filter by status" class="nav nav-pills mb-3">
+      [% FOREACH filter IN gatewayFilters %]
+        [% key = filter.key %]
+        <a class="nav-link[% IF gatewayState == key %] active[% END %]"
+           [% IF gatewayState == key %]aria-current="page"[% END %]
+           [% HTML.attributes(href => filter.url) %]>[% labels.$key %]
+          <span class="badge badge-light">[% filter.count %]</span></a>
+      [% END %]
+    </nav>
+  [% END %]
+  [% IF gatewayRows.size %]
+    [% jobsets = c.controller('Jobset') %]
+    <div class="gateway-results table-responsive">
+      <table class="table table-condensed table-striped gateway-records" id="gateway-status">
+        <thead>
+          <tr><th>Project / Jobset</th><th>Run</th><th>Work</th><th>Status</th><th>Worker</th></tr>
+        </thead>
+        <tbody>
+          [% FOREACH row IN gatewayRows %]
+            [% key = row.status %]
+            [% runState = row.runStatus %]
+            <tr>
+              <td class="text-break">
+                <a [% HTML.attributes(href => c.controller('Project').gatewayProjectUrl(c, row.project)) %]>[% HTML.escape(row.project) %]</a> /
+                <a [% HTML.attributes(href => jobsets.gatewayJobsetUrl(c, row.project, row.name)) %]>[% HTML.escape(row.name) %]</a>
+                [% UNLESS row.enabled %]<span class="badge badge-secondary">Disabled</span>[% END %]
+              </td>
+              <td data-field="Run">
+                [% IF row.epoch.defined %]
+                  <a [% HTML.attributes(href => jobsets.gatewayJobsetUrl(c, row.project, row.name, 'run', row.epoch, row.runId)) %]>#[% row.runId %]</a>
+                [% ELSIF row.runId.defined %]#[% row.runId %][% ELSE %]&mdash;[% END %]
+                [% IF runState %]&nbsp;([% labels.$runState %])[% END %]
+              </td>
+              <td class="text-break" data-field="Work">
+                [% IF row.selection %]
+                  <a [% HTML.attributes(href => jobsets.gatewayBuildUrl(c, row.project, row.name, row.epoch, row.runId, row.selection)) %]><tt>[% HTML.escape(gatewayJobName(row.selection.name)) %]</tt>
+                    <span class="badge badge-light text-wrap">[% HTML.escape(row.selection.output) %]</span></a>
+                [% ELSIF runState %]Evaluation[% ELSIF row.runId.defined %]Registered run[% ELSE %]&mdash;[% END %]
+              </td>
+              <td data-field="Status"><span class="badge badge-[% colours.$key %]">[% labels.$key %]</span></td>
+              <td class="text-break" data-field="Worker">[% IF row.worker.length %][% HTML.escape(row.worker) %][% ELSE %]&mdash;[% END %]</td>
+            </tr>
+          [% END %]
+        </tbody>
+      </table>
+    </div>
+  [% ELSIF gatewayFilters.0.count %]
+    <p>No entries match this status.</p>
+  [% ELSIF gatewayHasJobsets %]
+    <p>No matching work was reported in the latest runs.</p>
+  [% ELSE %]
+    <p>No jobsets are configured.</p>
+  [% END %]
+[% END %]

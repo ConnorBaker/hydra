@@ -68,7 +68,21 @@ nix run .#hydra-web -- ./jobsets.json
 
 Open [example/main](http://127.0.0.1:3000/jobset/example/main) and choose *Evaluate jobset*. Refresh for evaluation, build status and store paths.
 
-Open *Evaluation history* to inspect earlier runs. If two or more runs have links, choose different runs under *Base run* and *Compare with*, then select *Compare runs*. Follow either run or a reported build for details.
+Open the *Status* menu to inspect each jobset’s latest run. *Queue* shows pending and running evaluations and builds. *Running builds* excludes evaluations. Use *Latest builds* in the *Project* or *Jobset* menu to narrow the list.
+
+*Jobset status* distinguishes *No run* from *Unavailable*. The durable gateway lists registrations without progress. Follow a run link when available. Older work can still be active. These views cannot tell you queue positions.
+
+Use *Search* for a case-insensitive literal match on project and jobset names. For builds in the latest summaries, it also matches the displayed job, output or worker name. Each page reads fresh summaries and shows up to 50 matches. Results can move between pages.
+
+From the *Status* menu, open any of these views. Each makes a {bpref "jobset-status-replacement"}[separate request]. The runs can change between reads.
+
+* *Latest steps* shows reported starts in order within each local build. Choose a job and output to open *Build steps*. For remote registrations, follow the run link when available.
+* *Machine status* lists configured roles. For direct worker pools, *In use* counts outstanding calls from this gateway. A listed role can be offline.
+* *Queue Runner Status* shows the service mode, shared limits when available and latest progress counts. Select a linked count to inspect the matching evaluations or builds. These counts cannot establish queue depth or free capacity.
+
+Open *Evaluation history* to browse up to 32 runs per page, oldest first. *Next page* keeps the first page’s {bpref "jobset-history-page"}[upper bound]. To include newer runs, select *Restart history* or refresh the first page. If a page expires, reopen the history from the jobset.
+
+Choose two different linked runs under *Base run* and *Compare with*, then select *Compare runs*. To compare across pages, use *Keep for comparison* to carry a run to the next page.
 
 The Perl site reads the runs separately. It matches each selected output by job name segments and output name. `"a.b"` is one segment and `a.b` is two. *No build reported* means the run selected that output but has no build record for it. *Not selected* says nothing about whether the job exists. Equal source strings can resolve to different inputs.
 
@@ -122,7 +136,7 @@ Keep the UTF-8 encoding of `native-realization/` followed by the pool name withi
 tag := "local-hydra-deployment"
 %%%
 
-For the local greeting, run `nix run .#hydra-local-direct -- ./examples/local/deployment.json`. It starts the site and `hydra-direct-gateway`. The gateway file accepts `jobsets`, optional `tools` and `workers`. Omit `realizationPlanner` or set it to `null`. Every other top-level field, including `remote`, is rejected. The store selectors in `tools` and `workers` can still point to remote Nix stores. The gateway remembers each jobset’s latest run in memory and counts outstanding calls to configured workers.
+For the local greeting, run `nix run .#hydra-local-direct -- ./examples/local/deployment.json`. It starts the site and `hydra-direct-gateway`. The gateway file accepts `jobsets`, optional `tools` and `workers`. Omit `realizationPlanner` or set it to `null`. Every other top-level field, including `remote`, is rejected. The store selectors in `tools` and `workers` can still point to remote Nix stores. The gateway retains each jobset’s runs in memory until restart and counts outstanding calls to configured workers.
 
 Use `hydra-local-web` for the general `hydra-web-gateway`, including remote jobsets or a planner running separately. Both launchers reject requests to start extra services. The greeting uses the same {bpref "jobset-web-gateway"}[local jobset service] through either gateway. The {bpref "jobset-trigger-coalescing"}[trigger law] concerns that service. Package selection and launcher wiring require separate checks.
 

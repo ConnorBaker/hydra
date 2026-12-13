@@ -1,0 +1,67 @@
+[% USE HTML %]
+[% WRAPPER layout.tt title="Search results" %]
+  [% project = c.controller('Project') %]
+  [% jobset = c.controller('Jobset') %]
+  <p class="text-break">Matches for <strong>[% HTML.escape(gatewayQuery) %]</strong> in project and jobset names,
+    plus job names, output names and workers reported for each jobset's latest run.
+    Earlier runs and store paths are excluded.</p>
+  [% IF resource.total > resource.pageSize || resource.page > 1 %]
+    [% offset = (resource.page - 1) * resource.pageSize %]
+    <nav aria-label="Search results" class="mb-3">
+      [% IF resource.page > 1 %]
+        <a rel="prev" [% HTML.attributes(href => c.uri_for('/search', {query => gatewayQuery, page => resource.page - 1})) %]>Previous</a>
+      [% END %]
+      [% IF offset < resource.total %]
+        [% last = offset + resource.pageSize %]
+        [% IF last > resource.total; last = resource.total; END %]
+        <span class="mx-2">[% offset + 1 %]–[% last %] of [% resource.total %] matches</span>
+        [% IF last < resource.total %]
+          <a rel="next" [% HTML.attributes(href => c.uri_for('/search', {query => gatewayQuery, page => resource.page + 1})) %]>Next</a>
+        [% END %]
+      [% ELSE %]
+        <a class="mx-2" [% HTML.attributes(href => c.uri_for('/search', {query => gatewayQuery})) %]>First page</a>
+      [% END %]
+      <small class="d-block">Each page uses a fresh summary. Matches may change between pages.</small>
+    </nav>
+  [% END %]
+  [% IF resource.projects.size %]
+    <h2>Projects</h2>
+    <ul>
+      [% FOREACH p IN resource.projects %]
+        <li class="text-break"><a [% HTML.attributes(href => project.gatewayProjectUrl(c, p)) %]>[% HTML.escape(p) %]</a></li>
+      [% END %]
+    </ul>
+  [% END %]
+  [% IF resource.jobsets.size %]
+    <h2>Jobsets</h2>
+    <ul>
+      [% FOREACH j IN resource.jobsets %]
+        <li class="text-break"><a [% HTML.attributes(href => jobset.gatewayJobsetUrl(c, j.project, j.name)) %]>[% HTML.escape(j.project) %] / [% HTML.escape(j.name) %]</a>
+          [% UNLESS j.enabled %]<span class="badge badge-secondary">Disabled</span>[% END %]</li>
+      [% END %]
+    </ul>
+  [% END %]
+  [% IF resource.builds.size %]
+    <h2>Builds</h2>
+    <div class="gateway-results table-responsive">
+      <table class="table table-condensed table-striped gateway-records">
+        <thead><tr><th>Project / Jobset</th><th>Run</th><th>Job and output</th><th>Worker</th></tr></thead>
+        <tbody>
+          [% FOREACH b IN resource.builds %]
+            <tr>
+              <td class="text-break"><a [% HTML.attributes(href => jobset.gatewayJobsetUrl(c, b.project, b.name)) %]>[% HTML.escape(b.project) %] / [% HTML.escape(b.name) %]</a></td>
+              <td data-field="Run"><a [% HTML.attributes(href => jobset.gatewayJobsetUrl(c, b.project, b.name, 'run', b.epoch, b.runId)) %]>#[% b.runId %]</a></td>
+              <td data-field="Job and output" class="text-break">
+                <a [% HTML.attributes(href => jobset.gatewayBuildUrl(c, b.project, b.name, b.epoch, b.runId, b.selection)) %]><tt>[% HTML.escape(gatewayJobName(b.selection.name)) %]</tt>
+                  <span class="badge badge-light text-wrap">[% HTML.escape(b.selection.output) %]</span></a>
+              </td>
+              <td data-field="Worker" class="text-break">[% IF b.worker.length %][% HTML.escape(b.worker) %][% ELSE %]&mdash;[% END %]</td>
+            </tr>
+          [% END %]
+        </tbody>
+      </table>
+    </div>
+  [% ELSIF !resource.projects.size && !resource.jobsets.size %]
+    <p>[% IF resource.page > 1 %]No matches on this page.[% ELSE %]No matches found.[% END %]</p>
+  [% END %]
+[% END %]

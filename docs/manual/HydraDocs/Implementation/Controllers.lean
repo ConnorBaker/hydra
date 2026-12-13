@@ -150,7 +150,7 @@ In the {ref "local-hydra-deployment"}[local example], open *Projects*, then *loc
   * Gateway evidence
   * Still missing in gateway mode
 * * Find a project
-  * Projects group the jobsets returned by the service. An empty list shows a message.
+  * Browse configured jobsets. Search projects, jobsets and reported builds in the latest summaries.
   * Projects without jobsets, descriptions and project creation
 * * Configure a jobset
   * Read the source, enabled state and selected outputs.
@@ -162,11 +162,11 @@ In the {ref "local-hydra-deployment"}[local example], open *Projects*, then *loc
   * Configured selections and their reported builds
   * All evaluated jobs, per-job history and charts
 * * Inspect build steps
-  * A linked build can show reported builds, substitutions and copies.
-  * Live progress, step pages, build and step logs
+  * Latest local steps per jobset and reported activities on linked builds
+  * Live progress, ordering across builds, step pages and logs
 * * Check status
-  * Counts for the selected builds in the latest run
-  * Site-wide queue, running work, machine status and latest steps
+  * Latest reported evaluations and builds, configured roles, limits and observed pool usage
+  * Older active work, queue positions, worker liveness and free capacity
 * * Trace dependencies
   * Derivation and output paths when supplied
   * Build and runtime dependency graphs and reverse links
@@ -177,7 +177,7 @@ In the {ref "local-hydra-deployment"}[local example], open *Projects*, then *loc
 
 The local gateway reads structured diagnostics alongside the result of the selected Nix build. Once the client returns, the gateway reports build, substitution and copy starts in order. A failed dependency can close before the requested derivation starts. The step list omits raw log messages and store addresses.
 
-A missing trace means the service supplied no step information. An empty trace records zero observed starts. Neither establishes a cache hit. Closing a step alone gives no verdict. The gateway also lacks site search, reproduction instructions and controls to keep, cancel, restart or reprioritize builds. Account management and administration remain outside the local gateway.
+A missing trace means the service supplied no step information. An empty trace records zero observed starts. Neither establishes a cache hit. Closing a step alone gives no verdict. The gateway also lacks reproduction instructions and controls to keep, cancel, restart or reprioritize builds. Account management and administration remain outside the local gateway.
 
 ## From a trigger to a durable run
 
@@ -243,6 +243,12 @@ After a lost registration reply, retry the project, jobset, nonblank token and f
 Fix the decoded command, configured service and initial IO state. Constrain replies to the handler’s result. A synchronous request and reply are possible exactly when the caller sends that command and the gateway sends the checked service answer or, on exception, unavailability.
 :::
 
+:::theorem "jobset-status-replacement" (parent := "jobset-web-implementation") (uses := "jobset-gateway-endpoint, jobset-gateway-substitution") (lean := "Hydra.Web.Http.Observation.status_replacement_iff")
+Fix one decoded Operations or Steps command and an initial state for each service. Every finite caller trace of the replacement is possible at the original exactly when the selected callbacks return equal data or both raise an error. This compares one invocation, including possible reply loss. A retry can observe changed state.
+:::
+
+A gateway that returns an empty steps list on failure introduces a successful observation where the original could report only unavailability.
+
 :::theorem "jobset-gateway-read-failure" (parent := "jobset-web-implementation") (uses := "jobset-gateway-endpoint, jobset-gateway-checked-reply") (lean := "Hydra.Web.Http.Observation.failed_read_is_not_absence")
 When a read raises an exception, checking the key alone would allow an absent jobset. The handler admits unavailability and excludes absence.
 :::
@@ -258,6 +264,20 @@ The caller selects one entry from the history reply in its local cell. The two p
 
 For example, a history containing only `(101, 7)` and `(102, 8)` cannot supply a link to `(101, 8)`. A missing epoch supplies no link. The services and their initial states can differ. Even a disclosed handle can yield explicit absence on the next call. Unavailability and a cut remain distinct.
 :::
+
+:::theorem "jobset-history-page" (parent := "jobset-web-implementation") (uses := "jobset-history-follow-up, jobset-gateway-endpoint") (lean := "Hydra.Jobset.HistoryPage.valid, Hydra.Protocol.JobsetGateway.pageMatches, Hydra.Web.Http.Observation.historyPage_iff, Hydra.Web.Http.Observation.page_run_iff")
+At the requested jobset, cursor and width, a checked page result corresponds exactly to that service answer. Only a continuation can report expiration. For a given checked page, the two projected exchanges can deliver a run observation exactly when the first service returns that page, its chosen entry supplies the nonblank epoch and run number, and the second service returns that observation at the selected key. The second answer can still be absence.
+:::
+
+The check enforces increasing run numbers, the requested range and a full page before a continuation. It cannot prove completeness. After run 1 with an upper bound of run 3, a page containing only run 3 could omit run 2.
+
+:::theorem "jobset-history-cut" (parent := "jobset-web-implementation") (uses := "jobset-history-page") (lean := "Hydra.Web.Jobsets.DurableService.resume_at_cut, Hydra.Web.Jobsets.DurableService.history_width")
+The first page fixes the latest registration as the upper bound. On continuation the durable adapter checks that handle again. If the jobset history has only grown by appending registrations and the registry returns the exact requested rows, the page check receives precisely the handles it would have received at the original cut.
+:::
+
+Each page reads in increasing invocation order, starting after the previous page's last run. The HTTP adapter lets the caller choose 1 to 256 handles per page without limiting the total history. A missing or changed upper handle expires the continuation. An empty first page has no continuation. A legacy bound with no epoch cannot distinguish a replacement that reuses its number.
+
+A cursor selects a range. It cannot establish what a caller has seen. An insertion behind the cursor can be missed, and deleting an intermediate registration can leave both the cursor and the upper handle unchanged. The provider must preserve the earlier scoped history.
 
 :::theorem "jobset-history-lookup" (parent := "jobset-web-implementation") (uses := "jobset-service-interface, typed-gateway-registration") (lean := "Hydra.Web.Jobsets.DurableService.history_iff")
 For a configured jobset and positive `UInt64` run number, request one registration after the preceding number. A read returns a run exactly when the first receipt matches the number and epoch and the reader successfully observes that receipt. The reply carries its original selections, run number and source.
@@ -275,7 +295,11 @@ For the same service, initial IO state and loss model, the HTTP dispatcher and t
 If dispatch returned durable replay, local reuse with the same run number and Boolean passes the command checks. The caller may observe replay or a cut. Reporting reuse would change the trace.
 :::
 
+`GET /api/v1/operations` returns `operations` for Machine Status and Queue Runner Status. Separate evaluation and realization roles can share a name. Configuration alone cannot establish liveness. `GET /api/v1/steps` returns `steps` for Latest Steps in a separate call. Both routes reject other methods with 405 and return 500 on service exceptions.
+
 `GET /api/v1/jobsets` lists summaries. `GET /api/v1/jobsets/{project}/{name}` returns the current settings and latest run, if any. Append `/runs` to list handles for that jobset, then `/{epoch}/{id}` to inspect one run and its original selections. The gateway requires a nonblank epoch and a canonical unsigned decimal run number. It returns 500 for a service failure or mismatched reply.
+
+For bounded traversal, append `/runs/page/{limit}/first` to the jobset URL. Use a canonical positive decimal limit up to 256 or `default` for the registry maximum of 256. When `next` is present, request `/runs/page/{limit}/{after}/{throughID}/{throughEpoch}` using `next.after` and both fields of `next.through`. The run numbers must satisfy `0 < after < throughID`. Omit the last segment for a legacy upper bound with a null epoch. On these routes invalid field values return 400 with `invalid_page`. An expired continuation returns 404 with `expired_history`.
 
 The {ref "check-browser-replay"}[Perl client] expects strictly increasing run numbers and, when present, a positive decimal epoch of up to 40 digits without leading zeros. The client accepts a 404 as absence only with `unknown_jobset` for detail or history and `unknown_run` for an exact lookup. Route errors, partial replies and service failures leave the observation unavailable.
 

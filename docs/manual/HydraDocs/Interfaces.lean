@@ -110,8 +110,12 @@ Terminal status records how evaluation ended. A missing name establishes {bpref 
 Evaluation interface
 :::
 
-:::definition "jobset-service-interface" (parent := "evaluation-contracts") (lean := "Hydra.Jobset.Service, Hydra.Jobset.Detail, Hydra.Jobset.History, Hydra.Jobset.RunHandle, Hydra.Jobset.RunDetail, Hydra.Jobset.TriggerResult")
+:::definition "jobset-service-interface" (parent := "evaluation-contracts") (lean := "Hydra.Jobset.Service, Hydra.Jobset.Detail, Hydra.Jobset.History, Hydra.Jobset.RunHandle, Hydra.Jobset.RunDetail, Hydra.Jobset.TriggerResult, Hydra.Jobset.Operations, Hydra.Jobset.Machine, Hydra.Jobset.StepSummary")
 Callers can group the summaries from `list` by project name. `read` reports whether the jobset exists. For a configured jobset it gives the enabled flag, source, selected outputs and latest run if available. The latest run can have an earlier source and different selections.
+
+`operations` pairs one listing with the gateway’s configured evaluation and realization routes. A route can advertise systems or fixed profiles without being reachable. A direct worker’s `inUse` counts outstanding calls from this gateway’s pool. A failed call can release a slot while remote work continues. Shared reservation limits apply across routes. The listing and the counters can come from different instants.
+
+`steps` reports the latest run for each configured jobset where available. Registration alone leaves the build list unknown. Earlier runs may still be active.
 
 `history` lists retained run numbers for the project and jobset. A handle with an epoch supports an exact `run` request using both fields. The reply includes the original selections. A missing epoch leaves the number visible without a stable link. Retention depends on the provider. A failed read cannot establish absence.
 
@@ -123,6 +127,12 @@ In one run detail, a step lookup returns an activity exactly when the project, j
 
 A scheduled decision alone supplies no trace. An empty trace records zero observed starts. Observing an activity end leaves its outcome open unless the provider reports a result.
 :::
+
+:::theorem "jobset-list-projections" (parent := "evaluation-contracts") (uses := "jobset-service-interface, jobset-activity-attribution") (lean := "Hydra.Jobset.Run.summary_build_iff, Hydra.Jobset.StepSummary.ofLatest_build_iff")
+For a local run the build at each position in the summary has the original selection, status and worker. The steps view preserves that selection and its optional activity trace in order. A missing selection can fail the run without creating a build record.
+:::
+
+Each local list or steps request takes one snapshot of the jobsets. A new run can replace an earlier one between requests. A durable listing shows a registration when available and omits progress. Use the run link to request detail. An older registration may lack an epoch.
 
 :::definition "evaluator-report-interface" (parent := "evaluation-contracts") (uses := "accepted-report-prefix") (lean := "Hydra.Evaluator.Backend")
 *Operation.* `interpret` gives each event a segmented job name and a job or diagnostic. For one invocation, `run` delivers events to a callback and returns the outcome.

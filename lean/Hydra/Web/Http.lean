@@ -77,6 +77,31 @@ private def trigger (service : Jobset.Service) (project name : String)
     jsonResponse .accepted (Json.mkObj [("accepted", toJson true), ("runId", toJson runId),
       ("durable", toJson true), ("replayed", toJson replayed)])
 
+private def decimal? (segment : String) : Option Nat := do
+  let value ← segment.toNat?
+  guard (toString value == segment)
+  return value
+
+private def historyPage (service : Jobset.Service) (p n width : String)
+    (resume : Option (String × String × Option String)) :
+    ContextAsync (Response Body.Full) := do
+  let invalid := errorResponse .badRequest "invalid history page request" (code := some "invalid_page")
+  let some limit := if width == "default" then some Jobset.maxHistoryPageSize else decimal? width
+    | invalid
+  unless 0 < limit && limit ≤ Jobset.maxHistoryPageSize do return ← invalid
+  let cursor ← match resume with
+    | none => pure none
+    | some (position, bound, epoch) =>
+      let some after := decimal? position | return ← invalid
+      let some id := decimal? bound | return ← invalid
+      unless 0 < after && after < id && !epoch.any (·.trimAscii.isEmpty) do return ← invalid
+      pure (some (⟨after, ⟨epoch, id⟩⟩ : Jobset.HistoryCursor))
+  let .observed answer ← dispatch service (.historyPage p n cursor limit) | unavailable
+  match answer.val with
+  | .unknown => errorResponse .notFound "unknown jobset" (code := some "unknown_jobset")
+  | .expired => errorResponse .notFound "history cursor expired" (code := some "expired_history")
+  | .page page => jsonResponse .ok (toJson page)
+
 private def route (service : Jobset.Service) (request : Request Body.Stream) :
     ContextAsync (Response Body.Full) := do
   let .originForm path _ := request.line.uri
@@ -84,6 +109,12 @@ private def route (service : Jobset.Service) (request : Request Body.Stream) :
   let some parts := path.segments.mapM URI.EncodedSegment.decode
     | errorResponse .badRequest "expected UTF-8 path segments"
   match parts, request.line.method with
+  | #["api", "v1", "operations"], .get =>
+    let .observed status ← dispatch service .operations | unavailable
+    jsonResponse .ok (Json.mkObj [("operations", toJson status)])
+  | #["api", "v1", "steps"], .get =>
+    let .observed steps ← dispatch service .steps | unavailable
+    jsonResponse .ok (Json.mkObj [("steps", toJson steps)])
   | #["api", "v1", "jobsets"], .get =>
     let .observed summaries ← dispatch service .list | unavailable
     jsonResponse .ok (Json.mkObj [("jobsets", toJson summaries)])
@@ -97,6 +128,12 @@ private def route (service : Jobset.Service) (request : Request Body.Stream) :
     match answer with
     | some history => jsonResponse .ok (toJson history.val)
     | none => errorResponse .notFound "unknown jobset" (code := some "unknown_jobset")
+  | #["api", "v1", "jobsets", p, n, "runs", "page", width, "first"], .get =>
+    historyPage service p n width none
+  | #["api", "v1", "jobsets", p, n, "runs", "page", width, after, bound], .get =>
+    historyPage service p n width (some (after, bound, none))
+  | #["api", "v1", "jobsets", p, n, "runs", "page", width, after, bound, epoch], .get =>
+    historyPage service p n width (some (after, bound, some epoch))
   | #["api", "v1", "jobsets", project, name, "runs", epoch, id], .get =>
     let some runId := id.toNat?
       | errorResponse .badRequest "expected a decimal run ID" (code := some "invalid_run")
@@ -109,9 +146,13 @@ private def route (service : Jobset.Service) (request : Request Body.Stream) :
     | none => errorResponse .notFound "unknown run" (code := some "unknown_run")
   | #["api", "v1", "jobsets", project, name, "trigger"], .post =>
     trigger service project name request
+  | #["api", "v1", "operations"], _ | #["api", "v1", "steps"], _
   | #["api", "v1", "jobsets"], _ | #["api", "v1", "jobsets", _, _], _
   | #["api", "v1", "jobsets", _, _, "runs"], _
-  | #["api", "v1", "jobsets", _, _, "runs", _, _], _ =>
+  | #["api", "v1", "jobsets", _, _, "runs", _, _], _
+  | #["api", "v1", "jobsets", _, _, "runs", "page", _, "first"], _
+  | #["api", "v1", "jobsets", _, _, "runs", "page", _, _, _], _
+  | #["api", "v1", "jobsets", _, _, "runs", "page", _, _, _, _], _ =>
     errorResponse .methodNotAllowed "expected GET" (some "GET")
   | #["api", "v1", "jobsets", _, _, "trigger"], _ =>
     errorResponse .methodNotAllowed "expected POST" (some "POST")

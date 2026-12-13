@@ -204,6 +204,53 @@ rejects('invalid jobset path component', $list, 200, {jobsets => [{%{$rows->[0]}
     eval { $gateway->read_run('p', 'j', '17', '00') };
     ok($@ && !@request, 'reject a noncanonical ID before calling the gateway');
 }
+{
+    my $first = sub { $gateway->read_history_page('p', 'j') };
+    my $end = {id => 100, epoch => '17'};
+    my $next = {after => 64, through => $end};
+    my $page = {project => 'p', name => 'j', after => 0, through => $end, next => $next,
+        runs => [map { +{id => 2 * $_, epoch => '15'} } 1 .. 32]};
+    my $result = reply($first, 200, $page);
+    is_deeply(\@request, ['GET', '/api/v1/jobsets/p/j/runs/page/32/first'], 'request first page');
+    is_deeply($result, $page, 'gaps in a full page');
+    my $more = sub { $gateway->read_history_page('p', 'j', $result->{next}) };
+    my $final = {%$page, after => 64, next => undef, runs => [$end]};
+    is_deeply(reply($more, 200, $final), $final, 'follow through the pinned handle');
+    is_deeply(\@request, ['GET', '/api/v1/jobsets/p/j/runs/page/32/64/100/17'], 'pin ID and epoch');
+    is(encode_json([$result->{after}, $result->{next}{after}, $result->{through}{id}]),
+        '[0,64,100]', 'cursor validation preserves numeric IDs');
+    my $legacy = {id => 100, epoch => undef};
+    my $old = sub { $gateway->read_history_page('p', 'j', {after => '64', through => $legacy}) };
+    my $unlinked = {%$final, through => $legacy, runs => [$legacy]};
+    is_deeply(reply($old, 200, $unlinked), $unlinked, 'legacy upper bound');
+    is($request[1], '/api/v1/jobsets/p/j/runs/page/32/64/100', 'omit legacy epoch');
+    my $empty = {%$page, runs => [], next => undef, through => undef};
+    is_deeply(reply($first, 200, $empty), $empty, 'empty first page');
+    is(reply($first, 404, {code => 'unknown_jobset'}), undef, 'missing jobset');
+    my $expired = {code => 'expired_history'};
+    is_deeply(reply($more, 404, {%$expired, error => 'private'}), $expired, 'expired cursor');
+    rejects('unexpected expiry', $first, 404, $expired);
+    rejects('expiry on success', $more, 200, {%$expired, project => 'p', name => 'j'});
+    rejects('failure during traversal', $more, 500, {error => 'failed'});
+    rejects('page in full history', sub { $gateway->read_history('p', 'j') }, 200, $page);
+    rejects('short nonfinal page', $first, 200, {%$page, runs => [$page->{runs}[-1]]});
+    rejects('oversized page', $first, 200, {%$page, runs => [@{$page->{runs}}, $end], next => undef});
+    rejects('cursor skips a row', $first, 200, {%$page, next => {%$next, after => 65}});
+    rejects('changed anchor', $more, 200, $unlinked);
+    rejects('missing anchor epoch', $old, 200, {%$unlinked, through => {id => 100}});
+    rejects('repeated last row', $more, 200, {%$final, runs => [$page->{runs}[-1], $end]});
+    rejects('wrong lower bound', $more, 200, {%$final, after => 63});
+    rejects('missing terminal row', $more, 200, {%$final, runs => [{id => 80, epoch => '17'}]});
+    ok(Hydra::Helper::JobsetGateway::compare_ids("18446744073709551615", "18446744073709551616") < 0,
+        "compare adjacent URL identifiers exactly");
+    my $huge = sub { $gateway->read_history_page('p', 'j', {after => '64',
+        through => {id => '18446744073709551616', epoch => '17'}}) };
+    my $rounded = {id => 18446744073709551615, epoch => '17'};
+    rejects('no rounding of large IDs', $huge, 200, {%$final, runs => [$rounded], through => $rounded});
+    @request = ();
+    eval { $gateway->read_history_page('p', 'j', {%$next, after => '064'}) };
+    ok($@ && !@request, 'reject malformed cursor before requesting');
+}
 $run->{status} = 'other';
 rejects('unknown run status', $read, 200, $latest);
 is(reply($read, 404, {code => 'unknown_jobset'}), undef, 'absent jobset');

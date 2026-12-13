@@ -9,6 +9,17 @@
 [% IF jobsetGatewayOnly %]
 <ul class="navbar-nav mr-auto">
   [% INCLUDE navItem uri=c.uri_for('/') title="Projects" %]
+  [% WRAPPER makeSubMenu title="Status" %]
+    [% INCLUDE menuItem uri=c.uri_for('/status', { view => 'queue' }) title="Queue" %]
+    [% INCLUDE menuItem uri=c.uri_for('/status', { view => 'running' }) title="Running builds" %]
+    [% INCLUDE menuItem uri=c.uri_for('/machines') title="Machine status" %]
+    [% INCLUDE menuItem uri=c.uri_for('/status', { view => 'evals' }) title="Latest evaluations" %]
+    [% INCLUDE menuItem uri=c.uri_for('/status', { view => 'builds' }) title="Latest builds" %]
+    [% INCLUDE menuItem uri=c.uri_for('/steps') title="Latest steps" %]
+    [% INCLUDE menuItem uri=c.uri_for('/queue-runner-status') title="Queue Runner Status" %]
+    <div class="dropdown-divider"></div>
+    [% INCLUDE menuItem uri=c.uri_for('/status') title="Jobset status" %]
+  [% END %]
   [% IF gatewayJobsetName %]
     [% gatewayProjectName = gatewayJobsetName.0 %]
   [% END %]
@@ -17,6 +28,7 @@
       <h6 class="dropdown-header">[% HTML.escape(gatewayProjectName) %]</h6>
       <div class="dropdown-divider"></div>
       [% INCLUDE menuItem uri=c.controller('Project').gatewayProjectUrl(c, gatewayProjectName) title="Overview" %]
+      [% INCLUDE menuItem uri=c.uri_for('/status', { view => 'builds', project => gatewayProjectName }) title="Latest builds" %]
     [% END %]
   [% END %]
   [% IF gatewayJobsetName %]
@@ -28,11 +40,18 @@
       [% INCLUDE menuItem uri=jobsetUrl _ '#tabs-evaluations' title="Evaluations" %]
       [% INCLUDE menuItem uri=jobsetUrl _ '#tabs-jobs' title="Jobs" %]
       [% INCLUDE menuItem uri=jobsetUrl _ '#tabs-builds' title="Builds" %]
+      [% INCLUDE menuItem uri=c.uri_for('/status', { view => 'builds', project => gatewayProjectName, jobset => gatewayJobsetName.1 }) title="Latest builds" %]
       [% INCLUDE menuItem uri=jobsetUrl _ '#tabs-status' title="Status" %]
       [% INCLUDE menuItem uri=jobsetUrl _ '#tabs-configuration' title="Configuration" %]
     [% END %]
   [% END %]
 </ul>
+[% IF enableSearch == "1" %]
+  <form class="form-inline" role="search" action="[% c.uri_for('/search') %]">
+    <input name="query" type="search" size="12" class="form-control" placeholder="Search" aria-label="Search"
+           required [% HTML.attributes(value => gatewayQuery) %]/>
+  </form>
+[% END %]
 [% IF gatewayJobsetName %]
   <script>
     // common.js selects a tab on page load. The same page can also be

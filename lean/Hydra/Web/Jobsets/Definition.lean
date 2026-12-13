@@ -74,4 +74,14 @@ public def freshEpoch (durable : Bool) : IO String := do
   let number := bytes.foldl (init := 0) fun n byte => n * 256 + byte.toNat
   return (if durable then "2" else "1") ++ toString number
 
+/-- Set the continuation from the last displayed invocation. The reader
+must have observed a nonempty slice ending at the cut or filling the page. -/
+public def historySlice (project name : String) (cursor : Option HistoryCursor)
+    (limit : Nat) (through : RunHandle) (runs : Array RunHandle) : IO HistoryResult := do
+  let more := runs.back?.bind fun last =>
+    if last.id < through.id then some (⟨last.id, through⟩ : HistoryCursor) else none
+  let page : HistoryPage := ⟨project, name, runs, cursor.elim 0 (·.after), some through, more⟩
+  unless page.valid cursor limit do throw (IO.userError "inconsistent history page")
+  return .page page
+
 end Hydra.Web.Jobsets

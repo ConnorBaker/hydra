@@ -1,6 +1,10 @@
 module
 
 public import Hydra.Web.Jobsets.ReadDetail
+public import Hydra.Protocol.JobsetRegistryRead
+import all Hydra.Jobset.Service
+import all Hydra.Controller.JobsetRunRegistry
+import all Hydra.Protocol.JobsetRegistryRead
 public import Hydra.Web.Jobsets.GatewayObservation
 import Hydra.EST
 import all Hydra.Web.Jobsets.GatewayObservation
@@ -111,5 +115,52 @@ public theorem history_iff {jobs p n epoch id detail} :
     refine Hydra.EST.bind_ok.mpr ⟨rows, u, page, ?_⟩
     simp only [first, number, handle, beq_self_eq_true, Bool.and_self, ↓reduceIte]
     exact Hydra.EST.bind_ok.mpr ⟨shown, t, seen, rfl⟩
+
+open Hydra.Jobset Hydra.Protocol.JobsetRegistryRead
+
+/-- Even a full history page fits in one registry page request. -/
+public theorem history_width : maxHistoryPageSize = Hydra.Controller.JobsetRunRegistry.maxPageSize := by
+  decide +kernel
+
+/-- Given an exact page observation, resuming at a still observable upper
+handle checks the same page as reading at the original cut. Later
+registrations need only extend this jobset's history. The two registry
+calls can see different states. -/
+public theorem resume_at_cut {jobs : Array Jobset} {p n limit} (cursor : HistoryCursor)
+    (before later : Snapshot Scope String Bool LaunchBinding)
+    (cut : String × Run Bool LaunchBinding)
+    (configured : jobs.any (fun job : Jobset => (job.project, job.name) == (p, n)) = true)
+    (width : 0 < limit ∧ limit ≤ maxHistoryPageSize)
+    (range : 0 < cursor.after ∧ cursor.after < cursor.through.id ∧ cursor.through.id < UInt64.size)
+    (latest : observe before (.latest (p, n)) = some cut)
+    (bound : cursor.through = ⟨cut.2.binding.producer.historyEpoch, invocation cut⟩)
+    (extendsScope : before.rows (p, n) <+: later.rows (p, n))
+    {anchor rows : Array DurableReceipt} {receipt}
+    (recheck : service.inventoryPage (p, n) (cursor.through.id - 1).toUInt64 1 s = .ok anchor u)
+    (first : anchor[0]? = some receipt) (same : handle receipt = cursor.through)
+    (read : service.inventoryPage (p, n) cursor.after.toUInt64 limit u = .ok rows t)
+    (exactPage : rows.toList.map (fun r => (r.triggerId, (⟨r.force, r.binding, r.attempt⟩ :
+      Run Bool LaunchBinding))) =
+        (observe later (.page (p, n) cursor.after.toUInt64 limit)).toList) :
+    service.historyPage jobs p n (some cursor) limit s =
+      historySlice p n (some cursor) limit cursor.through
+        ((observe before (.page (p, n) cursor.after.toUInt64 limit)).toList.map
+          (fun x => ⟨x.2.binding.producer.historyEpoch, invocation x⟩)).toArray t := by
+  have cutPage := page_at_cut before later (p, n) cursor.after.toUInt64 limit cut latest extendsScope
+  rw [← exactPage, List.takeWhile_map] at cutPage
+  simp only [historyPage, width.1, width.2, configured, range.1, range.2.1, range.2.2,
+    decide_true, Bool.and_self, ↓reduceIte]
+  erw [Hydra.EST.bind_of_ok _ recheck]
+  have sameHandle : (cursor.through == cursor.through) = true := by
+    rcases cursor.through with ⟨e,i⟩
+    change ((e == e) && (i == i)) = true
+    simp
+  simp only [first, Option.map_some, same, Option.filter, sameHandle, ↓reduceIte]
+  erw [Hydra.EST.bind_of_ok _ (show (pure (some cursor.through) : IO _) u =
+    .ok (some cursor.through) u from rfl)]
+  simp only [Option.elim]
+  erw [Hydra.EST.bind_of_ok _ read]
+  rw [← cutPage, List.map_map, bound]
+  rfl
 
 end Hydra.Web.Jobsets.DurableService

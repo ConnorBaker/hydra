@@ -46,4 +46,31 @@ public def readHistory (service : DurableService) (jobsets : Array Jobset)
   let shown ← readRun receipt
   return some ⟨project, name, epoch, receipt.binding.selections, shown.val⟩
 
+open Hydra.Jobset
+
+/-- The public identity recovered from a committed registration. -/
+public def handle (r : DurableReceipt) : RunHandle :=
+  ⟨r.binding.producer.historyEpoch, r.attempt.invocation.toNat⟩
+
+/-- Pin the initial latest registration. On continuation, seek to that
+same registration and check the complete handle before reading a new
+page. The registry must preserve earlier rows between these observations. -/
+public def historyPage (service : DurableService) (jobsets : Array Jobset)
+    (project name : String) (cursor : Option HistoryCursor) (limit : Nat) : IO HistoryResult := do
+  unless 0 < limit && limit ≤ maxHistoryPageSize do throw (IO.userError "invalid history page width")
+  let scope := (project, name)
+  unless jobsets.any (fun job => (job.project, job.name) == scope) do return .unknown
+  let through ← match cursor with
+    | none => do pure ((← service.latest scope).map handle)
+    | some c => do
+      unless 0 < c.after && c.after < c.through.id && c.through.id < UInt64.size do return .expired
+      let rows ← service.inventoryPage scope (c.through.id - 1).toUInt64 1
+      pure ((rows[0]?.map handle).filter (· == c.through))
+  let some bound := through
+    | return if cursor.isSome then .expired else .page ⟨project, name, #[], 0, none, none⟩
+  let after := cursor.elim 0 (·.after)
+  let rows ← service.inventoryPage scope after.toUInt64 limit
+  let runs := ((rows.toList.takeWhile fun r => r.attempt.invocation.toNat ≤ bound.id).map handle).toArray
+  historySlice project name cursor limit bound runs
+
 end Hydra.Web.Jobsets.DurableService

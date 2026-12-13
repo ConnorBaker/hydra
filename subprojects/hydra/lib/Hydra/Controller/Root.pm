@@ -7,6 +7,7 @@ use base 'Hydra::Base::Controller::ListBuilds';
 use Hydra::Helper::Nix;
 use Hydra::Helper::CatalystUtils;
 use Hydra::Helper::JobsetGateway;
+use Hydra::Helper::JobsetSearch;
 use Hydra::Helper::OIDC qw(configuredProvider);
 use Hydra::Config qw(signinMethods passwordSigninEnabled);
 use Hydra::View::TT;
@@ -103,6 +104,7 @@ sub begin :Private {
     $c->stash->{flashMsg} = $c->flash->{flashMsg};
     $c->stash->{successMsg} = $c->flash->{successMsg};
 
+    $c->stash->{enableSearch} = $c->config->{search_enable} // "1" ne "0";
     if (Hydra::Helper::JobsetGateway::only($c->config)) {
         $c->stash->{jobsetGatewayOnly} = 1;
         accessDenied($c, 'This Hydra interface does not accept a proxy base.')
@@ -121,7 +123,8 @@ sub begin :Private {
         my $path = $c->req->path;
         my $jobset = $path =~ m{\Ajobset/[^/]+/[^/]+\z};
         notFound($c, 'This page is unavailable in jobset gateway mode.')
-            unless $path eq '' || $jobset || $path =~ m{\A(?:project/[^/]+|static/.+)\z}
+            unless $path eq '' || $jobset
+            || $path =~ m{\A(?:search|status|steps|machines|queue-runner-status|project/[^/]+|static/.+)\z}
             || $path =~ m{\Ajobset/[^/]+/[^/]+/(?:runs|run/[0-9]+/[0-9]+|build/[0-9]+/[0-9]+/[A-Za-z0-9_-]+)\z};
         checkPostOrigin($c);
         if (!$jobset && $c->req->method ne 'GET' && $c->req->method ne 'HEAD') {
@@ -139,7 +142,6 @@ sub begin :Private {
     $c->stash->{logoutToken} = logoutToken($c) if $c->user_exists;
 
     $c->stash->{isPrivateHydra} = $c->config->{private} // "0" ne "0";
-    $c->stash->{enableSearch} = $c->config->{search_enable} // "1" ne "0";
 
     $c->stash->{signinMethods} = signinMethods($c->config, $c->req->path);
     $c->stash->{signinForm} = passwordSigninEnabled($c->config) ? 1 : 0;
@@ -259,8 +261,82 @@ sub queue_summary :Local :Path('queue-summary') :Args(0) {
 
 sub status :Local :Args(0) :ActionClass('REST') { }
 
+sub _gatewayStatus {
+    my ($self, $c) = @_;
+    my $query = $c->req->query_parameters;
+    my $view = $query->{view} // 'all';
+    my %titles = (all => 'Jobset status', queue => 'Queue', running => 'Running builds',
+                  evals => 'Latest evaluations', builds => 'Latest builds');
+    badRequest($c, 'Unknown status view.') unless !ref $view && exists $titles{$view};
+    my ($project, $jobset) = @$query{qw(project jobset)};
+    badRequest($c, 'Choose a project before filtering builds by jobset.')
+        if ref $project || ref $jobset || (defined $jobset && !defined $project)
+            || (defined $project && $view ne 'builds');
+
+    my @states = qw(running pending failed unconfirmed succeeded);
+    push @states, qw(unavailable idle) if $view eq 'all';
+    @states = qw(running pending) if $view eq 'queue';
+    @states = qw(running) if $view eq 'running';
+    my $state = $query->{state} // 'all';
+    badRequest($c, 'Unknown status filter.')
+        unless !ref $state && grep { $_ eq $state } ('all', @states);
+
+    my $jobsets = $c->controller('Jobset')->gatewayRequest($c, sub { $_[0]->list_jobsets });
+    my %scopeQuery;
+    if (defined $project) {
+        $jobsets = [grep { $_->{project} eq $project && (!defined $jobset || $_->{name} eq $jobset) } @$jobsets];
+        notFound($c, 'No such project or jobset.') unless @$jobsets;
+        $c->stash->{gatewayProjectName} = $scopeQuery{project} = $project;
+        if (defined $jobset) {
+            $scopeQuery{jobset} = $jobset;
+            $c->stash->{gatewayJobsetName} = [$project, $jobset];
+        }
+    }
+    my %groups;
+    for my $j (@$jobsets) {
+        my %scope = map { $_ => $j->{$_} } qw(project name enabled epoch runId);
+        my $activity = $j->{activity};
+        if (!$activity) {
+            my $key = defined $j->{runId} ? 'unavailable' : 'idle';
+            push @{$groups{$key}}, { %scope, status => $key };
+            next;
+        }
+        $scope{runStatus} = $activity->{status};
+        my $evaluation = $activity->{evaluation};
+        push @{$groups{$evaluation}}, { %scope, status => $evaluation }
+            unless $view eq 'builds' || $view eq 'running';
+        next if $view eq 'evals';
+        for my $build (@{$activity->{builds}}) {
+            push @{$groups{$build->{status}}}, {
+                %scope, status => $build->{status}, selection => $build->{selection}, worker => $build->{worker},
+            };
+        }
+    }
+    my @rows = map { @{$groups{$_} // []} } @states;
+    my $visible = $state eq 'all' ? \@rows : $groups{$state} // [];
+    $c->stash->{template} = 'jobset-gateway-status.tt';
+    $c->stash->{gatewayJobName} = \&Hydra::Controller::Jobset::gatewayJobName;
+    my $unavailable = scalar @{$groups{unavailable} // []};
+    $c->stash->{gatewayUnavailable} = $unavailable;
+    $c->stash->{gatewayHasJobsets} = scalar @$jobsets;
+    $c->stash->{gatewayView} = $view;
+    $c->stash->{gatewayTitle} = $titles{$view};
+    $c->stash->{gatewayRows} = $visible;
+    $c->stash->{gatewayState} = $state;
+    $c->stash->{gatewayFilters} = [
+        map { +{
+            key => $_,
+            count => $_ eq 'all' ? scalar @rows : scalar @{$groups{$_} // []},
+            url => $c->uri_for('/status', { %scopeQuery, view => $view, state => $_ }),
+        } } ('all', @states)
+    ];
+    return $self->status_ok($c, entity => { rows => $visible, unavailable => $unavailable });
+}
+
+
 sub status_GET {
     my ($self, $c) = @_;
+    return $self->_gatewayStatus($c) if $c->stash->{jobsetGatewayOnly};
     $self->status_ok(
         $c,
         entity => [$c->model('DB::Builds')->search(
@@ -273,11 +349,37 @@ sub status_GET {
 }
 
 
+sub _gatewayRunner {
+    my ($self, $c) = @_;
+    my $ops = $c->controller('Jobset')->gatewayRequest($c, sub { $_[0]->operations });
+    my %overview = map { $_ => $ops->{$_} } qw(mode evaluationSlots realizationSlots);
+    my $jobsets = $ops->{jobsets};
+    $overview{configured} = scalar @$jobsets;
+    $overview{enabled} = 0 + grep { $_->{enabled} } @$jobsets;
+    $overview{withoutRun} = 0 + grep { !defined $_->{runId} } @$jobsets;
+    my @activity = map { $_->{activity} // () } @$jobsets;
+    $overview{observed} = 0 + @activity;
+    $overview{unavailable} = @$jobsets - $overview{withoutRun} - @activity;
+    my %counts;
+    for my $run (@activity) {
+        $counts{$run->{evaluation}}{evaluations}++;
+        $counts{$_->{status}}{builds}++ for @{$run->{builds}};
+    }
+    $overview{rows} = [map { +{ status => $_, evaluations => $counts{$_}{evaluations} // 0,
+                               builds => $counts{$_}{builds} // 0 } }
+                      qw(running pending failed unconfirmed succeeded)] if @activity;
+    $c->stash->{template} = 'jobset-gateway-runner.tt';
+    $c->stash->{runner} = \%overview;
+    return $self->status_ok($c, entity => \%overview);
+}
+
+
 sub queue_runner_status :Local :Path('queue-runner-status') :Args(0) :ActionClass('REST') { }
 
 sub queue_runner_status_GET {
     my ($self, $c) = @_;
 
+    return $self->_gatewayRunner($c) if $c->stash->{jobsetGatewayOnly};
     my $endpoint = $c->config->{'queue_runner_endpoint'};
     my $status;
     if (!$endpoint) {
@@ -301,6 +403,17 @@ sub queue_runner_status_GET {
 
 sub machines :Local Args(0) {
     my ($self, $c) = @_;
+    if ($c->stash->{jobsetGatewayOnly}) {
+        my $ops = $c->controller('Jobset')->gatewayRequest($c, sub { $_[0]->operations });
+        my @roles = map {
+            my $machine = $_;
+            +{ map { $_ => $machine->{$_} } qw(role name systems profiles slots inUse) }
+        } @{$ops->{machines}};
+        my $result = {mode => $ops->{mode}, machines => \@roles};
+        $c->stash->{template} = 'jobset-gateway-machines.tt';
+        $c->stash->{inventory} = $result;
+        return $self->status_ok($c, entity => $result);
+    }
     my $machines = getMachines;
 
     $c->stash->{machines} = $machines;
@@ -609,6 +722,14 @@ sub evals :Local Args(0) {
 sub steps :Local Args(0) {
     my ($self, $c) = @_;
 
+    if ($c->stash->{jobsetGatewayOnly}) {
+        my $rows = $c->controller('Jobset')->gatewayRequest($c, sub { $_[0]->latest_steps });
+        $c->stash->{template} = 'jobset-gateway-latest-steps.tt';
+        $c->stash->{gatewayJobName} = \&Hydra::Controller::Jobset::gatewayJobName;
+        $c->stash->{gatewaySteps} = $rows;
+        return $self->status_ok($c, entity => { steps => $rows });
+    }
+
     $c->stash->{template} = 'steps.tt';
 
     my $page = int($c->req->param('page') || "1") || 1;
@@ -637,6 +758,7 @@ sub search :Local Args(0) {
         badRequest($c, "Search is disabled in this Hydra instance");
     }
 
+    return Hydra::Helper::JobsetSearch::search($c) if $c->stash->{jobsetGatewayOnly};
     $c->stash->{template} = 'search.tt';
 
     my $query = trim $c->request->params->{"query"};

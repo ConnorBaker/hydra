@@ -1,0 +1,46 @@
+[% USE HTML %]
+[% WRAPPER layout.tt title="Queue Runner Status" hideHeader=1 %]
+  <h1 class="page-header">Queue Runner Status</h1>
+  <p>Service mode <strong>[% runner.mode %]</strong> &middot;
+    Configured jobsets <strong>[% runner.configured %]</strong> &middot;
+    Enabled for ordinary triggers <strong>[% runner.enabled %]</strong></p>
+  <h2>Shared slot limits</h2>
+  <dl class="row">
+    <dt class="col-sm-3">Evaluation</dt>
+    <dd class="col-sm-9">[% IF runner.evaluationSlots.defined %][% runner.evaluationSlots %][% ELSE %]Unknown[% END %]</dd>
+    <dt class="col-sm-3">Realization</dt>
+    <dd class="col-sm-9">[% IF runner.realizationSlots.defined %][% runner.realizationSlots %][% ELSE %]Unknown[% END %]</dd>
+  </dl>
+  <p>Limits apply across the service. See <a [% HTML.attributes(href => c.uri_for('/machines')) %]>Machine status</a>
+    for worker roles and reported pool usage.</p>
+  <h2>Latest runs</h2>
+  <p>Jobsets with progress reports <strong>[% runner.observed %]</strong> &middot;
+    Registered without progress data <strong>[% runner.unavailable %]</strong> &middot;
+    No run <strong>[% runner.withoutRun %]</strong></p>
+  [% IF runner.observed %]
+    <div class="gateway-results table-responsive">
+      <table class="table table-condensed table-striped gateway-records">
+        <thead><tr><th>Status</th><th>Evaluations</th><th>Builds</th></tr></thead>
+        <tbody>
+          [% FOREACH row IN runner.rows %]
+            <tr>
+              <td data-field="Status">[% row.status | ucfirst %]</td>
+              <td data-field="Evaluations">
+                <a aria-label="[% row.status | ucfirst %] evaluations, [% row.evaluations %]"
+                   [% HTML.attributes(href => c.uri_for('/status', {view => 'evals', state => row.status})) %]>[% row.evaluations %]</a>
+              </td>
+              <td data-field="Builds">
+                <a aria-label="[% row.status | ucfirst %] builds, [% row.builds %]"
+                   [% HTML.attributes(href => c.uri_for('/status', {view => 'builds', state => row.status})) %]>[% row.builds %]</a>
+              </td>
+            </tr>
+          [% END %]
+        </tbody>
+      </table>
+    </div>
+    <p>Counts include only the latest reported evaluations and builds. They cannot establish queue depth or free capacity.</p>
+  [% ELSE %]
+    <p>No evaluation or build progress was reported.</p>
+  [% END %]
+  <a [% HTML.attributes(href => c.uri_for('/status')) %]>Jobset status</a>
+[% END %]

@@ -242,6 +242,12 @@ in
             'and .latest.builds[0].status == "succeeded"'
         )
         verify_build(running, "first-artifact")
+        # The gate holds evaluation open after this build has completed.
+        queue = json.loads(request("/status?view=queue"))
+        (evaluation,) = queue["rows"]
+        assert evaluation["name"] == "gated" and evaluation["runId"] == running["id"], queue
+        assert evaluation["status"] == "running" and "selection" not in evaluation, queue
+        assert not json.loads(request("/status?view=running"))["rows"]
         assert detail("other").get("latest") is None
         release = shlex.quote('"release"')
         server.succeed(f"printf '%s\\n' {release} > {shlex.quote(gate)}", timeout=timeout)
@@ -268,13 +274,18 @@ in
         route = path("other")
         history = route + "/runs"
         assert web_url + history in links(request(route, accept="text/html"), route)
-        handles = json.loads(request(history))["runs"]
+        page = json.loads(request(history))
+        handles = page["runs"]
+        assert page["after"] == 0 and page["next"] is None and page["through"] == handles[-1], page
         assert [row["id"] for row in handles] == [first, second], handles
         entries = links(request(history, accept="text/html"), history)
         assert {web_url + old_run, web_url + new_run} <= entries, entries
         assert web_url + old_build in links(request(old_run, accept="text/html"), old_run)
         assert json.loads(request(old_run)) == previous
         assert json.loads(request(old_build)) == previous["builds"][0]
+        status = f"/status?view=builds&project={project}&jobset=other"
+        latest = links(request(status, accept="text/html"), status)
+        assert web_url + new_build in latest and web_url + old_build not in latest, latest
 
     with subtest("Compare the two retained evaluations in the chosen order"):
         base, target = [f"{row['epoch']}-{row['id']}" for row in reversed(handles)]
@@ -286,6 +297,26 @@ in
         destinations = links(request(route, accept="text/html"), route)
         for destination in (old_run, new_run, old_build, new_build):
             assert web_url + destination in destinations, destinations
+
+    with subtest("Search and latest steps link to the current build"):
+        search = "/search?query=CI.JOB"
+        results = links(request(search, accept="text/html"), search)
+        assert web_url + new_build in results and web_url + old_build not in results, results
+        steps = links(request("/steps", accept="text/html"), "/steps")
+        assert web_url + new_build + "#tabs-steps" in steps, steps
+        assert web_url + old_build + "#tabs-steps" not in steps, steps
+
+    with subtest("Machine and runner pages describe the local jobset service"):
+        machines = json.loads(request("/machines"))
+        runner = json.loads(request("/queue-runner-status"))
+        assert machines["mode"] == runner["mode"] == "local", (machines, runner)
+        assert runner["configured"] == runner["observed"] == 2, runner
+        roles = {(row["role"], row["name"]) for row in machines["machines"]}
+        assert roles == {("evaluation", "Iets"), ("realization", "Nix store")}, machines
+        overview = request("/queue-runner-status", accept="text/html")
+        assert "<h2>Shared slot limits</h2>" in overview, overview
+        inventory = request("/machines", accept="text/html")
+        assert all(name in inventory for _, name in roles), inventory
 
     with subtest("The plain launcher reaps its gated evaluator on TERM"):
         server.succeed(shlex.join([

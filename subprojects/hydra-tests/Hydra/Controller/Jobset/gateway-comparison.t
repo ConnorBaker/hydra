@@ -16,7 +16,8 @@ BEGIN {
 }
 use Catalyst::Test 'Hydra';
 
-my @handles = ({epoch => '10', id => 0}, {epoch => '20', id => 1}, {id => 2});
+my @handles = ({epoch => '10', id => 1}, {epoch => '20', id => 2}, (map { +{id => $_, epoch => undef} } 3 .. 32));
+my $last = {epoch => '70', id => 37};
 my $selection = {name => ['a.b'], output => 'out'};
 my $missing;
 my @reads;
@@ -26,16 +27,21 @@ local *Hydra::Helper::JobsetGateway::_request = sub {
     die "Unexpected gateway request" unless $method eq 'GET' && $path =~ s{\A/api/v1/jobsets/p/j/runs}{};
     push @reads, $path;
     my $reply = {project => 'p', name => 'j'};
-    if ($path eq '') {
-        $reply->{runs} = \@handles;
+    if ($path eq '/page/32/first') {
+        $reply = {%$reply, runs => \@handles, after => 0, through => $last, next => {after => 32, through => $last}};
+    } elsif ($path eq '/page/32/32/37/70') {
+        $reply = {%$reply, runs => [$last], after => 32, through => $last, next => undef};
+    } elsif ($path eq '/page/32/32/37/71' || $path eq '/page/32/18446744073709551615/18446744073709551616/5') {
+        return HTTP::Response->new(404, '', [], '{"code":"expired_history"}');
     } else {
-        return HTTP::Response->new(404, '', [], '{"code":"unknown_run"}') if $missing;
+        return HTTP::Response->new(404, '', [], '{"code":"unknown_run"}')
+            if $missing || $path !~ m{\A/(?:10/0|10/1|20/2|70/37)\z};
         my (undef, $epoch, $id) = split '/', $path;
         $reply->{epoch} = $epoch;
         $reply->{selections} = [$selection];
         $reply->{run} = {
             id => 0 + $id, source => "source<$id>", status => 'running', evaluation => {status => 'succeeded'},
-            builds => [{selection => $selection, derivationPath => "/drv<$id>", status => $id ? 'running' : 'failed'}],
+            builds => [{selection => $selection, derivationPath => "/drv<$id>", status => $id > 1 ? 'running' : 'failed'}],
         };
     }
     return HTTP::Response->new(200, '', [], encode_json($reply));
@@ -46,24 +52,45 @@ sub get_page {
     return request(GET("http://localhost/jobset/p/j/$suffix", Accept => $type // 'text/html'));
 }
 
+my $page_json = get_page('runs', 'application/json')->content;
+unlike($page_json, qr/"(?:id|after)"\s*:\s*"/, 'row and cursor IDs remain numeric');
 my $history = get_page('runs')->decoded_content;
-like($history, qr/value="10-0"\s+selected/, 'select previous addressable run by default');
-unlike($history, qr{<option[^>]*>Run 2</option>}, 'skip an unaddressable run');
-my $path = 'runs?base=10-0&target=20-1';
+like($history, qr/value="10-1"\s+selected/, 'select previous addressable run by default');
+unlike($history, qr{<option[^>]*>Run 3</option>}, 'skip an unaddressable run');
+like($history, qr{/run/70/37">Latest run 37}, 'latest exact run visible from the first page');
+like($history, qr{runs\?cursor=32-37-70">Next page}, 'continue from the last displayed run');
+like($history, qr{runs\?cursor=32-37-70&amp;keep=10-1">Keep for comparison}, 'carry the exact first choice');
+@reads = ();
+my $last_page = get_page('runs?cursor=32-37-70&keep=10-1')->decoded_content;
+is_deeply(\@reads, ['/page/32/32/37/70'], 'one bounded read for this page');
+like($last_page, qr/value="10-1"\s+selected/, 'earlier choice is the default base');
+like($last_page, qr/id="compare-target".*?value="70-37"/s, 'current target selectable');
+unlike($last_page, qr{rel="next"}, 'stop at pinned upper bound');
+is(get_page('runs?cursor=32-37-71')->code, 404, 'expired upper bound cannot restart history silently');
+is(get_page('runs?cursor=37-37-70')->code, 400, 'reject non-progressing cursor');
+is(get_page('runs?cursor=32-37-70&cursor=4-37-70')->code, 400, 'reject repeated cursor');
+my $large = 'runs?cursor=18446744073709551615-18446744073709551616-5';
+is(get_page($large)->code, 404, 'adjacent decimal IDs can advance past the machine word boundary');
+is(get_page("runs?cursor=18446744073709551615-20000000000000000000-5&keep=5-18446744073709551616")->code,
+    400, 'a later choice cannot round down');
+my $path = 'runs?base=10-1&target=70-37';
 @reads = ();
 my $html = get_page($path)->decoded_content;
-is_deeply(\@reads, ['', '/10/0', '/20/1'], 'only history and two exact reads');
-like($html, qr/source&lt;0&gt;.*source&lt;1&gt;/s, 'both original sources escaped');
+is_deeply(\@reads, ['/10/1', '/70/37'], 'only two exact reads across pages');
+like($html, qr/source&lt;1&gt;.*source&lt;37&gt;/s, 'both original sources escaped');
 like($html, qr/Status changed.*Derivation path changed/s, 'both changes visible');
 my @links = $html =~ m{href="[^"]*/jobset/p/j/((?:run|build)/[^"]+)"}g;
 is(scalar @links, 4, 'links to both runs and builds');
 is(get_page($_)->code, 200, "opens $_") for @links;
+is(get_page('runs?base=70-37&target=10-1')->code, 200, 'opposite comparison direction');
+like(get_page('runs?base=10-0&target=20-2', 'application/json')->content,
+    qr/"id":0\b/, 'exact reads support run zero');
 my $json = get_page($path, 'application/json')->content;
-like($json, qr/"id":0\b/, 'response preserves numeric identifiers');
+like($json, qr/"id":1\b/, 'response preserves numeric identifiers');
 is(decode_json($json)->{rows}->[0]->{target}->{status}, 'running', 'current observation');
-is(get_page("$path&base=20-1")->code, 400, 'reject repeated base');
+is(get_page("$path&base=20-2")->code, 400, 'reject repeated base');
 is(get_page('runs?base=10-0&target=10-0')->code, 400, 'choose two distinct runs');
-is(get_page('runs?base=20-0&target=20-1')->code, 404, 'reject stale epoch');
+is(get_page('runs?base=20-0&target=20-2')->code, 404, 'reject stale epoch');
 $missing = 1;
 is(get_page($path)->code, 404, 'lost run cannot become an empty comparison');
 
