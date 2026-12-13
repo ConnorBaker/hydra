@@ -12,7 +12,7 @@ let
       nixEvalJobs = "${nix-eval-jobs}/bin/nix-eval-jobs";
       time = "${pkgs.time}/bin/time";
       timeout = "${pkgs.coreutils}/bin/timeout";
-      comparator = "${../scripts/release_reports.py}";
+      comparator = "${./release_reports.py}";
       revisions = builtins.mapAttrs (_: pin: {
         inherit (pin) rev shortRev;
         source = toString pin.source;
@@ -27,6 +27,6 @@ pkgs.writeShellApplication {
   text = ''
     mkdir -p .lake/tmp
     export TMPDIR="$PWD/.lake/tmp"
-    exec ${pkgs.python3}/bin/python3 -I ${../scripts/compare-releases.py} "$@" --config ${config}
+    exec ${pkgs.python3}/bin/python3 -I ${./compare-releases.py} "$@" --config ${config}
   '';
 }

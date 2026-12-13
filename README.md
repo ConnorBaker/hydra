@@ -67,7 +67,7 @@ The [operator guide](./docs/manual/HydraDocs/Deployment.lean) covers durable gra
 
 ## Build one component
 
-[Lean libraries](./packages/) own the reusable code. Each [service](./services/) owns its entry point. A component’s `lakefile.toml` lists its direct dependencies and `package.nix` describes its Nix build. The Rust applications in `subprojects/` keep their shared Cargo lock file and each have a local Nix recipe.
+[Lean libraries](./packages/) and [services](./services/) keep their Lake requirements and Nix recipes beside their sources. A service’s `package.nix` also defines its runtime wrapper where needed. [Shared Lean build rules](./packaging/lean/default.nix) select imports and link each program. The [local launcher](./deploy/local/package.nix) composes the services selected in a deployment. Rust applications under `subprojects/` share a Cargo lock file and have local Nix recipes.
 
 - `nix build .#hydra-scheduler` provides `result/bin/hydra-scheduler` with SQLite configured.
 - `nix build .#hydra-scheduler-unwrapped` builds the native executable.

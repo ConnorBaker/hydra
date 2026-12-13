@@ -1,19 +1,16 @@
 {
   pkgs,
   leanToolchain,
-  leanRuntime ? import ./lean-runtime.nix { inherit pkgs leanToolchain; },
+  leanRuntime,
+  workspace,
+  prepareDependencies,
 }:
 
 let
   inherit (pkgs) lib;
-  root = ../.;
+  root = ../../.;
   # Blueprint reads the imported modules again to publish their source pages.
-  graph = builtins.fromJSON (builtins.readFile ./lean-imports.json);
-  modules = builtins.genericClosure {
-    startSet = [ { key = "HydraDocsMain.lean"; } ];
-    operator = node: map (key: { inherit key; }) graph.${node.key}.local;
-  };
-  workspace = import ./lean/workspace.nix { inherit lib; };
+  imports = workspace.selectImports workspace.graph [ "HydraDocsMain.lean" ];
   libraries = builtins.filter (pkg: lib.hasPrefix "packages/" pkg.path) workspace.packages;
   # Lake needs the declared package graph to resolve imports, even when
   # the manual reads only some of a library's modules.
@@ -21,17 +18,17 @@ let
     inherit root;
     fileset = lib.fileset.unions (
       [
-        ../docs/manual/HydraDocs/Publishing/Manual.css
-        ../lean-toolchain
+        ./HydraDocs/Publishing/Manual.css
+        ../../lean-toolchain
       ]
       ++ map (pkg: root + "/${pkg.path}/lakefile.toml") libraries
-      ++ map (node: root + "/${node.key}") modules
+      ++ map (file: root + "/${file}") imports.files
     );
   };
   lake = workspace.root;
   setupLake =
     args:
-    import ./lean-dependencies.nix (
+    prepareDependencies (
       {
         inherit pkgs;
         directPackages = [
@@ -75,9 +72,7 @@ let
   };
   # Local module bodies and CSS belong to the renderer. Only the set of
   # external imports from the manual is needed to select Lake targets.
-  external = lib.sort builtins.lessThan (
-    lib.unique (lib.concatMap (node: graph.${node.key}.external) modules)
-  );
+  external = lib.sort builtins.lessThan imports.external;
   targets = map (name: "+${name}:irArts") (
     builtins.filter (
       name:
@@ -103,7 +98,7 @@ let
         cd source
         ${setupTools}
         ${pkgs.patch}/bin/patch --batch --forward --fuzz=0 -d .lake/packages/VersoBlueprint -p1 \
-          < ${./patches/verso-blueprint-local-graph.patch}
+          < ${../../packaging/patches/verso-blueprint-local-graph.patch}
         lake build vbp ${lib.escapeShellArgs targets}
         mkdir -p "$out/.lake"
         mv .lake/packages "$out/.lake/"
@@ -119,7 +114,7 @@ pkgs.stdenv.mkDerivation (finalAttrs: {
   pname = "hydra-design-manual";
   version = leanToolchain.version;
   src = source;
-  HYDRA_GRAPH_ASSETS = import ./lean-graph-assets.nix { inherit pkgs; };
+  HYDRA_GRAPH_ASSETS = import ./graph-assets.nix { inherit pkgs; };
   dontConfigure = true;
   passthru.lean = leanRuntime.lean;
 
@@ -138,7 +133,7 @@ pkgs.stdenv.mkDerivation (finalAttrs: {
         }
         ''
           export HOME="$TMPDIR"
-          python3 ${../scripts/check-manual-layout.py} ${finalAttrs.finalPackage}
+          python3 ${../../scripts/check-manual-layout.py} ${finalAttrs.finalPackage}
           touch "$out"
         '';
   };
@@ -153,7 +148,7 @@ pkgs.stdenv.mkDerivation (finalAttrs: {
     export LEAN_SRC_PATH=${lib.escapeShellArg (lib.concatMapStringsSep ":" (pkg: pkg.path) libraries)}
     lake exe vbp build
     lake exe vbp check --site _out/site/html-multi
-    node ${../scripts/check-blueprint-graph.cjs} _out/site/html-multi
+    node ${../../scripts/check-blueprint-graph.cjs} _out/site/html-multi
     runHook postBuild
   '';
 

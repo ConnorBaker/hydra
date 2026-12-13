@@ -11,7 +11,7 @@
 
 let
   inherit (pkgs) lib;
-  manifest = builtins.fromJSON (builtins.readFile ../lake-manifest.json);
+  manifest = builtins.fromJSON (builtins.readFile ../../lake-manifest.json);
   selected =
     dependency:
     let
@@ -57,7 +57,7 @@ let
   };
   directory = name: lib.removePrefix "«" (lib.removeSuffix "»" name);
   grpc = builtins.filter (dep: directory dep.name == "lean-grpc") external;
-  required = (builtins.fromTOML (builtins.readFile ../lakefile.toml)).require;
+  required = (builtins.fromTOML (builtins.readFile ../../lakefile.toml)).require;
   locked = map (
     dep:
     {
@@ -122,9 +122,9 @@ let
     '') dependencies
     + lib.optionalString (selected { name = "lean-grpc"; }) ''
       ${pkgs.patch}/bin/patch --batch --forward --fuzz=0 -d ${localPath "lean-grpc"} -p1 \
-        < ${./patches/lean-grpc-compression-pipes.patch}
+        < ${../patches/lean-grpc-compression-pipes.patch}
       ${pkgs.patch}/bin/patch --batch --forward --fuzz=0 -d ${localPath "lean-grpc"} -p1 \
-        < ${./patches/lean-grpc-finished-body.patch}
+        < ${../patches/lean-grpc-finished-body.patch}
     ''
     # Only the native runtime imports Vir.Hash directly. Building its owner's
     # shared library would put the builder's link order in downstream module

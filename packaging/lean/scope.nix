@@ -38,25 +38,16 @@ let
       target: graph.${file}.module == target.name || lib.hasPrefix "${target.name}." graph.${file}.module
     ) pkg.config.lean_lib;
   owner = file: lib.findFirst (pkg: owns pkg file) null libraries;
-  files = map (item: item.key);
-  closure =
-    roots:
-    files (
-      builtins.genericClosure {
-        startSet = map (key: { inherit key; }) roots;
-        operator = item: map (key: { inherit key; }) graph.${item.key}.local;
-      }
-    );
-  imports = sources: lib.unique (lib.concatMap (file: graph.${file}.external) sources);
-
   # Choose one version of every library for a process, including diamond
   # dependencies. Two programs with identical slices reuse Nix outputs.
   plan =
     roots:
     let
-      selected = closure roots;
-      providers = external (imports selected);
-      owned = lib.groupBy (file: (owner file).name) (builtins.filter (file: owner file != null) selected);
+      selected = workspace.selectImports graph roots;
+      providers = external selected.external;
+      owned = lib.groupBy (file: (owner file).name) (
+        builtins.filter (file: owner file != null) selected.files
+      );
       selectedLibraries = builtins.filter (pkg: owned ? ${pkg.name}) libraries;
       libs = lib.listToAttrs (
         map (pkg: lib.nameValuePair pkg.name (recipe pkg null owned.${pkg.name})) selectedLibraries
@@ -86,7 +77,7 @@ let
               inherit pkg isLibrary;
               files = lib.sort builtins.lessThan sources;
               deps = map (name: libs.${name}) (lib.sort builtins.lessThan names);
-              families = providers.forModules (imports sources);
+              families = providers.forModules (workspace.externalImports graph sources);
             } args;
         in
         if packages ? ${pkg.path} then
@@ -116,13 +107,12 @@ let
               };
             };
         in
-        recipe pkg target (builtins.filter (file: owner file == null) selected);
+        recipe pkg target (builtins.filter (file: owner file == null) selected.files);
     };
   targetFile = target: "${target.srcDir}/${lib.replaceStrings [ "." ] [ "/" ] target.root}.lean";
   select = roots: removeAttrs (plan roots) [ "program" ];
 in
-select (builtins.filter (file: owner file != null) (builtins.attrNames graph))
-// {
+{
   inherit select;
   program =
     target:

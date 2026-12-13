@@ -1,11 +1,13 @@
 # A LEAN_PATH entry for clients of the checked library modules. Build the
 # selected imports from source so the output contains no executable, manual,
 # test library or larger role's prebuilt package tree.
-{ pkgs, leanToolchain }:
+{
+  pkgs,
+  leanToolchain,
+  workspace,
+}:
 let
   inherit (pkgs) lib;
-  workspace = import ./workspace.nix { inherit lib; };
-  graph = builtins.fromJSON (builtins.readFile ../lean-imports.json);
   # Only library packages contribute client modules. Lake sees the selected
   # targets together in one projected project, each at its own source root.
   libraries = lib.listToAttrs (
@@ -14,25 +16,15 @@ let
     )
   );
   owner = file: lib.concatStringsSep "/" (lib.take 2 (lib.splitString "/" file));
-  library = lib.filterAttrs (file: _: builtins.hasAttr (owner file) libraries) graph;
+  library = lib.filterAttrs (file: _: builtins.hasAttr (owner file) libraries) workspace.graph;
   paths = lib.mapAttrs' (file: row: lib.nameValuePair row.module file) library;
   select =
     modules:
     let
       roots = lib.sort builtins.lessThan (lib.unique modules);
-      files = map (n: n.key) (
-        builtins.genericClosure {
-          startSet = map (module: {
-            key = paths.${module} or (throw "Unknown Hydra interface module: ${module}");
-          }) roots;
-          operator = n: map (key: { inherit key; }) library.${n.key}.local;
-        }
-      );
-      external = lib.unique (lib.concatMap (file: library.${file}.external) files);
+      files = map (module: paths.${module} or (throw "Unknown Hydra interface module: ${module}")) roots;
     in
-    {
-      inherit roots files external;
-    };
+    workspace.selectImports library files // { inherit roots; };
   build =
     {
       name,
@@ -46,7 +38,7 @@ let
       owners = lib.unique (map owner files);
       profiles = lib.filterAttrs (domain: _: builtins.elem "packages/${domain}-api" owners) interfaces;
       included = lib.filter (ms: lib.all (m: builtins.elem m roots) ms) (builtins.attrValues profiles);
-      setup = import ../lean-prebuilt.nix {
+      setup = import ./prebuilt.nix {
         inherit pkgs leanToolchain;
         interfaceSets = map (ms: (select ms).external) included;
       };

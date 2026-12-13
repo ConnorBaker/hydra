@@ -62,6 +62,9 @@
         "aarch64-darwin"
       ];
       forEachSystem = nixpkgs.lib.genAttrs (linuxSystems ++ darwinSystems);
+      leanFor = forEachSystem (
+        system: import ./packaging/lean { pkgs = nixpkgs.legacyPackages.${system}; }
+      );
 
       # Platforms we cross-compile `hydra-builder` for, as nixpkgs `config`
       # strings. Only built from x86_64-linux.
@@ -136,11 +139,7 @@
 
       lib.mkLeanInterface =
         { system, modules }:
-        let
-          pkgs = nixpkgs.legacyPackages.${system};
-          leanToolchain = import ./packaging/lean-toolchain.nix { inherit pkgs; };
-        in
-        (import ./packaging/lean/interface.nix { inherit pkgs leanToolchain; }).fromModules modules;
+        leanFor.${system}.interface.fromModules modules;
 
       lib.mkLocalHydra =
         {
@@ -153,7 +152,7 @@
         let
           services = packages.${system};
         in
-        import ./packaging/lean-local.nix {
+        import ./deploy/local/package.nix {
           pkgs = nixpkgs.legacyPackages.${system};
           web = services.hydra-web;
           evaluator = if evaluator then services.hydra-evaluator-worker else null;
@@ -260,11 +259,11 @@
           rustTests = packages.${system}.hydra-rust-tests;
           hydra-proto = packageSetsForSystem.${system}.hydraComponents.rustWorkspace.protoTests;
           nar-transfer = packages.${system}.hydra-nar-transfer.tests.integration;
-          dbix-up-to-date = pkgs.callPackage ./packaging/check-dbix-up-to-date.nix {
+          dbix-up-to-date = pkgs.callPackage ./subprojects/hydra/sql/check-dbix-up-to-date.nix {
             inherit (packages.${system}) hydra;
           };
           formatter = (treefmtEval system).config.build.check self;
-          dependency-diagram = pkgs.callPackage ./packaging/check-dependency-diagram.nix {
+          dependency-diagram = pkgs.callPackage ./scripts/check-dependency-diagram.nix {
             # cargo metadata --no-deps only needs manifests and target paths.
             src = packages.${system}.hydra-cargo-deps.src;
           };
@@ -294,14 +293,6 @@
           native-ingress-recovery-container =
             hydraJobs.nixosTests.native-ingress-recovery-container.${system};
           lean-denotation = hydraJobs.nixosTests.lean-denotation.${system};
-          hydra-lean-interface-client = import ./packaging/lean/interface-check.nix {
-            inherit pkgs;
-            interface = self.packages.${system}.hydra-lean-jobset-interface;
-          };
-          lean-imports = import ./packaging/lean-imports-check.nix {
-            inherit pkgs;
-            leanToolchain = import ./packaging/lean-toolchain.nix { inherit pkgs; };
-          };
           lean-laws = import ./lean-tests {
             inherit pkgs;
             leanRuntime = packages.${system}.hydra-lean-runtime;
@@ -343,6 +334,13 @@
           worker-admission = hydraJobs.nixosTests.worker-admission.${system};
           worker-recovery = hydraJobs.nixosTests.worker-recovery.${system};
         })
+        // nixpkgs.lib.optionalAttrs (builtins.elem system linuxSystems) (
+          import ./packaging/lean/checks.nix {
+            inherit pkgs;
+            inherit (leanFor.${system}) leanToolchain workspace;
+            interface = packages.${system}.hydra-lean-jobset-interface;
+          }
+        )
       );
 
       packages = forEachSystem (
@@ -350,8 +348,8 @@
         let
           inherit (packageSetsForSystem.${system}) hydraComponents;
           pkgs = nixpkgs.legacyPackages.${system};
-          leanToolchain = import ./packaging/lean-toolchain.nix { inherit pkgs; };
-          leanRuntime = import ./packaging/lean-runtime.nix { inherit pkgs leanToolchain; };
+          lean = leanFor.${system};
+          leanRuntime = lean.runtime;
           # Publish the native Lake targets separately from their deployment wrappers.
           programs = removeAttrs leanRuntime.programs (
             pkgs.lib.optionals (!pkgs.stdenv.hostPlatform.isLinux) [
@@ -362,7 +360,7 @@
           grpcNix = nix-grpc-store.lib.wrapNix pkgs pkgs.nix;
           web =
             options:
-            import ./packaging/lean-web.nix (
+            import ./subprojects/hydra/gateway.nix (
               {
                 inherit pkgs leanRuntime;
                 hydra = hydraComponents.hydra-gateway-server;
@@ -373,12 +371,13 @@
         in
         removeAttrs hydraComponents nonPackageAttrs
         // leanRuntime.libraries
-        // (import ./packaging/lean/interface.nix { inherit pkgs leanToolchain; }).packages
+        // lean.interface.packages
         // pkgs.lib.mapAttrs' (name: drv: pkgs.lib.nameValuePair "${name}-unwrapped" drv) programs
         // {
           default = hydraComponents.hydra-tests;
-          hydra-design-manual = import ./packaging/lean-manual.nix {
-            inherit pkgs leanToolchain leanRuntime;
+          hydra-design-manual = import ./docs/manual/package.nix {
+            inherit pkgs leanRuntime;
+            inherit (lean) leanToolchain workspace prepareDependencies;
           };
           hydra-evaluator-comparison = import ./examples/evaluator-comparison {
             inherit pkgs;
@@ -393,30 +392,17 @@
           hydra-nar-transfer = pkgs.callPackage ./subprojects/nar-transfer/package.nix {
             craneLib = crane.mkLib pkgs;
           };
-          hydra-scheduler = pkgs.callPackage ./services/scheduler/wrapper.nix {
-            inherit (leanRuntime.components) hydra-scheduler;
-          };
-          hydra-scheduler-highs = pkgs.callPackage ./services/scheduler-highs/wrapper.nix {
-            inherit (leanRuntime.components) hydra-scheduler-highs;
-          };
-          hydra-phase-forecast = pkgs.callPackage ./services/phase-forecast/wrapper.nix {
-            inherit (leanRuntime.components) hydra-phase-forecast;
-          };
-          hydra-postgres-promote = pkgs.callPackage ./services/postgres-promote/wrapper.nix {
-            inherit (leanRuntime.components) hydra-postgres-promote;
-          };
-          hydra-trigger-registry = pkgs.callPackage ./services/trigger-registry/wrapper.nix {
-            inherit (leanRuntime.components) hydra-trigger-registry;
-          };
-          hydra-evaluator-worker = pkgs.callPackage ./services/lean-evaluator/wrapper.nix {
-            inherit (leanRuntime.components) hydra-lean-evaluator;
+          hydra-scheduler = pkgs.callPackage programs.hydra-scheduler.wrap { };
+          hydra-scheduler-highs = pkgs.callPackage programs.hydra-scheduler-highs.wrap { };
+          hydra-phase-forecast = pkgs.callPackage programs.hydra-phase-forecast.wrap { };
+          hydra-postgres-promote = pkgs.callPackage programs.hydra-postgres-promote.wrap { };
+          hydra-trigger-registry = pkgs.callPackage programs.hydra-trigger-registry.wrap { };
+          hydra-evaluator-worker = pkgs.callPackage programs.hydra-lean-evaluator.wrap {
             iets = iets.packages.${system}.default;
           };
-          hydra-realization-worker = pkgs.callPackage ./services/worker/wrapper.nix {
-            inherit (leanRuntime.components) hydra-worker;
-          };
+          hydra-realization-worker = pkgs.callPackage programs.hydra-worker.wrap { };
           hydra-web = web { };
-          hydra-local-direct = import ./packaging/lean-local.nix {
+          hydra-local-direct = import ./deploy/local/package.nix {
             inherit pkgs;
             web = web { direct = true; };
           };
@@ -430,10 +416,8 @@
           };
         }
         // nixpkgs.lib.optionalAttrs (builtins.elem system linuxSystems) {
-          hydra-lean-shared = import ./packaging/lean-shared.nix { inherit pkgs leanToolchain; };
-          hydra-phase-collect = pkgs.callPackage ./services/phase-collect/wrapper.nix {
-            inherit (leanRuntime.components) hydra-phase-collect;
-          };
+          hydra-lean-shared = lean.leanShared;
+          hydra-phase-collect = pkgs.callPackage programs.hydra-phase-collect.wrap { };
           hydra-init-two-hosts = import ./examples/two-hosts {
             inherit pkgs leanRuntime;
             evaluator = packages.${system}.hydra-evaluator-worker;
@@ -466,17 +450,17 @@
             inherit (nix-grpc-store.packages.${system}) jwt-cpp;
             stdenv = pkgs.clangStdenv;
           };
-          hydra-realization-worker-grpc-store = pkgs.callPackage ./services/worker/wrapper.nix {
-            inherit (leanRuntime.components) hydra-worker;
+          hydra-realization-worker-grpc-store = pkgs.callPackage programs.hydra-worker.wrap {
             nixTools = grpcNix;
           };
           hydra-web-grpc-store = web { nixTools = grpcNix; };
         }
         // nixpkgs.lib.optionalAttrs (system == "x86_64-linux") {
-          hydra-realization-worker-image = import ./packaging/lean-realization-worker-image.nix {
-            inherit pkgs leanRuntime;
+          hydra-realization-worker-image = programs.hydra-worker.image {
+            inherit pkgs;
+            inherit (programs) hydra-managed-build;
           };
-          hydra-compare-releases = import ./packaging/compare-releases.nix {
+          hydra-compare-releases = import ./scripts/compare-releases.nix {
             inherit pkgs;
             inherit (hydraComponents) nix-eval-jobs;
             iets = iets.packages.${system}.default;
@@ -591,7 +575,7 @@
         system:
         let
           pkgs = nixpkgs.legacyPackages.${system};
-          leanToolchain = import ./packaging/lean-toolchain.nix { inherit pkgs; };
+          inherit (leanFor.${system}) leanToolchain workspace;
           leanBeamSelection = pkgs.runCommand "hydra-beam-toolchain-selection" { } ''
             mkdir -p "$out/toolchains"
             ln -s ${leanToolchain} "$out/toolchains/leanprover--lean4---v${leanToolchain.version}"
@@ -626,10 +610,9 @@
             # Plain Lake builds do not add library roots to Lean's source
             # search path. Blueprint resolves declarations at elaboration.
             LEAN_SRC_PATH = pkgs.lib.concatMapStringsSep ":" (pkg: pkg.path) (
-              builtins.filter (pkg: pkgs.lib.hasPrefix "packages/" pkg.path)
-                (import ./packaging/lean/workspace.nix { inherit (pkgs) lib; }).packages
+              builtins.filter (pkg: pkgs.lib.hasPrefix "packages/" pkg.path) workspace.packages
             );
-            HYDRA_GRAPH_ASSETS = import ./packaging/lean-graph-assets.nix { inherit pkgs; };
+            HYDRA_GRAPH_ASSETS = import ./docs/manual/graph-assets.nix { inherit pkgs; };
             packages = [
               leanToolchain
               prepareLean

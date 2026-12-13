@@ -24,7 +24,7 @@ let
   # Keep embedded SQL alongside Rust. Other workspace-wide inputs include
   # the offline SQLx descriptions and schemas compiled by build scripts.
   sources = lib.fileset.fileFilter (file: file.hasExt "rs" || file.hasExt "sql");
-  schemas = lib.fileset.fileFilter (file: file.hasExt "proto") ../subprojects/proto;
+  schemas = lib.fileset.fileFilter (file: file.hasExt "proto") ./proto;
   config = lib.fileset.fileFilter (file: file.hasExt "toml") ../.cargo;
   queries = lib.fileset.fileFilter (file: file.hasExt "json") ../.sqlx;
   src = lib.fileset.toSource {
@@ -35,18 +35,18 @@ let
       ../clippy.toml
       config
       queries
-      ../subprojects/hydra-queue-runner/Cargo.toml
-      (sources ../subprojects/hydra-queue-runner/src)
-      (sources ../subprojects/hydra-queue-runner/examples)
-      ../subprojects/hydra-builder/Cargo.toml
-      (sources ../subprojects/hydra-builder/src)
-      ../subprojects/hydra-evaluator/Cargo.toml
-      (sources ../subprojects/hydra-evaluator/src)
-      ../subprojects/hydra-ws/Cargo.toml
-      (sources ../subprojects/hydra-ws/src)
-      ../subprojects/hydra-ad-hoc/Cargo.toml
-      (sources ../subprojects/hydra-ad-hoc/src)
-      (sources ../subprojects/crates)
+      ./hydra-queue-runner/Cargo.toml
+      (sources ./hydra-queue-runner/src)
+      (sources ./hydra-queue-runner/examples)
+      ./hydra-builder/Cargo.toml
+      (sources ./hydra-builder/src)
+      ./hydra-evaluator/Cargo.toml
+      (sources ./hydra-evaluator/src)
+      ./hydra-ws/Cargo.toml
+      (sources ./hydra-ws/src)
+      ./hydra-ad-hoc/Cargo.toml
+      (sources ./hydra-ad-hoc/src)
+      (sources ./crates)
       (lib.fileset.fileFilter (
         file:
         lib.elem file.name [
@@ -54,9 +54,9 @@ let
           "sqlx.toml"
           "LICENSE"
         ]
-      ) ../subprojects/crates)
+      ) ./crates)
       # For unit tests which want to spin up a fresh database
-      ../subprojects/hydra/sql/hydra.sql
+      ./hydra/sql/hydra.sql
       schemas
     ];
   };
@@ -171,8 +171,8 @@ let
           config
           queries
         ]
-        ++ lib.optional (lib.elem ../subprojects/crates/proto members) schemas
-        ++ lib.optional (lib.elem ../subprojects/crates/test-utils members) ../subprojects/hydra/sql/hydra.sql
+        ++ lib.optional (lib.elem ./crates/proto members) schemas
+        ++ lib.optional (lib.elem ./crates/test-utils members) ./hydra/sql/hydra.sql
         ++ lib.concatMap (dir: [
           (dir + "/Cargo.toml")
           (sources (dir + "/src"))
@@ -254,7 +254,7 @@ in
     tests
     ;
 
-  protoTests = callPackage ../subprojects/crates/proto/package.nix {
+  protoTests = callPackage ./crates/proto/package.nix {
     inherit craneLib;
     testArgs =
       crate:
@@ -269,17 +269,17 @@ in
       };
   };
 
-  hydra-builder = callPackage ../subprojects/hydra-builder/package.nix { inherit buildHydraBinary; };
+  hydra-builder = callPackage ./hydra-builder/package.nix { inherit buildHydraBinary; };
 
-  hydra-queue-runner = callPackage ../subprojects/hydra-queue-runner/package.nix {
+  hydra-queue-runner = callPackage ./hydra-queue-runner/package.nix {
     inherit buildHydraBinary;
   };
 
-  hydra-evaluator = callPackage ../subprojects/hydra-evaluator/package.nix {
+  hydra-evaluator = callPackage ./hydra-evaluator/package.nix {
     inherit buildHydraBinary;
   };
 
-  hydra-ws = callPackage ../subprojects/hydra-ws/package.nix { inherit buildHydraBinary; };
+  hydra-ws = callPackage ./hydra-ws/package.nix { inherit buildHydraBinary; };
 
-  hydra-ad-hoc = callPackage ../subprojects/hydra-ad-hoc/package.nix { inherit buildHydraBinary; };
+  hydra-ad-hoc = callPackage ./hydra-ad-hoc/package.nix { inherit buildHydraBinary; };
 }

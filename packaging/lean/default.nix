@@ -1,21 +1,18 @@
-{
-  pkgs,
-  leanToolchain,
-  withFixtures ? true,
-}:
+{ pkgs }:
 
 let
   inherit (pkgs) lib;
-  workspace = import ./lean/workspace.nix { inherit lib; };
+  workspace = import ./workspace.nix { inherit lib; };
+  inherit (import ./toolchain.nix { inherit pkgs; }) leanToolchain leanShared;
+  prepareDependencies = import ./dependencies.nix;
   # Documentation has a separate Lake environment. Only the interpreter
   # requests the entire remaining graph, including the standalone test scripts.
   graph = lib.filterAttrs (
     file: _:
     builtins.match "(packages|services|lean-tests|nixos-tests|examples/headless)/.*" file != null
-  ) (builtins.fromJSON (builtins.readFile ./lean-imports.json));
-  leanShared = import ./lean-shared.nix { inherit pkgs leanToolchain; };
-  prebuilt = import ./lean-prebuilt.nix { inherit pkgs leanToolchain; };
-  scope = import ./lean/scope.nix {
+  ) workspace.graph;
+  prebuilt = import ./prebuilt.nix { inherit pkgs leanToolchain; };
+  scope = import ./scope.nix {
     inherit
       pkgs
       leanToolchain
@@ -23,7 +20,7 @@ let
       graph
       workspace
       ;
-    external = import ./lean-external.nix {
+    external = import ./external.nix {
       inherit
         pkgs
         leanToolchain
@@ -64,24 +61,33 @@ let
     );
   production = farm "hydra-lean-production" programs;
   fixtures = farm "hydra-lean-fixtures" (programs // verifiers);
-  clients = import ./lean/interpreter.nix {
+  clients = import ./interpreter.nix {
     inherit pkgs leanToolchain;
     scope = scope.select (builtins.attrNames graph);
   };
+  # This farm also exposes the separately built programs and test entry points.
+  runtime = production // {
+    inherit
+      components
+      programs
+      production
+      libraries
+      fixtures
+      verifiers
+      ;
+    inherit (clients) interpreter;
+    # GrpcRegistrations imports each production executable root dynamically.
+    productionLibrary = clients.library "hydra-lean-production-library" production programs;
+    lean = clients.library "hydra-lean-library" fixtures (programs // verifiers);
+  };
 in
-production
-// {
+{
   inherit
-    components
-    programs
-    production
-    libraries
+    leanToolchain
+    leanShared
+    runtime
+    workspace
+    prepareDependencies
     ;
-}
-// lib.optionalAttrs withFixtures {
-  inherit fixtures verifiers;
-  inherit (clients) interpreter;
-  # GrpcRegistrations imports each production executable root dynamically.
-  productionLibrary = clients.library "hydra-lean-production-library" production programs;
-  lean = clients.library "hydra-lean-library" fixtures (programs // verifiers);
+  interface = import ./interface.nix { inherit pkgs leanToolchain workspace; };
 }

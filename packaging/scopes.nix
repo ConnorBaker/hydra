@@ -92,14 +92,50 @@ rec {
           }
           {
             otherSplices = otherSplicesFor "hydraComponents";
-            f = import ./components.nix {
+            f = scope: {
+              inherit version releaseVersion;
+              rustWorkspace = scope.callPackage ../subprojects/rust-workspace.nix {
+                craneLib = crane.mkLib pkgs;
+              };
+              hydra-cargo-deps = scope.rustWorkspace.cargoArtifacts;
+              hydra-clippy = scope.rustWorkspace.clippy;
+              hydra-clippy-all = scope.rustWorkspace.clippyAll;
+              hydra-rust-tests = scope.rustWorkspace.tests;
+              nix-eval-jobs = scope.callPackage nix-eval-jobs-src {
+                inherit nixComponents;
+              };
+              nix-perl = scope.callPackage ../subprojects/nix-perl/package.nix {
+                inherit (nixComponents) nix-store;
+              };
+              hydra-perl = scope.callPackage ../subprojects/hydra/package.nix {
+                inherit nixComponents;
+              };
               inherit
-                version
-                releaseVersion
-                nixComponents
-                nix-eval-jobs-src
+                (scope.callPackage ../subprojects/hydra/wrappers.nix {
+                  inherit nixComponents;
+                })
+                hydra
+                hydra-server
+                hydra-gateway-server
+                hydra-notify
+                hydra-evaluator-helpers
                 ;
-              craneLib = crane.mkLib pkgs;
+              # Which programs each of Hydra's programs runs; not a package.
+              hydraPrograms = scope.callPackage ./programs.nix {
+                nix = nixComponents.nix-cli;
+              };
+              hydra-tests = scope.callPackage ../subprojects/hydra-tests/package.nix {
+                inherit nixComponents;
+              };
+              hydra-manual = scope.callPackage ../subprojects/hydra-manual/package.nix { };
+              hydra-linters = scope.callPackage ../subprojects/hydra-linters/package.nix { };
+              inherit (scope.rustWorkspace)
+                hydra-queue-runner
+                hydra-builder
+                hydra-evaluator
+                hydra-ws
+                hydra-ad-hoc
+                ;
             };
           };
     in

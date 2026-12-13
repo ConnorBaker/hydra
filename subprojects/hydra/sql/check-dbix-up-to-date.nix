@@ -13,12 +13,12 @@ stdenv.mkDerivation {
   __structuredAttrs = true;
 
   src = lib.fileset.toSource {
-    root = ../.;
+    root = ../../..;
     fileset = lib.fileset.unions [
-      ../subprojects/hydra/sql/hydra.sql
-      ../subprojects/hydra/sql/update-dbix.pl
-      ../subprojects/hydra/sql/update-dbix-harness.sh
-      ../subprojects/hydra/lib
+      ./hydra.sql
+      ./update-dbix.pl
+      ./update-dbix-harness.sh
+      ../lib
     ];
   };
 

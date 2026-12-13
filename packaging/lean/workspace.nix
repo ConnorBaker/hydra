@@ -83,6 +83,24 @@ let
         ) "The managed build helper cannot import its execution boundary.";
         child;
     };
+  # Traverse only the caller's graph. An import outside its domain must fail.
+  externalImports = graph: files: lib.unique (lib.concatMap (file: graph.${file}.external) files);
+  selectImports =
+    graph: roots:
+    let
+      nodes = map (key: {
+        inherit key;
+      });
+      closure = builtins.genericClosure {
+        startSet = nodes roots;
+        operator = item: nodes graph.${item.key}.local;
+      };
+      files = map (item: item.key) closure;
+    in
+    {
+      inherit files;
+      external = externalImports graph files;
+    };
   packages = map load local;
   services = lib.listToAttrs (
     map (
@@ -104,6 +122,13 @@ assert lib.assertMsg (
   ) local
 ) "Expected a unique Lake package name and path for each library and service";
 {
-  inherit root packages services;
+  inherit
+    root
+    packages
+    services
+    externalImports
+    selectImports
+    ;
+  graph = builtins.fromJSON (builtins.readFile ../lean-imports.json);
   programs = builtins.attrValues services;
 }

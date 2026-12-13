@@ -136,6 +136,25 @@ The [pinned Lean implementation](https://github.com/leanprover/lean4/blob/0b77e1
 
 Like [Nix’s store library](https://github.com/NixOS/nix/blob/2.34.0/src/libstore/package.nix), each component keeps its recipe beside its sources. Hydra uses the checked imports in `packaging/lean-imports.json` to select modules and their dependencies. A program can use part of a library. Changing a module outside the selected imports should leave that program’s derivation unchanged.
 
+## Trace a flake target
+
+:::table +header
+* * Target or input
+  * Where to look
+* * `hydra-scheduler` or `hydra-scheduler-unwrapped`
+  * `flake.nix` selects the wrapper or native executable from `services/scheduler/package.nix`. The wrapper supplies SQLite.
+* * Native Lean inputs
+  * `packaging/lean/default.nix` reads the workspace and provides the package set. `scope.nix` selects the import closure and `build.nix` builds it. `dependencies.nix` pins external sources, `prebuilt.nix` selects cached artifacts, and `external.nix` links the external shared libraries.
+* * `hydra-lean-placement-interface`
+  * `packaging/lean/interface.nix` selects Lean modules for clients using the placement API.
+* * `nix run .#hydra`
+  * `deploy/local/package.nix` launches the configured services. `subprojects/hydra/gateway.nix` connects the Perl UI to the jobset gateway.
+* * `hydra-design-manual`
+  * `docs/manual/package.nix` builds the manual and includes the Lean sources it references.
+* * `hydra-builder`
+  * `subprojects/hydra-builder/package.nix` uses the shared Cargo build rules in `subprojects/rust-workspace.nix` through `packaging/scopes.nix`.
+:::
+
 Choose the output that matches the consumer.
 
 :::table +header

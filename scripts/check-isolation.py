@@ -270,7 +270,7 @@ def check_direct(state, graph, root, opts):
         raise SystemExit(f"Unexpected modules in the direct gateway: {sorted(unexpected)}")
 
     # Check every layer of the Mathlib prebuild, including inherited caches.
-    # lean-prebuilt.nix generates one import per requested root in buildCommand.
+    # packaging/lean/prebuilt.nix generates one import per requested root in buildCommand.
     family = ("Batteries", "Cslib", "Mathlib")
     needed = {m for f in expected for m in graph[f]["external"] if m.partition(".")[0] in family}
     layers = [p for p in paths if p.endswith("-hydra-lean-mathlib-dependencies.drv")]
@@ -381,7 +381,7 @@ def check(base):
         "nar-transfer-test": ("subprojects/nar-transfer/tests/transfer.rs", set()),
         "transfer-probe": ("benchmarks/tribuchet-transfer/probe/probe.rs", set()),
         "transfer-runner": ("benchmarks/tribuchet-transfer/run.py", set()),
-        "wrapper": ("packaging/lean-local.py", set()),
+        "wrapper": ("deploy/local/lean-local.py", set()),
         "perl": ("subprojects/hydra/lib/Hydra/Helper/JobsetGateway.pm", set()),
         "admin": ("subprojects/hydra/script/hydra-create-user", set()),
         "notify": ("subprojects/hydra/script/hydra-notify", set()),

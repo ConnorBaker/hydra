@@ -7,7 +7,7 @@
   src,
 }:
 let
-  script = ../scripts/dependency-diagram.py;
+  script = ./dependency-diagram.py;
   doc = ../subprojects/hydra-manual/src/architecture.md;
   generated =
     runCommand "generate-dependency-diagram"
