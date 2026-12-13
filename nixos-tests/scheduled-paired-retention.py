@@ -12,6 +12,7 @@ class RetainedBuild(NamedTuple):
     controls: set[str]
     provisional: str
     permanent: str
+    grant: dict
 
     @property
     def reference(self) -> str:
@@ -87,7 +88,7 @@ def retain_build(machine, request, drv, outputs, shared, first):
     configure(machine, target, grant)
     receipt = retain_selected(machine, command, output, expected)
     permanent = f"{state}/retained/named-{history}-{request}-0.root-0"
-    row = RetainedBuild(command, output, expected, receipt, controls, provisional, permanent)
+    row = RetainedBuild(command, output, expected, receipt, controls, provisional, permanent, grant)
     check_handover(machine, row)
     after = set(machine.succeed(dead, timeout=timeout).splitlines())
     assert after.isdisjoint(expected) and drv in after
@@ -171,10 +172,12 @@ def push_outputs(host, dest, source, retained, paths, controls):
 
     push = ["env", "NIX_REMOTE=local", f"NIKS3_SERVER_URL={output_url('127.0.0.1')}",
             "niks3", "push", "--auth-token-path", "/run/scheduled-niks3/token"]
-    first, *rest = (row.output for row in retained)
+    rest = [row.output for row in retained[1:]]
     for path in sorted(paths):
         check(path, False)
-    host.succeed(shlex.join([*push, first]), timeout=timeout)
+    remote = RemoteDelivery(host, dest, source, public, retained[0])
+    remote.interrupt()
+    check_absent(dest, *paths, *controls)
     for path in sorted(paths):
         check(path, path in retained[0].closure)
     assert rest and set(rest).isdisjoint(retained[0].closure)
@@ -184,7 +187,7 @@ def push_outputs(host, dest, source, retained, paths, controls):
     for path in sorted(controls):
         check(path, False)
     print(f"niks3 served signed metadata for {len(paths)} paths before receiver verification", flush=True)
-    return public
+    return public, remote
 
 
 def receive_outputs(host, dest, client, retained):
@@ -197,8 +200,9 @@ def receive_outputs(host, dest, client, retained):
     check_absent(dest, *paths, *controls)
     source = output_url(client)
     if tools["outputCache"] == "niks3":
-        public = push_outputs(host, dest, source, retained, paths, controls)
+        public, remote = push_outputs(host, dest, source, retained, paths, controls)
     else:
+        remote = None
         assert tools["outputCache"] == "file"
         public = expose_outputs(host, retained, paths)
         dest.wait_until_succeeds(input_probe(source), timeout=timeout)
@@ -217,8 +221,12 @@ def receive_outputs(host, dest, client, retained):
         if index == 0:
             refused(dest, [*receive, retained[1].reference], "worker retention reference mismatch")
             check_absent(dest, *paths)
-        command = [*receive, row.reference]
-        raw = retain_selected(dest, command, row.output, row.closure)
+        if index == 0 and remote is not None:
+            raw = remote.install()
+            assert selected_closure(dest, row.output) == row.closure
+            check_absent(dest, *(paths - row.closure.keys()))
+        else:
+            raw = retain_selected(dest, [*receive, row.reference], row.output, row.closure)
         saved = f"{state}/received-{index}.json"
         dest.succeed(shlex.join(["printf", "%s", raw]) + f" > {saved}")
         receipt = json.loads(raw)
@@ -232,6 +240,8 @@ def receive_outputs(host, dest, client, retained):
         print(f"Receiver retained {row.output} with exact closure before worker shutdown", flush=True)
     check_absent(dest, *controls)
     assert len({delivery.token for delivery in delivered}) == len(retained)
+    if remote is not None:
+        remote.replay(delivered[0])
     return delivered
 
 

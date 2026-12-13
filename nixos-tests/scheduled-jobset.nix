@@ -27,11 +27,17 @@ let
   pkgs = nixpkgs.legacyPackages.${system};
   inherit (pkgs) lib;
   state = "/var/lib/hydra-scheduled";
-  evaluatorPort = 50060;
-  cachePort = 50080;
-  authorityPort = 50075;
+  # Some listeners start after the guests have opened outbound connections.
+  # Keep their ports outside the guests' ephemeral range.
+  evaluatorPort = 18060;
+  authorityPort = 18075; # Competition uses this port and the next one.
+  receiverPort = 18077;
+  cachePort = 18080;
   extraFeatures = lib.optional paired "ca-derivations";
-  builder = import ./kubernetes/managed-builder.nix { inherit pkgs worker; };
+  builder = import ./kubernetes/managed-builder.nix {
+    inherit pkgs worker;
+    port = 18070;
+  };
   jobs = pkgs.writeText "scheduled-jobs.nix" ''
     let input = builtins.toFile "hydra-scheduled-input" "from the evaluator\n";
     in {
@@ -112,6 +118,7 @@ let
     };
   };
   receiver = {
+    networking.firewall.allowedTCPPorts = lib.optional (niks3 != null) receiverPort;
     virtualisation = {
       memorySize = 1536;
       writableStore = true;
@@ -218,7 +225,9 @@ in
         alternateProducer = nodes.alternateproducer.networking.primaryIPAddress;
       }
       // lib.optionalAttrs paired {
-        inherit gateDirectory;
+        inherit gateDirectory receiverPort;
+        receiver = nodes.receiver.networking.primaryIPAddress;
+        alternateReceiver = nodes.alternatereceiver.networking.primaryIPAddress;
         outputCache = if niks3 == null then "file" else "niks3";
         python = "${pkgs.python3}/bin/python3";
         gateScript = "${./lease-gate.py}";
@@ -265,6 +274,7 @@ in
             (builtins.readFile ./scheduled-paired-gate.py)
             (builtins.readFile ./scheduled-paired-replay.py)
             (builtins.readFile ./scheduled-paired-output.py)
+            (builtins.readFile ./scheduled-paired-delivery.py)
             (builtins.readFile ./scheduled-paired-retention.py)
             (builtins.readFile ./scheduled-paired-live.py)
             (builtins.readFile ./scheduled-jobset-comparison.py)
