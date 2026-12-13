@@ -132,10 +132,10 @@ theorem Confirmed.count
     (extent = 0 → planner snapshot first = .ok (.ok ⟨snapshot.id, #[]⟩) last) := by
   obtain ⟨a, b, c, d, e, f, h, pages, held, middle, completed, table, events, final,
     issued, paired, permit, solved, edits, committed, sent, responses⟩ := source
-  have exactInput := paired.assembled order input issued permit solved
+  obtain ⟨sameHeader, _, _, assembledInput⟩ := paired.assembled order input issued permit
   have stored := published (commit_ok permit) edits (commit_ok committed)
   obtain ⟨wire, history⟩ := sent.exact stored
-  rw [exactInput.1] at wire
+  rw [sameHeader] at wire
   dsimp only at roundtrip
   rw [wire, roundtrip] at decoded
   have count : extent = rows.size := Nat.repr_injective
@@ -144,7 +144,7 @@ theorem Confirmed.count
     issued, paired, permit, solved, edits, committed, history, responses⟩, ?_⟩
   intro zero
   obtain ⟨s, candidate, assembled, ran, valid, encoded, _⟩ := solve_ok solved
-  rw [exactInput.2] at assembled
+  rw [assembledInput] at assembled
   cases assembled
   have size : candidate.selected.size = 0 := by
     simpa [encoded, Delivery.encodeRows] using count.symm.trans zero

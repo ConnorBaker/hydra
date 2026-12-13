@@ -2,6 +2,7 @@ module
 
 public import Hydra.Controller.LiveAdmission
 public import Hydra.Controller.DurableQueue.RealizationEligibility
+public import Hydra.Controller.DurableQueue.RealizationEnrollment
 public import Hydra.Controller.DurableQueue.Capacity
 public import Hydra.Controller.DurableQueue.SQLiteCursor
 public import Hydra.Controller.Planning.WorkerLocality.Grouped
@@ -309,7 +310,8 @@ private def selectRemote (config : Config) (openRemote : Option OpenRemotePlanne
   some <$> openPlanner remote windowBytes
 
 private def placements (mode : Capacity.Mode) (binding : ByteArray)
-    (evaluation : Option Hydra.Evaluator.Journal.Attempt := none) : IO (Array Placement) := do
+    (evaluation : Option Hydra.Evaluator.Journal.Attempt := none)
+    (intent : Option RegistrationSql.SelectedIntent := none) : IO (Array Placement) := do
   let decoded : Except String (Array Placement) := do
     let some text := String.fromUTF8? binding | throw "expected UTF-8 enrollment"
     let json ← Json.parse text
@@ -320,7 +322,10 @@ private def placements (mode : Capacity.Mode) (binding : ByteArray)
     unless (rows.toList.map (·.id)).eraseDups.length == rows.size &&
         (rows.toList.map (·.operation)).eraseDups.length == rows.size do
       throw "alternative and operation identities must be distinct within one registration"
-    return rows
+    match mode, intent with
+    | .named _, some selection =>
+      return RealizationEnrollment.filter selection (← RealizationEnrollment.citation json) rows
+    | _, _ => return rows
   match decoded with
   | .ok decoded => return decoded
   | .error reason =>
@@ -328,10 +333,10 @@ private def placements (mode : Capacity.Mode) (binding : ByteArray)
     IO.eprintln s!"hydra-scheduler: ignored {kind} enrollment: {reason}"
     return #[]
 
-private def hasExactOffer (offers : Array Placement) (call : QueuedCall) : Bool :=
-  call.request.expected.isNone && offers.any (fun offer =>
-    offer.operation == call.operation && offer.claimant == call.request.claimant &&
-    offer.descriptor == call.request.descriptor)
+-- Inventory, paged scans and pending grant recovery use the same selection.
+private def realizationPlacements (mode : Capacity.Mode) (intent : RegistrationSql.SelectedIntent) :
+    IO (Array Placement) :=
+  placements mode intent.evidence (intent := some intent)
 
 private def bound (inventory : Inventory) (call : QueuedCall) : Bool :=
   inventory.work.any fun work => work.key == call.key && hasExactOffer work.placements call
@@ -405,7 +410,7 @@ private def boundByKey (sqlite database : System.FilePath) (scopes : Array Strin
     unless scopes.any (·.toUTF8 == scope) && run.attempt.number == call.key.generation do return false
     return hasExactOffer (← placements mode run.binding (some run.attempt)) call
   let some intent ← SQLiteRealizationRegistration.byKey sqlite database call.key | return false
-  return hasExactOffer (← placements mode intent.evidence) call
+  return hasExactOffer (← realizationPlacements mode intent) call
 
 private abbrev Address := UInt64 × UInt64 × UInt64
 
@@ -483,12 +488,15 @@ submitting a pending or newly selected proposal. Explicit withdrawals use the
 retirement-aware adapter to fence exact retained preparations.
 
 A live comparison replaces the manual forecast. It runs only for checked
-nonempty plans. A failed comparison retains the first proposal. -/
+nonempty plans. A failed comparison retains the first proposal. The optional
+route reader filters both work kinds and runs again before authorization.
+Its default leaves all registered routes available for the other checks. -/
 public def run (config : Config) (once : Bool)
     (openRemote : Option OpenRemotePlanner := none)
     (live : Option LiveComparison := none)
     (observeWorker : Option Planning.WorkerLocality.Observe := none)
-    (observeGroup : Option Planning.WorkerLocality.ObserveGroup := none) : IO AdmissionLoop.Exit := do
+    (observeGroup : Option Planning.WorkerLocality.ObserveGroup := none)
+    (routes : IO (LiveAdmission.Routes UInt64 UInt64 String) := pure fun _ => true) : IO AdmissionLoop.Exit := do
   if live.isSome && config.recordingForecast.isSome then
     throw (IO.userError "configure either a recording forecast or a live comparison")
   let live := live <|> config.recordingForecast.map (Planning.RecordingFile.refine clockMs)
@@ -570,7 +578,7 @@ public def run (config : Config) (once : Bool)
         let rows ← SQLiteRealizationRegistration.page sqlite config.registrations
           (if after == 0 then none else some after) limit
         (rows.takeWhile (·.2.request ≤ through)).mapM fun (intent, key) => do
-          return ⟨key, .realization, ← placements mode intent.evidence⟩ }
+          return ⟨key, .realization, ← realizationPlacements mode intent⟩ }
     pure (registrationPage cursor (sources.push realizationSource))
   let page ← IO.mkRef (none : Option RegistrationPage)
   let pageAdvanced ← IO.mkRef false
@@ -643,8 +651,7 @@ public def run (config : Config) (once : Bool)
         (fun _ run => ⟨run.attempt.invocation, run.attempt.number⟩)
         (fun _ run => placements mode run.binding (some run.attempt))
       evaluations := evaluations ++ rows
-    let realizations ← LiveAdmission.realizations realizations (fun intent =>
-      placements mode intent.evidence)
+    let realizations ← LiveAdmission.realizations realizations (realizationPlacements mode)
     let iteration ← tick.get
     let (first, second) := if iteration % 2 == 0 then (evaluations, realizations) else (realizations, evaluations)
     let work := (first.toList.zipWithAll (fun left right => left.toList ++ right.toList) second.toList).flatten
@@ -679,11 +686,11 @@ public def run (config : Config) (once : Bool)
       match vector with
       | some store =>
         LiveAdmission.runUsing journal authority (Capacity.observeNamed store) inventory planner
-          authorize waitNext observe observePlanning (some (refine authority.lineage)) eligible
+          authorize waitNext observe observePlanning (some (refine authority.lineage)) eligible routes
       | none =>
         requireOrdinary sqlite config.ledger
         LiveAdmission.run journal authority config.pool config.slots inventory planner
-          authorize waitNext observe observePlanning (some (refine authority.lineage))
+          authorize waitNext observe observePlanning (some (refine authority.lineage)) routes
     | some index => do
       let retirement ← Hydra.Completion.ReservedSQLite.Retirement.openStore sqlite config.ledger
         config.pool config.slots.toUInt64
@@ -695,7 +702,7 @@ public def run (config : Config) (once : Bool)
         authorize waitNext (fun sweep => do
           if let some session := report then session.finish (← tick.get) sweep.admission sweep.retirement
           failed.set (← logRetiring sweep config.reportAuthority.isNone))
-        observePlanning (some (refine retirement.pool.lineage))
+        observePlanning (some (refine retirement.pool.lineage)) routes
   if once && (← failed.get) then throw (IO.userError "the admission pass had unavailable observations")
   return exit
 

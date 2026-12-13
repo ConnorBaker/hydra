@@ -491,6 +491,8 @@ The capacity law bounds held identities. Two runners can see the same hold and b
 *Retry.* Confirm identical settlements. Conflicting calls or receipts preserve the original. After uncertain preparation or settlement retry exactly. Query current dispatch separately.
 :::
 
+The {bpref "sqlite-grant-proposal-journal"}[SQLite] and {bpref "postgres-grant-proposal-journal"}[PostgreSQL] adapters persist caller proposals separately from the grant authority.
+
 ## Keeping the winning evidence
 
 :::definition "evidenced-completion-store" (parent := "completion-contracts") (uses := "recoverable-completion-store, evidenced-terminal-history") (lean := "Hydra.Completion.EvidenceStore, Hydra.Completion.EvidenceStore.readStatus")

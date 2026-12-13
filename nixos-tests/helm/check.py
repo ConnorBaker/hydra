@@ -159,7 +159,7 @@ def check_web(resources, web, *, concurrent):
         assert jobset["evaluationArgs"] == lane["evaluator"]["evaluationArgs"]
         assert jobset["source"] == lane["evaluator"]["source"]
         assert jobset["selections"] == [{"name": lane["output"], "output": "out"}]
-        assert remote["evaluator"] == web["evaluator"]
+        assert remote["evaluator"] == lane.get("evaluatorRoute", web["evaluator"])
         assert remote["profiles"][0]["profile"] == lane["evaluator"]["key"]
         assert remote["registry"]["postgres"]["service"] == lane["database"]
         assert remote["reservations"]["pool"] == lane["pool"]
@@ -222,6 +222,15 @@ def check(chart, directory):
     reject(package, {"builders": [first | {"port": 65536}]}, "port")
     reject(package, {"web": frontend | {"password": "forbidden"}}, "password")
     a, b = frontend["lanes"]
+    # An override replaces the complete route for just one jobset.
+    peer = {"authority": "peer-evaluator", "host": "10.43.0.20", "port": 50061}
+    split = frontend | {"lanes": [a, b | {"evaluatorRoute": peer}]}
+    test_web = Path(directory) / "split.json"
+    test_web.write_text(json.dumps({"web": split}))
+    check_web(render("web", test_web), split, concurrent=False)
+    for field in peer:
+        partial = {k: v for k, v in peer.items() if k != field}
+        reject(package, {"web": frontend | {"lanes": [a, b | {"evaluatorRoute": partial}]}}, field)
     lanes = [a, b | {"database": a["database"]}]
     reject(package, {"web": frontend | {"lanes": lanes}}, "Duplicate web lane database")
     hosts = frontend["hosts"] | {"replacement": frontend["hosts"]["primary"]}

@@ -223,6 +223,14 @@ Unbound attempts use retained authority, profile and token. Transient failures p
 No-skip assumes exact pages and eventual submission. Concurrent database correspondence, durable indexing of outstanding work, producer loss after begin and authority replacement remain open. Scans revisit history.
 :::
 
+:::theorem "headless-jobset-reconciliation" (parent := "jobset-web-implementation") (uses := "typed-gateway-registration, remote-jobset-registration-recovery") (lean := "Hydra.Web.Jobsets.RemoteConfig.checkHeadless, Hydra.Web.Jobsets.RemoteConfig.withGateway, Hydra.Web.Jobsets.RemoteConfig.headless_gateway, Hydra.Web.Jobsets.withReconciliation")
+With `remote.headlessReconciliation` enabled, the gateway keeps registration and both reads. Its startup bypasses the supplied poller and its trigger callback returns false without scheduling work. A registration can therefore succeed while every controller is offline.
+:::
+
+Separate controllers scan the same PostgreSQL history. Each owns its cursor and running tasks. They can recover the registered evaluation operation and the original fixed-profile realization grant. Authority checks govern launch and settlement. Neither registration nor a scan elects a leader.
+
+For {ref "headless-reconciliation"}[separate reconciliation], configure a fresh scope with an explicit fixed writer, evaluation admission and one reserved native worker. The PostgreSQL policy binding rejects switching modes afterward. Controllers must cover the registered jobsets. Every role must resolve a retained evaluator authority to the same persistent journal.
+
 ## Remote registration and listener replacement
 
 See {ref "native-unary-transport"}[unary dispatch and routing] for the shared client and listener behavior.
@@ -389,13 +397,13 @@ The display keeps a retained path exactly when the current observation confirms 
 A local result can rule out a conflicting path for a floating output. Without that result, either currently confirmed path can agree with the declaration. The registration and retention authorities must preserve the exact binding across restart.
 :::
 
-:::theorem "direct-output-observation" (parent := "jobset-web-implementation") (uses := "retained-output-path") (lean := "Hydra.Web.Jobsets.Runtime.observeBundleFrom_sound, Hydra.Web.Jobsets.ObservedRealization.reported, Hydra.Web.Jobsets.Realized.confirm, Hydra.Web.Jobsets.Realized.confirm_iff")
+:::theorem "direct-output-observation" (parent := "jobset-web-implementation") (uses := "retained-output-path") (lean := "Hydra.Web.Jobsets.Runtime.observeBundleFrom_sound, Hydra.Web.Jobsets.ObservedRealization.reported, Hydra.Web.Jobsets.Realized.confirm, Hydra.Web.Jobsets.Realized.confirm_iff, Hydra.Web.Jobsets.DirectResult, Hydra.Web.Jobsets.directBuild, Hydra.Web.Jobsets.directBuild_result_iff")
 A successful direct observation traces to the dispatcher called with that admission and any specified origin. Its bundle supplies the selected path under the admitted derivation. The evaluator must declare this output exactly once. Any literal path must agree. A floating declaration can leave the path to the worker. A missing or repeated declaration leaves a returned bundle unconfirmed.
 
-The direct history filter returns a candidate exactly when it is present, the decision succeeded and its path agrees with the unique output declaration.
+For an ordinary direct read, the local result supplies the path and optional worker label. Shared history uses only the result read for the winning assignment. Even a matching local result cannot fill a missing receipt. Both modes require a successful decision and a matching declaration. Without a path both hide the worker label.
 :::
 
-Without a worker or publication backend, the gateway applies this filter to the shared result or, for ordinary history, the local result. A missing result leaves the decision intact. The registered work and the worker’s account of the store still need verification. These checks establish neither artifact identity nor current availability.
+A missing result leaves the decision intact. The {bpref "shared-gateway-historical-realizations"}[shared reader] checks the receipt against the winning dispatch. The worker’s historical label and account of the store do not establish current availability or artifact identity.
 
 :::theorem "displayed-bundle-check" (parent := "jobset-web-implementation") (uses := "durable-run-verdict, retained-output-path") (lean := "Hydra.Web.Jobsets.PublicationReads.request, Hydra.Web.Jobsets.PublicationReads.matchesBundle, Hydra.Web.Jobsets.PublicationReads.matchesBundle_iff")
 For one segmented job name, take the direct outputs in the original registration. A separate comparison checks each displayed row against the cited derivation and one terminal bundle. Each output must occur once in the job report. Its realized path must match the bundle and any known literal.

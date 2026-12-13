@@ -48,6 +48,7 @@ def trial(directory, scheduler, sqlite, case):
     nix.chmod(0o700)
     runs, ledger = root / "registry", root / "ledger"
     routes, workers, offers = [], [], []
+    cited = case in {"citation", "citation-pending"}
     for i, worker in enumerate(("A", "B")):
         route = dict(claimant=str(i + 1), host="127.0.0.1", port=4401 + i)
         routes.append(route)
@@ -59,17 +60,22 @@ def trial(directory, scheduler, sqlite, case):
             scope["systems"] = ["unsupported"]
         workers.append(dict(**route, launchScopes=[scope]))
         drv = "second.drv" if i and case == "derivation" else "test.drv"
+        # Both workers support both outputs. Only B's offer names the cited one.
+        output = "dev" if i and cited else "out"
         work = dict(profile="native", **stores, derivationPath=f"{stores['storeDir']}/{drv}",
-                    outputName="out", outputPath=f"{stores['storeDir']}/out")
+                    outputName=output, outputPath=f"{stores['storeDir']}/{output}")
         offers.append(dict(id=worker, worker=worker, operation=str(i + 11), claimant=route["claimant"],
                            descriptor=descriptor(work),
                            demand=[dict(name="slot", units=1)]))
     config = root / "queue.json"
-    config.write_text(json.dumps(dict(
+    settings = dict(
         sqlite=sqlite, registrations=str(runs), ledger=str(ledger), pool="test", evaluationScopes=[],
         resourceLimits=[dict(name="slot", maximum=2 if case == "outputs" else 1)], reportAuthority=case, realizationWorkers=routes,
         realizationEligibility=dict(nix=str(nix), nixStore=str(nix), workers=workers),
-    )))
+    )
+    if case == "citation-pending":
+        settings["registrationPageSize"] = 1
+    config.write_text(json.dumps(settings))
     command = [scheduler, "reconcile", config]
     subprocess.run([*command, "--once"], check=True, stdout=subprocess.PIPE, timeout=30)
 
@@ -83,10 +89,31 @@ def trial(directory, scheduler, sqlite, case):
     with closing(sqlite3.connect(runs)) as db, db:
         for i, batch in enumerate(batches):
             output = json.loads(batch[0]["descriptor"].split(":", 2)[2])["outputName"]
+            evidence = {"placements": batch}
+            if cited:
+                output = "dev"
+                evidence["headlessReport"] = dict(
+                    name=["job"], ordinal="0", derivation="/nix/store/test.drv", output=output,
+                    outputs=[["dev", "/nix/store/dev"], ["out", "/nix/store/out"]], originStore="origin")
             db.execute("INSERT INTO hydra_realization_intents VALUES (?,?,'0',?,?,'0',?)",
-                       (i, str(i + 1), b'["job"]', output.encode(), json.dumps({"placements": batch}).encode()))
+                       (i, str(i + 1), b'["job"]', output.encode(), json.dumps(evidence).encode()))
         db.execute("UPDATE hydra_realization_range SET next_request=?", (len(batches),))
 
+    if case == "citation-pending":
+        # Recover a prepared proposal left by an older scheduler. Its receipt
+        # is absent, so retry needs the same check as a fresh proposal.
+        outer = json.dumps(dict(work=offers[0]["descriptor"], demand=offers[0]["demand"]),
+                           sort_keys=True, separators=(",", ":")).encode()
+        with closing(sqlite3.connect(ledger)) as db, db:
+            db.execute("INSERT INTO hydra_grant_proposals VALUES (?,?,'0','11','1',NULL,?,NULL)",
+                       (b"test", str(2**63), outer))
+        subprocess.run([*command, "--once"], check=True, stdout=subprocess.PIPE, timeout=30)
+        with closing(sqlite3.connect(ledger)) as db:
+            assert not db.execute("SELECT 1 FROM hydra_resource_reserved_grants").fetchall()
+            assert db.execute("SELECT operation,receipt FROM hydra_grant_proposals").fetchall() == [("11", None)]
+        assert not (root / "reads").exists()
+        print(case, "no grant or metadata read", flush=True)
+        return
     if case == "sweeps":
         # Metadata changes for the remaining request in this same process.
         with subprocess.Popen(command, stdout=subprocess.PIPE) as process:
@@ -138,7 +165,7 @@ def trial(directory, scheduler, sqlite, case):
     elif case == "lost":
         assert len(reads) >= 2, reads
     else:
-        count = {"scale": 2, "system": 2, "replan": 4}.get(case, 3)
+        count = {"scale": 2, "system": 2, "replan": 4, "citation": 2}.get(case, 3)
         assert len(reads) == count, (case, reads)
     if case == "scale":
         assert plans[0]["readyRequests"] == 16
@@ -152,5 +179,5 @@ if __name__ == "__main__":
     else:
         with TemporaryDirectory() as tmp:
             for case in ["scale", "store", "namespace", "derivation", "system", "outputs",
-                         "offline", "malformed", "missing", "replan", "lost", "sweeps"]:
+                         "offline", "malformed", "missing", "replan", "lost", "sweeps", "citation", "citation-pending"]:
                 trial(Path(tmp).resolve(), *sys.argv[1:], case)

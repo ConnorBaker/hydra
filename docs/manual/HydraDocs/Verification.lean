@@ -119,9 +119,16 @@ Follow {ref "scheduled-web-checks"}[a form submission] or compare {ref "schedule
 
 ```
 nix build -L --no-link .#hydraJobs.nixosTests.scheduled-jobset.x86_64-linux
+nix build -L --no-link .#hydraJobs.nixosTests.scheduled-jobset-two-hosts.x86_64-linux
 nix build -L --no-link .#hydraJobs.nixosTests.scheduled-jobset-competition.x86_64-linux
 nix build -L --no-link .#hydraJobs.nixosTests.scheduled-jobset-shared-slot.x86_64-linux
 nix build -L --no-link .#hydraJobs.nixosTests.scheduled-jobset-repair.x86_64-linux
+```
+
+The two-host example checks the producer’s local result while the controller lacks the derivation and output. To check two controllers recovering a jobset against one PostgreSQL writer, run the following separate test.
+
+```
+nix build -L --no-link .#checks.x86_64-linux.postgres-headless-reconciliation
 ```
 
 ### Compare evaluators and transfer the results

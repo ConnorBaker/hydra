@@ -5,6 +5,8 @@ public import Hydra.Controller.JobsetRunRegistry
 public import Hydra.Controller.Planning
 public import Hydra.Controller.RealizationHandoff
 import Std.Data.HashSet.Basic
+import all Init.System.ST
+import all Init.System.IO
 
 /-!
 Read durable registered work and charged holds from a reservation authority,
@@ -77,9 +79,80 @@ public def realizations {Attempt Name Selection Evidence : Type}
 
 private def generation (key : Key) : UInt64 × UInt64 := (key.request, key.generation)
 
-private def call (key : Key) (offer : Placement OperationId Claimant Descriptor) :
+/-- The exact first-grant call of a registered placement. -/
+public def Placement.firstCall (offer : Placement OperationId Claimant Descriptor) (key : Key) :
     Call OperationId Claimant Descriptor :=
   ⟨key, offer.operation, ⟨offer.claimant, none, offer.descriptor⟩⟩
+
+/-- A routing decision for each original grant call in one admission
+scope. The caller must identify the intended executor from this call,
+including any distinction between evaluation and realization. -/
+public abbrev Routes (OperationId Claimant Descriptor : Type) :=
+  Call OperationId Claimant Descriptor → Bool
+
+/-- A failed observation offers no routes. Existing holds are read separately. -/
+public def Routes.observe (routes : IO (Routes OperationId Claimant Descriptor)) :
+    BaseIO (Routes OperationId Claimant Descriptor) := do
+  return (← routes.toBaseIO).toOption.getD (fun _ => false)
+
+/-- Check the route again before calling the existing authorization.
+An unavailable route defers this exact call, including on pending retry. -/
+public def Routes.guard (routes : IO (Routes OperationId Claimant Descriptor))
+    (authorize : AdmissionLoop.Authorize OperationId Claimant Descriptor) :
+    AdmissionLoop.Authorize OperationId Claimant Descriptor := fun call submit => do
+  let ready ← Routes.observe routes
+  if ready call then authorize call submit else return none
+
+/-- The recheck uses only this observation. Failure or absence returns
+a deferral in the state left by the reader. -/
+public theorem Routes.guard_run (routes : IO (Routes OperationId Claimant Descriptor))
+    (authorize : AdmissionLoop.Authorize OperationId Claimant Descriptor)
+    (call : Call OperationId Claimant Descriptor)
+    (submit : BaseIO (PreparedGrant.Result call)) (s : ST.Internal.Void IO.RealWorld) :
+    Routes.guard routes authorize call submit s =
+      match routes s with
+      | .error _ u => .ok none u
+      | .ok ready u => if ready call then authorize call submit u else .ok none u := by
+  have obs : Routes.observe routes s =
+      ⟨(routes.toBaseIO s).val.toOption.getD (fun _ => false), (routes.toBaseIO s).state⟩ := rfl
+  change (if (Routes.observe routes s).val call then authorize call submit else pure none)
+    (Routes.observe routes s).state = _
+  rw [obs]
+  cases h : routes s with
+  | error => simp [EIO.toBaseIO, Except.toOption, h]; rfl
+  | ok ready u => cases yes : ready call <;> simp [EIO.toBaseIO, Except.toOption, h, yes]; rfl
+
+/-- A reported submission requires an affirmative observation for the
+exact call and the original authorization on the same action. -/
+public theorem Routes.guard_some_iff (routes : IO (Routes OperationId Claimant Descriptor))
+    (authorize : AdmissionLoop.Authorize OperationId Claimant Descriptor)
+    (call : Call OperationId Claimant Descriptor)
+    (submit : BaseIO (PreparedGrant.Result call)) (result : PreparedGrant.Result call)
+    (s t : ST.Internal.Void IO.RealWorld) :
+    Routes.guard routes authorize call submit s = .ok (some result) t ↔
+      ∃ ready u, routes s = .ok ready u ∧ ready call = true ∧
+        authorize call submit u = .ok (some result) t := by
+  rw [guard_run]
+  cases routes s with
+  | error => simp
+  | ok ready u => cases yes : ready call <;> simp [yes]
+
+/-- Filter the original alternatives before looking up further eligibility.
+Distinct alternatives for one call share its route decision. -/
+public def Work.routed (work : Work OperationId Claimant Descriptor)
+    (available ready : Call OperationId Claimant Descriptor → Bool) :=
+  work.placements.filter fun offer =>
+    let request := offer.firstCall work.key
+    available request && ready request
+
+/-- The routing filter neither adds placements nor changes grant data. -/
+public theorem Work.mem_routed_iff (work : Work OperationId Claimant Descriptor)
+    (available ready : Call OperationId Claimant Descriptor → Bool)
+    (offer : Placement OperationId Claimant Descriptor) :
+    offer ∈ work.routed available ready ↔
+      offer ∈ work.placements ∧ available (offer.firstCall work.key) = true ∧
+        ready (offer.firstCall work.key) = true := by
+  simp [routed]
 
 /-- A planning capacity observation and the corresponding charges for an
 original placement descriptor, in the supplied dimension order. -/
@@ -103,7 +176,8 @@ public def observeOffersUsing (journal : Journal OperationId Claimant Descriptor
     (authority : ReservedStore OperationId Claimant Descriptor)
     (capacity : IO (CapacityView Descriptor)) (inventory : Inventory OperationId Claimant Descriptor)
     (available : Call OperationId Claimant Descriptor → Bool := fun _ => true)
-    (eligible : Option (Call OperationId Claimant Descriptor → IO Bool) := none) :
+    (eligible : Option (Call OperationId Claimant Descriptor → IO Bool) := none)
+    (ready : Call OperationId Claimant Descriptor → Bool := fun _ => true) :
     IO (Planning.Offers OperationId Claimant Descriptor) := do
   let view ← capacity
   let pending : Std.HashSet (UInt64 × UInt64) :=
@@ -111,18 +185,18 @@ public def observeOffersUsing (journal : Journal OperationId Claimant Descriptor
   let mut requests : Array (Planning.OfferedRequest OperationId Claimant Descriptor) := #[]
   for work in inventory.work do
     if pending.contains (generation work.key) then continue
-    let placements := work.placements.filter fun offer => available (call work.key offer)
+    let placements := work.routed available ready
     if placements.isEmpty then continue
     match ← authority.authority work.key with
     | .pending (some _) | .terminal .. => continue
     | .unknown | .pending none => pure ()
     let placements ← match eligible with
       | none => pure placements
-      | some check => placements.filterM (fun offer => check (call work.key offer))
+      | some check => placements.filterM (fun offer => check (offer.firstCall work.key))
     if placements.isEmpty then continue
     let alternatives ← placements.mapM fun offer => do
       let charges ← IO.ofExcept (view.charge offer.descriptor)
-      return (⟨⟨offer.id, offer.worker, charges⟩, call work.key offer, rfl⟩ :
+      return (⟨⟨offer.id, offer.worker, charges⟩, offer.firstCall work.key, rfl⟩ :
         Planning.OfferedAlternative work.key OperationId Claimant Descriptor)
     requests := requests.push ⟨work.key, work.kind, alternatives⟩
   IO.ofExcept (Planning.Offers.capture inventory.id view.resources requests)
@@ -143,8 +217,9 @@ generation is reserved by this runner. The caller keeps eligibility and
 authorization valid through commit, or uses an authority that checks them
 there. After policy deferral without submission, reconsider the finite
 inventory using the remaining offers and newly read holds. Each planning
-batch has its own correlation identity and acquires a fresh eligibility
-reader, even on a replan over the same inventory. A fresh offer never requests
+batch has its own correlation identity and reads fresh routes and eligibility,
+even on a replan over the same inventory. The route reader runs again before
+authorization, including on pending retry. A fresh offer never requests
 takeover of an existing assignment. -/
 public def runUsing [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Descriptor]
     (journal : Journal OperationId Claimant Descriptor) (authority : ReservedStore OperationId Claimant Descriptor)
@@ -154,7 +229,8 @@ public def runUsing [DecidableEq OperationId] [DecidableEq Claimant] [DecidableE
     (observe : Array (AdmissionLoop.Observation OperationId Claimant Descriptor) → IO Unit)
     (observePlanning : Option (Planning.Observer OperationId Claimant Descriptor String) := none)
     (refine : Option (Planning.OfferedRefinement OperationId Claimant Descriptor) := none)
-    (eligible : Option (IO (Call OperationId Claimant Descriptor → IO Bool)) := none) :
+    (eligible : Option (IO (Call OperationId Claimant Descriptor → IO Bool)) := none)
+    (routes : IO (Routes OperationId Claimant Descriptor) := pure fun _ => true) :
     IO AdmissionLoop.Exit := do
   let grantAfterReserve := { authority with grant := fun key operation request => do
     authority.reserve key
@@ -166,8 +242,9 @@ public def runUsing [DecidableEq OperationId] [DecidableEq Claimant] [DecidableE
     return ⟨offersCount + 1, fun batch unavailable declined => do
       let id := s!"{frame.id.length}/{frame.id}/{batch}"
       let eligible ← eligible.mapM (fun acquire => acquire)
+      let ready ← Routes.observe routes
       let offers ← observeOffersUsing journal authority capacity { frame with id }
-        (fun call => !unavailable call.key && !declined.contains call) eligible
+        (fun call => !unavailable call.key && !declined.contains call) eligible ready
       if batch != 0 && offers.snapshot.requests.isEmpty then return #[]
       match ← Planning.candidates offers planner observePlanning refine with
       | .ok calls => return calls
@@ -176,7 +253,7 @@ public def runUsing [DecidableEq OperationId] [DecidableEq Claimant] [DecidableE
         throw (IO.userError message)
       | .error (.missingBinding id alternative) =>
         throw (IO.userError s!"no grant binding for {id}/{alternative}")⟩)
-    authorize waitNext observe
+    (Routes.guard routes authorize) waitNext observe
 
 /-- Reconcile work against the shared unit pool through the same exact
 preparation, grant, and receipt recovery used by other capacity views. -/
@@ -187,9 +264,10 @@ public def run [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Des
     (authorize : AdmissionLoop.Authorize OperationId Claimant Descriptor) (waitNext : IO AdmissionLoop.Next)
     (observe : Array (AdmissionLoop.Observation OperationId Claimant Descriptor) → IO Unit)
     (observePlanning : Option (Planning.Observer OperationId Claimant Descriptor String) := none)
-    (refine : Option (Planning.OfferedRefinement OperationId Claimant Descriptor) := none) :
+    (refine : Option (Planning.OfferedRefinement OperationId Claimant Descriptor) := none)
+    (routes : IO (Routes OperationId Claimant Descriptor) := pure fun _ => true) :
     IO AdmissionLoop.Exit :=
   runUsing journal authority (unitCapacity authority resource limit) inventory planner authorize waitNext
-    observe observePlanning refine
+    observe observePlanning refine (routes := routes)
 
 end Hydra.Controller.LiveAdmission

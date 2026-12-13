@@ -133,8 +133,8 @@ private def serve (file bind : String) : IO Unit := do
   let worker ← Profiles.openService journal iets config.profiles reportCapture
     (controlledScratch := config.controlledScratch) (managedIets := managedIets)
     (inputStaging := config.inputStaging.getD #[])
-  let server := Hydra.Evaluator.Grpc.register (_root_.Grpc.Health.register _root_.Grpc.Server.empty)
-    journal.reader (authority := identity)
+  let server := Hydra.Evaluator.Grpc.registerBounded (_root_.Grpc.Health.register _root_.Grpc.Server.empty)
+    (SQLiteJournal.readBounded sqlite config.journal identity) (authority := identity)
   let server := Hydra.Evaluator.Grpc.registerChunks server chunks (authority := identity)
   let server := Hydra.Evaluator.Grpc.Start.register server worker prelaunch
   let listen := H2.Server.listen { host, port } (Hydra.Evaluator.Grpc.Start.handlerFor server)

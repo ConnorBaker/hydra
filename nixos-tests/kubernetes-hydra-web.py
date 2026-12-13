@@ -32,9 +32,9 @@ class EvaluationForm(HTMLParser):
             self.form = None
 
 
-def cluster_ip(kube, service):
+def cluster_ip(kube, service, namespace=NAMESPACE):
     return kube.succeed(join([
-        "k3s", "kubectl", "-n", NAMESPACE, "get", "service", service, "-o", "jsonpath={.spec.clusterIP}",
+        "k3s", "kubectl", "-n", namespace, "get", "service", service, "-o", "jsonpath={.spec.clusterIP}",
     ])).strip()
 
 
@@ -50,6 +50,7 @@ def web_lane(lane):
         "pool": lane["pool"],
         "output": lane["output"],
         "evaluator": lane["evaluator"],
+        **({"evaluatorRoute": lane["evaluatorRoute"]} if "evaluatorRoute" in lane else {}),
         "worker": {"name": lane["worker"], "host": lane["workerIP"], "port": lane["workerPort"]},
         "realization": lane["realization"],
     }

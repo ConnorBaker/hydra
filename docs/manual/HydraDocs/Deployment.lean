@@ -105,7 +105,7 @@ Replace placeholder images, nodes, addresses, profiles and authority pins. Prelo
 * * 4. `hydra-backend`
   * Customize `examples/backend.yaml`. Match `evaluator.state` and pin one evaluator Pod to its host. Each {bpref "kubernetes-managed-builder-endpoints"}[builder] gets a Service and IPv4 EndpointSlice. Probe workers directly even when endpoints declare readiness.
 * * 5. `hydra-web`
-  * In `examples/web.yaml` match assigned ClusterIPs, ports, authorities, arguments and profiles. Each jobset has a hostname, Service and HTTPRoute. Each frontend pairs Perl with the Lean gateway.
+  * In `examples/web.yaml` match assigned ClusterIPs, ports, authorities, arguments and profiles. For a {ref "split-system-map"}[separate evaluator], set the lane’s complete `evaluatorRoute` and keep retries on the same journal. Each jobset has a hostname, Service and HTTPRoute. Each frontend pairs Perl with the Lean gateway.
 * * 6. Admission
   * After schema creation allocate disjoint invocation ranges to registries sharing a journal. Never reset on restart. Listener `invocationRanges` cannot set these PostgreSQL sequences. Require a programmed Gateway, `Accepted` and `ResolvedRefs` on routes, then point hostnames at the Gateway before opening submissions.
 :::

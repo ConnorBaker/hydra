@@ -1,3 +1,4 @@
+import Hydra.EST
 import Hydra.Web.Jobsets.ReadDetail
 import Hydra.Web.Jobsets.Verdict
 import Hydra.Web.Jobsets.Recovery
@@ -94,11 +95,15 @@ structure RemoteConfig where
   evaluationAdmission : Option EvaluationAdmission.Config := none
   realizationWorker : Option NativeWorker.Config := none
   namedQueue : Option NamedQueue.Config := none
+  /-- Separate registration and reads from the controllers polling PostgreSQL. -/
+  headlessReconciliation : Bool := false
 
 instance : FromJson RemoteConfig where
   fromJson? json := do
     let fields ← json.getObj?
     return {
+      headlessReconciliation := (← (fields.get? "headlessReconciliation").mapM
+        (fromJson? (α := Bool))).getD false
       evaluator := (← (fields.get? "evaluator").mapM (fromJson? (α := Option RemoteEvaluator))).join
       retainedEvaluators := (← (fields.get? "retainedEvaluators").mapM fromJson?).getD #[]
       profiles := (← (fields.get? "profiles").mapM fromJson?).getD #[]
@@ -114,6 +119,42 @@ instance : FromJson RemoteConfig where
       namedQueue := (← (fields.get? "namedQueue").mapM (fromJson? (α := Option NamedQueue.Config))).join
       realizationWorker := (← (fields.get? "realizationWorker").mapM
         (fromJson? (α := Option NativeWorker.Config))).join }
+
+/-- The separate controller requires a fixed PostgreSQL service and both
+reservation authorities. Common startup checks validate profile bindings,
+limits and endpoints before opening the stores. -/
+def RemoteConfig.checkHeadless (remote : RemoteConfig) : Except String Unit := do
+  unless remote.headlessReconciliation do throw "expected remote.headlessReconciliation = true"
+  let .postgres _ (some _) none := remote.registry
+    | throw "headlessReconciliation requires a fixed PostgreSQL service"
+  let some worker := remote.realizationWorker
+    | throw "headlessReconciliation requires a native realizationWorker"
+  unless remote.evaluator.isSome && remote.evaluationAdmission.isSome && remote.reservations.isSome &&
+      remote.triggerRegistry.isNone && remote.namedQueue.isNone && remote.publication.isNone &&
+      remote.shards.isEmpty && remote.shardReplayReports.isNone && !worker.profiles.isEmpty &&
+      worker.dynamicScope.isNone && worker.movableEndpoint != some true &&
+      worker.previousEndpoint.isNone && worker.publication.isNone do
+    throw "headlessReconciliation requires evaluationAdmission and reserved fixed-profile realization"
+
+/-- A headless gateway registers and reads. Only the separate controller
+may initiate reconciliation. The ordinary gateway keeps both wake paths. -/
+def RemoteConfig.withGateway (remote : RemoteConfig) (durable : DurableService)
+    (list : IO (Array Summary)) (read : String → String → IO (Option Detail))
+    (wake : DurableReceipt → BaseIO Bool) (poll : IO α → IO α)
+    (use : Hydra.Jobset.Service → IO α) : IO α :=
+  if remote.headlessReconciliation then use (durable.gateway list read (fun _ => pure false))
+  else poll (use (durable.gateway list read wake))
+
+/-- In the separated role neither a trigger nor startup uses the supplied
+reconciliation callback. Registration and both observations are unchanged. -/
+theorem RemoteConfig.headless_gateway {remote : RemoteConfig}
+    (separate : remote.headlessReconciliation = true) (durable : DurableService)
+    (list : IO (Array Summary)) (read : String → String → IO (Option Detail))
+    (wake : DurableReceipt → BaseIO Bool) (poll : IO α → IO α)
+    (use : Hydra.Jobset.Service → IO α) :
+    remote.withGateway durable list read wake poll use =
+      use (durable.gateway list read (fun _ => pure false)) := by
+  simp [withGateway, separate]
 
 private abbrev TriggerRegistry := JobsetRunRegistry.Registry ByteArray ByteArray ByteArray ByteArray
 private abbrev IntentRegistry := RealizationHandoff.Registry Attempt (List String) String ByteArray
@@ -145,7 +186,7 @@ private def pinnedTool (executable : Option System.FilePath) (environment : Stri
 private def RemoteRegistry.open (config : RemoteRegistry) (direct : Option Tools)
     (reservations : Option RemoteReservations) (publication : Option Publication.Config)
     (evaluation : Option (EvaluationAdmission.Config × Array String))
-    (worker : Option NativeWorker.Config) (managedEvaluation scheduled : Bool) : IO Stores := do
+    (worker : Option NativeWorker.Config) (managedEvaluation scheduled headless : Bool) : IO Stores := do
   let last := UInt64.ofNatLT (UInt64.size - 1) (by decide)
   match config with
   | .sqlite database executable =>
@@ -213,8 +254,14 @@ private def RemoteRegistry.open (config : RemoteRegistry) (direct : Option Tools
     let triggers ← PostgresJobsetRunRegistry.openWith execute
     let intents ← PostgresRealizationRegistration.openWith execute 0 last
     let completion ← Hydra.Completion.Postgres.openGuardedWith execute
+    -- Preserve the original bytes for existing deployments. The split
+    -- role gets its own binding so a stale gateway cannot resume polling.
+    let binding := worker.map fun config =>
+      let route := config.binding tools
+      if headless then (Json.mkObj [("headlessReconciliation", .bool true),
+        ("worker", toJson (RegistrationSql.encodeHex route))]).compress.toUTF8 else route
     let evaluation ← EvaluationAdmission.openPostgres execute evaluationPolicy
-      (PostgresMode.statement (worker.map (·.binding tools)) scope evaluationPolicy.poolBinding)
+      (PostgresMode.statement binding scope evaluationPolicy.poolBinding)
     return ⟨triggers, intents, completion, none, none, none, evaluation, native⟩
 
 def RemoteEvaluator.endpoint (evaluator : RemoteEvaluator) : Grpc.Endpoint :=
@@ -643,49 +690,144 @@ theorem Realized.confirm_iff (outputs name status candidate) (r : Realized) :
       candidate = some r ∧ status = .succeeded ∧ OutputPath.agrees outputs name r.path = true := by
   simp [Realized.confirm, Option.filter_eq_some_iff]
 
+/-- Select the source of an output at the same time as its historical read.
+An unavailable shared receipt is distinct from an ordinary local read. -/
+inductive DirectResult where
+  /-- Use the process-local observation for this work. -/
+  | ordinary
+  /-- Use only the shared result of the winning assignment. -/
+  | shared (winner : Option Realized)
+  /-- The native worker supplies a result and an optional publication observation. -/
+  | native (observed : Option Realized) (publication : Option (Hydra.Jobset.Publication × Option String))
+  /-- Check the retained publication against the report and any cached path. -/
+  | retained (publication : Option (Hydra.Jobset.Publication × Option String))
+
+private def directStatus (history : Hydra.Completion.Observation) (active : Bool) : Status :=
+  match history with
+  | .terminal .succeeded => .succeeded
+  | .terminal _ => .failed
+  | _ => if active then .running else .pending
+
+/-- Construct the caller's build from the selected authority. A configured
+publication supplies its own path independently of historical success. -/
+def directBuild (selection : Selection) (job : Iets.Job) (history : Hydra.Completion.Observation)
+    (active : Bool) (cached : Option (Except String Realized)) (source : DirectResult) : Build :=
+  let status := directStatus history active
+  let previous := cached.bind Except.toOption
+  let message := cached.bind fun value => match value with | .error cause => some cause | .ok _ => none
+  let build : Build := { selection, status, derivationPath := job.drvPath, message }
+  let showResult := fun candidate =>
+    let result := Realized.confirm job.outputs selection.output status candidate
+    { build with outputPath := result.map (·.path), worker := result.bind (·.worker) }
+  match source with
+  | .ordinary => showResult previous
+  | .shared winner => showResult winner
+  | .native observed publication =>
+    { build with
+      outputPath := if publication.isSome then publication.bind Prod.snd else observed.map (·.path)
+      worker := observed.bind (·.worker)
+      publication := publication.map Prod.fst }
+  | .retained publication =>
+    let checked := publication.map
+      (OutputPath.checkRetained job.outputs selection.output (previous.map (·.path)))
+    { build with
+      outputPath := checked.bind Prod.snd
+      worker := previous.bind (·.worker)
+      publication := checked.map Prod.fst }
+
+/-- The path and label come from one successful result. Shared history
+requires the winner even if this process has another matching result.
+Ordinary history uses only the local observation for this work. -/
+theorem directBuild_result_iff (selection job history active cached winner) (r : Realized) :
+    let shows := fun source =>
+      let b := directBuild selection job history active cached source
+      b.outputPath = some r.path ∧ b.worker = r.worker
+    let paired := fun source =>
+      let b := directBuild selection job history active cached source
+      b.outputPath = none → b.worker = none
+    let valid := history = .terminal .succeeded ∧ OutputPath.agrees job.outputs selection.output r.path = true
+    (shows (.shared winner) ↔ winner = some r ∧ valid) ∧
+      (shows .ordinary ↔ cached = some (.ok r) ∧ valid) ∧
+      paired (.shared winner) ∧ paired .ordinary := by
+  have status : directStatus history active = .succeeded ↔ history = .terminal .succeeded := by
+    rcases history with _ | _ | (_ | _ | _) <;> cases active <;> simp [directStatus]
+  have pair (v : Option Realized) :
+      (v.map (·.path) = some r.path ∧ v.bind (·.worker) = r.worker) ↔ v = some r := by
+    rcases v with _ | ⟨p,w⟩ <;> cases r <;> simp
+  have absent (v : Option Realized) :
+      v.map (·.path) = none → v.bind (·.worker) = none := by
+    cases v <;> simp
+  refine ⟨?_, ?_, absent _, absent _⟩
+  · simp only [directBuild, pair, Realized.confirm_iff, status]
+  simp only [directBuild, pair, Realized.confirm_iff, status]
+  rcases cached with _ | (_ | _) <;> simp [Except.toOption]
+
 private def RemoteService.readUnreserved (service : RemoteService) (observed : Option RunObservation)
     (intent : SelectedIntent) (key : Key) : IO Build := do
   let evidence ← WorkEvidence.decode intent
   let localWork := observed.bind (fun run => run.builds[buildKey key]?)
-  let result := localWork.bind (·.result)
-  let (history, publication, historicalResult) ←
+  let job : Iets.Job := ⟨evidence.derivationPath, evidence.outputs⟩
+  let selection : Selection := ⟨intent.origin.name, intent.origin.selection⟩
+  let (history, source) ←
     if let some worker := service.stores.worker then do
-      let (history, result, publication) ←
-        worker.observePublication key ⟨evidence.derivationPath, evidence.outputs⟩ intent.origin.selection
-      pure (history, publication, result)
+      let (history, result, publication) ← worker.observePublication key job selection.output
+      pure (history, DirectResult.native result publication)
     else if let some shared := service.stores.shared then do
       let (_, store) ← service.dispatcher
-      let (history, result) ← SharedResult.observe shared key (sharedWork store intent evidence)
-      pure (history, none, result)
+      let (history, winner) ← SharedResult.observe shared key (sharedWork store intent evidence)
+      pure (history, .shared winner)
     else do
-      let (history, publication) ← match service.stores.publication, service.stores.reservedPublication with
-        | some gateway, _ => gateway.read key
-        | none, some reserved => reserved.destination.read reserved.pool.read key
-        | none, none => pure (← service.stores.completion.read key, none)
-      let localPath := (result.bind Except.toOption).map (·.path)
-      let checked := publication.map
-        (OutputPath.checkRetained evidence.outputs intent.origin.selection localPath)
-      pure (history, checked, none)
-  let status := match history with
-    | .terminal .succeeded => Status.succeeded
-    | .terminal _ => .failed
-    | _ => if localWork.any (·.active) then .running else .pending
-  let realized :=
-    if service.stores.worker.isSome || service.stores.publication.isSome ||
-        service.stores.reservedPublication.isSome then historicalResult.or (result.bind Except.toOption)
-    else
-      let candidate := if service.stores.shared.isSome then historicalResult else result.bind Except.toOption
-      Realized.confirm evidence.outputs intent.origin.selection status candidate
-  let message := result.bind fun value => match value with | .error cause => some cause | .ok _ => none
-  return {
-    selection := ⟨intent.origin.name, intent.origin.selection⟩
-    status
-    derivationPath := evidence.derivationPath
-    outputPath := if publication.isSome || service.stores.publication.isSome || service.stores.reservedPublication.isSome then
-      publication.bind Prod.snd else realized.map (·.path)
-    worker := realized.bind (·.worker)
-    message
-    publication := publication.map Prod.fst }
+      match service.stores.publication, service.stores.reservedPublication with
+      | some gateway, _ =>
+        let (history, publication) ← gateway.read key
+        pure (history, .retained publication)
+      | none, some reserved =>
+        let (history, publication) ← reserved.destination.read reserved.pool.read key
+        pure (history, .retained publication)
+      | none, none => pure (← service.stores.completion.read key, .ordinary)
+  return directBuild selection job history (localWork.any (·.active)) (localWork.bind (·.result)) source
+
+/-- In the shared branch the gateway passes exactly the winner returned by
+the authoritative read to the display function, even if no result survived. -/
+private theorem RemoteService.readUnreserved_shared
+    {service : RemoteService} {intent : SelectedIntent} {key : Key}
+    {s u v t : ST.Internal.Void IO.RealWorld} {pool runtime store evidence history winner}
+    (direct : service.stores.worker = none) (shared : service.stores.shared = some pool)
+    (decoded : WorkEvidence.decode intent s = .ok evidence u)
+    (origin : service.dispatcher u = .ok (runtime, store) v)
+    (read : SharedResult.observe pool key (sharedWork store intent evidence) v = .ok (history, winner) t)
+    (observed : Option RunObservation) :
+    let work := observed.bind (fun run => run.builds[buildKey key]?)
+    service.readUnreserved observed intent key s =
+      .ok (directBuild ⟨intent.origin.name, intent.origin.selection⟩
+        ⟨evidence.derivationPath, evidence.outputs⟩ history (work.any (·.active))
+        (work.bind (·.result)) (.shared winner)) t := by
+  dsimp only [readUnreserved]
+  refine Hydra.EST.bind_ok.mpr ⟨_, _, decoded, ?_⟩
+  simp only [direct, shared]
+  refine Hydra.EST.bind_ok.mpr ⟨_, _, origin, ?_⟩
+  exact Hydra.EST.bind_ok.mpr ⟨_, _, read, rfl⟩
+
+/-- Without an external result source the completion read contributes
+only status. The local observation is selected by the same work key. -/
+private theorem RemoteService.readUnreserved_ordinary
+    {service : RemoteService} {intent : SelectedIntent} {key : Key}
+    {s u t : ST.Internal.Void IO.RealWorld} {evidence history}
+    (direct : service.stores.worker = none) (ordinary : service.stores.shared = none)
+    (noPublication : service.stores.publication = none)
+    (noReserved : service.stores.reservedPublication = none)
+    (decoded : WorkEvidence.decode intent s = .ok evidence u)
+    (read : service.stores.completion.read key u = .ok history t)
+    (observed : Option RunObservation) :
+    let work := observed.bind (fun run => run.builds[buildKey key]?)
+    service.readUnreserved observed intent key s =
+      .ok (directBuild ⟨intent.origin.name, intent.origin.selection⟩
+        ⟨evidence.derivationPath, evidence.outputs⟩ history (work.any (·.active))
+        (work.bind (·.result)) .ordinary) t := by
+  dsimp only [readUnreserved]
+  refine Hydra.EST.bind_ok.mpr ⟨_, _, decoded, ?_⟩
+  simp only [direct, ordinary, noPublication, noReserved]
+  exact Hydra.EST.bind_ok.mpr ⟨_, _, read, rfl⟩
 
 private def RemoteService.readBuild (service : RemoteService) (observed : Option RunObservation) (started : Nat)
     (intent : SelectedIntent) (key : Key) : IO Build := do
@@ -745,6 +887,9 @@ private def profileBinding (profile : Profiles.Profile) (route : RemoteEvaluator
 
 private def configureRemoteService (jobsets : Array Jobset) (remote : RemoteConfig)
     (fallback : Option String) (direct : Option Config) : IO RemoteService := do
+  if remote.headlessReconciliation then
+    IO.ofExcept remote.checkHeadless
+    if jobsets.isEmpty then throw (IO.userError "headlessReconciliation requires a configured jobset")
   if remote.namedQueue.isNone && direct.isNone then
     throw (IO.userError "a gateway without local tools requires namedQueue")
   if direct.any (·.realizationPlanner.isSome) then
@@ -817,7 +962,7 @@ private def configureRemoteService (jobsets : Array Jobset) (remote : RemoteConf
       throw (IO.userError "shared realization requires a named pool and positive uint64 slot limit")
     if workers.any (·.any (·.slots < reservations.slots)) then
       throw (IO.userError "the shared realization limit must fit every configured worker's limit")
-  let runtime ← if remote.namedQueue.isSome then pure none else
+  let runtime ← if remote.namedQueue.isSome || remote.headlessReconciliation then pure none else
     direct.mapM fun config => do return (← config.runtime, config.tools.store)
   let authorities := remote.shards.foldl (fun names policy => names ++ policy.plan.workers.map (·.authority))
     routeNames
@@ -835,7 +980,7 @@ private def configureRemoteService (jobsets : Array Jobset) (remote : RemoteConf
       ({ remote with registry := .sqlite database (some sqlite) }, some (sqlite, database))
   let evaluation := remote.evaluationAdmission.map (·, authorities)
   let stores ← remote.registry.open (direct.map (·.tools)) remote.reservations remote.publication evaluation
-    remote.realizationWorker managedEvaluation remote.namedQueue.isSome
+    remote.realizationWorker managedEvaluation remote.namedQueue.isSome remote.headlessReconciliation
   let stores := match attached with
     | none => stores
     | some (_, _, registry) => { stores with triggers := registry }
@@ -866,28 +1011,46 @@ private def configureRemoteService (jobsets : Array Jobset) (remote : RemoteConf
   return ⟨jobsets, remote, durable, evaluator, stores, scheduled, runtime,
     ← Std.Mutex.new {}, ← Recovery.create, ← Std.Mutex.new {}, shardDatabase⟩
 
-private def RemoteService.jobsets (service : RemoteService) : Hydra.Jobset.Service :=
-  service.durable.gateway service.list service.read (fun run => service.reconcile run)
+private def RemoteService.withPolling (service : RemoteService) (use : IO α) : IO α :=
+  let scopes := service.targets.map fun jobset => (jobset.project, jobset.name)
+  let submit := fun run => service.reconcile run (automatic := true)
+  service.recovery.withPolling scopes service.durable submit use
+
+private def RemoteService.withGateway (service : RemoteService) (poll : IO α → IO α)
+    (use : Hydra.Jobset.Service → IO α) : IO α :=
+  service.remote.withGateway service.durable service.list service.read
+    (fun run => service.reconcile run) poll use
 
 /-- A scheduled gateway observes work through its queue. Its only executable
 binding for evaluation is the path on the producer host. -/
 def openScheduledService (jobsets : Array Jobset) (remote : RemoteConfig)
     (fallbackIets : Option String) : IO Hydra.Jobset.Service := do
-  return (← configureRemoteService jobsets remote fallbackIets none).jobsets
+  let service ← configureRemoteService jobsets remote fallbackIets none
+  service.withGateway id pure
+
+private def openDirect (config : Config) (remote : RemoteConfig) : IO RemoteService :=
+  configureRemoteService config.jobsets remote (some config.tools.iets) (some config)
 
 /-- A configured remote evaluator with durable triggers and guarded early realization. -/
 def openRemoteService (config : Config) (remote : RemoteConfig) : IO Hydra.Jobset.Service := do
-  return (← configureRemoteService config.jobsets remote (some config.tools.iets) (some config)).jobsets
+  let service ← openDirect config remote
+  service.withGateway id pure
 
-/-- Serve one gateway while revisiting retained triggers in its configured
-scopes. A transient failure can delay reconciliation without changing the
-original evaluation operation or recording a producer outcome. -/
+/-- Serve one gateway. In the ordinary mode revisit retained triggers in
+its configured scopes. A transient failure can delay reconciliation without
+changing the original evaluation operation or recording a producer outcome. -/
 def withRemoteService (config : Config) (remote : RemoteConfig)
     (use : Hydra.Jobset.Service → IO α) : IO α := do
-  let service ← configureRemoteService config.jobsets remote (some config.tools.iets) (some config)
-  if service.scheduled.isSome then return ← use service.jobsets
-  let scopes := config.jobsets.map fun jobset => (jobset.project, jobset.name)
-  let submit := fun run => service.reconcile run (automatic := true)
-  service.recovery.withPolling scopes service.durable submit (use service.jobsets)
+  let service ← openDirect config remote
+  service.withGateway (if service.scheduled.isSome then id else service.withPolling) use
+
+/-- Poll retained triggers without exposing a web listener. Each controller
+has its own scan position and tasks. They share one registration history,
+evaluator authority, realization pool and native worker policy. -/
+def withReconciliation (config : Config) (remote : RemoteConfig) (use : IO α) : IO α := do
+  unless remote.headlessReconciliation do
+    throw (IO.userError "expected remote.headlessReconciliation = true")
+  let service ← openDirect config remote
+  service.withPolling use
 
 end Hydra.Web.Jobsets

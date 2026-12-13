@@ -117,12 +117,13 @@ public theorem assemble_page {header : Header} {pages : List Page} {snapshot : S
     obtain ⟨n, rest, pos, eq⟩ := collect_member accepted found
     exact ⟨rest, by simpa [pos] using eq⟩
 
-private def positioned (offset : Nat) : List (List Snapshot.Request) → List Page
+/-- Assign offsets starting at the current request cursor. -/
+@[expose] public def positioned (offset : Nat) : List (List Snapshot.Request) → List Page
   | [] => []
   | page :: tail => ⟨offset, page⟩ :: positioned (offset + page.length) tail
 
 /-- Assign offsets to the successive slices of a request sequence. -/
-public def position (pages : List (List Snapshot.Request)) : List Page :=
+@[expose] public def position (pages : List (List Snapshot.Request)) : List Page :=
   positioned 0 pages
 
 private theorem collect_positioned (pages : List (List Snapshot.Request)) (offset : Nat) :
@@ -147,5 +148,65 @@ public theorem assemble_position (snapshot : Snapshot) (pages : List (List Snaps
   rw [extent, collect_positioned]
   cases snapshot
   simp [ordered]
+
+private theorem snoc (n : Nat) (parts : List (List Snapshot.Request)) (rows : List Snapshot.Request) :
+    positioned n (parts ++ [rows]) =
+      positioned n parts ++ [⟨n + parts.flatten.length, rows⟩] := by
+  induction parts generalizing n with
+  | nil => simp [positioned]
+  | cons part more ih => simp [positioned, ih, Nat.add_assoc]
+
+/-- Appending at the current extent extends the positioned partition by one page. -/
+public theorem position_push (parts : List (List Snapshot.Request)) (rows : List Snapshot.Request) :
+    position (parts ++ [rows]) = position parts ++ [⟨parts.flatten.length, rows⟩] := by
+  simpa only [position, Nat.zero_add] using snoc 0 parts rows
+
+private theorem lower {n : Nat} {parts : List (List Snapshot.Request)} {p : Page}
+    (mem : p ∈ positioned n parts) : n ≤ p.offset := by
+  induction parts generalizing n with
+  | nil => simp [positioned] at mem
+  | cons first rest ih =>
+    rw [positioned, List.mem_cons] at mem
+    rcases mem with rfl | tail
+    · exact le_rfl
+    · exact (Nat.le_add_right ..).trans (ih tail)
+
+/-- If every submitted page occurs at its own position in a stored partition
+of the same extent, nonempty stored pages force the partitions to coincide. -/
+public theorem positioned_unique {n : Nat} {inputs parts : List (List Snapshot.Request)}
+    (positive : ∀ rows ∈ parts, 0 < rows.length)
+    (size : inputs.flatten.length = parts.flatten.length)
+    (present : positioned n inputs ⊆ positioned n parts) : inputs = parts := by
+  induction inputs generalizing n parts with
+  | nil =>
+    cases parts with
+    | nil => rfl
+    | cons first rest =>
+      have := positive first (by simp)
+      simp only [List.flatten_nil, List.length_nil, List.flatten_cons, List.length_append] at size
+      omega
+  | cons first rest ih =>
+    have head := present (show (⟨n, first⟩ : Page) ∈ positioned n (first :: rest) by
+      simp [positioned])
+    cases parts with
+    | nil => simp [positioned] at head
+    | cons part more =>
+      have pos := positive part (by simp)
+      rw [positioned, List.mem_cons] at head
+      have eq : first = part := by
+        rcases head with h | h
+        · exact congrArg Page.requests h
+        · have : n + part.length ≤ n := lower h
+          omega
+      subst part
+      congr 1
+      apply ih (n := n + first.length) (fun rows h => positive rows (by simp [h])) (by simpa using size)
+      intro page hp
+      rw [positioned, positioned] at present
+      rcases List.mem_cons.mp (present (List.mem_cons_of_mem _ hp)) with eq | h
+      · have := lower hp
+        rw [eq] at this
+        exact False.elim (by simp at this; omega)
+      · exact h
 
 end Hydra.Protocol.Placement.Upload

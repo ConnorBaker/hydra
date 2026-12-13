@@ -91,6 +91,7 @@ import Hydra.Store.DerivationReplica
 import Hydra.Controller.WorkerDispatch.Grpc.Reply
 import Hydra.Agent.Grpc.Routes
 import Hydra.Scheduler.Contention
+import Hydra.Controller.DurableQueue.EligibilityCheck
 import VersoBlueprint
 import VersoManual
 
@@ -190,8 +191,16 @@ Each batch, including a replan, opens a reader with a fixed Nix executable. Sequ
 Reuse assumes immutable metadata. The theorem assumes equal replies and imposes no reader lifetime. Submission uses the original resolver afresh. Custom resolvers control their own reads.
 :::
 
-:::theorem "named-realization-eligibility-correspondence" (parent := "queue-admission-implementation") (uses := "batch-derivation-reads") (tags := "open-obligation")
-*Open obligation.* Relate each offer to its citation and metadata to worker origin. Establish stable scope and capabilities through commit and fresh authorization across replans. Resolution alone establishes neither claimant identity at the endpoint, reachability nor build features. Interrupted reads can delay progress.
+:::theorem "named-realization-citation-check" (parent := "queue-admission-implementation") (uses := "batch-derivation-reads, named-realization-eligibility") (lean := "Hydra.Controller.DurableQueue.hasExactOffer, Hydra.Controller.DurableQueue.RealizationEnrollment.Citation, Hydra.Controller.DurableQueue.RealizationEnrollment.citation, Hydra.Controller.DurableQueue.RealizationEnrollment.Citation.matchesWork, Hydra.Controller.DurableQueue.RealizationEnrollment.filter, Hydra.Controller.DurableQueue.RealizationEnrollment.exact_offer_iff, Hydra.Controller.DurableQueue.RealizationEligibility.Policy.cited, Hydra.Controller.DurableQueue.RealizationEligibility.Policy.rechecked")
+For a named registration with a decoded `headlessReport`, a first grant proposal passes the filtered offer check exactly when its operation, claimant and charged descriptor match a registered alternative and its launch matches the citation. The checks compare the segmented job name, ordinal, output, derivation, origin store and unique selected entry, including a path that is still unknown.
+
+If the batch check and authorization both succeed for the same realization call and policy, they select the same launch request, scope and metadata client. The two derivation observations can differ.
+:::
+
+The SQLite fixture offers `out` and `dev` for a citation selecting `dev`. Only `dev` earns a grant. An unanswered preparation for `out` stays pending on a paged retry. Direct registrations without this citation retain their own selection identities.
+
+:::theorem "named-realization-eligibility-correspondence" (parent := "queue-admission-implementation") (uses := "named-realization-citation-check") (tags := "open-obligation")
+*Open obligation.* Authenticate the registration for the key, its cited evaluator grant and report, and the metadata used for the worker origin. Establish endpoint identity, stable capabilities through commit and fresh authorization across replans. A successful check alone cannot guarantee reachability or build features.
 :::
 
 ## From proposals to durable grants

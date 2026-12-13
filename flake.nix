@@ -279,6 +279,7 @@
           managed-nix-evidence = hydraJobs.nixosTests.managed-nix-evidence.${system};
           nar-transfer = packages.${system}.hydra-nar-transfer;
           nixpkgs-release-journal = hydraJobs.nixosTests.nixpkgs-release-journal.${system};
+          postgres-headless-reconciliation = hydraJobs.nixosTests.postgres-headless-reconciliation.${system};
           postgres-native-worker-gateway = hydraJobs.nixosTests.postgres-native-worker-gateway.${system};
           postgres-external-route-gateway = hydraJobs.nixosTests.postgres-external-route-gateway.${system};
           postgres-routed-worker-first-read =

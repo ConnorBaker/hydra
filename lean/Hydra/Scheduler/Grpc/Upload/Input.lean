@@ -5,7 +5,8 @@ Append must either extend the input or match an entire stored page. -/
 
 namespace Hydra.Scheduler.Grpc.Upload.Server
 
-open Hydra.Protocol.Placement.Upload (Header Page assemble assemble_exact assemble_page)
+open Hydra.Protocol.Placement.Upload
+  (Header Page assemble assemble_position positioned positioned_unique)
 open Lifetime (Entries)
 open Relation (ReflTransGen)
 open hydra_scheduler_v1 (UploadAck UploadInputPage)
@@ -79,7 +80,7 @@ private theorem stored {reply : UploadAck} {bytes : Nat}
           have mem := Array.mem_of_find?_eq_some found
           simpa [of_decide_eq_true equal] using mem
 
-variable {inputs : List (List Snapshot.Request)} {actual : Snapshot}
+variable {inputs : List (List Snapshot.Request)}
 
 /-- Pair the successive client partitions with committed Append edits
 on their exact generated messages. Other callers and retries may
@@ -103,33 +104,26 @@ theorem Appended.changes (paired : Appended policy token snapshot offset before 
     obtain ⟨_, _, _, _, prior, committed, more⟩ := paired
     exact (prior.tail (.accepted _ (commit_ok committed) (fun h => h))).trans (ih more)
 
-private theorem Appended.prefix
+private theorem Appended.present
     (paired : Appended policy token snapshot offset before inputs after)
     (codec : ∀ rows ∈ inputs, Grpc.decodeRequestBatch header.resources
       (Client.encode snapshot rows) = .ok rows.toArray)
-    (found : after[token]? = some ⟨header, touched, .receiving charged n pages⟩)
-    (assembled : assemble header pages.toList = some actual) :
-    inputs.flatten <+: actual.requests.toList.drop offset := by
+    (found : after[token]? = some ⟨header, touched, .receiving charged n pages⟩) :
+    positioned offset inputs ⊆ pages.toList := by
   induction inputs generalizing before offset with
-  | nil => simp
+  | nil => simp [positioned]
   | cons rows rest ih =>
     obtain ⟨_, _, _, _, _, committed, more⟩ := paired
     obtain ⟨_, _, _, _, seen, kept⟩ := Edit.history_keeps more.changes _ _ _ _ _ found
     have member := kept _ (stored committed (codec rows (by simp)) seen)
-    have part := assemble_page assembled (by simpa using member :
-      (⟨offset, rows⟩ : Page) ∈ pages.toList)
-    change rows <+: actual.requests.toList.drop offset at part
-    obtain ⟨suffix, joined⟩ := part
-    obtain ⟨tail, eq⟩ := ih more (fun p hp => codec p (by simp [hp]))
-    rw [← List.drop_drop, ← joined] at eq
-    simp at eq
-    exact ⟨tail, by simpa [List.append_assoc, eq] using joined⟩
+    rw [positioned, List.cons_subset]
+    exact ⟨by simpa using member, ih more (fun p hp => codec p (by simp [hp]))⟩
 
 private theorem closed {held : Entries}
     (ok : (Edit.close ⟨token, toString snapshot.requests.size⟩).commit policy now after =
       (.ok (header, .compute pages), held)) :
-    ∃ t cost n,
-      after[token]? = some ⟨header, t, .receiving cost n pages⟩ := by
+    ∃ t cost,
+      after[token]? = some ⟨header, t, .receiving cost header.requestCount pages⟩ := by
   have accepted := commit_ok ok
   generalize tab : Lifetime.sweep after now policy.idleMs = seen at accepted
   cases get : entry seen token with
@@ -144,8 +138,10 @@ private theorem closed {held : Entries}
         rcases pair with ⟨action, updated⟩
         simp only [Edit.run, get, pos, permit, bind, Except.bind] at accepted
         cases accepted
-        obtain ⟨_, ⟨cost, receiving⟩, _⟩ := Lifetime.finish_compute_iff.mp permit
+        obtain ⟨extentEq, ⟨cost, receiving⟩, _⟩ := Lifetime.finish_compute_iff.mp permit
+        rw [extentEq] at receiving
         rcases e with ⟨h, t, phase⟩
+        change phase = .receiving cost h.requestCount pages at receiving
         cases receiving
         unfold entry at get
         split at get
@@ -157,7 +153,7 @@ private theorem closed {held : Entries}
           | some v =>
             simp only [key, Option.filter] at found
             split at found
-            · exact ⟨_, _, _, found⟩
+            · exact ⟨_, _, found⟩
             · contradiction
         · contradiction
 
@@ -178,28 +174,10 @@ private theorem allocated_at {opened chargedAtBegin : Nat} {reply : UploadAck} {
   cases ok
   exact Std.HashMap.getElem?_insert_self
 
-private theorem same_snapshot
-    (assembled : assemble (common snapshot) pages.toList = some actual)
-    (same : snapshot.requests.toList <+: actual.requests.toList) :
-    actual = snapshot := by
-  obtain ⟨id, resources, _, extent⟩ := assemble_exact assembled
-  change actual.requests.size = snapshot.requests.size at extent
-  have equal : actual.requests = snapshot.requests := by
-    obtain ⟨suffix, joined⟩ := same
-    have length := congrArg List.length joined
-    simp [extent] at length
-    subst suffix
-    simpa using congrArg List.toArray joined.symm
-  rcases actual with ⟨_, _, _⟩
-  rcases snapshot with ⟨_, _, _⟩
-  simp [common] at id resources equal
-  simp [id, resources, equal]
-
-/-- The candidate assembled by a successful solve equals the submitted
-snapshot. A matched Append can have found its page already stored.
-The successful Begin fixes resources as well as the echoed ID and count. -/
+/-- Even before any solve, the permit names exactly the submitted header
+and input partition. An interleaved Append may have stored a page first. -/
 theorem Appended.assembled {opened chargedAtBegin : Nat} {reply : UploadAck}
-    {start held : Entries} {first finalWorld : World} {planner : Planner} {result : Array ByteArray}
+    {start held : Entries}
     (paired : Appended policy token snapshot 0 before inputs after)
     (order : inputs.flatten = snapshot.requests.toList)
     (codec : ∀ rows ∈ inputs, Grpc.decodeRequestBatch snapshot.resources
@@ -207,21 +185,31 @@ theorem Appended.assembled {opened chargedAtBegin : Nat} {reply : UploadAck}
     (issued : (Edit.begin token (common snapshot) chargedAtBegin).commit policy opened start =
       (.ok reply, before))
     (permit : (Edit.close ⟨token, toString snapshot.requests.size⟩).commit policy now after =
-      (.ok (header, .compute pages), held))
-    (solved : solve planner policy.retainedBytes header pages first = .ok (.ok result) finalWorld) :
-    header = common snapshot ∧ assemble header pages.toList = some snapshot := by
-  have fresh := allocated_at issued
-  obtain ⟨_, _, _, found⟩ := closed (snapshot := snapshot) permit
-  obtain ⟨_, _, _, _, old, _⟩ := Edit.history_keeps paired.changes _ _ _ _ _ found
-  rw [fresh] at old
-  have hdr : header = common snapshot := congrArg Lifetime.Entry.header (Option.some.inj old).symm
-  obtain ⟨actual, _, assembled, _⟩ := solve_ok solved
-  have same := Appended.prefix (header := header) (pages := pages) paired
-    (by rw [hdr]; exact codec) found assembled
-  rw [order, List.drop_zero] at same
-  have exactInput := same_snapshot (snapshot := snapshot) (pages := pages)
-    (hdr ▸ assembled) same
-  exact ⟨hdr, assembled.trans (congrArg some exactInput)⟩
+      (.ok (header, .compute pages), held)) :
+    header = common snapshot ∧
+      pages.toList = Hydra.Protocol.Placement.Upload.position inputs ∧
+      (∀ rows ∈ inputs, 0 < rows.length) ∧ assemble header pages.toList = some snapshot := by
+  obtain ⟨_, _, found⟩ := closed (snapshot := snapshot) permit
+  obtain ⟨hdr, _, parts, stored, count, positive⟩ :=
+    Edit.history_aligned (allocated_at issued) paired.changes found
+  have present := paired.present (by rw [hdr]; exact codec) found
+  rw [stored] at present
+  have size : inputs.flatten.length = parts.flatten.length := by
+    simpa only [order, common, Array.length_toList, hdr] using count
+  have eq := positioned_unique (inputs := inputs) (parts := parts) (n := 0) positive size present
+  rw [← eq] at stored positive
+  refine ⟨hdr, stored, positive, ?_⟩
+  rw [hdr, stored]
+  exact assemble_position snapshot inputs (by rw [order, Array.toArray_toList])
+
+/-- The close guard alone trusts the cursor. Without a history, it can
+hand off a page starting at one, which assembly then rejects. -/
+theorem untracked_gap (request : Snapshot.Request) (now : Nat) :
+    let h : Header := ⟨"h", #[], 1⟩
+    let input : Array Page := #[⟨1, [request]⟩]
+    Lifetime.finish now 1 ⟨h, now, .receiving 1 1 input⟩ = .ok (.compute input, ⟨h, now, .planning⟩) ∧
+      assemble h input.toList = none :=
+  ⟨rfl, rfl⟩
 
 end Hydra.Scheduler.Grpc.Upload.Server
 
@@ -281,8 +269,8 @@ theorem Server.Executed.recovery_iff {policy : Policy} {planner : Server.Planner
     planner snapshot first = .ok (.ok plan) last ↔ (extent = 0 → rows.size = 0) := by
   obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, issued, paired, permit, solved,
     edits, committed, history, responses⟩ := execution
-  have exactInput := paired.assembled order inputCodec issued permit solved
-  exact History.recovery_iff (commit_ok permit) exactInput.2 solved edits
+  obtain ⟨_, _, _, assembled⟩ := paired.assembled order inputCodec issued permit
+  exact History.recovery_iff (commit_ok permit) assembled solved edits
     (commit_ok committed) history responses read outputCodec
 
 /-- A successful native caller supplies the ordered partitions and the

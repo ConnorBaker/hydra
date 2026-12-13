@@ -288,10 +288,12 @@ private def registerRead (base : _root_.Grpc.Server) (kind : ReadMethod) (author
       unless status.code == .ok do return (ByteArray.empty, status)
       return (kind.echo configured reply, status)
 
-/-- Serve a byte-bounded prefix of one already-authorized journal snapshot.
-A page can contain a terminal marker while committed reports remain beyond it.
-An explicit authority adds a qualified method alongside the legacy read. -/
-def register (base : _root_.Grpc.Server) (reader : Reader ByteArray ByteArray ByteArray)
+/-- Let a byte-aware reader omit payloads that cannot fit even before
+framing. The callback receives a byte budget, attempt, start and row limit.
+Only none signals overflow. Exceptions remain unavailable. The encoder
+checks the exact envelope, including per-report overhead. -/
+def registerBounded (base : _root_.Grpc.Server)
+    (read : Nat → Attempt → Nat → Nat → IO (Option (ReadResult ByteArray ByteArray ByteArray)))
     (authority : Option JournalAuthority.Id := none) : _root_.Grpc.Server :=
   registerRead base .page authority fun request => do
     if request.size > maxRequestBytes then
@@ -299,9 +301,10 @@ def register (base : _root_.Grpc.Server) (reader : Reader ByteArray ByteArray By
     match decodeRequest request with
     | .error message => return (ByteArray.empty, .invalidArgument message)
     | .ok (attempt, start, limit) =>
-      match ← (reader.readPage attempt start limit).toBaseIO with
+      match ← (read maxPageBytes attempt start limit).toBaseIO with
       | .error _ => return (ByteArray.empty, .unavailable "journal read failed")
-      | .ok result =>
+      | .ok none => return (ByteArray.empty, .resourceExhausted "journal page exceeds the byte budget")
+      | .ok (some result) =>
         match validateResult attempt start limit result with
         | .error message => return (ByteArray.empty, .internal message)
         | .ok () =>
@@ -312,6 +315,13 @@ def register (base : _root_.Grpc.Server) (reader : Reader ByteArray ByteArray By
             if bytes.size > maxPageBytes then
               return (ByteArray.empty, .internal "encoded page exceeded its predicted byte budget")
             return (bytes, .ok)
+
+/-- Serve a byte-bounded prefix of one already-authorized journal snapshot.
+A page can contain a terminal marker while committed reports remain beyond it.
+An explicit authority adds a qualified method alongside the legacy read. -/
+def register (base : _root_.Grpc.Server) (reader : Reader ByteArray ByteArray ByteArray)
+    (authority : Option JournalAuthority.Id := none) : _root_.Grpc.Server :=
+  registerBounded base (fun _ attempt start limit => some <$> reader.readPage attempt start limit) authority
 
 private def decodeChunkRequest (bytes : ByteArray) : Except String (Attempt × Nat × Nat × Nat) := do
   discard <| singularFields bytes #[.lengthDelimited, .lengthDelimited, .lengthDelimited,

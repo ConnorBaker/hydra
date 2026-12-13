@@ -130,33 +130,44 @@ def encodeSelection (selection : Snapshot.Selection) : ByteArray :=
 private def encodeReply (answer : Snapshot.Plan) : ByteArray :=
   PlanReply.encode ⟨answer.snapshotId, encodeEntries answer.selected encodeSelection⟩
 
+/-- Process one decoded Plan request. An error carrying OK cannot
+masquerade as a successful response with an empty message. -/
+def handlePlan (planner : Snapshot → IO (Except _root_.Grpc.Status Snapshot.Plan))
+    (limits : Limits) (bytes : ByteArray) : IO (ByteArray × _root_.Grpc.Status) := do
+  if bytes.size > limits.requestBytes then
+    return (ByteArray.empty, .resourceExhausted "scheduler request is too large")
+  match decodeRequest bytes with
+  | .error cause => return (ByteArray.empty, .invalidArgument cause)
+  | .ok snapshot =>
+    if let .error cause := Snapshot.validate snapshot ⟨snapshot.id, #[]⟩ then
+      return (ByteArray.empty, .invalidArgument cause)
+    match ← planner snapshot with
+    | .error status =>
+      if status.code == .ok then
+        return (ByteArray.empty, .internal "planner returned OK as an error")
+      return (ByteArray.empty, status)
+    | .ok plan =>
+      if let .error cause := Snapshot.validate snapshot plan then
+        return (ByteArray.empty, .internal cause)
+      let reply := encodeReply plan
+      if reply.size > limits.replyBytes then
+        return (ByteArray.empty, .resourceExhausted "scheduler reply is too large")
+      return (reply, .ok)
+
 /-- Register a planner behind the native unary endpoint. Validate its input
 and check every successful result against the original snapshot. -/
 def registerWithPlanner (base : _root_.Grpc.Server)
     (planner : Snapshot → IO (Except _root_.Grpc.Status Snapshot.Plan))
     (limits : Limits := .default) : _root_.Grpc.Server :=
-  Hydra.Transport.Grpc.registerUnary base service method fun bytes => do
-    if bytes.size > limits.requestBytes then
-      return (ByteArray.empty, .resourceExhausted "scheduler request is too large")
-    match decodeRequest bytes with
-    | .error cause => return (ByteArray.empty, .invalidArgument cause)
-    | .ok snapshot =>
-      if let .error cause := Snapshot.validate snapshot ⟨snapshot.id, #[]⟩ then
-        return (ByteArray.empty, .invalidArgument cause)
-      match ← planner snapshot with
-      | .error status => return (ByteArray.empty, status)
-      | .ok plan =>
-        if let .error cause := Snapshot.validate snapshot plan then
-          return (ByteArray.empty, .internal cause)
-        let reply := encodeReply plan
-        if reply.size > limits.replyBytes then
-          return (ByteArray.empty, .resourceExhausted "scheduler reply is too large")
-        return (reply, .ok)
+  Hydra.Transport.Grpc.registerUnary base service method (handlePlan planner limits)
+
+/-- The unary service's reference planner. -/
+def firstFitPlanner (snapshot : Snapshot) : IO (Except _root_.Grpc.Status Snapshot.Plan) :=
+  pure (snapshot.plan.mapError fun reason => .invalidArgument reason)
 
 /-- Register the built-in first-fit planner. -/
 def register (base : _root_.Grpc.Server) (limits : Limits := .default) : _root_.Grpc.Server :=
-  registerWithPlanner base
-    (fun snapshot => pure ((Snapshot.plan snapshot).mapError fun reason => .invalidArgument reason)) limits
+  registerWithPlanner base firstFitPlanner limits
 
 /-- Share the transport's accepted-socket ownership and latency policy across
 ordinary and upload planners. Keep the scheduler's IPv4 and localhost address

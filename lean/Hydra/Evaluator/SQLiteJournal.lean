@@ -202,6 +202,70 @@ private def readPage (executable database : System.FilePath) (authority : Option
     return .page ⟨attempt, ← parseHex source, start, ← parsePageRows rows start maxCount, terminal⟩
   | _, _ => throw invalid
 
+-- Keep payloads out of the window. SQLite needs only lengths and row IDs
+-- to choose a prefix. Emit every ordinal so omissions cannot hide a gap.
+private def boundedQuery (attempt : Attempt) (start limit budget : Nat) : String :=
+  let metadata := "length(source) + coalesce(length(outcome), 0)"
+  let key := attemptCondition attempt
+  s!"
+    SELECT coalesce((
+      SELECT next_ordinal || ':' || CASE
+        WHEN (length(next_ordinal), next_ordinal) < (length('{start}'), '{start}') THEN 'ahead'
+        WHEN {metadata} + coalesce((
+          SELECT length(report) FROM hydra_eval_reports
+          WHERE {key} AND ordinal = '{start}'), 0) > {budget} THEN 'large'
+        WHEN outcome IS NULL THEN 'running:' || lower(hex(source))
+        ELSE 'sealed:' || lower(hex(source)) || ':' || lower(hex(outcome)) END
+      FROM hydra_eval_attempts WHERE {key}
+    ), 'unknown');
+    WITH requested AS MATERIALIZED (
+      SELECT rowid AS k, ordinal, length(report) AS bytes
+      FROM hydra_eval_reports
+      WHERE {key} AND (length(ordinal), ordinal) >= (length('{start}'), '{start}')
+      ORDER BY length(ordinal), ordinal LIMIT {limit}
+    ), sized AS (
+      SELECT k, ordinal, sum(bytes) OVER (ORDER BY length(ordinal), ordinal) AS used
+      FROM requested
+    )
+    SELECT ordinal || CASE
+      WHEN used + (SELECT {metadata} FROM hydra_eval_attempts WHERE {key}) <= {budget}
+        THEN ':' || lower(hex((SELECT report FROM hydra_eval_reports WHERE rowid = k)))
+      ELSE ':!' END
+    FROM sized ORDER BY length(ordinal), ordinal;"
+
+/-- Read the longest whole prefix within a raw byte budget, counting the
+source and outcome once. Return none only when metadata or the first report
+cannot fit. One guarded transaction covers lengths, payloads and the seal. -/
+public def readBounded (executable database : System.FilePath) (authority : Option JournalAuthority.Id)
+    (maxBytes : Nat) (attempt : Attempt) (start maxCount : Nat) :
+    IO (Option (ReadResult ByteArray ByteArray ByteArray)) := do
+  if maxCount == 0 then throw (IO.userError "SQLite evaluation page size must be positive")
+  let limit := min maxCount 9223372036854775807
+  let result ← JournalAuthority.SQLite.transaction executable database authority
+    (boundedQuery attempt start limit maxBytes)
+  let invalid := IO.userError "invalid bounded snapshot from SQLite evaluation journal"
+  let header :: rows := result.splitOn "\n" | throw invalid
+  if header == "unknown" && rows.isEmpty then return some .unknown
+  let count :: fields := header.splitOn ":" | throw invalid
+  let next ← parseOrdinal count
+  if next < start then
+    unless fields == ["ahead"] && rows.isEmpty do throw invalid
+    return some (.offsetAhead next)
+  unless rows.length == min limit (next - start) do throw invalid
+  let (kept, omitted) := rows.span (fun row => !row.endsWith ":!")
+  for row in omitted, i in [start + kept.length : next] do
+    unless row == s!"{i}:!" do throw invalid
+  let reports ← parsePageRows kept start limit
+  let (source, terminal) ← match fields with
+    | ["large"] =>
+      unless kept.isEmpty do throw invalid
+      return none
+    | ["running", source] => pure (source, none)
+    | ["sealed", source, outcome] => pure (source, some (⟨next, ← parseHex outcome⟩ : Terminal ByteArray))
+    | _ => throw invalid
+  if kept.isEmpty && !omitted.isEmpty then throw invalid
+  return some (.page ⟨attempt, ← parseHex source, start, reports, terminal⟩)
+
 private def rangeQuery (attempt : Attempt) (ordinal offset limit metadataLimit : Nat) : String :=
   s!"
     SELECT COALESCE((

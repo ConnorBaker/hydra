@@ -620,6 +620,13 @@ def fixture(directory, lean, source, sqlite, scheduler, charged, lanes=False):
     if lanes:
         return parallel(directory, scheduler)
 
+    (directory / "case").write_text("ready")
+    trace = directory / "trace"
+    trace.write_text("")
+    subprocess.run([lean, "-DwarningAsError=true", "--run", source, "directory", config,
+                    "cold" if charged else "warm"], check=True, timeout=60)
+    assert trace.read_text() == ("G" if charged else "GS" * 4), trace.read_text()
+
     def turn(mode, calls, expected=None, instance=None):
         single(directory, scheduler, charged, mode, calls, expected, instance)
 

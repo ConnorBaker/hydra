@@ -120,7 +120,8 @@ public def run (journal : Journal UInt64 UInt64 String) (ledger : Ledger) (resou
     (pendingPolicy : Call → IO Policy) (authorize : AdmissionLoop.Authorize UInt64 UInt64 String)
     (waitNext : IO AdmissionLoop.Next) (observe : Sweep → IO Unit)
     (observePlanning : Option (Planning.Observer UInt64 UInt64 String String) := none)
-    (refine : Option (Planning.OfferedRefinement UInt64 UInt64 String) := none) :
+    (refine : Option (Planning.OfferedRefinement UInt64 UInt64 String) := none)
+    (routes : IO (LiveAdmission.Routes UInt64 UInt64 String) := pure fun _ => true) :
     IO AdmissionLoop.Exit := do
   let current ← IO.mkRef (none : Option Projection)
   let projected := { journal with pending := do
@@ -153,6 +154,6 @@ public def run (journal : Journal UInt64 UInt64 String) (ledger : Ledger) (resou
       return next)
     (fun admission => do
       let view := (← current.get).getD {}
-      observe ⟨view.events, admission⟩) observePlanning refine
+      observe ⟨view.events, admission⟩) observePlanning refine routes
 
 end Hydra.Controller.RetiringAdmission

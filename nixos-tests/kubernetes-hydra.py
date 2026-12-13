@@ -2,12 +2,20 @@ start_kubernetes()
 timeout = timedelta(seconds=180)
 servers = {"kube1": kube1, "kube2": kube2, "kube3": kube3}
 builder_nodes = ("kube1", "kube3")
+split_evaluation = settings["loss"] == "builder"
 with subtest("Install the synchronous database, ingress and gated remote evaluator offline"):
     postgres_install(kube1, settings["operatorManifest"], settings["resources"])
     seeded = prepare_evaluator(kube4, timeout)
     install_envoy_gateway(kube1)
     kube1.succeed("k3s kubectl apply --server-side -f " + settings["gatewayManifest"])
-    install_backend(kube1, timeout)
+    if split_evaluation:
+        peer = prepare_evaluator(kube2, timeout)
+        assert peer["profiles"] == seeded["profiles"]
+    install_backend(kube1, timeout, peer="kube2" if split_evaluation else None)
+    if split_evaluation:
+        kube1.succeed("k3s kubectl -n hydra-peer rollout status deploy/hydra-evaluator --timeout=120s")
+        peer_ip = cluster_ip(kube1, "hydra-evaluator", "hydra-peer")
+        assert peer_ip and peer_ip != cluster_ip(kube1, "hydra-evaluator")
     kube1.succeed("k3s kubectl -n hydra rollout status deploy/hydra-evaluator --timeout=120s")
     before = postgres_protect(kube1)
     hosts = [host for host in servers if host != before[1]]
@@ -31,7 +39,7 @@ def install_builder_credentials(guest, database, database_ip):
 
 with subtest("Route the selected outputs to independent managed Nix workers"):
     database_ip = cluster_ip(observer, "hydra-db-rw")
-    cache = f"http://{settings['address']}:{settings['cachePort']}"
+    evaluator_hosts: dict = {}
     lanes: list[dict] = []
     for index, (suffix, node) in enumerate(zip(("a", "b"), builder_nodes)):
         profile = seeded["profiles"][index]
@@ -45,6 +53,13 @@ with subtest("Route the selected outputs to independent managed Nix workers"):
             "node": node, "pool": worker,
             "database": database, "hostname": host, "authority": f"{host}:{settings['gatewayPort']}",
         }
+        # Both evaluators survive the builder cut. Keep the interrupted lane on kube4.
+        evaluator_node, inputs = "kube4", seeded
+        if split_evaluation and node != active_node:
+            evaluator_node, inputs = "kube2", peer
+            lane["evaluatorRoute"] = {"authority": "peer-evaluator", "host": peer_ip, "port": 50060}
+        evaluator_hosts[label] = kube4 if evaluator_node == "kube4" else kube2
+        cache = f"http://{settings['nodeAddresses'][evaluator_node]}:{settings['cachePort']}"
         lanes.append(lane)
         guest = servers[node]
         service_file = install_builder_credentials(guest, database, database_ip)
@@ -52,7 +67,7 @@ with subtest("Route the selected outputs to independent managed Nix workers"):
             "backend": "postgres", "pool": worker, "slots": 1,
             "postgres": {"service": database, "serviceFile": service_file},
         }
-        prepare_builder(guest, settings, profile, ledger, cache, seeded["publicKey"], timeout, gate=True)
+        prepare_builder(guest, settings, profile, ledger, cache, inputs["publicKey"], timeout, gate=True)
     assert lanes[0]["workerIP"] != lanes[1]["workerIP"]
     web.install(lanes, cluster_ip(observer, "hydra-evaluator"), "hydra", hosts=hosts)
     web.kubectl("wait", "--for=condition=Programmed", "gateway/hydra", "--timeout=120s")
@@ -87,7 +102,8 @@ with subtest("Route the selected outputs to independent managed Nix workers"):
 
 def check_registration(lane, receipt, grant, attempt):
     producer = json.loads(bytes.fromhex(receipt["binding"]))["producer"]
-    assert producer["profile"] == lane["evaluator"]["key"] and producer["authority"] == AUTHORITY
+    assert producer["profile"] == lane["evaluator"]["key"]
+    assert producer["authority"] == lane.get("evaluatorRoute", {}).get("authority", AUTHORITY)
     assert bytes(producer["operation"]).hex() == attempt["operation"]
     assert bytes(producer["journalSource"]).decode() == attempt["source"]
     intent = web.registration(lane)
@@ -98,7 +114,7 @@ def check_registration(lane, receipt, grant, attempt):
     statement = ("SELECT CAST(report AS TEXT) FROM hydra_eval_reports "
                  f"WHERE invocation='{intent['invocation']}' AND number='{intent['attempt']}' "
                  f"AND ordinal='{int(intent['ordinal'])}'")
-    report = json.loads(kube4.succeed(join([
+    report = json.loads(evaluator_hosts[lane["name"]].succeed(join([
         settings["sqlite"], "-readonly", "-cmd", ".timeout 5000", settings["evaluatorJournal"], statement,
     ])))
     assert report["attrPath"] == lane["output"]
@@ -114,7 +130,7 @@ def check_early(lane):
     assert receipt["trigger"] == lane["token"], receipt
     run = browser.latest()
     assert run["id"] == receipt["invocation"] and run["status"] == run["evaluation"]["status"] == "pending", run
-    attempt = check_evaluator_journal(kube4, seeded["profiles"], lane["name"])
+    attempt = check_evaluator_journal(evaluator_hosts[lane["name"]], seeded["profiles"], lane["name"])
     assert attempt["invocation"] == str(receipt["invocation"]) and attempt["operation"], attempt
     grant, execution = web.grant(lane), web.execution(lane)
     assert execution["state"] == "claimed" and execution["held"] and execution["quiescence"] is None, execution
@@ -124,6 +140,17 @@ def check_early(lane):
     scope = wait_builder_gate(guest, settings, occurrence, timeout)
     assert bytes.fromhex(execution["boundary"]).decode() == scope, execution
     return receipt, grant, execution, attempt, check_registration(lane, receipt, grant, attempt)
+
+
+def active_producers(lane):
+    # A writer probe could wake the FIFO reader. Observe its command instead.
+    profile = json.loads(lane["early"][3]["source"])
+    return evaluator_hosts[lane["name"]].succeed(
+        f'executable={quote(profile["executable"])}; gate={quote(profile["evaluationArgs"][-1])}; '
+        'for exe in /proc/[0-9]*/exe; do '
+        'test "$(readlink "$exe")" = "$executable" || continue; '
+        'grep -Fxzq -- "$gate" "${exe%/exe}/cmdline" && echo "$exe"; done; true'
+    ).splitlines()
 
 
 with subtest("Submit both public forms and hold each physical attempt after the Nix process exits"):
@@ -139,6 +166,18 @@ with subtest("Submit both public forms and hold each physical attempt after the 
         guest.wait_until_succeeds(f"test -s {settings['state']}/descendant && test -f {quote(output)}", timeout=timeout)
         lane["early"] = check_early(lane)
     assert lanes[0]["early"][0]["invocation"] != lanes[1]["early"][0]["invocation"]
+    if split_evaluation:
+        assert lanes[0]["early"][3]["operation"] != lanes[1]["early"][3]["operation"]
+        for lane in lanes:
+            evaluator = evaluator_hosts[lane["name"]]
+            output = lane["realization"]["outputPath"]
+            assert _worker_invalid(evaluator, settings, output) == {output}
+            attempts = evaluator.succeed(join([
+                settings["sqlite"], "-readonly", "-cmd", ".timeout 5000", settings["evaluatorJournal"],
+                "SELECT invocation FROM hydra_eval_attempts",
+            ]))
+            assert attempts.splitlines() == [lane["early"][3]["invocation"]]
+            assert active_producers(lane)
 
 
 def replay(lane):
@@ -166,8 +205,9 @@ def join_build(lane):
         profile["derivationPath"], "out", profile["outputPath"],
     )
     assert guest.succeed(join(["cat", profile["outputPath"]])) == lane["name"] + " Kubernetes Hydra artifact\n"
-    assert _worker_invalid(kube4, settings, profile["outputPath"]) == {profile["outputPath"]}
-    assert check_evaluator_journal(kube4, seeded["profiles"], lane["name"]) == attempt
+    for evaluator in evaluator_hosts.values():
+        assert _worker_invalid(evaluator, settings, profile["outputPath"]) == {profile["outputPath"]}
+    assert check_evaluator_journal(evaluator_hosts[lane["name"]], seeded["profiles"], lane["name"]) == attempt
     return expected
 
 
@@ -175,10 +215,10 @@ def settle(lane):
     expected = join_build(lane)
     receipt, grant, _, attempt, intent = lane["early"]
     browser = lane["browser"]
-    release_evaluator(kube4, timeout, lane["name"])
+    release_evaluator(evaluator_hosts[lane["name"]], timeout, lane["name"])
     run = browser.wait_for_result(receipt["invocation"], evaluation="succeeded")
     assert run["status"] == "succeeded"
-    closed = check_evaluator_journal(kube4, seeded["profiles"], lane["name"], terminal=True)
+    closed = check_evaluator_journal(evaluator_hosts[lane["name"]], seeded["profiles"], lane["name"], terminal=True)
     assert all(closed[key] == attempt[key] for key in ("invocation", "number", "operation", "binding"))
     assert web.receipt(lane) == receipt and web.grant(lane) == grant and web.execution(lane) == expected
     assert web.registration(lane) == intent

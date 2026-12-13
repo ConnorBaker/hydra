@@ -6,7 +6,11 @@ import Hydra.Agent.LaunchScope.Preparation
 import Hydra.Agent.NixExecutionBoundary
 import Hydra.Agent.RealizationTelemetry
 import Hydra.Controller.DurableQueue
+import Hydra.Controller.ExecutorDirectory
+import Hydra.Controller.ExecutorDirectory.Kubernetes
+import Hydra.Controller.ExecutorDirectory.Named
 import Hydra.Controller.JobsetDispatch
+import Hydra.Controller.LiveAdmission
 import Hydra.Controller.Planning
 import Hydra.Controller.Planning.Baseline
 import Hydra.Controller.Planning.LocalityFile
@@ -230,6 +234,36 @@ In `LiveAdmission.lean`, identical snapshots and replies recover different opera
 
 ## Placement inputs and alternatives
 
+:::theorem "routed-placement-offers" (parent := "placement-implementation") (uses := "validated-placement-candidates, durable-queue-admission") (lean := "Hydra.Controller.LiveAdmission.Placement.firstCall, Hydra.Controller.LiveAdmission.Routes, Hydra.Controller.LiveAdmission.Routes.observe, Hydra.Controller.LiveAdmission.Work.routed, Hydra.Controller.LiveAdmission.Work.mem_routed_iff, Hydra.Controller.LiveAdmission.Routes.guard, Hydra.Controller.LiveAdmission.Routes.guard_run, Hydra.Controller.LiveAdmission.Routes.guard_some_iff")
+A registered placement passes the routing filter exactly when its original first-grant call passes the batch exclusions and has an available route. Both evaluation and realization use this filter before further eligibility checks. Placements sharing a call share its routing decision.
+
+The guard reads routes again before authorization, including on pending retry. It reports a submission result iff that read admits this call and the original authorization returns that result for the same action. Absence or read failure defers the call. Receipt recovery and held charges remain independent of routing.
+:::
+
+`DurableQueue.run` invokes its optional `routes` reader each batch. The caller determines how current the data are. A failed read offers no routes and can leave a successful sweep empty. The default permits every route. Callers identify executors from the original calls in one authority scope. A route can disappear after the check. Execution, grant authority and capacity still require their own checks.
+
+In `lean-tests/LiveAdmission.lean` the evaluator’s route disappears during planning. Replanning finds a builder whose route then disappears too. Neither call is prepared. In a separate case a grant with a lost reply stays charged through receipt recovery even with its evaluator offline.
+
+:::theorem "executor-directory" (parent := "placement-implementation") (lean := "Hydra.Controller.ExecutorDirectory.Identity, Hydra.Controller.ExecutorDirectory.Role, Hydra.Controller.ExecutorDirectory.Entry, Hydra.Controller.ExecutorDirectory.Change, Hydra.Controller.ExecutorDirectory.Change.next, Hydra.Controller.ExecutorDirectory.Snapshot, Hydra.Controller.ExecutorDirectory.Snapshot.empty, Hydra.Controller.ExecutorDirectory.Snapshot.lookup, Hydra.Controller.ExecutorDirectory.Snapshot.revision, Hydra.Controller.ExecutorDirectory.Snapshot.apply, Hydra.Controller.ExecutorDirectory.Snapshot.apply_some_iff, Hydra.Controller.ExecutorDirectory.Snapshot.apply_stale, Hydra.Controller.ExecutorDirectory.Snapshot.revision_apply, Hydra.Controller.ExecutorDirectory.Snapshot.lookup_apply, Hydra.Controller.ExecutorDirectory.Snapshot.update, Hydra.Controller.ExecutorDirectory.Provider, Hydra.Controller.ExecutorDirectory.Provider.localMemory")
+A caller can register a node as an evaluator, a builder or both. The directory keeps a route and an asserted worker lifetime per role. Evaluation also names the journal authority. Within one reservation history and activation, a matching revision permits registration. Draining or withdrawing requires an existing entry. A successful change advances that role’s revision and preserves other roles. Withdrawal retains the advanced revision, so an old comparison fails even after the same address returns.
+
+The local provider serializes trusted updates in one process. Restarting from an empty directory loses that protection. Shared writers must preserve revisions and agree on changes for each role. Authentication and fresh worker identities remain provider obligations.
+:::
+
+:::theorem "named-executor-routes" (parent := "placement-implementation") (uses := "executor-directory, routed-placement-offers") (lean := "Hydra.Controller.ExecutorDirectory.Role.ofCall, Hydra.Controller.ExecutorDirectory.Snapshot.routes, Hydra.Controller.ExecutorDirectory.Snapshot.routes_iff, Hydra.Controller.ExecutorDirectory.observe, Hydra.Controller.ExecutorDirectory.guard_some_iff")
+The optional Lean admission reader uses a fixed snapshot or a provider read. A successful recheck needs the configured history and activation, an active route for the claimant and decoded role, approval of that entry and the original authorization. Callers pin the actual ledger and check route compatibility, including one configured claimant per evaluator journal. A reader that sees a drain keeps the address for recovery and withholds the route from new offers and pending retries. A grant can race the last read. Draining leaves prior grants intact, so work already admitted can still start.
+:::
+
+In `lean-tests/ExecutorDirectory.lean`, an evaluator drains during planning. The builder can take the same machine’s only slot. Withdrawing the builder leaves its charge intact. Every placement using that slot must charge it at one authority or use a disjoint budget. Requiring a running replica before granting work would stall a pool that wakes only on grants.
+
+:::theorem "kubernetes-executor-refresh" (parent := "placement-implementation") (uses := "executor-directory, kubernetes-activation-readiness") (lean := "Hydra.Controller.ExecutorDirectory.Kubernetes.refresh, Hydra.Controller.ExecutorDirectory.Kubernetes.Confirmed, Hydra.Controller.ExecutorDirectory.Kubernetes.refresh_ready")
+A ready candidate uses the enabled realization route read before inspecting the pinned Deployment. The selected running, ready Pod supplies its UID. For an unchanged UID the directory confirms the identity and role revision again. For a replacement it acknowledges the conditional update at that revision, preserving the route.
+:::
+
+The operator enrolls the worker and binds its route and reservation domain. Serialize refreshes per claimant and fence handoff. A shared directory must enforce the comparison across replicas. The reads cannot guarantee continued readiness or that the route reaches this Pod. Recheck launch permission. Keep the grant that wakes a cold worker independent of readiness.
+
+In `WarmPool.py`, draining during an unchanged observation or withdrawing before a replacement denies the candidate. Zero replicas withhold it without removing enrollment. On error or conflict repeat the full observation.
+
 Platform and features restrict eligibility. Input availability and profiled demand or duration can affect offer order and charges. Both can change before dispatch. [Worker capability reports](https://github.com/ConnorBaker/tribuchet/blob/cf3ff83dc98f993d9df86b553671ebc208617b92/crates/tribuchet/src/worker/caps.rs#L52-L86) [Worker input availability checks](https://github.com/ConnorBaker/tribuchet/blob/cf3ff83dc98f993d9df86b553671ebc208617b92/crates/tribuchet/src/worker/build.rs#L188-L233) [Profile recording](https://github.com/ConnorBaker/tribuchet/blob/efbdf3d82a1e869805195527d8cb106b3e47d780/crates/tribuchet/src/hub/record/api.rs#L86-L120)
 
 Tribuchet ranks eligible idle agents by projected load relative to cores and comparable memory, estimating demand by package name with sparse-history fallbacks. One branch logs predicted memory excess. A later branch checks known memory under running-time limits but allows an oversized build on the largest eligible idle worker. [Placement ranking](https://github.com/ConnorBaker/tribuchet/blob/cf3ff83dc98f993d9df86b553671ebc208617b92/crates/tribuchet/src/hub/placement/rank.rs#L45-L105) [Demand history](https://github.com/ConnorBaker/tribuchet/blob/cf3ff83dc98f993d9df86b553671ebc208617b92/crates/tribuchet/src/hub/placement/history.rs#L260-L290) [Dispatch accounting](https://github.com/ConnorBaker/tribuchet/blob/cf3ff83dc98f993d9df86b553671ebc208617b92/crates/tribuchet/src/hub/placement.rs#L158-L163) [Memory admission](https://github.com/ConnorBaker/tribuchet/blob/69d625a24257183662ca561acf8a09acbf2f62ab/crates/tribuchet/src/hub/placement.rs#L118-L126)
@@ -275,7 +309,13 @@ Preflight rejects an invalid snapshot or oversized request before the call. Afte
 Success gives a caller trace. A projected service exchange additionally requires production for that snapshot. A constant transport can replay any successful answer. If first fit chooses differently, that answer cannot represent the first-fit exchange.
 :::
 
-*Counterexample.* In `lean-tests/PlacementUpload.lean`, A is occupied so first fit chooses B. Free A and reuse the snapshot ID. The client accepts the earlier B reply although first fit now chooses A. {bpref "grpc-placement-session-refinement"}[Producer attribution] remains open.
+:::theorem "paired-unary-placement" (parent := "planner-rpc-implementation") (uses := "unary-placement-client, unary-request-cardinality, snapshot-placement-service") (lean := "Hydra.Scheduler.Grpc.handlePlan, Hydra.Scheduler.Grpc.firstFitPlanner, Hydra.Scheduler.Grpc.Unary.handler_produced, Hydra.Scheduler.Grpc.Unary.Correlation, Hydra.Scheduler.Grpc.Unary.Paired, Hydra.Scheduler.Grpc.Unary.Faithful, Hydra.Scheduler.Grpc.Unary.Accepted.delivered, Hydra.Scheduler.Grpc.Unary.Accepted.first_fit")
+An OK return from the Plan handler requires one decoded request message. The planner returned a plan for that decoded snapshot. The handler validated the plan and returned its encoding. A planner error carrying OK becomes an internal error.
+
+Pair every successful call with the handler on that request and the same reply bytes, relating both IO boundaries on each side. Assume encoding then decoding recovers the submitted snapshot and the planner’s validated answers for it. An accepted plan then comes from that planner invocation and admits the projected service exchange. With the reference planner it equals first fit.
+:::
+
+*Counterexample.* In `lean-tests/PlacementUpload.lean`, A is occupied so first fit chooses B. Free A and reuse the snapshot ID. The client accepts the earlier B reply although first fit now chooses A. {bpref "grpc-placement-session-refinement"}[Invocation pairing and codec fidelity] remain open.
 
 ## Reading one plan across pages
 
@@ -376,10 +416,12 @@ Delayed release can delete a replacement after key reuse. Freshness, routing, cl
 
 ## Validating inputs and finishing the upload
 
-:::theorem "placement-upload-input" (parent := "planner-rpc-implementation") (uses := "placement-upload-table, placement-upload-allocation, placement-upload-conversation") (lean := "Hydra.Protocol.Placement.Upload.assemble_page, Hydra.Scheduler.Grpc.Upload.Edit.history_keeps, Hydra.Scheduler.Grpc.Upload.Server.Appended, Hydra.Scheduler.Grpc.Upload.Server.Appended.assembled, Hydra.Scheduler.Grpc.Upload.Server.Executed, Hydra.Scheduler.Grpc.Upload.Server.Executed.recovery_iff, Hydra.Scheduler.Grpc.Upload.Client.Submitted.ordered, Hydra.Scheduler.Grpc.Upload.Client.run_transcript")
-For one successful run, match `Begin` to the committed header and each `Append` to a successful edit with the same batch and byte charge, in order within one allocation. Edits may interleave. Accepted pages persist while receiving, so exact replay may find a stored page.
+:::theorem "placement-upload-input" (parent := "planner-rpc-implementation") (uses := "placement-upload-table, placement-upload-allocation, placement-upload-conversation") (lean := "Hydra.Protocol.Placement.Upload.assemble_page, Hydra.Protocol.Placement.Upload.positioned, Hydra.Protocol.Placement.Upload.position_push, Hydra.Protocol.Placement.Upload.positioned_unique, Hydra.Scheduler.Grpc.Upload.Edit.Aligned, Hydra.Scheduler.Grpc.Upload.Edit.history_keeps, Hydra.Scheduler.Grpc.Upload.Edit.history_aligned, Hydra.Scheduler.Grpc.Upload.Server.Appended, Hydra.Scheduler.Grpc.Upload.Server.Appended.assembled, Hydra.Scheduler.Grpc.Upload.Server.untracked_gap, Hydra.Scheduler.Grpc.Upload.Server.Executed, Hydra.Scheduler.Grpc.Upload.Server.Executed.recovery_iff, Hydra.Scheduler.Grpc.Upload.Client.Submitted.ordered, Hydra.Scheduler.Grpc.Upload.Client.run_transcript")
+From a committed `Begin`, every surviving receiving entry in that generation stores consecutive nonempty pages. The cursor counts their rows. Interleaved edits preserve earlier pages, including on replay. A fabricated entry can have a complete count yet start at offset one. The close guard alone permits it and assembly rejects it.
 
-If `Finish` hands off to a successful committed solve, faithful decoding gives the planner the submitted holds and ordered requests. With ordered reads from that generation and faithful selection decoding, exact recovery holds iff a declared zero implies emptiness. Both projections then admit the client’s page partitions and cleanup attempt.
+Match the header and each ordered `Append` of the full input to successful commits in that generation with exact page byte charges and faithful batch decoding. Whenever `Finish` hands off to computation, the stored header and page boundaries match the submission exactly. Each page supplies its ordered slice. This holds before validating the assembled snapshot or calling the solver.
+
+For a successful caller paired with a committed successful solve, ordered reads from that generation and faithful selection decoding, exact recovery holds iff a declared zero implies emptiness. Both projections then admit the caller’s partitions and release attempt.
 :::
 
 :::theorem "placement-upload-finish" (parent := "planner-rpc-implementation") (uses := "placement-upload-input, placement-upload-table") (lean := "Hydra.Scheduler.Grpc.Upload.Server.finishReply, Hydra.Scheduler.Grpc.Upload.Server.retained_exact, Hydra.Scheduler.Grpc.Upload.Server.Execution, Hydra.Scheduler.Grpc.Upload.Server.Confirmed, Hydra.Scheduler.Grpc.Upload.Server.Sent, Hydra.Scheduler.Grpc.Upload.Server.Sent.exact, Hydra.Scheduler.Grpc.Upload.Server.Confirmed.count, Hydra.Scheduler.Grpc.Upload.Server.paired_zero, Hydra.Scheduler.Grpc.Upload.Server.Confirmed.recovered, Hydra.Scheduler.Grpc.Upload.Client.run_confirmed, Hydra.Scheduler.Grpc.Upload.Server.release_alias")

@@ -6,6 +6,7 @@ Only a committed reallocation of the observed key is excluded. -/
 namespace Hydra.Scheduler.Grpc.Upload
 
 open Lifetime (Entries Entry Step)
+open Hydra.Protocol.Placement.Upload (Page position_push)
 open Server (entry position lookup)
 open Relation (ReflTransGen)
 
@@ -37,11 +38,37 @@ def Edit.Keeps (prior later : Option Entry) : Prop :=
     ∃ t₀ b₀ n₀ ps₀, prior = some ⟨h, t₀, .receiving b₀ n₀ ps₀⟩ ∧
       ∀ page ∈ ps₀, page ∈ ps
 
-private theorem same_entry {e : Option Entry} : Edit.Keeps e e :=
-  fun _ _ _ _ _ eq => ⟨_, _, _, _, eq, fun _ hp => hp⟩
+/-- The stored pages have consecutive positions, account for the cursor
+and contain no empty request batches. -/
+def Edit.Aligned (limit n : Nat) (ps : Array Page) : Prop :=
+  n ≤ limit ∧ ∃ parts, ps.toList = Hydra.Protocol.Placement.Upload.position parts ∧
+    n = parts.flatten.length ∧ ∀ rows ∈ parts, 0 < rows.length
+
+private theorem extend {limit n : Nat} {ps : Array Page} {rows : Array Snapshot.Request}
+    (positive : ¬ rows.isEmpty = true) (bound : n + rows.size ≤ limit)
+    (aligned : Edit.Aligned limit n ps) :
+    Edit.Aligned limit (n + rows.size) (ps.push ⟨n, rows.toList⟩) := by
+  obtain ⟨_, parts, ordered, rfl, nonempty⟩ := aligned
+  refine ⟨bound, parts ++ [rows.toList], by rw [Array.toList_push, ordered, position_push],
+    by simp, ?_⟩
+  intro part mem
+  rcases List.mem_append.mp mem with old | last
+  · exact nonempty part old
+  obtain rfl := List.mem_singleton.mp last
+  apply List.length_pos_iff.mpr
+  simpa [Array.isEmpty_iff] using positive
+
+private def Edit.Extends (prior later : Option Entry) : Prop :=
+  ∀ h t b n ps, later = some ⟨h, t, .receiving b n ps⟩ →
+    ∃ t₀ b₀ n₀ ps₀, prior = some ⟨h, t₀, .receiving b₀ n₀ ps₀⟩ ∧
+      (∀ page ∈ ps₀, page ∈ ps) ∧
+      (Edit.Aligned h.requestCount n₀ ps₀ → Edit.Aligned h.requestCount n ps)
+
+private theorem same_entry {e : Option Entry} : Edit.Extends e e :=
+  fun _ _ _ _ _ eq => ⟨_, _, _, _, eq, fun _ hp => hp, id⟩
 
 private theorem kept_sweep (table : Entries) (token : String) (now idle : Nat) :
-    Edit.Keeps table[token]? (Lifetime.sweep table now idle)[token]? := by
+    Edit.Extends table[token]? (Lifetime.sweep table now idle)[token]? := by
   rw [Lifetime.lookup_sweep]
   intro h t b n ps found
   cases e : table[token]? with
@@ -52,16 +79,16 @@ private theorem kept_sweep (table : Entries) (token : String) (now idle : Nat) :
     · exact same_entry _ _ _ _ _ found
     · contradiction
 
-private theorem Edit.Keeps.trans {a b c : Option Entry}
-    (left : Edit.Keeps a b) (right : Edit.Keeps b c) : Edit.Keeps a c := by
+private theorem Edit.Extends.trans {a b c : Option Entry}
+    (left : Edit.Extends a b) (right : Edit.Extends b c) : Edit.Extends a c := by
   intro h t cost n ps found
-  obtain ⟨_, _, _, _, prior, later⟩ := right h t cost n ps found
-  obtain ⟨_, _, _, _, first, earlier⟩ := left _ _ _ _ _ prior
-  exact ⟨_, _, _, _, first, fun p hp => later p (earlier p hp)⟩
+  obtain ⟨_, _, _, _, prior, later, grow⟩ := right h t cost n ps found
+  obtain ⟨_, _, _, _, first, earlier, along⟩ := left _ _ _ _ _ prior
+  exact ⟨_, _, _, _, first, fun p hp => later p (earlier p hp), grow ∘ along⟩
 
 private theorem close_keeps {now extent : Nat} {old updated : Entry} {action}
     (ok : Lifetime.finish now extent old = .ok (action, updated)) :
-    Edit.Keeps (some old) (some updated) := by
+    Edit.Extends (some old) (some updated) := by
   intro h t b n ps found
   cases found
   rcases old with ⟨header, touched, phase⟩
@@ -69,7 +96,7 @@ private theorem close_keeps {now extent : Nat} {old updated : Entry} {action}
 
 private theorem return_keeps {now : Nat} {old updated : Entry} {outcome}
     (ok : Lifetime.complete now old outcome = .ok updated) :
-    Edit.Keeps (some old) (some updated) := by
+    Edit.Extends (some old) (some updated) := by
   intro h t b n ps found
   cases found
   rcases old with ⟨header, touched, phase⟩
@@ -77,9 +104,9 @@ private theorem return_keeps {now : Nat} {old updated : Entry} {outcome}
 
 private theorem inserted {key : String} {old updated : Entry}
     (found : table[key]? = some old) (step : Step (some old) (some updated))
-    (keeps : Edit.Keeps (some old) (some updated)) :
+    (keeps : Edit.Extends (some old) (some updated)) :
     ReflTransGen Step table[token]? (table.insert key updated)[token]? ∧
-      Edit.Keeps table[token]? (table.insert key updated)[token]? := by
+      Edit.Extends table[token]? (table.insert key updated)[token]? := by
   by_cases equal : token = key
   · subst token
     rw [Std.HashMap.getElem?_insert_self, found]
@@ -95,7 +122,7 @@ private theorem get_ok {key : String} {old : Entry}
 
 private theorem accepted_step {op : Edit α} {result : α}
     (ok : op.run policy now table = .ok (result, next)) (same : ¬ op.allocates token) :
-    ReflTransGen Step table[token]? next[token]? ∧ Edit.Keeps table[token]? next[token]? := by
+    ReflTransGen Step table[token]? next[token]? ∧ Edit.Extends table[token]? next[token]? := by
   cases op with
   | begin key header bytes =>
     change token ≠ key at same
@@ -142,7 +169,7 @@ private theorem accepted_step {op : Edit α} {result : α}
         by_cases eq : token = key
         · subst token
           rw [get_ok get, Std.HashMap.getElem?_erase_self]
-          exact ⟨.single (.released released), by simp [Edit.Keeps]⟩
+          exact ⟨.single (.released released), by simp [Edit.Extends]⟩
         · simp [Std.HashMap.getElem?_erase, Ne.symm eq]; exact ⟨.refl, same_entry⟩
   | read wire =>
     cases get : entry table wire.upload_id with
@@ -163,7 +190,7 @@ private theorem accepted_step {op : Edit α} {result : α}
             simp only [Edit.run, lookup, get, pos, bind, Except.bind] at ok
             split at ok
             · cases ok
-              exact inserted (get_ok get) .read (by simp [Edit.Keeps])
+              exact inserted (get_ok get) .read (by simp [Edit.Extends])
             · contradiction
   | append wire bytes =>
     cases get : entry table wire.upload_id with
@@ -183,7 +210,12 @@ private theorem accepted_step {op : Edit α} {result : α}
             refine inserted (get_ok get) .append ?_
             intro h t b n ps found
             cases found
-            exact ⟨_, _, _, _, rfl, fun p hp => by simp [hp]⟩
+            refine ⟨_, _, _, _, rfl, fun p hp => by simp [hp], ?_⟩
+          · exact id
+          · rename_i positive _ contiguous _
+            simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at contiguous
+            obtain ⟨rfl, bound⟩ := contiguous
+            exact extend positive bound
 
 /-- Every intervening edit projects to the lifetime relation. In particular
 a lost reply does not erase either the sweep or the successful edit. -/
@@ -198,8 +230,8 @@ theorem Edit.history_steps (history : ReflTransGen (Change policy token) table n
 
 /-- Interleaved edits cannot alter a page previously accepted for a
 still-receiving generation. This includes replays and failed operations. -/
-theorem Edit.history_keeps (history : ReflTransGen (Change policy token) table next) :
-    Edit.Keeps table[token]? next[token]? := by
+private theorem Edit.history_extends (history : ReflTransGen (Change policy token) table next) :
+    Edit.Extends table[token]? next[token]? := by
   induction history with
   | refl => exact same_entry
   | tail _ change ih =>
@@ -207,5 +239,25 @@ theorem Edit.history_keeps (history : ReflTransGen (Change policy token) table n
     | failed => exact ih.trans (kept_sweep _ _ _ _)
     | accepted _ ok same =>
       exact (ih.trans (kept_sweep _ _ _ _)).trans (accepted_step ok same).2
+
+/-- Matched pages survive so long as the generation is still receiving. -/
+theorem Edit.history_keeps (history : ReflTransGen (Change policy token) table next) :
+    Edit.Keeps table[token]? next[token]? := by
+  intro h t b n ps found
+  obtain ⟨_, _, _, _, old, kept, _⟩ := Edit.history_extends history _ _ _ _ _ found
+  exact ⟨_, _, _, _, old, kept⟩
+
+/-- The receiver cursor accounts for exactly the stored rows across all
+intervening commits in one generation, including replay and idle sweeps. -/
+theorem Edit.history_aligned {header h : Hydra.Protocol.Placement.Upload.Header}
+    {start bytes t b n : Nat} {ps : Array Page}
+    (initial : table[token]? = some ⟨header, start, .receiving bytes 0 #[]⟩)
+    (history : ReflTransGen (Change policy token) table next)
+    (found : next[token]? = some ⟨h, t, .receiving b n ps⟩) :
+    h = header ∧ Edit.Aligned h.requestCount n ps := by
+  obtain ⟨_, _, _, _, old, _, grow⟩ := Edit.history_extends history _ _ _ _ _ found
+  rw [initial] at old
+  cases old
+  exact ⟨rfl, grow ⟨Nat.zero_le _, [], rfl, rfl, by simp⟩⟩
 
 end Hydra.Scheduler.Grpc.Upload

@@ -21,8 +21,21 @@ private def checkUnaryReply : IO Unit := do
     #[⟨"job", .realization, #[a, b]⟩]⟩
   let old ← IO.ofExcept prior.plan
   let #[choice] := old.selected | throw (IO.userError "expected one placement")
-  let rows := Proto.Wire.encodeBytes ByteArray.empty 1 (encodeSelection choice)
-  let payload := hydra_scheduler_v1.PlanReply.encode ⟨prior.id, rows⟩
+  let servePlan := fun planner messages => do
+    let #[method] := (registerWithPlanner _root_.Grpc.Server.empty planner).methods
+      | throw (IO.userError "expected one Plan endpoint")
+    let .clientStream handler := method.handler | throw (IO.userError "expected a whole request check")
+    handler messages
+  let input := encodeRequest prior
+  let solve := fun s => do
+    expect (s == prior) "planner received a different snapshot"
+    firstFitPlanner s
+  let (payload, status) ← servePlan solve #[input]
+  expect (status.code == .ok) "valid plan rejected"
+  let (_, failure) ← servePlan (fun _ => pure (.error .ok)) #[input]
+  expect (failure.code == .internal) "planner error surfaced as an OK response"
+  let (_, multiple) ← servePlan (fun _ => throw (IO.userError "unexpected planner call")) #[input, input]
+  expect (multiple.code == .invalidArgument) "multiple requests reached the planner"
   let ok : Hpack.HeaderField := ⟨"grpc-status".toUTF8, "0".toUTF8⟩
   let replay := planWith .default fun _ => pure (.ok ⟨.ok, payload, #[], #[ok]⟩)
   let current := { prior with resources := #[⟨"A slots", 1, 0⟩, ⟨"B slots", 1, 0⟩] }
@@ -34,6 +47,8 @@ private def checkUnaryReply : IO Unit := do
   let expected : Snapshot.Plan := ⟨current.id, #[⟨"job", .evaluation, b⟩]⟩
   expect (!(switched.validate old).isOk && (← replay switched).toOption == some expected)
     "the reply must resolve against the caller's work kind"
+  let (_, stale) ← servePlan (fun _ => pure (.ok old)) #[encodeRequest switched]
+  expect (stale.code == .internal) "planner returned an offer for a different work kind"
   let busy := { current with resources := #[⟨"A slots", 1, 0⟩, ⟨"B slots", 1, 1⟩] }
   for invalid in [busy, { current with id := "other" }] do
     let .error (.invalidReply _) ← replay invalid

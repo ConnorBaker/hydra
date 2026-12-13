@@ -4,10 +4,12 @@
   leanRuntime,
   iets,
   routed ? false,
+  headless ? false,
   beforeDetachedRead ? false,
   externalRoute ? false,
 }:
 
+assert !headless || !routed;
 assert !beforeDetachedRead || routed;
 assert !externalRoute || (routed && !beforeDetachedRead);
 let
@@ -15,7 +17,9 @@ let
   inherit (pkgs) lib;
   postgres = pkgs.postgresql_17;
   name =
-    if externalRoute then
+    if headless then
+      "hydra-postgres-headless-reconciliation"
+    else if externalRoute then
       "hydra-postgres-external-route-gateway"
     else if beforeDetachedRead then
       "hydra-postgres-routed-worker-first-read"
@@ -47,7 +51,7 @@ let
       else
         ''
           [${database}]
-          host=/run/postgresql
+          host=${if headless then "machine" else "/run/postgresql"}
           dbname=${database}
           user=${database}
         ''
@@ -109,14 +113,21 @@ in
         sandbox-build-dir = "/build";
         substitute = false;
       };
+      networking.firewall.allowedTCPPorts = lib.optionals headless [
+        5432
+        20060
+        20070
+      ];
       services.postgresql = lib.mkIf (!routed) (
         provisionDatabase
         // {
           enable = true;
+          enableTCPIP = headless;
           package = postgres;
           authentication = lib.mkForce ''
             local ${database} ${database} trust
             local all all peer
+            ${lib.optionalString headless "host ${database} ${database} samenet trust"}
           '';
         }
       );
@@ -125,6 +136,11 @@ in
         globalEnvironment.TMPDIR = state;
       };
     };
+  }
+  // lib.optionalAttrs headless {
+    peer.virtualisation.memorySize = 1024;
+    # Lean reserves a 1 GiB virtual stack for a worker thread at startup.
+    peer.boot.kernel.sysctl."vm.overcommit_memory" = 1;
   }
   // lib.optionalAttrs routed {
     primary = {
@@ -199,6 +215,7 @@ in
       machine.wait_for_unit("nix-daemon.socket")
       fixture = shlex.join([
           "${pkgs.coreutils}/bin/env", "TMPDIR=${state}",
+          ${lib.optionalString headless ''"HYDRA_FIXTURE_HEADLESS_HOST=${nodes.machine.networking.primaryIPAddress}",''}
           "${pkgs.python3}/bin/python3", "${../lean-tests/PostgresNativeWorkerGateway.py}",
           "${leanRuntime}/bin/hydra-web-gateway", "${leanRuntime}/bin/hydra-lean-evaluator",
           "${leanRuntime}/bin/hydra-worker", "${pkgs.lib.getExe iets}",
@@ -212,7 +229,28 @@ in
       ])
     ''
     + (
-      if externalRoute then
+      if headless then
+        ''
+          peer.start()
+          peer.wait_for_unit("multi-user.target")
+          unit = "hydra-reconciliation-case.service"
+          controller = "hydra-peer.service"
+          machine.succeed(f"systemd-run --unit={unit} --remain-after-exit {fixture}")
+          try:
+              machine.wait_until_succeeds("test -f ${state}/start-peer", timeout=timedelta(seconds=140))
+              config = machine.succeed("cat ${state}/gateway.json")
+              peer.succeed(f"printf %s {shlex.quote(config)} > /run/peer.json")
+              peer.succeed("test ! -e ${state}/jobs.nix && test ! -e ${state}/trace-iets")
+              peer.succeed(f"systemd-run --unit={controller} ${leanRuntime}/bin/hydra-web-gateway --reconcile /run/peer.json")
+              machine.wait_until_succeeds(f"test x$(systemctl show --property=SubState --value {unit}) = xexited",
+                                          timeout=timedelta(seconds=180))
+              machine.succeed(f"test x$(systemctl show --property=Result --value {unit}) = xsuccess")
+              peer.succeed(f"systemctl is-active {controller}")
+          finally:
+              print(machine.succeed(f"journalctl -u {unit} --no-pager"))
+              print(peer.succeed(f"journalctl -u {controller} --no-pager"))
+        ''
+      else if externalRoute then
         ''
           routes.wait_for_unit("postgresql-setup.service")
           unit = "hydra-external-route-case.service"

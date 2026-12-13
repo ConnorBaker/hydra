@@ -53,8 +53,12 @@ public import Hydra.Controller
 public import Hydra.Controller.AdmissionLoop
 public import Hydra.Controller.DecisionRecovery
 public import Hydra.Controller.DurableQueue
+public import Hydra.Controller.DurableQueue.EligibilityCheck
 public import Hydra.Controller.DurableQueue.Pins
 public import Hydra.Controller.EvaluationWork
+public import Hydra.Controller.ExecutorDirectory
+public import Hydra.Controller.ExecutorDirectory.Kubernetes
+public import Hydra.Controller.ExecutorDirectory.Named
 public import Hydra.Controller.GrantProposalJournal
 public import Hydra.Controller.GrantRecoveryTrace
 public import Hydra.Controller.JobsetDispatch
@@ -109,6 +113,7 @@ public import Hydra.Controller.Planning.WorkerLocality.Grouped.Groups
 public import Hydra.Controller.Planning.WorkerLocality.Grouped.Trace
 public import Hydra.Controller.Planning.WorkerLocality.Trace
 public import Hydra.Controller.PositiveDiscovery
+public import Hydra.Controller.PostgresGrantProposalJournal
 public import Hydra.Controller.PostgresJobsetRunRegistry
 public import Hydra.Controller.PostgresRealizationRegistration
 public import Hydra.Controller.PreparedGrant
@@ -227,6 +232,7 @@ public import Hydra.Protocol.EvaluationShard
 public import Hydra.Protocol.EvaluationStartEdit
 public import Hydra.Protocol.EvaluationSweeps
 public import Hydra.Protocol.EvaluationSweeps.Causality
+public import Hydra.Protocol.ExecutorRegistration
 public import Hydra.Protocol.JobsetGateway
 public import Hydra.Protocol.JobsetGateway.Handler
 public import Hydra.Protocol.JobsetGateway.Service

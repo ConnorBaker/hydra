@@ -76,6 +76,38 @@ private def fixture (sqlite : System.FilePath) : IO Unit := IO.FS.withTempDir fu
   expect (decide ((← store.authority evaluationKey) = .unknown ∧
     (← store.authority realizationKey) = .unknown) && (← journal.pending).isEmpty)
     "planning reserved an unknown request"
+  -- Start with just the evaluator. The planner's answer races a route change
+  -- twice. Replanning must see the newly available builder, then defer it too.
+  let reachable ← IO.mkRef (some evaluation.key)
+  let routes : IO (Call → Bool) := do
+    let key ← reachable.get
+    return fun call => some call.key == key
+  let plans ← IO.mkRef (#[] : Array (Array Snapshot.Kind))
+  let changeRoutes (snapshot : Snapshot) : IO (Except String Snapshot.Plan) := do
+    plans.modify (·.push (snapshot.requests.map (·.kind)))
+    reachable.set (if (← plans.get).size == 1 then some realization.key else none)
+    return snapshot.plan
+  let unexpected : AdmissionLoop.Authorize UInt64 UInt64 String := fun _ _ =>
+    throw (IO.userError "an unavailable call reached authorization")
+  let .stopped ← LiveAdmission.run journal store "shared work" 1 inventory changeRoutes unexpected
+      (pure .stop) (fun log => do
+        let #[.deferred first .policy, .deferred second .policy] := log
+          | throw (IO.userError "a withdrawn route survived until submission")
+        expect (decide (first = evaluation ∧ second = realization))
+          "a route change deferred the wrong candidate") (routes := routes)
+    | throw (IO.userError "route change interrupted admission")
+  expect (decide ((← plans.get) = #[#[.evaluation], #[.realization]]))
+    "planning did not refresh routes on deferral"
+  let failed : IO (Call → Bool) :=
+    throw (IO.userError "route observation unavailable")
+  for read in [routes, failed] do
+    let .stopped ← LiveAdmission.run journal store "shared work" 1 inventory changeRoutes unexpected
+        (pure .stop) (fun log => expect log.isEmpty "missing routes caused a submission or failure")
+        (routes := read)
+      | throw (IO.userError "missing routes interrupted admission")
+  expect (decide ((← plans.get) = #[#[.evaluation], #[.realization], #[], #[]] ∧
+    (← store.authority evaluationKey) = .unknown ∧ (← store.authority realizationKey) = .unknown) &&
+    (← journal.pending).isEmpty) "absent routes exposed offers or reserved work"
   let frames ← IO.mkRef (#[] : Array Snapshot)
   let planner (snapshot : Snapshot) : IO (Except String Snapshot.Plan) := do
     frames.modify (·.push snapshot)
@@ -135,6 +167,11 @@ private def fixture (sqlite : System.FilePath) : IO Unit := IO.FS.withTempDir fu
         | throw (IO.userError "expected a validated plan to lose the race for the last slot")
       expectRefusal call attempt
     | 4 =>
+      let #[.recovered original (.lookedUp (.ok none) none), .deferred retry .policy] := log
+        | throw (IO.userError "a pending retry ignored the missing route")
+      expect (decide (original = realization ∧ retry = realization ∧ (← restarted.pending) = #[realization]))
+        "route loss replaced or discarded a pending operation"
+    | 5 =>
       let #[.recovered original (.lookedUp (.ok none) none), .submission call (.submitted attempt none)] := log
         | throw (IO.userError "expected only the original prepared call, with no new offer")
       expect (decide (original = realization)) "the original refused operation changed on recovery"
@@ -152,21 +189,24 @@ private def fixture (sqlite : System.FilePath) : IO Unit := IO.FS.withTempDir fu
     | 1 =>
       expect (← reopened.release evaluationKey 0) "fixture could not release the completed evaluation"
       return .reconcile
-    | 2 | 3 => return .reconcile
-    | 4 =>
+    | 2 | 3 | 4 => return .reconcile
+    | 5 =>
       expect (← reopened.release competitor.key 0) "fixture could not release the competing slot"
       return .reconcile
-    | _ => return .stop) observe
+    | _ => return .stop) observe (routes := do
+      -- The original evaluator is offline even during receipt recovery.
+      let cycle ← cycles.get
+      return fun call => call.key == realizationKey && cycle != 3)
     | throw (IO.userError "unexpected stop during the reopened controller")
-  let #[first, held, deferred, raced, blocked, recovered] ← frames.get
-    | throw (IO.userError "expected six observed planning frames")
+  let #[first, held, deferred, raced, offline, blocked, recovered] ← frames.get
+    | throw (IO.userError "expected seven observed planning frames")
   expect (decide (first.requests.map (·.kind) = #[.evaluation, .realization] ∧
     held.requests.map (·.kind) = #[.realization] ∧
-    blocked.requests = #[] ∧ recovered.requests = #[] ∧
-    (#[first, held, deferred, raced, blocked, recovered].map fun frame => frame.resources.map (·.held)) =
-      #[#[0], #[1], #[0], #[0], #[1], #[1]]))
+    offline.requests = #[] ∧ blocked.requests = #[] ∧ recovered.requests = #[] ∧
+    (#[first, held, deferred, raced, offline, blocked, recovered].map fun frame => frame.resources.map (·.held)) =
+      #[#[0], #[1], #[0], #[0], #[1], #[1], #[1]]))
     "a planning frame omitted charged work or retained a prepared or settled generation"
-  expect (decide ((← submitted.get) = #[evaluation, realization, realization, realization] ∧ (← readCount.get) = 7))
+  expect (decide ((← submitted.get) = #[evaluation, realization, realization, realization] ∧ (← readCount.get) = 11))
     "expected fresh inventory reads and only exact submission retries"
 
 private def policyFallThrough (sqlite : System.FilePath) : IO Unit :=
@@ -179,6 +219,7 @@ private def policyFallThrough (sqlite : System.FilePath) : IO Unit :=
     let inventory := fun (round : Nat) =>
       (⟨s!"round/{round}", #[
         ⟨evaluationKey, .evaluation, #[
+          ⟨"offline", "evaluator-c", 12, 5, "evaluate inputs on c"⟩,
           ⟨"first", "evaluator-a", 10, 1, "evaluate inputs on a"⟩,
           ⟨"second", "evaluator-b", 11, 2, "evaluate inputs on b"⟩]⟩,
         ⟨realizationKey, .realization, #[
@@ -218,7 +259,7 @@ private def policyFallThrough (sqlite : System.FilePath) : IO Unit :=
         if (← round.get) == 1 then
           expect (← store.release competitorKey 0) "fixture could not release the competitor"
           return .reconcile
-        return .stop) observe
+        return .stop) observe (routes := pure fun call => call.request.claimant != 5)
       | throw (IO.userError "unexpected stop with a policy-deferred offer")
     let observed ← frames.get
     expect (observed.map (·.resources.map (·.held)) == #[#[0], #[1], #[0], #[0], #[0]])

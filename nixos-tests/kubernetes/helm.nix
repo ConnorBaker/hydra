@@ -12,10 +12,10 @@ let
 in
 ''
 
-  def install_hydra(kube, release, values, timeout, expected):
+  def install_hydra(kube, release, values, timeout, expected, *, namespace="hydra"):
       helm = [
           "${pkgs.kubernetes-helm}/bin/helm", "--kubeconfig", "/etc/rancher/k3s/k3s.yaml",
-          "--namespace", "hydra",
+          "--namespace", namespace,
       ]
       # The scenario separately checks application readiness and actual routing.
       kube.succeed(
@@ -26,22 +26,22 @@ in
       status = json.loads(kube.succeed(
           shlex.join([*helm, "status", release, "--output", "json"]), timeout=timeout,
       ))
-      assert status["name"] == release and status["namespace"] == "hydra"
+      assert status["name"] == release and status["namespace"] == namespace
       assert status["info"]["status"] == "deployed", status["info"]
 
       live = json.loads(kube.succeed(shlex.join([
-          "k3s", "kubectl", "-n", "hydra", "get", *expected, "-o", "json",
+          "k3s", "kubectl", "-n", namespace, "get", *expected, "-o", "json",
       ]), timeout=timeout))
       assert len(live["items"]) == len(expected), expected
       for item in live["items"]:
           meta = item["metadata"]
           assert meta["annotations"]["meta.helm.sh/release-name"] == release, meta["name"]
-          assert meta["annotations"]["meta.helm.sh/release-namespace"] == "hydra", meta["name"]
+          assert meta["annotations"]["meta.helm.sh/release-namespace"] == namespace, meta["name"]
           assert meta["labels"]["app.kubernetes.io/managed-by"] == "Helm", meta["name"]
       print("Verified deployed Helm release", release, expected, flush=True)
 
 
-  def install_backend(kube, timeout):
+  def install_backend(kube, timeout, *, peer=None):
       values = json.loads(${builtins.toJSON (builtins.toJSON backend)})
       expected = []
       for builder in values["builders"]:
@@ -50,5 +50,10 @@ in
       if "evaluator" in values:
           expected.extend(["deployment/hydra-evaluator", "service/hydra-evaluator"])
       install_hydra(kube, "hydra-backend", values, timeout, expected)
+      if peer is not None:
+          # The evaluator Service and Deployment names are fixed within a namespace.
+          kube.succeed("k3s kubectl create namespace hydra-peer", timeout=timeout)
+          install_hydra(kube, "hydra-peer", {"evaluator": values["evaluator"] | {"hostname": peer}},
+                        timeout, ["deployment/hydra-evaluator", "service/hydra-evaluator"], namespace="hydra-peer")
 
 ''

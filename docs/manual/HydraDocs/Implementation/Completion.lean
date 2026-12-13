@@ -8,6 +8,7 @@ import Hydra.Completion.ResourceReservation
 import Hydra.Completion.ResourceReservedSQLite
 import Hydra.Completion.SQLite
 import Hydra.Completion.SQLiteEvidence
+import Hydra.Controller.PostgresGrantProposalJournal
 import Hydra.Controller.Recoverable
 import Hydra.Controller.SQLiteGrantProposalJournal
 import Hydra.Controller.SharedRealization
@@ -127,6 +128,12 @@ SQL probes and the {ref "verification"}[reserved-grants VM] cover independent le
 Within a SQLite file and scope, the generation and operation bind claimant, expectation and descriptor. Reopening recovers the pending call or settled receipt. Changed calls conflict. Trusted callers supply the exact comparison for settlement. Capacity refusal leaves the call pending.
 
 A process killed after authority commit left a prepared call. Its replacement recovered, replayed and settled it against the separate authority. Tests cover scope isolation and call or receipt conflicts. Concurrent and failure refinement remains open.
+:::
+
+:::definition "postgres-grant-proposal-journal" (parent := "sql-backend") (uses := "grant-proposal-journal-interface, sql-unit-reserved-grants") (lean := "Hydra.Controller.PostgresGrantProposalJournal.openWith, Hydra.Controller.PostgresGrantProposalJournal.openJournal")
+Controllers using one PostgreSQL caller scope share the first proposal for each request, generation and operation. Separate caller scopes can prepare different calls with the same key. They must still agree on operation identities at a shared authority. Preserve both histories across replacement and authenticate each receipt. Use `READ COMMITTED` transactions on one protected writer. This adapter limits the scope and descriptor to 16 KiB of UTF-8 each.
+
+The admission test loses a grant reply, restarts PostgreSQL and runs two controllers. Both recover the receipt while the slot remains charged. The direct web path reconstructs its calls separately. Failover and general SQL refinement remain open.
 :::
 
 # Committed completion journal

@@ -766,6 +766,8 @@ Both writer VMs passed with incrementally built native binaries under pinned Lea
   * Fault and recovery
 * * `postgres-native-worker-gateway`, fixed writer, one guest
   * Interrupt gateway after registration commit with trigger reply unread. Peer and reopened gateway recover same receipt during FIFO-gated sandbox build. Require identical terminal result, one evaluator launch, Nix invocation, grant and claim, release after whole-attempt evidence.
+* * `postgres-headless-reconciliation`, fixed writer, two guests
+  * Register and replay with both controllers stopped. Require empty quotas and no launches. Kill the first controller during a gated build. Require pending decision and held grant after output appears. Start the remote controller and check the same winning grant and occurrence through settlement before another web read. Restart the first controller. Block the allocator until both hosts attempt registration for a second invocation. Require one Iets launch and Nix command per invocation. The second can reuse the output.
 * * `postgres-routed-worker-gateway`, primary, direct standby and Hydra on three guests
   * Withhold route between protected WAL receipt and application. Reject stale admission at former writer. Replay and promote. Both gateways recover trigger receipt. Retained worker state completes original builder. Successor records result and releases while former writer retains claim.
 * * Route controls

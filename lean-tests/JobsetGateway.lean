@@ -59,6 +59,46 @@ private def checkCommands (curl : System.FilePath) : IO Unit := do
 
 open Hydra.Web.Jobsets Hydra.Web.Http
 
+-- The split controller must reject an implicit writer or an omitted admission
+-- authority before opening either pool. Parse the actual gateway settings.
+private def checkHeadless (durable : DurableService) : IO Unit := do
+  let settings ← IO.ofExcept (Json.parse r#"{
+    "registry":{"backend":"postgres","postgres":{"service":"writer","serviceFile":"/service"}},
+    "evaluator":{"authority":"journal","host":"127.0.0.1","port":1,"iets":"/iets"},
+    "evaluationAdmission":{"pool":"evaluation","slots":1},
+    "reservations":{"pool":"realization","slots":1},
+    "realizationWorker":{"name":"worker","host":"127.0.0.1","port":2,"profiles":[
+      {"key":"job","derivationPath":"/drv","outputName":"out","outputPath":"/out"}]}
+  }"#)
+  let parse := fromJson? (α := RemoteConfig)
+  let legacy ← IO.ofExcept (parse settings)
+  let flag := "headlessReconciliation"
+  let active ← IO.ofExcept (parse (settings.setObjVal! flag (toJson true)))
+  IO.ofExcept active.checkHeadless
+  if (parse (settings.setObjVal! flag (toJson "true"))).isOk then
+    throw (IO.userError "accepted a malformed reconciliation mode")
+  let routed : Hydra.Agent.RecoveryPostgres.Routing.Config :=
+    { database := some "/route", scope := "scope", writers := #[] }
+  for config in [legacy, { active with registry := .sqlite "/local" none },
+      { active with registry := .postgres none none none },
+      { active with registry := .postgres none none (some routed) },
+      { active with evaluator := none }, { active with evaluationAdmission := none },
+      { active with reservations := none }, { active with realizationWorker := none }] do
+    if config.checkHeadless.isOk then
+      throw (IO.userError "accepted an incomplete split controller")
+
+  for (mode, expected) in [(active, #[]), (legacy, #["poll", "wake"])] do
+    let events ← IO.mkRef (#[] : Array String)
+    let wake := fun (_ : DurableReceipt) => do
+      events.modify (·.push "wake")
+      return true
+    let poll := fun (use : IO Unit) => events.modify (·.push "poll") *> use
+    mode.withGateway durable (pure #[]) (fun _ _ => pure none) wake poll fun gateway => do
+      let .registered 8 true ← gateway.trigger "fixture" "build" true (some " key ")
+        | throw (IO.userError "reconciliation mode changed registration replay")
+    unless (← events.get) == expected do
+      throw (IO.userError "gateway used the wrong reconciliation callbacks")
+
 -- The configured handler must reject an inconsistent Ensure result before
 -- waking recovery. A race can legitimately recover an older input binding.
 private def checkDurable : IO Unit := do
@@ -136,6 +176,7 @@ private def checkDurable : IO Unit := do
         some r == observed[0]? && r.scope == ("fixture","build") && r.triggerId == " key " &&
         r.force && r.binding.source == "current") do
       throw (IO.userError "wrong recovery receipt")
+  checkHeadless reopened
 
 -- Preserve named enrollment across a changed placement and a racing Ensure.
 private def checkEnrollment : IO Unit := do
@@ -201,17 +242,45 @@ private def checkDirect : IO Unit := do
   let other : String × Option String := ("dev", none)
   for outputs in [#[known], #[("out", none)], #[other, known]] do
     let .ok r ← runtime.observeBundle (admit outputs) | throw (IO.userError "matching output rejected")
-    let some shown := Realized.confirm outputs "out" .succeeded (some r.result)
-      | throw (IO.userError "missing historical output")
-    unless shown.path == path && shown.worker == some "worker" &&
-        (Realized.confirm outputs "out" .pending (some r.result)).isNone &&
-        (Realized.confirm outputs "out" .succeeded none).isNone do
-      throw (IO.userError "incorrect historical output")
+    let read := fun history source => directBuild ⟨["job"], "out"⟩ ⟨drv, outputs⟩ history false
+      (some (.ok r.result)) source
+    let success := read (.terminal .succeeded)
+    let ordinary := success .ordinary
+    let noLocal := directBuild ⟨["job"], "out"⟩ ⟨drv, outputs⟩ (.terminal .succeeded) false none .ordinary
+    let missing := success (.shared none)
+    let winner := success (.shared (some ⟨path, some "other"⟩))
+    unless ordinary.outputPath == some path && ordinary.worker == some "worker" &&
+        noLocal.outputPath.isNone && noLocal.worker.isNone &&
+        missing.status == .succeeded && missing.outputPath.isNone && missing.worker.isNone &&
+        winner.outputPath == some path && winner.worker == some "other" &&
+        (read .pending .ordinary).outputPath.isNone &&
+        (read .pending (.shared (some r.result))).outputPath.isNone do
+      throw (IO.userError "incorrect source for direct history")
+    let unavailable : Hydra.Jobset.Publication × Option String := (⟨"prod", false, none⟩, none)
+    let absent := success (.native none none)
+    let observed := success (.native (some ⟨path, some "native"⟩) none)
+    unless absent.outputPath.isNone && absent.worker.isNone &&
+        (success (.native (some r.result) (some unavailable))).outputPath.isNone &&
+        observed.outputPath == some path && observed.worker == some "native" do
+      throw (IO.userError "native history used a cached result")
+    let retained := success (.retained (some (⟨"prod", true, none⟩, some path)))
+    unless (success (.retained none)).outputPath.isNone &&
+        (success (.retained (some unavailable))).outputPath.isNone &&
+        retained.outputPath == some path do
+      throw (IO.userError "retained path did not follow the publication observation")
+  let conflict := directBuild ⟨["job"], "out"⟩ ⟨drv, #[known]⟩ (.terminal .succeeded) false
+    (some (.ok ⟨path, some "worker"⟩)) (.shared (some ⟨path ++ "-other", some "other"⟩))
+  unless conflict.outputPath.isNone && conflict.worker.isNone do
+    throw (IO.userError "replaced a conflicting winner with a local result")
   for outputs in [#[], #[other], #[stale], #[known, known], #[known, stale]] do
     let .error (.unconfirmed _) ← runtime.observeBundle (admit outputs)
       | throw (IO.userError s!"wrong outcome for declarations {repr outputs}")
-    unless (Realized.confirm outputs "out" .succeeded (some ⟨path, some "worker"⟩)).isNone do
-      throw (IO.userError "displayed a conflicting historical output")
+    let result : Realized := ⟨path, some "worker"⟩
+    for source in [DirectResult.ordinary, .shared (some result)] do
+      let shown := directBuild ⟨["job"], "out"⟩ ⟨drv, outputs⟩ (.terminal .succeeded) false
+        (some (.ok result)) source
+      unless shown.outputPath.isNone && shown.worker.isNone do
+        throw (IO.userError "displayed a conflicting historical output")
 
 -- The same diagnostic must not make a missing reply look like a refusal.
 -- Reusing the form token after local observation ends is a fresh trigger.

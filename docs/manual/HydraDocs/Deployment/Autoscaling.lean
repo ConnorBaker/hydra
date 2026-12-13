@@ -28,7 +28,7 @@ Each {bpref "warm-pool-controller"}[warm pool] claimant has one Deployment, one 
 
 Allocate distinct claimant numbers to workers and unrelated evaluators. Check retained grants before reuse. Every held assignment counts, even an evaluator grant using different resources. The {ref "cpu-arbitration-deployment"}[freeze and thaw controls] require isolated managed builds and exclude these daemon builds.
 
-New pools require an image and queue before {ref "kubernetes-helm-deployment"}[chart installation]. For existing pools see {ref "warm-worker-inspection"}[inspection], {ref "worker-loss-deployment"}[worker loss] and {ref "replace-scaler-deployment"}[scaler replacement].
+The {ref "eks-worker-design"}[AWS design] considers adding and removing hosts. New pools require an image and queue before {ref "kubernetes-helm-deployment"}[chart installation]. For existing pools see {ref "warm-worker-inspection"}[inspection], {ref "worker-loss-deployment"}[worker loss] and {ref "replace-scaler-deployment"}[scaler replacement].
 
 # Prepare the worker image
 
@@ -134,7 +134,7 @@ nix run .#hydra-realization-worker -- --serve-named-authority authority-20.json 
 
 Use one cluster and namespace for Helm, kubectl and the scaler. Set `KUBECONFIG` to one absolute path.
 
-* *Chart 0.5.0.* Require `config.namedAuthority.warmPool: true` on both workers and `warmPool: true` on each authority. `warm` sets initial replicas only.
+* *Chart 0.6.0.* Require `config.namedAuthority.warmPool: true` on both workers and `warmPool: true` on each authority. `warm` sets initial replicas only.
 * *Pod identity.* The [Downward API](https://kubernetes.io/docs/concepts/workloads/pods/downward-api/) supplies `metadata.uid` as `HYDRA_WORKER_INSTANCE`. The worker reads it once at startup. Missing or invalid values prevent serving. Ordinary direct workers omit both variable and warm mode.
 * *Release policy.* The override below keeps successful decisions charged. Enable `trustDirectSuccess` only when success establishes quiescence of the whole attempt, including delegated work.
 
@@ -489,3 +489,27 @@ mv -f "$tmp" "$dir/primary.json"
 Restrict access to trusted reader and writer. Use same-directory replacement only on complete success. Failed refresh preserves ordinary freshness and replay checks. Without usable readings demand and grace still apply.
 
 The {ref "warm-pressure-checks"}[K3s test] meters a dedicated daemon. The {ref "cpu-arbitration-deployment"}[local arbiter] needs separate managed execution boundaries. The scaler cannot pause builds.
+
+# Could the worker pool run on AWS?
+%%%
+tag := "eks-worker-design"
+%%%
+
+One possible adaptation of the {ref "warm-worker-deployment"}[direct worker pool] uses Amazon EKS with a dedicated EC2 managed node group. This design has no AWS deployment test.
+
+:::table +header
+* * Decision
+  * Proposed deployment
+* * Address
+  * For a separate web UI, use an [Application Load Balancer](https://docs.aws.amazon.com/eks/latest/userguide/aws-load-balancer-controller.html). Match the public origin to its [DNS name](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/application-load-balancers.html) or a domain alias. Dispatch privately to the selected claimant’s Service.
+* * Membership
+  * Use a [launch template](https://docs.aws.amazon.com/eks/latest/userguide/launch-templates.html) to provision trusted Linux hosts with Nix. New nodes do not enroll claimants. Configure each builder’s daemon mounts, input source, offer, route and {bpref "warm-worker-launch-gate"}[launch gate]. Keep {ref "remote-evaluator-deployment"}[evaluators] with persistent journals outside this group.
+* * Shared work
+  * Run {ref "queue-loops-deployment"}[scheduler loops] against one protected ledger on a stable host with Service access. Charge shared limits there, including host builds outside Pod limits. Retry dispatch of the same held assignment after reconnecting. Give one Hydra scaler control of worker replica counts.
+* * More machines
+  * A grant can wake a worker Pod. [Cluster Autoscaler](https://docs.aws.amazon.com/eks/latest/best-practices/cas.html) can add nodes for unschedulable Pods. A fresh hostname cannot satisfy the chart’s pin to a departed host. Automatic attachment would need compatible selectors and verified worker and store bindings.
+* * Fewer machines
+  * Pause admission, drain attempts, stop the scaler and fence old workers before planned removal. [EKS scale-in](https://docs.aws.amazon.com/eks/latest/userguide/managed-node-groups.html) can terminate nodes despite disruption budgets. A missing [heartbeat](https://kubernetes.io/docs/concepts/architecture/leases/) leaves daemon activity uncertain. {ref "worker-loss-deployment"}[Retain the charge] while it remains uncertain.
+:::
+
+Without Kubernetes, an adapter could use [EC2 Auto Scaling](https://docs.aws.amazon.com/autoscaling/ec2/userguide/as-scale-based-on-demand.html) for host counts and [Cloud Map](https://docs.aws.amazon.com/cloud-map/latest/dg/what-is-cloud-map.html) to discover candidates. Hydra would still need to verify eligibility and grant permission. A termination [lifecycle hook](https://docs.aws.amazon.com/autoscaling/ec2/userguide/lifecycle-hooks.html) can expire before the worker drains.

@@ -74,6 +74,37 @@ private def checkSplice (reader : Journal.Reader ByteArray ByteArray ByteArray) 
     let some line := String.fromUTF8? entry.report | throw (IO.userError "hybrid is not UTF-8")
     discard <| IO.ofExcept (Iets.parseLine line)
 
+-- Choose a prefix by raw bytes. A zero-byte report still consumes an
+-- ordinal. A later small report must never leap over the first overflow.
+private def checkBounded (sqlite database : System.FilePath)
+    (journal : Journal.Store ByteArray ByteArray ByteArray) : IO Unit := do
+  let key : Attempt := ⟨41, 8⟩
+  let binding := "i".toUTF8
+  let read := fun budget start => SQLiteJournal.readBounded sqlite database none budget key start 4
+  let some .unknown ← read 0 0 | throw (IO.userError "lost unknown attempt")
+  require ((← journal.begin key binding) == .created) "could not create bounded journal attempt"
+  let rows := #["a".toUTF8, ByteArray.empty, "xyz".toUTF8, "z".toUTF8]
+  for row in rows, i in [:rows.size] do
+    require ((← journal.append key i row) == .appended) "could not append bounded page fixture"
+  let some (.page running) ← read 2 0 | throw (IO.userError "lost running prefix")
+  require (running.terminal.isNone && running.reports.map (·.report) == rows.extract 0 2)
+    "byte bound changed the open prefix"
+  let terminal : Journal.Terminal ByteArray := ⟨4, "t".toUTF8⟩
+  require ((← journal.seal key terminal) == .sealed) "could not seal bounded page fixture"
+  let some (.page first) ← read 3 0 | throw (IO.userError "lost exact prefix")
+  let .none ← read 3 2 | throw (IO.userError "omitted the oversized current report")
+  let some (.page last) ← read 6 2 | throw (IO.userError "lost resumed prefix")
+  let cursor : Remote.Cursor ByteArray ByteArray ByteArray := .initial key binding
+  let .ok prior := cursor.acceptPage first 4 | throw (IO.userError "invalid initial prefix")
+  let .ok done := prior.cursor.acceptPage last 4 | throw (IO.userError "invalid resumed prefix")
+  require (prior.cursor.next == 2 && prior.cursor.terminal == some terminal && prior.cursor.outcome.isNone &&
+    last.start == 2 && last.terminal == some terminal && done.cursor.received == rows &&
+    done.cursor.outcome == some terminal.outcome) "bounded read changed journal evidence"
+  let .none ← read 1 4 | throw (IO.userError "oversized metadata escaped the budget")
+  let some (.page endPage) ← read 2 4 | throw (IO.userError "lost terminal page")
+  require (endPage.reports.isEmpty && endPage.terminal == some terminal) "changed end of journal"
+  let some (.offsetAhead 4) ← read 0 5 | throw (IO.userError "lost ahead boundary")
+
 private def checkSQLite (sqlite : String) (database : System.FilePath) : IO Unit := do
   require (largeReport.size > Grpc.maxPageBytes) "large report fit the ordinary page fixture"
   let journal ← SQLiteJournal.openJournal sqlite database
@@ -82,7 +113,9 @@ private def checkSQLite (sqlite : String) (database : System.FilePath) : IO Unit
   let tail := "{\"attrPath\":[\"tail\"],\"fatal\":false,\"error\":\"later\"}".toUTF8
   require ((← journal.append attempt 1 tail) == .appended) "could not append the later ordinal"
   require ((← journal.seal attempt marker) == .sealed) "could not retain the original terminal bound"
-  let pageOnly := Grpc.register _root_.Grpc.Server.empty journal.reader
+  checkBounded sqlite database journal
+  let pageOnly := Grpc.registerBounded _root_.Grpc.Server.empty
+    (SQLiteJournal.readBounded sqlite database none)
   withPeer pageOnly fun endpoint => do
     let .error (.status status) ← Grpc.readPage endpoint attempt 0 1
       | throw (IO.userError "the page-only peer supplied unexpected oversized evidence")

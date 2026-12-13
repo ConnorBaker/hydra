@@ -219,6 +219,9 @@ pkgs.runCommand "hydra-lean-laws" { } ''
       "$pg_bin/createdb" "evaluation_$mode"
       check_lean --run ${./PostgresEvaluationAdmission.lean} "$mode" "$pg_bin/psql" "evaluation_$mode"
     done
+    echo "Checking shared PostgreSQL grant proposals across controller and writer restart"
+    "$pg_bin/createdb" grant_proposals
+    PGDATABASE=grant_proposals check_lean --run ${./PostgresGrantProposalJournal.lean} seed "$pg_bin/psql"
     echo "Checking exact PostgreSQL worker launch recovery"
     check_lean --run ${./PostgresLaunchRecovery.lean} seed "$pg_bin/psql"
     check_lean --run ${./PostgresLaunchRecovery.lean} lose-reply ${dropLaunchReply}
@@ -233,6 +236,7 @@ pkgs.runCommand "hydra-lean-laws" { } ''
       "$pg_bin/psql" ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/ranges.sqlite"
     ${pkgs.coreutils}/bin/timeout --kill-after=5s 30s "$pg_bin/pg_ctl" \
       -w -m immediate -l "$TMPDIR/postgres.log" restart
+    PGDATABASE=grant_proposals check_lean --run ${./PostgresGrantProposalJournal.lean} recover "$pg_bin/psql"
     check_lean --run ${./PostgresLaunchRecovery.lean} recover "$pg_bin/psql"
     PGDATABASE=evaluation_prelaunch check_lean --run ${./PostgresPrelaunch.lean} recover "$pg_bin/psql"
     PGDATABASE=invocation_ranges check_lean --run ${./PostgresInvocationRanges.lean} recover \
@@ -275,6 +279,7 @@ pkgs.runCommand "hydra-lean-laws" { } ''
   check_lean --run ${./NotificationInbox.lean} ${pkgs.sqlite.bin}/bin/sqlite3
   check_lean --run ${./PositiveDiscovery.lean}
   check_lean --run ${./LiveAdmission.lean} ${pkgs.sqlite.bin}/bin/sqlite3
+  check_lean --run ${./ExecutorDirectory.lean} ${pkgs.sqlite.bin}/bin/sqlite3
   check_lean ${./PreparedPlacement.lean}
   mkdir "$TMPDIR/placement-retirement"
   check_lean --run ${./SQLiteProposalRetirement.lean} exercise \

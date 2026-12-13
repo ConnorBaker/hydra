@@ -6,6 +6,7 @@ import Hydra.Evaluator.Prelaunch
 public import Hydra.Protocol.CompletionRecovery
 public import Hydra.Protocol.Discovery
 import Hydra.Protocol.EvaluationRecovery
+import Hydra.Protocol.ExecutorRegistration
 import Hydra.Protocol.JobsetRegistration.Service
 import Hydra.Protocol.JobsetRegistryRead
 import Hydra.Protocol.JointObservation
@@ -100,6 +101,11 @@ public def prelaunch : Except String (List Arrow) :=
 public def placement : Except String (List Arrow) :=
   requestReply Hydra.Scheduler.Snapshot Hydra.Scheduler.Snapshot.Plan
     "Client" "Planner" "snapshot" "checkedPlan"
+
+/-- One directory comparison. The display hides the route representation. -/
+public def executorRegistration : Except String (List Arrow) :=
+  requestReply (Hydra.Protocol.ExecutorRegistration.Request Unit) Bool
+    "Registrar" "Directory" "request" "applied?"
 
 /-- The direct worker asks its configured reservation authority. -/
 public def namedAuthority : Except String (List Arrow) :=

@@ -67,8 +67,8 @@ def log_entries(path):
     return path.read_text().splitlines() if path.exists() else []
 
 
-def http(port, trigger=False):
-    data = json.dumps(TRIGGER).encode() if trigger else None
+def http(port, trigger=False, payload=TRIGGER):
+    data = json.dumps(payload).encode() if trigger else None
     suffix = "/trigger" if trigger else ""
     request = Request(f"http://127.0.0.1:{port}{ROUTE}{suffix}", data=data,
                       headers={"Content-Type": "application/json"})
@@ -216,6 +216,27 @@ def sql_command(psql, service, sql):
             "--set=ON_ERROR_STOP=1", "--dbname", f"service={service}", "--command", sql]
 
 
+def contend(psql, env, query, port):
+    # Hold registration's allocator row until both hosts are proposing the same new intent.
+    with subprocess.Popen(sql_command(psql, SERVICE, "")[:-2], stdin=subprocess.PIPE, text=True,
+                          env=env | {"PGAPPNAME": "hold-allocator"}) as lock:
+        lock.stdin.write("BEGIN; SELECT 1 FROM hydra_realization_registration.allocator FOR UPDATE;\n")
+        lock.stdin.flush()
+        until(lambda: query("SELECT count(*) FROM pg_stat_activity WHERE application_name = 'hold-allocator' "
+                            "AND state = 'idle in transaction'") == "1", "allocator lock")
+        receipt = http(port, True, TRIGGER | {"triggerId": "both-controllers"})
+        assert receipt["durable"] and not receipt["replayed"]
+        run = int(receipt["runId"])
+        waiting = f"""SELECT count(DISTINCT client_addr) FROM pg_stat_activity
+            WHERE wait_event_type = 'Lock'
+            AND position('hydra_realization_registration.register_intent({run},'
+                in regexp_replace(query, '[[:space:]]', '', 'g')) > 0"""
+        until(lambda: query(waiting) == "2", "both controllers waiting to register the new invocation")
+        lock.communicate("ROLLBACK;\n", timeout=10)
+        assert lock.returncode == 0
+    return run
+
+
 class RoutedPostgres:
     """The real promotion CLI controls an independently retained route to two guests."""
 
@@ -342,9 +363,13 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
         bash, coreutils, systemd_run, systemctl, system, service_file, promotion=None, cut=None):
     assert cut is None or (cut in ("before-detached-read", "external-route-authority") and promotion), cut
     worker_port, evaluator_port, first_port, second_port = free_ports(4)
+    headless = os.getenv("HYDRA_FIXTURE_HEADLESS_HOST")
+    if headless:
+        assert not promotion
+        worker_port, evaluator_port = 20070, 20060
     routed = RoutedPostgres(work, psql, sqlite, service_file, promotion, cut == "external-route-authority") if promotion else None
     detached = DetachedReadGate(work, bash, systemd_run, sqlite) if cut == "before-detached-read" else None
-    evaluation_quota = routed is not None and detached is None
+    evaluation_quota = bool(headless) or (routed is not None and detached is None)
     if detached:
         routed.config["sqlite"] = str(detached.sqlite)
         systemd_run = str(detached.manager)
@@ -428,6 +453,10 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
     }
     if evaluation_quota:
         web["remote"]["evaluationAdmission"] = {"pool": "gateway-evaluation", "slots": 1}
+    if headless:
+        web["remote"]["headlessReconciliation"] = True
+        web["remote"]["evaluator"]["host"] = headless
+        web["remote"]["realizationWorker"]["host"] = headless
     gateway_config = json_file(work / "gateway.json", web)
 
     def expect_config_rejection(executable, config, label, address, message):
@@ -473,8 +502,9 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
         def gateway_at(port, label):
             return start(gateway, gateway_config, port, port, label)
 
-        start(evaluator, evaluator_config, f"127.0.0.1:{evaluator_port}", evaluator_port, "evaluator")
-        managed_worker = start(worker, worker_config, f"127.0.0.1:{worker_port}", worker_port, "worker")
+        bind = "0.0.0.0" if headless else "127.0.0.1"
+        start(evaluator, evaluator_config, f"{bind}:{evaluator_port}", evaluator_port, "evaluator")
+        managed_worker = start(worker, worker_config, f"{bind}:{worker_port}", worker_port, "worker")
         first = gateway_at(first_port, "gateway-first")
         peer_gateway = gateway_at(second_port, "gateway-peer")
         assert query("SELECT mode FROM hydra_web_gateway.completion_mode") == "native-worker"
@@ -508,6 +538,24 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
                                "-u", "hydra-build-*"]), file=sys.stderr)
                 raise
 
+        def controller(label):
+            log = work / f"{label}.log"
+            with log.open("w") as stream:
+                process = subprocess.Popen([gateway, "--reconcile", gateway_config], env=environment,
+                                           stdout=stream, stderr=subprocess.STDOUT)
+            cleanup.callback(stop, process)
+            until(lambda: "Hydra reconciliation started" in log.read_text(), "controller startup")
+            return process
+
+        # A winner must still refer to the exact same grant and physical occurrence.
+        winner = f"""SELECT row_to_json(r)::text || ':' || encode(l.boundary, 'hex')
+                || ':' || convert_from(l.occurrence, 'UTF8')
+            FROM {LAUNCH_SCHEMA}.slot_grants AS g
+            JOIN {LAUNCH_SCHEMA}.recoverable_grants AS r USING (request_id, generation, operation)
+            JOIN {LAUNCH_SCHEMA}.launches AS l USING (request_id, generation, assignment)
+            JOIN {LAUNCH_SCHEMA}.recoverable_requests AS q ON
+                (q.request_id, q.generation, q.winning_operation) = (r.request_id, r.generation, r.operation)
+            JOIN hydra_realization_registration.bindings AS b ON b.request_id = r.request_id"""
         claim_query = f"""SELECT encode(boundary, 'hex') || ':' || convert_from(occurrence, 'UTF8')
             FROM {LAUNCH_SCHEMA}.launches"""
         evaluation_query = f"SELECT request_id::text || ':' || held::text FROM {EVALUATION_SCHEMA}.slot_grants"
@@ -515,6 +563,18 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
             drop_trigger_reply(disconnected)
             invocation = until(lambda: query("SELECT invocation::text FROM hydra_jobset_run_registry.runs"),
                                "the first HTTP trigger committed without consuming its reply")
+            if headless:
+                # Both gateways serve the registration across a full polling interval.
+                replay = http(second_port, trigger=True)
+                assert replay["replayed"] and str(replay["runId"]) == invocation
+                for port in (first_port, second_port):
+                    latest = http(port)["jobset"]["latest"]
+                    assert str(latest["id"]) == invocation and latest["status"] not in ("failed", "succeeded")
+                    time.sleep(1.5)
+                assert not query(evaluation_query) and not query(claim_query)
+                assert query(f"SELECT count(*) FROM {LAUNCH_SCHEMA}.slot_grants") == "0"
+                assert not log_entries(producer_log) and not log_entries(dispatch_log)
+                local = controller("controller-first")
             if detached:
                 executor_pid, executor_unit = detached.observe_process()
                 original_claim = query(claim_query)
@@ -529,6 +589,12 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
             lease = query(f"SELECT state || ':' || (quiet_evidence IS NOT NULL)::text FROM {LAUNCH_SCHEMA}.launches")
             assert lease == "claimed:false", lease
             assert query(f"SELECT held::text FROM {LAUNCH_SCHEMA}.slot_grants") == "true"
+            if headless:
+                original = query(winner)
+                assert original and len(original.splitlines()) == 1
+                assert local.poll() is None
+                local.kill()
+                local.wait(timeout=5)
             first.kill()
             first.wait(timeout=5)
 
@@ -569,7 +635,11 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
         altered = json.loads(json.dumps(web))
         altered["remote"]["realizationWorker"]["name"] = "different-worker"
         expect_mode_conflict("changed-worker", altered, "native-worker")
-        if evaluation_quota:
+        if headless:
+            incompatible = json.loads(json.dumps(web))
+            del incompatible["remote"]["headlessReconciliation"]
+            expect_mode_conflict("changed-reconciliation", incompatible, "native-worker")
+        elif evaluation_quota:
             ordinary_evaluation = json.loads(json.dumps(web))
             del ordinary_evaluation["remote"]["evaluationAdmission"]
             expect_mode_conflict("ordinary-evaluation", ordinary_evaluation, "native-worker")
@@ -579,7 +649,7 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
             fixed["remote"]["registry"]["postgres"] = {"service": routed.service, "serviceFile": service_file}
             expect_config_rejection(gateway, fixed, "fixed-connection", free_ports(1)[0],
                                     "PostgreSQL launch pool uses a different authority mode")
-        else:
+        elif not headless:
             ordinary = json.loads(json.dumps(web))
             del ordinary["remote"]["reservations"]
             del ordinary["remote"]["realizationWorker"]
@@ -594,8 +664,23 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
                 JOIN {LAUNCH_SCHEMA}.recoverable_grants AS r USING (request_id, generation, operation)
                 JOIN {LAUNCH_SCHEMA}.launches AS l USING (request_id, generation, assignment)""")
 
+        if headless:
+            # The worker can finish the build while the exact decision remains outstanding.
+            until(lambda: Path(output).exists(), "physical output with both controllers stopped")
+            assert Path(output).read_text() == expected_content
+            time.sleep(3)
+            assert query(winner) == original
+            assert query(f"SELECT state FROM {LAUNCH_SCHEMA}.recoverable_requests") == "pending"
+            assert query(f"SELECT held::text FROM {LAUNCH_SCHEMA}.slot_grants") == "true"
+            (work / "start-peer").touch()
+
         until(lambda: settled_state() == "false:retired-claimed:whole-action-joined",
               "actual quiescence to retire the sole held grant")
+
+        if headless:
+            assert query(winner) == original
+            assert query(f"SELECT state FROM {LAUNCH_SCHEMA}.recoverable_requests") == "succeeded"
+            assert query(evaluation_query) == f"{invocation}:false"
 
         def success(port):
             latest = http(port)["jobset"]["latest"]
@@ -616,6 +701,27 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
         assert query(f"SELECT count(*) FROM {LAUNCH_SCHEMA}.slot_grants") == "1"
         assert len(log_entries(dispatch_log)) == 1 and log_entries(producer_log) == ["launched"]
         assert managed_worker.poll() is None, "the original managed worker exited"
+        if headless:
+            local = controller("controller-reopened")
+            next_run = contend(psql, query_env, query, first_port)
+            until(lambda: settled_state().splitlines() == ["false:retired-claimed:whole-action-joined"] * 2,
+                  "both requests to settle")
+            assert query(winner + f" WHERE b.invocation = {invocation}") == original
+            assert len(query(winner + " WHERE q.state = 'succeeded'").splitlines()) == 2
+            assert query(f"SELECT count(DISTINCT occurrence) FROM {LAUNCH_SCHEMA}.launches") == "2"
+            assert query(f"SELECT count(*) FROM {LAUNCH_SCHEMA}.launches") == "2"
+            assert query(f"SELECT count(*) FROM {LAUNCH_SCHEMA}.slot_grants") == "2"
+            assert query("SELECT count(*) FROM hydra_jobset_run_registry.runs") == "2"
+            grants = [f"{invocation}:false", f"{next_run}:false"]
+            until(lambda: sorted(query(evaluation_query).splitlines()) == sorted(grants),
+                  "both evaluation grants to settle")
+            invocation = str(next_run)
+            for port in (first_port, second_port):
+                result = until(lambda: success(port), "second invocation to become visible")
+                assert result == (next_run, "succeeded", output, "managed"), result
+            # The second command can reuse the cached output.
+            assert len(log_entries(dispatch_log)) == 2 and log_entries(producer_log) == ["launched"] * 2
+            assert local.poll() is None and managed_worker.poll() is None
         if routed:
             routed.assert_old_writer_untouched()
         if detached:
@@ -630,4 +736,7 @@ if __name__ == "__main__":
         for logfile in sorted(directory.glob("*.log")):
             print(f"{logfile.name}:\n{logfile.read_text()[-6500:]}", file=sys.stderr)
         raise
-    print("Two native gateways recovered one PostgreSQL trigger and one managed Nix occurrence")
+    if os.getenv("HYDRA_FIXTURE_HEADLESS_HOST"):
+        print("Recovery and concurrent registration passed with two headless reconcilers")
+    else:
+        print("Two native gateways recovered one PostgreSQL trigger and one managed Nix occurrence")

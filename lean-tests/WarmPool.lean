@@ -3,11 +3,13 @@ import Hydra.Agent.NamedAuthority.Grpc
 import Hydra.Agent.Recovery
 import Hydra.Agent.ReservationScope
 import Hydra.Completion.ResourceReservedSQLite
+import Hydra.Controller.ExecutorDirectory.Kubernetes
 import Hydra.Controller.WarmPool.SQLite
 
 /-! Real direct permissions, charges and idle gate with a simulated
 replica provider. The fixture claims permissions but starts no processes. -/
 
+open Hydra.Controller
 open Hydra.Agent Hydra.Completion Hydra.Controller.WarmPool
 open Hydra.Agent.Control (DispatchHandle)
 
@@ -248,8 +250,47 @@ private def exercise (sqlite db : System.FilePath) (seed : Option Bool) : IO Uni
   let .permission .unrecorded ← call (.permission fresh) | throw (IO.userError "damaged permission")
   require ((← ledger.held).size == 2) "damaged holds"
 
+-- Exercise the read-only Kubernetes path against WarmPool.py's client.
+private def directoryPass (file : System.FilePath) (warm : Bool) : IO Unit := do
+  let json ← IO.ofExcept (Lean.Json.parse (← IO.FS.readFile file))
+  let config ← IO.ofExcept (json.getObjValAs? Kubernetes.Config "kubernetes")
+  let #[target] ← IO.ofExcept (json.getObjValAs? (Array Kubernetes.Target) "workers")
+    | throw (IO.userError "expected one worker")
+  let id : ExecutorDirectory.Identity := ⟨"pool", ← IO.ofExcept (json.getObjValAs? String "history"),
+    ← IO.ofExcept (json.getObjValAs? String "scope")⟩
+  let role := ExecutorDirectory.Role.realization target.claimant
+  let directory ← ExecutorDirectory.Provider.localMemory (Route := String) (.empty id)
+  let refresh := ExecutorDirectory.Kubernetes.refresh config id target
+  let .disabled ← refresh directory | throw (IO.userError "missing enrollment")
+  let old ← IO.ofExcept (WorkerInstance.parse "previous")
+  require (← directory.update id role 0 (.register old "service")) "enroll"
+  if !warm then
+    let .unavailable ← refresh directory | throw (IO.userError "zero replicas")
+    require ((← directory.read).revision role == 1) "changed cold enrollment"
+    return
+  let .ready worker "service" ← refresh directory | throw (IO.userError "missing replacement")
+  require (worker.text == "pod-builder-a-initial") "wrong instance"
+  let .ready same "service" ← refresh directory | throw (IO.userError "missing stable route")
+  require (worker == same && (← directory.read).revision role == 2) "stable revision"
+  -- Drain after the initial read. A delayed observation of the same UID
+  -- must still fail the second comparison.
+  let racing := { directory with read := do
+    let before ← directory.read
+    if before.revision role == 2 then require (← directory.update id role 2 .drain) "drain"
+    return before }
+  let .conflict ← refresh racing | throw (IO.userError "missed drain")
+  let .disabled ← refresh directory | throw (IO.userError "reopened draining role")
+  -- A delayed replacement cannot resurrect a withdrawn enrollment either.
+  require (← directory.update id role 3 (.register old "service")) "re-enroll"
+  let withdrawing := { directory with update := fun pin key revision change => do
+    require (← directory.update id role 4 .withdraw) "withdraw"
+    directory.update pin key revision change }
+  let .conflict ← refresh withdrawing | throw (IO.userError "missed withdrawal")
+  require (((← directory.read).lookup role).isNone) "resurrected worker"
+
 def main (args : List String) : IO Unit := do
   match args with
+  | ["directory", file, mode] => directoryPass file (mode == "warm")
   | [sqlite, db] => exercise sqlite db none
   | [sqlite, db, "seed"] => exercise sqlite db (some true)
   | [sqlite, db, "empty"] => exercise sqlite db (some false)

@@ -361,6 +361,16 @@ in
     }
   );
 
+  postgres-headless-reconciliation = forEachSystem (
+    system:
+    import ./postgres-native-worker-gateway.nix {
+      inherit system nixpkgs;
+      leanRuntime = leanRuntimeFor system;
+      iets = ietsFor system;
+      headless = true;
+    }
+  );
+
   postgres-native-worker-gateway = forEachSystem (
     system:
     import ./postgres-native-worker-gateway.nix {

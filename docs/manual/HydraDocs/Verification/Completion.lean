@@ -80,9 +80,9 @@ tag := "kubernetes-failure-checks"
 
 ## Check the chart, builders and database separately
 
-`nix build -L --no-link .#checks.x86_64-linux.helm-chart` lints and packages the {ref "kubernetes-helm-deployment"}[Hydra chart] without a cluster. Render backend with and without evaluator, primary with stopped replacement and two active frontends. Reject empty release, duplicate builders and shared frontend hostname.
+`nix build -L --no-link .#checks.x86_64-linux.helm-chart` lints and packages the {ref "kubernetes-helm-deployment"}[Hydra chart] without a cluster. Render backend with and without evaluator, primary with stopped replacement and two active frontends. Check that a complete `evaluatorRoute` overrides only its lane. Reject incomplete routes, empty release, duplicate builders and shared frontend hostname.
 
-Offline K3s installs local `hydra-backend`. Browser tests supply its Service addresses to `hydra-web`. Require `deployed` in `hydra` and Helm ownership of live resources for each release.
+Offline K3s installs local `hydra-backend`. Browser tests supply its Service addresses to `hydra-web`. Require `deployed` and Helm ownership of live resources in each release’s namespace.
 
 * `kubernetes-managed-builders` installs only builder endpoints. A Pod probes both {bpref "kubernetes-managed-builder-endpoints"}[Services]. A native client presents preassigned grants to wrong then correct workers on separate guests with independent SQLite authorities. Wrong routes refuse. With pinned matching binaries and production wrapper, each worker staged signed derivations from a third guest, ran `nix build` once and produced output only locally. Charges survived Nix exit until gated descendants drained and exact join and slot release were recorded.
 * `kubernetes-postgres-component` observed two streaming replicas, one synchronous acknowledgement required, and matching Lease, writer Service and SQL primary on three KVM guests. After power loss another member recovered the receipt and committed a second. The former host replayed both as standby and refused a write with SQLSTATE `25006`. Partition exclusion needs separate evidence.
@@ -104,9 +104,13 @@ Each of the following three scenarios uses four guests.
 5. Delete the shared output, retain the valid derivation and restart without substitution or remote builds. The new charge survives output creation until descendant join. Replay returns both IDs and latest success. Both databases show two settlements and released holds. This worker ran twice.
 
 ## Lose the evaluator or active builder
+%%%
+tag := "check-split-evaluators"
+%%%
 
 * `kubernetes-hydra-evaluator-loss` submits via `curl` from a surviving server through another without a local Envoy replica at selection. Crash the evaluator with one closed and one open journal. After reboot, compare every report and binding on retained disk and replace gateways. Require a reachable evaluator. The completed journal stays closed. The interrupted journal stays open even after build settlement. No replacement producer starts.
-* `kubernetes-hydra-builder-loss` syncs disk and powers off the active builder after output verification but before descendant join. The builder hosts a standby, so readiness may lapse. The first agreement of current and target primary, Lease and sole ready endpoint must identify the original primary pod and node.
+* `kubernetes-hydra-builder-loss` assigns one jobset to each evaluator on `kube2` and `kube4` through separate Helm namespaces. With both builders holding slots on `kube1` and `kube3`, require both producers running, distinct operations and exactly one matching attempt per local SQLite journal. Compare each PostgreSQL registration with its evaluator’s report before and after frontend replacement.
+* Finish one jobset. Sync disk and power off the other builder after output verification but before descendant join. The builder hosts a standby, so readiness may lapse. The first agreement of current and target primary, Lease and sole ready endpoint must identify the original primary pod and node.
 * During worker loss the other jobset’s success must reappear by the test deadline. A fresh gateway may initially return pending during report checks. The affected evaluation seals while its run stays pending without a reported path. Status covers only the latest run, even when replay recovers an older ID.
 * Verify the new boot ID. Restore PostgreSQL settings and restart on retained disk. Replace the frontend and replay. Worker `OBSERVE` returns `ACTIVE` for the dispatch without result. Receipt, citation, claim, slot and single launch survive without join. Execution remains uncertain. Process survival, resumption, reclamation and disk loss are outside coverage.
 

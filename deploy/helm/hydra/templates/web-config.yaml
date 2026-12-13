@@ -18,7 +18,7 @@ data:
         "selections": [{"name": {{ $lane.output | mustToJson }}, "output": "out"}]
       }],
       "remote": {
-        "evaluator": {{ $web.evaluator | mustToJson }},
+        "evaluator": {{ default $web.evaluator $lane.evaluatorRoute | mustToJson }},
         "profiles": [{
           "project": {{ $web.project | mustToJson }},
           "jobset": {{ $lane.name | mustToJson }},

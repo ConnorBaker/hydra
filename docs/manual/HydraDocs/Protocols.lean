@@ -31,6 +31,7 @@ import Hydra.Protocol.DiscoveryProjection
 import Hydra.Protocol.EvaluationPages
 import Hydra.Protocol.EvaluationPrelaunch
 import Hydra.Protocol.EvaluationRecovery
+import Hydra.Protocol.ExecutorRegistration
 import Hydra.Protocol.EvaluationSettlement
 import Hydra.Protocol.EvaluationShard
 import Hydra.Protocol.EvaluationStart
@@ -126,6 +127,9 @@ tag := "protocol-guide"
 * * {bpref "worker-completion-session"}[Completion]
   * Local paths preserve {bpref "worker-completion-paths"}[issued identity]
   * {bpref "completion-session-refinement"}[Commit history]
+* * {bpref "executor-directory"}[Executor routes]
+  * {bpref "executor-registration"}[A committed change makes exact retries stale]
+  * Same identity and nondecreasing role revision
 * * {ref "worker-control-protocol"}[Worker]
   * Matched calls explain {bpref "worker-advance-projection"}[one cache observation]
   * {bpref "controller-worker-trace-refinement"}[Continuity across replacement]
@@ -206,6 +210,20 @@ The caller retains the request across a cut. Hiding applications and permitted a
 
 From a ready or uncertain connection, each delivered answer and final state result from applying the request to some reachable state. Reachability allows finitely many applications of that same request and permitted authority changes. It does not identify which calls took effect.
 :::
+
+## Changing an executor route
+
+A fixed deployment can supply routes directly. For a mutable {bpref "executor-directory"}[directory], a worker or an operator could act as registrar. The registrar submits the directory identity, executor role, expected revision and proposed change. The directory checks the caller’s policy before invoking its provider.
+
+{choreography_sequence HydraDocs.ChoreographyDiagramData.executorRegistration "One executor route change and its Boolean reply"}
+
+:::theorem "executor-registration" (parent := "protocols") (uses := "executor-directory, unary-caller-projection, authority-call-retry") (lean := "Hydra.Protocol.ExecutorRegistration.Request, Hydra.Protocol.ExecutorRegistration.submit, Hydra.Protocol.ExecutorRegistration.perform, Hydra.Protocol.ExecutorRegistration.applied_iff, Hydra.Protocol.ExecutorRegistration.projected_success_iff, Hydra.Protocol.ExecutorRegistration.submit_projected, Hydra.Protocol.ExecutorRegistration.Advance, Hydra.Protocol.ExecutorRegistration.retry_after_commit")
+At a fixed snapshot, the projected caller can observe success exactly when policy permits the request, identity and role revision match, and any drain or withdrawal targets an existing entry. Registration may add or replace a route. The IO result has this interpretation if the provider answers according to the snapshot comparison.
+
+If the change commits and its reply is lost, every answered retry of the same request returns false while replacements preserve identity and the role’s revision never decreases.
+:::
+
+A cut can also precede application. If a competitor changes the same role first, the identical retry returns the same negative reply. Read the current entry to learn which route is recorded. A {bpref "jobset-registration-protected-replay"}[trigger retry] can instead recover the original run because the registry retains its binding. Authenticating the registrar and preserving the directory across controllers remain provider obligations.
 
 # Jobset gateway
 %%%
@@ -948,8 +966,8 @@ Both roles can terminate on the projection of any such finite service path from 
 
 The {bpref "native-placement-upload"}[upload client] checks the combined plan against the original snapshot. A matching position alone cannot establish which plan supplied a page.
 
-:::theorem "grpc-placement-session-refinement" (parent := "placement-protocol") (uses := "unary-reused-connection, snapshot-placement-service, unary-placement-client, placement-upload-handler, placement-upload-recovery, placement-upload-table, placement-upload-input") (tags := "open-obligation")
-*Open obligation.* The {bpref "unary-placement-client"}[unary caller] classifies returned outcomes at the transport boundary. Attribute each success to a producer run on the full request. Match upload failures and cuts to caller events.
+:::theorem "grpc-placement-session-refinement" (parent := "placement-protocol") (uses := "paired-unary-placement, unary-reused-connection, snapshot-placement-service, unary-placement-client, placement-upload-handler, placement-upload-recovery, placement-upload-table, placement-upload-input") (tags := "open-obligation")
+*Open obligation.* The {bpref "unary-placement-client"}[unary caller] classifies returned outcomes at the transport boundary. Establish {bpref "paired-unary-placement"}[invocation pairing and codec fidelity] for unary calls. Match upload failures and cuts to caller events.
 
 * {bpref "placement-upload-delivery"}[Input delivery] must tie Begin to its allocation and Append to each exact edit. The {bpref "placement-upload-input"}[assembly law] needs faithful decoding within one generation. Matching acknowledgements can hide reordered requests.
 
@@ -1471,8 +1489,8 @@ After a pending lookup, inbox admission or replay and a matching read, the subsc
 In a single-row example, the inbox replays a verified deposit and the sender’s acknowledgment always fails before commit. Every hint list yields the same row error and leaves the sender’s obligation pending.
 :::
 
-:::theorem "notification-publisher-identity" (parent := "protocol-delivery-recovery") (uses := "notification-subscriber-recovery") (lean := "Hydra.Controller.Notifications.Subscribers.second_admission, Hydra.Controller.Notifications.Subscribers.independent_admissions_iff")
-Fix one subscriber and payload. Record two publications consecutively in a shared inbox with both keys initially absent. The second deposit replays the first exactly when the keys agree. Distinct publications always get separate admissions exactly when the key function is injective on publication identities.
+:::theorem "notification-publisher-identity" (parent := "protocol-delivery-recovery") (uses := "notification-subscriber-recovery") (lean := "Hydra.Controller.Notifications.Subscribers.second_admission, Hydra.Controller.Notifications.Subscribers.independent_admissions_iff, Hydra.Controller.Notifications.Subscribers.paired_admissions")
+Fix one subscriber and payload. Record two publications consecutively in a shared inbox with both keys initially absent. The second deposit replays the first exactly when the keys agree. Distinct publications always get separate admissions exactly when the key function is injective on publication identities. With `Nat.pair` as the key, distinct pairs of publisher and local event therefore get separate admissions.
 :::
 
 Preserve the publishing authority and local event across replacement and retry. The {ref "check-notification-inbox"}[SQLite fixture] shows how a local event alone can merge two publications.

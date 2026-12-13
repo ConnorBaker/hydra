@@ -322,9 +322,10 @@ Equal attributed bindings imply equal valid operation tokens and equal profile b
 
 ## Reading pages and reconstructing large reports
 
-:::definition "grpc-evaluation-journal-page" (parent := "journal-evaluator-implementation") (uses := "durable-evaluation-journal, grpc-evaluator-deadlines") (lean := "Hydra.Evaluator.Grpc.register, Hydra.Evaluator.Grpc.readPage, Hydra.Evaluator.Grpc.reader, Hydra.Transport.Grpc.unaryBody")
+:::definition "grpc-evaluation-journal-page" (parent := "journal-evaluator-implementation") (uses := "durable-evaluation-journal, grpc-evaluator-deadlines, sqlite-evaluation-journal") (lean := "Hydra.Evaluator.SQLiteJournal.readBounded, Hydra.Evaluator.Grpc.registerBounded, Hydra.Evaluator.Grpc.register, Hydra.Evaluator.Grpc.readPage, Hydra.Evaluator.Grpc.reader, Hydra.Transport.Grpc.unaryBody")
 * Page and chunk calls require HTTP 200, one protobuf gRPC content type, one message and one successful status trailer. Budget 64 KiB beyond the reply for framing, compression and control traffic, plus the authority envelope on qualified reads.
 * Pages check attempt, offset, ordinals and terminal bound. For ≤256 requested rows, exact nested protobuf sizes determine the longest prefix fitting 4 MiB with original source and terminal marker.
+* In one transaction SQLite checks the expected authority or absence of enrollment and counts source, outcome and report bytes before exporting a payload prefix. Later rows cannot bypass the first that exceeds the budget. A failed query supplies no size evidence.
 * On resource exhaustion, shrink the limit at the same cursor within the deadline. Oversized single reports can use ranges. Trust peers for journal provenance.
 :::
 
@@ -389,7 +390,7 @@ Assume each SQLite query row decodes to one permitted applied snapshot’s sourc
 SQLite transactions, joins and BLOB slicing remain trusted. Joining only on ordinal can cross attempts.
 
 :::theorem "grpc-evaluation-large-record-transport" (parent := "journal-evaluator-implementation") (uses := "sqlite-journal-range-reads, protected-range-poll") (tags := "open-obligation")
-*Open obligation.* Ensure every admitted record fits the promised transport. SQLite ranges bound one report with bounded metadata. Larger bindings and outcomes need ranges or admission limits. Bound ordinary row reads before wire sizing and recover interrupted reconstructions. Tie fallback selection to the {bpref "protected-range-poll"}[page reader’s result].
+*Open obligation.* Ensure every admitted record fits the promised transport. SQLite ranges bound one report with bounded metadata. Larger bindings and outcomes need ranges or admission limits. Verify ordinary row budgets before wire sizing and recover interrupted reconstructions. Tie fallback selection to the {bpref "protected-range-poll"}[page reader’s result].
 :::
 
 :::definition "remote-evaluation-cursor" (parent := "journal-evaluator-implementation") (uses := "durable-evaluation-journal, remote-evaluation-page-cursor") (lean := "Hydra.Evaluator.Remote.Cursor.acceptPage, Hydra.Evaluator.Remote.Progress, Hydra.Evaluator.Remote.Progress.delivery, Hydra.Evaluator.Remote.poll, Hydra.Evaluator.Remote.backend")

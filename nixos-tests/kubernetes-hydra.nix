@@ -93,7 +93,7 @@ in
     imports = [
       node
     ]
-    ++ lib.optional (name == "kube4") producer.node
+    ++ lib.optional (name == "kube4" || (loss == "builder" && name == "kube2")) producer.node
     ++ lib.optional (
       builtins.elem name [
         "kube1"
@@ -102,10 +102,13 @@ in
       || (loss == "gateways-writer" && name == "kube2")
     ) builder.node;
     virtualisation.diskSize = lib.mkForce 20480;
-    # A K3s restart otherwise reimports every archive before starting kubelet.
-    # The guest disks are fresh and these offline archives never change.
+    # On same-disk restart, avoid reimporting every archive before kubelet starts.
+    # Each test starts with fresh disks and keeps the same offline images.
     systemd.tmpfiles.rules = lib.optional (
       loss == "gateways-writer"
+      || (loss == "writer" && name != "kube4")
+      || (loss == "builder" && (name == "kube1" || name == "kube3"))
+      || (loss == "evaluator" && name == "kube4")
     ) "f /var/lib/rancher/k3s/agent/images/.cache.json 0600 root root -";
   }) cluster.nodes;
 

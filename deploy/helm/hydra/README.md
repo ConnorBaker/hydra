@@ -98,6 +98,11 @@ Match ports, identities, evaluator arguments and realization profiles to the bac
 Each lane binds one jobset hostname to a database, pool and worker.
 Set the Gateway, listener, writer Service and Secret names.
 
+By default all lanes use `web.evaluator`. For an independent evaluator, install an evaluator-only release in a second namespace on another prepared host with its own journal.
+Set the lane’s `evaluatorRoute` to the complete route, for example `{authority: peer-evaluator, host: 10.43.0.20, port: 50060}`.
+Use its actual Service IP and a distinct authority. The lane’s `evaluator` still selects its profile.
+Preserve the association with that journal on retries. This selects a producer per jobset and provides no automatic failover between journals.
+
 By default only the primary starts.
 The driver explicitly scales the Deployments and switches Service selectors for failover.
 For [concurrent service](../../../nixos-tests/kubernetes-concurrent-gateways.py), add `--set web.concurrent=true` to the install.
@@ -113,7 +118,7 @@ kubectl -n hydra get deployments,httproutes
 
 ### Before the first submission
 
-The two registries share an evaluator journal.
+The default example shares an evaluator journal between two registries.
 After the gateways initialize their schemas, allocate disjoint invocation numbers in each database.
 The [test helper](../../../nixos-tests/kubernetes-hydra-web.py) checks that `hydra_jobset_run_registry.runs` is empty before setting the bounds and start of `hydra_jobset_run_registry.invocations`.
 The browser test uses 1–1000 in `hydra_a` and 1001–2000 in `hydra_b`.
@@ -291,6 +296,7 @@ Run one at a time and allow room for images and the host in addition to guest me
 | Test | What to check | Guest memory |
 | --- | --- | --- |
 | `kubernetes-hydra` | Browser submission and writer failure with both releases | 16 GiB |
+| `kubernetes-hydra-builder-loss` | Two evaluator hosts, two builder hosts and a PostgreSQL quorum. Lose the builder hosting a standby. | 16 GiB |
 | `kubernetes-concurrent-gateways` | Both web replicas serve the same routes | 16 GiB |
 | [`kubernetes-warm-pool`](../../../nixos-tests/kubernetes-warm-pool.nix) | Grant-driven scaling, reuse and Pod replacement | 8 GiB |
 | `kubernetes-warm-pressure` | CPU pressure prepares a standby before its grant | 8 GiB |

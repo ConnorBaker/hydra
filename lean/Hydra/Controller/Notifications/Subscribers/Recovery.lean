@@ -1,6 +1,7 @@
 module
 
 public import Hydra.Controller.Notifications.Subscribers
+public import Mathlib.Data.Nat.Pairing
 import all Hydra.Controller.Notifications.Subscribers
 import all Hydra.Controller.Notifications.Inbox
 import all Hydra.Controller.Notifications
@@ -135,6 +136,18 @@ public theorem independent_admissions_iff (Evidence : Type)
     have both := admit x y distinct (fun _ => none) rfl rfl
     rw [second_admission _ _ _ _ _ rfl rfl, ite_eq_left collision] at both
     contradiction
+
+/-- Encoding a publisher and its local event into one natural number
+preserves separate admissions in a shared inbox, even for identical payloads. -/
+public theorem paired_admissions {Evidence : Type}
+    (x y : Nat × Nat) (distinct : x ≠ y) (sub : Subscriber) (body : Payload)
+    (inbox : State (Nat × Subscriber) Subscriber Payload Evidence)
+    (left : inbox (Nat.pair x.1 x.2, sub) = none)
+    (right : inbox (Nat.pair y.1 y.2, sub) = none) :
+    ((inbox.record (occurrence (Nat.pair x.1 x.2) sub body)).2.record
+      (occurrence (Nat.pair y.1 y.2) sub body)).1 = .recorded :=
+  (independent_admissions_iff Evidence Nat.pairEquiv sub body).mp
+    Nat.pairEquiv.injective x y distinct inbox left right
 
 end Publishers
 

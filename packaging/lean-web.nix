@@ -18,9 +18,12 @@ pkgs.writeShellApplication {
   text = ''
     usage() {
       printf 'Usage: hydra-web CONFIG [WEB-PORT [GATEWAY-PORT]]\n'
+      printf '       hydra-web --reconcile CONFIG (no listeners)\n'
+      printf 'Set remote.headlessReconciliation to true for separate reconciliation.\n'
+      printf 'Requires PostgreSQL, evaluator admission and a fixed native worker with reservations.\n'
     }
 
-    if [[ $# == 1 && $1 == --help ]]; then
+    if [[ $# == 1 && ( $1 == --help || $1 == -h ) ]]; then
       usage
       exit 0
     fi
@@ -29,26 +32,25 @@ pkgs.writeShellApplication {
       exit 2
     fi
 
+    reconcile=false
+    if [[ $1 == --reconcile ]]; then
+      if [[ $# != 2 ]]; then
+        usage >&2
+        exit 2
+      fi
+      shift
+      reconcile=true
+    fi
     config=$1
-    web_port=''${2:-3000}
-    gateway_port=''${3:-8089}
+    if [[ $config == -* ]]; then
+      usage >&2
+      exit 2
+    fi
     if [[ ! -f "$config" || ! -r "$config" ]]; then
       printf 'hydra-web: cannot read configuration %s\n' "$config" >&2
       exit 2
     fi
-    valid_port() {
-      [[ $1 =~ ^[1-9][0-9]{0,4}$ ]] && (( $1 <= 65535 ))
-    }
-    if ! valid_port "$web_port" || ! valid_port "$gateway_port" || [[ $web_port == "$gateway_port" ]]; then
-      printf 'hydra-web: choose two different TCP ports between 1 and 65535\n' >&2
-      exit 2
-    fi
-
     umask 077
-    export HYDRA_DATA="''${HYDRA_WEB_STATE_DIR:-''${XDG_STATE_HOME:-$HOME/.local/state}/hydra-web}"
-    mkdir -p "$HYDRA_DATA/www"
-    export HYDRA_JOBSET_GATEWAY_ONLY=1
-    export HYDRA_JOBSET_GATEWAY_ENDPOINT="http://127.0.0.1:$gateway_port"
     export HYDRA_WEB_IETS=${pkgs.lib.getExe iets}
     export HYDRA_WEB_NIX=${nixTools}/bin/nix
     export HYDRA_WEB_NIX_STORE=${nixTools}/bin/nix-store
@@ -57,6 +59,25 @@ pkgs.writeShellApplication {
     export NIX_CONFIG="''${NIX_CONFIG:-}"$'\n'"extra-experimental-features = nix-command flakes"
     export NIX_SSL_CERT_FILE="''${NIX_SSL_CERT_FILE:-${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt}"
     export IETS_NIX_FALLBACK="''${IETS_NIX_FALLBACK:-never}"
+
+    if [[ $reconcile == true ]]; then
+      exec ${leanRuntime}/bin/hydra-web-gateway --reconcile "$config"
+    fi
+
+    web_port=''${2:-3000}
+    gateway_port=''${3:-8089}
+    valid_port() {
+      [[ $1 =~ ^[1-9][0-9]{0,4}$ ]] && (( $1 <= 65535 ))
+    }
+    if ! valid_port "$web_port" || ! valid_port "$gateway_port" || [[ $web_port == "$gateway_port" ]]; then
+      printf 'hydra-web: choose two different TCP ports between 1 and 65535\n' >&2
+      exit 2
+    fi
+
+    export HYDRA_DATA="''${HYDRA_WEB_STATE_DIR:-''${XDG_STATE_HOME:-$HOME/.local/state}/hydra-web}"
+    mkdir -p "$HYDRA_DATA/www"
+    export HYDRA_JOBSET_GATEWAY_ONLY=1
+    export HYDRA_JOBSET_GATEWAY_ENDPOINT="http://127.0.0.1:$gateway_port"
 
     children=()
     cleanup() {

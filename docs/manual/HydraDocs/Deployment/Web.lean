@@ -75,6 +75,26 @@ Open [example/main](http://127.0.0.1:3000/jobset/example/main) and choose *Evalu
 
 The `jobset-gateway` VM checks two runs through rendered results and bytes. Launcher shutdown checks that the evaluator group stops and an independent evaluator survives. See {ref "verification"}[early dispatch checks].
 
+# Reconcile without the web process
+%%%
+tag := "headless-reconciliation"
+%%%
+
+For {bpref "headless-jobset-reconciliation"}[separate controllers] on a fixed PostgreSQL deployment, set `"headlessReconciliation": true` inside `remote` before first use. Start the following commands in separate terminals with the same gateway configuration.
+
+```
+nix run .#hydra-web -- ./gateway.json
+nix run .#hydra-web -- --reconcile ./gateway.json
+```
+
+The first process serves the site and gateway. It accepts triggers and reads results without waking a reconciler or scanning for work. The second revisits registered runs without opening a listener. It accepts no port arguments. Start additional reconcilers with the same command and configuration. The message `Hydra reconciliation started` signals that the process has started its polling task. Check progress through the gateway. With every reconciler stopped, a new trigger can be accepted and remain pending.
+
+* Start with a fresh registry. Set `remote.registry.backend` to `postgres`. Supply `remote.registry.postgres.service` and an absolute `serviceFile` naming the same fixed writer for all replicas. Configure at least one jobset. Keep jobset scopes, evaluator authorities, profiles, store selectors, pools and slot limits identical across replicas. Preserve the journals and outstanding grants across restarts.
+* Configure `remote.evaluator`, `remote.evaluationAdmission`, `remote.reservations` and a fixed endpoint with `remote.realizationWorker.profiles`. Run the {ref "remote-evaluator-deployment"}[evaluator] and {ref "realization-worker-deployment"}[worker] separately. Match the worker ledger to the realization pool. Use durable launch permissions before replicating or restarting workers.
+* Omit `workers`, `realizationPlanner`, `namedQueue`, `shards`, `shardReplayReports`, `triggerRegistry`, `postgresRoute`, movable or dynamic workers and publication. The launcher supplies the usual pinned tools. It skips web state and the Perl server for `--reconcile`.
+
+TERM or INT stops local polling. Remote calls and work can survive. Restart a reconciler with the same configuration to revisit the retained history. With `remote.headlessReconciliation` absent or false, the gateway keeps its usual behavior. The registry rejects changing this mode after the first binding.
+
 # Running separate services locally
 %%%
 tag := "local-hydra-deployment"
@@ -238,6 +258,35 @@ The scheduled comparison defaults to inline planning. Stop it with Ctrl+C. Repla
 Match the listener to queue `remotePlanner` or, without a scheduler, to gateway `realizationPlanner` with nonempty `workers`. Both ends must use `127.0.0.1` and the same unused port. The launcher forwards optional `requestBytes` and `replyBytes` (1 to 4,194,304 each). Omitting `planner` preserves the client endpoint. Remove both for inline planning.
 
 The supervisor sends an empty service name to `grpc.health.v1.Health/Check`. Both planners ignore the name. A serving listener can reject a snapshot or lack HiGHS. Test an {ref "check-planner"}[actual plan]. See {ref "placement-inputs-deployment"}[standalone configuration].
+
+# Running on two machines
+%%%
+tag := "two-host-deployment"
+%%%
+
+The walk-through in `examples/two-hosts/README.md` uses two Linux hosts on a trusted private network. On each machine, run `nix build .#hydra-init-two-hosts --out-link _out/two-host-tools`. The initializer writes each role’s configuration once. Keep both state directories for restart.
+
+:::table +header
+* * Order
+  * Machine and service
+  * What crosses the boundary
+* * 1
+  * Worker, evaluator on port 18060
+  * Give the workstation the journal identity.
+* * 2
+  * Workstation, web UI on loopback port 3003
+  * The scheduler records the evaluator identity and initializes its ledger.
+* * 3
+  * Workstation, launch authority on port 18075
+  * Give the worker the ledger history and scope.
+* * 4
+  * Worker, builder on port 18070
+  * The builder checks launch permission with the workstation.
+:::
+
+Submit `demo/hello` after all four services are ready. The UI displays a path in the worker’s store. Evaluation and realization share that store. The workstation needs neither a derivation copy nor an output copy. The {ref "two-host-system-map"}[call directions] determine which service must listen on each host.
+
+The identities prevent accidental reuse of a different history. Restrict the cleartext connections to trusted peers. This deployment has a single control host. Losing contact can leave a grant charged.
 
 # Host capabilities
 %%%

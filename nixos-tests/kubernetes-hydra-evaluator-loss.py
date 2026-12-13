@@ -12,17 +12,6 @@ def journal_snapshot():
     ]))
 
 
-def active_producers(lane):
-    # A writer probe could wake the FIFO reader. Observe its command instead.
-    profile = json.loads(lane["early"][3]["source"])
-    return kube4.succeed(
-        f'executable={quote(profile["executable"])}; gate={quote(profile["evaluationArgs"][-1])}; '
-        'for exe in /proc/[0-9]*/exe; do '
-        'test "$(readlink "$exe")" = "$executable" || continue; '
-        'grep -Fxzq -- "$gate" "${exe%/exe}/cmdline" && echo "$exe"; done; true'
-    ).splitlines()
-
-
 def check_retained():
     check_retained_records()
     assert held_identity(live) == identity
