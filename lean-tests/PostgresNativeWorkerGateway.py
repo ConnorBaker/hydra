@@ -295,6 +295,41 @@ EXACT_PROPOSAL = f"""SELECT (to_jsonb(c) - 'receipt')::text FROM hydra_grant_pro
 SETTLED_PROPOSAL = EXACT_PROPOSAL + " AND c.receipt = r.assignment::text"
 
 
+def execution_snapshot(query):
+    # Each scalar subquery requires at most one row. An inner join could
+    # hide an extra admission or a launch for another assignment.
+    rows = json.loads(query(f"""
+        SELECT json_build_array(
+          (SELECT row_to_json(r) FROM hydra_jobset_run_registry.runs r),
+          (SELECT row_to_json(b) FROM hydra_realization_registration.bindings b),
+          (SELECT row_to_json(q) FROM {LAUNCH_SCHEMA}.recoverable_requests q),
+          (SELECT row_to_json(g) FROM {LAUNCH_SCHEMA}.recoverable_grants g),
+          (SELECT row_to_json(s) FROM {LAUNCH_SCHEMA}.slot_grants s),
+          (SELECT row_to_json(l) FROM {LAUNCH_SCHEMA}.launches l))
+    """))
+    assert all(rows), "missing registration, grant or launch"
+    return rows
+
+
+def check_held(rows, invocation, profile):
+    run, intent, request, grant, slot, launch = rows
+    assert bytes.fromhex(run["trigger_id"][2:]).decode() == TRIGGER["triggerId"]
+    assert run["invocation"] == intent["invocation"] == int(invocation)
+    assert json.loads(bytes.fromhex(intent["name"][2:])) == ["job"]
+    assert bytes.fromhex(intent["selection"][2:]).decode() == profile["outputName"]
+    assert json.loads(bytes.fromhex(intent["evidence"][2:])) == {
+        "derivationPath": profile["derivationPath"], "outputs": [[profile["outputName"], profile["outputPath"]]],
+    }
+    assert all(row["request_id"] == intent["request_id"] and row["generation"] == 0 for row in rows[2:])
+    assert request["winning_operation"] == grant["operation"] == slot["operation"]
+    assert grant["assignment"] == launch["assignment"]
+    assert request["state"] == "pending" and slot["held"]
+    assert launch["state"] == "claimed" and launch["quiet_evidence"] is None
+    occurrence = "-".join(str(grant[key]) for key in ("request_id", "generation", "assignment"))
+    assert bytes.fromhex(launch["occurrence"][2:]).decode() == occurrence
+    return occurrence
+
+
 class RoutedPostgres:
     """The real promotion CLI controls an independently retained route to two guests."""
 
@@ -400,9 +435,17 @@ class RoutedPostgres:
             offline = subprocess.run(sql_command(self.psql, f"{SERVICE}_admin_primary", "SELECT 1"),
                                      env=self.env, capture_output=True, text=True, timeout=15)
             assert offline.returncode != 0, "old data guest is reachable before promotion"
+            # Lose the first successful CLI reply. Read the committed receipt
+            # independently before a fresh process retries the same operation.
+            subprocess.run(self.cli("promote"), env=self.env, check=True, stdout=subprocess.DEVNULL, timeout=35)
+            published = json.loads(checked(sql_command(self.psql, f"{SERVICE}_route", """
+                SELECT convert_from((SELECT receipt FROM hydra_promotion_route.operations), 'UTF8')
+            """), env=self.env))
         result = checked(self.cli("promote"), env=self.env)
         receipt = json.loads(result)
         assert receipt["request"] == self.request, receipt
+        if self.external:
+            assert receipt == published, "promotion replay changed the published receipt"
         assert checked(self.cli("promote"), env=self.env) == result
         assert self.admin("replica", "SELECT pg_is_in_recovery()") == "f"
         self.service = f"{SERVICE}_replica"
@@ -683,6 +726,10 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
             lease = query(f"SELECT state || ':' || (quiet_evidence IS NOT NULL)::text FROM {LAUNCH_SCHEMA}.launches")
             assert lease == "claimed:false", lease
             assert query(f"SELECT held::text FROM {LAUNCH_SCHEMA}.slot_grants") == "true"
+            if routed and routed.external:
+                held = execution_snapshot(query)
+                occurrence = check_held(held, invocation, profiles[0])
+                assert locate_build(occurrence) == (pid, marker)
             if headless or compete:
                 original = query(winner)
                 assert original and len(original.splitlines()) == 1
@@ -706,6 +753,8 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
                 assert not locate_build() and not log_entries(dispatch_log) and not Path(output).exists()
 
             routed.promote(second_port, peer_gateway, during_pending if detached else None)
+            if routed.external:
+                assert execution_snapshot(query) == held, "promotion changed the held execution"
             assert query(f"SELECT held::text FROM {LAUNCH_SCHEMA}.slot_grants") == "true"
             if evaluation_quota:
                 assert query(evaluation_query) == f"{invocation}:false"
@@ -725,6 +774,8 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
         gateway_at(first_port, "gateway-reopened")
         same = http(first_port, trigger=True)
         assert same == replay, (same, replay)
+        if routed and routed.external:
+            assert execution_snapshot(query) == held, "gateway replay changed the held execution"
         if compete:
             repeated = http(first_port, True, other_trigger, route=other_route)
             assert repeated["durable"] and repeated["replayed"] and int(repeated["runId"]) == next_run
@@ -868,8 +919,18 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
             # The second command can reuse the cached output.
             assert len(log_entries(dispatch_log)) == 2 and log_entries(producer_log) == ["launched"] * 2
             assert local.poll() is None and managed_worker.poll() is None
+        if routed and routed.external:
+            run, intent, request, grant, slot, launch = held
+            completed = [
+                run, intent, request | {"state": "succeeded"}, grant, slot | {"held": False},
+                launch | {"state": "retired-claimed", "quiet_evidence": "\\x" + b"whole-action-joined".hex()},
+            ]
+            assert execution_snapshot(query) == completed, "settlement changed the original binding or occurrence"
         if routed:
             routed.assert_old_writer_untouched()
+            if routed.external:
+                assert execution_snapshot(lambda sql: routed.admin("primary", sql)) == held
+                assert execution_snapshot(query) == completed, "writer restart changed the successor settlement"
         if detached:
             assert query(claim_query) == original_claim, "settlement changed the original claim"
 

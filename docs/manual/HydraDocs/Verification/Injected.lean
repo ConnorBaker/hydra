@@ -118,6 +118,7 @@ Three private PostgreSQL processes test the promotion CLI with the external prov
 The four-guest `postgres-external-route-gateway` run passed with pinned Lake binaries in a Nix wrapper. Separate guests hosted the route authority and each data writer. Two gateways and a managed worker shared the fourth.
 
 * Crash the old data guest after exact close and cutoff apply. While down, gateways recover the original trigger and the worker finishes the original build. On restart, the stale claim remains inaccessible through the closed epoch.
+* The extended check discards the first successful promotion CLI reply and compares retry with the independent route receipt. Before trigger replay and again after both gateways answer, the successor must preserve the single registration, selection, winning grant and held occurrence. Both gateways must display the selected result. Only the successor may settle that occurrence. This checks result visibility without testing retained artifact publication.
 * Route authority failover, ingress redundancy and pre-close writer loss require separate tests.
 
 On a private PostgreSQL primary and standby, the {bpref "promotion-coordinator-guard"}[Lean coordinator] waits for replay through the fenced final watermark, recovers lost activation and route installation replies and rejects stale application reads and writes after primary restart. The fixture controls physical replication and fences one application role with persistent access rules.
