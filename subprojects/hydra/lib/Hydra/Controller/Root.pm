@@ -539,6 +539,38 @@ sub queue_runner_status_GET {
 }
 
 
+# Worker labels belong to build observations. They are not route identifiers.
+sub _workerActivity {
+    my ($jobsets) = @_;
+    my %labels;
+    my %missing;
+    my $observed = 0;
+    my $withoutRun = 0;
+    for my $jobset (@$jobsets) {
+        ++$withoutRun unless defined $jobset->{runId};
+        my $run = $jobset->{activity} // next;
+        ++$observed;
+        for my $build (@{$run->{builds}}) {
+            my $worker = $build->{worker};
+            my $counts = defined $worker ? ($labels{$worker} //= {}) : \%missing;
+            ++$counts->{$build->{status}};
+        }
+    }
+    my $activity = {observed => $observed, withoutRun => $withoutRun,
+                    unavailable => @$jobsets - $withoutRun - $observed};
+    if ($observed) {
+        my @workers = sort keys %labels;
+        push @workers, undef if %missing;
+        $activity->{rows} = [map {
+            my $worker = $_;
+            my $counts = defined $worker ? $labels{$worker} : \%missing;
+            +{worker => $worker, map { $_ => $counts->{$_} // 0 } qw(running pending failed unconfirmed succeeded)}
+        } @workers];
+    }
+    return $activity;
+}
+
+
 sub machines :Local Args(0) {
     my ($self, $c) = @_;
     if ($c->stash->{jobsetGatewayOnly}) {
@@ -550,6 +582,7 @@ sub machines :Local Args(0) {
         my $result = {mode => $ops->{mode}, topology => $ops->{topology}, machines => \@roles};
         $result->{resources} = $ops->{resources} if exists $ops->{resources};
         $result->{realizationRoutes} = $ops->{realizationRoutes} if exists $ops->{realizationRoutes};
+        $result->{workerActivity} = _workerActivity($ops->{jobsets});
         my %columns;
         for my $role (@roles) {
             $columns{systems} = 1 if @{$role->{systems}};

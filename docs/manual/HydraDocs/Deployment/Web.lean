@@ -87,7 +87,7 @@ Use *Search* for a case-insensitive literal match on project and jobset names. F
 From the *Status* menu, open any of these views. Each makes a {bpref "jobset-status-replacement"}[separate request]. The runs can change between reads.
 
 * *Latest steps* shows reported starts in order within each local build. Select the output to open *Build steps*. For remote registrations, follow the run link when available.
-* *Machine status* distinguishes gateway tools from configured executors. For a direct worker pool, slots limit concurrent calls from this gateway and *In use* counts outstanding calls. Check CPU load and executor health separately.
+* *Machine status* distinguishes gateway tools from configured executors. For a direct worker pool, slots limit concurrent calls from this gateway and *In use* counts outstanding calls. The page groups {bpref "jobset-list-projections"}[latest build statuses] by reported label across jobsets with progress data. The direct pool reports a label on successful realization. A remote registration alone supplies no counts. Labels can repeat across workers and cannot establish current health.
 * *Queue Runner Status* shows the service mode, shared slot limits when available and counts from the latest run per jobset. Select a linked count to inspect the matching evaluations or builds. These counts cannot establish queue depth or free capacity.
 
 ## Inspect a build

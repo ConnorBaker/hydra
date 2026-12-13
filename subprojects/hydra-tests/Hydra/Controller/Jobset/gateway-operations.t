@@ -79,6 +79,7 @@ for my $path ('/machines', $runner) {
     my $html = page('/machines')->decoded_content;
     like($html, qr{No external Hydra executors are configured.*Iets on demand.*Nix store}s, 'describe direct execution');
     unlike($html, qr{<table|Unknown|Pool slots|Shared queue capacity}, 'no invented machine rows or capacity');
+    like($html, qr{No worker labels reported.*Running <strong>1</strong>.*Succeeded <strong>0</strong>}s, 'direct build without a worker label');
     like($html, qr{href="[^"]*/queue-runner-status"}, 'runner details');
     unlike(page($runner)->decoded_content, qr{Shared slot limits|Unknown}, 'omit absent service limits');
     my $inventory = decode_json(page('/machines', 'application/json')->content);
@@ -175,5 +176,56 @@ for my $bad ({topology => $direct}, {topology => {}}, {topology => {%$pool, real
     for my $key (qw(enabled withoutRun observed configured unavailable)) {
         like($empty, qr/"$key":0\b/, "numeric empty $key");
     }
+}
+{
+    # Local workers supply labels on success. Also exercise the wider summary contract.
+    my @builds = map {
+        +{%$build, selection => {name => [$_->[0]], output => 'out'},
+          worker => $_->[1], status => $_->[2], endpoint => 'private'}
+    } (['a', '<agent>', 'running'], ['b', '<agent>', 'failed'], ['c', '0', 'succeeded'],
+       ['d', '', 'pending'], ['e', undef, 'unconfirmed']);
+    local $ops->{jobsets} = [
+        {%$row, activity => {%$activity, builds => \@builds}},
+        {%$row, name => 'other', enabled => JSON::MaybeXS::false,
+         activity => {%$activity, builds => [$builds[0]]}},
+        {%$row, name => 'unknown', activity => undef},
+        {%$row, name => 'new', runId => undef, epoch => undef, activity => undef},
+    ];
+    @reads = ();
+    my $payload = page('/machines', 'application/json')->content;
+    my $work = decode_json($payload)->{workerActivity};
+    is_deeply([@$work{qw(observed unavailable withoutRun)}], [2, 1, 1], 'coverage includes disabled jobsets and run zero');
+    like($payload, qr/"worker":"0"/, 'numeric worker label remains a string');
+    unlike($payload, qr/private/, 'no unrecognized build fields');
+    my $counts = sub {
+        my ($worker, $running, $pending, $failed, $unconfirmed, $succeeded) = @_;
+        return {worker => $worker, running => $running, pending => $pending, failed => $failed,
+                unconfirmed => $unconfirmed, succeeded => $succeeded};
+    };
+    is_deeply($work->{rows}, [
+        $counts->('', 0, 1, 0, 0, 0),
+        $counts->('0', 0, 0, 0, 0, 1),
+        $counts->('<agent>', 2, 0, 1, 0, 0),
+        $counts->(undef, 0, 0, 0, 1, 0),
+    ], 'build statuses grouped by exact label across latest runs, separate from routes');
+    my $html = page('/machines')->decoded_content;
+    is_deeply(\@reads, ['GET /api/v1/operations', 'GET /api/v1/operations'], 'one read per representation');
+    like($html, qr{data-field="In use">0</td>.*Worker labels.*&lt;agent&gt;.*data-field="Running">2</td>}s,
+        'running reports coexist with zero calls in use');
+    like($html, qr{Empty label.*<code>0</code>.*Not reported}s, 'empty, zero and missing labels remain distinct');
+    unlike($html, qr{<agent>}, 'escape reported labels');
+    local $ops->{topology} = undef;
+    is_deeply(decode_json(page('/machines', 'application/json')->content)->{workerActivity}, $work,
+        'labels survive unavailable topology');
+}
+{
+    local $ops->{jobsets} = [{%$row, activity => undef}];
+    my $work = decode_json(page('/machines', 'application/json')->content)->{workerActivity};
+    is_deeply($work, {observed => 0, unavailable => 1, withoutRun => 0}, 'registration supplies no worker counts');
+    unlike(page('/machines')->decoded_content, qr/No builds reported/, 'unknown activity differs from zero builds');
+    $ops->{jobsets}[0]{activity} = {%$activity, builds => []};
+    is_deeply(decode_json(page('/machines', 'application/json')->content)->{workerActivity}{rows}, [],
+        'known empty build list');
+    like(page('/machines')->decoded_content, qr/No builds reported/, 'observed empty report');
 }
 done_testing;
