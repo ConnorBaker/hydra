@@ -1,29 +1,76 @@
 // Run after vbp check, which validates graph serialization and preview keys.
 const fs = require("node:fs");
 const path = require("node:path");
-const { pathToFileURL } = require("node:url");
 
-const site = pathToFileURL(path.resolve(process.argv[2]) + path.sep);
-const manifest = JSON.parse(fs.readFileSync(new URL("-verso-data/blueprint-manifest.json", site)));
+const directory = process.argv[2];
+const site = new URL("https://manual.invalid/site/");
+const manifest = JSON.parse(fs.readFileSync(path.join(directory, "-verso-data/blueprint-manifest.json")));
 const previews = new Map(manifest.previews.map(p => [p.key, p]));
 const primary = new Map(manifest.nodes.map(n => [n.label, n.primaryKey]));
 const pages = new Map();
+const links = [];
+let findBase, xref;
 
-function checkLink({ label, href }) {
-  const url = new URL(href, site);
-  if (!url.href.startsWith(site.href) || !url.hash) {
-    throw Error(`Expected a local Blueprint anchor for ${label}, got ${href}`);
-  }
-  const anchor = decodeURIComponent(url.hash.slice(1));
-  url.hash = "";
-  if (url.pathname.endsWith("/")) url.pathname += "index.html";
-  if (!pages.has(url.href)) {
-    // Verso emits double-quoted id attributes on the generated HTML elements.
-    const html = fs.readFileSync(url, "utf8");
-    pages.set(url.href, new Set(Array.from(html.matchAll(/\sid="([^"]+)"/g), m => m[1])));
-  }
-  if (!pages.get(url.href).has(anchor)) throw Error(`Missing Blueprint target for ${label} at ${href}`);
+// Verso emits double-quoted attributes. Decode HTML once, before URL resolution.
+const entities = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
+function attribute(text) {
+  return text.replace(/&(amp|lt|gt|quot|apos|#\d+|#x[\da-fA-F]+);/g, (_, key) =>
+    entities[key] ?? String.fromCodePoint(Number(key.slice(1).replace(/^x/, "0x"))));
 }
+
+// Index emitted files, never read a filesystem path supplied by an href.
+// Source listings provide line targets. Walk links only on manual reader pages.
+for (const file of fs.readdirSync(directory, { recursive: true })) {
+  if (!file.endsWith(".html")) continue;
+  const html = fs.readFileSync(path.join(directory, file), "utf8")
+    .replace(/<!--[\s\S]*?-->|<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, "");
+  const name = file.split(path.sep).join("/");
+  const ids = new Map();
+  for (const match of html.matchAll(/<[a-z][^>]*?\sid="([^"]+)"/gi)) {
+    const id = attribute(match[1]);
+    ids.set(id, !ids.has(id));
+  }
+  pages.set(name, ids);
+  if (path.basename(file) !== "index.html") continue;
+  const page = new URL(name.split("/").map(encodeURIComponent).join("/"), site);
+  const base = new URL(attribute(html.match(/<base\b[^>]*?\shref="([^"]*)"/)?.[1] ?? ""), page);
+  if (!base.href.startsWith(site.href)) throw Error("Expected local base in " + name);
+  if (name === "find/index.html") findBase = base;
+  for (const match of html.matchAll(/<a\b[^>]*?\shref="([^"]*)"/g)) {
+    const url = new URL(attribute(match[1]), base);
+    if (url.origin === site.origin) links.push({ label: name, href: url.href });
+  }
+}
+
+function checkLink({ label, href }, requireAnchor = true) {
+  const url = new URL(href, site);
+  if (!url.href.startsWith(site.href) || (requireAnchor && !url.hash)) {
+    throw Error("Expected a local Blueprint target for " + label + " at " + href);
+  }
+  if (url.pathname.endsWith("/")) url.pathname += "index.html";
+  const page = decodeURIComponent(url.pathname.slice(site.pathname.length));
+  const anchor = decodeURIComponent(url.hash.slice(1));
+  const ids = pages.get(page);
+  if (!ids || (anchor && !ids.get(anchor))) throw Error("Missing or ambiguous target for " + label + " at " + href);
+
+  // Demand an exact section lookup, even when Verso could suggest a similar slug.
+  if (!requireAnchor && page === "find/index.html" && url.search) {
+    xref ??= JSON.parse(fs.readFileSync(path.join(directory, "xref.json")));
+    const domains = url.searchParams.getAll("domain");
+    const names = url.searchParams.getAll("name");
+    const matches = xref[domains[0]]?.contents?.[names[0]];
+    if (domains.length !== 1 || names.length !== 1 || !Array.isArray(matches) || matches.length !== 1) {
+      throw Error("Missing or ambiguous lookup for " + label + " at " + href);
+    }
+    const { address, id } = matches[0];
+    if (!address || !id) throw Error("Incomplete destination for " + href);
+    const target = new URL(address.replace(/^\//, ""), findBase);
+    target.hash = id;
+    checkLink({ label: href, href: target.href });
+  }
+}
+
+for (const link of links) checkLink(link, false);
 
 const dependencies = new Map(manifest.nodes.map(({ label }) => [label, new Set()]));
 const rendered = new Set();
@@ -56,4 +103,4 @@ function visit(label) {
 
 if (!dependencies.size) throw Error("Empty Blueprint");
 for (const label of dependencies.keys()) visit(label);
-console.log(`Checked Blueprint dependencies and links for ${checked.size} nodes on ${pages.size} pages`);
+console.log(`Checked Blueprint dependencies and links for ${checked.size} nodes and ${links.length} local reader links`);
