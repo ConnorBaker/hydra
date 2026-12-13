@@ -1,6 +1,7 @@
 import HydraWorkerRpc.NamedAuthority
 import HydraCompletion.Discovery
 import HydraCompletionApi.Evidence
+import HydraCompletionApi.LaunchRecovery
 import HydraSql.ManagedRetention
 import HydraCompletionApi.Reserved
 import HydraSql.ReservedEvidence
@@ -517,6 +518,12 @@ A {bpref "recoverable-generation-runner"}[runner] retrieves a {tech}[dispatch], 
 *Settlement.* Remove the exact generation and assignment hold and report whether removal occurred. Repetition preserves state and all other holds. Grant or settlement can commit despite an I/O error. Authenticate the claimant and establish that use ended before settling. Delayed results still require guarded resolution.
 
 The capacity law bounds held identities. Two runners can see the same hold and both attempt launch. Distinct coverage of physical starts and settlement at actual cessation remain deployment obligations.
+:::
+
+:::definition "launch-recovery-journal-interface" (parent := "completion-contracts") (uses := "unit-reserved-completion-store") (lean := "Hydra.Agent.Recovery.Journal, Hydra.Agent.Recovery.ManagedJournal, Hydra.Agent.Recovery.ExecutionIdentity, Hydra.Agent.Recovery.Quiescence")
+The journal reads, claims and retires launch permission for one exact dispatch. Launch requires a fresh, successful acquisition. After consumption, a read or exact retry cannot reissue that permission. Retirement of an unused permission bars later acquisition for that dispatch.
+
+The managed extension binds one execution occurrence at claim time. It reads retained evidence and lists held occurrences in the protected scope. The executor supplies trusted evidence that all work for that occurrence has drained and further starts are excluded. The completion store still controls release of the charge.
 :::
 
 :::definition "grant-proposal-journal-interface" (parent := "completion-contracts") (uses := "ambiguous-grant-retry") (lean := "Hydra.Controller.GrantProposalJournal.Journal")

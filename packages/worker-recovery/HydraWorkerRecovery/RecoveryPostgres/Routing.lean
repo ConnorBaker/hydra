@@ -84,30 +84,33 @@ private def Target.guardData (target : Target) (execute : Postgres.Transaction) 
   | .postgres _ _ dataSystemId => fun statement readOnly =>
     execute (PromotionRoute.Postgres.systemIdentityStatement dataSystemId ++ "\n" ++ statement) readOnly
 
-private def Target.mode (target : Target) : AuthorityMode :=
+private def Target.locate (target : Target) : IO (Option (Route × IO.Process.SpawnArgs)) := do
+  target.validate
+  let .active route _ ← target.provider.observe target.scope | return none
+  return some (route, ← target.clientFor route)
+
+private def Target.launchAuthority (target : Target)
+    (locate : IO (Option (Route × IO.Process.SpawnArgs))) : LaunchAuthority :=
   match target.provider with
-  | .sqlite .. => .routed target.scope
-  | .postgres _ identity _ => .externalRoute target.scope identity
+  | .sqlite .. => .routed target.scope locate
+  | .postgres _ identity dataSystemId => .externalRoute target.scope identity dataSystemId locate
 
 /-- Resolve the same authority for every application SQL transaction. A
 pending or missing route supplies no data connection, and every admitted
 external transaction also checks the configured data cluster identity. -/
 public def Target.transaction (target : Target) : Postgres.Transaction :=
-  target.guardData <| Postgres.routedTransaction target.scope do
-    target.validate
-    let .active route _ ← target.provider.observe target.scope | return none
-    return some (route, ← target.clientFor route)
+  target.guardData (Postgres.routedTransaction target.scope target.locate)
 
 /-- Bind a managed completion pool and its launch journal to the durable
 scope and provider identity. -/
 public def openPool (target : Target) (pool : String) (slots : UInt64) :
     IO (ReservedStore × Recovery.Journal UInt64 UInt64 String) :=
-  RecoveryPostgres.openWith target.transaction pool slots target.mode
+  RecoveryPostgres.openWith (target.launchAuthority target.locate) pool slots
 
 /-- Confirm an exact launch claim through the resolved route and bound pool. -/
 public def readClaim (target : Target) (pool : String) (slots : UInt64) (key : Key)
     (dispatch : Dispatch UInt64 UInt64 String) : IO (Option ManagedPermission) :=
-  RecoveryPostgres.readClaimWith target.transaction pool slots key dispatch target.mode
+  RecoveryPostgres.readClaimWith (target.launchAuthority target.locate) pool slots key dispatch
 
 /-- The detached read's distinction between an unpublished route and a
 published writer's application transaction result. -/
@@ -127,7 +130,7 @@ public def observeLaunch (target : Target) (pool : String) (slots : UInt64) (key
   | .unknown => throw (IO.userError "PostgreSQL launch route is unknown")
   | .active route _ =>
     let client ← target.clientFor route
-    let execute := target.guardData (Postgres.routedTransaction target.scope (pure (some (route, client))))
-    return .published (← (RecoveryPostgres.readLaunchableWith execute pool slots key dispatch target.mode).toBaseIO)
+    let authority := target.launchAuthority (pure (some (route, client)))
+    return .published (← (RecoveryPostgres.readLaunchableWith authority pool slots key dispatch).toBaseIO)
 
 end Hydra.Agent.RecoveryPostgres.Routing

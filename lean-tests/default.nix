@@ -414,6 +414,7 @@ pkgs.runCommand "hydra-lean-laws" { passthru.tests.retained-publication = retain
   check_lean --run ${./WorkerDispatch.lean} ${pkgs.sqlite.bin}/bin/sqlite3 \
     "$PWD/controller-worker.sqlite3"
   check_lean --run ${./WorkerCompletionEcho.lean}
+  check_lean ${./PostgresLaunchAuthority.lean}
   check_lean --run ${./WorkerFootprint.lean} ${pkgs.python3}/bin/python3 \
     ${pkgs.coreutils}/bin/chmod ${./WorkerFootprintNix.py}
   check_lean --run ${./NamedRealizationScope.lean} ${pkgs.sqlite.bin}/bin/sqlite3 \

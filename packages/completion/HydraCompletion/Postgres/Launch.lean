@@ -1,0 +1,434 @@
+module
+
+public import HydraCompletionApi.LaunchRecovery
+public import HydraCompletion.Postgres
+public import HydraCompletion.PromotionRoute.Postgres
+import all HydraCompletion.Postgres
+import all HydraCompletion.ReservedPostgres
+import HydraSql.Sql
+
+/-!
+# PostgreSQL launch permissions
+
+The launch journal and reserved completion store share one PostgreSQL
+history. A claim takes the generation lock used by replacement and
+resolution and locks the exact slot row shared with settlement. Retirement
+and evidence updates serialize on that slot. Ordinary reserved stores
+use a separate authority. Each launch authority pairs the retained pool
+mode and the transaction for that mode. Routed operations check the writer
+gate in their application transaction, including reads.
+-/
+
+namespace Hydra.Agent.RecoveryPostgres
+
+open Hydra.Completion
+open Hydra.Completion.GrantRecovery (Dispatch)
+open Hydra.Agent.Recovery
+open Lean (FromJson ToJson toJson)
+
+/-- Whether the managed pool uses one fixed writer or an explicitly fenced
+routing scope. The scope names one retained routing authority. -/
+private inductive AuthorityMode where
+  /-- Every client uses one fixed, configured writer. -/
+  | fixed
+  /-- Every client checks the current writer of this scope in its transaction. -/
+  | routed (scope : String)
+  /-- Every client reads the named route authority and checks its selected writer. -/
+  | externalRoute (scope : String) (identity : PromotionRoute.Postgres.Identity)
+
+private opaque launchAuthorityRepresentation :
+    Σ carrier : Type, (AuthorityMode × Postgres.Transaction) ≃ carrier :=
+  ⟨_, Equiv.refl _⟩
+
+/-- The pool binding and the transaction that implements it. Each constructor
+chooses both together. The caller supplies the configured client and, for a
+routed pool, the locator that observes the intended route authority. -/
+public def LaunchAuthority := launchAuthorityRepresentation.1
+
+private def LaunchAuthority.mode (authority : LaunchAuthority) : AuthorityMode :=
+  (launchAuthorityRepresentation.2.symm authority).1
+
+private def LaunchAuthority.transaction (authority : LaunchAuthority) : Postgres.Transaction :=
+  (launchAuthorityRepresentation.2.symm authority).2
+
+private def LaunchAuthority.fixedWith (execute : Postgres.Transaction) : LaunchAuthority :=
+  launchAuthorityRepresentation.2 (.fixed, execute)
+
+/-- A fixed pool executes on its configured client. The same pool cannot reopen
+in routed mode. -/
+public def LaunchAuthority.fixed (client : IO IO.Process.SpawnArgs) : LaunchAuthority :=
+  LaunchAuthority.fixedWith fun statement readOnly => do
+    Postgres.transactionOn (← client) statement readOnly
+
+/-- Bind this scope and check the selected writer in the same transaction as
+every launch operation. The locator supplies no client for a pending route. -/
+public def LaunchAuthority.routed (scope : String)
+    (locate : IO (Option (Promotion.Route × IO.Process.SpawnArgs))) : LaunchAuthority :=
+  launchAuthorityRepresentation.2 (.routed scope, Postgres.routedTransaction scope locate)
+
+/-- Bind a scope with an independently identified route database. The locator
+observes that database. Each application transaction checks the selected
+writer and the configured data cluster's identity. -/
+public def LaunchAuthority.externalRoute (scope : String) (identity : PromotionRoute.Postgres.Identity)
+    (dataSystemId : Nat) (locate : IO (Option (Promotion.Route × IO.Process.SpawnArgs))) :
+    LaunchAuthority :=
+  launchAuthorityRepresentation.2 (.externalRoute scope identity, fun statement readOnly => do
+    unless identity.valid && 0 < dataSystemId && dataSystemId < UInt64.size &&
+        dataSystemId != identity.systemId do
+      throw (IO.userError "route authority requires an identified PostgreSQL cluster independent of the data writer")
+    Postgres.routedTransaction scope locate
+      (PromotionRoute.Postgres.systemIdentityStatement dataSystemId ++ "\n" ++ statement) readOnly)
+
+private def scope : Postgres.RecoverableNamespace := .reservedLaunch
+private def table : String := scope.sqlName
+
+private def schema := s!"
+CREATE TABLE IF NOT EXISTS {table}.launches (
+  request_id numeric(20, 0) NOT NULL,
+  generation numeric(20, 0) NOT NULL,
+  assignment numeric NOT NULL,
+  state text NOT NULL CHECK (state IN ('claimed', 'retired-unused', 'retired-claimed')),
+  boundary bytea CHECK (octet_length(boundary) BETWEEN 1 AND 4096),
+  occurrence bytea CHECK (octet_length(occurrence) BETWEEN 1 AND 4096),
+  quiet_evidence bytea CHECK (octet_length(quiet_evidence) BETWEEN 1 AND 4096),
+  PRIMARY KEY (request_id, generation, assignment),
+  UNIQUE (boundary, occurrence),
+  FOREIGN KEY (request_id, generation, assignment)
+    REFERENCES {table}.recoverable_grants (request_id, generation, assignment),
+  CHECK ((boundary IS NULL) = (occurrence IS NULL)),
+  CHECK ((state = 'retired-unused') = (boundary IS NULL)),
+  CHECK (quiet_evidence IS NULL OR (boundary IS NOT NULL AND state = 'retired-claimed'))
+);
+
+CREATE OR REPLACE FUNCTION {table}.require_launch_settlement() RETURNS trigger
+LANGUAGE plpgsql AS $settlement$
+BEGIN
+  IF OLD.held AND NOT NEW.held AND NOT EXISTS (
+    SELECT 1 FROM {table}.recoverable_grants AS g JOIN {table}.launches AS l
+      USING (request_id, generation, assignment)
+    WHERE (g.request_id, g.generation, g.operation) = (NEW.request_id, NEW.generation, NEW.operation)
+      AND (l.state = 'retired-unused' OR (l.state = 'retired-claimed' AND l.quiet_evidence IS NOT NULL))
+  ) THEN
+    RAISE EXCEPTION 'slot settlement requires exact launch closure';
+  END IF;
+  RETURN NEW;
+END;
+$settlement$;
+
+DO $activate_launches$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_catalog.pg_trigger
+    WHERE tgname = 'require_launch_settlement' AND tgrelid = '{table}.slot_grants'::regclass
+  ) THEN
+    CREATE TRIGGER require_launch_settlement BEFORE UPDATE OF held ON {table}.slot_grants
+      FOR EACH ROW EXECUTE FUNCTION {table}.require_launch_settlement();
+  END IF;
+END;
+$activate_launches$;
+
+CREATE OR REPLACE FUNCTION {table}.claim_launch(
+  wanted_request numeric, wanted_generation numeric, wanted_operation numeric,
+  wanted_claimant numeric, wanted_assignment text, wanted_descriptor bytea,
+  launch_boundary bytea, launch_occurrence bytea
+) RETURNS text LANGUAGE plpgsql VOLATILE AS $claim_launch$
+DECLARE
+  current_state text;
+  current_operation numeric;
+  matched_assignment numeric;
+  answer text;
+BEGIN
+  SELECT state, winning_operation INTO current_state, current_operation
+  FROM {table}.recoverable_requests
+  WHERE (request_id, generation) = (wanted_request, wanted_generation) FOR UPDATE;
+  IF NOT FOUND THEN RETURN 'unknown'; END IF;
+
+  SELECT g.assignment INTO matched_assignment
+  FROM {table}.recoverable_grants AS g
+  WHERE (g.request_id, g.generation, g.operation, g.claimant) =
+    (wanted_request, wanted_generation, wanted_operation, wanted_claimant)
+    AND g.assignment::text = wanted_assignment AND g.descriptor = wanted_descriptor;
+  IF NOT FOUND THEN RETURN 'unknown'; END IF;
+
+  IF current_state = 'pending' AND current_operation = wanted_operation THEN
+    PERFORM 1 FROM {table}.slot_grants
+    WHERE (request_id, generation, operation) = (wanted_request, wanted_generation, wanted_operation)
+      AND held FOR UPDATE;
+    IF FOUND THEN
+      INSERT INTO {table}.launches (request_id, generation, assignment, state, boundary, occurrence)
+      VALUES (wanted_request, wanted_generation, matched_assignment, 'claimed', launch_boundary, launch_occurrence)
+      ON CONFLICT (request_id, generation, assignment) DO NOTHING;
+      IF FOUND THEN RETURN 'acquired'; END IF;
+    END IF;
+  END IF;
+
+  SELECT state INTO answer FROM {table}.launches
+  WHERE (request_id, generation, assignment) = (wanted_request, wanted_generation, matched_assignment);
+  RETURN COALESCE(answer, 'unrecorded');
+END;
+$claim_launch$;
+"
+
+private abbrev Contract := Dispatch UInt64 UInt64 String
+
+private def bytea (hex : String) : String := s!"decode('{hex}', 'hex')"
+
+private def exactGrant (key : Key) (dispatch : Contract) : IO String := do
+  let descriptor ← Sql.encodeDispatchDescriptor dispatch.descriptor
+  return s!"(g.request_id, g.generation, g.operation, g.claimant) =
+    ({key.request}, {key.generation}, {dispatch.operation}, {dispatch.claimant})
+    AND g.assignment::text = '{dispatch.assignment}' AND g.descriptor = {bytea descriptor}"
+
+private def lockGeneration (key : Key) : String := s!"
+  DO $$ BEGIN PERFORM 1 FROM {table}.recoverable_requests
+    WHERE (request_id, generation) = ({key.request}, {key.generation}) FOR UPDATE; END $$;"
+
+private def lockSlot (key : Key) (dispatch : Contract) : String := s!"
+  DO $$ BEGIN PERFORM 1 FROM {table}.slot_grants
+    WHERE (request_id, generation, operation) = ({key.request}, {key.generation}, {dispatch.operation})
+    FOR UPDATE; END $$;"
+
+private def heldSlot : String := ReservedPostgres.heldGrantJoin table
+
+private def invalid : IO.Error :=
+  IO.userError "unexpected worker launch observation from PostgreSQL"
+
+private def permission (exact : String) : String := s!"SELECT COALESCE((
+    SELECT COALESCE(l.state, 'unrecorded') FROM {table}.recoverable_grants AS g
+    LEFT JOIN {table}.launches AS l USING (request_id, generation, assignment)
+    WHERE {exact}
+  ), 'unknown')"
+
+private def readPermission (execute : Postgres.Transaction) (key : Key) (dispatch : Contract) :
+    IO Permission := do
+  let exact ← exactGrant key dispatch
+  match ← execute (permission exact) true with
+  | "unknown" => return .unknown
+  | "unrecorded" => return .unrecorded
+  | "claimed" => return .claimed
+  | "retired-unused" => return .retiredUnused
+  | "retired-claimed" => return .retiredClaimed
+  | _ => throw invalid
+
+private def encodePart (value : String) : IO String := do
+  let bytes := value.toUTF8
+  if bytes.isEmpty || bytes.size > 4096 then
+    throw (IO.userError "worker identity and evidence must contain 1 through 4096 UTF-8 bytes")
+  return bytea (Sql.encodeBlob bytes)
+
+private def decodePart (encoded : String) : IO String := do
+  let some value := (Sql.decodeBlob encoded).bind String.fromUTF8? | throw invalid
+  return value
+
+private def exactIdentity (identity : ExecutionIdentity) : IO String := do
+  let boundary ← encodePart identity.boundary
+  let occurrence ← encodePart identity.occurrence
+  return s!"l.boundary = {boundary} AND l.occurrence = {occurrence}"
+
+private def claim (execute : Postgres.Transaction) (key : Key) (dispatch : Contract)
+    (identity : ExecutionIdentity) : IO Claim := do
+  let descriptor ← Sql.encodeDispatchDescriptor dispatch.descriptor
+  let boundary ← encodePart identity.boundary
+  let occurrence ← encodePart identity.occurrence
+  -- Grant allocation and logical resolution acquire the same generation lock.
+  let answer ← execute s!"
+    SELECT {table}.claim_launch({key.request}, {key.generation}, {dispatch.operation}, {dispatch.claimant},
+      '{dispatch.assignment}', {bytea descriptor}, {boundary}, {occurrence});" false
+  match answer with
+  | "acquired" => return .acquired
+  | "claimed" => return .alreadyClaimed
+  | "unknown" | "unrecorded" | "retired-unused" | "retired-claimed" => return .refused
+  | _ => throw invalid
+
+private def retire (execute : Postgres.Transaction) (key : Key) (dispatch : Contract) :
+    IO Retirement := do
+  let exact ← exactGrant key dispatch
+  let answer ← execute s!"
+    {lockSlot key dispatch}
+    INSERT INTO {table}.launches AS l (request_id, generation, assignment, state)
+    SELECT g.request_id, g.generation, g.assignment, 'retired-unused'
+    FROM {table}.recoverable_grants AS g {heldSlot} WHERE {exact}
+    ON CONFLICT (request_id, generation, assignment) DO UPDATE SET state = CASE
+      WHEN l.state = 'claimed' THEN 'retired-claimed' ELSE l.state END;
+    {permission exact};" false
+  match answer with
+  | "retired-unused" => return .unused
+  | "claimed" | "retired-claimed" => return .claimed
+  | "unknown" | "unrecorded" => return .unavailable
+  | _ => throw invalid
+
+private def readManaged (execute : Postgres.Transaction) (key : Key) (dispatch : Contract)
+    (pool := "true") :
+    IO (Option ManagedPermission) := do
+  let exact ← exactGrant key dispatch
+  let answer ← execute s!"
+    SELECT concat(encode(l.boundary, 'hex'), ':', encode(l.occurrence, 'hex'), ':',
+      encode(l.quiet_evidence, 'hex'))
+    FROM {table}.recoverable_grants AS g JOIN {table}.launches AS l
+      USING (request_id, generation, assignment)
+    WHERE {exact} AND l.boundary IS NOT NULL AND {pool}" true
+  if answer.isEmpty then return none
+  let [boundary, occurrence, evidence] := answer.splitOn ":" | throw invalid
+  let identity : ExecutionIdentity := ⟨← decodePart boundary, ← decodePart occurrence⟩
+  let quiet ← if evidence.isEmpty then pure none else some <$> decodePart evidence
+  return some ⟨identity, quiet⟩
+
+private def parseBool : String → IO Bool
+  | "t" => pure true
+  | "f" => pure false
+  | _ => throw invalid
+
+private def recordQuiet (execute : Postgres.Transaction) (key : Key) (dispatch : Contract)
+    (receipt : Quiescence) : IO Bool := do
+  let exact ← exactGrant key dispatch
+  let identity ← exactIdentity receipt.identity
+  let evidence ← encodePart receipt.evidence
+  parseBool (← execute s!"
+    {lockSlot key dispatch}
+    UPDATE {table}.launches AS l SET quiet_evidence = {evidence}
+    FROM {table}.recoverable_grants AS g
+    WHERE (l.request_id, l.generation, l.assignment) = (g.request_id, g.generation, g.assignment)
+      AND {exact} AND {identity} AND l.state = 'retired-claimed' AND l.quiet_evidence IS NULL;
+    SELECT EXISTS (
+      SELECT 1 FROM {table}.recoverable_grants AS g JOIN {table}.launches AS l
+        USING (request_id, generation, assignment)
+      WHERE {exact} AND {identity} AND l.quiet_evidence = {evidence}
+    );" false)
+
+private def unsettled (execute : Postgres.Transaction) (boundary : String) (scan : ManagedScan) :
+    IO (Array (ManagedBinding UInt64 UInt64 String)) := do
+  let boundary ← encodePart boundary
+  let after := scan.after.elim "" fun cursor =>
+    s!"AND (g.request_id, g.generation, g.assignment) >
+      ({cursor.key.request}, {cursor.key.generation}, {cursor.assignment})"
+  let limit := scan.limit.elim "" fun count => s!"LIMIT {count}"
+  let answer ← execute s!"
+    SELECT concat(g.request_id, ':', g.generation, '|',
+      g.operation, ':', g.claimant, ':', g.assignment, ':', encode(g.descriptor, 'hex'), '|',
+      encode(l.occurrence, 'hex'))
+    FROM {table}.recoverable_grants AS g {heldSlot}
+    JOIN {table}.launches AS l ON (l.request_id, l.generation, l.assignment) =
+      (g.request_id, g.generation, g.assignment)
+    WHERE l.boundary = {boundary} {after}
+    ORDER BY g.request_id, g.generation, g.assignment {limit}" true
+  if answer.isEmpty then return #[]
+  (answer.splitOn "\n").toArray.mapM fun row => do
+    let [key, dispatch, occurrence] := row.splitOn "|" | throw invalid
+    let #[key] ← Sql.parseDispatchKeys key | throw invalid
+    let some dispatch ← Sql.parseDispatch dispatch | throw invalid
+    return ⟨key, dispatch, ← decodePart occurrence⟩
+
+private def retireUnsettled (execute : Postgres.Transaction) (key : Key) (dispatch : Contract)
+    (execution : ExecutionIdentity) : IO Bool := do
+  let exact ← exactGrant key dispatch
+  let identity ← exactIdentity execution
+  parseBool (← execute s!"
+    {lockGeneration key}
+    {lockSlot key dispatch}
+    UPDATE {table}.launches AS l SET state = 'retired-claimed'
+    FROM {table}.recoverable_requests AS r
+    JOIN {table}.recoverable_grants AS g USING (request_id, generation) {heldSlot}
+    WHERE (l.request_id, l.generation, l.assignment) = (g.request_id, g.generation, g.assignment)
+      AND {exact} AND {identity} AND l.state = 'claimed'
+      AND (r.state <> 'pending' OR r.winning_operation IS DISTINCT FROM g.operation);
+    SELECT EXISTS (
+      SELECT 1 FROM {table}.recoverable_grants AS g
+      JOIN {table}.slot_grants AS s USING (request_id, generation, operation)
+      JOIN {table}.launches AS l ON (l.request_id, l.generation, l.assignment) =
+        (g.request_id, g.generation, g.assignment)
+      WHERE {exact} AND {identity} AND l.state = 'retired-claimed'
+        AND (s.held OR l.quiet_evidence IS NOT NULL)
+    );" false)
+
+private def textLiteral (value : String) : String :=
+  s!"convert_from(decode('{Sql.encodeBlob value.toUTF8}', 'hex'), 'UTF8')"
+
+private def scopeLiteral (scope : String) : IO String := do
+  if scope.isEmpty then throw (IO.userError "managed PostgreSQL routing requires a nonempty scope")
+  return textLiteral scope
+
+private def modeLiterals : AuthorityMode → IO (String × String)
+  | .fixed => pure ("NULL", "NULL")
+  | .routed scope => return (← scopeLiteral scope, "NULL")
+  | .externalRoute scope identity => do
+    unless identity.valid do throw (IO.userError "invalid PostgreSQL route authority identity")
+    return (← scopeLiteral scope, textLiteral (toJson identity).compress)
+
+private def bindPoolMode (pool : String) (slots : UInt64) (mode : AuthorityMode) : IO String := do
+  let name ← Sql.encodeDispatchDescriptor pool
+  let (scope, identity) ← modeLiterals mode
+  -- The surrounding schema transaction serializes first provisioning.
+  -- An existing row without a route scope belongs to the fixed authority.
+  return s!"
+    ALTER TABLE {table}.slot_pool ADD COLUMN IF NOT EXISTS launch_route_scope text;
+    ALTER TABLE {table}.slot_pool ADD COLUMN IF NOT EXISTS launch_route_authority text;
+    INSERT INTO {table}.slot_pool (singleton, name, slots, launch_route_scope, launch_route_authority)
+    VALUES (true, {bytea name}, {slots}, {scope}, {identity}) ON CONFLICT (singleton) DO NOTHING;
+    DO $bind_launch_authority$
+    BEGIN
+      IF NOT EXISTS (SELECT 1 FROM {table}.slot_pool WHERE singleton
+          AND launch_route_scope IS NOT DISTINCT FROM {scope}
+          AND launch_route_authority IS NOT DISTINCT FROM {identity}) THEN
+        RAISE EXCEPTION 'PostgreSQL launch pool uses a different authority mode';
+      END IF;
+    END $bind_launch_authority$;"
+
+/-- Use one authority for capacity, completion, and the launch journal,
+including recovery observations and quiescence evidence. First provisioning
+binds the pool to that authority mode. -/
+public def openWith (authority : LaunchAuthority) (pool : String) (slots : UInt64) :
+    IO (ReservedStore × Recovery.Journal UInt64 UInt64 String) := do
+  let execute := authority.transaction
+  let binding ← bindPoolMode pool slots authority.mode
+  let store ← ReservedPostgres.openAt scope execute pool slots (schema ++ binding)
+  let journal : Recovery.Journal UInt64 UInt64 String := {
+    read := readPermission execute
+    claim := fun _ _ => pure .refused
+    retire := retire execute
+    managed := some {
+      read := fun key dispatch => readManaged execute key dispatch
+      claim := claim execute
+      recordQuiet := recordQuiet execute
+      unsettled := unsettled execute
+      retireUnsettled := retireUnsettled execute
+    }
+  }
+  return (store, journal)
+
+/-- Open one reserved pool and its launch journal on a fixed libpq target from
+the environment. Every acquired permission has an exact managed occurrence. -/
+public def openStore (executable : System.FilePath) (pool : String) (slots : UInt64) :
+    IO (ReservedStore × Recovery.Journal UInt64 UInt64 String) :=
+  openWith (LaunchAuthority.fixedWith (Postgres.defaultTransaction executable)) pool slots
+
+private def poolCondition (pool : String) (slots : UInt64) (mode : AuthorityMode) : IO String := do
+  let name ← Sql.encodeDispatchDescriptor pool
+  let (scope, identity) ← modeLiterals mode
+  -- A pre-mode fixed pool can serve this detached read without schema setup.
+  return s!"EXISTS (
+    SELECT 1 FROM {table}.slot_pool AS pool
+    WHERE singleton AND name = {bytea name} AND slots = {slots}
+      AND (to_jsonb(pool) ->> 'launch_route_scope') IS NOT DISTINCT FROM {scope}
+      AND (to_jsonb(pool) ->> 'launch_route_authority') IS NOT DISTINCT FROM {identity})"
+
+/-- Read the exact occurrence and pool binding in one authority transaction.
+The detached executor can use this operation without initializing the pool.
+The fixed mode also reads a legacy pool with no mode column. -/
+public def readClaimWith (authority : LaunchAuthority) (pool : String) (slots : UInt64)
+    (key : Key) (dispatch : Dispatch UInt64 UInt64 String) : IO (Option ManagedPermission) := do
+  readManaged authority.transaction key dispatch (← poolCondition pool slots authority.mode)
+
+/-- Read a consumed permission that still belongs to the current, held, and
+unretired dispatch. This is an observation before the executor tries to enter
+its separate local boundary. The boundary still arbitrates with retirement. -/
+public def readLaunchableWith (authority : LaunchAuthority) (pool : String) (slots : UInt64)
+    (key : Key) (dispatch : Dispatch UInt64 UInt64 String) : IO (Option ManagedPermission) := do
+  let pool ← poolCondition pool slots authority.mode
+  readManaged authority.transaction key dispatch s!"{pool} AND l.state = 'claimed' AND l.quiet_evidence IS NULL
+    AND EXISTS (
+      SELECT 1 FROM {table}.recoverable_requests AS r
+      JOIN {table}.slot_grants AS s USING (request_id, generation)
+      WHERE (r.request_id, r.generation, r.winning_operation, s.operation) =
+        (g.request_id, g.generation, g.operation, g.operation) AND r.state = 'pending' AND s.held)"
+
+end Hydra.Agent.RecoveryPostgres

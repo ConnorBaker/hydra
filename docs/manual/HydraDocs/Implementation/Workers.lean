@@ -38,6 +38,7 @@ import HydraWorker.ReservationScope.Core
 import HydraWorkerLaws.SupervisedExecution
 import HydraWorkerRecovery.WorkerInstance
 import HydraCompletionApi.Reserved
+import HydraCompletion.Postgres.Launch
 import HydraCompletion.ResourceReservedSQLite
 import HydraSql.SQLiteHistory
 import HydraSql.Sql
@@ -588,7 +589,7 @@ For managed Nix, tie the retained transcript to the original occurrence and exac
 
 ## Recovering a launch after worker replacement
 
-:::definition "durable-worker-launch-permission" (parent := "worker-control-implementation") (uses := "grpc-worker-control, worker-replacement-settlement") (lean := "Hydra.Agent.Recovery.openSQLite, Hydra.Agent.Recovery.openEvidenceSQLite")
+:::definition "durable-worker-launch-permission" (parent := "worker-control-implementation") (uses := "grpc-worker-control, worker-replacement-settlement, launch-recovery-journal-interface") (lean := "Hydra.Agent.Recovery.openSQLite, Hydra.Agent.Recovery.openEvidenceSQLite")
 Optional SQLite journaling consumes the exact held permission once before Nix. Replacements refuse consumed permissions and preserve charges. Unused retirement records a durable launch fence for settlement. Launchers must share journal and profile bindings. Consumption leaves process start uncertain. After loss, reclaim only with whole-attempt quiescence.
 
 Status-only and evidenced pools have separate journals, each bound to its pool’s grants and holds. Provision matching execution scopes per pool.
@@ -646,18 +647,20 @@ From startup, page through held managed claims in one protected scope. Each comm
 Inventory failure preserves the cursor. A failed observation preserves its hold without blocking the page. After exhaustion, revisit active work if the authority and boundary recover and the scan reaches it.
 :::
 
-:::definition "postgres-managed-worker-launches" (parent := "worker-control-implementation") (uses := "sql-unit-reserved-grants, scoped-worker-recovery-sweep") (lean := "Hydra.Agent.RecoveryPostgres.openService, Hydra.Agent.RecoveryPostgres.readClaim")
-One PostgreSQL writer opens the managed unit pool and journal together, independently of ordinary slots. Claim locks generation and held grant and records single-use permission for a unique occurrence. Refuse claims without managed occurrences. Settlement requires retired unused permission or exact retained quiescence. Separate clients can recover the journal.
+:::definition "postgres-managed-worker-launches" (parent := "worker-control-implementation") (uses := "sql-unit-reserved-grants, scoped-worker-recovery-sweep, launch-recovery-journal-interface") (lean := "Hydra.Agent.RecoveryPostgres.openWith, Hydra.Agent.RecoveryPostgres.openService, Hydra.Agent.RecoveryPostgres.readClaim")
+The PostgreSQL completion adapter opens the managed unit pool and journal together, independently of ordinary slots. Claim locks generation and held grant and records single-use permission for a unique occurrence. Refuse claims without managed occurrences. Settlement requires retired unused permission or exact retained quiescence. Separate clients can recover the journal.
 
-Worker and detached Nix executor share one protected libpq service. Before handoff, the executor checks pool, quota, grant and occurrence without schema initialization. Writer changes require {bpref "postgres-worker-launch-refinement"}[correspondence].
+The worker adapter supplies the protected libpq service shared with the detached Nix executor. Before handoff, the executor checks pool, quota, grant and occurrence without schema initialization. Writer changes require {bpref "postgres-worker-launch-refinement"}[correspondence].
 
 This PostgreSQL launch pool records status only. Adding evidence requires storing exact result references in the guarded success transaction. A separate evidence ledger splits authority from grant and launch.
 :::
 
-:::definition "postgres-routed-launch-authority" (parent := "worker-control-implementation") (uses := "postgres-routed-transaction, postgres-managed-worker-launches, promotion-route-authority") (lean := "Hydra.Agent.RecoveryPostgres.openWith, Hydra.Agent.RecoveryPostgres.Routing.Provider, Hydra.Agent.RecoveryPostgres.Routing.openPool, Hydra.Agent.RecoveryPostgres.Routing.Target.transaction, Hydra.Agent.RecoveryPostgres.readClaimWith, Hydra.Agent.NixExecutionBoundary.LaunchLedger.readClaim")
-Capacity, completion and launch share one transaction port. Detached executors resolve the serialized provider to local SQLite or shared named PostgreSQL and read claim and pool without initialization. External routes check their own database and supply a writer in the designated data cluster. Preserve the local boundary and common SQL authority scope.
+:::definition "postgres-routed-launch-authority" (parent := "worker-control-implementation") (uses := "postgres-routed-transaction, postgres-managed-worker-launches, promotion-route-authority") (lean := "Hydra.Agent.RecoveryPostgres.LaunchAuthority, Hydra.Agent.RecoveryPostgres.LaunchAuthority.routed, Hydra.Agent.RecoveryPostgres.LaunchAuthority.externalRoute, Hydra.Agent.RecoveryPostgres.openWith, Hydra.Agent.RecoveryPostgres.Routing.openPool, Hydra.Agent.NixExecutionBoundary.LaunchLedger.readClaim")
+Capacity, completion and launch share one opaque launch authority. Its routed constructors use the same scope for the retained pool binding and the writer gate checked in each transaction. Each external transaction also checks the configured data cluster identity. The caller supplies the locator for the configured route authority and its libpq client.
 
-Initial configuration transactionally binds fixed mode or exact routing scope and external provider. Fixed and locally routed pools retain bindings and accept older detached descriptors. Changing mode, scope or provider blocks reopening and detached confirmation. Use mode-aware adapters and one retained route authority per scope.
+Detached executors resolve the serialized provider to local SQLite or shared named PostgreSQL and read the claim and pool without initialization.
+
+Initial configuration transactionally binds fixed mode or exact routing scope and external provider. Fixed and locally routed pools retain bindings and accept older detached descriptors. Changing the mode, scope or stored PostgreSQL route identity blocks reopening and detached confirmation. Use mode-aware adapters and one retained route authority per scope.
 :::
 
 :::theorem "postgres-worker-launch-refinement" (parent := "worker-control-implementation") (uses := "postgres-routed-launch-authority, fenced-route-refinement, worker-execution-refinement") (tags := "open-obligation")
