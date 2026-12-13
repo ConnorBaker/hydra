@@ -1,0 +1,9 @@
+--- a/src/VersoBlueprint/Commands/graph.mjs
++++ b/src/VersoBlueprint/Commands/graph.mjs
+@@ -1210,4 +1210,4 @@
+ const defaultGraphRuntimeLibraryUrls = {
+-  d3: "https://cdn.jsdelivr.net/npm/d3@7.9.0/dist/d3.min.js",
+-  graphviz: "https://cdn.jsdelivr.net/npm/d3-graphviz@5.6.0/build/d3-graphviz.min.js"
++  d3: "graph-libs/d3.min.js",
++  graphviz: "graph-libs/d3-graphviz.min.js"
+ };

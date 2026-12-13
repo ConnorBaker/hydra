@@ -3,6 +3,22 @@ const fs = require("node:fs");
 const path = require("node:path");
 
 const directory = process.argv[2];
+
+// Check the emitted renderer, so a stale local Blueprint build fails too.
+const renderer = "-verso-data/Commands/graph.mjs";
+const remedy = "Run hydra-prepare-lean in the current .#lean shell and rebuild the manual.";
+for (const file of [renderer, "graph-libs/d3.min.js", "graph-libs/d3-graphviz.min.js", "graph-libs/LICENSES.txt"]) {
+  const asset = fs.statSync(path.join(directory, file), { throwIfNoEntry: false });
+  if (!asset?.isFile() || !asset.size) throw Error("Missing or empty " + file + ". " + remedy);
+}
+const graph = fs.readFileSync(path.join(directory, renderer), "utf8");
+const defaults = graph.match(/^\s*const\s+defaultGraphRuntimeLibraryUrls\s*=\s*\{([^}]*)\}/m)?.[1] ?? "";
+const fields = defaults.split(",").map(field => field.trim()).filter(Boolean).sort();
+if (fields.length !== 2 || !/^d3\s*:\s*(["'])graph-libs\/d3\.min\.js\1$/.test(fields[0]) ||
+    !/^graphviz\s*:\s*(["'])graph-libs\/d3-graphviz\.min\.js\1$/.test(fields[1])) {
+  throw Error("Expected bundled Blueprint graph libraries. " + remedy);
+}
+
 const site = new URL("https://manual.invalid/site/");
 const manifest = JSON.parse(fs.readFileSync(path.join(directory, "-verso-data/blueprint-manifest.json")));
 const previews = new Map(manifest.previews.map(p => [p.key, p]));

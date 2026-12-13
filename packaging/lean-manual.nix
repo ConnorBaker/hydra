@@ -35,6 +35,7 @@ pkgs.stdenv.mkDerivation {
     pkgs.openssl
   ];
   LEAN_CC = "${pkgs.stdenv.cc}/bin/cc";
+  HYDRA_GRAPH_ASSETS = import ./lean-graph-assets.nix { inherit pkgs; };
   strictDeps = true;
   dontConfigure = true;
   passthru.lean = leanRuntime.lean;
@@ -42,6 +43,8 @@ pkgs.stdenv.mkDerivation {
   buildPhase = ''
     runHook preBuild
     ${setupLake}
+    ${pkgs.patch}/bin/patch --batch --forward --fuzz=0 -d .lake/packages/VersoBlueprint -p1 \
+      < ${./patches/verso-blueprint-local-graph.patch}
     lake exe vbp build
     lake exe vbp check --site _out/site/html-multi
     node ${../scripts/check-blueprint-graph.cjs} _out/site/html-multi

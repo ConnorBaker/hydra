@@ -570,16 +570,23 @@
                   git -C "$grpc" apply "$patch"
                 fi
               done
+              blueprint=.lake/packages/VersoBlueprint
+              patch=${./packaging/patches/verso-blueprint-local-graph.patch}
+              if ! git -C "$blueprint" apply --reverse --check "$patch" 2>/dev/null; then
+                git -C "$blueprint" apply "$patch"
+              fi
             '';
           };
         in
         {
           lean = pkgs.mkShell {
+            HYDRA_GRAPH_ASSETS = import ./packaging/lean-graph-assets.nix { inherit pkgs; };
             packages = [
               leanToolchain
               prepareLean
               pkgs.git
               pkgs.curl
+              pkgs.jq
               pkgs.python3
               pkgs.nodejs
               pkgs.pkg-config
