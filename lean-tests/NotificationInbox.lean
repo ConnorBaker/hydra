@@ -231,9 +231,35 @@ private def provisioning (sqlite dir : String) : IO Unit := do
   require ((← db sqlite path "SELECT count(*) FROM hydra_notifications;") == "1")
     "failed provision removed retained rows"
 
+-- A view can still return a matching lineage or a plausible empty journal.
+-- Check the original handle as well as reopening after each replacement.
+private def replacements (sqlite dir : String) : IO Unit := do
+  for table in ["hydra_notifications", "hydra_notifications_lineage"] do
+    let path := dir ++ "/" ++ table
+    let original ← SQLite.provision sqlite path
+    let store : Journal := original.publisher "test"
+    let row := Subscribers.occurrence 5 17 42
+    require ((← store.record row) == .recorded) "record failed before replacement"
+    let keep := if table == "hydra_notifications" then "0" else "1"
+    discard <| db sqlite path s!"
+      ALTER TABLE {table} RENAME TO retained;
+      CREATE VIEW {table} AS SELECT * FROM retained WHERE {keep};"
+    let .error _ ← store.pending.toBaseIO
+      | throw (IO.userError s!"old handle accepted replacement view {table}")
+    let .error _ ← (SQLite.resume sqlite path original.identity).toBaseIO
+      | throw (IO.userError s!"resumed replacement view {table}")
+  let path := dir ++ "/wal"
+  require ((← db sqlite path "PRAGMA journal_mode = WAL;") == "wal") "WAL setup failed"
+  let .error _ ← (SQLite.provision sqlite path).toBaseIO
+    | throw (IO.userError "provisioned a WAL database")
+  require ((← db sqlite path "PRAGMA journal_mode;") == "wal") "provision changed WAL mode"
+  require ((← db sqlite path "SELECT count(*) FROM sqlite_schema;") == "0")
+    "provision changed the WAL database schema"
+
 def main (args : List String) : IO Unit := do
   let [sqlite] := args | throw (IO.userError "expected the SQLite executable")
   IO.FS.withTempDir fun root => do
+    replacements sqlite root.toString
     provisioning sqlite root.toString
     history sqlite root.toString
     exercise sqlite root.toString

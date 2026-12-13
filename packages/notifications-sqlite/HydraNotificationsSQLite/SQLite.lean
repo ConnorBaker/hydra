@@ -24,33 +24,42 @@ public structure History where
 
 private def domain := "hydra_notifications"
 
+private def retained := "
+  (SELECT journal_mode FROM pragma_journal_mode) = 'delete' AND
+  (SELECT count(*) FROM pragma_table_list WHERE schema = 'main' AND type = 'table'
+    AND strict = 1 AND name COLLATE NOCASE IN ('hydra_notifications', 'hydra_notifications_lineage')) = 2"
+
 /-- Reopen a retained history without creating a file, schema or identity.
-Every subsequent command repeats the identity check under its own lock. -/
+Each command checks the mode, both tables and identity under its own lock.
+The deployment must still preserve the schema and its contents. -/
 public def resume (executable database : System.FilePath) (identity : String) : IO History := do
   let database ← absoluteDatabasePath database
   let lineage := atIdentity domain identity executable database
-  let run := queryPinned lineage executable database
+  let run := queryPinnedWhen lineage executable database 5000 retained
   discard <| run "SELECT scope, id, destination, payload, receipt FROM hydra_notifications LIMIT 0;"
   return ⟨identity, run⟩
 
 /-- Initialize local storage and obtain its identity. Use `resume` when an
-existing history is required. Durability assumes a filesystem honoring the
-SQLite rollback journal and EXTRA synchronization. -/
+existing history is required. Require DELETE mode without changing it.
+Durability assumes a filesystem honoring the SQLite rollback journal and
+EXTRA synchronization. -/
 public def provision (executable database : System.FilePath) : IO History := do
-  let database ← initializeStore executable database ""
+  let database ← absoluteDatabasePath database
   -- Feed complete statements on separate lines. The shell may continue
   -- after a failed CHECK within a single SQL argument even with -bail.
   -- On stdin the first failure closes the connection before COMMIT.
   let identity ← runInput executable #["-batch", "-bail", "-init", "/dev/null", "-noheader",
-    "-list", "-cmd", ".timeout 5000", "-ifexists", "--", database.toString] "
+    "-list", "-cmd", ".timeout 5000", "--", database.toString] "
     PRAGMA synchronous = EXTRA;
     PRAGMA temp_store = MEMORY;
     BEGIN IMMEDIATE;
     CREATE TEMP TABLE provision (
+      mode TEXT NOT NULL CHECK (mode = 'delete'),
       prior INTEGER NOT NULL CHECK (prior IN (0, 2)),
       views INTEGER NOT NULL CHECK (views = 0)
     );
-    INSERT INTO provision SELECT count(*), count(*) FILTER (WHERE type = 'view')
+    INSERT INTO provision SELECT (SELECT journal_mode FROM pragma_journal_mode),
+      count(*), count(*) FILTER (WHERE type = 'view')
       FROM sqlite_schema WHERE type IN ('table', 'view')
       AND name COLLATE NOCASE IN ('hydra_notifications', 'hydra_notifications_lineage');
     CREATE TABLE IF NOT EXISTS hydra_notifications (
