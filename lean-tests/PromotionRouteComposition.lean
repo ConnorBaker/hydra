@@ -82,10 +82,15 @@ def main (args : List String) : IO Unit := do
       "configured worker did not receive the exact grant"
     let some managed := journal.managed | throw (IO.userError "configured worker did not open its launch journal")
     require ((← managed.claim grant.key grant.dispatch occurrence) = .acquired) "worker did not consume the grant"
-    requireError "different authority mode" (Hydra.Agent.RecoveryPostgres.openWith target.transaction pool 1
-      (.routed scope))
-    requireError "different authority mode" (Hydra.Agent.RecoveryPostgres.openWith target.transaction pool 1
-      (.externalRoute scope ⟨provider.systemId, "another-route-authority"⟩))
+    let some writer := target.writers.find? (·.writer == old.writer)
+      | throw (IO.userError "missing configured old writer")
+    let client ← writer.service.client
+    let locate : IO (Option (Route × IO.Process.SpawnArgs)) := pure (some (old, client))
+    let localRoute := LaunchAuthority.routed scope locate
+    let otherRoute := LaunchAuthority.externalRoute scope
+      ⟨provider.systemId, "another-route-authority"⟩ systemId locate
+    requireError "different authority mode" (Hydra.Agent.RecoveryPostgres.openWith localRoute pool 1)
+    requireError "different authority mode" (Hydra.Agent.RecoveryPostgres.openWith otherRoute pool 1)
     IO.FS.writeFile launchFile (toJson (LaunchLedger.postgresRoutedAuthority target pool 1)).compress
   | "fence" =>
     requireError "promotion routes require the durable authority writer"

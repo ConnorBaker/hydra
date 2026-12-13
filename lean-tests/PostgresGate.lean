@@ -40,6 +40,7 @@ private def candidateCannotServe (app : Connection) : IO Unit :=
   requireEpochFence (Hydra.Completion.Postgres.Gate.transaction app scope standby
     "SELECT count(*) FROM public.events")
 
+private def otherScope := "different scope"
 private def pool := "routed-fixture"
 private def managedKey : Key := ⟨30, 0⟩
 private def grant : Hydra.Agent.ExecutionAuthority.Handle UInt64 UInt64 String :=
@@ -85,7 +86,9 @@ private def seedRouted (target : SQLiteRoute.Target) (old : RecoveryPostgres.Ser
   assertThat ((← managed.claim grant.key grant.dispatch identity) = .acquired)
     "routed worker did not consume one launch permission"
   requireModeConflict (RecoveryPostgres.openService old pool 1)
-  requireModeConflict (RecoveryPostgres.openWith execute pool 1 (.routed "different scope"))
+  let client ← old.client
+  let other := LaunchAuthority.routed otherScope (pure (some (primary, client)))
+  requireModeConflict (RecoveryPostgres.openWith other pool 1)
   assertThat ((← RecoveryPostgres.readClaim old pool 1 grant.key grant.dispatch).isNone)
     "a fixed detached worker recovered a routed launch claim"
   let payload := String.ofList (List.replicate (192 * 1024) 'x')
@@ -135,8 +138,8 @@ private def verifyRouted (target : SQLiteRoute.Target) : IO Unit := do
 
 private def checkCached (old : RecoveryPostgres.Service) (root : System.FilePath) : IO Unit := do
   let client ← old.client
-  let cached := Postgres.routedTransaction scope (pure (some (primary, client)))
-  let (store, _) ← RecoveryPostgres.openWith cached pool 1 (.routed scope)
+  let cached := LaunchAuthority.routed scope (pure (some (primary, client)))
+  let (store, _) ← RecoveryPostgres.openWith cached pool 1
   assertThat ((← store.read grant.key) = .pending) "expected pending on the old route before fencing"
   IO.FS.writeFile (root / "routed-ready") ""
   -- The parent signals after the successor has verified its terminal decision.
@@ -146,7 +149,7 @@ private def checkCached (old : RecoveryPostgres.Service) (root : System.FilePath
     "SELECT state FROM hydra_reserved_launch_completion.recoverable_requests WHERE request_id = 30" true
   assertThat (raw = "pending") "old writer was unreachable or did not have the stale snapshot"
   requireEpochFence (store.authority grant.key)
-  requireEpochFence (RecoveryPostgres.readClaimWith cached pool 1 grant.key grant.dispatch (.routed scope))
+  requireEpochFence (RecoveryPostgres.readClaimWith cached pool 1 grant.key grant.dispatch)
 
 def main (args : List String) : IO Unit := do
   let [phase, psql, sqlite, root, cluster] := args
@@ -169,6 +172,8 @@ def main (args : List String) : IO Unit := do
   | "provision" =>
     assertThat (Hydra.Completion.Postgres.Promotion.directFork? "1\t0/FF\tparent\n" 2 3 = none)
       "an older common ancestor was accepted as the exact source timeline"
+    -- Both scopes must pass the writer gate to exercise the pool binding itself.
+    assertThat (← Postgres.Gate.provision admin otherScope primary "") "could not provision the other scope"
     assertThat (← provision plan) "could not provision the verified primary gate"
     assertThat ((← routing.provision scope primary request.watermark) = .created) "could not provision routing"
     let completion ← routed

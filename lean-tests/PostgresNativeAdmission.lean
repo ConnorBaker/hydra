@@ -47,8 +47,10 @@ private def contested (arrivals : Std.Mutex Nat) (key : Key) (snapshot : Snapsho
   throw (IO.userError "missing peer planner")
 
 private def exercise (psql : System.FilePath) : IO Unit := do
-  let tx := Postgres.transactionOn {cmd := psql.toString}
-  let (store, launches) ← RecoveryPostgres.openWith tx pool 1
+  let client : IO.Process.SpawnArgs := {cmd := psql.toString}
+  let tx := Postgres.transactionOn client
+  let authority := RecoveryPostgres.LaunchAuthority.fixed (pure client)
+  let (store, launches) ← RecoveryPostgres.openWith authority pool 1
   let journal ← PostgresGrantProposalJournal.openWith tx ("native-realization/" ++ pool)
   let triggers ← PostgresJobsetRunRegistry.openWith tx
   let intents ← PostgresRealizationRegistration.openWith tx 0 99
@@ -122,7 +124,7 @@ private def exercise (psql : System.FilePath) : IO Unit := do
 
   let arrivals ← Std.Mutex.new 0
   let submit (key : Key) := do
-    let (peer, _) ← RecoveryPostgres.openWith tx pool 1
+    let (peer, _) ← RecoveryPostgres.openWith authority pool 1
     run (← NativeWorker.openWith peer config tools) (contested arrivals key) all
   let left ← IO.asTask (prio := .dedicated) (submit b)
   let right ← IO.asTask (prio := .dedicated) (submit c)
