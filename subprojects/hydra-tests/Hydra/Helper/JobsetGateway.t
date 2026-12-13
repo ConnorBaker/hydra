@@ -2,6 +2,7 @@ use strict;
 use warnings;
 use Test::More;
 use HTTP::Response;
+use LWP::Protocol::http;
 use JSON::MaybeXS qw(encode_json);
 use Hydra::Helper::JobsetGateway;
 
@@ -32,6 +33,24 @@ sub rejects {
     my $ok = eval { reply(@args); 1 };
     ok(!$ok, $label);
 }
+
+{
+    # Have the actual user agent synthesize a response without opening a socket.
+    no warnings 'redefine';
+    my $client = Hydra::Helper::JobsetGateway->new('http://localhost');
+    my $calls = 0;
+    local *LWP::Protocol::http::request = sub { ++$calls; die "private transport details\n" };
+    eval { $client->read_jobset('p', 'j') };
+    is($@, "LWP internal response (status 500)\n", 'internal failure without exception details');
+    eval { $client->trigger_jobset('p', 'j', 0, 'request') };
+    is($@, "LWP internal response (status 500)\n", 'same diagnostic for a failed trigger');
+    is($calls, 2, 'neither request retried');
+}
+$response = HTTP::Response->new(500, 'private reason', [], 'private body');
+$response->protocol('HTTP/1.1');
+$response->header('Client-Warning' => 'Internal response');
+eval { $read->() };
+is($@, "Jobset gateway returned HTTP 500\n", 'wire response despite a matching header');
 
 my $rows = [{%$key, runId => undef}];
 is_deeply(reply($list, 200, {jobsets => $rows}), $rows, 'complete list');

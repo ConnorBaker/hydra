@@ -350,11 +350,30 @@ def queue_scenario(scheduler, phase, work, sqlite, port, launches, gate):
     subprocess.run([scheduler, "reconcile", config, "--once"], check=True, timeout=15, capture_output=True)
     assert sql(states) == "31:pending:1\n32:pending:1\n33:pending:1"
     consume(missing_route)
+    # Model an upgrade after visiting the unrouted hold. A reader resuming
+    # the bare v1 anchor would skip directly to the runnable producer.
+    cursors = "hydra_queue_window_cursor"
+
+    def scope(version):
+        roster = [[route["authority"], route["claimant"]]]
+        key = json.dumps([f"held-evaluation-v{version}", roster], separators=(",", ":"))
+        return f"X'{key.encode().hex()}'"
+
+    def marker():
+        raw = sql(f"SELECT revision, CAST(anchor AS TEXT) FROM {cursors} WHERE scope = {scope(2)}")
+        revision, _, anchor = raw.partition("|")
+        return (int(revision), json.loads(anchor)) if anchor else None
+
+    blocked = (1, {"after": "1:0:31", "through": "2"})
+    assert marker() == blocked
+    sql(f"UPDATE {cursors} SET scope = {scope(1)}, anchor = CAST('1:0:31' AS BLOB) WHERE scope = {scope(2)}")
+    consume(missing_route)
+    assert marker() == blocked
     with (work / "queue-consumer.log").open("w") as log:
         active = subprocess.Popen([scheduler, "execute-evaluations", config], stdout=log, stderr=subprocess.STDOUT)
         try:
             await_observation(
-                lambda: sql("SELECT CAST(anchor AS TEXT) FROM hydra_queue_window_cursor;").endswith(":32"),
+                lambda: marker() == (2, {"after": "2:0:32", "through": "2"}),
                 "headless evaluator advanced its bounded page",
             )
             phase("queue-observe")
@@ -380,6 +399,7 @@ def queue_scenario(scheduler, phase, work, sqlite, port, launches, gate):
     consume()
     assert sql(states) == "31:pending:1\n32:succeeded:0\n33:pending:1"
     started = [line.split()[0] for line in launches.read_text().splitlines()]
+    assert sql(f"SELECT revision, CAST(anchor AS TEXT) FROM {cursors} WHERE scope = {scope(1)}") == "1|1:0:31"
     assert started.count("queue-fixture") == 1, "headless replacement restarted an existing producer"
     print("headless evaluator consumes a bounded named grant, streams before exit, and recovers exact release")
 

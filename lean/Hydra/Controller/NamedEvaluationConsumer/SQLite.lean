@@ -133,22 +133,22 @@ public def run (config : Config) (maximumEvaluation : UInt64) (once : Bool)
     NamedEvaluationMaterialization.openSweep sqlite config.ledger registrations store config.resourceLimits
       maximumEvaluation batch policy (fun authority => routes[authority]?.map Prod.snd)
   let roster := config.evaluators.map fun route => (route.authority, toString route.claimant)
-  let observe ← DurableQueue.SQLiteCursor.openEvaluationSweep sqlite config.ledger roster
-  let page := fun after => ResourceReservedSQLite.heldPage sqlite config.ledger maximumEvaluation after batch
+  let lineage := store.authority.lineage
+  let observe ← DurableQueue.SQLiteCursor.openEvaluationSweep sqlite config.ledger roster lineage
   repeat
     if ← IO.checkCanceled then return
     let reportTask ← reports.mapM fun sweep => IO.asTask (prio := .dedicated) sweep
     let result ← (do
       let cursor ← observe
-      let rows ← page cursor.after
-      let rows ← if rows.isEmpty && cursor.after.isSome then page none else pure rows
+      let (rows, marker) ← ResourceReservedSQLite.heldRound sqlite config.ledger maximumEvaluation cursor.after
+        batch (lineage := lineage)
       let workers ← rows.mapM fun row => IO.asTask (prio := .dedicated) (advanceHeld store routes row)
       let mut failed := false
       for (row, worker) in rows.zip workers do
         if let .error cause ← IO.wait worker then
           failed := true
           IO.eprintln s!"hydra-scheduler: held evaluation {row.anchor}: {cause}"
-      if let some last := rows.back? then discard <| cursor.advance last.anchor
+      if let some token := marker then discard <| cursor.advance token
       if failed && once then throw (IO.userError "the evaluation pass had unavailable observations")
       : IO Unit).toBaseIO
     let reportResult ← reportTask.mapM fun task => do

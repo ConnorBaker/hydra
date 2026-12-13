@@ -247,20 +247,32 @@ let
       runHook postInstall
     '';
   };
-  lean = pkgs.runCommand "hydra-lean-library" { nativeBuildInputs = [ pkgs.makeWrapper ]; } ''
-    mkdir -p "$out/bin" "$out/lib/lean"
-    ln -s ${fixtures}/bin/* "$out/bin/"
-    for package in ${interpreter} ${
-      lib.escapeShellArgs (map (drv: drv.modules) (builtins.attrValues (apps // verifiers)))
-    }; do
-      cp -Rs --no-preserve=mode "$package/lib/lean/." "$out/lib/lean/"
-    done
-    makeWrapper ${leanToolchain}/bin/lean "$out/bin/hydra-lean" --set LEAN_PATH "$out/lib/lean"
-  '';
+  library =
+    name: executables: programs:
+    pkgs.runCommand name { nativeBuildInputs = [ pkgs.makeWrapper ]; } ''
+      mkdir -p "$out/bin" "$out/lib/lean"
+      ln -s ${executables}/bin/* "$out/bin/"
+      for package in ${interpreter} ${
+        lib.escapeShellArgs (map (drv: drv.modules) (builtins.attrValues programs))
+      }; do
+        cp -Rs --no-preserve=mode "$package/lib/lean/." "$out/lib/lean/"
+      done
+      makeWrapper ${leanToolchain}/bin/lean "$out/bin/hydra-lean" --set LEAN_PATH "$out/lib/lean"
+    '';
+  # GrpcRegistrations imports each production executable root dynamically.
+  productionLibrary = library "hydra-lean-production-library" binaries apps;
+  lean = library "hydra-lean-library" fixtures (apps // verifiers);
 in
 binaries
 // {
   inherit components;
   production = binaries;
 }
-// lib.optionalAttrs withFixtures { inherit fixtures lean interpreter; }
+// lib.optionalAttrs withFixtures {
+  inherit
+    fixtures
+    lean
+    interpreter
+    productionLibrary
+    ;
+}

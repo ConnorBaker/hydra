@@ -647,8 +647,8 @@ Native fixture — charge before Start, lose grant and Start replies, recover th
 The {bpref "headless-named-evaluation-consumer"}[headless consumer] reads grants from the packaged queue used by the {bpref "web-named-queue"}[scheduled gateway]. Other modes retain separate policies.
 :::
 
-:::definition "headless-named-evaluation-consumer" (parent := "evaluation-admission-implementation") (uses := "named-capacity-evaluator-dispatch, headless-named-capacity-admission, durable-window-cursor") (lean := "Hydra.Completion.ResourceReservedSQLite.heldPage, Hydra.Controller.DurableQueue.SQLiteCursor.openEvaluationSweep, Hydra.Controller.NamedEvaluationConsumer.run")
-`hydra-scheduler execute-evaluations` scans initialized queue storage for charged calls within the evaluation range. Its durable roster-scoped cursor bounds passes, skips unavailable work and wraps. It grants no permission. Multiple consumers can retry the same attributed Start.
+:::definition "headless-named-evaluation-consumer" (parent := "evaluation-admission-implementation") (uses := "named-capacity-evaluator-dispatch, headless-named-capacity-admission, held-grant-rounds") (lean := "Hydra.Controller.DurableQueue.SQLiteCursor.openEvaluationSweep, Hydra.Controller.NamedEvaluationConsumer.run")
+`hydra-scheduler execute-evaluations` scans initialized queue storage for charged calls within the evaluation range. Its {bpref "held-grant-rounds"}[roster-scoped cursor] advances past unavailable work and wraps. It grants no permission. Multiple consumers can retry the same attributed Start.
 
 Check each held receipt against its route. Open attempts require fresh exact dispatch before Start. Restart reuses grant, attempt and token. Successors need fresh attempts. Verified sealed predecessors can settle after positive quiescence. Independent {bpref "named-report-checkpoint"}[report sweeps] can read positives during capture and after settlement.
 

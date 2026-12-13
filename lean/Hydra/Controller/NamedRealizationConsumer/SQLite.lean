@@ -176,14 +176,13 @@ public def runFile (file : System.FilePath) (first last : UInt64) (once : Bool)
   let ledger ← attach id store journal inspect
   let observe ← DurableQueue.SQLiteCursor.openRealizationSweep sqlite config.ledger
     (config.realizationWorkers.map (·.claimant)) lineage
-  let page := fun after => ResourceReservedSQLite.heldPage sqlite config.ledger last after batch first (some lineage)
   repeat
     if ← IO.checkCanceled then return
     try
       verify
       let cursor ← observe
-      let rows ← page cursor.after
-      let rows ← if rows.isEmpty && cursor.after.isSome then page none else pure rows
+      let (rows, marker) ← ResourceReservedSQLite.heldRound sqlite config.ledger last cursor.after batch first
+        (some lineage)
       let tasks ← rows.mapM fun row => IO.asTask (prio := .dedicated) do
         let some client := clients[row.call.request.claimant]?
           | throw (IO.userError "no route for this realization claimant")
@@ -194,7 +193,7 @@ public def runFile (file : System.FilePath) (first last : UInt64) (once : Bool)
           failed := true
           IO.eprintln s!"hydra-scheduler: held realization {row.anchor}: {cause}"
       verify
-      if let some last := rows.back? then discard <| cursor.advance last.anchor
+      if let some token := marker then discard <| cursor.advance token
       if failed && once then throw (IO.userError "the realization pass had unavailable observations")
     catch cause =>
       if once then throw cause

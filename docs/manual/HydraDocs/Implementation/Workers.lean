@@ -47,6 +47,7 @@ import Hydra.Controller.DurableQueue.Pins
 import Hydra.Controller.DurableQueue.RealizationEligibility
 import Hydra.Controller.DurableQueue.SQLiteCursor
 import Hydra.Controller.DurableQueue.SQLiteIdentity
+import Hydra.Controller.JobsetRunRegistry.HeldRevisits
 import Hydra.Controller.LiveAdmission
 import Hydra.Controller.NamedRealizationConsumer
 import Hydra.Controller.NamedRealizationConsumer.SQLite
@@ -213,7 +214,7 @@ Settle any returned comparison as a receipt, preserving the assignment and hold 
 :::
 
 :::definition "durable-queue-admission" (parent := "queue-admission-implementation") (uses := "live-first-grant-admission, retiring-live-admission, phase-advice-fallback, phase-forecast-feed, phase-forecast-guard") (lean := "Hydra.Controller.DurableQueue.refineForecastAt, Hydra.Controller.DurableQueue.refineForecast, Hydra.Controller.DurableQueue.withForecast, Hydra.Controller.DurableQueue.planLocal, Hydra.Controller.DurableQueue.run, Hydra.Controller.DurableQueue.runFile, Hydra.Controller.DurableQueue.SQLiteIdentity.bind")
-Enrollment fixes eligible workers and grant inputs. The finite inventory interleaves evaluation and realization registrations, alternating priority on wakes. Replay rechecks scope before preparation or submission.
+Enrollment fixes eligible workers and grant inputs. By default, the queue interleaves evaluation and realization registrations. Each process starts with evaluation and alternates which class goes first. With `registrationPageSize`, each pass takes fresh work from one source. Replay rechecks scope before preparation or submission.
 
 SQLite binds both registration role identities before admission. Moving the database preserves access. Replacing it with independent registrations fails even at the same path and numeric keys. Unbound requests or preparations require migration.
 
@@ -243,11 +244,11 @@ Physical bounds need execution and settlement evidence beyond ledger charges. Th
 :::definition "remote-planning-windows" (parent := "queue-admission-implementation") (uses := "grpc-snapshot-planner, snapshot-restricted-placements") (lean := "Hydra.Scheduler.Grpc.selectWindow, Hydra.Scheduler.Grpc.planRemoteBefore")
 Windows include the parent resources and whole requests with offers. Count encoded envelope and entry bytes before sending. Report individually oversized requests as waiting and continue with others.
 
-Scan generation IDs cyclically by strict successor, even if the anchor disappears. Keep selected requests in snapshot order. Each window has its own correlation ID. Relabeling a validated plan to its parent preserves the capacity check. Recheck against the original offers.
+Without registration paging, scan generation IDs cyclically by strict successor, even if the anchor disappears. Keep selected requests in snapshot order. Each window has its own correlation ID. Relabeling a validated plan to its parent preserves the capacity check. Recheck against the original offers.
 :::
 
 :::definition "durable-window-cursor" (parent := "queue-admission-implementation") (uses := "durable-queue-admission, remote-planning-windows") (lean := "Hydra.Controller.DurableQueue.WindowCursor, Hydra.Controller.DurableQueue.SQLiteCursor.openScope")
-SQLite binds one anchor per unordered evaluation scope set to registration identities and pool. Advance on the first valid window reply per sweep, even an empty plan. Invalid or unavailable replies leave it fixed. Revision comparison rejects stale writes after wrap.
+Without registration paging, SQLite binds one anchor per unordered evaluation scope set to registration identities and pool. Advance on the first valid window reply per sweep, even an empty plan. Invalid or unavailable replies leave it fixed. Revision comparison rejects stale writes after wrap.
 
 Forecast comparison keeps window membership, byte limits and absolute deadline but uses a distinct ID. It cannot advance the cursor. Oversize forecasts and timeouts preserve the first plan. Local file reads can exhaust the deadline. Transport limits exclude local IO and observation callbacks.
 
@@ -293,19 +294,39 @@ The bound assumes serial sampling and flag propagation. Elapsed time and grant l
 :::
 
 :::definition "remote-queue-placement" (parent := "queue-admission-implementation") (uses := "durable-window-cursor, validated-placement-candidates") (lean := "Hydra.Controller.DurableQueue.RemotePlanner, Hydra.Controller.DurableQueue.PlannerSweep, Hydra.Scheduler.Grpc.planRemoteBefore")
-Each exchange uses a dedicated native gRPC connection. A snapshot can include both work classes. One monotonic sweep deadline covers dialing, handshake and RPC. After deferral, retry remaining eligible window offers with refreshed holds. Require one HTTP 200 and one `content-type` in initial headers, one framed message and one successful gRPC trailer status. Accept `application/grpc` or `application/grpc+proto` before parameters.
+Each exchange uses a dedicated native gRPC connection. With the full inventory, a snapshot can include both work classes. One monotonic sweep deadline covers dialing, handshake and RPC. After deferral, retry remaining eligible window offers with refreshed holds. Require one HTTP 200 and one `content-type` in initial headers, one framed message and one successful gRPC trailer status. Accept `application/grpc` or `application/grpc+proto` before parameters.
 
 Validate the whole plan against the snapshot and recover exact calls before ledger adjudication. An invalid, unavailable or empty first plan yields no fresh candidates. Failed advice preserves the first plan. Prepared operations recover independently.
 :::
 
+## Revisiting held grants
+
+:::theorem "held-grant-revisit" (parent := "queue-admission-implementation") (uses := "finite-report-sweep") (lean := "Hydra.Controller.JobsetRunRegistry.Recovery.Sweep, Hydra.Controller.JobsetRunRegistry.Recovery.Sweep.rows, Hydra.Controller.JobsetRunRegistry.Recovery.held_revisit, Hydra.Controller.JobsetRunRegistry.Recovery.absent_at_restart")
+Suppose each round reads strictly ordered snapshots from a finite set of possible keys. Use a positive page limit and advance to the last key returned. At the first empty suffix, start a new round below the target key. In this new round, the target must be visible on every read that starts below it.
+
+The new round reaches the target. Count nonempty pages from the current cursor up to but excluding the page that reaches it in the new round. This count is bounded by the number of possible keys above the current cursor in this round plus the number below the target in the new round.
+
+If key 1 disappears on the first read after restart, a page ending at 2 can skip it even if it reappears immediately.
+:::
+
+Apply this bound to successful cursor advances in order. The scan needs exact pages in database order, continued progress and a target that stays visible as above. It bounds neither elapsed time nor retries and says nothing about the contents of a grant with that key.
+
+:::definition "held-grant-rounds" (parent := "queue-admission-implementation") (uses := "held-grant-revisit, worker-ledger-continuity, sqlite-named-capacity-ledger, durable-window-cursor") (lean := "Hydra.Completion.ResourceReservedSQLite.heldPage, Hydra.Completion.ResourceReservedSQLite.heldRound")
+Both named consumers pin held-grant reads and cursor updates to the ledger history. Evaluation has one cursor per roster of authority and claimant pairs. Realization has a separate cursor per set of claimants. The upgrade starts v2 cursors from the beginning, leaves v1 cursor rows intact and preserves existing grants.
+
+Each round scans the role’s request range through the highest held request ID seen at the start. Pages sort request IDs numerically, then generations and operations as text. After attempting a page, even if individual calls fail, the consumer saves the last tuple and upper bound together if the cursor revision still matches. An empty suffix starts a fresh round even if the grant at the upper bound disappeared.
+
+Without that limit, a higher request arriving before each one-row pass can keep the scan from returning to the first grant. Higher IDs now wait for a later round. New grants in the remaining range can still join this one. Overlapping consumers can attempt the same page. A {bpref "held-grant-revisit"}[revisit] guarantees neither dispatch nor release.
+:::
+
 ## Dispatching a named realization
 
-:::definition "headless-named-realization-consumer" (parent := "queue-admission-implementation") (uses := "headless-named-capacity-admission, worker-ledger-continuity, controller-worker-dispatch, durable-worker-launch-permission") (lean := "Hydra.Controller.NamedRealizationConsumer.runFile, Hydra.Controller.NamedRealizationConsumer.attach, Hydra.Controller.NamedRealizationConsumer.Ledger.verify, Hydra.Controller.NamedRealizationConsumer.advance, Hydra.Controller.WorkerDispatch.ScopedTransport.viaGrpc, Hydra.Completion.ResourceReservedSQLite.openPinnedStore, Hydra.Controller.DurableQueue.SQLiteCursor.openRealizationSweep, Hydra.Completion.ResourceReservedSQLite.heldPage, Hydra.Agent.LaunchDescriptor.NamedCapacity.interpret, Hydra.Controller.WorkerDispatch.Client.advance, Hydra.Controller.WorkerDispatch.Client.retire, Hydra.Agent.Recovery.prepareNamedSQLite, Hydra.Agent.Recovery.openNamedSQLite, Hydra.Agent.ReservationScope.openNamedSQLite, Hydra.Agent.ReservationScope.readNamedSQLite, Hydra.Completion.ResourceReservedSQLite.exactCharges, Hydra.Agent.ExecutionAuthority.openNix")
-`hydra-scheduler execute-realizations` pages through holds by configured claimants. Recover the original grant and assignment. For current dispatches, compare worker results with the derivation, output name and any known path before proposing success. Unconfirmed commands may leave held work for retry. Diagnostics cannot establish permission use. Retire stale grants. The journal fences unused permission. Consumed permission can outlive its caller.
+:::definition "headless-named-realization-consumer" (parent := "queue-admission-implementation") (uses := "headless-named-capacity-admission, held-grant-rounds, worker-ledger-continuity, controller-worker-dispatch, durable-worker-launch-permission") (lean := "Hydra.Controller.NamedRealizationConsumer.runFile, Hydra.Controller.NamedRealizationConsumer.attach, Hydra.Controller.NamedRealizationConsumer.Ledger.verify, Hydra.Controller.NamedRealizationConsumer.advance, Hydra.Controller.WorkerDispatch.ScopedTransport.viaGrpc, Hydra.Completion.ResourceReservedSQLite.openPinnedStore, Hydra.Controller.DurableQueue.SQLiteCursor.openRealizationSweep, Hydra.Agent.LaunchDescriptor.NamedCapacity.interpret, Hydra.Controller.WorkerDispatch.Client.advance, Hydra.Controller.WorkerDispatch.Client.retire, Hydra.Agent.Recovery.prepareNamedSQLite, Hydra.Agent.Recovery.openNamedSQLite, Hydra.Agent.ReservationScope.openNamedSQLite, Hydra.Agent.ReservationScope.readNamedSQLite, Hydra.Completion.ResourceReservedSQLite.exactCharges, Hydra.Agent.ExecutionAuthority.openNix")
+`hydra-scheduler execute-realizations` pages through all realization holds and looks up each claimant’s route. Recover the original grant and assignment. For current dispatches, compare worker results with the derivation, output name and any known path before proposing success. Unconfirmed commands may leave held work for retry. Diagnostics cannot establish permission use. Retire stale grants. The journal fences unused permission. Consumed permission can outlive its caller.
 
 Provision the launch journal and reservation identity before admission. First activation requires no holds. Read lineage and active scope together before opening both handles. Match their histories and pin page and cursor. Each SQLite send checks both values transactionally and carries the original scope. Local unused retirement checks scope at write. Workers check history, scope and claimant. Local and delegated direct claims check charges transactionally. Decision and release need separate evidence. `trustDirectSuccess` requires success to cover all physical work. Worker loss after claim can strand charges.
 
-Held scans wrap at exhaustion. Continuous growth can delay revisits. {bpref "bounded-registration-pages"}[Registration cuts] cover fresh admission only. Publication requires separate evidence.
+{bpref "held-grant-rounds"}[Held rounds] revisit charged work. {bpref "bounded-registration-pages"}[Registration cuts] cover fresh admission only. Publication requires separate evidence.
 :::
 
 :::theorem "named-queue-pin-observation" (parent := "queue-admission-implementation") (uses := "headless-named-realization-consumer") (lean := "Hydra.Controller.DurableQueue.Pins.decode, Hydra.Controller.DurableQueue.Pins.decode_ok")

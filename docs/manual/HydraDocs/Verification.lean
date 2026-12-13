@@ -71,7 +71,11 @@ nix build -L --no-link .#hydra-design-manual
 bash scripts/test-lean-linux.sh
 ```
 
-The runner snapshots the Git flake once and evaluates groups of guests separately to limit memory use. Nix can reuse components across groups. The runner lists standalone checks in `lean-tests/` and `subprojects/nar-transfer/` and VM checks in `nixos-tests/`. Interpreted fixtures can select `hydra-lean-runtime.interpreter`. The full `lean-laws` suite uses `hydra-lean-runtime.lean`, which also includes production and fixture executables.
+The runner snapshots the Git flake once and evaluates groups of guests separately to limit memory use. Nix can reuse components across groups. The runner lists standalone checks in `lean-tests/` and `subprojects/nar-transfer/` and VM checks in `nixos-tests/`.
+
+Interpreted fixtures can select `hydra-lean-runtime.interpreter`. The `lean-laws` suite uses `hydra-lean-runtime.productionLibrary` to run production executables and import each entry point for the gRPC registration check. The combined `hydra-lean-runtime.lean` package also includes the VM verifier executables and their modules.
+
+Nix prebuilds the patched `vbp` executable and the manual’s external Lean dependencies in `hydra-manual-tools`. Prose and CSS edits can reuse this build. Changing the set of external imports can invalidate it. To render `hydra-design-manual`, Lake uses a writable copy of the tools and builds the local modules reachable from `HydraDocsMain`. It may relink libraries.
 
 The manual package runs the native Blueprint checker, then `scripts/check-blueprint-graph.cjs` against the generated site. The second check follows every claim to its local anchor, verifies the preview association and rejects cycles or missing graph nodes. A valid graph can still contain open specifications. Inspect the prose backlog and the prerequisite frontier of the guarantee under review.
 
@@ -116,7 +120,7 @@ Nix groups Batteries, CSLib and Mathlib together. On a cold build, the direct ga
 
 In the pinned Lean shell, regenerate the graph after changing imports, source paths or Lake targets with `python3 scripts/check-lean.py --update-imports`. Run `nix build --no-link .#checks.x86_64-linux.lean-imports` to compare it with source headers.
 
-With flake inputs cached, run `python3 scripts/check-isolation.py` in the same shell to compare package paths after edits to temporary copies of tracked files. For `hydra-local-direct`, this check also compares staged Lean sources and requested Batteries, CSLib and Mathlib imports with the import graph. Build the affected component and run its fixtures to check linking and execution.
+With flake inputs cached, run `python3 scripts/check-isolation.py` in the same shell to compare package paths after edits to temporary copies of tracked files. For `hydra-local-direct`, this check also compares staged Lean sources and requested Batteries, CSLib and Mathlib imports with the import graph. For `lean-laws`, it checks that the production executables and their entry modules are present and that editing the `hydra-check-nix-store` VM verifier leaves the check unchanged. Build the affected component and run its fixtures to check linking and execution.
 
 Run `nix build -L --no-link .#checks.x86_64-linux.lean-laws` for the standalone journal, recovery, allocation and publication checks. To run the collector and mixed-journal check on its own, use `nix build -L --no-link .#checks.x86_64-linux.iets-inventory-journal`.
 

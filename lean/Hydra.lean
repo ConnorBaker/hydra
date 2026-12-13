@@ -70,6 +70,7 @@ public import Hydra.Controller.GrantRecoveryTrace
 public import Hydra.Controller.JobsetDispatch
 public import Hydra.Controller.JobsetRunRegistry
 public import Hydra.Controller.JobsetRunRegistry.Allocation
+public import Hydra.Controller.JobsetRunRegistry.HeldRevisits
 public import Hydra.Controller.JobsetRunRegistry.Recovery
 public import Hydra.Controller.JobsetRunRegistry.Revisits
 public import Hydra.Controller.LiveAdmission

@@ -106,8 +106,9 @@ Scheduled web evaluation requires positive demand. A realization can hold a gran
 
 ## Bound scans and preserve the registration history
 
-* *Scan.* Omit `registrationPageSize` for full mixed enrollment or set 1–256 for {bpref "bounded-registration-pages"}[paged reads] with local or remote planning. Each sweep visits one evaluation scope or the realization registry. Budget row bytes and pending proposal recovery separately.
-* *Round.* The ledger retains the turn and per-source cursor. An indexed final key per source defers new appends to the next round. Wire truncation preserves the unsent tail. Older rows get another turn under advancing scans, append-only enrollment and a common writer protocol. Grants still require eligibility, capacity and authority progress.
+* *Scan.* Omit `registrationPageSize` for full mixed enrollment or set 1–256 for {bpref "bounded-registration-pages"}[paged reads] with local or remote planning. With paging, each sweep visits one evaluation scope or the realization registry, so a single pass can leave capacity unused. Budget row bytes and pending proposal recovery separately.
+* *Continued arrivals.* Choose paging for regular turns across sources. Full enrollment lets the planner compare both classes together. Under first fit, earlier evaluation scopes can take every available slot. Without paging, newer requests can fill successive remote windows ahead of an older request.
+* *Round.* With paging, the ledger retains the turn and per-source cursor. An indexed final key per source defers new appends to the next round. Wire truncation preserves the unsent tail for requests that fit individually. Older rows get another turn under advancing scans, append-only enrollment and a common writer protocol. Grants still require eligibility, capacity and authority progress.
 * *Restart.* Preserve scopes, ledger and one writable registration history. First use pins both registration role identities. Move them with the history. Use a fresh ledger for independent histories. Migrate requests and preparations predating the binding explicitly.
 
 # Scheduling a browser trigger
@@ -239,7 +240,7 @@ Initialize with `nix run .#hydra-scheduler -- reconcile ./queue.json --once`.
 * *Local worker.* In `ledger` set `backend` to `named-sqlite`, `claimant` to `"19"`, `durableLaunches` to `true` and `database` to the ledger path. Match pool and limits. Omit `slots`. Configure `launchScopes` for `build`, both selectors, directory and systems. Preserve profiles, stores, charges, routes and claimants for outstanding grants.
 * *Managed cache.* For `managedNix` with `launchScopes[].derivationCache`, use `local` for selection `originStore`, placement `targetStore` and both scope selectors. Set the cache URL on the worker. After a miss, wait for {ref "producer-cache-deployment"}[publication] and negative cache expiry. Retry `execute-realizations` on the same grant. The charge and launch permission survive the miss. Retry rechecks partial transfers.
 
-The {ref "local-hydra-deployment"}[supervisor] runs three loops. Otherwise start web, evaluator and worker services and run these independently. With `--once`, repeat all three until progress. Registration can precede admission by several passes.
+For a scheduled deployment, the {ref "local-hydra-deployment"}[supervisor] runs three loops. To run them independently, start the web, evaluator and worker services, then run the commands below. With `--once`, repeat all three until progress. Registration can precede admission by several passes.
 
 ```
 nix run .#hydra-scheduler -- reconcile ./queue.json
@@ -247,9 +248,11 @@ nix run .#hydra-scheduler -- execute-evaluations ./queue.json
 nix run .#hydra-scheduler -- execute-realizations ./queue.json
 ```
 
-The {bpref "headless-named-evaluation-consumer"}[consumer] advances held attempts and reads one page per visited grant even after release. It registers selected positives before checkpointing. Keep journals through consumption. Both route types accept `timeoutMs`. Set `materialization.reportPage` to 1–256. Each command’s `evaluationBatch` or `realizationBatch` accepts 1–32, default 8.
+The evaluation and realization consumers revisit {bpref "held-grant-rounds"}[held grants] in separate rounds. Set `evaluationBatch` and `realizationBatch` to 1–32 each (default 8). Both route types accept `timeoutMs`. A grant behind the cursor or above the round’s upper request ID waits for a later round.
 
-Upgrading to {bpref "named-report-checkpoint"}[bounded report rounds] restarts the grant scan and preserves report offsets and terminal markers. A grant behind the cursor or above the round’s upper request ID waits for a later round.
+With `materialization` configured, the {bpref "headless-named-evaluation-consumer"}[evaluation consumer] also scans initial grants with unfinished {bpref "named-report-checkpoint"}[report processing], even after release. Each visit reads at most one page per selected grant. Set `materialization.reportPage` to 1–256. The consumer registers selected outputs before checkpointing. Keep journals through consumption.
+
+Upgrading from v1 restarts the affected scans. Existing grants, report offsets and terminal markers survive.
 
 ## Release capacity after execution
 %%%

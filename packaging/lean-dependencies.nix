@@ -1,6 +1,7 @@
 {
   pkgs,
   packages ? null,
+  directPackages ? null,
   config ? builtins.fromTOML (builtins.readFile ../lakefile.toml),
   prebuilt ? [ ],
   extend ? false,
@@ -9,7 +10,13 @@
 let
   inherit (pkgs) lib;
   manifest = builtins.fromJSON (builtins.readFile ../lake-manifest.json);
-  selected = dependency: packages == null || builtins.elem (directory dependency.name) packages;
+  selected =
+    dependency:
+    let
+      name = directory dependency.name;
+    in
+    (packages == null || builtins.elem name packages)
+    && (directPackages == null || dependency.inherited or false || builtins.elem name directPackages);
   dependencies = builtins.filter selected manifest.packages;
   # The Lake manifest selects the Git revisions. Nix verifies the fetched trees.
   hashes = {

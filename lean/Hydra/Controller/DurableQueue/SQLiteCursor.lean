@@ -86,15 +86,19 @@ public def openRegistrationPages (sqlite ledger : System.FilePath) (evaluationSc
   openCursor sqlite ledger (Lean.toJson ("registrations-v1", evaluationScopes.qsort (· < ·)))
 
 /-- Open a held-evaluation scan cursor distinct from planning cursors. The
-scope consists of a roster's stable route names and principals. -/
-public def openEvaluationSweep (sqlite ledger : System.FilePath) (roster : Array (String × String)) :
+scope consists of a roster's stable route names and principals. Version
+two starts fresh because the old marker had no round boundary. -/
+public def openEvaluationSweep (sqlite ledger : System.FilePath) (roster : Array (String × String))
+    (lineage : Option LedgerLineage := none) :
     IO (IO WindowCursor) :=
-  openCursor sqlite ledger (Lean.toJson ("held-evaluation-v1", roster.qsort (fun left right => left.1 < right.1)))
+  openCursor sqlite ledger (Lean.toJson ("held-evaluation-v2", roster.qsort (fun left right => left.1 < right.1)))
+    lineage
 
-/-- Open a held-realization scan for a stable set of worker principals. -/
+/-- Open a held-realization scan for a stable set of worker principals.
+Version two leaves the old, unbounded cursor untouched. -/
 public def openRealizationSweep (sqlite ledger : System.FilePath) (claimants : Array UInt64)
     (lineage : LedgerLineage) : IO (IO WindowCursor) :=
-  openCursor sqlite ledger (Lean.toJson ("held-realization-v1", claimants.qsort (· < ·))) (some lineage)
+  openCursor sqlite ledger (Lean.toJson ("held-realization-v2", claimants.qsort (· < ·))) (some lineage)
 
 /-- Open the report scan under this ledger's fixed selection policy. The
 bounded scan starts afresh on upgrade. Per-grant report positions survive. -/

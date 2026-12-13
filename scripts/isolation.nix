@@ -89,7 +89,42 @@ let
         wrapped
         apps
         ;
-    };
+    }
+    //
+      inputs.nixpkgs.lib.optionalAttrs
+        (
+          metadata == { }
+          && builtins.elem name [
+            "base"
+            "hydra-check-nix-store"
+          ]
+        )
+        {
+          # GrpcRegistrations imports executable modules. A binary alone has the
+          # same drvPath, so inspect the named outputs of both build commands.
+          laws =
+            let
+              selected =
+                package: output:
+                let
+                  context = builtins.getContext package.buildCommand;
+                  uses =
+                    _: p:
+                    let
+                      key = builtins.head (builtins.attrNames (builtins.getContext p.outPath));
+                    in
+                    builtins.elem output (context.${key}.outputs or [ ]);
+                in
+                builtins.attrNames (inputs.nixpkgs.lib.filterAttrs uses components);
+            in
+            {
+              check = self.checks.${system}.lean-laws.drvPath;
+              modules = selected rt.productionLibrary "modules";
+              binaries = selected rt.production "out";
+              library = rt.productionLibrary.drvPath;
+              farm = rt.production.drvPath;
+            };
+        };
 in
 assert builtins.all known (builtins.concatLists (builtins.attrValues roles));
 builtins.mapAttrs (name: _: probe name { }) (builtins.readDir root)

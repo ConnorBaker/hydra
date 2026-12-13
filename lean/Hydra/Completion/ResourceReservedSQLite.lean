@@ -265,12 +265,16 @@ public def RecordedGrant.anchor (grant : RecordedGrant) : String :=
 private def tuple (key : Key) (operation : UInt64) : String :=
   s!"({(toString key.request).length}, '{key.request}', '{key.generation}', '{operation}')"
 
-private def afterCondition (after : Option String) : IO String := do
-  let some anchor := after | return ""
+private def decodeAnchor (anchor : String) : IO (Key × UInt64) := do
   let [request, generation, operation] := anchor.splitOn ":"
     | throw (IO.userError "malformed named reservation inventory anchor")
   let key : Key := ⟨← ReservedSQLite.decodeUInt64 request, ← ReservedSQLite.decodeUInt64 generation⟩
   let operation ← ReservedSQLite.decodeUInt64 operation
+  return (key, operation)
+
+private def afterCondition (after : Option String) : IO String := do
+  let some anchor := after | return ""
+  let (key, operation) ← decodeAnchor anchor
   return s!"AND (length(request_id), request_id, generation, operation) > {tuple key operation}"
 
 private def decodeRecordedGrant (line : String) : IO RecordedGrant := do
@@ -305,6 +309,16 @@ public def recordedGrant (executable database : System.FilePath) (key : Key)
   if row.isEmpty then throw (IO.userError "missing recorded named grant")
   decodeRecordedGrant row
 
+private def inventoryQuery (executable database : System.FilePath) (lineage : Option LedgerLineage) :
+    String → IO String :=
+  match lineage with
+  | some pin => queryPinned pin executable database
+  | none => fun sql => query executable database sql
+
+private def checkLimit (limit : Nat) : IO Unit := do
+  unless 0 < limit && limit ≤ 1024 do
+    throw (IO.userError "named reservation inventory limit must be in 1 through 1024")
+
 /-- Read one ordered, bounded page of still-charged allocations in the
 supplied request range. Include superseded and logically terminal holds.
 The cursor orders request identities numerically, then generation and
@@ -312,15 +326,11 @@ operation text. A consumer rechecks each exact grant before acting. -/
 public def heldPage (executable database : System.FilePath) (maximumRequest : UInt64)
     (after : Option String) (limit : Nat) (minimumRequest : UInt64 := 0)
     (lineage : Option LedgerLineage := none) : IO (Array HeldGrant) := do
-  unless 0 < limit && limit ≤ 1024 do
-    throw (IO.userError "named reservation inventory limit must be in 1 through 1024")
+  checkLimit limit
   let after ← afterCondition after
   let minimum := toString minimumRequest
   let maximum := toString maximumRequest
-  let execute := match lineage with
-    | some pin => queryPinned pin executable database
-    | none => fun sql => query executable database sql
-  let rows ← execute s!"
+  let rows ← inventoryQuery executable database lineage s!"
     SELECT json_array(request_id, generation, operation, claimant, expected, lower(hex(descriptor)), assignment)
     FROM {tablePrefix}_grants
     WHERE slot_held = 1 AND (length(request_id), request_id) <= ({maximum.length}, '{maximum}')
@@ -329,5 +339,59 @@ public def heldPage (executable database : System.FilePath) (maximumRequest : UI
     ORDER BY length(request_id), request_id, generation, operation LIMIT {limit};"
   if rows.isEmpty then return #[]
   (rows.splitOn "\n").toArray.mapM decodeRecordedGrant
+
+private structure Round where
+  after : String
+  through : UInt64
+  deriving Lean.FromJson, Lean.ToJson
+
+-- The upper bound is numeric even above SQLite's signed integer range.
+-- Two seeks avoid scanning a long suffix of the other role's grants.
+private def lastRequest (execute : String → IO String) (condition : String)
+    (maximumRequest : UInt64) : IO (Option UInt64) := do
+  let maximum := toString maximumRequest
+  let row ← execute s!"
+    SELECT COALESCE(
+      (SELECT request_id FROM {tablePrefix}_grants WHERE {condition}
+       AND length(request_id) = {maximum.length} AND request_id <= '{maximum}'
+       ORDER BY request_id DESC LIMIT 1),
+      (SELECT request_id FROM {tablePrefix}_grants WHERE {condition}
+       AND length(request_id) < {maximum.length}
+       ORDER BY length(request_id) DESC, request_id DESC LIMIT 1));"
+  if row.isEmpty then return none
+  return some (← ReservedSQLite.decodeUInt64 row)
+
+-- Held and unfinished report scans have different membership predicates.
+-- Both save the last tuple and fixed request bound in one cursor revision.
+private def grantRound (minimum maximum : UInt64) (after : Option String)
+    (latest : IO (Option UInt64)) (page : UInt64 → Option String → IO (Array RecordedGrant)) :
+    IO (Array RecordedGrant × Option String) := do
+  let read := fun through anchor => do
+    let rows ← page through anchor
+    return (rows, rows.back?.map fun last => (Lean.toJson (⟨last.anchor, through⟩ : Round)).compress)
+  if let some encoded := after then
+    let round : Round ← IO.ofExcept (Json.parse encoded >>= fromJson?)
+    let (key, _) ← decodeAnchor round.after
+    unless minimum ≤ key.request && key.request ≤ round.through && round.through ≤ maximum do
+      throw (IO.userError "grant scan marker outside its request range")
+    let page ← read round.through (some round.after)
+    unless page.1.isEmpty do return page
+  let some through ← latest | return (#[], none)
+  if through < minimum then return (#[], none)
+  read through none
+
+/-- Visit charged grants through the highest held request seen at the start
+of a round. Wrap on an empty suffix even if the previous boundary disappeared.
+Later lower keys can join the remaining suffix. Only after visiting a nonempty
+page may the caller advance the same cursor with the returned marker. -/
+public def heldRound (executable database : System.FilePath) (maximumRequest : UInt64)
+    (after : Option String) (limit : Nat) (minimumRequest : UInt64 := 0)
+    (lineage : Option LedgerLineage := none) : IO (Array HeldGrant × Option String) := do
+  checkLimit limit
+  unless minimumRequest ≤ maximumRequest do throw (IO.userError "invalid held grant request range")
+  if lineage.any (·.domain != tablePrefix) then throw (IO.userError "expected the named reservation ledger")
+  grantRound minimumRequest maximumRequest after
+    (lastRequest (inventoryQuery executable database lineage) "slot_held = 1" maximumRequest)
+    (fun through anchor => heldPage executable database through anchor limit minimumRequest lineage)
 
 end Hydra.Completion.ResourceReservedSQLite

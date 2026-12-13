@@ -101,10 +101,22 @@ def imports(tree):
     return subprocess.check_output(["lean", "-DwarningAsError=true", "--run", "packaging/LeanImports.lean"], cwd=tree)
 
 
-def check_direct(state, graph, root):
-    # Ask the evaluation store, which may differ from the build store.
-    store = subprocess.check_output(["nix", "config", "show", "eval-store"], text=True).strip()
-    opts = ["--store", store] if store else []
+def check_laws(states, entries, opts):
+    state = states["base"]
+    laws = state.pop("laws")
+    if states["hydra-check-nix-store"].pop("laws") != laws:
+        raise SystemExit("VM verifier edit changed lean-laws")
+    paths = set(subprocess.check_output(["nix-store", *opts, "-qR", laws["check"]], text=True).splitlines())
+    if not {laws["library"], laws["farm"]} <= paths:
+        raise SystemExit("lean-laws must use the production library and executables")
+    expected = {t["name"] for t in entries if t["srcDir"] == "lean"}
+    products = {name for name, drv in state["raw"].items() if drv in paths}
+    for kind, names in (("closure", products), ("modules", laws["modules"]), ("binaries", laws["binaries"])):
+        if set(names) != expected:
+            raise SystemExit(f"Unexpected lean-laws {kind}: {sorted(set(names) ^ expected)}")
+
+
+def check_direct(state, graph, root, opts):
     launcher = state["wrapped"]["hydra-local-direct"]
     paths = subprocess.check_output(["nix-store", *opts, "-qR", launcher], text=True).splitlines()
     products = {name for name, drv in state["raw"].items() if drv in paths}
@@ -239,7 +251,11 @@ def check(base):
         env=dict(os.environ, CASES=str(base.parent)),
     )
     states = json.loads(result)
-    check_direct(states["base"], graph, roots["hydra-direct-gateway"])
+    # Ask the evaluation store, which may differ from the build store.
+    store = subprocess.check_output(["nix", "config", "show", "eval-store"], text=True).strip()
+    opts = ["--store", store] if store else []
+    check_laws(states, entries, opts)
+    check_direct(states["base"], graph, roots["hydra-direct-gateway"], opts)
     verify(states, roots, cases)
 
 

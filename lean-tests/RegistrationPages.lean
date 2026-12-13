@@ -99,6 +99,34 @@ private def paging (scheduler : String) (sqlite guard dir : System.FilePath) : I
   recorded later 36
   expect ((← store.held).size == 9) "repeated cold launches overcharged or dropped a grant"
 
+-- Both evaluation scopes get a turn with one slot. A later alpha arrival
+-- cannot displace either original registration when the slot is returned.
+private def scopeTurns (sqlite dir : System.FilePath) : IO Unit := do
+  IO.FS.createDirAll dir
+  let config : DurableQueue.Config := {
+    sqlite := some sqlite, registrations := dir / "runs.sqlite", ledger := dir / "ledger.sqlite"
+    pool := "scopes", slots := 1, evaluationScopes := #["alpha", "beta"], registrationPageSize := some 1 }
+  let evals ← SQLiteJobsetRunRegistry.openRegistry sqlite config.registrations
+  let register := fun (scope : String) (n : UInt64) => do
+    let .accepted run ← evals.ensure scope.toUTF8 (toString n).toUTF8 ByteArray.empty (enrollment n)
+      | throw (IO.userError "expected fresh evaluation")
+    return (⟨run.attempt.invocation, run.attempt.number⟩ : Key)
+  let b ← register "beta" 1
+  let a ← register "alpha" 2
+  let store ← ReservedSQLite.openStore sqlite config.ledger config.pool 1
+  let turn := do
+    discard <| DurableQueue.run config true
+    let #[(key, stamp)] ← store.held | throw (IO.userError "expected one evaluation grant")
+    let .committed ← store.resolve key 9 stamp .succeeded
+      | throw (IO.userError "could not resolve evaluation")
+    expect (← store.release key stamp) "could not return the evaluation slot"
+    return key
+  let first ← turn
+  discard <| register "alpha" 3
+  let second ← turn
+  expect ((first == a && second == b) || (first == b && second == a))
+    "later enrollment displaced a registration from the first two scope turns"
+
 -- A held evaluation defers the first realization. Keep the source nonempty
 -- after every one-row visit, even across process replacement.
 private def appendWhileDeferred (scheduler : String) (sqlite guard dir : System.FilePath) : IO Unit := do
@@ -136,6 +164,34 @@ private def appendWhileDeferred (scheduler : String) (sqlite guard dir : System.
   cycle
   expect ((← store.dispatch old).any (·.operation == 2) && (← store.dispatch firstAppend).isNone)
     "ongoing appends displaced the deferred realization after capacity returned"
+
+-- Full inventory can plan both classes together. When only one request
+-- fits, test lexical coverage on a fixed set and numeric page order separately.
+private def mixedWindow : IO Unit := do
+  let row := fun n kind => (⟨Planning.requestId ⟨n, 0⟩, kind, #[⟨"local", "worker", #[1]⟩]⟩ :
+    Hydra.Scheduler.Snapshot.Request)
+  let build := row DurableQueue.firstRealization .realization
+  let eval := row 10 .evaluation
+  let mixed : Hydra.Scheduler.Snapshot := ⟨"mixed", #[⟨"pool", 2, 0⟩], #[build, eval]⟩
+  let bytes := (Hydra.Scheduler.Grpc.encodeRequest mixed).size
+  let window := fun after cap => IO.ofExcept <|
+    Hydra.Scheduler.Grpc.selectWindow mixed mixed.id after cap
+  let whole ← window none bytes
+  let plan ← IO.ofExcept whole.snapshot.plan
+  expect (plan.selected.map (·.requestId) == #[build.id, eval.id])
+    "a fitting mixed batch lost work or changed first-fit order"
+  let first ← window none (bytes - 1)
+  let next ← window first.lastConsidered (bytes - 1)
+  let #[a] := first.snapshot.requests | throw (IO.userError "expected one mixed request")
+  let #[b] := next.snapshot.requests | throw (IO.userError "expected one resumed request")
+  expect (a.id != b.id && #[a.id, b.id].contains build.id && #[a.id, b.id].contains eval.id)
+    "two lexical windows did not cover both fitting requests"
+  let older := row 9 .evaluation
+  let page := { mixed with requests := #[older, eval] }
+  let cap := (Hydra.Scheduler.Grpc.encodeRequest page).size - 1
+  let ordered ← IO.ofExcept <| Hydra.Scheduler.Grpc.selectWindow page page.id none cap true
+  expect (ordered.snapshot.requests.map (·.id) == #[older.id] && ordered.lastConsidered == some older.id)
+    "an ordered planner window skipped the numeric page head or consumed its unsent tail"
 
 private def wirePrefix (scheduler : String) (sqlite guard dir : System.FilePath) : IO Unit := do
   IO.FS.createDirAll dir
@@ -260,12 +316,68 @@ private def reportRounds (sqlite dir : System.FilePath) : IO Unit := do
   grant 5
   discard <| visit 2
 
+-- Every fresh process visits held calls, but an omitted route leaves the
+-- charge intact. Keep adding higher requests to both ranges before each
+-- wake. Waiting for an empty suffix misses the first grant throughout this trace.
+private def heldRounds (scheduler : String) (sqlite dir : System.FilePath) : IO Unit := do
+  IO.FS.createDirAll dir
+  let ledger := dir / "ledger.sqlite"
+  let file := dir / "queue.json"
+  let limits : Array ResourceReservation.Limit := #[⟨"cpu", 12⟩]
+  let endpoint := Json.mkObj [("claimant", toJson "8"), ("host", toJson "127.0.0.1"), ("port", toJson 1)]
+  let configure := fun (batch : Nat) => IO.FS.writeFile file (Json.mkObj [
+    ("sqlite", toJson sqlite), ("ledger", toJson ledger), ("registrations", toJson (dir / "runs.sqlite")),
+    ("pool", toJson "held"), ("resourceLimits", toJson limits), ("evaluationScopes", toJson #["ci"]),
+    ("evaluationBatch", toJson batch), ("realizationBatch", toJson batch),
+    ("evaluators", toJson #[endpoint.setObjVal! "authority" (toJson "other")]),
+    ("realizationWorkers", toJson #[endpoint])]).compress
+  configure 1
+  invoke scheduler file
+  let store ← ResourceReservedSQLite.openStore sqlite ledger "held" limits
+  let grant := fun (n : UInt64) => do
+    let profile : Hydra.Evaluator.Profiles.Profile := { key := "ci", source := "jobs.nix" }
+    let eval ← IO.ofExcept (RemoteEvaluationWork.Descriptor.create ⟨n, 0⟩ "missing" "ci"
+      (profile.binding "evaluator") ⟨Array.replicate 32 n.toUInt8⟩)
+    let build ← IO.ofExcept (Hydra.Agent.LaunchDescriptor.encode
+      { profile := "ci", derivationPath := s!"/nix/store/job-{n}.drv", outputName := "out" })
+    for (request, payload) in [(n, eval.encode), (DurableQueue.firstRealization + n, build)] do
+      let key : Key := ⟨request, 0⟩
+      let work ← IO.ofExcept (ResourceReservation.Binding.encode ⟨payload, #[⟨"cpu", 1⟩]⟩)
+      store.authority.reserve key
+      let .grant (.recorded (.granted 0)) ← store.authority.grant key n ⟨9, none, work⟩
+        | throw (IO.userError s!"missing held grant {request}")
+  let visit := fun (expected : List UInt64) => do
+    for (kind, offset, reason) in [
+        ("evaluation", 0, "the granted evaluator authority has no configured route"),
+        ("realization", DurableQueue.firstRealization, "no route for this realization claimant")] do
+      let result ← IO.Process.output {cmd := scheduler, args := #[s!"execute-{kind}s", file.toString, "--once"]}
+      let label := s!"hydra-scheduler: held {kind} "
+      let visited := (result.stderr.splitOn "\n").filter (·.startsWith label)
+      let wanted := expected.map fun n => s!"{label}{offset + n}:0:{n}: {reason}"
+      expect (result.exitCode != 0 && visited == wanted) s!"expected {wanted}, got {result.stderr}"
+  grant 9
+  grant 10
+  visit [9]
+  grant 11
+  visit [10]
+  configure 2
+  grant 12
+  visit [9, 10]
+  grant 13
+  visit [11, 12]
+  grant 14
+  visit [9, 10]
+  let #[⟨"cpu", 12, 12⟩] ← store.capacity | throw (IO.userError "a failed visit released capacity")
+
 def main (args : List String) : IO Unit := do
   let [scheduler, sqlite, guard, dir] := args
     | throw (IO.userError "expected scheduler, SQLite, guarded SQLite and scratch directory")
   let dir := System.FilePath.mk dir
+  heldRounds scheduler sqlite (dir / "held")
+  scopeTurns sqlite (dir / "scopes")
   reportRounds sqlite (dir / "reports")
   appendWhileDeferred scheduler (System.FilePath.mk sqlite) (System.FilePath.mk guard) (dir / "append")
   paging scheduler (System.FilePath.mk sqlite) (System.FilePath.mk guard) (dir / "paging")
+  mixedWindow
   wirePrefix scheduler (System.FilePath.mk sqlite) (System.FilePath.mk guard) (dir / "wire")
-  IO.println "bounded report and registration rounds, deferred revisit, legacy resume, exact proposal and wire prefix passed"
+  IO.println "bounded held, report and registration rounds, deferred revisit, legacy resume, exact proposal and wire prefix passed"

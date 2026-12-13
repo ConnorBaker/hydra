@@ -73,9 +73,19 @@ sub _json_object {
     return $result;
 }
 
+sub _unexpected_status {
+    my ($response) = @_;
+    my $status = $response->code;
+    # LWP represents timeouts and other local failures as responses. An
+    # HTTP peer can send the same header, so also check for a wire protocol.
+    die "LWP internal response (status $status)\n"
+        if !defined $response->protocol && ($response->header('Client-Warning') // '') eq 'Internal response';
+    die "Jobset gateway returned HTTP $status\n";
+}
+
 sub _json_reply {
     my ($response) = @_;
-    die "Jobset gateway returned HTTP " . $response->code . "\n" unless $response->code == 200;
+    _unexpected_status($response) unless $response->code == 200;
     return _json_object($response);
 }
 
@@ -177,7 +187,7 @@ sub trigger_jobset {
         return {status => 'disabled'} if $status == 409 && $code eq 'jobset_disabled';
         return {status => 'exhausted'} if $status == 503 && $code eq 'run_identity_exhausted';
     }
-    die "Jobset gateway returned HTTP $status\n" unless $status == 202;
+    _unexpected_status($response) unless $status == 202;
     my $result = _json_object($response);
     die "Jobset gateway returned an invalid trigger receipt\n"
         unless is_bool($result->{accepted}) && $result->{accepted}

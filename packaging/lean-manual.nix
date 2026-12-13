@@ -28,6 +28,13 @@ let
   lake = builtins.fromTOML (builtins.readFile ../lakefile.toml);
   setupLake = import ./lean-dependencies.nix {
     inherit pkgs;
+    directPackages = [
+      "cslib"
+      "lean-grpc"
+      "mathlib"
+      "verso"
+      "VersoBlueprint"
+    ];
     config = builtins.removeAttrs lake [ "lean_exe" ] // {
       defaultTargets = [ "HydraDocs" ];
       lean_lib = builtins.filter (
@@ -39,24 +46,68 @@ let
       ) lake.lean_lib;
     };
   };
+  compiler = {
+    nativeBuildInputs = [
+      leanToolchain
+      pkgs.git
+      pkgs.nodejs
+      pkgs.pkg-config
+    ];
+    buildInputs = [
+      leanToolchain
+      pkgs.openssl
+    ];
+    LEAN_CC = "${pkgs.stdenv.cc}/bin/cc";
+    strictDeps = true;
+  };
+  # Local module bodies and CSS belong to the renderer. Only the set of
+  # external imports from the manual is needed to select Lake targets.
+  external = lib.sort builtins.lessThan (
+    lib.unique (lib.concatMap (node: graph.${node.key}.external) modules)
+  );
+  targets = map (name: "+${name}:irArts") (
+    builtins.filter (
+      name:
+      !(builtins.elem (builtins.head (lib.splitString "." name)) [
+        "Init"
+        "Lean"
+        "Lake"
+        "Std"
+      ])
+    ) external
+  );
+  tools =
+    pkgs.runCommandCC "hydra-manual-tools"
+      (
+        compiler
+        // {
+          # Keep Lake traces, native libraries and the executable together.
+          dontFixup = true;
+        }
+      )
+      ''
+        mkdir source
+        cd source
+        ${setupLake}
+        ${pkgs.patch}/bin/patch --batch --forward --fuzz=0 -d .lake/packages/VersoBlueprint -p1 \
+          < ${./patches/verso-blueprint-local-graph.patch}
+        lake build vbp ${lib.escapeShellArgs targets}
+        mkdir -p "$out/.lake"
+        mv .lake/packages "$out/.lake/"
+        mv lakefile.toml lake-manifest.json "$out/"
+      '';
 in
 pkgs.stdenv.mkDerivation (finalAttrs: {
+  inherit (compiler)
+    nativeBuildInputs
+    buildInputs
+    LEAN_CC
+    strictDeps
+    ;
   pname = "hydra-design-manual";
   version = leanToolchain.version;
   src = source;
-  nativeBuildInputs = [
-    leanToolchain
-    pkgs.git
-    pkgs.nodejs
-    pkgs.pkg-config
-  ];
-  buildInputs = [
-    leanToolchain
-    pkgs.openssl
-  ];
-  LEAN_CC = "${pkgs.stdenv.cc}/bin/cc";
   HYDRA_GRAPH_ASSETS = import ./lean-graph-assets.nix { inherit pkgs; };
-  strictDeps = true;
   dontConfigure = true;
   passthru.lean = leanRuntime.lean;
 
@@ -82,9 +133,11 @@ pkgs.stdenv.mkDerivation (finalAttrs: {
 
   buildPhase = ''
     runHook preBuild
-    ${setupLake}
-    ${pkgs.patch}/bin/patch --batch --forward --fuzz=0 -d .lake/packages/VersoBlueprint -p1 \
-      < ${./patches/verso-blueprint-local-graph.patch}
+    # Source pages resolve real paths beneath .lake/packages. Lake may
+    # update shared-library traces when the build directory changes.
+    cp -R ${tools}/. .
+    chmod -R u+w .lake
+    export LEAN_NUM_THREADS="$NIX_BUILD_CORES"
     lake exe vbp build
     lake exe vbp check --site _out/site/html-multi
     node ${../scripts/check-blueprint-graph.cjs} _out/site/html-multi

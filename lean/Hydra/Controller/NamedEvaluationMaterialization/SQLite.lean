@@ -94,47 +94,16 @@ private def page (sqlite ledger : System.FilePath) (maximumRequest : UInt64)
   if rows.isEmpty then return #[]
   (rows.splitOn "\n").toArray.mapM decodeRecordedGrant
 
-private structure Round where
-  after : String
-  through : UInt64
-  deriving Lean.FromJson, Lean.ToJson
-
 -- Include completed grants so that finishing the last one cannot lower the
 -- boundary. A delayed grant below the anchor waits for the following round.
-private def latest (sqlite ledger : System.FilePath) (maximumRequest : UInt64) : IO (Option UInt64) := do
-  let maximum := toString maximumRequest
-  -- Separate seeks keep the expression index usable even when the ledger
-  -- contains a long suffix of realization grants of the same digit length.
-  let row ← SQLiteHistory.query sqlite ledger s!"
-    WITH originals AS (
-      SELECT request_id FROM {tablePrefix}_grants WHERE assignment IS NOT NULL AND expected IS NULL
-    )
-    SELECT COALESCE(
-      (SELECT request_id FROM originals
-       WHERE length(request_id) = {maximum.length} AND request_id <= '{maximum}'
-       ORDER BY request_id DESC LIMIT 1),
-      (SELECT request_id FROM originals
-       WHERE length(request_id) < {maximum.length}
-       ORDER BY length(request_id) DESC, request_id DESC LIMIT 1));"
-  if row.isEmpty then return none
-  return some (← ReservedSQLite.decodeUInt64 row)
-
--- Save the upper bound and the exact last tuple together. Only an empty
--- suffix starts another round, since a grant can finish between reads.
 private def readRound (sqlite ledger : System.FilePath) (maximumRequest : UInt64)
     (cursor : DurableQueue.WindowCursor) (limit : Nat) : IO (Array RecordedGrant × Option String) := do
   unless 0 < limit && limit ≤ 32 do
     throw (IO.userError "report grant inventory limit must be in 1 through 32")
-  if let some encoded := cursor.after then
-    let round : Round ← IO.ofExcept (Lean.Json.parse encoded >>= Lean.fromJson?)
-    unless round.through ≤ maximumRequest do
-      throw (IO.userError "report scan exceeds the evaluation request range")
-    let rows ← page sqlite ledger round.through (some round.after) limit
-    if let some last := rows.back? then
-      return (rows, some (toJson { round with after := last.anchor }).compress)
-  let some through ← latest sqlite ledger maximumRequest | return (#[], none)
-  let rows ← page sqlite ledger through none limit
-  return (rows, rows.back?.map fun last => (toJson (⟨last.anchor, through⟩ : Round)).compress)
+  grantRound 0 maximumRequest cursor.after
+    (lastRequest (fun sql => SQLiteHistory.query sqlite ledger sql)
+      "assignment IS NOT NULL AND expected IS NULL" maximumRequest)
+    (fun through anchor => page sqlite ledger through anchor limit)
 
 private def key (grant : RecordedGrant) : String :=
   s!"{SQLiteHistory.keyCondition grant.call.key} AND operation = '{grant.call.operation}'"
