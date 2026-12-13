@@ -2,7 +2,7 @@ import HydraWeb.Jobsets.CatalogSql
 import HydraWeb.Jobsets.PostgresMode
 import HydraWeb.Jobsets.NativeAdmission
 import HydraWeb.Jobsets.EvaluationAdmission
-import HydraWorkerRecovery.RecoveryPostgres.Routing
+import HydraWorkerRecoveryPostgres.Routing
 
 /-! One statement observes a page of configured registrations and the reserved
 authorities of a native PostgreSQL gateway. An assignment is independent of

@@ -4,8 +4,8 @@ public import HydraWorker.ExecutionAuthority
 public import HydraWorker.ExecutionBoundary
 public import HydraManagedBuild.NixExecutionBoundary.Build
 public import HydraNixExecution.NixExecutionBoundary.OutputRoot
-public import HydraWorkerRecovery.RecoveryPostgres
-public import HydraWorkerRecovery.RecoveryPostgres.SQLiteRoute
+public import HydraWorkerRecoveryPostgres.Service
+public import HydraWorkerRecoveryPostgres.SQLiteRoute
 import HydraWorker.Recovery
 import HydraSql.SQLiteHistory
 import HydraWorker.LaunchDescriptor

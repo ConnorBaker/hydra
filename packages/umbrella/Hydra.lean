@@ -17,13 +17,14 @@ public import HydraWorkerRpc.Grpc.Completion
 public import HydraWorker.LaunchDescriptor
 public import HydraWorker.LaunchScope
 public import HydraWorker.LaunchScope.Preparation
-public import HydraWorkerRpc.NamedAuthority.Nix
+public import HydraNixExecution.NamedAuthority
 public import HydraWorker.NativeResult
 public import HydraNixExecution.NixExecutionBoundary
 public import HydraNixExecution.NixExecutionBoundary.OutputRoot
 public import HydraNixExecution.RealizationTelemetry
 public import HydraWorker.Recovery
-public import HydraWorkerRecovery.RecoveryPostgres
+public import HydraWorkerRecovery.Recovery.Core
+public import HydraWorkerRecoveryPostgres.Service
 public import HydraWorkerLaws.RemoteExecution
 public import HydraWorkerLaws.SupervisedExecution
 public import HydraWorkerRecovery.WorkerInstance

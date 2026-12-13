@@ -1,4 +1,4 @@
-import HydraWorkerRpc.NamedAuthority
+import HydraWorker.NamedAuthority
 import HydraAuthority.Discovery
 import HydraCompletionApi.Evidence
 import HydraCompletionApi.LaunchRecovery

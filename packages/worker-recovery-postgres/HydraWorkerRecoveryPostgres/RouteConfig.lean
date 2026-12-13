@@ -1,4 +1,4 @@
-import HydraWorkerRecovery.RecoveryPostgres.Routing
+import HydraWorkerRecoveryPostgres.Routing
 
 namespace Hydra.Agent.RecoveryPostgres.Routing
 

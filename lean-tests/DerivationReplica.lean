@@ -3,7 +3,7 @@ import HydraCompletion.ResourceReservedSQLite
 import HydraSql.SQLiteHistory
 import HydraWorker.LaunchDescriptor.NamedCapacity
 import HydraWorkerRpc.WorkerDispatch.Grpc
-import HydraWorkerRpc.NamedAuthority.Worker
+import HydraWorker.NamedAuthority.Worker
 import HydraElasticity.WarmPool.SQLite
 import HydraWorker.LaunchScope.Preparation
 import HydraNix.Iets

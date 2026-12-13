@@ -1,14 +1,14 @@
 module
 
-public import HydraWorkerRpc.NamedAuthority.Completion
+public import HydraWorker.NamedAuthority.Completion
 public import HydraWorkerLaws.ExecutionAuthority.Launch
 public import HydraSessions.AuthorityCall
-import all HydraWorkerRpc.NamedAuthority.Completion
+import all HydraWorker.NamedAuthority.Completion
 import all HydraWorkerLaws.ExecutionAuthority.Launch
 import all HydraWorker.ExecutionAuthority.Core
 import HydraFoundation.EST
 import all HydraSessions.AuthorityCall
-import all HydraWorkerRpc.NamedAuthority
+import all HydraWorker.NamedAuthority
 import all Init.System.ST
 import all Init.System.IO
 

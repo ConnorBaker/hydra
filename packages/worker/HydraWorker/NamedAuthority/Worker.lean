@@ -1,8 +1,8 @@
 module
 
 public import HydraWorker.ExecutionAuthority.Core
-public import HydraWorkerRpc.NamedAuthority
-import all HydraWorkerRpc.NamedAuthority
+public import HydraWorker.NamedAuthority
+import all HydraWorker.NamedAuthority
 
 /-! Run direct realization with a remote reservation and launch authority. -/
 

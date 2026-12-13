@@ -1,8 +1,8 @@
 module
 
-public import HydraWorkerRpc.NamedAuthority.Worker
+public import HydraWorker.NamedAuthority.Worker
 public import HydraWorker.ExecutionAuthority.Completion
-import all HydraWorkerRpc.NamedAuthority.Worker
+import all HydraWorker.NamedAuthority.Worker
 import all HydraWorker.ExecutionAuthority.Core
 import all HydraWorker.ExecutionAuthority.Completion
 import HydraFoundation.EST

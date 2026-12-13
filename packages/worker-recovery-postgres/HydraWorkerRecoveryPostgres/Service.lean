@@ -1,6 +1,5 @@
 module
 
-public import HydraWorkerRecovery.Recovery.Core
 public import HydraCompletion.Postgres.Launch
 
 /-! Bind the PostgreSQL launch journal to a worker's configured libpq service. -/

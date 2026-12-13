@@ -65,8 +65,8 @@ name = "hydra-lib-worker"
 path = "../worker"
 
 [[require]]
-name = "hydra-lib-worker-recovery"
-path = "../worker-recovery"
+name = "hydra-lib-worker-recovery-postgres"
+path = "../worker-recovery-postgres"
 
 [[require]]
 name = "hydra-lib-worker-rpc"

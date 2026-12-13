@@ -1,9 +1,9 @@
 module
 
 public import HydraWorkerLaws.Protocol.NamedAuthority
-import all HydraWorkerRpc.NamedAuthority.Completion
-import all HydraWorkerRpc.NamedAuthority.Worker
-import all HydraWorkerRpc.NamedAuthority
+import all HydraWorker.NamedAuthority.Completion
+import all HydraWorker.NamedAuthority.Worker
+import all HydraWorker.NamedAuthority
 import all HydraWorker.ExecutionAuthority.Completion
 import all HydraWorkerLaws.ExecutionAuthority.Launch
 import all HydraWorker.ExecutionAuthority.Core

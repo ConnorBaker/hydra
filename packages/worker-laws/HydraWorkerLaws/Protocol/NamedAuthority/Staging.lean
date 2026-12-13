@@ -3,7 +3,7 @@ module
 public import HydraWorkerLaws.ExecutionAuthority.Prelaunch
 public import HydraWorker.LaunchScope.Preparation
 public import HydraWorker.LaunchDescriptor.NamedCapacity
-public import HydraWorkerRpc.NamedAuthority.Nix
+public import HydraNixExecution.NamedAuthority
 public import HydraWorkerLaws.Protocol.NamedAuthority
 public import HydraStoreLaws.DerivationReplica.Advertised
 import all HydraWorker.LaunchScope
@@ -12,7 +12,7 @@ import all HydraWorker.ExecutionAuthority.Core
 import all HydraWorker.ExecutionAuthority.Completion
 import all HydraWorkerLaws.ExecutionAuthority.Prelaunch
 import all HydraWorker.LaunchScope.Preparation
-import all HydraWorkerRpc.NamedAuthority.Worker
+import all HydraWorker.NamedAuthority.Worker
 import all Init.System.IO
 import all Init.System.ST
 

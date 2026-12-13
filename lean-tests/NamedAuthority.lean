@@ -1,4 +1,4 @@
-import HydraWorkerRpc.NamedAuthority.Worker
+import HydraWorker.NamedAuthority.Worker
 import HydraElasticity.WarmPool.SQLite
 import HydraWorker.Recovery
 import HydraWorker.ReservationScope
@@ -93,6 +93,10 @@ private def exercise (sqlite db : System.FilePath) : IO Unit := do
   let wrong := { live with dispatch := { live.dispatch with operation := 8 } }
   uncertain (call (.resolve wrong .succeeded))
   uncertain (call (.release wrong))
+  let other ← IO.ofExcept (ResourceReservation.Binding.encode ⟨"other", #[⟨"cpu", 1⟩]⟩)
+  let crossed := { live with dispatch := { live.dispatch with descriptor := other } }
+  uncertain (call (.resolve crossed .succeeded))
+  uncertain (call (.release crossed))
   let decideSuccess := fun (_ : Except IO.Error Unit) => pure (some Outcome.succeeded)
   let .proposed .succeeded (.ok .committed) ← cut.complete live decideSuccess
     | throw (IO.userError "direct completion")

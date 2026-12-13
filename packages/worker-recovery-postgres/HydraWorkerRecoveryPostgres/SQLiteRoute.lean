@@ -1,6 +1,6 @@
 module
 
-public import HydraWorkerRecovery.RecoveryPostgres.Routing
+public import HydraWorkerRecoveryPostgres.Routing
 
 /-!
 # Existing SQLite routing descriptors

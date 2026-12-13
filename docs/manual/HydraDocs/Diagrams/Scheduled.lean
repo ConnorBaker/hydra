@@ -1,7 +1,7 @@
 import HydraDocs.Diagrams.Flow
 import HydraWebLocal.Http
 import HydraWeb.Jobsets.Remote
-import HydraWorkerRpc.NamedAuthority.Nix
+import HydraNixExecution.NamedAuthority
 import HydraWorkerRpc.NamedAuthority.Grpc
 import HydraAdmission.RemoteEvaluationWork.Grpc
 import HydraWorkerRpc.WorkerDispatch.Grpc

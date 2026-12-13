@@ -15,7 +15,7 @@ import HydraWeb.Jobsets.NativeWorker
 import HydraWeb.Jobsets.NativeAdmission
 import HydraWeb.Jobsets.NamedQueue
 import HydraWeb.Jobsets.NamedCatalog
-import HydraWorkerRecovery.RecoveryPostgres.RouteConfig
+import HydraWorkerRecoveryPostgres.RouteConfig
 import HydraRegistry.JobsetRunRegistry.ColocatedSQLite
 import HydraAdmission.SharedRealization
 import HydraRegistry.PostgresJobsetRunRegistry

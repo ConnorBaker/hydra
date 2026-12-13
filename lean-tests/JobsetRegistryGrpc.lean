@@ -1,4 +1,4 @@
-import HydraWorkerRecovery.RecoveryPostgres
+import HydraWorkerRecoveryPostgres.Service
 import HydraRegistry.JobsetRunRegistry.ColocatedSQLite
 import HydraRegistry.JobsetRunRegistry.Grpc
 import HydraRegistry.PostgresJobsetRunRegistry

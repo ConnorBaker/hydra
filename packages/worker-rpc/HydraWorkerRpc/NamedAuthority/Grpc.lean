@@ -1,4 +1,4 @@
-import HydraWorkerRpc.NamedAuthority
+import HydraWorker.NamedAuthority
 import HydraWorkerRpc.NamedAuthority.Generated
 import HydraWorkerRpc.Grpc.Wire
 import HydraWorker.ReservationScope.Core

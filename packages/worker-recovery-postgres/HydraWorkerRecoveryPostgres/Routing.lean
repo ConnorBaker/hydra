@@ -1,6 +1,6 @@
 module
 
-public import HydraWorkerRecovery.RecoveryPostgres
+public import HydraWorkerRecoveryPostgres.Service
 import HydraCompletion.PromotionRoute.SQLite
 
 /-! Configured route providers select a fenced data writer before every

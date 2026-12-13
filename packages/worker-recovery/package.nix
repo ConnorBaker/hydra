@@ -2,5 +2,5 @@
 
 mkLeanLibrary {
   src = ./.;
-  meta.description = "Worker identity, recovery and ledger routing";
+  meta.description = "Worker identity and direct launch journal capabilities";
 }

@@ -14,8 +14,8 @@ name = "hydra-lib-registry"
 path = "../../packages/registry"
 
 [[require]]
-name = "hydra-lib-worker-recovery"
-path = "../../packages/worker-recovery"
+name = "hydra-lib-worker-recovery-postgres"
+path = "../../packages/worker-recovery-postgres"
 
 [[lean_exe]]
 moreLinkArgs = [ "-lssl", "-lcrypto", "-lleanshared", "-lLake_shared" ]

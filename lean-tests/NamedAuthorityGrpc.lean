@@ -89,6 +89,11 @@ def main : IO Unit := do
     discard <| checkResult cmd expected tag
   checkBound
   let claim := encodeRequest (token 0) route (.claim held)
+  let crossed := { held with dispatch := { held.dispatch with descriptor := "other" } }
+  let other := encodeRequest (token 0) route (.claim crossed)
+  let _ ← IO.ofExcept (decodeRequest other)
+  if let .ok _ := decodeReply other (encodeReply claim (.claim .acquired)) then
+    throw (IO.userError "claim receipt crossed descriptors")
   for bad in [claim ++ ByteArray.mk #[40, 4], encodeRequest (token 0) {route with claimant := 6} (.claim held)] do
     let called ← IO.mkRef false
     let (_, status) ← handle (fun _ _ => do called.set true; return .claim .acquired) bad

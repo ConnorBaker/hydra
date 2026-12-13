@@ -38,10 +38,6 @@ path = "../transport"
 name = "hydra-lib-worker"
 path = "../worker"
 
-[[require]]
-name = "hydra-lib-worker-recovery"
-path = "../worker-recovery"
-
 [[lean_lib]]
 globs = [ "HydraWorkerRpc.+" ]
 name  = "HydraWorkerRpc"

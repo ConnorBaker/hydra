@@ -19,11 +19,11 @@ import HydraWorker.LaunchDescriptor.Core
 import HydraWorker.LaunchDescriptor.NamedCapacity
 import HydraWorker.LaunchScope
 import HydraWorker.LaunchScope.Preparation
-import HydraWorkerRpc.NamedAuthority
-import HydraWorkerRpc.NamedAuthority.Completion
+import HydraWorker.NamedAuthority
+import HydraWorker.NamedAuthority.Completion
 import HydraWorkerRpc.NamedAuthority.Grpc
-import HydraWorkerRpc.NamedAuthority.Nix
-import HydraWorkerRpc.NamedAuthority.Worker
+import HydraNixExecution.NamedAuthority
+import HydraWorker.NamedAuthority.Worker
 import HydraWorker.NativeResult
 import HydraNixExecution.NixExecutionBoundary
 import HydraManagedBuild.NixExecutionBoundary.Build
@@ -31,8 +31,8 @@ import HydraNixExecution.NixExecutionBoundary.Result
 import HydraWorkerLaws.NixExecutionBoundary.Retirement
 import HydraWorker.Recovery
 import HydraWorkerRecovery.Recovery.Core
-import HydraWorkerRecovery.RecoveryPostgres
-import HydraWorkerRecovery.RecoveryPostgres.Routing
+import HydraWorkerRecoveryPostgres.Service
+import HydraWorkerRecoveryPostgres.Routing
 import HydraWorkerLaws.RemoteExecution
 import HydraWorker.ReservationScope
 import HydraWorker.ReservationScope.Core
@@ -408,7 +408,7 @@ Decoder acceptance implies a decoded route and command, a matching answer and ca
 
 A bound claim uses operation 8 (`CLAIM_AT`) with instance field 8. Legacy operation 4 omits it. An optional field on 4 could be ignored. An old handler rejects 8. Decoding reconstructs the command and checks canonical encoding.
 
-The client draws 32 bytes per invocation, including retries. `NamedAuthorityGrpc.lean` checks 21 result tags and rejects a receipt after changing only the token. A simulated error after claim yields unavailable with an empty body. Retry with a new token observes `alreadyClaimed`.
+The client draws 32 bytes per invocation, including retries. `NamedAuthorityGrpc.lean` checks 21 result tags and rejects receipts with a changed token or a crossed descriptor for claim, resolve and release. A simulated error after claim yields unavailable with an empty body. Retry with a new token observes `alreadyClaimed`.
 
 :::theorem "named-direct-completion" (parent := "queue-admission-implementation") (uses := "named-direct-authority, worker-guarded-completion") (lean := "Hydra.Agent.ExecutionAuthority.Worker.UsesExecutionAt, Hydra.Agent.ExecutionAuthority.Worker.UsesExecutionAt.withLaunchCheck, Hydra.Agent.NamedAuthority.Route.execution, Hydra.Agent.NamedAuthority.openWorker_uses_execution, Hydra.Agent.NamedAuthority.openNix_uses_execution, Hydra.Agent.NamedAuthority.complete_resolve")
 Direct workers install per-dispatch guards preserved by launch checks. A returned guard receipt comes from a typed call with the original operation, descriptor, key, claimant, assignment and decision. IO errors give no conclusion. Attribution and effect depend on transport and ledger.
@@ -667,7 +667,7 @@ The PostgreSQL completion adapter opens the managed unit pool and journal togeth
 
 The worker adapter supplies the protected libpq service shared with the detached Nix executor. Before handoff, the executor checks pool, quota, grant and occurrence without schema initialization. Writer changes require {bpref "postgres-worker-launch-refinement"}[correspondence].
 
-This PostgreSQL launch pool records status only. Adding evidence requires storing exact result references in the guarded success transaction. A separate evidence ledger splits authority from grant and launch.
+The configured worker uses the status-only pool. The {bpref "postgres-evidenced-launch-authority"}[managed evidence pool] can retain exact result references in the guarded success transaction and keep settlement in the same history. Connecting the worker and detached executor to that pool remains open.
 :::
 
 :::definition "postgres-routed-launch-authority" (parent := "worker-control-implementation") (uses := "postgres-routed-transaction, postgres-managed-worker-launches, promotion-route-authority") (lean := "Hydra.Agent.RecoveryPostgres.LaunchAuthority, Hydra.Agent.RecoveryPostgres.LaunchAuthority.routed, Hydra.Agent.RecoveryPostgres.LaunchAuthority.externalRoute, Hydra.Agent.RecoveryPostgres.openWith, Hydra.Agent.RecoveryPostgres.Routing.openPool, Hydra.Agent.NixExecutionBoundary.LaunchLedger.readClaim")

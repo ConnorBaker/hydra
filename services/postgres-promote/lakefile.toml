@@ -9,8 +9,8 @@ name = "hydra-lib-completion"
 path = "../../packages/completion"
 
 [[require]]
-name = "hydra-lib-worker-recovery"
-path = "../../packages/worker-recovery"
+name = "hydra-lib-worker-recovery-postgres"
+path = "../../packages/worker-recovery-postgres"
 
 [[lean_exe]]
 moreLinkArgs = [ "-lleanshared", "-lLake_shared" ]
