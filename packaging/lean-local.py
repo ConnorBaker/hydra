@@ -366,6 +366,28 @@ def planner_service(value, gateway, queue, scheduler, highs):
 def run(deployment, web, evaluator, worker, probe, scheduler, highs):
     root = deployment.parent
     config = read_config(deployment)
+
+    def require(command, field, option):
+        if not command:
+            raise DeploymentError(
+                f"To use {field}, set {option} = true in lib.mkLocalHydra or use the full launcher "
+                "(nix run .#hydra -- DEPLOYMENT)"
+            )
+
+    for field in ("evaluator", "evaluators"):
+        if field in config:
+            require(evaluator, field, "evaluator")
+    if "worker" in config:
+        require(worker, "worker", "worker")
+    if "scheduler" in config:
+        require(scheduler, "scheduler", "scheduler")
+    if "planner" in config:
+        backend = object_value(config["planner"], "planner").get("backend")
+        if backend == "reference":
+            require(scheduler, "reference planner", "scheduler")
+        elif backend == "highs":
+            require(highs, "highs planner", "highsPlanner")
+
     gateway = config_path(root, config.get("gateway"), "gateway")
     worker_config = config_path(root, config["worker"], "worker") if "worker" in config else None
     web_port = port(config.get("webPort", 3000), "webPort")

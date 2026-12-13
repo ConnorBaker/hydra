@@ -46,6 +46,9 @@ let
   cluster = import ./kubernetes/cluster.nix {
     inherit pkgs;
     agents = [ "kube4" ];
+    # Cold imports of PostgreSQL, Envoy and both Hydra images can exceed
+    # three minutes per guest before the kubelet registers.
+    imageImportSeconds = 360;
     images =
       postgres.images
       ++ gateway.images

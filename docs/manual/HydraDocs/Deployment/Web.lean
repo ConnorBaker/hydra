@@ -118,7 +118,11 @@ Keep the UTF-8 encoding of `native-realization/` followed by the pool name withi
 tag := "local-hydra-deployment"
 %%%
 
-`nix run .#hydra -- ./deployment.json` starts the site and gateway after the bundled workers and planner pass gRPC health checks. This configuration uses gateway dispatch.
+For the local greeting, run `nix run .#hydra-local-web -- ./examples/local/deployment.json`. This launcher includes the site and gateway. The gateway evaluates and builds directly. If the deployment file requests an extra service, the launcher reports the missing option before startup.
+
+Nix selects the packaged executables before the launcher reads the deployment file. With Hydra as a flake input named `hydra`, use `hydra.lib.mkLocalHydra { inherit system; scheduler = true; }` to include the scheduler and reference planner. The other independent options are `evaluator` for one or more evaluator services, `worker` for a realization worker and `highsPlanner` for the HiGHS planner. All four default to false.
+
+The full launcher includes all four options. `nix run .#hydra -- ./deployment.json` starts the site and gateway after the bundled workers and planner pass gRPC health checks. This configuration uses gateway dispatch.
 
 ```
 {

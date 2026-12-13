@@ -41,7 +41,7 @@ htmlSplit := .never
 
 The {ref "lean-web-deployment"}[launcher] combines the Perl UI and Lean jobset gateway.
 
-* *Local.* Run `nix run .#hydra -- ./examples/local/deployment.json` from the checkout on Linux with flakes and a running Nix daemon. Trigger `local/hello` and read `greeting.txt` at the displayed output path. {ref "local-hydra-deployment"}[In-memory history] ends at restart.
+* *Local.* Run `nix run .#hydra-local-web -- ./examples/local/deployment.json` from the checkout on Linux with flakes and a running Nix daemon. Trigger `local/hello` and read `greeting.txt` at the displayed output path. {ref "local-hydra-deployment"}[In-memory history] ends at restart.
 * *Scheduled.* A {ref "named-queue-deployment"}[scheduled trigger] records work and a fixed evaluator placement or eligible offers. Evaluation and realization receive separate grants. In the {ref "named-competition-check"}[single-host test], holding a slot changes both winners. Replay preserves them after release. The {ref "scheduled-host-competition"}[three-host test] covers both competitions.
 * *Job page.* A {bpref "scheduled-report-path"}[reported path] after success does not establish current availability. For paths resolved during realization, {bpref "scheduled-worker-result"}[lookup] needs the successful decision’s winning assignment. Status can remain visible while the worker is offline.
 

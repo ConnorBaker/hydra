@@ -13,7 +13,7 @@ your regular user. Leave this terminal open.
 ```sh
 mkdir -p .lake/tmp
 export TMPDIR="$PWD/.lake/tmp"
-nix run .#hydra -- ./examples/local/deployment.json
+nix run .#hydra-local-web -- ./examples/local/deployment.json
 ```
 
 ## Check the result

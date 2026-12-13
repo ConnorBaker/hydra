@@ -6,6 +6,7 @@ let
   packages = [
     "hydra-scheduler-highs"
     "hydra-local"
+    "hydra-local-web"
     "hydra-web"
     "hydra-web-grpc-store"
     "hydra-evaluator-worker"
@@ -17,6 +18,8 @@ let
     "hydra-headless-example"
     "hydra-cpu-arbitration"
     "hydra-server"
+    "hydra-gateway-server"
+    "hydra-perl"
     "hydra-design-manual"
     "hydra-ws"
     "hydra-builder"

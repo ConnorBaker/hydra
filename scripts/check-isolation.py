@@ -12,11 +12,13 @@ import tomllib
 # Consumers whose names differ from their executable. Linux embeds the managed
 # build helper in NixExecutionBoundary, imported by both worker and collector.
 local = {"hydra-local", "hydra"}
+web = local | {"hydra-local-web"}
+gateways = web | {"hydra-web", "hydra-web-grpc-store"}
 headless = {"hydra-headless-example"}
 users = {
     "hydra-scheduler": local | headless | {"hydra-init-two-hosts"},
     "hydra-scheduler-highs": local,
-    "hydra-web-gateway": local | {"hydra-web", "hydra-web-grpc-store"},
+    "hydra-web-gateway": gateways,
     "hydra-lean-evaluator": local | {
         "hydra-evaluator-worker", "hydra-init-two-hosts", "hydra-init-evaluator-comparison",
     },
@@ -28,7 +30,9 @@ other = {
     "private": {"hydra-design-manual"},
     "docs": {"hydra-design-manual"},
     "rust": {"hydra-ws"},
-    "wrapper": local,
+    "wrapper": web,
+    "perl": gateways | {"hydra-perl", "hydra-server", "hydra-gateway-server"},
+    "admin": {"hydra-perl"},
 }
 
 
@@ -36,7 +40,7 @@ def verify(results, roots, cases):
     baseline = results.pop("base")
     if results.keys() != cases.keys():
         raise SystemExit("Missing or unexpected source variants")
-    if "hydra" not in baseline["apps"]:
+    if not {"hydra", "hydra-local-web"} <= baseline["apps"].keys():
         raise SystemExit("Missing local hydra app")
     for case, state in {"base": baseline, **results}.items():
         if state["raw"].keys() != roots.keys() or state["outputs"].keys() != roots.keys():
@@ -89,6 +93,8 @@ def check(base):
         "docs": ("docs/manual/HydraDocs.lean", set()),
         "rust": ("subprojects/hydra-ws/src/main.rs", set()),
         "wrapper": ("packaging/lean-local.py", set()),
+        "perl": ("subprojects/hydra/lib/Hydra/Helper/JobsetGateway.pm", set()),
+        "admin": ("subprojects/hydra/script/hydra-create-user", set()),
     })
     for name, (path, _) in cases.items():
         # A library edit must also reach a verifier that has just begun importing it.
@@ -103,8 +109,11 @@ def check(base):
             (tree / manifest).unlink()
             (tree / manifest).write_bytes(imports(tree))
         else:
-            edit = {"rust": "// changed", "wrapper": "# changed", "docs": "-- changed"}
+            edit = dict.fromkeys(("wrapper", "perl", "admin"), "# changed")
+            edit.update(rust="// changed", docs="-- changed")
             file.write_text(text + "\n" + edit.get(name, "example : True := True.intro") + "\n")
+
+        shutil.copymode(source / path, file)
 
     result = subprocess.check_output(
         ["nix", "eval", "--offline", "--json", "--impure", "--file", Path(__file__).with_name("isolation.nix")],

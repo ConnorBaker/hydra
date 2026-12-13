@@ -38,7 +38,7 @@ On Linux with flakes enabled and a running Nix daemon, run the [local example](.
 ```sh
 mkdir -p .lake/tmp
 export TMPDIR="$PWD/.lake/tmp"
-nix run .#hydra -- ./examples/local/deployment.json
+nix run .#hydra-local-web -- ./examples/local/deployment.json
 ```
 
 1. Open [local/hello](http://127.0.0.1:3000/jobset/local/hello) and choose **Evaluate jobset**.
@@ -48,6 +48,7 @@ nix run .#hydra -- ./examples/local/deployment.json
 
 Press Ctrl+C to stop Hydra.
 This example uses the local daemon directly and loses run status on restart.
+Use `nix run .#hydra -- ./deployment.json` for deployments that also start an evaluator service, worker, planner or scheduler.
 
 [Run on two machines](./examples/two-hosts/README.md) to keep the UI and scheduler on one host and evaluate and build on the other.
 [Compare Iets and `nix-eval-jobs`](./examples/evaluator-comparison/README.md) on the same input, or [queue a build without the web UI](./examples/headless/README.md).

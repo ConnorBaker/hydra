@@ -36,6 +36,7 @@ self': {
     })
     hydra
     hydra-server
+    hydra-gateway-server
     hydra-notify
     hydra-evaluator-helpers
     ;

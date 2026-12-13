@@ -4,6 +4,7 @@
   pkgs,
   images ? [ ],
   imageRefs ? [ ],
+  imageImportSeconds ? 180,
   nodePorts ? [ ],
   servers ? [
     "kube1"
@@ -92,6 +93,22 @@ assert servers != [ ];
     from datetime import timedelta
     from shlex import quote
 
+    def wait_for_images(name, member):
+        # K3s can report its unit active before it unpacks the offline
+        # archives. Require a single complete local inventory in any order.
+        def imported(last):
+            status, output = member.execute("k3s ctr images list --quiet", timeout=timedelta(seconds=30))
+            present = set(output.splitlines())
+            missing = [image for image in ${builtins.toJSON imageRefs} if image not in present]
+            if not any(image.startswith("docker.io/rancher/mirrored-pause:") for image in present):
+                missing.append("docker.io/rancher/mirrored-pause")
+            if last and (status or missing):
+                raise AssertionError(f"{name}: ctr status {status}, missing images {missing}, inventory {output}")
+            return status == 0 and not missing
+
+        with subtest(f"Import offline images on {name}"):
+            retry(imported, timeout=timedelta(seconds=${toString imageImportSeconds}))
+
     def start_kubernetes(*, parallel=False):
         if parallel:
             start_all()
@@ -103,17 +120,10 @@ assert servers != [ ];
             if not parallel:
                 member.start()
             member.wait_for_unit("k3s.service", timeout=startup)
+            wait_for_images(name, member)
             seed_api.wait_until_succeeds(
                 f"k3s kubectl wait --for=condition=Ready node/{name} --timeout=5s", timeout=startup
             )
-            member.wait_until_succeeds(
-                "k3s ctr images list --quiet | grep -F docker.io/rancher/mirrored-pause:",
-                timeout=startup,
-            )
-            for image in ${builtins.toJSON imageRefs}:
-                member.wait_until_succeeds(
-                    f"k3s ctr images list --quiet | grep -Fx {quote(image)}", timeout=startup
-                )
         seed_api.wait_until_succeeds("k3s kubectl -n kube-system get deploy/coredns", timeout=startup)
         dns_patch = ${builtins.toJSON dnsPatch}
         seed_api.succeed(f"k3s kubectl -n kube-system patch deploy/coredns --type=merge --patch {quote(dns_patch)}")

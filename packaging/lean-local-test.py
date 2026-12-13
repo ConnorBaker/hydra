@@ -56,7 +56,10 @@ def check(root):
     def stop(pid, signum):
         stopped.add(pid)
 
-    def start(settings=config, gateway=remote, evaluators=routes):
+    full = ("web", "eval", "worker", "probe", "scheduler", "highs")
+    web_only = ("web", "", "", "", "", "")
+
+    def start(settings=config, gateway=remote, evaluators=routes, commands=full):
         actions.clear()
         stopped.clear()
         save("deployment", settings)
@@ -68,7 +71,7 @@ def check(root):
             patch("os.waitid", status), patch("os.killpg", stop), patch("os.kill", stop),
             patch.object(launcher["Supervisor"], "wait", lambda self: 0),
         ):
-            run(root / "deployment", "web", "eval", "worker", "probe", "scheduler", "highs")
+            run(root / "deployment", *commands)
 
     def reject(**case):
         try:
@@ -77,6 +80,26 @@ def check(root):
             assert not actions, actions
         else:
             raise AssertionError(case)
+
+    local = dict(gateway="gateway", stateDirectory="local")
+    for extra, option in [
+        (dict(evaluator="one"), "evaluator"),
+        (dict(evaluators=["one", "two"]), "evaluator"),
+        (dict(worker="missing"), "worker"),
+        (dict(scheduler="queue"), "scheduler"),
+        (dict(planner=dict(backend="reference")), "scheduler"),
+        (dict(planner=dict(backend="highs")), "highsPlanner"),
+    ]:
+        try:
+            start(local | extra, commands=web_only)
+        except DeploymentError as error:
+            assert f"{option} = true" in str(error) and ".#hydra --" in str(error)
+            assert not actions and not (root / "local").exists()
+        else:
+            raise AssertionError(extra)
+
+    start(local, commands=web_only)
+    assert actions == [["web", root / "gateway", "3000", "8089"], ("wait", 1)], actions
 
     reject(settings=config | dict(evaluators=["one"]))
     reject(settings=config | dict(evaluators=["one", "one"]))

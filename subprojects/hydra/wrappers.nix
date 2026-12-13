@@ -36,12 +36,18 @@ let
     (nix-eval-jobs.name or "unknown")
   ];
 
+  serverSource = hydra-perl.override {
+    serverOnly = true;
+    releaseVersion = version;
+  };
+
   wrapScripts =
     {
       pname,
       description,
       scripts,
       source ? hydra-perl,
+      programs ? hydraPrograms.programs,
       extraWrapperArgs ? [ ],
     }:
     let
@@ -54,7 +60,7 @@ let
         assert lib.assertMsg (lib.elem name scripts) "${pname}: `${name}' is not one of its scripts";
         "${placeholder "out"}/bin/${name}";
 
-      envOf = script: hydraPrograms.envFor { inherit localPath; } hydraPrograms.programs.${script};
+      envOf = script: hydraPrograms.envFor { inherit localPath; } programs.${script};
 
       wrapCommand =
         script:
@@ -152,11 +158,19 @@ assert lib.assertMsg (
   hydra-server = wrapScripts {
     pname = "hydra-server";
     description = "Hydra's web app";
-    source = hydra-perl.override {
-      serverOnly = true;
-      releaseVersion = version;
-    };
+    source = serverSource;
     scripts = [ "hydra-server" ];
+    extraWrapperArgs = webFooter version;
+  };
+
+  # Gateway routes render the shared Catalyst views and forward jobset
+  # requests. They never need the full server's archive or VCS programs.
+  hydra-gateway-server = wrapScripts {
+    pname = "hydra-gateway-server";
+    description = "Hydra's jobset gateway UI";
+    source = serverSource;
+    scripts = [ "hydra-server" ];
+    programs.hydra-server.env.HYDRA_JOBSET_GATEWAY_ONLY = "1";
     extraWrapperArgs = webFooter version;
   };
 

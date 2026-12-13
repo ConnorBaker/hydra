@@ -132,6 +132,26 @@
     in
     rec {
 
+      lib.mkLocalHydra =
+        {
+          system,
+          evaluator ? false,
+          worker ? false,
+          scheduler ? false,
+          highsPlanner ? false,
+        }:
+        let
+          services = packages.${system};
+        in
+        import ./packaging/lean-local.nix {
+          pkgs = nixpkgs.legacyPackages.${system};
+          web = services.hydra-web;
+          evaluator = if evaluator then services.hydra-evaluator-worker else null;
+          worker = if worker then services.hydra-realization-worker else null;
+          scheduler = if scheduler then services.hydra-lean-runtime.components.hydra-scheduler else null;
+          highsPlanner = if highsPlanner then services.hydra-scheduler-highs else null;
+        };
+
       overlays.default =
         final: prev:
         let
@@ -380,15 +400,16 @@
           };
           hydra-web = import ./packaging/lean-web.nix {
             inherit pkgs leanRuntime;
-            hydra = hydraComponents.hydra-server;
+            hydra = hydraComponents.hydra-gateway-server;
             iets = iets.packages.${system}.default;
           };
-          hydra-local = import ./packaging/lean-local.nix {
-            highsPlanner = packages.${system}.hydra-scheduler-highs;
-            inherit pkgs leanRuntime;
-            web = packages.${system}.hydra-web;
-            evaluator = packages.${system}.hydra-evaluator-worker;
-            worker = packages.${system}.hydra-realization-worker;
+          hydra-local-web = lib.mkLocalHydra { inherit system; };
+          hydra-local = lib.mkLocalHydra {
+            inherit system;
+            evaluator = true;
+            worker = true;
+            scheduler = true;
+            highsPlanner = true;
           };
         }
         // nixpkgs.lib.optionalAttrs (builtins.elem system linuxSystems) {
@@ -424,7 +445,7 @@
           };
           hydra-web-grpc-store = import ./packaging/lean-web.nix {
             inherit pkgs leanRuntime;
-            hydra = hydraComponents.hydra-server;
+            hydra = hydraComponents.hydra-gateway-server;
             iets = iets.packages.${system}.default;
             nixTools = grpcNix;
           };
@@ -498,6 +519,11 @@
             type = "app";
             program = "${packages.${system}.hydra-trigger-registry}/bin/hydra-trigger-registry";
             meta.description = "Serve a configured jobset trigger registry over native gRPC";
+          };
+          hydra-local-web = {
+            type = "app";
+            program = "${packages.${system}.hydra-local-web}/bin/hydra";
+            meta.description = "Run the local Hydra site and gateway from a deployment file";
           };
           hydra = {
             type = "app";
