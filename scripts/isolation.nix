@@ -11,6 +11,11 @@ let
   );
   known = name: builtins.elem name libraries || throw "Unknown Lean role module: ${name}";
   packages = [
+    "hydra-run"
+    "hydra-scheduler"
+    "hydra-phase-forecast"
+    "hydra-phase-collect"
+    "hydra-init-evaluator-comparison"
     "hydra-scheduler-highs"
     "hydra-local"
     "hydra-local-web"
@@ -64,7 +69,14 @@ let
           # The hydra app launches hydra-local. The hydra package includes admin tools.
           hydra-admin = pkgs.hydra.drvPath;
         };
-      apps = builtins.mapAttrs (_: a: a.program) self.apps.${system};
+      apps = builtins.mapAttrs (
+        name: app:
+        let
+          package = if name == "default" || name == "hydra" then pkgs.hydra-local else pkgs.${name};
+        in
+        assert app.program == inputs.nixpkgs.lib.getExe package;
+        app.program
+      ) self.apps.${system};
     in
     {
       inherit

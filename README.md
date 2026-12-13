@@ -48,11 +48,16 @@ nix run .#hydra-local-web -- ./examples/local/deployment.json
 
 Press Ctrl+C to stop Hydra.
 This example uses the local daemon directly and loses run status on restart.
+The dot selects this checkout. A bare `nix run hydra` uses the flake registry and can select upstream Hydra.
 Use `nix run . -- ./deployment.json` (equivalent to `nix run .#hydra -- ./deployment.json`) for deployments that also start an evaluator service, worker, planner or scheduler.
 
 [Run on two machines](./examples/two-hosts/README.md) to keep the UI and scheduler on one host and evaluate and build on the other.
 [Compare Iets and `nix-eval-jobs`](./examples/evaluator-comparison/README.md) on the same input, or [queue a build without the web UI](./examples/headless/README.md).
 The [operator guide](./docs/manual/HydraDocs/Deployment.lean) covers durable grants and remote execution.
+
+Build individual services by app name. For example, `nix build .#hydra-scheduler` provides `result/bin/hydra-scheduler`.
+To build the launcher used by `nix run .` and `nix run .#hydra`, use `nix build .#hydra-local`.
+`nix build .#hydra` builds the original web app and administration tools and `nix build .` builds the test suite.
 
 ## Kubernetes examples
 

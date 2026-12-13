@@ -346,12 +346,22 @@
             inherit pkgs;
             inherit (hydraComponents) nix-eval-jobs;
           };
+          hydra-init-evaluator-comparison = pkgs.writeShellScriptBin "hydra-init-evaluator-comparison" ''
+            exec ${pkgs.lib.getExe pkgs.python3} ${./examples/evaluator-comparison/initialize.py} \
+              ${packages.${system}.hydra-evaluator-comparison} \
+              ${pkgs.lib.getExe packages.${system}.hydra-evaluator-worker} "$@"
+          '';
           hydra-helm-examples = pkgs.callPackage ./nixos-tests/helm { };
           hydra-lean-runtime = leanRuntime;
+          hydra-run = leanRuntime.components.hydra-run;
           hydra-nar-transfer = import ./packaging/nar-transfer.nix {
             inherit pkgs;
             craneLib = crane.mkLib pkgs;
           };
+          hydra-scheduler = pkgs.writeShellScriptBin "hydra-scheduler" ''
+            export HYDRA_SCHEDULER_SQLITE=${pkgs.sqlite.bin}/bin/sqlite3
+            exec ${pkgs.lib.getExe leanRuntime.components.hydra-scheduler} "$@"
+          '';
           hydra-scheduler-highs = pkgs.writeShellApplication {
             name = "hydra-scheduler-highs";
             inheritPath = false;
@@ -360,6 +370,10 @@
                 ${pkgs.highs}/bin/highs ${pkgs.coreutils}/bin/timeout "$@"
             '';
           };
+          hydra-phase-forecast = pkgs.writeShellScriptBin "hydra-phase-forecast" ''
+            export HYDRA_SCHEDULER_SQLITE=${pkgs.sqlite.bin}/bin/sqlite3
+            exec ${pkgs.lib.getExe leanRuntime.components.hydra-phase-forecast} "$@"
+          '';
           hydra-postgres-promote = pkgs.writeShellApplication {
             name = "hydra-postgres-promote";
             inheritPath = false;
@@ -414,6 +428,10 @@
           };
         }
         // nixpkgs.lib.optionalAttrs (builtins.elem system linuxSystems) {
+          hydra-phase-collect = pkgs.writeShellScriptBin "hydra-phase-collect" ''
+            export HYDRA_TELEMETRY_SYSTEMCTL=${pkgs.systemd}/bin/systemctl
+            exec ${pkgs.lib.getExe leanRuntime.components.hydra-phase-collect} "$@"
+          '';
           hydra-init-two-hosts = import ./examples/two-hosts {
             inherit pkgs leanRuntime;
             evaluator = packages.${system}.hydra-evaluator-worker;
@@ -472,14 +490,13 @@
       apps = forEachSystem (
         system:
         let
-          leanRuntime = packages.${system}.hydra-lean-runtime;
           pkgs = nixpkgs.legacyPackages.${system};
         in
         {
           default = apps.${system}.hydra;
           hydra-run = {
             type = "app";
-            program = pkgs.lib.getExe leanRuntime.components.hydra-run;
+            program = pkgs.lib.getExe packages.${system}.hydra-run;
             meta.description = "Run a Hydra Lean role";
           };
           hydra-nar-transfer = {
@@ -489,12 +506,7 @@
           };
           hydra-scheduler = {
             type = "app";
-            program = toString (
-              pkgs.writeShellScript "hydra-scheduler" ''
-                export HYDRA_SCHEDULER_SQLITE=${pkgs.sqlite.bin}/bin/sqlite3
-                exec ${pkgs.lib.getExe leanRuntime.components.hydra-scheduler} "$@"
-              ''
-            );
+            program = pkgs.lib.getExe packages.${system}.hydra-scheduler;
             meta.description = "Serve placement advice or admit registered Hydra work";
           };
           hydra-scheduler-highs = {
@@ -504,12 +516,7 @@
           };
           hydra-phase-forecast = {
             type = "app";
-            program = toString (
-              pkgs.writeShellScript "hydra-phase-forecast" ''
-                export HYDRA_SCHEDULER_SQLITE=${pkgs.sqlite.bin}/bin/sqlite3
-                exec ${pkgs.lib.getExe leanRuntime.components.hydra-phase-forecast} "$@"
-              ''
-            );
+            program = pkgs.lib.getExe packages.${system}.hydra-phase-forecast;
             meta.description = "Project evaluation and realization measurements into placement advice";
           };
           hydra-postgres-promote = {
@@ -534,13 +541,7 @@
           };
           hydra-init-evaluator-comparison = {
             type = "app";
-            program = toString (
-              pkgs.writeShellScript "hydra-init-evaluator-comparison" ''
-                exec ${pkgs.lib.getExe pkgs.python3} ${./examples/evaluator-comparison/initialize.py} \
-                  ${packages.${system}.hydra-evaluator-comparison} \
-                  ${pkgs.lib.getExe packages.${system}.hydra-evaluator-worker} "$@"
-              ''
-            );
+            program = pkgs.lib.getExe packages.${system}.hydra-init-evaluator-comparison;
             meta.description = "Initialize a private scheduled comparison with two evaluator journals";
           };
           hydra-evaluator-worker = {
@@ -562,12 +563,7 @@
         // nixpkgs.lib.optionalAttrs (builtins.elem system linuxSystems) {
           hydra-phase-collect = {
             type = "app";
-            program = toString (
-              pkgs.writeShellScript "hydra-phase-collect" ''
-                export HYDRA_TELEMETRY_SYSTEMCTL=${pkgs.systemd}/bin/systemctl
-                exec ${pkgs.lib.getExe leanRuntime.components.hydra-phase-collect} "$@"
-              ''
-            );
+            program = pkgs.lib.getExe packages.${system}.hydra-phase-collect;
             meta.description = "Collect a managed build profile, serve a Linux unit baseline or relay readings";
           };
           hydra-realization-worker-grpc-store = {
