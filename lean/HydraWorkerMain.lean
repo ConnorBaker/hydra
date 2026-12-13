@@ -11,6 +11,9 @@ import Hydra.Agent.LaunchDescriptor.NamedCapacity
 import Hydra.Completion.ResourceReservedSQLite
 import Hydra.Completion.SQLiteHistory
 import Hydra.Controller.NamedRetention
+import Hydra.Controller.NamedDelivery.Command
+import Hydra.Controller.NamedDelivery.Grpc
+import Hydra.Store.NamedReceipt.Receiver
 import Hydra.Agent.ReservationScope
 import Hydra.Agent.LaunchScope.Preparation
 import Hydra.Agent.NixExecutionBoundary
@@ -104,6 +107,9 @@ private def usage := "usage: hydra-worker CONFIG [HOST:PORT] (default 127.0.0.1:
   "       hydra-worker --serve-named-authority CONFIG HOST:PORT\n" ++
   "       hydra-worker --init-managed-nix DIRECTORY\n" ++
   "       hydra-worker --retain-named CONFIG REGISTRY REQUEST.json [REFERENCE]\n" ++
+  "       hydra-worker --serve-named-receiver CONFIG ORDER.json\n" ++
+  "       hydra-worker --deliver-named CONFIG ORDER.json ACK.json\n" ++
+  "       hydra-worker --check-named-delivery CONFIG ORDER.json ACK.json\n" ++
   "       hydra-worker --receive-named DIRECTORY CACHE RECEIPT.json SOURCE_REFERENCE\n" ++
   "       hydra-worker --observe-received DIRECTORY RECEIPT.json SOURCE_REFERENCE DEST_REFERENCE\n" ++
   "       hydra-worker --recheck-received DIRECTORY RECEIPT.json SOURCE_REFERENCE SAVED.json"
@@ -480,6 +486,27 @@ private def destination (directory file : System.FilePath) (source : String)
   IO.println (← IO.ofExcept (Store.NamedReceipt.encode result.retained)).compress
   return 0
 
+private def serveReceiver (file orderFile : System.FilePath) : IO Unit := do
+  let (config, order) ← Controller.NamedDelivery.Command.listener file orderFile
+  let claim ← IO.ofExcept order.check
+  let nix ← absoluteTool none "HYDRA_WORKER_LOCAL_NIX"
+  let nixStore ← absoluteTool none "HYDRA_WORKER_LOCAL_NIX_STORE"
+  let source ← binaryCache nixStore "cache" config.cache
+  let (registry, _) ← Store.Retention.openLocal nix ⟨nixStore, "local"⟩ config.directory
+    claim.destination "/nix/store"
+  let call ← Store.NamedReceipt.Receiver.openCall order registry source
+  Controller.NamedDelivery.Grpc.serve config.host config.port.toUInt16 config.maxBytes call
+
+private def deliverNamed (file orderFile ack : System.FilePath) (observeOnly : Bool) : IO Unit := do
+  let (config, order) ← Controller.NamedDelivery.Command.sender file orderFile
+  let call := Controller.NamedDelivery.Grpc.client
+    ⟨config.host, config.port.toUInt16, config.deadlineMs⟩ config.maxBytes
+  let report ← Controller.NamedDelivery.Command.run order ack observeOnly call fun selected => do
+    let nix ← absoluteTool none "HYDRA_WORKER_LOCAL_NIX"
+    let nixStore ← absoluteTool none "HYDRA_WORKER_LOCAL_NIX_STORE"
+    Controller.NamedDelivery.Command.publish config nix nixStore selected
+  IO.println report.compress
+
 private inductive Action where
   | serve (bind : String)
   | retain (directory file : System.FilePath) (reference : Option String)
@@ -621,6 +648,11 @@ def main : List String → IO UInt32
     runWorker file (.retain directory request rest.head?)
     return 0
   | "--retain-named" :: _ => throw (IO.userError usage)
+  | ["--serve-named-receiver", config, order] => serveReceiver config order *> pure 0
+  | ["--deliver-named", config, order, ack] => deliverNamed config order ack false *> pure 0
+  | ["--check-named-delivery", config, order, ack] => deliverNamed config order ack true *> pure 0
+  | "--serve-named-receiver" :: _ | "--deliver-named" :: _ | "--check-named-delivery" :: _ =>
+    throw (IO.userError usage)
   | ["--receive-named", directory, cache, receipt, source] =>
     destination directory receipt source (.receive cache)
   | ["--observe-received", directory, receipt, source, reference] =>

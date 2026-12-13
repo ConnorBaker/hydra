@@ -119,7 +119,7 @@ public def matchesReport (claim : Claim) (json : Lean.Json) (reference tag : Str
 
 /-- A saved reply fixes the next observation's reference. This is
 historical correlation only. It confers no current retention guarantee. -/
-public structure Saved (claim : Claim) (registry : Retention.Registry) (json : Lean.Json) where
+public structure Bound (claim : Claim) (directory destination : String) (json : Lean.Json) where
   private mk ::
   /-- Original receiving reference. -/
   reference : String
@@ -133,21 +133,30 @@ public structure Saved (claim : Claim) (registry : Retention.Registry) (json : L
   canonical : handle.reference = reference.toUTF8
   /-- The original operation and caller-selected registry agree. -/
   bound : handle.key = claim.key ∧ handle.destination = claim.destination ∧
-    handle.directory = registry.directory.toString ∧ registry.destination = claim.destination
+    handle.directory = directory ∧ destination = claim.destination
 
 /-- Validate a saved receiver report without querying a store. -/
-public def checkSaved (claim : Claim) (registry : Retention.Registry) (json : Lean.Json) :
-    Except String (Saved claim registry json) := do
+public def checkBound (claim : Claim) (directory destination : String) (json : Lean.Json) :
+    Except String (Bound claim directory destination json) := do
   let reference ← json.getObjValAs? String "reference"
   let tag ← json.getObjValAs? String "tag"
   let handle ← Retention.Handle.decodeReference reference.toUTF8
   if h : handle.reference = reference.toUTF8 ∧ handle.key = claim.key ∧
-      handle.destination = claim.destination ∧ handle.directory = registry.directory.toString ∧
-      registry.destination = claim.destination then
+      handle.destination = claim.destination ∧ handle.directory = directory ∧
+      destination = claim.destination then
     if wire : matchesReport claim json reference tag then
       return ⟨reference, tag, handle, wire, h.1, h.2⟩
     else throw "saved retention report mismatch"
   else throw "destination retention reference mismatch"
+
+/-- The saved report for the configured local registry. -/
+public abbrev Saved (claim : Claim) (registry : Retention.Registry) (json : Lean.Json) :=
+  Bound claim registry.directory.toString registry.destination json
+
+/-- Validate a saved report against the receiving registry configuration. -/
+public def checkSaved (claim : Claim) (registry : Retention.Registry) (json : Lean.Json) :
+    Except String (Saved claim registry json) :=
+  checkBound claim registry.directory.toString registry.destination json
 
 variable {json : Lean.Json}
 

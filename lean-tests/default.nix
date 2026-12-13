@@ -343,6 +343,7 @@ pkgs.runCommand "hydra-lean-laws" { } ''
   check_lean --run ${./NamedFailure.lean} ${pkgs.sqlite.bin}/bin/sqlite3 "$PWD/named-failure.sqlite3"
   check_lean --run ${./NamedAuthority.lean} ${pkgs.sqlite.bin}/bin/sqlite3 "$PWD/named-authority.sqlite3"
   check_lean --run ${./NamedAuthorityGrpc.lean}
+  check_lean --run ${./NamedDeliveryGrpc.lean}
   check_lean --run ${./WarmPool.lean} ${pkgs.sqlite.bin}/bin/sqlite3 "$PWD/warm-pool.sqlite3"
   check_lean --run ${./BaselineRelay.lean} ${pkgs.sqlite.bin}/bin/sqlite3 "$PWD/baseline-relay"
   ${pkgs.coreutils}/bin/timeout --kill-after=5s 180s \

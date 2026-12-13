@@ -63,6 +63,7 @@ public import Hydra.Controller.JobsetRunRegistry.Recovery
 public import Hydra.Controller.LiveAdmission
 public import Hydra.Controller.ManagedPublication
 public import Hydra.Controller.ManagedPublication.Reclaim
+public import Hydra.Controller.NamedDelivery.Confirmation
 public import Hydra.Controller.NamedEvaluationConsumer
 public import Hydra.Controller.NamedEvaluationConsumer.SQLite
 public import Hydra.Controller.NamedEvaluationMaterialization.OpenPrefix
@@ -221,6 +222,7 @@ public import Hydra.Protocol.JointObservation
 public import Hydra.Protocol.NamedAuthority
 public import Hydra.Protocol.NamedAuthority.Rebind
 public import Hydra.Protocol.NamedAuthority.Staging
+public import Hydra.Protocol.NamedDelivery
 public import Hydra.Protocol.PagedReportDelivery
 public import Hydra.Protocol.Placement
 public import Hydra.Protocol.Placement.Scope
@@ -274,6 +276,7 @@ public import Hydra.Store.DerivationReplica.Advertised
 public import Hydra.Store.DerivationReplica.SQLite
 public import Hydra.Store.NamedReceipt
 public import Hydra.Store.NamedReceipt.Handoff
+public import Hydra.Store.NamedReceipt.Receiver
 public import Hydra.Store.NamedReceipt.Recovery
 public import Hydra.Store.Nix
 public import Hydra.Store.PublicationEvidence

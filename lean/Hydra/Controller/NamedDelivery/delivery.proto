@@ -1,0 +1,53 @@
+syntax = "proto3";
+
+package hydra.delivery.v1;
+
+// One preconfigured receiver. Cache, program and arguments are local configuration.
+// A client retries a lost reply by probing its original order with a new nonce.
+service Receiver {
+  rpc Reconcile(Request) returns (Reply);
+}
+
+// Every field is evidence checked against the locally provisioned order.
+// Directory and descriptor never select a path or command on this listener.
+message Order {
+  string receiver = 1;
+  string directory = 2;
+  string history = 3;
+  string scope = 4;
+  string request = 5;
+  string generation = 6;
+  string operation = 7;
+  string assignment = 8;
+  string claimant = 9;
+  string descriptor = 10;
+  string source = 11;
+  bytes receipt = 12; // canonical worker receipt JSON
+}
+
+enum Action {
+  ACTION_UNSPECIFIED = 0;
+  PROBE = 1;
+  INSTALL = 2;
+  OBSERVE = 3;
+}
+
+message Request {
+  Order order = 1;
+  string nonce = 2; // 32 fresh bytes in lowercase hexadecimal
+  Action action = 3;
+  string reference = 4; // required for OBSERVE only
+}
+
+enum Outcome {
+  OUTCOME_UNSPECIFIED = 0;
+  NEED = 1; // only a probe can authorize publication
+  CONFIRMED = 2;
+  REFUSED = 3;
+}
+
+message Reply {
+  Request request = 1; // exact echo
+  Outcome outcome = 2;
+  bytes report = 3; // canonical receiving report JSON for CONFIRMED only
+}

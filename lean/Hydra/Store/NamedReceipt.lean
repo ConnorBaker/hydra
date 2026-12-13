@@ -135,6 +135,19 @@ public def observe (claim : Claim) (registry : Retention.Registry) (reference : 
     | throw (IO.userError "destination retention is not active")
   confirm claim current
 
+-- Keep the remote transfer outside the receiver's local commit section.
+private def stage (claim : Claim) (registry : Retention.Registry) (origin : Nix.Client)
+    (tag : String) : IO PublicationEvidence.Receipt := do
+  -- The authenticated worker table fixes every dependency independently
+  -- of the cache. Check the advertised paths and trust before copying.
+  -- Only missing paths need NARs. Always verify all local bytes, including
+  -- paths Nix reused, before issuing any retention request.
+  let roots := #[claim.root]
+  checkAdvertisement registry.nix origin ⟨claim.reference, tag, registry.storeDir⟩ roots claim.table
+  origin.copyTo registry.nix registry.client claim.root.path
+  capture registry.nix registry.client ⟨registry.destination, tag, registry.storeDir⟩
+    roots (some claim.table)
+
 /-- The caller authenticates the complete worker claim. A new or pending
 binding checks the cache advertisement and verifies the entire receiving
 closure before preparing retention. Success does not attest freshness or
@@ -150,15 +163,7 @@ public def receive (claim : Claim) (registry : Retention.Registry) (origin : Nix
     | .retained current => return ← confirm claim current
     | .pending => pure ()
     | .missing | .released => throw (IO.userError "destination retention is not active")
-  -- The authenticated worker table fixes every dependency independently
-  -- of the cache. Check the advertised paths and trust before copying.
-  -- Only missing paths need NARs. Always verify all local bytes, including
-  -- paths Nix reused, before issuing any retention request.
-  let roots := #[claim.root]
-  checkAdvertisement registry.nix origin ⟨claim.reference, tag, registry.storeDir⟩ roots claim.table
-  origin.copyTo registry.nix registry.client claim.root.path
-  let received ← capture registry.nix registry.client ⟨registry.destination, tag, registry.storeDir⟩
-    roots (some claim.table)
+  let received ← stage claim registry origin tag
   confirm claim (← registry.ensure claim.key received)
 
 end Hydra.Store.NamedReceipt
