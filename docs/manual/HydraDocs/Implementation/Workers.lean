@@ -785,7 +785,7 @@ SQLite closes transactionally at the claimant’s supplied cumulative grant coun
 
 Warm authorities require claims bound to an instance. Atomically check instance, active scope and exact charged assignment at insertion. Ordinary journals cannot bypass enrollment. Switching A to B blocks even delayed A claims while preserving earlier permissions. B can consume unused authorization for the original assignment.
 
-To fence orphaned reopen commands, read the retained counter then transactionally compare and advance it with selected claimant ownership. Stale enrollment fails. Lost replies may hide committed replacement. Each gate read, close and reopen checks current enrollment transactionally. Holds, gates and unrelated owners survive. Predicates are in `packages/worker/HydraWorker/Recovery/WarmSQLite.lean`.
+To fence orphaned reopen commands, read the retained counter then transactionally compare and advance it with selected claimant ownership. Stale enrollment fails. Lost replies may hide committed replacement. Each gate read, close and reopen checks current enrollment transactionally. Holds, gates and unrelated owners survive. The SQLite predicates live in `HydraWorkerRecoverySQLite.Recovery.WarmSQLite`.
 
 Explicitly requiring assigned holds enables the claimant and hold partial index. Count released assignments too, or a grant and release between idle reads disappears.
 :::
