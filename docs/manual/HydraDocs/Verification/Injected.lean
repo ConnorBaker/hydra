@@ -82,7 +82,7 @@ Two Lean processes test the {bpref "gateway-retained-publication"}[gateway adapt
   * Show success, exact path and verified retention. Unlink indirect root while bytes remain readable. Keep historical success and named destination, hide path and report unconfirmed retention.
 :::
 
-`gateway-publication.t` checks both Perl renderings and distinguishes worker from destination.
+`gateway-publication.t` checks the Perl template. A {bpref "direct-output-observation"}[recorded path] can outlive the output. The template names the destination separately from the worker and keeps the {bpref "retained-output-path"}[retention check] separate from diagnostics. The page does not test the reader’s access to the files or establish a {bpref "captured-display-reads"}[joint observation] across outputs.
 
 `NativeWorkerGateway.py --published` exercises the {bpref "web-dynamic-worker-realization"}[native worker route] with a synthetic producer gated after one report.
 

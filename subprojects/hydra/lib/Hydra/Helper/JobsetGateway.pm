@@ -89,6 +89,12 @@ sub _status {
     return ref $value eq 'HASH' && ($value->{status} // '') =~ /\A(?:pending|running|succeeded|failed|unconfirmed)\z/;
 }
 
+# Require a nonblank JSON string. Leave store-specific path checks to the adapter.
+sub _nonblank_string {
+    my ($value) = @_;
+    return defined $value && !ref $value && encode_json([$value]) =~ /\A\["/ && $value =~ /\S/;
+}
+
 sub _check_run {
     my ($run) = @_;
     die "Jobset gateway returned an invalid run\n"
@@ -98,11 +104,20 @@ sub _check_run {
         die "Jobset gateway returned an invalid build\n"
             unless _status($build) && ref $build->{selection} eq 'HASH'
             && ref $build->{selection}->{name} eq 'ARRAY' && defined $build->{selection}->{output};
+        # A successful build can outlive both its result and its publication.
+        for my $field (qw(outputPath reportedPath)) {
+            my $path = $build->{$field};
+            next unless defined $path;
+            die "Jobset gateway returned an invalid output path\n"
+                unless $build->{status} eq 'succeeded' && _nonblank_string($path);
+        }
         my $publication = $build->{publication};
         next unless defined $publication;
         die "Jobset gateway returned an invalid publication\n"
-            unless ref $publication eq 'HASH' && defined $publication->{destination}
-            && is_bool($publication->{retained});
+            unless $build->{status} eq 'succeeded' && ref $publication eq 'HASH'
+            && _nonblank_string($publication->{destination})
+            && is_bool($publication->{retained})
+            && $publication->{retained} == defined $build->{outputPath};
     }
 }
 

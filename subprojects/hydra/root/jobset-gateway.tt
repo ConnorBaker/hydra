@@ -28,6 +28,7 @@
     [% IF run.message %]<p>[% HTML.escape(run.message) %]</p>[% END %]
     [% IF run.evaluation.message %]<pre>[% HTML.escape(run.evaluation.message) %]</pre>[% END %]
     [% IF run.builds.size %]
+      <p>A recorded path may no longer be available. This page does not check your access to the files.</p>
       <table class="table table-striped">
         <thead>
           <tr><th>Job</th><th>Output</th><th>Build status</th><th>Realization worker</th><th>Output path and publication</th></tr>
@@ -43,15 +44,18 @@
                 [% IF build.publication %]
                   <div>Publication destination <strong>[% HTML.escape(build.publication.destination) %]</strong></div>
                   [% IF build.publication.retained %]
-                    <div>Current retention verified</div>
-                    [% IF build.outputPath %]<code>[% HTML.escape(build.outputPath) %]</code>[% END %]
+                    <div>Current retention verified for this read</div>
+                    [% IF build.outputPath.length %]<code>[% HTML.escape(build.outputPath) %]</code>[% END %]
                   [% ELSE %]
-                    <div>[% HTML.escape(build.publication.message || 'Current retention is unconfirmed') %]</div>
+                    <div>Current retention is unconfirmed</div>
+                    [% IF build.publication.message && build.publication.message != 'Current retention is unconfirmed' %]
+                      <div>Gateway message <code>[% HTML.escape(build.publication.message) %]</code></div>
+                    [% END %]
                   [% END %]
-                [% ELSIF build.outputPath %]
-                  <code>[% HTML.escape(build.outputPath) %]</code>
+                [% ELSIF build.outputPath.length %]
+                  <div>Recorded realization path <code>[% HTML.escape(build.outputPath) %]</code></div>
                 [% ELSIF build.status == 'succeeded' && build.derivationPath %]
-                  [% IF build.reportedPath %]
+                  [% IF build.reportedPath.length %]
                     <div>Evaluator-reported path <code>[% HTML.escape(build.reportedPath) %]</code></div>
                     <div>Current availability and retention are unverified.</div>
                   [% END %]

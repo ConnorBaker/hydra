@@ -36,7 +36,7 @@ my $html = render({%build, publication => {destination => 'cache<2>', retained =
 like($html, qr/succeeded \(recorded\)/, 'recorded build success');
 like($html, qr/Realization worker.*builder-2/s, 'producing worker stays separate');
 like($html, qr/Publication destination <strong>cache&lt;2&gt;<\/strong>/, 'destination is labeled and escaped');
-like($html, qr/Current retention verified.*<code>\/nix\/store\/fixture-output<\/code>/s,
+like($html, qr/Current retention verified for this read.*<code>\/nix\/store\/fixture-output<\/code>/s,
     'the destination path accompanies verified retention');
 
 $html = render({%build, publication => {
@@ -47,11 +47,22 @@ like($html, qr/Publication destination <strong>cache&lt;2&gt;<\/strong>/, 'the d
 like($html, qr/Current retention is unconfirmed/, 'an unconfirmed observation has its own status');
 unlike($html, qr/fixture-output|reported|job&lt;1|Current retention verified/, 'an unverified path stays hidden');
 
+$html = render({%build, outputPath => undef, publication => {
+    destination => 'cache', retained => JSON::PP::false, message => 'Current retention verified <old>',
+}});
+like($html, qr/Current retention is unconfirmed.*Gateway message <code>Current retention verified &lt;old&gt;/s,
+    'a diagnostic cannot replace the retention status');
+
 $html = render(\%build);
-like($html, qr/<code>\/nix\/store\/fixture-output<\/code>/, 'ordinary realization still displays a path');
+like($html, qr/A recorded path may no longer be available.*does not check your access/s,
+    'the page distinguishes result history from access');
+like($html, qr/Recorded realization path <code>\/nix\/store\/fixture-output<\/code>/, 'ordinary realization still displays a path');
 unlike($html, qr/\(recorded\)|Publication destination/, 'ordinary realization has no publication claim');
 
 unlike($html, qr/reported|job&lt;1/, 'the observed result takes precedence');
+
+$html = render({%build, outputPath => '0'});
+like($html, qr/Recorded realization path <code>0<\/code>/, 'a defined result can be false in Perl');
 
 my %scheduled = (%build, outputPath => undef, worker => undef);
 $html = render(\%scheduled);

@@ -52,6 +52,47 @@ is_deeply(reply($read, 200, $latest), $latest->{jobset}, 'unconfirmed run and un
 $build->{publication}->{retained} = 'false';
 rejects('retention requires a Boolean', $read, 200, $latest);
 $build->{publication}->{retained} = $no;
+{
+    local $build->{outputPath} = '/store/result';
+    rejects('unconfirmed publication with a result path', $read, 200, $latest);
+    local $build->{publication}->{retained} = $yes;
+    is_deeply(reply($read, 200, $latest), $latest->{jobset}, 'confirmed publication with a path');
+    for my $bad (undef, '', ' ', [], 2) {
+        local $build->{outputPath} = $bad;
+        rejects('confirmed publication without a nonblank result path', $read, 200, $latest);
+    }
+    for my $bad (undef, ' ', [], 2) {
+        local $build->{publication}->{destination} = $bad;
+        rejects('publication without a destination name', $read, 200, $latest);
+    }
+    {
+        local $build->{outputPath} = undef;
+        local $build->{reportedPath} = '/store/literal';
+        rejects('a report cannot confirm retention', $read, 200, $latest);
+        local $build->{publication}->{retained} = $no;
+        is_deeply(reply($read, 200, $latest), $latest->{jobset}, 'unconfirmed with a reported path');
+        local $build->{reportedPath} = undef;
+        local $build->{status} = 'pending';
+        rejects('publication requires a successful build', $read, 200, $latest);
+    }
+    local $build->{status} = 'failed';
+    rejects('failed build with a publication', $read, 200, $latest);
+    local $build->{publication} = undef;
+    rejects('failed build with a result path', $read, 200, $latest);
+}
+{
+    local $build->{publication} = undef;
+    local $build->{outputPath} = '/store/result';
+    is_deeply(reply($read, 200, $latest), $latest->{jobset}, 'historical result without publication');
+    $build->{outputPath} = '0';
+    is_deeply(reply($read, 200, $latest), $latest->{jobset}, 'path shape belongs to the backend');
+    $build->{outputPath} = undef;
+    is_deeply(reply($read, 200, $latest), $latest->{jobset}, 'same successful build without a path');
+    local $build->{reportedPath} = '/store/literal';
+    is_deeply(reply($read, 200, $latest), $latest->{jobset}, 'reported path alone after success');
+    local $build->{status} = 'pending';
+    rejects('unfinished build with a reported path', $read, 200, $latest);
+}
 $run->{status} = 'other';
 rejects('unknown run status', $read, 200, $latest);
 is(reply($read, 404, {code => 'unknown_jobset'}), undef, 'absent jobset');
