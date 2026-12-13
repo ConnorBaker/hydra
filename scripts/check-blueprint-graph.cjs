@@ -3,6 +3,8 @@ const fs = require("node:fs");
 const path = require("node:path");
 
 const directory = process.argv[2];
+const style = fs.readFileSync("docs/manual/HydraDocs/Publishing/Manual.css", "utf8");
+if (!style.trim()) throw Error("Empty manual stylesheet");
 
 // Check the emitted renderer, so a stale local Blueprint build fails too.
 const renderer = "-verso-data/Commands/graph.mjs";
@@ -38,7 +40,12 @@ function attribute(text) {
 // Source listings provide line targets. Walk links only on manual reader pages.
 for (const file of fs.readdirSync(directory, { recursive: true })) {
   if (!file.endsWith(".html")) continue;
-  const html = fs.readFileSync(path.join(directory, file), "utf8")
+  const source = fs.readFileSync(path.join(directory, file), "utf8");
+  const reader = path.basename(file) === "index.html";
+  if (reader && !source.includes(`<style>${style}</style>`)) {
+    throw Error("Missing or stale manual stylesheet in " + file);
+  }
+  const html = source
     .replace(/<!--[\s\S]*?-->|<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, "");
   const name = file.split(path.sep).join("/");
   const ids = new Map();
@@ -47,7 +54,7 @@ for (const file of fs.readdirSync(directory, { recursive: true })) {
     ids.set(id, !ids.has(id));
   }
   pages.set(name, ids);
-  if (path.basename(file) !== "index.html") continue;
+  if (!reader) continue;
   const page = new URL(name.split("/").map(encodeURIComponent).join("/"), site);
   const base = new URL(attribute(html.match(/<base\b[^>]*?\shref="([^"]*)"/)?.[1] ?? ""), page);
   if (!base.href.startsWith(site.href)) throw Error("Expected local base in " + name);

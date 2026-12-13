@@ -42,49 +42,87 @@ set_option verso.blueprint.externalCode.strictResolve true
 #doc (Manual) "Interfaces" =>
 %%%
 tag := "interfaces"
+file := "Interfaces"
 %%%
 
-Choose the observation your caller needs. A Lean signature tells you which operations to call. The {ref "semantics"}[request semantics] explain what their answers mean. Each adapter must justify those answers under its own failure assumptions.
+Each interface defines operations, observable results and obligations after interruption. The Lean signature gives the types. A conforming adapter must also satisfy the laws for its operations.
 
-* *Which work was requested?* Follow an {ref "evaluation-interface"}[evaluation report] to the {ref "realization-registration-interface"}[registry] that assigns a key to selected work. For an external evaluator, see the {ref "external-realization-ingress"}[submission proposal].
-* *Who may act?* Check {ref "admission-interface"}[admission and dispatch] for eligibility and {ref "completion-interfaces"}[completion authority] for the current {tech}[assignment] and any terminal decision.
-* *Can I use the result?* Identify the {ref "realization-interface"}[named outputs], then check {ref "artifact-store-interface"}[availability at the destination]. A {ref "delivery-interfaces"}[notification] has its own acknowledgement and recovery rules.
+:::table +header
+* * Interface
+  * Input or scope
+  * Observable result
+* * {ref "evaluation-interface"}[Evaluation]
+  * Invocation and job name
+  * Attributed job or diagnostic. Absence requires coverage
+* * {bpref "scoped-jobset-registration"}[Invocation]
+  * Scoped trigger
+  * Original binding and invocation
+* * {ref "realization-registration-interface"}[Registration]
+  * Attempt, job, selection
+  * Stable completion key
+* * {ref "realization-interface"}[Realization]
+  * Derivation and requested names
+  * One admissible bundle
+* * {ref "artifact-store-interface"}[Publication]
+  * Destination and selected roots
+  * Joint usability in one view
+* * {bpref "store-retention-versus-closure"}[Retention]
+  * Protected roots and lifetime
+  * Usability in each promised view
+* * {ref "placement-snapshots"}[Planning]
+  * Offers, limits and charges
+  * Proposal feasible in that snapshot
+* * {ref "admission-interface"}[Admission]
+  * Eligible work and shared capacity
+  * Authorized allocation
+* * {bpref "worker-control-port"}[Worker control]
+  * Command and dispatch
+  * Worker observation or refusal
+* * {ref "completion-interfaces"}[Completion]
+  * Request and generation
+  * Authority, decision or historical receipt
+* * {ref "delivery-interfaces"}[Notification]
+  * Occurrence and destination
+  * Receipt or unconfirmed delivery
+:::
 
-Use {ref "protocols"}[Protocols and sessions] for legal exchanges and {ref "implementations"}[Implementations] for concrete adapters. The {ref "backend-conformance"}[conformance obligations] identify what remains to justify when replacing an adapter.
+{ref "semantics"}[Request semantics] defines admissible answers. {ref "protocols"}[Protocols and sessions] constrain exchanges. {ref "implementations"}[Adapters] must establish {ref "backend-conformance"}[conformance] under stated failures and progress assumptions. {ref "external-realization-ingress"}[External submission] is a proposal.
 
 # Evaluation and discovery
 %%%
 tag := "evaluation-interface"
 %%%
 
-An {tech}[evaluation invocation] supplies named reports attributed to its {tech}[input observation]. A caller may use an accepted report while the invocation continues. An earlier discovery can supply evidence when the caller's input and freshness policy accepts it. The cited observation retains its original invocation and provenance, and any coverage certificate remains scoped to the claims it certifies.
+An {tech}[evaluation invocation] produces {bpref "discovery-observation"}[reports] for one {tech}[input observation]. The {bpref "accepted-report-prefix"}[accepted prefix] permits early use. {bpref "evaluation-reuse"}[Reuse] requires compatible inputs and freshness policy. Preserve the original invocation, provenance and scope of any certificate.
 
-Terminal status records how evaluation ended. A missing report establishes absence only within certified coverage. See the {bpref "discovery-observation"}[discovery model], {bpref "evaluation-reuse"}[evidence reuse], {bpref "accepted-report-prefix"}[prefix operations], and {bpref "absence-requires-coverage"}[absence law].
+Terminal status records how evaluation ended. A missing name establishes {bpref "absence-requires-coverage"}[absence] only inside certified coverage.
 
 :::group "evaluation-contracts"
 Evaluation interface
 :::
 
 :::definition "evaluator-report-interface" (parent := "evaluation-contracts") (uses := "accepted-report-prefix") (lean := "Hydra.Evaluator.Backend")
-The callable signature represents one invocation. It interprets typed events as answers for segmented job names and supplies those events to a consumer before returning the invocation's outcome. At this callable boundary, callbacks are serial and end before the invocation returns or raises an I/O error. An adapter can normalize concurrent or reordered transport delivery while preserving invocation attribution.
+*Operation.* `interpret` gives each event a segmented job name and a job or diagnostic. For one invocation, `run` delivers events to a callback and returns the outcome.
 
-Coverage evidence is supplied separately. The calling workflow supplies source attribution. A backend correspondence still needs to establish attribution, report interpretation, and the promised delivery behavior.
+*Adapter obligations.* Serialize callbacks and finish them before returning or raising an I/O error. Preserve meaning and invocation attribution when normalizing reordered events. The workflow supplies source identity and separate coverage evidence.
 :::
 
-A workflow may stage inputs or reuse accepted input observations before invoking a backend. Evaluation and admission can run in separate processes or locations and exchange reports through any transport that preserves the required observations.
-
-The {bpref "evaluator-input-staging"}[staging adapter] binds the input root’s resolved path, NAR hash and size in the evaluation profile. The evaluator chooses how to obtain it. Each route must supply the bound artifact, justify its references and preserve its closure through use. A journal binding alone cannot establish that the transfer completed or that the evaluator read the input.
+{bpref "evaluator-input-staging"}[Staging] binds the resolved root path, NAR hash and size in the profile. Each route must supply that artifact, justify its references and preserve its closure through use. An input binding alone proves neither transfer nor use.
 
 ## Registering an invocation
 
 :::definition "scoped-jobset-registration" (parent := "evaluation-contracts") (lean := "Hydra.Controller.JobsetRunRegistry.Registry, Hydra.Controller.JobsetRunRegistry.maxPageSize")
-A registration binds one trigger in a declared scope to its exact request, candidate launch binding, and allocated invocation. An exact retry retrieves that original binding. A recovery page observes the first committed receipts strictly after the supplied invocation, in ascending order, up to its limit. New registrations extend that scope's ordered history. Different pages may observe different committed states. An empty page at a positive limit marks the end of the ordered receipts in the snapshot it read. A caller may start a new pass from the beginning to revisit unresolved work.
+*Write.* Within a scope, `ensure` binds a trigger to its request, candidate launch binding and allocated invocation. The same request recovers the original binding even if the candidate changes. A changed request conflicts. Exhaustion prevents new allocations.
+
+*Read.* `lookup` selects by trigger, `latest` selects the latest run in scope and `inventory` lists the scope’s registrations.
+
+*Page.* `page` returns committed receipts strictly after the cursor, in ascending invocation order. Take the first entries up to the requested limit, capped at `maxPageSize` (256). New registrations extend the ordered history. An empty page at a positive limit exhausts only that snapshot. Later pages can see new commits. Restart from the beginning to revisit unresolved work.
 :::
 
-The binding and receipt order belong to the logical registration scope. Replicas serving that scope must agree on the effect of a retry. Different scopes can allocate independently when their attempts have distinct identities at downstream journals. A deployment supplies persistence, replica coordination, failover, and its promise of availability under specified failures.
+Replicas must agree on retries and receipt order within a scope. The deployment specifies persistence, failover and availability. Independent allocators require distinct downstream attempt identities.
 
 :::theorem "journal-invocation-namespace" (parent := "evaluation-contracts") (uses := "scoped-jobset-registration") (lean := "Hydra.Evaluation.InvocationNamespace.key_injective_iff, Hydra.Evaluation.InvocationNamespace.disjointIntervals, Hydra.Evaluation.InvocationNamespace.disjointIntervals_strictMono")
-A local invocation is qualified by its allocator. A shared journal can use only the invocation key exactly when the sets assigned to its allocators are pairwise disjoint. Otherwise overlapping allocations can name one journal entry. Separate journals can use the same keys when their logical authority selects separate histories. Bounded disjoint intervals embed local ordinals into a common numeric key space and preserve order within each allocator's inventory.
+In a shared journal, invocation numbers identify allocator-qualified attempts exactly when allocator ranges are pairwise disjoint. Overlap aliases entries. Disjoint bounded intervals preserve each allocator’s local order. Distinct journal authorities can reuse numbers.
 :::
 
 ## Durable evaluation journal
@@ -92,19 +130,21 @@ A local invocation is qualified by its allocator. A shared journal can use only 
 tag := "evaluation-journal-interface"
 %%%
 
+The {ref "remote-evaluation-protocol"}[report stream] lets callers read prefixes from {ref "evaluation-implementations"}[different evaluators] before discovery ends.
+
 :::definition "durable-evaluation-journal" (parent := "evaluation-contracts") (uses := "input-does-not-identify-membership, absence-requires-coverage") (lean := "Hydra.Evaluator.Journal.Store, Hydra.Evaluator.Journal.Reader")
-The journal binds an attempt identity to the effective input observation of one producer run. Repeating the same binding confirms it, and reusing the identity with different inputs conflicts. A new run has a distinct attempt identity even when its inputs agree.
+*Begin.* Bind an attempt to one producer’s effective input observation. Exact retry confirms the binding. Changed input conflicts. A new run needs a new identity even for identical inputs.
 
-Each committed report has an immutable ordinal within its attempt. A fresh append uses the next ordinal. At an occupied ordinal, an exact retry confirms acceptance and a different report conflicts, including after sealing. Each write compares and applies any change at one committed state. The calling protocol establishes who may write to each attempt.
+*Append.* Assign the next immutable ordinal. At an occupied ordinal, confirm the same report and reject a different one, even after sealing. Each write compares and updates one committed state. The calling protocol must establish write authority.
 
-A caller supplies the next ordinal to read and a positive limit on the report count. The page's attribution, contiguous reports, and terminal observation come from one committed state. A retained report at the requested ordinal is included. An empty page at the end of an unsealed prefix can reflect a running producer or a producer that stopped before recording an outcome.
+*Read.* Given a starting ordinal and a positive count limit, `readPage` returns attribution, contiguous reports and terminal state from one committed view. Include the requested report if retained. An empty unsealed tail permits both a running producer and one that stopped silently.
 
-The result distinguishes an unknown attempt, an ordinal ahead of the committed prefix, and an ordinal that has expired. The latter two include the end of the committed prefix and the first available ordinal, respectively. An I/O error can leave a write's effect uncertain or prevent the caller from obtaining a read observation.
+Distinguish unknown attempt, cursor ahead of the prefix (return its end) and expired cursor (return the first available ordinal). An I/O error leaves a read unobserved or a write uncertain.
 
-An explicit seal records the producer outcome and the final report count. The first seal must match the count at its commit, and repeating it confirms the recorded marker. A reader can see the marker before fetching all the reports. A consumer can also use an accepted report before seeing the marker. Absence of a named report requires separate coverage evidence for that name. Backends must establish the write and read correspondence for the failures they cover.
+*Seal.* Record the outcome and exact final count at commit. Confirm an identical repeat. A reader may see the seal before all rows or use a positive row before the seal. Absence still requires coverage.
 :::
 
-The {bpref "job-membership"}[membership model] gives an accepted report its citation in the original invocation. The citation keeps that attribution if a caller later reuses the evidence. A journal service specifies which positions and terminal markers remain readable under its retention and failure policies. Reading the cited report later requires a retention promise that covers it or a separately retained copy.
+{bpref "job-membership"}[Citations] keep the original invocation. Specify which reports and markers survive each covered failure. A later lookup needs sufficient retention or a separate copy.
 
 ## Report materialization
 
@@ -113,63 +153,63 @@ Report materialization
 :::
 
 :::definition "report-materialization-contract" (parent := "report-materialization-refinement") (uses := "durable-evaluation-journal, accepted-report-preservation, selection-registration-interface") (lean := "Hydra.Controller.ReportMaterialization.acceptReports, Hydra.Controller.ReportMaterialization.Checkpoint")
-A page can advance the cursor when the table’s encoded source matches the cursor, every report on the page is accepted and every selected registration is secured. The caller keeps the cursor and accepted table together. The first answer for a name fixes its binding. An equal answer preserves it, and a conflict prevents advancement.
+*Checkpoint.* Keep cursor and accepted table together. Advance only on matching encoded source, acceptance of the entire page and evidence securing every selected registration. The first answer binds the name. Equal repeats preserve it. Conflicts block advancement.
 
-Coverage concerns the set of selected intents. A policy that promises a notification for every occurrence has a stronger obligation when the same intent appears twice. The {bpref "ordered-registration-pass"}[ordered consumer] illustrates that distinction.
+The policy defines selection and acceptable evidence, which may include retained data sufficient to reconstruct a registration. Coverage of distinct intents can suffice for registration. The {bpref "ordered-registration-pass"}[ordered consumer] additionally tracks each occurrence.
 
-The contract takes the selection and the evidence for secured registrations as parameters. The {bpref "report-receipt-checkpoint-counterexample"}[checkpoint counterexample] shows why securing every registration alone is insufficient.
+The {bpref "report-receipt-checkpoint-counterexample"}[contradictory page] separates registration coverage from report acceptance.
 :::
 
 :::theorem "report-materialization-checkpoint" (parent := "report-materialization-refinement") (uses := "report-registration-checkpoint, report-materialization-contract") (lean := "Hydra.Controller.ReportMaterialization.acceptReports_append, Hydra.Controller.ReportMaterialization.Checkpoint.project")
-Applying report acceptance to consecutive parts of the same ordered sequence produces the same accepted prefix or the same first rejection. The checkpoint guard ties the prior prefix to the cursor's source, requires acceptance of the full framed page, and requires coverage of every selected registration. Given a path to the working state, its projection appends the checkpoint message to the existing registration session.
+Folding consecutive segments preserves the accepted prefix or first rejection. Given a path to the working state, the source, page acceptance and registration guards justify appending a checkpoint message to the registration session.
 :::
 
 :::theorem "report-receipt-checkpoint-counterexample" (parent := "report-materialization-refinement") (uses := "report-materialization-checkpoint, realization-registration-replay") (lean := "Hydra.Controller.ReportMaterialization.receipt_checkpoint_can_contain_conflicting_report")
-A contiguous page reaching its terminal count supplies two contradictory answers for one name. The first positive report justifies a registration at ordinal zero. The registry commits its exact receipt, and the receipt-only session can reach a checkpoint. The report fold rejects the guarded checkpoint with the contradiction at ordinal one. The first answer remains accepted, and the original registration still replays to its first key.
+A contiguous terminal page answers one name twice. Ordinal zero earns a registration receipt, sufficient for the receipt-only session to checkpoint. A contradiction at ordinal one blocks the guarded checkpoint. The first answer stands and its registration replays to the same key.
 :::
 
 ### Processing each occurrence in order
 
 :::definition "ordered-registration-pass" (parent := "report-materialization-refinement") (uses := "report-materialization-contract, realization-registration-replay") (lean := "Hydra.Controller.ReportMaterialization.Recovery.Calls, Hydra.Controller.ReportMaterialization.Recovery.Exit, Hydra.Controller.ReportMaterialization.Recovery.Pass, Hydra.Controller.ReportMaterialization.Recovery.Pass.confirmed, Hydra.Controller.ReportMaterialization.Recovery.Pass.committed, Hydra.Controller.ReportMaterialization.Recovery.Run, Hydra.Controller.ReportMaterialization.Recovery.advance")
-Fix a framed page of stable observations and an ordered list of selected registrations with their original evidence. Consider a consumer that waits for each receipt and its callback to return before it processes the next selection. For a nonempty list it also waits for the final page callback. Other policies can secure a registration by retaining evidence for reconstruction.
+For a fixed framed page and ordered selections with stable evidence, wait for each receipt and callback before the next selection. A nonempty pass also waits for the final page callback.
 
-The registry may commit an intent whose reply never arrives. A receipt may arrive and its callback may fail after performing an effect. Record each occurrence in order, distinguishing registry commits, receipts observed by the consumer and callbacks that returned. A failed pass supplies no new checkpoint.
+Track commits, observed receipts and completed callbacks separately. Commit may precede reply loss. A callback may act before failing. A failed pass yields no checkpoint.
 :::
 
 :::theorem "ordered-registration-retry" (parent := "report-materialization-refinement") (uses := "ordered-registration-pass, report-materialization-checkpoint") (lean := "Hydra.Controller.ReportMaterialization.Recovery.Pass.prefixes, Hydra.Controller.ReportMaterialization.Recovery.Calls.recorded_all, Hydra.Controller.ReportMaterialization.Recovery.Run.confirmed, Hydra.Controller.ReportMaterialization.Recovery.Run.retry, Hydra.Controller.ReportMaterialization.Recovery.blocked_retry, Hydra.Controller.ReportMaterialization.Recovery.projected, Hydra.Controller.ReportMaterialization.Recovery.retry_complete_iff")
-The callbacks that returned form a prefix of the confirmed receipts, which form a prefix of the commits. A stopped pass, a source mismatch or a rejected report proposes no replacement for the old cursor and table. Repeating the committed prefix with its exact evidence recovers the same keys without allocation, even at capacity.
+Returned callbacks form a prefix of confirmed receipts, themselves a prefix of commits. Interruption, source mismatch or report rejection preserves the previous checkpoint. Replaying the exact committed prefix recovers its keys without allocation even at capacity.
 
-A replay consisting only of that prefix can advance after successful callbacks exactly when it accounts for all selected occurrences in order, the source matches and the whole page is accepted. Advancement projects to a checkpoint in the registration session. Retrying can repeat notification effects.
+After successful callbacks, that prefix alone permits advancement exactly when it covers every selected occurrence in order, the source matches and the page passes. Advancement projects to a session checkpoint. Notification effects can repeat.
 :::
 
 :::theorem "repeated-registration-loss" (parent := "report-materialization-refinement") (uses := "ordered-registration-retry, report-registration-checkpoint") (lean := "Hydra.Controller.ReportMaterialization.Recovery.duplicate_loss")
-Select the same intent twice. The first receipt arrives and the second reply is lost. The registration session permits a checkpoint because the first receipt covers the only distinct intent. The ordered consumer must wait. If the source matches, the page is accepted and the callbacks return successfully, exact retry can recover the original key twice and allow advancement. A policy that only promises one durable binding per distinct intent need not distinguish these occurrences.
+Select one intent twice and lose the second reply. The first receipt covers the distinct intent. The ordered pass still waits. Exact replay can supply the same key twice and advance on matching source, accepted page and successful callbacks.
 :::
 
 :::theorem "ordered-registration-correspondence" (parent := "report-materialization-refinement") (uses := "ordered-registration-retry, ordered-report-checkpoint, ordered-registration-projection") (lean := "Hydra.Controller.ReportMaterialization.Recovery.Pass.proposal, Hydra.Controller.ReportMaterialization.Recovery.Pass.checkpoint_mem, Hydra.Controller.ReportMaterialization.Recovery.Pass.ordered_returns, Hydra.Controller.ReportMaterialization.Recovery.ReportGuard, Hydra.Controller.ReportMaterialization.Recovery.Run.failure_trace, Hydra.Controller.ReportMaterialization.Recovery.advance_iff_ordered, Hydra.Controller.ReportMaterialization.Recovery.ordered_replay")
-Fix a registry history and the selected occurrences for one page. A proposed checkpoint advances exactly when its proposed events form a successful ordered session with the recorded keys and report guard. The trace determines every receipt in order. Incomplete passes project to valid session prefixes. An interruption may leave the last request undecided. A completed exchange with a rejected report guard cannot checkpoint.
+For fixed registry history and selected occurrences, advancement corresponds exactly to a successful ordered session with the recorded keys and report guard. The trace determines receipt order. Interrupted passes project to prefixes, possibly with one unanswered request. Even a complete exchange cannot override a failed guard.
 
-Conversely, a successful session justified by the final registry admits an exact replay from that registry. This constructs a fresh pass. The observations alone cannot reconstruct earlier writes or callback effects.
+A final registry justifying the session permits a fresh replay. Earlier writes and callback effects remain undetermined.
 :::
 
 ### Recovering after an interrupted page
 
 :::theorem "report-materialization-runtime" (parent := "report-materialization-refinement") (uses := "ordered-registration-correspondence, report-receipt-checkpoint-counterexample, selection-from-open-prefix, ordered-runtime-retry, ordered-runtime-lost-reply, ordered-runtime-resumed, ordered-runtime-selection, open-report-pass, named-report-visit, named-sqlite-replay") (tags := "open-obligation")
-*Open obligation.* Show that the same citations and keys survive interruptions, duplicate observations, page boundary changes and sealing.
+*Open obligation.* Preserve citations and keys across interruption, duplication, page splits and sealing.
 
-The {bpref "ordered-runtime-page"}[successful page step] relates a checkpoint proposal to its poll, classification and ordered registration rounds in Lean for the caller's registration policy. The {bpref "ordered-runtime-selection"}[named selection law] identifies requests at the first occurrence of a name when the reported job provides the requested output.
+*Established.* The {bpref "ordered-runtime-page"}[successful step] relates a proposed checkpoint to its poll, classification and ordered registrations. The {bpref "ordered-runtime-selection"}[selection rule] uses the first report for a name when it supplies the requested output.
 
-After a failed page notification, the {bpref "ordered-runtime-retry"}[page retry law] gives the same ordered intents and keys on a second successful step from the old checkpoint. This requires the same fresh rows, interpretation, job observations, selection and evidence functions. Each successful registration and callback must preserve earlier bindings and record the returned pair. The bindings must survive the interruption and the next poll.
+*Lost page notification.* {bpref "ordered-runtime-retry"}[Retry] from the old checkpoint with identical fresh rows, interpretation, job observations, selection and evidence functions. The same intents and keys follow if successful registrations and callbacks record each returned pair, preserve earlier bindings and those bindings survive interruption and polling.
 
-If a {bpref "ordered-runtime-lost-reply"}[registration call raises an I/O error], the consumer has confirmed only a prefix. The interrupted request has no observed answer and the page cannot advance. If the registry retains the earlier bindings and an exact binding for this request, the model can replay through it without allocating a new key. An earlier occurrence of the same intent may already supply that binding. The interruption alone leaves the effect of this call uncertain.
+*Lost registration reply.* An {bpref "ordered-runtime-lost-reply"}[I/O error] leaves a confirmed prefix and no checkpoint. The request may have committed. A retained exact binding, possibly from an earlier occurrence, permits replay through that request without allocation.
 
-The {bpref "ordered-runtime-resumed"}[resumed step] connects this interruption to a successful retry from the old checkpoint. With the same interpretation, job observation, selection and evidence functions, only the fresh rows through the interrupted row need to repeat. Both passes must satisfy the registration and callback law above, and the next poll must preserve the bindings represented immediately before the failed call.
+*Resumption.* Under the same functions and operation laws, a {bpref "ordered-runtime-resumed"}[successful retry] need repeat fresh rows only through the interrupted row. The poll must preserve bindings represented immediately before that call.
 
-The retry recovers the confirmed pairs in order and returns a key for the interrupted request. A binding for that request in the registry after the new poll determines the key. The key alone cannot tell who allocated it.
+Confirmed pairs recur in order. A binding present after the new poll fixes the interrupted request’s key without identifying who allocated it.
 
-The {bpref "open-report-pass"}[pass from zero] reconstructs local checkpoints over successful single-report pulls whose first ranges observe an open journal. The {bpref "named-report-visit"}[named consumer] registers the due requests in order before appending a page. A successful classification with fixed policy, work and ordinals gives the same requests across page splits when the relevant prior names agree. For {bpref "named-sqlite-replay"}[replay from a durable journal], justify each first-answer query against the retained prefix at that visit.
+A {bpref "open-report-pass"}[pass from zero] reconstructs checkpoints for successful single-report pulls starting on an open journal. The {bpref "named-report-visit"}[named consumer] registers due requests before appending each page. Successful classification respects page splits given fixed policy, work, ordinals and agreement on relevant prior names.
 
-Authenticate the producer, polled prefix and prior answers. Determine which append took effect before resuming. A callback can perform an effect and then fail. Any promise of unique delivery needs evidence beyond exact registration replay.
+*Provider obligations.* For {bpref "named-sqlite-replay"}[durable replay], authenticate the producer and prefix, justify each first-answer query against that prefix and establish which append committed. Unique callback delivery needs independent evidence.
 :::
 
 # Realization
@@ -177,49 +217,72 @@ Authenticate the producer, polled prefix and prior answers. Determine which appe
 tag := "realization-interface"
 %%%
 
-A realization request selects named outputs of a derivation in an acceptance context. A successful response supplies one coherent bundle for those names. If an output designates another derivation, following that output continues in the same interpretation. The {bpref "dynamic-output-lookup"}[lookup model] and its {bpref "compose-output-lookups"}[composition law] give this operation its meaning. The {bpref "mixed-output-counterexample"}[mixed-output counterexample] explains why using separate witnesses for a joint request can admit an impossible result.
+Success supplies one admissible bundle for the derivation, output names and acceptance context. A {bpref "dynamic-output-lookup"}[lookup] yielding another derivation {bpref "compose-output-lookups"}[continues] in the same interpretation. Independent choices can yield an {bpref "mixed-output-counterexample"}[impossible pair].
 
-A report can name an output before its path is known. The {bpref "ordered-runtime-selection"}[selection rule] can cite that output immediately. A missing name supplies no such citation. When the report gives a path, check the result against that path in the same store namespace. When the path is deferred, bind the learned path to the original derivation and output name. In either case a publication claim also needs evidence of usability at the requested destination.
+:::table +header
+* * Report entry
+  * {bpref "ordered-runtime-selection"}[Selection] and result check
+* * Name missing
+  * No citation for that output
+* * Name and path
+  * Match the path in the same store namespace
+* * Name only
+  * Cite immediately. Bind the realized path to the same derivation and name
+:::
 
-An accepted witness may come from new work or earlier evidence, including an import or a cache entry. Both routes must justify the same requested names and the caller's acceptance conditions. A policy that demands a fresh {tech}[attempt] supplies its own freshness condition.
+New work, imports and cached evidence must satisfy the same {bpref "realization-acceptance-policy"}[acceptance policy], including any requirement for a fresh {tech}[attempt].
 
-The Lean lookup and witness models start from supplied interpretations and an admissibility policy. The {bpref "joint-artifact-capabilities"}[callable capabilities] can pass these observations to the controller. Concrete realizers still need to establish the witness and explain what an unsuccessful or uncertain response says about performed work. See the {bpref "realization-witness"}[witness model] and {bpref "realization-acceptance-policy"}[acceptance obligation].
+The {bpref "realization-witness"}[witness model] assumes a supplied interpretation. A realizer must justify that witness and specify possible effects after refusal or interruption. {bpref "joint-artifact-capabilities"}[Destination verification] establishes usability separately.
 
 # Store access and publication
 %%%
 tag := "artifact-store-interface"
 %%%
 
-A store observation belongs to a named logical destination. An endpoint and path locate a possible object in a namespace. The request's artifact identity and trust requirements determine which objects it accepts there.
+A logical destination interprets locators in a store namespace. Artifact identity and trust policy determine which objects the caller accepts.
 
-Index metadata can identify a candidate object or reference. Evidence of usability also needs readable artifacts and complete reference resolution in the same observation. A known reference remains part of the {tech}[reference closure] even when its target is unavailable. Independently named destinations have separate observations. Several endpoints may serve one logical destination if their evidence supports one coherent interpretation of accepted artifacts and references.
+An index locates candidates. A {bpref "resolved-store-observation"}[usable destination] must support readable artifacts and complete reference resolution in one view. A known reference belongs to the {tech}[reference closure] even when its target is unavailable. Multiple endpoints serving one destination must justify a coherent interpretation.
 
-{tech}[Publication] requires usable roots for all selected names in one destination observation. {tech}[Retention] requires usable selected roots at every promised observation. A policy may additionally promise that the resolved closure keeps the same exact artifact identities throughout the interval.
+* {tech}[Publication] requires usable roots for all selected names in one observation.
+* {tech}[Retention] requires usability at every promised observation. {bpref "store-retention-versus-closure"}[Exact closure stability] additionally fixes the reachable identities.
 
-Lean checks these conditions for a supplied observation. A concrete destination reader still needs to join reference resolution with availability, including when it performs separate reads. See the {bpref "resolved-store-observation"}[destination observation], {bpref "reference-closure-certificate"}[closure certificate], and {bpref "store-retention-versus-closure"}[retention and exact closure].
+A {bpref "reference-closure-certificate"}[closure certificate] checks a supplied observation. The adapter must show that separate reads describe that observation.
 
 ## Keeping outputs available
 
-Retention can begin after realization. Suppose a worker reports success and a consumer later asks to retain the result. The consumer must identify the winning result and check the selected artifacts and their closure at the destination. An artifact could have been removed and restored between the report and the first check. A promise covering that interval needs evidence of continuous protection. See the {bpref "publication-retention-contract"}[retention contract].
+{bpref "publication-retention-contract"}[Retention] can start after realization. Identify the winning result and check its closure. Removal and restoration before the first check are indistinguishable from continuous protection without further evidence.
 
-The {bpref "named-output-handover"}[named worker] can protect an output against collection until a registry takes over. This requires the store to honor both sets of roots and the deployment to preserve the links. A provisional root can persist indefinitely if the handoff stops. Progress needs a caller that resumes the handoff and a responsive store and registry.
+A {bpref "named-output-handover"}[provisional root] can bridge that interval if the store honors both sets of roots and the deployment preserves the links. An interrupted handover can leave the root indefinitely. Progress requires resumption and responsive store and registry operations.
 
-After a lost reply, {bpref "receipt-handoff-retry"}[retrying installation] can recover the same reference if the receiver kept the binding. With the reference, an operator can request a fresh observation without reinstalling the binding. Check that the response describes this observation. An old tag can still match the reference.
+After reply loss, {bpref "receipt-handoff-retry"}[retry installation] against the retained binding to recover its reference. With a known reference, observe without reinstalling. Check freshness separately. An old tag can match the same reference.
 
-A {bpref "named-receipt-transfer"}[verified receiving receipt] can identify the same reachable closure at another store. Authenticate the original selection and tie both store observations to the receipt. To promise availability over time, justify the {bpref "retained-job-transfer"}[transfer conditions] at each promised receiving observation. Before releasing the worker’s root, establish how the receiver preserves its own roots.
+A {bpref "named-receipt-transfer"}[receiving receipt] can establish agreement on the reachable closure given an authenticated selection and linked store observations. Establish {bpref "retained-job-transfer"}[transfer conditions] at each promised observation. Before releasing worker protection, justify continued protection at the receiver.
 
 ## Choosing store capabilities
 
-Reading, realizing, transferring, retaining, and updating a mutable publication name are separate capabilities. A deployment selects the capabilities its requests require.
+A deployment can expose each capability independently.
 
-A transfer across namespaces needs evidence that the receiving locators resolve the intended artifacts and references. Transfers may run asynchronously, complete partially, or leave their effect uncertain when a reply is lost. After an uncertain or partial transfer, a fresh destination observation can establish which outputs and references are usable. A retention capability specifies the lifetime it promises. A mutable publication capability specifies which authority may update the name and what an acknowledged update establishes.
+:::table +header
+* * Operation
+  * Required evidence
+* * Read
+  * Identity and availability at this destination
+* * Realize
+  * One admissible interpretation
+* * Transfer
+  * Correct resolution across namespaces. Recheck the destination after partial or uncertain transfer
+* * Retain
+  * Usability throughout the promised lifetime
+* * Update a mutable name
+  * Authority to update and meaning of the acknowledgement
+:::
 
 :::group "artifact-capabilities"
 Realization and destination evidence
 :::
 
 :::theorem "joint-artifact-capabilities" (parent := "artifact-capabilities") (uses := "realization-witness, reference-closure-certificate") (lean := "Hydra.Store.Capabilities.observePublication, Hydra.Store.Capabilities.Request.select_eq_some_iff, Hydra.Store.Capabilities.RealizationView.resolveChain_of_classified, Hydra.Store.Capabilities.CertifiedView.usable, Hydra.Store.Capabilities.selected_and_usable")
-A realization returns a candidate interpretation or reports refusal or uncertainty. The workflow checks all requested names in that one interpretation and asks a named destination for a single closure observation of the selected exact artifacts. If that read is interrupted, the caller keeps the checked selection. Given sound classification of generated derivations and the supplied closure certificate, Lean proves admissibility and usability in that observation.
+Realization returns a candidate, refusal or uncertainty. Check all names in one candidate and request one closure observation for those exact artifacts. An interrupted read preserves the selection. Given a policy-admitted interpretation, successful selection, sound classification of generated derivations and a closure certificate, the selected result is admissible and usable in that view.
 :::
 
 # Admission and dispatch
@@ -227,17 +290,17 @@ A realization returns a candidate interpretation or reports refusal or uncertain
 tag := "admission-interface"
 %%%
 
-An admission decision cites accepted discovery evidence and identifies the work it permits. The policy determines which other conditions must hold. They can be satisfied while evaluation continues.
+Admission identifies permitted work and cites accepted discovery. A policy may admit it during evaluation. The {bpref "selected-job-admission"}[one-selection rule] covers a matching report and output name. General {bpref "early-job-admission"}[early admission] remains open.
 
-A handoff identifies the required inputs and conveys any supporting observations with their source context. The consuming operation must establish usability at the point of use in its own acceptance context. A workflow may provide inputs before admission, stage them after admission, or satisfy the demand from an accepted witness without starting a fresh build. Evaluator, controller, and worker can occupy separate processes or hosts once their handoffs preserve the required observations.
+*Inputs.* Preserve source context across handoffs. Stage before or after admission, or reuse an accepted witness. Establish usability in the consumer’s context at use.
 
-A planning proposal identifies work and the allocations it requests. The {bpref "scoped-reservation"}[reservation model] evaluates it against the supplied current authority, eligibility, and capacity observation. A previously observed fit can justify trying the proposal. A conforming backend must interpret the current checks and installation of the reservation as one legal transition. Competing allocations must preserve the constraints they share, such as a common capacity limit.
+*Reservation.* A proposal states work and requested allocations. The {bpref "scoped-reservation"}[authority] checks current permission, eligibility and capacity and installs the reservation in one legal transition. Competing grants must respect shared limits. {bpref "scoped-capacity-composition"}[Disjoint scopes] can compose independently.
 
-A committed reservation establishes the allocations counted by the policy. A lost reply can leave that commit uncertain, so recovery depends on authoritative observations or the receipt contract offered by the interface. Release and the end of physical execution have their own observations. See the {bpref "reservation-capacity-preservation"}[reservation preservation law].
+*Recovery.* Count committed allocations according to the {bpref "reservation-capacity-preservation"}[capacity policy]. A lost reply requires an authoritative read or receipt recovery. Release and physical termination are separate observations.
 
-A policy that limits simultaneous use counts overlapping allocations for each resource. Two attempts can use one slot successively and complete a joint request if the evidence from both remains usable together. A progress promise applies to the work classes and executions covered by its eligibility, availability, retry, and fairness assumptions.
+*Concurrency.* Count overlapping allocations per resource. Successive uses of one slot can satisfy a joint request if their evidence remains usable together.
 
-The {bpref "selected-job-admission"}[checked one-selection rule] covers the matching report and output name. The broader {bpref "early-job-admission"}[admission] and {bpref "scheduler-progress"}[progress] obligations remain open. The {bpref "scoped-capacity-composition"}[capacity laws] describe composition under disjoint resource scopes.
+*Progress.* The {bpref "scheduler-progress"}[open obligation] depends on eligibility, availability, retry and fairness assumptions for each covered work class.
 
 ## Realization registration
 %%%
@@ -249,13 +312,13 @@ Realization registration
 :::
 
 :::definition "selection-registration-interface" (parent := "registration-contracts") (uses := "realization-intent-registration, realization-registration-replay") (lean := "Hydra.Controller.RealizationHandoff.Registry")
-A selection policy supplies an opaque identity for the selected request. The attempt, job name, and selection identity identify one logical intent. The caller supplies the canonical accepted report position and the exact attributed evidence, either as a retained record or by immutable reference. The registry atomically commits that binding with a completion-generation key. Distinct origins receive distinct keys within the allocation scope.
+*Register.* An intent is keyed by attempt, segmented job name and policy-defined selection within an allocation scope. `ensure` atomically binds its canonical report ordinal and attributed evidence (or immutable reference) to a completion-generation key. Distinct origins get distinct keys.
 
-An exact retry recovers the original key, including after completion. An altered ordinal or evidence for the same origin conflicts. An exhausted registry refuses new bindings and continues to serve exact retries. An I/O failure can leave commitment uncertain.
+*Retry.* Return the original key even after completion or exhaustion. Changed ordinal or evidence conflicts. Exhaustion refuses new bindings. An I/O error may hide a commit.
 
-The registry observes all bindings in its configured finite scope once each at one committed state, including intents that have never received a grant. An empty result describes that scoped state. An I/O failure leaves the inventory unobserved. A replacement planner can reread the durable inventory after losing local state and notifications.
+*Inventory.* `observe` returns every binding once at one committed state of the finite scope, including ungranted intents. Empty means no bindings there. A failed read supplies no inventory. A replacement planner can recover without notifications.
 
-A registered key can be visible before its completion generation is reserved. The planner still checks current demand and eligibility. {bpref "current-grant-discovery-interface"}[Current-grant discovery] observes pending grants, and {bpref "recoverable-completion-store"}[per-generation dispatch] reads the corresponding work descriptor and authority. Backends must establish exact identity, allocation uniqueness, per-operation atomicity, and recovery under their stated failure model.
+Registration may precede reservation. Recheck demand and eligibility. {bpref "current-grant-discovery-interface"}[Discovery] enumerates current grants. {bpref "recoverable-completion-store"}[Dispatch] retrieves authority and work for a generation. Backends must justify identity, unique allocation, atomicity and recovery.
 :::
 
 ### Proposed submissions from external evaluators
@@ -263,42 +326,44 @@ A registered key can be visible before its completion generation is reserved. Th
 tag := "external-realization-ingress"
 %%%
 
-The {ref "headless-admission-deployment"}[headless example] uses a trusted producer. This proposal would let external CI request one named output. Two callers might need the same build at different destinations. They can share execution while retaining separate delivery obligations. Authorize both calls in the caller’s scope.
+*Proposal.* Extend the trusted {ref "headless-admission-deployment"}[headless route] to external CI. Authorize each operation in the caller’s scope. Shared execution can leave separate delivery obligations at different destinations.
 
-* `Submit` would bind a caller token within one scope and protected history. Before sending, persist the token and exact request specifying an authenticated immutable input closure, derivation, output name, optional expected path, policy and requested destination, if any. Keep inputs available through staging.
-* `Observe` would read by identity without allocating. Check any expected key. Without one, verify the returned request or retry `Submit` exactly. An authoritative read can show absence, pending confirmation or registration. Absence cannot exclude a concurrent submission. Pending confirmation can hide a commit.
+* `Submit` would bind a scoped token in one protected history. Persist token and request before sending. Specify the authenticated immutable input closure, derivation, output, optional path, policy and any destination. Preserve inputs through staging.
+* `Observe` would read without allocation. Check the expected key or verify the returned request or repeat `Submit` exactly. Absence cannot exclude a concurrent submission. Pending confirmation can hide registration.
 
-Each identity must have a single binding. An adapter to the {bpref "selection-registration-interface"}[registry] could record the request, eligible alternatives, resource demands and a fresh origin disjoint from evaluator and other submission origins. Resume with that binding after interruption. Return a receipt only after the registry commits the generation key. Work may start before acknowledgment. Exact retries recover a committed receipt even after exhaustion. Changed requests must conflict. Otherwise, switching outputs could allocate two keys under one token.
+The {bpref "selection-registration-interface"}[registry] would bind request, alternatives and demands under a fresh origin disjoint from other submissions and evaluator origins. Resume that binding after interruption. Return a receipt only after key commitment. Work may start before acknowledgement. Exact retries recover the receipt even at capacity. Changed requests must conflict to prevent two outputs acquiring distinct keys under one token.
 
-Observe grants, decisions, holds and destination evidence separately. Bind results to the key, assignment, operation and output. A historical receipt cannot establish {bpref "completion-without-publication"}[current availability].
+Bind results to key, assignment, operation and output. Observe grants, decisions, holds and {bpref "completion-without-publication"}[current availability] separately.
 
 ## Placement snapshots
 %%%
 tag := "placement-snapshots"
 %%%
 
+The {ref "placement-protocol"}[placement exchange] carries a snapshot and its proposal. {ref "placement-implementations"}[Planners] can differ in how they choose among feasible batches.
+
 :::group "placement-contracts"
 Placement contracts
 :::
 
 :::definition "placement-snapshot-interface" (parent := "placement-contracts") (uses := "scoped-capacity, scoped-reservation") (lean := "Hydra.Scheduler.Snapshot, Hydra.Scheduler.Snapshot.Plan, Hydra.Scheduler.Snapshot.validate")
-The caller supplies one fixed finite snapshot of observed evaluation and realization work and its eligible placement alternatives. It names the resource dimensions and supplies exact capacity limits and all charges currently counted by its policy. Each offered alternative identifies a destination and supplies a nonnegative demand in each dimension. The snapshot suffices to propose placements. Gathering measurements or using history to form those offers is an upstream policy choice.
+*Input.* A fixed finite snapshot contains evaluation and realization work, eligible alternatives, resource dimensions, capacities and all counted charges. Each alternative names a destination and a nonnegative demand per dimension.
 
-A candidate batch carries the caller's snapshot identifier for correlation and selects at most one offered alternative for each work identity. Validation checks each selection against the original offers and checks the cumulative charges in batch order, adding each demand to the held charges. An empty dimension list imposes no capacity bound. The authority rechecks current assignment, eligibility, and charges when deciding whether to reserve and grant a validated proposal.
+*Output.* A batch echoes the snapshot identifier. Validate at most one offered choice per work identity. Add demands to held charges in order and check cumulative capacity. No dimensions means no bound.
 
-Expiry, worker readiness, store usability, and locality can inform the caller's eligibility or placement policy. Any guarantee that depends on those observations needs evidence at the point where it applies. Validation establishes feasibility for the supplied snapshot.
+Feasibility applies only to that snapshot. The authority rechecks current assignment, eligibility and charges at grant. Expiry, readiness, locality, history and store evidence inform policy only where justified.
 :::
 
 ## Interpreting resource measurements
 
-The caller translates platform observations into a placement snapshot. Two providers implement the same observation contract when they each establish the required scope, units, time basis, and availability for their readings. For example, CPU consumed by one process and CPU consumed by an entire delegated build can use the same unit and describe different work.
+Providers must agree on scope, units, time basis and availability. Process CPU and delegated build CPU can share units while measuring different work.
 
-An unavailable measurement needs an explicit policy before it can yield an offer or a charge. The planner receives eligible alternatives and their charges, and returns proposals in those terms. The grant authority adjudicates a proposal against current state.
+The caller supplies a policy for missing measurements before deriving offers and charges.
 
 :::definition "phase-measurement-source" (parent := "placement-contracts") (uses := "scoped-cpu-accounting, aligned-memory-samples") (lean := "Hydra.Usage.PhaseProfile.Scope, Hydra.Usage.PhaseProfile.RetainedProfile, Hydra.Usage.PhaseSampler.Source, Hydra.Usage.PhaseSampler.Reading, Hydra.Usage.PhaseSampler.interval, Hydra.Usage.PhaseSampler.collect")
-A measurement source attaches to one exact execution and returns time-stamped readings for its declared process population, metric basis, and clock. It identifies the physical incarnation in each reading. CPU observations give a cumulative charge over that scope. Runnable demand and memory are sampled gauges supplied when the source can measure them. An unavailable measurement remains distinct from zero.
+*Read.* Attach to one execution. Identify population, metric basis, clock and physical incarnation. Report time, cumulative CPU and any sampled runnable demand and memory. Distinguish unavailable from zero.
 
-The sampler keeps a finite prefix and ends it if the incarnation changes or the source becomes unavailable. An ordered pair of readings yields a CPU increment when both cumulative values are present and the counter has not decreased. Readings may describe a single process, a supervised process population, or a resource group. Whole-attempt coverage requires an account of all measured work. Launch and settlement use separate observations.
+*Sample.* Stop the finite prefix on source loss or incarnation change. An ordered pair yields a CPU delta only for present, nondecreasing counters. Process, supervised population and resource group scopes differ. Whole-attempt claims require coverage of all work. Launch and settlement need separate evidence.
 :::
 
 ## Worker control
@@ -308,18 +373,18 @@ Worker dispatch interfaces
 :::
 
 :::definition "worker-control-port" (parent := "dispatch-contracts") (uses := "worker-control-session") (lean := "Hydra.Controller.WorkerDispatch.Client, Hydra.Agent.Control.Reply, Hydra.Agent.Control.Failure")
-One callable route submits a command on an exact held dispatch to its worker authority. A delivered reply records the worker's observation for that operation. Launch selection and scope refusals describe checks before the worker acts. An unobserved result can conceal an applied command.
+*Controller to worker.* Submit a command for an exact held dispatch. A reply reports the worker’s observation. Selection and scope refusals precede action. An unobserved command may have taken effect.
 
-A replacement route must reach the same reservation ledger and protecting execution scope. The {bpref "worker-control-session"}[worker session] describes the legal sequence of commands and physical observations. For a named output, preserve the selected derivation, output name and any path already supplied by the caller through dispatch and result recovery.
+Replacement routes must preserve the ledger, execution scope, selected derivation, output name and any known path through result recovery. The {bpref "worker-control-session"}[worker session] constrains command order and physical observations.
 :::
 
 :::definition "named-authority-port" (parent := "dispatch-contracts") (uses := "worker-control-port, named-authority-exchange") (lean := "Hydra.Agent.NamedAuthority.Route, Hydra.Agent.NamedAuthority.Command, Hydra.Agent.NamedAuthority.Reply, Hydra.Agent.NamedAuthority.Call, Hydra.Agent.NamedAuthority.Command.accepts")
-The controller asks a worker to act on a dispatch. A direct worker can in turn ask a reservation authority to check its route, inspect permission or current ownership, claim or retire a launch, resolve a decision or release a hold. The route fixes the ledger history, reservation scope and claimant. Every command except route verification carries the original dispatch handle.
+*Direct worker to authority.* The route fixes ledger history, reservation scope and claimant. Verify the route alone. Supply the original dispatch handle to inspect permission or ownership, claim or retire launch, resolve a decision or release a hold.
 
-Only a fresh acquisition permits launch. A missing reply can hide a committed claim. A retry must preserve the fact that the claim was consumed. Replaying the first successful answer could authorize two launches. An uncertain release likewise requires another check. The caller must distinguish a confirmed absence of a hold from a failure to observe it.
+Only fresh acquisition permits launch. A lost reply can hide a consumed claim. Repeating the original positive answer could authorize two launches. Recheck uncertain releases. An unobserved hold may still exist.
 :::
 
-The {bpref "worker-control-exchange"}[dispatch exchange] follows the controller’s command. The {bpref "named-authority-exchange"}[authority exchange] follows a direct worker’s request for permission to launch.
+The {bpref "worker-control-exchange"}[dispatch exchange] and {bpref "named-authority-exchange"}[authority exchange] constrain the two directions independently.
 
 # Completion history and authority
 %%%
@@ -330,169 +395,186 @@ tag := "completion-interfaces"
 Completion history and authority
 :::
 
-The {bpref "request-resolution"}[request outcome policy] determines which evidence and principals may propose a terminal decision for each generation. A scheduler applies its own policy for choosing work and allocating resources. Where the outcome policy can revoke or replace the authority used by a worker, a conforming resolution must check that authority at the decision effect.
+The {bpref "request-resolution"}[outcome policy] specifies principals and evidence for each terminal proposal. Scheduling determines allocations. If a worker’s {tech}[assignment] can change, resolution must check authority when it commits.
 
-After a lost grant reply, ask two separate questions. The {bpref "grant-proposal-journal-interface"}[prepared proposal] identifies which comparison to recover. A {bpref "recoverable-completion-store"}[current dispatch query] checks which assignment is still pending at the time of the read. A replayed grant can name an assignment that has already been replaced. Check the current {tech}[dispatch] before acting.
+:::table +header
+* * Observation
+  * What it establishes
+* * {bpref "grant-proposal-journal-interface"}[Prepared call]
+  * Which comparison to recover
+* * Recorded receipt
+  * The original comparison result, even after replacement
+* * {bpref "recoverable-completion-store"}[Current dispatch]
+  * Pending assignment and work at the read, subject to any required hold
+* * Terminal decision
+  * Outcome for the generation, independent of remaining physical use
+:::
 
 ## Reading the decision and current assignment
 
 :::definition "completion-store-interface" (parent := "completion-contracts") (uses := "sequential-completion-history") (lean := "Hydra.Completion.Store")
-The effectful interface reserves a generation, resolves a proposed terminal decision, and reads the committed observation of a generation. An I/O failure can leave the operation's effect uncertain. The Lean declaration gives the callable signature. A conforming backend must relate observed successes and uncertain effects to the sequential completion model under its persistence contract.
+*Operations.* Reserve a generation, resolve a terminal proposal and read the committed observation. The backend must explain replies and uncertain effects after I/O failure by the sequential model and its persistence contract.
 :::
 
 :::definition "guarded-completion-store" (parent := "completion-contracts") (uses := "guarded-completion-history") (lean := "Hydra.Completion.GuardedStore")
-For requests with revocable assignment authority, the guarded signature reserves a generation without assigning it, grants a successor while the generation is pending and the expectation matches, and resolves a worker proposal under the recorded assignment. A read exposes the request's completion observation. After a lost grant reply, repeating the comparison against the former expectation may refuse because the original grant took effect or because a concurrent claimant advanced the assignment. Both outcomes leave the original caller's ownership uncertain.
-The {bpref "shared-work-cancellation"}[withdrawal policy] determines how to dispose of a caller's outstanding request, including before any worker is assigned.
+*Guard.* Reserve without assigning. Grant a successor only while pending and on a matching expectation. Resolve under the recorded assignment. Read the generation’s completion observation.
+
+*Lost reply.* Retrying the comparison can fail after either the caller’s grant or a concurrent advance. Refusal alone leaves ownership uncertain.
+The {bpref "shared-work-cancellation"}[withdrawal policy] governs cancellation even before assignment.
 :::
 
 :::definition "recoverable-completion-store" (parent := "completion-contracts") (uses := "grant-receipt") (lean := "Hydra.Completion.RecoverableStore")
-The callable signature is parameterized by the operation identity, claimant, and work descriptor types. It records or replays a grant using the generation, operation identity, claimant, expected assignment, and descriptor. Its dispatch query observes the current pending grant for one known generation. Resolution checks the claimant and assignment against the recorded authority. The calling protocol establishes who is making the request and who may grant authority.
+*Grant and replay.* Within a logical generation, bind an operation identity to the claimant, expected assignment and work descriptor. The calling protocol must authenticate claimants and establish grant authority.
 
-Identity and replay laws compare logical request and generation keys. The {bpref "grant-receipt-replay"}[grant laws] distinguish recovery of an original receipt from present eligibility to dispatch.
+*Dispatch and resolution.* Query the current pending grant. Check claimant and assignment at resolution. The {bpref "grant-receipt-replay"}[grant laws] separate receipt recovery from current eligibility.
 :::
 
 :::definition "current-grant-discovery-interface" (parent := "completion-contracts") (uses := "current-dispatch-keys") (lean := "Hydra.Completion.DispatchDiscovery")
-The sibling discovery capability returns each eligible generation key in its configured scope exactly once at one committed state during the read. The order is unspecified. An empty result establishes that the scope contained no eligible current grant at that state. A failed read propagates an I/O error. The backend must establish that its scope and read satisfy the {bpref "current-dispatch-keys"}[scoped observation model]. The calling protocol governs who may use the handle.
-To act on a discovered key, query its current dispatch through the {bpref "recoverable-completion-store"}[completion interface]. That lookup can see a replacement dispatch or a generation that has become ineligible. Resolution then checks the applicable authority at the decision effect. Discovery can be repeated after missed wake-ups.
+*Inventory.* At one committed state return each eligible key in scope exactly once, in any order. Empty means none eligible there. I/O failure leaves the inventory unknown. The backend justifies the {bpref "current-dispatch-keys"}[scope and observation]. The protocol must authorize access.
+
+*Use.* Repeat discovery after missed hints. A {bpref "recoverable-completion-store"}[dispatch read] may already show replacement or ineligibility. Recheck authority at resolution.
 :::
 
-A scoped {bpref "recoverable-generation-runner"}[runner] uses the per-generation completion signature to retrieve a dispatch, ask a worker for publication evidence, and attempt success only when the caller accepts that evidence. This exercises the callable boundary. Authenticating the worker, establishing that the evidence is valid, and justifying recovery of concurrent or repeated effects require further correspondence and policy.
+A {bpref "recoverable-generation-runner"}[runner] retrieves a {tech}[dispatch], requests publication evidence and attempts success only on acceptance. The deployment must authenticate the worker, validate evidence and account for concurrent or repeated effects.
 
 ## Charging and releasing capacity
 
 :::definition "unit-reserved-completion-store" (parent := "completion-contracts") (uses := "recoverable-completion-store, atomic-reservation-and-grant, read-only-grant-receipt") (lean := "Hydra.Completion.ReservedStore")
-This optional signature counts one hold for each fresh accepted grant in its configured capacity scope. Reserving a generation establishes the logical request. The grant checks capacity against the current held count and compares the expected assignment. A fresh success installs the hold, dispatch authority, and receipt in one committed transition.
+*Grant.* Reserve the generation to establish demand. Check held count against capacity and compare the expected assignment. A fresh grant atomically installs one hold, dispatch authority and the receipt.
 
-Capacity refusal leaves the operation fresh. Once the assignment comparison runs, its receipt persists even when the comparison refuses. An exact retry recovers that historical receipt before consulting current capacity and leaves the held set and current dispatch unchanged.
+*Replay.* Capacity refusal leaves the operation fresh. Comparison records a receipt even on refusal. Recover a matching receipt before checking capacity, preserving holds and dispatch.
 
-Dispatch requires that the generation is pending and that its current assignment still has a hold. Discovery returns those keys once each from one committed observation. The {bpref "current-grant-discovery-interface"}[base grant observation] can include a current assignment whose hold has settled. The held observation also includes assignments that have been replaced or whose generation has resolved, until those exact attempts settle.
+*Reads.*
 
-The authority read returns the committed entry for a known key, including a pending assignment stamp after its hold has settled. A fresh planner can read that stamp and propose a successor with a fresh operation identity. The grant compares the expectation again at its commit. The authority read describes the ledger. A dispatcher uses the separate observation of pending work with a current hold.
+* Dispatch requires a pending generation with a current hold. Discovery lists these keys once each at one committed state. {bpref "current-grant-discovery-interface"}[Base discovery] can include settled assignments.
+* Held inventory includes unsettled assignments even after replacement or resolution.
 
-The receipt read compares the supplied original proposal against the stored operation in the same logical authority scope. It observes an exact recorded result, a claimant mismatch, a conflicting request, or an unrecorded operation at that read. This lets a controller look for an original response when it lacks authority to submit again. An unrecorded observation can be followed by a commit from an earlier in-flight submission.
+* Authority retains the committed entry, including a pending assignment stamp after settlement. A planner can propose a successor with a fresh operation and that expectation. Grant rechecks it at commit.
 
-Settlement identifies the generation and assignment. It reports whether the call removed that hold. Repeating settlement leaves the state unchanged and preserves other holds. An I/O error can leave the grant or settlement effect uncertain. The calling protocol establishes claimant identity and checks that the exact attempt has stopped consuming capacity before settling it. The completion guard and outcome policy still govern resolution of a delayed result.
+* Receipt lookup compares the original call in the same scope without resubmitting. Return the recorded comparison, claimant mismatch, conflict or absence. An in-flight call can commit after an absent read.
 
-The checked capacity law bounds held allocation identities. Two concurrent runners can both observe the same held assignment and each try to start it. Establishing that every physical start is covered by a distinct count, and that settlement tracks actual use, remains an open deployment obligation.
+*Settlement.* Remove the exact generation and assignment hold and report whether removal occurred. Repetition preserves state and all other holds. Grant or settlement can commit despite an I/O error. Authenticate the claimant and establish that use ended before settling. Delayed results still require guarded resolution.
+
+The capacity law bounds held identities. Two runners can see the same hold and both attempt launch. Distinct coverage of physical starts and settlement at actual cessation remain deployment obligations.
 :::
 
 :::definition "grant-proposal-journal-interface" (parent := "completion-contracts") (uses := "ambiguous-grant-retry") (lean := "Hydra.Controller.GrantProposalJournal.Journal")
-Before submission, a caller prepares the exact grant request in a configured journal scope. The generation and operation identity bind the original claimant, expected assignment, and descriptor. An exact repeat recovers the pending preparation or its recorded receipt. A different call at that identity conflicts. Callers supply the scope and operation identities. A lookup recovers the call and any receipt for one operation. The pending inventory enumerates the prepared calls with no known receipt in the whole configured scope at one committed observation.
+*Prepare.* Before submission bind the generation and operation to the exact claimant, expectation and descriptor in the caller’s journal scope. Repeat or look up the call to recover the preparation and any receipt. Inventory lists all preparations awaiting receipts in one committed view.
 
-Settlement requires a recorded grant comparison for the exact prepared call, whether the comparison granted the assignment or refused it. The calling protocol authenticates the original logical grant authority and associates its reply with that submission, including when a replacement endpoint serves the same authority. A capacity refusal, grant conflict, or claimant mismatch leaves the journal unchanged.
+*Settle.* Authenticate the logical authority across endpoint replacement. Match its recorded comparison to the exact preparation, including refused comparisons. Capacity refusal, conflict and claimant mismatch leave the journal unchanged.
 
-Repeating settlement with the same call and receipt confirms the record. Conflicting calls or receipts preserve the original. An I/O error can leave preparation or settlement uncertain. Retrying the exact operation recovers the journal observation, while current dispatch authority is observed separately.
+*Retry.* Confirm identical settlements. Conflicting calls or receipts preserve the original. After uncertain preparation or settlement retry exactly. Query current dispatch separately.
 :::
 
 ## Keeping the winning evidence
 
 :::definition "evidenced-completion-store" (parent := "completion-contracts") (uses := "recoverable-completion-store, evidenced-terminal-history") (lean := "Hydra.Completion.EvidenceStore, Hydra.Completion.EvidenceStore.readStatus")
-This optional signature lets callers recover the immutable identity of the accepted success evidence. It retains reservation, grant replay, and dispatch for a known generation. Guarded resolution takes the full decision. Success includes an evidence reference. The signature assumes the caller supplies a trusted claimant identity and checks that the referenced observation meets its acceptance policy. A conforming backend must commit the outcome and reference together and preserve access to the cited record under the same recovery contract.
-The read recovers the committed decision and its success reference. The status projection gives a completion-status read. Commit and retry both take the full decision. An I/O failure can leave commitment uncertain. An exact retry under the recorded authority confirms the decision and preserves its reference. A retry under that authority with a different success reference conflicts even though the outcomes have the same status.
+*Commit.* Preserve reservation, grant replay and dispatch. Guard the full decision and commit success with its immutable evidence reference atomically. Authenticate the claimant and validate the cited observation under the caller’s policy.
+*Read and retry.* Recover the decision and reference together or project status alone. After an uncertain write, an exact retry under the recorded authority confirms the decision. Changing the reference conflicts even at identical status.
 
-Availability at a later time, retention, and authority at a mutable destination each require evidence for that promise. The {bpref "sqlite-evidenced-completion"}[persistence adapter] persists the reference with the outcome. The deployment must make the referenced evidence recoverable for as long as the contract requires.
+{bpref "sqlite-evidenced-completion"}[SQLite] persists the reference. Preserve access to the cited record through recovery. Later availability, retention and mutable name authority need separate evidence.
 :::
 
 :::definition "managed-publication-retention" (parent := "completion-contracts") (uses := "evidenced-completion-store, store-retention-release") (lean := "Hydra.Completion.ManagedRetention.Authority, Hydra.Completion.ManagedRetention.Releaser, Hydra.Completion.ManagedRetention.reclaim")
-A fresh success can commit only after the backend confirms retention of an open reference belonging to the winning grant. A historical success records the accepted reference. Each subsequent use can acquire its own durable hold while admission remains open. A published view can hold a reference for as long as it promises access. An exact retry can recover an admitted hold after closure. Ending a hold requires positive evidence that its use has stopped, and a delayed acquisition under the ended identity is refused.
+*Acquire.* Fresh success requires confirmed retention of an open reference for the winner. Preserve that reference in history. Admit distinct durable holds per use while open, including published views. Replay an admitted hold after closure. End it only on positive evidence of cessation. Refuse delayed reacquisition of an ended identity.
 
-Retirement leaves a still-eligible completion open. Once its grant cannot commit fresh success, retirement permanently closes the reference to new holds. After all admitted holds end, the authority identifies the exact dispatch for physical release. An uncertain operation can be retried with the same reference and identity. The backend preserves the release decision against delayed preparation.
+*Retire.* Keep admission open while the grant can still commit fresh success. Otherwise close permanently to new holds. After all uses end, identify the exact dispatch for physical release. Retry uncertain operations with the same reference and identity. Preserve release decisions against delayed preparation.
 
-A {bpref "managed-release-acknowledgment"}[release acknowledgement] concerns one reference. Releasing it withdraws one reason for protection. Another consumer can still need the same artifact through a different root. The {bpref "retention-release-authority-refinement"}[collection obligation] concerns all live reasons at the time of removal.
+A {bpref "managed-release-acknowledgment"}[release acknowledgement] removes one reason for protection. {bpref "retention-release-authority-refinement"}[Collection] must account for every live root, including other consumers’ roots.
 :::
 
 :::definition "reserved-evidence-store" (parent := "completion-contracts") (uses := "unit-reserved-completion-store, evidenced-completion-store, reserved-evidence-settlement") (lean := "Hydra.Completion.ReservedEvidenceStore, Hydra.Completion.ReservedEvidenceStore.readStatus")
-One authority admits work against the shared pool and records the full decision under that grant. Success binds an exact evidence reference. The status projection provides a read. Every terminal decision leaves outstanding holds charged until exact physical settlement. A retry recovers the full decision, while an incompatible reference conflicts. The deployment independently establishes the scope of holds, accepts the claimed evidence, and supplies physical settlement authority.
+One authority admits against a shared pool and records the full decision under that grant. Success binds the evidence reference. Read the projected status or recover the decision by retry. A changed reference conflicts. Terminal decisions leave holds charged until exact physical settlement. The deployment defines hold scope, evidence acceptance and settlement authority.
 :::
 
 ## Accounting for calls in a recovered history
 
 :::theorem "invocation-history" (parent := "completion-contracts") (uses := "concurrent-grant-history") (lean := "Hydra.InvocationHistory.Explains, Hydra.InvocationHistory.Explains.bounds, Hydra.InvocationHistory.Explains.admits, Hydra.InvocationHistory.unanswered_of_surplus")
-Which calls can account for a committed journal? Fix an initial state and a sequential interpretation of each command. One order must respect response precedence, explain every observed reply and yield exactly the logical journal when we keep only the commands. Replaying this journal gives a final state admitted by the same history.
+Given an initial state and sequential command semantics, an explaining order respects response precedence, reproduces every observed reply and projects to the exact logical journal. Replay yields a final state admitted by that history.
 
-Count repeated commands separately, including exact retries. For each command the journal count lies between the number of answered calls and the number of submitted calls. If a chosen class of commands has more entries than answered calls, every explaining order includes an unanswered call in that class.
+Count retries separately. For every command, answered calls ≤ journal entries ≤ submitted calls. Excess entries over answered calls in any command class force an unanswered call of that class in every explanation.
 :::
 
 :::theorem "protected-invocation-history" (parent := "completion-contracts") (uses := "invocation-history, protected-authority-promotion-history") (lean := "Hydra.InvocationHistory.schedule_append, Hydra.InvocationHistory.agrees_append, Hydra.InvocationHistory.Explains.append, Hydra.InvocationHistory.Explains.served")
-Keep the order explaining a protected prefix. Start the explanation of the suffix from the state obtained by replaying that prefix. The two sets of calls must have disjoint start positions, and no reply in the second set may precede a start in the first. The calls can overlap. Concatenating the orders then preserves precedence and every observed reply.
+Explain the suffix from the state after the protected prefix. Concatenation preserves precedence and replies if start positions are disjoint and no suffix reply precedes a prefix start. Calls may overlap.
 
-After any finite sequence of authority steps, a snapshot eligible to serve extends the original protected prefix. Under the same conditions, explaining just the extra commands suffices to extend the original explanation. The adapter must supply the calls available at each cut. A later retry cannot stand in for an invocation missing from the original explanation.
+After finitely many authority steps, each eligible serving snapshot extends the protected prefix. Under these conditions only the suffix needs a new explanation. Supply calls available at each cut. A later retry cannot fill an earlier gap.
 :::
 
 :::theorem "invoked-grant-receipt" (parent := "completion-contracts") (uses := "protected-invocation-history, completion-journal-refinement, read-only-grant-receipt") (lean := "Hydra.InvocationHistory.completion, Hydra.InvocationHistory.receipt_invoked, Hydra.InvocationHistory.protected_receipt")
-Replay an explained completion journal from the empty state. An exact recorded receipt implies that someone invoked a grant with that generation, operation, claimant, expected assignment and work descriptor. Several identical calls can match. If the receipt is in the protected prefix, an exact retry at any later serving snapshot returns that receipt and leaves the recovered authority unchanged. This includes refused comparisons and commitments whose replies were lost.
+In an explained completion journal replayed from empty, each receipt witnesses a grant invocation with the same generation, operation, claimant, expectation and descriptor. Several retries may match. Protection preserves the exact replay answer at every later serving snapshot, including refusals and lost replies. Replay leaves authority unchanged.
 :::
 
 :::theorem "uninvoked-promotion" (parent := "completion-contracts") (uses := "protected-invocation-history, invoked-grant-receipt") (lean := "Hydra.InvocationHistory.promotion_requires_invocation")
-Protect a single answered reservation. A successor can preserve it and serve an extended journal containing a grant of assignment zero. An unanswered grant call expecting an unassigned generation explains that snapshot. Remove the call and the same promotion still satisfies the prefix rule, but the reservation alone cannot explain the served journal. Restoring the call with its expectation changed to assignment zero restores the count while leaving the grant unexplained. Only the reservation is protected in this example.
+Protect only an answered reservation. A successor adds a grant of assignment zero. An unanswered grant expecting no assignment explains the extension. Removing that call preserves the prefix but destroys the explanation. Restoring it with expected assignment zero restores the count alone.
 :::
 
 ## Which decisions survive failure?
 
 :::definition "persistence-contract" (parent := "completion-contracts") (uses := "sequential-completion-history, invocation-history") (lean := "Hydra.Persistence.Trace, Hydra.Persistence.Linearizable, Hydra.Persistence.Call, Hydra.Persistence.Reply, Hydra.Persistence.step, Hydra.Persistence.Exposes, Hydra.Persistence.Retains, Hydra.Persistence.Durable")
-Fix the operations that share one authority, their initial state and the atomic effect and reply of each sequential step. Supply the service's possible finite traces and the failure sequences it promises to cover. Each trace records the start of every call in scope, the position and value of each definitive reply, and the positions of failures and recoveries. The failure sequence determines whether the promise applies. A failure alone imposes no cutoff on the effect of an unanswered call.
+*Scope.* Fix one authority, initial state and sequential operation effects and replies. Specify possible finite traces and covered failure sequences. Record distinct starts, definitive reply positions and values, failures and recoveries. A failure alone puts no deadline on an unanswered call’s effect.
 
-Linearizability requires one legal order for each covered trace, spanning any intervening failures. The order includes every answered call and may include unanswered calls. Calls have distinct starts. A reply cannot precede its own call. A call answered strictly before another starts must come first if both are included. Executing the operations in that order must reproduce every observed reply. The order determines a {bpref "invocation-history"}[logical journal] of the included commands. It counts retries separately even when storage combines writes.
+*Linearizability.* Each covered trace admits one legal order across failures. Include every answered call and optionally unanswered calls. Replies must follow or coincide with their starts. Order included calls by strict reply-before-start precedence where applicable. Sequential execution must reproduce every observed reply. The {bpref "invocation-history"}[logical journal] counts retries separately even when storage combines writes.
 
-For the {bpref "sequential-completion-history"}[basic completion history], the same order covers reservations, resolutions and authoritative reads. A terminal read exposes a decision. A reply confirming a new or previously committed proposal also exposes that decision.
+*Visibility.* In {bpref "sequential-completion-history"}[basic completion], one order covers reserve, resolve and authoritative read. A terminal read or a reply confirming a fresh or prior commit exposes the decision.
 
-In each covered trace, consider an authoritative read of the same request generation that starts strictly after such a reply. Durability requires it to return that decision if it answers. A read already in progress can finish later without meeting this precedence condition. Durability alone places no requirement on how the first decision was reached.
+*Durability.* Every answering authoritative read of that generation started strictly after exposure must return the decision. Overlapping reads can finish later with an earlier answer. Durability alone leaves decision formation unspecified.
 :::
 
 :::theorem "persistent-terminal-visibility" (parent := "completion-contracts") (uses := "persistence-contract, completion-preserves-decisions") (lean := "Hydra.Persistence.retains_of_explains, Hydra.Persistence.Linearizable.durable")
-One legal order explaining the calls in a trace suffices to preserve each exposed decision in that trace. Thus linearizability for the completion operations implies durability. Even if the caller that proposed a decision lost its reply, a later authoritative read that returns the decision establishes the same guarantee for subsequent reads.
+For basic completion, linearizability implies durability. Even after a lost commit reply, a terminal read fixes the answer for reads that start after its reply.
 :::
 
 :::theorem "unprotected-terminal-read" (parent := "completion-contracts") (uses := "persistent-terminal-visibility, protected-authority-promotion-history") (lean := "Hydra.Persistence.unprotected_read")
-A caller reserves a generation and receives confirmation. A resolution records success but its reply is lost. An authoritative read returns success. If only the reservation is protected, a successor can serve a snapshot containing just that reservation. A read started after the first read returns can then report pending. The calls before promotion admit a legal order. The combined history loses an exposed decision and admits no legal order.
+A reservation is confirmed, success commits without a reply, then an authoritative read reports success. Protect only the reservation. A promoted replica can return pending to a later read. The original calls admit a legal order. The combined history loses an exposed decision and admits none.
 :::
 
 :::theorem "protected-decision-recovery" (parent := "completion-contracts") (uses := "protected-authority-promotion-history, invoked-grant-receipt, recoverable-generation-runner") (lean := "Hydra.Controller.DecisionRecovery.origin, Hydra.Controller.DecisionRecovery.attributed, Hydra.Controller.DecisionRecovery.survives, Hydra.Controller.DecisionRecovery.replay, Hydra.Controller.DecisionRecovery.Returned, Hydra.Controller.DecisionRecovery.recovery, Hydra.Controller.DecisionRecovery.invented_suffix")
-Suppose one order explains the protected completion journal from empty and its authoritative read is terminal. That prefix identifies a successful grant and a matching guarded proposal among the supplied invocations. The proposal either received a first-commit receipt or went unanswered. Identical retries can obscure which occurrence committed.
+An explained protected journal from empty with a terminal read contains a successful grant and a matching guarded proposal among the supplied calls. The proposal received a first-commit receipt or went unanswered. Identical retries can obscure which call committed.
 
-Each successfully interpreted successor read retains the outcome. Retrying under the same claimant and assignment confirms it or reports conflict for a different outcome. A fresh classified controller attempt with a successful dispatch poll ends there with no dispatch. That result alone does not establish a decision. The proof leaves poll side effects, outstanding work and availability open.
+At serving cuts extending that prefix, successfully interpreted reads preserve the outcome. Retrying under the same claimant and assignment confirms it or conflicts on a changed outcome. A fresh classified controller attempt ends after a successful poll with no dispatch. An empty dispatch answer alone cannot establish a decision.
 
-Each successful operation needs a serving cut extending the protected prefix. The provider must justify the original calls, protection of exposed decisions, fencing and port interpretations. A promoted suffix can invent a terminal decision for another generation while preserving the protected one. Its provenance requires separate evidence.
+The provider justifies calls, protection, fencing and port interpretations. Poll effects, outstanding work and availability remain open. Prefix preservation permits a successor to invent another generation’s decision unless the suffix has its own explanation.
 :::
 
-A backend claiming linearizability must identify all the calls and authoritative replies in its scope, justify its initial state and establish the legal order for every possible trace under its declared crash and visibility assumptions. It must explain when a reply counts as an acknowledgement and how recovery preserves exposed decisions.
+*Backend obligation.* Justify the initial state, in-scope calls, authoritative replies, acknowledgement points and legal order for every covered trace. Recovery must preserve exposed decisions.
 
-The {bpref "sql-completion-refinement"}[SQL] and {bpref "database-failover-refinement"}[failover] obligations remain open. For eventual {bpref "recover-committed-completion"}[recovery], justify response and connectivity guarantees, correlate delivered replies with the caller’s reads and provide polling opportunities even when no hints arrive.
+{bpref "sql-completion-refinement"}[SQL] and {bpref "database-failover-refinement"}[failover] remain open. Eventual {bpref "recover-committed-completion"}[recovery] additionally needs connectivity, responses, reply correlation and polling opportunities without hints.
 
 [Herlihy and Wing, Linearizability](https://www.cs.cmu.edu/~wing/publications/HerlihyWing90.pdf)
 
 ## Recovering a proposal after a lost reply
 
-The {bpref "reserved-grant-runtime-trace"}[grant caller] distinguishes a returned result from an I/O error. A prepared proposal lets a replacement caller ask about that exact comparison.
+The {bpref "reserved-grant-runtime-trace"}[grant caller] prepares the exact comparison for replacement callers.
 
 :::theorem "prepared-grant-recovery" (parent := "completion-contracts") (uses := "prepared-reserved-grant, reserved-grant-exchange, invoked-grant-receipt, current-dispatch-recovery") (lean := "Hydra.Controller.GrantRecoveryTrace.live, Hydra.Controller.GrantRecoveryTrace.uncertain_iff, Hydra.Controller.GrantRecoveryTrace.cut_iff, Hydra.Controller.GrantRecoveryTrace.Ordered.Covered, Hydra.Controller.GrantRecoveryTrace.Ordered.Covered.historical, Hydra.Controller.GrantRecoveryTrace.recover, Hydra.Controller.GrantRecoveryTrace.retry, Hydra.Controller.GrantRecoveryTrace.dispatch, Hydra.Controller.GrantRecoveryTrace.freshness_matters")
-Live admission reserves the generation before calling grant. A prepared submission can report uncertainty when reserve or the subsequent grant returns an IO error. Suppose a common order includes the confirmed reserve, any intervening commands and the unanswered comparison under a fresh operation identity. The order must respect response precedence, occurrence counts and definitive replies. A serving history extending that prefix preserves the comparison, whether granted or rejected.
+Live admission reserves before granting. Either call can return an I/O error. Suppose one legal order includes the confirmed reserve, intervening commands and unanswered comparison under a fresh identity. It must preserve precedence, occurrence counts and definitive replies. Any serving extension preserves that grant or refusal.
 
-Suppose reserve succeeded and the grant reply was lost. Given matching port observations, recovery of the pending proposal by lookup attempts local settlement with that receipt. When reserve and grant return normally on retry with the same binding, the planner session recovers the receipt and leaves the modeled grant state unchanged. Recomputing a comparison after reusing the operation can give the wrong answer.
+With matching port observations after a lost grant reply, lookup recovery attempts local settlement with the receipt. A normal reserve and grant retry with the same binding recovers the receipt without changing modeled grant state. Recomputing a comparison under a reused operation can give the wrong answer.
 
-Given a current pending assignment and an explanation of the entire serving history, a dispatch read filtered by the hold at that cut returns the assignment exactly when held. Its grant comes from an invoked operation.
+Given a current pending assignment and an explanation of the whole serving history, dispatch filtered by the hold at that cut returns the assignment exactly when held. Its grant has an invoked origin.
 
-The provider must associate the runtime calls with the selected occurrences, authenticate the proposal, preserve the comparison and justify the served reads. Capacity refusal precedes comparison. Neither a cut nor a local journal entry alone establishes that the grant committed.
+Authenticate the proposal, associate calls with occurrences, preserve comparisons and justify served reads. Capacity refusal precedes comparison. Interruption or local preparation alone leaves commitment uncertain.
 :::
 
 ## Open obligations for grants and terminal decisions
 
 :::theorem "assignment-grant-recovery" (parent := "completion-contracts") (uses := "recoverable-completion-store, dispatch-obligation, persistence-contract") (tags := "open-obligation")
-*Open obligation.* Once a grant call records a receipt, repeating the same request and operation identity as the same authenticated claimant must return the original result. This applies to receipts for successful grants and refused comparisons, including when authority has advanced. Recovering a historical receipt preserves current authority.
+*Open obligation.* Exact replay by the same authenticated claimant under the same operation must recover the recorded grant or refusal, even after replacement. Replay leaves current authority unchanged. A superseded receipt cannot authorize a fresh launch.
 
-A dispatch query for a pending generation with a current held assignment recovers its current grant and the corresponding work descriptor. Without a current hold, the caller must withhold dispatch. Show that these observations survive concurrent calls and the covered failures.
+For a pending generation, return the current grant and descriptor only while the current assignment is held. Establish this equivalence under concurrency and covered failures.
 :::
 
 :::proof "assignment-grant-recovery" (uses := "grant-receipt-replay, current-dispatch-recovery, invoked-grant-receipt, uninvoked-promotion, prepared-grant-recovery")
-For {bpref "prepared-grant-recovery"}[recovery after an uncertain call], identify the actual reserve and any comparison in the serving history. An error during reserve can leave no comparison to recover. Authenticate the pending proposal and justify the lookup and settlement effects. Explain current assignment and held capacity at one cut before dispatch. The {bpref "uninvoked-promotion"}[promotion counterexample] shows why the caller needs evidence for the commands added by a successor. Extend this interpretation to concurrent histories and the persistence failures in scope.
+*Proof plan.* Locate the reserve and any comparison in the {bpref "prepared-grant-recovery"}[serving history]. Reserve failure may leave no comparison. Authenticate the preparation and justify lookup and settlement. Explain assignment and hold at one cut. Exclude {bpref "uninvoked-promotion"}[uninvoked successor commands] across concurrency and recovery.
 :::
 
 :::theorem "guarded-outcome-refinement" (parent := "completion-contracts") (uses := "guarded-completion-store, request-policy-refinement, persistence-contract") (tags := "open-obligation")
-*Open obligation.* For requests with revocable assignment authority, interpret authenticated worker reports under their generation and assignment. The controller proposes terminal decisions allowed by the request outcome policy. Validating the applicable authority and recording a decision must correspond to one legal transition. Show that overlapping replacement and resolution admit an order that preserves the sequential meanings, and relate the resulting receipts and decisions to authoritative observations across the covered failures.
+*Open obligation.* Authenticate worker reports for the generation and assignment. Admit only decisions allowed by outcome policy. Authority validation and commitment must form one legal transition. Order overlapping replacements and resolutions to preserve sequential meaning, observed receipts and decisions across covered failures.
 :::
 
 :::proof "guarded-outcome-refinement" (uses := "guarded-completion-preserves-decisions, worker-report-replay")
-Relate committed histories, recorded assignment identities, and returned receipts to the guarded model. For {bpref "worker-report-replay"}[ordinary proposals] that return guard receipts, justify the order of the installed guard calls, their interpretation in one history, the issued dispatch and the decision policy. An I/O error can hide a committed decision. An interpretation of concurrent and recovered histories is still required.
+*Proof plan.* Map committed assignments and receipts to the guarded model. For {bpref "worker-report-replay"}[ordinary proposals] returning guard receipts, justify the dispatch, decision policy and order of installed guard calls in one history. Include hidden commits after I/O errors in the concurrent recovery argument.
 :::
 
 # Delivery and notifications
@@ -505,12 +587,12 @@ Delivery and notifications
 :::
 
 :::definition "notification-contract" (parent := "delivery-contracts") (uses := "dispatch-obligation") (lean := "Hydra.Controller.Notifications.Store, Hydra.Controller.Notifications.Receiver")
-A store records an identified occurrence, its destination and payload, and any exact acknowledgement. A receiver may return an acknowledgement for the identified effect. A wake-up tells the consumer to inspect authoritative state. A duplicate or missed wake-up leaves committed occurrences and acknowledgements unchanged. Recovery needs access to a complete pending inventory within the configured scope.
-The {bpref "recoverable-dispatch"}[journal laws] specify the pending set and the coverage needed if hints are used to find it. The {bpref "exactly-once-recovery-counterexample"}[recovery counterexample] shows why the pending set alone cannot determine whether an external effect already occurred. A delivery service still needs to establish which records survive, how the destination acknowledges an effect, and which executions meet its delivery promise.
+*Record.* Bind an occurrence identity to destination, payload and any exact acknowledgement. A receipt must identify the promised effect. A wake-up prompts inspection. Missed or duplicate hints leave records unchanged.
+*Recover.* Enumerate the complete scoped {bpref "recoverable-dispatch"}[pending set]. An {bpref "exactly-once-recovery-counterexample"}[external effect] can precede acknowledgement. Specify record survival, receipt meaning and conditions for delivery progress.
 :::
 
 :::theorem "notification-inventory-reconciliation" (parent := "delivery-contracts") (uses := "notification-contract, recoverable-dispatch") (lean := "Hydra.Controller.Notifications.State.mem_pending_iff, Hydra.Controller.Notifications.State.journal_acknowledge, Hydra.Controller.Notifications.State.acknowledge_replay, Hydra.Controller.Notifications.prioritize_perm, Hydra.Controller.Notifications.historical_hints_insufficient")
-The typed pending inventory agrees with the delivery journal. An exact acknowledgement replay preserves the ledger. Hints can reorder the observed obligations while preserving their multiplicity. A union of past hints can cover the final pending set even when every earlier hint-based sweep missed an occurrence.
+Typed pending entries match the delivery journal. Exact acknowledgement replay preserves state. Hints permute entries without changing multiplicity. Their historical union can cover the final pending set even if each earlier sweep missed an occurrence.
 :::
 
 # Backend conformance
@@ -522,76 +604,80 @@ tag := "backend-conformance"
 Backend refinement and substitution
 :::
 
-For a replacement consumer, check which notifications remain pending and how to verify acknowledgement. For a replacement store, compare the histories visible to a caller using the same interface.
+A replacement must preserve promised observations across retries. Finite histories constrain permitted effects. Progress needs separate assumptions.
 
 ## Replaying notifications for each subscriber
 
 :::theorem "notification-sweep-runtime" (parent := "backend-correctness") (uses := "notification-inventory-reconciliation") (lean := "Hydra.Controller.Notifications.Runtime.Walk, Hydra.Controller.Notifications.Runtime.reconcile_trace, Hydra.Controller.Notifications.Runtime.Walk.ids, Hydra.Controller.Notifications.Runtime.Walk.attempted, Hydra.Controller.Notifications.Runtime.complete_sweep, Hydra.Controller.Notifications.Runtime.acknowledgement_iff, Hydra.Controller.Notifications.Runtime.Walk.acknowledged")
-A failed pending read returns its error before any attempt. Given a complete pending inventory with unique keys at a committed view, a returned sweep attempts each of those occurrences once. Hints can change the order. Missing, duplicate or unrelated hints leave the inventoried keys and their multiplicities unchanged. A row error appears alongside that key and the sweep continues. An attempt can stop before delivery if the binding has changed or already has a receipt.
+A failed inventory read returns its error before any attempt. Given a complete committed inventory with unique keys, a returned sweep attempts each row once. Hints affect only order. Row errors stay with their keys and processing continues. Changed or acknowledged bindings can stop an attempt before delivery.
 
-An attempt returns an acknowledgement result, even a refusal, exactly when a fresh lookup finds the exact pending binding, delivery returns a receipt, verification succeeds and the journal returns that result for the receipt. Each acknowledgement in a returned sweep can be traced to these calls for an inventoried row with that key.
+An acknowledgement result, including refusal, occurs exactly when lookup finds the exact pending binding, delivery returns a receipt, verification succeeds and the journal answers for that receipt. Each such result traces to an inventoried row.
 :::
 
 :::theorem "notification-replacement-sweep" (parent := "backend-correctness") (uses := "notification-sweep-runtime") (lean := "Hydra.Controller.Notifications.Runtime.Update, Hydra.Controller.Notifications.Runtime.retained_receipt")
-Suppose a receipt committed before its reply was lost. After any finite sequence of modeled records and acknowledgements in that scope, the journal retains the original binding and receipt. An exact acknowledgement retry returns `replayed` without changing the journal. A returned replacement sweep using a complete current pending inventory with unique keys omits that key. If delivery took effect but the occurrence is still pending, the next such sweep attempts it again.
+After a commit with lost reply, finite modeled sender updates preserve binding and receipt. Exact retry returns `replayed` without mutation. A returned sweep over the complete current pending inventory with unique keys omits that key. A delivered occurrence still pending gets another attempt.
 :::
 
-A caller can pass an empty list after a listener failure. A blocked listener can prevent the sweep from starting, and a blocked recipient can delay every later row. A hint cannot repair an omitted row. The store must preserve the modeled history and supply a complete view. The recipient must justify its receipt and deduplicate or reconcile retries if only one external effect is promised.
+Listener failure permits an empty hint list. A blocked listener can prevent a sweep and a blocked recipient can delay later rows. Hints cannot repair omissions. A guarantee of one external effect requires recipient deduplication or reconciliation.
 
 :::theorem "notification-inbox-replay" (parent := "backend-correctness") (uses := "notification-replacement-sweep, notification-sweep-runtime") (lean := "Hydra.Controller.Notifications.Inbox.receiver, Hydra.Controller.Notifications.Inbox.Accepts, Hydra.Controller.Notifications.Inbox.verified_iff, Hydra.Controller.Notifications.Inbox.attempt_iff, Hydra.Controller.Notifications.Inbox.interrupted, Hydra.Controller.Notifications.Inbox.present, Hydra.Controller.Notifications.Inbox.recover")
-The inbox adapter returns the submitted occurrence as its receipt. A positive verification requires an independent inbox read matching the key, destination and payload. A later action such as sending mail requires its own evidence.
+The receipt identifies the submitted occurrence. Verification independently reads matching key, destination and payload from the inbox. Subsequent actions such as sending mail need separate evidence.
 
-Suppose a fresh admission committed but its reply was lost. A replacement retries from the same pending sender entry. Given faithful recipient writes and reads across the modeled updates, the deposit replays without changing the inbox, even if the recipient already recorded a downstream acknowledgement. The read supports the typed reply.
+After admission commits without a reply, retry the same pending sender entry. Given faithful inbox operations through modeled updates, the deposit replays without changing state, even after downstream acknowledgement. The read supports the typed reply.
 
-When the sender write observes that binding pending or already acknowledged with the identical receipt, the attempt reports a recorded or replayed acknowledgement. After any further modeled sender updates, the exact receipt remains and the occurrence is absent from the pending inventory.
+If the sender sees the binding pending or already acknowledged with that receipt, the attempt records or replays the acknowledgement. Further modeled updates preserve the receipt and exclude the occurrence from pending inventory.
 
-The two local executions alone cannot identify which operation caused the admission. The caller supplies the ordering of these calls, the lost write's actual commit, faithful operations and continuity of each history. Keep the two histories independent and scope occurrence identities across all senders sharing an inbox. Replacing the inbox with an empty one can admit the message twice. A shared sender and recipient ledger can make a sender's own record look like delivery.
+Supply the ordering, lost reply’s actual commit and continuity of both histories. The executions alone cannot identify which call caused admission. Scope identities across senders. An empty replacement inbox permits duplicate admission. A shared sender and recipient ledger can mistake recording for delivery.
 :::
 
 :::theorem "notification-subscriber-recovery" (parent := "backend-correctness") (uses := "notification-inbox-replay, notification-sweep-runtime") (lean := "Hydra.Controller.Notifications.Subscribers.occurrence, Hydra.Controller.Notifications.Subscribers.receiver, Hydra.Controller.Notifications.Subscribers.routed, Hydra.Controller.Notifications.Subscribers.acknowledged, Hydra.Controller.Notifications.Subscribers.after_cut")
-One event can owe the same payload to two subscribers. Each has a distinct key. Every acknowledgement result in a returned sweep identifies an inventoried occurrence, its pending sender read, a deposit or replay at the selected inbox, a confirming read and the sender's reply to that exact receipt. The inbox evidence admits the typed exchange even when the sender refuses the acknowledgement.
+Each subscriber has a distinct key even for the same event and payload. A returned sweep’s acknowledgement result traces an inventoried occurrence through pending lookup, inbox deposit or replay, confirming read and sender response. The typed exchange permits sender refusal.
 
-Suppose both entries are pending and the sender commits one exact acknowledgement. After any modeled sender updates, a returned sweep of the complete current inventory with unique keys omits that subscriber's key for this event. It attempts the other key once if still pending, even with no hints. A changed sender lookup can end an attempt before any inbox contact.
+Start with both pending and commit one exact acknowledgement. After modeled sender updates, a returned sweep over the complete current inventory with unique keys skips that subscriber and attempts the other once if still pending, even without hints. An intervening lookup change can prevent inbox contact.
 
-The caller registers the intended subscriptions, keeps each inbox separate from the sender, preserves the logical routes and histories and runs another sweep. An event key alone cannot distinguish the two obligations. A fresh inbox can admit an already delivered occurrence again.
+Register subscriptions, preserve routes and independent histories and schedule further sweeps. An event key alone conflates subscribers. An empty replacement inbox can admit a duplicate.
 :::
 
 :::theorem "notification-backend-refinement" (parent := "backend-correctness") (uses := "notification-replacement-sweep, notification-inbox-replay, notification-subscriber-recovery, notification-hint-journal-refinement") (tags := "open-obligation")
-*Open obligation.* Show that an adapter preserves the scoped pending inventory and the first exact acknowledgement through replacement. Relate a recipient's repeatable effect or evidence read to the acknowledgement when the original reply is lost. State which accepted work remains discoverable during an outage and which delivery progress depends on the recipient.
+*Open obligation.* Preserve scoped inventory and first exact acknowledgement through replacement. After reply loss, relate repeatable recipient effects or observations to the acknowledgement. Specify outage visibility and recipient assumptions for progress.
 :::
 
 ## Replacing a backend under a fixed client
 
 :::theorem "backend-refinement" (parent := "backend-correctness") (tags := "open-obligation")
-*Open obligation.* For a deterministic operation, interpreting its result after execution must agree with applying the specified operation to the interpreted arguments and state. For concurrent or failure-dependent operations, the interpretation must take each covered execution to an allowed observable history. State the failures, visibility, and progress assumptions used by the proof.
+*Open obligation.* For deterministic operations, interpretation must commute with execution on arguments and state. For concurrent or failure-dependent operations, each covered execution must yield a permitted observable history. Specify failures, visibility and progress assumptions.
 :::
 
-:::theorem "finite-backend-substitution" (parent := "backend-correctness") (lean := "Hydra.BackendSubstitution.observes_iff_erases, Hydra.BackendSubstitution.observations_connect_eq, Hydra.BackendSubstitution.projected_observations_connect_mono, Hydra.BackendSubstitution.protected_completion_reads, Hydra.BackendSubstitution.changed_completion_read_distinguished")
-For a finite synchronized client and backend, a visible client trace is possible exactly when its shared actions match a backend trace after erasing private steps. Inclusion of backend traces is preserved by composition with the client and further projection. Within a protected terminal-read scope, a covered completion promotion preserves every such read client's finite traces. One read can distinguish a changed in-scope outcome.
+:::theorem "finite-backend-substitution" (parent := "backend-correctness") (lean := "Hydra.BackendSubstitution.observes_iff_erases, Hydra.BackendSubstitution.observations_connect_eq, Hydra.BackendSubstitution.projected_observations_connect_mono, Hydra.BackendSubstitution.joint_prefixes, Hydra.BackendSubstitution.protected_completion_reads, Hydra.BackendSubstitution.changed_completion_read_distinguished")
+A finite client trace is possible exactly when its shared actions match a backend trace after erasing private steps. Trace inclusion survives synchronization and further projection.
+
+Under finite backend trace inclusion, one specification trace explains the public events of each finite implementation trace in order. At every public prefix, a common cut of that same trace explains all callers’ views when projections filter and relabel individual events.
+
+Covered promotion preserves finite read-client traces in the protected terminal scope. One read can distinguish a changed in-scope outcome.
 :::
 
 ## Comparing completion authorities
 
 :::theorem "completion-context-substitution" (parent := "backend-correctness") (uses := "completion-store-interface, persistence-contract, finite-backend-substitution") (lean := "Hydra.BackendSubstitution.CompletionContext.Correct, Hydra.BackendSubstitution.CompletionContext.Legal, Hydra.BackendSubstitution.CompletionContext.protocol, Hydra.BackendSubstitution.CompletionContext.explains, Hydra.BackendSubstitution.CompletionContext.outcomes, Hydra.BackendSubstitution.CompletionContext.contextual, Hydra.BackendSubstitution.CompletionContext.writes_substitution, Hydra.BackendSubstitution.CompletionContext.Recorded, Hydra.BackendSubstitution.CompletionContext.projected, Hydra.BackendSubstitution.CompletionContext.answered_only, Hydra.BackendSubstitution.CompletionContext.retry_distinguishes")
-Fix a set of request generations. Suppose two serial implementations of reserve, resolve and read agree initially on these generations. Restrict calls to this scope. Each operation has the specified reply and successor observations throughout that scope.
+Fix a generation scope and restrict reserve, resolve and read to it. Assume both serial implementations agree initially and satisfy the specified replies and successor observations throughout the scope.
 
-Then each log explaining the calls under one implementation also explains them under the other, including the same unanswered operations. The same log gives the same scoped observations. Under the same rule for unanswered effects, the two contracts admit identical finite traces with any synchronized client. This holds for a newest-first list of writes and a direct history when unanswered operations may take effect.
+The same explaining log, including unanswered effects, works for both and gives identical scoped observations. Under a common rule for unanswered effects, finite traces coincide for every synchronized client. This includes direct history and newest-first writes when unanswered calls can take effect.
 
-Allowing or excluding unanswered effects gives the same verdict when checking a fully answered history in isolation. Checking each prefix can distinguish the policies. A proposal for a pending generation can take effect without a reply. Its retry can report `alreadyCommitted`. Requiring a reply for every effect excludes that prefix.
+Policies allowing and excluding unanswered effects agree on isolated fully answered histories. Prefixes can distinguish them. A pending generation’s proposal can commit silently and its retry return `alreadyCommitted`. Requiring every effect to have a reply excludes that prefix.
 
-Now consider a provider starting with an empty call history. Require it to record every start and reply, preserve that history through private steps and supply a covered, linearizable run for every visible prefix. Its client traces remain within the alternative contract allowing unanswered effects, even after projection to public events. Each prefix can have its own explaining order. This inclusion gives no guarantee that the provider realizes every allowed trace.
+*Provider refinement.* Start with empty history. Record each start and reply, preserve history through private steps and supply a covered linearizable run per visible prefix. Each prefix may use its own explanation. Client traces remain within the alternative contract allowing unanswered effects, even after public projection. Inclusion need only hold in this direction.
 :::
 
 :::theorem "scoped-completion-substitution" (parent := "backend-correctness") (uses := "finite-backend-substitution, recoverable-completion-store") (lean := "Hydra.BackendSubstitution.querySnapshot_observations_eq_iff, Hydra.Completion.ScopedObservations.lookup_agrees_of_record, Hydra.Completion.ScopedObservations.replace")
-At a fixed authoritative cut, a client can read an exact generation entry or look up a particular first grant receipt. The scope check uses the query's generation. Two snapshots supply the same finite query language exactly when they offer the same queries and return the same answers. Equality in the promised scope preserves every connected read client's finite traces. A retained first record fixes both the exact replay answer and the classification of changed claimant or request parameters. An available query reporting an absent record is a distinct observation from an unavailable query.
+At one authoritative cut, scope each entry or first-receipt query by generation. Two snapshots have identical finite query languages exactly when their available queries and answers agree. Scoped equality preserves every connected read client’s finite traces. A first receipt fixes exact replay and classification of changed claimants or parameters. An absent record differs from an unavailable query.
 
-The serving-availability premise applies to the covered queries at the cut. Excluding former writers and establishing progress through an outage are separate deployment obligations. Changing state after the cut requires a history refinement for the operations that change it.
+Availability covers the specified queries at that cut. Excluding former writers and progressing through outages remain deployment obligations. Later writes require history refinement.
 :::
 
 :::theorem "scoped-completion-ablations" (parent := "backend-correctness") (uses := "scoped-completion-substitution") (lean := "Hydra.Completion.ScopedObservations.compacted_journal_indistinguishable, Hydra.Completion.ScopedObservations.omitted_receipt_distinguished")
-A shorter journal can consolidate an exact retry and reorder an unrelated reservation while giving every scoped read client the same observations. The original journal cannot be a prefix of that successor. In another history the successor preserves the exact terminal entry and omits one rejected first receipt. One query for that receipt distinguishes the snapshots.
+Consolidating a retry and reordering an unrelated reservation can shorten the journal while preserving all scoped reads. Prefix extension fails. Conversely, preserving a terminal entry while dropping a rejected first receipt changes one query answer.
 :::
 
 :::theorem "backend-substitution" (parent := "backend-correctness") (uses := "backend-refinement, completion-context-substitution, scoped-completion-substitution") (tags := "open-obligation")
-*Open obligation.* Establish that deployed adapters and their asynchronous composition meet the modeled trace contract under the covered faults. The basic completion law omits grants, guards and evidence receipts. The fixed snapshot law does not cover later writes. Justify the histories and fault coverage for each deployed operation. Establish promised progress on admissible maximal executions under the same environmental assumptions.
+*Open obligation.* Establish trace refinement for deployed adapters and their asynchronous composition under covered faults. Basic completion omits grants, guards and evidence receipts. Fixed snapshots exclude subsequent writes. Justify each operation’s histories and fault coverage. Prove promised progress on admissible maximal executions under the same environmental assumptions.
 :::

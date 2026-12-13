@@ -21,7 +21,7 @@ set_option verso.blueprint.project "HydraDocs"
 tag := "verification"
 %%%
 
-Choose a question below or go straight to {ref "verification-commands"}[the Linux test runner]. For a quick check of one boundary, start with {ref "verification-focused"}[an individual target]. The full release comparisons and multi-host failure tests need separate runs.
+{ref "verification-commands"}[Run the Linux suite] or {ref "verification-focused"}[select a target]. Full release comparisons and multi-host failure tests run separately.
 
 :::table +header
 * * Operational question
@@ -32,8 +32,10 @@ Choose a question below or go straight to {ref "verification-commands"}[the Linu
   * Start with {ref "evaluator-comparison-check"}[small snapshots] before comparing {ref "full-release-streams"}[full Nixpkgs streams].
 * * Did a retried form start a second run?
   * Follow {ref "check-browser-replay"}[the trigger receipt] through {ref "check-concurrent-gateways"}[gateway replacement].
-* * Can a cold worker build and deliver the selected output?
-  * Trace {ref "scheduled-cross-host-checks"}[the handoff], then check {ref "scheduled-receiver-checks"}[the receiving store].
+* * Can a managed worker start with a cold store?
+  * {ref "scheduled-cross-host-checks"}[Input transfer] and {ref "scheduled-receiver-checks"}[delivery to another store]
+* * Can a Pod start from zero replicas?
+  * {ref "warm-jobset-checks"}[Worker activation]
 * * Why did the scheduler choose that worker?
   * Compare {ref "check-planner"}[planner replies], {ref "check-load"}[measured demand] and {ref "worker-locality-checks"}[missing inputs].
 * * Did choosing the warmer store reduce cache traffic?

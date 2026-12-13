@@ -11,13 +11,19 @@ set_option verso.blueprint.externalCode.strictResolve true
 #doc (Manual) "Denotational design" =>
 %%%
 tag := "design"
+file := "Design"
+htmlSplit := .never
 %%%
 
-An evaluator reports a {tech}[job] called `compiler` while it is still looking for other jobs. A client asks for two outputs, `out` and `dev`, at a receiving store. The worker finishes. The connection breaks before the client learns whether the receiver installed the result. What can the client safely do next?
+Hydra derives work from jobset policies and explicit requests. Its denotation relates input histories to the histories each caller can observe.
 
-A *denotation* gives a request its meaning in terms of the answers and effects a caller can observe. Start with the {ref "design-questions"}[caller’s question], find the evidence that {ref "design-together"}[makes the answers fit together], then test the design by {ref "design-recovery"}[losing a reply or replacing a backend].
+Fix a policy $`P` and a history $`u` of commands and input changes. Let $`H_P(u)` be the service histories whose inputs are $`u` and whose evidence, effects and failures satisfy the contracts under $`P`. For a family of callers $`c`, $`\pi_c` retains the ordered stream of events visible to that family.
 
-This is a design example. The {ref "scheduled-cross-host-checks"}[cross-host checks] exercise parts of the workflow. Even the {bpref "web-jobset-publication"}[end-to-end proof for one selected output] remains open.
+$$`\mathcal D_{P,c}(u)=\{\,\pi_c(h)\mid h\in H_P(u)\,\}`
+
+Each caller sees a projection of the same stream. A grant for the {bpref "last-slot-history"}[last slot] may look valid to either of two callers. No legal history grants it to the second while the first still holds it.
+
+This specification combines separate Lean models. The {bpref "web-jobset-publication"}[end-to-end correspondence] and {bpref "replicated-jobset-service"}[continued service after failure] remain open.
 
 # Scope
 %%%
@@ -29,84 +35,144 @@ tag := "design-questions"
 tag := "design-observations"
 %%%
 
-The client needs the compiler executable and the development files that go with it. A successful answer must identify the job at this revision, supply a compatible pair from one realization and establish that both outputs and their dependencies are usable together at the requested destination. If the client needs them through tomorrow’s tests, the request must also specify how long protection lasts.
+$`P` fixes authority, triggers, freshness, admissible evidence, resource limits, publication and delivery promises, and the failures covered. The evaluation and realization relations and the rules for accepting store objects are parameters of the model.
 
-These questions have different answers even for one run.
+Observation types assume fixed policy and evidence. $`\mathcal P` denotes the powerset.
 
-* *Can work start?* A positive report can support {bpref "early-job-admission"}[admission of one selected output] while evaluation is open. Admitting two builds separately would leave the compatibility of their results to prove. The scheduler still needs authorization, usable inputs, an eligible worker and capacity.
-* *Did the run succeed?* The {ref "design-completion"}[request policy] determines which evidence justifies a decision. An early report for `compiler` leaves the outcome of the rest of the jobset open.
-* *Can I use the result now?* A recorded success can survive {bpref "publication-without-retention"}[loss of the outputs]. The answer needs current evidence or a guarantee covering this use.
+:::table +header
+* * Responsibility
+  * Domain
+  * Result
+* * {ref "design-standing"}[Outstanding requests]
+  * Triggers and results
+  * $`\mathcal P(\mathrm{Request})`
+* * {ref "design-evaluation"}[Discovery]
+  * $`\mathrm{Run}\times\mathrm{Name}`
+  * Job, diagnostic, absent or unknown
+* * {ref "design-realization"}[Realization]
+  * Derivation and selection $`S`
+  * $`\mathcal P(S\to\mathrm{Artifact})`
+* * {ref "design-admission"}[Admission]
+  * Work and allocation state
+  * Grant or refusal
+* * {ref "design-completion"}[Decision]
+  * $`\mathrm{Id}\times\mathrm{Generation}`
+  * Unknown, pending, succeeded, failed or cancelled
+* * {ref "design-publication"}[Usability]
+  * Roots and store view
+  * Proposition
+* * {bpref "dispatch-obligation"}[Pending deliveries]
+  * Occurrences and acknowledgements
+  * $`\mathcal P(\mathrm{Event})`
+* * {ref "design-accounting"}[Usage]
+  * Scope, window and events
+  * Amount per resource
+:::
 
-Nix determines how inputs evaluate, which derivations can supply the requested artifacts and what constitutes a valid store object. Hydra must preserve the evidence linking those observations across controllers, local or remote workers and stores.
+An {tech}[input observation] carries an identity, effective inputs and provenance. Each {tech}[request generation] fixes a principal, intent and optional cutoffs for input and execution. {bpref "request-freshness-distinction"}[Input freshness] alone does not establish execution freshness.
 
-## Which differences can a caller detect?
+## Evidence and demand
 
-Imagine one evaluator sends `compiler` on the first page and another sends it on the second. After receiving both pages, a caller asking only for the job at that name may see the same answer. A scheduler deciding what to do after page one can distinguish them. Waiting for the final job list would hide precisely the difference that makes early execution useful.
+A {bpref "evidence-demand"}[demand] $`D` maps accepted facts $`E\subseteq F` to justified answers $`D(E)\subseteq A`.
 
-Two representations are *observationally equivalent* for an interface when substituting one for the other preserves the observations available to every permitted client of that interface. Include what clients can do next. For example, two readers can show the same jobs even though one has received a terminal marker and is waiting for a missing report. Deliver the missing report to both. Only the reader with the marker and sufficient coverage can now establish that an unreported job is absent. This {bpref "evaluation-replay-ablations"}[counterexample] explains why a recovery checkpoint must retain more than the visible job list.
+$$`\mathrm{Demand}(F,A)=\mathcal P(F)\to\mathcal P(A)`
 
-The same distinction matters for timing. A reader can observe `compiler` before the caller receives a reply to its Start request. An {bpref "evaluation-report-before-start-reply"}[admission reply] may still describe the original successful begin. A later begin that sees the protected history behind the report must observe the existing binding if it succeeds. Reply order alone cannot tell the cases apart.
+A continuation $`K:A\to\mathrm{Demand}(F,B)` selects the next demand from an earlier answer. Both stages use the same facts.
+
+$$`(D\mathbin{\triangleright} K)(E)=\bigcup_{a\in D(E)}K(a)(E).`
+
+{bpref "reuse-accepted-evidence"}[Supplying facts early] gives $`D_X(E)=D(X\cup E)`. {bpref "finite-support-monotonicity"}[Finite positive supports] imply monotonicity while the acceptance context stays fixed.
 
 # When two answers belong together
 %%%
 tag := "design-together"
 %%%
 
-## Delay the choice of realization
+## Discovery and selection
 
-Suppose two allowed realizations yield the pairs `(out₁, dev₁)` and `(out₂, dev₂)`. Choosing the fastest successful answer independently for each name could give `(out₁, dev₂)`. Neither realization supplied it. The {bpref "mixed-output-counterexample"}[mixed pair] explains why keeping only the alternatives for each name loses information.
+At a given observation of invocation $`i`, $`R_i` maps segmented {tech}[job] names to accepted reports. $`C_i` contains the names with certified coverage. Reports carry jobs or diagnostics.
 
-Keep the pairing until the client’s full selection is known. In a variant where the client initially asks only for `out`, either first component may be admissible. If it later asks for the matching `dev` while retaining `out₁`, check whether an allowed realization supplies *both* that earlier answer and the added output. The {bpref "restrict-realization-witness"}[restriction law] explains why reducing a selection is easier than extending one.
+$$`L_i(n)=\begin{cases}
+R_i(n)& n\in\operatorname{dom}R_i\\
+\mathrm{absent}& n\in C_i\setminus\operatorname{dom}R_i\\
+\mathrm{unknown}& \text{otherwise.}
+\end{cases}`
 
-## Compose the evidence
+A positive job report can enable {bpref "early-job-admission"}[early admission] while other names remain unknown. A terminal marker can arrive before all reports. {bpref "absence-requires-coverage"}[Absence needs coverage], and a {bpref "evaluation-replay-ablations"}[checkpoint] must retain enough evidence to recover it.
 
-Now fix one realization and one observation of the receiving store. Under those two shared assumptions the {bpref "publication-establishes-usability"}[publication law] gives a useful equation.
+{bpref "evaluation-reuse"}[Discovery reuse] preserves the original citation. Equal effective inputs can belong to {bpref "input-does-not-identify-membership"}[different invocations].
 
-```
-published({out, dev})  ↔  published({out}) and published({dev})
-```
+## Realization and publication
 
-Derive the receiver’s check from the right side. Look up each requested name in the same bundle. Follow its references in the same destination view and require every reachable artifact to be usable there. Both sides require exactly the union of those closures, so the receiver can check a shared dependency once. This argument works before we choose how to transfer any bytes.
+For a citation $`(i,n)`, a chain of generated derivations $`p` and selected names $`S`, an {bpref "attributed-job-publication"}[attributed publication] of $`a:S\to\mathrm{Artifact}` at view $`v` requires exactly these witnesses.
 
-Drop the common view. The receiver has only `out` on Monday and only `dev` on Tuesday. Each transfer succeeds, yet {bpref "named-output-set-transfer"}[neither observation supplies the pair]. Each {bpref "receipt-handoff-session"}[single-output acknowledgement] can match its subject and reference. Neither establishes simultaneous use.
+1. Historical lookup returns source $`x` and job $`j` at $`(i,n)`.
+2. One interpretation $`r` allowed for $`(x,j,E)` resolves $`p` from the job’s derivation to $`d` and satisfies $`r(d,s)=a(s)` for every $`s\in S`.
+3. One {bpref "addressed-closure-certificate"}[certificate] $`B` satisfies $`\operatorname{range}(a)\subseteq B\subseteq\mathrm{accepted}_v`. Every address declared by a member of $`B` resolves in $`v` to a member of $`B`.
 
-For the stronger question the {bpref "joint-observation-exchange"}[joint exchange] carries the entire selection. The caller retains the mapping from names to artifacts and checks the proposed certificate against the requested destination and roots. The {bpref "joint-capture-transfer"}[receiving check] also compares dependencies with the origin. Even matching labels on two receipts cannot establish that the receiver had both closures at once. The provider must justify that common observation.
+{bpref "restrict-realization-witness"}[Restriction] preserves the witness. Extending a selection requires checking all outputs together. Allowed pairs $`(a,b)` and $`(c,d)` need not admit the {bpref "mixed-output-counterexample"}[mixed pair] $`(a,d)`.
 
-## Decide what must be coordinated
+Fix the interpretation, derivation and destination view. Write $`\mathrm{Pub}(S)` when every output in $`S` is defined and usable there. Then {bpref "publication-establishes-usability"}[publication distributes over union].
 
-The shared observation is essential. A store might expose a coherent snapshot. Another route is to keep each closure protected over overlapping intervals and establish that its contents and references remained stable. Separate clients that need only one output apiece can proceed independently.
+$$`\mathrm{Pub}(S\cup T)\iff\mathrm{Pub}(S)\land\mathrm{Pub}(T).`
 
-The same test applies to admission. Suppose `compiler` and another job compete for the last slot. Either grant is legal alone. {bpref "last-slot-history"}[No shared history] can justify both at once. The grant authority must coordinate the claims on that slot, including claims whose replies were lost. This creates no requirement to put independent worker pools in one global queue.
+Two {bpref "receipt-handoff-session"}[receipts] can each match its request while the first root disappears before the second arrives. {bpref "joint-capture-transfer"}[Joint verification] needs one coherent view. {bpref "publication-retention-contract"}[Retention] requires a permitted route supplying *all* roots at each promised observation. The route may vary over time.
+
+## Jobsets and subscribers
+
+Under the {bpref "finite-jobset-verdict"}[finite all-required policy], success has support exactly when discovery is accounted for and every required selection is satisfied. A {bpref "aggregate-judgments"}[published release] must cover the exact declared inventory, exclude fatal diagnostics and supply one admissible answer per required job in a common destination view.
+
+Standing policies map input changes to requests. At fixed policy, {bpref "standing-policy-reconciliation"}[outstanding requests] are active requests without a qualifying result. Shared work remains due while any {bpref "authorized-demand-withdrawal"}[reason] survives. For delivery events keyed by subscriber generation and occurrence,
+
+$$`\mathrm{pending}=\mathrm{occurred}\setminus\mathrm{acknowledged}.`
+
+One {bpref "standing-delivery-recovery"}[subscriber’s receipt] leaves the others’ obligations intact. Withdrawal alone gives no authority to stop active work.
 
 # Recovery and substitution
 %%%
 tag := "design-recovery"
 %%%
 
-## Lose the receipt
+## Effects
 
-Consider one step in the transfer of `compiler`. The receiver is asked to protect `out`. The caller sees a request followed by a broken connection. The same {bpref "receipt-handoff-retry"}[interrupted exchange] is possible just before the receiver installs the binding and just afterwards. Treating silence as success fails in the first case. Treating it as proof that nothing changed fails in the second.
+Each configuration pairs the current state with the ordered results so far. A plan $`p` relates its starting and ending configurations by $`R_p`. For {bpref "plan-execution-refinement"}[consecutive plans] $`p,q`,
 
-Retry the same request against the same authority. If the receiver retained the binding, the retry can recover its reference. With that reference the caller can ask for a current observation. An old reply may still match the request after availability has changed. Before promising the pair, check the joint evidence again. Before releasing the worker’s protection, establish the receiving guarantee required by the caller.
+$$`(x,z)\in R_{p\,q}\iff\exists y.\;(x,y)\in R_p\land(y,z)\in R_q.`
 
-A replacement controller also needs to look up the {bpref "request-evidence-guard"}[decision] for the original {tech}[request generation]. All competing decisions for that generation must agree with one authoritative history. Recording failure on a timeout could turn a pending request into a permanent failure, even when the assignment check passes.
+Both plans must agree on the intermediate state and the entire ordered sequence of results.
 
-A choreography makes the shared request and reply explicit. A projected session constrains what a participant can send or accept. The receiver still needs a way to substantiate its answer. To check the boundary, follow the {bpref "named-receipt-recovery"}[single-output receiver] through a lost reply, then try the same operation after the binding has been released.
+## Admission and accounting
 
-## Reuse a result without changing the question
+Each grant needs eligibility evidence and a feasible reservation. Let $`\mathrm{holds}` be the finite set of {bpref "scoped-reservation"}[held allocations] in the current state, including those awaiting launch. For every scoped resource $`r` with current bound $`\mathrm{limit}(r)`,
 
-A {ref "design-standing"}[standing policy] determines which changes trigger new work, how fresh a result must be and who must receive it. Suppose a second trigger asks for the same compiler. Which work can Hydra avoid?
+$$`\sum_{h\in\mathrm{holds}}\mathrm{charge}(h,r)\leq\mathrm{limit}(r).`
 
-The {bpref "reuse-accepted-evidence"}[reuse laws] let a caller supply accepted facts in two batches or as their union. Supplying the facts before composing discovery with realization gives the same remaining demand as supplying them to both stages. The stages must still agree on the {bpref "compose-finite-evidence"}[intermediate job].
+Two proposals can each fit the {bpref "last-slot-history"}[last slot]. Their grants must agree on one allocation history even when a reply is lost. Independent pools need no common queue. Releasing a hold requires {bpref "settlement-covers-pending-starts"}[evidence covering delayed starts] as well as active executions.
 
-First check that the earlier facts are admissible for this request. A matching specification, effective input and evaluation context can permit {bpref "evaluation-reuse"}[reuse of discovery] with the original citation. Keep that citation. Even identical input observations can belong to {bpref "input-does-not-identify-membership"}[distinct invocation histories]. A policy requiring a {bpref "request-freshness-distinction"}[new execution] may still require a new build.
+{ref "design-measurements"}[Measured usage] counts physical events. For finite sets and fixed CPU increments,
 
-## Change the backend
+$$`C(A\cup B)+C(A\cap B)=C(A)+C(B).`
 
-Try substituting an import for a local build. If each qualifies under the same policy and supplies the same selected artifacts, the {bpref "accepted-realization-substitution"}[set of selected answers] is unchanged. A caller asking who built them can distinguish the two. A matching path alone can hide {bpref "same-address-insufficient"}[a stale trusted observation and a fresh untrusted one].
+The {bpref "scoped-cpu-accounting"}[intersection] corrects double counting. Replay preserves event identity. Re-execution creates distinct events.
 
-When several answers are allowed, a replacement can *refine* the specification by choosing among them. Show that every visible history it produces is permitted, including the answers to retries. The {bpref "finite-backend-substitution"}[finite substitution result] explains how such a comparison carries through a client. Even {bpref "trace-equivalence-allows-deadlock"}[equal finite traces] can hide a request that will never receive a reply. A promise of eventual service also needs a {ref "design-progress"}[progress argument].
+## Decisions and retries
 
-Choose an external check that could expose a difference. For compatibility with {ref "design-review"}[Rust and Perl Hydra], ask both systems for the compiler job at the original invocation after a newer run has finished. If the promise also covers cost, state the {ref "design-measurements"}[measurements] and {ref "design-accounting"}[accounting rules] for reused work.
+A guarded commit requires both a {bpref "request-evidence-guard"}[policy-admitted proposal] and current authority for its claimant and assignment. A definitive refusal can justify failure before launch. An unconfirmed observation supplies no decision. {bpref "completion-preserves-decisions"}[Terminal outcomes persist] for a generation even when the {bpref "publication-without-retention"}[outputs disappear].
 
-Use {ref "semantics"}[Request semantics] to find the exact law for the observation you need. The {ref "component-guide"}[component guide] connects those laws to interfaces, sessions, adapters and tests. The {ref "roadmap-workflow"}[end-to-end workflow] identifies the remaining proof obligations.
+An {bpref "receipt-handoff-retry"}[interrupted exchange] can hide either a lost call or a committed effect. Recovery must preserve the identities, receipts and outstanding obligations the interface promises. A {ref "protocols"}[projected session] constrains messages. Its provider must justify the corresponding effects.
+
+## Refinement and progress
+
+Let $`\mathrm{Traces}_{I,c}(u)` be the finite prefixes visible to callers $`c` in runs of implementation $`I` on input $`u`. Take prefixes of the joint stream before projecting individual views. For every permitted $`c` and $`u`,
+
+$$`\mathrm{Traces}_{I,c}(u)\subseteq\mathrm{Pref}(\mathcal D_{P,c}(u)).`
+
+Here $`\mathrm{Pref}` takes finite prefixes. Equality gives equivalence for finite observations.
+
+The {bpref "finite-backend-substitution"}[substitution theorem] lifts finite trace inclusion through a fixed synchronized client and observation map. Each finite public trace has a matching specification run. At every prefix, some prefix of that same run explains all callers’ views together.
+
+To apply this law to Hydra, each public specification trace must extend to $`\pi_c(h)` for some $`h\in H_P(u)`.
+
+A build and an import may give the {bpref "accepted-realization-substitution"}[same selected artifacts] under the same policy. A client observing provenance or cost can distinguish them. Earlier discovery can change admission even when final job lists agree.
+
+Even {bpref "trace-equivalence-allows-deadlock"}[equal finite traces] can conceal permanent blocking. A service promise must specify the failures, authority recovery, capacity opportunities and retry fairness it assumes. Under those conditions every maximal execution must meet the promised response or fulfillment condition. {bpref "scheduler-progress"}[Scheduler progress] and {bpref "backend-substitution"}[deployed substitution] require separate proofs.

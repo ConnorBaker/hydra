@@ -1,5 +1,4 @@
 import HydraDocs
-import HydraDocs.Publishing.Style
 import VersoBlueprint.PreviewManifest
 import VersoManual
 
@@ -15,15 +14,33 @@ private def graphAssets : IO System.FilePath := do
       throw (IO.userError s!"Missing graph asset {file}")
   return assets
 
+private def pageDepth := 3
+
+-- Keep page numbers in navigation. Deeper headings share the containing
+-- page’s sequence of Blueprint statements.
+private def numberSections (depth : Nat) (part : Part Manual) : Part Manual :=
+  let metadata := if depth ≤ pageDepth then part.metadata else
+    some { part.metadata.getD {} with number := false }
+  { part with metadata, subParts := part.subParts.attach.map fun child => numberSections (depth + 1) child.val }
+termination_by sizeOf part
+decreasing_by
+  obtain ⟨_, _, _, _, children⟩ := part
+  have h := Array.sizeOf_lt_of_mem child.property
+  change sizeOf child.val < sizeOf children at h
+  simp only [Lean.Doc.Part.mk.sizeOf_spec]
+  omega
+
 -- Elaboration of the Blueprint render model visits every chapter and declaration.
 set_option maxHeartbeats 500000 in
 def main (args : List String) : IO UInt32 := do
   let assets ← graphAssets
+  -- Read on each render so CSS edits take effect without recompiling Lean.
+  let style ← IO.FS.readFile "docs/manual/HydraDocs/Publishing/Manual.css"
   Informal.PreviewManifest.blueprintMainWithPreviewData
-    (%doc HydraDocs) args (extensionImpls := extension_impls%)
+    (numberSections 0 (%doc HydraDocs)) args (extensionImpls := extension_impls%)
     (config := {
-      htmlDepth := 3
-      extraCss := {HydraDocs.Publishing.manualStyle}
+      htmlDepth := pageDepth
+      extraCss := {CSS.mk style}
       extraFilesHtml := [(assets, "graph-libs")]
     })
     (extraSteps := [HydraDocs.Publishing.SourcePages.publish])

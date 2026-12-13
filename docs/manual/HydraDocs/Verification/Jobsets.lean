@@ -10,202 +10,342 @@ set_option verso.blueprint.project "HydraDocs"
 
 # Allocating invocations across registries
 
-`InvocationRanges.lean` starts two `hydra-trigger-registry` listeners backed by separate SQLite files. Each registers the same local trigger near the signed 64-bit limit. The driver presents both allocated attempts to one evaluator journal and requires two distinct fresh bindings. It exhausts the inclusive {bpref "registry-invocation-ranges"}[ranges] and restarts the listeners. Reordering the assignment must preserve the original receipt. Changed input must still conflict and a new trigger must remain exhausted.
+{bpref "registry-invocation-ranges"}[Disjoint ranges] require a shared allocation plan and exclusive histories. A registry cannot detect conflicting plans elsewhere.
 
-The SQLite checks reject overlapping intervals, duplicate owners and a changed peer range. Exactly one of two owners racing to bind one database may succeed. The scheduler reader must see the registration without gaining permission to allocate.
-
-`PostgresInvocationRanges.lean` exercises the SQLite and PostgreSQL adapters separately. An aborted PostgreSQL reservation must leave the first identifier available. Two clients compete for each final identifier. After a PostgreSQL restart, the checks reopen both registries, recover the last allocation by page and retry the winning trigger. The tests require one shared allocation plan and exclusive histories. A registry cannot detect another installation using a conflicting plan.
+:::table +header
+* * Case
+  * Required observation
+* * `InvocationRanges.lean` registers the same local trigger near the signed 64-bit limit at two `hydra-trigger-registry` listeners with separate SQLite files.
+  * One evaluator journal accepts two fresh bindings. After inclusive exhaustion, restart and assignment reordering, exact retry retains its receipt. Changed input conflicts and new triggers remain exhausted.
+* * SQLite ownership and reader access
+  * Reject overlap, duplicate owners and changed peer ranges. Exactly one racing owner binds the database. The scheduler can read but cannot allocate.
+* * `PostgresInvocationRanges.lean` tests SQLite and PostgreSQL separately.
+  * PostgreSQL rollback frees the first identifier. Two clients race for each final identifier. After PostgreSQL restart both registries reopen, page the last allocation and replay the winner.
+:::
 
 # Browser commands and recovery
 %%%
 tag := "check-browser-replay"
 %%%
 
-`JobsetGateway.lean` tests {bpref "jobset-gateway-checked-reply"}[reply validation] over loopback HTTP with a scripted service. The adapter must return a generic HTTP 500 for a detail with the wrong project or jobset and for a registration reply to a trigger without an identity. A blank identity must yield HTTP 400. The service also raises an error on the first identified trigger. The adapter must make only one call until the client retries the token, then return HTTP 202 with the scripted replay ID. This leaves durable registration to the service.
+`JobsetGateway.lean` separates {bpref "jobset-gateway-checked-reply"}[HTTP reply validation] from {bpref "typed-gateway-registration"}[durable registration].
 
-The same test calls the {bpref "typed-gateway-registration"}[durable gateway] directly with an in-memory registry. Fresh acceptance with a different binding and fresh or replayed replies with different force bytes must leave recovery untouched. This includes whitespace changes that preserve the decoded flag. A racing replay must retain the earlier binding.
+:::table +header
+* * Input or failure
+  * Response or effect
+* * Scripted loopback service returns the wrong project or jobset, or returns registration for an anonymous trigger.
+  * Generic HTTP 500. A blank identity instead yields 400.
+* * First identified request raises an error.
+  * One call until explicit token retry, then HTTP 202 with the scripted replay ID. The service owns persistence.
+* * In-memory registry changes a fresh binding or any fresh or replayed force bytes, including whitespace.
+  * No recovery callback. A racing replay keeps the earlier binding.
+* * Lose success or raise after saving the run. Retry with an empty jobset configuration.
+  * Recover the run and reject changed force. Recovery receives the same receipt twice after reply loss, once after the exception, despite returning false.
+:::
 
-The caller then discards a successful reply or the registry raises an exception after saving the run. Retrying through a gateway with an empty jobset configuration must recover the same run and reject a changed force flag. Recovery gets the same receipt twice in the first case and once in the second, even though it returns false. This checks callback delivery within one process. It establishes no scheduling progress.
+The callback check covers one process and establishes no scheduling progress.
 
 ## Follow a form through the local launcher
 
-The packaged `jobset-gateway` VM passes a browser trigger through the Perl UI to the {bpref "jobset-web-gateway"}[Lean gateway]. With native Iets held at an evaluation gate, the UI reports the named output's successful local build. The same run ID remains visible after evaluation closes. A second configured jobset gets its own run and artifact. The guest uses a local Nix daemon and neither a legacy evaluator nor PostgreSQL.
+:::table +header
+* * Linux guest scenario
+  * Observation
+* * `jobset-gateway` sends a Perl form to the packaged {bpref "jobset-web-gateway"}[Lean gateway].
+  * The UI shows the named local output’s success while native Iets waits. The run ID survives evaluation close. A second jobset has a distinct run and artifact. Only a local Nix daemon is needed for builds.
+* * `local-hydra` runs the {ref "local-hydra-deployment"}[bundle] with warm binaries from pinned Lean.
+  * Independent gRPC health probes reach the standalone evaluator and bundled evaluator and worker. The form produces an Iets report and a managed local Nix build.
+* * Competing launcher, shutdown and restart
+  * The second launcher cannot acquire the directory. Shutdown empties the service cgroup and closes ports. Replay recovers worker and artifact path with one evaluation attempt and one worker execution.
+* * Ordinary worker, fresh ledger, web launcher killed
+  * Artifact and successful UI result coexist with a consumed hold. Cleanup stops remaining groups and closes four ports. The hold stays charged.
+:::
 
-The `local-hydra` VM runs the {ref "local-hydra-deployment"}[multi-service launcher] with warm binaries compiled by the pinned Lean toolchain. An independent probe checks the standalone evaluator and the bundled evaluator and worker through standard gRPC health calls. A trigger from the Perl form produces a real Iets report and a managed local Nix build.
-
-A second launcher cannot acquire the same state directory. Stopping the bundle empties its service cgroup and closes its listening ports. Restarting and submitting the same trigger recovers the original worker and artifact path with one evaluator attempt and one worker execution.
-
-The same fixture opts into an ordinary worker with a fresh ledger. It checks the realized artifact and successful browser result while one consumed hold remains recorded. Killing only the web launcher forces the bundle to clean up the remaining service groups and close all four ports. The hold remains charged. The stock app and package attributes evaluate for Apple Silicon Darwin, with runtime checks on Linux.
+The first guest uses neither PostgreSQL nor a legacy evaluator. Apple Silicon Darwin coverage stops at evaluation of stock app and package attributes.
 
 ## Select a remote builder
 
-The `stock-nix-distribution` fixture starts the packaged local launcher with the gateway and Perl site on one guest. The gateway uses native gRPC to reach the standalone Iets evaluator and managed Nix worker on separate guests. It uses one fixed PostgreSQL authority for the worker and controller. The test stages the evaluator's signed derivation closure in the worker's initially cold store over HTTP, submits the Perl form, and verifies the selected bytes and worker identity.
+Both three-guest fixtures check selected bytes and absence from other stores.
 
-The other local stores lack that output at completion. A separate stock Nix import then rejects the worker's untrusted output signature and succeeds after explicit trust configuration. The ordinary application closures use stock Nix and omit the optional gRPC store plugin. The three-guest run passed with native binaries built incrementally using the pinned Lean toolchain, a preconfigured worker profile, and explicit store transfers.
+:::table +header
+* * Configuration
+  * Observation
+* * `stock-nix-distribution` runs the packaged launcher, Perl site and gateway together. Native gRPC reaches separate Iets and managed worker guests. Controller and worker share one fixed PostgreSQL authority.
+  * Explicit signed HTTP transfer stages the derivation closure in a cold worker store. The form selects the configured worker. A separate stock Nix import rejects its signature until explicit trust.
+* * `jobset-distribution` uses the pinned Nix gRPC store adapter without SSH. Two one-slot workers trust a fixture signing key.
+  * Each receives a different derivation during gated evaluation. RPC logs show uploads and builds. Both outputs and dependencies are readable. The UI retains both under one run after evaluation closes.
+:::
 
-The three-guest `jobset-distribution` run used the pinned Nix gRPC store adapter without SSH. While evaluation is gated, each of two one-slot workers receives a distinct derivation. The workers' RPC logs show store uploads and build requests. The test reads both selected outputs and their dependencies, confirms each output is absent from the other stores, and checks that the UI keeps the outputs associated with the same run when evaluation closes. The workers trust a fixture signing key.
+The stock run passed with incrementally built pinned Lean binaries, a preconfigured worker profile and application closures without the optional store plugin.
 
 ## Recover a remote start or an unread result
 
-In the two-guest `evaluator-start` run, an independent protobuf client reads the first report while Iets waits, then recovers the exact sealed page after a worker restart. The launch log records one child across exact retries. A changed profile is refused and a fresh attempt launches its own child.
+:::table +header
+* * Interruption or conflict
+  * Observation
+* * `evaluator-start` on two guests, independent protobuf caller
+  * Read the first report while Iets waits. Recover the sealed page after worker restart. Exact retries launch one child. A changed profile fails and a fresh attempt launches separately.
+* * Attributed Start across restart
+  * Start echoes the token. The sealed page and exact retry preserve its binding. Changed or missing tokens fail.
+* * Native probe drops begin after SQLite commit.
+  * `UNAVAILABLE`, then the original open attempt with an empty journal on retry.
+* * `remote-jobset-gateway` on three guests, configured profile over native Lean gRPC, realization through the Nix gRPC store
+  * A browser trigger yields `ci.job^debug` in the worker store before evaluation closes. Replay after gateway restart retains one run and launch.
+* * Native probe kills the gateway during assignment.
+  * Evaluation continues. The replacement recovers run and evaluation success with guarded realizations pending.
+* * Another SQLite gateway reuses the numeric attempt for a different operation on the same profile.
+  * Binding mismatch leaves evaluation pending without builds or another evaluator launch.
+* * Drop a successful Nix gRPC build reply for a distinct output.
+  * The artifact exists at the worker. Realization stays pending across evaluation seal, restart and exact replay.
+:::
 
-For an attributed attempt, the client checks the token echoed by Start and the binding exposed in the sealed page. A changed or omitted token is refused, and the exact request recovers the same binding across restart. A separate native gRPC probe drops the begin result after the SQLite binding commits. The caller sees `UNAVAILABLE`, and an exact retry returns the original open attempt with an empty journal.
-
-The three-guest `remote-jobset-gateway` check starts a configured evaluator profile from a browser trigger over native Lean gRPC. The gateway reads report pages and orders realization over the Nix gRPC store adapter. It observes `ci.job^debug` in the worker store before the evaluator closes.
-
-After the gateway restarts, retrying the same browser trigger returns the same durable run and the launch log still contains one entry. A separate native probe kills the gateway during assigned work. The remote evaluator continues and the replacement recovers the run and successful evaluation while the guarded realizations remain pending.
-
-An independent SQLite gateway in the same test receives the same numeric attempt for a distinct operation targeting the same worker profile. The gateway sees a binding mismatch, reports a pending evaluation with no builds, and causes no additional evaluator launch. The fixture uses selected evaluator and worker stores, fixture signing trust, and plaintext gRPC on an isolated network.
-
-Its direct realization route can leave work pending after a lost build result. The {bpref "web-native-worker-realization"}[separate native worker route] can recover an exact retained result. General {bpref "jobset-gateway-transport-refinement"}[gateway correspondence] and replacement of the evaluator journal authority remain open.
-
-A further run builds a distinct output and discards the successful Nix gRPC build reply. The fixture reads the artifact directly at the worker and observes that realization stays pending through evaluation seal, gateway restart, and exact trigger replay. A focused native probe separately recovers a definitive refusal when the configured pool has no eligible worker.
+The {bpref "web-native-worker-realization"}[native worker route] can recover an exact retained result. A native probe recovered definitive refusal with no eligible worker. The tests use selected stores, fixture signing trust and isolated plaintext gRPC. General {bpref "jobset-gateway-transport-refinement"}[gateway correspondence] and evaluator journal authority replacement remain open.
 
 ## Check admission across gateways and shards
 
-The Linux {bpref "shared-gateway-evaluation"}[evaluation quota] case runs separate gateway processes, a native gRPC evaluator, and a gated report-producing fixture. One gateway holds the only slot while a second registers another run. A replacement observes the same hold, and periodic reconciliation admits the waiting operation after the first producer exits.
+:::table +header
+* * Admission boundary
+  * Failure and required observation
+* * Linux {bpref "shared-gateway-evaluation"}[gateway quota], separate processes and one gated native evaluator
+  * Another gateway registers while the only slot is held. Replacement sees the hold. Reconciliation admits the waiter after exit, with one launch per run. Reject quota changes on the used registry.
+* * Lost grant and Start replies
+  * Read a report before exit. Reject a foreign terminal. Settling the superseded attempt leaves its successor charged.
+* * {bpref "named-capacity-evaluator-dispatch"}[Named evaluator], fresh attempt and independent callers
+  * Both CPU and shared charges survive lost replies. Changed descriptor demand blocks launch and settlement. One launch reports before exit. Seal without quiescence retains both charges. Exact release admits the waiter with its own CPU charge.
+* * Packaged {bpref "headless-named-evaluation-consumer"}[headless scheduler]
+  * An unreachable evaluator consumes one scan entry. Another CLI starts the next evaluation and reads a positive report before exit. Later passes replay Start and ignore the realization.
+* * Headless release failure
+  * Seal retains capacity until trusted direct exit. Failed release preserves success and hold. The next scan releases only the recovered terminal grant’s allocation.
+* * {bpref "shared-shard-evaluator-admission"}[Shard quota], two provisioned native endpoints and retained jobsets sharing one slot
+  * Kill the gateway between exact release and child settlement. Replacement resumes both parents with one launch and charged slot per handoff. Substituting successor source bytes in a separate grant test releases neither hold.
+:::
 
-The launch log contains one producer per run. Opening the used registry with a different quota is refused. The same fixture loses grant and Start replies, reads a report before producer exit, and rejects a terminal observation from a different binding. A superseded attempt releases its own slot while leaving its successor charged.
+Four evaluation-pool cases passed on pinned PostgreSQL 17 without evaluator processes.
 
-The {bpref "named-capacity-evaluator-dispatch"}[named evaluator] case uses the same native evaluator and a fresh producer attempt. Independent caller processes keep both the CPU and shared charges through lost grant and Start replies. Changing only the demand in the retained descriptor prevents both launch and settlement.
-
-The original report arrives before producer exit, and the seal keeps the charge while quiescence is unavailable. Exact release lets the waiting call acquire the shared resource and its own distinct CPU charge. The evaluator launches the original producer once.
-
-The {bpref "headless-named-evaluation-consumer"}[headless consumer] case registers evaluations and a realization, then uses the packaged scheduler to grant them. An unavailable evaluator route occupies the first one-entry scan. Another CLI process starts the next evaluation and its journal delivers a positive report while the producer stays active.
-
-Further passes replay the same Start and leave the realization alone. The seal retains capacity until the route supplies a trusted direct-exit policy. An injected release failure leaves logical success and the original hold intact. The next scan recovers that terminal grant and releases only its own allocation.
-
-The PostgreSQL evaluation-pool fixture checks that compatible gateways can provision the same policy concurrently and that ordinary and pooled startup select one mode. A failed bootstrap rolls back both policies and the pool schema. Existing trigger history blocks enabling a quota. After a committed grant reply is withheld, a new adapter recovers the exact attempt, journal authority, and operation while a rival still waits for the only slot.
-
-Changes to the journal roster, capacity, producer policy, or writer scope fail the startup comparison. A separate routed run closes the real PostgreSQL gate and verifies that the previously opened adapter can neither read the grant nor retry Start through the old writer. All four cases passed against pinned PostgreSQL 17 without starting evaluator processes.
-
-The {bpref "shared-shard-evaluator-admission"}[shard quota] case uses two provisioned native evaluator endpoints, two retained jobsets, and a shared one-slot pool. It kills the gateway after an exact hold releases while the original child settlement has yet to commit. The replacement resumes both parents, and the gated producer log checks one launch and one charged slot at each handoff. The independent grant fixture also substitutes the successor's source bytes for the original terminal observation and checks that neither hold releases.
+* Concurrent compatible gateways provision one policy. Ordinary and pooled startup select one mode. Failed bootstrap rolls back both policies and pool schema. Existing trigger history blocks quota activation.
+* After loss of a committed grant reply, a fresh adapter recovers attempt, journal authority and operation. The rival still waits for the only slot.
+* Startup rejects changed journal roster, capacity, producer policy or writer scope.
+* Closing the PostgreSQL gate prevents an open adapter from reading the grant or retrying Start through the old writer.
 
 ## Validate the producer binding and stage the input
 
-In `ManagedEvalJobs.lean`, scripts stand in for systemd and both providers. The {bpref "detached-managed-evaluator-capture"}[detached evaluator helpers] record the reports and outcome in SQLite. For the managed `nix-eval-jobs` profile the script uses stock Nix to evaluate a derivation. The test checks the reported name and the signed cache entry for that derivation. Reopening with a different default Iets executable must recover the same admission without another launch. Changing the provider or its arguments cannot reopen the same attempt.
-
-A fresh Iets attempt uses the same script. Its {bpref "managed-provider-arguments"}[recorded arguments] must include the extra `eval-jobs` subcommand. The journal must preserve command failure with exit code 23 and the manager's separate join observation. The test supplies that observation through the script.
-
-In `JobsetRecovery.lean` a resolver supplies a 31-byte operation token. Registration must fail with the scope still empty. A valid registration then uses the same trigger.
-
-The `evaluator-comparison` check also runs `TriggerRegistryGateway.py`. With execution endpoints offline, the gateway registers one managed trigger for `nix-eval-jobs`, then reopens the registry with Iets. Replaying the first token must preserve its original executable and binding.
-
-A new token must record Iets. Another restart changes only the declared NAR size of an input. Replaying the original token must preserve the old binding. A fresh trigger must retain the new size. These are registration checks with synthetic metadata. The gateway does not verify the closure in this test.
-
-`StagedInput.lean` uses a protected SQLite journal and both providers' direct and managed profiles. Missing, duplicate or unrelated routes and changed source identities must fail before admission. With the expected binding but missing transfer tools, the admitted attempt must seal with a generic staging diagnostic and no reports. Changing only the cache route must recover that attempt. A changed operation or input identity must conflict. The fixture calls the detached capture entry point directly and starts no systemd service.
+:::table +header
+* * Fixture
+  * Binding and effect
+* * `ManagedEvalJobs.lean` substitutes scripts for systemd and both providers. {bpref "detached-managed-evaluator-capture"}[Detached helpers] write SQLite.
+  * The managed `nix-eval-jobs` script evaluates with stock Nix. Check job name and signed derivation cache entry. Changing default Iets preserves admission without relaunch. Changing provider or arguments conflicts.
+* * Fresh Iets attempt with the same script
+  * {bpref "managed-provider-arguments"}[Arguments] include `eval-jobs`. The journal separates exit 23 from the scripted manager join.
+* * `JobsetRecovery.lean`
+  * A 31-byte operation token leaves the scope empty. A valid registration can reuse the trigger.
+* * `TriggerRegistryGateway.py` in `evaluator-comparison`, offline execution endpoints
+  * Switching managed `nix-eval-jobs` to Iets, then changing only input NAR size, affects only fresh triggers. Replay preserves executable and binding. Synthetic metadata exercises no closure verification.
+* * `StagedInput.lean`, protected SQLite, direct and managed profiles for both providers, detached capture without systemd
+  * Missing, duplicate or unrelated routes and changed source identities fail before admission.
+* * Missing transfer tools after admission
+  * Seal a generic staging diagnostic with no reports. Changing only the cache route recovers that attempt. Changed operation or input identity conflicts.
+:::
 
 ## Keep the evaluator charged until its descendants exit
 
-A focused Linux probe ran pinned Iets in its memory-restart mode with a collector and a separate worker. With inherited stderr open, the journal stayed open after the collector was killed, and the gateway kept its slot charged until the worker exited. A launcher with separate streams reproduced early release in the former failure path while its Iets process stayed live.
+{bpref "managed-evaluator-execution-boundary"}[Settlement] requires positive evidence for all charged processes. In a Linux memory-restart probe with pinned Iets, killing the collector left inherited stderr open and the slot charged until worker exit. Separate streams reproduced premature release with Iets still live.
 
-The quota fixture now runs a wrapper that exits with a known error while an owned descendant is gated on separate streams. The gateway publishes the exact failure and a later trigger still waits for the charged slot. {bpref "managed-evaluator-execution-boundary"}[Whole-attempt evaluator settlement] needs positive evidence for all charged processes.
-
-The `managed-iets-evaluator` VM exercises {bpref "managed-local-evaluator-join"}[managed local evaluation] through the web gateway. It reads a real instantiated derivation from the daemon while Iets still holds the only evaluator slot. Killing the launcher leaves Iets blocked in the same cgroup with separate streams. The helper can record the launcher exit, but the gateway admits the waiting request only after that cgroup drains.
-
-An injected lost manager reply after a complete delivery retains the command's logical terminal and the physical hold. Dropping one of two valid reports leaves the accepted prefix open and the hold charged, even with a recorded command exit. An ordinary gateway mode is refused by the managed registry and retains the previous binding on a fresh registry.
-
-The same VM exercises {bpref "detached-managed-evaluator-capture"}[detached capture] across replacement of the evaluator's gRPC process. Killing it before submission leaves no begin. Killing it after a committed begin and obstructing the acknowledgement leave the original capture alive.
-
-A later replacement reads the retained prefix while that owner and its Iets process remain active. The completed trigger replays after another replacement with one original producer launch. A standalone native Start also sends a 40 KiB argument through both protected handoffs and recovers its original joined result.
+:::table +header
+* * Interruption
+  * Observation
+* * Quota wrapper exits with a known error. An owned descendant waits on separate streams.
+  * The gateway reports the exact failure and the next trigger waits.
+* * `managed-iets-evaluator` VM, {bpref "managed-local-evaluator-join"}[managed local execution] through the web gateway
+  * A daemon derivation is readable while Iets holds the only slot. Killing the launcher leaves Iets blocked on separate streams in the same cgroup. Recording launcher exit permits no admission until the group drains.
+* * Lose the manager reply after complete delivery.
+  * Logical terminal and physical hold both persist.
+* * Drop one of two valid reports.
+  * Prefix stays open and charged despite recorded exit.
+* * Ordinary gateway mode
+  * Managed registry refuses it. A fresh registry retains the prior binding under ordinary mode.
+* * Replace the gRPC process during {bpref "detached-managed-evaluator-capture"}[detached capture].
+  * Death before submission leaves no begin. After commit, death and blocked acknowledgement leave capture alive. Replacement reads the prefix while owner and Iets run. Further replacement replays completion with one producer launch.
+* * Standalone native Start
+  * A 40 KiB argument crosses both protected handoffs and retry recovers the original joined result.
+:::
 
 ## Match the evaluator recording to the forecast
 
-The VM provisions a journal and enables the {bpref "managed-evaluation-phase-observer"}[evaluation observer] for the gated profile. Before submission and again while the committed begin reply is withheld, the driver must find no launch marker, meter reads or recording. With one committed report and the journal still open, it replaces the evaluator API and retries the trigger. The launcher and Iets process must remain in the original command cgroup.
+The same VM enables the {bpref "managed-evaluation-phase-observer"}[observer] on a provisioned journal. Iets computes hashes and waits.
 
-The driver asks Iets to compute a series of hashes and then wait. It checks one recording against the journal authority, attempt, command nonce, systemd invocation and cgroup. The 24 elapsed intervals must show positive charged memory and leave runnable demand unknown. Independent `cpu.stat` readings bound each interval's CPU time. The driver must observe at least 10 ms of additional group CPU time after the restart.
+:::table +header
+* * Measurement
+  * Required result
+* * Before submission and during withheld committed begin reply
+  * No launch marker, meter reads or recording.
+* * Replace the API and replay after one open-journal report.
+  * Launcher and Iets remain in the command cgroup. One recording matches journal authority, attempt, command nonce, systemd invocation and cgroup.
+* * 24 intervals
+  * Positive charged memory and unknown runnable demand. Independent `cpu.stat` reads bound each CPU interval.
+* * Sum of interval CPU times
+  * It covers the observed post-restart increase (at least 10 ms) and is bounded by the total CPU increase measured across the sampling window.
+* * `sampleLimit` while charged
+  * Sampling stops with initial offset retained. Replay after join preserves every byte.
+* * `hydra-phase-forecast` for one proposed evaluation during the hold
+  * Check execution identity and add both offsets, grid origin to post-spawn marker and marker to first reading. That reading lies one microsecond inside a slot.
+* * Exclude both partial edges and omit one interior memory baseline.
+  * 99 full CPU slots each take the largest overlapping rounded-up interval average. Memory covers 98 slots. CPU remains available at the gap.
+* * Change historical occurrence, workload key or reference event independently.
+  * No usable forecast. Projection leaves the recording unchanged.
+:::
 
-The sum of the recorded CPU times must cover that observed increase and fit the total measured across the sampling window. The recording retains the initial offset and stops at `sampleLimit` while the slot is still held. Replay after the command joins must preserve the recording byte for byte. The {bpref "managed-evaluation-phase-attachment"}[general attribution obligation] remains open. These samples cannot establish continuity across a producer restart or physical release.
-
-While that producer still holds its slot, the driver runs `hydra-phase-forecast` on the intact recording for one proposed evaluation. It adds the delay from the proposed grid origin to the post-spawn marker and the recorded delay from that marker to the first reading.
-
-The first reading falls one microsecond inside a slot. The driver excludes both partially covered edge slots and checks 99 full CPU slots against the highest rounded-up interval average that overlaps each one. Withholding one interior memory baseline must leave 98 memory slots, with CPU still available at the gap.
-
-The driver checks the execution identity and both offsets. Changing only the historical occurrence, the requested workload key or the reference event must leave no usable forecast. The fixture supplies hypothetical capacity limits and zero held loads except at the memory gap. It checks that the recording stays unchanged. This projection check exercises no automatic history selection or subsequent grant. The {bpref "recording-forecast-correspondence"}[correspondence with future demand] remains open.
+The projection assumes hypothetical limits and zero held loads outside the memory gap. It exercises neither automatic history selection nor a later grant. {bpref "managed-evaluation-phase-attachment"}[General attribution] and {bpref "recording-forecast-correspondence"}[future demand correspondence] remain open. Samples establish neither producer restart continuity nor physical release.
 
 ## Publishing a managed evaluator’s selection before the journal seals
 %%%
 tag := "managed-publication-checks"
 %%%
 
-Run `nix build -L --no-link .#checks.x86_64-linux.managed-iets-evaluator` for the guest case `NativeWorkerGateway.py --managed-published`. The separate `--published` regression uses a scripted report. Here managed Iets instantiates a job through the guest daemon and waits after reporting it. The driver matches the registered operation and profile to the journal and checks the reported derivation and `out` path against the direct worker’s committed result.
+`nix build -L --no-link .#checks.x86_64-linux.managed-iets-evaluator` runs `NativeWorkerGateway.py --managed-published`. Managed Iets instantiates through the guest daemon and waits after reporting. The separate `--published` regression scripts its report.
 
-Withhold a worker reply after SQLite records success. Kill the gateway before publication and stop the worker. Keep the store shared by Iets and the worker available. The replacement gateway must {bpref "native-retained-publication"}[publish the closure] while evaluation is pending. The receiver trusts the worker’s public key. Its store has a separate physical root on the same guest with the same logical `/nix/store`. Compare NAR hashes, sizes and references in both stores. Read the received output and its referenced input.
-
-Release Iets, replay the trigger after success and check the terminal record. Require one producer launch and one worker `nix build` invocation. The direct worker’s slot stays charged. Delete the source output and recheck the receiving closure and its bytes. Remove the destination GC root. A fresh gateway must report success with `retained` false and hide the output path. The bytes remain readable and the success receipt and publication reference persist.
+:::table +header
+* * Scenario
+  * Required observation
+* * Iets and the direct worker share a store.
+  * Registered operation and profile match the journal. Reported derivation and `out` path match committed worker success.
+* * Withhold success after SQLite commit, kill the gateway before publication and stop the worker. Keep the store available.
+  * The replacement {bpref "native-retained-publication"}[publishes the closure] during pending evaluation.
+* * Receiver trusts the worker key and uses another physical root on the guest with the same logical `/nix/store`.
+  * NAR hashes, sizes and references agree. Output and referenced input are readable.
+* * Release Iets and replay after success.
+  * Terminal record, one producer launch and one worker `nix build`. The direct slot stays charged.
+* * Delete the source output, then remove the destination GC root.
+  * Receiving closure and bytes survive source deletion. A fresh gateway reports success with `retained` false and hides the path after root removal. Bytes remain readable. Success receipt and publication reference persist.
+:::
 
 ## Recover a registration without another submission
 
-The `remote-jobset-gateway` fixture also serves a sealed evaluator journal whose first page contains a genuine Iets derivation report and a later contradiction at the same name. The gateway realizes the earlier selected output and reports failed accounting. Reopening the gateway and replaying the trigger recovers both observations with one Nix build invocation. A gated loopback probe also displays the contradiction while the original realization is running and checks the selected output's bytes after letting the build finish.
+:::table +header
+* * Scenario
+  * Observation
+* * `remote-jobset-gateway` reads a sealed journal with a genuine Iets report followed by a contradiction at the same name.
+  * The earlier output succeeds and accounting fails. Restart and replay preserve both with one Nix build. Gated loopback also exposes the contradiction during realization and checks final bytes.
+* * Register beyond page one with evaluator down. Restart with a changed profile for future runs.
+  * On evaluator return, {bpref "remote-jobset-registration-recovery"}[periodic recovery] uses the retained binding without resubmission. Output appears during evaluation. One producer launches per accepted run.
+* * `lean-laws`, two SQLite scopes, four busy coordinations
+  * After the four leave, the deferred receipt enters with original trigger and attempt before the busy scope refills from its next page. The earlier sweep let the busy scope refill first. The busy scope resumes and exact replay preserves binding.
+:::
 
-The {bpref "remote-jobset-registration-recovery"}[periodic recovery] scenario registers a trigger beyond the first page of old runs while the evaluator is down. The gateway restarts with a changed profile for future registrations while the original evaluator is still offline. When the evaluator returns, the gateway uses the retained binding to start the same run without another trigger. Its selected output is realized while evaluation is open, and the launch log records one producer for each accepted run.
+*Registry checks.* Focused `lean-laws` runs passed with pinned SQL tools without VMs.
 
-The `lean-laws` recovery check reads two scopes from SQLite. Four ongoing coordinations fill the gateway's slots, and the other scope's receipt is deferred. Once the four leave, the deferred receipt enters with its original trigger and attempt before the busy scope can refill capacity from its next page. The busy scope then resumes. An exact trigger replay still returns the original binding. With the earlier sweep, the busy scope took capacity first.
+* Separate Lean processes recover SQLite trigger, attempt, source binding, report and seal. A registration inserted between pages appears later in order.
+* Two Linux clients of one isolated PostgreSQL writer check exact concurrent replay, changed-request collision, distinct allocations, scoped inventory and latest selection, and replay after exhaustion.
+* Both backends return ordered pages exclusive of the cursor within scope, including zero limit and empty tail.
 
-The `lean-laws` registry checks run without VMs. Separate Lean processes reopen SQLite and recover the original trigger, attempt, source binding, report, and seal. On Linux, two clients of one isolated PostgreSQL writer check exact concurrent replay, collision on a changed request, distinct allocations, scope-local inventory and latest-run selection, and replay after allocator exhaustion.
-
-Both backends check exclusive ordered pages that stay within the requested scope, including a zero limit and an empty tail. In the SQLite case a fresh registration between pages appears later in the same order. Both backends passed focused runs with pinned SQL tools.
-
-The {bpref "native-trigger-registry"}[native trigger registry] fixture races an exact binary trigger through two separate listener processes sharing a SQLite registry, then repeats against one PostgreSQL writer. The winning registration commits once. The fixture kills one listener after a different trigger commits and before the client observes its reply.
-
-The surviving listener replays the original binding over a new connection, refuses a changed submission, and keeps recovery pages, latest, and inventory in their requested scope. It checks refusal of an unrelated authority, an oversized request, and an extra request frame sent to a unary method. This covers loss of a listener with the same registry still reachable.
-
-The {bpref "web-native-trigger-registration"}[gateway trigger fixture] accepts an HTTP trigger through two native listeners while its evaluator is unavailable. It removes the first listener, replays through the second, and then removes both. The gateway cannot register a fresh run during that outage. After reopening a listener and replacing the gateway, periodic recovery runs the original evaluation without another browser trigger.
-
-Exact retry keeps its receipt and a fresh trigger uses the next invocation. Startup refuses a listener on a copied database and a changed evaluator quota. A separate SQLite probe replaces the file at the same pathname and checks that an already attached handle refuses reads and writes against the substitute.
+:::table +header
+* * Listener failure
+  * Required observation
+* * Two {bpref "native-trigger-registry"}[native listeners] race a binary trigger against shared SQLite, then one PostgreSQL writer. Kill one after another commit before reply.
+  * One commit per trigger. The survivor replays on a fresh connection, refuses changed submissions and scopes pages, latest and inventory. Reject foreign authority, oversized request and extra unary frame. Registry stays reachable.
+* * {bpref "web-native-trigger-registration"}[HTTP gateway] registers through two listeners with evaluator unavailable. Remove one, then both.
+  * The second replays the receipt. With both down fresh registration fails.
+* * Restore one and replace the gateway.
+  * Recovery starts the original evaluation without resubmission. Retry preserves receipt and a fresh trigger takes the next invocation.
+* * Copied database or changed evaluator quota
+  * Startup refuses the listener or configuration. A separate open SQLite handle rejects reads and writes after file substitution at the same path.
+:::
 
 ## Follow the same receipt through a proxy
 
-The three-guest `native-ingress-recovery` check runs Lean listeners behind Nixpkgs HAProxy over HTTP/2, with one reachable PostgreSQL writer. The first listener's SQL client pauses after committing a trigger and before returning the receipt. The replacement listener observes the committed binding independently before the test kills the first listener.
+Both proxy fixtures keep one PostgreSQL writer available. A replacement observes the committed binding before the original listener fails and the same client channel retries.
 
-The same client channel and ingress address then recover that exact receipt. The client also checks a changed submission, distinct bindings for the same trigger in separate scopes, and refusal of another logical authority. This passed in KVM with the listener built incrementally using the pinned Lean toolchain. The failure exercised here is loss of a listener process while the proxy and database remain available.
+:::table +header
+* * Ingress
+  * Fault and observation
+* * `native-ingress-recovery`, three guests, Nixpkgs HAProxy over HTTP/2
+  * Pause the first SQL client after commit before reply and kill its listener. The original address returns the exact receipt. Check changed submission, separate bindings across scopes and refusal of a foreign authority.
+* * `envoy-ingress-recovery`, four guests separating Envoy, PostgreSQL and the two listeners
+  * Crash the preferred guest after commit before reply. The lower-priority replacement replays the exact binding. Losing its process yields `UNAVAILABLE`. Restart restores health and binding.
+* * Stop Envoy.
+  * Ingress fails while direct replacement reads still work. Proxy restart restores the receipt.
+:::
 
-Run `nix build --no-link .#checks.x86_64-linux.native-ingress-recovery-container` to exercise the same scenario through the NixOS nspawn driver on a Linux builder with the `uid-range` feature. The container run passed with the incrementally built listener and distinct systemd unit names. With identical unit names, the all-member signal sent to the first unit also killed the replacement in that test environment. HAProxy returned an unavailable observation when both listeners were gone.
+HAProxy passed in KVM and nspawn with incrementally built pinned Lean listeners. The container command requires a Linux builder with `uid-range`.
 
-The four-guest `envoy-ingress-recovery` check places Envoy, the PostgreSQL authority, and both native Lean registry listeners on separate guests. Envoy uses plaintext HTTP/2 on both hops, active gRPC health checks, and a lower-priority replacement. The test crashes the initial guest after PostgreSQL commits the trigger and before its receipt reaches the client. The same client channel retries through Envoy and recovers the exact binding already observed at the replacement. Losing the remaining listener process produces `UNAVAILABLE`.
+```
+nix build --no-link .#checks.x86_64-linux.native-ingress-recovery-container
+```
 
-Restarting it restores health and the original binding. Stopping Envoy interrupts ingress while the replacement still reads the original binding directly. The restarted proxy exposes the same receipt. The PostgreSQL guest stays up throughout. [Envoy upstream HTTP/2](https://www.envoyproxy.io/docs/envoy/v1.40.2/api-v3/extensions/upstreams/http/v3/http_protocol_options.proto) [Envoy gRPC health checks](https://www.envoyproxy.io/docs/envoy/v1.40.2/api-v3/config/core/v3/health_check.proto)
+Distinct systemd unit names matter in nspawn. With identical names the all-member signal killed both listeners and HAProxy reported unavailability.
 
-A registration response once arrived before the preferred listener recorded its commit marker. To identify the answering listener, the fixture checks Envoy's per-request upstream log for a successful preferred lookup while both listeners are healthy. It pauses the replacement and checks the preferred listener again before submitting the registration. After the commit marker, the replacement returns and reads the original receipt directly before the preferred guest is cut.
+Envoy uses plaintext [HTTP/2](https://www.envoyproxy.io/docs/envoy/v1.40.2/api-v3/extensions/upstreams/http/v3/http_protocol_options.proto) on both hops and active [gRPC health checks](https://www.envoyproxy.io/docs/envoy/v1.40.2/api-v3/config/core/v3/health_check.proto). A reply once preceded the preferred commit marker. To establish attribution the fixture checks the upstream log for a preferred lookup with both healthy, pauses the replacement, rechecks the preferred listener and submits. Only after the marker does the replacement resume and independently read the receipt.
 
 ## Replace a listener behind Kubernetes ingress
 
-The two-guest `kubernetes-ingress-recovery` check runs pinned K3s and a NodePort Service with locally imported images. The harness waits for a named ready node, the default service account, and the imported registry and pause images before creating pods. A separate guest hosts the PostgreSQL writer and client. PostgreSQL commits the first pod's registration while its reply is held, and the replacement pod independently reads the original receipt. The pending call loses its reply after the first pod is deleted.
+Both two-guest runs passed on pinned K3s with preloaded images.
 
-Once Kubernetes lists only the replacement as a ready Service endpoint, an independent gRPC call through the original NodePort must return the byte-identical receipt. The fixture also checks exact replay, changed inputs, scope isolation, and refusal of a foreign authority. The check passed using the packaged registry with a guest disk sized for both the image blobs and unpacked layers. The Kubernetes control plane and PostgreSQL writer remain reachable during pod replacement.
+:::table +header
+* * Fixture
+  * Observation
+* * `kubernetes-ingress-recovery`, packaged registry, PostgreSQL writer and client on the other guest
+  * The replacement pod reads the committed receipt before deletion of the first pod loses its pending reply. With only the replacement ready, a new call through the original NodePort returns identical bytes. Check exact replay, changed input, scope isolation and foreign authority refusal.
+* * Opt-in `kubernetes-gateway-api`, Envoy Gateway 1.10.1 and incrementally built pinned Lean SQLite registry
+  * An independent protobuf client registers and replays through the controller-created Envoy service. Unlisted methods fail.
+* * Remove `Lookup` and wait for reconciliation.
+  * `Lookup` returns `UNIMPLEMENTED` while `Register` still replays.
+:::
 
-The opt-in `kubernetes-gateway-api` fixture installs Envoy Gateway 1.10.1 and its Gateway API resources on pinned K3s. Nix preloads the controller and Envoy images. The controller programs a `GatewayClass`, a `Gateway`, and a `GRPCRoute` to the ClusterIP service for Hydra's native SQLite registry. The independent protobuf caller reaches the controller-created Envoy service, registers and replays an exact trigger, and observes an unlisted method being refused.
+The NodePort fixture requires a named ready node, default service account, imported pause and registry images and space for blobs and unpacked layers. Control plane and writer stay reachable. Nix preloads controller and Envoy images for the [Envoy Gateway installation](https://gateway.envoyproxy.io/docs/install/install-yaml/). The controller programs `GatewayClass`, `Gateway` and [`GRPCRoute`](https://kubernetes.io/docs/concepts/services-networking/gateway/#grpcroute) to the ClusterIP service.
 
-A later route revision removes `Lookup`. After reconciliation, `Lookup` returns `UNIMPLEMENTED` through that endpoint and `Register` still replays the committed trigger. The two-guest test passed with the registry built incrementally using pinned Lean. [Envoy Gateway release installation](https://gateway.envoyproxy.io/docs/install/install-yaml/) [Gateway API gRPC routing](https://kubernetes.io/docs/concepts/services-networking/gateway/#grpcroute)
-
-A separate volume probe reads a complete recovery page and inventory above 4 MiB. An inventory beyond the configured byte limit returns an error, and bounded pages over the same history remain readable. A peer sending two frames for one unary reply supplies no observation.
+A separate probe reads a recovery page and inventory above 4 MiB. Inventory above its configured limit fails while bounded pages remain readable. Two frames for a unary reply yield no observation.
 
 # Running a local scheduled jobset
 %%%
 tag := "local-scheduled-checks"
 %%%
 
-A focused Linux run of the {ref "local-scheduled-comparison"}[scheduled greeting example] used the inline planner, one shared daemon and two direct evaluator profiles. Distinct invocations produced the same derivation and output paths. Each selection had one retired launch claim and all holds were released. Restart and trigger replay preserved the histories. A claim does not establish that Nix rebuilt the output.
+:::table +header
+* * Focused check
+  * Observation
+* * Linux {ref "local-scheduled-comparison"}[scheduled greeting], inline planner, shared daemon and two direct evaluator profiles
+  * Distinct invocations share derivation and output paths. Each selection retires one launch claim and releases all holds. Restart and replay preserve histories. A claim cannot establish a Nix rebuild.
+* * Two-service initializer, pinned templates and `--provision-journal` without bundle execution
+  * One journal per service. Each serves both jobsets in the configuration. Launcher configuration checks run before launch.
+* * `lean-local-test.py` substitutes children and health probes.
+  * Exercise reversed file order and mismatched authorities and routes. Losing evaluator one during the second health check stops both children before site startup.
+* * Both {ref "local-planner-deployment"}[supervised planners], evaluator and worker unreachable
+  * Pausing before submission permits registration but no grant by deadline. Resume allows admission. Removing the queue’s planner endpoint after validation permits inline admission during the pause. Role files must stay private and stable.
+:::
 
-The two-service initializer provisions one journal per service. Each serves both jobsets. A focused setup check used the pinned templates and the evaluator's `--provision-journal` command. It exercised launcher configuration checks without running the bundle. The `lean-local-test.py` supervisor test substitutes processes and health probes. It checks reversed file order, mismatched authorities and routes, and loss of the first evaluator during the second health check. In that case the supervisor must shut down both children before starting the site.
+The opt-in `local-scheduled-hydra` VM runs the {ref "local-hydra-deployment"}[launcher], named queue, managed Iets and managed Nix worker on one guest without the selected output.
 
-A separate host probe exercised both {ref "local-planner-deployment"}[supervised planners] with the evaluator and worker unreachable. Pausing the planner before submission allowed a durable registration but no grant by the planning deadline. Resuming it allowed admission. Removing the queue’s planner endpoint after validation allowed inline admission during the pause. Keep role files private and stable while the launcher is running.
-
-The opt-in `local-scheduled-hydra` VM runs the {ref "local-hydra-deployment"}[launcher] with the named queue, managed Iets and a managed Nix worker on one guest. The guest starts without the selected output. A mismatched planner port must fail before the registry, ledger or journal appears. With matching endpoints, the driver pauses the HiGHS planner, submits the Perl form and requires a planning timeout with one registration and no grants.
-
-After resuming HiGHS the test requires a logged remote decision selecting one offer. The selected derivation must match the first journal report. While the evaluator waits on a pipe, the driver must read the expected output and observe the worker's join receipt and released slot. Evaluation must still hold its slot. Releasing the pipe allows evaluation to seal and return the remaining slot.
-
-After success the driver kills the `execute-realizations` loop. The bundle must fail and its processes must stop. On restart with the reference planner, submitting the original token must preserve the single run, sealed attempt, worker receipt and released grants. Killing the planner must again stop the bundle. An inline restart must recover the original run and settlement. The switches occur after settlement.
+:::table +header
+* * Intervention
+  * Required result
+* * Mismatch planner port.
+  * Fail before registry, ledger or journal creation.
+* * Match endpoints, pause HiGHS and submit the Perl form.
+  * Planning timeout, one registration and no grants.
+* * Resume HiGHS while Iets waits on a pipe.
+  * Logged remote choice of one offer, derivation matching the first report, expected bytes, worker join and released worker slot. Evaluation stays charged until pipe release and seal.
+* * Kill `execute-realizations` after success. Restart with the reference planner and replay.
+  * Bundle fails and stops. Restart preserves one run, sealed attempt, worker receipt and released grants.
+* * Kill the planner and restart inline.
+  * Bundle stops again. Run and settlement survive. Both planner switches follow settlement.
+:::
 
 # Placing evaluations and builds independently
 %%%
 tag := "named-competition-check"
 %%%
 
-The Linux {ref "evaluator-comparison-check"}[evaluator comparison] also runs `NamedQueueCompetition.py`. It submits four fresh triggers through the gateway HTTP API for each provider. Each configuration has two protected evaluator journals serving the same profile and two realization workers. Each destination has a separate one-unit limit. The test pauses between scheduler commands to hold capacity during the next decision.
+The Linux {ref "evaluator-comparison-check"}[evaluator comparison] runs `NamedQueueCompetition.py` with four fresh HTTP triggers per provider. Two protected journals serve one profile. Each evaluator and each of two workers has a separate one-unit limit. Pauses between scheduler commands keep selected grants charged.
 
-The first evaluation reserves claimant 7. While that grant remains charged, the inline planner must choose 8 for the second evaluation. Both workers must win a build in the first pair. The two reports can register in either order. After settlement, replay of the second trigger must still use its original journal. The last two evaluations both use 7. Holding the third build on 19 forces the fourth onto 20.
+:::table +header
+* * Competing work
+  * Inline placement and attribution
+* * First evaluation holds claimant 7.
+  * Second takes 8. Each worker wins one build regardless of report order. Replay after settlement keeps the second journal.
+* * Both final evaluations use 7. Third build holds 19.
+  * Fourth build uses 20.
+* * Every grant
+  * Match proposal and charge, journal operation and profile to registration, and report to build offers. The other journal has no attempt for that run.
+* * Stop worker 20 with 19 still running.
+  * Latest JSON initially names the successful worker and path. Evaluator path and success remain visible while worker attribution and observed path disappear. Replay preserves eight grants and four launch records.
+:::
 
-The checks match each proposal and charge to its grant, the winning journal's operation and profile to the registration, and the selected report to its build offers. The other journal must have no attempt for that run. The latest run’s JSON response must identify the successful worker and path. Stopping worker 20 leaves the evaluator's path and success visible but removes the worker attribution and observed path, even with 19 still running. Replay must leave all eight grants and four launch records unchanged.
-
-These are loopback services with one private store per provider. The fixture provisions the derivation and trusts successful direct returns for these closed commands. A warm result can satisfy another launch. The comparison exercises reserved capacity and attribution independently of the Perl form, sustained machine load or cross-host transfers.
+Loopback services share one private store per provider. The fixture provisions derivations and trusts direct success for closed commands. Warm results can satisfy later launches. Coverage excludes the Perl form, sustained load and cross-host transfers.

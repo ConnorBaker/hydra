@@ -8,266 +8,392 @@ set_option verso.blueprint.project "HydraDocs"
 
 #doc (Manual) "Evaluation across hosts" =>
 
-Choose {ref "check-jobset-commands"}[a single scheduled jobset] to inspect admission or {ref "check-comparison-commands"}[a comparison] to follow both providers through delivery.
+Commands for {ref "check-jobset-commands"}[admission checks] and {ref "check-comparison-commands"}[provider comparisons].
 
 # A scheduled web submission
 %%%
 tag := "scheduled-web-checks"
 %%%
 
-The `scheduled-jobset` KVM test reads and submits the Perl form with `curl`. The first guest runs the gateway, scheduler, SQLite authority and managed Nix worker. The second runs managed `iets`. A blocked sibling keeps discovery open. The evaluator must wait for its grant.
+`scheduled-jobset` submits the Perl form via `curl`. One KVM guest hosts the gateway, scheduler, SQLite authority and managed Nix worker. The other runs managed `iets` after admission. A blocked sibling holds discovery open.
 
-After the first report the {bpref "producer-derivation-publication"}[managed producer] publishes the selected derivation's closure. The test checks each signed path and the producer's verification result before exposing the cache over HTTP. The fixture provisions trust for the preinstalled shell on each guest. Only the worker imports the derivation into its cold store.
+The {bpref "producer-derivation-publication"}[producer] publishes the selected derivation closure after its first report. In the base and shared-slot cases, check each signed path and producer verification before HTTP exposure. Each preinstalled shell is trusted. Only the worker imports into its cold store.
 
-In the base case the driver also starts a scheduled gateway without local evaluation or realization tool settings and reads the jobset over HTTP. For this Iets profile, startup must fail when neither the remote evaluator route nor the fallback settings specify the executable.
+:::table +header
+* * Scenario
+  * Required observation
+* * `scheduled-jobset`
+  * Independent slots. Hiding the export yields HTTP 404, a charged grant and unused launch permission. The same grant imports and builds before the seal.
+* * `scheduled-jobset-shared-slot`
+  * No build grant, cache fetch or output until evaluation joins and releases the slot.
+* * Form replay in both cases
+  * The same token recovers the original run.
+* * Base gateway without local tools
+  * HTTP jobset reads work. Startup fails if neither the remote route nor fallback settings supply the Iets executable.
+:::
 
-With independent resources the worker receives an HTTP 404 while the published directory is hidden. The charge remains intact and the launch is unconsumed. The same grant then imports the closure and produces a successful output while discovery is still open.
+## Repairing a missing export
 
-The `scheduled-jobset-shared-slot` control requires the build to compete with evaluation for one slot. There must be no cache fetch, grant or output before the evaluator joins and releases the resource. Both cases replay the form token and recover the original run. These controls delay visibility of an existing export.
+`scheduled-jobset-repair` serves the cache throughout. Across both evaluator API restarts, the capture and evaluator units must keep their systemd invocation IDs and main PIDs.
 
-The `scheduled-jobset-repair` variant serves the real cache throughout and withholds the signing key. The producer must log an unconfirmed export while its first report remains committed. The test restarts only the evaluator API. The capture and managed evaluator units must retain their systemd invocation IDs and main process IDs. A real HTTP 404 must leave both grants charged and launch permission unused.
+1. Withhold the signing key. The first report commits despite an unconfirmed export in the log. After API restart, HTTP 404 leaves both grants charged and the build launch unused.
+2. Restore the key. Each invalid `--repair-publication` request leaves no `.narinfo` entries. Cases cover wrong authority, missing ordinal, changed operation token and unprotected configuration.
+3. Enable `repairPublicationOnStartup` and restart the API. The {bpref "producer-publication-sweep"}[scan] must verify and populate the cache without changing the journal, citation, grants or charges. No build starts.
+4. Verify the warm export on two exact manual retries. The worker imports and builds before discovery closes.
 
-After restoring the key, the driver tries `--repair-publication` with a wrong authority, missing ordinal, changed operation token or unprotected configuration. Each must leave the cache without any `.narinfo` entries.
+Requires explicit restart and surviving origin, journal and key. Periodic repair and evaluator host loss remain open.
 
-The driver then enables the {bpref "producer-publication-sweep"}[startup scan] with `repairPublicationOnStartup` and restarts the evaluator API again. That invocation must verify the export and populate the cache while the original capture and evaluator units keep running. The journal, citation, grants and charges must be unchanged, with no build launch.
+## Gateway and worker observations
 
-Two exact manual retries must verify the warm export. The worker then imports the signed closure and builds while discovery remains open. This case supplies the restart and retains the origin, journal and signing key. It leaves periodic repair and evaluator host loss open.
+`lean-tests/NamedQueueGateway.py` uses the HTTP API, loopback gRPC and a provisioned derivation in a private store. The trusted case accepts direct worker success. File targets stay stable and each retained identity has one writable history.
 
-The faster `lean-tests/NamedQueueGateway.py` regression submits the HTTP API command directly. It provisions the derivation in a private store, uses loopback gRPC and explicitly trusts direct worker success. Changing the configured placement after acceptance must preserve the original grant. Two competing ledgers, including one already open before enrollment, must issue no grants. This case assumes stable file targets while processes are live and one writable history for each retained identity.
+:::table +header
+* * Case
+  * Required observation
+* * First submission
+  * HTTP 202 and a fresh receipt without retry. Replacement returns the same ID marked as replay.
+* * Placement changes
+  * Preserve the original grant. Two competing ledgers issue none, including one open before enrollment.
+* * Ordinary native worker
+  * Revisit the pending intent before the seal. One launch succeeds. Without whole-attempt quiescence evidence the retired claim stays charged after the seal.
+* * Trusted claimant 19
+  * Neither reported nor worker path while pending. After success the {bpref "scheduled-worker-result"}[worker path] appears before the seal and after settlement.
+* * Output deletion
+  * The cached observation survives.
+* * Disabled route, claimant 18 only, stopped worker or restart without cache
+  * Success and evaluator path survive. Worker path disappears. Final replay leaves one intent and one launch record.
+:::
 
-At revision `f45e9787`, the named queue could save a valid first registration and still reject its reply. A retry could recover the run, masking the defect. The gateway now prepares the queue metadata before registration so the complete proposed binding can be checked against fresh acceptance. The fixture requires HTTP 202 and a fresh receipt on the first submission without retrying it. After replacement it requires the same ID with the replay flag set.
+At `f45e9787` retry could mask a committed registration with a rejected first reply. Preparing queue metadata before registration permits a full binding check on fresh acceptance. A separate regression covered waiting for the seal despite completed Nix output.
 
-A second run of the HTTP fixture exercises the ordinary native worker. Before the correction, a pending first reply left the gateway waiting for the end of evaluation even after Nix wrote its output. The gateway now revisits the same intent while the producer remains open. It observes success with one launch. That direct worker lacks a whole-attempt quiescence witness, so its retired claim remains charged even after the seal.
-
-The trusted direct worker case also checks the {bpref "scheduled-worker-result"}[worker result] for claimant 19. A pending claim supplies neither path. After build success the worker supplies the selected path while evaluation is still open and after settlement.
-
-Deleting the output leaves the cached observation intact. Disabling the route, configuring only claimant 18, stopping the worker or restarting it without that cached result leaves the successful status and evaluator’s path intact but no worker path. The final replay must leave one intent and one launch record.
-
-A separate local probe exercised a copy of the scheduled detail branch with typed completion entries, with and without a reported path. Only success requested a worker observation. Substituting assignment zero for the winner failed the case won by assignment 17. The reader returned no result in this probe. The HTTP fixture separately requires an observation from a live worker.
+A local copy of the detail branch used typed completions with and without a reported path. Only success requested an observation. Replacing winning assignment 17 with zero failed the check. This reader returned no result. The HTTP case requires a live worker observation.
 
 # Competing destinations across hosts
 %%%
 tag := "scheduled-host-competition"
 %%%
 
-The opt-in `scheduled-jobset-competition` test submits two jobsets through the Perl forms. The controller runs the queue, gateway and a gRPC authority listener per worker claimant. Each of the other two guests runs an evaluator and a direct worker with its own Nix daemon. Both jobsets offer both journals and both builders. The preferred evaluator and builder are on opposite guests.
+The opt-in `scheduled-jobset-competition` fixture submits two Perl jobsets. The controller hosts the gateway, queue and one gRPC authority listener per claimant. Two other guests each run an evaluator, direct worker and Nix daemon. Both jobsets offer both journals and builders, with opposite guests preferred for evaluation and realization.
 
-A FIFO holds the first evaluation open after its positive report. The driver defers execution of the first build after admission. With both preferred resources charged, the second jobset must receive the other evaluator and builder. The driver checks the offered operations, winning journals, citations, assignments and charges. Both stores must contain the same derivation and lack the output. A one-entry sweep must produce the output only on the preferred builder. Further visits must produce it on the other builder too.
+:::table +header
+* * Condition
+  * Required observation
+* * FIFO after the first report, first build admitted but deferred
+  * With both preferred resources charged, the second submission wins the other evaluator and builder. Operations, journals, citations, assignments and charges must agree.
+* * Same derivation in both stores, neither output present
+  * One sweep entry produces the output only on the preferred builder. Further visits produce it on both.
+* * Both tokens replayed after settlement
+  * Registrations, intents, grants, launches, journals and results stay fixed.
+* * Second builder stopped
+  * Its observation disappears despite both stores having the output. The reported path remains.
+:::
 
-After settlement, replaying both form tokens with capacity free must preserve the registrations, intents, grants, launch records, journals and results. Stopping the second build’s worker must remove its observation even though both stores contain the output. The evaluator’s reported path must remain visible. The test trusts the isolated links and successful direct returns for these closed commands. Each evaluator instantiates the derivation independently. Transfer and recovery after host loss require separate checks.
+Each evaluator instantiates independently. The fixture trusts isolated links and successful direct returns for these closed commands. Transfer and host loss remain untested here.
 
 # Comparing scheduled builds from both evaluators
 
-The first two opt-in comparisons give Iets and `nix-eval-jobs` separate guests. Each guest uses its own queue and writable Nix store across two buildable revisions. The providers receive identical inputs within each comparison. These inputs differ from the {ref "evaluator-comparison-check"}[timing inputs]. For each revision the driver submits the Perl form with `curl`, retries the same token and checks that the evaluator starts only after a grant.
+In both opt-in comparisons Iets and `nix-eval-jobs` each use one guest, queue and writable Nix store across two revisions. Both receive identical inputs within each comparison, distinct from the {ref "evaluator-comparison-check"}[timing inputs]. The managed worker shares the evaluator’s store with independent capacity.
 
-Neither comparison prescribes which job the evaluator visits first. The driver compares reports by segmented name and checks each selection against its actual ordinal in that guest's journal. It checks the producer command and verifies that none of the reported derivations or outputs appeared in the guest's initial store inventory. Just before dispatch, the selected derivation must be valid in the store and both of its outputs must be absent.
+* Submit each revision’s Perl form by `curl`, then retry the token. Verify admission before launch and the exact producer command. After success, replay adds no run.
+* Compare system, derivation and named output paths by segmented name and revision. Check selections against each journal’s own ordinals. Report order may differ.
+* All reported derivations and outputs start absent. At dispatch the selected derivation is valid and both outputs absent.
+* Each successful selection retains one intent and worker claim. Claims do not count Nix processes. Direct evaluations lack quiescence evidence, so both successful evaluation charges remain held per guest.
 
-In `scheduled-evaluator-comparison` a third guest adds a fresh comment to each revision and creates a Nix expression that imports that file. The driver reads the expression's path, NAR hash and size from the trusted origin store independently of the HTTP cache. On each provider guest, the driver first checks that both paths are absent. In a separate transfer probe, increasing the expected size by one byte must trigger the root identity check and leave both paths absent.
+These fixtures cover neither separate builder transfer nor general evaluator equivalence or relative speed.
 
-Each provider's first trigger tests {bpref "evaluator-input-staging"}[input staging] with a missing dependency. After the wrong-size probe, the driver keeps the cache offline through the evaluation grant. It then serves both metadata files but withholds the payload archive. A request for that archive must receive HTTP 404.
+## Build after the seal
 
-The journal must seal with `prelaunchRejected` and zero reports. The web API must report the staging failure. The producer wrapper must log no invocation and the registry must contain no realization intent. The first dispatch leaves the grant charged. The next dispatch must record failure and release that charge.
+In `scheduled-evaluator-comparison` a third guest adds a fresh comment to each revision and creates an importing expression. The origin store supplies the reference path, NAR hash and size independently of HTTP. Tools, paths and placement are fixed.
 
-After restoring the archive, the driver retries the original form and reruns reconciliation and evaluation dispatch. The rejection, binding and original grant record must remain unchanged. The slot must stay released. A fresh trigger for the same revision must succeed. The driver rechecks the failed attempt after each successful revision.
+:::table +header
+* * {bpref "evaluator-input-staging"}[Input staging]
+  * Required observation on each provider
+* * Expected size increased by one byte
+  * Root check fails. Both paths remain absent.
+* * First trigger, cache offline through grant, then both metadata files but no payload
+  * Archive request returns 404. Journal seals with `prelaunchRejected` and zero reports. Web API exposes the failure. No wrapper invocation or realization intent.
+* * Failed dispatch
+  * First dispatch retains the charge. Next dispatch records failure and releases it.
+* * Archive restored, original form replayed, reconciliation and dispatch repeated
+  * Rejection, binding, grant record and released slot persist through both successful revisions. A fresh trigger succeeds.
+* * Successful grant
+  * Both paths absent at grant. Staging into the daemon fetches the payload with HTTP 200. The wrapper finds both files and waits.
+* * Cache stopped and connections refused
+  * Recursive checks match origin hashes, sizes and references before the wrapper runs the evaluator.
+:::
 
-For each successful attempt, both input paths must still be absent when the scheduler grants capacity. The evaluator stages the closure into its Nix daemon. The wrapper checks that both files exist on entry and waits before executing the producer. The driver confirms HTTP 200 for the payload, stops the cache, checks that connections fail and verifies the two paths recursively. NAR hashes, sizes and references must match the origin. It then releases the wrapper. The fixture supplies resolved paths, fixed placements and installed tools.
+After the terminal entry, grant only `dev` of literal `early.job`. The two-segment sibling `early`, `job` stays unchanged and unbuilt. Across four builds the selected derivation and path change together. Each guest checks `nix-store --verify-path` and the bytes `one` then `two`, each with a trailing newline.
 
-The driver waits for the terminal journal entry before granting a build. It selects `dev` only for the literal name `early.job`. The two segments `early`, `job` name a different job whose output must remain absent. Across the four builds the sibling must stay unchanged while the selected derivation and `dev` path change together. The driver verifies the selected output with `nix-store --verify-path` on each guest and checks for `one` then `two`, each followed by a newline.
+The four `scheduled-evaluator-timing` JSON records use guest `/proc/uptime` within one boot, in 10 ms ticks from just before first POST.
 
-After checking both revisions, the `scheduled-evaluator-comparison` driver emits four `scheduled-evaluator-timing` JSON records. Each uses one guest boot and reads `/proc/uptime` in 10 ms ticks. The `offsetMs` fields measure from just before the first POST. They mark wrapper entry, the point before executing the evaluator, the validated intent after the seal, the point before executing `nix build` and observation of the joined result.
+* `offsetMs` marks wrapper entry, evaluator pre-exec, validated post-seal intent, the point before `nix build` and the observed join.
+* `windowMs` bounds SQLite visibility of the literal job’s `dev` report and seal. Each window spans the last negative query’s start through first positive observation, padded one tick per end and clipped at submission. One poll can see both.
 
-SQLite polls bound visibility of the literal job’s `dev` report and the completed seal. For each, `windowMs` runs from the start of the last negative query through the first positive observation with one tick of padding at each end, bounded below by submission. Both can appear in one poll. The elapsed time includes the token retry, manual scheduling, input staging, cache shutdown and the wrapper’s wait. It cannot isolate evaluator cost or establish when the builder process began.
+Retry, manual scheduling, staging, cache shutdown and wrapper waits contribute to elapsed time. Evaluator cost and physical builder start remain unmeasured.
 
 ## Hold the producer open during a build
 
-The `scheduled-evaluator-comparison-overlap` variant selects `dev` for both names before evaluation. Both jobs change across revisions. With one evaluator worker, each job imports a separate file. A Linux file lease helper allows whichever import arrives first and blocks the second. The driver checks the waiting reader's process ID, start time and membership in the evaluator's control group before and after the first build.
+`scheduled-evaluator-comparison-overlap` preinstalls both revisions and selects `dev` for both changing jobs. One evaluator worker imports a separate file per job. A Linux file lease permits the first import and blocks the second. Reader PID, start time and evaluator cgroup membership must match across the build.
 
-While the same reader waits, the first build must finish, verify its output and release its slot after joining. The web API must show that build as successful while the evaluation and run remain pending. The journal must still contain the same single report and no terminal entry. Only then does the driver release the second import. After the journal seals, it checks the original report bytes and realization intent again and builds the second report's `dev` output.
+1. Before unblocking, the first build must finish, verify and release after joining. The API shows success with evaluation and run pending. The journal contains one unchanged report and no seal.
+2. After release and seal, verify the original report bytes and intent again. Build the second report’s `dev`.
 
-All eight builds in the overlap run passed. Both evaluators reported the two-segment job first on both revisions. Its `dev` output contained `sibling-one` or `sibling-two` followed by a newline. In all four cases the build succeeded while the import for the literal name was still blocked. In both comparisons the evaluators must agree on the system, derivation and named output paths for each job on each revision.
-
-Both drivers retry the form after success and check that replay adds no run. Each successful selection must have one retained intent and worker claim. Counting claims does not establish the number of Nix processes. Successful direct evaluations supply no quiescence evidence, so both successful evaluation charges remain held on each guest.
-
-The managed worker uses independent capacity and shares its guest's store with the evaluator. The overlap variant starts with both revision expressions already in each guest's store. Neither fixture transfers derivations to a separate builder or establishes general equivalence or relative performance.
+All eight builds passed. In all four trials the segmented name came first, producing `sibling-one` or `sibling-two` plus newline while the literal name’s import waited.
 
 # Observing continuous scheduling
 %%%
 tag := "scheduled-live-comparison"
 %%%
 
-The third comparison, `scheduled-evaluator-comparison-live`, gives each provider a guest with both revision expressions already installed. It adds 128 unselected jobs to the two names above and uses report pages of 32. Only the literal `early.job` selects `dev`. For all 130 jobs it checks the system and compares derivation paths and named outputs across providers by segmented name. The second revision reuses the guest store.
+`scheduled-evaluator-comparison-live` preinstalls both revisions on each provider’s guest and reuses its store. Pages of 32 cover both names and 128 unselected jobs. Select `dev` only for literal `early.job`. Compare systems, derivations and named outputs by segmented name across all 130 jobs.
 
-After initialization, separate loops reconcile the queue, execute evaluations and execute realizations, each with a 50 ms interval after a pass. From the first form submission until observation of both the seal and the join file, the driver issues no further web requests or scheduler commands. It checks the grants and output afterwards and retries the trigger after success.
+Independent reconciliation, evaluation and realization loops sleep 50 ms after each pass. Between submission and observation of both seal and join file, the driver issues no web requests or scheduler commands. It checks grants and output afterwards and retries after success.
 
-Four `scheduled-evaluator-live` records use the same guest clock and polling bounds as the sealed comparison. They add windows for the intent and the appearance of the worker’s quiescence file. After seeing the pre-execution Nix marker or that file, the observer opens a fresh journal read. A true `openAfterDispatch` or `openAfterJoin` means the journal still lacked a seal at that read. A false value cannot rule out earlier overlap. Neither outcome is required. These observations establish neither simultaneous CPU use nor a provider speed ranking.
+Four `scheduled-evaluator-live` records use the preceding guest clock and polling bounds, adding intent and quiescence file windows. `openAfterDispatch` and `openAfterJoin` mean a fresh journal read after the Nix wrapper marker or join file respectively found no seal. A false flag leaves earlier overlap possible.
 
-With the same driver, the observer found an open journal after the Nix wrapper marker in both Iets trials at `e83923ed`, only the first at `1aede85e` and neither at `38786519`. No trial saw an open journal after that marker for `nix-eval-jobs` or after the join file for either provider. In the second Iets trial at `1aede85e`, the marker and seal windows overlapped despite a false flag.
+:::table +header
+* * Revision
+  * Iets open after marker
+* * `e83923ed`
+  * Both trials
+* * `1aede85e`
+  * First only. Marker and seal windows overlapped in the second.
+* * `38786519`
+  * Neither. All four provider trials sealed before the marker even with one tick of marker uncertainty each way.
+:::
 
-At `38786519`, all four seal windows ended before the marker, even allowing one clock tick on each side of its offset. On the path from submission through the selected report, intent, marker and join file, the longest interval in each trial was from intent registration to the marker.
-
-Its bounds across the four trials spanned 1.63–1.74 seconds. This includes scheduling and startup of the managed execution helpers. The 50 ms sleep after each pass puts no upper bound on the delay. The marker precedes execution of Nix and cannot establish when a builder started.
+No `nix-eval-jobs` trial observed an open journal after the marker. Neither provider observed one after join. At `38786519` the longest interval in each submission → report → intent → marker → join sequence was intent to marker. Bounds spanned 1.63–1.74 seconds including scheduling and managed helper startup. The post-pass sleep sets no upper bound. The marker precedes Nix. Either overlap outcome passes. These checks establish neither simultaneous CPU use, physical builder start nor provider ranking.
 
 # Transferring scheduled work between hosts
 %%%
 tag := "scheduled-cross-host-checks"
 %%%
 
-In the cross-host comparisons, each provider starts with a pair of guests. One hosts the web form, queue and managed builder. The other runs the managed evaluator and publishes derivation closures to a signed cache. Each pair processes two revisions of the same jobset, `demo/main`.
+Checks cover {ref "scheduled-paired-live"}[live scheduling], {ref "scheduled-receiver-checks"}[receipt in a fresh store] and {ref "scheduled-niks3-checks"}[publication through niks3].
 
-Two more guests supply the evaluation inputs. An initially empty replica copies each revision's wrapper and required payload over HTTP. The driver checks both transfers against the origin's records and shuts down the origin before placement. The test assumes a configured replica and completed replication before the outage.
+Per provider, two guests process two revisions of `demo/main`. One hosts the form, queue and managed builder. The other runs the managed evaluator and publishes derivation closures to a signed cache.
 
-In the gated variants, at the evaluation grant the producer must still lack both paths. The driver checks the grant's profile binding, then requires the replica to serve both paths. It stops the replica's HTTP service and verifies the producer's copy before letting the wrapper start the evaluator. Neither path may appear in the builder's store or have metadata in the signed derivation cache.
+Two additional guests provide inputs. An empty replica copies each wrapper and payload over HTTP. The driver verifies both against origin records before shutting down the origin. Placement assumes a configured, synchronized replica.
 
-In those variants a loopback proxy forwards the first form submission and reads the full HTTP 303 response. It checks the redirect target and independently confirms through a read-only SQLite connection that the sole registration matches the run ID and trigger token. It then closes the client connection without forwarding any response bytes. The client must observe `RemoteDisconnected`.
+## Gated admission and replay
 
-In the gated variants the driver restarts the web service and retries the same token. The page must identify the original run before the producer starts. The driver compares the run ID, token, scope, submission and binding with the committed values after the disconnect, after restart and after replay.
+:::table +header
+* * Cut
+  * Required observation
+* * First POST
+  * A loopback proxy reads HTTP 303, checks the redirect and confirms the sole registration’s run ID and token via read-only SQLite. Closing without forwarding bytes yields `RemoteDisconnected`.
+* * Disconnect, web restart and replay
+  * Run ID, token, scope, submission and binding match at all three cuts. Replay identifies the original run before producer start.
+* * Evaluation grant
+  * Profile matches. The evaluator lacks both inputs. The replica must serve both before its HTTP service stops.
+* * Wrapper released
+  * The evaluator’s copy verifies before execution. Neither path enters the builder store or signed derivation cache metadata.
+:::
 
-The driver selects `dev` for the literal name `early.job` and for the two segments `early`, `job`. The segmented job uses floating content addressing in the first revision and the literal job in the second. For that job the evaluator report and its citation must keep both `dev` and `out` paths null. The worker descriptor names `dev` with no expected path. The other job has two distinct known paths.
+## Selection and web observations
 
-The gateway’s {bpref "scheduled-report-path"}[reported path] comes from the admitted report. A successful build needs exactly one matching output entry with an absolute path to populate `reportedPath`. The paired tests require this field to stay null for the pending build in the shared-slot variant and for the floating output even after worker retention. The `publication` field stays null in every variant.
+Both names select `dev`. The two segments `early`, `job` use floating content addressing in revision one, the literal `early.job` in revision two. Both `dev` and `out` paths must remain null in the floating report and citation. The worker descriptor specifies no expected path. The other job has distinct known paths.
 
-The shared-slot variant omits `resultWorkers`. The other variants configure the local worker under claimant 19. Optional worker calls share a one-second budget per detail request. This does not bound database or page latency.
+:::table +header
+* * Field
+  * Evidence
+* * `reportedPath`
+  * {bpref "scheduled-report-path"}[Admitted report], successful build and exactly one matching absolute output path. Null while pending and for floating outputs even after retention.
+* * `outputPath`
+  * Observed worker `dev`, including the floating result. No `resultWorkers` in the shared-slot case. Other variants query local claimant 19. One second covers optional calls per detail request, excluding database and page latency.
+* * `publication`
+  * Null in all variants.
+:::
 
-With inspection enabled the driver retries JSON and HTML reads separately and requires both worker results together in one response of each kind. It checks each `outputPath` against the realized `dev`, including the floating result. The HTML must mark both as worker observations without claiming current availability or retention.
-
-In variants with worker inspection, the driver stops the worker service after replay. The same latest run must still succeed with unchanged history. Here and in the shared-slot variant `outputPath` is null and the HTML shows both derivations with only the known `dev` path labeled as evaluator-reported. Neither unselected `out` may appear in either display. The separate Perl template test checks escaping and suppresses reported paths for pending and failed builds.
+With inspection enabled, retry JSON and HTML independently. Each must show both results together, with HTML labeling worker observations without promising availability or retention. Stop the worker after replay. History and latest success persist. Here and in the shared-slot case worker paths are null. HTML shows both derivations and labels only the known `dev` as evaluator-reported. Neither display may expose unselected `out`. Perl tests check escaping and suppress reported paths for pending or failed builds.
 
 ## Controlling the order of evaluation and dispatch
 
-In the gated variants a file lease blocks the second import. While the same reader waits, the first report must remain the only entry in the open journal. The driver checks the first realization intent against that report and observes the evaluation charge.
+A file lease blocks the second import. While the same reader waits, require exactly one report in the open journal, a matching realization intent and a charged evaluator.
 
-* In `scheduled-jobset-comparison` and its {ref "scheduled-niks3-checks"}[niks3 variant], the first build has independent capacity. It must succeed and release its charge before the driver unblocks the second import.
-* In `scheduled-jobset-comparison-shared-slot`, both kinds of work require the same slot. After reconciliation and a dispatch attempt, the first build must remain pending with no grant, launch or request for the derivation's cache metadata. The driver unblocks the import and checks that evaluation releases the slot before either build. Either build can go first.
+* `scheduled-jobset-comparison` and its {ref "scheduled-niks3-checks"}[niks3 variant] require first-build success and release of independent capacity before unblocking.
+* `scheduled-jobset-comparison-shared-slot` requires a pending build after reconciliation and attempted dispatch. No grant, launch or derivation metadata request may occur. Evaluation must release the slot after unblocking and before either build. Build order is free.
 
 ## Observing live cross-host scheduling
 %%%
 tag := "scheduled-paired-live"
 %%%
 
-In `scheduled-jobset-comparison-live` the controller and evaluator have independent build and evaluation capacity. The replica is online before submission. The driver takes a builder inventory, posts the form and checks the redirect. It defers replay until the run succeeds. Three services reconcile, execute evaluations and execute realizations independently, with a 50 ms sleep after each pass.
+`scheduled-jobset-comparison-live` uses independent capacity. Inventory the builder before POST. Check the redirect. Replay after success. Three independent services reconcile, evaluate and realize, each sleeping 50 ms after a pass.
 
-Each job forces 500,000 SHA-256 iterations during evaluation. No lease or FIFO holds the producer. The replica stays online through the seal. After both builds settle, the driver checks both input requests, stops the replica’s HTTP service and verifies the transferred closure.
+Each job forces 500,000 SHA-256 iterations without a lease or FIFO. The replica stays online from before submission through seal. After both settlements, check both input requests, stop replica HTTP and verify the closure.
 
-Each `HYDRA_PAIRED_LIVE` record uses the test driver’s monotonic clock from just before the POST. Times are first observations in whole milliseconds, including polling and network delays. They cannot be compared directly with the guest timestamps in the {ref "scheduled-live-comparison"}[130-report comparison].
+`HYDRA_PAIRED_LIVE` records first observations in whole milliseconds from just before POST on the driver’s monotonic clock. Polling and network delay preclude direct comparison with {ref "scheduled-live-comparison"}[guest timestamps]. Each new wrapper line or quiescence file triggers a journal read. Match selection to operation, report bytes and ordinal. Match digests to command and join evidence.
 
-For each newly observed build wrapper line or quiescence file the driver checks a subsequent evaluator journal snapshot. It matches the operation binding, report bytes and ordinal to the selection and checks the recorded digests against the command and join evidence.
+:::table +header
+* * Observation
+  * Meaning at the subsequent read
+* * `prefix-open`
+  * Sibling report absent.
+* * `both-open`
+  * Both reports present without seal.
+* * `sealed`
+  * Marker and seal order unresolved.
+* * Held units and `chargedTogether`
+  * Sampled reservations. Polling can miss overlap.
+:::
 
-A `prefix-open` observation means the sibling report was still absent at that read. With `both-open` both reports were present and the terminal was absent. A `sealed` read cannot order the marker and the seal. Held units and `chargedTogether` describe sampled reservations. Polling can miss simultaneous charges. The test requires successful settlement without requiring overlap, measuring CPU or memory, or ranking the providers.
+Settlement is required. Overlap, CPU and memory use and relative performance remain unconstrained.
 
 ## Checking the selected results
 
-Both jobs in a revision directly reference the same prerequisite derivation. The driver checks that the signed derivation closures include this prerequisite and that the cache lacks metadata for its output. While the shared slot blocks dispatch, the builder must have neither path and must make no request for the prerequisite derivation's metadata.
+### Build evidence
 
-For each build the driver checks the exact grant and worker admission. In the gated variants, before dispatch the builder's store must lack the job's derivation, its evaluator-created input and any known outputs. The prerequisite derivation and its output must also be absent before the first dispatch and valid before the second, whichever job goes first.
+* Both signed derivation closures include the shared direct prerequisite. Its output lacks cache metadata. While the shared slot blocks dispatch, neither prerequisite path is present and no metadata request targets its derivation.
+* Check grant and worker admission per build. Before each gated dispatch the builder lacks that derivation, evaluator-created input and known outputs. Prerequisite derivation and output must be absent before the first dispatch and valid before the second. Live runs use the pre-submission inventory for cold paths.
+* Check HTTP requests for both derivations and input, imported closure against origin, prerequisite bytes and build log, job log marker after reading both inputs, and both outputs. Prerequisite build count remains unknown.
+* Joined commands must report only the selected derivation’s `dev`. For floating outputs, query `nix store build-trace info` offline with builders disabled. Both keys must identify one resolved derivation with distinct recursively SHA-256 addressed outputs absent from the initial inventory. Match `dev` to the worker report.
 
-The live variant checks cold paths against the pre-submission inventory instead. All variants check HTTP requests for both derivations and the input and compare the imported derivation closure with the original. They check the prerequisite's contents and build log, the job's log marker after reading both inputs, and both job outputs. These observations do not establish that Nix builds the prerequisite only once.
+### Protection and independent comparison
 
-The joined worker command must report only `dev` for the selected derivation. For the floating job the driver queries `nix store build-trace info` offline with builders disabled. The two trace keys must name the same resolved derivation. The driver checks that the distinct output paths have recursive SHA-256 content addresses and compares `dev` with the worker report. Neither realized path may appear in the builder's initial inventory for that check.
+Set `managedNix.retentionDirectory` to an absolute path for {bpref "named-output-handover"}[output protection]. Disable `keep-derivations` and `keep-outputs`.
 
-All comparisons enable {bpref "named-output-handover"}[output protection] by setting `managedNix.retentionDirectory` to an absolute path and disable `keep-derivations` and `keep-outputs`. The driver checks that the managed Nix command used `--out-link` and that the resulting `result-dev` link is the sole root for `dev`.
+:::table +header
+* * Check
+  * Required observation
+* * `--out-link`
+  * `result-dev` is the sole root for `dev`. Wrong assignment leaves it intact. Nix refuses deletion.
+* * Unselected output
+  * Deleting the first handover’s `out` per revision preserves the selected closure.
+* * Matching `--retain-named`
+  * Sole root `dev` and expected closure. Registry link replaces provisional link. Entire closure excluded from collection before and after. Collection during replacement remains untested.
+* * Timing
+  * With spare capacity and gated imports the first retention precedes the second import. Live handovers follow seal and both settlements.
+:::
 
-A retention request with the wrong assignment must leave that link in place. Nix must refuse to delete `dev`. As a control the driver deletes the first handover’s unselected `out` on each revision and verifies that the selected closure is unchanged.
+After both scheduled builds the evaluator still lacks the prerequisite output. It builds each `dev` directly without substitution or remote builders. Floating traces must recover both paths. Each selected closure has exactly three paths. The output directly references its input file and the shared prerequisite output. Compare paths, NAR hashes, sizes and references at query time.
 
-With the matching grant, `--retain-named` must report `dev` as the sole root and return the expected closure. The driver checks that the provisional link is gone and the registry link now protects the output. Nix must exclude the entire selected closure from collection before and after this change. With spare capacity and a gated import, the first retention must finish before the second import proceeds. In the live variant both handovers follow the seal and settlement of both builds.
+Verify each producer’s executable, arguments, exit and report count. Providers must agree on the prerequisite, reported derivations, output mappings, realized paths and selected closures by segmented name regardless of order. Both derivations and both jobs’ realized paths change across revisions.
 
-After both scheduled builds, the driver checks that the evaluator guest still lacks the prerequisite output. That guest then builds each selected `dev` output directly with substitution and remote building disabled. For the floating job a second trace must give the same two paths.
+### Registration and collection
 
-Each store must contain exactly three paths in the selected closure. The `dev` output directly references the job's input file and the shared prerequisite output. The driver compares paths, NAR hashes, sizes and references across stores. This comparison checks contents at query time.
-
-The driver checks each producer's executable, arguments, exit status and report count. The providers must agree on the shared prerequisite and, by segmented name, on reported derivations and output mappings, realized paths and selected closures. Report order may differ. Both derivations and both jobs' realized paths must change across revisions.
-
-Only after the first run succeeds does the driver change the jobset source, the gateway's profile mapping and the evaluator's publication profile. Before a fresh trigger, the jobset must show the new source while its latest run retains the old source. Replaying the first token must identify that run and leave the stored records unchanged. The driver submits a fresh token at the same URL and checks that both runs share one scope and each retains its own source and profile.
-
-After the second run succeeds, replaying the first token must still identify the first run while the page shows the second as latest. The driver reruns reconciliation and both dispatch commands. The second run must remain latest, with both runs, their reports, citations, grants and launch records unchanged.
-
-After replay the driver requires four distinct retention references. A sibling's reference must fail. The driver runs garbage collection and checks that the original derivations and remaining unselected `out` paths are gone. It verifies every selected closure before retrying with the original references and checks that the scheduler history is unchanged. These checks observe both ends of the root change. They do not cover collection during that change.
+1. After first success change source, gateway profile mapping and evaluator publication profile. The jobset shows the new source while the latest run retains the old one. Replaying the first token preserves that run and stored records.
+2. Submit a fresh token at the same URL. Both runs share one scope and retain distinct sources and profiles. After second success the original token still identifies the first run. The second stays latest through reconciliation and both dispatch commands. Runs, reports, citations, grants and launches remain intact.
+3. Require four distinct retention references. Reject a sibling’s reference. Collection removes original derivations and remaining `out` paths. Verify each selected closure before retry with the original references and check scheduler history remains unchanged.
 
 ## Receiving the selected closures
 %%%
 tag := "scheduled-receiver-checks"
 %%%
 
-In every comparison, each provider’s evaluator guest shuts down before a fresh receiver starts. The receiver must lack all four selected outputs, their dependencies, the job derivations and the unselected outputs. The fixture serves the worker’s retained closures from a signed HTTP cache. The receiver has no configured substituters and disables local and remote builds. Without the signer’s key, Nix must reject verification of the shared input-addressed prerequisite.
+In each comparison shut down each provider’s evaluator before receiver startup. The fresh receiver lacks all four selections, dependencies, derivations and unselected outputs. Disable local and remote builds and configure no substituters.
 
-The driver supplies the signer’s public key and each trusted worker receipt and reference. A swapped worker reference must fail before transfer. Cache trust alone cannot bind a receipt to the selected job. Each closure must receive a distinct destination reference. The driver uses the packaged worker’s `--receive-named` command except for the {ref "scheduled-niks3-checks"}[first selection in the niks3 comparison]. There, gRPC coordinates delivery and Nix fetches the bytes from the cache. The {bpref "named-receipt-recovery"}[operator directs delivery] separately from the browser workflow. The driver saves each returned JSON report on the receiving guest.
+:::table +header
+* * Scenario
+  * Required observation
+* * Signed HTTP cache without signer’s public key
+  * Nix rejects verification of the shared input-addressed prerequisite.
+* * Public key and trusted worker receipts
+  * Reject swapped worker references before transfer. Cache trust alone cannot bind jobs. Save each receiving JSON report with a distinct destination reference.
+* * Worker stopped and cache unreachable
+  * Collection removes an unrooted control. Before retry, verify offline against worker and direct builds by path, NAR hash, size and references. Derivations and unselected outputs stay absent.
+:::
 
-The worker then shuts down and the cache must be unreachable. Receiver garbage collection must remove an unrooted control path. After collection and before any further retry, the driver verifies each selected closure offline and compares its paths, NAR hashes, sizes and references with the worker and direct build. The job derivations and unselected outputs must stay absent.
+The {bpref "named-receipt-recovery"}[operator] runs `--receive-named` outside the browser workflow. The {ref "scheduled-niks3-checks"}[first niks3 selection] instead uses gRPC coordination and Nix cache retrieval.
 
-The `--observe-received` command must reject a swapped destination reference and an altered prerequisite size. The {bpref "saved-receipt-recheck"}[saved report check] uses `--recheck-received` with the original worker evidence. It must reject a sibling’s saved report. Changing a prerequisite size in the saved report must fail even with the correct reference. Both commands must return the same receiving reference and a tag different from the original on valid input.
-
-After the driver removes one receiving root, the bytes must still verify. Both commands must refuse active retention without restoring the link or changing the binding. This checks {bpref "named-receipt-transfer"}[receiving evidence] at the current observation. The tag alone cannot authenticate the earlier report.
+* `--observe-received` rejects swapped destination references and altered prerequisite sizes.
+* `--recheck-received` compares the {bpref "saved-receipt-recheck"}[saved report] with original worker evidence. Reject a sibling report or changed prerequisite size even with the correct reference.
+* On valid input both return the same receiving reference with a changed tag. Removing one receiving root preserves verifiable bytes. Both must refuse active retention without restoring the link or changing the binding. {bpref "named-receipt-transfer"}[Receiving evidence] concerns the current observation. Tags alone cannot authenticate earlier reports.
 
 ## Publishing selected outputs through niks3
 %%%
 tag := "scheduled-niks3-checks"
 %%%
 
-The opt-in `scheduled-jobset-comparison-niks3` repeats the gated spare-capacity comparison for Iets and `nix-eval-jobs`. After worker retention and garbage collection, the driver starts niks3 on each provider’s controller with local PostgreSQL, a disposable RustFS bucket and guest-generated credentials.
+The opt-in `scheduled-jobset-comparison-niks3` fixture repeats gated spare-capacity runs for both providers. After worker retention and collection each controller starts niks3 with local PostgreSQL, disposable RustFS storage and guest-generated credentials.
 
-For each provider, the driver requests the first retained `dev` output from the first run of `demo/main`. A newer run has already completed and the evaluator guest has shut down. The controller runs `--issue-named` with the original trigger and invocation, the segmented job name, the worker’s original retention report and its reference. The driver also supplies the local registry and ledger configuration, pinned history and scope, and intended receiver.
+After the newer run completes and the evaluator stops, issue the first retained `dev` of the first `demo/main` run. `--issue-named` takes the original trigger, invocation, segmented name, worker report and reference, local registry and ledger configuration, pinned history, scope and receiver.
 
-Both `["early.job"]` and `["early", "job"]` have positive reports. Substituting the other job while keeping the receipt must fail at a fresh path without creating an order or issuance record. Issuing twice for the correct selection must preserve both files. Changing the receiver between calls must fail and leave both files unchanged. The driver compares the issued fields with the original worker evidence and the full grant descriptor from the managed admission.
+* Both `["early.job"]` and `["early", "job"]` have positive reports. Swapping names while retaining the receipt must create neither order nor issuance record at a fresh path.
+* Exact retry preserves both files. Changing receiver fails without modifying them. Check issued fields against the original receipt and full admission descriptor.
+* Copy the order to the receiver. `--serve-named-receiver` uses its own route, public key and retention directory. Trust provisioned inputs and isolated links. Upload rights stay on the controller.
 
-The driver copies the issued order to the separate receiver. The receiver runs `--serve-named-receiver` with its own cache route, signing public key and retention directory. The test trusts the provisioned inputs and isolated network and keeps upload rights on the controller.
+Probe the niks3 HTTP read proxy with `curl`. Each positive response must identify the expected `StorePath` and include a line beginning `Sig: outputs:`.
 
-The receiver probes the niks3 HTTP read proxy with `curl`. Metadata for every path in the four selected closures must initially return 404. The controller runs `--deliver-named`. A test wrapper runs `niks3 push` for the first selection and returns failure after a successful upload. Both delivery records must remain pending. The receiver must still lack every selected path, and `--check-named-delivery` must fail. Metadata for the first closure must now return 200 and the rest 404. After the driver pushes the other three outputs, every selected path must return 200 while job derivations and unselected outputs must return 404. Each positive response must name the expected `StorePath` and include a line starting with `Sig: outputs:`.
+:::table +header
+* * Cut
+  * Required observation
+* * Before publication
+  * HTTP 404 for every path across four closures.
+* * `--deliver-named` wrapper fails after successful `niks3 push`
+  * Both records pending. Receiver has no selected paths. `--check-named-delivery` fails. HTTP 200 only for the first closure.
+* * Three more uploads
+  * HTTP 200 for all selected paths. Derivations and unselected outputs return 404.
+* * Retry same order
+  * Second publisher call, only first closure installed, matching confirmations on both guests. Deliver other outputs manually.
+* * Cache stopped, receiving listener restarted, only caller record reset to pending
+  * Delivery and subsequent check return fresh observations of the original destination reference without a third publisher call.
+:::
 
-Retrying the same order must call the publisher again, install just the first closure and yield matching confirmation records on both guests. The other three outputs follow the manual route. The driver then stops the cache endpoint and restarts the receiving listener. It simulates a lost acknowledgement by restoring only the caller’s pending record after success. Delivery and a subsequent check must return fresh observations of the original destination reference without a third publisher call. Grant identifiers, slot holds and the build log must match their earlier values. The {ref "scheduled-receiver-checks"}[offline checks] include this first receiving report after the controller shuts down.
+Grant IDs, slot holds and build log stay fixed. The {ref "scheduled-receiver-checks"}[offline checks] cover the first receipt after controller shutdown.
 
 ## Checking the delivery adapter in isolation
 
-The worker fixture in `lean-tests/NamedRetention.lean` combines the SQLite grant ledger with simulated execution records. It checks that {bpref "named-delivery-worker-read"}[issuance can read an original grant after settlement] and rejects a mismatched claimant, a reference to the same output under another generation, a released binding and a replacement grant. A replacement can still justify worker retention.
+* `lean-tests/NamedRetention.lean` uses SQLite and simulated execution records. {bpref "named-delivery-worker-read"}[Issuance] reads the original grant after settlement. It rejects wrong claimants, another generation’s reference for the same output, released bindings and replacement grants. Replacement can still justify worker retention.
+* `lean-tests/NamedDeliveryGrpc.lean` in `lean-laws` needs no listener or store. With artifact and nonce fixed, the {bpref "named-delivery-echo"}[decoder] rejects an old confirmation after reassignment. Oversized replies fail after simulated installation. A fresh probe succeeds without publication and a read pinned to the recovered reference gives a fresh observation.
 
-`lean-tests/NamedDeliveryGrpc.lean` runs in `lean-laws` without a live listener or Nix store. It changes the selected assignment while keeping the artifact and nonce fixed. The {bpref "named-delivery-echo"}[reply decoder] must reject the old confirmation. The fixture also forces the unary handler to reject an oversized reply after a simulated installation. A new probe then succeeds without publishing, and a read pinned to the recovered reference returns a fresh observation.
-
-To regenerate the bindings, build `protocGenLean4Grpc` from the pinned `lean-grpc` package. From the repository root, run `bash lean/Hydra/Controller/NamedDelivery/regenerate.sh` with `PROTOC` set to the Nix-provided compiler. The script adjusts the final namespace terminator for the Lean parser.
+For regeneration, build `protocGenLean4Grpc` from pinned `lean-grpc`. Set `PROTOC` to the Nix-provided protobuf compiler and run `bash lean/Hydra/Controller/NamedDelivery/regenerate.sh` from the repository root. The script adapts the final namespace terminator to Lean.
 
 # Evaluation shards
 
-The two-guest `evaluation-shards` fixture starts two pinned Iets chunks over native evaluator gRPC using one store-resident source. An independent protobuf client checks their exact bindings. The fixture checks each reported derivation against both daemon stores. Nix realizes the left shard's selected `debug` output on the producing evaluator while the right shard remains open.
+`evaluation-shards` uses two guests, two pinned Iets chunks, native evaluator gRPC and one store-resident source. The fixture supplies the partition and snapshot.
 
-The test kills the right evaluator and checks exact replay of its unsealed prefix after restart, then directly starts a fresh configured attempt. It compares segmented names, derivations, named outputs, systems, and the expected diagnostic with an unsplit run. Both jobs and diagnostics carry advisory Iets readings.
+:::table +header
+* * Scenario
+  * Required observation
+* * Independent protobuf client
+  * Exact bindings. Check reported derivations in both daemons. The left evaluator realizes `debug` while the right stays open.
+* * Right evaluator killed
+  * Restart replays the exact unsealed prefix. Start a fresh configured attempt directly.
+* * Unsplit reference
+  * Compare segmented names, derivations, named outputs, systems and expected diagnostic. Jobs and diagnostics carry advisory Iets readings.
+* * Lean driver generates and reads profiles on both guests
+  * Distinguish equal child attempt numbers across authorities. Explicit pure evaluation overrides ambient impurity. Changed claimed origin blocks Start before journal insertion. The peer still replays.
+:::
 
-The test supplies chunk assignments and the source snapshot. It checks the reports and the early build for this partition. The {bpref "distributed-evaluator-refinement"}[general correspondence] covers the remaining scope and coverage conditions. Separate pinned-Iets probes reproduced disagreements from changed relative argument files, ancestor errors in another partition, and cross-shard aggregate constituents.
-
-A second scenario uses the native Lean shard driver to generate and read exact profiles on both guests. It distinguishes equal child attempt numbers under different authorities. The source checks that explicit pure evaluation overrides an ambient impure evaluator setting. Changing the claimed origin refuses Start before an entry appears in that child's journal. The unchanged peer can still replay its report.
+{bpref "distributed-evaluator-refinement"}[General correspondence] also requires scope and coverage evidence. Separate pinned probes found disagreements from changed relative argument files, ancestor errors in another partition and aggregate constituents across shards.
 
 ## Recover a partial inventory
 
-The standalone `iets-inventory-journal` check runs the patched Iets collector with one unpartitioned walk and both slices of a split walk. It checks that opt-in output contains one inventory per observed branch and preserves ordinary job and diagnostic rows.
-
-A Lean fixture also launches the pinned collector directly and verifies that SQLite can read each live row before the terminal append. Replay preserves bytes, ordinals, Unicode names, and partition ownership. Changing the command binding or authority conflicts, and exhausting the live row budget leaves the prefix unsealed.
-
-Another fixture loses the configured mixed evaluator's first Start reply, retries after the leading inventory, and settles its original SQLite grant. Both physical rows remain in order. Foreign operations and managed terminal envelopes leave the original grant held.
-
-The shard driver fixture then reopens its controller against the same journal, keeps a realization at its original positive ordinal, and refuses closure for a contradictory inventory. The check runs without a VM or a Nix daemon. See the {bpref "iets-live-inventory-capture"}[live inventory capture], {bpref "iets-mixed-inventory-journal"}[mixed inventory journal], and {bpref "iets-mixed-profile-admission"}[mixed profile admission].
-
-The shard driver also exercises local polling cancellation with mock readers. A stop observed during an empty page prevents the idle wait. Cancelling the coordinator reports cancellation for running and queued readers, and queued readers never start. Remote producers retain their separate authority and in-flight calls have their own deadlines.
+* `iets-inventory-journal` runs the patched collector unsplit and on both slices. Opt-in output adds one inventory per observed branch while preserving job and diagnostic rows.
+* {bpref "iets-live-inventory-capture"}[Direct Lean capture] checks SQLite visibility before terminal append. Replay preserves bytes, ordinals, Unicode names and partition ownership. Changed command or authority conflicts. Row exhaustion leaves the prefix open.
+* {bpref "iets-mixed-profile-admission"}[Mixed evaluator] loses the first Start reply. Retry after the leading inventory settles the original SQLite grant with both physical rows ordered. Foreign operations and managed terminal envelopes leave the charge held.
+* Reopening the controller against the {bpref "iets-mixed-inventory-journal"}[same journal] preserves the positive ordinal and refuses closure on contradictory inventory. This driver check needs neither VM nor Nix daemon.
+* Mock readers skip idle wait on stop during an empty page. Coordinator cancellation covers running and queued readers. Queued readers never start. Remote authority and in-flight deadlines remain separate.
 
 ## Resume the gateway at a new listener
 
-The `sharded-jobset-gateway` fixture runs the web gateway and two native Iets evaluator services with independent Nix daemons inside one guest. The two derivations exist in their own producer stores, and a third private store realizes the selected outputs under a shared one-slot quota.
+`sharded-jobset-gateway` runs a gateway and two native Iets services with independent daemons in one guest. Each derivation resides at its producer. A third private store realizes selections under a shared one-slot quota.
 
-The left artifact is usable while the right producer is gated. A replacement gateway completes the original run after the gate opens without a browser trigger replay. A second trigger uses the original worker profiles and a fresh operation identity. Launch counts distinguish recovery from a second producer for the same retained attempt.
+:::table +header
+* * Scenario
+  * Required observation
+* * Right producer gated
+  * Left artifact usable. Replacement gateway finishes after unblocking without browser replay. Second trigger retains profiles with a fresh operation. Count launches per attempt.
+* * Zero replay budget
+  * Both producers finish. HTTP identifies blocked replay and pending evaluation. No SQLite parent seal. Restart with one row per pass closes the same run despite a two-row child. Check both launches and final checkpoints.
+* * Three SQLite processes
+  * Resumed one-row ranges equal whole replay. Reject changed sources, terminal counts, policy versions or frozen reports. Expired or inaccessible journals supply no child witness even at a finished checkpoint.
+:::
 
-The ordinary gateway fixture starts with a replay budget of zero. After both producers finish, HTTP still reports a pending evaluation and identifies the blocked replay. SQLite contains no parent seal. A restarted gateway closes the same run with a budget of one row per pass even though one child has two rows.
+Both `sharded-jobset-gateway` and `sharded-inventory-gateway` change ports during an open parent. An empty replacement journal with the exact profile records zero attempts as the peer settles. Reattaching the original SQLite journal preserves run and early realization identities and seals without relaunch. Mixed mode retains a shared evaluator grant. Fresh triggers use the new route.
 
-The original two producer launches and final checkpoints are observable. A three-process SQLite fixture also resumes successive one-row ranges, checks equality with whole replay, and refuses changed sources, terminal counts, policy versions, and mismatches with frozen reports. An expired or unavailable journal supplies no child witness even from a finished checkpoint.
-
-`sharded-jobset-gateway` and `sharded-inventory-gateway` stop a listener while the parent remains open and configure a new port. An empty replacement journal with the exact configured producer profile records zero attempts while the other shard settles. The controller then reconnects at the new port to the original SQLite journal, keeps the run and early realization identities, and seals without another producer launch. The mixed mode also exercises reattachment with an existing shared evaluator grant. A fresh trigger uses the updated route.
-
-The standalone shard registry check recovers the exact frontier across independent Lean processes and SQLite connections. It races two claims, replaces a child during certificate verification, and checks that the old settlement cannot commit.
-
-A separate fixture pauses the real SQLite transaction immediately before commit and kills the writer. A concurrent reader and a reopened process both see the original obligation and early realization key. An exact retry installs both successor obligations and its receipt together. The fixture starts with the early intent already registered.
+* Independent Lean processes and SQLite connections recover the exact shard frontier. Race two claims. Replacement during certificate verification fences old settlement.
+* Kill the SQLite writer immediately before commit with the early intent already registered. A concurrent reader and reopened process see the original obligation and early realization key. Exact retry installs both successors and receipt together.
 
 ## Replace one producer without accepting a late report
 
-The {bpref "numbered-iets-replacement"}[numbered replacement] case uses separate Lean processes and SQLite producer journals. An old report has already been read and verified when another assignment commits. Resuming that admission refuses the old report. A compatible successor preserves the exact first realization key and origin. Returning to the original worker selects a third distinct journal attempt. The controller can recover the final seal and first report receipt after all evaluator routes become unavailable.
+The {bpref "numbered-iets-replacement"}[numbered replacement] check uses separate Lean processes and SQLite producer journals.
 
-The old producer journal still accepts appends after replacement. Its separate reservation stays charged through the parent seal. While it and its successor occupy the two slots, the capacity ledger refuses a third producer's reservation.
+* Reassignment after verification blocks admission of the old report. A compatible successor preserves the first realization key and origin. Returning to the original worker requires a third distinct journal attempt.
+* The old journal still accepts appends. Its reservation stays charged through parent seal. While both slots remain occupied a third reservation fails. With all evaluator routes unavailable the controller recovers the seal and first report receipt.
+* SQLite races exact and conflicting positives, preserves first citation through replacement and reconstructs registration after lost write or reply. Four independent Lean processes reject incomplete replay and uncertified diagnostics, recover historical seal receipts and preserve uncertainty under partial failure.
 
-Additional SQLite cases race exact and conflicting positive reports, preserve the first citation through replacement, and reconstruct a realization registration after a lost write or lost reply. Four independent Lean processes exercise the resulting parent seal. They reject incomplete replay or uncertified diagnostics, recover exact historical receipts, and preserve missing knowledge under partial failure.
+For simulated SQLite events with a supplied coverage certificate, an empty seal at the correct attempt but wrong source leaves the name unknown. The provisioned source and attempt pass.
 
-An empty sealed journal with the expected attempt and a different source leaves the requested name unknown. An empty seal at the provisioned source and attempt passes the same fixture policy. These cases use simulated evaluator events recorded in SQLite producer journals and a supplied coverage certificate. They complement the Iets and gRPC fixture above.
-
-The same fixture exercises a finite request with no eligible result. A missing replay witness, unresolved route, or insufficient replay bound leaves the request open. With the exact report sequence within its bound, the controller retains the reason for the unmet request and its replay citation. An independent process replays that receipt with the checker unavailable. The unreported requested name remains unknown.
+For a finite request with no eligible result, missing replay evidence, unresolved routing or insufficient bounds keep the request open. Exact bounded replay retains the unmet reason and citation. Another process replays the receipt without the checker. The unreported requested name remains unknown.

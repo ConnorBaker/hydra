@@ -11,61 +11,116 @@ set_option verso.blueprint.project "HydraDocs"
 tag := "check-journal-replay"
 %%%
 
-The `evaluator-journal` check runs a {bpref "grpc-evaluation-journal-page"}[native Lean server and client] on separate NixOS guests with a {bpref "sqlite-evaluation-journal"}[SQLite report journal]. A controlled producer commits an Iets-format report and remains open behind a gate. A controller reads it and commits a realization grant.
+`evaluator-journal` passed two scenarios on separate NixOS guests with a {bpref "grpc-evaluation-journal-page"}[native Lean client and server] and a {bpref "sqlite-evaluation-journal"}[SQLite journal].
 
-The test kills that controller before it saves the read position. A fresh process rereads the page, verifies the exact prior dispatch and grant receipt, and distinguishes an empty running page from termination. The fixture checks one selected output and records a grant without running a build.
+:::table +header
+* * Scenario
+  * Observation
+* * A gated producer commits an Iets-format report. The controller dies after granting realization of one output, before saving its cursor.
+  * A new controller rereads the page, recovers the exact dispatch and grant receipt and distinguishes an empty running page from termination. No build runs.
+* * The producer exits unsuccessfully and the server restarts.
+  * Resuming at the replacement’s saved position recovers the failure and earlier positive work descriptor.
+* * Pinned Iets supplies the reports.
+  * The same endpoint delivers a typed job and diagnostic.
+:::
 
-The producer later records a failed exit. The server restarts, and the consumer resumes from the position saved by the replacement controller. It recovers the terminal outcome and the earlier positive work descriptor. A separate scenario captures reports from pinned Iets and consumes the typed job and diagnostic through the same native endpoint. Both scenarios passed in the two-guest VM test.
-
-Focused checks with pinned SQLite kill a writer after commit and recover the exact report in a new process. Independent Lean and standard protobuf peer probes exercise attempt and position mismatches, report gaps, and failed or missing status. Correspondence for durable registration and report retention depends on the deployment's guarantees.
+A pinned SQLite probe recovered the exact report after killing the writer just after commit. Independent Lean and standard protobuf peers exercise attempt and position mismatches, gaps, failed status and missing status. Durable registration and retention still depend on deployment guarantees.
 
 # Bound pages and reassemble large reports
 
-The page-budget case requests a small report followed by two 2 MiB reports. The 4 MiB protobuf budget admits exactly the first two. Separate reads starting at ordinals 1 and 2 each request up to two reports and must return just the report at that ordinal. The verifier compares the attempt, source, starting position, ordinals and report bytes and requires the completed seal to retain its count of three. A single oversized report and an empty sealed journal with oversized source metadata must each return `RESOURCE_EXHAUSTED`.
+:::table +header
+* * Request
+  * Required result
+* * Small report followed by two 2 MiB reports, 4 MiB protobuf budget
+  * Return ordinals 0 and 1. Requests for two starting at 1 or 2 return only that ordinal. Preserve attempt, source, position, ordinals, bytes and completed seal count 3.
+* * One oversized report or empty sealed journal with oversized source metadata
+  * `RESOURCE_EXHAUSTED`
+* * Valid diagnostic JSON above 4 MiB in SQLite (`EvaluatorReportChunks.lean`)
+  * A page-only peer returns `RESOURCE_EXHAUSTED`. Five {bpref "grpc-evaluation-report-chunks"}[range reads] restore exact bytes, ordinal, source and seal. Paging resumes at the next ordinal.
+:::
 
-The evaluator uses the library's stored gzip encoder and the controller uses Nix-pinned gzip. The fixture exposed a pipe deadlock in the original dependency. The tracked patch drains stdout and stderr while writing input with Lean's `IO.Process.binOutput`.
+The evaluator uses stored gzip and the controller Nix-pinned gzip. To prevent the observed pipe deadlock, the dependency patch uses Lean’s `IO.Process.binOutput` to drain stdout and stderr while writing input.
 
-`EvaluatorReportChunks.lean` retains a valid JSON diagnostic larger than 4 MiB in SQLite. A page-only peer returns `RESOURCE_EXHAUSTED`. With {bpref "grpc-evaluation-report-chunks"}[range reads] the native client reconstructs the exact bytes at the original ordinal in five reads, preserves the source and seal and resumes ordinary paging at the next ordinal.
+* The pure session distinguishes complete empty reports from unfinished reads. It rejects repeated prefixes, empty nonprogressing suffixes and changed authorities or ordinals.
+* The gRPC client rejects changed source or length, a missing suffix and loss or alteration of an initial seal. Retries start at byte zero. An initially open observation stays open even if later ranges carry a seal.
 
-A pure session check distinguishes a complete empty report from an unfinished read. It rejects a repeated prefix, an empty suffix that makes no progress and changes of authority or ordinal. Over gRPC the client must reject a changed source or length, loss or alteration of a seal present on the first range and a missing suffix. Each retry starts at byte zero. If the first range has no seal, the observation stays open even if a later range carries one.
+*Retention assumption.* A scripted peer splices two diagnostics with identical source, length and seal. The client accepts valid Iets bytes matching neither original. Reconstruction requires the authority to {bpref "retained-report-chunk-reconstruction"}[preserve each ordinal’s bytes].
 
 # Distinguish an unavailable reader from a refused start
 
-Even a read bound to a journal authority depends on that authority {bpref "retained-report-chunk-reconstruction"}[preserving the bytes] at each ordinal. A scripted peer serves a prefix from one diagnostic and a suffix from another with the same source, length and seal. The client accepts the combination. It parses as a valid Iets report with bytes different from either original.
+:::table +header
+* * Local peer (`lean-laws`)
+  * Client or server observation
+* * Read the HTTP/2 preface but withhold SETTINGS.
+  * The report client reaches its {bpref "grpc-evaluator-deadlines"}[deadline] and closes the socket.
+* * Record Start and delay the reply past timeout.
+  * After reply release, exact retry on a fresh connection recovers the existing admission.
+* * `EvaluatorGrpcDeadline.lean` sends uncompressed `Start`, `StartAtAuthority` and `Prelaunch` replies in over 200 fragments each, awaiting a PING acknowledgement per fragment.
+  * The client recovers the scripted existing admission and occupied prelaunch decision.
+* * Send two valid messages for distinct attempts to unary {bpref "legacy-start-trace"}[Start], then one on the same connection.
+  * The server rejects the pair before any managed callback and invokes it once for the single request.
+* * Return conflicting admissions with successful RPC status.
+  * The client rejects the pair. A single reply omits the binding and still requires evidence of the matching invocation.
+:::
 
-The `lean-laws` localhost fixture exercises {bpref "grpc-evaluator-deadlines"}[evaluator deadlines]. A peer reads the report client's HTTP/2 preface and sends no SETTINGS. The client reports a timeout and closes its socket. A second peer records a Start request and withholds its reply until the caller times out. The exact retry obtains the existing admission on a fresh connection after the first reply was released.
-
-In `EvaluatorGrpcDeadline.lean`, a peer fragments the uncompressed replies to `Start`, `StartAtAuthority` and `Prelaunch` and waits for a PING acknowledgement after each fragment. Each reply requires more than 200 fragments. The native client must recover the existing admission and the occupied prelaunch decision. The peer supplies these decisions to test reply handling.
-
-On the {bpref "legacy-start-trace"}[original Start route], a unary request containing two valid messages for different attempts must fail before the managed callback runs. One message on the same connection must invoke it exactly once. The client must reject two conflicting admission replies even with a successful RPC status. These framing checks need no producer or persistent journal. The reply omits the binding, so the caller still needs evidence that the response came from the matching invocation.
+These framing checks use no producer or persistent journal.
 
 # Checking journal identity
 
-The `lean-laws` fixtures check {bpref "journal-authority-binding"}[journal identity] at two boundaries. The {bpref "authority-indexed-evaluator"}[type checks] in `JournalAuthorityTypes.lean` ask Lean to accept a change of endpoint at the same authority and reject substitutions across authorities.
+`lean-laws` checks {bpref "journal-authority-binding"}[journal identity] at elaboration and runtime.
 
-The fixture tries exchanging the reader, Start, Prelaunch, a receipt and a publication citation. It also tries to replace an evaluation through an ordinary endpoint. These are elaboration checks. They run no database or network operations. The adapter still has to associate a handle with the right physical journal.
+:::table +header
+* * Boundary
+  * Check
+* * `JournalAuthorityTypes.lean`
+  * {bpref "authority-indexed-evaluator"}[Types] permit endpoint changes within one authority. They reject cross-authority readers, Start, Prelaunch, receipts and publication citations, and replacement through an ordinary endpoint. No database or network runs.
+* * `JournalAuthority.lean`
+  * An open handle rejects a different SQLite history at its path. After writer death with an uncommitted insert on disk, read-only repair refuses access until writable rollback. Page reads, chunks and reopening each recover the earlier commit.
+* * `EvaluationPrelaunch.py`
+  * {bpref "protected-evaluator-rpcs"}[Protected Start] leaves misdirected journals untouched.
+* * Two distinct journals share executable and profile. The alternate protected listener and an ordinary listener both produce successful terminals matching attempt and attributed source.
+  * Neither rerouting nor disabling protection releases the blocked original’s charge.
+:::
 
-`JournalAuthority.lean` changes the SQLite file behind an open handle. Operations against the wrong history must fail. It also kills a writer with an uncommitted insert on disk. The read-only repair path must refuse the read until a writable connection rolls back the insert. Page reads, chunk reads and reopening the journal each exercise recovery. The earlier committed report must survive. A copied identity cannot distinguish two forks of the same history. The operator still has to fence stale writers.
-
-The {bpref "protected-evaluator-rpcs"}[native RPC checks] in `EvaluationPrelaunch.py` provision two distinct journals with the same executable and profile, plus an ordinary listener. A misdirected Start must leave the other journals untouched. The controls then run matching producers on both alternative listeners. Each has a successful terminal for the same attempt and attributed source while the original producer remains blocked. Neither rerouting the scheduler nor disabling the protected calls may let those foreign successes release a charge.
+Adapters must bind handles to physical journals. A copied identity cannot distinguish forks. Operators must fence stale writers.
 
 # Sealing an unused evaluation
 %%%
 tag := "prelaunch-checks"
 %%%
 
-The {bpref "prelaunch-journals"}[SQLite and PostgreSQL adapters] race a producer's first binding against a seal of the unused attempt. The checks cover both winners, rollback, conflicting bindings, restarts and lost replies. An ordinary zero-report terminal can have the same bytes as a cancellation. In `DurableEvaluator.lean` the two attempts have distinct identities, but both terminal observations contain zero reports and give the same web diagnostic. Only an exact retry at the authority distinguishes the winning operation.
+An ordinary zero-report terminal can match cancellation byte for byte. In `DurableEvaluator.lean` distinct attempts produce identical web diagnostics. Only exact retry at the authority distinguishes the winner.
 
-The PostgreSQL promotion fixture pauses standby replay, discards each winning reply and verifies the difference between receiving and applying the log. It excludes the old journal role, stops the writer and checks replay through the protected position before promotion. Both original decisions must survive. After the former server restarts its journal role must remain excluded. The test controls writer access and changes the endpoint explicitly. The Start fixture stops at journal admission, before running a physical producer.
+:::table +header
+* * Race or failure
+  * Required observation
+* * First producer binding versus unused-attempt seal in {bpref "prelaunch-journals"}[SQLite and PostgreSQL]
+  * Recover either winner across lost replies and restarts. Check rollback and conflicting bindings.
+* * PostgreSQL promotion with standby replay paused and winning replies discarded
+  * Distinguish log receipt from application. Exclude the old journal role, stop the writer and verify replay through the protected position before promotion. Both decisions survive. Exclusion persists after restart.
+* * {bpref "prelaunch-dispatch"}[Headless scheduler] delays an authorized Start, installs a successor and loses the successful seal reply.
+  * After evaluator restart recover the seal, release only the old grant and prevent delayed launch.
+* * Scheduler creates the seal itself.
+  * An identical ordinary marker and a successor sharing the old attempt each retain their charge. A winning Start launches once on the original listener and needs separate release evidence.
+:::
 
-The {bpref "prelaunch-dispatch"}[headless scheduler check] delays an authorized Start, installs a successor and discards the successful seal reply at the controller boundary. After evaluator restart the scheduler must recover the original decision, release only the old grant and prevent the delayed request from launching.
-
-A second case creates the seal through the scheduler itself. An ordinary identical marker and a successor sharing the old attempt both retain their charges. When Start wins, the test counts one launch on the original listener and requires separate evidence for release.
+Promotion assumes controlled writer access and explicit endpoint change. The promotion Start case ends at journal admission before producer execution.
 
 # Replacing an interrupted producer
 
-`EvaluationRecovery.py` seeds one charged headless grant, starts a controlled producer and kills the evaluator listener after a report commits. The producer stays blocked. Restarting the listener and retrying Start must preserve the open prefix without another launch. A request to {bpref "evaluation-replacement-command"}[replace the evaluation] must fail before the original begin, while the listener is unreachable, with a changed predecessor or with reused attempt, operation or token.
+`EvaluationRecovery.py` starts one charged headless grant, kills the listener after report commit and keeps the producer blocked. Restart and exact Start retry preserve the open prefix without relaunch.
 
-Each attempt demands two CPU units. A pool of two must refuse replacement without changing the first grant. With four, two concurrent submissions of the same request must recover one new assignment. The scheduler starts a second producer. The test observes its first report while both holds remain charged, then unblocks the original producer separately.
+:::table +header
+* * {bpref "evaluation-replacement-command"}[Replacement] condition
+  * Result
+* * Before begin, unreachable listener, changed predecessor or reused attempt, operation or token
+  * Refuse replacement.
+* * Two CPU units per attempt, two available in total
+  * Preserve the first grant and refuse the second.
+* * Four units in total, two concurrent identical submissions
+  * Return one new assignment. The second producer reports with both holds charged. The driver unblocks the first separately.
+* * Trusted direct success on the new attempt
+  * Release only its charge. Retry returns the same assignment. The first journal stays open.
+:::
 
-It trusts direct success for the new attempt. Only that charge may be released. Repeating the request after completion must return the same assignment. The first journal stays open. This checks explicit headless replacement, without transferring a browser citation or proving the old producer quiescent.
+This headless operation neither transfers a browser citation nor establishes old-producer quiescence.

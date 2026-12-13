@@ -1,14 +1,35 @@
 # Hydra
 
 Hydra is a continuous integration service for Nix projects.
-This branch connects the Perl jobset pages to a Lean control plane.
-Evaluators discover jobs.
-Nix builds selected outputs.
-A build can start from an early report while evaluation continues.
+This branch specifies what callers can observe when they request a job, a build or a published result.
+A Lean control plane connects the Perl web UI to evaluators, schedulers and Nix workers.
+Evaluation and builds can run remotely and overlap.
 
-The scheduler can place both evaluations and builds on compatible workers.
-The reference and HiGHS planners advise on placement.
-Separate tools collect worker telemetry, forecast demand and verify artifact transfers.
+## Specification
+
+The [Verso Blueprint](./docs/manual/HydraDocs.lean) links each responsibility to its [denotational design](./docs/manual/HydraDocs/Design.lean), [semantics](./docs/manual/HydraDocs/Semantics.lean), [interfaces](./docs/manual/HydraDocs/Interfaces.lean), [protocols](./docs/manual/HydraDocs/Protocols.lean) and [implementations](./docs/manual/HydraDocs/Implementation.lean).
+Lean checks selected choreographies, session types and refinement laws.
+The [conformance record](./docs/manual/HydraDocs/Roadmap.lean) distinguishes those results from [integration tests](./docs/manual/HydraDocs/Verification.lean) and open obligations.
+
+Build with `nix build .#hydra-design-manual` from the repository root.
+From the [Lean shell](./AGENTS.md), run `python3 -m http.server --bind 127.0.0.1 --directory result 8000` and open [the specification](http://127.0.0.1:8000/).
+
+## Goals
+
+- Compare evaluators on identical inputs and start eligible builds from early reports.
+- Change placement, storage or delivery while preserving the caller's contract. Use the same contracts to guide changes in upstream Rust.
+- Support local SQLite deployments on NixOS and other Nix platforms, and replicas that can recover work without a designated head node.
+
+The current adapters include reference and HiGHS planners, telemetry and forecasting tools, Nix artifact transfer and Protobuf/gRPC for selected remote calls.
+
+The table shows candidate deployments. Cloud and on-premises combinations still require integration and conformance checks.
+
+| Responsibility | Local | AWS | On premises |
+| --- | --- | --- | --- |
+| Web and gRPC ingress | Local listeners | Application Load Balancer | Envoy Gateway or HAProxy |
+| Triggers, grants, and outcomes | SQLite | RDS PostgreSQL Multi-AZ | PostgreSQL with Patroni or CloudNativePG |
+| Wake-ups and workflow supervision | Periodic reconciliation | SQS, Lambda, or Step Functions | NATS JetStream or Temporal |
+| Evaluation and realization | Local `iets` and Nix | EC2 worker pools | VM pools or warm Kubernetes workers |
 
 ## Run the web UI
 
@@ -29,7 +50,7 @@ Press Ctrl+C to stop Hydra.
 This example uses the local daemon directly and loses run status on restart.
 
 [Compare Iets and `nix-eval-jobs`](./examples/evaluator-comparison/README.md) on the same input, or [queue a build without the web UI](./examples/headless/README.md).
-The [deployment guide](./docs/manual/HydraDocs/Deployment.lean) covers scheduling with durable grants, remote evaluators and standalone workers.
+The [operator guide](./docs/manual/HydraDocs/Deployment.lean) covers durable grants and remote execution.
 
 ## Kubernetes examples
 
@@ -41,35 +62,9 @@ The [Helm guide](./deploy/helm/hydra/README.md#example-setups) pairs each setup 
 - For a [reusable worker pool](./deploy/helm/hydra/examples/workers.yaml), start with one warm worker and one standby at zero replicas.
   An external scaler can wake the standby on a grant or under CPU pressure.
 
-## Goals
-
-Compare evaluators on the same inputs and preserve what callers can learn about a job when a scheduler, store or notification engine changes.
-Support local use with SQLite on NixOS and other Nix platforms.
-Let replicas recover work across hosts without a designated head node.
-The [roadmap](./docs/manual/HydraDocs/Roadmap.lean) tracks the remaining work.
-
-The Lean control plane uses Protobuf/gRPC for remote worker calls.
-Lean checks selected exchanges through choreographies and session types.
-The same contracts can guide changes in upstream Rust.
-
-These candidate deployments illustrate the choices the interfaces should support.
-
-| Responsibility | Local | AWS | On premises |
-| --- | --- | --- | --- |
-| Web and gRPC ingress | Local listeners | Application Load Balancer | Envoy Gateway or HAProxy |
-| Triggers, grants, and outcomes | SQLite | RDS PostgreSQL Multi-AZ | PostgreSQL with Patroni or CloudNativePG |
-| Wake-ups and workflow supervision | Periodic reconciliation | SQS, Lambda, or Step Functions | NATS JetStream or Temporal |
-| Evaluation and realization | Local `iets` and Nix | EC2 worker pools | VM pools or warm Kubernetes workers |
-
 ## Develop
 
-Build the [Verso Blueprint](./docs/manual/HydraDocs.lean) with `nix build .#hydra-design-manual`.
-To read it locally, run `python3 -m http.server --bind 127.0.0.1 --directory result 8000` in the [Lean shell](./AGENTS.md) and open [Follow a request](http://127.0.0.1:8000/Request/).
-Use **Contracts** for the design, semantics, interfaces and protocols, **Implementations** for available adapters and **Verification** for the [test fixtures](./docs/manual/HydraDocs/Verification.lean).
-
-Follow [AGENTS.md](./AGENTS.md) for the pinned Lean environment and checks.
-Start at [Hydra.lean](./lean/Hydra.lean) for the Lean modules.
-
+See [AGENTS.md](./AGENTS.md) for the pinned Lean environment and checks. Start at [Hydra.lean](./lean/Hydra.lean) for the Lean modules.
 The [upstream Hydra manual](https://nixos.org/hydra/manual/) and [JSON API schema](./hydra-api.yaml) describe the original implementation.
 
 Hydra is licensed under [GPL-3.0](./COPYING).
