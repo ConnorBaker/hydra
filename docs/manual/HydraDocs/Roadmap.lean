@@ -153,6 +153,14 @@ Start from a positive lookup and allow any further membership records. Ask only 
 Two reads of the first output agree with the sole interpretation and return a usable root. The second selected output is unavailable. Counting two replies would miss the omission.
 :::
 
+:::theorem "published-reads-after-collection" (parent := "end-to-end") (uses := "published-output-reads, retained-job-transfer, completion-without-publication") (lean := "Hydra.JobPublication.published_reads_after_collection_iff")
+Fix the citation, request and evidence. Query every selected name at least once. Suppose collection only removes accepted artifacts, leaving declarations and address resolutions fixed. The same exchange is permitted afterwards exactly when it was permitted before and collection misses the entire reference closure of the replies, including the replies themselves.
+:::
+
+Suppose {bpref "repeated-output-omission"}[one interpretation] supplies both selected outputs and no other interpretation is allowed. Read only the first twice. Collect the second, which the first does not need. The replies still have their whole closure, yet the original selection is unavailable. A request selecting only the first output can still succeed.
+
+The {ref "scheduled-receiver-checks"}[receiver check] separates loss of a pin from loss of artifacts. While the bytes remain usable, a retention check can already fail. After collection, justify the fixed bindings or establish {bpref "published-output-reads"}[fresh usability] at the new observation.
+
 :::theorem "job-output-to-store" (parent := "end-to-end") (uses := "iets-derivation-correspondence, attributed-job-publication, joint-artifact-capabilities, nix-realization-refinement, nix-store-refinement, nix-verified-output-transfer, artifact-publication") (tags := "open-obligation")
 *Open obligation.* Interpret the derivation and output names under the accepted membership’s provenance. Establish one coherent realization of generated derivations and one observation of the artifacts and reference closure at the destination. Justify advertised availability across evaluation, realization and transfer systems.
 :::

@@ -1,7 +1,9 @@
 module
 
 public import HydraExecutionLaws.JobPublication
+public import HydraExecutionLaws.JobPublication.Retained
 public import HydraExecutionLaws.Service
+import HydraExecutionLaws.PublicationCompletion
 import HydraExecutionLaws.PublishedRelease
 import all HydraStoreApi.AdmissibleRealization
 import all HydraExecutionLaws.JobPublication
@@ -99,6 +101,53 @@ public theorem published_reads_iff
       (usable_range_iff view answer).mpr (fun n => usable _ (valid n))⟩, rfl⟩, ?_⟩
     intro row member
     exact Option.some.inj ((values row.1).symm.trans (supplies row member))
+
+/-- Holding declarations and address resolutions fixed, collection preserves
+a covering exchange exactly when it misses every artifact reachable from
+the replies. This is a test of usability, independent of active pins. -/
+public theorem published_reads_after_collection_iff
+    (history : MembershipHistory Invocation Id Key Provenance JobName Job Diagnostic)
+    (invocation : Invocation) (name : JobName)
+    (allowed : InputObservation Id Key Provenance → Job →
+      Demand Fact (Realization.Interpretation Derivation Output Artifact))
+    (root : Job → Derivation) (asDerivation : Artifact → Option Derivation) (chain : List Output)
+    {names : Set Output} (view : DestinationObservation Artifact Address) (facts : Set Fact)
+    (source : InputObservation Id Key Provenance) (rows : List (names × Artifact))
+    (covered : ∀ n : names, ∃ a, (n, a) ∈ rows) (collected : Set Artifact) :
+    let permitted := fun destination => rows.map Prod.snd ∈ reads (citedResults history
+      invocation name (fun input j =>
+        directResults (allowed input j) asDerivation (root j) chain names destination)
+      facts) source (rows.map Prod.fst)
+    permitted {view with accepted := view.accepted \ collected} ↔
+      permitted view ∧ Disjoint (Availability.referenceClosure view.resolved.refersTo
+        {a | a ∈ rows.map Prod.snd}) collected := by
+  intro permitted
+  have usable (answer : names → Artifact) (seen : ∀ row ∈ rows, answer row.1 = row.2) :
+      AddressedClosure.usable view.references view.resolve (view.accepted \ collected)
+        (Set.range answer) ↔
+      AddressedClosure.usable view.references view.resolve view.accepted (Set.range answer) ∧
+        Disjoint (Availability.referenceClosure view.resolved.refersTo
+          {a | a ∈ rows.map Prod.snd}) collected := by
+    have roots : {a | a ∈ rows.map Prod.snd} = Set.range answer := by
+      ext a
+      rw [Set.mem_ofPred_eq, List.mem_map]
+      constructor
+      · rintro ⟨row, member, rfl⟩
+        exact ⟨row.1, seen row member⟩
+      · rintro ⟨n, rfl⟩
+        obtain ⟨a, member⟩ := covered n
+        exact ⟨(n, a), member, (seen _ member).symm⟩
+    simp only [roots, AddressedClosure.usable_iff_resolved_usable_and_total
+      view.references view.resolve _ _ view.resolved.refersTo (fun _ _ => Iff.rfl),
+      Availability.usable_iff, Set.subset_sdiff, and_right_comm]
+  unfold permitted
+  rw [mem_reads_iff, mem_reads_iff]
+  constructor
+  · rintro ⟨answer, ⟨job, lookup, valid, present⟩, seen⟩
+    obtain ⟨before, misses⟩ := (usable answer seen).mp present
+    exact ⟨⟨answer, ⟨job, lookup, valid, before⟩, seen⟩, misses⟩
+  · rintro ⟨⟨answer, ⟨job, lookup, valid, before⟩, seen⟩, misses⟩
+    exact ⟨answer, ⟨job, lookup, valid, (usable answer seen).mpr ⟨before, misses⟩⟩, seen⟩
 
 /-- The same usable output is reported twice for a two-output selection.
 Both rows agree with the only permitted interpretation, but the omitted
