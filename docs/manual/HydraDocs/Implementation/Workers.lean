@@ -46,6 +46,7 @@ import Hydra.Controller.DurableQueue.Capacity
 import Hydra.Controller.DurableQueue.Pins
 import Hydra.Controller.DurableQueue.RealizationEligibility
 import Hydra.Controller.DurableQueue.SQLiteCursor
+import Hydra.Controller.DurableQueue.SQLiteHeldProgress
 import Hydra.Controller.DurableQueue.SQLiteIdentity
 import Hydra.Controller.JobsetRunRegistry.HeldRevisits
 import Hydra.Controller.LiveAdmission
@@ -318,6 +319,14 @@ Both named consumers pin held-grant reads and cursor updates to the ledger histo
 Each round scans the role’s request range through the highest held request ID seen at the start. Pages sort request IDs numerically, then generations and operations as text. After attempting a page, even if individual calls fail, the consumer saves the last tuple and upper bound together if the cursor revision still matches. An empty suffix starts a fresh round even if the grant at the upper bound disappeared.
 
 Without that limit, a higher request arriving before each one-row pass can keep the scan from returning to the first grant. Higher IDs now wait for a later round. New grants in the remaining range can still join this one. Overlapping consumers can attempt the same page. A {bpref "held-grant-revisit"}[revisit] guarantees neither dispatch nor release.
+:::
+
+:::theorem "held-grant-progress" (parent := "queue-admission-implementation") (uses := "held-grant-rounds, held-grant-revisit") (lean := "Hydra.Completion.ResourceReservedSQLite.heldUpper, Hydra.Completion.ResourceReservedSQLite.markerFields, Hydra.Completion.ResourceReservedSQLite.markerText, Hydra.Completion.ResourceReservedSQLite.held_step, Hydra.Completion.ResourceReservedSQLite.finite_anchors, Hydra.Completion.ResourceReservedSQLite.held_progress")
+Start at a saved marker. A successful `heldRound` keeps the upper bound on a nonempty suffix. On an empty suffix it reads a new maximum and, when a grant remains in range at that read, requests a fresh page. It pairs the last returned tuple with the bound used for that page.
+
+Apply the {bpref "held-grant-revisit"}[page bound] to consecutive winning revisions for one ledger, roster and range. Require exact ordered pages, positive limits and faithful transfer of each saved marker. Include the target request when determining each new maximum. Keep the target visible at the separate fresh read and whenever it is ahead of the cursor within the current bound. Require successful progress through the page budget or the first hit.
+
+A returned page contains the target request, generation and operation. The order key must distinguish that tuple. A projection to request 8 alone would conflate operations 2 and 10. The theorem assumes the SQL observations and cursor handoff. It guarantees no assignment identity or worker action.
 :::
 
 ## Dispatching a named realization

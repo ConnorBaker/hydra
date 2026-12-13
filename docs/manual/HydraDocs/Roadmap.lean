@@ -239,7 +239,7 @@ htmlSplit := .never
 ## Schedule and execute both kinds of work
 
 * *Discovery.* One report per page, selected job on page two, fresh `--once` process per visit. Lose the committed registration reply. Recover the {bpref "named-report-visit"}[same key and first citation] even after evaluator capacity is released.
-* *Admission.* Give both planners {bpref "placement-snapshot-interface"}[identical offers]. Change eligibility after planning. Race two controllers for the last unit. Check eligibility and capacity at grant. Lose the reply and recover without relaunch. Under continued arrivals, distinguish {bpref "bounded-registration-pages"}[deferred registrations] from {bpref "held-grant-revisit"}[already charged grants]. A revisit guarantees neither dispatch nor release.
+* *Admission.* Give both planners {bpref "placement-snapshot-interface"}[identical offers]. Change eligibility after planning. Race two controllers for the last unit. Check eligibility and capacity at grant. Lose the reply and recover without relaunch. Under continued arrivals, distinguish {bpref "bounded-registration-pages"}[deferred registrations] from {bpref "held-grant-progress"}[already charged grants]. A revisit guarantees neither dispatch nor release.
 * *Placement.* Hold offers and limits fixed. Compare forecasts on and off, reverse load and check fallback after meter replacement between readings. Compare {ref "worker-locality-deployment"}[shared input estimates] with traffic. Change stores between probe and dispatch. For each planner measure planning, validation, wait and execution separately as offers, selections and resources grow.
 
 ## Make the local workflow repeatable
@@ -251,7 +251,8 @@ htmlSplit := .never
 ## Survive loss of a host
 
 * *Tested.* {ref "kubernetes-failure-checks"}[Kubernetes] loses the answering gateway and writer host with trigger reply unread. The survivor must recover and admit another trigger. Another jobset uses independent capacity. Builder loss leaves an unresolved charge after reboot.
-* *Open.* Compete across jobsets sharing capacity. Recover or fence the missing producer, account for delegated work and reuse the released slot for another build. Test journal disk loss separately from reboot with retained data.
+* *Check.* In the single-guest `postgres-native-worker-gateway` fixture, kill a gateway during a build. Require another jobset to wait for the same slot until the surviving worker joins the original build. Check both outputs through both gateways.
+* *Open.* Compete across jobsets sharing capacity after host loss. Recover or fence the missing producer, account for delegated work and reuse the released slot for another build. Test journal disk loss separately from reboot with retained data.
 
 ## Parallel work and remaining evidence
 

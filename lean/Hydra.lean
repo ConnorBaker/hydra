@@ -55,6 +55,7 @@ public import Hydra.Controller.DecisionRecovery
 public import Hydra.Controller.DurableQueue
 public import Hydra.Controller.DurableQueue.EligibilityCheck
 public import Hydra.Controller.DurableQueue.Pins
+public import Hydra.Controller.DurableQueue.SQLiteHeldProgress
 public import Hydra.Controller.EvaluationWork
 public import Hydra.Controller.ExecutorDirectory
 public import Hydra.Controller.ExecutorDirectory.Admission

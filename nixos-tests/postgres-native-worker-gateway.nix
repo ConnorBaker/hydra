@@ -67,6 +67,20 @@ let
       user=postgres
     ''}
   '';
+  driver =
+    if headless || routed then
+      ../lean-tests/PostgresNativeWorkerGateway.py
+    else
+      let
+        files = lib.fileset.toSource {
+          root = ../lean-tests;
+          fileset = lib.fileset.unions [
+            ../lean-tests/PostgresNativeWorkerGateway.py
+            ../lean-tests/PostgresSharedCapacity.py
+          ];
+        };
+      in
+      "${files}/PostgresNativeWorkerGateway.py";
   plannerOracle =
     let
       runtime = pkgs.python3.withPackages (python: [
@@ -243,7 +257,7 @@ in
             "HYDRA_FIXTURE_SCHEDULER=${pkgs.lib.getExe leanPrograms.hydra-scheduler}",
             "HYDRA_FIXTURE_ORACLE=${plannerOracle}",
           ''}
-          "${pkgs.python3}/bin/python3", "${../lean-tests/PostgresNativeWorkerGateway.py}",
+          "${pkgs.python3}/bin/python3", "${driver}",
           "${pkgs.lib.getExe leanPrograms.hydra-web-gateway}", "${pkgs.lib.getExe leanPrograms.hydra-lean-evaluator}",
           "${pkgs.lib.getExe leanPrograms.hydra-worker}", "${pkgs.lib.getExe iets}",
           "${postgres}/bin/psql", "${pkgs.sqlite.bin}/bin/sqlite3",

@@ -1,0 +1,69 @@
+"""Observe competition in the one-guest fixed-writer gateway fixture."""
+
+import shlex
+
+
+def trace_client(work, bash, psql):
+    # Each gateway transaction uses a fresh psql. Keep its ordinary stdout,
+    # stderr and exit status, with a private transcript per connection.
+    trace = work / "transactions"
+    trace.mkdir(mode=0o700)
+    client = work / "trace-psql"
+    client.write_text(f'#!{bash}\nexec {shlex.quote(psql)} --log-file={shlex.quote(str(trace))}/$$ "$@"\n')
+    client.chmod(0o700)
+    return str(client)
+
+
+def observe_reuse(query, schema):
+    # Observe the old slot in the transaction that inserts the new one.
+    # Never make the new grant conditional on the state we want to test.
+    query(f"""
+        CREATE TABLE public.reuse (previous numeric, successor numeric, held boolean,
+                                   state text, evidence bytea);
+        CREATE FUNCTION public.observe_reuse() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+          INSERT INTO public.reuse
+            SELECT g.request_id, NEW.request_id, g.held, l.state, l.quiet_evidence
+            FROM {schema}.slot_grants g
+            JOIN {schema}.recoverable_grants r USING (request_id, generation, operation)
+            JOIN {schema}.launches l USING (request_id, generation, assignment)
+            WHERE g.request_id <> NEW.request_id;
+          RETURN NULL;
+        END;
+        $$;
+        CREATE TRIGGER observe_reuse AFTER INSERT ON {schema}.slot_grants
+          FOR EACH ROW EXECUTE FUNCTION public.observe_reuse();
+    """)
+
+
+def wait_for_refusal(work, query, schema, invocation, until):
+    pending = f"""SELECT b.request_id FROM hydra_realization_registration.bindings b
+        JOIN {schema}.recoverable_requests q USING (request_id)
+        WHERE b.invocation = {invocation} AND q.generation = 0
+          AND q.state = 'pending' AND q.winning_operation IS NULL"""
+    request = int(until(lambda: query(pending), "the competing jobset's pending realization"))
+    call = f"SELECT{schema}.reserve_slot_grant({request},0,"
+
+    def refused():
+        for path in (work / "transactions").iterdir():
+            text = path.read_text()
+            lines = text.strip().splitlines()
+            if (lines and lines[-1] == "COMMIT" and call in "".join(text.split())
+                    and any(line.strip() == "reservation-refused" for line in lines)):
+                return True
+        return False
+
+    until(refused, "a committed refusal of this second request while the first owns the slot")
+    assert query(pending) == str(request)
+    assert query(f"SELECT held::text FROM {schema}.slot_grants") == "true"
+    assert query(f"SELECT count(*) FROM {schema}.recoverable_grants") == "1"
+    assert query(f"SELECT count(*) FROM {schema}.launches") == "1"
+    return request
+
+
+def check_reuse(query, schema, invocation, request):
+    previous = int(query("SELECT request_id FROM hydra_realization_registration.bindings "
+                         f"WHERE invocation = {invocation}"))
+    assert query("SELECT previous, successor, held, state, convert_from(evidence, 'UTF8') FROM public.reuse") == (
+        f"{previous}|{request}|f|retired-claimed|whole-action-joined")
+    assert query(f"SELECT request_id FROM {schema}.slot_grants WHERE held") == str(request)
