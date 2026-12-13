@@ -39,15 +39,18 @@ public def Cache.lookup (cache : Cache) (handle : DispatchHandle) (evidence : Ev
     IO (Option (Array Activity)) := do
   return find (← cache.snapshot) handle evidence
 
+/-- Exclude local receipt intervals from worker observations intended for
+the activity protocol. Other unsupported metadata remains visible to validation. -/
+public def protocolRows (rows : Array Activity) : Array Activity :=
+  rows.map fun row => { row with observedElapsedMs := none }
+
 /-- Retain the configured number of recent successful captures. Only a
 single checked output can match the subsequent scoped read. -/
 public def Cache.record (cache : Cache) (handle : DispatchHandle) (result : Bundle)
     (rows : Array Activity) : BaseIO Unit := do
   if cache.limit == 0 then return
   if let some evidence := NativeResult.evidenceOf result then
-    -- The worker read protocol has no representation for local receipt times.
-    let rows := rows.map fun row => { row with observedElapsedMs := none }
-    let entry : Entry := ⟨handle, evidence, rows⟩
+    let entry : Entry := ⟨handle, evidence, protocolRows rows⟩
     unless cache.fits entry do return
     cache.state.atomically do
       modify fun entries => entry :: entries.take (cache.limit - 1)

@@ -17,5 +17,6 @@
       "systems": ["builtin"]
     }
   ],
+  "retainObservations": true,
   "recordActivities": true
 }

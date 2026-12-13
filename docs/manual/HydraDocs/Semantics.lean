@@ -21,6 +21,7 @@ import Hydra.Denotation.PublishedRelease
 import Hydra.Denotation.RealizationAcceptance
 import Hydra.Denotation.RealizationRegistration
 import Hydra.Denotation.ReservedEvidence
+import Hydra.Denotation.SuccessfulDispatch
 import Hydra.Denotation.ReportReordering
 import Hydra.Denotation.StandingObligation
 import Hydra.Denotation.UsageHistory
@@ -727,6 +728,12 @@ The caller validates evidence. Recovery must preserve access to the historical r
 :::theorem "current-dispatch-recovery" (parent := "requests-and-reports") (uses := "grant-receipt, dispatch-obligation") (lean := "Hydra.Completion.GrantRecovery.State.pendingDispatch, Hydra.Completion.GrantRecovery.State.fresh_grant_dispatch, Hydra.Completion.GrantRecovery.State.pending_dispatch_of_steps, Hydra.Completion.GrantRecovery.State.pending_dispatch_candidate_iff")
 A successful fresh grant exposes its dispatch immediately. After any finite history from empty, each pending assignment yields its original operation, claimant, assignment and descriptor.
 If journal occurrences match successful grant identities, a current dispatch qualifies for delivery iff its occurrence lacks an accepted acknowledgment. Eligibility at a snapshot leaves destination effects to the delivery contract.
+:::
+
+:::theorem "successful-dispatch-history" (parent := "requests-and-reports") (uses := "grant-receipt-replay, guarded-completion-preserves-decisions") (lean := "Hydra.Completion.GrantRecovery.State.successfulDispatch, Hydra.Completion.GrantRecovery.State.successful_of_steps, Hydra.Completion.GrantRecovery.State.successful_authority, Hydra.Completion.GrantRecovery.State.observation, Hydra.Completion.GrantRecovery.State.observation_after, Hydra.Completion.GrantRecovery.State.preserves_iff, Hydra.Completion.GrantRecovery.State.replaced_observation")
+In a grant history from empty, each successful decision selects the same original operation, claimant, assignment and descriptor through every finite extension. All previously available answers survive exactly when the reader preserves those values at the dispatches that had already won.
+
+Replace a grant with another for the same claimant and descriptor. If the replacement succeeds but only the earlier grant has a result record, the original receipt survives and the successful invocation still has no observed result.
 :::
 
 :::theorem "current-dispatch-keys" (parent := "requests-and-reports") (uses := "current-dispatch-recovery, grant-receipt-replay") (lean := "Hydra.Completion.DispatchDiscovery.eligibleKeys, Hydra.Completion.DispatchDiscovery.Observes, Hydra.Completion.DispatchDiscovery.mem_eligibleKeys_iff, Hydra.Completion.DispatchDiscovery.mem_eligibleKeys_iff_authority, Hydra.Completion.DispatchDiscovery.observes_iff, Hydra.Completion.DispatchDiscovery.observes_replay_iff")

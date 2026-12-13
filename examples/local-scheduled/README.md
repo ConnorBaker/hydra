@@ -88,7 +88,24 @@ in `_out/local-scheduled`. Evaluation uses `--impure`. Keep inputs, profiles
 and tools unchanged while work is active or recovering.
 
 Repeat the start command to restart. Refresh while the gateway checks
-retained evaluator reports. An old build can retain its status
-and **Evaluator-reported path** while losing the worker name, recorded
-realization path and step details. Trigger again for fresh observations.
-Neither path guarantees the output still exists.
+retained evaluator reports. Reopen the earlier build. The gateway can
+show the original claimant, path and steps without a live worker reply.
+Check the file separately to see whether it still exists.
+
+This example enables two independent options. Both default to `false`.
+
+* In [worker.json](worker.json), `retainObservations` asks the worker to
+  save results in the shared ledger. `recordActivities` enables step capture.
+* In [gateway.json](gateway.json), `remote.namedQueue.readRetainedObservations`
+  allows historical results for claimants in `resultWorkers`.
+  `readActivities` allows step display.
+
+To return to live probes only, turn off the gateway option. To stop new
+writes as well, turn off the worker option. Restart after editing.
+Neither option deletes existing records.
+
+Recording can fail. A retained result can lack a trace or have an empty
+one. With history reads enabled, only a successful lookup with no record
+permits a live probe. If the mandatory reads succeed but the observation
+table is missing, locked against reads or invalid, the build can still
+show its status and **Evaluator-reported path** without worker details.

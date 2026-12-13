@@ -6,6 +6,7 @@ import Hydra.Agent.NamedAuthority.Grpc
 import Hydra.Agent.Grpc
 import Hydra.Agent.Grpc.Activities
 import Hydra.Agent.ActivityCache
+import Hydra.Agent.NamedObservationSQLite
 import Hydra.Agent.Grpc.Footprint
 import Hydra.Agent.Grpc.Footprint.Group
 import Hydra.Store.DerivationFootprint
@@ -107,6 +108,8 @@ private structure Config where
   footprintScope : Option String := none
   /-- Publish the direct build command's observed activities on this named listener. -/
   recordActivities : Option Bool := none
+  /-- Preserve checked direct results for the shared named SQLite history. -/
+  retainObservations : Option Bool := none
   activityCacheEntries : Option Nat := none
   managedNix : Option ManagedNixConfig := none
   deriving FromJson
@@ -168,7 +171,7 @@ private def claimSource (warm : Bool) (presented : Option String) :
   | true, some text => .bound <$> Agent.WorkerInstance.parse text
 
 private def remoteConfig (json : Json) (presented : Option String) : Except String RemoteConfig := do
-  onlyFields json ["namedAuthority", "nix", "nixStore", "profiles", "launchScopes", "footprintScope", "recordActivities", "activityCacheEntries"]
+  onlyFields json ["namedAuthority", "nix", "nixStore", "profiles", "launchScopes", "footprintScope", "recordActivities", "activityCacheEntries", "retainObservations"]
   let raw ← json.getObjVal? "namedAuthority"
   onlyFields raw ["host", "port", "timeoutMs", "history", "scope", "claimant", "trustDirectSuccess", "warmPool"]
   let fields ← raw.getObj?
@@ -392,16 +395,38 @@ private def reconcileManaged
       IO.eprintln s!"managed reconciliation: {error}"
     IO.sleep 1500
 
+private abbrev Recorder := NixRecorder UInt64 UInt64 String
+
+-- Use the exact journal and lineage opened for direct named launches.
+-- Named scope preparation precedes this read. The writer checks that
+-- scope and the claimed grant again in its own transaction.
+private def observationRecorder (ledger : ReservedStore) (launches : Option Launches)
+    (claimant : Option UInt64) : IO Recorder := do
+  let some (_, .sqliteNamed sqlite database) := launches
+    | throw (IO.userError "missing named launch journal")
+  let some lineage := ledger.lineage | throw (IO.userError "missing named launch history")
+  let some principal := claimant | throw (IO.userError "missing named worker claimant")
+  let (_, some scope) ← Agent.ReservationScope.observePinnedSQLite sqlite database .named lineage
+    | throw (IO.userError "missing named worker scope")
+  -- A busy optional table can be prepared again by the first writer.
+  discard (Agent.NamedObservationSQLite.prepare sqlite database lineage scope).toBaseIO
+  return fun handle bundle rows => do
+    unless handle.dispatch.claimant == principal do return
+    let some evidence := Agent.NativeResult.evidenceOf bundle | return
+    Agent.NamedObservationSQLite.write sqlite database lineage scope handle evidence
+      (rows.map Agent.ActivityCache.protocolRows)
+
 private def configuredWorker
     (ledger : ReservedStore UInt64 UInt64 String Decision Read) (launches : Option Launches)
     (managedNix : Option ManagedNixConfig) (nix : System.FilePath) (resolve : String → IO NixSelection)
     (scopes : Std.HashMap String ProvisionedScope)
     (work : String → Except String String) (trustDirectSuccess : Bool)
-    (cache : Option Agent.ActivityCache.Cache := none) :
+    (cache : Option Agent.ActivityCache.Cache := none)
+    (retain : Option Recorder := none) :
     IO (Worker UInt64 UInt64 String Store.Realization.Bundle Decision) := do
   let worker ← match managedNix with
     | none => openNix ledger nix resolve (fun _ => pure false) (launches.map Prod.fst) trustDirectSuccess
-                    (cache.map (·.record))
+                    (cache.map (·.record)) retain
     | some managed => do
       let some (journal, claimReader) := launches
         | throw (IO.userError "managed Nix launch journal missing")
@@ -602,6 +627,12 @@ private def runWorker (file : String) (action : Action) : IO Unit := do
   let (named, durable) := match source with
     | .ledger ledger => (ledger.backend == some "named-sqlite", ledger.durableLaunches == some true)
     | .remote _ => (true, true)
+  if config.retainObservations == some true then
+    unless named && durable && config.managedNix.isNone &&
+        (match source with
+         | .ledger ledger => ledger.claimant.isSome && ledger.evidencedResults != some true
+         | .remote _ => false) do
+      throw (IO.userError "retainObservations requires a direct named-sqlite worker with durable launches and a claimant")
   let nix ← absoluteTool config.nix
     (if config.managedNix.isSome then "HYDRA_WORKER_LOCAL_NIX" else "HYDRA_WORKER_NIX")
   let nixStore ← absoluteTool config.nixStore
@@ -691,7 +722,10 @@ private def runWorker (file : String) (action : Action) : IO Unit := do
     serveWorker host port config.managedNix.isSome worker server
   else
     let (ledger, launches, authority) ← openLedger ledgerConfig config.managedNix.isSome
-    let worker ← configuredWorker ledger launches config.managedNix nix resolve scopes work trust cache
+    let retain ← if config.retainObservations == some true then
+        some <$> observationRecorder ledger launches ledgerConfig.claimant
+      else pure none
+    let worker ← configuredWorker ledger launches config.managedNix nix resolve scopes work trust cache retain
     let worker ← if terminal then do
       let some claimant := ledgerConfig.claimant
         | throw (IO.userError "terminalJoinedFailure requires an exact named claimant")

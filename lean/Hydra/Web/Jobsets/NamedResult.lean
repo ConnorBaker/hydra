@@ -54,6 +54,8 @@ structure Result (q : Query) where
   accepted : agrees q handle evidence = true
   /-- Optional diagnostics for the same dispatch and observed result. -/
   activities : Option Agent.Grpc.Activities.Rows := none
+  /-- The result came from the protected observation history. -/
+  recorded : Bool := false
 
 /-- A missing observation does not change completion or the cited report. -/
 abbrev Reader := (q : Query) → IO (Option (Result q))
@@ -78,14 +80,14 @@ theorem Query.displayed (q : Query) (result : Option (Result q)) (path : String)
     build.reportedPath = (Build.scheduled q.selection .succeeded q.derivationPath q.outputs none).reportedPath := by
   cases result <;> simp [build, Build.scheduled]
 
-/-- Only a positive reply to observation can supply the selected result. -/
+/-- The live probe requires a positive worker observation. -/
 def probe (q : Query) (scope : String) (h : DispatchHandle) (transport : ScopedTransport) :
     IO (Option (Result q)) := do
   match ← (transport.send scope h .observe).toIO with
   | .ok (.observation (some snap)) =>
     match snap.localReply with
     | some (.ok ev) =>
-      if accepted : agrees q h ev = true then return some ⟨h, ev, accepted, none⟩
+      if accepted : agrees q h ev = true then return some ⟨h, ev, accepted, none, false⟩
       else return none
     | _ => return none
   | _ => return none
@@ -121,11 +123,43 @@ local notation "Token" => ST.Internal.Void IO.RealWorld
 control request. A failed read leaves the original observation intact. -/
 def Result.withActivities {q : Query} (r : Result q) (scope : String)
     (route : Transport.Grpc.Endpoint) (deadline : Nat) : BaseIO (Result q) := do
+  if r.recorded then return r
   let query := Agent.Grpc.Activities.Query.mk scope r.handle r.evidence
   let reply ← (Agent.Grpc.Activities.client route deadline query).toBaseIO
   return match reply with
     | .ok (some rows) => { r with activities := some rows }
     | _ => r
+
+/-- The retained path must pass the same citation check as a fresh observation.
+Preserve the trace exactly as disclosed, including absence. -/
+def recorded (q : Query) (h : DispatchHandle) (ev : Evidence)
+    (rows : Option Agent.Grpc.Activities.Rows) : Option (Result q) :=
+  if accepted : agrees q h ev then some ⟨h, ev, accepted, rows, true⟩ else none
+
+/-- A retained result keeps its original claimant, output and trace. In particular
+an absent trace cannot be filled by a later worker on the same route. -/
+theorem recorded_display {q : Query} {h : DispatchHandle} {ev : Evidence}
+    {rows : Option Agent.Grpc.Activities.Rows} {r : Result q}
+    (got : recorded q h ev rows = some r) :
+    let build := q.build (some r)
+    r.handle = h ∧ r.evidence = ev ∧
+      build.worker = some s!"claimant {h.dispatch.claimant}" ∧
+      build.outputPath = some ev.outputPath ∧ build.activities = rows ∧
+      ∀ scope route deadline, r.withActivities scope route deadline = pure r := by
+  unfold recorded at got
+  split at got
+  · cases got
+    exact ⟨rfl, rfl, rfl, rfl, rfl, fun _ _ _ => rfl⟩
+  · contradiction
+
+/-- A retained observation supplies its own output path exactly when the
+original grant, decision assignment and selected report all agree. -/
+theorem recorded_output_iff (q : Query) (h : DispatchHandle) (ev : Evidence)
+    (rows : Option Agent.Grpc.Activities.Rows) (path : String) :
+    (q.build (recorded q h ev rows)).outputPath = some path ↔
+      agrees q h ev = true ∧ ev.outputPath = path := by
+  unfold recorded
+  split <;> simp_all [Query.build, Build.scheduled]
 
 /-- Optional worker diagnostics cannot alter any other displayed field. -/
 theorem Result.withActivities_preserves {q : Query} {r displayed : Result q}
@@ -134,6 +168,10 @@ theorem Result.withActivities_preserves {q : Query} {r displayed : Result q}
     q.build (some displayed) = { q.build (some r) with activities := displayed.activities } ∧
       (displayed = r ∨ Agent.Grpc.Activities.client route deadline
         ⟨scope, r.handle, r.evidence⟩ s = .ok displayed.activities t) := by
+  unfold Result.withActivities at read
+  split at read
+  · cases read
+    exact ⟨rfl, .inl rfl⟩
   let call := Agent.Grpc.Activities.client route deadline ⟨scope, r.handle, r.evidence⟩
   change ST.Out.mk (σ := IO.RealWorld) (match (call.toBaseIO s).val with
     | .ok (some rows) => { r with activities := some rows }
@@ -148,7 +186,7 @@ theorem Result.withActivities_preserves {q : Query} {r displayed : Result q}
     · exact ⟨rfl, .inl rfl⟩
     · exact ⟨rfl, .inr rfl⟩
 
-/-- A result displayed by the scoped adapter came from a successful unary
+/-- A positive result from the live probe came from a successful unary
 observation of exactly the supplied dispatch, under its original scope. -/
 theorem observed {q : Query} {scope : String} {h : DispatchHandle} {r : Result q}
     {call : String → String → ByteArray → IO _root_.Grpc.CallResult} {s t : Token}

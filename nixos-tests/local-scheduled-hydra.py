@@ -344,11 +344,12 @@ with subtest("The checkout example runs both queue stages with HiGHS and serves 
     assert "claimant 19" in machine.succeed(fetch(link, "text/html"))
     assert json.loads(machine.succeed(fetch(link))) == greeting
 
-with subtest("Restart preserves the reported output but clears the worker observation"):
+with subtest("The same build link shows the worker observation after restart"):
     machine.succeed("systemctl restart hydra-example")
-    machine.wait_until_succeeds(fetch(link), timeout=timeout)
+    available = '.status == "succeeded" and .worker == "claimant 19"'
+    machine.wait_until_succeeds(fetch(link) + " | " + shlex.join([tools["jq"], "-e", available]), timeout=timeout)
     retained = json.loads(machine.succeed(fetch(link)))
-    assert retained["status"] == "succeeded" and retained["reportedPath"] == greeting["reportedPath"], retained
-    assert all(retained[key] is None for key in ("worker", "outputPath", "activities")), retained
+    assert retained == greeting, (retained, greeting)
+    assert "claimant 19" in machine.succeed(fetch(link, "text/html"))
     assert read(f"{database}/registry.sqlite", runs) == f"1|{trigger}"
     machine.succeed("systemctl stop hydra-example")

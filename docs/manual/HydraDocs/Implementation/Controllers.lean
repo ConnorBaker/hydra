@@ -1,4 +1,5 @@
 import Hydra.Agent.Grpc
+import Hydra.Agent.NamedObservation.Replay
 import Hydra.Agent.RecoveryPostgres.Routing
 import Hydra.Agent.ReservationScope
 import Hydra.Agent.ReservationScope.Core
@@ -623,14 +624,28 @@ Callers must correlate decision and entries to invocation and selection. Paths a
 :::
 
 :::definition "scheduled-result-reader" (parent := "jobset-web-implementation") (uses := "web-named-queue, native-grpc-endpoints") (lean := "Hydra.Completion.ResourceReservedSQLite.successfulDispatch, Hydra.Web.Jobsets.NamedResult.Query, Hydra.Web.Jobsets.NamedResult.Reader")
-Optional `resultWorkers` reads the successful winner even after release. One SQLite query checks lineage, active worker scope, generation and success. The gateway matches assignment to completion and observes the configured claimant without binding, launching or settling. Missing evidence preserves report and status.
+The gateway uses `resultWorkers` to select allowed claimants. It checks the winning dispatch against the SQLite lineage, active worker scope and successful generation, even after release. It matches the assignment to the decision before reading optional worker evidence. Missing evidence preserves the report and status.
 :::
 
 :::theorem "scheduled-worker-result" (parent := "jobset-web-implementation") (uses := "scheduled-result-reader, scheduled-report-path, worker-result-origin") (lean := "Hydra.Web.Jobsets.NamedResult.agrees, Hydra.Web.Jobsets.NamedResult.Result, Hydra.Web.Jobsets.NamedResult.Query.build, Hydra.Web.Jobsets.NamedResult.Query.displayed, Hydra.Web.Jobsets.NamedResult.Result.supported, Hydra.Web.Jobsets.NamedResult.probe, Hydra.Web.Jobsets.NamedResult.observed, Hydra.Web.Jobsets.NamedResult.interpreted")
 On success `outputPath` comes exactly from the worker. Status and `reportedPath` persist, publication stays empty. Generation, assignment, derivation and output must agree. The descriptor matches the unique report entry. A known path must equal the worker path. Floating entries can gain paths.
 
-A positive gRPC probe requires unary success under the supplied scope and full dispatch. If the corresponding interpreter served it, the observed bundle includes that exact named output and path. Assume correct registry attribution of segmented name, report and request to run, authentic winner and protected worker routing. Delivery, restart recovery and continued presence remain external.
+A positive live gRPC probe requires unary success under the supplied scope and full dispatch. If the corresponding interpreter served it, the observed bundle includes that exact named output and path. Assume correct registry attribution of segmented name, report and request to run, authentic winner and protected worker routing. Delivery, restart recovery and continued presence remain external.
 :::
+
+:::theorem "named-observation-replay" (parent := "jobset-web-implementation") (uses := "successful-dispatch-history, scheduled-worker-result") (lean := "Hydra.Agent.NamedObservation.encode, Hydra.Agent.NamedObservation.decode, Hydra.Agent.NamedObservation.replay, Hydra.Agent.NamedObservation.read_after")
+Given the original encoded bytes, a read for the winning dispatch recovers the selected output evidence exactly when scope and full dispatch match. A retained trace preserves order, repetitions and observed emptiness. An oversized or unrepresentable trace can be omitted while retaining the result.
+:::
+
+A different valid trace for the same dispatch and evidence can also pass the decoder. Recovery therefore relies on the original worker observation, immutable storage and a continuous grant history. The deployment must establish that the ledger returns the winning dispatch in that history. These checks give no current store or retention guarantee.
+
+:::theorem "scheduled-retained-observation" (parent := "jobset-web-implementation") (uses := "scheduled-worker-result, named-observation-replay") (lean := "Hydra.Web.Jobsets.NamedResult.recorded, Hydra.Web.Jobsets.NamedResult.recorded_display, Hydra.Web.Jobsets.NamedResult.recorded_output_iff")
+A recorded result supplies its path exactly when the report and grant checks agree. The build displays the original claimant and disclosed activity trace. A later worker cannot fill an absent trace or replace an empty one. Two runs can produce the same output path but report different steps.
+:::
+
+For a direct worker sharing the named SQLite ledger, `retainObservations` requests recording. The gateway's `remote.namedQueue.readRetainedObservations` permits history reads for configured result claimants without requiring a live worker reply. `readActivities` controls disclosure of the trace. The gateway checks the record against the same grant and report as a live result. When these reads are enabled, the gateway probes a live worker only if the table is readable and the dispatch has no record. A missing table or invalid record leaves the optional result unavailable.
+
+These reads rely on the writer's attribution and a protected ledger. The claimant identifies a logical role. Neither a retained path nor a closed step establishes current availability, physical worker identity or quiescence.
 
 :::theorem "durable-run-verdict" (parent := "jobset-web-implementation") (uses := "gateway-read-after-retry, scheduled-worker-result") (lean := "Hydra.Web.Jobsets.exactSelections, Hydra.Web.Jobsets.exactSelections_iff, Hydra.Web.Jobsets.verdict, Hydra.Web.Jobsets.displayRun, Hydra.Web.Jobsets.displayRun_succeeded_iff, Hydra.Web.Jobsets.ScheduledRead.repeated_selection")
 The durable display reports success exactly when report accounting is complete, evaluation and every build succeeded, and the builds match the registered selections up to order. The comparison preserves name segments, outputs and multiplicity.

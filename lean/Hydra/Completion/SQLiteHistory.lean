@@ -10,14 +10,14 @@ adapters supply their fixed table namespace. -/
 namespace Hydra.Completion.SQLiteHistory
 
 private def run (executable database : System.FilePath) (sql : String)
-    (create : Bool) (setup : String := "") : IO String := do
+    (create : Bool) (setup : String := "") (busyMs : Nat := 5000) : IO String := do
   -- The SQLite 3.53.1 shell can continue within a single SQL argument
   -- after a failed CHECK even with -bail. A separate argument or
   -- complete input line terminates
   -- before either payload transport when the transaction guard fails.
   let pragmas := "PRAGMA synchronous = EXTRA; PRAGMA foreign_keys = ON;\n"
   let options := #["-batch", "-bail", "-init", "/dev/null", "-noheader", "-list",
-    "-cmd", ".timeout 5000"]
+    "-cmd", s!".timeout {busyMs}"]
   let options := if create then options else options.push "-ifexists"
   let args := options ++ #["--", database.toString]
   let header := pragmas ++ setup
@@ -44,13 +44,13 @@ private def validPrefix (name : String) : Bool :=
   !name.isEmpty && name.toList.all (fun c => ('a' ≤ c && c ≤ 'z') || c.isDigit || c == '_')
 
 private def guarded (domain identity : String) (executable database : System.FilePath)
-    (sql : String) : IO String := do
+    (sql : String) (busyMs : Nat := 5000) (condition : String := "1") : IO String := do
   unless validPrefix domain && identity.utf8ByteSize == 64 && (Sql.decodeBlob identity).isSome do
     throw (IO.userError "invalid SQLite ledger identity")
   let guard := s!"
     CREATE TEMP TABLE hydra_lineage_guard (matches INTEGER NOT NULL CHECK (matches = 1));
     INSERT INTO hydra_lineage_guard SELECT EXISTS (
-      SELECT 1 FROM {domain}_lineage WHERE singleton = 1 AND identity = X'{identity}');"
+      SELECT 1 FROM {domain}_lineage WHERE singleton = 1 AND identity = X'{identity}' AND ({condition}));"
   -- Each adapter batch is either one explicit transaction or a single
   -- statement. Keep the guard under the original transaction's lock.
   let body := sql.trimAsciiStart.toString
@@ -61,7 +61,7 @@ private def guarded (domain identity : String) (executable database : System.Fil
     else
       let begin := if body.startsWith "SELECT" then "BEGIN;" else "BEGIN IMMEDIATE;"
       (begin, body ++ "\nCOMMIT;")
-  run executable database command false ("PRAGMA temp_store = MEMORY;\n" ++ begin ++ guard)
+  run executable database command false ("PRAGMA temp_store = MEMORY;\n" ++ begin ++ guard) busyMs
 
 /-- Bind a retained identity to a database path without provisioning it.
 Verification and guarded queries both require the matching lineage row. -/
@@ -98,6 +98,13 @@ comparison is part of the same transaction as the observation or effect. -/
 public def queryPinned (lineage : LedgerLineage) (executable database : System.FilePath)
     (sql : String) : IO String :=
   guarded lineage.domain lineage.identity executable database sql
+
+/-- Pin an optional observation to a lineage and a further adapter predicate
+under the same transaction lock. The busy timeout applies to each SQLite
+lock wait. Zero disables busy retries. -/
+public def queryPinnedWhen (lineage : LedgerLineage) (executable database : System.FilePath)
+    (busyMs : Nat) (condition sql : String) : IO String :=
+  guarded lineage.domain lineage.identity executable database sql busyMs condition
 
 public def initializeStore (executable database : System.FilePath) (schema : String) :
     IO System.FilePath := do

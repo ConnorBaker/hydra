@@ -1,3 +1,4 @@
+import Hydra.Agent.NamedObservationSQLite
 import Hydra.Agent.Recovery
 import Hydra.Agent.ReservationScope
 import Hydra.Completion.ResourceReservedSQLite
@@ -43,6 +44,8 @@ structure Config where
   resultWorkers : Option (Array NamedRealizationConsumer.Route) := none
   /-- Read optional diagnostics only after a checked worker output. -/
   readActivities : Bool := false
+  /-- Allow reads from the protected named ledger for configured result claimants. -/
+  readRetainedObservations : Bool := false
   /-- Publish reservation usage across the whole pool, including other jobsets. -/
   readCapacity : Bool := false
   /-- Opt in to publishing realization route IDs for this queue. -/
@@ -57,6 +60,7 @@ instance : FromJson Config where
       evaluation := ← EvaluationEnrollment.Schedule.decode json
       resultWorkers := ← json.getObjValAs? (Option (Array NamedRealizationConsumer.Route)) "resultWorkers"
       readActivities := ← fromJson? ((← json.getObj?).getD "readActivities" (toJson false))
+      readRetainedObservations := ← fromJson? ((← json.getObj?).getD "readRetainedObservations" (toJson false))
       readCapacity := ← fromJson? ((← json.getObj?).getD "readCapacity" (toJson false))
       schedulerRoster := ← json.getObjValAs? (Option SchedulerRoster) "schedulerRoster" }
 
@@ -190,10 +194,11 @@ private def progress (store : ReservedStore) (launches : Agent.Recovery.Journal 
   | _ => return (entry, some "The scheduler granted a realization")
 
 /-- All optional calls for a page share a deadline, including across workers.
-Only the exact claimant can supply a positive observation. The gateway never
+When authorized, a retained observation of the winning claimant takes
+precedence. Only a clean miss permits the live probe. The gateway never
 asks to bind, launch, settle or refresh a store path. -/
 private def openResults (sqlite database : System.FilePath) (store : ReservedStore)
-    (scope : String) (workers : Array NamedRealizationConsumer.Route) (activities : Bool) :
+    (scope : String) (workers : Array NamedRealizationConsumer.Route) (activities retained : Bool) :
     IO ((Nat → NamedResult.Reader) × (UInt64 → Option (String × Transport.Grpc.Endpoint))) := do
   let some lineage := store.lineage | throw (IO.userError "missing named result lineage")
   let mut routes : Std.HashMap UInt64 Transport.Grpc.Endpoint := {}
@@ -212,8 +217,13 @@ private def openResults (sqlite database : System.FilePath) (store : ReservedSto
         | return none
       let some route := routes[dispatch.claimant]? | return none
       unless dispatch.assignment == q.assignment do return none
+      let h : Agent.Control.DispatchHandle := ⟨q.key, dispatch⟩
+      if retained then
+        if (← IO.monoMsNow) ≥ deadline then return none
+        if let some (ev, rows) ← Agent.NamedObservationSQLite.read sqlite database lineage scope h then
+          return NamedResult.recorded q h ev (if activities then rows else none)
       let untilMs := min deadline (← route.deadline)
-      NamedResult.probe q scope ⟨q.key, dispatch⟩ (WorkerDispatch.ScopedTransport.viaGrpc
+      NamedResult.probe q scope h (WorkerDispatch.ScopedTransport.viaGrpc
         (fun service method body => route.callBefore untilMs service method body))
     catch _ => return none
   return (reader, fun claimant => if activities then routes[claimant]?.map (scope, ·) else none)
@@ -294,7 +304,7 @@ def openSQLiteWithIdentity (sqlite database : System.FilePath) (config : Config)
   DurableQueue.SQLiteIdentity.pin sqlite database identity
   let launches ← Agent.Recovery.openNamedSQLite sqlite config.ledger
   let (results, activityRoute) ← openResults sqlite config.ledger store.authority identity (config.resultWorkers.getD #[])
-    config.readActivities
+    config.readActivities config.readRetainedObservations
   let evaluation := readAssignment registry config store.authority (selected sqlite database encode)
   let some lineage := store.authority.lineage | throw (IO.userError "missing named queue lineage")
   return (⟨enroll config, evaluation, progress store.authority launches, results, activityRoute,

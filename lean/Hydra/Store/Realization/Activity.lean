@@ -13,7 +13,7 @@ public inductive ActivityKind where
   | build
   | substitute
   | copy
-  deriving BEq, Repr
+  deriving BEq, DecidableEq, Repr
 
 public instance : ToJson ActivityKind := ⟨fun kind => toJson (match kind with
   | .build => "build"
@@ -24,7 +24,7 @@ public instance : ToJson ActivityKind := ⟨fun kind => toJson (match kind with
 public inductive ActivityOutcome where
   | succeeded
   | failed
-  deriving BEq, Repr
+  deriving BEq, DecidableEq, Repr
 
 public instance : ToJson ActivityOutcome := ⟨fun status => toJson (match status with
   | .succeeded => "succeeded"
@@ -48,7 +48,7 @@ public structure Activity where
   /-- Milliseconds between receipt of matching start and stop records.
   This interval can include buffering and scheduling delays. -/
   observedElapsedMs : Option Nat := none
-  deriving ToJson, Repr
+  deriving ToJson, DecidableEq, Repr
 
 /-- One request's optional activity sink. A provider with no observation
 can omit the callback without changing the request's outcome. -/

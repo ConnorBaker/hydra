@@ -257,6 +257,7 @@ def fixture(helpers, gateway, evaluator, scheduler, worker, sqlite, iets, nix, n
                  "scheduler opened before gateway")
         first = start(gateway, config, web, "gateway")
         worker_settings["recordActivities"] = True
+        worker_settings["retainObservations"] = True
         agent = start(worker, worker_settings, builder, "worker")
 
         def registrations_snapshot():
@@ -386,6 +387,7 @@ def fixture(helpers, gateway, evaluator, scheduler, worker, sqlite, iets, nix, n
         check_result(latest(), True, trace=True)
 
         # The same completed invocation still yields its checked output without an activity read.
+        scheduled["readRetainedObservations"] = True
         scheduled.pop("readActivities")
         plain = start(gateway, config, web, "without-activities")
         check_result(request(web)["jobset"]["latest"], True)
@@ -393,7 +395,7 @@ def fixture(helpers, gateway, evaluator, scheduler, worker, sqlite, iets, nix, n
 
         # The same successful assignment is still in the live worker cache.
         # A gateway without an eligible route cannot recover its local reply.
-        scheduled.pop("resultWorkers")
+        routes = scheduled.pop("resultWorkers")
         fallback = start(gateway, config, web, "without-results")
         check_result(request(web)["jobset"]["latest"], False)
         stop(fallback)
@@ -402,17 +404,47 @@ def fixture(helpers, gateway, evaluator, scheduler, worker, sqlite, iets, nix, n
         check_result(request(web)["jobset"]["latest"], False)
         stop(wrong)
 
+        # The replacement gateway still reads the live worker. The second
+        # reader also has permission to look up the retained dispatch.
+        scheduled.update(resultWorkers=routes, readActivities=True)
+        start(gateway, config, web, "retained")
+        def saved():
+            return request(web)["jobset"]["latest"]
+        check_result(saved(), True, trace=True)
+        # Removing the row alone permits the live probe.
+        with closing(sqlite3.connect(ledger)) as db:
+            with db:
+                db.execute("CREATE TEMP TABLE archive AS SELECT * FROM hydra_resource_worker_observations")
+                db.execute("DELETE FROM hydra_resource_worker_observations")
+            check_result(saved(), True, trace=True)
+            with db:
+                db.execute("INSERT INTO hydra_resource_worker_observations SELECT * FROM archive")
+        # A malformed observation must not be patched up from a different
+        # source, even while the original live worker can still answer.
+        [(reply,)] = rows(ledger, "SELECT reply FROM hydra_resource_worker_observations")
+        with closing(sqlite3.connect(ledger)) as db, db:
+            db.execute("UPDATE hydra_resource_worker_observations SET reply=X'01'")
+        check_result(saved(), False)
+        check_result(latest(), True, trace=True)
+        with closing(sqlite3.connect(ledger)) as db, db:
+            db.execute("UPDATE hydra_resource_worker_observations SET reply=?", (reply,))
+
         # A prior observation is no promise of continued availability.
         subprocess.run([nix_store, "--store", store, "--delete", output], env=env, check=True, timeout=15)
         assert not output.exists()
         check_result(latest(), True, trace=True)
+        original = saved()["builds"]
         stop(agent)
         check_result(latest(), False)
+        assert saved()["builds"] == original
         start(worker, worker_settings, builder, "worker-restarted")
         assert trigger(replacement) == replay
         final = latest()
         assert final["status"] == "succeeded", final
         check_result(final, False)
+        recovered = saved()
+        check_result(recovered, True, trace=True)
+        assert recovered["builds"] == original
         assert not output.exists() and registrations_snapshot() == retained
         assert rows(ledger, claims) == [("17", 0), ("29", 0)]
         assert len(rows(registrations, "SELECT invocation FROM hydra_realization_intents")) == 1

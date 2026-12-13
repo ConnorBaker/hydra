@@ -249,7 +249,11 @@ Open [local/hello](http://127.0.0.1:3011/jobset/local/hello), select *Evaluate j
 
 The example enables `readSchedulerRoster` in `deployment.json`. It defaults to false and requires a bundled scheduler when enabled. The launcher supplies `remote.namedQueue.schedulerRoster` from the scheduler configuration at startup and rejects this field in `gateway.json`. Use identical resolved registry and ledger paths in both configurations. Restart the bundle to pick up route changes.
 
-Wait for work to settle before Ctrl+C. Interruption can leave a slot charged. Keep inputs and profiles stable and preserve the three databases in `_out/local-scheduled` together. After restart, a successful build can retain the evaluator’s path while losing worker and step details. Trigger again for fresh observations.
+Wait for work to settle before Ctrl+C. Interruption can leave a slot charged. Keep inputs and profiles stable and preserve the three databases in `_out/local-scheduled` together. After restart, reopen a successful build. The gateway can recover the {bpref "scheduled-retained-observation"}[recorded path and steps] for its winning dispatch without a live worker reply.
+
+The example enables two independent options, both off by default. The direct worker’s `retainObservations` requests best-effort recording in the named SQLite ledger. The gateway’s `remote.namedQueue.readRetainedObservations` allows history reads for claimants in `resultWorkers`. Protect the ledger and restrict access to callers authorized to see past results. Records take space and have no automatic expiry.
+
+Only a successful lookup with no record permits a live probe when history reads are enabled. If mandatory reads succeed, a missing observation table, a lock blocking the optional read or a conflicting record hides worker details while preserving the verdict. Neither the path nor the claimant establishes current availability.
 
 ## Comparing two evaluators locally
 %%%

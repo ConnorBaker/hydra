@@ -167,6 +167,17 @@ reject(footprint, listen, instance=uid)
 plain = dict(scope, originStore="daemon", targetStore="daemon")
 reject(dict(direct, footprintScope=identity, launchScopes=[plain]), listen)
 reject(managed, listen)
+# Only ordinary direct workers sharing the named ledger can retain observations.
+retention = "retainObservations requires a direct named-sqlite worker"
+reject(dict(direct, retainObservations=True), retention)
+reject(dict(direct, retainObservations=False), listen)
+reject(dict(managed, retainObservations=True), retention)
+retaining = dict(nix=sqlite, nixStore=sqlite, ledger=managed["ledger"], retainObservations=True)
+for invalid in ({"backend": "sqlite"}, {"durableLaunches": False},
+                {"claimant": None}, {"evidencedResults": True}):
+    reject(dict(retaining, ledger=dict(retaining["ledger"], **invalid)), retention)
+reject(retaining, listen)
+reject(dict(retaining, recordActivities=True), listen)
 reject(dict(managed, launchScopes=[scope]), "managed Nix launch scopes require a prepared local store")
 reject(dict(managed, ledger={"pool": "test", "durableLaunches": True}),
        "footprintScope requires a named claimant")

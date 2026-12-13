@@ -226,7 +226,46 @@ private def checkActivities : IO Unit := do
   let some #[] := decodeReply query reply | throw (IO.userError "empty observation was lost")
   unless ok.code == .ok do throw (IO.userError "empty observation failed")
 
+open Lean Hydra.Agent.ExecutionAuthority in
+private def checkRecorder : IO Unit := do
+  let base := "00000000000000000000000000000000-job.drv"
+  let drv := "/nix/store/" ++ base
+  let path := "/nix/store/11111111111111111111111111111111-job"
+  let doc : Hydra.Evaluator.DerivationJson.Document :=
+    ⟨#[(base, ⟨"x86_64-linux", #[("out", .deferred)], #[], #[]⟩)]⟩
+  let report := Json.arr #[Json.mkObj [("drvPath", .str drv), ("outputs", Json.mkObj [("out", .str path)])]]
+  let bundle ← IO.ofExcept (Hydra.Store.Realization.observeBuild ⟨"nix-store", "worker"⟩
+    "/nix/store" doc drv report.compress)
+  let expected : Evidence := ⟨drv, "out", path⟩
+  let trace : Hydra.Agent.Grpc.Activities.Rows :=
+    #[{ kind := .build, subject := drv, closed := true, observedElapsedMs := some 0 }]
+  for (capture, rows) in [(false, none), (true, none), (true, some #[]), (true, some trace)] do
+    let client ← IO.mkRef false
+    let published ← IO.mkRef none
+    let records ← IO.mkRef #[]
+    let observe : NixObserver UInt64 UInt64 String := fun _ _ seen => published.set (some seen)
+    let retain : NixRecorder UInt64 UInt64 String := fun h result seen => do
+      records.modify (·.push (h, Hydra.Agent.NativeResult.evidenceOf result, toJson seen))
+      throw (IO.userError "optional write failed")
+    let realize := fun (sink : Option Hydra.Store.Realization.Observer) => do
+      client.set sink.isSome
+      if let some emit := sink then
+        if let some seen := rows then emit seen
+      return bundle
+    let answer ← NixSelection.runObserved realize handle (if capture then some observe else none) (some retain)
+    let #[(actual, evidence, saved)] ← records.get | throw (IO.userError "expected one observation")
+    unless (← client.get) == capture && actual == handle && evidence == some expected &&
+        Hydra.Agent.NativeResult.evidenceOf answer == some expected &&
+        saved == toJson rows && toJson (← published.get) == saved do
+      throw (IO.userError "recorder lost identity, changed capture or changed successful result")
+    let failed ← (NixSelection.runObserved (fun sink => do
+      discard (realize sink)
+      throw (IO.userError "invalid build result")) handle (some observe) (some retain)).toBaseIO
+    unless !failed.isOk && (← records.get).size == 1 do
+      throw (IO.userError "recorded a failed command")
+
 def main : IO Unit := do
+  checkRecorder
   checkActivities
   checkFields
   checkEnvelope
