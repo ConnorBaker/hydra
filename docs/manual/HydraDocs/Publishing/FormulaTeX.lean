@@ -57,7 +57,7 @@ private def symbol (fn : Expr) : MetaM String := do
   if fn.isFVar then return ← identifier (← fn.fvarId!.getUserName)
   let .const n _ := fn | throwError "Unsupported formula head {fn}"
   if n == `Sum.getLeft? then return "\\mathrm{getLeft?}"
-  unless [`Hydra.Joint.run, `Hydra.Joint.Frame, `Hydra.Demand, `Hydra.Demand.bind, `Hydra.Demand.residual,
+  unless [`SetRel.comp, `Hydra.Joint.run, `Hydra.Joint.Frame, `Hydra.Demand, `Hydra.Demand.bind, `Hydra.Demand.residual,
       `Hydra.Evaluation.Discovery.lookup, `Hydra.Evaluation.Discovery.report, `Hydra.Evaluation.Discovery.coverage,
       `Hydra.Evaluation.Outcome.present, `Hydra.Evaluation.Outcome.error, `Hydra.Evaluation.Outcome.unknown,
       `Hydra.Evaluation.Outcome.absent, `Hydra.Publication.published, `Hydra.Capacity.withinCapacity,
@@ -135,7 +135,7 @@ private partial def render (expr : Expr) (outer : Nat := 0) : MetaM String := do
       return ← infixTeX p op a b
     let head ← symbol fn
     if args.isEmpty then return head
-    return head ++ "(" ++ String.intercalate ", " (← args.mapM fun a => render a) ++ ")"
+    return head ++ "(" ++ String.intercalate ",\\allowbreak " (← args.mapM fun a => render a) ++ ")"
 
 /-- Render the proposition of a checked declaration, treating leading data and
 type parameters as fixed in context. Every proof premise stays visible. -/

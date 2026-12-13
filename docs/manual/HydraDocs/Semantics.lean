@@ -30,8 +30,6 @@ import Hydra.Scheduler.Admission
 import Hydra.Scheduler.BudgetSelection
 import Hydra.Usage.Pause
 import Hydra.Usage.ProfileCharge
-import HydraDocs.Formula.Demand
-import HydraDocs.Formula.Publication
 import VersoBlueprint
 import VersoManual
 
@@ -96,7 +94,7 @@ Independent choices can yield a {bpref "mixed-output-counterexample"}[tuple no r
 Evidence and composition
 :::
 
-:::definition "evidence-demand" (parent := "demand") (lean := "Hydra.Demand, Hydra.Demand.bind, Hydra.Demand.mem_bind, Hydra.Demand.residual, Hydra.Demand.residual_apply, HydraDocs.Formula.demand, HydraDocs.Formula.bind, HydraDocs.Formula.residual")
+:::definition "evidence-demand" (parent := "demand") (lean := "Hydra.Demand, Hydra.Demand.bind, Hydra.Demand.mem_bind, Hydra.Demand.residual, Hydra.Demand.residual_apply")
 A {ref "design-demand"}[demand] maps accepted facts to justified results. A monotone demand preserves every justified result when facts are added. Binding uses the same facts for both stages. A residual supplies some facts in advance.
 :::
 
@@ -539,7 +537,7 @@ Publication requires every selected name to resolve to a usable root under one r
 Retention fixes references and requires publication at every promised observation.
 :::
 
-:::theorem "publication-establishes-usability" (parent := "availability") (uses := "publication-observation, usable-root-adjunction") (lean := "Hydra.Publication.published_iff, Hydra.Publication.published_union, HydraDocs.Formula.batch")
+:::theorem "publication-establishes-usability" (parent := "availability") (uses := "publication-observation, usable-root-adjunction") (lean := "Hydra.Publication.published_iff, Hydra.Publication.published_union")
 Publication holds iff every selected lookup succeeds and the destination accepts the joint reference closure.
 With fixed realization and view, the {ref "design-usable-outputs"}[union of two selections] is published exactly when each selection is published.
 :::
@@ -1131,7 +1129,7 @@ Planning and progress under partial evidence
 A frame pairs context and ordered bundle history. Start with justified history. Each effect checks prerequisites at use. One permitted outcome fixes both next context and optional emission. Fulfillment requires one execution whose final observation and exact history justify the answer. Preserve correlations in bundles and demand. Separate output checks may combine incompatible realizations. Shared pools need {bpref "authority-and-capacity"}[authority checks] in the effects.
 :::
 
-:::theorem "plan-execution-refinement" (parent := "planning-and-progress") (uses := "joint-fulfillment") (lean := "Hydra.Joint.run_append, Hydra.Joint.history_prefix, Hydra.Joint.at_use, Hydra.Joint.Refines, Hydra.Joint.Refines.append, Hydra.Joint.Refines.possible, Hydra.Joint.incompatible_cut, HydraDocs.Formula.frame, HydraDocs.Formula.plans")
+:::theorem "plan-execution-refinement" (parent := "planning-and-progress") (uses := "joint-fulfillment") (lean := "Hydra.Joint.run_append, Hydra.Joint.history_prefix, Hydra.Joint.at_use, Hydra.Joint.Refines, Hydra.Joint.Refines.append, Hydra.Joint.Refines.possible, Hydra.Joint.incompatible_cut")
 Concatenation composes relations through one frame. Refinement preserves successful endpoints under context projection and the entire emitted history. Refinements using the same projection compose and preserve possible answers for observers using it. Erasing history can join incompatible pairs. An always-blocking implementation refines vacuously.
 :::
 

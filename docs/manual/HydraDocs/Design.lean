@@ -1,15 +1,15 @@
 import Hydra.Denotation.BackendContract
 import Hydra.Denotation.Capacity
 import Hydra.Denotation.Delivery
+import Hydra.Denotation.Demand
 import Hydra.Denotation.Evaluation
 import Hydra.Denotation.EvaluationCost
 import Hydra.Denotation.JobsetObservation
+import Hydra.Denotation.JointExecution
 import Hydra.Denotation.ObservationKeys
 import Hydra.Denotation.Publication
 import Hydra.Denotation.Service
 import Hydra.Denotation.StandingDemand
-import HydraDocs.Formula.Demand
-import HydraDocs.Formula.Publication
 import HydraDocs.Publishing.Formula
 import VersoBlueprint
 import VersoManual
@@ -98,15 +98,15 @@ An {tech}[input observation] carries an identity, effective inputs and provenanc
 tag := "design-demand"
 %%%
 
-A {bpref "evidence-demand"}[demand] `D` maps a set of accepted facts `E` to a set of justified answers. Write `F` for the type of facts and `A` for the type of answers.
+A {bpref "evidence-demand"}[demand] maps a set of accepted facts to the results they justify.
 
-{formula}`HydraDocs.Formula.demand`
+{formula}`Hydra.Demand`
 
-A continuation `K` selects the next demand from an earlier answer `a`. The same facts must justify `a` and the final answer `b`.
+The continuation `next` selects a demand based on the first answer. The same facts must justify that answer and the final result.
 
-{formula}`HydraDocs.Formula.bind`
+{formula}`Hydra.Demand.mem_bind`
 
-{bpref "reuse-accepted-evidence"}[Supplying facts early] with an initial set `X` gives {inlineFormula}`HydraDocs.Formula.residual`. {bpref "finite-support-monotonicity"}[Finite positive supports] imply monotonicity while the acceptance context stays fixed.
+{bpref "reuse-accepted-evidence"}[Supplying facts early] gives {inlineFormula}`Hydra.Demand.residual_apply`. {bpref "finite-support-monotonicity"}[Finite positive supports] imply monotonicity while the acceptance context stays fixed.
 
 # When two answers belong together
 %%%
@@ -147,9 +147,9 @@ An {bpref "attributed-job-publication"}[attributed publication] assigns an artif
 
 {bpref "restrict-realization-witness"}[Restricting a selection] preserves its witness. Extending it requires checking all outputs together. Combining outputs from two admissible realizations can produce a {bpref "mixed-output-counterexample"}[pair that neither permits].
 
-Fix the interpretation `r`, reference relation `refs`, availability function `avail`, derivation `d`, destination `v` and observation `t`. A selection is published when every selected output is defined and usable there. For selections `S` and `T`, {bpref "publication-establishes-usability"}[publication distributes over union].
+Fix one interpretation of the derivation, a reference relation and a view of available artifacts at the destination. A selection is published when every selected output is defined and usable there. Under those same conditions, {bpref "publication-establishes-usability"}[publication distributes over union].
 
-{formula}`HydraDocs.Formula.batch`
+{formula}`Hydra.Publication.published_union`
 
 Two {bpref "receipt-handoff-session"}[receipts] can each match its request while the first root disappears before the second arrives. {bpref "joint-capture-transfer"}[Joint verification] needs one coherent view. {bpref "publication-retention-contract"}[Retention] requires a permitted route supplying *all* roots at each promised observation. The route may vary over time.
 
@@ -183,11 +183,11 @@ tag := "design-recovery"
 
 ## Effects
 
-A configuration pairs the current state with the ordered results so far. For states `C` and result bundles `B`, {inlineFormula}`HydraDocs.Formula.frame`. The relation `run` connects the initial and final configurations of a plan. The {bpref "plan-execution-refinement"}[composition law] relates consecutive plans `p` and `q` through one intermediate configuration.
+A configuration pairs the current state with the ordered results so far. For a state type `C` and result bundle type `B`, {inlineFormula}`Hydra.Joint.Frame`. The relation `run` connects the initial and final configurations of a plan.
 
-{formula}`HydraDocs.Formula.plans`
+{formula}`Hydra.Joint.run_append`
 
-The shared configuration `y` includes the entire sequence of results. After the first plan emits a result, a second plan requiring an empty history cannot start.
+The {bpref "plan-execution-refinement"}[composition] on the right runs `p` first, then `q`, through one shared intermediate configuration. After the first plan emits a result, a second plan requiring an empty history cannot start.
 
 ## Admission and accounting
 %%%

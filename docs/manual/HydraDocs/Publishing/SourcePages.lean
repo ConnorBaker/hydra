@@ -75,7 +75,7 @@ private partial def checkFormulas (sources : Sources) (part : Verso.Doc.Part Man
 private def writeSources (doc : Verso.Doc.Part Manual)
     (manifest : PreviewManifest.File) (site : System.FilePath) : IO Unit := do
   let workspace ← IO.FS.realPath "."
-  let sourceRoots := #[workspace / "lean", workspace / "docs" / "manual" / "HydraDocs" / "Formula", workspace / ".lake" / "packages"]
+  let sourceRoots := #[workspace / "lean", workspace / ".lake" / "packages"]
   let mut sources : Sources := {}
   let mut pages : Std.HashMap Name (System.FilePath × Nat) := {}
   for preview in manifest.previews do
