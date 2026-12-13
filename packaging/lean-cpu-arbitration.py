@@ -22,7 +22,7 @@ from typing import NamedTuple
 RUN = "@systemd@/bin/systemd-run"
 CTL = "@systemd@/bin/systemctl"
 POLICY = "@policy@/bin/hydra-cpu-policy"
-HELPER = "@leanRuntime@/bin/hydra-managed-build"
+HELPER = "@managedBuild@"
 NIX = "@nix@/bin/nix"
 ROOT = Path("/run/hydra-cpu")
 CGROUPS = Path("/sys/fs/cgroup")

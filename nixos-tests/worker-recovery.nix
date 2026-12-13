@@ -2,7 +2,7 @@
   system,
   nixpkgs,
   worker,
-  leanLibrary,
+  leanPrograms,
 }:
 
 let
@@ -13,7 +13,7 @@ let
   nix = "${pkgs.nix}/bin/nix";
   sqlite = "${pkgs.sqlite}/bin/sqlite3";
   client = pkgs.writeText "worker-recovery.lean" (builtins.readFile ./WorkerRecovery.lean);
-  driver = "${leanLibrary}/bin/hydra-lean --run ${client}";
+  driver = "${pkgs.lib.getExe leanPrograms.hydra-lean} --run ${client}";
   traceNix = pkgs.writeShellScript "trace-recovery-nix" ''
     set -eu
     for argument in "$@"; do
@@ -51,7 +51,7 @@ in
       writableStore = true;
       memorySize = 2048;
       additionalPaths = [
-        leanLibrary
+        leanPrograms.hydra-lean
         pkgs.bash
       ];
     };

@@ -2,7 +2,6 @@
 # CI only recompiles hydra's own crates.
 {
   lib,
-  runCommand,
   version,
   craneLib,
   protobuf,
@@ -80,25 +79,99 @@ let
     "hydra-ad-hoc/otel"
   ];
 
-  # `cargoArtifacts` is a whole-workspace `buildDepsOnly`, so its dependencies
-  # are compiled with the features unified across every member. Building a
-  # single member with `--package` resolves a *narrower* feature set
-  # (`resolver = "2"` does not unify across members), so the fingerprints do not
-  # match and cargo recompiles the entire dependency tree. Build `--workspace`
-  # here instead, matching the deps build exactly, and let each crate pick its
-  # binary out of the result.
-  workspace = craneLib.buildPackage (
-    commonArgs
-    // {
-      inherit version cargoArtifacts;
-      cargoExtraArgs = lib.concatStringsSep " " (
-        [ "--workspace" ]
-        ++ lib.optional (features != [ ]) "--features ${lib.concatStringsSep "," features}"
-      );
-      # Tests run in the separate `tests` check below.
-      doCheck = false;
-    }
+  # Keep workspace feature unification (including optional dependencies)
+  # for every binary. --bin restricts the build roots without the feature
+  # changes caused by selecting a single package with --package.
+  cargoExtraArgs = lib.concatStringsSep " " (
+    [ "--locked --workspace" ]
+    ++ lib.optional (features != [ ]) "--features ${lib.concatStringsSep "," features}"
   );
+  buildArgs = commonArgs // {
+    inherit version cargoExtraArgs;
+    # Share the matching dependency build across telemetry-enabled binaries.
+    cargoArtifacts =
+      if withOtel then
+        craneLib.buildDepsOnly (commonArgs // { inherit cargoExtraArgs; })
+      else
+        cargoArtifacts;
+    doCheck = false;
+  };
+  workspace = craneLib.buildPackage buildArgs;
+
+  # Follow local production dependencies, including build scripts and all
+  # target tables. Cargo resolves versions, features and platform predicates.
+  workspaceDeps = (lib.importTOML ../Cargo.toml).workspace.dependencies;
+  localDeps =
+    { key }:
+    let
+      manifest = lib.importTOML (key + "/Cargo.toml");
+      paths =
+        table:
+        lib.concatLists (
+          lib.mapAttrsToList (
+            name: dep:
+            if dep ? path then
+              [ { key = key + "/${dep.path}"; } ]
+            else if dep.workspace or false && workspaceDeps.${name} ? path then
+              [ { key = ../. + "/${workspaceDeps.${name}.path}"; } ]
+            else
+              [ ]
+          ) table
+        );
+    in
+    lib.concatMap (
+      section: paths (section.dependencies or { }) ++ paths (section.build-dependencies or { })
+    ) ([ manifest ] ++ builtins.attrValues (manifest.target or { }));
+
+  componentSource =
+    pname:
+    let
+      members = map (m: m.key) (
+        builtins.genericClosure {
+          startSet = [ { key = ../subprojects + "/${pname}"; } ];
+          operator = localDeps;
+        }
+      );
+    in
+    lib.fileset.toSource {
+      root = ../.;
+      fileset = lib.fileset.unions (
+        [
+          ../Cargo.toml
+          ../Cargo.lock
+          ../.cargo
+          ../.sqlx
+        ]
+        ++ lib.optional (lib.elem ../subprojects/crates/proto members) ../subprojects/proto
+        ++ lib.concatMap (dir: [
+          (dir + "/Cargo.toml")
+          (dir + "/src")
+          (lib.fileset.maybeMissing (dir + "/build.rs"))
+          (lib.fileset.maybeMissing (dir + "/sqlx.toml"))
+        ]) members
+      );
+    };
+
+  # Cargo still needs targets for every manifest in the workspace. Reuse
+  # Crane's dependency skeleton for members outside this binary's closure.
+  dummySrc = craneLib.mkDummySrc commonArgs;
+  mkCrate =
+    { pname, meta }:
+    craneLib.buildPackage (
+      buildArgs
+      // {
+        inherit pname;
+        src = componentSource pname;
+        postPatch = ''
+          cp -r --update=none ${dummySrc}/subprojects .
+        '';
+        cargoBuildExtraArgs = "--bin ${pname}";
+        meta = {
+          mainProgram = pname;
+        }
+        // meta;
+      }
+    );
 
   # Lints with the default features only: enabling more would not match
   # `cargoArtifacts` and recompile every dependency.
@@ -133,24 +206,6 @@ let
       cargoClippyExtraArgs = "--all-targets -- -D warnings";
     }
   );
-  # Each crate is just its binary lifted out of the shared build, so there is
-  # nothing crate-specific left to keep in a `package.nix` of its own.
-  mkCrate =
-    {
-      pname,
-      meta,
-    }:
-    runCommand "${pname}-${version}"
-      {
-        meta = {
-          mainProgram = pname;
-        }
-        // meta;
-      }
-      ''
-        mkdir -p "$out/bin"
-        cp "${workspace}/bin/${pname}" "$out/bin/${pname}"
-      '';
 in
 {
   inherit

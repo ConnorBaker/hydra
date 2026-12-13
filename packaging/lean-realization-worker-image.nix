@@ -4,17 +4,21 @@
 }:
 
 let
+  inherit (leanRuntime.components) hydra-worker hydra-managed-build;
   # The named authority runs separately. The direct worker never invokes
   # the managed build helper whose path is embedded in the host binary.
   worker =
     pkgs.runCommand "hydra-direct-worker"
       {
         nativeBuildInputs = [ pkgs.removeReferencesTo ];
-        disallowedReferences = [ leanRuntime ];
+        disallowedReferences = [
+          hydra-worker
+          hydra-managed-build
+        ];
       }
       ''
-        install -Dm755 ${leanRuntime}/bin/hydra-worker "$out/bin/hydra-realization-worker"
-        remove-references-to -t ${leanRuntime} "$out/bin/hydra-realization-worker"
+        install -Dm755 ${pkgs.lib.getExe hydra-worker} "$out/bin/hydra-realization-worker"
+        remove-references-to -t ${hydra-managed-build} "$out/bin/hydra-realization-worker"
         ln -s ${pkgs.nix}/bin/nix "$out/bin/nix"
         ln -s ${pkgs.nix}/bin/nix-store "$out/bin/nix-store"
       '';

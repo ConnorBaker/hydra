@@ -1,12 +1,12 @@
 {
   system,
   nixpkgs,
-  leanLibrary,
+  leanPrograms,
 }:
 
 let
   pkgs = nixpkgs.legacyPackages.${system};
-  verifier = "${leanLibrary}/bin/hydra-check-worker-admission";
+  verifier = pkgs.lib.getExe leanPrograms.hydra-check-worker-admission;
   name = "hydra-worker-admission";
   directory = "/run/${name}";
   marker = "${directory}/admitted";

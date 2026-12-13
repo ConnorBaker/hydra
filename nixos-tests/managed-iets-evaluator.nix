@@ -2,8 +2,7 @@
   system,
   nixpkgs,
   iets,
-  leanRuntime,
-  leanLibrary,
+  leanPrograms,
 }:
 
 let
@@ -139,9 +138,9 @@ let
     timeout = "${pkgs.coreutils}/bin/timeout";
     nix = "${pkgs.nix}/bin/nix";
     nixStore = "${pkgs.nix}/bin/nix-store";
-    evaluator = "${leanRuntime}/bin/hydra-lean-evaluator";
-    forecast = "${leanRuntime}/bin/hydra-phase-forecast";
-    gateway = "${leanRuntime}/bin/hydra-web-gateway";
+    evaluator = pkgs.lib.getExe leanPrograms.hydra-lean-evaluator;
+    forecast = pkgs.lib.getExe leanPrograms.hydra-phase-forecast;
+    gateway = pkgs.lib.getExe leanPrograms.hydra-web-gateway;
     launcher = toString launcher;
     burst = toString burst;
     meterSystemctl = toString meterSystemctl;
@@ -151,7 +150,7 @@ let
     fastSource = toString fastSource;
     reportSource = toString reportSource;
     largeSource = toString largeSource;
-    driver = "${leanLibrary}/bin/hydra-lean";
+    driver = pkgs.lib.getExe leanPrograms.hydra-lean;
     largeDriver = "${./ManagedIetsStart.lean}";
     loseManagerReply = toString loseManagerReply;
     truncateManagedStream = toString truncateManagedStream;
@@ -178,7 +177,7 @@ in
         machine.succeed(shlex.join([
             "${pkgs.python3}/bin/python3", "${../lean-tests/NativeWorkerGateway.py}",
             "--managed-published", "${publicationProducer}", "${publicationSource}", "${systemdRun}",
-            settings["gateway"], settings["evaluator"], "${leanRuntime}/bin/hydra-worker",
+            settings["gateway"], settings["evaluator"], "${pkgs.lib.getExe leanPrograms.hydra-worker}",
             settings["sqlite"], settings["nix"], settings["nixStore"],
             "${pkgs.bash}/bin/bash", "${system}", "${publication}",
         ]), timeout=timedelta(seconds=180))

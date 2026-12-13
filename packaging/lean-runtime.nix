@@ -7,57 +7,200 @@
 let
   inherit (pkgs) lib;
   inherit (pkgs.stdenv.hostPlatform) isLinux;
-  config = builtins.fromTOML (builtins.readFile ../lakefile.toml);
-  inDirectory = dir: builtins.filter (target: (target.srcDir or ".") == dir);
-  apps = map (target: target.name) (inDirectory "lean" config.lean_exe);
-  buildHelper = "hydra-managed-build";
-  verifierTargets = inDirectory "nixos-tests" config.lean_exe;
-  verifierLibraries = inDirectory "nixos-tests" config.lean_lib;
-  verifiers = map (target: target.name) verifierTargets;
-  verifierFile = module: ../. + "/nixos-tests/${lib.replaceStrings [ "." ] [ "/" ] module}.lean";
-  verifierFiles = map (target: verifierFile (target.root or target.name)) verifierTargets;
-  verifierLibraryFiles = map (target: verifierFile target.name) verifierLibraries;
-  setupLake = import ./lean-dependencies.nix { inherit pkgs; };
-in
-assert builtins.elem buildHelper apps;
-pkgs.stdenv.mkDerivation (
-  {
-    pname = if withFixtures then "hydra-lean-runtime" else "hydra-lean-production";
-    version = leanToolchain.version;
-    outputs = [
-      "out"
+  # The shared graph also indexes the manual. Its dependencies belong to
+  # the separate documentation build, including for the interpreter.
+  graph = lib.filterAttrs (
+    file: _:
+    lib.any (prefix: lib.hasPrefix prefix file) [
+      "lean/"
+      "lean-tests/"
+      "nixos-tests/"
+      "examples/headless/"
     ]
-    ++ lib.optionals withFixtures [
-      "fixtures"
-      "lean"
-    ];
-    meta.outputsToInstall = [ "out" ];
-    passthru = lib.optionalAttrs withFixtures {
-      production = import ./lean-runtime.nix {
-        inherit pkgs leanToolchain;
-        withFixtures = false;
-      };
+  ) (builtins.fromJSON (builtins.readFile ./lean-imports.json));
+  config = builtins.fromTOML (builtins.readFile ../lakefile.toml);
+  plan =
+    dir:
+    import ./lean-components.nix {
+      inherit lib graph;
+      base = if dir == "lean" then { } else production.groups;
     };
+  select = dir: plan dir (builtins.filter (target: target.srcDir == dir) config.lean_exe);
+  production = select "lean";
+  verification = select "nixos-tests";
+  example = select "examples/headless";
+  allFiles = unit: unit.files ++ unit.inputs;
+  external = files: lib.unique (lib.concatMap (file: graph.${file}.external) files);
+  productionImports = external (lib.concatMap allFiles (builtins.attrValues production.programs));
+  setupLake = import ./lean-prebuilt.nix {
+    inherit pkgs leanToolchain;
+    modules = productionImports;
+    extraModules = external (builtins.attrNames graph);
+  };
+  helper = "hydra-managed-build";
+  boundary = "lean/Hydra/Agent/NixExecutionBoundary.lean";
+  # Lake reads both the dependency source and its traces. Each predecessor
+  # exports only its own files. Copy source, link large artifacts read-only.
+  stage = predecessors: ''
+    mkdir -p .lake/build
+    for group in ${lib.escapeShellArgs predecessors}; do
+      cp -R --no-preserve=mode "$group/sources/." .
+      cp -Rs --no-preserve=mode "$group/build/." .lake/build/
+    done
+  '';
+  owns =
+    library: file:
+    let
+      module = graph.${file}.module;
+    in
+    lib.hasPrefix "${library.srcDir}/" file
+    && lib.any (root: module == root || lib.hasPrefix "${root}." module) (
+      library.roots or [ library.name ]
+    );
+  build =
+    groups: unit:
+    let
+      link = unit ? target;
+      modules = external (allFiles unit);
+      grpc = setupLake.hasGrpc modules;
+      path = file: ../. + "/${file}";
+      selected = builtins.filter (library: lib.any (owns library) (allFiles unit)) config.lean_lib;
+      localConfig = config // {
+        lean_lib = selected;
+        lean_exe = lib.optional link unit.target;
+      };
+      program = unit.target.name;
+      targets = if link then [ program ] else map (file: "+${graph.${file}.module}:o") unit.files;
+    in
+    pkgs.stdenv.mkDerivation (
+      {
+        pname = if link then program else "hydra-module-${graph.${builtins.head unit.files}.module}";
+        version = leanToolchain.version;
+        src = lib.fileset.toSource {
+          root = ../.;
+          fileset = lib.fileset.unions (map path unit.files);
+        };
+        nativeBuildInputs = [
+          leanToolchain
+        ]
+        ++ lib.optional grpc pkgs.pkg-config
+        ++ lib.optional (isLinux && link) pkgs.patchelf;
+        buildInputs = [ leanToolchain ] ++ lib.optional grpc pkgs.openssl;
+        env.LEAN_CC = "${pkgs.stdenv.cc}/bin/cc";
+        strictDeps = true;
+        dontConfigure = true;
+        dontFixup = !link;
+        postPatch = lib.optionalString (isLinux && builtins.elem boundary unit.files) ''
+          substituteInPlace ${boundary} \
+            --replace-fail 'private def packagedBuildHelper : Option System.FilePath := none' \
+              "private def packagedBuildHelper : Option System.FilePath := some \"${components.${helper}}/bin/${helper}\""
+        '';
+        buildPhase = ''
+          runHook preBuild
+          ${lib.optionalString (!link) ''
+            mkdir -p "$out/sources"
+            cp -R . "$out/sources/"
+          ''}
+          ${stage (map (dep: groups.${dep}) unit.deps)}
+          ${setupLake.prepare {
+            inherit modules;
+            config = localConfig;
+            withFixtures = lib.any (name: !(builtins.elem name productionImports)) modules;
+          }}
+          lake build ${lib.escapeShellArgs targets}
+          runHook postBuild
+        '';
+        installPhase = ''
+          runHook preInstall
+        ''
+        + (
+          if link then
+            ''
+              install -Dm755 ".lake/build/bin/${program}" "$out/bin/${program}"
+              mkdir -p "$modules/lib/lean"
+              (cd .lake/build/lib/lean
+               find . -type f \( -name '*.olean*' -o -name '*.ilean' -o -name '*.ir*' \) \
+                 ! -name '*.hash' -exec cp --parents -t "$modules/lib/lean" -- {} +)
+            ''
+          else
+            ''
+              find .lake/build -type l -delete
+              mv .lake/build "$out/build"
+            ''
+        )
+        + ''
+          runHook postInstall
+        '';
+      }
+      // lib.optionalAttrs link {
+        outputs = [
+          "out"
+          "modules"
+        ];
+        meta = {
+          mainProgram = program;
+          outputsToInstall = [ "out" ];
+        };
+      }
+      // lib.optionalAttrs (isLinux && link) (
+        import ./lean-native-fixup.nix { inherit pkgs leanToolchain; }
+      )
+    );
+
+  # Profiles are independent. Adding a verifier cannot repartition the
+  # modules used to build a production program.
+  compile =
+    profile:
+    let
+      groups = lib.mapAttrs (
+        _: unit: if unit.reuse == null then build groups unit else productionGroups.${unit.reuse}
+      ) profile.groups;
+    in
+    {
+      inherit groups;
+      programs = lib.mapAttrs (_: build groups) profile.programs;
+    };
+  productionGroups = (compile production).groups;
+  apps = (compile production).programs;
+  verifiers = (compile verification).programs;
+  components = apps // verifiers // (compile example).programs;
+  farm =
+    name: programs:
+    pkgs.linkFarm name (
+      lib.mapAttrsToList (program: drv: {
+        name = "bin/${program}";
+        path = lib.getExe drv;
+      }) programs
+    );
+  binaries = farm "hydra-lean-production" apps;
+  fixtures = farm "hydra-lean-fixtures" (apps // verifiers);
+
+  # Only the interpreter needs the rest of the library, including adapter
+  # proofs outside the Hydra umbrella import.
+  libraries = builtins.filter (
+    target:
+    builtins.elem target.srcDir [
+      "lean"
+      "nixos-tests"
+    ]
+  ) config.lean_lib;
+  compiled = lib.concatMap (group: group.files) (builtins.attrValues production.groups);
+  residual = builtins.filter (
+    file: lib.any (library: owns library file) libraries && !(builtins.elem file compiled)
+  ) (builtins.attrNames graph);
+  interpreter = pkgs.stdenv.mkDerivation {
+    pname = "hydra-lean-interpreter";
+    version = leanToolchain.version;
+    meta.mainProgram = "hydra-lean";
     src = lib.fileset.toSource {
       root = ../.;
-      fileset = lib.fileset.unions (
-        [
-          ../lean
-          ../lakefile.toml
-          ../lake-manifest.json
-          ../lean-toolchain
-        ]
-        ++ lib.optionals withFixtures (verifierFiles ++ verifierLibraryFiles)
-      );
+      fileset = lib.fileset.unions (map (file: ../. + "/${file}") residual);
     };
     nativeBuildInputs = [
       leanToolchain
-      pkgs.git
-      pkgs.nodejs
       pkgs.pkg-config
-    ]
-    ++ lib.optionals withFixtures [ pkgs.makeWrapper ]
-    ++ lib.optionals isLinux [ pkgs.patchelf ];
+      pkgs.makeWrapper
+    ];
     buildInputs = [
       leanToolchain
       pkgs.openssl
@@ -65,91 +208,50 @@ pkgs.stdenv.mkDerivation (
     env.LEAN_CC = "${pkgs.stdenv.cc}/bin/cc";
     strictDeps = true;
     dontConfigure = true;
-
-    postPatch = lib.optionalString isLinux ''
-      substituteInPlace lean/Hydra/Agent/NixExecutionBoundary.lean \
-        --replace-fail 'private def packagedBuildHelper : Option System.FilePath := none' \
-          "private def packagedBuildHelper : Option System.FilePath := some \"$out/bin/${buildHelper}\""
-    '';
-
     buildPhase = ''
       runHook preBuild
-      ${setupLake}
-      lake build ${
-        lib.escapeShellArgs (
-          apps
-          # Lake's Hydra library includes adapter proofs outside the umbrella import.
-          ++ lib.optionals withFixtures ([ "Hydra" ] ++ verifiers)
-        )
-      }
+      ${stage (builtins.attrValues productionGroups)}
+      ${setupLake.prepare {
+        modules = external (builtins.attrNames graph);
+        config = config // {
+          lean_lib = libraries;
+          lean_exe = [ ];
+        };
+        withFixtures = true;
+      }}
+      lake build ${lib.escapeShellArgs (map (library: library.name) libraries)}
       runHook postBuild
     '';
-
     installPhase = ''
       runHook preInstall
-      mkdir -p "$out/bin"
-      for program in ${lib.escapeShellArgs apps}; do
-        cp ".lake/build/bin/$program" "$out/bin/"
-      done
-    ''
-    + lib.optionalString withFixtures ''
-      mkdir -p "$fixtures/bin" "$lean/bin" "$lean/lib/lean"
-      for program in ${lib.escapeShellArgs apps}; do
-        ln -s "$out/bin/$program" "$fixtures/bin/$program"
-        ln -s "$out/bin/$program" "$lean/bin/$program"
-      done
-      for program in ${lib.escapeShellArgs verifiers}; do
-        cp ".lake/build/bin/$program" "$fixtures/bin/"
-        ln -s "$fixtures/bin/$program" "$lean/bin/$program"
-      done
+      mkdir -p "$out/bin" "$out/lib/lean"
       for modules in .lake/build/lib/lean .lake/packages/*/.lake/build/lib/lean; do
         if [ -d "$modules" ]; then
           (
             cd "$modules"
-            find . -type f \( -name '*.olean*' -o -name '*.ilean' -o -name '*.ir*' \) \
-              ! -name '*.hash' -exec cp --parents -t "$lean/lib/lean" -- {} +
+            find -L . -type f \( -name '*.olean*' -o -name '*.ilean' -o -name '*.ir*' \) \
+              ! -name '*.hash' -exec cp -L --no-preserve=mode --parents -t "$out/lib/lean" -- {} +
           )
         fi
       done
-      makeWrapper ${leanToolchain}/bin/lean "$lean/bin/hydra-lean" \
-        --set LEAN_PATH "$lean/lib/lean"
-    ''
-    + ''
+      makeWrapper ${leanToolchain}/bin/lean "$out/bin/hydra-lean" --set LEAN_PATH "$out/lib/lean"
       runHook postInstall
     '';
-
-  }
-  // lib.optionalAttrs isLinux {
-    __structuredAttrs = true;
-    outputChecks = {
-      out.disallowedRequisites = [ leanToolchain ];
-    }
-    // lib.optionalAttrs withFixtures {
-      fixtures.disallowedRequisites = [ leanToolchain ];
-    };
-
-    postFixup = ''
-      # Lake's search path selects its bundled libgcc for native binaries.
-      # Keep the other entries and resolve libgcc through stdenv's library output.
-      for program in "$out/bin/"* ${lib.optionalString withFixtures ''"$fixtures/bin/"*''}; do
-        if [[ -L "$program" ]]; then continue; fi
-        oldRunpath=$(patchelf --print-rpath "$program")
-        IFS=: read -r -a searchPaths <<< "$oldRunpath"
-        for index in "''${!searchPaths[@]}"; do
-          if [[ "''${searchPaths[$index]}" == "${leanToolchain}/lib" ]]; then
-            searchPaths[$index]="${pkgs.stdenv.cc.cc.libgcc}/lib"
-          fi
-        done
-        newRunpath=$(IFS=:; printf '%s' "''${searchPaths[*]}")
-        if [[ "$newRunpath" != "$oldRunpath" ]]; then
-          patchelf --set-rpath "$newRunpath" "$program"
-        fi
-        interpreter="${pkgs.stdenv.cc.bintools.dynamicLinker}"
-        if [[ "$(patchelf --print-interpreter "$program")" != "$interpreter" ]]; then
-          patchelf --set-interpreter "$interpreter" "$program"
-        fi
-        env -u LD_LIBRARY_PATH -u LD_PRELOAD "$interpreter" --inhibit-cache --list "$program" >/dev/null
-      done
-    '';
-  }
-)
+  };
+  lean = pkgs.runCommand "hydra-lean-library" { nativeBuildInputs = [ pkgs.makeWrapper ]; } ''
+    mkdir -p "$out/bin" "$out/lib/lean"
+    ln -s ${fixtures}/bin/* "$out/bin/"
+    for package in ${interpreter} ${
+      lib.escapeShellArgs (map (drv: drv.modules) (builtins.attrValues (apps // verifiers)))
+    }; do
+      cp -Rs --no-preserve=mode "$package/lib/lean/." "$out/lib/lean/"
+    done
+    makeWrapper ${leanToolchain}/bin/lean "$out/bin/hydra-lean" --set LEAN_PATH "$out/lib/lean"
+  '';
+in
+binaries
+// {
+  inherit components;
+  production = binaries;
+}
+// lib.optionalAttrs withFixtures { inherit fixtures lean interpreter; }

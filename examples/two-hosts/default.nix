@@ -12,6 +12,6 @@ pkgs.writeShellApplication {
     exec ${pkgs.lib.getExe pkgs.python3} ${./initialize.py} \
       ${../local}/jobs.nix \
       ${pkgs.lib.getExe evaluator} \
-      ${leanRuntime}/bin/hydra-scheduler "$@"
+      ${pkgs.lib.getExe leanRuntime.components.hydra-scheduler} "$@"
   '';
 }

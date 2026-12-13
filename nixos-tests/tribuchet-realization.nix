@@ -1,7 +1,7 @@
 {
   system,
   nixpkgs,
-  leanRuntime,
+  leanPrograms,
   tribuchet,
 }:
 
@@ -55,7 +55,7 @@ in
       ];
       virtualisation.additionalPaths = [
         pkgs.bash
-        leanRuntime
+        leanPrograms.hydra-run
       ];
       services.tribuchet-hub = {
         inherit package;
@@ -131,7 +131,7 @@ in
             "selection": {"name": ["test"], "output": "debug"},
             "reports": [{"attrPath": ["test"], "drvPath": drv, "outputs": outputs}],
         }
-        run = "${leanRuntime}/bin/hydra-run"
+        run = "${pkgs.lib.getExe leanPrograms.hydra-run}"
         scheduled = hub.succeed(f"printf %s {shlex.quote(json.dumps(request))} | {run} schedule")
         report = json.loads(hub.succeed(
             f"printf %s {shlex.quote(scheduled)} | {run} agent ${nix}/nix ${nix}/nix-store daemon /nix/store"

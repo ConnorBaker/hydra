@@ -12,7 +12,7 @@
   job,
   locateBuilder,
   gatedInventorySqlite,
-  leanLibrary,
+  leanPrograms,
 }:
 
 ''
@@ -55,7 +55,7 @@
 
   def control(mode, output=""):
       machine.succeed(shlex.join([
-          "${leanLibrary}/bin/hydra-check-managed-nix-evidence", mode, str(port),
+          "${pkgs.lib.getExe leanPrograms.hydra-check-managed-nix-evidence}", mode, str(port),
           "${sqlite}", database, name, drv, output, receipt_path, "${system}",
           "${nix}", "${pkgs.nix}/bin/nix-store",
       ]), timeout=timeout)

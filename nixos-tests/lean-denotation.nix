@@ -1,7 +1,7 @@
 {
   system,
   nixpkgs,
-  leanLibrary,
+  leanPrograms,
 }:
 
 let
@@ -14,7 +14,7 @@ let
     sqliteExecutable = "${sqlite}/bin/sqlite3";
   };
   grpc = import ./lean-grpc.nix { inherit pkgs; };
-  grpcServer = "${leanLibrary}/bin/hydra-lean-grpc-server";
+  grpcServer = pkgs.lib.getExe leanPrograms.hydra-lean-grpc-server;
   grpcPort = 50051;
   durablePort = 50052;
   postgresql = pkgs.postgresql_17;
@@ -44,7 +44,9 @@ in
     virtualisation.additionalPaths = [
       root
       scenario
-      leanLibrary
+      leanPrograms.hydra-lean-grpc-server
+      leanPrograms.hydra-check-nix-store
+      leanPrograms.hydra-lean
       sqlite
     ];
     networking.firewall.allowedTCPPorts = [
@@ -105,14 +107,14 @@ in
     with subtest("Lean observes the external Nix store"):
         server.succeed("nix-store --check-validity ${root} ${dependency} ${leaf}", timeout=timeout)
         server.succeed(
-            "${leanLibrary}/bin/hydra-check-nix-store ${pkgs.nix}/bin/nix-store "
+            "${pkgs.lib.getExe leanPrograms.hydra-check-nix-store} ${pkgs.nix}/bin/nix-store "
             "daemon ${root} ${dependency} ${leaf}",
             timeout=timeout,
         )
 
     with subtest("Lean controller recovery against SQLite"):
         server.succeed(
-            "TMPDIR=/run ${leanLibrary}/bin/hydra-lean -DwarningAsError=true --stdin < ${scenario}",
+            "TMPDIR=/run ${pkgs.lib.getExe leanPrograms.hydra-lean} -DwarningAsError=true --stdin < ${scenario}",
             timeout=timeout,
         )
 

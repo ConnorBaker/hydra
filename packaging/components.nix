@@ -35,6 +35,7 @@ self': {
       inherit nixComponents;
     })
     hydra
+    hydra-server
     hydra-notify
     hydra-evaluator-helpers
     ;

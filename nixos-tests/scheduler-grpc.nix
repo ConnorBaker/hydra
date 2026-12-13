@@ -1,7 +1,7 @@
 {
   system,
   nixpkgs,
-  leanLibrary,
+  leanPrograms,
 }:
 
 let
@@ -9,8 +9,8 @@ let
   port = 50056;
   oraclePort = 50057;
   noStatusPort = 50058;
-  scheduler = "${leanLibrary}/bin/hydra-scheduler";
-  composition = "${leanLibrary}/bin/hydra-check-scheduler-composition";
+  scheduler = pkgs.lib.getExe leanPrograms.hydra-scheduler;
+  composition = pkgs.lib.getExe leanPrograms.hydra-check-scheduler-composition;
   runtime = pkgs.python3.withPackages (python: [
     python.grpcio
     python.protobuf
@@ -80,7 +80,7 @@ in
         highs = "127.0.0.1:50059"
         planner.succeed(
             "systemd-run --unit=planner-highs --property=Type=exec "
-            "${leanLibrary}/bin/hydra-scheduler-highs ${pkgs.highs}/bin/highs "
+            "${pkgs.lib.getExe leanPrograms.hydra-scheduler-highs} ${pkgs.highs}/bin/highs "
             f"${pkgs.coreutils}/bin/timeout {highs}",
             timeout=timeout,
         )

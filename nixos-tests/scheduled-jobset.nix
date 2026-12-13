@@ -4,7 +4,7 @@
 {
   system,
   nixpkgs,
-  leanRuntime,
+  leanPrograms,
   web,
   evaluator,
   worker,
@@ -245,8 +245,8 @@ in
         jobs = toString jobs;
         bash = toString pkgs.bash;
         evaluator = lib.getExe evaluator;
-        gateway = "${leanRuntime}/bin/hydra-web-gateway";
-        scheduler = "${leanRuntime}/bin/hydra-scheduler";
+        gateway = pkgs.lib.getExe leanPrograms.hydra-web-gateway;
+        scheduler = pkgs.lib.getExe leanPrograms.hydra-scheduler;
         curl = lib.getExe pkgs.curl;
         sqlite = "${pkgs.sqlite.bin}/bin/sqlite3";
         iets = lib.getExe iets;

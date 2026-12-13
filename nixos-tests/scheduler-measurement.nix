@@ -2,7 +2,7 @@
 {
   system,
   nixpkgs,
-  leanLibrary,
+  leanPrograms,
   iets,
 }:
 
@@ -56,9 +56,9 @@ let
       source = toString source;
       producer = toString producer;
       iets = pkgs.lib.getExe iets;
-      scheduler = "${leanLibrary}/bin/hydra-scheduler";
-      evaluator = "${leanLibrary}/bin/hydra-lean-evaluator";
-      lean = "${leanLibrary}/bin/hydra-lean";
+      scheduler = pkgs.lib.getExe leanPrograms.hydra-scheduler;
+      evaluator = pkgs.lib.getExe leanPrograms.hydra-lean-evaluator;
+      lean = pkgs.lib.getExe leanPrograms.hydra-lean;
       seed = "${./SchedulerMeasurement.lean}";
       sqlite = "${pkgs.sqlite.bin}/bin/sqlite3";
     }
@@ -125,7 +125,7 @@ in
         command = shlex.join([
             "env", f"HOME={trial_root}/home", "NIX_CONF_DIR=${localConfig}",
             "NIX_USER_CONF_FILES=", "NIX_CONFIG=", "IETS_CACHE=false", "IETS_OFFLINE=1",
-            "${leanLibrary}/bin/hydra-lean", "-DwarningAsError=true", "--run",
+            "${pkgs.lib.getExe leanPrograms.hydra-lean}", "-DwarningAsError=true", "--run",
             "${../lean-tests/MeasuredQueue.lean}", "--live", "${pkgs.sqlite.bin}/bin/sqlite3",
             "${pkgs.lib.getExe iets}", "${pkgs.systemd}/bin/systemctl", "/sys/fs/cgroup",
             boot, mode, *first, *second, "${pkgs.nix}/bin", "${pkgs.bash}/bin/bash", "${system}", trial_root,

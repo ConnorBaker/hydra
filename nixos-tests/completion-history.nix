@@ -1,7 +1,7 @@
 {
   system,
   nixpkgs,
-  leanLibrary,
+  leanPrograms,
 }:
 
 let
@@ -20,7 +20,7 @@ in
   nodes.controller.virtualisation = {
     memorySize = 2048;
     additionalPaths = [
-      leanLibrary
+      leanPrograms.hydra-check-completion-history
       postgresql
       pkgs.sqlite
     ];
@@ -29,7 +29,7 @@ in
   nodes.contender.virtualisation = {
     memorySize = 2048;
     additionalPaths = [
-      leanLibrary
+      leanPrograms.hydra-check-completion-history
       postgresql
     ];
   };
@@ -64,7 +64,7 @@ in
     readiness_deadline = timedelta(seconds=20)
     command_deadline = timedelta(seconds=45)
     barrier_deadline = timedelta(seconds=30)
-    verifier = "${leanLibrary}/bin/hydra-check-completion-history"
+    verifier = "${pkgs.lib.getExe leanPrograms.hydra-check-completion-history}"
     directory = "/var/lib/hydra-completion-test"
     env = "${pkgs.coreutils}/bin/env"
     psql = "${postgresql}/bin/psql"

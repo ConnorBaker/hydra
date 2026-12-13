@@ -20,7 +20,7 @@ pkgs.writeShellApplication {
       ${pkgs.lib.getExe evaluator} \
       ${pkgs.lib.getExe worker} \
       ${pkgs.lib.getExe pkgs.grpc-health-probe} \
-      ${leanRuntime}/bin/hydra-scheduler \
+      ${pkgs.lib.getExe leanRuntime.components.hydra-scheduler} \
       ${pkgs.lib.getExe highsPlanner} "$@"
   '';
 }

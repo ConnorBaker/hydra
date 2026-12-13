@@ -1,0 +1,137 @@
+{
+  pkgs,
+  leanToolchain,
+  modules,
+  extraModules ? [ ],
+}:
+let
+  inherit (pkgs) lib;
+  setupLake = args: import ./lean-dependencies.nix ({ inherit pkgs; } // args);
+  # Package dependencies follow the pinned Lake manifest. Vir.Hash is normally
+  # inherited via VersoBlueprint. Require it directly for native builds.
+  grpc = {
+    name = "grpc";
+    roots = [
+      "Bytes"
+      "Grpc"
+      "H2"
+      "Hpack"
+      "Proto"
+    ];
+    require = [ "lean-grpc" ];
+    inherited = [ ];
+  };
+  groups = [
+    grpc
+    {
+      name = "vir";
+      roots = [ "Vir" ];
+      require = [ "lean_vir" ];
+      inherited = [ ];
+    }
+    {
+      name = "mathlib";
+      roots = [
+        "Batteries"
+        "Cslib"
+        "Mathlib"
+      ];
+      require = [
+        "mathlib"
+        "cslib"
+      ];
+      inherited = [
+        "plausible"
+        "LeanSearchClient"
+        "importGraph"
+        "proofwidgets"
+        "aesop"
+        "Qq"
+        "batteries"
+        "Cli"
+      ];
+    }
+  ];
+  root = module: builtins.head (lib.splitString "." module);
+  imports =
+    group: names:
+    lib.sort builtins.lessThan (
+      lib.unique (builtins.filter (module: builtins.elem (root module) group.roots) names)
+    );
+  settings = selected: config: {
+    packages = lib.concatMap (group: group.require ++ group.inherited) selected;
+    config = config // {
+      require = map (name: { inherit name; }) (lib.concatMap (group: group.require) selected);
+    };
+  };
+  # A module's :o facet compiles only its own object. An executable also asks
+  # Lake for transitive native objects and package link inputs such as tls_ffi.
+  build =
+    group: names: previous:
+    let
+      config = {
+        name = "hydra";
+        lean_exe = [
+          {
+            name = "dependencies";
+            root = "Dependencies";
+          }
+        ];
+      };
+    in
+    pkgs.runCommandCC "hydra-lean-${group.name}-dependencies"
+      {
+        nativeBuildInputs = [ leanToolchain ] ++ lib.optional (group.name == "grpc") pkgs.pkg-config;
+        buildInputs = [ leanToolchain ] ++ lib.optional (group.name == "grpc") pkgs.openssl;
+        env.LEAN_CC = "${pkgs.stdenv.cc}/bin/cc";
+        strictDeps = true;
+        # Lake's hashes refer to the unmodified native objects.
+        dontFixup = true;
+      }
+      ''
+        # Lake tracks absolute object paths for precompiled libraries. Build
+        # them at their final path so importing components can reuse the link.
+        mkdir -p .lake "$out"
+        ln -s "$out" .lake/packages
+        ${setupLake (
+          (settings [ group ] config)
+          // {
+            prebuilt = lib.optional (previous != null) previous;
+            extend = previous != null;
+          }
+        )}
+        cat > Dependencies.lean <<'LEAN'
+        ${lib.concatMapStringsSep "\n" (name: "import ${name}") names}
+        def main : IO Unit := pure ()
+        LEAN
+        lake build dependencies
+      '';
+  prebuild =
+    group:
+    let
+      production = imports group modules;
+      full = imports group (modules ++ extraModules);
+      base = if production == [ ] then null else build group production null;
+    in
+    group
+    // {
+      inherit base;
+      fixtures = if production == full then base else build group full base;
+    };
+  built = map prebuild groups;
+in
+{
+  hasGrpc = modules: imports grpc modules != [ ];
+  prepare =
+    {
+      modules,
+      config,
+      withFixtures ? false,
+    }:
+    let
+      selected = builtins.filter (group: imports group modules != [ ]) built;
+      prebuilt = map (group: if withFixtures then group.fixtures else group.base) selected;
+    in
+    assert lib.all (dep: dep != null) prebuilt;
+    setupLake ((settings selected config) // { inherit prebuilt; });
+}

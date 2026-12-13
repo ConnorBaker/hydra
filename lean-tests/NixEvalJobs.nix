@@ -1,6 +1,6 @@
 {
   pkgs,
-  leanLibrary,
+  leanRuntime,
   iets,
   nix-eval-jobs,
 }:
@@ -50,7 +50,7 @@ pkgs.runCommand "hydra-evaluator-comparison" { } ''
   # the test driver. Nix builder teardown must clean up on driver death.
   set -o pipefail
   ${pkgs.coreutils}/bin/timeout --kill-after=5s 90s \
-    ${leanLibrary}/bin/hydra-lean -DwarningAsError=true --run ${./NixEvalJobs.lean} \
+    ${pkgs.lib.getExe leanRuntime.interpreter} -DwarningAsError=true --run ${./NixEvalJobs.lean} \
       ${pkgs.lib.getExe iets} ${nix-eval-jobs}/bin/nix-eval-jobs \
       ${snapshot "one"} ${snapshot "two"} | tee "$out"
   ${pkgs.coreutils}/bin/timeout --kill-after=5s 90s \
@@ -60,14 +60,14 @@ pkgs.runCommand "hydra-evaluator-comparison" { } ''
     ${pkgs.time}/bin/time ${pkgs.coreutils}/bin/timeout
   ${pkgs.coreutils}/bin/timeout --kill-after=5s 90s \
     ${pkgs.python3}/bin/python3 ${./TriggerRegistryGateway.py} \
-    ${leanLibrary}/bin/hydra-web-gateway ${leanLibrary}/bin/hydra-lean-evaluator \
-    ${leanLibrary}/bin/hydra-trigger-registry ${pkgs.sqlite.bin}/bin/sqlite3 \
+    ${pkgs.lib.getExe leanRuntime.components.hydra-web-gateway} ${pkgs.lib.getExe leanRuntime.components.hydra-lean-evaluator} \
+    ${pkgs.lib.getExe leanRuntime.components.hydra-trigger-registry} ${pkgs.sqlite.bin}/bin/sqlite3 \
     ${nix-eval-jobs}/bin/nix-eval-jobs ${pkgs.lib.getExe iets}
   ${pkgs.coreutils}/bin/timeout --kill-after=5s 120s \
     ${pkgs.python3}/bin/python3 ${./NamedQueueCompetition.py} \
     ${./NamedQueueGateway.py} ${./NativeWorkerGateway.py} \
-    ${leanLibrary}/bin/hydra-web-gateway ${leanLibrary}/bin/hydra-lean-evaluator \
-    ${leanLibrary}/bin/hydra-scheduler ${leanLibrary}/bin/hydra-worker ${pkgs.sqlite.bin}/bin/sqlite3 \
+    ${pkgs.lib.getExe leanRuntime.components.hydra-web-gateway} ${pkgs.lib.getExe leanRuntime.components.hydra-lean-evaluator} \
+    ${pkgs.lib.getExe leanRuntime.components.hydra-scheduler} ${pkgs.lib.getExe leanRuntime.components.hydra-worker} ${pkgs.sqlite.bin}/bin/sqlite3 \
     ${pkgs.lib.getExe iets} ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store ${pkgs.bash}/bin/bash \
     ${pkgs.stdenv.hostPlatform.system} ${nix-eval-jobs}/bin/nix-eval-jobs "$TMPDIR"
 ''

@@ -71,9 +71,7 @@ nix build -L --no-link .#hydra-design-manual
 bash scripts/test-lean-linux.sh
 ```
 
-The runner snapshots the Git flake once and evaluates groups of guests separately to limit memory use. All groups share the same packaged runtime.
-
-The runner lists the standalone and VM checks in one place. The standalone checks live in `lean-tests/` and `subprojects/nar-transfer/`. VM definitions live in `nixos-tests/`. Interpreted Lean fixtures use the compiler and modules from `hydra-lean-runtime.lean`.
+The runner snapshots the Git flake once and evaluates groups of guests separately to limit memory use. Nix can reuse components across groups. The runner lists standalone checks in `lean-tests/` and `subprojects/nar-transfer/` and VM checks in `nixos-tests/`. Interpreted fixtures can select `hydra-lean-runtime.interpreter`. The full `lean-laws` suite uses `hydra-lean-runtime.lean`, which also includes production and fixture executables.
 
 The manual package runs the native Blueprint checker, then `scripts/check-blueprint-graph.cjs` against the generated site. The second check follows every claim to its local anchor, verifies the preview association and rejects cycles or missing graph nodes. A valid graph can still contain open specifications. Inspect the prose backlog and the prerequisite frontier of the guarantee under review.
 
@@ -91,7 +89,11 @@ An all-container HAProxy run also exercised the application exchange and listene
 tag := "verification-focused"
 %%%
 
-To build the production executables independently, run `nix build -L --no-link .#hydra-lean-runtime.production`. That target skips the fixture executables and interpreted fixture modules.
+An edit confined to one program should leave unrelated programs’ derivations unchanged. Build the scheduler with `nix build -L --no-link .#hydra-lean-runtime.components.hydra-scheduler`. The scheduler app also supplies the SQLite executable. The `hydra-lean-runtime.production` package collects all production executables.
+
+Nix follows each Lean executable’s imports through `packaging/lean-imports.json`, groups local modules by the production programs that use them and links each program separately. Shared dependencies and helpers can still affect several builds. The five Rust workspace programs build separately with the same workspace features.
+
+In the pinned Lean shell, regenerate the graph after changing imports, source paths or Lake targets with `python3 scripts/check-lean.py --update-imports`. Run `nix build --no-link .#checks.x86_64-linux.lean-imports` to compare it with source headers. With flake inputs cached, run `python3 scripts/check-isolation.py` in the same shell to compare package paths after edits to temporary copies of tracked files. Build the affected component and run its fixtures to check linking and execution.
 
 Run `nix build -L --no-link .#checks.x86_64-linux.lean-laws` for the standalone journal, recovery, allocation and publication checks. To run the collector and mixed-journal check on its own, use `nix build -L --no-link .#checks.x86_64-linux.iets-inventory-journal`.
 

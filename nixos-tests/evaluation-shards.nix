@@ -2,7 +2,7 @@
   system,
   nixpkgs,
   iets,
-  leanRuntime,
+  leanPrograms,
 }:
 
 let
@@ -12,7 +12,7 @@ let
   activeConfig = "${state}/config.json";
   gate = "${state}/release.nix";
   port = 50060;
-  evaluator = "${leanRuntime}/bin/hydra-lean-evaluator";
+  evaluator = pkgs.lib.getExe leanPrograms.hydra-lean-evaluator;
   ietsBin = pkgs.lib.getExe iets;
   nix = "${pkgs.nix}/bin/nix";
   nixStore = "${pkgs.nix}/bin/nix-store";
@@ -294,7 +294,7 @@ in
     virtualisation.additionalPaths = [
       python
       client
-      leanRuntime.lean
+      leanPrograms.hydra-lean
       nativeDriver
     ];
   };
@@ -326,7 +326,7 @@ in
 
     def native(phase, *args):
         cmd = [
-            "env", "TMPDIR=${state}", "${leanRuntime.lean}/bin/hydra-lean", "--run", "${nativeDriver}", phase,
+            "env", "TMPDIR=${state}", "${pkgs.lib.getExe leanPrograms.hydra-lean}", "--run", "${nativeDriver}", phase,
             "${nativeJobs}", "${ietsBin}", *args,
         ]
         return json.loads(left.succeed(shlex.join(cmd), timeout=timeout))

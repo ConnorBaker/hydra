@@ -2,13 +2,13 @@
   system,
   nixpkgs,
   iets,
-  leanLibrary,
+  leanPrograms,
 }:
 
 let
   pkgs = nixpkgs.legacyPackages.${system};
-  check = "${leanLibrary}/bin/hydra-check-evaluator-registration";
-  server = "${leanLibrary}/bin/hydra-check-evaluator-journal";
+  check = pkgs.lib.getExe leanPrograms.hydra-check-evaluator-registration;
+  server = pkgs.lib.getExe leanPrograms.hydra-check-evaluator-journal;
   sqlite = "${pkgs.sqlite}/bin/sqlite3";
   nix = "${pkgs.nix}/bin/nix";
   nixStore = "${pkgs.nix}/bin/nix-store";

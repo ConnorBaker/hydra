@@ -71,9 +71,7 @@ let
     hydra-builder
     hydra-ad-hoc
     hydra-evaluator
-    # The Rust crates are thin `runCommand`s that copy a binary out of the
-    # shared workspace build, so they carry no build inputs of their own.
-    # This is where cargo and rustc come from.
+    # Include the shared Cargo dependency build alongside the binaries.
     hydra-cargo-deps
   ];
 

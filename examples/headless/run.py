@@ -129,7 +129,7 @@ sandbox = false
     stack.enter_context(serve(worker, tools.worker, settings))
 
     def register():
-        return command(tools.lean, "--run", tools.register, tools.sqlite, registry, drv, output, root, store)
+        return command(tools.register, tools.sqlite, registry, drv, output, root, store)
 
     def held():
         plan, = reconcile()

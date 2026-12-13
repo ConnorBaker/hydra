@@ -3,7 +3,7 @@
   nixpkgs,
   worker,
   nixGrpcDaemon,
-  leanLibrary,
+  leanPrograms,
 }:
 
 let
@@ -16,7 +16,7 @@ let
   client = pkgs.writeText "realization-worker-grpc.lean" (
     builtins.readFile ./RealizationWorkerGrpc.lean
   );
-  verifier = "${leanLibrary}/bin/hydra-lean --run ${client}";
+  verifier = "${pkgs.lib.getExe leanPrograms.hydra-lean} --run ${client}";
   traceNix = pkgs.writeShellScript "trace-worker-nix" ''
     set -eu
     printf '%s\n' "worker nix:" "$@" >> "$TMPDIR/nix.stderr"
@@ -45,7 +45,7 @@ let
       memorySize = 2048;
       additionalPaths = [
         pkgs.bash
-        leanLibrary
+        leanPrograms.hydra-lean
       ];
     };
     nix.package = pkgs.nix;

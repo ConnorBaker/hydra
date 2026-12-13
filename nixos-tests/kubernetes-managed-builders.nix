@@ -2,7 +2,7 @@
   system,
   nixpkgs,
   worker,
-  leanFixtures,
+  leanPrograms,
 }:
 
 let
@@ -126,7 +126,7 @@ in
           cacheAddress = nodes.kube2.networking.primaryIPAddress;
           sqlite = "${pkgs.sqlite.bin}/bin/sqlite3";
           instantiate = "${pkgs.nix}/bin/nix-instantiate";
-          driver = "${leanFixtures}/bin/hydra-check-kubernetes-builder";
+          driver = pkgs.lib.getExe leanPrograms.hydra-check-kubernetes-builder;
           health = lib.getExe pkgs.grpc-health-probe;
           jobs = toString jobs;
           probeManifest = (pkgs.formats.json { }).generate "${name}-probe.json" probePod;

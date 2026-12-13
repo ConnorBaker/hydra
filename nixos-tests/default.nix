@@ -7,8 +7,7 @@
   ietsFor,
   nixEvalJobsFor,
   ietsInventoryFor,
-  leanFixturesFor,
-  leanLibraryFor,
+  cpuArbiterFor,
   leanRuntimeFor,
   nixWithGrpcFor,
   nixGrpcDaemonFor,
@@ -24,6 +23,13 @@
 }:
 
 let
+  leanProgramsFor =
+    system:
+    let
+      runtime = leanRuntimeFor system;
+    in
+    runtime.components // { hydra-lean = runtime.interpreter; };
+
   common = import ./common.nix { inherit nixosModules; };
   kubernetesHydra =
     loss:
@@ -44,7 +50,7 @@ let
       {
         inherit nixpkgs system;
         image = realizationWorkerImageFor system;
-        leanRuntime = leanRuntimeFor system;
+        leanPrograms = leanProgramsFor system;
         worker = realizationWorkerFor system;
       }
       // options
@@ -80,7 +86,7 @@ let
         live
         ;
       system = "x86_64-linux";
-      leanRuntime = leanRuntimeFor "x86_64-linux";
+      leanPrograms = leanProgramsFor "x86_64-linux";
       web = webFor "x86_64-linux";
       evaluator = evaluatorWorkerFor "x86_64-linux";
       worker = realizationWorkerFor "x86_64-linux";
@@ -103,7 +109,7 @@ let
         overlap
         live
         ;
-      leanRuntime = leanRuntimeFor system;
+      leanPrograms = leanProgramsFor system;
       web = webFor system;
       evaluator = evaluatorWorkerFor system;
       worker = realizationWorkerFor system;
@@ -198,7 +204,7 @@ in
     import ./kubernetes-managed-builders.nix {
       inherit system nixpkgs;
       worker = realizationWorkerFor system;
-      leanFixtures = leanFixturesFor system;
+      leanPrograms = leanProgramsFor system;
     }
   );
 
@@ -246,7 +252,7 @@ in
   scheduler-measurement.x86_64-linux = import ./scheduler-measurement.nix {
     inherit nixpkgs;
     system = "x86_64-linux";
-    leanLibrary = leanLibraryFor "x86_64-linux";
+    leanPrograms = leanProgramsFor "x86_64-linux";
     iets = ietsFor "x86_64-linux";
   };
 
@@ -289,7 +295,7 @@ in
     import ./sharded-jobset-gateway.nix {
       inherit system nixpkgs;
       iets = ietsFor system;
-      leanRuntime = leanRuntimeFor system;
+      leanPrograms = leanProgramsFor system;
     }
   );
 
@@ -298,7 +304,7 @@ in
     import ./sharded-jobset-gateway.nix {
       inherit system nixpkgs;
       iets = ietsInventoryFor system;
-      leanRuntime = leanRuntimeFor system;
+      leanPrograms = leanProgramsFor system;
       inventory = true;
     }
   );
@@ -308,7 +314,7 @@ in
     import ./remote-jobset-gateway.nix {
       inherit system nixpkgs;
       web = grpcStoreWebFor system;
-      leanRuntime = leanFixturesFor system;
+      leanPrograms = leanProgramsFor system;
       iets = ietsFor system;
       nixWithGrpc = nixWithGrpcFor system;
       nixGrpcDaemon = nixGrpcDaemonFor system;
@@ -321,7 +327,7 @@ in
       inherit system nixpkgs;
       worker = grpcStoreRealizationWorkerFor system;
       nixGrpcDaemon = nixGrpcDaemonFor system;
-      leanLibrary = leanLibraryFor system;
+      leanPrograms = leanProgramsFor system;
     }
   );
 
@@ -330,16 +336,16 @@ in
     import ./worker-recovery.nix {
       inherit system nixpkgs;
       worker = realizationWorkerFor system;
-      leanLibrary = leanLibraryFor system;
+      leanPrograms = leanProgramsFor system;
     }
   );
 
   managed-nix-cpu.x86_64-linux = import ./managed-nix-cpu.nix {
-    inherit nixpkgs tribuchet;
+    inherit nixpkgs;
     system = "x86_64-linux";
     worker = realizationWorkerFor "x86_64-linux";
-    leanFixtures = leanFixturesFor "x86_64-linux";
-    leanRuntime = leanRuntimeFor "x86_64-linux";
+    arbiter = cpuArbiterFor "x86_64-linux";
+    leanPrograms = leanProgramsFor "x86_64-linux";
   };
 
   managed-nix-worker = forEachSystem (
@@ -347,7 +353,7 @@ in
     import ./managed-nix-worker.nix {
       inherit system nixpkgs;
       worker = realizationWorkerFor system;
-      leanLibrary = leanLibraryFor system;
+      leanPrograms = leanProgramsFor system;
     }
   );
 
@@ -356,7 +362,7 @@ in
     import ./managed-nix-worker.nix {
       inherit system nixpkgs;
       worker = realizationWorkerFor system;
-      leanLibrary = leanFixturesFor system;
+      leanPrograms = leanProgramsFor system;
       evidenced = true;
     }
   );
@@ -365,7 +371,7 @@ in
     system:
     import ./postgres-native-worker-gateway.nix {
       inherit system nixpkgs;
-      leanRuntime = leanRuntimeFor system;
+      leanPrograms = leanProgramsFor system;
       iets = ietsFor system;
       headless = true;
     }
@@ -375,7 +381,7 @@ in
     system:
     import ./postgres-native-worker-gateway.nix {
       inherit system nixpkgs;
-      leanRuntime = leanRuntimeFor system;
+      leanPrograms = leanProgramsFor system;
       iets = ietsFor system;
       headless = true;
       planned = true;
@@ -386,7 +392,7 @@ in
     system:
     import ./postgres-native-worker-gateway.nix {
       inherit system nixpkgs;
-      leanRuntime = leanRuntimeFor system;
+      leanPrograms = leanProgramsFor system;
       iets = ietsFor system;
     }
   );
@@ -395,7 +401,7 @@ in
     system:
     import ./postgres-native-worker-gateway.nix {
       inherit system nixpkgs;
-      leanRuntime = leanRuntimeFor system;
+      leanPrograms = leanProgramsFor system;
       iets = ietsFor system;
       routed = true;
     }
@@ -405,7 +411,7 @@ in
     system:
     import ./postgres-native-worker-gateway.nix {
       inherit system nixpkgs;
-      leanRuntime = leanRuntimeFor system;
+      leanPrograms = leanProgramsFor system;
       iets = ietsFor system;
       routed = true;
       beforeDetachedRead = true;
@@ -416,7 +422,7 @@ in
     system:
     import ./postgres-native-worker-gateway.nix {
       inherit system nixpkgs;
-      leanRuntime = leanRuntimeFor system;
+      leanPrograms = leanProgramsFor system;
       iets = ietsFor system;
       routed = true;
       externalRoute = true;
@@ -427,7 +433,7 @@ in
     x86_64-linux = import ./tribuchet-realization.nix {
       system = "x86_64-linux";
       inherit nixpkgs tribuchet;
-      leanRuntime = leanRuntimeFor "x86_64-linux";
+      leanPrograms = leanProgramsFor "x86_64-linux";
     };
   };
 
@@ -435,7 +441,7 @@ in
     system:
     import ./completion-history.nix {
       inherit system nixpkgs;
-      leanLibrary = leanFixturesFor system;
+      leanPrograms = leanProgramsFor system;
     }
   );
 
@@ -443,7 +449,7 @@ in
     system:
     import ./completion-failover.nix {
       inherit system nixpkgs;
-      leanLibrary = leanFixturesFor system;
+      leanPrograms = leanProgramsFor system;
     }
   );
 
@@ -452,7 +458,7 @@ in
     import ./evaluator-journal.nix {
       inherit system nixpkgs;
       iets = ietsFor system;
-      leanLibrary = leanFixturesFor system;
+      leanPrograms = leanProgramsFor system;
     }
   );
 
@@ -461,7 +467,7 @@ in
     import ./evaluator-registration.nix {
       inherit system nixpkgs;
       iets = ietsFor system;
-      leanLibrary = leanFixturesFor system;
+      leanPrograms = leanProgramsFor system;
     }
   );
 
@@ -470,7 +476,7 @@ in
     import ./evaluator-start.nix {
       inherit system nixpkgs;
       iets = ietsFor system;
-      leanRuntime = leanRuntimeFor system;
+      leanPrograms = leanProgramsFor system;
     }
   );
 
@@ -479,8 +485,7 @@ in
     import ./managed-iets-evaluator.nix {
       inherit system nixpkgs;
       iets = ietsFor system;
-      leanRuntime = leanRuntimeFor system;
-      leanLibrary = leanLibraryFor system;
+      leanPrograms = leanProgramsFor system;
     }
   );
 
@@ -489,7 +494,7 @@ in
     import ./evaluation-shards.nix {
       inherit system nixpkgs;
       iets = ietsFor system;
-      leanRuntime = leanRuntimeFor system;
+      leanPrograms = leanProgramsFor system;
     }
   );
 
@@ -499,7 +504,7 @@ in
       inherit system nixpkgs;
       iets = ietsFor system;
       nix-eval-jobs = nixEvalJobsFor system;
-      leanLibrary = leanFixturesFor system;
+      leanPrograms = leanProgramsFor system;
     }
   );
 
@@ -515,7 +520,7 @@ in
     system:
     import ./reserved-grants.nix {
       inherit system nixpkgs;
-      leanLibrary = leanFixturesFor system;
+      leanPrograms = leanProgramsFor system;
     }
   );
 
@@ -523,7 +528,7 @@ in
     system:
     import ./scheduler-grpc.nix {
       inherit system nixpkgs;
-      leanLibrary = leanFixturesFor system;
+      leanPrograms = leanProgramsFor system;
     }
   );
 
@@ -531,7 +536,7 @@ in
     system:
     import ./worker-admission.nix {
       inherit system nixpkgs;
-      leanLibrary = leanFixturesFor system;
+      leanPrograms = leanProgramsFor system;
     }
   );
 
@@ -540,7 +545,7 @@ in
     import ./iets-evaluator.nix {
       inherit system nixpkgs;
       iets = ietsFor system;
-      leanLibrary = leanFixturesFor system;
+      leanPrograms = leanProgramsFor system;
     }
   );
 
@@ -548,7 +553,7 @@ in
     system:
     import ./lean-denotation.nix {
       inherit system nixpkgs;
-      leanLibrary = leanLibraryFor system;
+      leanPrograms = leanProgramsFor system;
     }
   );
 

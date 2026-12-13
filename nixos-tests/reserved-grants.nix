@@ -1,7 +1,7 @@
 {
   system,
   nixpkgs,
-  leanLibrary,
+  leanPrograms,
 }:
 
 let
@@ -51,7 +51,7 @@ in
     start_all()
     timeout = timedelta(seconds=30)
     directory = "/var/lib/hydra-reserved-grants"
-    verifier = "${leanLibrary}/bin/hydra-check-reserved-grants"
+    verifier = "${pkgs.lib.getExe leanPrograms.hydra-check-reserved-grants}"
     env = "${pkgs.coreutils}/bin/env"
     psql = "${postgresql}/bin/psql"
     single = ["PGHOST=database", "PGDATABASE=${oneSlot}", "PGUSER=${oneSlot}"]

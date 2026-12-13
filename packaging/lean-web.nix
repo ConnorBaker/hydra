@@ -62,7 +62,7 @@ pkgs.writeShellApplication {
     export IETS_NIX_FALLBACK="''${IETS_NIX_FALLBACK:-never}"
 
     if [[ $reconcile == true ]]; then
-      exec ${leanRuntime}/bin/hydra-web-gateway --reconcile "$config"
+      exec ${pkgs.lib.getExe leanRuntime.components.hydra-web-gateway} --reconcile "$config"
     fi
 
     web_port=''${2:-3000}
@@ -91,7 +91,7 @@ pkgs.writeShellApplication {
     trap 'exit 130' INT
     trap 'exit 143' TERM
 
-    ${leanRuntime}/bin/hydra-web-gateway "$config" "$gateway_port" &
+    ${pkgs.lib.getExe leanRuntime.components.hydra-web-gateway} "$config" "$gateway_port" &
     gateway_pid=$!
     children+=("$gateway_pid")
 

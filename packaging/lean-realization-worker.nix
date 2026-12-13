@@ -19,6 +19,6 @@ pkgs.writeShellApplication {
     export HYDRA_WORKER_PSQL=${pkgs.postgresql_17}/bin/psql
     export NIX_CONFIG="''${NIX_CONFIG:-}"$'\n'"extra-experimental-features = nix-command flakes"
     export NIX_SSL_CERT_FILE="''${NIX_SSL_CERT_FILE:-${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt}"
-    exec ${leanRuntime}/bin/hydra-worker "$@"
+    exec ${pkgs.lib.getExe leanRuntime.components.hydra-worker} "$@"
   '';
 }

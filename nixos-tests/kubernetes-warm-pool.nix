@@ -1,7 +1,7 @@
 {
   system,
   nixpkgs,
-  leanRuntime,
+  leanPrograms,
   worker,
   image,
   pressure ? false,
@@ -218,7 +218,7 @@ in
           gates
           ;
         jobs = toString jobs;
-        scheduler = "${leanRuntime}/bin/hydra-scheduler";
+        scheduler = pkgs.lib.getExe leanPrograms.hydra-scheduler;
         authority = lib.getExe worker;
         server = nodes.kube2.networking.primaryIPAddress;
         k3s = "${nodes.kube2.services.k3s.package}/bin/k3s";
@@ -260,7 +260,7 @@ in
       // lib.optionalAttrs pressure {
         inherit meterPort;
         meterHost = nodes.kube1.networking.primaryIPAddress;
-        collector = "${leanRuntime}/bin/hydra-phase-collect";
+        collector = pkgs.lib.getExe leanPrograms.hydra-phase-collect;
         systemctl = "${pkgs.systemd}/bin/systemctl";
       };
     in

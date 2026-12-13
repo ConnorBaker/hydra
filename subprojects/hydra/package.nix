@@ -5,6 +5,7 @@
   releaseVersion,
 
   rawSrc,
+  serverOnly ? false,
 
   perlPackages,
 
@@ -105,7 +106,7 @@ let
   ]);
 in
 stdenv.mkDerivation (finalAttrs: {
-  pname = "hydra-perl";
+  pname = if serverOnly then "hydra-server-perl" else "hydra-perl";
   version = releaseVersion;
 
   src = lib.fileset.toSource {
@@ -116,7 +117,7 @@ stdenv.mkDerivation (finalAttrs: {
       ../../subprojects/hydra/meson.build
       ../../subprojects/hydra/package.nix
       ../../subprojects/hydra/root
-      ../../subprojects/hydra/script
+      (if serverOnly then ./script/hydra-server else ./script)
       ../../subprojects/hydra/sql/hydra.sql
       ../../subprojects/hydra/sql/meson.build
       ../../subprojects/hydra/sql/migrations

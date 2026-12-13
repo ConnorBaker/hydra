@@ -2,7 +2,7 @@
   system,
   nixpkgs,
   worker,
-  leanLibrary,
+  leanPrograms,
   evidenced ? false,
 }:
 
@@ -26,7 +26,7 @@ let
     done
     exec ${systemdRun} "$@"
   '';
-  driver = "${leanLibrary}/bin/hydra-lean --run ${./ManagedNixWorker.lean}";
+  driver = "${pkgs.lib.getExe leanPrograms.hydra-lean} --run ${./ManagedNixWorker.lean}";
   gatedInventorySqlite = pkgs.writeShellScript "sqlite-with-gated-worker-inventory" ''
     for argument in "$@"; do
       case "$argument" in
@@ -129,10 +129,21 @@ in
       writableStore = true;
       memorySize = 2048;
       additionalPaths = [
-        leanLibrary
         pkgs.bash
         pkgs.coreutils
-      ];
+      ]
+      ++ (
+        if evidenced then
+          [ leanPrograms.hydra-check-managed-nix-evidence ]
+        else
+          [
+            leanPrograms.hydra-lean
+            leanPrograms.hydra-phase-collect
+            leanPrograms.hydra-phase-forecast
+            leanPrograms.hydra-lean-evaluator
+            leanPrograms.hydra-web-gateway
+          ]
+      );
     };
     nix.package = pkgs.nix;
     nix.distributedBuilds = false;
@@ -168,7 +179,7 @@ in
           job
           locateBuilder
           gatedInventorySqlite
-          leanLibrary
+          leanPrograms
           ;
       }
     else
@@ -258,7 +269,7 @@ in
                 "request": "11", "generation": "0", "operation": "14", "claimant": "17", "assignment": 0,
                 "descriptor": "gated", "worker": "local", "workKey": drv, "intervals": 1, "intervalMs": 50,
             }
-            collect = f"${leanLibrary}/bin/hydra-phase-collect --recording {state}/collect.json"
+            collect = f"${pkgs.lib.getExe leanPrograms.hydra-phase-collect} --recording {state}/collect.json"
 
             def reject_collection():
                 machine.fail(f"{collect} > {state}/wrong.json 2> {state}/wrong.log", timeout=timeout)
@@ -363,7 +374,7 @@ in
                     "grid": grid, "offers": [offer],
                 })
                 return json.loads(machine.succeed(
-                    f"${leanLibrary}/bin/hydra-phase-forecast {state}/replay.json", timeout=timeout,
+                    f"${pkgs.lib.getExe leanPrograms.hydra-phase-forecast} {state}/replay.json", timeout=timeout,
                 ))
 
             projected = project(offset)
@@ -433,12 +444,12 @@ in
             def start_service(label, program, address, probe_port):
                 machine.succeed(shlex.join([
                     "${systemdRun}", "--unit", label, "--property=Type=exec", f"--setenv=TMPDIR={state}",
-                    f"${leanLibrary}/bin/{program}", f"{state}/{label}.json", str(address),
+                    program, f"{state}/{label}.json", str(address),
                 ]), timeout=timeout)
                 machine.wait_for_open_port(probe_port, addr="127.0.0.1", timeout=timeout)
 
-            start_service(f"{scenario}-evaluator", "hydra-lean-evaluator", f"127.0.0.1:{evaluator_port}", evaluator_port)
-            start_service(f"{scenario}-gateway", "hydra-web-gateway", gateway_port, gateway_port)
+            start_service(f"{scenario}-evaluator", "${pkgs.lib.getExe leanPrograms.hydra-lean-evaluator}", f"127.0.0.1:{evaluator_port}", evaluator_port)
+            start_service(f"{scenario}-gateway", "${pkgs.lib.getExe leanPrograms.hydra-web-gateway}", gateway_port, gateway_port)
             url = f"http://127.0.0.1:{gateway_port}/api/v1/jobsets/managed/{scenario}"
             curl = ["${pkgs.curl}/bin/curl", "--fail-with-body", "--silent", "--show-error", "--max-time", "5"]
             trigger = shlex.join([*curl, "--header", "Content-Type: application/json", "--data",

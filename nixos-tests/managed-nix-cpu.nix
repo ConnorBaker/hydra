@@ -2,18 +2,14 @@
   system,
   nixpkgs,
   worker,
-  leanFixtures,
-  leanRuntime,
-  tribuchet,
+  leanPrograms,
+  arbiter,
 }:
 let
   pkgs = nixpkgs.legacyPackages.${system};
   inherit (pkgs) lib;
   name = "hydra-managed-nix-cpu";
   state = "/var/lib/${name}";
-  arbiter = import ../packaging/lean-cpu-arbitration.nix {
-    inherit pkgs leanRuntime tribuchet;
-  };
   jobs = pkgs.writeText "${name}-jobs.nix" ''
     { label }: derivation {
       inherit label;
@@ -62,7 +58,7 @@ let
         workerBin
         ;
       nixbin = "${pkgs.nix}/bin";
-      driver = "${leanFixtures}/bin/hydra-check-kubernetes-builder";
+      driver = pkgs.lib.getExe leanPrograms.hydra-check-kubernetes-builder;
       sqlite = "${pkgs.sqlite}/bin/sqlite3";
       systemdRun = "${pkgs.systemd}/bin/systemd-run";
       managedRun = "${arbiter}/bin/hydra-cpu-systemd-run";

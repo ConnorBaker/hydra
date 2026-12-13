@@ -8,10 +8,9 @@ use hydra_nar_transfer::Manifest;
 use sha2::{Digest, Sha256};
 
 fn transfer(args: &[&Path]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_hydra-nar-transfer"))
-        .args(args)
-        .output()
-        .unwrap()
+    let binary =
+        option_env!("HYDRA_NAR_TRANSFER_EXE").unwrap_or(env!("CARGO_BIN_EXE_hydra-nar-transfer"));
+    Command::new(binary).args(args).output().unwrap()
 }
 
 fn checked(output: Output) -> Vec<u8> {

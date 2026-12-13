@@ -1,9 +1,16 @@
-{ pkgs }:
+{
+  pkgs,
+  packages ? null,
+  config ? builtins.fromTOML (builtins.readFile ../lakefile.toml),
+  prebuilt ? [ ],
+  extend ? false,
+}:
 
 let
   inherit (pkgs) lib;
   manifest = builtins.fromJSON (builtins.readFile ../lake-manifest.json);
-  config = builtins.fromTOML (builtins.readFile ../lakefile.toml);
+  selected = dependency: packages == null || builtins.elem (directory dependency.name) packages;
+  dependencies = builtins.filter selected manifest.packages;
   # The Lake manifest selects the Git revisions. Nix verifies the fetched trees.
   hashes = {
     Cli = "sha256-j8AEbo1Hqoz3XvDyT0H4zF/TGbpe9DP2Az+d9QPixu0=";
@@ -43,7 +50,7 @@ let
             ;
           type = "path";
           dir = localPath dependency.name;
-        }) manifest.packages;
+        }) dependencies;
       }
     )
   );
@@ -53,7 +60,7 @@ let
       require = map (dependency: {
         inherit (dependency) name;
         path = localPath dependency.name;
-      }) config.require;
+      }) (builtins.filter selected config.require);
     }
   );
   fetch =
@@ -63,19 +70,42 @@ let
       hash = hashes.${directory dependency.name};
       fetchSubmodules = false;
     };
+  install =
+    lib.concatMapStringsSep "\n" (dependency: ''
+      cp -R ${fetch dependency} ${localPath dependency.name}
+      chmod -R u+w ${localPath dependency.name}
+    '') dependencies
+    + lib.optionalString (selected { name = "lean-grpc"; }) ''
+      ${pkgs.patch}/bin/patch --batch --forward --fuzz=0 -d ${localPath "lean-grpc"} -p1 \
+        < ${./patches/lean-grpc-compression-pipes.patch}
+      ${pkgs.patch}/bin/patch --batch --forward --fuzz=0 -d ${localPath "lean-grpc"} -p1 \
+        < ${./patches/lean-grpc-finished-body.patch}
+    ''
+    # Only the native runtime imports Vir.Hash directly. Building its owner's
+    # shared library would put the builder's link order in downstream module
+    # traces and cause Lake to rewrite an immutable predecessor.
+    + lib.optionalString (packages != null && selected { name = "lean_vir"; }) ''
+      substituteInPlace .lake/packages/lean_vir/lakefile.lean \
+        --replace-fail 'precompileModules := true' 'precompileModules := false'
+    '';
+  # Fixture builds can add modules beside the production artifacts.
+  reuse = lib.concatMapStringsSep "\n" (
+    dep:
+    if extend then
+      ''
+        cp -Rs --no-preserve=mode ${dep}/. .lake/packages/
+      ''
+    else
+      ''
+        ln -s ${dep}/* .lake/packages/
+      ''
+  ) prebuilt;
 in
 ''
   # Lake and the Blueprint generator use Lean’s task pool. stdenv normalizes the core count.
   export LEAN_NUM_THREADS="$NIX_BUILD_CORES"
   mkdir -p .lake/packages
-  ${lib.concatMapStringsSep "\n" (dependency: ''
-    cp -R ${fetch dependency} ${localPath dependency.name}
-    chmod -R u+w ${localPath dependency.name}
-  '') manifest.packages}
-  ${pkgs.patch}/bin/patch --batch --forward --fuzz=0 -d ${localPath "lean-grpc"} -p1 \
-    < ${./patches/lean-grpc-compression-pipes.patch}
-  ${pkgs.patch}/bin/patch --batch --forward --fuzz=0 -d ${localPath "lean-grpc"} -p1 \
-    < ${./patches/lean-grpc-finished-body.patch}
+  ${if prebuilt == [ ] then install else reuse}
   cp --remove-destination ${localConfig} lakefile.toml
   cp --remove-destination ${localManifest} lake-manifest.json
 ''

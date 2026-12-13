@@ -170,3 +170,8 @@ srcDir = "lean"
 name   = "hydra-managed-build"
 root   = "HydraManagedBuildMain"
 srcDir = "lean"
+
+[[lean_exe]]
+name   = "hydra-headless-register"
+root   = "Register"
+srcDir = "examples/headless"

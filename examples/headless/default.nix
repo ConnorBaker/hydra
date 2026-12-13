@@ -9,10 +9,9 @@ pkgs.writeShellApplication {
   runtimeEnv.HYDRA_HEADLESS_TOOLS = pkgs.writeText "hydra-headless-tools.json" (
     builtins.toJSON {
       system = pkgs.stdenv.hostPlatform.system;
-      lean = "${leanRuntime.lean}/bin/hydra-lean";
-      register = "${./Register.lean}";
-      scheduler = "${leanRuntime}/bin/hydra-scheduler";
-      worker = "${leanRuntime}/bin/hydra-worker";
+      register = pkgs.lib.getExe leanRuntime.components.hydra-headless-register;
+      scheduler = pkgs.lib.getExe leanRuntime.components.hydra-scheduler;
+      worker = pkgs.lib.getExe leanRuntime.components.hydra-worker;
       sqlite = "${pkgs.sqlite.bin}/bin/sqlite3";
       nix = "${pkgs.nix}/bin/nix";
       nixStore = "${pkgs.nix}/bin/nix-store";

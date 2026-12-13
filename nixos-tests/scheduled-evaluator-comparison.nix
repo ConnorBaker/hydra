@@ -3,7 +3,7 @@
 {
   system,
   nixpkgs,
-  leanRuntime,
+  leanPrograms,
   web,
   evaluator,
   worker,
@@ -81,7 +81,7 @@ let
     alternate = toString (logProducer "nix-eval-jobs" "${nix-eval-jobs}/bin/nix-eval-jobs");
     sqlite = "${pkgs.sqlite.bin}/bin/sqlite3";
     curl = lib.getExe pkgs.curl;
-    scheduler = "${leanRuntime}/bin/hydra-scheduler";
+    scheduler = pkgs.lib.getExe leanPrograms.hydra-scheduler;
     python = "${pkgs.python3}/bin/python3";
   }
   // lib.optionalAttrs overlap {
@@ -93,7 +93,7 @@ let
     submit = stamp "submit";
     intent = stamp "intent";
     joined = stamp "joined";
-    lean = "${leanRuntime.lean}/bin/hydra-lean";
+    lean = pkgs.lib.getExe leanPrograms.hydra-lean;
     stage = "${./scheduled-evaluator-stage.lean}";
   };
   node = {

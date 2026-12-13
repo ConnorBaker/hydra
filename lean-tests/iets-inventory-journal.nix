@@ -1,6 +1,6 @@
 {
   pkgs,
-  leanLibrary,
+  leanRuntime,
   iets,
 }:
 
@@ -14,7 +14,7 @@ pkgs.runCommand "hydra-iets-inventory-journal" { } ''
 
   check_lean() {
     ${pkgs.coreutils}/bin/timeout --kill-after=5s 60s \
-      ${leanLibrary}/bin/hydra-lean -DwarningAsError=true --run "$@"
+      ${pkgs.lib.getExe leanRuntime.interpreter} -DwarningAsError=true --run "$@"
   }
   check_lean ${./IetsInventory.lean} "$observations"
   check_lean ${./IetsInventoryJournal.lean} ${pkgs.sqlite.bin}/bin/sqlite3 \

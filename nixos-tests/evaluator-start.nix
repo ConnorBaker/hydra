@@ -2,7 +2,7 @@
   system,
   nixpkgs,
   iets,
-  leanRuntime,
+  leanPrograms,
 }:
 
 let
@@ -101,7 +101,7 @@ in
         TMPDIR = runtime;
       };
       serviceConfig = {
-        ExecStart = "${leanRuntime}/bin/hydra-lean-evaluator ${activeConfig} 0.0.0.0:${toString port}";
+        ExecStart = "${pkgs.lib.getExe leanPrograms.hydra-lean-evaluator} ${activeConfig} 0.0.0.0:${toString port}";
         Type = "exec";
       };
     };

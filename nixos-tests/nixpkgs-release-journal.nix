@@ -3,14 +3,14 @@
   nixpkgs,
   iets,
   nix-eval-jobs,
-  leanLibrary,
+  leanPrograms,
 }:
 
 let
   pkgs = nixpkgs.legacyPackages.${system};
   pins = import ./nixpkgs-release-inputs.nix { inherit pkgs; };
-  verifier = "${leanLibrary}/bin/hydra-check-nixpkgs-release-journal";
-  server = "${leanLibrary}/bin/hydra-check-evaluator-journal";
+  verifier = pkgs.lib.getExe leanPrograms.hydra-check-nixpkgs-release-journal;
+  server = pkgs.lib.getExe leanPrograms.hydra-check-evaluator-journal;
   sqlite = "${pkgs.sqlite}/bin/sqlite3";
   port = 50055;
   stateDirectory = "hydra-nixpkgs-release-journal";
@@ -79,6 +79,7 @@ in
       pins.later.source
       iets
       nix-eval-jobs
+      leanPrograms.hydra-check-nixpkgs-release-journal
     ];
     boot.kernel.sysctl."vm.overcommit_memory" = 1;
     networking.firewall.allowedTCPPorts = [ port ];
@@ -101,7 +102,9 @@ in
   nodes.controller = {
     virtualisation.memorySize = 1024;
     boot.kernel.sysctl."vm.overcommit_memory" = 1;
-    virtualisation.additionalPaths = [ leanLibrary ];
+    virtualisation.additionalPaths = [
+      leanPrograms.hydra-check-nixpkgs-release-journal
+    ];
   };
 
   testScript = { nodes, ... }: ''

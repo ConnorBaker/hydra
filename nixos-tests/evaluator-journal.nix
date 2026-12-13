@@ -2,12 +2,12 @@
   system,
   nixpkgs,
   iets,
-  leanLibrary,
+  leanPrograms,
 }:
 
 let
   pkgs = nixpkgs.legacyPackages.${system};
-  verifier = "${leanLibrary}/bin/hydra-check-evaluator-journal";
+  verifier = pkgs.lib.getExe leanPrograms.hydra-check-evaluator-journal;
   sqlite = "${pkgs.sqlite}/bin/sqlite3";
   port = 50053;
   addressFor = node: "${node.networking.primaryIPAddress}:${toString port}";

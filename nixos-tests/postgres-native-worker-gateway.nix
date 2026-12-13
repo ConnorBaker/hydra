@@ -1,7 +1,7 @@
 {
   system,
   nixpkgs,
-  leanRuntime,
+  leanPrograms,
   iets,
   routed ? false,
   headless ? false,
@@ -240,17 +240,17 @@ in
           "${pkgs.coreutils}/bin/env", "TMPDIR=${state}",
           ${lib.optionalString headless ''"HYDRA_FIXTURE_HEADLESS_HOST=${nodes.machine.networking.primaryIPAddress}",''}
           ${lib.optionalString planned ''
-            "HYDRA_FIXTURE_SCHEDULER=${leanRuntime}/bin/hydra-scheduler",
+            "HYDRA_FIXTURE_SCHEDULER=${pkgs.lib.getExe leanPrograms.hydra-scheduler}",
             "HYDRA_FIXTURE_ORACLE=${plannerOracle}",
           ''}
           "${pkgs.python3}/bin/python3", "${../lean-tests/PostgresNativeWorkerGateway.py}",
-          "${leanRuntime}/bin/hydra-web-gateway", "${leanRuntime}/bin/hydra-lean-evaluator",
-          "${leanRuntime}/bin/hydra-worker", "${pkgs.lib.getExe iets}",
+          "${pkgs.lib.getExe leanPrograms.hydra-web-gateway}", "${pkgs.lib.getExe leanPrograms.hydra-lean-evaluator}",
+          "${pkgs.lib.getExe leanPrograms.hydra-worker}", "${pkgs.lib.getExe iets}",
           "${postgres}/bin/psql", "${pkgs.sqlite.bin}/bin/sqlite3",
           "${pkgs.nix}/bin/nix", "${pkgs.nix}/bin/nix-store", "${pkgs.bash}/bin/bash",
           "${pkgs.coreutils}", "${pkgs.systemd}/bin/systemd-run", "${pkgs.systemd}/bin/systemctl",
           "${system}", "${service}",
-          ${lib.optionalString routed ''"${leanRuntime}/bin/hydra-postgres-promote",''}
+          ${lib.optionalString routed ''"${pkgs.lib.getExe leanPrograms.hydra-postgres-promote}",''}
           ${lib.optionalString beforeDetachedRead ''"before-detached-read",''}
           ${lib.optionalString externalRoute ''"external-route-authority",''}
       ])
@@ -268,7 +268,7 @@ in
               config = machine.succeed("cat ${state}/${if planned then "controller" else "gateway"}.json")
               peer.succeed(f"printf %s {shlex.quote(config)} > /run/peer.json")
               peer.succeed("test ! -e ${state}/jobs.nix && test ! -e ${state}/trace-iets")
-              peer.succeed(f"systemd-run --unit={controller} ${leanRuntime}/bin/hydra-web-gateway --reconcile /run/peer.json")
+              peer.succeed(f"systemd-run --unit={controller} ${pkgs.lib.getExe leanPrograms.hydra-web-gateway} --reconcile /run/peer.json")
               machine.wait_until_succeeds(f"test x$(systemctl show --property=SubState --value {unit}) = xexited",
                                           timeout=timedelta(seconds=180))
               machine.succeed(f"test x$(systemctl show --property=Result --value {unit}) = xsuccess")

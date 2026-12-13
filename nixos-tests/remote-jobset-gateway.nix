@@ -2,7 +2,7 @@
   system,
   nixpkgs,
   web,
-  leanRuntime,
+  leanPrograms,
   iets,
   nixWithGrpc,
   nixGrpcDaemon,
@@ -251,7 +251,7 @@ in
       };
       serviceConfig = {
         Type = "exec";
-        ExecStart = "${leanRuntime}/bin/hydra-lean-evaluator ${evaluatorConfig} 0.0.0.0:${toString evaluatorPort}";
+        ExecStart = "${pkgs.lib.getExe leanPrograms.hydra-lean-evaluator} ${evaluatorConfig} 0.0.0.0:${toString evaluatorPort}";
       };
     };
   };
@@ -289,7 +289,7 @@ in
       environment.TMPDIR = runtime;
       serviceConfig = {
         Type = "exec";
-        ExecStart = "${leanRuntime}/bin/hydra-web-gateway ${
+        ExecStart = "${pkgs.lib.getExe leanPrograms.hydra-web-gateway} ${
           webConfig {
             evaluatorHost = nodes.evaluator.networking.primaryIPAddress;
             projectName = independentProject;
@@ -587,7 +587,7 @@ in
         ]), timeout=timeout).strip()
         assert json.loads(positive)["drvPath"] == drv, positive
         evaluator.succeed(shlex.join([
-            "${leanRuntime}/bin/hydra-check-evaluator-journal", "seed-contradiction", sqlite,
+            "${pkgs.lib.getExe leanPrograms.hydra-check-evaluator-journal}", "seed-contradiction", sqlite,
             "${state}/reports.sqlite", str(run), binding, positive,
         ]), timeout=timeout)
         evaluator.succeed("systemctl start hydra-test-evaluator.service", timeout=timeout)

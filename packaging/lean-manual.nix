@@ -7,18 +7,38 @@
 let
   inherit (pkgs) lib;
   root = ../.;
+  # Blueprint reads the imported modules again to publish their source pages.
+  graph = builtins.fromJSON (builtins.readFile ./lean-imports.json);
+  modules = builtins.genericClosure {
+    startSet = [ { key = "HydraDocsMain.lean"; } ];
+    operator = node: map (key: { inherit key; }) graph.${node.key}.local;
+  };
   source = lib.fileset.toSource {
     inherit root;
-    fileset = lib.fileset.unions [
-      ../docs/manual
-      ../lean
-      ../HydraDocsMain.lean
-      ../lakefile.toml
-      ../lake-manifest.json
-      ../lean-toolchain
-    ];
+    fileset = lib.fileset.unions (
+      [
+        ../docs/manual/HydraDocs/Publishing/Manual.css
+        ../lean-toolchain
+      ]
+      ++ map (node: root + "/${node.key}") modules
+    );
   };
-  setupLake = import ./lean-dependencies.nix { inherit pkgs; };
+  # setupLake writes both local Lake files. Keep the two libraries used by
+  # the manual without registering application, example or test targets.
+  lake = builtins.fromTOML (builtins.readFile ../lakefile.toml);
+  setupLake = import ./lean-dependencies.nix {
+    inherit pkgs;
+    config = builtins.removeAttrs lake [ "lean_exe" ] // {
+      defaultTargets = [ "HydraDocs" ];
+      lean_lib = builtins.filter (
+        target:
+        builtins.elem target.name [
+          "Hydra"
+          "HydraDocs"
+        ]
+      ) lake.lean_lib;
+    };
+  };
 in
 pkgs.stdenv.mkDerivation (finalAttrs: {
   pname = "hydra-design-manual";

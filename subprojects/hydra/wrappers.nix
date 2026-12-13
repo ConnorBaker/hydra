@@ -6,6 +6,7 @@
 {
   stdenv,
   lib,
+  version,
   releaseVersion,
 
   hydra-perl,
@@ -21,16 +22,32 @@
 let
   # One directory for all the Perl Hydra uses, with what it needs in turn.
   perlEnv = perl.withPackages (_: hydra-perl.perlDeps);
-  perlLib = "${hydra-perl}/libexec/hydra/lib:${perlEnv}/${perl.libPrefix}";
+
+  # Shown in the web app's footer.
+  webFooter = release: [
+    "--set"
+    "HYDRA_RELEASE"
+    release
+    "--set"
+    "NIX_RELEASE"
+    (nixComponents.nix-cli.name or "unknown")
+    "--set"
+    "NIX_EVAL_JOBS_RELEASE"
+    (nix-eval-jobs.name or "unknown")
+  ];
 
   wrapScripts =
     {
       pname,
       description,
       scripts,
+      source ? hydra-perl,
       extraWrapperArgs ? [ ],
     }:
     let
+      home = "${source}/libexec/hydra";
+      perlLib = "${home}/lib:${perlEnv}/${perl.libPrefix}";
+
       # A script's own programs are wrapped by this same package.
       localPath =
         name:
@@ -43,7 +60,7 @@ let
         script:
         [
           "makeWrapper"
-          "${hydra-perl}/libexec/hydra/script/${script}"
+          "${home}/script/${script}"
           "${placeholder "out"}/bin/${script}"
           "--prefix"
           "PERL5LIB"
@@ -51,7 +68,7 @@ let
           perlLib
           "--set"
           "HYDRA_HOME"
-          "${hydra-perl}/libexec/hydra"
+          home
         ]
         ++ lib.concatLists (
           lib.mapAttrsToList (name: value: [
@@ -64,7 +81,7 @@ let
     in
     stdenv.mkDerivation {
       inherit pname;
-      inherit (hydra-perl) version;
+      inherit (source) version;
 
       dontUnpack = true;
 
@@ -128,18 +145,19 @@ assert lib.assertMsg (
     pname = "hydra";
     description = "Hydra's web app and admin tools";
     scripts = hydraScripts;
-    # Shown in the web app's footer.
-    extraWrapperArgs = [
-      "--set"
-      "HYDRA_RELEASE"
-      releaseVersion
-      "--set"
-      "NIX_RELEASE"
-      (nixComponents.nix-cli.name or "unknown")
-      "--set"
-      "NIX_EVAL_JOBS_RELEASE"
-      (nix-eval-jobs.name or "unknown")
-    ];
+    extraWrapperArgs = webFooter releaseVersion;
+  };
+
+  # A standalone web deployment needs only the server script and shared assets.
+  hydra-server = wrapScripts {
+    pname = "hydra-server";
+    description = "Hydra's web app";
+    source = hydra-perl.override {
+      serverOnly = true;
+      releaseVersion = version;
+    };
+    scripts = [ "hydra-server" ];
+    extraWrapperArgs = webFooter version;
   };
 
   hydra-notify = wrapScripts {

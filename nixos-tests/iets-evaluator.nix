@@ -2,7 +2,7 @@
   system,
   nixpkgs,
   iets,
-  leanLibrary,
+  leanPrograms,
 }:
 
 let
@@ -63,7 +63,8 @@ in
       iets
       jobset
       generatedDerivationJob
-      leanLibrary
+      leanPrograms.hydra-check-iets-reports
+      leanPrograms.hydra-run
       pkgs.bash
       streamProbe
     ];
@@ -114,7 +115,7 @@ in
         machine.succeed(f"${pkgs.coreutils}/bin/mkfifo {report_dir}/report-ack")
         machine.succeed(
             f"${pkgs.coreutils}/bin/timeout --kill-after=1s 15s "
-            f"${leanLibrary}/bin/hydra-check-iets-reports --stream-probe ${streamProbe} {report_dir}"
+            f"${pkgs.lib.getExe leanPrograms.hydra-check-iets-reports} --stream-probe ${streamProbe} {report_dir}"
         )
         for mode in ("invalid-report", "callback-failure"):
             machine.succeed(
@@ -129,7 +130,7 @@ in
             "${pkgs.systemd}/bin/systemd-run --unit=hydra-iets-handoff --wait --pipe --collect "
             "--property=RuntimeMaxSec=60s --property=TimeoutStopSec=2s "
             f"${pkgs.coreutils}/bin/env {evaluator_env}NIX_CONFIG={builder_config} "
-            f"${leanLibrary}/bin/hydra-check-iets-reports --store-handoff {handoff_dir} {iets} "
+            f"${pkgs.lib.getExe leanPrograms.hydra-check-iets-reports} --store-handoff {handoff_dir} {iets} "
             f"{nix_store} {nix} {eval_options} --gc-roots-dir {handoff_dir}/roots {args} ${jobset}"
         )
 
@@ -150,7 +151,7 @@ in
             "${pkgs.systemd}/bin/systemd-run --unit=hydra-iets-early --wait --pipe --collect "
             "--property=RuntimeMaxSec=30s --property=TimeoutStopSec=2s "
             f"${pkgs.coreutils}/bin/env {env}"
-            f"${leanLibrary}/bin/hydra-check-iets-reports --early-realization {early_dir} {iets} "
+            f"${pkgs.lib.getExe leanPrograms.hydra-check-iets-reports} --early-realization {early_dir} {iets} "
             f"{nix_store} {nix} {derivations_path} {shlex.quote(isolated_store)} {shlex.quote(known_path)} "
             f"{eval_options} "
             f"--gc-roots-dir {early_dir}/roots {args} ${jobset}"
@@ -158,7 +159,7 @@ in
 
     with subtest("Run Iets discovery through Lean and distinguish job and command errors"):
         machine.succeed(
-            f"{env}${leanLibrary}/bin/hydra-check-iets-reports {report_dir}/discovery.jsonl {iets} "
+            f"{env}${pkgs.lib.getExe leanPrograms.hydra-check-iets-reports} {report_dir}/discovery.jsonl {iets} "
             f"{eval_options} --gc-roots-dir {report_dir}/roots "
             f"{args} ${jobset}",
             timeout=timeout,
@@ -187,7 +188,7 @@ in
 
     with subtest("Read native recursive derivation JSON"):
         machine.succeed(
-            f"${leanLibrary}/bin/hydra-check-iets-reports --check-derivation-json "
+            f"${pkgs.lib.getExe leanPrograms.hydra-check-iets-reports} --check-derivation-json "
             f"{report_dir}/discovery.jsonl {derivations_path} ${system} {shlex.quote(dep_name)}"
         )
         derivations_json = machine.succeed(f"cat {derivations_path}")
@@ -220,7 +221,7 @@ in
         }
         request = shlex.quote(json.dumps({"source": source, "selection": selection}))
         response = json.loads(machine.succeed(
-            f"printf '%s\\n' {request} | {env}${leanLibrary}/bin/hydra-run controller "
+            f"printf '%s\\n' {request} | {env}${pkgs.lib.getExe leanPrograms.hydra-run} controller "
             f"{iets} {nix} {nix_store} daemon /nix/store -- {eval_options} "
             f"--gc-roots-dir {report_dir}/controller-roots {args} ${jobset}",
             timeout=timeout,
@@ -248,7 +249,7 @@ in
             "${pkgs.systemd}/bin/systemd-run --unit=hydra-iets-generated --wait --pipe --collect "
             "--property=RuntimeMaxSec=60s --property=TimeoutStopSec=2s "
             f"${pkgs.coreutils}/bin/env {evaluator_env}NIX_CONFIG={builder_config} "
-            f"${leanLibrary}/bin/hydra-check-iets-reports --generated-derivation {generated_dir} "
+            f"${pkgs.lib.getExe leanPrograms.hydra-check-iets-reports} --generated-derivation {generated_dir} "
             f"{iets} {nix_store} {nix} {shlex.quote(known_path)} {eval_options} "
             f"--gc-roots-dir {generated_dir}/roots {args} ${generatedDerivationJob}"
         )

@@ -9,7 +9,8 @@ let
   adapter = pkgs.replaceVars ./lean-cpu-arbitration.py {
     systemd = pkgs.systemd;
     nix = pkgs.nix;
-    inherit policy leanRuntime;
+    inherit policy;
+    managedBuild = pkgs.lib.getExe leanRuntime.components.hydra-managed-build;
   };
   command =
     name: mode:
