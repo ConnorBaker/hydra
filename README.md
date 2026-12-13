@@ -53,6 +53,14 @@ Use `nix run .#hydra-local-web -- ./examples/local/deployment.json` for the same
 The dot selects this checkout. A bare `nix run hydra` uses the flake registry and can select upstream Hydra.
 Use `nix run . -- ./deployment.json` (equivalent to `nix run .#hydra -- ./deployment.json`) for deployments that also start an evaluator service, worker, planner or scheduler.
 
+To run the same job with SQLite, a scheduler, a HiGHS planner and separate evaluator and worker services, use the [scheduled example](./examples/local-scheduled/README.md).
+
+```sh
+nix run .#hydra -- ./examples/local-scheduled/deployment.json
+```
+
+Open [local/hello on port 3011](http://127.0.0.1:3011/jobset/local/hello). The scheduler limits evaluation and builds to one slot each. Its logs show placement proposals, admission decisions and slot charges.
+
 [Run on two machines](./examples/two-hosts/README.md) to keep the UI and scheduler on one host and evaluate and build on the other.
 [Compare Iets and `nix-eval-jobs`](./examples/evaluator-comparison/README.md) on the same input, or [queue a build without the web UI](./examples/headless/README.md).
 The [operator guide](./docs/manual/HydraDocs/Deployment.lean) covers durable grants and remote execution.

@@ -1,0 +1,30 @@
+{
+  "jobsets": [
+    {
+      "project": "local",
+      "name": "hello",
+      "source": "../local/jobs.nix",
+      "evaluationArgs": ["--impure", "--workers", "1", "--eval-store", "daemon"],
+      "selections": [{ "name": ["greeting"], "output": "out" }]
+    }
+  ],
+  "tools": { "store": "daemon" },
+  "remote": {
+    "registry": { "backend": "sqlite", "database": "../../_out/local-scheduled/registry.sqlite" },
+    "evaluator": { "authority": "local-scheduled", "host": "127.0.0.1", "port": 50111 },
+    "profiles": [{ "project": "local", "jobset": "hello", "profile": "hello" }],
+    "namedQueue": {
+      "pool": "local-scheduled",
+      "ledger": "../../_out/local-scheduled/ledger.sqlite",
+      "resourceLimits": [{ "name": "eval", "maximum": 1 }, { "name": "build", "maximum": 1 }],
+      "evaluationPlacement": {
+        "worker": "producer",
+        "operation": "17",
+        "claimant": "7",
+        "demand": [{ "name": "eval", "units": 1 }]
+      },
+      "resultWorkers": [{ "claimant": "19", "host": "127.0.0.1", "port": 50112, "timeoutMs": 1000 }],
+      "readActivities": true
+    }
+  }
+}

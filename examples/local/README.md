@@ -75,7 +75,9 @@ and 8089 (gateway). The launcher keeps private web state in
 `_out/local-hydra`. Run status lives in the gateway process and resets
 on restart. Nix can reuse the output.
 
-To start an evaluator, a worker and scheduler processes, follow the
+To schedule this job with a separate evaluator, worker and HiGHS planner,
+follow the [scheduled greeting](../local-scheduled/README.md). For two
+evaluator profiles, use the
 [scheduled comparison](../evaluator-comparison/README.md#run-the-comparison-through-the-scheduler)
 with [scheduled.json](../evaluator-comparison/scheduled.json).
 

@@ -1,0 +1,42 @@
+{
+  "pool": "local-scheduled",
+  "reportAuthority": "local-scheduled",
+  "registrations": "../../_out/local-scheduled/registry.sqlite",
+  "ledger": "../../_out/local-scheduled/ledger.sqlite",
+  "resourceLimits": [{ "name": "eval", "maximum": 1 }, { "name": "build", "maximum": 1 }],
+  "remotePlanner": { "host": "127.0.0.1", "port": 50113 },
+  "evaluationScopes": ["[\"local\",\"hello\"]"],
+  "evaluators": [
+    {
+      "authority": "local-scheduled",
+      "host": "127.0.0.1",
+      "port": 50111,
+      "claimant": "7",
+      "trustDirectSuccess": true
+    }
+  ],
+  "materialization": {
+    "selections": [
+      {
+        "authority": "local-scheduled",
+        "profile": "hello",
+        "name": ["greeting"],
+        "output": "out",
+        "originStore": "daemon",
+        "storeDir": "/nix/store",
+        "placements": [
+          {
+            "id": "one",
+            "worker": "native",
+            "operation": "29",
+            "claimant": "19",
+            "profile": "builder",
+            "targetStore": "daemon",
+            "demand": [{ "name": "build", "units": 1 }]
+          }
+        ]
+      }
+    ]
+  },
+  "realizationWorkers": [{ "claimant": "19", "host": "127.0.0.1", "port": 50112, "timeoutMs": 60000 }]
+}

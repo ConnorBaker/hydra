@@ -1,0 +1,21 @@
+{
+  "ledger": {
+    "backend": "named-sqlite",
+    "database": "../../_out/local-scheduled/ledger.sqlite",
+    "pool": "local-scheduled",
+    "resourceLimits": [{ "name": "eval", "maximum": 1 }, { "name": "build", "maximum": 1 }],
+    "claimant": "19",
+    "durableLaunches": true,
+    "trustDirectSuccess": true
+  },
+  "launchScopes": [
+    {
+      "key": "builder",
+      "originStore": "daemon",
+      "targetStore": "daemon",
+      "storeDir": "/nix/store",
+      "systems": ["builtin"]
+    }
+  ],
+  "recordActivities": true
+}

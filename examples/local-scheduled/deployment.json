@@ -1,0 +1,11 @@
+{
+  "stateDirectory": "../../_out/local-scheduled",
+  "gateway": "gateway.json",
+  "evaluator": "evaluator.json",
+  "worker": "worker.json",
+  "scheduler": "queue.json",
+  "planner": { "backend": "highs", "host": "127.0.0.1", "port": 50113 },
+  "allowUnsettledWorker": true,
+  "webPort": 3011,
+  "gatewayPort": 8111
+}

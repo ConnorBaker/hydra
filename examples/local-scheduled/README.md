@@ -1,0 +1,79 @@
+# Schedule a greeting with HiGHS
+
+Run the [greeting](../local/jobs.nix) through a separate Iets evaluator,
+realization worker and HiGHS planner. The scheduler has one evaluation
+slot and one build slot. For just the site and gateway, use the
+[direct example](../local/README.md).
+
+Use a trusted Linux checkout with flakes and access to a trusted Nix
+daemon. Only trusted clients should have access to the loopback ports.
+This example trusts successful returns from Iets and the synchronous Nix
+built-in to cover all work. Avoid configurations where delegated work
+can outlive either call.
+
+## Start the services
+
+From the checkout root, run the following as a regular user. Leave the
+terminal open. The log collects scheduler observations on stdout.
+
+```sh
+umask 077
+mkdir -p .lake/tmp _out
+export TMPDIR="$PWD/.lake/tmp"
+nix run .#hydra -- ./examples/local-scheduled/deployment.json >> _out/local-scheduled.log
+```
+
+The [supervisor](deployment.json) starts HiGHS on port 50113, the
+[evaluator](evaluator.json) on 50111 and the [worker](worker.json) on 50112.
+Once these services pass gRPC health checks, it starts the site on
+3011 and the [gateway](gateway.json) on 8111. Three [scheduler
+processes](queue.json) reconcile the queue and dispatch evaluations
+and builds.
+
+1. Open [local/hello](http://127.0.0.1:3011/jobset/local/hello) and
+   select **Evaluate jobset**. Refresh until the run and build succeed.
+2. On **Builds**, select **out** for `greeting`. Look for `claimant 19`
+   and **Recorded realization path**. Read `greeting.txt` there to check
+   for `Hello from Hydra!`. Nix can reuse an output, so **Build steps**
+   can be empty.
+3. Open **Status** → **Run history** to inspect scheduled work. An
+   assignment can still be pending. **Machine status** lists the
+   evaluator route. The scheduler manages the worker separately.
+
+## Inspect the slots
+
+In a second terminal at the checkout root, use `jq` to inspect
+planning events.
+
+```sh
+jq -Rc '
+fromjson? | objects
+| select(.version == 1 and .authority == "local-scheduled"
+         and .pool == "local-scheduled" and .event == "planning")
+| {session,sweep,batch,mode,readyRequests,status,elapsedMs,selections,
+   resources:[.resources[] | {name,capacity:.limit,charged:.held,
+                              free:((.limit|tonumber)-(.held|tonumber))}]}
+' _out/local-scheduled.log
+```
+
+The file accumulates sessions across restarts. Each row describes
+one planning batch. Look for `producer` for evaluation and `native` for
+realization. Each request has one configured placement.
+
+For `eval` and `build`, `free` subtracts charged
+units from the one-slot limit before admission for that batch.
+A selection can fail admission. A short hold can fall between
+observations. `elapsedMs` measures planning and validation. Use separate
+tools for CPU and memory usage.
+
+## Stop and restart
+
+Let work settle before pressing Ctrl+C. Failure or interruption can leave
+a slot charged. Keep the registry, evaluator journal and ledger together
+in `_out/local-scheduled`. Evaluation uses `--impure`. Keep inputs, profiles
+and tools unchanged while work is active or recovering.
+
+Repeat the start command to restart. An old build can retain its status
+and **Evaluator-reported path** while losing the worker name, recorded
+realization path and step details. Trigger again for fresh observations.
+Neither path guarantees the output still exists.

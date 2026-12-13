@@ -65,8 +65,8 @@ def check_history(evaluation_state):
     ], page
 
 
-def submit(token):
-    post = shlex.join(curl + [
+def submit(token, *, origin=origin, url=url):
+    post = shlex.join([tools["curl"], "-fsS", "--max-time", "10", url,
         "-H", "Accept: text/html", "-H", f"Origin: {origin}", "--referer", url,
         "--data-urlencode", f"triggerId={token}", "-o", "/dev/null", "-w", "%{http_code} %{redirect_url}",
     ])
@@ -82,7 +82,7 @@ def scheduler_child(command, executable="hydra-scheduler"):
     return child
 
 
-def unit_journal():
+def unit_journal(unit=unit):
     invocation = machine.succeed(f"systemctl show -p InvocationID --value {unit}").strip()
     assert re.fullmatch("[0-9a-f]{32}", invocation), invocation
     return f"journalctl _SYSTEMD_INVOCATION_ID={invocation} -o cat"
@@ -155,7 +155,7 @@ execution = ("SELECT l.state, CAST(e.occurrence AS TEXT), CAST(e.quiet_evidence 
              "USING (request_id,generation,assignment)")
 
 
-def wait_settlement(evaluation_held):
+def wait_settlement(evaluation_held, *, ledger=ledger):
     # The scheduler consumes settlement evidence independently of web reads.
     sql = f"SELECT group_concat(operation || '=' || slot_held) FROM ({claims})"
     machine.wait_until_succeeds(
@@ -281,3 +281,58 @@ with subtest("An inline restart after planner loss preserves the same settlement
     assert read(registry, runs) == f"1|{token}" and read(ledger, execution) == receipt
     machine.succeed(f"systemctl stop {unit}")
     wait_stopped()
+
+
+with subtest("The checkout example runs both queue stages with HiGHS and serves the greeting"):
+    # Keep relative paths and packaged defaults intact, with a fresh writable state directory.
+    example = f"{state}/example"
+    base = f"http://{host}:3011"
+    jobset = base + "/jobset/local/hello"
+    database = f"{example}/_out/local-scheduled"
+    machine.succeed(f"install -d -m 0700 {example}/examples && "
+                    f"cp -r {tools['local']} {example}/examples/local && "
+                    f"cp -r {tools['scheduled']} {example}/examples/local-scheduled")
+
+    def fetch(target, accept="application/json"):
+        return shlex.join([tools["curl"], "-fsS", "--max-time", "10", "-H", f"Accept: {accept}", target])
+
+    machine.succeed("systemctl start hydra-example")
+    log = unit_journal("hydra-example.service")
+    machine.wait_until_succeeds(fetch(jobset), timeout=timeout)
+    form = machine.succeed(fetch(jobset, "text/html"))
+    (trigger,) = re.findall(r'<input type="hidden" name="triggerId"\s+value="([0-9a-f-]{36})">', form)
+    submit(trigger, origin=base, url=jobset)
+    complete = '.latest.status == "succeeded" and .latest.builds[0].worker == "claimant 19"'
+    machine.wait_until_succeeds(fetch(jobset) + " | " + shlex.join([tools["jq"], "-e", complete]), timeout=timeout)
+    view = json.loads(machine.succeed(fetch(jobset)))
+    run = view["latest"]
+    (greeting,) = run["builds"]
+    assert run["id"] == 1 and run["evaluation"]["status"] == "succeeded", run
+    assert greeting["status"] == "succeeded" and greeting["worker"] == "claimant 19", greeting
+    assert greeting["outputPath"] == greeting["reportedPath"], greeting
+    output_file = greeting["outputPath"] + "/greeting.txt"
+    machine.succeed(shlex.join([tools["cmp"], output_file, f"{example}/examples/local/files/greeting.txt"]))
+    wait_settlement(0, ledger=f"{database}/ledger.sqlite")
+    assert read(f"{database}/evaluator.sqlite", attempts) == "1|0|1|0"
+    assert read(f"{database}/registry.sqlite", runs) == f"1|{trigger}"
+    # Match remote planning decisions without depending on log ordering or a proof of optimality.
+    plans = (
+        '[inputs | fromjson? | objects | select(.version == 1 and .event == "planning" and .mode == "remote" '
+        'and .pool == "local-scheduled" and .authority == "local-scheduled") | .selections[].kind] '
+        '| unique == ["evaluation", "realization"]'
+    )
+    machine.wait_until_succeeds(log + " | " + shlex.join([tools["jq"], "-Rne", plans]), timeout=timeout)
+    html = machine.succeed(fetch(jobset, "text/html"))
+    prefix = f"{jobset}/build/{view['epoch']}/1/"
+    (link,) = {u for u in re.findall(r'\shref="([^"]+)"', html) if u.startswith(prefix)}
+    assert "claimant 19" in machine.succeed(fetch(link, "text/html"))
+    assert json.loads(machine.succeed(fetch(link))) == greeting
+
+with subtest("Restart preserves the reported output but clears the worker observation"):
+    machine.succeed("systemctl restart hydra-example")
+    machine.wait_until_succeeds(fetch(link), timeout=timeout)
+    retained = json.loads(machine.succeed(fetch(link)))
+    assert retained["status"] == "succeeded" and retained["reportedPath"] == greeting["reportedPath"], retained
+    assert all(retained[key] is None for key in ("worker", "outputPath", "activities")), retained
+    assert read(f"{database}/registry.sqlite", runs) == f"1|{trigger}"
+    machine.succeed("systemctl stop hydra-example")

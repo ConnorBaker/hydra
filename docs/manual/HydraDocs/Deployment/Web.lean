@@ -166,7 +166,7 @@ Keep the UTF-8 encoding of `native-realization/` followed by the pool name withi
 tag := "local-hydra-deployment"
 %%%
 
-From the checkout root, run `nix run .#hydra -- ./examples/local/deployment.json`. Omitting `#hydra` selects the same app. The supervisor resolves `gateway.json` beside the deployment file and starts the Perl site on port 3000 and the Lean gateway on 8089. The greeting configures no other services. To start an evaluator, a worker and scheduler processes as well, follow the {ref "local-scheduled-comparison"}[scheduled comparison].
+From the checkout root, run `nix run .#hydra -- ./examples/local/deployment.json`. Omitting `#hydra` selects the same app. The supervisor resolves `gateway.json` beside the deployment file and starts the Perl site on port 3000 and the Lean gateway on 8089. The greeting configures no other services. To start an evaluator, a worker and scheduler processes as well, follow the {ref "local-scheduled-greeting"}[scheduled greeting].
 
 :::table +header
 * * App
@@ -218,6 +218,34 @@ The full launcher packages all four options. With the following deployment, it w
 :::
 
 Unexpected child exit stops the bundle. The supervisor retains process group identities through the final signal. The execution boundary owns managed units.
+
+## Schedule the greeting with HiGHS
+%%%
+tag := "local-scheduled-greeting"
+%%%
+
+Use a trusted Linux checkout with flakes and daemon access. Restrict loopback access to trusted clients. This example trusts successful returns from Iets and the synchronous Nix built-in to cover all work. Use a daemon with no delegated work outliving either return.
+
+```
+nix run .#hydra -- ./examples/local-scheduled/deployment.json
+```
+
+The full launcher starts HiGHS, the evaluator and the worker on loopback ports 50113, 50111 and 50112. After gRPC health checks it starts the site and gateway on 3011 and 8111. Once the site is ready, three scheduler processes reconcile the named queue and dispatch evaluations and builds.
+
+Open [local/hello](http://127.0.0.1:3011/jobset/local/hello), select *Evaluate jobset* and refresh. On *Builds*, select `out` for `greeting`. A worker report can identify `claimant 19` and the realization path.
+
+:::table +header
+* * Observation
+  * What to check
+* * Machine status
+  * The evaluator route. The scheduler manages the worker separately.
+* * Run history
+  * Registrations and decisions. An assignment can still be pending.
+* * Scheduler stdout
+  * Planning events for `local-scheduled` report `held` and `limit` before admission for that batch. Both `eval` and `build` have one slot. A short charge can fall between observations.
+:::
+
+Wait for work to settle before Ctrl+C. Interruption can leave a slot charged. Keep inputs and profiles stable and preserve the three databases in `_out/local-scheduled` together. After restart, a successful build can retain the evaluator’s path while losing worker and step details. Trigger again for fresh observations.
 
 ## Comparing two evaluators locally
 %%%

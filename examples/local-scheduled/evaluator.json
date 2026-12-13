@@ -1,0 +1,10 @@
+{
+  "journal": "../../_out/local-scheduled/evaluator.sqlite",
+  "profiles": [
+    {
+      "key": "hello",
+      "source": "../local/jobs.nix",
+      "evaluationArgs": ["--impure", "--workers", "1", "--eval-store", "daemon"]
+    }
+  ]
+}
