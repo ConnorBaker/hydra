@@ -83,7 +83,7 @@ The three-guest `reserved-grants` run passed with both pinned SQL engines and th
 
 Two independent Lean sweeps started both callbacks on one held assignment. Accounting bounds recorded holds. Linking each physical start to a hold requires execution admission.
 
-The {bpref "postgres-managed-worker-launches"}[PostgreSQL launch fixture] races independent clients for one held grant. Lose the acquired permission reply and restart the writer immediately. A cold Lean worker recovers the occurrence and settles with retained checked quiescence. Delayed claims cannot reopen unused retirement. Another grant cannot reuse the occurrence. Unrelated capacity stays charged. Promoted-writer correspondence remains open.
+The {bpref "postgres-managed-worker-launches"}[PostgreSQL launch fixture] races independent clients for one held grant. Lose the acquired permission reply and restart the writer immediately. A fresh Lean process recovers the occurrence and settles using the fixture’s supplied quiescence evidence. Delayed claims cannot reopen unused retirement. Another grant cannot reuse the occurrence. Unrelated capacity stays charged. Promoted-writer correspondence remains open.
 
 The configured worker uses native gRPC and SCRAM PostgreSQL. Despite conflicting ambient settings, supervisor and detached reader agree on authenticated service and claim. The reader rejects another pool. Injected systemd and Nix commands check absence of the ambient password and supply checked output for completion and settlement. The managed Nix VM exercises actual processes.
 

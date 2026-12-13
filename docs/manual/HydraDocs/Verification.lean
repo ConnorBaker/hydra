@@ -46,9 +46,9 @@ tag := "verification"
   * Separate {ref "check-promotion"}[database promotion] from {ref "kubernetes-failure-checks"}[client-visible recovery].
 :::
 
-Lean checks the definitions and theorems attached to each Blueprint card. The standalone `lean-laws` check runs finite scenarios for reconciliation and placement and elaborates examples of availability, evidence demands and completion choreography.
+Blueprint links definitions and checked theorems to the Lean declarations they describe. A theorem covers the model and hypotheses in its statement.
 
-NixOS fixtures exercise particular executions with real stores, databases or gRPC peers. Correspondence with the abstract models remains an obligation wherever the Blueprint leaves the adapter proof open.
+The packaged {ref "verification-focused"}[`lean-laws` suite] elaborates Lean examples and runs finite observations, including `#eval` and `--run` with injected dependencies or real service processes in a Nix build sandbox. NixOS fixtures add guest environments for deployment and distributed failure scenarios. A passing fixture establishes the observations it asserts for that execution. Correspondence with the abstract models remains an obligation wherever the Blueprint leaves the adapter proof open.
 
 # Reproduce the checks
 %%%
@@ -203,9 +203,13 @@ In the pinned Lean shell, regenerate the graph after changing imports, source pa
 
 With flake inputs cached, run `python3 scripts/check-isolation.py` in the same shell. It compares package paths after edits to temporary copies of tracked files. Build the affected component and run its fixtures to check linking and execution.
 
-Run `nix build -L --no-link .#checks.x86_64-linux.lean-laws` for the standalone journal, recovery, allocation and publication checks. To run the collector and mixed-journal check on its own, use `nix build -L --no-link .#checks.x86_64-linux.iets-inventory-journal`.
+Run the packaged journal, recovery, allocation and publication checks with this command. It uses pinned Lean and service executables and requires no KVM guest.
 
-To run one target from `scripts/test-lean-linux.sh`, substitute its name for `lean-laws` in the command above. A fixture described inside a check may share its parent target. See {ref "local-injected-checks"}[local fault injection] for examples.
+```
+nix build -L --no-link .#checks.x86_64-linux.lean-laws
+```
+
+Build logs name the fixtures as they run. Use the {ref "retained-publication-check"}[retained-publication check] or `nix build -L --no-link .#checks.x86_64-linux.iets-inventory-journal` for focused evidence. For another check listed in `scripts/test-lean-linux.sh`, substitute its target name for `lean-laws`. See {ref "local-injected-checks"}[local fault injection] for examples.
 
 On Linux, run `python3 nixos-tests/test-lease-gate.py "$TMPDIR"` in the pinned development environment. The temporary filesystem must support file leases and `/proc/sys/fs/lease-break-time` must exceed 15 seconds. The helper's six cases cover both import orders, a lost or replaced reader, a lost lease owner and a timeout.
 

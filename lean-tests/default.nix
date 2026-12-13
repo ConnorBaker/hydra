@@ -1,10 +1,12 @@
 {
   pkgs,
-  leanLibrary,
+  leanRuntime,
   iets,
 }:
 
 let
+  leanLibrary = leanRuntime.productionLibrary;
+  inherit (leanRuntime) programs;
   workspace = import ../packaging/lean/workspace.nix { inherit (pkgs) lib; };
   roots = map (target: target.root or target.name) workspace.programs;
   boundedRegistrationReads = pkgs.writeShellScript "bounded-registration-reads" ''
@@ -51,8 +53,23 @@ let
     done
     exit 33
   '';
+  runNativeWorkerGateway = mode: ''
+    mkdir "$TMPDIR/native-worker-${mode}-web"
+    ${pkgs.coreutils}/bin/timeout --kill-after=5s 120s \
+      ${pkgs.python3}/bin/python3 ${./NativeWorkerGateway.py} --${mode} \
+      ${pkgs.lib.getExe programs.hydra-web-gateway} ${pkgs.lib.getExe programs.hydra-lean-evaluator} \
+      ${pkgs.lib.getExe programs.hydra-worker} ${pkgs.sqlite.bin}/bin/sqlite3 \
+      ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store ${pkgs.bash}/bin/bash \
+      ${pkgs.stdenv.hostPlatform.system} "$TMPDIR/native-worker-${mode}-web"
+  '';
+  retainedPublication = pkgs.runCommand "hydra-retained-publication" { } ''
+    export TMPDIR="$PWD/lean-tmp"
+    mkdir -p "$TMPDIR"
+    ${runNativeWorkerGateway "published"}
+    touch "$out"
+  '';
 in
-pkgs.runCommand "hydra-lean-laws" { } ''
+pkgs.runCommand "hydra-lean-laws" { passthru.tests.retained-publication = retainedPublication; } ''
   export TMPDIR="$PWD/lean-tmp"
   mkdir -p "$TMPDIR"
   check_lean() {
@@ -431,15 +448,8 @@ pkgs.runCommand "hydra-lean-laws" { } ''
       ${leanLibrary}/bin/hydra-worker ${pkgs.sqlite.bin}/bin/sqlite3 \
       ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store ${pkgs.bash}/bin/bash \
       ${pkgs.stdenv.hostPlatform.system} "$TMPDIR/native-worker-web"
-    for mode in dynamic published; do
-      mkdir "$TMPDIR/native-worker-$mode-web"
-      ${pkgs.coreutils}/bin/timeout --kill-after=5s 120s \
-        ${pkgs.python3}/bin/python3 ${./NativeWorkerGateway.py} "--$mode" \
-        ${leanLibrary}/bin/hydra-web-gateway ${leanLibrary}/bin/hydra-lean-evaluator \
-        ${leanLibrary}/bin/hydra-worker ${pkgs.sqlite.bin}/bin/sqlite3 \
-        ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store ${pkgs.bash}/bin/bash \
-        ${pkgs.stdenv.hostPlatform.system} "$TMPDIR/native-worker-$mode-web"
-    done
+    ${runNativeWorkerGateway "dynamic"}
+    ${runNativeWorkerGateway "published"}
     mkdir "$TMPDIR/remote-evaluation-admission"
     ${pkgs.coreutils}/bin/timeout --kill-after=5s 120s \
       ${pkgs.python3}/bin/python3 ${./RemoteEvaluationAdmission.py} \

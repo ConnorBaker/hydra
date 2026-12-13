@@ -84,7 +84,16 @@ Two Lean processes test the {bpref "gateway-retained-publication"}[gateway adapt
 
 `gateway-publication.t` checks the Perl template. A {bpref "direct-output-observation"}[recorded path] can outlive the output. The template names the destination separately from the worker and keeps the {bpref "retained-output-path"}[retention check] separate from diagnostics. The page does not test the reader’s access to the files or establish a {bpref "captured-display-reads"}[joint observation] across outputs.
 
-`NativeWorkerGateway.py --published` exercises the {bpref "web-dynamic-worker-realization"}[native worker route] with a synthetic producer gated after one report.
+## Retain a published output after gateway replacement
+%%%
+tag := "retained-publication-check"
+%%%
+
+```
+nix build -L --no-link .#checks.x86_64-linux.lean-laws.tests.retained-publication
+```
+
+This Linux check runs the same `NativeWorkerGateway.py --published` case as `lean-laws`. It exercises the {bpref "web-dynamic-worker-realization"}[native worker route] with the packaged gateway, evaluator and worker, local SQLite, private Nix stores and a synthetic producer gated after one report.
 
 1. Withhold the worker reply after SQLite records success. Kill gateway and stop worker. Require absence of publication row, managed root and receiving file.
 2. Before producer release, the replacement gateway must show success and retained path while run and evaluation remain pending. Compare NAR hashes, sizes and references for both paths across stores. Read received output and referenced input.

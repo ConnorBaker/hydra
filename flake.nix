@@ -304,7 +304,7 @@
           };
           lean-laws = import ./lean-tests {
             inherit pkgs;
-            leanLibrary = packages.${system}.hydra-lean-runtime.productionLibrary;
+            leanRuntime = packages.${system}.hydra-lean-runtime;
             iets = iets.packages.${system}.default;
           };
           evaluator-comparison = import ./lean-tests/NixEvalJobs.nix {

@@ -67,10 +67,21 @@ class DropWorkerReply(socketserver.ThreadingTCPServer):
         self.worker_port = worker_port
         self.drop = drop
         self.connections = 0
+        self.worker_connect_failures = 0
+        self.response_stream_frames = 0
         self.lock = threading.Lock()
         self.cut = threading.Event()
         self.disconnect = threading.Event()
         self.disconnect.set()
+
+    def progress(self):
+        with self.lock:
+            return {
+                "connections": self.connections,
+                "workerConnectFailures": self.worker_connect_failures,
+                "responseStreamFrames": self.response_stream_frames,
+                "cut": self.cut.is_set(),
+            }
 
 
 class WorkerReplyHandler(socketserver.BaseRequestHandler):
@@ -81,6 +92,8 @@ class WorkerReplyHandler(socketserver.BaseRequestHandler):
         try:
             worker = socket.create_connection(("127.0.0.1", self.server.worker_port), timeout=2)
         except OSError:
+            with self.server.lock:
+                self.server.worker_connect_failures += 1
             return
         with worker:
             worker.settimeout(None)
@@ -104,10 +117,13 @@ class WorkerReplyHandler(socketserver.BaseRequestHandler):
                     while header := response.read(9):
                         payload = response.read(int.from_bytes(header[:3]))
                         stream = int.from_bytes(header[5:9]) & 0x7FFFFFFF
-                        if stream != 0 and self.server.drop(connection):
-                            self.server.cut.set()
-                            self.server.disconnect.wait(timeout=10)
-                            break
+                        if stream != 0:
+                            with self.server.lock:
+                                self.server.response_stream_frames += 1
+                            if self.server.drop(connection):
+                                self.server.cut.set()
+                                self.server.disconnect.wait(timeout=10)
+                                break
                         self.request.sendall(header + payload)
             except OSError:
                 pass
@@ -412,6 +428,57 @@ def fixture(gateway, evaluator, worker, sqlite, nix, nix_store, bash, system, di
         wait_for(lambda: succeeded(final_port), "fresh gateway accounted for the retained evaluation")
 
     print("HTTP native worker dispatch kept one exact grant across migration, wrong scope, and a lost Start reply")
+
+
+def sqlite_progress(path, queries):
+    def observe(db, query):
+        try:
+            return db.execute(query).fetchall()
+        except sqlite3.Error as error:
+            return {"error": str(error)}
+
+    try:
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.1)) as db:
+            db.execute("BEGIN")
+            return {name: observe(db, query) for name, query in queries.items()}
+    except sqlite3.Error as error:
+        return {"error": str(error)}
+
+
+def log_tail(path):
+    try:
+        with path.open("rb") as log:
+            end = log.seek(0, os.SEEK_END)
+            log.seek(max(0, end - 2048))
+            return log.read(2048).decode("utf-8", errors="replace")
+    except OSError as error:
+        return {"error": str(error)}
+
+
+def worker_cut_timeout(work, journal, database, proxy, processes, output):
+    # These are separate samples after the deadline. In particular, a
+    # completion can appear after the proxy wait but before this read.
+    return {
+        "proxy": proxy.progress(),
+        "processExitCodes": {label: process.poll() for label, process in processes.items()},
+        "evaluation": sqlite_progress(journal, {
+            "attempts": "SELECT next_ordinal, outcome IS NOT NULL FROM hydra_eval_attempts",
+            "reports": "SELECT count(*) FROM hydra_eval_reports",
+        }),
+        "ledger": sqlite_progress(database, {
+            "runs": "SELECT count(*) FROM hydra_jobset_runs",
+            "intents": "SELECT count(*) FROM hydra_realization_intents",
+            "grantsByHeldSlot": ("SELECT slot_held, count(*) FROM hydra_reserved_evidenced_grants "
+                                 "GROUP BY slot_held"),
+            "launchesByState": "SELECT state, count(*) FROM hydra_evidenced_worker_launches GROUP BY state",
+            "decisionsByStateAndReceipt": ("SELECT state, success_reference IS NOT NULL, count(*) "
+                                           "FROM hydra_reserved_evidenced_requests GROUP BY 1, 2"),
+            "publications": "SELECT count(*) FROM hydra_native_publications",
+        }),
+        "nixBuildMarkerExists": (work / "builds").is_file(),
+        "expectedOutputExists": output.exists(),
+        "logTails": {label: log_tail(work / f"{label}.log") for label in (*processes, "nix")},
+    }
 
 
 def dynamic_fixture(gateway, evaluator, worker, sqlite, nix, nix_store, bash, system, directory,
@@ -721,9 +788,10 @@ def dynamic_fixture(gateway, evaluator, worker, sqlite, nix, nix_store, bash, sy
                     return False
             return build["status"] == "succeeded" and build["outputPath"] == str(output) and build["worker"] == "native"
 
-        start(evaluator, evaluator_config, f"127.0.0.1:{evaluator_port}", "evaluator", evaluator_port)
+        running_evaluator = start(evaluator, evaluator_config, f"127.0.0.1:{evaluator_port}", "evaluator", evaluator_port)
         running_worker = start(worker, worker_config, f"127.0.0.1:{worker_port}", "worker", worker_port)
-        gateway_port, first_gateway = start_gateway("gateway-before-cut")
+        gateway_label = "gateway-before-cut"
+        gateway_port, first_gateway = start_gateway(gateway_label)
         if retained:
             cleanup.callback(unblock)
             # Do not expose EOF until this gateway can no longer start
@@ -750,10 +818,17 @@ def dynamic_fixture(gateway, evaluator, worker, sqlite, nix, nix_store, bash, sy
         threading.Thread(target=proxy.serve_forever, daemon=True).start()
         cleanup.callback(proxy.shutdown)
         if managed:
-            gateway_port, first_gateway = start_gateway("gateway-after-citation")
+            gateway_label = "gateway-after-citation"
+            gateway_port, first_gateway = start_gateway(gateway_label)
         else:
             original = request(gateway_port, "first")
-        assert proxy.cut.wait(timeout=30), request(gateway_port)["jobset"]["latest"]
+        if not proxy.cut.wait(timeout=30):
+            processes = {"evaluator": running_evaluator, "worker": running_worker, gateway_label: first_gateway}
+            evidence = worker_cut_timeout(work, Path(evaluator_config["journal"]), database, proxy, processes, first[1])
+            raise AssertionError(
+                "Timed out waiting for the proxy to drop a reply after worker completion. "
+                "Diagnostic samples follow.\n" + json.dumps(evidence, indent=2)
+            )
         interrupt(first_gateway)
         proxy.disconnect.set()
         stop(running_worker)
