@@ -109,10 +109,35 @@ with subtest("Drain survives another refresh and the scaler can still authorize 
     observe(1, 4, new_uid, draining=True)
     kube2.succeed(shlex.join(["systemd-run", "--unit=scaler-rebound", *scaler]))
     until(lambda: ready(1))
-    assert identity(1)[0] == new_uid
+    replacement = identity(1)
+    assert replacement[0] == new_uid
     launch(1)
     expect(0, "pending|1|claimed")
+    # Stop before releasing B so scale-down cannot race the admission check.
+    kube2.succeed("systemctl stop scaler-rebound")
     finish(1)
-    finish(0)
-    assert kube3.succeed(f"cat {gates}/started").splitlines() == ["burst"]
     observe(1, 4, new_uid, draining=True)
+
+
+with subtest("A drained worker with free capacity accepts fresh work only after explicit registration"):
+    enroll(2)
+    once()
+    expect(0, "pending|1|claimed")
+    expect(1, "succeeded|0|retired-claimed")
+    assert sql("SELECT count(*) FROM hydra_resource_reserved_grants") == "2"
+    assert identity(1) == replacement
+    assert kube3.succeed(f"cat {gates}/started").splitlines() == ["burst"]
+    drained = observe(1, 4, new_uid, draining=True)
+
+    # Reconcile the same intent against the same Pod, Service and launch gate.
+    run_directory("register", drained, new_uid, services[1], str(port))
+    observe(1, 5, new_uid)
+    once()
+    expect(2, "pending|1|")
+    launch(2)
+    finish(2)
+    assert identity(1) == replacement
+    expect(0, "pending|1|claimed")
+    finish(0)
+    assert kube1.succeed(f"cat {gates}/started").splitlines() == ["base"]
+    assert kube3.succeed(f"cat {gates}/started").splitlines() == ["burst", "reuse"]
