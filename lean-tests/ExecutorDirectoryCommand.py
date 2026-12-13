@@ -96,6 +96,72 @@ def exercise(directory, scheduler, sqlite, psql):
     observe(evaluate, 1, route | {"port": 50061})
     print("Checked queue pins, independent roles, roster, drain, withdrawal and replacement")
 
+    # A read-only kubectl double has no replica writer or scaler lease.
+    kubectl = directory / "kubectl"
+    kubectl.write_text(f"#!{sys.executable}\n" + """
+import sys
+from pathlib import Path
+root = Path(__file__).parent
+config, ns, namespace, timeout, get, resource, *flags = sys.argv[2:]
+assert sys.argv[1] == '--kubeconfig' and ns == '--namespace' and timeout == '--request-timeout=10s'
+assert get == 'get' and flags[-2:] == ['-o', 'json']
+print((root / {'deployment/builder': 'deployment', 'pods,replicasets': 'list'}[resource]).read_text())
+""")
+    kubectl.chmod(0o700)
+    pool = directory / "pool.json"
+    cluster = {"namespace": "ci", "kubectl": str(kubectl), "kubeconfig": str(directory / "cluster")}
+    worker = {"name": "builder", "uid": "deployment-1", "claimant": "7", "baseline": False}
+    settings = pins | {"ledger": current["ledger"], "intervalMs": 500, "graceMs": 500,
+                       "workers": [worker], "kubernetes": cluster}
+    pool.write_text(json.dumps(settings))
+    labels = {"hydra.io/worker": "builder", "hydra.io/claimant": "7", "hydra.io/autoscale": "true"}
+    metadata = {"namespace": "ci", "labels": labels}
+    annotations = {"hydra.io/" + k: v for k, v in pins.items()}
+    deploy = dict(apiVersion="apps/v1", kind="Deployment",
+                  metadata=dict(metadata, annotations=annotations, name="builder", uid="deployment-1",
+                                generation=1, resourceVersion="1"),
+                  spec=dict(replicas=0, strategy=dict(type="Recreate"), template=dict(metadata=metadata)))
+    (directory / "deployment").write_text(json.dumps(deploy))
+    refresh = ("refresh-kubernetes", pool, "7")
+    assert json.loads(call(*refresh)) == {"status": "unavailable"}
+    observe(build, 4, route | {"instance": "node-B"})
+
+    def owner(kind, name, uid):
+        return [dict(apiVersion="apps/v1", kind=kind, name=name, uid=uid, controller=True)]
+
+    deploy["spec"]["replicas"] = 1
+    deploy["status"] = dict(observedGeneration=1, replicas=1, updatedReplicas=1, readyReplicas=1, availableReplicas=1)
+    (directory / "deployment").write_text(json.dumps(deploy))
+    rs = dict(apiVersion="apps/v1", kind="ReplicaSet", metadata=dict(
+        metadata, name="rs", uid="s1", ownerReferences=owner("Deployment", "builder", "deployment-1")))
+    pod = dict(apiVersion="v1", kind="Pod", metadata=dict(
+        metadata, name="builder-1", uid="pod-1", ownerReferences=owner("ReplicaSet", "rs", "s1")),
+        status=dict(phase="Running", conditions=[dict(type="Ready", status="True")]))
+    (directory / "list").write_text(json.dumps(dict(apiVersion="v1", kind="List", items=[rs, pod])))
+    for changed in ({"history": other_pins["history"]}, {"scope": other_pins["scope"]},
+                    {"ledger": other["ledger"]}, {"kubernetes": cluster | {"namespace": "other"}},
+                    {"workers": [worker | {"uid": "replaced"}]}, {"workers": [worker | {"claimant": "8"}]}):
+        pool.write_text(json.dumps(settings | changed))
+        call(*refresh, refuse=True)
+    pool.write_text(json.dumps(settings))
+    for workers in ([], [config["realizationWorkers"][0] | {"port": 50072}]):
+        queue.write_text(json.dumps(current | {"realizationWorkers": workers}))
+        call(*refresh, refuse=True)
+    queue.write_text(json.dumps(current))
+    observe(build, 4, route | {"instance": "node-B"})
+    for _ in range(2):
+        assert json.loads(call(*refresh)) == {"status": "ready", "host": "127.0.0.1", "port": 50071, "instance": "pod-1"}
+        active = observe(build, 5, route | {"instance": "pod-1"})
+    call("drain", active)
+    kubectl.unlink()
+    assert json.loads(call(*refresh)) == {"status": "disabled"}
+    drained = observe(build, 6, route | {"instance": "pod-1", "draining": True})
+    call("withdraw", drained)
+    assert json.loads(call(*refresh)) == {"status": "disabled"}
+    observe(build, 7, None)
+    observe(evaluate, 1, route | {"port": 50061})
+    print("Checked a cold worker, replacement, repeat observation and disabled discovery")
+
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:

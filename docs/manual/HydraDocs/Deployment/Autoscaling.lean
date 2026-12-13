@@ -227,6 +227,22 @@ jq --slurpfile pins pins.json --arg client "$client" --arg config "$KUBECONFIG" 
 
 Verify UIDs and addresses against the release. Supply exactly one absolute executable path for `kubectl` or `k3s`. Update gateway `resultWorkers` from `routed.json`.
 
+## Refresh an enrolled worker
+%%%
+tag := "warm-worker-refresh"
+%%%
+
+Optionally enable the {bpref "executor-directory-command"}[PostgreSQL directory] in `routed.json`. Follow the {ref "executor-operator"}[enrollment steps] with `routed.json` and its configured addresses before admission. For a worker that has never started, supply a distinct initial instance label such as `cold-20` at registration. Keep its Service enrolled so that a grant can wake it. With the same PostgreSQL connection settings, run one {bpref "kubernetes-directory-command"}[observation] for B.
+
+```
+nix run .#hydra-scheduler -- directory ./routed.json refresh-kubernetes ./pool.json 20
+```
+
+* `ready` reports an observed Pod UID and the configured address. It cannot establish continued readiness or verify Service routing.
+* `unavailable` leaves enrollment intact. `disabled` means the role is absent or draining. After an error or conflict inspect the role and repeat the whole observation.
+
+Keep the queue activation and Service binding stable. Serialize observations per claimant and stop the old observer before handoff. The queue, directory and cluster have no joint transaction. The scaler still controls the launch gate.
+
 ## Check eligibility and configure input probes
 
 Set `realizationWorkers[].timeoutMs` for staging and verification (default 5000 ms per call). Timeouts can leave outcomes uncertain. Publication and authority calls have separate deadlines.

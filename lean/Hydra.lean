@@ -60,6 +60,7 @@ public import Hydra.Controller.ExecutorDirectory
 public import Hydra.Controller.ExecutorDirectory.Admission
 public import Hydra.Controller.ExecutorDirectory.Command
 public import Hydra.Controller.ExecutorDirectory.Kubernetes
+public import Hydra.Controller.ExecutorDirectory.Kubernetes.Admission
 public import Hydra.Controller.ExecutorDirectory.Named
 public import Hydra.Controller.ExecutorDirectory.Observation
 public import Hydra.Controller.ExecutorDirectory.Postgres

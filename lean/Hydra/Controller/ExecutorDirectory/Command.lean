@@ -21,7 +21,8 @@ private def number (value : String) : Except String Nat := do
   unless toString n == value do throw "expected a canonical decimal integer"
   return n
 
-private def claimant (value : String) : Except String UInt64 := do
+/-- Parse a canonical directory claimant for a scheduler command. -/
+public def claimant (value : String) : Except String UInt64 := do
   let n ← number value
   unless n < UInt64.size do throw "claimant exceeds UInt64"
   return n.toUInt64

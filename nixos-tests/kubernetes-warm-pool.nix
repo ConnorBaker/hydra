@@ -5,11 +5,13 @@
   worker,
   image,
   pressure ? false,
+  directory ? false,
   jobset ? null,
   transfer ? false,
   locality ? transfer,
 }:
 
+assert !directory || (!pressure && jobset == null);
 assert !pressure || jobset == null;
 assert !transfer || jobset != null;
 assert !locality || transfer;
@@ -26,6 +28,8 @@ let
       "hydra-kubernetes-warm-transfer"
     else if browser then
       "hydra-kubernetes-warm-jobset"
+    else if directory then
+      "hydra-kubernetes-warm-directory"
     else if pressure then
       "hydra-kubernetes-warm-pressure"
     else
@@ -200,6 +204,16 @@ in
         common
       ]
       ++ lib.optional browser controller;
+      services.postgresql = lib.mkIf directory {
+        enable = true;
+        ensureDatabases = [ "root" ];
+        ensureUsers = [
+          {
+            name = "root";
+            ensureDBOwnership = true;
+          }
+        ];
+      };
       networking.firewall.allowedTCPPorts = [
         authorityPort
         (authorityPort + 1)
@@ -227,6 +241,9 @@ in
       }
       // lib.optionalAttrs (!browser) {
         instantiate = "${pkgs.nix}/bin/nix-instantiate";
+      }
+      // lib.optionalAttrs directory {
+        psql = "${nodes.kube2.services.postgresql.package}/bin/psql";
       }
       // lib.optionalAttrs (!browser && !pressure) {
         # The demand test probes the replaced worker's old assignment from kube2.
@@ -287,7 +304,12 @@ in
       else
         builtins.readFile ./kubernetes-warm-intents.py
         + builtins.readFile (
-          if pressure then ./kubernetes-warm-pressure.py else ./kubernetes-warm-demand.py
+          if pressure then
+            ./kubernetes-warm-pressure.py
+          else if directory then
+            ./kubernetes-warm-directory.py
+          else
+            ./kubernetes-warm-demand.py
         )
     );
 }

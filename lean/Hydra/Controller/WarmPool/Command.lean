@@ -1,6 +1,6 @@
 module
 
-import Hydra.Controller.WarmPool.Kubernetes
+public import Hydra.Controller.WarmPool.Kubernetes
 import Hydra.Controller.WarmPool.SQLite
 import Hydra.Controller.WarmPool.SQLite.Inspection
 import Hydra.Controller.WarmPool.Inspection
@@ -79,6 +79,17 @@ private def parseConfig (json : Json) : Except String Config := do
     throw "configure at most one pressure rule per standby"
   for rule in rules do validateRule workers rule
   return config
+
+/-- Select one pinned Kubernetes target for an independent observer.
+Parsing the scaler configuration acquires no epoch and opens no gates. -/
+public def readTarget (file ledger : System.FilePath) (history scope : String) (claimant : UInt64) :
+    IO (Kubernetes.Config × Kubernetes.Target) := do
+  let config ← IO.ofExcept ((Json.parse (← IO.FS.readFile file)).bind parseConfig)
+  unless config.ledger == ledger && config.history == history && config.scope == scope do
+    throw (IO.userError "warm pool does not match the named queue")
+  let some target := config.workers.find? (·.claimant == claimant)
+    | throw (IO.userError "expected a configured warm pool claimant")
+  return (config.kubernetes, target)
 
 private def actionName : Action → String
   | .warming => "warming"

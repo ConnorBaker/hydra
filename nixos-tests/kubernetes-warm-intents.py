@@ -28,7 +28,7 @@ with subtest("Stage identical derivations with no realized outputs on either hos
     assert len(set(outputs)) == len(labels)
 
 
-def admit(job):
+def enroll(job):
     # Seed only the same enrollment boundary as NamedRealization.py.
     # All registrations prefer A. Only committed capacity can force B.
     evidence = json.dumps({"placements": placements[job]}).encode().hex()
@@ -39,6 +39,10 @@ def admit(job):
         UPDATE hydra_realization_range SET next_request={job+1};
         COMMIT;
     """, registrations)
+
+
+def admit(job):
+    enroll(job)
     once()
     expect(job, "pending|1|")
 

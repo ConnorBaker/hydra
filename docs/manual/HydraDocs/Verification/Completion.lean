@@ -204,7 +204,7 @@ nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-warm-pool.x86_64-linux
 
 Install `hydra-workers` with fixture {ref "kubernetes-helm-deployment"}[values], baseline A and zero-replica B. Scheduler, scaler and direct authorities share named SQLite. Two independent daemons start with matching derivations and no outputs. Seed intents preferring A. Disable substitution and trust synchronous foreground success.
 
-Five K3s scenarios verify ConfigMaps and `HYDRA_WORKER_INSTANCE` from `metadata.uid`. Admission requires Ready Pod UID bytes at exact claimant and scope. Cold requires zero replicas, no selected Pod and explicit SQL null in an existing gate.
+The K3s scenarios verify ConfigMaps and `HYDRA_WORKER_INSTANCE` from `metadata.uid`. The fixture checks that the launch gate names the Ready Pod UID for the exact claimant and scope. Cold requires zero replicas, no selected Pod and explicit SQL null in an existing gate.
 
 1. Requesting one replica for the baseline changes its scale revision. Preserve template, UID and container. Occupy A. Wake B on grant, reuse Pod and container for two outputs and contract. Measure from just before second release to cold with 20-second grace.
 2. At each wake match Deployment, template and Pod activation label to generation at zero. Contraction retains Deployment and template label. After two B settlements and contraction, {ref "warm-worker-inspection"}[inspection] finds A charged and matched, B cold. Compare enrollment, bindings, Deployment UIDs, generations, revisions and desired counts before and after.
@@ -218,6 +218,20 @@ Five K3s scenarios verify ConfigMaps and `HYDRA_WORKER_INSTANCE` from `metadata.
 * *After claim.* Stop the scaler and delete B’s Pod during the fifth build. Wait for a Ready successor under the stale gate. A new scaler must preserve the second activation label but change the scale revision and gate UID. The replacement worker refuses direct binding recovery. Beyond grace, require the same unresolved claim and charge without duplicate launch.
 
 The trusted driver presents the old UID. A UID neither authenticates workers nor distinguishes container restarts. Container identity is checked separately. Preinstalled derivations exclude cache failure. No delayed physical deletion is injected. Earlier daemon work may survive rebinding.
+
+## Compare enrollment and launch permission
+
+Run the {ref "warm-worker-refresh"}[directory] variant on the same three guests. PostgreSQL runs on the K3s server and accepts local socket connections. The grant ledger stays in SQLite.
+
+```
+nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-warm-directory.x86_64-linux
+```
+
+1. Keep A busy. Require the queue to defer the next request until B’s Service is enrolled. An unavailable B at zero replicas can receive a grant that wakes it.
+2. Stop the scaler. Refresh the directory from B’s live Pod and replace that Pod. Refresh again and require `START` through the same Service to return application `UNAVAILABLE` while the launch gate still names the old Pod.
+3. Drain B. Refresh must preserve the drain. The scaler can still admit the replacement for the held grant.
+
+The test assumes one controller and correct Service routing. It cannot establish continued readiness or safe controller handoff.
 
 # Warming a standby before the next grant
 %%%
