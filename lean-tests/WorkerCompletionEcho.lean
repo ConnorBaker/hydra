@@ -1,4 +1,6 @@
 import Batteries.Tactic.OpenPrivate
+import Hydra.Agent.ActivityCache
+import Hydra.Agent.Grpc.Activities
 import Hydra.Controller.WorkerDispatch.Grpc
 import Hydra.Evaluator.Grpc.Endpoint
 
@@ -172,7 +174,57 @@ private def checkSingleReply : IO Unit := do
   finally
     listener.close
 
+open Hydra.Agent.Grpc.Activities (Query Rows encodeRequest decodeReply) in
+private def checkActivities : IO Unit := do
+  let identity := String.ofList (List.replicate 64 'a')
+  let scope := String.ofList (List.replicate 64 'b')
+  let query : Query := ⟨scope, handle, output⟩
+  let route : Hydra.Agent.Grpc.RouteAuthority := ⟨pure (identity, some scope), handle.dispatch.claimant⟩
+  let reads ← IO.mkRef 0
+  let serve (pinned : String) (rows : Option Rows) :=
+    Hydra.Agent.Grpc.Activities.handle (some pinned) route (· == "profile") fun h e => do
+      reads.modify (· + 1)
+      return rows.bind fun rs => Hydra.Agent.ActivityCache.find [⟨handle, output, rs⟩] h e
+  let rows : Rows := #[
+    { kind := .copy, subject := output.outputPath, closed := true },
+    { kind := .substitute, subject := output.outputPath, closed := false }]
+  let read := serve identity (some rows)
+  let (bytes, status) ← read (encodeRequest query)
+  let some #[⟨.copy, path, true, none, none, none⟩, ⟨.substitute, other, false, none, none, none⟩] :=
+      decodeReply query bytes
+    | throw (IO.userError "worker activity order, kind or details changed")
+  unless status.code == .ok && path == output.outputPath && other == path do
+    throw (IO.userError "worker activity subject changed")
+  -- Replay the same response against one changed field at a time.
+  let denied := [{ query with scope := identity }, { query with handle.dispatch.claimant := 17 },
+    { query with handle.dispatch.descriptor := "other" }]
+  let changed := [{ query with handle.key.request := 17 }, { query with handle.key.generation := 17 },
+    { query with handle.dispatch.operation := 17 }, { query with handle.dispatch.assignment := 17 },
+    { query with evidence.derivationPath := "/store/other.drv" },
+    { query with evidence.outputName := "dev" }, { query with evidence.outputPath := "/store/other" }]
+  for q in denied ++ changed do
+    if (decodeReply q bytes).isSome then throw (IO.userError "activity reply crossed requests")
+  let rejectRead (handler : Grpc.UnaryHandler) (q : Query) := do
+    let (reply, status) ← handler (encodeRequest q)
+    if status.code == .ok || (decodeReply q reply).isSome then
+      throw (IO.userError "unavailable worker activity appeared observed")
+  for q in denied do rejectRead read q
+  rejectRead (serve scope (some rows)) query
+  unless (← reads.get) == 1 do throw (IO.userError "unauthorized route reached the activity cache")
+  for q in changed do rejectRead read q
+  rejectRead (serve identity none) query
+  rejectRead (serve identity (some #[{
+    kind := .build, subject := output.derivationPath, closed := true, status := some .succeeded }])) query
+  let failed ← Hydra.Agent.Grpc.Activities.read query fun _ => throw (IO.userError "missing activity service")
+  if failed.isSome then throw (IO.userError "failed activity call appeared observed")
+  let missing := Proto.Wire.encodeBytes .empty 1 (encodeRequest query)
+  if (decodeReply query missing).isSome then throw (IO.userError "missing observation became an empty list")
+  let (reply, ok) ← serve identity (some #[]) (encodeRequest query)
+  let some #[] := decodeReply query reply | throw (IO.userError "empty observation was lost")
+  unless ok.code == .ok do throw (IO.userError "empty observation failed")
+
 def main : IO Unit := do
+  checkActivities
   checkFields
   checkEnvelope
   checkSingleReply

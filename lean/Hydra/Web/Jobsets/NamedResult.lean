@@ -1,4 +1,5 @@
 import Hydra.Jobset.Service
+import Hydra.Agent.Grpc.Activities
 import Hydra.Agent.LaunchDescriptor.NamedCapacity
 import Hydra.Controller.WorkerDispatch.GrpcObservation
 
@@ -51,6 +52,8 @@ structure Result (q : Query) where
   evidence : Evidence
   /-- The result agrees with the assignment, grant and selected report entry. -/
   accepted : agrees q handle evidence = true
+  /-- Optional diagnostics for the same dispatch and observed result. -/
+  activities : Option Agent.Grpc.Activities.Rows := none
 
 /-- A missing observation does not change completion or the cited report. -/
 abbrev Reader := (q : Query) → IO (Option (Result q))
@@ -62,6 +65,7 @@ def Query.build (q : Query) (result : Option (Result q)) : Build :=
   | none => build
   | some r => { build with
       outputPath := some r.evidence.outputPath
+      activities := r.activities
       worker := some s!"claimant {r.handle.dispatch.claimant}"
       message := some "Worker-observed result. Current availability and retention are unverified." }
 
@@ -81,7 +85,7 @@ def probe (q : Query) (scope : String) (h : DispatchHandle) (transport : ScopedT
   | .ok (.observation (some snap)) =>
     match snap.localReply with
     | some (.ok ev) =>
-      if accepted : agrees q h ev = true then return some ⟨h, ev, accepted⟩
+      if accepted : agrees q h ev = true then return some ⟨h, ev, accepted, none⟩
       else return none
     | _ => return none
   | _ => return none
@@ -112,6 +116,37 @@ theorem Result.supported {q : Query} (r : Result q) :
         work, expected, rfl, by rw [name]; exact unique, path⟩
 
 local notation "Token" => ST.Internal.Void IO.RealWorld
+
+/-- Ask about an already confirmed result without repeating the worker
+control request. A failed read leaves the original observation intact. -/
+def Result.withActivities {q : Query} (r : Result q) (scope : String)
+    (route : Transport.Grpc.Endpoint) (deadline : Nat) : BaseIO (Result q) := do
+  let query := Agent.Grpc.Activities.Query.mk scope r.handle r.evidence
+  let reply ← (Agent.Grpc.Activities.client route deadline query).toBaseIO
+  return match reply with
+    | .ok (some rows) => { r with activities := some rows }
+    | _ => r
+
+/-- Optional worker diagnostics cannot alter any other displayed field. -/
+theorem Result.withActivities_preserves {q : Query} {r displayed : Result q}
+    {scope route deadline} {s t : Token}
+    (read : r.withActivities scope route deadline s = ⟨displayed, t⟩) :
+    q.build (some displayed) = { q.build (some r) with activities := displayed.activities } ∧
+      (displayed = r ∨ Agent.Grpc.Activities.client route deadline
+        ⟨scope, r.handle, r.evidence⟩ s = .ok displayed.activities t) := by
+  let call := Agent.Grpc.Activities.client route deadline ⟨scope, r.handle, r.evidence⟩
+  change ST.Out.mk (σ := IO.RealWorld) (match (call.toBaseIO s).val with
+    | .ok (some rows) => { r with activities := some rows }
+    | _ => r) (call.toBaseIO s).state = _ at read
+  unfold EIO.toBaseIO at read
+  change _ ∧ (displayed = r ∨ call s = .ok displayed.activities t)
+  cases run : call s with
+  | error => rw [run] at read; cases read; exact ⟨rfl, .inl rfl⟩
+  | ok rows =>
+    rw [run] at read
+    cases rows <;> cases read
+    · exact ⟨rfl, .inl rfl⟩
+    · exact ⟨rfl, .inr rfl⟩
 
 /-- A result displayed by the scoped adapter came from a successful unary
 observation of exactly the supplied dispatch, under its original scope. -/

@@ -1,4 +1,6 @@
 import Hydra.Agent
+import Hydra.Agent.ActivityCache
+import Hydra.Agent.Grpc.Activities.Exchange
 import Hydra.Agent.ExecutionAuthority
 import Hydra.Agent.ExecutionAuthority.Completion
 import Hydra.Agent.ExecutionAuthority.CompletionHistory
@@ -96,6 +98,7 @@ import Hydra.Controller.WorkerDispatch.Grpc.Reply
 import Hydra.Agent.Grpc.Routes
 import Hydra.Scheduler.Contention
 import Hydra.Controller.DurableQueue.EligibilityCheck
+import Hydra.Web.Jobsets.NamedResult
 import VersoBlueprint
 import VersoManual
 
@@ -338,6 +341,22 @@ Provision the launch journal and reservation identity before admission. First ac
 
 {bpref "held-grant-rounds"}[Held rounds] revisit charged work. {bpref "bounded-registration-pages"}[Registration cuts] cover fresh admission only. Publication requires separate evidence.
 :::
+
+:::definition "worker-activity-read" (parent := "queue-admission-implementation") (uses := "headless-named-realization-consumer, grpc-method-lookup") (lean := "Hydra.Agent.ExecutionAuthority.NixSelection.run, Hydra.Agent.ActivityCache.Cache.record, Hydra.Agent.Grpc.Activities.register, Hydra.Web.Jobsets.NamedResult.Result.withActivities, Hydra.Web.Jobsets.NamedResult.Result.withActivities_preserves")
+On a direct named worker with ordinary control, enable `recordActivities` to retain build, substitution and copy starts from the Nix build command that returned the selected output. A stop records closure only. A successful output alone supplies no steps.
+
+The process keeps the latest `activityCacheEntries` captures (default 32). It skips traces over 4096 rows or the wire budget. Restart or eviction can lose a trace. Keep one ledger history and reservation scope for the cache lifetime.
+
+With `resultWorkers` and `readActivities` enabled in `namedQueue`, the gateway finishes primary reads before spending a separate one-second page budget on diagnostics. It asks the same claimant for the exact dispatch and observed output. A returned list can be empty. A failed read preserves the checked result. Only its activities can change.
+:::
+
+:::theorem "worker-activity-exchange" (parent := "worker-control-implementation") (uses := "joint-observation-exchange, worker-activity-read") (lean := "Hydra.Agent.Grpc.Activities.Exchange.lookup_iff, Hydra.Agent.Grpc.Activities.Exchange.decode_iff, Hydra.Agent.Grpc.Activities.Exchange.Answers, Hydra.Agent.Grpc.Activities.Exchange.Faithful, Hydra.Agent.Grpc.Activities.Exchange.Paired, Hydra.Agent.Grpc.Activities.Exchange.Delivered, Hydra.Agent.Grpc.Activities.Exchange.delivered_iff, Hydra.Agent.Grpc.Activities.Exchange.attributed")
+Pair the optional activity fetch with the designated worker’s successful handler on the same request and reply bytes. Assume successful decoding preserves the echoed query and supported rows. A list returned by the client then gives a completed projected exchange and an accepting caller trace for that scope, dispatch and output evidence. Both client clock readings precede the deadline.
+
+The worker read its pinned history and the requested active scope, matched the claimant and allowed the descriptor. Its subsequent cache snapshot supplied the first exact dispatch and evidence match. Even an empty list requires a hit.
+:::
+
+After eviction, an earlier reply still decodes for the identical query. A new lookup can fail. Cache keys omit the scope, so attributing capture to a particular activation requires a stable association between the cache and that activation. These diagnostics establish neither execution nor current output availability.
 
 :::theorem "recovered-dispatch-interval" (parent := "queue-admission-implementation") (uses := "headless-named-realization-consumer, worker-dispatch-observation, grant-receipt-replay, execution-settlement-history") (lean := "Hydra.Completion.GrantRecovery.State.pending_of_later, Hydra.Controller.WorkerDispatch.recovered_interval, Hydra.Controller.WorkerDispatch.lagging_assignment")
 Suppose a grant history records an operation for a key. If the dispatch for that operation is pending at a later cut, it was pending at every intervening cut.

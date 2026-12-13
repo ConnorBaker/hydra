@@ -107,12 +107,14 @@ private def uint64 (text : String) : Except String UInt64 := do
   unless value < UInt64.size do throw "worker identifier exceeds uint64"
   return value.toUInt64
 
-private def encodeHandle (handle : DispatchHandle) : ByteArray :=
+/-- Encode a dispatch shared by control and optional observations. -/
+def encodeHandle (handle : DispatchHandle) : ByteArray :=
   HeldDispatch.encode ⟨toString handle.key.request, toString handle.key.generation,
     toString handle.dispatch.operation, toString handle.dispatch.claimant,
     toString handle.dispatch.assignment, handle.dispatch.descriptor⟩
 
-private def decodeHandle (bytes : ByteArray) : Except String DispatchHandle := do
+/-- Check the exact typed dispatch fields and bounded descriptor. -/
+def decodeHandle (bytes : ByteArray) : Except String DispatchHandle := do
   checkShape bytes 6 (Array.replicate 6 .text)
   let wire ← HeldDispatch.decode bytes
   unless !wire.profile.trimAscii.isEmpty && wire.profile.utf8ByteSize ≤ maxDescriptorBytes do
@@ -120,10 +122,12 @@ private def decodeHandle (bytes : ByteArray) : Except String DispatchHandle := d
   return ⟨⟨← uint64 wire.request, ← uint64 wire.generation⟩,
     ⟨← uint64 wire.operation, ← uint64 wire.claimant, ← canonicalNat wire.assignment, wire.profile⟩⟩
 
-private def encodeEvidence (observed : Evidence) : ByteArray :=
+/-- Encode the same named output in both worker observations. -/
+def encodeEvidence (observed : Evidence) : ByteArray :=
   hydra_worker_v1.Evidence.encode ⟨observed.derivationPath, observed.outputName, observed.outputPath⟩
 
-private def decodeEvidence (bytes : ByteArray) : Except String Evidence := do
+/-- Require all three fields of a worker output observation. -/
+def decodeEvidence (bytes : ByteArray) : Except String Evidence := do
   checkShape bytes 3 (Array.replicate 3 .text)
   let wire ← hydra_worker_v1.Evidence.decode bytes
   unless !wire.derivation_path.isEmpty && !wire.output_name.isEmpty && !wire.output_path.isEmpty do

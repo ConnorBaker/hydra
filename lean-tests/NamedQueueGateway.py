@@ -256,6 +256,7 @@ def fixture(helpers, gateway, evaluator, scheduler, worker, sqlite, iets, nix, n
                  "SELECT name FROM sqlite_schema WHERE name='hydra_resource_worker_launch_authority'"),
                  "scheduler opened before gateway")
         first = start(gateway, config, web, "gateway")
+        worker_settings["recordActivities"] = True
         agent = start(worker, worker_settings, builder, "worker")
 
         def registrations_snapshot():
@@ -294,6 +295,7 @@ def fixture(helpers, gateway, evaluator, scheduler, worker, sqlite, iets, nix, n
         assert not rows(stray, "SELECT operation FROM hydra_resource_reserved_grants")
         scheduled["evaluationPlacement"]["operation"] = "999"
         scheduled["resultWorkers"] = [queue["realizationWorkers"][0] | {"timeoutMs": 1000}]
+        scheduled["readActivities"] = True
         start(gateway, config, replacement, "replacement")
         assert registrations_snapshot() == retained
         assert trigger(replacement) == replay
@@ -321,6 +323,7 @@ def fixture(helpers, gateway, evaluator, scheduler, worker, sqlite, iets, nix, n
         claimed = latest()["builds"][0]
         assert claimed["status"] == "pending" and "claimed launch permission" in claimed["message"], claimed
         assert claimed["reportedPath"] is None and claimed["outputPath"] is None and claimed["worker"] is None
+        assert claimed["activities"] is None, claimed
         once("execute-realizations")
         wait_for(lambda: release(build), "builder released")
 
@@ -331,7 +334,7 @@ def fixture(helpers, gateway, evaluator, scheduler, worker, sqlite, iets, nix, n
         wait_for(succeeded, "charged worker completed the early output")
         assert output.read_text() == "realized"
         assert rows(journal, state) == [("1", 1)] and rows(ledger, claims) == [("17", 1), ("29", 0)]
-        def check_result(run, observed):
+        def check_result(run, observed, *, trace=False):
             assert run["id"] == 1, run
             (result,) = run["builds"]
             assert result["status"] == "succeeded" and result["selection"] == selection, result
@@ -339,12 +342,19 @@ def fixture(helpers, gateway, evaluator, scheduler, worker, sqlite, iets, nix, n
             assert result["publication"] is None, result
             assert result["outputPath"] == (str(output) if observed else None), result
             assert result["worker"] == ("claimant 19" if observed else None), result
+            # The gate was entered by a fresh local build with substitution disabled.
+            if trace:
+                step = {"kind": "build", "subject": drv, "closed": True,
+                        "provider": None, "status": None, "elapsedMs": None}
+                assert step in (result["activities"] or []), result
+            else:
+                assert result["activities"] is None, result
             diagnostic = "Worker-observed result. Current availability and retention are unverified."
             assert result["message"] == (diagnostic if observed else None), result
 
         pending = latest()
         assert pending["status"] == "pending" and pending["evaluation"]["status"] == "pending", pending
-        check_result(pending, True)
+        check_result(pending, True, trace=True)
         wait_for(lambda: release(tail), "Iets sibling released")
         wait_for(lambda: rows(journal, state) == [("2", 0)], "sealed Iets journal")
         # Change only the listener behind the gateway's existing address.
@@ -373,7 +383,13 @@ def fixture(helpers, gateway, evaluator, scheduler, worker, sqlite, iets, nix, n
         assert rows(ledger, claims) == [("17", 0), ("29", 0)]
         assert trigger(replacement) == replay
         assert registrations_snapshot() == retained
-        check_result(latest(), True)
+        check_result(latest(), True, trace=True)
+
+        # The same completed invocation still yields its checked output without an activity read.
+        scheduled.pop("readActivities")
+        plain = start(gateway, config, web, "without-activities")
+        check_result(request(web)["jobset"]["latest"], True)
+        stop(plain)
 
         # The same successful assignment is still in the live worker cache.
         # A gateway without an eligible route cannot recover its local reply.
@@ -389,7 +405,7 @@ def fixture(helpers, gateway, evaluator, scheduler, worker, sqlite, iets, nix, n
         # A prior observation is no promise of continued availability.
         subprocess.run([nix_store, "--store", store, "--delete", output], env=env, check=True, timeout=15)
         assert not output.exists()
-        check_result(latest(), True)
+        check_result(latest(), True, trace=True)
         stop(agent)
         check_result(latest(), False)
         start(worker, worker_settings, builder, "worker-restarted")

@@ -88,8 +88,9 @@ the dispatch as current, staged its exact work and passed the launch check
 before acquiring the instance-bound permission and posting the task. -/
 public theorem staged_start {opened installed x y z : Token} {i : WorkerInstance}
     {resolveWork : String → IO ExecutionAuthority.NixSelection} {trust : Bool}
+    {observer : Option (ExecutionAuthority.NixObserver UInt64 UInt64 String)}
     {configured : ExecutionAuthority.Worker UInt64 UInt64 String Store.Realization.Bundle}
-    (created : NamedAuthority.openNix route call nix resolveWork trust (.bound i) opened =
+    (created : NamedAuthority.openNix route call nix resolveWork trust (.bound i) observer opened =
       .ok worker installed)
     (checked : checkLaunches worker nix scopes
       (fun encoded => (·.1) <$> LaunchDescriptor.NamedCapacity.interpret encoded) x =

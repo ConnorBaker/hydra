@@ -4,6 +4,8 @@ import Hydra.Agent.WorkerInstance
 import Hydra.Agent.NamedAuthority.Nix
 import Hydra.Agent.NamedAuthority.Grpc
 import Hydra.Agent.Grpc
+import Hydra.Agent.Grpc.Activities
+import Hydra.Agent.ActivityCache
 import Hydra.Agent.Grpc.Footprint
 import Hydra.Agent.Grpc.Footprint.Group
 import Hydra.Store.DerivationFootprint
@@ -103,6 +105,9 @@ private structure Config where
   /-- Enable metadata advice for one operator-pinned destination store on
   a trusted named worker listener. Change on replacement or restore. -/
   footprintScope : Option String := none
+  /-- Publish the direct build command's observed activities on this named listener. -/
+  recordActivities : Option Bool := none
+  activityCacheEntries : Option Nat := none
   managedNix : Option ManagedNixConfig := none
   deriving FromJson
 
@@ -163,7 +168,7 @@ private def claimSource (warm : Bool) (presented : Option String) :
   | true, some text => .bound <$> Agent.WorkerInstance.parse text
 
 private def remoteConfig (json : Json) (presented : Option String) : Except String RemoteConfig := do
-  onlyFields json ["namedAuthority", "nix", "nixStore", "profiles", "launchScopes", "footprintScope"]
+  onlyFields json ["namedAuthority", "nix", "nixStore", "profiles", "launchScopes", "footprintScope", "recordActivities", "activityCacheEntries"]
   let raw ← json.getObjVal? "namedAuthority"
   onlyFields raw ["host", "port", "timeoutMs", "history", "scope", "claimant", "trustDirectSuccess", "warmPool"]
   let fields ← raw.getObj?
@@ -391,10 +396,12 @@ private def configuredWorker
     (ledger : ReservedStore UInt64 UInt64 String Decision Read) (launches : Option Launches)
     (managedNix : Option ManagedNixConfig) (nix : System.FilePath) (resolve : String → IO NixSelection)
     (scopes : Std.HashMap String ProvisionedScope)
-    (work : String → Except String String) (trustDirectSuccess : Bool) :
+    (work : String → Except String String) (trustDirectSuccess : Bool)
+    (cache : Option Agent.ActivityCache.Cache := none) :
     IO (Worker UInt64 UInt64 String Store.Realization.Bundle Decision) := do
   let worker ← match managedNix with
     | none => openNix ledger nix resolve (fun _ => pure false) (launches.map Prod.fst) trustDirectSuccess
+                    (cache.map (·.record))
     | some managed => do
       let some (journal, claimReader) := launches
         | throw (IO.userError "managed Nix launch journal missing")
@@ -572,6 +579,14 @@ private def withFootprint (server : _root_.Grpc.Server) (identity : String) (cla
   let server := Agent.Grpc.Footprint.register server claimant identity (footprint nix scopes)
   return Agent.Grpc.Footprint.Group.register server claimant identity (footprintGroup nix scopes)
 
+private def withActivities (server : _root_.Grpc.Server) (cache : Option Agent.ActivityCache.Cache)
+    (worker : Worker UInt64 UInt64 String Store.Realization.Bundle)
+    (accepts : String → Bool) (authority : Option Agent.Grpc.RouteAuthority) : _root_.Grpc.Server :=
+  match cache, authority with
+  | some active, some route =>
+    Agent.Grpc.Activities.register server worker.ledgerIdentity route accepts active.lookup
+  | _, _ => server
+
 private def runWorker (file : String) (action : Action) : IO Unit := do
   let json ← IO.ofExcept (Json.parse (← IO.FS.readFile file))
   let config : Config ← IO.ofExcept (fromJson? json)
@@ -629,6 +644,16 @@ private def runWorker (file : String) (action : Action) : IO Unit := do
       unless named do throw (IO.userError "footprintScope requires a named authority")
       withFootprint base identity principal nix scopes
   let accepts := fun descriptor => (selection descriptor).isSome
+  let cache ← if config.recordActivities == some true then do
+      unless named && config.managedNix.isNone do
+        throw (IO.userError "recordActivities requires a direct named worker")
+      let limit := config.activityCacheEntries.getD 32
+      if limit == 0 then throw (IO.userError "expected a positive activityCacheEntries")
+      some <$> Agent.ActivityCache.openCache limit (fun e => Agent.Grpc.Activities.fits e.handle e.evidence e.rows)
+    else do
+      if config.activityCacheEntries.isSome then
+        throw (IO.userError "activityCacheEntries requires recordActivities")
+      pure none
   let ledgerConfig ← match source with
     | .ledger ledger => pure ledger
     | .remote remote =>
@@ -636,12 +661,12 @@ private def runWorker (file : String) (action : Action) : IO Unit := do
       let (host, port) ← listenAddress bind
       let call := Agent.NamedAuthority.Grpc.client remote.endpoint
       let worker ← Agent.NamedAuthority.openNix remote.route call nix resolve remote.trustDirectSuccess
-        remote.source
+        remote.source (cache.map (·.record))
       let worker ← checkLaunches worker nix scopes work
       let authority : Agent.Grpc.RouteAuthority :=
         ⟨remote.route.observe call, remote.route.claimant⟩
       let server := Agent.Grpc.register base worker accepts (some authority)
-      return ← serveWorker host port false worker server
+      return ← serveWorker host port false worker (withActivities server cache worker accepts (some authority))
   if config.managedNix.any (·.retentionDirectory.isSome) && !named then
     throw (IO.userError "managedNix.retentionDirectory requires a named-sqlite worker")
   let trust := ledgerConfig.trustDirectSuccess.getD false
@@ -657,6 +682,7 @@ private def runWorker (file : String) (action : Action) : IO Unit := do
     | .retained directory request op =>
       return ← namedResult config ledgerConfig nix nixStore resolve directory request op
   if ledgerConfig.evidencedResults == some true then
+    if cache.isSome then throw (IO.userError "recordActivities requires ordinary worker control")
     unless profiles.isEmpty && !scopes.isEmpty do
       throw (IO.userError "evidenced native results require launch scopes without fixed profiles")
     let (ledger, launches, authority) ← openEvidenceLedger ledgerConfig
@@ -665,14 +691,14 @@ private def runWorker (file : String) (action : Action) : IO Unit := do
     serveWorker host port config.managedNix.isSome worker server
   else
     let (ledger, launches, authority) ← openLedger ledgerConfig config.managedNix.isSome
-    let worker ← configuredWorker ledger launches config.managedNix nix resolve scopes work trust
+    let worker ← configuredWorker ledger launches config.managedNix nix resolve scopes work trust cache
     let worker ← if terminal then do
       let some claimant := ledgerConfig.claimant
         | throw (IO.userError "terminalJoinedFailure requires an exact named claimant")
       pure (worker.withTerminalJoinedFailure claimant)
     else pure worker
     let server := Agent.Grpc.register base worker accepts authority
-    serveWorker host port config.managedNix.isSome worker server
+    serveWorker host port config.managedNix.isSome worker (withActivities server cache worker accepts authority)
 
 def main : List String → IO UInt32
   | ["--help"] | ["-h"] => IO.println usage *> pure 0

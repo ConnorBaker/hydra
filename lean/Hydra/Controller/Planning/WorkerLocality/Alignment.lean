@@ -94,12 +94,13 @@ public theorem Target.Measured.staged_start
     {opened installed p q start finish : Token} {i : WorkerInstance}
     {route : NamedAuthority.Route} {call : NamedAuthority.Call}
     {resolveWork : String → IO ExecutionAuthority.NixSelection} {trust : Bool}
+    {observer : Option (ExecutionAuthority.NixObserver UInt64 UInt64 String)}
     {worker configured : ExecutionAuthority.Worker UInt64 UInt64 String Store.Realization.Bundle}
     {h : Control.DispatchHandle} {assignment : Nat}
     (measured : x.Measured nix scopes ⟨scope, .direct cache⟩ bytes s t)
     (assigned : h = ⟨x.grant.val.key, ⟨x.grant.val.operation, x.grant.val.request.claimant,
       assignment, x.grant.val.request.descriptor⟩⟩)
-    (created : openNix route call nix resolveWork trust (.bound i) opened = .ok worker installed)
+    (created : openNix route call nix resolveWork trust (.bound i) observer opened = .ok worker installed)
     (checked : checkLaunches worker nix scopes
       (fun encoded => (·.1) <$> LaunchDescriptor.NamedCapacity.interpret encoded) p = .ok configured q)
     (started : configured.start h start = .ok .started finish) :

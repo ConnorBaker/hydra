@@ -30,6 +30,8 @@ structure Config where
   evaluation : EvaluationEnrollment.Schedule
   /-- Optional read-only routes for historical observations of successful realizations. -/
   resultWorkers : Option (Array NamedRealizationConsumer.Route) := none
+  /-- Read optional diagnostics only after a checked worker output. -/
+  readActivities : Bool := false
 
 instance : FromJson Config where
   fromJson? json := do
@@ -38,7 +40,8 @@ instance : FromJson Config where
       pool := ← json.getObjValAs? String "pool"
       resourceLimits := ← json.getObjValAs? (Array ResourceReservation.Limit) "resourceLimits"
       evaluation := ← EvaluationEnrollment.Schedule.decode json
-      resultWorkers := ← json.getObjValAs? (Option (Array NamedRealizationConsumer.Route)) "resultWorkers" }
+      resultWorkers := ← json.getObjValAs? (Option (Array NamedRealizationConsumer.Route)) "resultWorkers"
+      readActivities := ← fromJson? ((← json.getObj?).getD "readActivities" (toJson false)) }
 
 /-- Candidate authorities to check against configured routes at startup.
 A legacy placement continues to use its original single producer. -/
@@ -64,6 +67,8 @@ structure Gateway where
   The optional message describes launch progress while a decision is pending. -/
   progress : Key → IO (Authorized.Entry × Option String)
   results : Nat → NamedResult.Reader
+  /-- Reuse the confirmed result's route for optional, read-only enrichment. -/
+  activityRoute : UInt64 → Option (String × Transport.Grpc.Endpoint) := fun _ => none
 
 private def parse (bytes : ByteArray) : Except String Json := do
   let some text := String.fromUTF8? bytes | throw "invalid scheduled work binding"
@@ -152,8 +157,8 @@ private def progress (store : ReservedStore) (launches : Agent.Recovery.Journal 
 Only the exact claimant can supply a positive observation. The gateway never
 asks to bind, launch, settle or refresh a store path. -/
 private def openResults (sqlite database : System.FilePath) (store : ReservedStore)
-    (scope : String) (workers : Array NamedRealizationConsumer.Route) :
-    IO (Nat → NamedResult.Reader) := do
+    (scope : String) (workers : Array NamedRealizationConsumer.Route) (activities : Bool) :
+    IO ((Nat → NamedResult.Reader) × (UInt64 → Option (String × Transport.Grpc.Endpoint))) := do
   let some lineage := store.lineage | throw (IO.userError "missing named result lineage")
   let mut routes : Std.HashMap UInt64 Transport.Grpc.Endpoint := {}
   for worker in workers do
@@ -162,7 +167,7 @@ private def openResults (sqlite database : System.FilePath) (store : ReservedSto
         0 < timeout && !routes.contains worker.claimant do
       throw (IO.userError "expected distinct result claimants, host, port and positive timeout")
     routes := routes.insert worker.claimant ⟨worker.host, worker.port.toUInt16, timeout⟩
-  return fun started q => do
+  let reader : Nat → NamedResult.Reader := fun started q => do
     try
       -- Reserve most of the five-second frontend timeout for the mandatory reads.
       let deadline := started + 1000
@@ -175,6 +180,7 @@ private def openResults (sqlite database : System.FilePath) (store : ReservedSto
       NamedResult.probe q scope ⟨q.key, dispatch⟩ (WorkerDispatch.ScopedTransport.viaGrpc
         (fun service method body => route.callBefore untilMs service method body))
     catch _ => return none
+  return (reader, fun claimant => if activities then routes[claimant]?.map (scope, ·) else none)
 
 /-- Recover the grant before checking any cited reports. -/
 def readAssignment (registry : JobsetRunRegistry.Registry ByteArray ByteArray ByteArray ByteArray)
@@ -211,8 +217,9 @@ def openSQLite (sqlite database : System.FilePath) (config : Config)
   SQLiteMode.bind sqlite database (.namedQueue binding.compress.toUTF8)
   DurableQueue.SQLiteIdentity.pin sqlite database identity
   let launches ← Agent.Recovery.openNamedSQLite sqlite config.ledger
-  let results ← openResults sqlite config.ledger store.authority identity (config.resultWorkers.getD #[])
+  let (results, activityRoute) ← openResults sqlite config.ledger store.authority identity (config.resultWorkers.getD #[])
+    config.readActivities
   let evaluation := readAssignment registry config store.authority (selected sqlite database encode)
-  return ⟨enroll config, evaluation, progress store.authority launches, results⟩
+  return ⟨enroll config, evaluation, progress store.authority launches, results, activityRoute⟩
 
 end Hydra.Web.Jobsets.NamedQueue

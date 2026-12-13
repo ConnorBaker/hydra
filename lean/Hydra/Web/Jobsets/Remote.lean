@@ -852,7 +852,7 @@ private theorem RemoteService.readUnreserved_ordinary
   exact Hydra.EST.bind_ok.mpr ⟨_, _, read, rfl⟩
 
 private def RemoteService.readBuild (service : RemoteService) (observed : Option RunObservation) (started : Nat)
-    (intent : SelectedIntent) (key : Key) : IO Build := do
+    (intent : SelectedIntent) (key : Key) : IO (Nat → BaseIO Build) := do
   if let some scheduled := service.scheduled then
     let (entry, message) ← scheduled.progress key
     let evidence ← WorkEvidence.decode intent
@@ -860,11 +860,19 @@ private def RemoteService.readBuild (service : RemoteService) (observed : Option
     match entry with
     | .terminal winner .succeeded =>
       let query : NamedResult.Query := ⟨key, winner, selection, evidence.derivationPath, evidence.outputs⟩
-      return query.build (← scheduled.results started query)
-    | .terminal .. => return Build.scheduled selection .failed evidence.derivationPath evidence.outputs none
+      let some result ← scheduled.results started query | return fun _ => pure (query.build none)
+      let some (scope, route) := scheduled.activityRoute result.handle.dispatch.claimant
+        | return fun _ => pure (query.build (some result))
+      return fun deadline => do
+        let untilMs := min deadline ((← IO.monoMsNow) + route.timeoutMs)
+        return query.build (some (← result.withActivities scope route untilMs))
+    | .terminal .. =>
+      return fun _ =>
+        pure (Build.scheduled selection .failed evidence.derivationPath evidence.outputs none)
     | .unknown | .pending _ =>
-      return Build.scheduled selection .pending evidence.derivationPath evidence.outputs message
-  service.readUnreserved observed intent key
+      return fun _ => pure (Build.scheduled selection .pending evidence.derivationPath evidence.outputs message)
+  let build ← service.readUnreserved observed intent key
+  return fun _ => pure build
 
 private def RemoteService.readRun (service : RemoteService) (receipt : DurableReceipt) :
     IO (DurableService.Displayed receipt) := do
@@ -885,7 +893,7 @@ private def RemoteService.readRun (service : RemoteService) (receipt : DurableRe
     | some _ => pure scheduledRows
     | none => pure ((← service.stores.intents.observe).filter (·.1.origin.attempt == receipt.attempt))
   let started ← IO.monoMsNow
-  let builds ← selected.mapM fun (intent, key) => service.readBuild observed started intent key
+  let pending ← selected.mapM fun (intent, key) => service.readBuild observed started intent key
   let accounting ← if sharded then
       pure (if evaluation.status == .succeeded || evaluation.status == .failed then .accounted
         else .pending evaluation.message)
@@ -893,6 +901,9 @@ private def RemoteService.readRun (service : RemoteService) (receipt : DurableRe
       | some _, some message => pure (.rejected message)
       | some (terminal, session), none => service.readAccounting receipt grant session terminal selected
       | none, message => pure (.pending message)
+  -- All primary observations precede the separate page budget for diagnostics.
+  let deadline := (← IO.monoMsNow) + 1000
+  let builds ← pending.mapM fun finish => finish deadline
   return displayRun receipt evaluation builds accounting (observed.bind (·.message))
 
 -- A retained run link allows an explicit detail read without probing

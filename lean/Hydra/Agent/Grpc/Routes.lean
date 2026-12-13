@@ -1,4 +1,5 @@
 import Hydra.Agent.Grpc
+import Hydra.Agent.Grpc.Activities
 import Hydra.Agent.Grpc.Footprint.Group
 import Hydra.Transport.Grpc.Routes
 import Grpc.Health
@@ -47,6 +48,30 @@ theorem ordinary (worker : Worker UInt64 UInt64 String Store.Realization.Bundle)
   cases enabled
   · exact ⟨plain, by intro impossible; contradiction⟩
   · exact ⟨extended, fun _ => ⟨rfl, rfl⟩⟩
+
+/-- The direct named worker can install one optional activity reader
+after Control. The extra method leaves each configured footprint probe
+in place and resolves to the scoped lookup. -/
+theorem activities (worker : Worker UInt64 UInt64 String Store.Realization.Bundle)
+    (allowed : String → Bool) (authority : RouteAuthority) (read : Activities.Lookup) :
+    let control := register (base enabled claimant scope scalar batch) worker allowed (some authority)
+    let server := Activities.register control worker.ledgerIdentity authority allowed read
+    Unique server ∧ (enabled → Probes claimant scope scalar batch server) ∧
+      lookup server "/hydra.worker.v1.RealizationWorker/Control" =
+        lookup control "/hydra.worker.v1.RealizationWorker/Control" ∧
+      lookup server "/hydra.activities.v1.WorkerActivities/Read" =
+        some (.clientStream (Transport.Grpc.oneRequest
+          (Activities.handle worker.ledgerIdentity authority allowed read))) := by
+  cases enabled
+  · refine ⟨?_, by intro impossible; contradiction, rfl, rfl⟩
+    change ["/grpc.health.v1.Health/Check", "/hydra.worker.v1.RealizationWorker/Control",
+      "/hydra.activities.v1.WorkerActivities/Read"].Nodup
+    decide
+  · refine ⟨?_, fun _ => ⟨rfl, rfl⟩, rfl, rfl⟩
+    change ["/grpc.health.v1.Health/Check", "/hydra.footprint.v1.WorkerFootprint/Observe",
+      "/hydra.footprint.v1.WorkerFootprint/ObserveGroup",
+      "/hydra.worker.v1.RealizationWorker/Control", "/hydra.activities.v1.WorkerActivities/Read"].Nodup
+    decide
 
 /-- Evidenced control installs the same paths but a different callback. -/
 theorem evidenced

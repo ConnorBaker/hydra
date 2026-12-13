@@ -1,0 +1,28 @@
+syntax = "proto3";
+
+package hydra.activities.v1;
+
+// Optional observations of one direct worker invocation. No command is
+// issued to the execution authority. Use canonical unary messages.
+service WorkerActivities {
+  rpc Read(ActivityQuery) returns (ActivityReply);
+}
+
+message ActivityQuery {
+  string scope = 1;
+  bytes dispatch = 2; // hydra.worker.v1.HeldDispatch
+  bytes evidence = 3; // hydra.worker.v1.Evidence
+}
+
+message Activity {
+  string kind = 1; // build, substitute or copy
+  string subject = 2;
+  bool closed = 3; // a stop was observed, independent of success
+}
+
+message ActivityReply {
+  ActivityQuery query = 1;
+  message Rows { repeated Activity entries = 1; }
+  Rows rows = 2; // start order, possibly empty
+  bool observed = 3; // required true even for an observed empty list
+}

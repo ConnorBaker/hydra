@@ -83,10 +83,10 @@ For an OK result, a projected exchange explains that payload exactly when the ch
 Worker and planner callers can reuse an h2c connection one call at a time. The caller supplies the HTTP authority and owns the connection. Each call checks the whole response before selecting a payload.
 :::
 
-:::theorem "grpc-method-lookup" (parent := "service-transport") (uses := "unary-request-cardinality") (lean := "Hydra.Transport.Grpc.Routes.path, Hydra.Transport.Grpc.Routes.Unique, Hydra.Transport.Grpc.Routes.lookup, Hydra.Transport.Grpc.Routes.Unique.resolves, Hydra.Transport.Grpc.Routes.shadow, Hydra.Agent.Grpc.Routes.base, Hydra.Agent.Grpc.Routes.Probes, Hydra.Agent.Grpc.Routes.ordinary, Hydra.Agent.Grpc.Routes.evidenced")
+:::theorem "grpc-method-lookup" (parent := "service-transport") (uses := "unary-request-cardinality") (lean := "Hydra.Transport.Grpc.Routes.path, Hydra.Transport.Grpc.Routes.Unique, Hydra.Transport.Grpc.Routes.lookup, Hydra.Transport.Grpc.Routes.Unique.resolves, Hydra.Transport.Grpc.Routes.shadow, Hydra.Agent.Grpc.Routes.base, Hydra.Agent.Grpc.Routes.Probes, Hydra.Agent.Grpc.Routes.ordinary, Hydra.Agent.Grpc.Routes.evidenced, Hydra.Agent.Grpc.Routes.activities")
 The pinned server selects the first matching `/service/method` path. With distinct paths, lookup returns each registered handler at its own path. Service `A/B` with method `C` shadows service `A` with method `B/C` if registered first.
 
-Health, optional footprint probes and either worker control variant have distinct paths in the checked compositions. Each enabled probe resolves to its own guarded callback. The listener must install that table and supply the intended request path.
+Health, optional footprint probes and either worker control variant have distinct paths in the checked compositions. Each enabled probe resolves to its own guarded callback. Adding the optional activity reader preserves ordinary control lookup and resolves the new path to the scoped handler. The listener must install that table and supply the intended request path.
 :::
 
 # Receipts and artifact bytes
