@@ -372,7 +372,8 @@ def check(base):
                         {"hydra-web-gateway", "hydra-worker"}),
         "worker-recovery-sqlite": (
             "packages/worker-recovery-sqlite/HydraWorkerRecoverySQLite/Recovery/WarmSQLite.lean",
-            {"hydra-build-ingress", "hydra-scheduler", "hydra-web-gateway", "hydra-worker"},
+            {"hydra-build-ingress", "hydra-check-managed-nix-evidence", "hydra-headless-register",
+             "hydra-scheduler", "hydra-web-gateway", "hydra-worker"},
         ),
         "forecast-local": (roots[forecast], {forecast}),
         "forecast-math": (roots[forecast], {forecast}),
