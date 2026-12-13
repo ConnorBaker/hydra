@@ -2,9 +2,11 @@
   pkgs,
   packages ? null,
   directPackages ? null,
-  config ? (import ./lean-workspace.nix { inherit (pkgs) lib; }).config,
+  config,
   prebuilt ? [ ],
   extend ? false,
+  # The manual renderer already has a writable copy of its pinned tools.
+  metadataOnly ? false,
 }:
 
 let
@@ -17,8 +19,17 @@ let
     in
     (packages == null || builtins.elem name packages)
     && (directPackages == null || dependency.inherited or false || builtins.elem name directPackages);
-  # Local libraries and services are targets of the projected project.
-  # Only external packages become entries under .lake/packages.
+  # Preserve local Lake package boundaries and use the root manifest's
+  # original path entries. Only Git pins move beneath .lake/packages.
+  local = builtins.filter (req: req ? path) config.require;
+  paths = builtins.filter (
+    dep:
+    dep.type == "path"
+    && builtins.elem {
+      name = directory dep.name;
+      path = dep.dir;
+    } local
+  ) manifest.packages;
   external = builtins.filter (dep: dep.type == "git") manifest.packages;
   dependencies = builtins.filter selected external;
   # The Lake manifest selects the Git revisions. Nix verifies the fetched trees.
@@ -45,6 +56,7 @@ let
     "verso-slides" = "sha256-G0zVrN1wF+e+9V+HU6p59vpoLd4jMLHvHnboIIK7ByE=";
   };
   directory = name: lib.removePrefix "«" (lib.removeSuffix "»" name);
+  grpc = builtins.filter (dep: directory dep.name == "lean-grpc") external;
   required = (builtins.fromTOML (builtins.readFile ../lakefile.toml)).require;
   locked = map (
     dep:
@@ -69,27 +81,31 @@ let
     builtins.toJSON (
       manifest
       // {
-        packages = map (dependency: {
-          inherit (dependency)
-            name
-            scope
-            inherited
-            manifestFile
-            configFile
-            ;
-          type = "path";
-          dir = localPath dependency.name;
-        }) dependencies;
+        packages =
+          paths
+          ++ map (dependency: {
+            inherit (dependency)
+              name
+              scope
+              inherited
+              manifestFile
+              configFile
+              ;
+            type = "path";
+            dir = localPath dependency.name;
+          }) dependencies;
       }
     )
   );
   localConfig = (pkgs.formats.toml { }).generate "hydra-local-lakefile.toml" (
     config
     // {
-      require = map (dependency: {
-        inherit (dependency) name;
-        path = localPath dependency.name;
-      }) (builtins.filter selected config.require);
+      require =
+        local
+        ++ map (dependency: {
+          inherit (dependency) name;
+          path = localPath dependency.name;
+        }) (builtins.filter (dep: !(dep ? path) && selected dep) config.require);
     }
   );
   fetch =
@@ -131,6 +147,11 @@ let
   ) prebuilt;
 in
 assert lib.assertMsg (
+  builtins.length grpc == 1
+  && (builtins.head grpc).name == "«lean-grpc»"
+  && (builtins.head grpc).inputRev == (builtins.head grpc).rev
+) "Expected the pinned lean-grpc revision and Lake identifier";
+assert lib.assertMsg (
   byName required == byName locked
   && builtins.all (
     dep: dep.type == "git" || (dep.type == "path" && !dep.inherited && !dep.copy)
@@ -139,14 +160,21 @@ assert lib.assertMsg (
 assert lib.assertMsg (
   lib.sort builtins.lessThan (map (dep: directory dep.name) external) == builtins.attrNames hashes
 ) "Lake Git dependencies disagree with pinned Nix hashes";
-assert lib.assertMsg (builtins.all (
-  dep: !(dep ? path)
-) config.require) "Use the projected Lake configuration when staging local packages";
+assert lib.assertMsg (
+  builtins.length paths == builtins.length local
+) "Unpinned local Lake requirement";
 ''
   # Lake and the Blueprint generator use Lean’s task pool. stdenv normalizes the core count.
   export LEAN_NUM_THREADS="$NIX_BUILD_CORES"
   mkdir -p .lake/packages
-  ${if prebuilt == [ ] then install else reuse}
+  ${
+    if metadataOnly then
+      ""
+    else if prebuilt == [ ] then
+      install
+    else
+      reuse
+  }
   cp --remove-destination ${localConfig} lakefile.toml
   cp --remove-destination ${localManifest} lake-manifest.json
 ''

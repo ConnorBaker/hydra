@@ -1,6 +1,6 @@
-import Hydra.Completion.SQLite
-import Hydra.Completion.SQLiteEvidence
-import Hydra.Controller.Recoverable
+import HydraCompletion.SQLite
+import HydraSql.SQLiteEvidence
+import HydraAdmission.Recoverable
 
 open Hydra.Completion
 open Hydra.Controller

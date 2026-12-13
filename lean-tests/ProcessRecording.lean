@@ -1,9 +1,9 @@
-import Hydra.Controller.DurableQueue
-import Hydra.Controller.SQLiteJobsetRunRegistry
-import Hydra.Controller.SQLiteRealizationRegistration
-import Hydra.Completion.ReservedSQLite
-import Hydra.Evaluator.PhaseTelemetry
-import Hydra.Scheduler.RecordingForecast
+import HydraQueue.DurableQueue
+import HydraRegistry.SQLiteJobsetRunRegistry
+import HydraRegistry.SQLiteRealizationRegistration
+import HydraCompletion.ReservedSQLite
+import HydraEvaluation.PhaseTelemetry
+import HydraForecast.RecordingForecast
 import Std.Time
 
 /-! Linux fixture. Two logical worker roles evaluate the same expression

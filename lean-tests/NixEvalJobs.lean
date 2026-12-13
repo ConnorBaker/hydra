@@ -1,5 +1,5 @@
-import Hydra.Controller.ReportMaterialization
-import Hydra.Evaluator.NixEvalJobs
+import HydraQueue.ReportMaterialization
+import HydraEvaluation.NixEvalJobs
 
 /-! Compare finite observations of closed, immutable jobsets. These runs
 exercise evaluation only. Neither producer writes derivations to the store. -/

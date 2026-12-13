@@ -1,9 +1,9 @@
-import Hydra.Controller.SharedRealization
-import Hydra.Controller.SQLiteJobsetRunRegistry
-import Hydra.Controller.SQLiteRealizationRegistration
-import Hydra.Completion.SQLite
-import Hydra.Web.Jobsets.SharedResult
-import Hydra.Web.Jobsets.SQLiteMode
+import HydraAdmission.SharedRealization
+import HydraRegistry.SQLiteJobsetRunRegistry
+import HydraRegistry.SQLiteRealizationRegistration
+import HydraCompletion.SQLite
+import HydraWeb.Jobsets.SharedResult
+import HydraWeb.Jobsets.SQLiteMode
 
 open Hydra.Completion
 open Hydra.Controller.SharedRealization

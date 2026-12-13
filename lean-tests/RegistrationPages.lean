@@ -1,11 +1,11 @@
-import Hydra.Controller.NamedEvaluationMaterialization.SQLite
-import Hydra.Controller.DurableQueue
-import Hydra.Controller.DurableQueue.SQLiteIdentity
-import Hydra.Controller.SQLiteGrantProposalJournal
-import Hydra.Controller.SQLiteJobsetRunRegistry
-import Hydra.Controller.SQLiteRealizationRegistration
-import Hydra.Completion.ReservedSQLite
-import Hydra.Scheduler.Grpc
+import HydraQueue.NamedEvaluationMaterialization.SQLite
+import HydraQueue.DurableQueue
+import HydraQueue.DurableQueue.SQLiteIdentity
+import HydraAdmission.SQLiteGrantProposalJournal
+import HydraRegistry.SQLiteJobsetRunRegistry
+import HydraRegistry.SQLiteRealizationRegistration
+import HydraCompletion.ReservedSQLite
+import HydraPlacementRpc.Grpc
 
 open Hydra.Controller Hydra.Completion
 open Lean (Json toJson)

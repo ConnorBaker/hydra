@@ -1,6 +1,6 @@
-import Hydra.Agent.ExecutionAuthority
-import Hydra.Agent.RecoveryPostgres
-import Hydra.Completion.ReservedPostgres
+import HydraWorker.ExecutionAuthority
+import HydraWorkerRecovery.RecoveryPostgres
+import HydraCompletion.ReservedPostgres
 
 open Hydra.Agent.ExecutionAuthority Hydra.Agent.Recovery Hydra.Completion
 

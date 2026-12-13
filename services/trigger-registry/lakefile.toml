@@ -5,13 +5,17 @@ name           = "hydra-trigger-registry"
 warningAsError = true
 
 [[require]]
-name = "hydra-core"
-path = "../../lean"
-
-[[require]]
 git  = "https://github.com/RileyBetts/lean-grpc.git"
 name = "lean-grpc"
 rev  = "2e7712ae2f43a26a03790b573e2d788616cef655"
+
+[[require]]
+name = "hydra-lib-registry"
+path = "../../packages/registry"
+
+[[require]]
+name = "hydra-lib-worker-recovery"
+path = "../../packages/worker-recovery"
 
 [[lean_exe]]
 moreLinkArgs = [ "-lssl", "-lcrypto", "-lleanshared", "-lLake_shared" ]

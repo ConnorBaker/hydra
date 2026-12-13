@@ -1,6 +1,6 @@
-import Hydra.Web.Command
-import Hydra.Web.Jobsets.Remote
-import Hydra.Scheduler.Grpc
+import HydraWebLocal.Command
+import HydraWeb.Jobsets.Remote
+import HydraPlacementRpc.Grpc
 
 open Lean Hydra.Web Std.Async
 

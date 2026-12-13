@@ -1,8 +1,8 @@
-import Hydra.Controller.LiveAdmission
-import Hydra.Controller.SQLiteGrantProposalJournal
-import Hydra.Controller.SQLiteJobsetRunRegistry
-import Hydra.Controller.SQLiteRealizationRegistration
-import Hydra.Completion.ReservedSQLite
+import HydraAdmission.LiveAdmission
+import HydraAdmission.SQLiteGrantProposalJournal
+import HydraRegistry.SQLiteJobsetRunRegistry
+import HydraRegistry.SQLiteRealizationRegistration
+import HydraCompletion.ReservedSQLite
 
 open Hydra.Completion
 open Hydra.Controller

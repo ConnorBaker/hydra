@@ -5,8 +5,16 @@ name           = "hydra-web-gateway"
 warningAsError = true
 
 [[require]]
-name = "hydra-core"
-path = "../../lean"
+name = "hydra-lib-placement-rpc"
+path = "../../packages/placement-rpc"
+
+[[require]]
+name = "hydra-lib-web"
+path = "../../packages/web"
+
+[[require]]
+name = "hydra-lib-web-local"
+path = "../../packages/web-local"
 
 [[lean_exe]]
 moreLinkArgs = [ "-lssl", "-lcrypto", "-lleanshared", "-lLake_shared" ]

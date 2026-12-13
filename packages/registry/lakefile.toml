@@ -1,0 +1,50 @@
+defaultTargets = [ "HydraRegistry" ]
+name           = "hydra-lib-registry"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+git  = "https://github.com/RileyBetts/lean-grpc.git"
+name = "lean-grpc"
+rev  = "2e7712ae2f43a26a03790b573e2d788616cef655"
+
+[[require]]
+name = "hydra-lib-authority"
+path = "../authority"
+
+[[require]]
+name = "hydra-lib-completion"
+path = "../completion"
+
+[[require]]
+name = "hydra-lib-completion-api"
+path = "../completion-api"
+
+[[require]]
+name = "hydra-lib-evaluation"
+path = "../evaluation"
+
+[[require]]
+name = "hydra-lib-evaluation-api"
+path = "../evaluation-api"
+
+[[require]]
+name = "hydra-lib-foundation"
+path = "../foundation"
+
+[[require]]
+name = "hydra-lib-ingestion"
+path = "../ingestion"
+
+[[require]]
+name = "hydra-lib-sql"
+path = "../sql"
+
+[[require]]
+name = "hydra-lib-transport"
+path = "../transport"
+
+[[lean_lib]]
+globs = [ "HydraRegistry.+" ]
+name  = "HydraRegistry"

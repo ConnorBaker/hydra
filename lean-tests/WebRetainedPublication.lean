@@ -1,11 +1,11 @@
-import Hydra.Web.Jobsets.Publication
-import Hydra.Web.Jobsets.Remote
-import Hydra.Web.Jobsets.SQLiteMode
-import Hydra.Web.Http
-import Hydra.Controller.SQLiteJobsetRunRegistry
-import Hydra.Controller.SQLiteRealizationRegistration
-import Hydra.Controller.SharedRealization
-import Hydra.Completion.SQLite
+import HydraWeb.Jobsets.Publication
+import HydraWeb.Jobsets.Remote
+import HydraWeb.Jobsets.SQLiteMode
+import HydraWebLocal.Http
+import HydraRegistry.SQLiteJobsetRunRegistry
+import HydraRegistry.SQLiteRealizationRegistration
+import HydraAdmission.SharedRealization
+import HydraCompletion.SQLite
 
 open Lean Hydra.Completion Hydra.Controller Hydra.Store Hydra.Web.Jobsets
 

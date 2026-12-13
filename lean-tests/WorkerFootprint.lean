@@ -1,6 +1,6 @@
-import Hydra.Agent.Grpc.Footprint.Group
-import Hydra.Agent.LaunchScope.Preparation
-import Hydra.Completion.ResourceReservation
+import HydraWorkerRpc.Grpc.Footprint.Group
+import HydraWorker.LaunchScope.Preparation
+import HydraSql.ResourceReservation
 
 /-! A measured zero needs the exact request, even if the operation and
 incarnation are unchanged. Exercise scoped observations with a query log and a live worker. -/

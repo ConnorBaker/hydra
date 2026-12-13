@@ -1,6 +1,6 @@
 import Lean.Meta.Basic
-import Hydra.Protocol.EvaluationPrelaunch
-import Hydra.Protocol.EvaluationRecovery
+import HydraEvaluationLaws.Protocol.EvaluationPrelaunch
+import HydraRegistryLaws.Protocol.EvaluationRecovery
 
 open Lean Hydra.Evaluator Hydra.Evaluator.Profiles
 open Hydra.Controller.RemoteEvaluationWork (Descriptor)
@@ -9,8 +9,8 @@ open Hydra.Controller.RemoteEvaluationWork (Descriptor)
 -- usable with a different producer and no local process or store adapter.
 run_meta do
   let loaded := (← getEnv).header.moduleNames
-  let providers := [`Hydra.Evaluator.Profiles, `Hydra.Evaluator.Iets, `Hydra.Evaluator.IetsInventoryLive,
-    `Hydra.Evaluator.NixEvalJobs, `Hydra.Evaluator.InputStaging, `Hydra.Store.Nix]
+  let providers := [`HydraEvaluation.Profiles, `HydraNix.Iets, `HydraEvaluation.IetsInventoryLive,
+    `HydraEvaluation.NixEvalJobs, `HydraEvaluation.InputStaging, `HydraNix.Nix]
   let found := providers.filter (loaded.contains ·)
   unless found.isEmpty do throwError "Evaluation protocols imported producers: {found}"
 

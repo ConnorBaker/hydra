@@ -537,7 +537,7 @@ Release permits first fit on A without further CPU advice. Managed Nix builds in
 tag := "worker-locality-checks"
 %%%
 
-Run `nix build -L --no-link .#checks.x86_64-linux.lean-laws` for {ref "worker-locality-deployment"}[worker locality]. Regenerate bindings with pinned `protoc`, built `protocGenLean4Grpc` and `bash lean/Hydra/Agent/Grpc/Footprint/regenerate.sh`.
+Run `nix build -L --no-link .#checks.x86_64-linux.lean-laws` for {ref "worker-locality-deployment"}[worker locality]. Regenerate bindings with pinned `protoc`, built `protocGenLean4Grpc` and `bash packages/worker-rpc/HydraWorkerRpc/Grpc/Footprint/regenerate.sh`.
 
 `PhaseAdvice.lean` gives two requests identical four synthetic scores under different input sharing patterns. {bpref "placement-transfer-estimate"}[Comparison] moves only request two from A to B both times. Counting missing paths once per destination raises bytes by 896 with sharing and lowers them by 128 without. No Nix or HTTP.
 
@@ -610,7 +610,7 @@ Two Nix 2.35.6 probes distinguish registrations from contents. Network savings r
 tag := "check-worker-recovery"
 %%%
 
-`lean-laws` checks import closure in `WorkerImports.lean`. Worker session, cache, observation and completion proofs, supervised execution, named consumer and generic projection must exclude selected Nix, Iets, database, gRPC and protobuf adapters even privately. SQLite histories require explicit `Hydra.Agent.Recovery` or `Hydra.Agent.ReservationScope`. Imports cannot establish physical quiescence.
+`lean-laws` checks import closure in `WorkerImports.lean`. Worker session, cache, observation and completion proofs, supervised execution, named consumer and generic projection must exclude selected Nix, Iets, database, gRPC and protobuf adapters even privately. SQLite histories require explicit `HydraWorker.Recovery` or `HydraWorker.ReservationScope`. Imports cannot establish physical quiescence.
 
 Three-guest `worker-admission` passed with one native Lean gRPC worker process and SQLite holds throughout.
 

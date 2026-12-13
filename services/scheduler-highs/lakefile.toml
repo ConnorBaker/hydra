@@ -5,8 +5,16 @@ name           = "hydra-scheduler-highs"
 warningAsError = true
 
 [[require]]
-name = "hydra-core"
-path = "../../lean"
+name = "hydra-lib-placement"
+path = "../../packages/placement"
+
+[[require]]
+name = "hydra-lib-placement-rpc"
+path = "../../packages/placement-rpc"
+
+[[require]]
+name = "hydra-lib-placement-rpc-config"
+path = "../../packages/placement-rpc-config"
 
 [[lean_exe]]
 moreLinkArgs = [ "-lssl", "-lcrypto", "-lleanshared", "-lLake_shared" ]

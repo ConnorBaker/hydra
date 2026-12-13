@@ -1,4 +1,4 @@
-import Hydra.Transport.Grpc
+import HydraTransport.Grpc
 
 open Std.Async Std.Net
 open Hydra.Transport.Grpc

@@ -5,8 +5,16 @@ name           = "hydra-run"
 warningAsError = true
 
 [[require]]
-name = "hydra-core"
-path = "../../lean"
+name = "hydra-lib-direct"
+path = "../../packages/direct"
+
+[[require]]
+name = "hydra-lib-store"
+path = "../../packages/store"
+
+[[require]]
+name = "hydra-lib-worker"
+path = "../../packages/worker"
 
 [[lean_exe]]
 moreLinkArgs = [ "-lleanshared", "-lLake_shared" ]

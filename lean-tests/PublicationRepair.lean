@@ -1,8 +1,8 @@
 import Std.Async.TCP
-import Hydra.Completion.Sql
-import Hydra.Evaluator.DerivationPublication.Repair
-import Hydra.Evaluator.JournalAuthority.SQLite
-import Hydra.Evaluator.SQLiteJournal
+import HydraSql.Sql
+import HydraEvaluation.DerivationPublication.Repair
+import HydraEvaluation.JournalAuthority.SQLite
+import HydraEvaluation.SQLiteJournal
 
 open Lean Hydra.Evaluator Hydra.Evaluator.Journal Hydra.Evaluator.DerivationPublication
 

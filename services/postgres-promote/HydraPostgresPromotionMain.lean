@@ -1,5 +1,5 @@
-import Hydra.Completion.Postgres.Promotion
-import Hydra.Agent.RecoveryPostgres.RouteConfig
+import HydraCompletion.Postgres.Promotion
+import HydraWorkerRecovery.RecoveryPostgres.RouteConfig
 
 open Lean (FromJson Json fromJson? toJson)
 open Hydra.Completion.Promotion (Request run)

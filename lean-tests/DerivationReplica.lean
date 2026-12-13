@@ -1,12 +1,12 @@
-import Hydra.Controller.NamedRealizationConsumer.SQLite
-import Hydra.Completion.ResourceReservedSQLite
-import Hydra.Completion.SQLiteHistory
-import Hydra.Agent.LaunchDescriptor.NamedCapacity
-import Hydra.Controller.WorkerDispatch.Grpc
-import Hydra.Agent.NamedAuthority.Worker
-import Hydra.Controller.WarmPool.SQLite
-import Hydra.Agent.LaunchScope.Preparation
-import Hydra.Controller.PositiveDiscovery
+import HydraQueue.NamedRealizationConsumer.SQLite
+import HydraCompletion.ResourceReservedSQLite
+import HydraSql.SQLiteHistory
+import HydraWorker.LaunchDescriptor.NamedCapacity
+import HydraWorkerRpc.WorkerDispatch.Grpc
+import HydraWorkerRpc.NamedAuthority.Worker
+import HydraElasticity.WarmPool.SQLite
+import HydraWorker.LaunchScope.Preparation
+import HydraRegistryLaws.PositiveDiscovery
 
 open Hydra.Controller
 open Hydra.Evaluation (InputObservation)

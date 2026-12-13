@@ -1,0 +1,50 @@
+defaultTargets = [ "HydraAdmission" ]
+name           = "hydra-lib-admission"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+git  = "https://github.com/leanprover-community/batteries"
+name = "batteries"
+rev  = "87486d547af639cb39c01f0d2f8025aa47d7dde1"
+
+[[require]]
+name = "hydra-lib-authority"
+path = "../authority"
+
+[[require]]
+name = "hydra-lib-completion"
+path = "../completion"
+
+[[require]]
+name = "hydra-lib-completion-api"
+path = "../completion-api"
+
+[[require]]
+name = "hydra-lib-evaluation"
+path = "../evaluation"
+
+[[require]]
+name = "hydra-lib-evaluation-rpc"
+path = "../evaluation-rpc"
+
+[[require]]
+name = "hydra-lib-planning"
+path = "../planning"
+
+[[require]]
+name = "hydra-lib-registry"
+path = "../registry"
+
+[[require]]
+name = "hydra-lib-sql"
+path = "../sql"
+
+[[require]]
+name = "hydra-lib-worker"
+path = "../worker"
+
+[[lean_lib]]
+globs = [ "HydraAdmission.+" ]
+name  = "HydraAdmission"

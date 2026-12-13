@@ -1,4 +1,4 @@
-import Hydra.Controller.ShardAuthority.SQLite
+import HydraEvaluationShards.ShardAuthority.SQLite
 
 open Hydra.Controller.ShardAuthority.SQLite
 

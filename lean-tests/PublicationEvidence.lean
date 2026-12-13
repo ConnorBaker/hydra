@@ -1,4 +1,4 @@
-import Hydra.Store.PublicationEvidence
+import HydraStore.PublicationEvidence
 
 open Hydra.Store.PublicationEvidence
 

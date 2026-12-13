@@ -1,4 +1,4 @@
-import Hydra.Store.Capabilities
+import HydraStoreApi.Capabilities
 
 open Hydra.Store.Capabilities
 

@@ -1,0 +1,367 @@
+import HydraWeb.Jobsets.Remote
+import HydraEvaluationLaws.Remote.Poll
+import HydraFoundation.EST
+
+/-! Trace a scheduled seal from the original grant requests to the protected
+journal reader. Registry and ledger truth are separate from the order of
+the gateway calls. A marker can precede complete report accounting. -/
+
+namespace Hydra.Web.Jobsets.ScheduledRead
+
+open Hydra.Controller Hydra.Completion Hydra.Evaluator
+open Hydra.Protocol
+open EvaluationEnrollment
+open RegistrationSql (SelectedIntent)
+
+local notation "Token" => ST.Internal.Void IO.RealWorld
+local notation "Rows" => Array (SelectedIntent × Key)
+local notation "Registry" => JobsetRunRegistry.Registry ByteArray ByteArray ByteArray ByteArray
+
+/-- The historical lookup for each enrolled alternative in list order.
+No common snapshot or current dispatch is assumed. -/
+inductive Scan (store : ReservedStore) (key : Key) :
+    List GrantOffer → Token → List GrantRead → Token → Prop where
+  | nil (s) : Scan store key [] s [] s
+  | cons {a op request answer xs ys s u t}
+      (read : store.lookupGrantReceipt key op request s = .ok answer u)
+      (tail : Scan store key xs u ys t) :
+      Scan store key ((a, op, request) :: xs) s ((a, op, answer) :: ys) t
+
+variable {store : ReservedStore} {key : Key} {s t u : Token}
+  {run : DurableReceipt} {cfg : NamedQueue.Config} {reg : Registry}
+  {roster : Array GrantOffer} {routes : Array RemoteEvaluator}
+  {rows : DurableReceipt → String → UInt64 → Nat → IO Rows}
+
+private theorem step {α β : Type} {x : IO α} {a : α}
+    (ok : x s = .ok a t) (f : α → IO β) :
+    (x >>= f) s = f a t := EST.bind_of_ok f ok
+
+local instance : LawfulMonad IO := LawfulMonad.mk' _
+  (by
+    intro α x
+    funext w
+    change EST.bind x (fun a => EST.pure a) w = _
+    unfold EST.bind; cases x w <;> rfl)
+  (by intros; rfl)
+  (by
+    intro α β γ x f g
+    funext w
+    change EST.bind (EST.bind x f) g w = EST.bind x (fun a => EST.bind (f a) g) w
+    unfold EST.bind; cases x w <;> rfl)
+
+private def ask (store : ReservedStore) (key : Key) (offer : GrantOffer) : IO GrantRead := do
+  return (offer.1, offer.2.1, ← store.lookupGrantReceipt key offer.2.1 offer.2.2)
+
+private theorem scan_iff {xs : List GrantOffer} {ys : List GrantRead} :
+    xs.mapM (ask store key) s = .ok ys t ↔ Scan store key xs s ys t := by
+  induction xs generalizing s ys with
+  | nil =>
+    rw [List.mapM_nil]
+    constructor
+    · intro h; cases h; exact .nil _
+    · intro h; cases h; rfl
+  | cons x xs ih =>
+    obtain ⟨a, op, request⟩ := x
+    rw [List.mapM_cons]
+    constructor
+    · intro h
+      obtain ⟨_, _, first, rest⟩ := EST.bind_ok.mp h
+      obtain ⟨_, _, read, done⟩ := EST.bind_ok.mp first
+      cases done
+      obtain ⟨_, _, tail, done⟩ := EST.bind_ok.mp rest
+      cases done
+      exact .cons read (ih.mp tail)
+    · intro h
+      cases h with
+      | cons read tail =>
+        apply EST.bind_ok.mpr
+        refine ⟨_, _, ?_, EST.bind_ok.mpr ⟨_, _, ih.mpr tail, rfl⟩⟩
+        unfold ask
+        exact EST.bind_ok.mpr ⟨_, _, read, rfl⟩
+
+abbrev attemptKey (run : DurableReceipt) : Key :=
+  ⟨run.attempt.invocation, run.attempt.number⟩
+
+/-- A successful winner lookup is exactly a complete ordered scan followed
+by selection. In particular a provider exception cannot be a missing row. -/
+theorem winner_iff {result : Option SelectedGrant}
+    (registered : NamedQueue.registeredOffers reg cfg run s = .ok roster u) :
+    NamedQueue.winner reg cfg store run s = .ok result t ↔
+      ∃ answers, Scan store (attemptKey run) roster.toList u answers t ∧
+        selectGrant answers = .ok result := by
+  unfold NamedQueue.winner
+  rw [step registered]
+  change (roster.mapM (ask store (attemptKey run)) >>= fun answers =>
+    IO.ofExcept (selectGrant answers.toList)) u = _ ↔ _
+  rw [Array.mapM_eq_mapM_toList, ← bind_pure_comp, bind_assoc]
+  simp only [pure_bind]
+  constructor
+  · intro h
+    obtain ⟨answers, _, h, done⟩ := EST.bind_ok.mp h
+    cases picked : selectGrant answers <;> rw [picked] at done <;> cases done
+    exact ⟨answers, scan_iff.mp h, picked⟩
+  · rintro ⟨answers, scanned, selected⟩
+    rw [step (scan_iff.mpr scanned), selected]
+    rfl
+
+/-- On an unassigned scan no report lookup or observer is needed. The
+answer uses the scan's final state even if a missed grant appeared meanwhile. -/
+theorem waiting_iff
+    (registered : NamedQueue.registeredOffers reg cfg run s = .ok roster u) :
+    RemoteEvaluator.inspect routes (NamedQueue.readAssignment reg cfg store rows) run s =
+      .ok none t ↔
+    ∃ answers, Scan store (attemptKey run) roster.toList u answers t ∧ Unassigned answers := by
+  unfold RemoteEvaluator.inspect NamedQueue.readAssignment
+  constructor
+  · intro result
+    obtain ⟨opt, _, hit, tail⟩ := EST.bind_ok.mp result
+    cases opt with
+    | some x =>
+      obtain ⟨_, _, _, done⟩ := EST.bind_ok.mp tail
+      cases done
+    | none =>
+      cases tail
+      obtain ⟨opt, _, hit, tail⟩ := EST.bind_ok.mp hit
+      cases opt with
+      | some x =>
+        obtain ⟨_, _, _, done⟩ := EST.bind_ok.mp tail
+        cases done
+      | none =>
+        cases tail
+        obtain ⟨answers, scan, selected⟩ := (winner_iff registered).mp hit
+        exact ⟨answers, scan, (selectGrant_none _).mp selected⟩
+  · rintro ⟨answers, scan, unassigned⟩
+    rw [bind_assoc]
+    rw [step ((winner_iff registered).mpr ⟨answers, scan, (selectGrant_none _).mpr unassigned⟩)]
+    rfl
+
+local notation "Event" => Iets.Report × String
+local notation "Reader" => Journal.Reader ByteArray Event EvaluationOutcome
+
+open EvaluationPages (Payload endpointLts endpoints)
+
+/-- The actual pull, validated page and the two endpoint messages for that page.
+Seeing a seal does not imply the entire prefix was drained. -/
+def Pull (reader : Reader) (attempt : Journal.Attempt) (source : ByteArray)
+    (marker : Journal.Terminal EvaluationOutcome) (s t : Token) : Prop :=
+  ∃ page, reader.readPage attempt 0 1 s = .ok (.page page) t ∧
+    page.terminal = some marker ∧
+    let cursor := EvaluationPages.Cursor.initial attempt source
+    EvaluationPages.Accepts cursor 1 page ∧
+    (∃ next, ∃ reply : EvaluationPages.Message Event (.awaiting cursor 1) next,
+      reply.response = some (.page page)) ∧
+    let request : Payload ByteArray Event EvaluationOutcome := .pull attempt 0 1
+    ∃ final, (endpointLts ByteArray Event EvaluationOutcome).MTr
+        ⟨endpoints cursor 1 (.page page), fun _ _ => request⟩
+        [.com .consumer .journal request, .com .journal .consumer (.reply (.page page))] final ∧
+      final.store .consumer () = .reply (.page page) ∧ ∀ role, final.net role = .nil
+
+private theorem session_pull {marker : Journal.Terminal EvaluationOutcome}
+    {ev : DurableEvaluator Event Iets.Job Iets.Diagnostic Iets.Job ByteArray}
+    (observed : (DurableEvaluator.session run ev).observe s = .ok (.ok (.sealed marker)) t) :
+    Pull ev.reader run.attempt ev.source marker s t := by
+  obtain ⟨result, _, read, last⟩ := EST.bind_ok.mp observed
+  obtain ⟨answer, _, pulled, done⟩ := EST.bind_ok.mp read
+  cases answer with
+  | error err => cases done; cases err <;> cases last
+  | ok p =>
+    cases done
+    cases retained : p.cursor.terminal <;> simp only [Except.map, retained] at last <;> cases last
+    obtain ⟨_, page, call, accepted, _, _, next⟩ := Remote.Poll.observed rfl pulled
+    obtain ⟨_, raw, got, reply, evidence⟩ := Remote.Poll.response rfl pulled
+    rw [call] at got
+    cases got
+    have terminal := congrArg EvaluationPages.Cursor.terminal next
+    exact ⟨page, call, terminal.symm.trans retained, accepted, ⟨_, reply, evidence⟩,
+      EvaluationPages.exchange_trace (EvaluationPages.Cursor.initial _ _) 1 (.page page)⟩
+
+variable {session : DurableEvaluator.Session ByteArray}
+  {marker : Journal.Terminal EvaluationOutcome}
+
+private theorem unique {α : Type} {resolve : α → DurableEvaluator.Resolver ByteArray}
+    {xs : Array α}
+    (opened : (DurableEvaluator.Resolver.combine (xs.map resolve)).open run s = .ok session t) :
+    ∃ x, xs.filter (fun x => (resolve x).available run) = #[x] ∧
+      (resolve x).available run ∧ (resolve x).connect run s = .ok session t := by
+  unfold DurableEvaluator.Resolver.open DurableEvaluator.Resolver.combine at opened
+  dsimp only at opened
+  split at opened
+  case isFalse => cases opened
+  rename_i count
+  have size := beq_iff_eq.mp count
+  rw [Array.filter_map, Array.size_map] at size
+  obtain ⟨x, one⟩ := Array.size_eq_one_iff.mp size
+  rw [Array.filter_map, one] at opened
+  obtain ⟨_, _, call, done⟩ := EST.bind_ok.mp opened
+  split at done <;> cases done
+  simp only [Function.comp_def] at one
+  have map : #[x].map resolve = #[resolve x] := by simp
+  rw [map] at call
+  have member : x ∈ xs.filter (fun x => (resolve x).available run) := by rw [one]; simp
+  exact ⟨x, one, (Array.mem_filter.mp member).2, call⟩
+
+/-- The connection starts in the report callback’s final state. The pull
+uses the selected endpoint and retains the original attempt and source. -/
+def Served (session : DurableEvaluator.Session ByteArray) (routes : Array RemoteEvaluator) (authority : String) (run : DurableReceipt)
+    (marker : Journal.Terminal EvaluationOutcome) (s t : Token) : Prop :=
+  ∃ route, routes.filter (fun r => r.authority == authority) = #[route] ∧
+    ∃ id : JournalAuthority.Id, id.val = authority ∧
+    ∃ encode u, (IetsDurableEvaluator.observer route.authority route.endpoint authority encode).connect run s =
+      .ok session u ∧
+      session.observe u = .ok (.ok (.sealed marker)) t ∧
+      ∃ provider, Pull (IetsDurableEvaluator.journal provider
+      (Grpc.readerAtAuthority route.endpoint id).reader) run.attempt
+      run.binding.producer.reportSource marker u t
+
+private theorem served {winner encode}
+    (rosterRun : run.binding.producer.authority = none)
+    (opened : (DurableEvaluator.Resolver.combine (routes.map fun route =>
+      IetsDurableEvaluator.observer route.authority route.endpoint winner encode)).open run s =
+        .ok session u)
+    (observed : session.observe u = .ok (.ok (.sealed marker)) t) :
+    session.receipt = run ∧ session.source = run.binding.producer.reportSource ∧
+      Served session routes winner run marker s t := by
+  obtain ⟨route, one, available, call⟩ := unique opened
+  obtain ⟨shards, rfl, original | ⟨_, valid⟩, op⟩ :=
+    (IetsDurableEvaluator.observer_available ..).mp available
+  · simp [rosterRun] at original
+  obtain ⟨provider, route', v, ev, served, rfl, src, reader⟩ :=
+    IetsDurableEvaluator.observer_connected call
+  have marker := (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp valid).1).1
+  unfold EvaluationAdmission.endpointFor at served
+  simp only [marker, ite_true, JournalAuthority.parse, valid, dite_true] at served
+  cases served
+  have pull := session_pull observed
+  rw [src, reader] at pull
+  refine ⟨rfl, src, route, ?_, ⟨_, valid⟩, rfl, encode, _, call, observed, provider, pull⟩
+  convert one using 2
+  funext r
+  apply Bool.eq_iff_iff.mpr
+  simp [IetsDurableEvaluator.observer_available, shards, rosterRun, op]
+  grind
+
+private theorem lifted {α : Type} {action : IO α} {x : α}
+    (ok : (liftM action.toBaseIO : IO (Except IO.Error α)) s = .ok (.ok x) t) :
+    action s = .ok x t := by
+  change EST.Out.ok (action.toBaseIO s).val (action.toBaseIO s).state = _ at ok
+  unfold EIO.toBaseIO at ok
+  cases h : action s <;> rw [h] at ok <;> cases ok
+  rfl
+
+variable {grant : NamedQueue.EvaluationGrant} {found : Rows}
+
+/-- A sealed observation of a roster run follows the lookup sequence,
+then calls the report reader for that grant and pulls from its sole route. -/
+theorem sealed
+    (rosterRun : run.binding.producer.authority = none)
+    (registered : NamedQueue.registeredOffers reg cfg run s = .ok roster u)
+    (ok : RemoteEvaluator.inspect routes (NamedQueue.readAssignment reg cfg store rows) run s =
+      .ok (some (grant, found, .ok (session, .ok (.sealed marker)))) t) :
+    ∃ answers v w, Scan store (attemptKey run) roster.toList u answers v ∧
+      selectGrant answers = .ok (some (grant.authority, grant.operation, grant.assignment)) ∧
+      rows run grant.authority grant.operation grant.assignment v = .ok found w ∧
+      session.receipt = run ∧ session.source = run.binding.producer.reportSource ∧
+      Served session routes grant.authority run marker w t := by
+  unfold RemoteEvaluator.inspect NamedQueue.readAssignment at ok
+  obtain ⟨_, _, choice, seen⟩ := EST.bind_ok.mp ok
+  obtain ⟨opt, _, picked, read⟩ := EST.bind_ok.mp choice
+  rcases opt with _ | ⟨a, op, n⟩
+  · cases read; cases seen
+  obtain ⟨_, _, reports, done⟩ := EST.bind_ok.mp read
+  cases done
+  obtain ⟨_, _, observed, done⟩ := EST.bind_ok.mp seen
+  cases done
+  obtain ⟨_, _, opened, rest⟩ := EST.bind_ok.mp (lifted observed)
+  obtain ⟨_, _, checked, done⟩ := EST.bind_ok.mp rest
+  cases done
+  obtain ⟨answers, scanned, selection⟩ := (winner_iff registered).mp picked
+  exact ⟨answers, _, _, scanned, selection, reports, served rosterRun opened checked⟩
+
+private theorem Scan.positive {xs ys a op n} (scan : Scan store key xs s ys t)
+    (member : (a, op, some (.recorded (.granted n))) ∈ ys) :
+    ∃ request, (a, op, request) ∈ xs ∧ ∃ before after,
+      store.lookupGrantReceipt key op request before = .ok (some (.recorded (.granted n))) after := by
+  induction scan with
+  | nil => cases member
+  | cons call _ ih =>
+    rcases List.mem_cons.mp member with head | tail
+    · cases head
+      exact ⟨_, .head _, _, _, call⟩
+    obtain ⟨request, inside, seen⟩ := ih tail
+    exact ⟨request, .tail _ inside, seen⟩
+
+local notation "Ledger" => GrantRecovery.State UInt64 UInt64 String
+
+/-- Positive lookups reflect some admitted ledger state, possibly a
+different cut of the protected history for each lookup. -/
+def Faithful (store : ReservedStore) (key : Key) (admitted : Ledger → Prop) : Prop :=
+  ∀ op request n s t, store.lookupGrantReceipt key op request s =
+      .ok (some (.recorded (.granted n))) t →
+    ∃ ledger : Ledger, admitted ledger ∧
+      ledger.lookupGrantReceipt key op request = some (.recorded (.granted n))
+
+/-- For a compatible roster and faithful positive replies, the winning
+charged work and the attached session agree on protected authority,
+attempt and source. This concerns a historical grant, even after release. -/
+theorem attributed {token : ByteArray} {admitted : Ledger → Prop}
+    (rosterRun : run.binding.producer.authority = none)
+    (original : run.binding.producer.operation = some token)
+    (registered : NamedQueue.registeredOffers reg cfg run s = .ok roster u)
+    (compatible : ∀ offer ∈ roster.toList, Compatible run.attempt run.binding.producer.profile
+      run.binding.producer.journalSource token offer)
+    (faithful : Faithful store (attemptKey run) admitted)
+    (ok : RemoteEvaluator.inspect routes (NamedQueue.readAssignment reg cfg store rows) run s =
+      .ok (some (grant, found, .ok (session, .ok (.sealed marker)))) t) :
+    ∃ request work, (grant.authority, grant.operation, request) ∈ roster.toList ∧
+      (∃ before after, store.lookupGrantReceipt (attemptKey run) grant.operation request before =
+        .ok (some (.recorded (.granted grant.assignment))) after) ∧
+      (∃ ledger : Ledger, admitted ledger ∧ ledger.records (attemptKey run, grant.operation) =
+        some ⟨request, .granted grant.assignment⟩) ∧
+      RemoteEvaluationWork.NamedCapacity.interpret request.descriptor = .ok work ∧
+      work.authority = grant.authority ∧ work.requiresAuthority = true ∧
+      work.attempt = session.receipt.attempt ∧ work.profile = run.binding.producer.profile ∧
+      work.profileBinding.toUTF8 = run.binding.producer.journalSource ∧
+      work.operation = token ∧ work.source = session.source := by
+  obtain ⟨answers, _, _, scan, picked, _, same, source, _⟩ := sealed rosterRun registered ok
+  obtain ⟨l, r, split, _, _⟩ := (selectGrant_some ..).mp picked
+  have mem : (grant.authority, grant.operation, some (.recorded (.granted grant.assignment))) ∈ answers :=
+    by rw [split]; simp
+  obtain ⟨request, offered, before, after, read⟩ := scan.positive mem
+  obtain ⟨ledger, valid, recorded⟩ := faithful _ _ _ _ _ read
+  have selected : selectGrant ([(grant.authority, grant.operation, request)].map
+      (readAt (fun _ => ledger) run.attempt)) =
+      .ok (some (grant.authority, grant.operation, grant.assignment)) := by
+    change selectGrant [(grant.authority, grant.operation, ledger.lookupGrantReceipt (attemptKey run)
+      grant.operation request)] = _
+    rw [recorded]
+    rfl
+  obtain ⟨req, work, listed, saved, _, decoded, route, protectedMode, attempt, profile, bytes, op, binding⟩ :=
+    selected_work (profile := run.binding.producer.profile) (binding := run.binding.producer.journalSource)
+      (token := token) _ (by simpa using compatible _ offered) selected
+  obtain rfl : req = request := by simpa using listed
+  rw [same, source, ProducerBinding.reportSource, original]
+  exact ⟨req, work, offered, ⟨before, after, read⟩, ⟨ledger, valid, saved⟩,
+    decoded, route, protectedMode, attempt, profile, bytes, op, binding⟩
+
+/-- Without a positive worker observation, a successful decision covers one
+selected output after successful evaluation and accounting. It supplies no realized
+path or retention evidence. Duplicating it cannot cover another selection. -/
+theorem repeated_selection (q : NamedResult.Query) (other : Hydra.Jobset.Selection)
+    (different : other ≠ q.selection) :
+    let row := q.build none
+    let status := fun targets builds => (verdict targets ⟨.succeeded, none⟩ builds .accounted).1
+    status #[q.selection] #[row] = .succeeded ∧ row.outputPath = none ∧ row.publication = none ∧
+      status #[q.selection, other] #[row, row] = .pending := by
+  intro row status
+  have one : exactSelections #[q.selection] #[row] = true :=
+    (exactSelections_iff _ _).mpr (List.Perm.refl _)
+  have two : ¬ exactSelections #[q.selection, other] #[row, row] = true := by
+    rw [exactSelections_iff]
+    intro aligned
+    have member := aligned.symm.subset (show other ∈ #[q.selection, other].toList by simp)
+    change other ∈ [q.selection, q.selection] at member
+    simp [different] at member
+  have success : row.status = .succeeded := rfl
+  refine ⟨?_, rfl, rfl, ?_⟩ <;> simp [status, verdict, one, two, success]
+
+end Hydra.Web.Jobsets.ScheduledRead

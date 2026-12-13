@@ -1,0 +1,46 @@
+defaultTargets = [ "HydraEvaluation" ]
+name           = "hydra-lib-evaluation"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+git  = "https://github.com/leanprover-community/mathlib4.git"
+name = "mathlib"
+rev  = "31ce06eaadf4a200c0e1407c5f10953cf606b8f8"
+
+[[require]]
+name = "hydra-lib-evaluation-api"
+path = "../evaluation-api"
+
+[[require]]
+name = "hydra-lib-ingestion"
+path = "../ingestion"
+
+[[require]]
+name = "hydra-lib-metering"
+path = "../metering"
+
+[[require]]
+name = "hydra-lib-nix"
+path = "../nix"
+
+[[require]]
+name = "hydra-lib-placement"
+path = "../placement"
+
+[[require]]
+name = "hydra-lib-sql"
+path = "../sql"
+
+[[require]]
+name = "hydra-lib-store"
+path = "../store"
+
+[[require]]
+name = "hydra-lib-store-api"
+path = "../store-api"
+
+[[lean_lib]]
+globs = [ "HydraEvaluation.+" ]
+name  = "HydraEvaluation"

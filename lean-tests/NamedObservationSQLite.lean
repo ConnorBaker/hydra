@@ -1,5 +1,5 @@
-import Hydra.Agent.NamedObservationSQLite
-import Hydra.Completion.ResourceReservedSQLite
+import HydraWorkerRpc.NamedObservationSQLite
+import HydraCompletion.ResourceReservedSQLite
 
 /-! Reopen the actual named ledger after recording the same output on
 different generations. Exercise loss, retirement and contradictory receipts. -/

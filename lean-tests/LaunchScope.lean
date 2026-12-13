@@ -1,10 +1,10 @@
-import Hydra.Controller.DurableQueue
-import Hydra.Controller.SQLiteJobsetRunRegistry
-import Hydra.Controller.SQLiteRealizationRegistration
-import Hydra.Completion.ResourceReservedSQLite
-import Hydra.Controller.SQLiteGrantProposalJournal
-import Hydra.Agent.LaunchScope
-import Hydra.Agent.NixExecutionBoundary
+import HydraQueue.DurableQueue
+import HydraRegistry.SQLiteJobsetRunRegistry
+import HydraRegistry.SQLiteRealizationRegistration
+import HydraCompletion.ResourceReservedSQLite
+import HydraAdmission.SQLiteGrantProposalJournal
+import HydraWorker.LaunchScope
+import HydraNixExecution.NixExecutionBoundary
 
 open Hydra.Agent
 open Hydra.Agent.LaunchScope

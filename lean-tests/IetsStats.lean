@@ -1,4 +1,4 @@
-import Hydra.Evaluator.IetsStats
+import HydraEvaluationLaws.IetsStats
 
 open Hydra.Evaluator
 

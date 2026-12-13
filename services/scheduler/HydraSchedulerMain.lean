@@ -1,17 +1,17 @@
-import Hydra.Scheduler.Grpc
-import Hydra.Scheduler.Grpc.Upload
-import Hydra.Controller.DurableQueue
-import Hydra.Controller.DurableQueue.Pins
-import Hydra.Controller.ExecutorDirectory.Admission
-import Hydra.Controller.ExecutorDirectory.Command
-import Hydra.Controller.ExecutorDirectory.Kubernetes.Command
-import Hydra.Controller.Planning.WorkerLocality.Grpc
-import Hydra.Controller.WarmPool.Command
-import Hydra.Controller.NamedEvaluationConsumer.SQLite
-import Hydra.Controller.NamedRealizationConsumer.SQLite
-import Hydra.Controller.WorkerDispatch.Grpc
-import Hydra.Controller.RemoteEvaluationWork.Grpc
-import Hydra.Transport.Grpc
+import HydraPlacementRpc.Grpc
+import HydraPlacementRpc.Grpc.Upload
+import HydraQueue.DurableQueue
+import HydraQueue.DurableQueue.Pins
+import HydraDirectory.ExecutorDirectory.Admission
+import HydraDirectory.ExecutorDirectory.Command
+import HydraDirectory.ExecutorDirectory.Kubernetes.Command
+import HydraQueue.Planning.WorkerLocality.Grpc
+import HydraElasticity.WarmPool.Command
+import HydraQueue.NamedEvaluationConsumer.SQLite
+import HydraQueue.NamedRealizationConsumer.SQLite
+import HydraWorkerRpc.WorkerDispatch.Grpc
+import HydraAdmission.RemoteEvaluationWork.Grpc
+import HydraTransport.Grpc
 
 open Hydra.Controller.DurableQueue (OpenRemotePlanner)
 open Hydra.Scheduler (Snapshot)

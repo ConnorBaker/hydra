@@ -1,6 +1,6 @@
-import Hydra.Controller.SQLiteRealizationRegistration
-import Hydra.Controller.ReportMaterialization.Core
-import Hydra.Controller.ReportMaterialization.Inventory
+import HydraRegistry.SQLiteRealizationRegistration
+import HydraQueue.ReportMaterialization.Core
+import HydraRegistryLaws.ReportMaterialization.Inventory
 
 open Hydra.Completion (Key)
 open Hydra.Controller.SQLiteRealizationRegistration

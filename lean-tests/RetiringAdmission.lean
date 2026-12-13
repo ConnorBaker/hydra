@@ -1,5 +1,5 @@
-import Hydra.Controller.RetiringAdmission
-import Hydra.Controller.SQLiteGrantProposalJournal
+import HydraAdmission.RetiringAdmission
+import HydraAdmission.SQLiteGrantProposalJournal
 
 open Hydra.Completion
 open Hydra.Completion.ReservedSQLite.Retirement (Call Ledger)

@@ -1,7 +1,7 @@
-import Hydra.Controller.DurableQueue
-import Hydra.Controller.SQLiteRealizationRegistration
-import Hydra.Completion.ResourceReservedSQLite
-import Hydra.Scheduler.Highs
+import HydraQueue.DurableQueue
+import HydraRegistry.SQLiteRealizationRegistration
+import HydraCompletion.ResourceReservedSQLite
+import HydraPlacement.Highs
 
 open Hydra.Completion Hydra.Controller Hydra.Scheduler
 open Lean (Json toJson)

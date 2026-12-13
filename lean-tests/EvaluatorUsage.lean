@@ -1,4 +1,4 @@
-import Hydra.Evaluator.Usage
+import HydraEvaluation.Usage
 
 open Hydra.Evaluator.Usage
 

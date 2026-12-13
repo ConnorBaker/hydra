@@ -1,4 +1,4 @@
-import Hydra.Evaluator.DerivationPublication
+import HydraEvaluation.DerivationPublication
 
 open Lean Hydra.Evaluator Hydra.Evaluator.Journal Hydra.Evaluator.DerivationPublication
 

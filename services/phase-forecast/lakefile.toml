@@ -5,8 +5,8 @@ name           = "hydra-phase-forecast"
 warningAsError = true
 
 [[require]]
-name = "hydra-core"
-path = "../../lean"
+name = "hydra-lib-forecast"
+path = "../../packages/forecast"
 
 [[lean_exe]]
 moreLinkArgs = [ "-lleanshared", "-lLake_shared" ]

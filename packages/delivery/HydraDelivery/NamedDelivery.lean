@@ -1,0 +1,219 @@
+module
+
+public import HydraDelivery.NamedDelivery.Core
+public import HydraStore.NamedReceipt.Report
+public import HydraWorker.LaunchDescriptor.NamedCapacity
+
+/-! One protected order, provisioned independently at both endpoints.
+The issuer authenticates the complete source report and the join from
+the winner, assignment and selected output to that report. The source
+key alone covers only history, request and generation. Received fields
+never supply store clients, a registry to open or a publishing command. -/
+
+namespace Hydra.Controller.NamedDelivery
+
+open Lean Store.NamedReceipt
+
+/-- Boundary data for a single delivery. Keep the original immutable
+report across attempts, even when a newer observation is available. -/
+public structure Order where
+  /-- Logical receiving authority, independent of its address. -/
+  receiver : String
+  /-- Expected remote directory for checking confirmations. -/
+  directory : String
+  /-- Pinned worker journal lineage. -/
+  history : String
+  /-- Launch scope on that history. -/
+  scope : String
+  /-- Canonical decimal request number. -/
+  request : String
+  /-- Grant generation. -/
+  generation : String
+  /-- Winning operation. -/
+  operation : String
+  /-- Assignment of that winner. -/
+  assignment : String
+  /-- Authorized claimant. -/
+  claimant : String
+  /-- Complete named reservation including exact selected work. -/
+  descriptor : String
+  /-- Separately pinned source handle. -/
+  source : String
+  /-- Authenticated worker retention report. -/
+  receipt : Json
+  deriving ToJson, FromJson, BEq
+
+/-- Only observation carries a known receiver reference. -/
+public inductive Action where
+  | probe
+  | install
+  | observe (reference : String)
+  deriving ToJson, FromJson, BEq
+
+/-- A correlated call. The receiving service compares the whole order
+with its own provisioned copy before performing any operation. -/
+public structure Request where
+  /-- Exact order including both authorities. -/
+  order : Order
+  /-- Per-call challenge. -/
+  nonce : String
+  /-- Requested operation. -/
+  action : Action
+  deriving ToJson, FromJson, BEq
+
+/-- Untrusted reply payload. Transport failures never imply need. -/
+public inductive Outcome where
+  | need
+  | confirmed (report : Json)
+  | refused
+  deriving ToJson, FromJson, BEq
+
+/-- An echoed call and its answer. -/
+public structure Reply where
+  /-- The call this reply purports to answer. -/
+  request : Request
+  /-- Claimed outcome. -/
+  outcome : Outcome
+  deriving ToJson, FromJson, BEq
+
+private def hex64 (text : String) : Bool :=
+  text.length == 64 && text.toList.all (fun c => "0123456789abcdef".contains c)
+
+private def decimal (text : String) : Bool :=
+  text.toNat?.any fun n => toString n == text && n < UInt64.size
+
+/-- Validate the declared identity, recover the named claim and reject a
+known output mismatch. Floating selections still require issuer evidence. -/
+public def Order.check (order : Order) : Except String Claim := do
+  unless !order.receiver.trimAscii.isEmpty && !order.receiver.contains '\x00' &&
+      order.directory.startsWith "/" && !order.directory.contains '\x00' &&
+      hex64 order.history && hex64 order.scope &&
+      [order.request, order.generation, order.operation, order.claimant].all decimal &&
+      order.assignment.toNat?.any (fun n => toString n == order.assignment) do
+    throw "invalid named delivery identity"
+  let claim ← decode order.receipt order.source
+  unless claim.source.key == s!"named-{order.history}-{order.request}-{order.generation}" do
+    throw "delivery source does not match the named grant"
+  let (_, work) ← Agent.LaunchDescriptor.NamedCapacity.interpret order.descriptor
+  unless work.originStore.isSome && work.targetStore.isSome && work.storeDir.isSome &&
+      work.outputPath.all (· == claim.root.path) do
+    throw "expected an exact named selection for the retained output"
+  return claim
+
+/-- Validate a receiver report independently of any transport. -/
+public def Order.checkReport (order : Order) (report : Json) : Except String String := do
+  Receiver.checkReport (← order.check) order.directory report
+
+private def checkReference (claim : Claim) (directory reference : String) : Except String Unit := do
+  let h ← Store.Retention.Handle.decodeReference reference.toUTF8
+  unless h.reference == reference.toUTF8 && h.key == claim.key &&
+      h.directory == directory && h.destination == claim.destination do
+    throw "unexpected destination retention reference"
+
+/-- Check a call before allowing any adapter effect. -/
+public def Request.check (q : Request) : Except String Claim := do
+  let claim ← q.order.check
+  unless hex64 q.nonce do throw "invalid delivery challenge"
+  if let .observe reference := q.action then
+    checkReference claim q.order.directory reference
+  return claim
+
+/-- One correlated request. Failures, including lost replies, propagate. -/
+public abbrev Call := Request → IO Reply
+
+/-- Publish only from previously configured local resources. -/
+public abbrev Publish := Order → IO Unit
+
+/-- A single checked order, optionally bound to a previous confirmation. -/
+public structure Session where
+  private mk ::
+  /-- The complete immutable boundary value. -/
+  order : Order
+  /-- Known receiving reference, if any. -/
+  expected : Option String
+  /-- Decoded source evidence. -/
+  claim : Claim
+  /-- The order validates with exactly this claim. -/
+  checked : order.check = .ok claim
+
+/-- Establish local preconditions before contacting either party. -/
+public def prepare (order : Order) (expected : Option String) : Except String Session := do
+  match checked : order.check with
+  | .error e => throw e
+  | .ok claim =>
+    if let some ref := expected then checkReference claim order.directory ref
+    return ⟨order, expected, claim, checked⟩
+
+/-- A checked answer for this session. Authenticity and liveness depend
+on the actual respondent and the deployment's channel. -/
+public structure Ack (s : Session) where
+  /-- Complete destination observation. -/
+  json : Json
+  /-- Canonical receiving reference. -/
+  reference : String
+  /-- The remote answer covers the worker's exact selected closure. -/
+  valid : Receiver.checkReport s.claim s.order.directory json = .ok reference
+  /-- Previously known references cannot be exchanged for new ones. -/
+  pinned : s.expected.all (· == reference) = true
+
+private def Session.confirm (s : Session) (json : Json) : Except String (Ack s) := do
+  match valid : Receiver.checkReport s.claim s.order.directory json with
+  | .error e => throw e
+  | .ok reference =>
+    if pinned : s.expected.all (· == reference) = true then
+      return ⟨json, reference, valid, pinned⟩
+    else throw "destination retention reference changed"
+
+private def Session.action (s : Session) (p : Phase) : Except String Action :=
+  match p, s.expected with
+  | .probe, none => .ok .probe
+  | .install, none => .ok .install
+  | .observe, some ref => .ok (.observe ref)
+  | _, _ => .error "wrong phase for delivery reference"
+
+private def Session.decodeReply (s : Session) (p : Phase) (nonce : String)
+    (reply : Reply) : Except String (Response (Ack s) p) := do
+  let action ← s.action p
+  unless hex64 nonce && reply.request == ⟨s.order, nonce, action⟩ do
+    throw "delivery reply does not match request"
+  match reply.outcome with
+  | .refused => return .refused
+  | .confirmed json => return .confirmed (← s.confirm json)
+  | .need =>
+    if h : p = .probe then return h.symm ▸ Response.need (Ack := Ack s)
+    else throw "unexpected publication request"
+
+/-- Recheck a boundary reply, including phase, challenge and prior reference. -/
+public def Request.accept (q : Request) (reply : Reply) : Except String Outcome := do
+  let (phase, expected) : Phase × Option String := match q.action with
+    | .probe => (.probe, none)
+    | .install => (.install, none)
+    | .observe ref => (.observe, some ref)
+  let s ← prepare q.order expected
+  discard <| s.decodeReply phase q.nonce reply
+  return reply.outcome
+
+/-- Challenge one receiving operation and retain only a typed response. -/
+public def Session.send (s : Session) (call : Call) (p : Phase) : IO (Response (Ack s) p) := do
+  let action ← IO.ofExcept (s.action p)
+  let bytes ← IO.getRandomBytes 32
+  let nonce := String.ofList (bytes.toList.flatMap fun byte =>
+    [Nat.digitChar (byte.toNat / 16), Nat.digitChar (byte.toNat % 16)])
+  unless hex64 nonce do throw (IO.userError "invalid delivery challenge")
+  let reply ← call ⟨s.order, nonce, action⟩
+  IO.ofExcept (s.decodeReply p nonce reply)
+
+/-- The controller observes a previously confirmed reference without
+invoking the publisher. A refusal is distinct from an exceptional return. -/
+public def Session.run (s : Session) (call : Call) (publish : Publish) : IO (Option (Ack s)) :=
+  perform (s.send call) (publish s.order) s.expected.isSome
+
+/-- Boundary for one attempt. On a lost answer retry the same protected
+order. Persist the confirmation and supply its reference on later checks. -/
+public def deliver (order : Order) (expected : Option String) (call : Call)
+    (publish : Publish) : IO Json := do
+  let s ← IO.ofExcept (prepare order expected)
+  let some ack ← s.run call publish | throw (IO.userError "named delivery refused")
+  return ack.json
+
+end Hydra.Controller.NamedDelivery

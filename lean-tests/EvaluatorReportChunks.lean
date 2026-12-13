@@ -1,7 +1,7 @@
-import Hydra.Controller.ParallelEvaluation.Grpc
-import Hydra.Evaluator.Grpc
-import Hydra.Evaluator.Iets
-import Hydra.Evaluator.SQLiteJournal
+import HydraEvaluationShards.ParallelEvaluation.Grpc
+import HydraEvaluationRpc.Grpc
+import HydraNix.Iets
+import HydraEvaluation.SQLiteJournal
 
 open Hydra.Evaluator Std.Async Std.Net
 open Hydra.Evaluator.Journal (Attempt ReportChunks)

@@ -1,5 +1,5 @@
-import Hydra.Completion.ResourceReservedSQLite
-import Hydra.Denotation.GrantProposal
+import HydraCompletion.ResourceReservedSQLite
+import HydraAuthority.GrantProposal
 import Std.Sync.Mutex
 
 open Hydra.Completion

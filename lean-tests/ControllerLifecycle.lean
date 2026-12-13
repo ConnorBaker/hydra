@@ -1,4 +1,4 @@
-import Hydra.Controller
+import HydraDirect.Controller
 
 open Hydra.Controller Hydra.Evaluator
 

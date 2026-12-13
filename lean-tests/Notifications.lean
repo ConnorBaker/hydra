@@ -1,4 +1,4 @@
-import Hydra.Controller.Notifications
+import HydraNotifications.Notifications
 
 open Hydra.Controller.Notifications
 

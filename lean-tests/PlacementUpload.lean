@@ -1,6 +1,6 @@
-import Hydra.Scheduler.Grpc.Upload
-import Hydra.Scheduler.Grpc.Upload.Response
-import Hydra.Scheduler.Grpc.Upload.Lifetime
+import HydraPlacementRpc.Grpc.Upload
+import HydraPlacementRpc.Grpc.Upload.Response
+import HydraPlacementRpc.Grpc.Upload.Lifetime
 
 open Hydra.Scheduler (Snapshot)
 open Hydra.Scheduler.Grpc (PlanError)

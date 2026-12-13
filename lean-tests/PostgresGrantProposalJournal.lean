@@ -1,6 +1,6 @@
-import Hydra.Completion.ReservedPostgres
-import Hydra.Controller.LiveAdmission
-import Hydra.Controller.PostgresGrantProposalJournal
+import HydraCompletion.ReservedPostgres
+import HydraAdmission.LiveAdmission
+import HydraAdmission.PostgresGrantProposalJournal
 
 open Hydra.Completion Hydra.Controller
 open Hydra.Controller.PostgresGrantProposalJournal (openJournal)

@@ -1,9 +1,9 @@
 import Grpc
-import Hydra.Controller.StandingEvaluation
-import Hydra.Evaluator.Grpc
-import Hydra.Evaluator.IetsJournal
-import Hydra.Evaluator.Remote
-import Hydra.Evaluator.SQLiteJournal
+import HydraRegistry.StandingEvaluation
+import HydraEvaluationRpc.Grpc
+import HydraEvaluation.IetsJournal
+import HydraEvaluation.Remote
+import HydraEvaluation.SQLiteJournal
 import Lean.Data.Json
 
 open Lean Hydra.Controller Hydra.Evaluator

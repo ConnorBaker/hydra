@@ -1,6 +1,6 @@
-import Hydra.Controller.ParallelEvaluation
-import Hydra.Evaluator.Prelaunch
-import Hydra.Evaluator.SQLiteJournal
+import HydraEvaluationShards.ParallelEvaluation
+import HydraEvaluation.Prelaunch
+import HydraEvaluation.SQLiteJournal
 
 open Hydra.Evaluator Hydra.Evaluator.Journal
 

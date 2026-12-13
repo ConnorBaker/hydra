@@ -1,6 +1,6 @@
-import Hydra.Completion.SQLiteEvidence
-import Hydra.Completion.SQLiteHistory
-import Hydra.Controller.RetainedPublication
+import HydraSql.SQLiteEvidence
+import HydraSql.SQLiteHistory
+import HydraDelivery.RetainedPublication
 
 open Hydra.Completion
 open Hydra.Controller.RetainedPublication

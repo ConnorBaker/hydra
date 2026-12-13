@@ -1,11 +1,11 @@
-import Hydra.Agent.ReservationScope
-import Hydra.Agent.Recovery
-import Hydra.Completion.ResourceReservedSQLite
-import Hydra.Controller.Planning.Baseline.Producer
-import Hydra.Controller.Planning.Baseline.Grpc
-import Hydra.Controller.Planning.Baseline.Relay.File
-import Hydra.Controller.WarmPool.Command
-import Hydra.Controller.WarmPool.SQLite
+import HydraWorker.ReservationScope
+import HydraWorker.Recovery
+import HydraCompletion.ResourceReservedSQLite
+import HydraPlanning.Planning.Baseline.Producer
+import HydraPlanning.Planning.Baseline.Grpc
+import HydraElasticity.Planning.Baseline.Relay.File
+import HydraElasticity.WarmPool.Command
+import HydraElasticity.WarmPool.SQLite
 import Std.Time
 
 /-! Synthetic meter and replica provider with in-process unary calls.

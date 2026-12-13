@@ -1,7 +1,7 @@
 module
 
-public import Hydra.Agent.NixExecutionBoundary.Build
-public meta import Hydra.Agent.NixExecutionBoundary.Build
+public import HydraManagedBuild.NixExecutionBoundary.Build
+public meta import HydraManagedBuild.NixExecutionBoundary.Build
 public meta import Lean.Data.Json.FromToJson.Basic
 meta import Lean.Elab.Tactic
 

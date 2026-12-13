@@ -22,7 +22,7 @@ The {ref "reconciliation-deployment"}[queue] plans inline unless `remotePlanner`
 tag := "remote-placement-deployment"
 %%%
 
-For {bpref "remote-queue-placement"}[external placement], add `"remotePlanner": {"host":"127.0.0.1","port":50080,"timeoutMs":10000}` to `queue.json`. Use numeric IPv4 or `localhost` on a trusted network. Start the reference server with `nix run .#hydra-scheduler -- 127.0.0.1:50080`. Replacements implement `lean/Hydra/Scheduler/Grpc/scheduler.proto`.
+For {bpref "remote-queue-placement"}[external placement], add `"remotePlanner": {"host":"127.0.0.1","port":50080,"timeoutMs":10000}` to `queue.json`. Use numeric IPv4 or `localhost` on a trusted network. Start the reference server with `nix run .#hydra-scheduler -- 127.0.0.1:50080`. Replacements implement `packages/placement-rpc/HydraPlacementRpc/Grpc/scheduler.proto`.
 
 :::table +header
 * * Limit

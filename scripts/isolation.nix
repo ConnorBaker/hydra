@@ -3,13 +3,6 @@ let
   root = builtins.toPath (builtins.getEnv "CASES");
   inputs = (builtins.getFlake ("path:" + toString root + "/base")).inputs;
   system = "x86_64-linux";
-  # A stale sharing hint must fail the check, without making individual builds depend on all hints.
-  graph = builtins.fromJSON (builtins.readFile (root + "/base/packaging/lean-imports.json"));
-  roles = import (root + "/base/packaging/lean-roles.nix");
-  libraries = builtins.map (file: graph.${file}.module) (
-    builtins.filter (file: builtins.match "lean/Hydra/.*" file != null) (builtins.attrNames graph)
-  );
-  known = name: builtins.elem name libraries || throw "Unknown Lean role module: ${name}";
   packages = [
     "hydra-run"
     "hydra-scheduler"
@@ -116,33 +109,20 @@ let
           ]
         )
         {
-          # GrpcRegistrations imports executable modules. A binary alone has the
-          # same drvPath, so inspect the named outputs of both build commands.
-          laws =
-            let
-              selected =
-                package: output:
-                let
-                  context = builtins.getContext package.buildCommand;
-                  uses =
-                    _: p:
-                    let
-                      key = builtins.head (builtins.attrNames (builtins.getContext p.outPath));
-                    in
-                    builtins.elem output (context.${key}.outputs or [ ]);
-                in
-                builtins.attrNames (inputs.nixpkgs.lib.filterAttrs uses components);
-            in
-            {
-              check = self.checks.${system}.lean-laws.drvPath;
-              modules = selected rt.productionLibrary "modules";
-              binaries = selected rt.production "out";
-              library = rt.productionLibrary.drvPath;
-              farm = rt.production.drvPath;
-            };
-        };
+          laws = {
+            check = self.checks.${system}.lean-laws.drvPath;
+            library = rt.productionLibrary.drvPath;
+            farm = rt.production.drvPath;
+          };
+        }
+    // inputs.nixpkgs.lib.optionalAttrs (metadata == { } && name == "base") {
+      standalone = builtins.mapAttrs (_: p: p.drvPath) rt.libraries;
+      # Check the selected source trees against actual derivation inputs.
+      libraries = builtins.mapAttrs (
+        _: p: builtins.mapAttrs (_: dep: dep.drvPath) p.libraries
+      ) components;
+    };
 in
-assert builtins.all known (builtins.concatLists (builtins.attrValues roles));
 builtins.mapAttrs (name: _: probe name { }) (builtins.readDir root)
 // {
   # Only the admin wrapper displays the checkout revision.

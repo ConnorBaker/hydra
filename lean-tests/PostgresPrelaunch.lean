@@ -1,5 +1,5 @@
-import Hydra.Evaluator.PostgresJournal
-import Hydra.Evaluator.Profiles
+import HydraEvaluation.PostgresJournal
+import HydraEvaluation.Profiles
 
 open Hydra.Evaluator Hydra.Evaluator.Journal
 

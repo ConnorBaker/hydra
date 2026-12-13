@@ -1,8 +1,8 @@
-import Hydra.Completion.ReservedSQLite
-import Hydra.Completion.SQLiteEvidence
-import Hydra.Controller.RetainedPublication
-import Hydra.Controller.SharedRealization
-import Hydra.Denotation.ReservedEvidence
+import HydraCompletion.ReservedSQLite
+import HydraSql.SQLiteEvidence
+import HydraDelivery.RetainedPublication
+import HydraAdmission.SharedRealization
+import HydraExecutionLaws.ReservedEvidence
 
 open Hydra.Completion
 

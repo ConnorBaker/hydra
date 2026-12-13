@@ -1,12 +1,12 @@
 import Grpc
-import Hydra.Agent
-import Hydra.Completion.Sql
-import Hydra.Completion.SQLite
-import Hydra.Controller.ReportMaterialization
-import Hydra.Controller.SQLiteRealizationRegistration
-import Hydra.Evaluator.Grpc
-import Hydra.Evaluator.IetsJournal
-import Hydra.Evaluator.SQLiteJournal
+import HydraWorker.Agent
+import HydraSql.Sql
+import HydraCompletion.SQLite
+import HydraQueue.ReportMaterialization
+import HydraRegistry.SQLiteRealizationRegistration
+import HydraEvaluationRpc.Grpc
+import HydraEvaluation.IetsJournal
+import HydraEvaluation.SQLiteJournal
 
 namespace HydraEvaluatorRegistrationTest
 

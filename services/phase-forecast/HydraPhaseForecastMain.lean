@@ -1,4 +1,4 @@
-import Hydra.Scheduler.RecordingForecast.Coverage
+import HydraForecast.RecordingForecast.Coverage
 
 open Hydra.Scheduler.PhaseTelemetry
 open Lean

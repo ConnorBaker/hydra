@@ -1,0 +1,37 @@
+defaultTargets = [ "HydraEvaluationShards" ]
+name           = "hydra-lib-evaluation-shards"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-admission"
+path = "../admission"
+
+[[require]]
+name = "hydra-lib-evaluation"
+path = "../evaluation"
+
+[[require]]
+name = "hydra-lib-evaluation-api"
+path = "../evaluation-api"
+
+[[require]]
+name = "hydra-lib-placement"
+path = "../placement"
+
+[[require]]
+name = "hydra-lib-registry"
+path = "../registry"
+
+[[require]]
+name = "hydra-lib-sql"
+path = "../sql"
+
+[[require]]
+name = "hydra-lib-store-api"
+path = "../store-api"
+
+[[lean_lib]]
+globs = [ "HydraEvaluationShards.+" ]
+name  = "HydraEvaluationShards"

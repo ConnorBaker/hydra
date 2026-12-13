@@ -1,17 +1,17 @@
 module
 
 import Hydra
-import Hydra.Controller.AdmissionLoop
-import Hydra.Controller.EvaluationWork
-import Hydra.Evaluator.SQLiteJournal
+import HydraAdmission.AdmissionLoop
+import HydraRegistry.EvaluationWork
+import HydraEvaluation.SQLiteJournal
 import Std.Sync.Mutex
-meta import Hydra.Completion.ReservedSQLite
-meta import Hydra.Controller.AdmissionLoop
-meta import Hydra.Controller.EvaluationWork
-meta import Hydra.Controller.Recoverable
-meta import Hydra.Controller.SQLiteGrantProposalJournal
-meta import Hydra.Evaluator.IetsJournal
-meta import Hydra.Evaluator.SQLiteJournal
+meta import HydraCompletion.ReservedSQLite
+meta import HydraAdmission.AdmissionLoop
+meta import HydraRegistry.EvaluationWork
+meta import HydraAdmission.Recoverable
+meta import HydraAdmission.SQLiteGrantProposalJournal
+meta import HydraEvaluation.IetsJournal
+meta import HydraEvaluation.SQLiteJournal
 
 open Hydra Hydra.Completion
 

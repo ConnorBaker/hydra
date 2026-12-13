@@ -1,0 +1,33 @@
+defaultTargets = [ "HydraNixExecution" ]
+name           = "hydra-lib-nix-execution"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-managed-build"
+path = "../managed-build"
+
+[[require]]
+name = "hydra-lib-metering"
+path = "../metering"
+
+[[require]]
+name = "hydra-lib-nix"
+path = "../nix"
+
+[[require]]
+name = "hydra-lib-sql"
+path = "../sql"
+
+[[require]]
+name = "hydra-lib-worker"
+path = "../worker"
+
+[[require]]
+name = "hydra-lib-worker-recovery"
+path = "../worker-recovery"
+
+[[lean_lib]]
+globs = [ "HydraNixExecution.+" ]
+name  = "HydraNixExecution"

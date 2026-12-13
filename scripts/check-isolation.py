@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 import tomllib
 
-from lean_workspace import executables
+from lean_workspace import executables, packages
 
 
 # Consumers whose names differ from their executable. Linux embeds the managed
@@ -39,11 +39,13 @@ after = {
     "former-reader": "forecast-remove",
 }
 mathlib = "Mathlib.Data.Nat.Prime.Basic"
+shared_mathlib = "Mathlib.Data.List.SplitLengths"
 additions = {
     "imports": "HydraCompletionSession",
-    "forecast-local": "Hydra.Store.DerivationFootprint",
-    "sqlite-local": "Hydra.Store.DerivationFootprint",
+    "forecast-local": "HydraStore.DerivationFootprint",
+    "sqlite-local": "HydraStore.DerivationFootprint",
     "forecast-math": mathlib,
+    "direct-math": shared_mathlib,
     "sqlite-math": mathlib,
 }
 other = {
@@ -51,7 +53,8 @@ other = {
         ("private", "docs", "forecast-api", "sqlite-api", "sqlite-local", "sqlite-math", "former-reader"),
         {"hydra-design-manual"},
     ),
-    "core-options": {"hydra-design-manual"},
+    "package-options": {"hydra-design-manual"},
+    "observation": {"hydra-design-manual"},
     "rust": {"hydra-ws"},
     "cpu-policy": {"hydra-cpu-policy", "hydra-cpu-arbitration", "cpu-policy-test", "cpu-arbitration-test"},
     "cpu-policy-test": {"cpu-policy-test"},
@@ -116,6 +119,11 @@ def imports(tree):
     return subprocess.check_output(["lean", "-DwarningAsError=true", "--run", "packaging/LeanImports.lean"], cwd=tree)
 
 
+def derivations(paths, opts):
+    data = subprocess.check_output(["nix", "derivation", "show", "--offline", *opts, *sorted(paths)])
+    return json.loads(data)["derivations"]
+
+
 def check_laws(states, expected, opts):
     state = states["base"]
     laws = state.pop("laws")
@@ -126,9 +134,107 @@ def check_laws(states, expected, opts):
     if not {laws["library"], laws["farm"]} <= paths:
         raise SystemExit("lean-laws must use the production library and executables")
     products = {name for name, drv in state["raw"].items() if drv in paths}
-    for kind, names in (("closure", products), ("modules", laws["modules"]), ("binaries", laws["binaries"])):
-        if set(names) != expected:
-            raise SystemExit(f"Unexpected lean-laws {kind}: {sorted(set(names) ^ expected)}")
+    if products != expected:
+        raise SystemExit(f"Unexpected lean-laws closure: {sorted(products ^ expected)}")
+    # GrpcRegistrations imports the executable modules. Inspect actual outputs.
+    info = derivations({laws["library"], laws["farm"]}, opts)
+    for key, output in (("library", "modules"), ("farm", "out")):
+        deps = info[Path(laws[key]).name]["inputs"]["drvs"]
+        used = {name for name, drv in state["raw"].items() if output in deps.get(Path(drv).name, {}).get("outputs", [])}
+        if used != expected:
+            raise SystemExit(f"Unexpected lean-laws {output}: {sorted(used ^ expected)}")
+
+
+def closure(graph, roots):
+    seen, pending = set(), list(roots)
+    while pending:
+        file = pending.pop()
+        if file not in seen:
+            seen.add(file)
+            pending.extend(graph[file]["local"])
+    return seen
+
+
+def check_sources(state, graph, roots, directories, opts):
+    selected = state.pop("libraries")
+    raw = state["raw"]
+    all_drvs = {drv for deps in selected.values() for drv in deps.values()}
+    standalone = state.pop("standalone")
+    info = derivations(all_drvs | set(raw.values()) | set(standalone.values()), opts)
+    # Consider every local library, even ones used only in the manual.
+    versions = {spec.get("structuredAttrs", spec["env"])["version"] for spec in info.values()}
+    owners = {f"{p}-{version}.drv": p for p in directories for version in versions}
+    store = Path(next(iter(raw.values()))).parent
+
+    # Walk actual local dependencies, including different builds of the
+    # same library pulled through separate branches of a diamond.
+    def dependencies(drv):
+        seen, pending = set(), [Path(drv).name]
+        while pending:
+            current = pending.pop()
+            for path in info[current]["inputs"]["drvs"]:
+                if path not in seen and path.partition("-")[2] in owners:
+                    seen.add(path)
+                    pending.append(path)
+        return seen
+
+    # Discover dependencies of standalone libraries in batches.
+    while missing := {
+        store / path for spec in info.values() for path in spec["inputs"]["drvs"]
+        if path not in info and path.partition("-")[2] in owners
+    }:
+        info.update(derivations(missing, opts))
+
+    cache = {}
+
+    def staged(drv, directory):
+        spec = info[Path(drv).name]
+        src = spec.get("structuredAttrs", spec["env"])["src"]
+        if src not in cache:
+            query = ["nix", "store", "ls", "--offline", *opts, "-R", src]
+            files = subprocess.check_output(query, text=True).splitlines()
+            cache[src] = {Path(f) for f in files if f.endswith(".lean")}
+        return {str(directory / f) for f in cache[src]}
+
+    def sources(drv, directory, deps):
+        if len({owners[path.partition("-")[2]] for path in deps}) != len(deps):
+            raise SystemExit(f"{drv}: multiple variants of a library")
+        actual = staged(drv, directory)
+        for path in deps:
+            package = owners[path.partition("-")[2]]
+            files = staged(path, directories[package])
+            if not files:
+                raise SystemExit(f"Empty library {package}")
+            actual.update(files)
+        return actual
+
+    # Standalone libraries expose every owned module but should only
+    # inherit the parts of sibling packages those modules actually use.
+    libraries = {name for name, path in directories.items() if path.is_relative_to("packages")}
+    if standalone.keys() != libraries:
+        raise SystemExit(f"Standalone library names differ: {sorted(standalone.keys() ^ libraries)}")
+    for name, drv in standalone.items():
+        directory = directories[name]
+        expected = closure(graph, (f for f in graph if Path(f).is_relative_to(directory)))
+        actual = sources(drv, directory, dependencies(drv))
+        if not expected or actual != expected:
+            raise SystemExit(f"{name}: incorrect standalone sources: {sorted(actual ^ expected)}")
+
+    for name, root in roots.items():
+        expected = closure(graph, [root])
+        wanted = {Path(drv).name for drv in selected[name].values()}
+        used = dependencies(raw[name])
+        if wanted != used:
+            raise SystemExit(f"{name}: inconsistent library inputs: {sorted(wanted ^ used)}")
+        actual = sources(raw[name], Path(root).parent, used)
+        if actual != expected:
+            raise SystemExit(f"{name}: files differ from import closure: {sorted(actual ^ expected)}")
+
+    # The web gateway uses many more packages than the direct gateway.
+    # Identical API inputs must still share their compiled library.
+    direct = selected["hydra-direct-gateway"]["hydra-lib-jobset-api"]
+    if direct != selected["hydra-web-gateway"]["hydra-lib-jobset-api"]:
+        raise SystemExit("Gateways rebuilt the same jobset interface separately")
 
 
 def check_direct(state, graph, root, opts):
@@ -148,32 +254,18 @@ def check_direct(state, graph, root, opts):
     if any(Path(p).name.partition("-")[2].startswith(tools) for p in refs):
         raise SystemExit("Direct launcher unexpectedly depends on a service tool")
 
-    # Match the imported files to the sources in the actual Nix build graph.
-    staged = set()
-    for path in paths:
-        if path.endswith("-source"):
-            files = subprocess.check_output(["nix", "store", "ls", "--offline", *opts, "-R", path], text=True)
-            staged.update(
-                str(Path(f)) for f in files.splitlines()
-                if f.startswith(("./lean/", "./services/")) and f.endswith(".lean")
-            )
-    expected, pending = set(), [root]
-    while pending:
-        file = pending.pop()
-        if file not in expected:
-            expected.add(file)
-            pending.extend(graph[file]["local"])
-    if staged != expected:
-        raise SystemExit(f"Direct launcher differs from import closure: {sorted(staged ^ expected)}")
+    expected = closure(graph, [root])
     forbidden = {
-        "Hydra.Web.Jobsets.Remote", "Hydra.Web.Jobsets.NativeWorker", "Hydra.Web.Jobsets.Durable",
-        "Hydra.Web.Jobsets.PostgresMode", "Hydra.Web.Jobsets.SQLiteMode", "Hydra.Evaluator.Remote",
-        "Hydra.Scheduler.Grpc", "Hydra.Scheduler.Highs",
-        "Hydra.Agent", "Hydra.Store.DerivationReplica", "Hydra.Store.PublicationEvidence",
-        "Hydra.Protocol.JobsetGateway", "Hydra.Denotation.Capacity", "Hydra.Denotation.Availability",
-        "Hydra.Scheduler.Placement", "Hydra.Scheduler.Snapshot",
+        "HydraWeb.Jobsets.Remote", "HydraWeb.Jobsets.NativeWorker", "HydraWeb.Jobsets.Durable",
+        "HydraWeb.Jobsets.PostgresMode", "HydraWeb.Jobsets.SQLiteMode", "HydraEvaluation.Remote",
+        "HydraPlacementRpc.Grpc", "HydraPlacement.Highs", "HydraWorker.Agent", "HydraStore.DerivationReplica",
+        "HydraStore.PublicationEvidence", "HydraWebLaws.Protocol.JobsetGateway", "HydraCompletionApi.Capacity",
+        "HydraStoreApi.Availability", "HydraPlacement.Placement", "HydraPlacement.Snapshot",
     }
-    unexpected = forbidden.intersection(graph[f]["module"] for f in staged)
+    unknown = forbidden.difference(row["module"] for row in graph.values())
+    if unknown:
+        raise SystemExit(f"Unrecognized isolation controls: {sorted(unknown)}")
+    unexpected = forbidden.intersection(graph[f]["module"] for f in expected)
     if unexpected:
         raise SystemExit(f"Unexpected modules in the direct gateway: {sorted(unexpected)}")
 
@@ -200,13 +292,10 @@ def target_options(text, kind, name):
     return marker.join(parts)
 
 
-def require_mathlib(tree, package):
-    # A direct service import needs the same pinned requirement as the core.
+def require(package, dep):
     config = package.read_text()
-    if any(dep["name"] == "mathlib" for dep in tomllib.loads(config)["require"]):
+    if any(req["name"] == dep["name"] for req in tomllib.loads(config).get("require", [])):
         return
-    core = tomllib.loads((tree / "lean/lakefile.toml").read_text())
-    dep = next(req for req in core["require"] if req["name"] == "mathlib")
     fields = "".join(f"{key} = {json.dumps(value)}\n" for key, value in dep.items())
     package.unlink()  # Break the hard link to the unmodified package.
     package.write_text(config + "\n[[require]]\n" + fields)
@@ -233,8 +322,28 @@ def check(base):
     cases = {name: (path, {name}) for name, path in roots.items()}
     cases["hydra-managed-build"][1].update({"hydra-phase-collect", "hydra-worker"})
     forecast = "hydra-phase-forecast"
-    replica = "lean/Hydra/Store/DerivationReplica/SQLite.lean"
-    footprint = "lean/Hydra/Store/DerivationFootprint.lean"
+    direct = "hydra-direct-gateway"
+    # An existing import with one reader must not become a shared external
+    # cache input solely because a second reader starts to import it.
+    readers = {name for name in programs
+               if any(shared_mathlib in graph[f]["external"] for f in closure(graph, [roots[name]]))}
+    if len(readers) != 1 or direct in readers:
+        raise SystemExit(f"Choose a single-reader import for this case instead of {shared_mathlib}")
+    libraries = {
+        config["name"]: directory for directory, config in packages(base)
+        if directory.is_relative_to("packages")
+    }
+    workspace = tomllib.loads((base / "lakefile.toml").read_text())
+    libraries.update({
+        lib["name"]: Path(lib["srcDir"]) for lib in workspace["lean_lib"] if lib.get("srcDir") == "nixos-tests"
+    })
+    placement = libraries["hydra-lib-placement"]
+    placement_users = {name for name, root in roots.items()
+                       if any(Path(f).is_relative_to(placement) for f in closure(graph, [root]))}
+    config = tomllib.loads((base / placement / "lakefile.toml").read_text())
+    pin = next(req for req in config["require"] if req["name"] == "mathlib")
+    replica = "packages/store/HydraStore/DerivationReplica/SQLite.lean"
+    footprint = "packages/store/HydraStore/DerivationFootprint.lean"
     private = "hydra-scheduler-highs"
     service = Path(roots[private]).with_name("lakefile.toml")
     verifier = "hydra-check-nix-store"
@@ -242,12 +351,15 @@ def check(base):
         "service-options": (service, {private}),
         "service-comment": (service, set()),
         "verifier-options": ("lakefile.toml", {verifier}),
-        "core-options": ("lean/lakefile.toml", set(roots)),
+        "package-options": (placement / "lakefile.toml", placement_users),
+        "observation": ("packages/worker-rpc/HydraWorkerRpc/NamedObservationSQLite.lean",
+                        {"hydra-web-gateway", "hydra-worker"}),
         "forecast-local": (roots[forecast], {forecast}),
         "forecast-math": (roots[forecast], {forecast}),
+        "direct-math": (roots[direct], {direct}),
         "forecast-remove": (roots[forecast], {forecast}),
         "former-reader": (
-            "lean/Hydra/Scheduler/RecordingForecast/Coverage.lean",
+            "packages/forecast/HydraForecast/RecordingForecast/Coverage.lean",
             {"hydra-scheduler", "hydra-web-gateway", "hydra-worker", "hydra-headless-register"},
         ),
         "forecast-api": (footprint, {"hydra-worker", forecast}),
@@ -257,9 +369,9 @@ def check(base):
         "fixture": ("nixos-tests/HydraCompletionSession.lean", {"hydra-lean-grpc-server"}),
         "imports": (roots["hydra-check-nix-store"], {"hydra-check-nix-store"}),
         "new-reader": ("nixos-tests/HydraCompletionSession.lean", {"hydra-lean-grpc-server", "hydra-check-nix-store"}),
-        "remote": ("lean/Hydra/Web/Jobsets/Remote.lean", {"hydra-web-gateway"}),
-        "http": ("lean/Hydra/Web/Http.lean", {"hydra-web-gateway", "hydra-direct-gateway"}),
-        "private": ("lean/Hydra/Scheduler/Highs.lean", {"hydra-scheduler-highs"}),
+        "remote": ("packages/web/HydraWeb/Jobsets/Remote.lean", {"hydra-web-gateway"}),
+        "http": ("packages/web-local/HydraWebLocal/Http.lean", {"hydra-web-gateway", "hydra-direct-gateway"}),
+        "private": ("packages/placement/HydraPlacement/Highs.lean", {"hydra-scheduler-highs"}),
         "docs": ("docs/manual/HydraDocs.lean", set()),
         "rust": ("subprojects/hydra-ws/src/main.rs", set()),
         "cpu-policy": ("subprojects/hydra-cpu-policy/src/main.rs", set()),
@@ -284,11 +396,20 @@ def check(base):
         if name in additions or name == "forecast-remove":
             if name == "forecast-remove":
                 file.write_text("def main : IO Unit := pure ()\n")
+                # This service now has no imports or direct package requirements.
+                package = file.with_name("lakefile.toml")
+                config = package.read_text()
+                package.unlink()
+                package.write_text(config[:config.index("[[require]]")] + config[config.index("[[lean_exe]]"):])
             else:
                 header = "module\n" if text.startswith("module\n") else ""
                 file.write_text(header + f"import {additions[name]}\n" + text.removeprefix(header))
-            if name == "forecast-math":
-                require_mathlib(tree, file.with_name("lakefile.toml"))
+            if name == "forecast-local":
+                require(file.with_name("lakefile.toml"), {"name": "hydra-lib-store", "path": "../../packages/store"})
+            if name in ("forecast-math", "direct-math"):
+                require(file.with_name("lakefile.toml"), pin)
+            if name == "sqlite-math":
+                require(tree / libraries["hydra-lib-store"] / "lakefile.toml", pin)
             updated = imports(tree)
             if updated == (tree / manifest).read_bytes():
                 raise SystemExit(f"{name}: import graph did not change")
@@ -296,8 +417,8 @@ def check(base):
             (tree / manifest).write_bytes(updated)
         elif name == "service-comment":
             file.write_text(text + "\n# changed\n")
-        elif name == "core-options":
-            file.write_text(target_options(text, "lean_lib", "Hydra"))
+        elif name == "package-options":
+            file.write_text(target_options(text, "lean_lib", "HydraPlacement"))
         elif name in ("service-options", "verifier-options"):
             file.write_text(target_options(text, "lean_exe", private if name == "service-options" else verifier))
         elif path == footprint:
@@ -323,6 +444,7 @@ def check(base):
         if state.pop("profiles") != {"programs": sorted(programs), "verifiers": sorted(verifiers)}:
             raise SystemExit(f"{case}: Linux target profiles differ from Lake packages")
     check_laws(states, programs, opts)
+    check_sources(states["base"], graph, roots, libraries, opts)
     check_direct(states["base"], graph, roots["hydra-direct-gateway"], opts)
     verify(states, roots, cases)
 

@@ -13,7 +13,12 @@ def packages(root: Path):
             yield directory, tomllib.loads((root / directory / "lakefile.toml").read_text())
 
 
-def executables(root: Path):
+def targets(root: Path, kinds=("lean_lib", "lean_exe")):
     for directory, config in packages(root):
-        for target in config.get("lean_exe", []):
-            yield config["name"], directory, target
+        for kind in kinds:
+            for target in config.get(kind, []):
+                yield config["name"], directory, target
+
+
+def executables(root: Path):
+    return targets(root, ("lean_exe",))

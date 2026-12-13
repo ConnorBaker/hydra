@@ -1,9 +1,9 @@
-import Hydra.Agent.RecoveryPostgres
-import Hydra.Controller.JobsetRunRegistry.ColocatedSQLite
-import Hydra.Controller.JobsetRunRegistry.Grpc
-import Hydra.Controller.PostgresJobsetRunRegistry
-import Hydra.Controller.SQLiteJobsetRunRegistry
-import Hydra.Transport.Grpc
+import HydraWorkerRecovery.RecoveryPostgres
+import HydraRegistry.JobsetRunRegistry.ColocatedSQLite
+import HydraRegistry.JobsetRunRegistry.Grpc
+import HydraRegistry.PostgresJobsetRunRegistry
+import HydraRegistry.SQLiteJobsetRunRegistry
+import HydraTransport.Grpc
 import Lean.Data.Json
 
 open Hydra.Controller Lean Std.Async Std.Net

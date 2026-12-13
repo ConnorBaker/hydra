@@ -1,11 +1,11 @@
-import Hydra.Agent.Recovery
-import Hydra.Agent.Grpc
-import Hydra.Completion.ReservedSQLite
-import Hydra.Completion.SQLite
-import Hydra.Controller.SQLiteJobsetRunRegistry
-import Hydra.Controller.SQLiteRealizationRegistration
-import Hydra.Evaluator.Grpc.Endpoint
-import Hydra.Web.Jobsets.NativeWorker
+import HydraWorker.Recovery
+import HydraWorkerRpc.Grpc
+import HydraCompletion.ReservedSQLite
+import HydraCompletion.SQLite
+import HydraRegistry.SQLiteJobsetRunRegistry
+import HydraRegistry.SQLiteRealizationRegistration
+import HydraEvaluationRpc.Grpc.Endpoint
+import HydraWeb.Jobsets.NativeWorker
 
 open Hydra Hydra.Agent
 open Hydra.Agent.Grpc

@@ -1,4 +1,4 @@
-import Hydra.Scheduler.HeldLoad
+import HydraForecast.HeldLoad
 
 open Hydra.Scheduler Hydra.Scheduler.HeldLoad
 open Hydra.Usage.PhaseRecording

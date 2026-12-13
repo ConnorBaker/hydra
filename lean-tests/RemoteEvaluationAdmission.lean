@@ -1,12 +1,12 @@
-import Hydra.Completion.ReservedSQLite
-import Hydra.Completion.ResourceReservedSQLite
-import Hydra.Controller.DurableQueue
-import Hydra.Controller.PreparedGrant
-import Hydra.Controller.RemoteEvaluationWork.Grpc
-import Hydra.Controller.RemoteEvaluationWork.NamedCapacity
-import Hydra.Controller.SQLiteGrantProposalJournal
-import Hydra.Controller.SQLiteJobsetRunRegistry
-import Hydra.Controller.SQLiteRealizationRegistration
+import HydraCompletion.ReservedSQLite
+import HydraCompletion.ResourceReservedSQLite
+import HydraQueue.DurableQueue
+import HydraAdmission.PreparedGrant
+import HydraAdmission.RemoteEvaluationWork.Grpc
+import HydraAdmission.RemoteEvaluationWork.NamedCapacity
+import HydraAdmission.SQLiteGrantProposalJournal
+import HydraRegistry.SQLiteJobsetRunRegistry
+import HydraRegistry.SQLiteRealizationRegistration
 
 open Hydra.Completion Hydra.Controller Hydra.Evaluator
 open Hydra.Controller.RemoteEvaluationWork

@@ -1,18 +1,18 @@
-import Hydra.Agent.Recovery
-import Hydra.Usage.SystemdTelemetry
-import Hydra.Agent.ExecutionBoundary
-import Hydra.Agent.ExecutionAuthority
-import Hydra.Agent.LaunchDescriptor
-import Hydra.Agent.LaunchDescriptor.NamedCapacity
-import Hydra.Evaluator.Profiles
-import Hydra.Evaluator.SQLiteJournal
-import Hydra.Controller.RemoteEvaluationWork.NamedCapacity
-import Hydra.Controller.DurableQueue
-import Hydra.Controller.Planning.Measured
-import Hydra.Controller.SQLiteGrantProposalJournal
-import Hydra.Controller.SQLiteJobsetRunRegistry
-import Hydra.Controller.SQLiteRealizationRegistration
-import Hydra.Completion.ResourceReservedSQLite
+import HydraWorker.Recovery
+import HydraMetering.SystemdTelemetry
+import HydraWorker.ExecutionBoundary
+import HydraWorker.ExecutionAuthority
+import HydraWorker.LaunchDescriptor
+import HydraWorker.LaunchDescriptor.NamedCapacity
+import HydraEvaluation.Profiles
+import HydraEvaluation.SQLiteJournal
+import HydraAdmission.RemoteEvaluationWork.NamedCapacity
+import HydraQueue.DurableQueue
+import HydraPlanning.Planning.Measured
+import HydraAdmission.SQLiteGrantProposalJournal
+import HydraRegistry.SQLiteJobsetRunRegistry
+import HydraRegistry.SQLiteRealizationRegistration
+import HydraCompletion.ResourceReservedSQLite
 
 /-! Exercise the inline planner through SQLite registration and charged
 settlement. Evaluation runs Iets without instantiation. With the four

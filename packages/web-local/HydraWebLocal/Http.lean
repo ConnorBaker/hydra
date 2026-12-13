@@ -1,0 +1,270 @@
+import HydraJobsetApi.Protocol.JobsetGateway.Core
+import Std.Http
+
+/-! The local JSON API used by the Perl web application. -/
+
+namespace Hydra.Web.Http
+
+open Lean Std.Async Std.Http
+open Hydra.Protocol.JobsetGateway (Result handle)
+
+/-- Call the service once with the decoded command and check its reply before
+serialization. Unavailability leaves a trigger's effect uncertain. The caller
+is responsible for authorization before submitting a command. -/
+def dispatch (service : Jobset.Service) (command : Jobset.Command) : IO (Result command) :=
+  handle service (fun cause => IO.eprintln s!"hydra-web-gateway: {cause}") command
+
+private def maxRequestBytes : Nat := 4096
+
+private def jsonResponse (status : Status) (payload : Json) (allow : Option String := none) :
+    ContextAsync (Response Body.Full) := do
+  let response := Response.new.status status
+    |>.header (Header.Name.ofString! "content-type") (Header.Value.ofString! "application/json")
+    |>.header (Header.Name.ofString! "cache-control") (Header.Value.ofString! "no-store")
+  let response := match allow with
+    | none => response
+    | some method => response.header (Header.Name.ofString! "allow") (Header.Value.ofString! method)
+  return response.body (← Body.Full.ofString payload.compress)
+
+private def errorResponse (status : Status) (message : String) (allow : Option String := none)
+    (code : Option String := none) : ContextAsync (Response Body.Full) :=
+  let fields := [("error", toJson message)]
+  let fields := code.elim fields fun value => ("code", toJson value) :: fields
+  jsonResponse status (Json.mkObj fields) allow
+
+private def unavailable : ContextAsync (Response Body.Full) :=
+  errorResponse .internalServerError "gateway request failed"
+
+private def hasJsonBody (request : Request Body.Stream) : Bool :=
+  match request.line.headers.get? (Header.Name.ofString! "content-type") with
+  | none => false
+  | some value =>
+    let mediaType := (value.value.splitOn ";").headD ""
+    mediaType.trimAscii.toString.toLower == "application/json"
+
+private def trigger (service : Jobset.Service) (project name : String)
+    (request : Request Body.Stream) : ContextAsync (Response Body.Full) := do
+  unless hasJsonBody request do
+    return ← errorResponse .unsupportedMediaType "expected an application/json body"
+  let body ← request.body.readAll (α := ByteArray)
+  let some body := String.fromUTF8? body
+    | errorResponse .badRequest "expected UTF-8 JSON"
+  let .ok payload := Json.parse body
+    | errorResponse .badRequest "expected valid JSON"
+  let .ok force := payload.getObjValAs? Bool "force"
+    | errorResponse .badRequest "expected a JSON object with a Boolean force field"
+  let identity : Except Unit (Option String) := match payload.getObjVal? "triggerId" with
+    | .error _ | .ok .null => .ok none
+    | .ok (.str id) => if id.trimAscii.isEmpty then .error () else .ok (some id)
+    | .ok _ => .error ()
+  let .ok identity := identity
+    | errorResponse .badRequest "expected a nonblank triggerId string" (code := some "invalid_trigger_id")
+  let .observed answer ← dispatch service (.trigger project name force identity)
+    | unavailable
+  match answer with
+  | .unknown => errorResponse .notFound "unknown jobset" (code := some "unknown_jobset")
+  | .disabled => errorResponse .conflict "jobset is disabled" (code := some "jobset_disabled")
+  | .identityRequired =>
+    errorResponse .badRequest "a triggerId is required for durable registration" (code := some "trigger_id_required")
+  | .triggerConflict =>
+    errorResponse .conflict "triggerId already identifies a different request" (code := some "trigger_conflict")
+  | .exhausted =>
+    errorResponse .serviceUnavailable "run identity allocation is exhausted" (code := some "run_identity_exhausted")
+  | .accepted runId reused =>
+    jsonResponse .accepted (Json.mkObj [("accepted", toJson true), ("runId", toJson runId),
+      ("reused", toJson reused)])
+  | .registered runId replayed =>
+    jsonResponse .accepted (Json.mkObj [("accepted", toJson true), ("runId", toJson runId),
+      ("durable", toJson true), ("replayed", toJson replayed)])
+
+private def decimal? (segment : String) : Option Nat := do
+  let value ← segment.toNat?
+  guard (toString value == segment)
+  return value
+
+private def historyPage (service : Jobset.Service) (p n width : String)
+    (resume : Option (String × String × Option String)) (encodedJob : Option String := none) :
+    ContextAsync (Response Body.Full) := do
+  let invalid := errorResponse .badRequest "invalid history page request" (code := some "invalid_page")
+  let some limit := if width == "default" then some Jobset.maxHistoryPageSize else decimal? width
+    | invalid
+  unless 0 < limit && limit ≤ Jobset.maxHistoryPageSize do return ← invalid
+  let cursor ← match resume with
+    | none => pure none
+    | some (position, bound, epoch) =>
+      let some after := decimal? position | return ← invalid
+      let some id := decimal? bound | return ← invalid
+      unless 0 < after && after < id && !epoch.any (·.trimAscii.isEmpty) do return ← invalid
+      pure (some (⟨after, ⟨epoch, id⟩⟩ : Jobset.HistoryCursor))
+  let unknown := errorResponse .notFound "unknown jobset" (code := some "unknown_jobset")
+  let expired := errorResponse .notFound "history cursor expired" (code := some "expired_history")
+  if let some encoded := encodedJob then
+    let invalidJob := errorResponse .badRequest "expected a nonempty array of nonempty job segments"
+      (code := some "invalid_job")
+    let .ok job := Json.parse encoded >>= fromJson? (α := List String) | return ← invalidJob
+    unless Jobset.validJob job do return ← invalidJob
+    let .observed answer ← dispatch service (.jobPage p n job cursor limit) | return ← unavailable
+    return ← match answer.val with
+      | .unknown => unknown
+      | .expired => expired
+      | .page page => jsonResponse .ok (toJson page)
+  let .observed answer ← dispatch service (.historyPage p n cursor limit) | unavailable
+  match answer.val with
+  | .unknown => unknown
+  | .expired => expired
+  | .page page => jsonResponse .ok (toJson page)
+
+private def withLogFlag (enabled : Bool) (detail : Json) : Json :=
+  if enabled then detail.setObjVal! "logsEnabled" true else detail
+
+-- An extra field could silently turn a request for a step into a request
+-- for the enclosing build. Accept exactly the fields of the path token.
+private def token? {α : Type} [FromJson α] [ToJson α] (segment : String) : Option α := do
+  let json ← (Json.parse segment).toOption
+  let value ← (fromJson? (α := α) json).toOption
+  guard (toJson value == json)
+  return value
+
+private def logRequest (service : Jobset.Service) (project name epoch id encoded : String)
+    (activity : Option String) : ContextAsync (Response Body.Full) := do
+  let invalid := errorResponse .badRequest "invalid log request" (code := some "invalid_log")
+  let some runId := decimal? id | invalid
+  let some selection := token? (α := Jobset.Selection) encoded | invalid
+  unless !epoch.trimAscii.isEmpty && Jobset.validJob selection.name &&
+      Jobset.validOutput selection.output do return ← invalid
+  let step ← match activity with
+    | none => pure none
+    | some segment =>
+      let some item := token? (α := Jobset.LogStep) segment | return ← invalid
+      if item.subject.isEmpty then return ← invalid
+      pure (some item)
+  let .observed answer ← dispatch service (.log ⟨project, name, epoch, runId, selection, step⟩)
+    | unavailable
+  match answer with
+  | some log => jsonResponse .ok (Json.mkObj [("log", toJson log.val)])
+  | none => errorResponse .notFound "unknown log" (code := some "unknown_log")
+
+private def catalog (service : Jobset.Service) (width : String) (resume : Option (String × String)) :
+    ContextAsync (Response Body.Full) := do
+  let invalid := errorResponse .badRequest "invalid catalog request" (code := some "invalid_catalog")
+  let some limit := if width == "default" then some Jobset.maxHistoryPageSize else decimal? width
+    | invalid
+  let before ← match resume with
+    | none => pure none
+    | some (position, scope) =>
+      let some id := decimal? position | return ← invalid
+      pure (some (⟨scope, id⟩ : Jobset.CatalogCursor))
+  let query : Jobset.CatalogQuery := ⟨before, limit⟩
+  unless query.valid && limit ≤ Jobset.maxHistoryPageSize do return ← invalid
+  let .observed answer ← dispatch service (.catalog query) | unavailable
+  match answer.val with
+  | .unsupported => errorResponse .notImplemented "catalog unavailable here" (code := some "unsupported_catalog")
+  | .expired => errorResponse .notFound "catalog cursor expired" (code := some "expired_catalog")
+  | .page page => jsonResponse .ok (toJson page)
+
+private def route (service : Jobset.Service) (request : Request Body.Stream) :
+    ContextAsync (Response Body.Full) := do
+  let .originForm path _ := request.line.uri
+    | errorResponse .badRequest "expected an origin-form request target"
+  let some parts := path.segments.mapM URI.EncodedSegment.decode
+    | errorResponse .badRequest "expected UTF-8 path segments"
+  match parts, request.line.method with
+  | #["api", "v1", "catalog", "page", width, "first"], .get =>
+    catalog service width none
+  | #["api", "v1", "catalog", "page", width, before, scope], .get =>
+    catalog service width (some (before, scope))
+  | #["api", "v1", "operations"], .get =>
+    let .observed status ← dispatch service .operations | unavailable
+    jsonResponse .ok (Json.mkObj [("operations", toJson status)])
+  | #["api", "v1", "steps"], .get =>
+    let .observed steps ← dispatch service .steps | unavailable
+    jsonResponse .ok (Json.mkObj [("steps", toJson steps)])
+  | #["api", "v1", "jobsets"], .get =>
+    let .observed summaries ← dispatch service .list | unavailable
+    jsonResponse .ok (Json.mkObj [("jobsets", toJson summaries)])
+  | #["api", "v1", "jobsets", project, name], .get =>
+    let .observed answer ← dispatch service (.read project name) | unavailable
+    match answer with
+    | some jobset => jsonResponse .ok (Json.mkObj [("jobset", withLogFlag jobset.2 (toJson jobset.1.val))])
+    | none => errorResponse .notFound "unknown jobset" (code := some "unknown_jobset")
+  | #["api", "v1", "jobsets", project, name, "runs"], .get =>
+    let .observed answer ← dispatch service (.history project name) | unavailable
+    match answer with
+    | some history => jsonResponse .ok (toJson history.val)
+    | none => errorResponse .notFound "unknown jobset" (code := some "unknown_jobset")
+  | #["api", "v1", "jobsets", p, n, "jobs", job, "page", width, "first"], .get =>
+    historyPage service p n width none (some job)
+  | #["api", "v1", "jobsets", p, n, "jobs", job, "page", width, after, bound], .get =>
+    historyPage service p n width (some (after, bound, none)) (some job)
+  | #["api", "v1", "jobsets", p, n, "jobs", job, "page", width, after, bound, epoch], .get =>
+    historyPage service p n width (some (after, bound, some epoch)) (some job)
+  | #["api", "v1", "jobsets", p, n, "runs", "page", width, "first"], .get =>
+    historyPage service p n width none
+  | #["api", "v1", "jobsets", p, n, "runs", "page", width, after, bound], .get =>
+    historyPage service p n width (some (after, bound, none))
+  | #["api", "v1", "jobsets", p, n, "runs", "page", width, after, bound, epoch], .get =>
+    historyPage service p n width (some (after, bound, some epoch))
+  | #["api", "v1", "jobsets", project, name, "runs", epoch, id], .get =>
+    let some runId := id.toNat?
+      | errorResponse .badRequest "expected a decimal run ID" (code := some "invalid_run")
+    if epoch.trimAscii.isEmpty || toString runId != id then
+      return ← errorResponse .badRequest "expected a nonblank epoch and canonical run ID"
+        (code := some "invalid_run")
+    let .observed answer ← dispatch service (.run project name epoch runId) | unavailable
+    match answer with
+    | some detail => jsonResponse .ok (withLogFlag detail.2 (toJson detail.1.val))
+    | none => errorResponse .notFound "unknown run" (code := some "unknown_run")
+  | #["api", "v1", "jobsets", p, n, "logs", epoch, id, selection], .get =>
+    logRequest service p n epoch id selection none
+  | #["api", "v1", "jobsets", p, n, "logs", epoch, id, selection, step], .get =>
+    logRequest service p n epoch id selection (some step)
+  | #["api", "v1", "jobsets", project, name, "trigger"], .post =>
+    trigger service project name request
+  | #["api", "v1", "catalog", "page", _, "first"], _
+  | #["api", "v1", "catalog", "page", _, _, _], _
+  | #["api", "v1", "operations"], _ | #["api", "v1", "steps"], _
+  | #["api", "v1", "jobsets"], _ | #["api", "v1", "jobsets", _, _], _
+  | #["api", "v1", "jobsets", _, _, "logs", _, _, _], _
+  | #["api", "v1", "jobsets", _, _, "logs", _, _, _, _], _
+  | #["api", "v1", "jobsets", _, _, "runs"], _
+  | #["api", "v1", "jobsets", _, _, "runs", _, _], _
+  | #["api", "v1", "jobsets", _, _, "jobs", _, "page", _, "first"], _
+  | #["api", "v1", "jobsets", _, _, "jobs", _, "page", _, _, _], _
+  | #["api", "v1", "jobsets", _, _, "jobs", _, "page", _, _, _, _], _
+  | #["api", "v1", "jobsets", _, _, "runs", "page", _, "first"], _
+  | #["api", "v1", "jobsets", _, _, "runs", "page", _, _, _], _
+  | #["api", "v1", "jobsets", _, _, "runs", "page", _, _, _, _], _ =>
+    errorResponse .methodNotAllowed "expected GET" (some "GET")
+  | #["api", "v1", "jobsets", _, _, "trigger"], _ =>
+    errorResponse .methodNotAllowed "expected POST" (some "POST")
+  | _, _ => errorResponse .notFound "unknown route"
+
+private structure Gateway where
+  service : Jobset.Service
+
+private instance : Server.Handler Gateway where
+  ResponseBody := Body.Full
+  onRequest gateway request := do
+    try route gateway.service request
+    catch error =>
+      discard (IO.eprintln s!"hydra-web-gateway: {error}").toBaseIO
+      unavailable
+
+/-- Listen for the lifetime of the callback. The web application supplies operator
+authorization before invoking jobset actions on this loopback endpoint. -/
+def withServer (service : Jobset.Service) (port : UInt16) (use : Server → IO α) : IO α := do
+  let address := Std.Net.IPv4Addr.ofParts 127 0 0 1
+  let server ← (Server.serve (.v4 ⟨address, port⟩) (⟨service⟩ : Gateway)
+    { maxBodySize := maxRequestBytes }).block
+  try
+    IO.println s!"Hydra jobset gateway listening on 127.0.0.1:{port}"
+    (← IO.getStdout).flush
+    use server
+  finally
+    server.shutdown.block
+
+/-- Serve until the server shuts down. -/
+def serve (service : Jobset.Service) (port : UInt16) : IO Unit :=
+  withServer service port fun server => server.waitShutdown.block
+
+end Hydra.Web.Http

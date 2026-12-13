@@ -1,4 +1,4 @@
-import Hydra.Controller.PostgresJobsetRunRegistry
+import HydraRegistry.PostgresJobsetRunRegistry
 
 open Hydra.Controller Hydra.Controller.JobsetRunRegistry
 

@@ -1,5 +1,5 @@
-import Hydra.Completion.ReservedSQLite
-import Hydra.Controller.Planning.Measured
+import HydraCompletion.ReservedSQLite
+import HydraPlanning.Planning.Measured
 
 open Hydra.Completion Hydra.Controller Hydra.Scheduler
 open Hydra.Controller.Planning

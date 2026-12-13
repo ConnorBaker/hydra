@@ -5,13 +5,45 @@ name           = "hydra-worker"
 warningAsError = true
 
 [[require]]
-name = "hydra-core"
-path = "../../lean"
-
-[[require]]
 git  = "https://github.com/RileyBetts/lean-grpc.git"
 name = "lean-grpc"
 rev  = "2e7712ae2f43a26a03790b573e2d788616cef655"
+
+[[require]]
+name = "hydra-lib-completion"
+path = "../../packages/completion"
+
+[[require]]
+name = "hydra-lib-delivery"
+path = "../../packages/delivery"
+
+[[require]]
+name = "hydra-lib-nix-execution"
+path = "../../packages/nix-execution"
+
+[[require]]
+name = "hydra-lib-sql"
+path = "../../packages/sql"
+
+[[require]]
+name = "hydra-lib-store"
+path = "../../packages/store"
+
+[[require]]
+name = "hydra-lib-transport"
+path = "../../packages/transport"
+
+[[require]]
+name = "hydra-lib-worker"
+path = "../../packages/worker"
+
+[[require]]
+name = "hydra-lib-worker-recovery"
+path = "../../packages/worker-recovery"
+
+[[require]]
+name = "hydra-lib-worker-rpc"
+path = "../../packages/worker-rpc"
 
 [[lean_exe]]
 moreLinkArgs = [ "-lssl", "-lcrypto", "-lleanshared", "-lLake_shared" ]

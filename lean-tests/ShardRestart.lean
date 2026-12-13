@@ -1,7 +1,7 @@
-import Hydra.Controller.ShardAuthority.Materialize
-import Hydra.Controller.ShardAuthority.Sealing
-import Hydra.Controller.SQLiteRealizationRegistration
-import Hydra.Evaluator.SQLiteJournal
+import HydraEvaluationShards.ShardAuthority.Materialize
+import HydraEvaluationShards.ShardAuthority.Sealing
+import HydraRegistry.SQLiteRealizationRegistration
+import HydraEvaluation.SQLiteJournal
 
 open Hydra.Controller.ShardAuthority.SQLite
 open Hydra.Controller.ShardAuthority

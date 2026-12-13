@@ -1,0 +1,71 @@
+defaultTargets = [ "HydraWebLaws" ]
+name           = "hydra-lib-web-laws"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+git  = "https://github.com/leanprover/cslib.git"
+name = "cslib"
+rev  = "9e39574834fb71045320561c54dd2408e95edda8"
+
+[[require]]
+git  = "https://github.com/leanprover-community/mathlib4.git"
+name = "mathlib"
+rev  = "31ce06eaadf4a200c0e1407c5f10953cf606b8f8"
+
+[[require]]
+name = "hydra-lib-direct"
+path = "../direct"
+
+[[require]]
+name = "hydra-lib-evaluation-laws"
+path = "../evaluation-laws"
+
+[[require]]
+name = "hydra-lib-execution-laws"
+path = "../execution-laws"
+
+[[require]]
+name = "hydra-lib-foundation"
+path = "../foundation"
+
+[[require]]
+name = "hydra-lib-jobset-api"
+path = "../jobset-api"
+
+[[require]]
+name = "hydra-lib-nix"
+path = "../nix"
+
+[[require]]
+name = "hydra-lib-placement"
+path = "../placement"
+
+[[require]]
+name = "hydra-lib-registry"
+path = "../registry"
+
+[[require]]
+name = "hydra-lib-registry-laws"
+path = "../registry-laws"
+
+[[require]]
+name = "hydra-lib-store"
+path = "../store"
+
+[[require]]
+name = "hydra-lib-store-laws"
+path = "../store-laws"
+
+[[require]]
+name = "hydra-lib-web"
+path = "../web"
+
+[[require]]
+name = "hydra-lib-web-local"
+path = "../web-local"
+
+[[lean_lib]]
+globs = [ "HydraWebLaws.+" ]
+name  = "HydraWebLaws"

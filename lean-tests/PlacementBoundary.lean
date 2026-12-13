@@ -1,5 +1,5 @@
-import Hydra.Denotation.PlacementAuthority
-import Hydra.Protocol.RequestReply
+import HydraExecutionLaws.PlacementAuthority
+import HydraSessions.RequestReply
 
 -- The model and session can be checked in isolation from scheduler adapters.
 #check_failure Hydra.Scheduler.Placement.plan

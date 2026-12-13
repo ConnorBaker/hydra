@@ -77,12 +77,23 @@ private def writeSources (doc : Verso.Doc.Part Manual)
     (manifest : PreviewManifest.File) (site : System.FilePath) : IO Unit := do
   HydraDocs.Publishing.Exchanges.check manifest
   let workspace ← IO.FS.realPath "."
-  let sourceRoots := #[workspace / "lean", workspace / ".lake" / "packages"]
+  let packages := (workspace / "packages").components
+  let external := (workspace / ".lake" / "packages").components
   let mut sources : Sources := {}
   let mut pages : Std.HashMap Name (System.FilePath × Nat) := {}
   for preview in manifest.previews do
     for declaration in (preview.codeData.map (·.externalDecls)).getD #[] do
-      let some href := declaration.sourceHref? | continue
+      let some href := declaration.sourceHref? | do
+        match declaration.provenance with
+        | .inWorkspace .. =>
+          throw <| IO.userError s!"Missing source link for {declaration.canonical}"
+        | .outWorkspace owner _ =>
+          if owner.getRoot.toString.startsWith "Hydra" then
+            throw <| IO.userError s!"Missing source for {owner}. Check LEAN_SRC_PATH."
+        | .unknown =>
+          if (`Hydra).isPrefixOf declaration.canonical then
+            throw <| IO.userError s!"Missing source owner for {declaration.canonical}"
+        continue
       unless href.startsWith linkRoot do
         throw <| IO.userError s!"Declaration {declaration.canonical} has an unmanaged source link"
       if let some previous := sources.get? declaration.canonical.toString then
@@ -100,8 +111,13 @@ private def writeSources (doc : Verso.Doc.Part Manual)
       unless href == s!"{page}#L{range.pos.line}" do
         throw <| IO.userError s!"Source link disagrees with range for {declaration.canonical}"
       let source ← IO.FS.realPath sourcePath
-      unless source.extension == some "lean" &&
-          sourceRoots.any (fun root => root.components.isPrefixOf source.components) do
+      if moduleName.getRoot.toString.startsWith "Hydra" then
+        -- Local Lake libraries place each module directly under its package.
+        let expected := System.FilePath.mk (moduleLabel.replace "." "/" ++ ".lean")
+        unless packages.isPrefixOf source.components &&
+            source.components.drop (packages.length + 1) == expected.components do
+          throw <| IO.userError s!"Source path {source} disagrees with module {moduleName}"
+      else unless source.extension == some "lean" && external.isPrefixOf source.components do
         throw <| IO.userError s!"Source for {declaration.canonical} is outside the Lean source roots"
       let lineCount ← match pages.get? moduleName with
         | some (previous, count) =>

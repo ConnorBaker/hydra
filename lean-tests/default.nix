@@ -5,7 +5,7 @@
 }:
 
 let
-  workspace = import ../packaging/lean-workspace.nix { inherit (pkgs) lib; };
+  workspace = import ../packaging/lean/workspace.nix { inherit (pkgs) lib; };
   roots = map (target: target.root or target.name) workspace.programs;
   boundedRegistrationReads = pkgs.writeShellScript "bounded-registration-reads" ''
     input="$(${pkgs.coreutils}/bin/cat)"

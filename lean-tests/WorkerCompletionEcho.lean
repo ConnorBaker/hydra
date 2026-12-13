@@ -1,8 +1,8 @@
 import Batteries.Tactic.OpenPrivate
-import Hydra.Agent.ActivityCache
-import Hydra.Agent.Grpc.Activities
-import Hydra.Controller.WorkerDispatch.Grpc
-import Hydra.Evaluator.Grpc.Endpoint
+import HydraWorker.ActivityCache
+import HydraWorkerRpc.Grpc.Activities
+import HydraWorkerRpc.WorkerDispatch.Grpc
+import HydraEvaluationRpc.Grpc.Endpoint
 
 /-! Replay a successful transport observation against other worker commands.
 The scope and handle alone do not distinguish two proposed output records. -/

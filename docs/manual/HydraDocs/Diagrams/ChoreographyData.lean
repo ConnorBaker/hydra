@@ -1,22 +1,22 @@
 module
 
-import Hydra.Agent.WorkerInstance
-import Hydra.Controller.NamedDelivery
-import Hydra.Evaluator.Prelaunch
-public import Hydra.Protocol.CompletionRecovery
-public import Hydra.Protocol.Discovery
-import Hydra.Protocol.EvaluationRecovery
-import Hydra.Protocol.ExecutorRegistration
-import Hydra.Protocol.JobsetGateway
-import Hydra.Protocol.JobsetRegistration.Service
-import Hydra.Protocol.JobsetRegistryRead
-import Hydra.Protocol.JointObservation
-import Hydra.Protocol.NamedAuthority
-import Hydra.Protocol.Placement.Service
-import Hydra.Protocol.ReceiptHandoff
-import Hydra.Protocol.AuthorityCall
-import Hydra.Protocol.WarmPool
-import Hydra.Protocol.WorkerControl.Exchange
+import HydraWorkerRecovery.WorkerInstance
+import HydraDelivery.NamedDelivery
+import HydraEvaluation.Prelaunch
+public import HydraExecutionLaws.Protocol.CompletionRecovery
+public import HydraSessions.Discovery
+import HydraRegistryLaws.Protocol.EvaluationRecovery
+import HydraDirectory.Protocol.ExecutorRegistration
+import HydraWebLaws.Protocol.JobsetGateway
+import HydraRegistryLaws.Protocol.JobsetRegistration.Service
+import HydraRegistryLaws.Protocol.JobsetRegistryRead
+import HydraSessions.JointObservation
+import HydraWorkerLaws.Protocol.NamedAuthority
+import HydraPlacementSession.Protocol.Placement.Service
+import HydraSessions.ReceiptHandoff
+import HydraSessions.AuthorityCall
+import HydraElasticity.Protocol.WarmPool
+import HydraWorker.Protocol.WorkerControl.Exchange
 
 /-! Communication arrows computed from the finite CSLib choreographies in the manual. -/
 

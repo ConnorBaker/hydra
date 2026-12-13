@@ -1,6 +1,6 @@
-import Hydra.Controller.NamedEvaluationMaterialization
-import Hydra.Evaluator.Grpc.ReportRanges.Reader
-import Hydra.Controller.PositiveDiscovery
+import HydraQueue.NamedEvaluationMaterialization
+import HydraEvaluationRpc.Grpc.ReportRanges.Reader
+import HydraRegistryLaws.PositiveDiscovery
 
 open Hydra.Controller.PositiveDiscovery
 open Hydra.Controller.RealizationHandoff (Registry)

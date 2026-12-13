@@ -1,9 +1,9 @@
-import Hydra.Evaluator.JournalAuthority.Wire
-import Hydra.Completion.ResourceReservedSQLite
-import Hydra.Controller.RemoteEvaluationWork.Grpc
-import Hydra.Controller.RemoteEvaluationWork.NamedCapacity
-import Hydra.Evaluator.Prelaunch
-import Hydra.Evaluator.SQLiteJournal
+import HydraEvaluation.JournalAuthority.Wire
+import HydraCompletion.ResourceReservedSQLite
+import HydraAdmission.RemoteEvaluationWork.Grpc
+import HydraAdmission.RemoteEvaluationWork.NamedCapacity
+import HydraEvaluation.Prelaunch
+import HydraEvaluation.SQLiteJournal
 
 /-! Delay an authorized Start across replacement and evaluator restart. -/
 

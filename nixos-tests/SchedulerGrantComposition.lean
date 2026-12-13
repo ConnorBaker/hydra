@@ -1,10 +1,10 @@
-import Hydra.Scheduler.Grpc
-import Hydra.Controller.Planning
-import Hydra.Controller.PreparedGrant
-import Hydra.Controller.SQLiteGrantProposalJournal
-import Hydra.Completion.ReservedSQLite
+import HydraPlacementRpc.Grpc
+import HydraPlanning.Planning
+import HydraAdmission.PreparedGrant
+import HydraAdmission.SQLiteGrantProposalJournal
+import HydraCompletion.ReservedSQLite
 import Std.Sync.Mutex
-import Hydra.Transport.Grpc.Connection
+import HydraTransport.Grpc.Connection
 
 open Hydra.Transport.Grpc (UnaryChannel)
 

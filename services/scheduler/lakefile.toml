@@ -5,8 +5,32 @@ name           = "hydra-scheduler"
 warningAsError = true
 
 [[require]]
-name = "hydra-core"
-path = "../../lean"
+name = "hydra-lib-admission"
+path = "../../packages/admission"
+
+[[require]]
+name = "hydra-lib-directory"
+path = "../../packages/directory"
+
+[[require]]
+name = "hydra-lib-elasticity"
+path = "../../packages/elasticity"
+
+[[require]]
+name = "hydra-lib-placement-rpc"
+path = "../../packages/placement-rpc"
+
+[[require]]
+name = "hydra-lib-queue"
+path = "../../packages/queue"
+
+[[require]]
+name = "hydra-lib-transport"
+path = "../../packages/transport"
+
+[[require]]
+name = "hydra-lib-worker-rpc"
+path = "../../packages/worker-rpc"
 
 [[lean_exe]]
 moreLinkArgs = [ "-lssl", "-lcrypto", "-lleanshared", "-lLake_shared" ]

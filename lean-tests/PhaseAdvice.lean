@@ -1,4 +1,4 @@
-import Hydra.Scheduler.Locality
+import HydraForecast.Locality
 
 open Hydra.Scheduler
 

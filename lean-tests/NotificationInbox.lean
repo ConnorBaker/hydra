@@ -1,5 +1,5 @@
 import Mathlib.Data.Nat.Pairing
-import Hydra.Controller.Notifications.Subscribers
+import HydraNotifications.Notifications.Subscribers
 
 open Hydra.Controller.Notifications
 

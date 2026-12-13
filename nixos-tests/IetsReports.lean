@@ -1,11 +1,11 @@
 module
 
-import Hydra.Agent
-import Hydra.Controller
-import Hydra.Evaluator.DerivationJson
-import Hydra.Evaluator.Iets
-import Hydra.Store.PublicationRefinement
-import Hydra.Store.RealizationRefinement
+import HydraWorker.Agent
+import HydraDirect.Controller
+import HydraNix.DerivationJson
+import HydraNix.Iets
+import HydraStoreLaws.PublicationRefinement
+import HydraStoreLaws.RealizationRefinement
 
 open Hydra.Evaluation (InputObservation)
 open Hydra.Evaluator.DerivationJson (Document)

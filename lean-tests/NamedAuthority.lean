@@ -1,8 +1,8 @@
-import Hydra.Agent.NamedAuthority.Worker
-import Hydra.Controller.WarmPool.SQLite
-import Hydra.Agent.Recovery
-import Hydra.Agent.ReservationScope
-import Hydra.Completion.ResourceReservedSQLite
+import HydraWorkerRpc.NamedAuthority.Worker
+import HydraElasticity.WarmPool.SQLite
+import HydraWorker.Recovery
+import HydraWorker.ReservationScope
+import HydraCompletion.ResourceReservedSQLite
 
 /-! Test both orders of direct retirement and a conflicting managed claim
 in one real named ledger. Cut launch and release replies after commit. -/

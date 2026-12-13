@@ -65,8 +65,15 @@ Open [local/hello on port 3011](http://127.0.0.1:3011/jobset/local/hello). The s
 [Compare Iets and `nix-eval-jobs`](./examples/evaluator-comparison/README.md) on the same input, or [queue a build without the web UI](./examples/headless/README.md).
 The [operator guide](./docs/manual/HydraDocs/Deployment.lean) covers durable grants and remote execution.
 
-The [Lean library](./lean/lakefile.toml) owns the shared modules. Each [service](./services/) has its own Lake package and Nix derivation. For example, `nix build .#hydra-scheduler` provides `result/bin/hydra-scheduler`.
-Use `nix build .#hydra-scheduler-unwrapped` for the native executable or `nix build .#hydra-lean-placement-interface` for the Lean planning types. See [package outputs and client checks](./docs/manual/HydraDocs/Verification.lean).
+## Build one component
+
+[Lean libraries](./packages/) own the reusable code. Each [service](./services/) owns its entry point. A component’s `lakefile.toml` lists its direct dependencies and `package.nix` describes its Nix build. The Rust applications in `subprojects/` keep their shared Cargo lock file and each have a local Nix recipe.
+
+- `nix build .#hydra-scheduler` provides `result/bin/hydra-scheduler` with SQLite configured.
+- `nix build .#hydra-scheduler-unwrapped` builds the native executable.
+- `nix build .#hydra-lean-placement-interface` gives Lean clients the planning types and their imports.
+
+See the [package map and client checks](./docs/manual/HydraDocs/Verification.lean).
 To build the launcher used by `nix run .` and `nix run .#hydra`, use `nix build .#hydra-local`.
 `nix build .#hydra` builds the original web app and administration tools and `nix build .` builds the test suite.
 
@@ -82,7 +89,7 @@ The [Helm guide](./deploy/helm/hydra/README.md#example-setups) pairs each setup 
 
 ## Develop
 
-See [AGENTS.md](./AGENTS.md) for the pinned Lean environment and checks. Start at [Hydra.lean](./lean/Hydra.lean) for the Lean modules.
+See [AGENTS.md](./AGENTS.md) for the pinned Lean environment and checks. [Hydra.lean](./packages/umbrella/Hydra.lean) collects the library imports.
 The [upstream Hydra manual](https://nixos.org/hydra/manual/) and [JSON API schema](./hydra-api.yaml) describe the original implementation.
 
 Hydra is licensed under [GPL-3.0](./COPYING).

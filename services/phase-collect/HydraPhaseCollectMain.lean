@@ -1,8 +1,8 @@
-import Hydra.Agent.RealizationTelemetry
-import Hydra.Controller.Planning.SystemdBaseline
-import Hydra.Controller.Planning.Baseline.Producer
-import Hydra.Controller.Planning.Baseline.Grpc
-import Hydra.Controller.Planning.Baseline.Relay
+import HydraNixExecution.RealizationTelemetry
+import HydraPlanning.Planning.SystemdBaseline
+import HydraPlanning.Planning.Baseline.Producer
+import HydraPlanning.Planning.Baseline.Grpc
+import HydraElasticity.Planning.Baseline.Relay
 
 open Hydra.Controller.Planning
 

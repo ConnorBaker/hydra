@@ -1,7 +1,7 @@
-import Hydra.Controller.NamedEvaluationConsumer
-import Hydra.Controller.RemoteEvaluationWork.Grpc
-import Hydra.Evaluator.SQLiteJournal
-import Hydra.Evaluator.DerivationPublication.Repair
+import HydraQueue.NamedEvaluationConsumer
+import HydraAdmission.RemoteEvaluationWork.Grpc
+import HydraEvaluation.SQLiteJournal
+import HydraEvaluation.DerivationPublication.Repair
 
 /-! Ordinary clients keep the authority index across reads, mutations and repair.
 The adapter must still validate the provisioned identity and protect its history.

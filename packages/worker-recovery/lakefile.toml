@@ -1,0 +1,21 @@
+defaultTargets = [ "HydraWorkerRecovery" ]
+name           = "hydra-lib-worker-recovery"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-completion"
+path = "../completion"
+
+[[require]]
+name = "hydra-lib-completion-api"
+path = "../completion-api"
+
+[[require]]
+name = "hydra-lib-sql"
+path = "../sql"
+
+[[lean_lib]]
+globs = [ "HydraWorkerRecovery.+" ]
+name  = "HydraWorkerRecovery"

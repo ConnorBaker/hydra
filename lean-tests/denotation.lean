@@ -2,12 +2,12 @@ module
 
 import Hydra
 import Cslib.Languages.Mech.Choreography.Basic
-import Hydra.Controller.Reconcile
-import Hydra.Scheduler.Placement
+import HydraRegistryLaws.Reconcile
+import HydraPlacement.Placement
 import Std.Sync.Mutex
-meta import Hydra.Controller.Reconcile
-meta import Hydra.Controller.ReconciliationTrace
-meta import Hydra.Scheduler.Placement
+meta import HydraRegistryLaws.Reconcile
+meta import HydraRegistryLaws.ReconciliationTrace
+meta import HydraPlacement.Placement
 
 open Hydra
 

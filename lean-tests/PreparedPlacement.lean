@@ -1,4 +1,4 @@
-import Hydra.Denotation.PreparedPlacement
+import HydraAuthority.PreparedPlacement
 
 open Hydra.Completion Hydra.PreparedPlacement
 open Hydra.GrantProposal (Call)

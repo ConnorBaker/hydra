@@ -1,13 +1,13 @@
 import Grpc
-import Hydra.Completion.SQLite
-import Hydra.Completion.Sql
-import Hydra.Evaluator.Capture
-import Hydra.Evaluator.Grpc
-import Hydra.Evaluator.Iets
-import Hydra.Evaluator.IetsJournal
-import Hydra.Evaluator.Remote
-import Hydra.Evaluator.SQLiteJournal
-import Hydra.Web.Jobsets.Durable
+import HydraCompletion.SQLite
+import HydraSql.Sql
+import HydraEvaluation.Capture
+import HydraEvaluationRpc.Grpc
+import HydraNix.Iets
+import HydraEvaluation.IetsJournal
+import HydraEvaluation.Remote
+import HydraEvaluation.SQLiteJournal
+import HydraWeb.Jobsets.Durable
 
 namespace HydraEvaluatorJournalTest
 

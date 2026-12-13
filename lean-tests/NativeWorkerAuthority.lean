@@ -1,4 +1,4 @@
-import Hydra.Web.Jobsets.NativeWorker
+import HydraWeb.Jobsets.NativeWorker
 
 open Hydra.Agent.Control (Command DispatchHandle Evidence Reply)
 open Hydra.Completion

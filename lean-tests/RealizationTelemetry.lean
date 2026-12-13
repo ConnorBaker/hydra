@@ -1,5 +1,5 @@
-import Hydra.Agent.RealizationTelemetry
-import Hydra.Controller.Planning.SystemdBaseline
+import HydraNixExecution.RealizationTelemetry
+import HydraPlanning.Planning.SystemdBaseline
 
 open Hydra.Controller.Planning
 

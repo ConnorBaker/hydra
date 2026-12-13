@@ -1,6 +1,6 @@
-import Hydra.Denotation.JobsetFlow
-import Hydra.Denotation.JobPublication
-import Hydra.Denotation.JobPublication.Reads
+import HydraExecutionLaws.JobsetFlow
+import HydraExecutionLaws.JobPublication
+import HydraExecutionLaws.JobPublication.Reads
 import VersoBlueprint
 import VersoManual
 

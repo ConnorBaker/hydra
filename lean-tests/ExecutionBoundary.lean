@@ -1,8 +1,8 @@
-import Hydra.Agent.Recovery
-import Hydra.Agent.ExecutionBoundary
-import Hydra.Agent.NixExecutionBoundary
-import Hydra.Agent.SupervisedExecution
-import Hydra.Completion.ReservedSQLite
+import HydraWorker.Recovery
+import HydraWorker.ExecutionBoundary
+import HydraNixExecution.NixExecutionBoundary
+import HydraWorkerLaws.SupervisedExecution
+import HydraCompletion.ReservedSQLite
 
 open Hydra.Agent Hydra.Agent.ExecutionAuthority Hydra.Agent.ExecutionBoundary Hydra.Agent.Recovery
 open Hydra.Completion

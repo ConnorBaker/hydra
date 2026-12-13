@@ -4,18 +4,21 @@ import argparse
 import subprocess
 from pathlib import Path
 
-from lean_workspace import packages
+from lean_workspace import targets
 
 root = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument(
+mode = parser.add_mutually_exclusive_group()
+mode.add_argument(
+    "--check-imports", action="store_true", help="Check package boundaries and the import graph without building."
+)
+mode.add_argument(
     "--update-imports", action="store_true", help="Regenerate the Nix import graph and exit."
 )
 args = parser.parse_args()
 manifest = root / "packaging/lean-imports.json"
-imports = subprocess.check_output(
-    ["lean", "-DwarningAsError=true", "--run", "packaging/LeanImports.lean"], cwd=root
-)
+checker = ["lean", "-DwarningAsError=true", "--run", "packaging/LeanImports.lean"]
+imports = subprocess.check_output(checker, cwd=root)
 if args.update_imports:
     manifest.write_bytes(imports)
     raise SystemExit(0)
@@ -24,17 +27,20 @@ if not manifest.is_file() or manifest.read_bytes() != imports:
         "Stale packaging/lean-imports.json. Run python3 scripts/check-lean.py --update-imports."
     )
 
-# Qualify dependency targets explicitly. The workspace also has root
-# libraries and executable fixtures outside the packages under services/.
-targets = []
+if args.check_imports:
+    raise SystemExit(0)
+
+# Explicit package qualifiers disambiguate library and service targets.
+build = []
 built = set()
-for directory, config in packages(root):
-    for target in config.get("lean_lib", []) + config.get("lean_exe", []):
-        name = target["name"]
-        targets.append(name if directory == Path(".") else f"{config['name']}/{name}")
-        module = target.get("root", name).replace(".", "/")
-        built.add(root / directory / target.get("srcDir", ".") / f"{module}.lean")
-subprocess.run(["lake", "build", *targets], cwd=root, check=True)
+for package, directory, target in targets(root):
+    owner = "" if directory == Path(".") else package
+    name = target["name"]
+    build.append(f"@{owner}/{name}")
+    module = target.get("root", name).replace(".", "/")
+    built.add(root / directory / target.get("srcDir", ".") / f"{module}.lean")
+subprocess.run(["lake", "build", *build], cwd=root, check=True)
+subprocess.run([*checker, "--check-visibility"], cwd=root, check=True)
 
 for source in sorted(set((root / "nixos-tests").glob("*.lean")) - built):
     # Its #eval needs the SQLite executable substituted by lean-denotation.nix.

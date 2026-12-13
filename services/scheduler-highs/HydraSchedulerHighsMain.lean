@@ -1,6 +1,6 @@
-import Hydra.Scheduler.Envelope
-import Hydra.Scheduler.Grpc
-import Hydra.Scheduler.Highs
+import HydraPlacementRpcConfig.Envelope
+import HydraPlacementRpc.Grpc
+import HydraPlacement.Highs
 
 open Hydra.Scheduler
 open Lean (Json toJson)

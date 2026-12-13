@@ -1,0 +1,312 @@
+module
+
+public import HydraEvaluationShards.ShardAuthority.IetsRun
+import all HydraEvaluationShards.ShardAuthority.Sealing
+import all HydraEvaluationShards.ShardAuthority.IetsCoverage
+public import HydraExecutionLaws.DistributedEvaluation
+public import Mathlib.Order.Directed
+
+/-!
+# Common interpretation of finite Iets report families
+
+A settled replay can justify a first citation from a different assignment.
+The shared interpretation comes from a law on the permitted results.
+Local validity alone does not impose that law.
+-/
+
+namespace Hydra.Controller.ShardAuthority.Refinement
+
+open Hydra.Evaluator Hydra.Evaluation
+open IetsCoverage (Manifest)
+open IetsRun (Config)
+open Sealing (Observation ChildReplay)
+
+variable {E : Type} {c : Config E}
+
+/-- Retain normalized job facts, without their physical origin. -/
+public abbrev Answer := List String → Outcome String Iets.Diagnostic
+
+/-- Permitted answers for one accepted input, snapshot and context. -/
+public abbrev Semantics := ParallelEvaluation.Input → Set Answer
+
+/-- Compare positives without requiring diagnostic equality. -/
+public def Preserves (left right : Answer) : Prop :=
+  ∀ name fact, left name = .present fact → right name = .present fact
+
+/-- A validated prefix or replay, independently read from an assigned journal. -/
+public structure JournalView (config : Config E) where
+  scope : SQLite.Obligation
+  chunk : Fin config.geometry.count
+  worker : IetsRun.Worker
+  assignment : SQLite.Assignment
+  cursor : ParallelEvaluation.Cursor
+
+/-- Match the configured producer and exact cursor binding. The caller must
+authenticate the route and establish authority at admission. -/
+public def JournalView.Bound (view : JournalView c) : Prop :=
+  let producer := ParallelEvaluation.attributionFor c.input view.chunk view.worker.attempt
+    view.worker.profile view.worker.authority view.worker.originStore
+  c.input.invocation = c.parent.id ∧ c.chunkFor view.scope = some view.chunk ∧
+    view.assignment.worker = Materialize.workerIdentity producer ∧
+    view.cursor.attempt = producer.attempt ∧ view.cursor.source = producer.binding
+
+/-- The actual replay projection at a physical ordinal. -/
+public def JournalView.Emits (view : JournalView c) (ordinal : Nat)
+    (name : List String) (fact : String) : Prop :=
+  ∃ row ∈ view.cursor.received[ordinal]?,
+    row.report?.bind (Materialize.positiveProjection ∘ Prod.fst) = some (name, fact)
+
+/-- Owner check and local evaluator premise. Each prefix can independently
+choose a permitted answer explaining all of its positives. -/
+public def JournalView.Sound (view : JournalView c) (allowed : Semantics) : Prop :=
+  view.Bound ∧ ∃ reference ∈ allowed c.input,
+    ∀ i name fact, view.Emits i name fact →
+      c.geometry.owner name = view.chunk ∧ reference name = .present fact
+
+/-- Exact citation including the historical assignment. -/
+public def JournalView.Cites (view : JournalView c) (report : SQLite.Report) : Prop :=
+  report.parent = c.parent ∧ report.shard = view.scope.id ∧
+    report.assignment = view.assignment ∧ view.Emits report.ordinal report.name report.fact
+
+/-- Positive facts observed across reads, independent of order, multiplicity
+and the availability of terminal markers. -/
+public def positives (views : List (JournalView c)) : Set (List String × String) :=
+  {p | ∃ view ∈ views, ∃ i, view.Emits i p.1 p.2}
+
+variable {views : List (JournalView c)} {allowed : Semantics}
+
+/-- Pairwise extension inside the permitted family suffices for a common
+interpretation of any finite collection of independently valid prefixes. -/
+public theorem common (possible : (allowed c.input).Nonempty)
+    (combine : DirectedOn Preserves (allowed c.input))
+    (valid : ∀ view ∈ views, view.Sound allowed) :
+    ∃ reference ∈ allowed c.input, ∀ p ∈ positives views, reference p.1 = .present p.2 := by
+  induction views with
+  | nil =>
+    obtain ⟨ref, permitted⟩ := possible
+    exact ⟨ref, permitted, by simp [positives]⟩
+  | cons first rest ih =>
+    obtain ⟨_, left, a, emits⟩ := valid first (by simp)
+    obtain ⟨right, b, prior⟩ := ih fun v hv => valid v (List.mem_cons_of_mem _ hv)
+    obtain ⟨ref, permitted, l, r⟩ := combine left a right b
+    refine ⟨ref, permitted, ?_⟩
+    rintro p ⟨view, member, i, found⟩
+    rcases List.mem_cons.mp member with rfl | tail
+    · exact l _ _ (emits i _ _ found).2
+    · exact r _ _ (prior p ⟨view, tail, i, found⟩)
+
+/-- Contradictory duplicates refute the premises, including within one journal. -/
+public theorem consistent (possible : (allowed c.input).Nonempty)
+    (combine : DirectedOn Preserves (allowed c.input))
+    (valid : ∀ view ∈ views, view.Sound allowed) :
+    Set.InjOn Prod.fst (positives views) := by
+  obtain ⟨_, _, ref⟩ := common possible combine valid
+  rintro ⟨x,a⟩ ha ⟨y,b⟩ hb (h : x = y)
+  subst y
+  exact Prod.ext rfl (Outcome.present.inj ((ref _ ha).symm.trans (ref _ hb)))
+
+variable {obs : Observation} {coverage : Sealing.Coverage}
+  {cert : Sealing.CertifiedCoverage} {m : Manifest}
+
+private theorem assignment_eq {a b : SQLite.Assignment} (h : a.epoch = b.epoch)
+    (w : some a.worker = some b.worker) : a = b := by
+  cases a; cases b; simp_all
+
+/-- Recover the exact child for an entry's settlement. -/
+private theorem reconciled (checked : obs.certify coverage = some cert)
+    {entry : SQLite.Entry} (member : entry ∈ obs.frontier.entries)
+    {report : SQLite.Report} (physical : report ∈ obs.physical)
+    {s e : String} {children : Array SQLite.Obligation}
+    (terminal : entry.terminal = some (.settle report.shard report.assignment s e children)) :
+    ∃ child ∈ coverage.children, report ∈ child.positives := by
+  have matched := Sealing.checked_entry checked member
+  obtain ⟨child, found, _, _, shard, epoch, worker, contains⟩ :=
+    Sealing.Observation.certify_reconciles_positives checked member
+  refine ⟨child, found, (contains report).mpr ⟨physical, ?_⟩⟩
+  cases settlement : Sealing.settledUnder entry with
+  | none => simp [Sealing.matchesEntry, settlement] at matched
+  | some p =>
+    obtain ⟨ident, stamp, writer, _, _, _, settled⟩ := Sealing.settlementBinding settlement
+    rw [terminal] at settled
+    have same := SQLite.Command.settle.inj (Option.some.inj settled)
+    exact ⟨same.1.trans (ident.trans shard.symm), same.2.1.trans
+      (assignment_eq (stamp.trans epoch.symm) (writer.trans worker.symm))⟩
+
+/-- Physical replay correspondence required for each child. Connect retained
+ordinals and assignments to the completed cursor independently of the
+meaning of the jobs. -/
+public def JournalView.Replays (view : JournalView c) (child : ChildReplay) : Prop :=
+  child.parent = c.parent ∧ child.obligation = view.scope ∧
+    child.citation.shard = view.scope.id ∧ child.citation.assignment = view.assignment ∧
+    child.citation.invocation = view.cursor.attempt.invocation ∧
+    child.citation.attempt = view.cursor.attempt.number ∧
+    child.citation.reportCount = view.cursor.next ∧ view.cursor.outcome = some .completed ∧
+    ∀ row ∈ child.positives, view.Cites row
+
+/-- Scope of the finite request. -/
+public def requested (manifest : Manifest) : Set (List String) :=
+  {name | ∃ item ∈ manifest.required, item.name = name}
+
+/-- Erase only the citation on a present report. -/
+public def lookup (manifest : Manifest) (observation : Observation) : Answer :=
+  fun name => match observation.lookup manifest.member name with
+    | .present row => .present row.fact
+    | .absent => .absent
+    | .unknown => .unknown
+    | .error e => nomatch e
+
+/-- Required facts survive even when the settled replay and first citation
+come from distinct assignments. -/
+public theorem recovered
+    (closed : m.certify obs = some cert.evidence)
+    (checked : obs.certify coverage = some cert)
+    (backed : ∀ child ∈ coverage.children, ∃ view ∈ views, view.Replays child)
+    {name : List String} (required : name ∈ requested m) :
+    ∃ first latest : SQLite.Report, obs.lookup m.member name = .present first ∧
+      first.parent = obs.frontier.parent ∧ latest ∈ obs.physical ∧
+      latest.name = name ∧ latest.fact = first.fact ∧
+      (∃ entry ∈ obs.frontier.entries, ∃ s e successors, entry.terminal =
+        some (.settle latest.shard latest.assignment s e successors)) ∧
+      ∃ child ∈ coverage.children, latest ∈ child.positives ∧
+        ∃ view ∈ views, view.Replays child ∧ view.Cites latest := by
+  have bound : obs.frontier.parent.root.scope = m.evidence ∧ cert.evidence = m.evidence := by
+    unfold Manifest.certify at closed
+    split at closed
+    · exact ⟨beq_iff_eq.mp (Bool.and_eq_true_iff.mp (by assumption)).1,
+        (Option.some.inj closed).symm⟩
+    · contradiction
+  have covered : m.member obs.frontier.parent cert.evidence name = true := by
+    obtain ⟨job, mem, same⟩ := required
+    simp only [Manifest.member, bound.1, bound.2, beq_self_eq_true, Bool.true_and]
+    obtain ⟨i,h,rfl⟩ := Array.mem_iff_getElem.mp mem
+    exact Array.any_eq_true.mpr ⟨i,h,beq_iff_eq.mpr same⟩
+  obtain ⟨_, first, _, _, found, parent, _, latest, entry, _, _, _, physical, _, key,
+    fact, member, terminal⟩ := Manifest.certify_requires_positive closed covered
+  obtain ⟨child, hc, hr⟩ := reconciled checked member physical terminal
+  obtain ⟨view, hv, evidence⟩ := backed child hc
+  have ⟨_, _, _, _, _, _, _, _, witnessed⟩ := evidence
+  exact ⟨first, latest, by simp [Sealing.Observation.lookup, found], parent,
+    physical, key, fact, ⟨entry, member, _, _, _, terminal⟩, child, hc, hr, view, hv,
+    evidence, witnessed latest hr⟩
+
+/-- Reconcile the executable first-citation lookup and the merged positive
+graph with one permitted answer throughout the finite positive manifest.
+The witnesses may include superseded attempts and concurrent prefixes. -/
+public theorem completed (possible : (allowed c.input).Nonempty)
+    (combine : DirectedOn Preserves (allowed c.input))
+    (valid : ∀ view ∈ views, view.Sound allowed)
+    (parent : obs.frontier.parent = c.parent)
+    (closed : m.certify obs = some cert.evidence)
+    (checked : obs.certify coverage = some cert)
+    (backed : ∀ child ∈ coverage.children, ∃ view ∈ views, view.Replays child) :
+    ∃ reference ∈ allowed c.input,
+      Set.EqOn (lookup m obs) reference (requested m) ∧
+      (∀ p ∈ positives views, reference p.1 = .present p.2) ∧
+      ∀ name ∈ requested m, ∃ first : SQLite.Report,
+        obs.lookup m.member name = .present first ∧ first.parent = c.parent ∧
+        ∀ fact, (name, fact) ∈ positives views ↔ fact = first.fact := by
+  obtain ⟨ref, permitted, explains⟩ := common possible combine valid
+  have witnesses : ∀ name ∈ requested m, ∃ first : SQLite.Report,
+      obs.lookup m.member name = .present first ∧ first.parent = c.parent ∧
+      (name, first.fact) ∈ positives views := by
+    intro name required
+    obtain ⟨first, latest, answer, bound, _, same, fact, _, _, _, _, v, hv, _, _, _, _, emits⟩ :=
+      recovered closed checked backed required
+    rw [same, fact] at emits
+    exact ⟨first, answer, bound.trans parent, v, hv, latest.ordinal, emits⟩
+  refine ⟨ref, permitted, ?_, explains, ?_⟩
+  · intro name hn
+    obtain ⟨first, answer, _, positive⟩ := witnesses name hn
+    have h : ref name = .present first.fact := explains _ positive
+    simp [lookup, answer, h]
+  · intro name hn
+    obtain ⟨first, answer, bound, positive⟩ := witnesses name hn
+    refine ⟨first, answer, bound, fun fact => ⟨fun found => ?_, fun eq => eq.symm ▸ positive⟩⟩
+    exact Outcome.present.inj ((explains _ found).symm.trans (explains _ positive))
+
+/-- A positive can be interpreted before a successful receipt. The caller
+links canonical rows to validated journal prefixes or replays. -/
+public theorem open_refinement (possible : (allowed c.input).Nonempty)
+    (combine : DirectedOn Preserves (allowed c.input))
+    (valid : ∀ view ∈ views, view.Sound allowed)
+    (unsealed : obs.receipt = none)
+    (cited : ∀ row ∈ obs.canonical, ∃ view ∈ views, view.Cites row) (manifest : Manifest) :
+    ∃ reference ∈ allowed c.input,
+      Distributed.knownGraph (lookup manifest obs) Set.univ ⊆
+        Distributed.knownGraph reference Set.univ := by
+  obtain ⟨ref, permitted, explains⟩ := common possible combine valid
+  refine ⟨ref, permitted, ?_⟩
+  rintro ⟨name, answer⟩ member
+  obtain ⟨scope, rfl, known⟩ := Distributed.mem_knownGraph_iff.mp member
+  refine Distributed.mem_knownGraph_iff.mpr ⟨scope, ?_, known⟩
+  cases h : obs.canonical.find? (·.name == name) with
+  | none =>
+    exact (known (by simp [lookup, Sealing.Observation.lookup, h, Sealing.covers, unsealed])).elim
+  | some row =>
+    obtain ⟨view, hv, _, _, _, emits⟩ := cited row (Array.mem_of_find?_eq_some h)
+    have exactName := Array.find?_some h
+    have same : row.name = name := beq_iff_eq.mp exactName
+    rw [same] at emits
+    have fact : ref name = .present row.fact :=
+      explains (name, row.fact) ⟨view, hv, row.ordinal, emits⟩
+    simp [lookup, Sealing.Observation.lookup, h, fact]
+
+/-- Missing requested positives prevent joint certification. -/
+public theorem missing (backed : ∀ child ∈ coverage.children, ∃ view ∈ views, view.Replays child)
+    {name : List String} (required : name ∈ requested m)
+    (silent : ∀ fact, (name, fact) ∉ positives views) :
+    ¬ ∃ candidate : Sealing.CertifiedCoverage, m.certify obs = some candidate.evidence ∧
+      obs.certify coverage = some candidate := by
+  rintro ⟨candidate, closed, checked⟩
+  obtain ⟨_, latest, _, _, _, same, _, _, _, _, _, v, hv, _, _, _, _, emits⟩ :=
+    recovered closed checked backed required
+  rw [same] at emits
+  exact silent _ ⟨v, hv, latest.ordinal, emits⟩
+
+/-- A positive announced before a takeover and the eventual normalized
+lookup agree on the requested name. The family must include both the
+historical prefix and the successful replacement replays. -/
+public theorem replacement (possible : (allowed c.input).Nonempty)
+    (combine : DirectedOn Preserves (allowed c.input))
+    (valid : ∀ view ∈ views, view.Sound allowed)
+    (parent : obs.frontier.parent = c.parent)
+    (closed : m.certify obs = some cert.evidence)
+    (checked : obs.certify coverage = some cert)
+    (backed : ∀ child ∈ coverage.children, ∃ view ∈ views, view.Replays child)
+    {before : Observation} {name : List String} {old : SQLite.Report}
+    (required : name ∈ requested m)
+    (visible : before.lookup m.member name = .present old)
+    (historical : ∃ view ∈ views, view.Cites old) :
+    lookup m obs name = lookup m before name := by
+  obtain ⟨_, _, exactOn, explains, _⟩ := completed possible combine valid parent closed checked backed
+  obtain ⟨view, hv, _, _, _, emits⟩ := historical
+  rw [Sealing.Observation.lookup_denotes, Discovery.lookup_present_iff,
+    Sealing.Observation.discovery] at visible
+  obtain ⟨row, found, eq⟩ := Option.map_eq_some_iff.mp visible
+  cases eq
+  have matched := Array.find?_some found
+  have same : old.name = name := beq_iff_eq.mp matched
+  rw [same] at emits
+  rw [exactOn required]
+  refine (explains (name, old.fact) ⟨view, hv, old.ordinal, emits⟩).trans ?_
+  simp [lookup, Sealing.Observation.lookup, found]
+
+/-- Two disjoint positives, each permitted on its own, need not be
+permitted together. Neither name is disputed by another positive. -/
+public theorem independent_is_insufficient :
+    ∃ left right : Answer,
+      left ["a"] = .present "A" ∧ right ["b"] = .present "B" ∧
+      left ["b"] = .unknown ∧ right ["a"] = .unknown ∧
+      ¬ ∃ ref ∈ ({left,right} : Set Answer),
+        ref ["a"] = .present "A" ∧ ref ["b"] = .present "B" := by
+  let left : Answer := fun n => if n = ["a"] then .present "A" else .unknown
+  let right : Answer := fun n => if n = ["b"] then .present "B" else .unknown
+  refine ⟨left, right, rfl, rfl, rfl, rfl, ?_⟩
+  rintro ⟨ref, member, a, b⟩
+  rcases Set.mem_insert_iff.mp member with rfl | h
+  · cases b
+  · have eq := Set.mem_singleton_iff.mp h
+    rw [eq] at a
+    cases a
+
+end Hydra.Controller.ShardAuthority.Refinement

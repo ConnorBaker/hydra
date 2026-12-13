@@ -1,4 +1,4 @@
-import Hydra.Store.NamedReceipt
+import HydraStore.NamedReceipt
 
 /- Exercise the production worker receipt and receiver against isolated local
 stores. The driver controls the HTTP cache and authenticates the fixture input. -/

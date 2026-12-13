@@ -1,5 +1,5 @@
-import Hydra.Evaluator.IetsInventoryJournal
-import Hydra.Evaluator.SQLiteJournal
+import HydraEvaluation.IetsInventoryJournal
+import HydraEvaluation.SQLiteJournal
 
 open Hydra.Evaluator
 open Hydra.Evaluator.IetsInventoryJournal

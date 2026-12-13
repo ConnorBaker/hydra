@@ -1,0 +1,155 @@
+module
+
+public import HydraDirectory.ExecutorDirectory
+public import HydraCompletion.Postgres
+import all HydraDirectory.ExecutorDirectory
+import HydraWorker.ReservationScope.Core
+import HydraFoundation.Hex
+import HydraRegistry.RegistrationSql
+
+/-! Persistent executor routes for a named reservation history. Provision a
+dedicated directory once. Every operation checks the pin in its transaction.
+Applications must use one protected history and retain all revisions across
+writer changes and recovery. The directory has no grant or launch authority. -/
+
+namespace Hydra.Controller.ExecutorDirectory
+
+/-- The configured destination of an evaluator or realization call. -/
+public structure Address where
+  /-- Exact host name or address accepted by the caller’s transport. -/
+  host : String
+  /-- Service port in the range 1 through 65535. -/
+  port : Nat
+  deriving DecidableEq
+
+namespace Postgres
+
+open Hydra.Completion.Postgres (Transaction transactionOn)
+open Hydra.Agent (WorkerInstance)
+open Hydra.Agent.ReservationScope (valid)
+
+private def schema := r#"
+SELECT pg_advisory_xact_lock(hashtext('hydra_executor_directory.schema'));
+CREATE SCHEMA IF NOT EXISTS hydra_executor_directory;
+CREATE TABLE IF NOT EXISTS hydra_executor_directory.pin (
+  singleton boolean PRIMARY KEY CHECK (singleton),
+  history bytea NOT NULL CHECK (octet_length(history) = 32),
+  activation bytea NOT NULL CHECK (octet_length(activation) = 32)
+);
+CREATE TABLE IF NOT EXISTS hydra_executor_directory.roles (
+  claimant numeric(20,0) NOT NULL CHECK (claimant BETWEEN 0 AND 18446744073709551615),
+  journal bytea NOT NULL,
+  revision numeric NOT NULL CHECK (revision > 0 AND revision < 'Infinity'::numeric AND scale(revision) = 0),
+  worker bytea,
+  host bytea,
+  port integer CHECK (port BETWEEN 1 AND 65535),
+  draining boolean NOT NULL,
+  PRIMARY KEY (claimant, journal),
+  CHECK ((worker IS NULL AND host IS NULL AND port IS NULL AND NOT draining) OR
+         (worker IS NOT NULL AND host IS NOT NULL AND port IS NOT NULL))
+);
+"#
+
+private def checkPin (id : Identity) : IO String := do
+  unless id.domain == "hydra_resource_reserved" && valid id.history && valid id.scope do
+    throw (IO.userError "expected a named reservation history and activation")
+  return s!"DO $$ BEGIN
+    PERFORM 1 FROM hydra_executor_directory.pin
+      WHERE history = decode('{id.history}', 'hex') AND activation = decode('{id.scope}', 'hex') FOR SHARE;
+    IF NOT FOUND THEN RAISE EXCEPTION 'Wrong executor directory history or activation'; END IF;
+    END $$;"
+
+/-- Initialize a dedicated directory for one named ledger. Repeating
+provisioning with the same pin preserves all roles and withdrawn revisions. -/
+public def provision (execute : Transaction) (id : Identity) : IO Unit := do
+  let verify ← checkPin id
+  let insert := s!"INSERT INTO hydra_executor_directory.pin VALUES
+    (true, decode('{id.history}', 'hex'), decode('{id.scope}', 'hex')) ON CONFLICT DO NOTHING;"
+  unless (← execute (schema ++ insert ++ verify) false).isEmpty do
+    throw (IO.userError "unexpected executor directory provisioning result")
+
+private def blob (text : String) : String := s!"decode('{Hex.encode text.toUTF8}', 'hex')"
+
+-- The empty byte string is reserved for realization.
+private def key : Role → IO (UInt64 × String)
+  | .realization claimant => pure (claimant, "")
+  | .evaluation claimant journal => do
+    if journal.trimAscii.isEmpty then throw (IO.userError "expected a journal authority")
+    return (claimant, journal)
+
+private def write (execute : Transaction) (verify : String) (role : Role) (expected : Nat)
+    (change : Change Address) : IO Bool := do
+  let (claimant, journal) ← key role
+  let prior := s!"claimant = {claimant} AND journal = {blob journal} AND revision = {expected}"
+  let command ← match change with
+    | .register worker address => do
+      unless !address.host.trimAscii.isEmpty && address.port > 0 && address.port < UInt16.size do
+        throw (IO.userError "expected a host and a nonzero service port")
+      if expected == 0 then
+        pure s!"INSERT INTO hydra_executor_directory.roles
+          VALUES ({claimant}, {blob journal}, 1, {blob worker.text}, {blob address.host}, {address.port}, false)
+          ON CONFLICT DO NOTHING"
+      else
+        pure s!"UPDATE hydra_executor_directory.roles SET revision = revision + 1,
+          worker = {blob worker.text}, host = {blob address.host}, port = {address.port}, draining = false
+          WHERE {prior}"
+    | .drain => pure s!"UPDATE hydra_executor_directory.roles SET revision = revision + 1,
+        draining = true WHERE {prior} AND worker IS NOT NULL"
+    | .withdraw => pure s!"UPDATE hydra_executor_directory.roles SET revision = revision + 1,
+        worker = NULL, host = NULL, port = NULL, draining = false WHERE {prior} AND worker IS NOT NULL"
+  match ← execute (verify ++ s!"WITH changed AS ({command} RETURNING 1) SELECT EXISTS (SELECT FROM changed)") false with
+  | "t" => return true
+  | "f" => return false
+  | _ => throw (IO.userError "unexpected executor directory comparison result")
+
+private def invalid := IO.userError "invalid executor directory row"
+
+private def text (encoded : String) : IO String := do
+  let some value := Hex.decode encoded >>= String.fromUTF8? | throw invalid
+  return value
+
+private def read (execute : Transaction) (id : Identity) (verify : String) : IO (Snapshot Address) := do
+  let rows ← execute (verify ++ "
+    SELECT concat_ws(':', claimant, encode(journal,'hex'), revision,
+      COALESCE(encode(worker,'hex'), ''), COALESCE(encode(host,'hex'), ''),
+      COALESCE(port,0), draining::int) FROM hydra_executor_directory.roles;") false
+  if rows.isEmpty then return .empty id
+  let mut entries : Std.HashMap Role (Nat × Option (Entry Address)) := {}
+  for row in rows.splitOn "\n" do
+    let [claim, journal, rev, worker, host, port, drain] := row.splitOn ":" | throw invalid
+    let claimant ← RegistrationSql.decodeUInt64 claim
+    let some revision := rev.toNat? | throw invalid
+    let role ← if journal.isEmpty then pure (.realization claimant : Role)
+      else pure (.evaluation claimant (← text journal))
+    let some port := port.toNat? | throw invalid
+    let entry ← if worker.isEmpty then do
+        unless port == 0 && host.isEmpty && drain == "0" do throw invalid
+        pure none
+      else do
+        let worker ← IO.ofExcept (WorkerInstance.parse (← text worker))
+        let address : Address := ⟨← text host, port⟩
+        unless !address.host.trimAscii.isEmpty && 0 < port && port < UInt16.size &&
+            (drain == "1" || drain == "0") do throw invalid
+        pure (some (⟨worker, address, drain == "1"⟩ : Entry Address))
+    if revision == 0 || entries.contains role then throw invalid
+    entries := entries.insert role (revision, entry)
+  return ⟨id, entries⟩
+
+/-- Open a provisioned directory using committed snapshots on the fenced
+writer. Even reads take a shared row lock on the pin. A failed write
+observation can mean that the comparison committed.
+Reread the role before deciding whether another change is appropriate. -/
+public def openWith (execute : Transaction) (id : Identity) : IO (Provider Address) := do
+  let verify ← checkPin id
+  unless (← execute verify false).isEmpty do throw (IO.userError "unexpected directory pin result")
+  return {
+    read := read execute id verify
+    update := fun wanted role revision change =>
+      if wanted = id then write execute verify role revision change else pure false }
+
+/-- Use the PostgreSQL writer selected by the deployment’s libpq settings. -/
+public def openProvider (psql : System.FilePath) (id : Identity) : IO (Provider Address) :=
+  openWith (transactionOn { cmd := psql.toString }) id
+
+end Postgres
+end Hydra.Controller.ExecutorDirectory

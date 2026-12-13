@@ -1,4 +1,4 @@
-import Hydra.Store.VerifiedTransfer
+import HydraStore.VerifiedTransfer
 
 open Hydra.Store
 

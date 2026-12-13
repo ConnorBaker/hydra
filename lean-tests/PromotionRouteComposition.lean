@@ -1,6 +1,6 @@
-import Hydra.Completion.Postgres.Promotion
-import Hydra.Agent.NixExecutionBoundary
-import Hydra.Agent.RecoveryPostgres.RouteConfig
+import HydraCompletion.Postgres.Promotion
+import HydraNixExecution.NixExecutionBoundary
+import HydraWorkerRecovery.RecoveryPostgres.RouteConfig
 
 open Hydra.Completion
 open Hydra.Completion.Promotion

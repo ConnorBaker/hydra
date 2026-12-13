@@ -1,4 +1,4 @@
-import Hydra.Agent.NamedAuthority.Grpc
+import HydraWorkerRpc.NamedAuthority.Grpc
 
 /-! Reuse the same dispatch across invocations, including the ambiguous
 case in which the first claim committed and the worker retries. -/

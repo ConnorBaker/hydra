@@ -1,7 +1,7 @@
-import Hydra.Agent.Recovery
-import Hydra.Agent.Grpc
-import Hydra.Completion.ReservedSQLite
-import Hydra.Transport.Grpc.Connection
+import HydraWorker.Recovery
+import HydraWorkerRpc.Grpc
+import HydraCompletion.ReservedSQLite
+import HydraTransport.Grpc.Connection
 
 open Hydra.Transport.Grpc (UnaryChannel)
 

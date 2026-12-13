@@ -1,7 +1,7 @@
-import Hydra.Controller.NamedRealizationConsumer.SQLite
-import Hydra.Completion.ResourceReservedSQLite
-import Hydra.Completion.SQLiteHistory
-import Hydra.Agent.LaunchDescriptor.NamedCapacity
+import HydraQueue.NamedRealizationConsumer.SQLite
+import HydraCompletion.ResourceReservedSQLite
+import HydraSql.SQLiteHistory
+import HydraWorker.LaunchDescriptor.NamedCapacity
 
 /-! Two reservation histories grant the identical proposal. Completion on
 one cannot send a retirement request to the other, even across a path swap. -/

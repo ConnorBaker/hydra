@@ -1,6 +1,6 @@
-import Hydra.Evaluator.ManagedIets.Detached
-import Hydra.Evaluator.SQLiteJournal
-import Hydra.Web.Jobsets.IetsDurableEvaluator
+import HydraEvaluation.ManagedIets.Detached
+import HydraEvaluation.SQLiteJournal
+import HydraWeb.Jobsets.IetsDurableEvaluator
 
 open Lean Hydra.Evaluator Hydra.Evaluator.Journal Hydra.Web.Jobsets
 

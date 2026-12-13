@@ -1,5 +1,5 @@
-import Hydra.Scheduler.Highs
-import Hydra.Scheduler.PhaseAdvice
+import HydraPlacement.Highs
+import HydraForecast.PhaseAdvice
 
 open Hydra.Scheduler
 

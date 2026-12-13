@@ -1,10 +1,10 @@
-import Hydra.Agent.NamedAuthority
-import Hydra.Agent.NamedAuthority.Grpc
-import Hydra.Agent.Recovery
-import Hydra.Agent.ReservationScope
-import Hydra.Completion.ResourceReservedSQLite
-import Hydra.Controller.ExecutorDirectory.Kubernetes
-import Hydra.Controller.WarmPool.SQLite
+import HydraWorkerRpc.NamedAuthority
+import HydraWorkerRpc.NamedAuthority.Grpc
+import HydraWorker.Recovery
+import HydraWorker.ReservationScope
+import HydraCompletion.ResourceReservedSQLite
+import HydraDirectory.ExecutorDirectory.Kubernetes
+import HydraElasticity.WarmPool.SQLite
 
 /-! Real direct permissions, charges and idle gate with a simulated
 replica provider. The fixture claims permissions but starts no processes. -/

@@ -1,9 +1,9 @@
-import Hydra.Completion.ReservedSQLite.Retirement
-import Hydra.Completion.ResourceReservedSQLite
-import Hydra.Completion.SQLiteHistory
-import Hydra.Controller.RemoteEvaluationWork.NamedCapacity
-import Hydra.Evaluator.SQLiteJournal
-import Hydra.Evaluator.JournalAuthority.SQLite
+import HydraCompletion.ReservedSQLite.Retirement
+import HydraCompletion.ResourceReservedSQLite
+import HydraSql.SQLiteHistory
+import HydraAdmission.RemoteEvaluationWork.NamedCapacity
+import HydraEvaluation.SQLiteJournal
+import HydraEvaluation.JournalAuthority.SQLite
 
 open Hydra.Completion Hydra.Controller.RemoteEvaluationWork Hydra.Evaluator
 

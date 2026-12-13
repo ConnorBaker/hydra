@@ -1,8 +1,8 @@
-import Hydra.Agent.Recovery
-import Hydra.Agent.Grpc
-import Hydra.Completion.ReservedSQLite
-import Hydra.Evaluator.DerivationEvidence
-import Hydra.Evaluator.Grpc.Endpoint
+import HydraWorker.Recovery
+import HydraWorkerRpc.Grpc
+import HydraCompletion.ReservedSQLite
+import HydraNix.DerivationEvidence
+import HydraEvaluationRpc.Grpc.Endpoint
 
 open Lean Hydra Hydra.Agent Hydra.Agent.Grpc Hydra.Completion
 open Hydra.Evaluator.Grpc (Endpoint)

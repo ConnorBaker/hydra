@@ -1,10 +1,10 @@
-import Hydra.Store.Nix.Log
-import Hydra.Web.Jobsets
-import Hydra.Web.Jobsets.NamedQueue
-import Hydra.Web.Jobsets.Remote
-import Hydra.Web.Jobsets.Timing
-import Hydra.Web.Jobsets.Gateway
-import Hydra.Web.Http
+import HydraNix.Nix.Log
+import HydraWebLocal.Jobsets
+import HydraWeb.Jobsets.NamedQueue
+import HydraWeb.Jobsets.Remote
+import HydraWebLocal.Jobsets.Timing
+import HydraWeb.Jobsets.Gateway
+import HydraWebLocal.Http
 
 open Lean
 

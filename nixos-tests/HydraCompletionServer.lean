@@ -1,5 +1,5 @@
 import Grpc
-import Hydra.Completion.Postgres
+import HydraCompletion.Postgres
 import HydraCompletionSession
 import Proto.Wire
 import Std.Sync.Mutex

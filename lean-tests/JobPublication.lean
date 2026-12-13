@@ -1,7 +1,7 @@
 module
 
-import Hydra.Denotation.JobPublication
-import all Hydra.Denotation.MembershipHistory
+import HydraExecutionLaws.JobPublication
+import all HydraIngestion.MembershipHistory
 
 open Hydra
 open Hydra.JobPublication

@@ -1,8 +1,8 @@
-import Hydra.Controller.ShardAuthority.Replacement
-import Hydra.Controller.ShardAuthority.IetsCoverage
-import Hydra.Controller.SQLiteRealizationRegistration
-import Hydra.Completion.ReservedSQLite
-import Hydra.Evaluator.SQLiteJournal
+import HydraEvaluationLaws.ShardAuthority.Replacement
+import HydraEvaluationShards.ShardAuthority.IetsCoverage
+import HydraRegistry.SQLiteRealizationRegistration
+import HydraCompletion.ReservedSQLite
+import HydraEvaluation.SQLiteJournal
 
 open Hydra.Controller Hydra.Controller.ShardAuthority Hydra.Evaluator
 open Hydra.Evaluator.ShardPlanner (Geometry)

@@ -1,4 +1,4 @@
-import Hydra.Controller.ParallelEvaluation.Grpc
+import HydraEvaluationShards.ParallelEvaluation.Grpc
 import Std.Sync.Mutex
 
 open Lean

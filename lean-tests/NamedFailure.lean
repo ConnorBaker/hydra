@@ -1,9 +1,9 @@
-import Hydra.Agent.Recovery
-import Hydra.Agent.NixExecutionBoundary
-import Hydra.Agent.LaunchDescriptor
-import Hydra.Agent.LaunchDescriptor.NamedCapacity
-import Hydra.Completion.ResourceReservedSQLite
-import Hydra.Completion.SQLiteHistory
+import HydraWorker.Recovery
+import HydraNixExecution.NixExecutionBoundary
+import HydraWorker.LaunchDescriptor
+import HydraWorker.LaunchDescriptor.NamedCapacity
+import HydraCompletion.ResourceReservedSQLite
+import HydraSql.SQLiteHistory
 
 /-! Exercise the real named journal, protected occurrence records and Nix
 failure reader. The fixture supplies retained command records in place of

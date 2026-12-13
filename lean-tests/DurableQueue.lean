@@ -1,15 +1,15 @@
-import Hydra.Controller.DurableQueue
-import Hydra.Controller.DurableQueue.SQLiteIdentity
-import Hydra.Controller.Planning
-import Hydra.Controller.SQLiteGrantProposalJournal
-import Hydra.Controller.SQLiteJobsetRunRegistry
-import Hydra.Controller.SQLiteRealizationRegistration
-import Hydra.Completion.ReservedSQLite
-import Hydra.Completion.ReservedSQLite.Retirement
-import Hydra.Completion.ResourceReservedSQLite
-import Hydra.Completion.SQLiteHistory
-import Hydra.Scheduler.Grpc
-import Hydra.Scheduler.Highs
+import HydraQueue.DurableQueue
+import HydraQueue.DurableQueue.SQLiteIdentity
+import HydraPlanning.Planning
+import HydraAdmission.SQLiteGrantProposalJournal
+import HydraRegistry.SQLiteJobsetRunRegistry
+import HydraRegistry.SQLiteRealizationRegistration
+import HydraCompletion.ReservedSQLite
+import HydraCompletion.ReservedSQLite.Retirement
+import HydraCompletion.ResourceReservedSQLite
+import HydraSql.SQLiteHistory
+import HydraPlacementRpc.Grpc
+import HydraPlacement.Highs
 import Std.Sync.Mutex
 
 open Hydra.Completion Hydra.Controller

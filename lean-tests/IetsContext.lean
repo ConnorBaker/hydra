@@ -1,7 +1,7 @@
-import Hydra.Completion.ReservedSQLite
-import Hydra.Controller.ParallelEvaluation
-import Hydra.Controller.RemoteEvaluationWork
-import Hydra.Evaluator.SQLiteJournal
+import HydraCompletion.ReservedSQLite
+import HydraEvaluationShards.ParallelEvaluation
+import HydraAdmission.RemoteEvaluationWork
+import HydraEvaluation.SQLiteJournal
 
 open Hydra.Controller
 open Hydra.Evaluator

@@ -161,7 +161,9 @@ in
         // lib.optionalAttrs (loss == "builder") {
           grpcurl = lib.getExe pkgs.grpcurl;
           workerProto = toString (
-            pkgs.writeTextDir "control.proto" (builtins.readFile ../lean/Hydra/Agent/Grpc/control.proto)
+            pkgs.writeTextDir "control.proto" (
+              builtins.readFile ../packages/worker-rpc/HydraWorkerRpc/Grpc/control.proto
+            )
           );
         };
     in

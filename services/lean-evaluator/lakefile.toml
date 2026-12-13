@@ -5,13 +5,17 @@ name           = "hydra-lean-evaluator"
 warningAsError = true
 
 [[require]]
-name = "hydra-core"
-path = "../../lean"
-
-[[require]]
 git  = "https://github.com/RileyBetts/lean-grpc.git"
 name = "lean-grpc"
 rev  = "2e7712ae2f43a26a03790b573e2d788616cef655"
+
+[[require]]
+name = "hydra-lib-evaluation"
+path = "../../packages/evaluation"
+
+[[require]]
+name = "hydra-lib-evaluation-rpc"
+path = "../../packages/evaluation-rpc"
 
 [[lean_exe]]
 moreLinkArgs = [ "-lssl", "-lcrypto", "-lleanshared", "-lLake_shared" ]

@@ -5,14 +5,15 @@ namespace HydraDocs.Publishing.Exchanges
 
 open Lean Meta Informal
 
-/-- Public exchange definitions in the protocol modules of Hydra's import closure.
+/-- Public exchange definitions in the protocol namespace of Hydra's import closure.
 Reduce abbreviations such as the global program type used by each protocol. -/
 def producers : Array Name := by_elab
   let env ← getEnv
   let mut names := #[]
   for i in [:env.header.moduleNames.size] do
-    unless (`Hydra.Protocol).isPrefixOf env.header.moduleNames[i]! do continue
+    unless env.header.moduleNames[i]!.getRoot.toString.startsWith "Hydra" do continue
     for name in env.header.moduleData[i]!.constNames do
+      unless (`Hydra.Protocol).isPrefixOf name do continue
       if isPrivateName name || name.isInternal then continue
       let some info := env.find? name | continue
       unless info matches .defnInfo _ | .opaqueInfo _ do continue

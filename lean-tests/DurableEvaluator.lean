@@ -1,8 +1,8 @@
-import Hydra.Controller.SQLiteJobsetRunRegistry
-import Hydra.Controller.SQLiteRealizationRegistration
-import Hydra.Evaluator.Prelaunch
-import Hydra.Evaluator.SQLiteJournal
-import Hydra.Web.Jobsets.IetsDurableEvaluator
+import HydraRegistry.SQLiteJobsetRunRegistry
+import HydraRegistry.SQLiteRealizationRegistration
+import HydraEvaluation.Prelaunch
+import HydraEvaluation.SQLiteJournal
+import HydraWeb.Jobsets.IetsDurableEvaluator
 
 open Hydra.Controller Hydra.Web.Jobsets
 open Hydra.Evaluator.Journal (Attempt Reader)

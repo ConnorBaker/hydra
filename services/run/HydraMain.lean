@@ -1,6 +1,6 @@
-import Hydra.Agent
-import Hydra.Controller
-import Hydra.Store.DerivationReplica.SQLite
+import HydraWorker.Agent
+import HydraDirect.Controller
+import HydraStore.DerivationReplica.SQLite
 
 open Lean
 open Hydra

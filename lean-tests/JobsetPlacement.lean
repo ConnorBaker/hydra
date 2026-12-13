@@ -1,5 +1,5 @@
-import Hydra.Controller.JobsetDispatch
-import Hydra.Scheduler.Grpc
+import HydraDirect.JobsetDispatch
+import HydraPlacementRpc.Grpc
 
 open Hydra.Controller.JobsetDispatch
 open Hydra.Scheduler (Snapshot)

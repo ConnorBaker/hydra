@@ -1,6 +1,6 @@
-import Hydra.Agent.NixExecutionBoundary
-import Hydra.Agent.NixExecutionBoundary.OutputRoot
-import Hydra.Store.Retention
+import HydraNixExecution.NixExecutionBoundary
+import HydraNixExecution.NixExecutionBoundary.OutputRoot
+import HydraStore.Retention
 
 open Lean Hydra.Agent Hydra.Agent.ExecutionBoundary Hydra.Agent.NixExecutionBoundary
 open Hydra.Store Hydra.Store.PublicationEvidence

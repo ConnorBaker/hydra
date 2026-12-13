@@ -1,4 +1,4 @@
-import Hydra.Web.Command
+import HydraWebLocal.Command
 
 open Lean Hydra.Web
 

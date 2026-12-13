@@ -1,11 +1,11 @@
-import Hydra.Controller.ExecutorDirectory.Admission
-import Hydra.Controller.SQLiteJobsetRunRegistry
-import Hydra.Controller.DurableQueue
-import Hydra.Controller.RemoteEvaluationWork.Descriptor
-import Hydra.Controller.SQLiteGrantProposalJournal
-import Hydra.Agent.LaunchDescriptor.Core
-import Hydra.Agent.ReservationScope
-import Hydra.Completion.ResourceReservedSQLite
+import HydraDirectory.ExecutorDirectory.Admission
+import HydraRegistry.SQLiteJobsetRunRegistry
+import HydraQueue.DurableQueue
+import HydraAdmission.RemoteEvaluationWork.Descriptor
+import HydraAdmission.SQLiteGrantProposalJournal
+import HydraWorker.LaunchDescriptor.Core
+import HydraWorker.ReservationScope
+import HydraCompletion.ResourceReservedSQLite
 
 open Hydra.Controller Hydra.Controller.ExecutorDirectory
 open Hydra.Completion Hydra.Agent

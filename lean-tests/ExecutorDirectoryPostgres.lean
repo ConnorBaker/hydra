@@ -1,4 +1,4 @@
-import Hydra.Controller.ExecutorDirectory.Postgres
+import HydraDirectory.ExecutorDirectory.Postgres
 
 open Hydra.Controller.ExecutorDirectory
 open Hydra.Agent (WorkerInstance)

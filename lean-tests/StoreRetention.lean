@@ -1,4 +1,4 @@
-import Hydra.Store.Retention
+import HydraStore.Retention
 
 open Hydra.Store
 open Hydra.Store.PublicationEvidence

@@ -1,0 +1,168 @@
+defaultTargets = [ "Hydra" ]
+name           = "hydra-lib-umbrella"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-admission"
+path = "../admission"
+
+[[require]]
+name = "hydra-lib-authority"
+path = "../authority"
+
+[[require]]
+name = "hydra-lib-completion"
+path = "../completion"
+
+[[require]]
+name = "hydra-lib-completion-api"
+path = "../completion-api"
+
+[[require]]
+name = "hydra-lib-delivery"
+path = "../delivery"
+
+[[require]]
+name = "hydra-lib-direct"
+path = "../direct"
+
+[[require]]
+name = "hydra-lib-directory"
+path = "../directory"
+
+[[require]]
+name = "hydra-lib-elasticity"
+path = "../elasticity"
+
+[[require]]
+name = "hydra-lib-elasticity-laws"
+path = "../elasticity-laws"
+
+[[require]]
+name = "hydra-lib-evaluation"
+path = "../evaluation"
+
+[[require]]
+name = "hydra-lib-evaluation-api"
+path = "../evaluation-api"
+
+[[require]]
+name = "hydra-lib-evaluation-laws"
+path = "../evaluation-laws"
+
+[[require]]
+name = "hydra-lib-evaluation-rpc"
+path = "../evaluation-rpc"
+
+[[require]]
+name = "hydra-lib-evaluation-shards"
+path = "../evaluation-shards"
+
+[[require]]
+name = "hydra-lib-execution-laws"
+path = "../execution-laws"
+
+[[require]]
+name = "hydra-lib-forecast"
+path = "../forecast"
+
+[[require]]
+name = "hydra-lib-ingestion"
+path = "../ingestion"
+
+[[require]]
+name = "hydra-lib-jobset-api"
+path = "../jobset-api"
+
+[[require]]
+name = "hydra-lib-metering"
+path = "../metering"
+
+[[require]]
+name = "hydra-lib-nix"
+path = "../nix"
+
+[[require]]
+name = "hydra-lib-nix-execution"
+path = "../nix-execution"
+
+[[require]]
+name = "hydra-lib-notifications"
+path = "../notifications"
+
+[[require]]
+name = "hydra-lib-placement"
+path = "../placement"
+
+[[require]]
+name = "hydra-lib-placement-laws"
+path = "../placement-laws"
+
+[[require]]
+name = "hydra-lib-placement-session"
+path = "../placement-session"
+
+[[require]]
+name = "hydra-lib-planning"
+path = "../planning"
+
+[[require]]
+name = "hydra-lib-queue"
+path = "../queue"
+
+[[require]]
+name = "hydra-lib-queue-laws"
+path = "../queue-laws"
+
+[[require]]
+name = "hydra-lib-registry"
+path = "../registry"
+
+[[require]]
+name = "hydra-lib-registry-laws"
+path = "../registry-laws"
+
+[[require]]
+name = "hydra-lib-sessions"
+path = "../sessions"
+
+[[require]]
+name = "hydra-lib-sql"
+path = "../sql"
+
+[[require]]
+name = "hydra-lib-store"
+path = "../store"
+
+[[require]]
+name = "hydra-lib-store-api"
+path = "../store-api"
+
+[[require]]
+name = "hydra-lib-store-laws"
+path = "../store-laws"
+
+[[require]]
+name = "hydra-lib-web-laws"
+path = "../web-laws"
+
+[[require]]
+name = "hydra-lib-worker"
+path = "../worker"
+
+[[require]]
+name = "hydra-lib-worker-laws"
+path = "../worker-laws"
+
+[[require]]
+name = "hydra-lib-worker-recovery"
+path = "../worker-recovery"
+
+[[require]]
+name = "hydra-lib-worker-rpc"
+path = "../worker-rpc"
+
+[[lean_lib]]
+name = "Hydra"

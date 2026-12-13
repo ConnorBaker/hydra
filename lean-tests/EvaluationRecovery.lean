@@ -1,6 +1,6 @@
-import Hydra.Completion.ResourceReservedSQLite
-import Hydra.Controller.RemoteEvaluationWork.Grpc
-import Hydra.Controller.RemoteEvaluationWork.NamedCapacity
+import HydraCompletion.ResourceReservedSQLite
+import HydraAdmission.RemoteEvaluationWork.Grpc
+import HydraAdmission.RemoteEvaluationWork.NamedCapacity
 
 /-! Seed an ordinary headless grant. Recheck attributed reports against the
 exact old and replacement receipts independently of scheduler process state. -/

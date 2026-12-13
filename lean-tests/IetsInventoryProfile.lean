@@ -1,7 +1,7 @@
-import Hydra.Completion.ReservedSQLite
-import Hydra.Controller.RemoteEvaluationWork
-import Hydra.Evaluator.Profiles
-import Hydra.Evaluator.SQLiteJournal
+import HydraCompletion.ReservedSQLite
+import HydraAdmission.RemoteEvaluationWork
+import HydraEvaluation.Profiles
+import HydraEvaluation.SQLiteJournal
 
 open Lean Hydra.Completion Hydra.Evaluator
 open Hydra.Controller.RemoteEvaluationWork

@@ -1,0 +1,90 @@
+defaultTargets = [ "HydraQueueLaws" ]
+name           = "hydra-lib-queue-laws"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+git  = "https://github.com/leanprover-community/mathlib4.git"
+name = "mathlib"
+rev  = "31ce06eaadf4a200c0e1407c5f10953cf606b8f8"
+
+[[require]]
+name = "hydra-lib-admission"
+path = "../admission"
+
+[[require]]
+name = "hydra-lib-authority"
+path = "../authority"
+
+[[require]]
+name = "hydra-lib-completion"
+path = "../completion"
+
+[[require]]
+name = "hydra-lib-evaluation"
+path = "../evaluation"
+
+[[require]]
+name = "hydra-lib-evaluation-api"
+path = "../evaluation-api"
+
+[[require]]
+name = "hydra-lib-evaluation-laws"
+path = "../evaluation-laws"
+
+[[require]]
+name = "hydra-lib-forecast"
+path = "../forecast"
+
+[[require]]
+name = "hydra-lib-foundation"
+path = "../foundation"
+
+[[require]]
+name = "hydra-lib-ingestion"
+path = "../ingestion"
+
+[[require]]
+name = "hydra-lib-nix"
+path = "../nix"
+
+[[require]]
+name = "hydra-lib-placement-laws"
+path = "../placement-laws"
+
+[[require]]
+name = "hydra-lib-planning"
+path = "../planning"
+
+[[require]]
+name = "hydra-lib-queue"
+path = "../queue"
+
+[[require]]
+name = "hydra-lib-registry-laws"
+path = "../registry-laws"
+
+[[require]]
+name = "hydra-lib-sessions"
+path = "../sessions"
+
+[[require]]
+name = "hydra-lib-sql"
+path = "../sql"
+
+[[require]]
+name = "hydra-lib-worker"
+path = "../worker"
+
+[[require]]
+name = "hydra-lib-worker-laws"
+path = "../worker-laws"
+
+[[require]]
+name = "hydra-lib-worker-rpc"
+path = "../worker-rpc"
+
+[[lean_lib]]
+globs = [ "HydraQueueLaws.+" ]
+name  = "HydraQueueLaws"

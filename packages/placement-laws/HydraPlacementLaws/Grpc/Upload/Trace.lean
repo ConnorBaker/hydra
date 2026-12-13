@@ -1,0 +1,344 @@
+import HydraFoundation.EST
+import HydraPlacementRpc.Grpc.Upload.Client
+import HydraPlacementRpc.Grpc.Upload.Delivery
+
+/-! Invert the native caller on the IO worlds of its unary adapter.
+Call witnesses alone do not imply server action or even network delivery. -/
+
+namespace Hydra.Scheduler.Grpc.Upload.Client
+
+open Hydra.Protocol
+open Hydra.Scheduler.Envelope (Limits)
+open hydra_scheduler_v1 (UploadInputPage UploadPosition UploadAck UploadId)
+open Read (World Call)
+
+variable {call : Call} {token : String} {snapshot : Snapshot} {limits : Limits}
+  {before after : World} {start next : Nat} {plan : Snapshot.Plan}
+
+/-- One unary call and its decoded acknowledgment. -/
+def Acknowledged (call : Call) (method : String) (bytes : ByteArray)
+    (before : World) (wire : UploadAck) (after : World) : Prop :=
+  ∃ payload, call method bytes before = .ok (.ok payload) after ∧ decodeAck payload = .ok wire
+
+private theorem ack_ok {method : String} {bytes : ByteArray} {wire : UploadAck}
+    (ok : ack call method bytes before = .ok (.ok wire) after) :
+    Acknowledged call method bytes before wire after := by
+  obtain ⟨result, middle, received, step⟩ := EST.bind_ok.mp ok
+  cases result with
+  | error => cases step
+  | ok payload =>
+    change EST.Out.ok (decodeAck payload) middle = EST.Out.ok (.ok wire) after at step
+    exact ⟨payload, (EST.Out.ok.inj step).2 ▸ received, (EST.Out.ok.inj step).1⟩
+
+private theorem check_ok {wire : UploadAck} {offset total : Nat}
+    (ok : check wire token snapshot offset total = .ok ()) :
+    wire = ⟨token, snapshot.id, toString offset, toString total⟩ := by
+  cases wire
+  simp [check, Response.checkAck, Except.mapError] at ok
+  split at ok <;> simp_all
+
+/-- Encoding in request order, independent of where the client flushes its buffer. -/
+def encode (snapshot : Snapshot) (rows : List Snapshot.Request) : ByteArray :=
+  rows.foldl (fun acc row => acc ++ Grpc.encodeRequestEntry snapshot.resources row) ByteArray.empty
+
+/-- Successful Append calls are indexed by the offset of the first unsent
+request and the partition sent from there. -/
+inductive Appends (call : Call) (token : String) (snapshot : Snapshot) :
+    Nat → World → List (List Snapshot.Request) → World → Prop where
+  /-- No more input pages. -/
+  | nil {world offset} : Appends call token snapshot offset world [] world
+  /-- One nonempty page with the exact advancing acknowledgment. -/
+  | cons {offset before mid after rows tail}
+      (positive : 0 < rows.length)
+      (accepted : Acknowledged call "Append"
+        (UploadInputPage.encode ⟨token, toString offset, encode snapshot rows⟩) before
+        ⟨token, snapshot.id, toString (offset + rows.length), toString snapshot.requests.size⟩ mid)
+      (rest : Appends call token snapshot (offset + rows.length) mid tail after) :
+      Appends call token snapshot offset before (rows :: tail) after
+
+private theorem append_ok {rows : List Snapshot.Request}
+    (ok : appendPage call token snapshot start next (encode snapshot rows) before =
+      .ok (.ok ()) after) :
+    Acknowledged call "Append" (UploadInputPage.encode ⟨token, toString start, encode snapshot rows⟩)
+      before ⟨token, snapshot.id, toString next, toString snapshot.requests.size⟩ after := by
+  obtain ⟨result, middle, received, step⟩ := EST.bind_ok.mp ok
+  cases result with
+  | error => cases step
+  | ok wire =>
+    change EST.Out.ok (check wire token snapshot next snapshot.requests.size) middle =
+      EST.Out.ok (.ok ()) after at step
+    obtain ⟨checked, rfl⟩ := EST.Out.ok.inj step
+    rw [← check_ok checked]
+    exact ack_ok received
+
+private theorem send_trace {rows : List Snapshot.Request} {fuel envelope : Nat}
+    (cursor : next = start + rows.length) (remaining : next + fuel = snapshot.requests.size)
+    (ok : send call limits token snapshot start next envelope (encode snapshot rows) fuel before =
+      .ok (.ok ()) after) :
+    ∃ pages, Appends call token snapshot start before pages after ∧
+      pages.flatten = rows ++ snapshot.requests.toList.drop next := by
+  induction fuel generalizing rows before start next envelope with
+  | zero =>
+    rw [send] at ok
+    simp only [Nat.add_zero] at remaining
+    split at ok
+    · subst next
+      exact ⟨[rows], .cons (by omega) (append_ok ok) .nil, by simp [remaining]⟩
+    · have empty : rows = [] := List.length_eq_zero_iff.mp (by omega)
+      cases ok
+      exact ⟨[], .nil, by simp [empty, remaining]⟩
+  | succ fuel ih =>
+    have lt : next < snapshot.requests.size := by omega
+    have remaining' : (next + 1) + fuel = snapshot.requests.size := by omega
+    have suffix := List.drop_eq_getElem_cons
+      (show next < snapshot.requests.toList.length by simpa using lt)
+    rw [suffix, Array.getElem_toList]
+    rw [send, dite_eq_left lt] at ok
+    dsimp only at ok
+    split at ok
+    · obtain ⟨pages, calls, eq⟩ := ih (rows := rows ++ [snapshot.requests[next]])
+        (start := start) (by simp [cursor, Nat.add_assoc]) remaining' (by simpa [encode] using ok)
+      exact ⟨pages, calls, by simpa using eq⟩
+    · split at ok
+      · obtain ⟨result, middle, received, step⟩ := EST.bind_ok.mp ok
+        cases result with
+        | error => cases step
+        | ok u =>
+          cases u
+          dsimp only at step
+          split at step
+          · obtain ⟨pages, calls, eq⟩ := ih (rows := [snapshot.requests[next]])
+              (start := next) rfl remaining' (by simpa [encode] using step)
+            subst next
+            exact ⟨rows :: pages, .cons (by omega) (append_ok received) calls, by simp [eq]⟩
+          · cases step
+      · cases ok
+
+/-- The acknowledged request sequence assembles back to the offered snapshot. -/
+theorem sendPages_trace
+    (ok : sendPages call limits token snapshot before = .ok (.ok ()) after) :
+    ∃ pages, Appends call token snapshot 0 before pages after ∧
+      Placement.Upload.assemble ⟨snapshot.id, snapshot.resources, snapshot.requests.size⟩
+        (Placement.Upload.position pages) = some snapshot := by
+  obtain ⟨pages, calls, ordered⟩ :=
+    send_trace (start := 0) (rows := []) (next := 0) (fuel := snapshot.requests.size)
+      (envelope := overhead token 0) rfl (by simp) ok
+  exact ⟨pages, calls, Placement.Upload.assemble_position snapshot pages (by simp [ordered])⟩
+
+private theorem finish_ok {closed : UploadAck} {extent : Nat}
+    (ok : finishExtent closed token snapshot = .ok extent) :
+    extent ≤ snapshot.requests.size ∧
+      closed = ⟨token, snapshot.id, toString 0, toString extent⟩ := by
+  unfold finishExtent at ok
+  cases parsed : closed.total.toNat? with
+  | none => simp [parsed] at ok
+  | some n =>
+    by_cases le : n ≤ snapshot.requests.size
+    · cases h : check closed token snapshot 0 n with
+      | error => simp [parsed, le, h] at ok
+      | ok =>
+        simp [parsed, le, h] at ok
+        cases ok
+        exact ⟨le, check_ok h⟩
+    · simp [parsed, le] at ok
+      cases ok
+
+/-- A successfully acknowledged input and Finish leading to the first Read
+world. No input decoder or peer is assumed. -/
+def Submitted (call : Call) (snapshot : Snapshot) (before : World)
+    (token : String) (extent : Nat) (startRead : World) : Prop :=
+  tokenShape token = true ∧
+  extent ≤ snapshot.requests.size ∧
+  ∃ opened sealed pages,
+    Acknowledged call "Begin" (header snapshot).encode before
+      ⟨token, snapshot.id, toString 0, toString snapshot.requests.size⟩ opened ∧
+    Appends call token snapshot 0 opened pages sealed ∧
+    Placement.Upload.assemble ⟨snapshot.id, snapshot.resources, snapshot.requests.size⟩
+      (Placement.Upload.position pages) = some snapshot ∧
+    Acknowledged call "Finish"
+      (UploadPosition.encode ⟨token, toString snapshot.requests.size⟩) sealed
+      ⟨token, snapshot.id, toString 0, toString extent⟩ startRead
+
+variable {endpoint : Endpoint} {deadline : Nat} {outcome : Except PlanError Snapshot.Plan}
+
+/-- The cleanup invocation can report a failure. No acknowledgment is required. -/
+def Cleanup (endpoint : Endpoint) (deadline : Nat) (token : String) (before after : World) : Prop :=
+  ∃ now middle reply, (liftM IO.monoMsNow : IO Nat) before = .ok now middle ∧
+    endpoint (min deadline (now + 250)) "Release" (UploadId.encode ⟨token⟩) middle =
+      .ok reply after
+
+/-- A successful Begin check retains exactly the decoded reply. -/
+private theorem acceptBegin_ok {wire : UploadAck} {opened : Opened snapshot}
+    (ok : acceptBegin snapshot wire = .ok opened) : opened.wire = wire := by
+  unfold acceptBegin at ok
+  split at ok
+  · split at ok <;> cases ok
+    rfl
+  · contradiction
+
+/-- Begin checks all four fields before any use of the returned token. -/
+theorem acceptBegin_iff {wire : UploadAck} :
+    (∃ opened, acceptBegin snapshot wire = .ok opened) ↔
+      tokenShape wire.upload_id = true ∧ wire.snapshot_id = snapshot.id ∧
+      wire.position = "0" ∧ wire.total = toString snapshot.requests.size := by
+  constructor
+  · rintro ⟨opened, accepted⟩
+    rw [← acceptBegin_ok accepted]
+    have canonical := check_ok opened.matched
+    exact ⟨opened.shape, congrArg UploadAck.snapshot_id canonical,
+      congrArg UploadAck.position canonical, congrArg UploadAck.total canonical⟩
+  · rintro ⟨shape, id, position, total⟩
+    have matched : check wire wire.upload_id snapshot 0 snapshot.requests.size = .ok () := by
+      simp [check, Response.checkAck, id, position, total, Except.mapError,
+        show Nat.repr 0 = "0" from rfl]
+    unfold acceptBegin
+    split
+    · split
+      · rename_i failed
+        rw [matched] at failed
+        contradiction
+      · exact ⟨_, rfl⟩
+    · contradiction
+
+/-- Rejection returns at the state immediately after the Begin call.
+No cleanup call intervenes. -/
+theorem run_rejected {wire : UploadAck} {cause : PlanError}
+    (valid : snapshot.validate ⟨snapshot.id, #[]⟩ = .ok ())
+    (received : ack (endpoint deadline) "Begin" (header snapshot).encode before = .ok (.ok wire) after)
+    (bad : acceptBegin snapshot wire = .error cause) :
+    run endpoint deadline snapshot limits before = .ok (.error cause) after := by
+  unfold run
+  simp only [valid]
+  refine EST.bind_ok.mpr ⟨_, _, received, ?_⟩
+  simp only [bad]
+  rfl
+
+/-- Ordinary returns use a handle only after the complete Begin check. -/
+inductive Return (endpoint : Endpoint) (deadline : Nat) (snapshot : Snapshot) (limits : Limits)
+    (before : World) : Except PlanError Snapshot.Plan → World → Prop where
+  /-- Reject invalid input locally. -/
+  | invalid {cause}
+      (rejected : snapshot.validate ⟨snapshot.id, #[]⟩ = .error cause) :
+      Return endpoint deadline snapshot limits before (.error (.invalidRequest cause)) before
+  /-- Begin did not return a decoded acknowledgment. -/
+  | failed {cause after}
+      (valid : snapshot.validate ⟨snapshot.id, #[]⟩ = .ok ())
+      (failure : ack (endpoint deadline) "Begin" (header snapshot).encode before =
+        .ok (.error cause) after) :
+      Return endpoint deadline snapshot limits before (.error cause) after
+  /-- An uncorrelated acknowledgment stops at Begin, including for cleanup. -/
+  | rejected {wire cause after}
+      (valid : snapshot.validate ⟨snapshot.id, #[]⟩ = .ok ())
+      (received : Acknowledged (endpoint deadline) "Begin" (header snapshot).encode before wire after)
+      (bad : acceptBegin snapshot wire = .error cause) :
+      Return endpoint deadline snapshot limits before (.error cause) after
+  /-- Cleanup uses the checked handle even after a failed exchange. -/
+  | attempted {opened : Opened snapshot} {mid last outcome after}
+      (valid : snapshot.validate ⟨snapshot.id, #[]⟩ = .ok ())
+      (received : Acknowledged (endpoint deadline) "Begin" (header snapshot).encode before opened.wire mid)
+      (body : exchange (endpoint deadline) limits opened mid = .ok outcome last)
+      (cleanup : Cleanup endpoint deadline opened.wire.upload_id last after) :
+      Return endpoint deadline snapshot limits before outcome after
+
+/-- An ordinary return stops before acquiring a handle or invokes cleanup after the exchange. -/
+theorem run_return (ok : run endpoint deadline snapshot limits before = .ok outcome after) :
+    Return endpoint deadline snapshot limits before outcome after := by
+  unfold run at ok
+  cases hv : snapshot.validate ⟨snapshot.id, #[]⟩ with
+  | error =>
+    simp only [hv] at ok
+    cases ok
+    exact .invalid hv
+  | ok u =>
+    cases u
+    simp only [hv] at ok
+    obtain ⟨result, mid, received, step⟩ := EST.bind_ok.mp ok
+    cases result with
+    | error => cases step; exact .failed (by assumption) received
+    | ok wire =>
+      dsimp only at step
+      cases accepted : acceptBegin snapshot wire with
+      | error cause =>
+        simp only [accepted] at step
+        cases step
+        exact .rejected (by assumption) (ack_ok received) accepted
+      | ok opened =>
+        simp only [accepted] at step
+        obtain ⟨value, last, body, step⟩ := EST.bind_ok.mp step
+        obtain ⟨now, middle, clock, step⟩ := EST.bind_ok.mp step
+        obtain ⟨reply, final, release, step⟩ := EST.bind_ok.mp step
+        cases step
+        exact .attempted (opened := opened) (by assumption)
+          (by rw [acceptBegin_ok accepted]; exact ack_ok received) body
+          ⟨now, middle, reply, clock, release⟩
+
+/-- A successful caller has the entire input exchange, the actual read
+loop on the acknowledged extent, and one cleanup attempt in IO order. -/
+theorem run_success (ok : run endpoint deadline snapshot limits before = .ok (.ok plan) after) :
+    snapshot.validate ⟨snapshot.id, #[]⟩ = .ok () ∧
+    ∃ token extent startRead last,
+      Submitted (endpoint deadline) snapshot before token extent startRead ∧
+      Read.readPlan (endpoint deadline) token snapshot extent startRead = .ok (.ok plan) last ∧
+      Cleanup endpoint deadline token last after := by
+  cases run_return ok with
+  | @attempted opened mid last _ _ valid received body cleanup =>
+    unfold exchange at body
+    obtain ⟨sent, sealed, sentOk, step⟩ := EST.bind_ok.mp body
+    cases sent with
+    | error => cases step
+    | ok u =>
+      cases u
+      obtain ⟨closed, startRead, closeOk, step⟩ := EST.bind_ok.mp step
+      cases closed with
+      | error => cases step
+      | ok wire =>
+        cases finish : finishExtent wire opened.wire.upload_id snapshot with
+        | error => simp only [finish] at step; cases step
+        | ok extent =>
+          simp only [finish] at step
+          obtain ⟨bound, echoed⟩ := finish_ok finish
+          obtain ⟨pages, calls, assembled⟩ := sendPages_trace sentOk
+          exact ⟨valid, opened.wire.upload_id, extent, startRead, last,
+            ⟨opened.shape, bound, mid, sealed, pages, by rw [← check_ok opened.matched]; exact received,
+              calls, assembled, by rw [← echoed]; exact ack_ok closeOk⟩, step, cleanup⟩
+
+/-- No provenance is needed for the caller's advisory observation. -/
+theorem planBefore_trace {host : String} {address : Std.Net.SocketAddressV4}
+    (ok : planBefore host address deadline snapshot limits before = .ok (.ok plan) after) :
+    let peer : Endpoint := fun d => Grpc.unaryPayloadBefore host address d limits service
+    (Placement.caller snapshot).MTr .ready [.request snapshot, .response plan] (.accepted plan) ∧
+    ∃ token extent startRead last pages,
+      Submitted (peer deadline) snapshot before token extent startRead ∧
+      Read.Trace (peer deadline) token snapshot 0 startRead pages last ∧
+      Response.reconstruct token snapshot extent pages = .ok plan ∧
+      Cleanup peer deadline token last after := by
+  unfold planBefore at ok
+  obtain ⟨_, token, extent, startRead, last, submitted, read, cleanup⟩ := run_success ok
+  obtain ⟨pages, calls, reconstructed⟩ := Read.readPlan_trace read
+  exact ⟨Response.caller_trace reconstructed, token, extent, startRead, last, pages,
+    submitted, calls, reconstructed, cleanup⟩
+
+/-- A matching service has a retained result for the submitted snapshot,
+successful codecs, and same-generation Read evidence. The independent zero
+check is needed because then the caller never requests a result page. -/
+def Matches (produces : Placement.Service.Producer) (call : Call) (snapshot : Snapshot)
+    (before : World) : Prop :=
+  ∀ token extent startRead, Submitted call snapshot before token extent startRead →
+    ∃ retained time, produces snapshot retained ∧ retained.snapshotId = snapshot.id ∧
+      Delivery.Codec snapshot retained ∧
+      Delivery.Matched call token snapshot startRead extent
+        ⟨⟨snapshot.id, snapshot.resources, snapshot.requests.size⟩, time,
+          .finished (.ok (Delivery.encodeRows retained))⟩ ∧
+      (extent = 0 → retained.selected.size = 0)
+
+/-- With producer and delivery evidence for the acknowledged submission,
+the returned plan realizes that service exchange. -/
+theorem delivered {produces : Placement.Service.Producer}
+    (ok : run endpoint deadline snapshot limits before = .ok (.ok plan) after)
+    (source : Matches produces (endpoint deadline) snapshot before) :
+    Placement.Service.Delivered produces snapshot plan := by
+  obtain ⟨_, token, extent, startRead, _, submitted, read, _⟩ := run_success ok
+  obtain ⟨_, _, produced, id, codec, matched, empty⟩ := source token extent startRead submitted
+  exact (Delivery.delivered read produced id codec matched empty).2
+
+end Hydra.Scheduler.Grpc.Upload.Client

@@ -1,7 +1,7 @@
-import Hydra.Completion.SQLite
-import Hydra.Web.Jobsets.NamedCatalog
-import Hydra.Controller.SQLiteJobsetRunRegistry
-import Hydra.Web.Jobsets.Recovery
+import HydraCompletion.SQLite
+import HydraWeb.Jobsets.NamedCatalog
+import HydraRegistry.SQLiteJobsetRunRegistry
+import HydraWeb.Jobsets.Recovery
 
 open Hydra.Controller Hydra.Web.Jobsets Hydra.Evaluator.Journal
 
@@ -52,6 +52,16 @@ private def catalog (sqlite database : System.FilePath) : IO Unit := do
   unless head.name == waiting.2 && head.evaluation.status.isNone do
     throw (IO.userError "registration alone supplied a status")
   discard <| register durable busy "new"
+  -- With two matching rows, a missing pin must not let the first row
+  -- stand in for the registration binding or expose the second row.
+  let other := (if identity.startsWith "0" then "1" else "0") ++ (identity.drop 1).toString
+  let calls ← IO.mkRef 0
+  let page := fun pin => SQLiteRealizationRegistration.scheduledPage sqlite source pin
+    #[(Lean.toJson busy).compress.toUTF8] none 2 (fun _ _ => calls.modify (· + 1))
+  let .error _ ← (page other).toBaseIO | throw (IO.userError "read another ledger’s registrations")
+  unless (← calls.get) == 0 do throw (IO.userError "decoded a registration before checking its pin")
+  discard <| page identity
+  unless (← calls.get) == 2 do throw (IO.userError "missing original registrations")
   let .page { runs := #[old], next := none, .. } ← read ⟨some next, 1⟩
     | throw (IO.userError "a fresh registration displaced the earlier attempt")
   unless old.handle.id == key.request.toNat && old.evaluation.status == some .pending &&

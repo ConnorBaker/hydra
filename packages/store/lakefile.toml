@@ -1,0 +1,29 @@
+defaultTargets = [ "HydraStore" ]
+name           = "hydra-lib-store"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-foundation"
+path = "../foundation"
+
+[[require]]
+name = "hydra-lib-nix"
+path = "../nix"
+
+[[require]]
+name = "hydra-lib-sessions"
+path = "../sessions"
+
+[[require]]
+name = "hydra-lib-sql"
+path = "../sql"
+
+[[require]]
+name = "hydra-lib-store-api"
+path = "../store-api"
+
+[[lean_lib]]
+globs = [ "HydraStore.+" ]
+name  = "HydraStore"

@@ -1,4 +1,4 @@
-import Hydra.Jobset.Service
+import HydraJobsetApi.Service
 
 open Hydra.Jobset
 

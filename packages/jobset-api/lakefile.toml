@@ -1,0 +1,9 @@
+defaultTargets = [ "HydraJobsetApi" ]
+name           = "hydra-lib-jobset-api"
+
+[leanOptions]
+warningAsError = true
+
+[[lean_lib]]
+globs = [ "HydraJobsetApi.+" ]
+name  = "HydraJobsetApi"

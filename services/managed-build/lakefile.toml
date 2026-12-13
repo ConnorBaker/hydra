@@ -5,8 +5,8 @@ name           = "hydra-managed-build"
 warningAsError = true
 
 [[require]]
-name = "hydra-core"
-path = "../../lean"
+name = "hydra-lib-managed-build"
+path = "../../packages/managed-build"
 
 [[lean_exe]]
 moreLinkArgs = [ "-lleanshared", "-lLake_shared" ]

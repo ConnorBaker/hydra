@@ -2,13 +2,14 @@
 let
   inherit (pkgs.lib) fileset;
   leanSources = fileset.fileFilter (file: file.hasExt "lean");
+  workspace = import ./lean/workspace.nix { inherit (pkgs) lib; };
+  packageSources = fileset.fileFilter (file: file.name == "lakefile.toml" || file.hasExt "lean");
   sources = fileset.toSource {
     root = ../.;
     fileset = fileset.unions [
       ../lakefile.toml
-      ../lean/lakefile.toml
-      (leanSources ../lean)
-      (fileset.fileFilter (file: file.name == "lakefile.toml" || file.hasExt "lean") ../services)
+      (packageSources ../packages)
+      (packageSources ../services)
       (leanSources ../lean-tests)
       (leanSources ../nixos-tests)
       (leanSources ../examples/headless)
@@ -17,6 +18,8 @@ let
     ];
   };
 in
+# Normal builds check only packages they use. Check every package's pins here.
+assert builtins.deepSeq workspace.packages true;
 pkgs.runCommand "check-hydra-lean-imports" { } ''
   ${leanToolchain}/bin/lean -DwarningAsError=true --run ${./LeanImports.lean} ${sources} > "$out"
   if ! ${pkgs.diffutils}/bin/diff -u ${./lean-imports.json} "$out"; then

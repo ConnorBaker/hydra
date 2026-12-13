@@ -1,7 +1,7 @@
-import Hydra.Controller.Planning.Baseline
-import Hydra.Controller.Planning.RecordingFile
-import Hydra.Controller.DurableQueue
-import Hydra.Scheduler.RecordingForecast.Coverage
+import HydraPlanning.Planning.Baseline
+import HydraPlanning.Planning.RecordingFile
+import HydraQueue.DurableQueue
+import HydraForecast.RecordingForecast.Coverage
 
 open Hydra.Scheduler Hydra.Scheduler.PhaseTelemetry
 open Hydra.Usage.PhaseRecording

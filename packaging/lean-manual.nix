@@ -13,6 +13,10 @@ let
     startSet = [ { key = "HydraDocsMain.lean"; } ];
     operator = node: map (key: { inherit key; }) graph.${node.key}.local;
   };
+  workspace = import ./lean/workspace.nix { inherit lib; };
+  libraries = builtins.filter (pkg: lib.hasPrefix "packages/" pkg.path) workspace.packages;
+  # Lake needs the declared package graph to resolve imports, even when
+  # the manual reads only some of a library's modules.
   source = lib.fileset.toSource {
     inherit root;
     fileset = lib.fileset.unions (
@@ -20,30 +24,39 @@ let
         ../docs/manual/HydraDocs/Publishing/Manual.css
         ../lean-toolchain
       ]
+      ++ map (pkg: root + "/${pkg.path}/lakefile.toml") libraries
       ++ map (node: root + "/${node.key}") modules
     );
   };
-  # setupLake writes both local Lake files. Keep the two libraries used by
-  # the manual without registering application, example or test targets.
-  lake = (import ./lean-workspace.nix { inherit lib; }).config;
-  setupLake = import ./lean-dependencies.nix {
-    inherit pkgs;
-    directPackages = [
-      "cslib"
-      "lean-grpc"
-      "mathlib"
-      "verso"
-      "VersoBlueprint"
-    ];
+  lake = workspace.root;
+  setupLake =
+    args:
+    import ./lean-dependencies.nix (
+      {
+        inherit pkgs;
+        directPackages = [
+          "cslib"
+          "lean-grpc"
+          "mathlib"
+          "verso"
+          "VersoBlueprint"
+        ];
+      }
+      // args
+    );
+  # The tools need no local targets or path dependencies.
+  setupTools = setupLake {
+    config = {
+      inherit (lake) name;
+      require = builtins.filter (dep: !(dep ? path)) lake.require;
+    };
+  };
+  setupManual = setupLake {
+    metadataOnly = true;
     config = builtins.removeAttrs lake [ "lean_exe" ] // {
       defaultTargets = [ "HydraDocs" ];
-      lean_lib = builtins.filter (
-        target:
-        builtins.elem target.name [
-          "Hydra"
-          "HydraDocs"
-        ]
-      ) lake.lean_lib;
+      lean_lib = builtins.filter (target: target.name == "HydraDocs") lake.lean_lib;
+      require = builtins.filter (dep: !(dep ? path) || lib.hasPrefix "packages/" dep.path) lake.require;
     };
   };
   compiler = {
@@ -88,13 +101,12 @@ let
       ''
         mkdir source
         cd source
-        ${setupLake}
+        ${setupTools}
         ${pkgs.patch}/bin/patch --batch --forward --fuzz=0 -d .lake/packages/VersoBlueprint -p1 \
           < ${./patches/verso-blueprint-local-graph.patch}
         lake build vbp ${lib.escapeShellArgs targets}
         mkdir -p "$out/.lake"
         mv .lake/packages "$out/.lake/"
-        mv lakefile.toml lake-manifest.json "$out/"
       '';
 in
 pkgs.stdenv.mkDerivation (finalAttrs: {
@@ -135,9 +147,10 @@ pkgs.stdenv.mkDerivation (finalAttrs: {
     runHook preBuild
     # Source pages resolve real paths beneath .lake/packages. Lake may
     # update shared-library traces when the build directory changes.
-    cp -R ${tools}/. .
+    cp -R ${tools}/.lake .
     chmod -R u+w .lake
-    export LEAN_NUM_THREADS="$NIX_BUILD_CORES"
+    ${setupManual}
+    export LEAN_SRC_PATH=${lib.escapeShellArg (lib.concatMapStringsSep ":" (pkg: pkg.path) libraries)}
     lake exe vbp build
     lake exe vbp check --site _out/site/html-multi
     node ${../scripts/check-blueprint-graph.cjs} _out/site/html-multi

@@ -1,10 +1,10 @@
 module
 
-import Hydra.Denotation.CausalAdmission
-import Hydra.Denotation.Delivery
-import Hydra.Denotation.JobPublication
-import Hydra.Denotation.StandingDemand
-import Hydra.Denotation.JobsetFlow
+import HydraExecutionLaws.CausalAdmission
+import HydraCompletionApi.Delivery
+import HydraExecutionLaws.JobPublication
+import HydraAuthority.StandingDemand
+import HydraExecutionLaws.JobsetFlow
 
 /-! How to read the evidence for one selected job. The order of the
 edges here controls presentation only. -/

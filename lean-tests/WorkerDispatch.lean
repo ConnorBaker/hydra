@@ -1,8 +1,8 @@
-import Hydra.Agent.Recovery
-import Hydra.Agent.Grpc
-import Hydra.Completion.ReservedSQLite
-import Hydra.Controller.SQLiteGrantProposalJournal
-import Hydra.Controller.WorkerDispatch.Grpc
+import HydraWorker.Recovery
+import HydraWorkerRpc.Grpc
+import HydraCompletion.ReservedSQLite
+import HydraAdmission.SQLiteGrantProposalJournal
+import HydraWorkerRpc.WorkerDispatch.Grpc
 
 open Hydra.Agent.ExecutionAuthority Hydra.Completion
 open Hydra.Controller.WorkerDispatch

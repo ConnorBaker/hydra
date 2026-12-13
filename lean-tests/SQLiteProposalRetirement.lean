@@ -1,8 +1,8 @@
-import Hydra.Completion.ReservedSQLite.Retirement
-import Hydra.Controller.ReservationGrantTrace
-import Hydra.Controller.SQLiteGrantProposalJournal
-import Hydra.Denotation.ProposalRetirement
-import Hydra.Denotation.ReservedGrant
+import HydraCompletion.ReservedSQLite.Retirement
+import HydraAdmission.ReservationGrantTrace
+import HydraAdmission.SQLiteGrantProposalJournal
+import HydraAuthority.ProposalRetirement
+import HydraCompletionApi.ReservedGrant
 import Mathlib.Data.List.Perm.Basic
 
 open Hydra.Completion

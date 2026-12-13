@@ -12,7 +12,7 @@ private partial def usesUnary (env : Environment) (root name : Name) : StateM Na
   modify (·.insert name)
   let some idx := env.getModuleIdxFor? name | return false
   let mod := env.header.moduleNames[idx]!
-  unless mod == root || (`Hydra).isPrefixOf mod || name.getPrefix == `Grpc.Server do return false
+  unless mod == root || mod.getRoot.toString.startsWith "Hydra" || name.getPrefix == `Grpc.Server do return false
   let some info := env.find? name | return false
   let some body := info.value? (allowOpaque := true) | return false
   body.getUsedConstants.anyM (usesUnary env root)

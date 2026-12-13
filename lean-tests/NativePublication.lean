@@ -1,7 +1,7 @@
-import Hydra.Completion.ReservedSQLite
-import Hydra.Completion.SQLiteHistory
-import Hydra.Controller.NativePublication.SQLite
-import Hydra.Store.Realization
+import HydraCompletion.ReservedSQLite
+import HydraSql.SQLiteHistory
+import HydraDelivery.NativePublication.SQLite
+import HydraNix.Realization
 
 open Lean Hydra.Agent Hydra.Completion Hydra.Controller Hydra.Store
 open Hydra.Controller.NativePublication

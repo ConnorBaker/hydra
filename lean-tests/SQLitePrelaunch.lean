@@ -1,4 +1,4 @@
-import Hydra.Evaluator.SQLiteJournal
+import HydraEvaluation.SQLiteJournal
 
 open Hydra.Evaluator Hydra.Evaluator.Journal
 

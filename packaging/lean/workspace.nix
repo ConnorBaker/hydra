@@ -1,0 +1,109 @@
+# Use Lake's path requirements as the package index. Keep the child
+# configurations lazy so one service need not read its siblings' files.
+{ lib }:
+
+let
+  root = builtins.fromTOML (builtins.readFile ../../lakefile.toml);
+  manifest = builtins.fromJSON (builtins.readFile ../../lake-manifest.json);
+  local = builtins.filter (req: req ? path) root.require;
+  library = req: lib.hasPrefix "packages/" req.path;
+  byName = lib.listToAttrs (map (req: lib.nameValuePair req.name req) local);
+  pinned =
+    dep:
+    builtins.attrNames dep == [
+      "git"
+      "name"
+      "rev"
+    ]
+    && builtins.any (
+      pin:
+      pin.type == "git"
+      && (pin.name == dep.name || pin.name == "«${dep.name}»")
+      && dep.git == pin.url
+      && dep.rev == pin.rev
+    ) manifest.packages;
+
+  # The Linux execution boundary embeds this executable. A dependency
+  # back to the boundary would make the helper depend on itself.
+  helperDeps = builtins.genericClosure {
+    startSet = [ { key = "hydra-managed-build"; } ];
+    operator =
+      node:
+      map (dep: { key = dep.name; }) (
+        builtins.filter (dep: dep ? path) ((read byName.${node.key}).require or [ ])
+      );
+  };
+  read = req: builtins.fromTOML (builtins.readFile (../../. + "/${req.path}/lakefile.toml"));
+  load =
+    req:
+    let
+      child = read req;
+      file = "${req.path}/lakefile.toml";
+      target = if library req then "lean_lib" else "lean_exe";
+      targets = child.${target};
+      deps = child.require or [ ];
+      valid =
+        dep:
+        if dep ? path then
+          let
+            other = byName.${dep.name};
+            prefix = if library req then ".." else "../../packages";
+          in
+          library other
+          &&
+            dep == {
+              inherit (other) name;
+              path = "${prefix}/${baseNameOf other.path}";
+            }
+        else
+          pinned dep;
+    in
+    req
+    // {
+      config =
+        assert lib.assertMsg (
+          removeAttrs child [
+            "defaultTargets"
+            "require"
+            target
+          ] == {
+            inherit (req) name;
+            inherit (root) leanOptions;
+          }
+          && child.defaultTargets == map (t: t.name) targets
+          && (library req || child.defaultTargets == [ req.name ])
+          && builtins.all (t: (t.srcDir or ".") == ".") targets
+        ) "Unsupported package settings in ${file}";
+        assert lib.assertMsg (
+          lib.allUnique (map (dep: dep.name) deps) && builtins.all valid deps
+        ) "Dependency mismatch in ${file}";
+        assert lib.assertMsg (
+          req.name != "hydra-managed-build"
+          || builtins.all (dep: dep.key != "hydra-lib-nix-execution") helperDeps
+        ) "The managed build helper cannot import its execution boundary.";
+        child;
+    };
+  packages = map load local;
+  services = lib.listToAttrs (
+    map (
+      pkg: lib.nameValuePair pkg.name ((builtins.head pkg.config.lean_exe) // { srcDir = pkg.path; })
+    ) (builtins.filter (pkg: !library pkg) packages)
+  );
+in
+assert lib.assertMsg (
+  lib.allUnique (map (dep: dep.name) root.require)
+  && lib.allUnique (map (dep: dep.path) local)
+  && builtins.all (
+    req:
+    builtins.match "(packages|services)/[a-z0-9-]+" req.path != null
+    &&
+      req == {
+        name = (if library req then "hydra-lib-" else "hydra-") + baseNameOf req.path;
+        inherit (req) path;
+      }
+  ) local
+) "Expected a unique Lake package name and path for each library and service";
+{
+  inherit root packages services;
+  programs = builtins.attrValues services;
+}

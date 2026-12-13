@@ -5,8 +5,8 @@ name           = "hydra-direct-gateway"
 warningAsError = true
 
 [[require]]
-name = "hydra-core"
-path = "../../lean"
+name = "hydra-lib-web-local"
+path = "../../packages/web-local"
 
 [[lean_exe]]
 moreLinkArgs = [ "-lleanshared", "-lLake_shared" ]

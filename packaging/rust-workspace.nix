@@ -113,11 +113,14 @@ let
   };
   workspace = craneLib.buildPackage buildArgs;
 
-  # Follow local production dependencies, including build scripts and all
+  # Include dev-dependencies only for the crate under test. Follow build scripts and all
   # target tables. Cargo resolves versions, features and platform predicates.
   workspaceDeps = (lib.importTOML ../Cargo.toml).workspace.dependencies;
   localDeps =
-    { key }:
+    {
+      key,
+      testRoot ? false,
+    }:
     let
       manifest = lib.importTOML (key + "/Cargo.toml");
       paths =
@@ -135,15 +138,26 @@ let
         );
     in
     lib.concatMap (
-      section: paths (section.dependencies or { }) ++ paths (section.build-dependencies or { })
+      section:
+      paths (section.dependencies or { })
+      ++ paths (section.build-dependencies or { })
+      ++ lib.optionals testRoot (paths (section.dev-dependencies or { }))
     ) ([ manifest ] ++ builtins.attrValues (manifest.target or { }));
 
   componentSource =
-    crate:
+    {
+      crate,
+      testRoot ? false,
+    }:
     let
       members = map (m: m.key) (
         builtins.genericClosure {
-          startSet = [ { key = crate; } ];
+          startSet = [
+            {
+              key = crate;
+              inherit testRoot;
+            }
+          ];
           operator = localDeps;
         }
       );
@@ -158,6 +172,7 @@ let
           queries
         ]
         ++ lib.optional (lib.elem ../subprojects/crates/proto members) schemas
+        ++ lib.optional (lib.elem ../subprojects/crates/test-utils members) ../subprojects/hydra/sql/hydra.sql
         ++ lib.concatMap (dir: [
           (dir + "/Cargo.toml")
           (sources (dir + "/src"))
@@ -168,8 +183,14 @@ let
     };
 
   # Cargo still needs targets for every manifest in the workspace. Reuse
-  # Crane's dependency skeleton for members outside this binary's closure.
+  # Crane's dependency skeleton for members outside the selected target's closure.
   dummySrc = craneLib.mkDummySrc commonArgs;
+  componentArgs = args: {
+    src = componentSource args;
+    postPatch = ''
+      cp -r --update=none ${dummySrc}/subprojects .
+    '';
+  };
   buildHydraBinary =
     { crate, meta }:
     let
@@ -177,12 +198,9 @@ let
     in
     craneLib.buildPackage (
       buildArgs
+      // componentArgs { inherit crate; }
       // {
         inherit pname;
-        src = componentSource crate;
-        postPatch = ''
-          cp -r --update=none ${dummySrc}/subprojects .
-        '';
         cargoBuildExtraArgs = "--bin ${pname}";
         meta = {
           mainProgram = pname;
@@ -235,6 +253,21 @@ in
     clippyAll
     tests
     ;
+
+  protoTests = callPackage ../subprojects/crates/proto/package.nix {
+    inherit craneLib;
+    testArgs =
+      crate:
+      commonArgs
+      // componentArgs {
+        inherit crate;
+        testRoot = true;
+      }
+      // {
+        inherit cargoArtifacts;
+        doInstallCargoArtifacts = false;
+      };
+  };
 
   hydra-builder = callPackage ../subprojects/hydra-builder/package.nix { inherit buildHydraBinary; };
 

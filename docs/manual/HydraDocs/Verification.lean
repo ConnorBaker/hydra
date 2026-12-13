@@ -89,34 +89,52 @@ In the pinned Lean shell, check a client against the compiled {bpref "jobset-ser
 ```
 api=$(nix build --no-link --print-out-paths .#hydra-lean-jobset-interface)
 LEAN_PATH="$api/lib/lean" lean --stdin <<'LEAN'
-import Hydra.Jobset.Service
+import HydraJobsetApi.Service
 #check Hydra.Jobset.Service.trigger
 LEAN
 ```
 
 The other `hydra-lean-<domain>-interface` packages provide the evaluator backend and journal (`evaluation`), snapshot and plan types (`placement`), reserved completion store (`completion`) and realization and destination capabilities (`store`).
 
-Use `hydra-lean-interfaces` for all five. Lean searches the first matching `Hydra` directory. For a smaller combination, request one tree from the flake’s `lib.mkLeanInterface` with `system` and a list of `modules`, for example `[ "Hydra.Jobset.Service" "Hydra.Evaluator.Backend" ]`. Choosing an adapter also includes its imports.
-
-The build caches external Lean imports separately from Hydra sources. A combined client can reuse a cache from a fully selected interface and add the remaining imports. The installed tree still contains the import, editor and interpreter artifacts for the full selection.
+Use `hydra-lean-interfaces` for all five. For a smaller combination, pass `system` and a list of `modules` to the flake’s `lib.mkLeanInterface`, for example `[ "HydraJobsetApi.Service" "HydraEvaluationApi.Backend" ]`. Choosing an adapter also includes its imports.
 
 These packages support checking Lean clients and interpreting Lean code. Native executables require a separate Lake build with object files and any external libraries.
 
-Run `nix build --no-link .#checks.x86_64-linux.hydra-lean-interface-client` to compile and run the example in `packaging/InterfaceClient.lean`. The proof shows that a scheduled build has no realized path. The executable checks that it can still report a path.
+Run `nix build --no-link .#checks.x86_64-linux.hydra-lean-interface-client` to compile and run the example in `packaging/InterfaceClient.lean`. The proof shows that `Build.scheduled` leaves the realized path absent. The example checks that the evaluator’s reported path remains visible.
 
 ## Service packages
 %%%
 tag := "service-packages"
 %%%
 
-Run Lake from the workspace root. Its manifest pins dependencies for the manual, fixtures, `hydra-core` and each service under `services/`. The core package owns the `Hydra` module tree so that independent imports cannot hide one another on the Lean search path. Each service has a Lake package containing its executable target and entry point.
+Run Lake from the repository root. The root package owns the manual and fixtures. Its manifest pins the workspace dependencies. Each library or service owns a `lakefile.toml` with its direct requirements and a `package.nix` with its build recipe. The `Hydra` umbrella is for exploring the combined model. The workspace check builds all packages, including modules outside that umbrella.
+
+:::table +header
+* * Task
+  * Source directory
+* * Define a client contract
+  * Under `packages/`, choose `jobset-api/`, `evaluation-api/`, `placement-api/`, `completion-api/` or `store-api/`
+* * Trace an admission decision
+  * `packages/admission/` for proposals and `packages/queue/` for durable queue state
+* * Follow a planner call
+  * `packages/placement-session/` for the exchange and `packages/placement-rpc/` for gRPC
+* * Change a service entry point
+  * `services/`, for example `services/scheduler/`
+* * Review the combined imports
+  * `packages/umbrella/Hydra.lean`
+:::
 
 ```
+lake build @hydra-lib-jobset-api
+lake build @hydra-scheduler
 lake build Hydra
-lake build hydra-scheduler/hydra-scheduler
 ```
 
-The Nix build projects each target from these package declarations. The checked import graph in `packaging/lean-imports.json` selects its sources, including transitive imports. Common modules can be reused across derivations. `python3 scripts/check-isolation.py` changes sources and package settings in private copies and checks which derivations change.
+[Lake](https://lean-lang.org/doc/reference/latest/Build-Tools-and-Distribution/Lake/) resolves local requirements relative to the package that declares them. Each library has a distinct first module component. For example, `HydraJobsetApi.Service` defines `Hydra.Jobset.Service`. The module lives in `packages/jobset-api/HydraJobsetApi/Service.lean`. Existing clients update `import Hydra.Jobset.Service` to `import HydraJobsetApi.Service` and can keep using the same declaration names.
+
+The [pinned Lean implementation](https://github.com/leanprover/lean4/blob/0b77e12952ad39077d80d8bd6b66d601f225c321/src/Lean/Util/Path.lean#L56-L82) selects the first matching root before looking for the rest of a module path. For example, split `Hydra.A`, `Hydra.B` and `Hydra.C` across three packages. Lake can pass explicit artifact paths to the compiler, but a standalone client using `LEAN_PATH` misses imports in all six directory orders. Giving the libraries distinct roots allows the same client to find all three. Separate roots also let the manual locate each source file.
+
+Like [Nix’s store library](https://github.com/NixOS/nix/blob/2.34.0/src/libstore/package.nix), each component keeps its recipe beside its sources. Hydra uses the checked imports in `packaging/lean-imports.json` to select modules and their dependencies. A program can use part of a library. Changing a module outside the selected imports should leave that program’s derivation unchanged.
 
 Choose the output that matches the consumer.
 
@@ -127,18 +145,24 @@ Choose the output that matches the consumer.
 * * Operator
   * `hydra-scheduler`
   * Scheduler with its SQLite tool configured
+* * Library developer
+  * `hydra-lib-jobset-api`
+  * Library sources and compiled Lean modules
+* * Runtime packager
+  * `hydra-lib-jobset-api^runtime`
+  * Shared library for native code
 * * Service packager
   * `hydra-scheduler-unwrapped`
   * Native executable with its runtime dependencies
 * * Lean build
   * `hydra-scheduler-unwrapped^modules`
-  * Compiled entry-point modules and interpreter data
+  * Compiled entry-point modules and interpreter data. Load them with the corresponding library imports.
 * * Interface client
   * `hydra-lean-placement-interface`
   * Compiled planning types and their imports
 :::
 
-On Linux, executables load the Lean shared library from `hydra-lean-shared`. Programs that use Lake also load its `lake` output. The shared libraries count once across a deployment. A single executable may still have a large closure. Compare the runtime paths with `nix path-info -Sh` after building them. The compiler, manual, VM tests and compiled modules have separate outputs.
+On Linux, executables load the Lean shared library from `hydra-lean-shared`. Programs that use Lake also load its `lake` output. Identical store paths count once across a deployment. Services that use different modules can have different builds of the same library. A single executable may still have a large closure. Compare the runtime paths with `nix path-info -Sh` after building them. The compiler, manual, VM tests and compiled modules have separate outputs.
 
 ## Integration test backends
 %%%
@@ -154,34 +178,30 @@ An all-container HAProxy run also exercised the application exchange and listene
 tag := "verification-focused"
 %%%
 
-An edit confined to one program should leave unrelated programs’ derivations unchanged. Build the scheduler with `nix build -L --no-link .#hydra-lean-runtime.components.hydra-scheduler`. The scheduler app also supplies the SQLite executable. The `hydra-lean-runtime.production` package collects all production executables.
+An edit confined to one program should leave unrelated programs’ derivations unchanged. Build the scheduler with `nix build -L --no-link .#hydra-scheduler-unwrapped`. The scheduler app also supplies the SQLite executable. The `hydra-lean-runtime.production` package collects all production executables.
 
-Nix follows each Lean executable’s imports through `packaging/lean-imports.json` and links it separately. The five Rust workspace programs build separately with the same workspace features.
+Nix follows each Lean executable’s imports through `packaging/lean-imports.json` and links it separately. Rust workspace packages have separate Nix builds.
 
-Build the {bpref "direct-jobset-profile"}[direct gateway] alone with `nix build -L --no-link .#hydra-lean-runtime.components.hydra-direct-gateway`. If your Lean code relied on transitive imports, add the modules it needs explicitly.
+Build the {bpref "direct-jobset-profile"}[direct gateway] alone with `nix build -L --no-link .#hydra-direct-gateway-unwrapped`. If your Lean code relied on transitive imports, add the modules it needs explicitly.
 
 :::table +header
 * * Direct gateway imports
   * Additional client import
-* * `Hydra.Agent.Direct` for selected builds
-  * `Hydra.Agent` for replica staging
-* * `Hydra.Scheduler.Snapshot.Basic` for indexed planning and validation
-  * `Hydra.Scheduler.Snapshot` for the reference model and the {bpref "snapshot-planner-equivalence"}[planner] and {bpref "snapshot-validation-equivalence"}[validator] proofs
-* * `Hydra.Protocol.JobsetGateway.Core` for checked replies
-  * `Hydra.Protocol.JobsetGateway.Handler` for {bpref "jobset-gateway-substitution"}[caller trace proofs]
+* * `HydraNix.Direct` for selected builds
+  * `HydraWorker.Agent` for replica staging
+* * `HydraPlacementApi.Snapshot.Basic` for indexed planning and validation
+  * `HydraPlacement.Snapshot` for the reference model and the {bpref "snapshot-planner-equivalence"}[planner] and {bpref "snapshot-validation-equivalence"}[validator] proofs
+* * `HydraJobsetApi.Protocol.JobsetGateway.Core` for checked replies
+  * `HydraWebLaws.Protocol.JobsetGateway.Handler` for {bpref "jobset-gateway-substitution"}[caller trace proofs]
 :::
 
 The direct pool defaults to `planFast` and checks proposals with `validateFast`. In proofs relating them to the reference operations, rewrite with `Snapshot.plan_eq_fast` and `Snapshot.validate_eq_fast` where `rfl` no longer suffices.
 
-`Hydra.Denotation.Evaluation` and `Hydra.Denotation.Realization` import `Mathlib.Data.Set.Operations`. Import `Mathlib.Data.Set.Basic` or `Mathlib.Data.Set.Prod` explicitly if you need their additional lemmas.
-
-`packaging/lean-roles.nix` guides cache sharing. A program reuses a group only if it needs all its sources and prerequisites. A smaller import can compile a subset separately. Leave the hints in place when adding an import. Update a hint if you rename or remove a listed library.
-
-Nix groups Batteries, CSLib and Mathlib together. On a cold build, the direct gateway starts with just the shared imports it needs from this group. Lake builds their transitive dependencies. Nix can still fetch whole package sources. Other programs can extend this cache with the remaining shared imports and then add private imports. A cold full build pays for an extra link before compiling the remaining imports. Adopting this layout can cause a one-time rebuild of programs whose sources stayed the same.
+`HydraStoreApi.Evaluation` and `HydraStoreApi.Realization` import `Mathlib.Data.Set.Operations`. Import `Mathlib.Data.Set.Basic` or `Mathlib.Data.Set.Prod` explicitly if you need their additional lemmas.
 
 In the pinned Lean shell, regenerate the graph after changing imports, source paths or Lake targets with `python3 scripts/check-lean.py --update-imports`. Run `nix build --no-link .#checks.x86_64-linux.lean-imports` to compare it with source headers.
 
-With flake inputs cached, run `python3 scripts/check-isolation.py` in the same shell to compare package paths after edits to temporary copies of tracked files. For `hydra-local-direct`, this check also compares staged Lean sources and requested Batteries, CSLib and Mathlib imports with the import graph. For `lean-laws`, it checks that the production executables and their entry modules are present and that editing the `hydra-check-nix-store` VM verifier leaves the check unchanged. Build the affected component and run its fixtures to check linking and execution.
+With flake inputs cached, run `python3 scripts/check-isolation.py` in the same shell. It compares package paths after edits to temporary copies of tracked files. Build the affected component and run its fixtures to check linking and execution.
 
 Run `nix build -L --no-link .#checks.x86_64-linux.lean-laws` for the standalone journal, recovery, allocation and publication checks. To run the collector and mixed-journal check on its own, use `nix build -L --no-link .#checks.x86_64-linux.iets-inventory-journal`.
 

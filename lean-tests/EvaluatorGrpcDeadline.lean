@@ -1,5 +1,5 @@
-import Hydra.Evaluator.Grpc
-import Hydra.Evaluator.Grpc.Start
+import HydraEvaluationRpc.Grpc
+import HydraEvaluationRpc.Grpc.Start
 
 open Hydra.Evaluator Std.Async Std.Net
 open hydra_evaluator_v1 (StartRequest StartReply)

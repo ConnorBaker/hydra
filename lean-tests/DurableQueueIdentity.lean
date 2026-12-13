@@ -1,6 +1,6 @@
-import Hydra.Controller.SQLiteGrantProposalJournal
-import Hydra.Controller.SQLiteJobsetRunRegistry
-import Hydra.Completion.ReservedSQLite
+import HydraAdmission.SQLiteGrantProposalJournal
+import HydraRegistry.SQLiteJobsetRunRegistry
+import HydraCompletion.ReservedSQLite
 import Lean.Data.Json
 
 open Hydra.Completion Hydra.Controller

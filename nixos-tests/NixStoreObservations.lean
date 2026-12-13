@@ -1,6 +1,6 @@
 module
 
-import Hydra.Store.Nix
+import HydraNix.Nix
 
 open Hydra.Store.Nix
 

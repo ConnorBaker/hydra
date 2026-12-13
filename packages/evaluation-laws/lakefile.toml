@@ -1,0 +1,55 @@
+defaultTargets = [ "HydraEvaluationLaws" ]
+name           = "hydra-lib-evaluation-laws"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+git  = "https://github.com/leanprover/cslib.git"
+name = "cslib"
+rev  = "9e39574834fb71045320561c54dd2408e95edda8"
+
+[[require]]
+git  = "https://github.com/leanprover-community/mathlib4.git"
+name = "mathlib"
+rev  = "31ce06eaadf4a200c0e1407c5f10953cf606b8f8"
+
+[[require]]
+name = "hydra-lib-authority"
+path = "../authority"
+
+[[require]]
+name = "hydra-lib-evaluation"
+path = "../evaluation"
+
+[[require]]
+name = "hydra-lib-evaluation-api"
+path = "../evaluation-api"
+
+[[require]]
+name = "hydra-lib-evaluation-rpc"
+path = "../evaluation-rpc"
+
+[[require]]
+name = "hydra-lib-evaluation-shards"
+path = "../evaluation-shards"
+
+[[require]]
+name = "hydra-lib-execution-laws"
+path = "../execution-laws"
+
+[[require]]
+name = "hydra-lib-foundation"
+path = "../foundation"
+
+[[require]]
+name = "hydra-lib-ingestion"
+path = "../ingestion"
+
+[[require]]
+name = "hydra-lib-sessions"
+path = "../sessions"
+
+[[lean_lib]]
+globs = [ "HydraEvaluationLaws.+" ]
+name  = "HydraEvaluationLaws"

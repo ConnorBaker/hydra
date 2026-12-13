@@ -1,5 +1,5 @@
-import Hydra.Evaluator.SQLiteJournal
-import Hydra.Evaluator.JournalAuthority.SQLite
+import HydraEvaluation.SQLiteJournal
+import HydraEvaluation.JournalAuthority.SQLite
 
 open Hydra.Evaluator Hydra.Evaluator.Journal
 

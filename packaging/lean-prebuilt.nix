@@ -1,13 +1,12 @@
 {
   pkgs,
   leanToolchain,
-  modules,
-  commonModules ? [ ],
   # Interface clients need interpreter artifacts but no native executable.
   interfaceSets ? null,
 }:
 let
   inherit (pkgs) lib;
+  roots = import ./lean/prebuilt-roots.nix;
   setupLake = args: import ./lean-dependencies.nix ({ inherit pkgs; } // args);
   # Package dependencies follow the pinned Lake manifest. Vir.Hash is normally
   # inherited via VersoBlueprint. Require it directly for native builds.
@@ -115,24 +114,24 @@ let
       # from a selected profile in this family, without building any Hydra code.
       shared =
         if interfaceSets == null then
-          imports group modules
+          common ++ imports group roots.shared
         else
           lib.foldl' (
             best: candidate: if builtins.length candidate > builtins.length best then candidate else best
           ) [ ] (map (imports group) interfaceSets);
-      # Start with the shared imports used by the smaller role. Other
-      # readers can extend the same package tree with the remaining imports.
-      common = imports group commonModules;
+      common = if interfaceSets == null then imports group roots.base else [ ];
       remaining = lib.subtractLists common shared;
-      extend = base: extra: if extra == [ ] then base else build group extra base;
-      base = extend null common;
+      extend =
+        layers: extra:
+        layers ++ lib.optional (extra != [ ]) (build group extra (lib.last ([ null ] ++ layers)));
+      base = extend [ ] common;
       full = extend base remaining;
     in
     group
     // {
       # Add only the requested imports absent from this family's common set.
       # Lake resolves their transitive imports against the cached artifacts.
-      forModules =
+      layersForModules =
         names:
         let
           requested = imports group names;
@@ -141,17 +140,34 @@ let
         extend (if needsFull then full else base) (lib.subtractLists shared requested);
     };
   built = map prebuild groups;
+  select = modules: builtins.filter (group: imports group modules != [ ]) built;
 in
 {
   hasGrpc = modules: imports grpc modules != [ ];
+  # Resolve once per consumer closure. The same package tree supplies the
+  # Lean imports and the corresponding native objects.
+  providers =
+    modules:
+    map (
+      group:
+      let
+        layers = group.layersForModules modules;
+      in
+      {
+        inherit (group) name roots;
+        inherit layers;
+        packages = group.require ++ group.inherited;
+        root = lib.last layers;
+      }
+    ) (select modules);
   prepare =
     {
       modules,
       config,
     }:
     let
-      selected = builtins.filter (group: imports group modules != [ ]) built;
-      prebuilt = map (group: group.forModules modules) selected;
+      selected = select modules;
+      prebuilt = map (group: lib.last (group.layersForModules modules)) selected;
     in
     setupLake ((settings selected config) // { inherit prebuilt; });
 }

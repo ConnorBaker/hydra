@@ -1,4 +1,4 @@
-import Hydra.Completion.Promotion.PartitionFence
+import HydraExecutionLaws.Promotion.PartitionFence
 
 open Hydra.Completion.Promotion
 open Hydra.Completion.Promotion.PartitionFence

@@ -1,6 +1,6 @@
 module
 
-import Hydra.Protocol.RangeSession
+import HydraEvaluationLaws.Protocol.RangeSession
 public import HydraDocs.Diagrams.ChoreographyData
 
 namespace HydraDocs.RangeDiagramData

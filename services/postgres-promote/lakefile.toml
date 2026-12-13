@@ -5,8 +5,12 @@ name           = "hydra-postgres-promote"
 warningAsError = true
 
 [[require]]
-name = "hydra-core"
-path = "../../lean"
+name = "hydra-lib-completion"
+path = "../../packages/completion"
+
+[[require]]
+name = "hydra-lib-worker-recovery"
+path = "../../packages/worker-recovery"
 
 [[lean_exe]]
 moreLinkArgs = [ "-lleanshared", "-lLake_shared" ]

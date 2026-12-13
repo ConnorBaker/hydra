@@ -1,16 +1,16 @@
-import Hydra.Controller.NamedDelivery.Issuance
-import Hydra.Controller.NamedDelivery.Command
-import Hydra.Controller.NamedDelivery.SQLite.Worker
-import Hydra.Agent.Recovery
-import Hydra.Agent.ReservationScope
-import Hydra.Controller.NamedRetention
-import Hydra.Completion.ResourceReservedSQLite
-import Hydra.Agent.ExecutionBoundary
-import Hydra.Agent.LaunchDescriptor.NamedCapacity
-import Hydra.Agent.NixExecutionBoundary.Result
-import Hydra.Agent.NixExecutionBoundary.OutputRoot
-import Hydra.Store.VerifiedTransfer
-import Hydra.Store.PublicationRecovery
+import HydraDelivery.NamedDelivery.Issuance
+import HydraDelivery.NamedDelivery.Command
+import HydraDelivery.NamedDelivery.SQLite.Worker
+import HydraWorker.Recovery
+import HydraWorker.ReservationScope
+import HydraDelivery.NamedRetention
+import HydraCompletion.ResourceReservedSQLite
+import HydraWorker.ExecutionBoundary
+import HydraWorker.LaunchDescriptor.NamedCapacity
+import HydraNixExecution.NixExecutionBoundary.Result
+import HydraNixExecution.NixExecutionBoundary.OutputRoot
+import HydraStore.VerifiedTransfer
+import HydraStoreLaws.PublicationRecovery
 
 /-! A protected, synthetic joined report in a real named SQLite history.
 Use two private local Nix stores. Only the production adapter installs roots. -/

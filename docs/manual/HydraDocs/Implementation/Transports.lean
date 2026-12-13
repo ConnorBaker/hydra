@@ -1,8 +1,8 @@
-import Hydra.Agent.Grpc.Routes
-import Hydra.Controller.WorkerDispatch.Grpc
-import Hydra.Scheduler.Grpc
-import Hydra.Transport.Grpc.Reply
-import Hydra.Transport.Grpc.Routes
+import HydraWorkerLaws.Grpc.Routes
+import HydraWorkerRpc.WorkerDispatch.Grpc
+import HydraPlacementRpc.Grpc
+import HydraTransport.Grpc.Reply
+import HydraTransport.Grpc.Routes
 import VersoBlueprint
 import VersoManual
 
