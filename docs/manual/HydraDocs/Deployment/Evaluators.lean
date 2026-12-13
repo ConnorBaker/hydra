@@ -252,7 +252,9 @@ Stop at the initial maximum report row ID or inventory error. Failed exports lea
 
 # Trigger registry listener
 
-`nix run .#hydra-trigger-registry -- ./registry.json 127.0.0.1:50080` serves the {bpref "native-trigger-registry"}[trigger registry] over trusted h2c. Supply IPv4 or bracketed IPv6 (`[::1]:50080`), stable `authority` and one backend. The app pins database clients.
+`nix run .#hydra-trigger-registry -- ./registry.json 127.0.0.1:50080` serves the {bpref "native-trigger-registry"}[trigger registry] over trusted h2c. Supply IPv4 or bracketed IPv6 (`[::1]:50080`), stable `authority` and one backend. The app pins both database clients.
+
+To include only one client, run `nix run .#hydra-trigger-registry-sqlite` or `nix run .#hydra-trigger-registry-postgres` with the same arguments. Both packages use the same listener. An absolute `executable` in the configuration takes precedence over the packaged client. For an omitted client, the listener also accepts `HYDRA_TRIGGER_REGISTRY_SQLITE` or `HYDRA_TRIGGER_REGISTRY_PSQL`.
 
 * `"backend": "sqlite"` and absolute `database` for colocated listeners.
 * `"backend": "postgres"` and `postgres` with `service` and absolute `serviceFile` for one fixed writer across hosts.

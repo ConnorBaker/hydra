@@ -19,9 +19,14 @@ program
     writeShellApplication {
       name = "hydra-trigger-registry";
       inheritPath = false;
+      runtimeEnv =
+        lib.optionalAttrs (sqlite != null) {
+          HYDRA_TRIGGER_REGISTRY_SQLITE = "${sqlite.bin}/bin/sqlite3";
+        }
+        // lib.optionalAttrs (postgresql_17 != null) {
+          HYDRA_TRIGGER_REGISTRY_PSQL = "${postgresql_17}/bin/psql";
+        };
       text = ''
-        export HYDRA_TRIGGER_REGISTRY_SQLITE=${sqlite.bin}/bin/sqlite3
-        export HYDRA_TRIGGER_REGISTRY_PSQL=${postgresql_17}/bin/psql
         exec ${lib.getExe program} "$@"
       '';
     };

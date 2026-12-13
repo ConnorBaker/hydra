@@ -46,7 +46,7 @@ let
       }
     );
   initialConfig = registryConfig holdCommittedReply;
-  replacementConfig = registryConfig "${postgres}/bin/psql";
+  replacementConfig = registryConfig null;
   registryFiles = pkgs.runCommand "hydra-kubernetes-registry-files" { } ''
     mkdir -p "$out/etc/hydra"
     ln -s ${initialConfig} "$out/etc/hydra/initial.json"

@@ -14,7 +14,6 @@ let
   registryConfig = (pkgs.formats.json { }).generate "gateway-api-registry.json" {
     authority = "gateway-api-fixture";
     backend = "sqlite";
-    executable = "${pkgs.sqlite.bin}/bin/sqlite3";
     database = "/run/hydra/registry.sqlite";
   };
   registryFiles = pkgs.runCommand "hydra-gateway-registry-files" { } ''
@@ -26,7 +25,6 @@ let
     tag = "fixture";
     contents = [
       triggerRegistry
-      pkgs.sqlite.bin
       registryFiles
     ];
   };

@@ -84,7 +84,7 @@ in
 
   ${guestType} = {
     initial = listener unit cutAfterCommit;
-    replacement = listener replacementUnit "${postgres}/bin/psql";
+    replacement = listener replacementUnit null;
     proxy =
       { nodes, containers, ... }:
       let

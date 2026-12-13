@@ -19,6 +19,7 @@ web = local | {"hydra-local-web"}
 gateways = web | {"hydra-web", "hydra-web-grpc-store"}
 headless = {"hydra-headless-example"}
 users = {
+    "hydra-trigger-registry": {"hydra-trigger-registry-sqlite", "hydra-trigger-registry-postgres"},
     "hydra-scheduler": local | headless | {"hydra-init-two-hosts"},
     "hydra-scheduler-highs": local,
     "hydra-web-gateway": gateways,
@@ -237,6 +238,20 @@ def check_sources(state, graph, roots, directories, opts):
         raise SystemExit("Gateways rebuilt the same jobset interface separately")
 
 
+def check_registry_clients(state, opts):
+    for suffix, expected in [
+        ("", {"postgresql", "sqlite"}),
+        ("-sqlite", {"sqlite"}),
+        ("-postgres", {"postgresql"}),
+    ]:
+        package = "hydra-trigger-registry" + suffix
+        query = ["nix-store", *opts, "--query", "--references", state["wrapped"][package]]
+        refs = subprocess.check_output(query, text=True).splitlines()
+        clients = {Path(ref).name.split("-")[1] for ref in refs} & {"postgresql", "sqlite"}
+        if clients != expected:
+            raise SystemExit(f"{package}: expected {sorted(expected)}, found {sorted(clients)}")
+
+
 def check_direct(state, graph, root, opts):
     launcher = state["wrapped"]["hydra-local-direct"]
     paths = subprocess.check_output(["nix-store", *opts, "-qR", launcher], text=True).splitlines()
@@ -445,6 +460,7 @@ def check(base):
             raise SystemExit(f"{case}: Linux target profiles differ from Lake packages")
     check_laws(states, programs, opts)
     check_sources(states["base"], graph, roots, libraries, opts)
+    check_registry_clients(states["base"], opts)
     check_direct(states["base"], graph, roots["hydra-direct-gateway"], opts)
     verify(states, roots, cases)
 

@@ -225,7 +225,7 @@
           realizationWorkerImageFor = system: packages.${system}.hydra-realization-worker-image;
           realizationWorkerFor = system: packages.${system}.hydra-realization-worker;
           grpcStoreRealizationWorkerFor = system: packages.${system}.hydra-realization-worker-grpc-store;
-          triggerRegistryFor = system: packages.${system}.hydra-trigger-registry;
+          triggerRegistryFor = system: backend: packages.${system}."hydra-trigger-registry-${backend}";
         };
 
         migrations = forEachSystem (
@@ -409,6 +409,12 @@
           hydra-phase-forecast = pkgs.callPackage programs.hydra-phase-forecast.wrap { };
           hydra-postgres-promote = pkgs.callPackage programs.hydra-postgres-promote.wrap { };
           hydra-trigger-registry = pkgs.callPackage programs.hydra-trigger-registry.wrap { };
+          hydra-trigger-registry-sqlite = pkgs.callPackage programs.hydra-trigger-registry.wrap {
+            postgresql_17 = null;
+          };
+          hydra-trigger-registry-postgres = pkgs.callPackage programs.hydra-trigger-registry.wrap {
+            sqlite = null;
+          };
           hydra-evaluator-worker = pkgs.callPackage programs.hydra-lean-evaluator.wrap {
             iets = iets.packages.${system}.default;
           };

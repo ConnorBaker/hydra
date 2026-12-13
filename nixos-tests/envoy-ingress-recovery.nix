@@ -187,7 +187,7 @@ in
 
   nodes = {
     initial = listener cutAfterCommit;
-    replacement = listener "${postgres}/bin/psql";
+    replacement = listener null;
     proxy = { nodes, ... }: {
       virtualisation.memorySize = 1024;
       networking.firewall.allowedTCPPorts = [ ingressPort ];

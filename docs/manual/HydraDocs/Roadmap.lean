@@ -69,7 +69,7 @@ The {ref "lean-web-deployment"}[launcher] combines the Perl UI and Lean jobset g
 
 ## Evaluation on separate hosts
 
-* {ref "remote-evaluator-deployment"}[Direct and managed profiles] support `iets` and `nix-eval-jobs`. {bpref "remote-jobset-registration-recovery"}[Recovery] can resume an open retained attempt while its producer survives. {bpref "detached-managed-evaluator-capture"}[Managed capture] can continue across gRPC frontend replacement. Producer replacement requires a new attempt.
+* {ref "remote-evaluator-deployment"}[Direct and managed profiles] support `iets` and `nix-eval-jobs`. {bpref "remote-jobset-registration-recovery"}[Recovery] can resume an open attempt when its journal and producer remain available. {bpref "detached-managed-evaluator-capture"}[Managed capture] survives gRPC frontend replacement. A lost producer with an incomplete journal requires a new attempt. The paired reboot test recovers a completed journal from the original disk.
 * {bpref "web-shard-orchestration"}[Static sharding] persists the plan with the trigger. A {bpref "sqlite-shard-positive-receipts"}[first positive citation] can support a build during sibling discovery. The {bpref "sqlite-shard-parent-seal"}[parent verdict] covers the finite request. Other names remain unknown.
 
 ## Realization and publication
@@ -214,19 +214,18 @@ htmlSplit := .never
 
 *Fixed workload.* One jobset, two successive revisions, an early job, a delayed sibling, a shared prerequisite and a path resolved only at realization.
 
-## Milestone sequence
-
-1. *Reproduce.* Trace both grants and launches from browser trigger to output. Compare with a direct build of the same named selection and revision.
-2. *Substitute.* Repeat locally and on independent hosts. Change one planner, transfer path, persistence authority or notification adapter at a time.
-3. *Recover.* Lose a host with work charged. Recover the request and admit new work through unchanged ingress.
-
-## What still separates the examples from the goals
+## Acceptance evidence
 
 * *Tested across hosts.* {ref "scheduled-cross-host-checks"}[Both evaluators] feed scheduled builds. For each, change source and profile between runs of one jobset. Gated cases drop the first trigger reply after commit and restart the gateway with its registry intact. Replay must recover the first binding while the second run stays latest.
 * *Planner substitution.* The paired HiGHS fixture fixes Iets in both runs and changes only the configured planner. It compares both output closures at two revisions, checks the placement and grant observations, and reads the retained receiver after the source guests stop.
 * *Producer reboot.* The paired producer-recovery fixture uses both evaluators. It reboots the producer with its flushed disk retained after the first managed evaluation joins and while its grant is charged. Ingress stays on the controller, and the worker checks its first retained output during the outage. Recovered reports complete the first run before the test submits the next revision and checks the receiving closure.
 * *{ref "scheduled-niks3-checks"}[niks3 fixture].* Start with one order per provider. Reject a different segmented name with identical dotted spelling. Recover the order after export fails and both inputs disappear. Retry a successful upload reported as failed. Recheck retention after collection. The first receiver must refuse another controller’s order for the same output. Separately, interrupt the sender’s confirmation write with niks3 offline. Require a {bpref "named-delivery-reconciliation-report"}[timer retry] to recover the original reference from the receiver.
-* *Open.* Verify {bpref "named-delivery-deployment-refinement"}[attribution] and account for every pending order, including those missing from the retry inventory. Within one history, recover the original order across hosts when a later run yields identical bytes. Interrupt {bpref "named-output-handover"}[handover] and account for provisional roots on restart. Compare the signed cache with bounded direct transfer between Nix daemons. Interrupt transfer, authorize source collection separately, recheck the destination independently after collection and then remove destination protection. Distinguish historical success from current availability.
+
+## Outstanding acceptance criteria
+
+* Trace both grants and launches from the browser trigger to the UI’s publication evidence. Match that evidence to the direct builds already checked for the same selection and revision. Preserve the attribution across recovery when distinct requests produce identical bytes. {bpref "web-jobset-publication"}[Web correspondence] and {bpref "named-delivery-deployment-refinement"}[named delivery correspondence] track these obligations.
+* Account for pending delivery orders omitted from the retry inventory and provisional roots left by interrupted {bpref "named-output-handover"}[handover]. Compare the signed cache transfer with bounded direct transfer between Nix daemons. Interrupt the transfer, authorize source collection separately, independently recheck destination retention, then exercise release of destination protection.
+* Repeat the fixed workload with one change to persistence or notification. Across each tested failure, recover outstanding work and admit a fresh request through the original ingress. The {bpref "replicated-jobset-service"}[service obligation] records the required authorities, capacity and retry assumptions.
 
 ## Integration checks
 

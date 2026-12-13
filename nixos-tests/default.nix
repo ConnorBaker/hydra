@@ -128,7 +128,7 @@ let
       system:
       import ./native-ingress-recovery.nix {
         inherit system nixpkgs nspawn;
-        triggerRegistry = triggerRegistryFor system;
+        triggerRegistry = triggerRegistryFor system "postgres";
       }
     );
 in
@@ -193,7 +193,7 @@ in
     system:
     import ./envoy-ingress-recovery.nix {
       inherit system nixpkgs;
-      triggerRegistry = triggerRegistryFor system;
+      triggerRegistry = triggerRegistryFor system "postgres";
     }
   );
 
@@ -201,7 +201,7 @@ in
     system:
     import ./kubernetes-ingress-recovery.nix {
       inherit system nixpkgs;
-      triggerRegistry = triggerRegistryFor system;
+      triggerRegistry = triggerRegistryFor system "postgres";
     }
   );
 
@@ -302,7 +302,7 @@ in
   kubernetes-gateway-api.x86_64-linux = import ./kubernetes-gateway-api.nix {
     inherit nixpkgs;
     system = "x86_64-linux";
-    triggerRegistry = triggerRegistryFor "x86_64-linux";
+    triggerRegistry = triggerRegistryFor "x86_64-linux" "sqlite";
   };
 
   sharded-jobset-gateway = forEachSystem (

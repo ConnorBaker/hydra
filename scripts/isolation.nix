@@ -21,6 +21,8 @@ let
     "hydra-realization-worker-grpc-store"
     "hydra-postgres-promote"
     "hydra-trigger-registry"
+    "hydra-trigger-registry-sqlite"
+    "hydra-trigger-registry-postgres"
     "hydra-init-two-hosts"
     "hydra-headless-example"
     "hydra-cpu-arbitration"
