@@ -1,4 +1,4 @@
-"""Check the installed manual's math and diagrams on mobile, at the sidebar breakpoint and on desktop."""
+"""Check the installed manual's tables, math and diagrams on mobile, at the sidebar breakpoint and on desktop."""
 
 import os
 import sys
@@ -91,25 +91,41 @@ with sync_playwright() as playwright:
     page = browser.new_page(service_workers="block")
     page.route("**/*", serve)
     total = 0
+    tables = 0
     diagrams = set()
     for path in sorted(site.rglob("index.html")):
         content = path.read_bytes()
-        if b'class="bp_math' not in content and b'class="flow-chart' not in content:
+        if not any(marker in content for marker in (b'class="bp_math', b'class="flow-chart', b'class="tabular"')):
             continue
         name = path.relative_to(site)
         page.goto(origin + str(name))
         count = page.locator("main .bp_math").count()
         charts = page.locator("main figure.flow-chart").all()
         diagrams.update(chart.get_attribute("data-flow") for chart in charts)
-        if not count and not charts:
+        table_count = page.locator("main table.tabular").count()
+        if not count and not charts and not table_count:
             continue
         total += count
-        for width in (320, 701, 1360):
+        tables += table_count
+        for width in (320, 701, 780, 1360):
             page.set_viewport_size({"width": width, "height": 768})
             page.evaluate("document.fonts.ready")
             errors = page.evaluate("""() => {
                 const errors = [];
                 if (document.documentElement.scrollWidth > innerWidth) errors.push("page overflow");
+                for (const table of document.querySelectorAll("main table.tabular")) {
+                    const cells = [...table.rows[0].cells];
+                    if (cells.length > 3) continue; // Matrices scroll horizontally.
+                    // Short row labels like Exit can be narrow as long as the word stays intact.
+                    const cramped = cells.some(cell => {
+                        if (cell.clientWidth >= 100) return false;
+                        const label = cell.querySelector("p");
+                        const lines = Math.round(label.clientHeight / parseFloat(getComputedStyle(label).lineHeight));
+                        return lines > label.innerText.split(" ").length;
+                    });
+                    if (table.scrollWidth > table.clientWidth || cramped)
+                        errors.push("cramped table: " + table.rows[0].innerText);
+                }
                 for (const math of document.querySelectorAll("main .bp_math")) {
                     const link = math.closest("a[href]");
                     const box = math.classList.contains("display") ? link : math.closest("p,li,main");
@@ -142,4 +158,4 @@ with sync_playwright() as playwright:
                 "HydraDocs.Scheduled.diagram", "HydraDocs.Replicated.diagram"}
     if missing := required - diagrams:
         sys.exit(f"Missing diagrams: {sorted(missing)}")
-    print(f"Checked layout of {total} formulas and {len(diagrams)} diagrams")
+    print(f"Checked layout of {tables} tables, {total} formulas and {len(diagrams)} diagrams")

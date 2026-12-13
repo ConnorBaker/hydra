@@ -77,12 +77,20 @@ main .bp_part_joined .bp_code_panel .bp_code_summary_indicator { flex-basis: 0; 
 
 main table.tabular {
   display: block;
+  container-type: inline-size;
   max-inline-size: 100%;
   overflow-x: auto;
   border-collapse: collapse;
   margin-block: 1.1rem;
 }
+/* Use spare space beside the prose column, within Verso’s page padding. */
+main section > table.tabular {
+  inline-size: min(59rem, 100cqi - 2 * var(--verso--content-padding-x));
+  max-inline-size: none;
+}
 main table.tabular :is(th, td) {
+  box-sizing: border-box;
+  min-inline-size: min(9rem, 40cqi);
   padding: .45rem .6rem;
   line-height: 1.35;
   overflow-wrap: anywhere;
@@ -93,17 +101,25 @@ main table.tabular :is(th, td) {
 main table.tabular th { background-color: #eff4fa; }
 main table.tabular :is(th, td) p { margin-block: 0; }
 
+/* Preserve short labels like Exit. Cap the space reserved for long identifiers. */
+main table.tabular tr:has(> :nth-child(2):last-child) > :first-child {
+  min-inline-size: auto;
+  & > p {
+    max-inline-size: 40cqi;
+    overflow-wrap: break-word;
+    & :is(a, code) { overflow-wrap: inherit; }
+  }
+}
+
 /* Keep wide matrices in header order with the row label in view. */
 main table.tabular:has(tr > :nth-child(4)) {
   --subject-width: 8.5rem;
-  container-type: inline-size;
   scroll-padding-inline-start: min(var(--subject-width), max(0px, calc(100% - 9.5rem)));
   scroll-snap-type: x mandatory;
   border-collapse: separate;
   border-spacing: 0;
 }
 main table.tabular:has(tr > :nth-child(4)) :is(th, td) {
-  box-sizing: border-box;
   font-size: .9375rem;
   padding-inline: .3rem;
   min-inline-size: 7.5rem;
@@ -140,13 +156,16 @@ main pre:not([class]) {
   font: .95rem/1.5 ui-monospace, "DejaVu Sans Mono", monospace;
 }
 
-@media (max-width: 48rem) {
+@container main (width <= 48rem) {
   main .titlepage h1 { font-size: 1.7rem; line-height: 1.25; }
   main :is(a, code), main pre:not([class]) { overflow-wrap: anywhere; }
   main pre:not([class]) { white-space: pre-wrap; }
+}
+
+@container (width < 30rem) {
   /* Keep the two comparisons side by side below each row’s subject. */
-  main table.tabular:not(:has(tr > :nth-child(4))) :is(thead, tbody) { display: block; }
-  main table.tabular:not(:has(tr > :nth-child(4))) tr {
+  main table.tabular:has(tr > :nth-child(3):last-child) :is(thead, tbody) { display: block; }
+  main table.tabular:has(tr > :nth-child(3):last-child) tr {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -155,7 +174,10 @@ main pre:not([class]) {
     font-weight: bold;
     background-color: #eff4fa;
   }
-  main table.tabular :is(td, th) { padding: .4rem .5rem; }
+  main table.tabular:has(tr > :nth-child(3):last-child) :is(td, th) {
+    min-inline-size: 0;
+    padding: .4rem .5rem;
+  }
 }
 
 @media (700px < width <= 1100px) {
