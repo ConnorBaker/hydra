@@ -10,8 +10,6 @@
   nix-src,
   # Source of the `nix-eval-jobs` flake input.
   nix-eval-jobs-src,
-  # The flake itself, which `hydra` wants unfiltered for its version stamp.
-  rawSrc,
 }:
 
 rec {
@@ -100,7 +98,6 @@ rec {
                 releaseVersion
                 nixComponents
                 nix-eval-jobs-src
-                rawSrc
                 ;
               craneLib = crane.mkLib pkgs;
             };

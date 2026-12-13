@@ -41,6 +41,7 @@
     "Hydra.Controller.JobsetRunRegistry.ColocatedSQLite"
     "Hydra.Controller.PostgresJobsetRunRegistry"
   ];
+  direct = [ "Hydra.Web.Command" ];
   gateway = [
     "Hydra.Agent.RecoveryPostgres.RouteConfig"
     "Hydra.Controller"

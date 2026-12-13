@@ -3,7 +3,10 @@
 
   inputs.nixpkgs.url = "https://channels.nixos.org/nixos-26.11/nixexprs.tar.xz";
 
-  inputs.iets.url = "github:numtide/iets/1e5aae36bbc046f0d4086df95aea6ef60da50c3a";
+  inputs.iets = {
+    url = "github:numtide/iets/1e5aae36bbc046f0d4086df95aea6ef60da50c3a";
+    inputs.nixpkgs.follows = "nixpkgs";
+  };
 
   inputs.tribuchet.url = "github:connorbaker/tribuchet/efbdf3d82a1e869805195527d8cb106b3e47d780";
 
@@ -91,7 +94,6 @@
           inherit version releaseVersion crane;
           nix-src = nix;
           nix-eval-jobs-src = nix-eval-jobs;
-          rawSrc = self;
         })
         packageSetsFor
         ;
@@ -209,6 +211,7 @@
           nixGrpcDaemonFor = system: packages.${system}.nix-grpc-store-server;
           webFor = system: packages.${system}.hydra-web;
           grpcStoreWebFor = system: packages.${system}.hydra-web-grpc-store;
+          localDirectFor = system: packages.${system}.hydra-local-direct;
           localHydraFor = system: packages.${system}.hydra-local;
           twoHostInitFor = system: packages.${system}.hydra-init-two-hosts;
           evaluatorWorkerFor = system: packages.${system}.hydra-evaluator-worker;
@@ -335,6 +338,16 @@
           leanToolchain = import ./packaging/lean-toolchain.nix { inherit pkgs; };
           leanRuntime = import ./packaging/lean-runtime.nix { inherit pkgs leanToolchain; };
           grpcNix = nix-grpc-store.lib.wrapNix pkgs pkgs.nix;
+          web =
+            options:
+            import ./packaging/lean-web.nix (
+              {
+                inherit pkgs leanRuntime;
+                hydra = hydraComponents.hydra-gateway-server;
+                iets = iets.packages.${system}.default;
+              }
+              // options
+            );
         in
         removeAttrs hydraComponents nonPackageAttrs
         // {
@@ -413,10 +426,10 @@
           hydra-realization-worker = import ./packaging/lean-realization-worker.nix {
             inherit pkgs leanRuntime;
           };
-          hydra-web = import ./packaging/lean-web.nix {
-            inherit pkgs leanRuntime;
-            hydra = hydraComponents.hydra-gateway-server;
-            iets = iets.packages.${system}.default;
+          hydra-web = web { };
+          hydra-local-direct = import ./packaging/lean-local.nix {
+            inherit pkgs;
+            web = web { direct = true; };
           };
           hydra-local-web = lib.mkLocalHydra { inherit system; };
           hydra-local = lib.mkLocalHydra {
@@ -462,12 +475,7 @@
             inherit pkgs leanRuntime;
             nixTools = grpcNix;
           };
-          hydra-web-grpc-store = import ./packaging/lean-web.nix {
-            inherit pkgs leanRuntime;
-            hydra = hydraComponents.hydra-gateway-server;
-            iets = iets.packages.${system}.default;
-            nixTools = grpcNix;
-          };
+          hydra-web-grpc-store = web { nixTools = grpcNix; };
         }
         // nixpkgs.lib.optionalAttrs (system == "x86_64-linux") {
           hydra-realization-worker-image = import ./packaging/lean-realization-worker-image.nix {
@@ -528,6 +536,11 @@
             type = "app";
             program = "${packages.${system}.hydra-trigger-registry}/bin/hydra-trigger-registry";
             meta.description = "Serve a configured jobset trigger registry over native gRPC";
+          };
+          hydra-local-direct = {
+            type = "app";
+            program = pkgs.lib.getExe packages.${system}.hydra-local-direct;
+            meta.description = "Run the local Hydra site with direct evaluation and realization";
           };
           hydra-local-web = {
             type = "app";

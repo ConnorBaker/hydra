@@ -1,10 +1,10 @@
 {
   pkgs,
   web,
-  evaluator,
-  worker,
-  scheduler,
-  highsPlanner,
+  evaluator ? null,
+  worker ? null,
+  scheduler ? null,
+  highsPlanner ? null,
 }:
 
 let

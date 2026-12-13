@@ -58,6 +58,8 @@ The callback check covers one process and establishes no scheduling progress.
   * The UI shows the named local output’s success while native Iets waits. The run ID survives evaluation close. A second jobset has a distinct run and artifact. Only a local Nix daemon is needed for builds.
 * * `local-hydra` runs the {ref "local-hydra-deployment"}[bundle] with warm binaries from pinned Lean.
   * Independent gRPC health probes reach the standalone evaluator and bundled evaluator and worker. The form produces an Iets report and a managed local Nix build.
+* * The same guest runs `hydra-local-direct` on `examples/local/deployment.json`.
+  * The `local/hello` form yields a derivation and greeting checked against the local daemon. The {bpref "direct-jobset-profile"}[direct profile] must reject both the service configuration and a misspelled `remote` key before announcing the UI or creating either database.
 * * Competing launcher, shutdown and restart
   * The second launcher cannot acquire the directory. Shutdown empties the service cgroup and closes ports. Replay recovers worker and artifact path with one evaluation attempt and one worker execution.
 * * Ordinary worker, fresh ledger, web launcher killed

@@ -33,12 +33,12 @@ The table shows candidate deployments. Cloud and on-premises combinations still 
 
 ## Run the web UI
 
-On Linux with flakes enabled and a running Nix daemon, run the [local example](./examples/local/README.md) as a regular user from the checkout root.
+On `x86_64-linux` or `aarch64-linux` with flakes enabled and a running Nix daemon, run the [local example](./examples/local/README.md) as a regular user from the checkout root.
 
 ```sh
 mkdir -p .lake/tmp
 export TMPDIR="$PWD/.lake/tmp"
-nix run .#hydra-local-web -- ./examples/local/deployment.json
+nix run .#hydra-local-direct -- ./examples/local/deployment.json
 ```
 
 1. Open [local/hello](http://127.0.0.1:3000/jobset/local/hello) and choose **Evaluate jobset**.
@@ -48,6 +48,7 @@ nix run .#hydra-local-web -- ./examples/local/deployment.json
 
 Press Ctrl+C to stop Hydra.
 This example uses the local daemon directly and loses run status on restart.
+Use `nix run .#hydra-local-web -- ./examples/local/deployment.json` for the same job through the general gateway, which can also connect to separately run services.
 The dot selects this checkout. A bare `nix run hydra` uses the flake registry and can select upstream Hydra.
 Use `nix run . -- ./deployment.json` (equivalent to `nix run .#hydra -- ./deployment.json`) for deployments that also start an evaluator service, worker, planner or scheduler.
 

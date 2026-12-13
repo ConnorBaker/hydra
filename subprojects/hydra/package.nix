@@ -2,9 +2,7 @@
   stdenv,
   lib,
   version,
-  releaseVersion,
 
-  rawSrc,
   serverOnly ? false,
   scripts ? if serverOnly then [ "hydra-server" ] else null,
 
@@ -95,8 +93,6 @@ let
     SysHostnameLong
     TermSizeAny
     TermReadKey
-    Test2Harness
-    TestPostgreSQL
     TextDiff
     TextTable
     URIdb
@@ -108,7 +104,7 @@ let
 in
 stdenv.mkDerivation (finalAttrs: {
   pname = if serverOnly then "hydra-server-perl" else "hydra-perl";
-  version = releaseVersion;
+  inherit version;
 
   src = lib.fileset.toSource {
     root = ../..;

@@ -45,6 +45,7 @@ import Hydra.Web.Http.Endpoint
 import Hydra.Web.Http.Observation
 import Hydra.Web.Http.ReadRecovery
 import Hydra.Web.Jobsets
+import Hydra.Web.Jobsets.DirectProfile
 import Hydra.Web.Jobsets.Durable
 import Hydra.Web.Jobsets.DurableEvaluator
 import Hydra.Web.Jobsets.Gateway
@@ -182,6 +183,16 @@ On a miss for a nonblank trigger, a resolver offering a token of length other th
 
 The gateway supplies scope and token to the decoder. A misrouted reply with matching force can pass. Attribution requires a faithful route and registry.
 :::
+
+:::theorem "direct-jobset-profile" (parent := "jobset-web-implementation") (uses := "jobset-web-gateway, direct-gateway-placement, typed-gateway-registration") (lean := "Hydra.Web.Jobsets.forgetTriggerId, Hydra.Web.Jobsets.openWith_forgets, Hydra.Web.Jobsets.withLocalService, Hydra.Web.Jobsets.withLocalService_forgets, Hydra.Web.Jobsets.Config.runtime_direct, Hydra.Web.Jobsets.direct_eq, Hydra.Web.Jobsets.Config.runtime_injected, Hydra.Web.Jobsets.DurableService.omission_iff")
+Fix the decoded configuration. If runtime setup succeeds without a supplied planner, there is no planner endpoint. The full gateway’s process-local branch then runs the same service program as the direct gateway for any client. Dispatch uses the configured tools or the configured workers with the finite planner. Nix stores may be remote.
+
+The library can still inject arbitrary advice. With a worker roster this preserves successful setup and the evaluator. Without a roster, injection fails.
+
+Dropping every trigger ID at the local service boundary preserves the whole client program. At the durable service, only a missing ID or one empty after ASCII trimming behaves like omission. This comparison fixes the initial IO state. It does not compare successive triggers or erase IDs from caller requests.
+:::
+
+In `lean-tests/JobsetPlacement.lean`, the finite planner selects the first eligible worker. An injected empty plan defers the same request without calling a worker.
 
 :::theorem "http-gateway-dispatch" (parent := "jobset-web-implementation") (uses := "jobset-gateway-checked-reply, typed-gateway-registration") (lean := "Hydra.Web.Http.dispatch, Hydra.Web.Http.Observation.operation, Hydra.Web.Http.Observation.dispatch_outcome, Hydra.Web.Http.Observation.dispatch_exchange, Hydra.Web.Http.Observation.detail_iff, Hydra.Web.Http.Observation.registration_iff, Hydra.Web.Http.Observation.retry_registration, Hydra.Web.Http.Observation.exception_or_cut")
 The decoded handler calls the exact service command and checks its reply. Returned details match both names. Exceptions yield unavailability. Each result admits a complete projected exchange and caller trace. Loss cuts the caller session.

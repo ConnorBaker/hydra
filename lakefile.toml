@@ -152,6 +152,11 @@ root   = "HydraTriggerRegistryMain"
 srcDir = "lean"
 
 [[lean_exe]]
+name   = "hydra-direct-gateway"
+root   = "HydraDirectGatewayMain"
+srcDir = "lean"
+
+[[lean_exe]]
 name   = "hydra-web-gateway"
 root   = "HydraWebMain"
 srcDir = "lean"

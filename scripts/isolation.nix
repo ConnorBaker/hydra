@@ -1,5 +1,5 @@
 let
-  # Use one set of locked inputs and hold revision metadata fixed. Only the source tree changes.
+  # Hold the locked inputs fixed across all variants.
   root = builtins.toPath (builtins.getEnv "CASES");
   inputs = (builtins.getFlake ("path:" + toString root + "/base")).inputs;
   system = "x86_64-linux";
@@ -19,6 +19,7 @@ let
     "hydra-scheduler-highs"
     "hydra-local"
     "hydra-local-web"
+    "hydra-local-direct"
     "hydra-web"
     "hydra-web-grpc-store"
     "hydra-evaluator-worker"
@@ -42,12 +43,15 @@ let
     "hydra-queue-runner"
   ];
   probe =
-    name: _:
+    name: metadata:
     let
       path = root + "/${name}";
-      self = (import (path + "/flake.nix")).outputs (inputs // { inherit self; }) // {
-        outPath = path;
-      };
+      self =
+        (import (path + "/flake.nix")).outputs (inputs // { inherit self; })
+        // {
+          outPath = path;
+        }
+        // metadata;
       pkgs = self.packages.${system};
       rt = pkgs.hydra-lean-runtime;
       components = rt.components;
@@ -88,4 +92,11 @@ let
     };
 in
 assert builtins.all known (builtins.concatLists (builtins.attrValues roles));
-builtins.mapAttrs probe (builtins.readDir root)
+builtins.mapAttrs (name: _: probe name { }) (builtins.readDir root)
+// {
+  # Only the admin wrapper displays the checkout revision.
+  revision = probe "base" {
+    shortRev = "40a0bb1";
+    lastModifiedDate = "20260101120000";
+  };
+}

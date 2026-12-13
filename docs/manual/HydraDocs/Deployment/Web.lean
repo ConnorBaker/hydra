@@ -18,7 +18,7 @@ tag := "lean-web-deployment"
   * Responsibility
 * * Perl site
   * Submit jobset triggers and display gateway observations.
-* * `hydra-web-gateway`
+* * `hydra-direct-gateway` or `hydra-web-gateway`
   * Bind requests to jobsets and track {bpref "job-membership"}[selected outputs].
 * * Scheduler
   * Admit {bpref "report-materialization-contract"}[reported work] under {bpref "scoped-grant-admission-loop"}[current capacity and eligibility].
@@ -63,7 +63,7 @@ nix run .#hydra-web -- ./jobsets.json
 * * Web state
   * `HYDRA_WEB_STATE_DIR` selects the local directory.
 * * Tools
-  * Pinned `iets` and Nix. `tools.store` selects one shared store for reading and realizing derivations. Default `daemon`.
+  * The launcher supplies pinned Iets and Nix defaults. For local evaluation, an explicit `tools.iets` must be an absolute path to a compatible executable. It overrides the bundled evaluator. With no worker pool, `tools.store` selects the store for reading and realizing derivations. Default `daemon`.
 :::
 
 Open [example/main](http://127.0.0.1:3000/jobset/example/main) and choose *Evaluate jobset*. Refresh for evaluation, build status and store paths.
@@ -118,11 +118,13 @@ Keep the UTF-8 encoding of `native-realization/` followed by the pool name withi
 tag := "local-hydra-deployment"
 %%%
 
-For the local greeting, run `nix run .#hydra-local-web -- ./examples/local/deployment.json`. This launcher includes the site and gateway. The gateway evaluates and builds directly. If the deployment file requests an extra service, the launcher reports the missing option before startup.
+For the local greeting, run `nix run .#hydra-local-direct -- ./examples/local/deployment.json`. It starts the site and `hydra-direct-gateway`. The gateway file accepts `jobsets`, optional `tools` and `workers`. Omit `realizationPlanner` or set it to `null`. Every other top-level field, including `remote`, is rejected. The store selectors in `tools` and `workers` can still point to remote Nix stores. The gateway remembers each jobset’s latest run in memory and counts outstanding calls to configured workers.
+
+Use `hydra-local-web` for the general `hydra-web-gateway`, including remote jobsets or a planner running separately. Both launchers reject requests to start extra services. The greeting uses the same {bpref "jobset-web-gateway"}[local jobset service] through either gateway. The {bpref "jobset-trigger-coalescing"}[trigger law] concerns that service. Package selection and launcher wiring require separate checks.
 
 Nix selects the packaged executables before the launcher reads the deployment file. With Hydra as a flake input named `hydra`, use `hydra.lib.mkLocalHydra { inherit system; scheduler = true; }` to include the scheduler and reference planner. The other independent options are `evaluator` for one or more evaluator services, `worker` for a realization worker and `highsPlanner` for the HiGHS planner. All four default to false.
 
-The full launcher includes all four options. `nix run .#hydra -- ./deployment.json` starts the site and gateway after the bundled workers and planner pass gRPC health checks. This configuration uses gateway dispatch.
+The full launcher includes all four options. `nix run . -- ./deployment.json` (equivalently `nix run .#hydra -- ./deployment.json`) starts the site and gateway after the bundled workers and planner pass gRPC health checks. This configuration uses gateway dispatch.
 
 ```
 {

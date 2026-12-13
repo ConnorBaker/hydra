@@ -36,20 +36,14 @@ let
     (nix-eval-jobs.name or "unknown")
   ];
 
-  serverSource = hydra-perl.override {
-    serverOnly = true;
-    releaseVersion = version;
-  };
+  serverSource = hydra-perl.override { serverOnly = true; };
 
   wrapScripts =
     {
       pname,
       description,
       scripts,
-      source ? hydra-perl.override {
-        inherit scripts;
-        releaseVersion = version;
-      },
+      source ? hydra-perl.override { inherit scripts; },
       wrapperVersion ? version,
       programs ? hydraPrograms.programs,
       extraWrapperArgs ? [ ],

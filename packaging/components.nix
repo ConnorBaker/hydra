@@ -7,8 +7,6 @@
   craneLib,
   # Source of the `nix-eval-jobs` flake input, which carries its own package.nix.
   nix-eval-jobs-src,
-  # The flake itself, which `hydra` wants unfiltered for its version stamp.
-  rawSrc,
   nixComponents,
 }:
 
@@ -28,7 +26,7 @@ self': {
     inherit (nixComponents) nix-store;
   };
   hydra-perl = self'.callPackage ../subprojects/hydra/package.nix {
-    inherit nixComponents rawSrc;
+    inherit nixComponents;
   };
   inherit
     (self'.callPackage ../subprojects/hydra/wrappers.nix {

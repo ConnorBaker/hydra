@@ -4,8 +4,18 @@
   leanRuntime,
   iets,
   nixTools ? pkgs.nix,
+  direct ? false,
 }:
 
+let
+  remoteOnly = script: pkgs.lib.optionalString (!direct) (pkgs.lib.removeSuffix "\n" script);
+  gateway = pkgs.lib.getExe (
+    if direct then
+      leanRuntime.components.hydra-direct-gateway
+    else
+      leanRuntime.components.hydra-web-gateway
+  );
+in
 pkgs.writeShellApplication {
   name = "hydra-web";
   inheritPath = false;
@@ -18,10 +28,10 @@ pkgs.writeShellApplication {
   text = ''
     usage() {
       printf 'Usage: hydra-web CONFIG [WEB-PORT [GATEWAY-PORT]]\n'
-      printf '       hydra-web --reconcile CONFIG (no listeners)\n'
-      printf 'Set remote.headlessReconciliation to true for separate reconciliation.\n'
-      printf 'Requires PostgreSQL, evaluator admission and a fixed native worker with reservations.\n'
-      printf 'For remote.plannedRealization configure realizationPlanner only on --reconcile.\n'
+      ${remoteOnly "printf '       hydra-web --reconcile CONFIG (no listeners)\\n'"}
+      ${remoteOnly "printf 'Set remote.headlessReconciliation to true for separate reconciliation.\\n'"}
+      ${remoteOnly "printf 'Requires PostgreSQL, evaluator admission and a fixed native worker with reservations.\\n'"}
+      ${remoteOnly "printf 'For remote.plannedRealization configure realizationPlanner only on --reconcile.\\n'"}
     }
 
     if [[ $# == 1 && ( $1 == --help || $1 == -h ) ]]; then
@@ -33,15 +43,17 @@ pkgs.writeShellApplication {
       exit 2
     fi
 
-    reconcile=false
-    if [[ $1 == --reconcile ]]; then
-      if [[ $# != 2 ]]; then
-        usage >&2
-        exit 2
+    ${remoteOnly ''
+      reconcile=false
+      if [[ $1 == --reconcile ]]; then
+        if [[ $# != 2 ]]; then
+          usage >&2
+          exit 2
+        fi
+        shift
+        reconcile=true
       fi
-      shift
-      reconcile=true
-    fi
+    ''}
     config=$1
     if [[ $config == -* ]]; then
       usage >&2
@@ -55,15 +67,19 @@ pkgs.writeShellApplication {
     export HYDRA_WEB_IETS=${pkgs.lib.getExe iets}
     export HYDRA_WEB_NIX=${nixTools}/bin/nix
     export HYDRA_WEB_NIX_STORE=${nixTools}/bin/nix-store
-    export HYDRA_WEB_SQLITE=${pkgs.sqlite}/bin/sqlite3
-    export HYDRA_WEB_PSQL=${pkgs.postgresql_17}/bin/psql
+    ${remoteOnly ''
+      export HYDRA_WEB_SQLITE=${pkgs.sqlite}/bin/sqlite3
+      export HYDRA_WEB_PSQL=${pkgs.postgresql_17}/bin/psql
+    ''}
     export NIX_CONFIG="''${NIX_CONFIG:-}"$'\n'"extra-experimental-features = nix-command flakes"
     export NIX_SSL_CERT_FILE="''${NIX_SSL_CERT_FILE:-${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt}"
     export IETS_NIX_FALLBACK="''${IETS_NIX_FALLBACK:-never}"
 
-    if [[ $reconcile == true ]]; then
-      exec ${pkgs.lib.getExe leanRuntime.components.hydra-web-gateway} --reconcile "$config"
-    fi
+    ${remoteOnly ''
+      if [[ $reconcile == true ]]; then
+        exec ${gateway} --reconcile "$config"
+      fi
+    ''}
 
     web_port=''${2:-3000}
     gateway_port=''${3:-8089}
@@ -91,7 +107,7 @@ pkgs.writeShellApplication {
     trap 'exit 130' INT
     trap 'exit 143' TERM
 
-    ${pkgs.lib.getExe leanRuntime.components.hydra-web-gateway} "$config" "$gateway_port" &
+    ${gateway} "$config" "$gateway_port" &
     gateway_pid=$!
     children+=("$gateway_pid")
 

@@ -2,6 +2,7 @@
   system,
   nixpkgs,
   localHydra,
+  direct,
   evaluator,
   worker,
 }:
@@ -11,6 +12,16 @@ let
   state = "/var/lib/hydra-local-test";
   name = "hydra-local-test";
   hydra = pkgs.lib.getExe localHydra;
+  directBin = pkgs.lib.getExe direct;
+  example = pkgs.lib.fileset.toSource {
+    root = ../examples/local;
+    fileset = pkgs.lib.fileset.unions [
+      ../examples/local/deployment.json
+      ../examples/local/gateway.json
+      ../examples/local/jobs.nix
+      ../examples/local/files/greeting.txt
+    ];
+  };
   evaluatorBin = pkgs.lib.getExe evaluator;
   workerBin = pkgs.lib.getExe worker;
   jobsFor =
@@ -131,29 +142,23 @@ in
     def health(number):
         return shlex.join([health_probe, f"-addr={loopback}:{number}"])
 
-    with subtest("standalone role commands remain available"):
-        machine.succeed("${workerBin} --help")
-        machine.succeed(shlex.join([
-            "${pkgs.systemd}/bin/systemd-run", "--unit=standalone-hydra-evaluator", "--property=Type=exec",
-            "${evaluatorBin}", f"{state}/evaluator.json", f"{loopback}:50061",
-        ]))
-        machine.wait_until_succeeds(health(50061), timeout=timeout)
-        machine.succeed("systemctl stop standalone-hydra-evaluator.service")
-
     curl = ["${pkgs.curl}/bin/curl", "--fail-with-body", "--silent", "--show-error", "--max-time", "5"]
     url = "http://127.0.0.1:3000/jobset/local/fixture"
     detail = shlex.join(curl + ["--header", "Accept: application/json", url])
 
-    def check_run(expected_output):
+    def successful_run(detail):
         machine.wait_until_succeeds(
             detail + " | ${pkgs.jq}/bin/jq -e '.latest.status == \"succeeded\"'", timeout=timeout,
         )
-        run = json.loads(machine.succeed(detail))["latest"]
+        return json.loads(machine.succeed(detail))["latest"]
+
+    def check_run(expected_output):
+        run = successful_run(detail)
         (build,) = run["builds"]
         assert build["worker"] == "local-worker" and build["outputPath"] == expected_output, run
         return run["id"]
 
-    def trigger_from_form():
+    def trigger_from_form(url=url):
         html = machine.succeed(shlex.join(curl + ["--header", "Accept: text/html", url]))
         field = re.search(r'<input type="hidden" name="triggerId"\s+value="([0-9a-f-]{36})">', html)
         assert field is not None, html
@@ -173,8 +178,8 @@ in
         machine.wait_until_succeeds(health(50070), timeout=timeout)
         machine.wait_until_succeeds(detail, timeout=timeout)
 
-    def check_stopped():
-        processes = "/sys/fs/cgroup/system.slice/${name}.service/cgroup.procs"
+    def check_stopped(unit="${name}"):
+        processes = f"/sys/fs/cgroup/system.slice/{unit}.service/cgroup.procs"
         machine.wait_until_succeeds(f"test ! -e {processes} || ! grep -q '[0-9]' {processes}", timeout=timeout)
         for number in (3000, 8089, 50060, 50070):
             command = shlex.join(["${pkgs.iproute2}/bin/ss", "-Hln", "sport", "=", f":{number}"])
@@ -183,6 +188,58 @@ in
     def stop_bundle():
         machine.succeed("systemctl stop ${name}.service")
         check_stopped()
+
+    with subtest("direct mode refuses the service-backed gateway before starting the UI"):
+        # Leave bundled roles out so the gateway itself sees the same remote
+        # configuration that the full deployment will use below.
+        write_config("typo", {("remtoe" if k == "remote" else k): v for k, v in gateway.items()})
+        for config, field in [("gateway.json", "remote"), ("typo.json", "remtoe")]:
+            write_config("wrong-mode", {"stateDirectory": "direct", "gateway": config})
+            status, message = machine.execute(f"${directBin} {state}/wrong-mode.json 2>&1", timeout=timeout)
+            assert status == 1 and f"unsupported direct gateway field {field}" in message, (status, message)
+            assert "Hydra is available" not in message, message
+            machine.succeed(f"test ! -e {database} && test ! -e {journal}")
+            check_stopped()
+
+    with subtest("direct mode builds the example greeting through the local daemon"):
+        example = f"{state}/examples/local"
+        machine.succeed(f"mkdir -p {state}/examples && cp -r ${example} {example}")
+        store = ["${pkgs.nix}/bin/nix-store", "--store", "daemon"]
+        candidates = machine.succeed("find /nix/store -maxdepth 1 -name '*-hydra-local-greeting*'").splitlines()
+        if candidates:
+            invalid = machine.succeed(shlex.join([*store, "--check-validity", "--print-invalid", "--", *candidates]))
+            assert set(invalid.splitlines()) == set(candidates)
+        unit = "hydra-direct-test"
+        machine.succeed(shlex.join([
+            "${pkgs.systemd}/bin/systemd-run", f"--unit={unit}", "--property=Type=exec",
+            "--property=KillMode=process", "--property=SuccessExitStatus=143", "--setenv=IETS_CACHE=false",
+            "${directBin}", f"{example}/deployment.json",
+        ]))
+        hello = "http://127.0.0.1:3000/jobset/local/hello"
+        greeting_detail = shlex.join(curl + ["--header", "Accept: application/json", hello])
+        machine.wait_until_succeeds(greeting_detail, timeout=timeout)
+        assert json.loads(machine.succeed(greeting_detail))["latest"] is None
+        assert machine.succeed(trigger_from_form(hello)).strip() == "303"
+        run = successful_run(greeting_detail)
+        assert run["evaluation"]["status"] == "succeeded", run
+        (build,) = run["builds"]
+        assert build["selection"] == {"name": ["greeting"], "output": "out"}, build
+        drv, greeting = build["derivationPath"], build["outputPath"]
+        assert build["status"] == "succeeded" and greeting.endswith("-hydra-local-greeting"), build
+        assert machine.succeed(shlex.join([*store, "--query", "--outputs", drv])).splitlines() == [greeting]
+        machine.succeed(shlex.join([*store, "--verify-path", drv, greeting]))
+        assert machine.succeed(shlex.join(["cat", f"{greeting}/greeting.txt"])) == "Hello from Hydra!\n"
+        machine.succeed(f"systemctl stop {unit}.service")
+        check_stopped(unit)
+
+    with subtest("standalone role commands remain available"):
+        machine.succeed("${workerBin} --help")
+        machine.succeed(shlex.join([
+            "${pkgs.systemd}/bin/systemd-run", "--unit=standalone-hydra-evaluator", "--property=Type=exec",
+            "${evaluatorBin}", f"{state}/evaluator.json", f"{loopback}:50061",
+        ]))
+        machine.wait_until_succeeds(health(50061), timeout=timeout)
+        machine.succeed("systemctl stop standalone-hydra-evaluator.service")
 
     with subtest("one launcher owns the web and native worker processes"):
         machine.succeed("systemctl start ${name}.service")

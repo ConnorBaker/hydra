@@ -45,6 +45,14 @@
 }:
 
 let
+  # yath and the database fixture belong to the tests and the development shell.
+  testPerlDeps =
+    hydra.perlDeps
+    ++ (with perlPackages; [
+      Test2Harness
+      TestPostgreSQL
+    ]);
+
   # What each program the suite launches is given (see `HydraTestPrograms`).
   # The Perl here is wrapped, and its wrappers give it its programs, so all
   # that is left are the Rust programs, whose units would, and the plugin
@@ -137,7 +145,7 @@ stdenv.mkDerivation (finalAttrs: {
     kanidm_1_12
     jq
   ]
-  ++ hydra.perlDeps;
+  ++ testPerlDeps;
 
   buildInputs = [
     cacert
@@ -147,7 +155,7 @@ stdenv.mkDerivation (finalAttrs: {
     nixComponents.nix-cli
     perl
   ]
-  ++ hydra.perlDeps
+  ++ testPerlDeps
   ++ (with perlPackages; [
     # Test-only Perl modules used by the OIDC end-to-end test
     HTTPCookieJar

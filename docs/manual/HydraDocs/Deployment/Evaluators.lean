@@ -32,7 +32,7 @@ tag := "remote-evaluator-deployment"
 
 Iets is the default and supports controlled contexts and branch inventories. For direct `nix-eval-jobs` on the evaluator host, run `nix build .#nix-eval-jobs --out-link ./pinned-evaluator` and retain the root. Use `realpath ./pinned-evaluator/bin/nix-eval-jobs` for both worker `bindingDescriptor` (`{"nixEvalJobs":"/absolute/path/to/nix-eval-jobs"}`) and gateway `remote.profiles[].nixEvalJobs`.
 
-The controller checks the recorded profile, source, arguments and executable against its expected binding. Preserve inputs and evaluation environment. Exact replay observes the attempt without launching. Restart reopens committed pages. Replacing an abandoned producer requires a new authorized attempt.
+The controller checks the recorded profile, source, arguments and executable against its expected binding. A change of Nixpkgs can give the same Iets release a different store path. Keep the previous executable and profile for pending starts, and update both ends before starting new attempts. Preserve inputs and evaluation environment. Exact replay observes the attempt without launching. Restart reopens committed pages. Replacing an abandoned producer requires a new authorized attempt.
 
 The two-guest `evaluator-start` VM checks independent protobuf starts and replay, changed or unknown profile refusal, open Iets reads and exact page recovery after restart. The evaluator uses its daemon. Reports carry observations. Workers obtain derivations and inputs through stores.
 

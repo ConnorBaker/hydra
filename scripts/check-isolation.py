@@ -12,6 +12,7 @@ import tomllib
 # Consumers whose names differ from their executable. Linux embeds the managed
 # build helper in NixExecutionBoundary, imported by both worker and collector.
 local = {"hydra-local", "hydra", "default"}
+direct_site = {"hydra-local-direct"}
 web = local | {"hydra-local-web"}
 gateways = web | {"hydra-web", "hydra-web-grpc-store"}
 headless = {"hydra-headless-example"}
@@ -19,6 +20,7 @@ users = {
     "hydra-scheduler": local | headless | {"hydra-init-two-hosts"},
     "hydra-scheduler-highs": local,
     "hydra-web-gateway": gateways,
+    "hydra-direct-gateway": direct_site,
     "hydra-lean-evaluator": local | {
         "hydra-evaluator-worker", "hydra-init-two-hosts", "hydra-init-evaluator-comparison",
     },
@@ -48,11 +50,14 @@ other = {
         {"hydra-design-manual"},
     ),
     "rust": {"hydra-ws"},
-    "wrapper": web,
-    "perl": gateways | {
+    "remote": {"hydra-design-manual"},
+    "http": {"hydra-design-manual"},
+    "wrapper": web | direct_site,
+    "perl": gateways | direct_site | {
         "hydra-perl", "hydra-server", "hydra-gateway-server", "hydra-admin", "hydra-notify", "hydra-evaluator-helpers",
     },
     "admin": {"hydra-perl", "hydra-admin"},
+    "revision": {"hydra-admin"},
     "notify": {"hydra-perl", "hydra-notify"},
     "fetch": {"hydra-perl", "hydra-evaluator-helpers"},
 }
@@ -60,10 +65,12 @@ other = {
 
 def verify(results, roots, cases):
     baseline = results.pop("base")
-    if results.keys() != cases.keys():
+    if results.keys() != cases.keys() | {"revision"}:
         raise SystemExit("Missing or unexpected source variants")
-    if not {"hydra", "hydra-local-web"} <= baseline["apps"].keys():
+    if not {"hydra", "hydra-local-web", "hydra-local-direct"} <= baseline["apps"].keys():
         raise SystemExit("Missing local hydra app")
+    if not {"hydra-admin", "hydra-perl"} <= baseline["wrapped"].keys():
+        raise SystemExit("Missing admin or unwrapped Perl package")
     for case, state in {"base": baseline, **results}.items():
         if state["raw"].keys() != roots.keys() or state["outputs"].keys() != roots.keys():
             raise SystemExit(f"{case}: component names differ from lakefile.toml")
@@ -87,11 +94,55 @@ def verify(results, roots, cases):
             changed = {k for k in paths if current[k] != paths[k]}
             if changed != wanted:
                 raise SystemExit(f"{case} {section}: expected {sorted(wanted)}, changed {sorted(changed)}")
-    print(f"Checked {len(roots)} Lean executables and their consumers across {len(cases)} edits")
+    print(f"Checked {len(roots)} Lean executables and their consumers across {len(results)} variants")
 
 
 def imports(tree):
     return subprocess.check_output(["lean", "-DwarningAsError=true", "--run", "packaging/LeanImports.lean"], cwd=tree)
+
+
+def check_direct(state, graph, root):
+    # Ask the evaluation store, which may differ from the build store.
+    store = subprocess.check_output(["nix", "config", "show", "eval-store"], text=True).strip()
+    opts = ["--store", store] if store else []
+    launcher = state["wrapped"]["hydra-local-direct"]
+    paths = subprocess.check_output(["nix-store", *opts, "-qR", launcher], text=True).splitlines()
+    products = {name for name, drv in state["raw"].items() if drv in paths}
+    if products != {"hydra-direct-gateway"} or any(p.endswith("-hydra-lean-grpc-dependencies.drv") for p in paths):
+        raise SystemExit(f"Unexpected direct gateway or gRPC dependency: {sorted(products)}")
+
+    # SQLite can occur transitively (e.g. through Nix). Reject explicit service tools.
+    wrappers = [launcher] + [p for p in paths if p.endswith("-hydra-web.drv")]
+    if len(wrappers) != 2:
+        raise SystemExit("Expected one direct web wrapper")
+    query = ["nix-store", *opts, "--query", "--references", *wrappers]
+    refs = subprocess.check_output(query, text=True).splitlines()
+    tools = ("postgresql-", "sqlite-", "grpc-health-probe-", "highs-")
+    if any(Path(p).name.partition("-")[2].startswith(tools) for p in refs):
+        raise SystemExit("Direct launcher unexpectedly depends on a service tool")
+
+    # Match the imported files to the sources in the actual Nix build graph.
+    staged = set()
+    for path in paths:
+        if path.endswith("-source"):
+            files = subprocess.check_output(["nix", "store", "ls", "--offline", *opts, "-R", path], text=True)
+            staged.update(str(Path(f)) for f in files.splitlines() if f.startswith("./lean/") and f.endswith(".lean"))
+    expected, pending = set(), [root]
+    while pending:
+        file = pending.pop()
+        if file not in expected:
+            expected.add(file)
+            pending.extend(graph[file]["local"])
+    if staged != expected:
+        raise SystemExit(f"Direct launcher differs from import closure: {sorted(staged ^ expected)}")
+    forbidden = {
+        "Hydra.Web.Jobsets.Remote", "Hydra.Web.Jobsets.NativeWorker", "Hydra.Web.Jobsets.Durable",
+        "Hydra.Web.Jobsets.PostgresMode", "Hydra.Web.Jobsets.SQLiteMode", "Hydra.Evaluator.Remote",
+        "Hydra.Scheduler.Grpc", "Hydra.Scheduler.Highs",
+    }
+    unexpected = forbidden.intersection(graph[f]["module"] for f in staged)
+    if unexpected:
+        raise SystemExit(f"Service modules in the direct gateway: {sorted(unexpected)}")
 
 
 def check(base):
@@ -100,7 +151,8 @@ def check(base):
         raise SystemExit("Missing flake.lock")
     if (base / manifest).read_bytes() != imports(base):
         raise SystemExit("Stale imports. Run python3 scripts/check-lean.py --update-imports.")
-    if any(mathlib in row["external"] for row in json.loads((base / manifest).read_bytes()).values()):
+    graph = json.loads((base / manifest).read_bytes())
+    if any(mathlib in row["external"] for row in graph.values()):
         raise SystemExit(f"Choose a fresh Mathlib import to replace {mathlib}")
     entries = tomllib.loads((base / "lakefile.toml").read_text())["lean_exe"]
     roots = {
@@ -129,6 +181,8 @@ def check(base):
         "fixture": ("nixos-tests/HydraCompletionSession.lean", {"hydra-lean-grpc-server"}),
         "imports": (roots["hydra-check-nix-store"], {"hydra-check-nix-store"}),
         "new-reader": ("nixos-tests/HydraCompletionSession.lean", {"hydra-lean-grpc-server", "hydra-check-nix-store"}),
+        "remote": ("lean/Hydra/Web/Jobsets/Remote.lean", {"hydra-web-gateway"}),
+        "http": ("lean/Hydra/Web/Http.lean", {"hydra-web-gateway", "hydra-direct-gateway"}),
         "private": ("lean/Hydra/Scheduler/Highs.lean", {"hydra-scheduler-highs"}),
         "docs": ("docs/manual/HydraDocs.lean", set()),
         "rust": ("subprojects/hydra-ws/src/main.rs", set()),
@@ -168,7 +222,9 @@ def check(base):
         ["nix", "eval", "--offline", "--json", "--impure", "--file", Path(__file__).with_name("isolation.nix")],
         env=dict(os.environ, CASES=str(base.parent)),
     )
-    verify(json.loads(result), roots, cases)
+    states = json.loads(result)
+    check_direct(states["base"], graph, roots["hydra-direct-gateway"])
+    verify(states, roots, cases)
 
 
 if __name__ == "__main__":

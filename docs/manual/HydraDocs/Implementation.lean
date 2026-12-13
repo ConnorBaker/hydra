@@ -21,7 +21,7 @@ set_option verso.blueprint.externalCode.strictResolve true
 tag := "implementations"
 %%%
 
-The {ref "system-architecture"}[deployment diagrams] show how the services connect and {ref "executor-discovery"}[how they find executors]. The {ref "local-hydra-deployment"}[`hydra-local-web` launcher] starts the web UI and gateway. The default `hydra` app can also start configured local services. The {ref "backend-conformance"}[conformance criteria] apply to each adapter at the scope it claims.
+The {ref "system-architecture"}[deployment diagrams] show how the services connect and {ref "executor-discovery"}[how they find executors]. The {ref "local-hydra-deployment"}[local launchers] start the web UI with the direct gateway (`hydra-local-direct`) or general gateway (`hydra-local-web`). The default `hydra` app can also start configured local services. The {ref "backend-conformance"}[conformance criteria] apply to each adapter at the scope it claims.
 
 :::table +header
 * * Responsibility

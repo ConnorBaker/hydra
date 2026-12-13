@@ -1,9 +1,9 @@
 # Build a greeting with local Hydra
 
 Use the web UI to evaluate one jobset and build a file in the local Nix
-store. You need Linux, flakes and a running Nix daemon that lets you build
-in `/nix/store`. This run needs no separate database, scheduler, worker
-service or systemd privileges.
+store. On `x86_64-linux` or `aarch64-linux`, you need flakes and a running
+Nix daemon that lets you build in `/nix/store`. This run needs no separate
+database, scheduler, worker service or systemd privileges.
 
 ## Start Hydra
 
@@ -13,8 +13,14 @@ your regular user. Leave this terminal open.
 ```sh
 mkdir -p .lake/tmp
 export TMPDIR="$PWD/.lake/tmp"
-nix run .#hydra-local-web -- ./examples/local/deployment.json
+nix run .#hydra-local-direct -- ./examples/local/deployment.json
 ```
+
+The launcher starts the Perl site and `hydra-direct-gateway` using
+[gateway.json](gateway.json). The `hydra-local-web` launcher uses the same
+jobset service for this file. Use it to connect to a separate Hydra
+evaluation service or planner. For local evaluation, either gateway
+accepts an absolute `tools.iets` path to override the bundled evaluator.
 
 ## Check the result
 
