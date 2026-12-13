@@ -1,6 +1,7 @@
 module
 
 public import HydraWeb.Jobsets.Durable
+import Std.Sync.Mutex
 
 /-! The gateway revisits retained registrations, including a trigger whose
 receipt never reached its caller. Task accounting is process-local. Starting a
