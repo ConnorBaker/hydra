@@ -111,6 +111,25 @@ Replica login requires recovery of the upstream [web session](https://github.com
 * *Order.* Mathlib’s `List.traverse_append` preserves order. Swapping failures may change the first `Except` diagnostic. Successive {bpref "report-action-trace-composition"}[delivery histories] compose through the intermediate state, including early markers. {bpref "compatible-report-reordering"}[Reordering] requires compatibility. Offer order affects a {bpref "placement-feasibility-composition"}[greedy plan]. A {bpref "stale-placement-race"}[last-slot race] requires revalidation.
 * *Progress.* Deadlock after a request can preserve {bpref "trace-equivalence-allows-deadlock"}[finite traces] because successful exchanges share that prefix. Beyond {ref "protocols"}[projections], progress requires a {bpref "causal-policy"}[policy] covering maximal executions under explicit fairness and failure assumptions.
 
+# Package boundaries under substitution
+
+Read the operation and its callers before moving a dependency. Import counts locate the edge. A replacement tells us which part of the dependency belongs in the contract.
+
+:::table +header
+* * If we replace
+  * Preserve this behavior
+* * The evaluator
+  * Keep attributed jobs, diagnostics, and coverage comparable. Jobset consumers need those observations. Iets process management and shard ownership rules belong with that provider.
+* * The planner
+  * Preserve exact grants and checks against current authority. Eligibility takes routes independently of SQLite. The planner can consume a forecast without owning the sample file or collector.
+* * The completion authority
+  * Preserve the exact winning assignment and receipt across restart. Keep reservation and discovery ports above the PostgreSQL and SQLite adapters. Provider-specific proofs state the writer and transaction assumptions.
+* * The destination
+  * Preserve selection, references, and usability at the observation. A recorded receipt can survive loss of the live root. Carry receiving scope across replay and check current retention separately.
+* * The supervisor
+  * Preserve launch identity and quiescence evidence. Keep Nix realization, Linux process control, and Kubernetes activation in the adapters that establish those facts.
+:::
+
 # Parallel work and independent review
 %%%
 tag := "parallel-review"
