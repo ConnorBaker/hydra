@@ -191,6 +191,7 @@
           webFor = system: packages.${system}.hydra-web;
           grpcStoreWebFor = system: packages.${system}.hydra-web-grpc-store;
           localHydraFor = system: packages.${system}.hydra-local;
+          twoHostInitFor = system: packages.${system}.hydra-init-two-hosts;
           evaluatorWorkerFor = system: packages.${system}.hydra-evaluator-worker;
           realizationWorkerImageFor = system: packages.${system}.hydra-realization-worker-image;
           realizationWorkerFor = system: packages.${system}.hydra-realization-worker;
@@ -386,6 +387,10 @@
           };
         }
         // nixpkgs.lib.optionalAttrs (builtins.elem system linuxSystems) {
+          hydra-init-two-hosts = import ./examples/two-hosts {
+            inherit pkgs leanRuntime;
+            evaluator = packages.${system}.hydra-evaluator-worker;
+          };
           hydra-headless-example = import ./examples/headless {
             inherit pkgs leanRuntime;
           };

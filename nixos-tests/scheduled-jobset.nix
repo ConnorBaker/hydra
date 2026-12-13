@@ -11,6 +11,7 @@
   iets,
   sharedSlot ? false,
   competition ? false,
+  example ? null,
   repair ? false,
   paired ? false,
   live ? false,
@@ -19,6 +20,7 @@
 }:
 
 assert !(repair && sharedSlot);
+assert example == null || !(competition || paired || repair || sharedSlot);
 assert !competition || !(paired || repair || sharedSlot);
 assert niks3 == null || (paired && !live);
 assert !live || (paired && !sharedSlot);
@@ -26,7 +28,9 @@ assert !paired || (nix-eval-jobs != null && !repair);
 let
   pkgs = nixpkgs.legacyPackages.${system};
   inherit (pkgs) lib;
+  twoHosts = example != null;
   state = "/var/lib/hydra-scheduled";
+  exampleUsers = lib.optionalAttrs twoHosts { demo.isNormalUser = true; };
   # Some listeners start after the guests have opened outbound connections.
   # Keep their ports outside the guests' ephemeral range.
   evaluatorPort = 18060;
@@ -79,6 +83,7 @@ let
     exec ${pkgs.nix}/bin/nix "$@"
   '';
   controller = {
+    users.users = exampleUsers;
     imports = [
       builder.node
     ]
@@ -102,10 +107,8 @@ let
     systemd.services.${builder.settings.unit}.serviceConfig.EnvironmentFile = "${state}/cache.env";
     networking.firewall.allowedTCPPorts =
       lib.optional paired cachePort
-      ++ lib.optionals competition [
-        authorityPort
-        (authorityPort + 1)
-      ];
+      ++ lib.optional (competition || twoHosts) authorityPort
+      ++ lib.optional competition (authorityPort + 1);
     systemd.services.scheduled-outputs = lib.mkIf (paired && niks3 == null) {
       serviceConfig.ExecStart = "${lib.getExe pkgs.python3} -m http.server --bind 0.0.0.0 --directory ${state}/outputs ${toString cachePort}";
     };
@@ -167,7 +170,8 @@ let
     ];
   };
   producer = {
-    system.extraDependencies = lib.optional competition worker;
+    users.users = exampleUsers;
+    system.extraDependencies = lib.optional (competition || twoHosts) worker;
     boot.kernel.sysctl = {
       "vm.overcommit_memory" = 1;
     }
@@ -181,7 +185,7 @@ let
       evaluatorPort
       cachePort
     ]
-    ++ lib.optional competition builder.settings.port;
+    ++ lib.optional (competition || twoHosts) builder.settings.port;
     nix.package = pkgs.nix;
     nix.distributedBuilds = false;
     # The detached Iets capture also needs the producer's local trust policy.
@@ -207,6 +211,7 @@ in
 (import (nixpkgs + "/nixos/lib/testing-python.nix") { inherit system; }).simpleTest {
   name =
     "hydra-scheduled-jobset"
+    + lib.optionalString twoHosts "-two-hosts"
     + lib.optionalString competition "-competition"
     + lib.optionalString repair "-repair"
     + lib.optionalString paired "-comparison"
@@ -246,9 +251,17 @@ in
         sqlite = "${pkgs.sqlite.bin}/bin/sqlite3";
         iets = lib.getExe iets;
       }
-      // lib.optionalAttrs competition {
+      // lib.optionalAttrs (competition || twoHosts) {
         inherit authorityPort;
         worker = lib.getExe worker;
+      }
+      // lib.optionalAttrs twoHosts {
+        state = "/home/demo/two-host-state";
+        init = lib.getExe example.init;
+        launcher = lib.getExe example.launcher;
+        workerPort = builder.settings.port;
+      }
+      // lib.optionalAttrs competition {
         alternateProducer = nodes.alternateproducer.networking.primaryIPAddress;
       }
       // lib.optionalAttrs paired {
@@ -286,8 +299,11 @@ in
         (builtins.readFile ./scheduled-cache.py)
         (builtins.readFile ./scheduled-jobset-common.py)
       ]
+      ++ lib.optional (competition || twoHosts) (builtins.readFile ./scheduled-jobset-submit.py)
       ++ (
-        if competition then
+        if twoHosts then
+          [ (builtins.readFile ./scheduled-jobset-two-hosts.py) ]
+        else if competition then
           [ (builtins.readFile ./scheduled-jobset-competition.py) ]
         else if paired then
           [

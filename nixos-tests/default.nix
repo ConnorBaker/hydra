@@ -15,6 +15,7 @@
   webFor,
   grpcStoreWebFor,
   localHydraFor,
+  twoHostInitFor,
   evaluatorWorkerFor,
   realizationWorkerFor,
   realizationWorkerImageFor,
@@ -61,6 +62,7 @@ let
     {
       sharedSlot ? false,
       competition ? false,
+      example ? null,
       repair ? false,
       paired ? false,
       niks3 ? null,
@@ -71,6 +73,7 @@ let
         nixpkgs
         sharedSlot
         competition
+        example
         repair
         paired
         niks3
@@ -205,6 +208,12 @@ in
 
   scheduled-jobset.x86_64-linux = scheduledJobset { };
   scheduled-jobset-competition.x86_64-linux = scheduledJobset { competition = true; };
+  scheduled-jobset-two-hosts.x86_64-linux = scheduledJobset {
+    example = {
+      init = twoHostInitFor "x86_64-linux";
+      launcher = localHydraFor "x86_64-linux";
+    };
+  };
   scheduled-jobset-shared-slot.x86_64-linux = scheduledJobset { sharedSlot = true; };
   scheduled-jobset-repair.x86_64-linux = scheduledJobset { repair = true; };
   scheduled-jobset-comparison.x86_64-linux = scheduledJobset { paired = true; };

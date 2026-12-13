@@ -49,6 +49,7 @@ nix run .#hydra -- ./examples/local/deployment.json
 Press Ctrl+C to stop Hydra.
 This example uses the local daemon directly and loses run status on restart.
 
+[Run on two machines](./examples/two-hosts/README.md) to keep the UI and scheduler on one host and evaluate and build on the other.
 [Compare Iets and `nix-eval-jobs`](./examples/evaluator-comparison/README.md) on the same input, or [queue a build without the web UI](./examples/headless/README.md).
 The [operator guide](./docs/manual/HydraDocs/Deployment.lean) covers durable grants and remote execution.
 
