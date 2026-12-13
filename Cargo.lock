@@ -1807,7 +1807,6 @@ dependencies = [
  "sd-notify",
  "serde",
  "serde_json",
- "store-path-utils",
  "store-transfer",
  "sysinfo",
  "thiserror",
