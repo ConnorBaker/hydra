@@ -43,8 +43,11 @@ public structure Activity where
   provider : Option String := none
   /-- Set only when the provider reports a result for this activity. -/
   status : Option ActivityOutcome := none
-  /-- Duration in milliseconds if observed for this activity. -/
+  /-- Duration reported by the provider in milliseconds, when available. -/
   elapsedMs : Option Nat := none
+  /-- Milliseconds between receipt of matching start and stop records.
+  This interval can include buffering and scheduling delays. -/
+  observedElapsedMs : Option Nat := none
   deriving ToJson, Repr
 
 /-- One request's optional activity sink. A provider with no observation

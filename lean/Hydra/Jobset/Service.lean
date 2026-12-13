@@ -58,6 +58,23 @@ public structure Publication where
   message : Option String := none
   deriving ToJson
 
+/-- Times observed by the service in one operation. Wall readings use
+milliseconds since the Unix epoch and can move backwards. Elapsed time
+comes from an independent clock and is available only for a closed sample. -/
+public inductive Timing where
+  /-- Only a starting observation is available. -/
+  | started (startedAtMs : Int)
+  /-- Both wall readings, with a duration when the local clock permits it. -/
+  | finished (startedAtMs finishedAtMs : Int) (elapsedMs : Option Nat)
+  deriving DecidableEq, BEq, Repr
+
+public instance : ToJson Timing := ⟨fun sample =>
+  let (start, stop, elapsed) := match sample with
+    | .started start => (start, none, none)
+    | .finished start stop elapsed => (start, some stop, elapsed)
+  Json.mkObj [("startedAtMs", toJson start), ("finishedAtMs", toJson stop),
+    ("elapsedMs", toJson elapsed)]⟩
+
 /-- Work admitted for one selected output, with its observed result. -/
 public structure Build where
   /-- The admitted report name and selected output. -/
@@ -79,6 +96,8 @@ public structure Build where
   /-- Observations from this realization in start order. Absence means no
   activity trace is available. An empty trace records zero observed starts. -/
   activities : Option (Array Hydra.Store.Realization.Activity) := none
+  /-- The service's observation interval for this dispatch. -/
+  timing : Option Timing := none
   deriving ToJson
 
 /-- Combine a scheduled decision with its selected report. A floating output
@@ -123,6 +142,10 @@ public structure Run where
   builds : Array Build := #[]
   /-- Optional diagnostic for the overall invocation. -/
   message : Option String := none
+  /-- The service's observation interval for the whole invocation. -/
+  timing : Option Timing := none
+  /-- The evaluation interval, which can overlap admitted builds. -/
+  evaluationTiming : Option Timing := none
   deriving ToJson
 
 /-- One admitted output. A status does not establish a live worker or a held slot. -/
@@ -344,6 +367,8 @@ public structure JobBuild where
   output : String
   /-- Observed status of the admitted build. -/
   status : Status
+  /-- The service's observation interval for this dispatch. -/
+  timing : Option Timing := none
   deriving ToJson, BEq, Repr
 
 /-- The aggregate run and evaluation outcomes and just this job's builds. -/
@@ -354,6 +379,10 @@ public structure JobObservation where
   evaluation : Status
   /-- Admitted builds observed at this name, possibly none. -/
   builds : Array JobBuild
+  /-- The service's observation interval for the whole invocation. -/
+  timing : Option Timing := none
+  /-- The evaluation interval, which can overlap admitted builds. -/
+  evaluationTiming : Option Timing := none
   deriving ToJson, BEq, Repr
 
 /-- One registration, its original selections for the job and any available
@@ -397,7 +426,8 @@ public def outputsFor (selections : Array Selection) (job : List String) : Array
 /-- Preserve each observed status without inferring a build from a selection. -/
 public def Run.observeJob (run : Run) (job : List String) : JobObservation :=
   ⟨run.status, run.evaluation.status,
-    (run.builds.filter (·.selection.name == job)).map fun b => ⟨b.selection.output, b.status⟩⟩
+    ((run.builds.filter (·.selection.name == job)).map fun b => ⟨b.selection.output, b.status, b.timing⟩),
+    run.timing, run.evaluationTiming⟩
 
 private def distinct (outputs : Array String) : Bool :=
   outputs.toList.eraseDups.length == outputs.size
@@ -421,12 +451,12 @@ public theorem outputsFor_mem_iff {selections : Array Selection} {job : List Str
     out ∈ outputsFor selections job ↔ ∃ s ∈ selections, s.name = job ∧ s.output = out := by
   simp [outputsFor, Array.mem_filter, Array.mem_map, and_assoc]
 
-/-- Each projected status comes from an observed build of this job and
+/-- Each projected status and timing pair comes from an observed build of this job and
 output. A selection alone contributes no build, even an unconfirmed one. -/
 public theorem Run.observeJob_mem_iff {run : Run} {job : List String} {b : JobBuild} :
     b ∈ (run.observeJob job).builds ↔
       ∃ actual ∈ run.builds, actual.selection.name = job ∧
-        actual.selection.output = b.output ∧ actual.status = b.status := by
+        actual.selection.output = b.output ∧ actual.status = b.status ∧ actual.timing = b.timing := by
   cases b
   simp [Run.observeJob, Array.mem_map, Array.mem_filter, and_assoc]
 

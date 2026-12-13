@@ -35,8 +35,8 @@ public def displayRun (receipt : DurableReceipt) (evaluation : EvaluationStatus)
     (builds : Array Build) (accounting : Accounting) (message : Option String) :
     DurableService.Displayed receipt :=
   let (status, diagnostic) := verdict receipt.binding.selections evaluation builds accounting
-  ⟨⟨receipt.attempt.invocation.toNat, receipt.binding.source, status, evaluation, builds,
-    diagnostic.or message⟩, rfl, rfl⟩
+  ⟨{ id := receipt.attempt.invocation.toNat, source := receipt.binding.source,
+      status, evaluation, builds, message := diagnostic.or message }, rfl, rfl⟩
 
 /-- Only order may differ between the successful displayed builds and the
 registered selection. This does not require a currently retained output. -/

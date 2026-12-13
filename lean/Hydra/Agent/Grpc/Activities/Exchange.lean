@@ -107,7 +107,7 @@ private theorem handler_ok {request : ByteArray} {status : _root_.Grpc.Status}
     ∃ q items, Answers identity authority allowed cache s t q items ∧
       bytes = encodeReply q items ∧
       items.all (fun row => row.provider.isNone && row.status.isNone &&
-        row.elapsedMs.isNone && !row.subject.isEmpty) = true := by
+        row.elapsedMs.isNone && row.observedElapsedMs.isNone && !row.subject.isEmpty) = true := by
   unfold handle at handled
   cases decoded : decodeRequest request <;> rw [decoded] at handled
   case none => cases handled; cases ok
@@ -159,7 +159,7 @@ successful decode. Unsupported metadata is excluded by the handler. -/
 def Faithful (heard : Query) (result : Rows) : Prop :=
   ∀ (sent : Query) (items : Rows),
     items.all (fun row => row.provider.isNone && row.status.isNone &&
-      row.elapsedMs.isNone && !row.subject.isEmpty) = true →
+      row.elapsedMs.isNone && row.observedElapsedMs.isNone && !row.subject.isEmpty) = true →
     candidate (encodeReply sent items) = some (heard, result) → sent = heard ∧ items = result
 
 /-- Successful transport on this invocation is attributed to this worker

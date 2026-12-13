@@ -4,6 +4,8 @@
   [% END %]
   <dt>Run status</dt><dd>[% HTML.escape(run.status) %]</dd>
   <dt>Evaluator status</dt><dd>[% HTML.escape(run.evaluation.status) %]</dd>
+  <dt>Observed run time</dt><dd>[% INCLUDE "jobset-gateway-timing.tt" timing=run.timing detail=1 %]</dd>
+  <dt>Observed evaluation time</dt><dd>[% INCLUDE "jobset-gateway-timing.tt" timing=run.evaluationTiming detail=1 %]</dd>
 </dl>
 [% IF run.message.length %]<p>[% HTML.escape(run.message) %]</p>[% END %]
 [% IF run.evaluation.message.length %]<pre>[% HTML.escape(run.evaluation.message) %]</pre>[% END %]

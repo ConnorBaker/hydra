@@ -7,7 +7,7 @@
   </div>
   <div class="gateway-results text-break">
     <p><a [% HTML.attributes(href => gatewayHistoryUrl) %]>Evaluation history</a></p>
-    <p>These runs were read separately. A run in progress can change after this comparison.</p>
+    <p>These runs were read separately. A run in progress can change after this comparison. Times reflect gateway observations.</p>
     <div class="row">
       [% FOREACH side IN ['base', 'target'] %]
         [% run = pair.$side %]
@@ -20,6 +20,8 @@
             <dt>Source</dt><dd><code>[% HTML.escape(run.source) %]</code></dd>
             <dt>Evaluator status</dt><dd>[% HTML.escape(run.evaluationStatus) %]</dd>
             <dt>Run status</dt><dd>[% HTML.escape(run.status) %]</dd>
+            <dt>Observed run time</dt><dd>[% INCLUDE "jobset-gateway-timing.tt" timing=run.timing detail=1 %]</dd>
+            <dt>Observed evaluation time</dt><dd>[% INCLUDE "jobset-gateway-timing.tt" timing=run.evaluationTiming detail=1 %]</dd>
           </dl>
         </div>
       [% END %]
@@ -46,6 +48,7 @@
                     [% url = c.controller('Jobset').gatewayJobsetUrl(c, pair.project, pair.name, 'build', run.epoch, run.id, gatewaySelectionToken(row.selection)) %]
                     <a [% HTML.attributes(href => url) %]>Run [% HTML.escape(run.id) %] build</a>
                     &middot; [% HTML.escape(build.status) %]
+                    [% INCLUDE "jobset-gateway-timing.tt" timing=build.timing %]
                     [% IF build.derivationPath.length %]<div><code>[% HTML.escape(build.derivationPath) %]</code></div>[% END %]
                   [% ELSIF build.state == 'unreported' %]
                     No build reported

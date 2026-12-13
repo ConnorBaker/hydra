@@ -57,6 +57,7 @@ import Hydra.Web.Jobsets.NamedCatalog
 import Hydra.Web.Jobsets.NamedQueue
 import Hydra.Web.Jobsets.NamedResult
 import Hydra.Web.Jobsets.PostgresCatalog
+import Hydra.Web.Jobsets.Timing
 import Hydra.Web.Jobsets.NativeAdmission
 import Hydra.Web.Jobsets.NativeRegistration
 import Hydra.Web.Jobsets.NativeWorker
@@ -330,10 +331,18 @@ The projected endpoints can deliver a catalog result exactly when the reader ret
 A continuation rejects a page whose scope differs from the cursor’s. The provider must keep that token tied to one registration namespace. Within one scope the reader can observe a decision between requests. The order follows invocation numbers and says nothing about completion times.
 
 :::theorem "jobset-job-projection" (parent := "jobset-web-implementation") (uses := "jobset-service-interface, jobset-history-page") (lean := "Hydra.Jobset.outputsFor, Hydra.Jobset.Run.observeJob, Hydra.Jobset.JobPage.valid, Hydra.Jobset.outputsFor_mem_iff, Hydra.Jobset.Run.observeJob_mem_iff, Hydra.Jobset.JobPage.valid_row")
-At an exact segmented name, the output list contains precisely the selected names. The projected build list contains an output and status together exactly when a build of that job has both. Selection alone supplies no build status, even `unconfirmed`.
+At an exact segmented name, the output list contains precisely the selected names. A projected build carries an output, status and optional timing together exactly when a build of that job has that combination. Selection alone supplies no build status, even `unconfirmed`.
 
 For each row of a valid page, the handle matches the history at that position and every displayed build names an output selected in that row. The current configuration can differ.
 :::
+
+:::theorem "jobset-local-timing" (parent := "jobset-web-implementation") (uses := "local-running-history, jobset-job-projection") (lean := "Hydra.Jobset.Timing, Hydra.Web.Jobsets.Stamp.now, Hydra.Web.Jobsets.Stamp.start, Hydra.Web.Jobsets.Stamp.finish, Hydra.Web.Jobsets.Stamp.elapsed_iff")
+At each boundary the local service reads the wall clock and then a monotonic clock. With both wall readings, elapsed milliseconds are available exactly when the monotonic reading has not decreased. Equal readings give zero. Even if the wall clock moves backwards, the elapsed value is the difference of the monotonic readings.
+
+A missing start leaves timing absent. A missing finish leaves only the start, even if a verdict is available.
+:::
+
+Run timing begins at fresh admission and ends when the evaluation workflow returns, normally after joining builds. Evaluation timing ends before that join. Build timing spans the gateway’s dispatch observation. These intervals can include waiting and overlap. Adding them does not measure CPU use. A reused trigger keeps the original start. History uses invocation numbers for order, so it requires no clock agreement across services.
 
 Two runs can select the same output. Swapping their build statuses can preserve these checks. The provider must associate each observation with its own run.
 

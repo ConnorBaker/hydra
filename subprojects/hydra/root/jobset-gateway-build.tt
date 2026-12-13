@@ -20,6 +20,7 @@
         </td></tr>
         <tr><th>Output</th><td>[% HTML.escape(build.selection.output) %]</td></tr>
         <tr><th>Build status</th><td>[% HTML.escape(build.status) %][% IF build.publication %] (recorded)[% END %]</td></tr>
+        <tr><th>Observed build time</th><td>[% INCLUDE "jobset-gateway-timing.tt" timing=build.timing detail=1 %]</td></tr>
         [% IF build.worker.length %]<tr><th>Realization worker</th><td>[% HTML.escape(build.worker) %]</td></tr>[% END %]
         [% IF build.derivationPath.length %]
           <tr><th>Derivation</th><td><code>[% HTML.escape(build.derivationPath) %]</code></td></tr>
@@ -31,9 +32,10 @@
           [% ELSE %]Log access is unavailable.[% END %]
         </td></tr>
         [% IF build.publication || build.outputPath.length || build.reportedPath.length %]
-          <tr><th>Output path and publication</th><td>[% INCLUDE "jobset-gateway-path.tt" detail=1 %]</td></tr>
+          <tr><th class="text-wrap">Output path and publication</th><td>[% INCLUDE "jobset-gateway-path.tt" detail=1 %]</td></tr>
         [% END %]
       </table>
+      <p>Elapsed measures time at the gateway, including waiting. It uses a separate clock from the UTC timestamps.</p>
       [% IF build.message.length %]<pre>[% HTML.escape(build.message) %]</pre>[% END %]
       <p>A recorded path may no longer be available. This page does not check your access to the files.</p>
     </div>

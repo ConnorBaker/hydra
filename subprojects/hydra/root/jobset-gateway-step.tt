@@ -1,6 +1,7 @@
 [% USE HTML %]
 [% step = gatewayStep %]
-[% WRAPPER layout.tt title="Build step $gatewayStepNumber" %]
+[% WRAPPER layout.tt title="Build step $gatewayStepNumber" hideHeader=1 %]
+  <h1 class="page-header">Build step [% gatewayStepNumber %]</h1>
   <div class="gateway-results">
     <p>Step numbers follow the reported start order for this build.</p>
     <table class="info-table">
@@ -12,7 +13,8 @@
       <tr><th>Step</th><td>[% HTML.escape(step.kind) %]</td></tr>
       <tr><th>Subject</th><td><code>[% HTML.escape(step.subject) %]</code></td></tr>
       [% IF step.provider.length %]<tr><th>Provider</th><td>[% HTML.escape(step.provider) %]</td></tr>[% END %]
-      [% IF step.elapsedMs.length %]<tr><th>Duration</th><td>[% step.elapsedMs %] ms</td></tr>[% END %]
+      <tr><th>Provider duration</th><td>[% IF step.elapsedMs.defined %][% HTML.escape(gatewayElapsed(step.elapsedMs)) %][% ELSE %]Unavailable[% END %]</td></tr>
+      <tr><th>Observed interval</th><td>[% IF step.observedElapsedMs.defined %][% HTML.escape(gatewayElapsed(step.observedElapsedMs)) %][% ELSE %]Unavailable[% END %]</td></tr>
       <tr><th>Activity</th><td>[% IF step.closed %]Closed[% ELSE %]Open[% END %]</td></tr>
       <tr><th>Status</th><td>[% IF step.status %][% HTML.escape(step.status) %][% ELSE %]Unknown[% END %]</td></tr>
       [% IF step.kind == 'build' %]
@@ -25,5 +27,6 @@
         </td></tr>
       [% END %]
     </table>
+    <p>The observer times the gap between receiving the start and stop messages. Buffered messages can arrive together.</p>
   </div>
 [% END %]

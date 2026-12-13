@@ -2,6 +2,7 @@ import Hydra.Store.Nix.Log
 import Hydra.Web.Jobsets
 import Hydra.Web.Jobsets.NamedQueue
 import Hydra.Web.Jobsets.Remote
+import Hydra.Web.Jobsets.Timing
 import Hydra.Web.Jobsets.Gateway
 import Hydra.Web.Http
 
@@ -37,11 +38,23 @@ private def checkCommands (curl : System.FilePath) : IO Unit := do
     machines := #[{ role := .evaluation, name := "host" }, { role := .realization, name := "host" }] }
   let first ← IO.mkRef true
   let bound : Hydra.Jobset.RunHandle := ⟨some "71", 9⟩
+  -- Wall timestamps can move backwards. A zero duration still differs
+  -- from a missing sample or a regressing monotonic clock.
+  let began : Hydra.Web.Jobsets.Stamp := ⟨some 110, 10⟩
+  let timing := began.finish ⟨some 95, 17⟩
+  unless timing == some (.finished 110 95 (some 7)) &&
+      began.finish ⟨some 110, 10⟩ == some (.finished 110 110 (some 0)) &&
+      began.finish ⟨some 115, 9⟩ == some (.finished 110 115 none) &&
+      began.finish ⟨none, 11⟩ == began.start do
+    throw (IO.userError "incorrect gateway timing observation")
   let page : Hydra.Jobset.JobPage := {
     job := ["a.b"]
     configured := #["dev"]
     history := ⟨"fixture", "publication", #[bound], 0, some bound, none⟩
-    rows := #[⟨bound, #["out", "dev"], some ⟨.running, .succeeded, #[⟨"out", .succeeded⟩]⟩⟩] }
+    rows := #[⟨bound, #["out", "dev"], some {
+      status := .running, evaluation := .succeeded, timing := some (.started 100),
+      builds := #[{ output := "out", status := .succeeded, timing }]
+    }⟩] }
   let key : Hydra.Jobset.LogKey := ⟨"fixture", "publication", "71", 9, ⟨["a.b"], "out"⟩, none⟩
   let step := { key with step := some ⟨0, "/step.drv"⟩ }
   let log : Hydra.Jobset.BuildLog := ⟨step, "/step.drv", "", false, "fixture"⟩
@@ -539,16 +552,28 @@ private def checkActivities : IO Unit := do
   unless rows.map (·.subject) == #[drv, path, path, drv] &&
       rows.map (·.kind) == #[.build, .substitute, .copy, .build] &&
       rows.map (·.closed) == #[false, true, false, false] &&
-      rows.all (fun r => r.status.isNone && r.provider.isNone && r.elapsedMs.isNone) &&
+      rows.all (fun r => r.status.isNone && r.provider.isNone && r.elapsedMs.isNone && r.observedElapsedMs.isNone) &&
       !(toJson rows).compress.contains "private" do
     throw (IO.userError "misattributed activity or exposed private Nix fields")
   let empty := parse r#"@nix {"action":"start","id":1,"type":102}"#
   unless empty.any (·.isEmpty) && (parse line).isNone && (parse (a ++ "\n" ++ a)).isNone &&
       (parse (start 1 105 path)).isNone && (parse (start 1 108 "/private/other")).isNone do
     throw (IO.userError "invented or ambiguous activity evidence")
+  -- Only the live reader can time receipt, even with identical lines.
+  let capture ← IO.mkRef none
+  let result ← Hydra.Agent.NixActivities.output
+    { cmd := "sh", args := #["-c", r#"printf '%s\n' "$@" >&2; exit 1"#,
+      "trace", a, b, line, c, stop, start 7 105 drv] }
+    "/nix/store" (fun trace => capture.set (some trace))
+  let some live ← capture.get | throw (IO.userError "lost live Nix trace")
+  unless result.exitCode == 1 && live.map (·.observedElapsedMs.isSome) == rows.map (·.closed) &&
+      toJson (live.map fun row => { row with observedElapsedMs := none }) == toJson rows do
+    throw (IO.userError "misattributed Nix receipt time or inferred a verdict")
   let parentDrv := "/nix/store/22222222222222222222222222222222-parent.drv"
   let job : Jobset := ⟨"demo", "steps", true, "source", #[], #[⟨["child"], "out"⟩]⟩
   let calls ← IO.mkRef (0 : Nat)
+  let endEvaluation ← IO.Promise.new (α := Unit)
+  let endDispatch ← IO.Promise.new (α := Unit)
   -- Replacing a configured dispatcher must also replace its observed path.
   let tools : Tools := ⟨"/unused", "/unused", "/unused", "fixture", "/nix/store"⟩
   let runtime : Runtime := { tools.runtime with
@@ -556,10 +581,12 @@ private def checkActivities : IO Unit := do
       interpret := fun (report, _) => (report.name, report.result)
       run := fun emit => do
         emit (⟨["child"], .ok ⟨parentDrv, #[("out", none)]⟩⟩, "")
+        IO.wait endEvaluation.result!
         return .ok () }
     dispatch := fun observer _ => do
       calls.modify (· + 1)
       if let some observe := observer then observe rows
+      IO.wait endDispatch.result!
       throw (IO.userError "client failure") }
   let reads ← IO.mkRef (#[] : Array String)
   let service ← openWith #[job] runtime (some fun derivation => do
@@ -579,11 +606,42 @@ private def checkActivities : IO Unit := do
     throw (IO.userError "steps folded absence, registration and observed empty inventory together")
   let .accepted id false ← service.trigger job.project job.name false none
     | throw (IO.userError "activity test did not start")
+  -- The evaluation and the build overlap. End evaluation first and
+  -- check that only its interval closes before the lost dispatch reply.
+  let waitFor := fun (status : Hydra.Jobset.Status) => do
+    for _ in [:200] do
+      if let some detail ← service.read job.project job.name then
+        if let some run := detail.latest then
+          if run.evaluation.status == status && !run.builds.isEmpty then return run
+      IO.sleep 10
+    throw (IO.userError "missing streamed build")
+  try
+    let opened ← waitFor .running
+    let some (.started _) := opened.timing | throw (IO.userError "run did not open")
+    let some (.started start) := opened.evaluationTiming | throw (IO.userError "evaluation did not open")
+    let #[attempt] := opened.builds | throw (IO.userError "missing attempt")
+    let some (.started _) := attempt.timing | throw (IO.userError "build did not open")
+    endEvaluation.resolve ()
+    let joined ← waitFor .succeeded
+    let some (.finished original _ (some _)) := joined.evaluationTiming
+      | throw (IO.userError "missing completed evaluation timing")
+    unless start == original && joined.timing == opened.timing &&
+        joined.builds.map (·.timing) == #[attempt.timing] do
+      throw (IO.userError "crossed observation intervals")
+  finally
+    endEvaluation.resolve ()
+    endDispatch.resolve ()
   for _ in [:200] do
     if let some detail ← service.read job.project job.name then
       if let some run := detail.latest then
         if run.id == id && run.status != .running then
           let #[build] := run.builds | throw (IO.userError "missing traced build")
+          let some (.finished _ _ (some total)) := run.timing | throw (IO.userError "missing total")
+          let some (.finished _ _ (some evaluation)) := run.evaluationTiming
+            | throw (IO.userError "missing evaluation timing")
+          let some (.finished _ _ (some dispatch)) := build.timing
+            | throw (IO.userError "missing unconfirmed dispatch timing")
+          unless evaluation ≤ total && dispatch ≤ total do throw (IO.userError "duration outside run")
           unless (← calls.get) == 1 && build.status == .unconfirmed && build.outputPath.isNone &&
               toJson build.activities == toJson rows do
             throw (IO.userError "lost activities or inferred a terminal outcome")
@@ -698,12 +756,12 @@ private def checkLocal : IO Unit := do
   unless run.status == .failed && run.evaluation.status == .succeeded &&
       build.status == .unconfirmed && build.selection.name == ["job"] && (← effects.get) == 4 do
     throw (IO.userError s!"unexpected missing selection outcome: {(toJson run).compress}")
-  for (name, builds) in [("job", (#[⟨"out", .unconfirmed⟩] : Array Hydra.Jobset.JobBuild)), ("missing", #[])] do
+  for (name, builds) in [("job", (#[⟨"out", .unconfirmed, build.timing⟩] : Array Hydra.Jobset.JobBuild)), ("missing", #[])] do
     let .page jobs ← service.jobPage "demo" partialJob.name [name] none 1
       | throw (IO.userError "missing local job page")
     let #[item] := jobs.rows | throw (IO.userError "missing local job row")
     unless jobs.valid none 1 && item.handle.id == id && item.outputs == #["out"] &&
-        item.observation == some ⟨.failed, .succeeded, builds⟩ do
+        item.observation == some ⟨.failed, .succeeded, builds, run.timing, run.evaluationTiming⟩ do
       throw (IO.userError "job page confused an omitted build with an unconfirmed result")
   let #[one, two] ← service.list | throw (IO.userError "missing jobset summaries")
   unless one.runId == some 3 && one.epoch == some epoch && two.runId == some id &&

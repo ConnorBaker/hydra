@@ -51,6 +51,15 @@ sub page {
     return request(GET "$url$suffix", Accept => 'text/html');
 }
 like(page('')->decoded_content, qr/Log access is unavailable/, 'no capability on older gateway');
+{
+    local $step->{observedElapsedMs} = 1250;
+    local $build->{timing} = {startedAtMs => 0, finishedAtMs => undef, elapsedMs => undef};
+    my $summary = page('')->decoded_content;
+    like($summary, qr{Started 1970-01-01 00:00:00.000 UTC.*?Elapsed unavailable}s, 'open build has no measured duration');
+    like($summary, qr{Provider 0 ms.*?Observed 1.250s}s, 'separate step clocks on the build');
+    like(page('/step/2')->decoded_content, qr{Provider duration.*?0 ms.*?Observed interval.*?1.250s}s,
+        'step detail preserves provider zero and independent observation');
+}
 $detail->{logsEnabled} = JSON::MaybeXS::false;
 like(page('')->decoded_content, qr/Log access is disabled/, 'disabled');
 unlike(page('/step/2')->decoded_content, qr{View log}, 'disabled on step');

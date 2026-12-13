@@ -190,7 +190,8 @@ private def checkActivities : IO Unit := do
     { kind := .substitute, subject := output.outputPath, closed := false }]
   let read := serve identity (some rows)
   let (bytes, status) ← read (encodeRequest query)
-  let some #[⟨.copy, path, true, none, none, none⟩, ⟨.substitute, other, false, none, none, none⟩] :=
+  let some #[⟨.copy, path, true, none, none, none, none⟩,
+      ⟨.substitute, other, false, none, none, none, none⟩] :=
       decodeReply query bytes
     | throw (IO.userError "worker activity order, kind or details changed")
   unless status.code == .ok && path == output.outputPath && other == path do
@@ -215,6 +216,8 @@ private def checkActivities : IO Unit := do
   rejectRead (serve identity none) query
   rejectRead (serve identity (some #[{
     kind := .build, subject := output.derivationPath, closed := true, status := some .succeeded }])) query
+  rejectRead (serve identity (some #[{
+    kind := .build, subject := output.derivationPath, closed := true, observedElapsedMs := some 0 }])) query
   let failed ← Hydra.Agent.Grpc.Activities.read query fun _ => throw (IO.userError "missing activity service")
   if failed.isSome then throw (IO.userError "failed activity call appeared observed")
   let missing := Proto.Wire.encodeBytes .empty 1 (encodeRequest query)

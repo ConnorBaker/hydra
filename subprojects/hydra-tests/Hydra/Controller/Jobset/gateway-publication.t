@@ -2,6 +2,7 @@ use strict;
 use warnings;
 use JSON::PP;
 use Template;
+use Hydra::Helper::JobsetGateway;
 use Test::More;
 
 my $template = Template->new({
@@ -14,6 +15,7 @@ sub render {
     my $html;
     $template->process($page // 'jobset-gateway.tt', {
         gatewayBuild => $build,
+        gatewayElapsed => \&Hydra::Helper::JobsetGateway::format_elapsed,
         gatewayJobsetName => ['example', 'jobs'],
         gatewayRun => {id => 7},
         c => {uri_for => sub {'/'}},

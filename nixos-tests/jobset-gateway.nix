@@ -177,6 +177,15 @@ in
         server.wait_until_succeeds(f"{request_command(path(name))} | {check}", timeout=timeout)
         return detail(name)["latest"]
 
+    def check_timing(sample, *, complete):
+        assert type(sample["startedAtMs"]) is int, sample
+        if complete:
+            # Wall time can move backwards. Only the monotonic interval measures duration.
+            assert type(sample["finishedAtMs"]) is int, sample
+            assert type(sample["elapsedMs"]) is int and sample["elapsedMs"] >= 0, sample
+        else:
+            assert sample["finishedAtMs"] is None and sample["elapsedMs"] is None, sample
+
     def successful_run(name, expected_contents, *, after=None):
         condition = '.latest.status == "succeeded"'
         if after is not None:
@@ -184,6 +193,8 @@ in
         run = wait_for_run(name, condition)
         assert run["evaluation"]["status"] == "succeeded", run
         verify_build(run, expected_contents)
+        for sample in (run["timing"], run["evaluationTiming"], run["builds"][0]["timing"]):
+            check_timing(sample, complete=True)
         html = request(path(name), accept="text/html")
         assert "Latest evaluation run" in html and f"Run {run['id']}" in html, html
         assert "ci.job" in html and "succeeded" in html.lower(), html
@@ -195,9 +206,11 @@ in
         (build_url,) = [url for url in links(html, path(name)) if url.startswith(web_url + build_prefix)]
         run_page = request(run_path, accept="text/html")
         assert build_url in links(run_page, run_path), run_page
+        assert "Observed run time" in run_page and "Observed evaluation time" in run_page, run_page
         build_path = build_url.removeprefix(web_url)
         build_page = request(build_path, accept="text/html")
         assert "Build steps" in build_page and "ci.job" in build_page, build_page
+        assert "Observed build time" in build_page and "Finished " in build_page, build_page
         assert build_url + "#tabs-steps" in links(build_page, build_path), build_page
         (build,) = run["builds"]
         assert build["outputPath"] in build_page, build_page
@@ -258,6 +271,9 @@ in
         )
         verify_build(running, "first-artifact")
         # The gate holds evaluation open after this build has completed.
+        check_timing(running["timing"], complete=False)
+        check_timing(running["evaluationTiming"], complete=False)
+        check_timing(running["builds"][0]["timing"], complete=True)
         queue = json.loads(request("/status?view=queue"))
         (evaluation,) = queue["rows"]
         assert evaluation["name"] == "gated" and evaluation["runId"] == running["id"], queue
@@ -286,7 +302,9 @@ in
         index = next(i for i, row in enumerate(artifact["activities"])
                      if row["kind"] == "build" and row["subject"] == artifact["derivationPath"])
         step_path = f"{old_build}/step/{index + 1}"
-        assert json.loads(request(step_path)) == artifact["activities"][index]
+        observed = json.loads(request(step_path))
+        assert observed == artifact["activities"][index] and observed["closed"], observed
+        assert type(observed["observedElapsedMs"]) is int and observed["observedElapsedMs"] >= 0, observed
         for route, step in (
             (old_build, None),
             (step_path, {"ordinal": index, "subject": artifact["derivationPath"]}),

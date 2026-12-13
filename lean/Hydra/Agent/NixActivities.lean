@@ -31,11 +31,12 @@ private def activityKind : Nat → Option ActivityKind
 
 private structure Trace where
   seen : Std.HashSet Nat := {}
-  openRows : Std.HashMap Nat Nat := {}
+  openRows : Std.HashMap Nat (Nat × Option Nat) := {}
   rows : Array Activity := #[]
   scope : Bool := false
 
-private def Trace.next (trace : Trace) (dir : System.FilePath) (line : String) : Option Trace := do
+private def Trace.next (trace : Trace) (dir : System.FilePath) (line : String)
+    (received : Option Nat := none) : Option Trace := do
   -- The normal Nix encoding puts the action first. Avoid decoding builder
   -- output and progress records. Other key orders take the JSON path.
   unless line.startsWith "@nix " do return trace
@@ -47,14 +48,20 @@ private def Trace.next (trace : Trace) (dir : System.FilePath) (line : String) :
   let id ← (event.getObjValAs? Nat "id").toOption
   let ⟨seen, openRows, rows, scope⟩ := trace
   if action == "stop" then
-    let some i := openRows[id]? | return trace
-    return ⟨seen, openRows.erase id, rows.modify i (fun row => { row with closed := true }), scope⟩
+    let some (i, started) := openRows[id]? | return trace
+    let observedElapsedMs := do
+      let first ← started
+      let last ← received
+      guard (first ≤ last)
+      return last - first
+    let closed := rows.modify i fun row => { row with closed := true, observedElapsedMs }
+    return ⟨seen, openRows.erase id, closed, scope⟩
   guard (!seen.contains id)
   let seen := seen.insert id
   let code ← (event.getObjValAs? Nat "type").toOption
   let some kind := activityKind code | return ⟨seen, openRows, rows, scope || code == 102⟩
   let subject ← subject? dir kind event
-  return ⟨seen, openRows.insert id rows.size, rows.push { kind, subject, closed := false }, scope⟩
+  return ⟨seen, openRows.insert id (rows.size, received), rows.push { kind, subject, closed := false }, scope⟩
 
 private def Trace.observed (trace : Trace) : Option (Array Activity) :=
   if trace.scope || !trace.rows.isEmpty then some trace.rows else none
@@ -75,11 +82,13 @@ private def readTrace (dir : System.FilePath) (stderr : IO.FS.Handle) : IO (Opti
     let line ← stderr.getLine
     if line.isEmpty then return trace.bind Trace.observed
     -- Keep draining the pipe even when a malformed trace supplied no evidence.
-    trace := trace.bind fun state => state.next dir line
+    let received ← IO.monoMsNow
+    trace := trace.bind fun state => state.next dir line (some received)
   return none
 
 /-- Drain stderr one record at a time while concurrently consuming the
-original build report. Only recognized activities leave this call. Preserve
+original build report. Measure only intervals between receipt of paired
+records on this live stream. Offline parsing has no receipt times. Preserve
 the process exit code even when the activity evidence is unavailable. -/
 public def output (args : IO.Process.SpawnArgs) (dir : System.FilePath)
     (observe : Observer) : IO IO.Process.Output := do

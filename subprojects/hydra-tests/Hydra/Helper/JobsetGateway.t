@@ -284,6 +284,21 @@ rejects('invalid jobset path component', $list, 200, {jobsets => [{%{$rows->[0]}
         {%$earlier, observation => {%$obs, builds => []}}, {%$last, observation => undef},
     ]};
     is_deeply(reply($first, 200, $mixed), $mixed, 'selection and run observation are independent');
+    {
+        my $timing = {startedAtMs => -1, finishedAtMs => 0, elapsedMs => 1};
+        local $obs->{timing} = $timing;
+        local $obs->{evaluationTiming} = undef;
+        local $build->{timing} = $timing;
+        is_deeply(reply($first, 200, $page), $page, 'job page preserves optional observation times');
+        local $obs->{evaluationTiming} = {};
+        rejects('invalid job evaluation timing', $first, 200, $page);
+        $obs->{evaluationTiming} = $timing;
+        local $build->{timing} = 0;
+        rejects('invalid job build timing', $first, 200, $page);
+        $build->{timing} = undef;
+        local $obs->{private} = 'unexpected';
+        rejects('timing does not admit arbitrary job fields', $first, 200, $page);
+    }
     my $expiry = {code => 'expired_history'};
     is_deeply(reply($more, 404, $expiry), $expiry, 'expired job cursor');
     is(reply($first, 404, {code => 'unknown_jobset'}), undef, 'unknown jobset');
@@ -407,6 +422,39 @@ rejects('invalid jobset path component', $list, 200, {jobsets => [{%{$rows->[0]}
         eval { $gateway->catalog($bad) };
         ok($@ && !@request, 'invalid catalog boundary rejected locally');
     }
+}
+{
+    my $open = {startedAtMs => 0, finishedAtMs => undef, elapsedMs => undef};
+    my $closed = {startedAtMs => 4, finishedAtMs => -1, elapsedMs => 0};
+    local $run->{timing} = {%$closed, elapsedMs => undef};
+    local $run->{evaluationTiming} = $closed;
+    local $build->{timing} = $open;
+    is_deeply(reply($read, 200, $latest), $latest->{jobset},
+        'wall reversal, zero elapsed, missing elapsed and an open observation are independent');
+    for my $bad ({startedAtMs => 0}, {%$open, startedAtMs => '0'}, {%$open, elapsedMs => 0},
+                 {%$closed, finishedAtMs => $no}, {%$closed, elapsedMs => -1}, {%$closed, elapsedMs => '0'}) {
+        local $run->{timing} = $bad;
+        rejects('invalid run timing', $read, 200, $latest);
+    }
+    for my $step ({closed => $no, observedElapsedMs => 1}, {closed => $yes, observedElapsedMs => -1}) {
+        local $build->{activities} = [{kind => 'build', subject => 'drv', %$step}];
+        rejects('invalid observed step duration', $read, 200, $latest);
+    }
+    local $build->{activities} = [{kind => 'build', subject => 'drv', closed => $yes,
+        elapsedMs => 11, observedElapsedMs => 0}];
+    is_deeply(reply($read, 200, $latest), $latest->{jobset}, 'keep both step durations');
+}
+{
+    my $time = \&Hydra::Helper::JobsetGateway::format_observed_time;
+    my $elapsed = \&Hydra::Helper::JobsetGateway::format_elapsed;
+    is($time->(undef), undef, 'missing timestamp');
+    is($time->(-1), '1969-12-31 23:59:59.999 UTC', 'before epoch');
+    is($time->(0), '1970-01-01 00:00:00.000 UTC', 'epoch');
+    is($time->(253402300800000), '253402300800000 ms since Unix epoch', 'outside calendar display');
+    is($elapsed->(undef), undef, 'missing duration');
+    is($elapsed->(0), '0 ms', 'observed zero');
+    is($elapsed->(1250), '1.250s', 'subsecond precision');
+    is($elapsed->(90061005), '1d 1h 1m 1.005s', 'multi-day duration');
 }
 $run->{status} = 'other';
 rejects('unknown run status', $read, 200, $latest);

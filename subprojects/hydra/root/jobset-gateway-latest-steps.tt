@@ -1,5 +1,6 @@
 [% USE HTML %]
-[% WRAPPER layout.tt title="Latest steps" %]
+[% WRAPPER layout.tt title="Latest steps" hideHeader=1 %]
+  <h1 class="page-header">Latest steps</h1>
   <p>Each jobset shows its latest run. Earlier runs can still be active. Steps appear in start order within each build.
     A closed step can have an unknown outcome.</p>
   <p><a [% HTML.attributes(href => c.uri_for('/status', { view => 'builds', history => 1 })) %]>Browse builds and steps across runs</a></p>

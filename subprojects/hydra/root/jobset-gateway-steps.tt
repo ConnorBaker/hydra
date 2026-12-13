@@ -16,7 +16,10 @@
             </td>
             <td data-field="Subject" class="gateway-path"><code>[% HTML.escape(step.subject) %]</code></td>
             <td data-field="Provider">[% IF step.provider.length %][% HTML.escape(step.provider) %][% ELSE %]—[% END %]</td>
-            <td data-field="Duration">[% IF step.elapsedMs.length %][% HTML.escape(step.elapsedMs) %] ms[% ELSE %]—[% END %]</td>
+            <td data-field="Duration">
+              <div>Provider [% IF step.elapsedMs.defined %][% HTML.escape(gatewayElapsed(step.elapsedMs)) %][% ELSE %]—[% END %]</div>
+              <div>Observed [% IF step.observedElapsedMs.defined %][% HTML.escape(gatewayElapsed(step.observedElapsedMs)) %][% ELSE %]—[% END %]</div>
+            </td>
             <td data-field="Activity">[% IF step.closed %]Closed[% ELSE %]Open[% END %]</td>
             <td data-field="Status">[% IF step.status %][% HTML.escape(step.status) %][% ELSE %]Unknown[% END %]</td>
           </tr>

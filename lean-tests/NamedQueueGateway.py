@@ -345,7 +345,7 @@ def fixture(helpers, gateway, evaluator, scheduler, worker, sqlite, iets, nix, n
             # The gate was entered by a fresh local build with substitution disabled.
             if trace:
                 step = {"kind": "build", "subject": drv, "closed": True,
-                        "provider": None, "status": None, "elapsedMs": None}
+                        "provider": None, "status": None, "elapsedMs": None, "observedElapsedMs": None}
                 assert step in (result["activities"] or []), result
             else:
                 assert result["activities"] is None, result

@@ -47,6 +47,14 @@ sub page {
     return request(GET("http://localhost$suffix", Accept => $type // 'text/html'));
 }
 
+{
+    local $observation->{builds}[0]{timing} = {startedAtMs => 0, finishedAtMs => 9, elapsedMs => 9};
+    local $observation->{evaluationTiming} = {startedAtMs => 0, finishedAtMs => 4, elapsedMs => 4};
+    my $timed = page($path)->decoded_content;
+    like($timed, qr{Elapsed 4 ms.*?dev.*?Elapsed 9 ms.*?No build reported}s, 'separate evaluation and output timing');
+    is(scalar(() = $timed =~ /Elapsed 9 ms/g), 1, 'timing belongs only to the reported output');
+    @reads = ();
+}
 my $html = page($path)->decoded_content;
 is_deeply(\@reads, ['GET /api/v1/jobsets/p/j/jobs/%5B%22a.b%22%5D/page/32/first'], 'one exact read');
 like($html, qr/&lt;new&gt;/, 'escaped current selection');

@@ -45,6 +45,8 @@ public def Cache.record (cache : Cache) (handle : DispatchHandle) (result : Bund
     (rows : Array Activity) : BaseIO Unit := do
   if cache.limit == 0 then return
   if let some evidence := NativeResult.evidenceOf result then
+    -- The worker read protocol has no representation for local receipt times.
+    let rows := rows.map fun row => { row with observedElapsedMs := none }
     let entry : Entry := ⟨handle, evidence, rows⟩
     unless cache.fits entry do return
     cache.state.atomically do

@@ -1,0 +1,9 @@
+[% IF timing %]
+  <div class="text-break">
+    Started [% HTML.escape(gatewayTime(timing.startedAtMs)) %]
+    [% IF detail && timing.finishedAtMs.defined %]<br>Finished [% HTML.escape(gatewayTime(timing.finishedAtMs)) %][% END %]
+    <br>Elapsed [% IF timing.elapsedMs.defined %][% HTML.escape(gatewayElapsed(timing.elapsedMs)) %][% ELSE %]unavailable[% END %]
+  </div>
+[% ELSIF detail %]
+  <span class="text-muted">Unavailable</span>
+[% END %]

@@ -18,7 +18,8 @@
             [% HTML.escape(build.selection.output) %]
             [% IF url %]</a>[% END %]
           </td>
-          <td>[% HTML.escape(build.status) %][% IF build.publication %] (recorded)[% END %]</td>
+          <td>[% HTML.escape(build.status) %][% IF build.publication %] (recorded)[% END %][% IF build.timing.elapsedMs.defined %]
+            <div>Observed [% HTML.escape(gatewayElapsed(build.timing.elapsedMs)) %]</div>[% END %]</td>
           <td data-field="Realization worker">[% IF build.worker.length %][% HTML.escape(build.worker) %][% ELSE %]—[% END %]</td>
           [% IF showPaths %]<td class="gateway-path">[% INCLUDE "jobset-gateway-path.tt" %]</td>[% END %]
         </tr>

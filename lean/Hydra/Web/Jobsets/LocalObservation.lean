@@ -120,8 +120,8 @@ public theorem Ordered.launch (ok : h.Ordered next) (enabled force : Bool) :
 /-- A fresh launch adds exactly one lookup, preserving all prior observations
 and advancing the common bound. -/
 public theorem Ordered.start (ok : h.Ordered next) {enabled force : Bool}
-    (launch : h.reply enabled force = none) (source : String) :
-    let fresh : Run := { id := next, source }
+    (launch : h.reply enabled force = none) (source : String) (timing : Option Timing := none) :
+    let fresh : Run := { id := next, source, timing }
     (h.start fresh).Ordered (next + 1) ∧
       h.lookup next = none ∧
         ∀ id, (h.start fresh).lookup id = if id = next then some fresh else h.lookup id := by

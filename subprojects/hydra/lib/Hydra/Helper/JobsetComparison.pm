@@ -21,6 +21,7 @@ sub _index {
         $rows{_key($build->{selection})} = {
             state => 'reported',
             status => $build->{status},
+            (exists $build->{timing} ? (timing => $build->{timing}) : ()),
             derivationPath => $build->{derivationPath},
         };
     }
@@ -32,6 +33,7 @@ sub _summary {
     my $run = $detail->{run};
     return {
         epoch => $detail->{epoch}, id => $run->{id}, source => $run->{source},
+        (map { exists $run->{$_} ? ($_ => $run->{$_}) : () } qw(timing evaluationTiming)),
         status => $run->{status}, evaluationStatus => $run->{evaluation}->{status},
     };
 }

@@ -44,6 +44,11 @@ local *Hydra::Helper::JobsetGateway::_request = sub {
             builds => [{selection => $selection, derivationPath => "/drv<$id>", status => $id > 1 ? 'running' : 'failed'}],
         };
     }
+    if ($reply->{run} && $reply->{run}{id} == 1) {
+        $reply->{run}{timing} = {startedAtMs => 1000, finishedAtMs => 0, elapsedMs => 99};
+        $reply->{run}{evaluationTiming} = {startedAtMs => 1000, finishedAtMs => 1000, elapsedMs => 0};
+        $reply->{run}{builds}[0]{timing} = {startedAtMs => 1000, finishedAtMs => 1001, elapsedMs => undef};
+    }
     return HTTP::Response->new(200, '', [], encode_json($reply));
 };
 
@@ -79,6 +84,11 @@ my $path = 'runs?base=10-1&target=70-37';
 my $html = get_page($path)->decoded_content;
 is_deeply(\@reads, ['/10/1', '/70/37'], 'only two exact reads across pages');
 like($html, qr/source&lt;1&gt;.*source&lt;37&gt;/s, 'both original sources escaped');
+like($html, qr{Started 1970-01-01 00:00:01.000 UTC.*?Finished 1970-01-01 00:00:00.000 UTC.*?Elapsed 99 ms}s,
+    'elapsed survives a backward clock adjustment');
+like($html, qr{Observed evaluation time.*?Elapsed 0 ms.*?Target.*?Observed evaluation time.*?Unavailable}s,
+    'zero and absent timing on separate runs');
+like($html, qr{Run 1 build.*?Elapsed unavailable}s, 'never derive elapsed from the two wall times');
 like($html, qr/Status changed.*Derivation path changed/s, 'both changes visible');
 my @links = $html =~ m{href="[^"]*/jobset/p/j/((?:run|build)/[^"]+)"}g;
 is(scalar @links, 4, 'links to both runs and builds');

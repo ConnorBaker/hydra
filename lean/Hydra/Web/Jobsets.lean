@@ -9,6 +9,7 @@ public import Hydra.Web.Jobsets.LocalHistory
 public import Hydra.Web.Jobsets.OutputPath
 public import Hydra.Scheduler.RemotePlanner
 import Hydra.Store.Nix.Log
+import Hydra.Web.Jobsets.Timing
 import Std.Sync.Mutex
 import all Init.System.IO
 import all Init.System.ST
@@ -430,13 +431,15 @@ public theorem localBuild_unconfirmed_iff (selection derivationPath observation)
 private def LocalService.realize (service : LocalService) (index id : Nat) (selection : Selection)
     (admission : Admission) : IO Unit := do
   let derivationPath := admission.job.drvPath
+  let began ← Stamp.now
   service.updateRun index id fun run =>
-    { run with builds := run.builds.push { selection, status := .running, derivationPath } }
+    { run with builds := run.builds.push { selection, status := .running, derivationPath, timing := began.start } }
   let activities ← IO.mkRef none
   let observation ← service.runtime.observeBundleFrom none admission
     (some fun rows => activities.set (some rows))
+  let ended ← Stamp.now
   let observed := localBuild selection derivationPath (observation.map ObservedRealization.result)
-  let result := { observed with activities := ← activities.get }
+  let result := { observed with activities := ← activities.get, timing := began.finish ended }
   service.updateRun index id fun run => { run with builds := run.builds.map fun build =>
     if build.selection == selection then result else build }
 
@@ -444,6 +447,8 @@ private def LocalService.evaluate (service : LocalService) (index : Nat) (jobset
   let source : Invocation := ⟨run.id, jobset.source, jobset.arguments⟩
   let tasks ← Std.Mutex.new (#[] : Array (Task (Except IO.Error Unit)))
   let backend := service.runtime.evaluate source
+  let began ← Stamp.now
+  service.updateRun index run.id fun run => { run with evaluationTiming := began.start }
   let result ← Controller.runWith (Admission := Unit) (Output := Unit) backend source
     (fun _ _ => none) (fun _ => pure ()) fun event => do
       -- The controller invokes this callback only for the first accepted report for the name.
@@ -456,7 +461,9 @@ private def LocalService.evaluate (service : LocalService) (index : Nat) (jobset
           if let some admission := Scheduler.admit ⟨selection.name, selection.output⟩ accepted then
             let task ← IO.asTask (prio := .dedicated) (service.realize index run.id selection admission)
             tasks.atomically do modify (·.push task)
-  service.updateRun index run.id fun run => { run with evaluation := evaluationStatus result.evaluation }
+  let ended ← Stamp.now
+  service.updateRun index run.id fun run =>
+    { run with evaluation := evaluationStatus result.evaluation, evaluationTiming := began.finish ended }
   let mut failure := none
   for task in ← tasks.atomically get do
     if let .error cause ← IO.wait task then
@@ -484,8 +491,10 @@ public theorem localStatus_of_unconfirmed (discoveryFailed : Bool) (builds : Arr
     simp [status] at success
   simp [localStatus, h]
 
-private def LocalService.execute (service : LocalService) (index : Nat) (jobset : Jobset) (run : Run) : IO Unit := do
+private def LocalService.execute (service : LocalService) (index : Nat) (jobset : Jobset) (run : Run)
+    (began : Stamp) : IO Unit := do
   let evaluated ← (service.evaluate index jobset run).toBaseIO
+  let ended ← Stamp.now
   service.state.atomically do
     modify fun state => { state with entries := state.entries.modify index fun entry =>
       let history := entry.update fun observed =>
@@ -497,7 +506,7 @@ private def LocalService.execute (service : LocalService) (index : Nat) (jobset 
         let status := localStatus discoveryFailed observed.builds
         let evaluation : EvaluationStatus :=
           if observed.evaluation.status == .running then ⟨.failed, message⟩ else observed.evaluation
-        { observed with status, evaluation, message }
+        { observed with status, evaluation, message, timing := began.finish ended }
       { entry with toLocalHistory := history, task := none } }
 
 private def LocalService.trigger (service : LocalService) (project name : String) (force : Bool) : IO TriggerResult :=
@@ -507,8 +516,9 @@ private def LocalService.trigger (service : LocalService) (project name : String
       | return .unknown
     let some entry := state.entries[index]? | return .unknown
     if let some result := entry.reply entry.jobset.enabled force then return result
-    let run : Run := { id := state.owners.size + 1, source := entry.jobset.source }
-    let task ← IO.asTask (prio := .dedicated) (service.execute index entry.jobset run)
+    let began ← Stamp.now
+    let run : Run := { id := state.owners.size + 1, source := entry.jobset.source, timing := began.start }
+    let task ← IO.asTask (prio := .dedicated) (service.execute index entry.jobset run began)
     let entries := state.entries.set! index { entry with toLocalHistory := entry.start run, task := some task }
     modify fun current => { entries, owners := current.owners.push index }
     return .accepted run.id false

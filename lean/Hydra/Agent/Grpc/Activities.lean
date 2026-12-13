@@ -94,7 +94,7 @@ def handle (identity : Option String) (authority : RouteAuthority)
     return unavailable
   let .ok (some rows) ← (lookup q.handle q.evidence).toBaseIO | return unavailable
   unless rows.size ≤ 4096 && rows.all (fun row => row.provider.isNone && row.status.isNone &&
-      row.elapsedMs.isNone && !row.subject.isEmpty) do return unavailable
+      row.elapsedMs.isNone && row.observedElapsedMs.isNone && !row.subject.isEmpty) do return unavailable
   let result := encodeReply q rows
   if result.size > 2 * 1024 * 1024 then return unavailable
   return (result, .ok)

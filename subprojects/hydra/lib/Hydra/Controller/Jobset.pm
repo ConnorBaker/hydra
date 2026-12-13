@@ -18,6 +18,8 @@ use UUID::URandom qw(create_uuid_string);
 
 sub gatewayRequest {
     my ($self, $c, $request) = @_;
+    $c->stash->{gatewayTime} = \&Hydra::Helper::JobsetGateway::format_observed_time;
+    $c->stash->{gatewayElapsed} = \&Hydra::Helper::JobsetGateway::format_elapsed;
     my $result = eval { $request->(Hydra::Helper::JobsetGateway::for_config($c->config)) };
     if ($@) {
         $c->log->warn("Jobset gateway request failed: $@");

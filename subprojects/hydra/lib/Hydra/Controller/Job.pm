@@ -164,11 +164,11 @@ sub _gatewayOverview {
         my $row = { id => $id, observation => $seen, outputs => [] };
         push @rows, $row;
         $row->{url} = $jobsets->gatewayJobsetUrl($c, @$name, 'run', $epoch, $id) if defined $epoch;
-        my %builds = $seen ? (map { $_->{output} => $_->{status} } @{$seen->{builds}}) : ();
+        my %builds = $seen ? (map { $_->{output} => $_ } @{$seen->{builds}}) : ();
         for my $output (@{$run->{outputs}}) {
-            my $entry = { name => $output, status => $builds{$output} };
+            my $entry = { name => $output, build => $builds{$output} };
             push @{$row->{outputs}}, $entry;
-            next unless defined $epoch && defined $entry->{status};
+            next unless defined $epoch && $entry->{build};
             $entry->{url} = $jobsets->gatewayBuildUrl($c, @$name, $epoch, $id,
                 { name => $segments, output => $output });
         }

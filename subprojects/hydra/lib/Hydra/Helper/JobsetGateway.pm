@@ -152,6 +152,49 @@ sub _check_selections {
     return \%seen;
 }
 
+sub _integer {
+    my ($value) = @_;
+    return defined $value && !ref $value && encode_json([$value]) =~ /\A\[-?(?:0|[1-9][0-9]*)\]\z/;
+}
+
+sub _timing {
+    my ($sample) = @_;
+    return 1 unless defined $sample;
+    return 0 unless _record($sample, qw(startedAtMs finishedAtMs elapsedMs))
+        && _integer($sample->{startedAtMs});
+    my ($finish, $elapsed) = @$sample{qw(finishedAtMs elapsedMs)};
+    # The wall clock can move backwards. Only a separate monotonic sample
+    # establishes elapsed time, and it may be unavailable on a closed interval.
+    return !defined $elapsed unless defined $finish;
+    return _integer($finish) && (!defined $elapsed || _nat($elapsed));
+}
+
+sub format_observed_time {
+    my ($ms) = @_;
+    return undef unless defined $ms;
+    # Limit calendar conversion to years 0001 through 9999.
+    return "$ms ms since Unix epoch" if $ms < -62135596800000 || $ms >= 253402300800000;
+    my $fraction = $ms % 1000;
+    my @utc = gmtime(($ms - $fraction) / 1000);
+    return sprintf '%04d-%02d-%02d %02d:%02d:%02d.%03d UTC',
+        $utc[5] + 1900, $utc[4] + 1, @utc[3,2,1,0], $fraction;
+}
+
+sub format_elapsed {
+    my ($ms) = @_;
+    return undef unless defined $ms;
+    return "$ms ms" if $ms < 1000;
+    # Keep milliseconds exact before doing integer division on whole seconds.
+    my $seconds = substr($ms, 0, -3);
+    my $fraction = substr($ms, -3);
+    use integer;
+    my $duration = '';
+    $duration .= ($seconds / 86400) . 'd ' if $seconds >= 86400;
+    $duration .= ($seconds / 3600 % 24) . 'h ' if $seconds >= 3600;
+    $duration .= ($seconds / 60 % 60) . 'm ' if $seconds >= 60;
+    return $duration . ($seconds % 60) . ".${fraction}s";
+}
+
 sub _check_activities {
     my ($activities) = @_;
     return unless defined $activities; # An empty array is an observed empty trace.
@@ -162,7 +205,8 @@ sub _check_activities {
             && _string($step->{subject}) && is_bool($step->{closed})
             && _optional_strings($step, 'provider')
             && (!defined $step->{status} || $step->{status} =~ /\A(?:succeeded|failed)\z/)
-            && (!defined $step->{elapsedMs} || _nat($step->{elapsedMs}));
+            && (!defined $step->{elapsedMs} || _nat($step->{elapsedMs}))
+            && (!defined $step->{observedElapsedMs} || ($step->{closed} && _nat($step->{observedElapsedMs})));
     }
 }
 
@@ -181,10 +225,12 @@ sub _check_run {
     my ($run) = @_;
     die "Jobset gateway returned an invalid run\n"
         unless _status($run) && _nat($run->{id}) && _status($run->{evaluation})
+        && _timing($run->{timing}) && _timing($run->{evaluationTiming})
         && _string($run->{source}) && ref $run->{builds} eq 'ARRAY';
     for my $build (@{$run->{builds}}) {
         die "Jobset gateway returned an invalid build\n"
-            unless _status($build) && _string($build->{derivationPath}) && _optional_strings($build, 'worker');
+            unless _status($build) && _timing($build->{timing})
+            && _string($build->{derivationPath}) && _optional_strings($build, 'worker');
         _check_activities($build->{activities});
         # A successful build can outlive both its result and its publication.
         for my $field (qw(outputPath reportedPath)) {
@@ -389,11 +435,14 @@ sub _check_job_rows {
         my $selected = _check_outputs($row->{outputs});
         my $obs = $row->{observation};
         next unless defined $obs;
-        die $invalid unless _status($obs) && keys %$obs == 3
+        die $invalid unless _status($obs)
+            && keys %$obs == 3 + exists($obs->{timing}) + exists($obs->{evaluationTiming})
+            && _timing($obs->{timing}) && _timing($obs->{evaluationTiming})
             && _status({status => $obs->{evaluation}}) && ref $obs->{builds} eq 'ARRAY';
         for my $build (@{$obs->{builds}}) {
             # Each reported build consumes one selection. Others may have no report.
-            die $invalid unless _status($build) && keys %$build == 2
+            die $invalid unless _status($build) && keys %$build == 2 + exists($build->{timing})
+                && _timing($build->{timing})
                 && _string($build->{output}) && delete $selected->{$build->{output}};
         }
     }
@@ -523,7 +572,7 @@ sub read_run {
     return $detail;
 }
 
-# Catalog optionals are explicit nulls. Pass only the checked record to the UI.
+# Require exactly the declared fields, including explicit nulls.
 sub _record {
     my $row = shift;
     return ref $row eq 'HASH' && keys %$row == @_ && !grep { !exists $row->{$_} } @_;

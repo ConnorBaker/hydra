@@ -92,7 +92,11 @@ From the *Status* menu, open any of these views. Each makes a {bpref "jobset-sta
 
 ## Inspect a build
 
+Open a local run for *Observed run time* and *Observed evaluation time*. Select an output for *Observed build time*. Read *Elapsed* for the {bpref "jobset-local-timing"}[monotonic interval]. The UTC timestamps can move backwards. Evaluation can overlap builds, so adding these intervals can double count time. Unavailable timing differs from zero.
+
 On *Build steps* or *Latest steps*, select a step number to inspect its subject, provider and duration when reported. Numbers follow start order within this build. A closed step can have an unknown outcome.
+
+*Provider duration* (`elapsedMs`) comes from the provider. *Observed interval* (`observedElapsedMs`) measures the time between reading matching start and stop messages from the local Nix process’s stderr. Buffering can make this interval longer or shorter, even zero. Remote worker reports omit this interval.
 
 Local build logs are off by default. Builder output can contain secrets. Enable logs only if everyone with access to the site or gateway may read them. Use a `daemon` or `local` store without `workers` or `remote`. Add `"localBuildLogs": true` at the top level of `jobsets.json`, restart and evaluate again.
 
