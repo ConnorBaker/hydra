@@ -18,10 +18,12 @@ import Hydra.Controller.ReportMaterialization.Ordered
 import Hydra.Controller.ReportMaterialization.Recovery
 import Hydra.Controller.ReportMaterializationRefinement
 import Hydra.Controller.WorkerDispatch
+import Hydra.Denotation.BackendContract
 import Hydra.Denotation.BackendSubstitution
 import Hydra.Denotation.CompletionContext
 import Hydra.Denotation.InvocationHistory
 import Hydra.Denotation.InvocationNamespace
+import Hydra.Denotation.ObservationKeys
 import Hydra.Denotation.Persistence
 import Hydra.Denotation.ScopedCompletionObservations
 import Hydra.Evaluator.Backend
@@ -656,6 +658,30 @@ Under finite backend trace inclusion, one specification trace explains the publi
 Covered promotion preserves finite read-client traces in the protected terminal scope. One read can distinguish a changed in-scope outcome.
 :::
 
+:::definition "backend-language" (parent := "backend-correctness") (lean := "Hydra.BackendSubstitution.contract")
+Fix a client, its initial state, a public projection and a set of permitted public traces. A backend trace belongs to the contract when every client trace that can synchronize with one of its prefixes has a permitted public projection.
+:::
+
+:::theorem "backend-contract" (parent := "backend-correctness") (uses := "backend-language, finite-backend-substitution") (lean := "Hydra.BackendSubstitution.contract_greatest, Hydra.BackendSubstitution.connect_safe_iff")
+The contract is the greatest prefix-closed language satisfying the public constraint after synchronization. A backend from a fixed state meets every configured context exactly when its finite traces belong to the intersection of their contracts. A forbidden client trace with no shared action makes the contract empty.
+:::
+
+:::theorem "separate-charge-checks" (parent := "backend-correctness") (uses := "backend-language, last-slot-history") (lean := "Hydra.BackendSubstitution.separate_charge_checks")
+After two unanswered calls for one slot, a backend announces held allocations at one cut. Every announcement sequence passes each caller’s check of its own allocation. No admissible order explains the announcement that both are held.
+:::
+
+### Which inputs may share a key?
+
+:::definition "observation-key" (parent := "backend-correctness") (lean := "Hydra.BackendSubstitution.RefinesBy")
+For an input `u`, let `I(u)` and `S(u)` be the implementation and specification trace sets. A check retaining only the input key `κ` accepts a trace in `I(u)` if some `v` with `κ v = κ u` admits that whole trace in `S(v)`. The witness can vary by trace.
+:::
+
+:::theorem "observation-key-soundness" (parent := "backend-correctness") (uses := "observation-key, finite-backend-substitution") (lean := "Hydra.BackendSubstitution.refinesBy_sound_iff, Hydra.BackendSubstitution.refinesBy_sound_iff_factorsThrough, Hydra.BackendSubstitution.refinesBy_connect")
+For a family of legal languages `L`, the key check implies `I(u) ⊆ L(u)` for every language family `I` and input `u` iff `κ u = κ v → S(v) ⊆ L(u)` for all inputs. When `S = L`, this says `L` factors through `κ`.
+
+For a fixed client and projection, the check follows if each input has a matching input with the same key whose backend admits all the implementation’s backend traces.
+:::
+
 ## Comparing completion authorities
 
 :::theorem "completion-context-substitution" (parent := "backend-correctness") (uses := "completion-store-interface, persistence-contract, finite-backend-substitution") (lean := "Hydra.BackendSubstitution.CompletionContext.Correct, Hydra.BackendSubstitution.CompletionContext.Legal, Hydra.BackendSubstitution.CompletionContext.protocol, Hydra.BackendSubstitution.CompletionContext.explains, Hydra.BackendSubstitution.CompletionContext.outcomes, Hydra.BackendSubstitution.CompletionContext.contextual, Hydra.BackendSubstitution.CompletionContext.writes_substitution, Hydra.BackendSubstitution.CompletionContext.Recorded, Hydra.BackendSubstitution.CompletionContext.projected, Hydra.BackendSubstitution.CompletionContext.answered_only, Hydra.BackendSubstitution.CompletionContext.retry_distinguishes")
@@ -674,10 +700,14 @@ At one authoritative cut, scope each entry or first-receipt query by generation.
 Availability covers the specified queries at that cut. Excluding former writers and progressing through outages remain deployment obligations. Later writes require history refinement.
 :::
 
+:::theorem "generation-swap" (parent := "backend-correctness") (uses := "observation-key, scoped-completion-substitution") (lean := "Hydra.BackendSubstitution.generation_swap")
+A client reads once and exposes only the reply. Generation 0 of request 7 is pending and generation 1 succeeded. Swapping the two passes the request-number check and reports success for generation 0.
+:::
+
 :::theorem "scoped-completion-ablations" (parent := "backend-correctness") (uses := "scoped-completion-substitution") (lean := "Hydra.Completion.ScopedObservations.compacted_journal_indistinguishable, Hydra.Completion.ScopedObservations.omitted_receipt_distinguished")
 Consolidating a retry and reordering an unrelated reservation can shorten the journal while preserving all scoped reads. Prefix extension fails. Conversely, preserving a terminal entry while dropping a rejected first receipt changes one query answer.
 :::
 
-:::theorem "backend-substitution" (parent := "backend-correctness") (uses := "backend-refinement, completion-context-substitution, scoped-completion-substitution") (tags := "open-obligation")
+:::theorem "backend-substitution" (parent := "backend-correctness") (uses := "backend-refinement, backend-contract, observation-key-soundness, completion-context-substitution, scoped-completion-substitution") (tags := "open-obligation")
 *Open obligation.* Establish trace refinement for deployed adapters and their asynchronous composition under covered faults. Basic completion omits grants, guards and evidence receipts. Fixed snapshots exclude subsequent writes. Justify each operation’s histories and fault coverage. Prove promised progress on admissible maximal executions under the same environmental assumptions.
 :::

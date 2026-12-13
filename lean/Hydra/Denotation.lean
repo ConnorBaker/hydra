@@ -6,6 +6,7 @@ public import Hydra.Denotation.AuthorizedCompletion
 public import Hydra.Denotation.AuthorityHandoff
 public import Hydra.Denotation.AuthorityPromotion
 public import Hydra.Denotation.Availability
+public import Hydra.Denotation.BackendContract
 public import Hydra.Denotation.BackendSubstitution
 public import Hydra.Denotation.Capacity
 public import Hydra.Denotation.CausalAdmission
@@ -44,6 +45,7 @@ public import Hydra.Denotation.JobPublication.Retained
 public import Hydra.Denotation.JointExecution
 public import Hydra.Denotation.KeyedUpdate
 public import Hydra.Denotation.MembershipHistory
+public import Hydra.Denotation.ObservationKeys
 public import Hydra.Denotation.Persistence
 public import Hydra.Denotation.PhaseEnvelope
 public import Hydra.Denotation.Placement
@@ -62,6 +64,7 @@ public import Hydra.Denotation.RealizationAcceptance
 public import Hydra.Denotation.RealizationHandoff
 public import Hydra.Denotation.RealizationRegistration
 public import Hydra.Denotation.Release
+public import Hydra.Denotation.ReleaseRetention
 public import Hydra.Denotation.ReportReordering
 public import Hydra.Denotation.RequestResolution
 public import Hydra.Denotation.Reservation
@@ -71,12 +74,14 @@ public import Hydra.Denotation.RetentionRelease
 public import Hydra.Denotation.RoutedQuiescence
 public import Hydra.Denotation.SchedulerProgress
 public import Hydra.Denotation.ScopedCompletionObservations
+public import Hydra.Denotation.ShardAssembly
 public import Hydra.Denotation.ShardAuthority
 public import Hydra.Denotation.ShardReportAuthority
 public import Hydra.Denotation.ShardReportIdentity
 public import Hydra.Denotation.StandingDemand
 public import Hydra.Denotation.StandingObligation
 public import Hydra.Denotation.StandingPolicy
+public import Hydra.Denotation.StandingRelease
 public import Hydra.Denotation.StoreObservation
 public import Hydra.Denotation.UsageHistory
 public import Hydra.Denotation.UsageRefresh

@@ -257,7 +257,17 @@ Fix an Iets input and partition. For finitely many validated journal prefixes, m
 * *Finite request.* Require successful manifest and replay checks on the configured parent. Match checked child receipts by exact ordinal to completed cursors. Each requested first citation agrees with settled replay. Merged positives equal one permitted answer on the requested names. A missing positive blocks joint certification. Earlier positives in this family retain their normalized values across replacement.
 :::
 
-:::theorem "distributed-evaluator-refinement" (parent := "distributed-evaluator-correspondence") (uses := "shard-positive-refinement, common-discovery-reference, discovery-repartition, evaluation-shard-publication, evaluation-replacement-reports") (tags := "open-obligation")
+:::theorem "shard-assembly-with-history" (parent := "distributed-evaluator-correspondence") (uses := "job-membership, scoped-discovery-coverage, exact-discovery-inventories") (lean := "Hydra.Evaluation.Distributed.assemble_with_history_iff, Hydra.Evaluation.Distributed.assignment_does_not_certify_absence")
+Combine the parent’s recorded jobs and diagnostics with matching shard answers. Exclude earlier absences. This union gives exactly the known answers of a candidate with the same source and proposed coverage iff
+
+* history accepts the candidate and all shard answers agree with it,
+* every new job or diagnostic comes from a matching shard, and
+* every covered omission has a matching shard that certifies the absence.
+
+Assigning a silent shard the second name leaves just the first job in evidence. Claiming its scope as coverage adds an unsupported absence.
+:::
+
+:::theorem "distributed-evaluator-refinement" (parent := "distributed-evaluator-correspondence") (uses := "shard-positive-refinement, shard-assembly-with-history, common-discovery-reference, discovery-repartition, evaluation-shard-publication, evaluation-replacement-reports") (tags := "open-obligation")
 *Open obligation.* Establish a common interpretation for actual evaluator results, including inventory scopes, provisioning, immutable reads and replay. Check authority at admission despite late reports. Historical grants cannot resolve replacement races. A checked candidate may lack a committed seal. Positive facts retain segmented names, normalized derivations and outputs. Prove absence, diagnostic agreement, exhaustive coverage and aggregate correctness separately, including ancestor failures and unresolved shards.
 :::
 
@@ -764,11 +774,17 @@ The aggregate displays success iff an eligible selection exists. Publication req
 A passing job suffices under a one-job policy. Against an inventory requiring two, that same manifest stays pending without definite failure. A fatal diagnostic blocks release. With the full manifest, it yields failure while the second answer is missing and inconsistency if both answers have support. Even reference-free artifacts can be usable separately and never together.
 :::
 
+:::theorem "release-eligibility-across-cuts" (parent := "standing-policies") (uses := "aggregate-judgments, membership-history") (lean := "Hydra.Release.mem_published_foldl_record_iff, Hydra.Release.late_fatal_report")
+Fix the invocation, inventory, selection and policy. Suppose a bundle is eligible. Assume the invocation still has a recorded result after finitely many proposed updates and its chosen answers remain admissible. The same bundle is then eligible exactly when no reported diagnostic is fatal and its roots are jointly usable at the later observation.
+
+A fatal diagnostic at another name can invalidate a one-job release while the required job, its evidence and destination stay unchanged.
+:::
+
 :::theorem "merge-release-evidence" (parent := "standing-policies") (uses := "aggregate-judgments") (lean := "Hydra.Release.View.merge, Hydra.Release.View.premises_merge, Hydra.Release.View.SupportedBy, Hydra.Release.View.merge_supportedBy_iff, Hydra.Release.View.eligible_merge_iff, Hydra.Release.View.SupportedBy.eligible_iff, Hydra.Release.incompatible_cuts")
 Merged premises are the union of both projections. A common reference supports all merged claims and answers iff it supports each batch. An eligible first-batch selection survives iff the second adds no blocker. Transfer also requires absence of blockers in the reference. Unchecked pooling of two pending batches from different contexts can fabricate success.
 :::
 
-:::theorem "release-policy-correspondence" (parent := "standing-policies") (uses := "merge-release-evidence") (tags := "open-obligation")
+:::theorem "release-policy-correspondence" (parent := "standing-policies") (uses := "merge-release-evidence, release-eligibility-across-cuts, standing-release") (tags := "open-obligation")
 *Open obligation.* Establish the inventory independently of constituent edges. Validate history, coverage, diagnostics, realization receipts, rank and joint destination view. Require compatible contexts at merge and enforce constraints across selected witnesses.
 :::
 
@@ -784,6 +800,12 @@ Outstanding requests satisfy `O(A ∪ B) = O(A) ∩ O(B)` for evidence batches `
 
 :::theorem "replacement-standing-demand" (parent := "standing-policies") (uses := "standing-policy-reconciliation") (lean := "Hydra.Evaluation.Recovery.same_inputs_same_standing")
 Under a policy depending only on this pair, a second qualifying result with the same pair preserves `O` even if reports differ. Qualification still needs an evidence test.
+:::
+
+:::theorem "standing-release" (parent := "standing-policies") (uses := "standing-evaluation-evidence, aggregate-judgments") (lean := "Hydra.StandingDemand.publishedResults, Hydra.StandingDemand.not_outstanding_published_iff, Hydra.StandingDemand.publication_from_earlier_source")
+When policy requires publication, an accepted request is discharged iff one recorded invocation has a permitted source pair and supplies a {bpref "aggregate-judgments"}[successful release] in the given destination view.
+
+Two runs share effective inputs. Only the run with a source before the cutoff publishes. The second meets the cutoff but leaves the required job unknown. The request remains outstanding.
 :::
 
 :::theorem "shared-work-reasons" (parent := "standing-policies") (uses := "standing-policy-reconciliation") (lean := "Hydra.StandingPolicy.reasons_withdraw, Hydra.StandingPolicy.outstandingWork_removed_iff, Hydra.StandingPolicy.mem_outstandingWork_union_iff, Hydra.StandingPolicy.work_projection_loses_withdrawal, Hydra.StandingPolicy.work_projection_loses_reconciliation")

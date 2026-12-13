@@ -98,7 +98,7 @@ R_i(n)& n\in\operatorname{dom}R_i\\
 \mathrm{unknown}& \text{otherwise.}
 \end{cases}`
 
-A positive job report can enable {bpref "early-job-admission"}[early admission] while other names remain unknown. A terminal marker can arrive before all reports. {bpref "absence-requires-coverage"}[Absence needs coverage], and a {bpref "evaluation-replay-ablations"}[checkpoint] must retain enough evidence to recover it.
+A positive job report can enable {bpref "early-job-admission"}[early admission] while other names remain unknown. A terminal marker can arrive before all reports. {bpref "absence-requires-coverage"}[Absence needs coverage], and a {bpref "evaluation-replay-ablations"}[checkpoint] must retain enough evidence to recover it. When {bpref "shard-assembly-with-history"}[combining shards], each new answer and each covered omission needs a witness.
 
 {bpref "evaluation-reuse"}[Discovery reuse] preserves the original citation. Equal effective inputs can belong to {bpref "input-does-not-identify-membership"}[different invocations].
 
@@ -122,7 +122,9 @@ Two {bpref "receipt-handoff-session"}[receipts] can each match its request while
 
 Under the {bpref "finite-jobset-verdict"}[finite all-required policy], success has support exactly when discovery is accounted for and every required selection is satisfied. A {bpref "aggregate-judgments"}[published release] must cover the exact declared inventory, exclude fatal diagnostics and supply one admissible answer per required job in a common destination view.
 
-Standing policies map input changes to requests. At fixed policy, {bpref "standing-policy-reconciliation"}[outstanding requests] are active requests without a qualifying result. Shared work remains due while any {bpref "authorized-demand-withdrawal"}[reason] survives. For delivery events keyed by subscriber generation and occurrence,
+Standing policies map input changes to requests. At fixed policy, {bpref "standing-policy-reconciliation"}[outstanding requests] are active requests without a qualifying result. If publication is required, {bpref "standing-release"}[one invocation] must supply both the permitted source and the release. A later fatal report can {bpref "release-eligibility-across-cuts"}[invalidate the selection].
+
+Shared work remains due while any {bpref "authorized-demand-withdrawal"}[reason] survives. For delivery events keyed by subscriber generation and occurrence,
 
 $$`\mathrm{pending}=\mathrm{occurred}\setminus\mathrm{acknowledged}.`
 
@@ -161,7 +163,10 @@ A guarded commit requires both a {bpref "request-evidence-guard"}[policy-admitte
 
 An {bpref "receipt-handoff-retry"}[interrupted exchange] can hide either a lost call or a committed effect. Recovery must preserve the identities, receipts and outstanding obligations the interface promises. A {ref "protocols"}[projected session] constrains messages. Its provider must justify the corresponding effects.
 
-## Refinement and progress
+## Finite observations
+%%%
+tag := "design-traces"
+%%%
 
 Let $`\mathrm{Traces}_{I,c}(u)` be the finite prefixes visible to callers $`c` in runs of implementation $`I` on input $`u`. Take prefixes of the joint stream before projecting individual views. For every permitted $`c` and $`u`,
 
@@ -171,8 +176,22 @@ Here $`\mathrm{Pref}` takes finite prefixes. Equality gives equivalence for fini
 
 The {bpref "finite-backend-substitution"}[substitution theorem] lifts finite trace inclusion through a fixed synchronized client and observation map. Each finite public trace has a matching specification run. At every prefix, some prefix of that same run explains all callers’ views together.
 
-To apply this law to Hydra, each public specification trace must extend to $`\pi_c(h)` for some $`h\in H_P(u)`.
+Let $`S(u)` be the specification’s finite public traces. Each must extend to $`\pi_c(h)` for some $`h\in H_P(u)`. A check by {bpref "observation-key-soundness"}[input key] $`\kappa` accepts at $`u` any trace in some $`S(v)` with $`\kappa(v)=\kappa(u)`. It is sound for every implementation language exactly when
+
+$$`\kappa(u)=\kappa(v)\implies S(v)\subseteq\mathrm{Pref}(\mathcal D_{P,c}(u)).`
+
+A request number alone can {bpref "generation-swap"}[confuse two generations].
+
+## Deriving a backend contract
+
+Fix the input and policy. Let $`C_c` be the set of finite traces of a client representing callers $`c`. Write $`s` for the shared interface actions, $`p_c` for public events and $`\preceq` for the prefix relation. The {bpref "backend-contract"}[greatest safe prefix-closed backend language] is
+
+$$`B_c=\{t\mid \forall x\in C_c,\;s(x)\preceq t\Rightarrow p_c(x)\in\mathrm{Pref}(\mathcal D_{P,c}(u))\}.`
+
+A backend from a fixed state meets every configured client’s finite trace constraint exactly when its traces lie in $`\bigcap_c B_c`. Include callers that share authority in a joint client. {bpref "separate-charge-checks"}[Separate checks] can miss a violation.
 
 A build and an import may give the {bpref "accepted-realization-substitution"}[same selected artifacts] under the same policy. A client observing provenance or cost can distinguish them. Earlier discovery can change admission even when final job lists agree.
+
+## Progress
 
 Even {bpref "trace-equivalence-allows-deadlock"}[equal finite traces] can conceal permanent blocking. A service promise must specify the failures, authority recovery, capacity opportunities and retry fairness it assumes. Under those conditions every maximal execution must meet the promised response or fulfillment condition. {bpref "scheduler-progress"}[Scheduler progress] and {bpref "backend-substitution"}[deployed substitution] require separate proofs.
