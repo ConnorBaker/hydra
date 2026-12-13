@@ -275,11 +275,13 @@ def check_received(dest, client, delivered):
     configure(dest, wrong, changed)
     refused(dest, [*original.recheck[:-1], wrong], "saved retention report mismatch")
     refused(dest, [*original.recheck[:-1], delivered[1].recheck[-1]], "destination retention reference mismatch")
+    prior_tags = {}
     for row, observe, token, _, tag, recheck in delivered:
         live = json.loads(retain_selected(dest, recheck, row.output, row.closure))
         assert live["reference"] == token and live["tag"] != tag
         fresh = json.loads(retain_selected(dest, observe, row.output, row.closure, token))
-        assert fresh["tag"] != tag
+        prior_tags[token] = {tag, live["tag"], fresh["tag"]}
+        assert len(prior_tags[token]) == 3
         print(f"Receiver rechecked {row.output} and all references offline after collection", flush=True)
     # Inject receiver root loss only after all independent reads succeeded.
     # Neither historical evidence nor bytes still on disk establish a live pin.
@@ -287,7 +289,29 @@ def check_received(dest, client, delivered):
     previous = dest.succeed(shlex.join(["cat", binding]))
     dest.succeed(shlex.join(["unlink", original.root]))
     assert selected_closure(dest, original.build.output) == original.build.closure
-    refused(dest, original.recheck, "destination retention is not active")
-    refused(dest, [*original.observe, original.token], "destination retention is not active")
-    dest.succeed(f"test ! -L {original.root} && test ! -e {original.root}")
-    assert dest.succeed(shlex.join(["cat", binding])) == previous
+
+    def check_inactive():
+        refused(dest, original.recheck, "destination retention is not active")
+        refused(dest, [*original.observe, original.token], "destination retention is not active")
+        dest.succeed(f"test ! -L {original.root} && test ! -e {original.root}")
+        assert dest.succeed(shlex.join(["cat", binding])) == previous
+
+    check_inactive()
+    # Only the lost selection and its private input should disappear.
+    # Its sibling still needs the common prerequisite from revision one.
+    survivors = delivered[1:]
+    assert shared in survivors[0].build.closure
+    remaining = {path for delivery in survivors for path in delivery.build.closure}
+    lost = original.build.closure.keys() - remaining
+    assert len(lost) == 2 and original.build.output in lost, lost
+    dest.succeed(shlex.join([nix_store, "--store", "local", "--gc"]), timeout=timeout)
+    check_absent(dest, *lost)
+    for row, _, _, root, _, _ in survivors:
+        assert sole_root(dest, row.output) == root
+        assert selected_closure(dest, row.output) == row.closure
+    check_inactive()
+    for row, _, token, _, _, recheck in survivors:
+        live = json.loads(retain_selected(dest, recheck, row.output, row.closure))
+        assert live["reference"] == token and live["tag"] not in prior_tags[token]
+    check_absent(dest, *lost)
+    print(f"Collected {sorted(lost)} while retaining {shared} and all other selections", flush=True)

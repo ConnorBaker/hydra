@@ -299,6 +299,7 @@ The {bpref "named-receipt-recovery"}[operator] runs `--receive-named` outside th
 * `--observe-received` rejects swapped destination references and altered prerequisite sizes.
 * `--recheck-received` compares the {bpref "saved-receipt-recheck"}[saved report] with original worker evidence. Reject a sibling report or changed prerequisite size even with the correct reference.
 * On valid input both return the same receiving reference with a changed tag. Removing one receiving root preserves verifiable bytes. Both must refuse active retention without restoring the link or changing the binding. {bpref "named-receipt-transfer"}[Receiving evidence] concerns the current observation. Tags alone cannot authenticate earlier reports.
+* After this root loss, collect again offline. The selected output and its private input disappear. Both commands must still refuse active retention. Verify the sibling’s closure including the shared prerequisite and both later selections before rechecking their saved reports.
 
 ## Publishing selected outputs through niks3
 %%%
