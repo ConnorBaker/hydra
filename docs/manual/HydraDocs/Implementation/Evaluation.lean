@@ -11,6 +11,7 @@ import Hydra.Controller.NamedEvaluationMaterialization.Prior
 import Hydra.Controller.NamedEvaluationMaterialization.Refinement
 import Hydra.Controller.NamedEvaluationMaterialization.SQLite
 import Hydra.Controller.ParallelEvaluation
+import Hydra.Controller.ParallelEvaluation.Grpc.Observation
 import Hydra.Controller.PositiveDiscovery
 import Hydra.Controller.PostgresRealizationRegistration
 import Hydra.Controller.RealizationHandoff
@@ -412,8 +413,8 @@ Durable shard discovery
 Bounded hash buckets retain exact geometry. Paths keep their owner once the prefix reaches partition depth. The common finite planner selects compatible offers. Validation checks original offers and charge vectors. Advice alone establishes neither grants nor coverage.
 :::
 
-:::definition "remote-evaluation-chunks" (parent := "shard-discovery-implementation") (uses := "iets-shard-placement, evaluation-shard-session") (lean := "Hydra.Controller.ParallelEvaluation.profileFor, Hydra.Controller.ParallelEvaluation.attributionFor, Hydra.Controller.ParallelEvaluation.run, Hydra.Controller.ParallelEvaluation.runAssigned, Hydra.Controller.ParallelEvaluation.Result.allSuccessfulSeals")
-Authorized chunks share input and context. Profiles bind snapshot, context, geometry, authority and origin store. Legacy profiles add invocation. Attributed Start reuses static profiles with distinct durable journal tokens. Independent polls permit per-worker callbacks. Journal closure ends each observed sequence. Coverage and effective context require external evidence.
+:::definition "remote-evaluation-chunks" (parent := "shard-discovery-implementation") (uses := "iets-shard-placement, evaluation-shard-session") (lean := "Hydra.Controller.ParallelEvaluation.Calls.grpc, Hydra.Controller.ParallelEvaluation.Calls.attributed, Hydra.Controller.ParallelEvaluation.profileFor, Hydra.Controller.ParallelEvaluation.attributionFor, Hydra.Controller.ParallelEvaluation.run, Hydra.Controller.ParallelEvaluation.runAssigned, Hydra.Controller.ParallelEvaluation.Result.allSuccessfulSeals")
+Authorized chunks share input and context. Profiles bind snapshot, context, geometry, authority and origin store. Legacy profiles add invocation. Attributed Start reuses static profiles with distinct durable journal tokens. Independent polls permit per-worker callbacks. A drained seal closes a successful read. Coverage and effective context require external evidence.
 :::
 
 :::definition "iets-controlled-v2-launch" (parent := "shard-discovery-implementation") (uses := "iets-journal-route-binding, iets-evaluation-backend") (lean := "Hydra.Evaluator.IetsContext.Contract.context, Hydra.Evaluator.IetsContext.fromDescriptor, Hydra.Evaluator.IetsContext.Launch.matches_exact, Hydra.Evaluator.IetsContext.Launch.prepare")
@@ -431,6 +432,12 @@ Preparation failure before spawn records terminal refusal with zero reports and 
 :::theorem "iets-journal-route-binding" (parent := "shard-discovery-implementation") (uses := "remote-evaluation-chunks, durable-evaluation-operation-attribution") (lean := "Hydra.Controller.ParallelEvaluation.Input.profileBindingFrom_sound")
 Attributing a recovered worker profile to the configured operation reproduces the retained journal binding.
 :::
+
+:::theorem "attributed-shard-first-page" (parent := "shard-discovery-implementation") (uses := "iets-journal-route-binding, legacy-start-trace, runtime-page-delivery") (lean := "Hydra.Controller.ParallelEvaluation.Calls.attributed_first_page")
+On the ordinary route, pair an attributed Start with its handler and assume codec agreement and a faithful begin. The accepted Start projects to an exchange. For the same operation token, attempt and recovered profile, a successful first poll returns the same bound source. The typed reply carries exactly the decoded rows available for scope checking, even on an open page.
+:::
+
+History continuity, callback effects and dispatch timing need separate evidence. Protected, relocated and reserved starts use their own checks.
 
 ## Which child reports can the parent accept?
 

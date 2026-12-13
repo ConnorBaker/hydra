@@ -375,7 +375,11 @@ def list_pods(directory, resource, flags, mode, trace, previous):
     meta = dict(namespace="hydra", name=identity, uid=uid, labels=labels.copy(),
                 ownerReferences=[owner("ReplicaSet", rs["name"], rs["uid"])])
     pod = dict(apiVersion="v1", kind="Pod", metadata=meta,
-               status=dict(conditions=[dict(type="Ready", status="True")]))
+               status=dict(phase="Running", conditions=[dict(type="Ready", status="True")]))
+    if fault in ("Failed", "Succeeded", "Pending", "Unknown"):
+        pod["status"]["phase"] = fault
+    if fault == "missing-phase":
+        del pod["status"]["phase"]
     if fault == "unmarked-pod":
         del meta["labels"][ACTIVATION]
     if fault == "wrong-pod":
@@ -636,7 +640,8 @@ def fixture(directory, lean, source, sqlite, scheduler, charged, lanes=False):
         turn("rolling", "GSPG", "warming")
         turn("wrong-activation", "GSPG")
         for mode in ("missing-pod", "unmarked-pod", "wrong-pod", "unready", "extra-pod", "deleting",
-                     "partial-list", "bad-uid", "wrong-rs", "wrong-parent"):
+                     "partial-list", "bad-uid", "wrong-rs", "wrong-parent",
+                     "Failed", "Succeeded", "Pending", "Unknown", "missing-phase"):
             turn(mode, "GSPGS")
     initial = b"pod-builder-a-active-1" if charged else b"pod-builder-a-initial"
     turn("ready", "GSPGS", "activated", initial)

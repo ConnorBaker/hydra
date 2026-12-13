@@ -1,5 +1,6 @@
 import Hydra.Controller.JobsetRunRegistry.Grpc
 import Hydra.Protocol.JobsetRegistration.Promotion
+import Hydra.Protocol.JobsetRegistryRead.Projection
 import Grpc.Health
 
 /-!
@@ -175,5 +176,23 @@ theorem snapshot_distinct (view : Snapshot ByteArray ByteArray ByteArray ByteArr
       ((view.rows scope).filter fun row => decide (after.toNat < invocation row))).trans
       (List.filter_sublist ..)
     exact ⟨triggers.sublist (sub.map _), invocations.sublist (sub.map _)⟩
+
+/-- For any proposed snapshot, projection holds exactly when the body
+received by this native page call decodes to its prescribed rows.
+The original query supplies the cursor and the uncapped limit. -/
+theorem page_projection {endpoint : IO Grpc.Endpoint} {resolve : Hydra.Transport.Grpc.AddressResolver}
+    {after : UInt64} {limit : Nat} {rows : Array (ByteArray × Run ByteArray ByteArray)}
+    {s t : Token} (returned : (Grpc.client authority endpoint resolve).page scope after limit s = .ok rows t) :
+    ∃ body, Grpc.PageBody authority endpoint resolve scope after limit s body ∧
+      ∀ (view : Snapshot ByteArray ByteArray ByteArray ByteArray) old,
+        let q := Hydra.Protocol.JobsetRegistryRead.Command.page scope after limit
+        Hydra.Protocol.AuthorityCall.Projected (Accepts view) q old
+          [.request q, .response ⟨q, rows⟩] ↔
+            Grpc.ObservedRows authority scope body (observe view q) := by
+  obtain ⟨_, _, body, consumed, decoded⟩ := Grpc.client_page returned
+  refine ⟨body, consumed, ?_⟩
+  intro view old q
+  rw [Hydra.Protocol.AuthorityCall.projected_iff, decoded]
+  simp [accepted_iff]
 
 end Hydra.Controller.JobsetRunRegistry.GrpcObservation

@@ -44,6 +44,10 @@ def issue_order(host, retained, receiver, directory, order, cache_env):
     assert later.selection == row.selection | {"trigger": trigger, "invocation": "2"}
     assert trigger != row.selection["trigger"]
     assert row.selection["invocation"] == "1"
+    configure(host, request, issue | {"selection": row.selection | {"trigger": trigger}})
+    refused(host, [*command, order], "named delivery issuance changed")
+    host.succeed(f"test ! -e {order} && test ! -L {order}")
+    assert host.succeed(f"cat {order}.issuance") == saved
     configure(host, request, issue | {"selection": later.selection})
     refused(host, [*command, order], "named delivery issuance changed")
     host.succeed(f"test ! -e {order} && test ! -L {order}")
@@ -196,5 +200,74 @@ fi
         self.check_calls(2)
         assert self.snapshot() == self.history
         check_handover(self.host, self.row)
-        self.dest.succeed("systemctl stop delivery", timeout=timeout)
         print(f"Recovered {self.row.output} after simulated caller loss with niks3 offline", flush=True)
+        self.reconcile(original, prior, {original.tag, observed["tag"], fresh["tag"]})
+
+    def reconcile(self, original, prior, tags):
+        host, ack = self.host, self.ack
+        passes = f"{state}/passes"
+        inventory = f"{state}/inventory.json"
+        wrong = f"{state}/other-assignment.json"
+        # Restore the lost confirmation once more. With a pending record,
+        # only saving the successful probe touches the staging path.
+        host.succeed(f"mv {ack}.pending {ack} && mkdir {ack}.new")
+        pending = host.succeed(f"cat {ack}")
+        assert json.loads(pending) == {"order": self.order, "report": None}
+        refused(host, self.deliver, "expected a regular named delivery file")
+        assert host.succeed(f"cat {ack}") == pending
+        assert self.dest.succeed(f"cat {self.record}") == prior
+        host.succeed(f"rm {state}/order.json {state}/issue.json {state}/original.json {state}/wrong-order.json")
+
+        # Same bytes, source handle and receipt. The receiver has never
+        # authorized this assignment. It must not block the second row.
+        assert self.order["assignment"] == "0"
+        configure(host, wrong, {"order": self.order | {"assignment": "1"}, "report": None})
+        unchanged = host.succeed(f"cat {wrong}")
+        host.succeed("systemctl is-active --quiet scheduled-delivery.timer")
+        entries = [{"sender": f"{state}/sender.json", "ack": path} for path in (wrong, ack)]
+        configure(host, inventory + ".new", {"entries": entries})
+        host.succeed(f"mv {inventory}.new {inventory}")
+
+        def completed():
+            return int(host.succeed(f"wc -l < {passes}"))
+
+        def summary(line):
+            return json.loads(host.succeed(f"sed -n '{line}p' {passes}"))
+
+        host.wait_until_succeeds(f"test -s {passes} && test $(wc -l < {passes}) -ge 1", timeout=timeout)
+        assert summary(1) == {"confirmed": 0, "skipped": 0, "unresolved": 2}
+        assert host.succeed(f"cat {ack}") == pending and host.succeed(f"cat {wrong}") == unchanged
+        # Restore writable storage only. The timer must launch a new
+        # process, recover the order and obtain a fresh receiver report.
+        host.succeed(f"rmdir {ack}.new")
+        confirmed = shlex.join(["grep", "-Fq", '"confirmed":1'])
+        host.wait_until_succeeds(f"head -n $(wc -l < {passes}) {passes} | {confirmed}", timeout=timeout)
+        count = completed()
+        assert [summary(i) for i in range(1, count + 1)].count(
+            {"confirmed": 1, "skipped": 0, "unresolved": 1}) == 1
+        saved = host.succeed(f"cat {ack}")
+        report = json.loads(saved)["report"]
+        assert json.loads(saved) == {"order": self.order, "report": report}
+        assert isinstance(report["tag"], str) and report["tag"]
+        assert report["reference"] == original.token and report["tag"] not in tags
+        assert report["roots"] == self.order["receipt"]["roots"]
+        closure = {path: (info["narHash"], info["narSize"], sorted(info["references"]))
+                   for path, info in report["closure"].items()}
+        assert closure == self.row.closure
+        assert host.succeed(f"cat {wrong}") == unchanged
+        assert self.dest.succeed(f"cat {self.record}") == prior
+        self.dest.succeed("systemctl stop delivery", timeout=timeout)
+        # Allow any in-flight pass to finish and observe another whole
+        # pass with both the receiver and the publishing cache offline.
+        target = completed() + 2
+        host.wait_until_succeeds(f"test $(wc -l < {passes}) -ge {target}", timeout=timeout)
+        assert summary(target) == {"confirmed": 0, "skipped": 1, "unresolved": 1}
+        host.wait_until_succeeds(
+            "test $(systemctl show scheduled-delivery.service -p ActiveState --value) = inactive && "
+            "test $(systemctl show scheduled-delivery.service -p ExecMainStatus --value) = 1", timeout=timeout)
+
+        assert host.succeed(f"cat {ack}") == saved and host.succeed(f"cat {wrong}") == unchanged
+        self.check_calls(2)
+        assert self.snapshot() == self.history
+        check_handover(host, self.row)
+        print(f"Timer recovered {self.row.output} without reissuing or republishing", flush=True)

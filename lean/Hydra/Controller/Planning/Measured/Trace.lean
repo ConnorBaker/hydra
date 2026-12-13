@@ -3,7 +3,9 @@ module
 public import Hydra.Controller.Planning.Measured
 import all Hydra.Controller.Planning.Measured
 import all Hydra.Scheduler.PhaseAdvice
+import all Hydra.Scheduler.RecordingForecast.Coverage
 import Hydra.EST
+import Hydra.Scheduler.RecordingForecast.Selection
 import all Init.System.ST
 import all Init.System.IO
 
@@ -129,5 +131,48 @@ public theorem changed_trace
     split
     · split at changed <;> contradiction
     · rfl
+
+variable {mode : RecordingForecast.Coverage} {onRefusal : RecordingForecast.Refusal → BaseIO Unit}
+  {feed : RecordingForecast.Report}
+
+/-- Refusing a projection runs only the reporting continuation. -/
+public theorem coverage_refused {cause : RecordingForecast.Refusal}
+    (refused : feed.checkCoverage mode = .error cause) :
+    compareCovered mode onRefusal clock authority planner snapshot incumbent feed acquired =
+      (do onRefusal cause; return .unavailable) := by
+  simp only [compareCovered, refused]
+
+/-- Even one failed recording selection precludes both comparison modes.
+The observer sees the loss of all common dimensions. -/
+public theorem coverage_missing {projectedAt : Nat} {config : RecordingForecast.Config}
+    {history : Array Hydra.Usage.PhaseRecording.Recording} {offer : RecordingForecast.Offer}
+    {reason : String}
+    (member : offer ∈ config.offers)
+    (missing : offer.selection.select history config.cutMs = .error reason)
+    (projected : RecordingForecast.project config history projectedAt = .ok feed) :
+    compareCovered mode onRefusal clock authority planner snapshot incumbent feed acquired =
+      (do onRefusal .noCommon; return .unavailable) := by
+  apply coverage_refused
+  simp [RecordingForecast.Report.checkCoverage,
+    (RecordingForecast.project_missing member missing projected).1]
+
+/-- An actual placement change requires the coverage chosen by the caller
+and comes from the ordinary checked comparison on this same report. -/
+public theorem coverage_of_change
+    (run : compareCovered mode onRefusal clock authority planner snapshot incumbent feed acquired s =
+      .ok advice t)
+    (changed : advice.result.1 ≠ incumbent) :
+    feed.report.resources ≠ #[] ∧
+    (mode = .complete → feed.report.resources.map (·.name) = feed.required) ∧
+    compareReport clock authority planner snapshot incumbent feed.report acquired s = .ok advice t := by
+  cases check : feed.checkCoverage mode with
+  | error cause =>
+    rw [coverage_refused check] at run
+    obtain ⟨_, _, _, done⟩ := EST.bind_ok.mp run
+    cases done
+    exact absurd PhaseAdvice.Advice.unavailable_plan changed
+  | ok _ =>
+    obtain ⟨available, complete⟩ := (feed.checkCoverage_iff mode).mp check
+    exact ⟨available, complete, by simpa only [compareCovered, check] using run⟩
 
 end Hydra.Controller.Planning.Measured

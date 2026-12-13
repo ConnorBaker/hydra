@@ -67,6 +67,7 @@ import Hydra.Web.Jobsets.Inventory
 import Hydra.Web.Jobsets.Verdict
 import Hydra.Web.Jobsets.PublicationReads
 import Hydra.Web.Jobsets.Refusal
+import Hydra.Web.Jobsets.OutputPath
 import VersoBlueprint
 import VersoManual
 
@@ -238,6 +239,12 @@ Each page or inventory returned by the client has distinct triggers and distinct
 Increasing invocation IDs alone allow two entries for one trigger. Uniqueness still permits skipped rows. The provider must justify completeness and the association with the requested scope and cursor.
 :::
 
+:::theorem "native-registry-page" (parent := "jobset-web-implementation") (uses := "registry-query-key, native-registry-distinct") (lean := "Hydra.Controller.JobsetRunRegistry.Grpc.PageBody, Hydra.Controller.JobsetRunRegistry.Grpc.ObservedRows, Hydra.Controller.JobsetRunRegistry.Grpc.pageBody_cap, Hydra.Controller.JobsetRunRegistry.Grpc.client_page, Hydra.Controller.JobsetRunRegistry.GrpcObservation.page_projection")
+A successful native page read returns the rows decoded from the body consumed by that call, with distinct triggers and invocations and within the capped limit. For any proposed snapshot, the submitted query and attributed reply form a projected exchange exactly when that body decodes to the snapshot’s page for this query.
+
+The caller retains the original limit. Replacing it by the capped limit leaves the body observation unchanged at the same initial IO state. Two different cursors can also return identical empty pages.
+:::
+
 :::theorem "native-registration-handler" (parent := "jobset-web-implementation") (uses := "native-trigger-registry, invoked-registration-history") (lean := "Hydra.Controller.JobsetRunRegistry.Grpc.Admitted, Hydra.Controller.JobsetRunRegistry.Grpc.registerHandler_eq, Hydra.Controller.JobsetRunRegistry.Grpc.registrationResponse, Hydra.Controller.JobsetRunRegistry.GrpcObservation.installed, Hydra.Controller.JobsetRunRegistry.GrpcObservation.invoked, Hydra.Controller.JobsetRunRegistry.GrpcObservation.unavailable, Hydra.Controller.JobsetRunRegistry.GrpcObservation.Issued, Hydra.Controller.JobsetRunRegistry.GrpcObservation.incompatible, Hydra.Controller.JobsetRunRegistry.GrpcObservation.origin, Hydra.Controller.JobsetRunRegistry.GrpcObservation.Corresponds, Hydra.Controller.JobsetRunRegistry.GrpcObservation.replayed")
 For admitted Register requests, the handler’s reply follows from the registry call on decoded scope, trigger, submission and candidate over identical IO boundaries. Unavailability requires registry IO failure.
 
@@ -368,7 +375,15 @@ For a successful scheduled decision without a positive worker observation, one r
 
 This checks the displayed inventory. The registry and worker still have to justify each row’s attribution. Even separate positive retention checks need a common view to establish {bpref "joint-capture-transfer"}[joint availability].
 
-:::theorem "displayed-bundle-check" (parent := "jobset-web-implementation") (uses := "durable-run-verdict") (lean := "Hydra.Web.Jobsets.PublicationReads.request, Hydra.Web.Jobsets.PublicationReads.matchesBundle, Hydra.Web.Jobsets.PublicationReads.matchesBundle_iff")
+:::theorem "retained-output-path" (parent := "jobset-web-implementation") (uses := "gateway-retained-publication") (lean := "Hydra.Web.Jobsets.OutputPath.agrees, Hydra.Web.Jobsets.OutputPath.agrees_iff, Hydra.Web.Jobsets.OutputPath.checkRetained, Hydra.Web.Jobsets.OutputPath.checkRetained_spec, Hydra.Web.Jobsets.OutputPath.checkRetained_other")
+The display keeps a retained path exactly when the current observation confirms it, the registered report declares the output once, and any literal and surviving local realization agree with the path. Adding a different output has no effect. On disagreement the display withholds the path and marks retention unconfirmed.
+:::
+
+:::theorem "floating-retained-path" (parent := "jobset-web-implementation") (uses := "retained-output-path") (lean := "Hydra.Web.Jobsets.OutputPath.floating_path")
+A local result can rule out a conflicting path for a floating output. Without that result, either currently confirmed path can agree with the declaration. The registration and retention authorities must preserve the exact binding across restart.
+:::
+
+:::theorem "displayed-bundle-check" (parent := "jobset-web-implementation") (uses := "durable-run-verdict, retained-output-path") (lean := "Hydra.Web.Jobsets.PublicationReads.request, Hydra.Web.Jobsets.PublicationReads.matchesBundle, Hydra.Web.Jobsets.PublicationReads.matchesBundle_iff")
 For one segmented job name, take the direct outputs in the original registration. A separate comparison checks each displayed row against the cited derivation and one terminal bundle. Each output must occur once in the job report. Its realized path must match the bundle and any known literal.
 :::
 
@@ -449,7 +464,7 @@ Reserved publication refuses mismatched descriptions before transfer or preparat
 :::
 
 :::definition "gateway-retained-publication" (parent := "jobset-web-implementation") (uses := "jobset-web-gateway, nix-retained-publication-composition, nix-verified-output-transfer, publication-grant-attribution") (lean := "Hydra.Web.Jobsets.ObservedRealization, Hydra.Web.Jobsets.Runtime.observeBundle, Hydra.Completion.SQLiteEvidence.openFresh, Hydra.Store.VerifiedTransfer.copyObserved, Hydra.Web.Jobsets.SQLiteMode.bind, Hydra.Web.Jobsets.Publication.openGateway, Hydra.Web.Jobsets.Publication.Gateway.complete, Hydra.Web.Jobsets.Publication.Gateway.resume, Hydra.Web.Jobsets.Publication.Destination.propose, Hydra.Web.Jobsets.Publication.Destination.recover, Hydra.Web.Jobsets.Publication.Destination.read")
-An unused SQLite registry can bind completion policy and colocated Nix destination. The first grant selects one derivation and output. Before guarded success the gateway matches the accepted report, verifies identical worker and destination closures and registers retention.
+An unused SQLite registry can bind completion policy and colocated Nix destination. The first grant selects one derivation and output. The ordinary and shared SQLite publication gateways use operation zero for the initial grant. Before observing the root, both check the reference against the configured authority, completion key and operation. Before guarded success the gateway matches the accepted report, verifies identical worker and destination closures and registers retention.
 
 Retry resumes existing preparation. Lost replies without preparation leave work pending. Restart shows the destination path only on fresh retained verification. Historical success persists. {ref "remote-evaluator-deployment"}[Deployment] must ensure coherent store observations, producing-attempt attribution and protected roots. The gateway cannot release.
 

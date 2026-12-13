@@ -304,7 +304,7 @@ New gates start closed. Existing gates survive restart. Before admission with th
 * * Zero to one
   * Require current zero counts and an empty Pod list before the write.
 * * Ready Deployment
-  * Verify a Ready Pod even at startup without an activation label. Each ready observation, including steady service, lists Pods and ReplicaSets in one command with separate API reads.
+  * Verify a {bpref "kubernetes-activation-readiness"}[Running, Ready Pod] even at startup without an activation label. Each ready observation, including steady service, lists Pods and ReplicaSets in one command with separate API reads.
 * * Different Ready Pod under demand
   * Conditionally write and bind the UID from a fresh read. The prior UID remains eligible until gate closure or committed rebinding. Container restart preserves Pod UID.
 * * Footprint reply

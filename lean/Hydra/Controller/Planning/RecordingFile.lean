@@ -45,6 +45,9 @@ public theorem matchesCalls_iff (capture : Offers UInt64 UInt64 String) (rows : 
   refine forall_congr' fun i => forall_congr' fun hi => ?_
   cases capture.callFor rows[i].request rows[i].alternative <;> simp [and_assoc]
 
+private def reportRefusal (reason : RecordingForecast.Refusal) : BaseIO Unit := do
+  discard <| (IO.eprintln s!"hydra-scheduler: {reason.message}").toBaseIO
+
 /-- Read a protected manifest afresh for a checked first plan. Require
 a scoped, expiring forecast. The report checks worker and work kind and
 the comparison needs all alternatives of every selected request. -/
@@ -56,6 +59,11 @@ public def refine (clock : IO Nat) (file : System.FilePath) (lineage : Option Le
   try
     authority.verify
     let raw ← IO.ofExcept (Json.parse (← IO.FS.readFile file))
+    let mode ← match RecordingForecast.Coverage.parse raw with
+      | .ok mode => pure mode
+      | .error reason =>
+        IO.eprintln s!"hydra-scheduler: {reason}"
+        return .unavailable
     let .ok calls := raw.getObjValAs? (Array Expected) "offers" | return .unavailable
     unless (raw.getObjValAs? String "domain").toOption == some authority.domain &&
         (raw.getObjValAs? String "ledger").toOption == some authority.identity &&
@@ -70,7 +78,9 @@ public def refine (clock : IO Nat) (file : System.FilePath) (lineage : Option Le
         let config ← IO.ofExcept (fromJson? raw)
         let report ← RecordingForecast.generate config
         pure (report, ← clock)
-    Measured.compareReport clock authority planner offers.snapshot incumbent feed.report acquired
+    let observer := if mode.isSome then reportRefusal else fun _ => pure ()
+    Measured.compareCovered (mode.getD .common) observer clock authority planner offers.snapshot
+      incumbent feed acquired
   catch _ => return .unavailable
 
 end Hydra.Controller.Planning.RecordingFile

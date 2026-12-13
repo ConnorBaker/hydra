@@ -5,6 +5,7 @@ import Hydra.Web.Jobsets.Sharded
 import Hydra.Web.Jobsets.SQLiteMode
 import Hydra.Web.Jobsets.PostgresMode
 import Hydra.Web.Jobsets.Publication
+import Hydra.Web.Jobsets.OutputPath
 import Hydra.Web.Jobsets.SharedResult
 import Hydra.Web.Jobsets.EvaluationAdmission
 import Hydra.Web.Jobsets.IetsDurableEvaluator
@@ -634,6 +635,7 @@ private def RemoteService.readUnreserved (service : RemoteService) (observed : O
     (intent : SelectedIntent) (key : Key) : IO Build := do
   let evidence ← WorkEvidence.decode intent
   let localWork := observed.bind (fun run => run.builds[buildKey key]?)
+  let result := localWork.bind (·.result)
   let (history, publication, historicalResult) ←
     if let some worker := service.stores.worker then do
       let (history, result, publication) ←
@@ -648,12 +650,14 @@ private def RemoteService.readUnreserved (service : RemoteService) (observed : O
         | some gateway, _ => gateway.read key
         | none, some reserved => reserved.destination.read reserved.pool.read key
         | none, none => pure (← service.stores.completion.read key, none)
-      pure (history, publication, none)
+      let localPath := (result.bind Except.toOption).map (·.path)
+      let checked := publication.map
+        (OutputPath.checkRetained evidence.outputs intent.origin.selection localPath)
+      pure (history, checked, none)
   let status := match history with
     | .terminal .succeeded => Status.succeeded
     | .terminal _ => .failed
     | _ => if localWork.any (·.active) then .running else .pending
-  let result := localWork.bind (·.result)
   let realized := historicalResult.or (result.bind Except.toOption)
   let message := result.bind fun value => match value with | .error cause => some cause | .ok _ => none
   return {

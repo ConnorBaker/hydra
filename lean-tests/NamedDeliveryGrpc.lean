@@ -1,3 +1,4 @@
+import Hydra.Controller.NamedDelivery.Command
 import Hydra.Controller.NamedDelivery.Grpc
 import Hydra.Completion.ResourceReservation
 
@@ -78,10 +79,54 @@ private def checks (q : Request) : IO Unit := do
   let sent ← dispatch 1 headers frame true false
   unless (← hits.get) == 1 && !sent.body.isEmpty do throw (IO.userError "valid probe rejected")
 
+open Hydra.Controller.NamedDelivery.Command in
+private def recovery (first : Order) : IO Unit := IO.FS.withTempDir fun dir => do
+  let second := { first with receiver := "other" }
+  let file := dir / "inventory"
+  let a := dir / "a"
+  let b := dir / "b"
+  let sender : Sender := ⟨"localhost", 7101, 65536, 1000, first.receiver, "/work", "/push"⟩
+  save (dir / "one") sender
+  save (dir / "two") { sender with receiver := second.receiver, port := 7102 }
+  let row := fun (cfg : String) (path : System.FilePath) =>
+    (⟨(dir / cfg).toString, path.toString⟩ : Entry)
+  let offline : Publish := fun _ => throw (IO.userError "unexpected publication")
+  for (o, ack) in [(first, a), (second, b)] do
+    let .error _ ← (run o ack false (fun _ => throw (IO.userError "lost probe")) offline).toBaseIO
+      | throw (IO.userError "cut produced confirmation")
+  let pending ← IO.FS.readFile a
+  let calls ← IO.mkRef (#[] : Array Nat)
+  let contact := fun (cfg : Sender) => wire cfg.maxBytes fun q => do
+    unless q.action == .probe && q.order == (if cfg.port == 7101 then first else second) do
+      throw (IO.userError "wrong reconciliation route or phase")
+    calls.modify (·.push cfg.port)
+    return ⟨q, .confirmed (report (received 'b') "fresh")⟩
+  let sweep := reconcile file contact (fun _ => offline)
+  save file (Inventory.mk #[row "one" a, row "two" (dir / "a.new")])
+  let .error _ ← sweep.toBaseIO | throw (IO.userError "staging path doubled as state")
+  unless (← calls.get).isEmpty do throw (IO.userError "overlapping inventory attempted delivery")
+  -- Block only the local save after the receiver's successful reply.
+  IO.FS.createDir (dir / "a.new")
+  let .error (.userError "expected a regular named delivery file") ←
+      (run first a false (contact sender) offline).toBaseIO
+    | throw (IO.userError "expected blocked confirmation write")
+  unless (← calls.get) == #[7101] && (← IO.FS.readFile a) == pending do
+    throw (IO.userError "blocked save lost the pending order")
+  save file (Inventory.mk #[row "one" a, row "two" b])
+  unless (← sweep) == ⟨1, 0, 1⟩ && (← IO.FS.readFile a) == pending do
+    throw (IO.userError "one blocked write stopped an independent delivery")
+  IO.FS.removeDir (dir / "a.new")
+  withLock a do
+    unless (← sweep) == ⟨0, 1, 1⟩ do throw (IO.userError "busy sender was not isolated")
+  unless (← sweep) == ⟨1, 1, 0⟩ && (← sweep) == ⟨0, 2, 0⟩ &&
+      (← calls.get) == #[7101, 7101, 7102, 7101] do
+    throw (IO.userError "recovery retried a confirmed delivery or omitted pending work")
+
 def main : IO Unit := do
   let o ← order "out"
   let q : Request := ⟨o, ident '0', .probe⟩
   checks q
+  recovery o
   let actions ← IO.mkRef (#[] : Array Action)
   let installed ← IO.mkRef false
   let receive : Call := fun req => do

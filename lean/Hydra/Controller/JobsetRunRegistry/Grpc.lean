@@ -259,18 +259,23 @@ def serveH2c (server : _root_.Grpc.Server) (config : H2.ServerConfig) : IO Unit 
         return { headers := _root_.Grpc.Metadata.trailersOnly status }
     handler stream headers data ended sent
 
-private def call (authority : ByteArray) (endpoint : IO Endpoint) (resolve : Hydra.Transport.Grpc.AddressResolver)
+private def receive (authority : ByteArray) (endpoint : IO Endpoint) (resolve : Hydra.Transport.Grpc.AddressResolver)
     (scope : ByteArray) (command : Command) :
-    IO (Result × Array Entry) := do
+    IO ByteArray := do
   let request := encodeCommand authority scope command
   unless !authority.isEmpty && request.size ≤ maxRequestBytes do
     throw (IO.userError "empty trigger registry authority or oversized request")
   let ep ← endpoint
-  let response ← ep.withConnectionBefore (← ep.deadline)
+  ep.withConnectionBefore (← ep.deadline)
     (maxReceivedWireBytes := some maxReceivedWireBytes) (resolve := resolve) fun connection => do
       let response ← Hydra.Transport.Grpc.boundedUnaryResponse connection maxReceivedWireBytes
         service command.method.name ep.authority request
       Hydra.Transport.Grpc.unaryBody "trigger registry" maxReplyBytes response
+
+private def call (authority : ByteArray) (endpoint : IO Endpoint) (resolve : Hydra.Transport.Grpc.AddressResolver)
+    (scope : ByteArray) (command : Command) :
+    IO (Result × Array Entry) := do
+  let response ← receive authority endpoint resolve scope command
   IO.ofExcept (decodeReply authority scope response)
 
 private def validRegistration (trigger submission : ByteArray) (entry : Entry) : IO Unit := do
@@ -311,13 +316,13 @@ private def checkBatch (rows : Array Entry) : IO (Array Entry) := do
   unless distinct rows do throw (IO.userError "trigger registry repeated a trigger or invocation")
   return rows
 
-private theorem batch_distinct {found rows : Array Entry}
+private theorem batch_ok {found rows : Array Entry}
     {s t : ST.Internal.Void IO.RealWorld} (ok : checkBatch found s = .ok rows t) :
-    distinct rows = true := by
+    found = rows ∧ distinct rows = true := by
   unfold checkBatch at ok
   split at ok
   · cases ok
-    assumption
+    exact ⟨rfl, by assumption⟩
   · cases ok
 
 private def single (call : IO (Result × Array Entry)) : IO (Option Entry) := do
@@ -366,6 +371,59 @@ def client (authority : ByteArray) (endpoint : IO Endpoint)
       checkBatch entries
   }
 
+/-- The body read by this page call, before decoding the scoped reply. -/
+def PageBody (authority : ByteArray) (endpoint : IO Endpoint) (resolve : Hydra.Transport.Grpc.AddressResolver)
+    (scope : ByteArray) (after : UInt64) (limit : Nat) (start : ST.Internal.Void IO.RealWorld)
+    (body : ByteArray) : Prop :=
+  ∃ finish, receive authority endpoint resolve scope (.page after limit) start = .ok body finish
+
+/-- The client sends the capped limit. Different requested limits can
+therefore give exactly the same body at the same initial IO state. -/
+theorem pageBody_cap (authority : ByteArray) (endpoint : IO Endpoint)
+    (resolve : Hydra.Transport.Grpc.AddressResolver) (scope : ByteArray) (after : UInt64) (limit : Nat)
+    (start : ST.Internal.Void IO.RealWorld) (body : ByteArray) :
+    PageBody authority endpoint resolve scope after limit start body ↔
+      PageBody authority endpoint resolve scope after (min limit maxPageSize) start body := by
+  simp only [PageBody, receive, encodeCommand, Command.method, min_assoc, min_self]
+  rfl
+
+/-- A scoped read reply carries rows but no page cursor or requested limit. -/
+def ObservedRows (authority scope body : ByteArray) (rows : Array (ByteArray × Run ByteArray ByteArray)) : Prop :=
+  decodeReply authority scope body = .ok (.observed, rows)
+
+/-- The returned page contains exactly the rows decoded from this call's
+body. The admission checks can reject a page but cannot change its rows. -/
+theorem client_page {authority : ByteArray} {endpoint : IO Endpoint}
+    {resolve : Hydra.Transport.Grpc.AddressResolver} {scope : ByteArray}
+    {after : UInt64} {limit : Nat} {rows : Array (ByteArray × Run ByteArray ByteArray)}
+    {s t : ST.Internal.Void IO.RealWorld}
+    (returned : (client authority endpoint resolve).page scope after limit s = .ok rows t) :
+    distinct rows = true ∧ rows.size ≤ min limit maxPageSize ∧
+    ∃ body, PageBody authority endpoint resolve scope after limit s body ∧
+      ∀ found, ObservedRows authority scope body found ↔ rows = found := by
+  unfold client at returned
+  dsimp only at returned
+  obtain ⟨entries, _, read, rest⟩ := EST.bind_ok.mp returned
+  have checked : entries = rows ∧ distinct rows = true ∧ entries.size ≤ min limit maxPageSize := by
+    split at rest
+    · obtain ⟨_, _, _, checked⟩ := EST.bind_ok.mp rest
+      exact ⟨(batch_ok checked).1, (batch_ok checked).2, by assumption⟩
+    · obtain ⟨_, _, impossible, _⟩ := EST.bind_ok.mp rest
+      cases impossible
+  obtain ⟨rfl, unique, size⟩ := checked
+  unfold observed at read
+  obtain ⟨⟨result, found⟩, _, called, observed⟩ := EST.bind_ok.mp read
+  cases result <;> cases observed
+  unfold call at called
+  obtain ⟨body, finish, received, decoded⟩ := EST.bind_ok.mp called
+  refine ⟨unique, size, body, ⟨finish, received⟩, ?_⟩
+  cases h : decodeReply authority scope body with
+  | error => rw [h] at decoded; cases decoded
+  | ok pair =>
+    rw [h] at decoded
+    cases decoded
+    simp [ObservedRows, h]
+
 /-- The two multi-row reads reject repetition before returning any rows.
 The provider must still establish completeness for the requested snapshot. -/
 theorem client_distinct {authority : ByteArray} {endpoint : IO Endpoint}
@@ -378,15 +436,8 @@ theorem client_distinct {authority : ByteArray} {endpoint : IO Endpoint}
   rcases returned with inventory | ⟨after, limit, page⟩
   · unfold client at inventory
     obtain ⟨_, _, _, checked⟩ := EST.bind_ok.mp inventory
-    exact batch_distinct checked
-  · unfold client at page
-    dsimp only at page
-    obtain ⟨_, _, _, rest⟩ := EST.bind_ok.mp page
-    split at rest
-    · obtain ⟨_, _, _, checked⟩ := EST.bind_ok.mp rest
-      exact batch_distinct checked
-    · obtain ⟨_, _, impossible, _⟩ := EST.bind_ok.mp rest
-      cases impossible
+    exact (batch_ok checked).2
+  · exact (client_page page).1
 
 /-- The unary adapter decoded a replay for this invocation. Correlating
 that reply with one server response needs separate transport evidence. -/

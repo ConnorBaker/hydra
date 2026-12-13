@@ -1,5 +1,6 @@
 module
 
+public import Hydra.Controller.NamedDelivery.Command
 public import Hydra.Controller.NamedDelivery.Issue
 public import Hydra.Protocol.NamedDelivery
 import all Hydra.Controller.NamedDelivery.Issue
@@ -55,6 +56,21 @@ public theorem delivered_report {expected : Option String} {call : Call} {publis
     ?_, pinned, reference, label, ?_⟩
   · simpa only [Order.checkReport, claim, bind, Except.bind] using a.valid
   · simpa only [Handoff.matchesReport, report, root, entries] using wire
+
+/-- A pending retry of an issued order commits a report matching the
+retained closure. The same report permits a later local skip. Persistence
+of the callback's input is an independent filesystem obligation. -/
+public theorem reconciled_report {call : Call} {publish : Publish} {commit : Json → IO Unit}
+    {s t : ST.Internal.Void IO.RealWorld}
+    (issued : assemble job output c w target source receipt = .ok o)
+    (done : Command.retry o none call publish commit s = .ok .confirmed t) :
+    ∃ held json ref tag u, decode w.retained source = .ok held ∧ held.root.path = w.path ∧
+      Handoff.matchesReport held json ref tag = true ∧ commit json u = .ok () t ∧
+      ∀ later stage write, Command.retry o (some json) later stage write = pure .skipped := by
+  obtain ⟨_, report, u, returned, committed⟩ := Command.retry_pending done
+  obtain ⟨held, ref, tag, read, path, _, checked, _, _, _, agrees⟩ := delivered_report issued returned
+  exact ⟨held, report, ref, tag, u, read, path, agrees, committed,
+    fun later stage write => Command.retry_saved o later stage write checked⟩
 
 /-- Rechecking the first report supplies the pin used in recovery.
 Even with different callbacks, both successful reports describe the

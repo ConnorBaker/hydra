@@ -3,6 +3,7 @@ module
 public import Hydra.Controller.Planning.Scope
 public import Hydra.Completion.Reserved
 public import Hydra.Scheduler.HeldLoad
+public import Hydra.Scheduler.RecordingForecast.Coverage
 
 /-! Stage one placement comparison from a fresh population observation.
 Only the local policy sees grant calls and chooses historical recordings.
@@ -73,11 +74,27 @@ public def compareReport (clock : IO Nat) (authority : LedgerLineage)
     unless before ≤ after && valid after do return .unavailable
     return .compared comparison ⟨forecast, prepared⟩ reply.toOption
 
+/-- Decide on the retained grid before consulting the planner. A refusal
+observes the reason and leaves the incumbent available. -/
+public def compareCovered (mode : RecordingForecast.Coverage)
+    (onRefusal : RecordingForecast.Refusal → BaseIO Unit)
+    (clock : IO Nat) (authority : LedgerLineage)
+    (planner : Snapshot → IO (Except String Snapshot.Plan))
+    (snapshot : Snapshot) (incumbent : Snapshot.Plan) (feed : RecordingForecast.Report)
+    (acquired : Nat) : IO (PhaseAdvice.Advice snapshot incumbent) :=
+  match feed.checkCoverage mode with
+  | .error cause => do
+    onRefusal cause
+    return .unavailable
+  | .ok () => compareReport clock authority planner snapshot incumbent feed.report acquired
+
 /-- Compare every alternative of the incumbent work using the same planner.
 Each comparison draws its own challenge, even on retry or replica handoff.
 Challenge uniqueness is assumed. Failure of this optional step leaves the
 validated incumbent available. The grant authority still checks submission. -/
-public def refine (policy : Policy OperationId Claimant Descriptor)
+public def refineWithCoverage (mode : RecordingForecast.Coverage)
+    (onRefusal : RecordingForecast.Refusal → BaseIO Unit)
+    (policy : Policy OperationId Claimant Descriptor)
     (lineage : Option LedgerLineage) (pool : String)
     (planner : Snapshot → IO (Except String Snapshot.Plan)) :
     OfferedRefinement OperationId Claimant Descriptor := fun offers incumbent => do
@@ -96,7 +113,14 @@ public def refine (policy : Policy OperationId Claimant Descriptor)
     let some samples := capture.check echo raw | return .unavailable
     let acquired ← policy.clock
     let .ok feed := HeldLoad.project config samples history acquired | return .unavailable
-    compareReport policy.clock authority planner snapshot incumbent feed.report acquired
+    compareCovered mode onRefusal policy.clock authority planner snapshot incumbent feed acquired
   catch _ => return .unavailable
+
+/-- Retain the default comparison on any nonempty common set of slots. -/
+public def refine (policy : Policy OperationId Claimant Descriptor)
+    (lineage : Option LedgerLineage) (pool : String)
+    (planner : Snapshot → IO (Except String Snapshot.Plan)) :
+    OfferedRefinement OperationId Claimant Descriptor :=
+  refineWithCoverage .common (fun _ => pure ()) policy lineage pool planner
 
 end Hydra.Controller.Planning.Measured

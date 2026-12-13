@@ -1208,8 +1208,10 @@ Let `i` be the first such opportunity and `j` the last tick. Contact at `i` inst
 In one authority history, an idle eager caller needs the candidate in position and ready only at its turn within one rotation. The subsequent retry window with observed final contact gives recovery despite roster changes. Receipt can outlive authority.
 :::
 
-:::theorem "bounded-prepared-grant-progress" (parent := "planning-and-progress") (uses := "atomic-reservation-and-grant") (lean := "Hydra.SchedulerProgress.commit_during_ready_window, Hydra.SchedulerProgress.settles_within, Hydra.SchedulerProgress.replay_after_policy_change, Hydra.SchedulerProgress.alternating_opportunities_can_miss")
-Continuous admissibility through a serviced retry gives commitment. A later matching reply or retained lookup within the observation bound gives caller settlement within the sum of both bounds, even after eligibility changes. Capacity can recur strictly between polls.
+:::theorem "bounded-prepared-grant-progress" (parent := "planning-and-progress") (uses := "atomic-reservation-and-grant") (lean := "Hydra.SchedulerProgress.Follows, Hydra.SchedulerProgress.Ready, Hydra.SchedulerProgress.commit_during_ready_window, Hydra.SchedulerProgress.settles_within, Hydra.SchedulerProgress.replay_after_policy_change, Hydra.SchedulerProgress.alternating_opportunities_can_miss, Hydra.SchedulerProgress.recurring_contacts_without_grant")
+Between cycles, preserve the caller state and this operation’s grant record. Readiness requires an admissible grant with the expected assignment. For a fresh pending call, readiness until a serviced retry commits the grant. Count cycles from the start of the service window. With service by offset `s` and an observed retry or matching lookup in offsets `s + 1` through `s + 1 + r`, the caller knows the original grant by offset `s + r + 2`. Eligibility can change after commitment.
+
+Recurring readiness and recurring replies alone permit starvation. If another allocation occupies the sole slot on every observed cycle and no submission reaches the authority on the intervening free cycles, the same call can stay pending forever without a receipt.
 :::
 
 :::definition "prefix-service-policy" (parent := "planning-and-progress") (uses := "ambiguous-grant-retry") (lean := "Hydra.PrefixService.Observation, Hydra.PrefixService.Policy, Hydra.PrefixService.Policy.Prompt, Hydra.PrefixService.PreparesBy")

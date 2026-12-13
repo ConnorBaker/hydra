@@ -43,6 +43,7 @@ The evaluator uses stored gzip and the controller Nix-pinned gzip. To prevent th
 
 * The pure session distinguishes complete empty reports from unfinished reads. It rejects repeated prefixes, empty nonprogressing suffixes and changed authorities or ordinals.
 * The gRPC client rejects changed source or length, a missing suffix and loss or alteration of an initial seal. Retries start at byte zero. An initially open observation stays open if later ranges agree on a seal. Contradictory later counts fail the pull.
+* The {bpref "attributed-shard-first-page"}[shard reader] gets one job on an open page. The loopback worker serves the seal only after the callback runs. Omitting the operation from Start fails the journal precondition.
 
 *Retention assumption.* A scripted peer splices two diagnostics with identical source, length and seal. The client accepts valid Iets bytes matching neither original. Reconstruction requires the authority to {bpref "retained-report-chunk-reconstruction"}[preserve each ordinal’s bytes].
 

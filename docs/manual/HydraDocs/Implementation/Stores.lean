@@ -369,6 +369,18 @@ The {bpref "named-delivery-session"}[sender] probes before upload and publishes 
 Preserve sender file, receiver order, registry and release markers. Lost history can conceal release. Control store identities, cache route, per-key locks and atomic replacement. Protect the source through confirmation. Neither command releases roots.
 :::
 
+:::definition "named-delivery-reconciliation" (parent := "retained-publication-implementation") (uses := "named-delivery-command") (lean := "Hydra.Controller.NamedDelivery.Command.Entry, Hydra.Controller.NamedDelivery.Command.Inventory, Hydra.Controller.NamedDelivery.Command.Summary, Hydra.Controller.NamedDelivery.Command.reconcile")
+`hydra-worker --reconcile-named INVENTORY.json` visits each listed sender state once. Protect the inventory, sender configurations and ACK files against substitution and filesystem aliases. The ACK already contains the authorized order. A missing ACK cannot start delivery.
+
+Preflight rejects duplicate state paths and collisions between state or companion names and other listed paths. Each entry uses its own sender route and ACK lock. Busy locks, invalid states and uncertain attempts count as unresolved. Later entries can progress if earlier calls return.
+:::
+
+:::theorem "named-delivery-reconciliation-report" (parent := "retained-publication-implementation") (uses := "named-delivery-reconciliation, issued-delivery-report") (lean := "Hydra.Controller.NamedDelivery.Command.Resolution, Hydra.Controller.NamedDelivery.Command.retry, Hydra.Controller.NamedDelivery.Command.retry_pending, Hydra.Controller.NamedDelivery.Command.retry_saved, Hydra.Controller.NamedDelivery.Issue.reconciled_report")
+For a pending issued order, confirmation requires a successful commit callback on the exact delivery report matching the retained closure. Given that same order and a valid saved report, `retry` skips delivery, publication and the ACK write. The callback’s success does not prove persistence or current availability.
+:::
+
+In `NamedDeliveryGrpc.lean` a blocked ACK write leaves one delivery pending after a successful probe. A second delivery progresses. Retry recovers the first. Protect histories against rollback and authenticate the route independently.
+
 ## When are all the outputs available together?
 
 :::theorem "retained-job-transfer" (parent := "end-to-end") (uses := "attributed-job-publication, retained-routes, addressed-closure-certificate") (lean := "Hydra.JobPublication.DestinationObservation.resolved, Hydra.JobPublication.Transfer, Hydra.JobPublication.Transfer.exact, Hydra.JobPublication.retained_citation, Hydra.JobPublication.missing_address")

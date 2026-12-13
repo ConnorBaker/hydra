@@ -111,6 +111,66 @@ private def checkPhases (offers : Batch) (ledger : LedgerLineage) : IO Unit := d
       answer.result.1.selected.map (·.alternative.machine) == #[expected])
       s!"phase comparison at {finish} ms with burst={burst} lost the load shape or deadline"
 
+-- A exceeds its projected limit early, B only late. The early slot alone
+-- favors B, but the full projection cannot place this request.
+private inductive Gap where
+  | none
+  | history
+  | live
+  | allHistory
+  deriving BEq, Repr
+
+private def coveragePolicy (gap : Gap) : Policy :=
+  { policy with
+    prepare := fun targets => do
+      let (config, records) ← policy.prepare targets
+      let records := records.map fun row =>
+        let a := row.profile.citation.worker == "A"
+        let late := if a then some 200 else if gap == .history then none else some 500
+        { row with profile.points :=
+          #[⟨500, some (if a then 300 else 100), none, none⟩, ⟨500, late, none, none⟩] }
+      let bindings := config.plan.bindings.map fun b =>
+        if gap == .live && b.expected.worker == "B" then { b with persistUsec := 500 } else b
+      -- An unrelated series has no readings and no offered destination.
+      let budgets := config.budgets.push ⟨"C", .cpuMilli, 1000, ⟨.resourceGroup, none⟩⟩
+      return ({ config with slots := 2, slotUsec := 500, budgets, plan.bindings := bindings },
+        if gap == .allHistory then #[] else records)
+    fetch := fun tag => pure (tag, #[sample "A" 500, sample "B" 100]) }
+
+open RecordingForecast (Coverage Refusal) in
+private def checkCoverage (offers : Batch) (ledger : LedgerLineage) : IO Unit := do
+  let incumbent ← IO.ofExcept offers.snapshot.plan
+  for gap in [Gap.none, .history, .live, .allHistory] do
+    let provider := coveragePolicy gap
+    for mode in [none, some Coverage.common, some Coverage.complete] do
+      let widths ← IO.mkRef (#[] : Array Nat)
+      let refusals ← IO.mkRef (#[] : Array Refusal)
+      let planner := fun (projected : Snapshot) => do
+        widths.modify (·.push projected.resources.size)
+        return projected.plan
+      let compare := match mode with
+        | none => Measured.refine provider ledger "pool" planner
+        | some choice => Measured.refineWithCoverage choice
+            (fun reason => refusals.modify (·.push reason)) provider ledger "pool" planner
+      let (plan, effect) := (← compare offers incumbent).result
+      let strict := match mode with | some .complete => true | _ => false
+      let expected : PhaseAdvice.Effect :=
+        if gap == .none then .declined
+        else if gap == .allHistory || strict then .unavailable
+        else .changed
+      let reasons : Array Refusal :=
+        if mode.isNone || gap == .none then #[]
+        else if gap == .allHistory then #[.noCommon]
+        else if strict then #[.incomplete 4 2]
+        else #[]
+      -- The original hard dimension accompanies each retained worker slot.
+      let columns := if expected == .unavailable then #[] else if gap == .none then #[5] else #[3]
+      let machine := if expected == .changed then "B" else "A"
+      expect ((← widths.get) == columns && (← refusals.get) == reasons &&
+        effect == some expected && plan.selected.map (·.alternative.machine) == #[machine] &&
+        (offers.snapshot.validate plan).isOk)
+        s!"unexpected coverage decision for {repr gap}, strict={strict}, default={mode.isNone}"
+
 private def lineage (sqlite db : System.FilePath) : IO LedgerLineage := do
   let some id := (← ReservedSQLite.openStore sqlite db "pool" 1).lineage
     | throw (IO.userError "missing SQLite lineage")
@@ -126,6 +186,7 @@ private def fixture (sqlite dir : System.FilePath) : IO Unit := do
   let one ← capture
   let two ← capture
   checkPhases one original
+  checkCoverage one original
   expect (one.snapshot == two.snapshot) "handoff changed the hard snapshot"
   let saved ← IO.mkRef (none : Option Scope.Tag)
   check "original" one original { policy with fetch := fun t => do

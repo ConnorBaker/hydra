@@ -70,6 +70,7 @@ import Hydra.Scheduler.Placement.Refinement
 import Hydra.Scheduler.Placement.Validation
 import Hydra.Scheduler.PlacementComposition
 import Hydra.Scheduler.RecordingForecast
+import Hydra.Scheduler.RecordingForecast.Coverage
 import Hydra.Scheduler.RecordingForecast.Duration
 import Hydra.Scheduler.RecordingForecast.Rate
 import Hydra.Scheduler.RecordingForecast.Selection
@@ -580,8 +581,16 @@ The guard accepts the supplied acquisition time and both readings. With expiry, 
 Clock accuracy and performance improvement remain separate questions. {bpref "duration-and-cpu-totals"}[Equal totals] can hide different competing phases. Grants still require current authority.
 :::
 
-:::definition "scoped-load-observation" (parent := "forecast-implementation") (uses := "validated-placement-candidates, scoped-load-exchange, held-load-projection, measured-comparison-trace") (lean := "Hydra.Controller.DurableQueue.LiveComparison, Hydra.Controller.Planning.OfferedRefinement, Hydra.Controller.Planning.Measured.Policy, Hydra.Controller.Planning.Measured.refine, Hydra.Controller.Planning.Scope.Capture.check, Hydra.Controller.Planning.Scope.Capture.check_eq_some_iff")
-`Measured.refine` in `DurableQueue.run` excludes file inputs. For a nonempty validated plan it verifies lineage. Policy selects recording targets from original calls for every alternative of selected requests. The adapter checks request, alternative, machine and kind, replacing template offers and snapshot ID with the capture.
+:::theorem "recording-grid-coverage" (parent := "forecast-implementation") (uses := "common-forecast-support, forecast-selection-coverage, measured-comparison-trace") (lean := "Hydra.Scheduler.RecordingForecast.Coverage, Hydra.Scheduler.RecordingForecast.Refusal, Hydra.Scheduler.RecordingForecast.Report.required, Hydra.Scheduler.RecordingForecast.Report.checkCoverage, Hydra.Scheduler.RecordingForecast.Report.mem_required_iff, Hydra.Scheduler.RecordingForecast.Report.checkCoverage_iff, Hydra.Controller.Planning.Measured.compareCovered, Hydra.Controller.Planning.Measured.coverage_refused, Hydra.Controller.Planning.Measured.coverage_missing, Hydra.Controller.Planning.Measured.coverage_of_change")
+A change through `compareCovered` comes from the checked comparison on the same report. Both policies require nonempty retained dimensions. `common` accepts any such projection. `complete` also requires the exact ordered names of all configured metric slots for workers with offers in the report.
+
+On refusal only the observer runs and advice is unavailable. A successful projection with one failed recording selection gives `noCommon`. An incomplete nonempty grid gives retained and required counts under `complete`. Counts alone cannot detect a duplicate replacing a missing slot.
+
+In `lean-tests/MeasuredAdmission.lean` A exceeds its forecast limit early and B late. Full evidence keeps A. Losing B’s late reading from history or live coverage removes the late slot everywhere. `common` then recommends B. `complete` keeps A with two of four dimensions and skips the second planner. Neither policy establishes that the configured grid covers every physical demand.
+:::
+
+:::definition "scoped-load-observation" (parent := "forecast-implementation") (uses := "validated-placement-candidates, scoped-load-exchange, held-load-projection, recording-grid-coverage") (lean := "Hydra.Controller.DurableQueue.LiveComparison, Hydra.Controller.Planning.OfferedRefinement, Hydra.Controller.Planning.Measured.Policy, Hydra.Controller.Planning.Measured.refineWithCoverage, Hydra.Controller.Planning.Measured.refine, Hydra.Controller.Planning.Scope.Capture.check, Hydra.Controller.Planning.Scope.Capture.check_eq_some_iff")
+A live comparison in `DurableQueue.run` excludes file inputs. `Measured.refineWithCoverage` takes a policy and refusal observer. `Measured.refine` silently uses `common`. For a nonempty validated plan it verifies lineage. Policy selects recording targets from original calls for every alternative of selected requests. The adapter checks request, alternative, machine and kind, replacing template offers and snapshot ID with the capture.
 
 The callback tag contains ledger domain, identity, pool and a 32-byte random challenge. The gate returns the exact payload iff all names are nonblank, challenge length is correct and the complete tag matches. Assume distinct challenges. Reuse can admit stale replies.
 
@@ -590,8 +599,10 @@ Policy supplies history before fetch. Acquisition follows fetch. Checks require 
 In `lean-tests/MeasuredAdmission.lean` an unselected alternative changes source without changing the snapshot. Policy detects the changed call and keeps the first plan. In a second test, distributing 500 μs of CPU evenly across two 500 μs slots keeps A. Concentrating that load in the first slot changes the recommendation to B unless the report expires during planning.
 :::
 
-:::definition "queue-recording-forecast" (parent := "forecast-implementation") (uses := "durable-queue-admission, scoped-load-observation, recorded-cpu-slots, forecast-selection-coverage") (lean := "Hydra.Controller.Planning.RecordingFile.Expected, Hydra.Controller.Planning.RecordingFile.matchesCalls, Hydra.Controller.Planning.RecordingFile.matchesCalls_iff, Hydra.Controller.Planning.RecordingFile.refine")
+:::definition "queue-recording-forecast" (parent := "forecast-implementation") (uses := "durable-queue-admission, scoped-load-observation, recorded-cpu-slots, forecast-selection-coverage") (lean := "Hydra.Scheduler.RecordingForecast.Coverage.parse, Hydra.Scheduler.RecordingForecast.Refusal.message, Hydra.Controller.Planning.RecordingFile.Expected, Hydra.Controller.Planning.RecordingFile.matchesCalls, Hydra.Controller.Planning.RecordingFile.matchesCalls_iff, Hydra.Controller.Planning.RecordingFile.refine")
 The queue rereads a protected `recordingForecast` {bpref "aligned-recording-forecast"}[configuration] per nonempty validated plan. It specifies local descriptors and files relative to the process working directory. Choose at most one of `forecast`, `recordingForecast`, `localityForecast`, `workerLocality` or library comparison.
+
+Set top-level `coverage` to `"common"` or `"complete"` in the manifest, including with a metered baseline. Explicit grid refusals report a reason. Omitting the field preserves silent common comparison. For recording inputs `hydra-phase-forecast` checks explicit coverage before export and otherwise permits empty diagnostic reports. Legacy export inputs and raw `forecast` files reject the field.
 
 Pin lineage `domain`, identity `ledger`, `pool`, parent `snapshotId` and exclusive `validUntilMs`. Each listed offer must match its captured call by canonical decimal `operation`, `claimant` and exact first-grant `descriptor`, including named capacity. Every incumbent request needs worker- and kind-matched charges for every alternative. Even an unused descriptor change can disable comparison.
 

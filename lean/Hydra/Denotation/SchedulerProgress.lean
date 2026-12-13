@@ -311,6 +311,47 @@ public theorem alternating_opportunities_can_miss :
   rintro ⟨_, polls, ready⟩
   omega
 
+/-- A pending submission can receive replies arbitrarily late and fit
+arbitrarily late without ever receiving a grant. A competing allocation
+occupies the sole slot on every observed cycle. -/
+public theorem recurring_contacts_without_grant :
+    let limit (_ : Unit) (_ : Unit) : Nat := 1
+    let charge (_ : Unit) (_ : Bool) (_ : Unit) : Nat := 1
+    let permit (_ : Reservation.State Bool Unit)
+        (_ : Reservation.Proposal Bool (Key × Unit × Unit)) := True
+    let call : GrantProposal.Call Unit Unit (ReservedGrant.Placement Bool Unit Unit) :=
+      ⟨⟨7, 2⟩, (), ⟨(), none, ⟨(), [true], ()⟩⟩⟩
+    let states (t : Nat) : State Bool Unit Unit Unit Unit Unit :=
+      ⟨⟨⟨if t % 2 = 0 then {false} else ∅, ()⟩, GrantRecovery.State.empty.reserve call.key⟩,
+        .pending call⟩
+    let contacts (t : Nat) : Contact := if t % 2 = 0 then .observed else .unavailable
+    Follows limit charge permit permit states contacts call ∧
+    (∀ start, ∃ t ≥ start, contacts t = .observed) ∧
+    (∀ start, ∃ t ≥ start, Ready limit charge permit permit (states t) call) ∧
+    ∀ t, (states t).caller = .pending call ∧ (states t).record call = none := by
+  intro limit charge permit call states contacts
+  obtain ⟨polls, free, _⟩ := alternating_opportunities_can_miss
+  refine ⟨?_, ?_, ?_, fun _ => ⟨rfl, rfl⟩⟩
+  · intro t
+    have unchanged : cycle limit charge permit permit (states t) (contacts t) = states t := by
+      by_cases even : t % 2 = 0
+      · rw [show states t = states 0 by simp [states, even],
+          show contacts t = .observed by simp [contacts, even]]
+        rfl
+      · rw [show contacts t = .unavailable by simp [contacts, even]]
+        rfl
+    simp only [unchanged]
+    exact ⟨rfl, rfl⟩
+  · intro start
+    obtain ⟨t, later, poll⟩ := polls start
+    exact ⟨t, later, by simp [contacts, poll]⟩
+  · intro start
+    obtain ⟨t, later, odd⟩ := free start
+    refine ⟨t, later, ?_⟩
+    rw [show states t = states 1 by simp [states, odd]]
+    exact ⟨((states 1).authority.reservation.reserve_succeeds_iff limit charge permit permit _).mp rfl,
+      ⟨0, rfl⟩⟩
+
 end
 
 end Hydra.SchedulerProgress

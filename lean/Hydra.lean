@@ -154,6 +154,7 @@ public import Hydra.Controller.WarmPool.Fleet
 public import Hydra.Controller.WarmPool.History
 public import Hydra.Controller.WarmPool.Inspection
 public import Hydra.Controller.WarmPool.Kubernetes.Incarnation
+public import Hydra.Controller.WarmPool.Kubernetes.Readiness
 public import Hydra.Controller.WarmPool.Pressure
 public import Hydra.Controller.WarmPool.Pressure.Verified
 public import Hydra.Controller.WarmPool.PressureTrace
@@ -279,11 +280,13 @@ public import Hydra.Scheduler.Placement
 public import Hydra.Scheduler.PlacementComposition
 public import Hydra.Scheduler.Placement.Refinement
 public import Hydra.Scheduler.RecordingForecast
+public import Hydra.Scheduler.RecordingForecast.Coverage
 public import Hydra.Scheduler.RecordingForecast.Duration
 public import Hydra.Scheduler.RecordingForecast.Rate
 public import Hydra.Scheduler.RecordingForecast.Selection
 public import Hydra.Scheduler.Snapshot
 public import Hydra.Scheduler.Visits
+public import Hydra.Scheduler.Contention
 public import Hydra.Store.Capabilities
 public import Hydra.Store.DerivationFootprint
 public import Hydra.Store.DerivationReplica

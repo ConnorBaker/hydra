@@ -334,6 +334,12 @@ Probe the niks3 HTTP read proxy with `curl`. Each positive response must identif
 
 Grant IDs, slot holds and build log stay fixed. The {ref "scheduled-receiver-checks"}[offline checks] cover the first receipt after controller shutdown.
 
+For each evaluator, keep the original delivery order while changing only its assignment in a negative control. The source, receipt and closure match. The altered order must stay unresolved while the next entry confirms.
+
+With niks3 offline and the receiver restarted, restore the pending sender record. Block the local confirmation write and let the sender exit. Remove the sender’s exported order and input files. Keep its issuance record. A timer invokes `--reconcile-named` on a protected inventory. The first pass leaves both entries unresolved. Restore writable storage without issuing another command to the sender. Require a fresh tag, the same receiver reference, the original order and the full closure. Stop the receiver. A later pass must skip the saved confirmation and leave both records unchanged.
+
+This tests a local retry policy with surviving storage. The sender and receiver still rely on protected orders. A saved confirmation cannot establish current availability.
+
 ## Checking the delivery adapter in isolation
 
 * `lean-tests/NamedRetention.lean` uses SQLite and simulated execution records. {bpref "named-delivery-worker-read"}[Issuance] reads the original grant after settlement. It rejects wrong claimants, another generation’s reference for the same output, released bindings and replacement grants. Replacement can still justify worker retention. With a synthetic citation and two grants for one closure, recovery must reject a changed invocation and fail once the original hold ends.

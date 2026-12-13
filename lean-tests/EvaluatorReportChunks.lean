@@ -1,3 +1,4 @@
+import Hydra.Controller.ParallelEvaluation.Grpc
 import Hydra.Evaluator.Grpc
 import Hydra.Evaluator.Iets
 import Hydra.Evaluator.SQLiteJournal
@@ -183,8 +184,52 @@ private def checkObservations : IO Unit := do
           "a retry reused a discarded prefix or promoted a later seal"
       | _, _ => throw (IO.userError s!"unexpected retained read under {repr change}")
 
+open Hydra.Controller.ParallelEvaluation in
+-- The replaying worker will only serve the seal after the consumer emits the job.
+private def checkShard : IO Unit := do
+  let geometry ← IO.ofExcept (ShardPlanner.geometry 1 1 1)
+  let chunk := geometry.owner ["job"]
+  let operation := ByteArray.mk (Array.replicate 32 42)
+  let input : Input := ⟨"request", source, "settings".toUTF8,
+    "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-input/jobset.nix", "/bin/iets", #[], some operation, none⟩
+  let profile := profileFor input geometry chunk "worker" "journal" "store"
+  let binding := Profiles.journalBinding (profile.binding input.executable) input.operation
+  let emitted ← IO.Promise.new (α := Unit)
+  let body := "{\"attrPath\":[\"job\"],\"drvPath\":\"job.drv\",\"outputs\":{\"out\":null}}".toUTF8
+  let store : Journal.Store ByteArray ByteArray ByteArray := {
+    begin := fun key bytes => pure (if key == attempt && bytes == binding then .replayed else .conflict)
+    append := fun _ _ _ => pure .unknown
+    «seal» := fun _ _ => pure .unknown
+    reader := ⟨fun key offset _ => do
+      if key != attempt then return .unknown
+      if offset == 0 then return .page ⟨key, binding, 0, #[⟨0, body⟩], none⟩
+      require (offset == 1 && (← emitted.isResolved)) "consumer polled again before dispatching the job"
+      return .page ⟨key, binding, 1, #[], some ⟨1, IetsJournal.encodeTerminal .completed⟩⟩⟩
+  }
+  let service ← Profiles.openService store input.executable #[profile]
+  let server := Grpc.Start.register (Grpc.register _root_.Grpc.Server.empty store.reader) service
+  withPeer server fun endpoint => do
+    let calls := Calls.attributed (.grpc "journal" 0 endpoint) operation
+    let shard : Shard geometry Grpc.Start.Error := ⟨chunk, attempt, "journal", "store", profile.key, calls⟩
+    let polling : Remote.Polling := ⟨0, pure (), pure false⟩
+    let emit := fun event : Event => do
+      require (event.origin.binding == binding && event.ordinal == 0 && event.original.toUTF8 == body &&
+        event.report.result.isOk && !(← emitted.isResolved)) "incorrect shard callback"
+      emitted.resolve ()
+    let .ok refused ← runAssigned input geometry #[{ shard with calls := Calls.grpc endpoint }] 1 1 polling emit
+      | throw (IO.userError "invalid tokenless shard fixture")
+    let #[rejected] := refused.shards | throw (IO.userError "missing tokenless observation")
+    let .error (.start (.status status)) := rejected.outcome
+      | throw (IO.userError "tokenless Start reached the attributed journal")
+    require (status.code == .failedPrecondition && !(← emitted.isResolved)) "unexpected tokenless refusal"
+    let .ok result ← runAssigned input geometry #[shard] 1 1 polling emit
+      | throw (IO.userError "invalid attributed shard fixture")
+    require (result.allSuccessfulSeals && (← emitted.isResolved)) "missing early job or terminal marker"
+
 def main (args : List String) : IO Unit := do
   let [sqlite, database] := args | throw (IO.userError "expected pinned SQLite and an isolated database")
   checkSQLite sqlite ⟨database⟩
   checkProgress
   checkObservations
+  checkShard
+  IO.println "Attributed shard delivered a job before the seal and rejected a tokenless start"

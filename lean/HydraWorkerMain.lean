@@ -114,6 +114,7 @@ private def usage := "usage: hydra-worker CONFIG [HOST:PORT] (default 127.0.0.1:
   "       hydra-worker --retain-named CONFIG REGISTRY REQUEST.json [REFERENCE]\n" ++
   "       hydra-worker --serve-named-receiver CONFIG ORDER.json\n" ++
   "       hydra-worker --deliver-named CONFIG ORDER.json ACK.json\n" ++
+  "       hydra-worker --reconcile-named INVENTORY.json\n" ++
   "       hydra-worker --check-named-delivery CONFIG ORDER.json ACK.json\n" ++
   "       hydra-worker --receive-named DIRECTORY CACHE RECEIPT.json SOURCE_REFERENCE\n" ++
   "       hydra-worker --observe-received DIRECTORY RECEIPT.json SOURCE_REFERENCE DEST_REFERENCE\n" ++
@@ -528,15 +529,27 @@ private def serveReceiver (file orderFile : System.FilePath) : IO Unit := do
   let call ← Store.NamedReceipt.Receiver.openCall order registry source
   Controller.NamedDelivery.Grpc.serve config.host config.port.toUInt16 config.maxBytes call
 
+private def deliveryCall (config : Controller.NamedDelivery.Command.Sender) :
+    Controller.NamedDelivery.Call :=
+  Controller.NamedDelivery.Grpc.client
+    ⟨config.host, config.port.toUInt16, config.deadlineMs⟩ config.maxBytes
+
+private def deliveryPublish (config : Controller.NamedDelivery.Command.Sender) :
+    Controller.NamedDelivery.Publish := fun selected => do
+  let nix ← absoluteTool none "HYDRA_WORKER_LOCAL_NIX"
+  let nixStore ← absoluteTool none "HYDRA_WORKER_LOCAL_NIX_STORE"
+  Controller.NamedDelivery.Command.publish config nix nixStore selected
+
 private def deliverNamed (file orderFile ack : System.FilePath) (observeOnly : Bool) : IO Unit := do
   let (config, order) ← Controller.NamedDelivery.Command.sender file orderFile
-  let call := Controller.NamedDelivery.Grpc.client
-    ⟨config.host, config.port.toUInt16, config.deadlineMs⟩ config.maxBytes
-  let report ← Controller.NamedDelivery.Command.run order ack observeOnly call fun selected => do
-    let nix ← absoluteTool none "HYDRA_WORKER_LOCAL_NIX"
-    let nixStore ← absoluteTool none "HYDRA_WORKER_LOCAL_NIX_STORE"
-    Controller.NamedDelivery.Command.publish config nix nixStore selected
+  let report ← Controller.NamedDelivery.Command.run order ack observeOnly
+    (deliveryCall config) (deliveryPublish config)
   IO.println report.compress
+
+private def reconcileNamed (inventory : System.FilePath) : IO UInt32 := do
+  let counts ← Controller.NamedDelivery.Command.reconcile inventory deliveryCall deliveryPublish
+  IO.println (toJson counts).compress
+  return if counts.unresolved == 0 then 0 else 1
 
 private inductive Action where
   | serve (bind : String)
@@ -686,6 +699,8 @@ def main : List String → IO UInt32
   | "--retain-named" :: _ => throw (IO.userError usage)
   | ["--serve-named-receiver", config, order] => serveReceiver config order *> pure 0
   | ["--deliver-named", config, order, ack] => deliverNamed config order ack false *> pure 0
+  | ["--reconcile-named", inventory] => reconcileNamed inventory
+  | "--reconcile-named" :: _ => throw (IO.userError usage)
   | ["--check-named-delivery", config, order, ack] => deliverNamed config order ack true *> pure 0
   | "--serve-named-receiver" :: _ | "--deliver-named" :: _ | "--check-named-delivery" :: _ =>
     throw (IO.userError usage)

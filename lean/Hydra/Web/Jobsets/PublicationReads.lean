@@ -1,6 +1,7 @@
 module
 
 public import Hydra.Web.Jobsets.Verdict
+public import Hydra.Web.Jobsets.OutputPath
 public import Hydra.Evaluator.Iets
 public import Hydra.Denotation.JobPublication.Reads
 public import Hydra.Store.PublicationRefinement.Joint
@@ -29,9 +30,7 @@ public def matchesBundle (name : List String) (job : Iets.Job)
   (builds.toList.filter (·.selection.name == name)).all fun b =>
     b.derivationPath == job.drvPath &&
     b.outputPath == terminal b.selection.output &&
-    match b.outputPath, (job.outputs.filter (·.1 == b.selection.output)).toList.map Prod.snd with
-    | some path, [expected] => expected.all (· == path)
-    | _, _ => false
+    b.outputPath.any (OutputPath.agrees job.outputs b.selection.output)
 
 /-- Each row uses the cited derivation and a single declaration of its
 output. A known literal path must agree with the realized path. -/
@@ -45,11 +44,7 @@ public theorem matchesBundle_iff (name : List String) (job : Iets.Job)
           ∀ literal ∈ expected, literal = path := by
   rw [matchesBundle, List.all_eq_true]
   refine forall_congr' fun b => forall_congr' fun _ => ?_
-  generalize (job.outputs.filter (·.1 == b.selection.output)).toList.map Prod.snd = paths
-  cases paths with
-  | nil => cases b.outputPath <;> simp
-  | cons expected rest =>
-    cases rest <;> cases b.outputPath <;> cases expected <;> simp [and_assoc]
+  cases b.outputPath <;> simp [OutputPath.agrees_iff, and_assoc]
 
 variable {run : DurableReceipt} {name : List String} {job : Iets.Job}
     {evaluation : EvaluationStatus} {builds : Array Build}

@@ -1,3 +1,4 @@
+import Hydra.Controller.ParallelEvaluation.Grpc
 import Hydra.Web.Jobsets.Durable
 import Hydra.Web.Jobsets.EvaluationAdmission
 import Hydra.Controller.ShardAuthority.IetsCoverage
@@ -63,13 +64,13 @@ private def connect (run : DurableReceipt) (plan : ShardConfig.Plan) (live : Opt
   let route ← EvaluationAdmission.endpointFor worker.authority endpoint
   let some expected := input.profileBindingFrom origin.binding | return none
   let request : Profiles.Request := ⟨attempt, worker.profile⟩
+  let calls := ParallelEvaluation.Calls.attributed route operation
   let directStart := fun supplied binding => do
     unless supplied == request && binding == expected do
       return .error (.invalidRequest "the shard Start differs from its retained attempt")
-    if moved then observeExisting route.reader attempt origin.binding
-    else route.start request binding operation
-  let calls : ParallelEvaluation.Calls Grpc.Start.Error := ⟨directStart, route.reader, some Grpc.maxPageReports⟩
-  let some pool := pool | return some calls
+    if moved then observeExisting calls.reader attempt origin.binding
+    else calls.start request binding
+  let some pool := pool | return some { calls with start := directStart }
   let reserved ← pool.producer worker.authority endpoint request expected operation
   let awaitingTerminal ← IO.mkRef false
   return some { calls with
@@ -78,12 +79,12 @@ private def connect (run : DurableReceipt) (plan : ShardConfig.Plan) (live : Opt
         return .error (.invalidRequest "the shard Start differs from its reserved attempt")
       let result ← if moved then do
           reserved.checkOpen
-          observeExisting route.reader attempt origin.binding
+          observeExisting calls.reader attempt origin.binding
         else reserved.start
       if result.isOk then awaitingTerminal.set true
       return result
     reader := ⟨fun requested offset limit => do
-      let result ← route.reader.readPage requested offset limit
+      let result ← calls.reader.readPage requested offset limit
       if let .page page := result then
         if (← awaitingTerminal.get) && page.terminal.isSome && page.attempt == attempt && page.source == origin.binding then
           unless ← reserved.observeTerminal do throw (IO.userError "The original shard terminal marker remains unconfirmed")

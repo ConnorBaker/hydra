@@ -152,12 +152,12 @@ Two reads of the first output agree with the sole interpretation and return a us
 *Proposed argument.* Link the {bpref "iets-derivation-correspondence"}[report] to the origin derivation and declared outputs. Apply attributed publication. Check every declared reference during {bpref "retained-job-transfer"}[transfer], bind the {bpref "named-receipt-handoff"}[receipt] to the route and prove every selected name was queried. Apply {bpref "published-output-reads"}[complete reads] with one interpretation and a common receiver observation. Interval guarantees require protection throughout handoff.
 :::
 
-:::theorem "named-delivery-deployment-refinement" (parent := "end-to-end") (uses := "attributed-job-publication, named-delivery-issuance, named-delivery-command, named-delivery-retention, named-delivery-echo, named-receipt-transfer, publication-retention-contract") (tags := "open-obligation")
+:::theorem "named-delivery-deployment-refinement" (parent := "end-to-end") (uses := "attributed-job-publication, named-delivery-issuance, named-delivery-command, named-delivery-reconciliation-report, named-delivery-retention, named-delivery-echo, named-receipt-transfer, publication-retention-contract") (tags := "open-obligation")
 *Open obligation.* Trace every confirmation, including recovery after reply loss, to the authorized assignment and intended receiver.
 
 * *Issuance.* Link the pinned run and accepted job revision to registration and worker histories. Authenticate the original report and separately pinned source reference. Protect the record binding them to the selection and winning grant. A forked restore can reuse identifiers. Distinct assignments can yield identical bytes. The order omits the citation.
 * *Confirmation.* Provision one immutable order at both ends. Authenticate the receiver channel and establish a fresh check of the active root and entire closure. A fresh challenge can accompany an old report.
-* *Recovery.* Preserve both histories including releases. Protect the source through confirmation. Later use requires receiver protection or fresh observation.
+* *Recovery.* Preserve both histories including releases. Account for omitted orders and show that each {bpref "named-delivery-reconciliation-report"}[skipped record] preserves an authentic earlier confirmation. Protect the source through confirmation. Later use requires receiver protection or fresh observation.
 :::
 
 ## Configured web jobset
@@ -203,8 +203,8 @@ htmlSplit := .never
 ## What still separates the examples from the goals
 
 * *Tested across hosts.* {ref "scheduled-cross-host-checks"}[Both evaluators] feed scheduled builds. For each, change source and profile between runs of one jobset. Gated cases drop the first trigger reply after commit and restart the gateway with its registry intact. Replay must recover the first binding while the second run stays latest.
-* *{ref "scheduled-niks3-checks"}[niks3 fixture].* Issue a local order for one output per provider. Recheck the original retention reference after collection. Reject different job segments with identical dotted spelling. Recover the same order after blocking export and removing both inputs. Retry a successful upload reported as failed. Restore only the pending sender record and require fresh {bpref "named-receipt-handoff"}[confirmation] with niks3 offline.
-* *Open.* Verify {bpref "named-delivery-deployment-refinement"}[attribution] and recover pending deliveries without driver intervention. Recover the original order across hosts when a later run yields identical bytes. Interrupt {bpref "named-output-handover"}[handover] and account for provisional roots on restart. Compare the signed cache with bounded direct transfer between Nix daemons. Interrupt transfer, authorize source collection separately, recheck the destination independently after collection and then remove destination protection. Distinguish historical success from current availability.
+* *{ref "scheduled-niks3-checks"}[niks3 fixture].* Issue a local order for one output per provider. Recheck the original retention reference after collection. Reject different job segments with identical dotted spelling. Recover the same order after blocking export and removing both inputs. Retry a successful upload reported as failed. With niks3 offline, interrupt the confirmation write and require a timer-driven {bpref "named-delivery-reconciliation-report"}[retry] to confirm the order from saved sender state.
+* *Open.* Verify {bpref "named-delivery-deployment-refinement"}[attribution] and account for every pending order, including those missing from the retry inventory. Recover the original order across hosts when a later run yields identical bytes. Interrupt {bpref "named-output-handover"}[handover] and account for provisional roots on restart. Compare the signed cache with bounded direct transfer between Nix daemons. Interrupt transfer, authorize source collection separately, recheck the destination independently after collection and then remove destination protection. Distinguish historical success from current availability.
 
 ## Integration checks
 

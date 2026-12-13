@@ -74,6 +74,7 @@ import Hydra.Controller.WarmPool.Incarnation
 import Hydra.Controller.WarmPool.Inspection
 import Hydra.Controller.WarmPool.Kubernetes
 import Hydra.Controller.WarmPool.Kubernetes.Incarnation
+import Hydra.Controller.WarmPool.Kubernetes.Readiness
 import Hydra.Controller.WarmPool.Pressure
 import Hydra.Controller.WarmPool.Pressure.Verified
 import Hydra.Controller.WarmPool.SQLite
@@ -89,6 +90,7 @@ import Hydra.Scheduler.Visits
 import Hydra.Store.DerivationReplica
 import Hydra.Controller.WorkerDispatch.Grpc.Reply
 import Hydra.Agent.Grpc.Routes
+import Hydra.Scheduler.Contention
 import VersoBlueprint
 import VersoManual
 
@@ -256,6 +258,12 @@ Count committed advances in a fixed source rotation after registration. For eith
 Assume eligible visits include the exact fresh request in a well-formed batch. Per dimension, sum the maximum offer charge of each preceding request. On every source turn through the bound, require some eligible alternative to fit alongside holds and this allowance. Alternatives may vary. Reference first fit selects an offer of the target request and kind within the interval, even with skipped predecessors. A cheaper order may need less.
 
 Recurring qualifying intervals imply recurring selections over unbounded advances. Deployments must justify advances, cuts, stable identities, offers and budget windows. Pending proposals retry separately. The bound excludes exhausted revisions, wall time, arbitrary validating planners, admission conflicts and worker service.
+:::
+
+:::theorem "first-fit-contention" (parent := "queue-admission-implementation") (uses := "paged-first-fit-progress") (lean := "Hydra.Scheduler.Visits.Watch.request, Hydra.Scheduler.Visits.Watch.alone, Hydra.Scheduler.Visits.Competes, Hydra.Scheduler.Visits.competes_of_miss, Hydra.Scheduler.Visits.recurring_or_contention, Hydra.Scheduler.Visits.recurring_of_turnover, Hydra.Scheduler.Visits.Contention.starves, Hydra.Scheduler.Visits.Contention.rotating")
+Keep the cursor steps and submission rule. Suppose the target fits against existing holds alone throughout recurring visit windows. Each miss on such a visit selects an earlier request charging a resource also needed by a fitting target offer. If all such competing IDs across snapshots form a finite pool, either the target is selected arbitrarily late or one ID recurs on arbitrarily late misses. If each ID in the pool eventually leaves the selections for this source, the target recurs.
+
+In valid two-request snapshots with one free unit, a first request taking that unit can starve the second on every visit. The first ID can stay fixed or change to a fresh ID each turn. The latter uses only the snapshot contract. A fixed journal prefix may exclude it. Selection alone gives no grant.
 :::
 
 :::theorem "missed-page-budget" (parent := "queue-admission-implementation") (uses := "paged-first-fit-progress") (lean := "Hydra.Scheduler.Visits.batch, Hydra.Scheduler.Visits.Checked, Hydra.Scheduler.Visits.misaligned")
@@ -689,13 +697,19 @@ To fence orphaned reopen commands, read the retained counter then transactionall
 Explicitly requiring assigned holds enables the claimant and hold partial index. Count released assignments too, or a grant and release between idle reads disappears.
 :::
 
-:::definition "kubernetes-warm-worker-scaling" (parent := "warm-pool-implementation") (uses := "warm-worker-launch-gate, warm-pool-idle") (lean := "Hydra.Controller.WarmPool.Kubernetes.activationRevision, Hydra.Controller.WarmPool.Kubernetes.nextActivation, Hydra.Controller.WarmPool.Kubernetes.decode, Hydra.Controller.WarmPool.Kubernetes.provider, Hydra.Controller.WarmPool.runFile")
+:::definition "kubernetes-warm-worker-scaling" (parent := "warm-pool-implementation") (uses := "warm-worker-launch-gate, warm-pool-idle") (lean := "Hydra.Controller.WarmPool.Kubernetes.activationRevision, Hydra.Controller.WarmPool.Kubernetes.nextActivation, Hydra.Controller.WarmPool.Kubernetes.selectedPod, Hydra.Controller.WarmPool.Kubernetes.readyCondition, Hydra.Controller.WarmPool.Kubernetes.decode, Hydra.Controller.WarmPool.Kubernetes.provider, Hydra.Controller.WarmPool.runFile")
 Pin Deployment UID, ledger history, worker scope and claimant. Every merge patch carries observed `resourceVersion` and UID. Growth from zero requires observed generation, zero counts (including omitted counts) and no Pods matching the Service selector. A terminating Pod can block activation even when counts omit it.
 
 Growth sets `hydra.io/activation` on Deployment and template to `active-` plus the observed zero-state generation. Require a later generation in reply. Keep-one and contraction set nonce `hydra.io/scale-revision` without template changes. Keep-one must advance version to fence delayed contraction. Before reopening, reread matching revision and activation with one current, updated, ready and available replica.
 
-Every readiness check, including enrollment and steady service, requires exactly one matching Pod, Ready and without a deletion timestamp. Check Pod → ReplicaSet → Deployment controlling ownership by name and UID. Check both children’s namespace, worker labels and activation if present. Older ReplicaSets may coexist. The Pod UID can change despite unchanged Deployment version and activation.
+Every readiness check, including enrollment and steady service, requires exactly one matching Pod in phase `Running` with one `Ready=True` condition and without a deletion timestamp. Check Pod → ReplicaSet → Deployment controlling ownership by name and UID. Check both children’s namespace, worker labels and activation if present. Older ReplicaSets may coexist. The Pod UID can change despite unchanged Deployment version and activation.
 :::
+
+:::theorem "kubernetes-activation-readiness" (parent := "warm-pool-implementation") (uses := "kubernetes-warm-worker-scaling, warm-pool-activation") (lean := "Hydra.Controller.WarmPool.Kubernetes.Eligible, Hydra.Controller.WarmPool.Kubernetes.decode_serving, Hydra.Controller.WarmPool.Kubernetes.Reads, Hydra.Controller.WarmPool.Kubernetes.observed, Hydra.Controller.WarmPool.Kubernetes.activated_pod")
+An `activated` return with this provider gives a projected activation trace. After the acknowledged write, the provider reads the Deployment and then the Pod and ReplicaSet inventory. The UID used to reopen the gate belongs to the selected Pod reporting both `Running` and `Ready=True`. A terminal phase contradicts readiness even if the condition still says true.
+:::
+
+These reads can observe different instants. Availability through permission issue and use remains open.
 
 ## From a meter to a standby
 
@@ -829,7 +843,7 @@ History alone permits permission on an old connection, inherited names or deleti
 One read-only SQLite query checks history, scope, gate schema and enrollments. Assume retained history and assigned holds. Compare each row with a later provider read. Unavailability leaves the comparison unknown. Pressure preview uses observed charges and zero watermark. Live scaling may already have consumed the interval.
 :::
 
-:::theorem "warm-pool-correspondence" (parent := "warm-pool-implementation") (uses := "warm-pool-inspection, warm-pool-inspection-match, warm-pool-fleet-turn, baseline-published-poll, warm-pool-delayed-deletion, named-replacement-bind, named-staged-start, worker-execution-refinement") (tags := "open-obligation")
+:::theorem "warm-pool-correspondence" (parent := "warm-pool-implementation") (uses := "warm-pool-inspection, warm-pool-inspection-match, warm-pool-fleet-turn, kubernetes-activation-readiness, baseline-published-poll, warm-pool-delayed-deletion, named-replacement-bind, named-staged-start, worker-execution-refinement") (tags := "open-obligation")
 *Open obligation.* Identify inspected histories and prove read-only observation. Derive ordered histories from {bpref "warm-pool-projection"}[projected turns], SQLite enrollments, claims and provider writes across uncertainty and restart. Charge all pending permissions and attempts. Justify version, readiness and template transitions. Restrict deletion to intended old instances. Bind permission issue through use to the current worker and SQL history. Cover delayed calls reaching old listeners and competing claims between {bpref "named-replacement-bind"}[replacement] permission and dispatch reads. Attribute and preserve imported or reused inputs. Account for repeated staging by superseded Pods and daemon work surviving worker loss.
 
 Pair concurrent turns with requests and replies. Justify pressure population, clocks and restart continuity. Match network exchanges and file reads to writes across publication failure, stale reads and lost replay state. Prove service under explicit provider, routing, retry and settlement assumptions.

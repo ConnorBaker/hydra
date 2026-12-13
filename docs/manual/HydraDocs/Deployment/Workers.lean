@@ -523,7 +523,21 @@ After calls finish, stop with Ctrl+C. Restart with unchanged order, registry and
 
 Allow complete protobuf messages in both `maxBytes` limits, including request echo and receiving report. Timeout or oversize can follow installation. Deadlines apply per client call. Bound publisher and receiver operations separately.
 
-The {ref "scheduled-niks3-checks"}[test driver] handles issuance and retries outside the gateway and queue. Delivery leaves completion and roots intact and gives no future availability guarantee.
+Delivery leaves completion and roots intact. It gives no future availability guarantee.
+
+## Retrying saved orders
+
+Run `nix run .#hydra-realization-worker -- --reconcile-named /absolute/inventory.json` once or on a timer with the sender’s publishing environment. Use a protected inventory such as
+
+```
+{"entries":[{"sender":"/srv/hydra/sender.json","ack":"/srv/hydra/ack.json"}]}
+```
+
+Use canonical absolute paths. Keep all states, `.lock` and `.new` companions disjoint from inputs, including through filesystem aliases. Each row selects a protected sender configuration and an existing ACK created by `--deliver-named`. Route it to the receiver provisioned for that order. No export, issuance or new source selection is required for a retry.
+
+The JSON summary counts new confirmations (`confirmed`), checked historical records (`skipped`) and `unresolved` entries. Any unresolved entry gives exit 1. Invalid inventory aborts before attempts. A skip supplies no fresh observation. Use `--check-named-delivery` with the original order file for a fresh observation. A pass limits attempts to one per entry. A blocking publisher can delay later entries.
+
+The {ref "scheduled-niks3-checks"}[integration test] uses a timer to invoke this {bpref "named-delivery-reconciliation"}[recovery pass] outside the web gateway and queue.
 
 # Pausing a competing local build
 %%%

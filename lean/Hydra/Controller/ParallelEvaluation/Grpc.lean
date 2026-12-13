@@ -1,13 +1,22 @@
 import Hydra.Controller.ParallelEvaluation
-import Hydra.Evaluator.Grpc
-import Hydra.Evaluator.Grpc.Start
+import Hydra.Controller.RemoteEvaluationWork.Grpc
 
 namespace Hydra.Controller.ParallelEvaluation
 
-/-- Use bounded native gRPC calls at the authorized evaluator and journal endpoint. -/
-def Calls.grpc (endpoint : Hydra.Evaluator.Grpc.Endpoint) : Calls Hydra.Evaluator.Grpc.Start.Error where
-  start := Hydra.Evaluator.Grpc.Start.startBoundOn endpoint
-  reader := Hydra.Evaluator.Grpc.reader endpoint
-  maxPageReports := some Hydra.Evaluator.Grpc.maxPageReports
+open Hydra.Evaluator
+
+/-- Bound Start without a separate operation token, for profiles that bind the invocation. -/
+def Calls.grpc (endpoint : Grpc.Endpoint) : Calls Grpc.Start.Error where
+  start := Grpc.Start.startBoundOn endpoint
+  reader := Grpc.reader endpoint
+  maxPageReports := some Grpc.maxPageReports
+
+/-- Keep the selected Start and journal route together for a reusable profile.
+A protected route uses its retained authority on both calls. -/
+def Calls.attributed (route : RemoteEvaluationWork.Endpoint Grpc.Start.Error)
+    (operation : ByteArray) : Calls Grpc.Start.Error where
+  start := fun request binding => route.start request binding operation
+  reader := route.reader
+  maxPageReports := some Grpc.maxPageReports
 
 end Hydra.Controller.ParallelEvaluation

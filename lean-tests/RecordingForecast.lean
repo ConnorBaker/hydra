@@ -1,7 +1,7 @@
 import Hydra.Controller.Planning.Baseline
 import Hydra.Controller.Planning.RecordingFile
 import Hydra.Controller.DurableQueue
-import Hydra.Scheduler.RecordingForecast
+import Hydra.Scheduler.RecordingForecast.Coverage
 
 open Hydra.Scheduler Hydra.Scheduler.PhaseTelemetry
 open Hydra.Usage.PhaseRecording
@@ -76,6 +76,10 @@ private def checkPlanner (directory : System.FilePath) (output : Json) : IO Unit
     "serialized common cells did not move the same hard request to B"
   expect ((← compare 200).result == (incumbent, some .unavailable))
     "expired serialized recording changed the placement"
+  for mode in [toJson "common", toJson "complete", toJson "unknown", Json.null] do
+    IO.FS.writeFile path (output.setObjVal! "coverage" mode).compress
+    expect ((← compare 100).result == (incumbent, some .unavailable))
+      "raw forecast ignored a coverage policy without a requested grid"
 
 -- Keep the native profile path available without requiring the new
 -- reference, offsets, age policy or separate envelope files.
@@ -172,6 +176,26 @@ private def checkCalls (directory : System.FilePath) (input : Json) : IO Unit :=
     expect (selected == (if changed then b else a) && (← calls.get) == (if changed then 2 else 1))
       "recording comparison ignored the local binding or missed a supported placement"
   check raw "B inputs" true
+  -- All offered destinations have a complete first slot when aligned at zero.
+  let aligned := #[one, two].map fun item => item.setObjVal! "offsetUsec" (toJson 0)
+  let files ← #[left, right].mapM fun row => do
+    let dest := directory / (row.profile.citation.worker ++ "-aligned.json")
+    IO.FS.writeFile dest (toJson { row with offsetUsec := 0 }).compress
+    return dest
+  let single := (grid #[cpu "A" #[some 100], cpu "B" #[some 600]]).setObjVal! "slots" (toJson 1)
+  let strict := raw.setObjVal! "coverage" (toJson "complete")
+    |>.setObjVal! "grid" single |>.setObjVal! "recordings" (toJson files) |>.setObjVal! "offers" (toJson aligned)
+  check strict "B inputs" true
+  let complete ← RecordingForecast.generate (← IO.ofExcept (fromJson? strict))
+  let #[first, second] := complete.report.resources
+    | throw (IO.userError "expected two aligned resources")
+  for resources in [#[first, first], #[second, first]] do
+    let changed := { complete with report.resources := resources }
+    let .error (.incomplete 2 2) := changed.checkCoverage .complete
+      | throw (IO.userError "matching counts concealed a repeated or misplaced dimension")
+  check (raw.setObjVal! "coverage" (toJson "common")) "B inputs" true
+  for mode in [toJson "complete", toJson "unknown", Json.null] do
+    check (raw.setObjVal! "coverage" mode) "B inputs" false
   check raw "other inputs" false
   check (raw.setObjVal! "offers" (toJson #[one])) "B inputs" false
   check (raw.setObjVal! "ledger" (toJson "older")) "B inputs" false
@@ -205,6 +229,7 @@ private def checkCalls (directory : System.FilePath) (input : Json) : IO Unit :=
   check metered "B inputs" false
   IO.FS.writeFile (file "B") (sample "B" (some 0) 119).compress
   check metered "B inputs" true
+  check (metered.setObjVal! "coverage" (toJson "complete")) "B inputs" false
   check old "B inputs" false
   for clock in [Json.null, toJson "running"] do
     check (metered.setObjVal! "baseline" (baseline.setObjVal! "clock" clock)) "B inputs" false
@@ -225,6 +250,12 @@ private def checkCalls (directory : System.FilePath) (input : Json) : IO Unit :=
 private def fixture (exe : String) (directory : System.FilePath) : IO Unit := do
   let input ← inputs directory
   checkCalls directory input
+  let exportPath := directory / "checked.json"
+  discard <| run exe exportPath (input.setObjVal! "coverage" (toJson "common"))
+  IO.FS.writeFile exportPath (input.setObjVal! "coverage" (toJson "complete")).compress
+  let strict ← IO.Process.output { cmd := exe, args := #[exportPath.toString] }
+  expect (strict.exitCode != 0 && strict.stdout.isEmpty && strict.stderr.contains "incomplete recording grid")
+    "strict forecast export published a reduced grid"
   let config : RecordingForecast.Config ← IO.ofExcept (fromJson? input)
   let result ← IO.ofExcept (RecordingForecast.project config #[right, left] 120)
   let report := result.report

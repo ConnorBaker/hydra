@@ -4,6 +4,7 @@ public import Hydra.Web.Jobsets
 public import Hydra.Controller.PublicationDispatch
 public import Hydra.Controller.SharedRealization
 public import Hydra.Completion.SQLiteEvidence
+import Hydra.Controller.ManagedPublication
 import Hydra.Store.VerifiedTransfer
 
 /-! The SQLite jobset gateway can require a verified receiving closure and
@@ -159,7 +160,12 @@ The exposed output path is supplied by the current retained observation. -/
 public def Destination.read (destination : Destination)
     (history : Key → IO (Evidenced.Observation ByteArray)) (key : Key) :
     IO (Completion.Observation × Option (Hydra.Jobset.Publication × Option String)) := do
-  let observed ← RetainedPublication.readWith history destination.retention.observe key
+  -- Both SQLite gateways issue only the initial grant (operation zero).
+  -- Check its binding before observing a root, including after restart.
+  let observed ← RetainedPublication.readWith history (fun reference => do
+    let _ ← IO.ofExcept (ManagedPublication.checkOwner destination.config.authority.toUInt64
+      ⟨key, 0⟩ reference)
+    destination.retention.observe reference) key
   match observed with
   | ⟨.terminal (.succeeded _), current⟩ =>
     let (root, message) := match current with

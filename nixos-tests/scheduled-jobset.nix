@@ -109,6 +109,33 @@ let
     systemd.services.scheduled-outputs = lib.mkIf (paired && niks3 == null) {
       serviceConfig.ExecStart = "${lib.getExe pkgs.python3} -m http.server --bind 0.0.0.0 --directory ${state}/outputs ${toString cachePort}";
     };
+    # The fixture's timer supplies the retry policy. The packaged command
+    # makes one pass over an operator-provisioned inventory and exits.
+    systemd.timers.scheduled-delivery = lib.mkIf (niks3 != null) {
+      wantedBy = [ "timers.target" ];
+      timerConfig = {
+        OnCalendar = "*-*-* *:*:0/4";
+        AccuracySec = "1s";
+      };
+    };
+    systemd.services.scheduled-delivery = lib.mkIf (niks3 != null) {
+      unitConfig.ConditionPathExists = "${state}/inventory.json";
+      environment = {
+        NIX_REMOTE = "local";
+        NIKS3_SERVER_URL = "http://127.0.0.1:${toString cachePort}";
+        NIKS3_AUTH_TOKEN_FILE = "/run/scheduled-niks3/token";
+      };
+      serviceConfig = {
+        Type = "oneshot";
+        # One deliberately unauthorized order remains unresolved.
+        SuccessExitStatus = "1";
+        UMask = "0077";
+        EnvironmentFile = "${state}/cache.env";
+        ExecStart = "${lib.getExe worker} --reconcile-named ${state}/inventory.json";
+        StandardOutput = "append:${state}/passes";
+        StandardError = "journal";
+      };
+    };
     systemd.services.scheduled-web = {
       environment.HYDRA_WEB_STATE_DIR = state;
       serviceConfig = {

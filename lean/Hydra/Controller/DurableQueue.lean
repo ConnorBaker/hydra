@@ -204,6 +204,10 @@ private def readJson [FromJson α] (file : System.FilePath) : IO α := do
 private def readForecast (file : System.FilePath) (snapshot : Snapshot) :
     IO (Option (ForecastGuard × Hydra.Scheduler.PhaseAdvice.Forecast)) := do
   let .ok json ← (readJson (α := Json) file).toBaseIO | return none
+  -- A raw feed has no trusted requested grid against which to check coverage.
+  if (json.getObjVal? "coverage").isOk then
+    discard <| (IO.eprintln "hydra-scheduler: coverage requires a recording configuration").toBaseIO
+    return none
   let .ok applicability := ForecastGuard.parse json | return none
   let .ok forecast := fromJson? (α := ForecastInput) json | return none
   let mut charges : Std.HashMap (String × String) ForecastCharge := {}
