@@ -1,5 +1,6 @@
 import Hydra.Scheduler.Grpc.Routes
 import Hydra.Scheduler.Grpc.Upload.Input
+import Hydra.Scheduler.Grpc.Upload.ReceiptSize
 
 /-! Begin admits only allocations whose acknowledgment fits the listener.
 A cut after allocation can still hide the handle from the caller. -/
@@ -39,7 +40,7 @@ private theorem route
   · obtain ⟨_, _, thrown, _⟩ := EST.bind_ok.mp registered
     cases thrown
 
-/-- Once the header is accepted and the draw completes, a receipt too
+/-- Once the draw completes, a final cursor receipt too
 large for the reply budget returns at the draw's output world. -/
 theorem Server.begin_refused {wire : UploadHeader} {header : Header} {token : String}
     (registered : register (nativeServer planner limits) policy limits planner u = .ok server v)
@@ -47,7 +48,7 @@ theorem Server.begin_refused {wire : UploadHeader} {header : Header} {token : St
     (decoded : (checkFields input #[nested, text] *> UploadHeader.decode input) = .ok wire)
     (checked : openHeader wire = .ok header)
     (drawn : draw a = .ok token b)
-    (large : limits.replyBytes < (ack token header 0 header.requestCount).encode.size) :
+    (large : limits.replyBytes < (ack token header header.requestCount header.requestCount).encode.size) :
     Routes.Ran server "/hydra.scheduler.v1.SnapshotUpload/Begin" #[input] ByteArray.empty
       (.resourceExhausted "scheduler upload reply is too large") a b := by
   obtain ⟨_, _, path⟩ := route registered
@@ -87,7 +88,7 @@ allocation. The receipt names that exact entry and fits the reply budget. -/
 theorem Server.begin_receipt
     (registered : register (nativeServer planner limits) policy limits planner u = .ok server v)
     (ran : Routes.Ran server "/hydra.scheduler.v1.SnapshotUpload/Begin" messages payload status a b)
-    (good : status.code = .ok) :
+    (good : status.code = .ok) (native : limits.replyBytes ≤ Envelope.nativeMaxBytes) :
     ∃ table : Std.Mutex Entries, ∃ input wire header token raw middle now next,
       let reply := ack token header 0 header.requestCount
       (liftM (m := BaseIO) (Std.Mutex.new (∅ : Entries)) : IO (Std.Mutex Entries)) u = .ok table v ∧
@@ -96,7 +97,9 @@ theorem Server.begin_receipt
       openHeader wire = .ok header ∧ IO.getRandomBytes 32 a = .ok raw middle ∧ Drawn token raw ∧
       (Edit.begin token header input.size).Applied table policy reply middle b now next ∧
       next[token]? = some ⟨header, now, .receiving input.size 0 #[]⟩ ∧
-      payload = reply.encode ∧ payload.size ≤ limits.replyBytes := by
+      payload = reply.encode ∧ payload.size ≤ limits.replyBytes ∧
+      ∀ i j, i ≤ header.requestCount → j ≤ header.requestCount →
+        (ack token header i j).encode.size ≤ limits.replyBytes := by
   obtain ⟨table, created, path⟩ := route registered
   obtain ⟨handle, found, run⟩ := ran
   rw [path] at found
@@ -121,8 +124,11 @@ theorem Server.begin_receipt
       cases hit
       rfl
     subst reply
-    exact ⟨table, input, wire, header, token, raw, middle, now, next, created, single,
-      decoded, parsed, source, attributed, appliedOp, visible, rfl, Nat.le_of_not_gt fits⟩
+    have bounded := native.trans_lt (by decide : Envelope.nativeMaxBytes < UInt64.size)
+    refine ⟨table, input, wire, header, token, raw, middle, now, next, created, single,
+      decoded, parsed, source, attributed, appliedOp, visible, rfl, ?_, ?_⟩
+    · exact ack_fits bounded (Nat.le_of_not_gt fits) (Nat.zero_le _) (Nat.le_refl _)
+    · exact fun _ _ => ack_fits bounded (Nat.le_of_not_gt fits)
 
 /-- An error returned by the Begin endpoint ends the caller immediately,
 without identifying whether the server allocated an entry. -/

@@ -50,8 +50,10 @@ private def begin (state : State) (limits : Limits) (wire : UploadHeader) (bytes
   | .error cause => return .error cause
   | .ok header =>
     let token ← Server.draw
-    -- The caller needs the handle to release the slot.
-    if (Server.ack token header 0 header.requestCount).encode.size > limits.replyBytes then
+    -- Completing the input requires this final Append acknowledgment,
+    -- or Begin at (0, 0) for empty input. Its two counts
+    -- bound those in Begin, earlier Appends, Finish and Release.
+    if (Server.ack token header header.requestCount header.requestCount).encode.size > limits.replyBytes then
       return .error (.resourceExhausted "scheduler upload reply is too large")
     (edit state (.begin token header bytes)).run
 

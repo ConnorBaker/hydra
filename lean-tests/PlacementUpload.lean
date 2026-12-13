@@ -109,6 +109,41 @@ private def checkBeginBudget : IO Unit := do
   expect (full.code == .resourceExhausted) "lost Begin reply unexpectedly freed the slot"
 
 open Hydra.Scheduler.Grpc in
+private def checkCursorBudget (n : Nat) : IO Unit := do
+  let token := String.ofList (List.replicate 64 'a')
+  let total := toString n
+  let size := (UploadAck.encode ⟨token, "s", total, total⟩).size
+  let requests := (Array.range n).map fun i =>
+    (⟨toString i, .realization, #[⟨"x", "worker", #[1]⟩]⟩ : Snapshot.Request)
+  let input : Snapshot := ⟨"s", #[⟨"cpu", n, 0⟩], requests⟩
+  let calls ← IO.mkRef 0
+  let planner : Upload.Server.Planner := fun s => do
+    calls.modify (· + 1)
+    firstFitPlanner s
+  for budget in [size - 1, size] do
+    let limits ← IO.ofExcept (Hydra.Scheduler.Envelope.Limits.checked 32768 budget)
+    let server ← Upload.register (nativeServer planner limits) { active := 1, retainedBytes := 65536 }
+      limits planner
+    let invoke := invokeUpload server
+    let (body, status) ← invoke "Begin" (Upload.Client.header input).encode
+    if budget < size then
+      expect (body.isEmpty && status.code == .resourceExhausted)
+        "Begin admitted an upload whose final acknowledgment cannot fit"
+      let short := { input with requests := input.requests.pop }
+      let (_, accepted) ← invoke "Begin" (Upload.Client.header short).encode
+      expect (accepted.code == .ok && (← calls.get) == 0) "shorter upload lost its slot"
+    else
+      let opened ← IO.ofExcept (UploadAck.decode body)
+      let id := opened.upload_id
+      let batch := encodeRequestBatch input.resources requests
+      let (ack, appended) ← invoke "Append" (UploadInputPage.encode ⟨id, "0", batch⟩)
+      expect (appended.code == .ok && ack.size == budget) "final cursor did not use its exact budget"
+      for _ in [:2] do
+        let (receipt, closed) ← invoke "Finish" (UploadPosition.encode ⟨id, total⟩)
+        expect (closed.code == .ok && (← IO.ofExcept (UploadAck.decode receipt)).total == total &&
+          (← calls.get) == 1) "Finish lost or recomputed the plan"
+
+open Hydra.Scheduler.Grpc in
 private def checkUploadError : IO Unit := do
   let calls ← IO.mkRef 0
   let planner : Upload.Server.Planner := fun _ => do
@@ -404,6 +439,8 @@ def main : IO Unit := do
   checkUnaryReply
   checkUploadError
   checkBeginBudget
+  checkCursorBudget 10
+  checkCursorBudget 100
   checkBegin
   checkResults
   checkLifetime

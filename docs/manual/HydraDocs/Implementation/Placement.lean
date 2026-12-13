@@ -59,6 +59,7 @@ import Hydra.Scheduler.Grpc.Upload.Lifetime
 import Hydra.Scheduler.Grpc.Upload.Ordered
 import Hydra.Scheduler.Grpc.Upload.Provenance
 import Hydra.Scheduler.Grpc.Upload.Read
+import Hydra.Scheduler.Grpc.Upload.ReceiptSize
 import Hydra.Scheduler.Grpc.Upload.Receipts
 import Hydra.Scheduler.Grpc.Upload.Response
 import Hydra.Scheduler.Grpc.Upload.Server
@@ -459,15 +460,15 @@ Commit order can differ from draw order. Restart creates a separate table. Relat
 
 Delayed release can delete a replacement after key reuse. Freshness, routing, clocks, interleaving, delivery and eventual progress require separate evidence.
 
-:::theorem "placement-upload-begin" (parent := "planner-rpc-implementation") (uses := "native-placement-routes, placement-upload-allocation") (lean := "Hydra.Scheduler.Grpc.Upload.Server.openHeader, Hydra.Scheduler.Grpc.Upload.Edit.Applied, Hydra.Scheduler.Grpc.Upload.Server.begin_refused, Hydra.Scheduler.Grpc.Upload.Server.begin_receipt, Hydra.Scheduler.Grpc.Upload.Client.begin_failed")
-After validating a single Begin request, the native handler draws a handle. If its encoded acknowledgment exceeds the listener’s reply budget, the handler returns resource exhaustion at the end of the draw, before entering the table edit.
+:::theorem "placement-upload-begin" (parent := "planner-rpc-implementation") (uses := "native-placement-routes, placement-upload-allocation") (lean := "Hydra.Scheduler.Grpc.Upload.Server.openHeader, Hydra.Scheduler.Grpc.Upload.Edit.Applied, Hydra.Scheduler.Grpc.Upload.Server.begin_refused, Hydra.Scheduler.Grpc.Upload.Server.begin_receipt, Hydra.Scheduler.Grpc.Upload.Server.ack_fits, Hydra.Scheduler.Grpc.Upload.Server.solve_extent, Hydra.Scheduler.Grpc.Upload.Client.Submitted.final_append, Hydra.Scheduler.Grpc.Upload.Client.begin_failed")
+For a declared count `n`, every complete nonempty submission acknowledges position `n` of `n` on its last Append. For empty input, Begin already reports zero of zero. After validating the header and drawing a handle, Begin checks the encoded size of this final acknowledgment. An oversized receipt returns resource exhaustion before the table edit.
 
-An OK return identifies the draw, the edit on the registered table and the initial receiving entry written under that handle. Its encoded acknowledgment fits. Subsequent edits can expire or remove the entry.
+An OK Begin identifies the draw, the registered table edit and the initial receiving entry. Under the native reply limit every acknowledgment for that handle and header with position and total at most `n` fits. A validated solve selects at most `n` rows, so this covers its Finish count and exact replays. Read pages have a separate size check.
 
-For a valid snapshot, an error returned by the Begin endpoint ends the caller at that call. A transport cut can hide a successful allocation. Later methods have separate reply checks. In particular, an Append can advance the cursor before its reply exceeds the limit.
+For a valid snapshot, an error returned by the Begin endpoint ends the caller at that call. A transport cut can hide a successful allocation.
 :::
 
-In `lean-tests/PlacementUpload.lean`, the listener has one slot. An oversized Begin acknowledgment leaves room for an exact fit. Dropping that successful reply leaves the slot occupied.
+In `lean-tests/PlacementUpload.lean`, one byte less than the final acknowledgment for 10 or 100 requests would fit Begin’s own reply. The listener rejects both uploads and keeps its only slot free. At the exact limit, repeating Finish uses one solve. Dropping an accepted Begin reply leaves the slot occupied.
 
 ## Validating inputs and finishing the upload
 
