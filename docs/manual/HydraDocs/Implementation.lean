@@ -1,3 +1,4 @@
+import HydraDocs.Implementation.Transports
 import HydraDocs.Implementation.Controllers
 import HydraDocs.Implementation.Evaluation
 import HydraDocs.Implementation.Placement
@@ -19,28 +20,44 @@ set_option verso.blueprint.externalCode.strictResolve true
 tag := "implementations"
 %%%
 
-Lean orchestrates the services. The {ref "backend-conformance"}[conformance criteria] apply to each adapter at the scope it claims.
+The {ref "local-hydra-deployment"}[`hydra` supervisor] starts the web UI, gateway and configured local services. The {ref "backend-conformance"}[conformance criteria] apply to each adapter at the scope it claims.
 
 :::table +header
 * * Responsibility
-  * Available implementations
-* * Jobset control
+  * Implementation
+  * Separate flake apps
+* * One-shot runs and jobsets
   * {ref "one-shot-controller"}[One-shot controller] and {bpref "jobset-web-gateway"}[web gateway]
+  * {ref "headless-admission-deployment"}[`hydra-run`] and {ref "lean-web-deployment"}[`hydra-web`]
+* * Trigger registration
+  * {bpref "native-trigger-registry"}[Registry listener]
+  * {ref "remote-evaluator-deployment"}[`hydra-trigger-registry`]
 * * Evaluation
-  * {bpref "durable-jobset-evaluator-adapter"}[Iets and `nix-eval-jobs` profiles], {ref "iets-evaluator-adapter"}[Iets report handling] and {ref "evaluation-dispatch-adapters"}[remote evaluation]
+  * {bpref "durable-jobset-evaluator-adapter"}[Iets and `nix-eval-jobs` profiles], {ref "iets-evaluator-adapter"}[Iets reports] and {ref "evaluation-dispatch-adapters"}[remote dispatch]
+  * {ref "remote-evaluator-deployment"}[`hydra-evaluator-worker`]
 * * Placement
-  * {ref "placement-implementations"}[First fit and HiGHS], {ref "planner-rpc-adapters"}[planner RPCs], {ref "store-comparison-adapters"}[store locality] and {ref "forecast-adapters"}[forecasts]
+  * {ref "placement-implementations"}[First fit and HiGHS], {ref "planner-rpc-adapters"}[planner RPCs] and {ref "store-comparison-adapters"}[store locality]
+  * {ref "remote-placement-deployment"}[`hydra-scheduler`] and {ref "highs-placement-deployment"}[`hydra-scheduler-highs`]
+* * Load estimates
+  * {ref "forecast-adapters"}[Measurements and forecasts]
+  * {ref "placement-evidence-deployment"}[`hydra-phase-collect`] (Linux) and {ref "placement-inputs-deployment"}[`hydra-phase-forecast`]
 * * Grants and decisions
   * {ref "sql-completion-adapter"}[SQLite and PostgreSQL] with different operation sets
-* * Execution
-  * {ref "queue-admission-adapters"}[Queue runners], {ref "pool-scaling-adapters"}[worker pools] and {ref "nix-realization-adapter"}[Nix]
-* * Artifacts
-  * {ref "nix-store-adapter"}[Store operations] and {ref "named-result-handoff"}[retained output transfer]
+  * {ref "promotion-deployment"}[`hydra-postgres-promote`] for writer handoff
+* * Queue control
+  * {ref "queue-admission-adapters"}[Queue runners] and {ref "pool-scaling-adapters"}[worker pools]
+  * {ref "queue-loops-deployment"}[`hydra-scheduler`] for queues and {ref "warm-worker-deployment"}[pools]
+* * Execution and artifacts
+  * {ref "nix-realization-adapter"}[Nix builds], {ref "nix-store-adapter"}[store operations] and {ref "named-result-handoff"}[retained output transfer]
+  * {ref "realization-worker-deployment"}[`hydra-realization-worker`] with a separate {ref "named-delivery-deployment"}[receiver] for coordinated delivery
 * * Notifications
-  * {bpref "notification-reconciliation-runner"}[Reconciliation] and {bpref "notification-inbox-replay"}[inbox admission] use caller-supplied stores. The inbox receipt covers admission only.
+  * {bpref "notification-reconciliation-runner"}[Reconciliation] and {bpref "notification-inbox-replay"}[inbox admission]
+  * Library with caller-supplied stores. The receipt covers admission only.
 :::
 
-{ref "lean-grpc-endpoints"}[Protobuf and gRPC] carry selected remote exchanges. Operating system facilities, database engines and wire encodings belong to the adapters.
+The {ref "transport-implementations"}[transport catalog] separates service calls from {ref "transport-artifacts"}[artifact transfers].
+
+{include 0 HydraDocs.Implementation.Transports}
 
 {include 0 HydraDocs.Implementation.Controllers}
 

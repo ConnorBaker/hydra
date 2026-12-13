@@ -38,6 +38,11 @@ The {ref "design"}[denotational design] specifies the allowed observations. Ever
   * {bpref "scoped-jobset-registration"}[Registration]
   * {ref "jobset-gateway-protocol"}[Trigger and retry]
   * {bpref "jobset-web-gateway"}[Web gateway]
+* * Transport
+  * {ref "design-traces"}[Public traces]
+  * {bpref "backend-contract"}[Backend contract]
+  * {ref "protocol-guide"}[Sessions]
+  * {ref "transport-implementations"}[gRPC, HTTP and direct calls]
 * * Evaluation
   * {ref "design-evaluation"}[Discovery]
   * {ref "evaluation-journal-interface"}[Journal]
@@ -67,7 +72,7 @@ The {ref "design"}[denotational design] specifies the allowed observations. Ever
   * {ref "design-publication"}[Availability]
   * {ref "artifact-store-interface"}[Store]
   * {ref "joint-observation-protocol"}[Joint check]
-  * {ref "nix-store-adapter"}[Store adapters]
+  * {ref "nix-store-adapter"}[Stores] and {ref "transport-artifacts"}[transfers]
 * * Notifications
   * {bpref "dispatch-obligation"}[Obligations]
   * {ref "delivery-interfaces"}[Delivery]

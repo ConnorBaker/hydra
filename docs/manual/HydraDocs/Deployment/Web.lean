@@ -294,17 +294,17 @@ The {ref "lean-web-deployment"}[web gateway] accepts HTTP jobset commands. `hydr
 * * `ReportPages`
   * Same evaluator. {bpref "grpc-evaluation-journal-page"}[`ReadPage` or `ReadPageAtAuthority`]. Large reports can use {bpref "grpc-evaluation-report-chunks"}[`ReadReportChunk` or `ReadReportChunkAtAuthority`].
 * * `RealizationWorker`
-  * Queue `realizationWorkers` target `hydra-realization-worker`. `execute-realizations` calls {bpref "grpc-worker-control"}[`Control`] on an assigned dispatch.
+  * Queue `realizationWorkers` target `hydra-realization-worker`. `execute-realizations` calls {bpref "grpc-worker-control"}[`Control`] on an assigned dispatch. Actions are `BIND`, `START`, `OBSERVE`, `REVOKE`, `CONFIRM_QUIESCENCE`, `COMPLETE` and `SETTLE`.
 * * `NamedAuthority`
-  * Direct worker `namedAuthority` targets `hydra-realization-worker --serve-named-authority` beside the ledger. {bpref "named-authority-receipt"}[`Invoke`] carries {bpref "named-authority-served-claim"}[claims] and authority operations.
+  * Direct worker `namedAuthority` targets `hydra-realization-worker --serve-named-authority` beside the ledger. {bpref "named-authority-receipt"}[`Invoke`] supports `VERIFY`, `PERMISSION`, `CURRENT`, {bpref "named-authority-served-claim"}[`CLAIM`], `RETIRE`, `RESOLVE` and `RELEASE`. Warm pools use `CLAIM_AT` to identify the worker instance.
 * * `WorkerFootprint`
-  * Match `footprintScope` pins for {bpref "worker-footprint-observation"}[`Observe`]. `perStore` also supports {bpref "worker-footprint-group"}[`ObserveGroup`].
+  * Configure a named claimant and dynamic launch scopes for one target. Match `footprintScope` pins for {bpref "worker-footprint-observation"}[`Observe`]. `perStore` also supports {bpref "worker-footprint-group"}[`ObserveGroup`].
 * * `hydra.delivery.v1.Receiver`
-  * `hydra-realization-worker --serve-named-receiver` handles {bpref "named-delivery-echo"}[`Reconcile`] for one {ref "named-delivery-deployment"}[delivery]. The cache carries bytes.
+  * `hydra-realization-worker --serve-named-receiver` handles {bpref "named-delivery-echo"}[`Reconcile`] for one {ref "named-delivery-deployment"}[delivery]. `PROBE` checks retention, `INSTALL` can fetch from the cache and `OBSERVE` checks a specific reference.
 * * `Baseline`
   * `hydra-phase-collect --relay-baseline` calls {bpref "baseline-paired-poll"}[`Latest`] on `--serve-baseline` and publishes accepted pairs to a file.
 :::
 
 The {bpref "worker-control-exchange"}[worker model] fixes dispatch and lineage. The native reply omits internal lineage and the phase pair. A {bpref "worker-control-interruption"}[lost reply] can leave launch uncertain.
 
-`Health.Check` probes listeners. `Completion` and `DurableCompletion` are test services. The {ref "nix-grpc-store-deployment"}[Nix store transport] has separate endpoints.
+`Health.Check` probes planner, evaluator, trigger registry and realization worker listeners. The separate named authority, receiver and baseline listeners omit it. `Completion` and `DurableCompletion` are test services. The {ref "nix-grpc-store-deployment"}[Nix store transport] has separate endpoints.
