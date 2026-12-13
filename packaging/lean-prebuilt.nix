@@ -135,10 +135,14 @@ in
 {
   hasGrpc = modules: imports grpc modules != [ ];
   prepare =
-    { modules, config }:
+    {
+      modules,
+      config,
+      usePrebuilt ? true,
+    }:
     let
       selected = builtins.filter (group: imports group modules != [ ]) built;
-      prebuilt = map (group: group.forModules modules) selected;
+      prebuilt = lib.optionals usePrebuilt (map (group: group.forModules modules) selected);
     in
     setupLake ((settings selected config) // { inherit prebuilt; });
 }

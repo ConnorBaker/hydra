@@ -71,13 +71,63 @@ nix build -L --no-link .#hydra-design-manual
 bash scripts/test-lean-linux.sh
 ```
 
-The runner snapshots the Git flake once and evaluates groups of guests separately to limit memory use. Nix can reuse components across groups. The runner lists standalone checks in `lean-tests/` and `subprojects/nar-transfer/` and VM checks in `nixos-tests/`.
+The runner snapshots the Git flake once and evaluates groups of guests separately to limit memory use. Nix can reuse components across groups. The runner includes standalone checks from `lean-tests/`, `packaging/` and `subprojects/nar-transfer/`, plus VM checks from `nixos-tests/`.
 
 Interpreted fixtures can select `hydra-lean-runtime.interpreter`. The `lean-laws` suite uses `hydra-lean-runtime.productionLibrary` to run production executables and import each entry point for the gRPC registration check. The combined `hydra-lean-runtime.lean` package also includes the VM verifier executables and their modules.
 
 Nix prebuilds the patched `vbp` executable and the manual’s external Lean dependencies in `hydra-manual-tools`. Prose and CSS edits can reuse this build. Changing the set of external imports can invalidate it. To render `hydra-design-manual`, Lake uses a writable copy of the tools and builds the local modules reachable from `HydraDocsMain`. It may relink libraries.
 
 The manual package runs the native Blueprint checker, then `scripts/check-blueprint-graph.cjs` against the generated site. The second check follows every claim to its local anchor, verifies the preview association and rejects cycles or missing graph nodes. A valid graph can still contain open specifications. Inspect the prose backlog and the prerequisite frontier of the guarantee under review.
+
+## Checking a Lean client
+%%%
+tag := "interface-client-check"
+%%%
+
+In the pinned Lean shell, check a client against the compiled {bpref "jobset-service-interface"}[jobset interface] alone.
+
+```
+api=$(nix build --no-link --print-out-paths .#hydra-lean-jobset-interface)
+LEAN_PATH="$api/lib/lean" lean --stdin <<'LEAN'
+import Hydra.Jobset.Service
+#check Hydra.Jobset.Service.trigger
+LEAN
+```
+
+The other `hydra-lean-<domain>-interface` packages provide the evaluator backend and journal (`evaluation`), snapshot and plan types (`placement`), reserved completion store (`completion`) and realization and destination capabilities (`store`).
+
+Use `hydra-lean-interfaces` for all five. Lean searches the first matching `Hydra` directory. For a smaller combination, request one tree from the flake’s `lib.mkLeanInterface` with `system` and a list of `modules`, for example `[ "Hydra.Jobset.Service" "Hydra.Evaluator.Backend" ]`. Choosing an adapter also includes its imports.
+
+These packages support checking Lean clients and interpreting Lean code. Native executables require a separate Lake build with object files and any external libraries.
+
+Run `nix build --no-link .#checks.x86_64-linux.hydra-lean-interface-client` to compile and run the example in `packaging/InterfaceClient.lean`. The proof shows that a scheduled build has no realized path. The executable checks that it can still report a path.
+
+## Service packages
+%%%
+tag := "service-packages"
+%%%
+
+Choose the output that matches the consumer.
+
+:::table +header
+* * Consumer
+  * Example package
+  * Contents
+* * Operator
+  * `hydra-scheduler`
+  * Scheduler with its SQLite tool configured
+* * Service packager
+  * `hydra-scheduler-unwrapped`
+  * Native executable with its runtime dependencies
+* * Lean build
+  * `hydra-scheduler-unwrapped^modules`
+  * Compiled entry-point modules and interpreter data
+* * Interface client
+  * `hydra-lean-placement-interface`
+  * Compiled planning types and their imports
+:::
+
+On Linux, executables load the Lean shared library from `hydra-lean-shared`. Programs that use Lake also load its `lake` output. The shared libraries count once across a deployment. A single executable may still have a large closure. Compare the runtime paths with `nix path-info -Sh` after building them. The compiler, manual, VM tests and compiled modules have separate outputs.
 
 ## Integration test backends
 %%%

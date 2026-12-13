@@ -20,9 +20,6 @@
 }:
 
 let
-  # One directory for all the Perl Hydra uses, with what it needs in turn.
-  perlEnv = perl.withPackages (_: hydra-perl.perlDeps);
-
   # Shown in the web app's footer.
   webFooter = release: [
     "--set"
@@ -44,12 +41,15 @@ let
       description,
       scripts,
       source ? hydra-perl.override { inherit scripts; },
+      perlDeps ? hydra-perl.perlDeps,
+      excluded ? [ ],
       wrapperVersion ? version,
       programs ? hydraPrograms.programs,
       extraWrapperArgs ? [ ],
     }:
     let
       home = "${source}/libexec/hydra";
+      perlEnv = perl.withPackages (_: perlDeps);
       perlLib = "${home}/lib:${perlEnv}/${perl.libPrefix}";
 
       # A script's own programs are wrapped by this same package.
@@ -93,6 +93,7 @@ let
       __structuredAttrs = true;
 
       nativeBuildInputs = [ makeWrapper ];
+      outputChecks = lib.optionalAttrs (excluded != [ ]) { out.disallowedRequisites = excluded; };
 
       installPhase = ''
         runHook preInstall
@@ -105,9 +106,8 @@ let
 
       meta.description = "${description} on ${stdenv.system}";
       passthru = {
-        inherit (hydra-perl) perlDeps nix;
-        # Perl with everything Hydra's Perl uses, for running Perl against it.
-        inherit perlEnv;
+        inherit (hydra-perl) nix;
+        inherit perlDeps perlEnv;
         inherit scripts;
       };
     };
@@ -170,6 +170,8 @@ assert lib.assertMsg (
     description = "Hydra's jobset gateway UI";
     source = serverSource;
     scripts = [ "hydra-server" ];
+    perlDeps = hydra-perl.gatewayPerlDeps;
+    excluded = hydra-perl.gatewayExcluded;
     programs.hydra-server.env.HYDRA_JOBSET_GATEWAY_ONLY = "1";
     extraWrapperArgs = webFooter version;
   };

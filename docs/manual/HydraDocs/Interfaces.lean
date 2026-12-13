@@ -50,7 +50,7 @@ tag := "interfaces"
 file := "Interfaces"
 %%%
 
-Each interface defines operations, observable results and obligations after interruption. The Lean signature gives the types. A conforming adapter must also satisfy the laws for its operations.
+Each interface defines operations, observable results and obligations after interruption. The Lean signature gives the types. You can {ref "interface-client-check"}[check a client] against a compiled interface. A conforming adapter must also satisfy the laws for its operations.
 
 :::table +header
 * * Interface

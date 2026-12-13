@@ -134,6 +134,14 @@
     in
     rec {
 
+      lib.mkLeanInterface =
+        { system, modules }:
+        let
+          pkgs = nixpkgs.legacyPackages.${system};
+          leanToolchain = import ./packaging/lean-toolchain.nix { inherit pkgs; };
+        in
+        (import ./packaging/lean-interface.nix { inherit pkgs leanToolchain; }).fromModules modules;
+
       lib.mkLocalHydra =
         {
           system,
@@ -283,6 +291,10 @@
           native-ingress-recovery-container =
             hydraJobs.nixosTests.native-ingress-recovery-container.${system};
           lean-denotation = hydraJobs.nixosTests.lean-denotation.${system};
+          hydra-lean-interface-client = import ./packaging/lean-interface-check.nix {
+            inherit pkgs;
+            interface = self.packages.${system}.hydra-lean-jobset-interface;
+          };
           lean-imports = import ./packaging/lean-imports-check.nix {
             inherit pkgs;
             leanToolchain = import ./packaging/lean-toolchain.nix { inherit pkgs; };
@@ -337,6 +349,13 @@
           pkgs = nixpkgs.legacyPackages.${system};
           leanToolchain = import ./packaging/lean-toolchain.nix { inherit pkgs; };
           leanRuntime = import ./packaging/lean-runtime.nix { inherit pkgs leanToolchain; };
+          # Publish the native Lake targets separately from their deployment wrappers.
+          programs = removeAttrs leanRuntime.programs (
+            pkgs.lib.optionals (!pkgs.stdenv.hostPlatform.isLinux) [
+              "hydra-managed-build"
+              "hydra-phase-collect"
+            ]
+          );
           grpcNix = nix-grpc-store.lib.wrapNix pkgs pkgs.nix;
           web =
             options:
@@ -350,6 +369,8 @@
             );
         in
         removeAttrs hydraComponents nonPackageAttrs
+        // (import ./packaging/lean-interface.nix { inherit pkgs leanToolchain; }).packages
+        // pkgs.lib.mapAttrs' (name: drv: pkgs.lib.nameValuePair "${name}-unwrapped" drv) programs
         // {
           default = hydraComponents.hydra-tests;
           hydra-design-manual = import ./packaging/lean-manual.nix {
@@ -441,6 +462,7 @@
           };
         }
         // nixpkgs.lib.optionalAttrs (builtins.elem system linuxSystems) {
+          hydra-lean-shared = import ./packaging/lean-shared.nix { inherit pkgs leanToolchain; };
           hydra-phase-collect = pkgs.writeShellScriptBin "hydra-phase-collect" ''
             export HYDRA_TELEMETRY_SYSTEMCTL=${pkgs.systemd}/bin/systemctl
             exec ${pkgs.lib.getExe leanRuntime.components.hydra-phase-collect} "$@"

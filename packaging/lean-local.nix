@@ -8,6 +8,7 @@
 }:
 
 let
+  python = pkgs.lib.getExe pkgs.python3Minimal;
   # The scheduler executable also serves the reference planner.
   probe =
     if
@@ -36,12 +37,12 @@ pkgs.writeShellApplication {
   name = "hydra";
   inheritPath = false;
   derivationArgs.postCheck = ''
-    ${pkgs.lib.getExe pkgs.python3} ${./lean-local-test.py} ${./lean-local.py}
+    ${python} ${./lean-local-test.py} ${./lean-local.py}
   '';
   text = ''
     ${pkgs.lib.optionalString (
       scheduler != null
     ) "export HYDRA_SCHEDULER_SQLITE=${pkgs.sqlite.bin}/bin/sqlite3"}
-    exec ${pkgs.lib.getExe pkgs.python3} ${./lean-local.py} ${pkgs.lib.escapeShellArgs programs} "$@"
+    exec ${python} ${./lean-local.py} ${pkgs.lib.escapeShellArgs programs} "$@"
   '';
 }

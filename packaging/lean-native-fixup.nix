@@ -1,4 +1,9 @@
-{ pkgs, leanToolchain }: {
+{
+  pkgs,
+  leanToolchain,
+  leanShared,
+}:
+{
   __structuredAttrs = true;
   outputChecks.out.disallowedRequisites = [ leanToolchain ];
   postFixup = ''
@@ -20,7 +25,8 @@
       if [[ "$(patchelf --print-interpreter "$program")" != "$interpreter" ]]; then
         patchelf --set-interpreter "$interpreter" "$program"
       fi
-      env -u LD_LIBRARY_PATH -u LD_PRELOAD "$interpreter" --inhibit-cache --list "$program" >/dev/null
+      loaded=$(env -i "$interpreter" --inhibit-cache --list "$program")
+      [[ "$loaded" == *"libleanshared.so => ${leanShared}/lib/libleanshared.so "* ]]
     done
   '';
 }

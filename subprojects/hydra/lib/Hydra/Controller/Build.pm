@@ -10,7 +10,6 @@ use Hydra::Helper::CatalystUtils;
 use Hydra::Helper::Exec;
 use Hydra::Helper::LogEndpoints;
 use File::Basename;
-use File::LibMagic;
 use File::stat;
 use Data::Dump qw(dump);
 use List::SomeUtils qw(all);
@@ -235,6 +234,7 @@ sub serveFile {
             my $t = $mimeTypes->mimeTypeOf($ext);
             $type = ref $t ? $t->type : $t if $t;
         } else {
+            require File::LibMagic;
             state $magic = File::LibMagic->new(follow_symlinks => 1);
             my $info = $magic->info_from_filename($path);
             $type = $info->{mime_with_encoding};

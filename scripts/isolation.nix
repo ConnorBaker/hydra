@@ -57,6 +57,7 @@ let
       components = rt.components;
       raw = builtins.mapAttrs (
         name: p:
+        assert !(rt.programs ? ${name}) || pkgs."${name}-unwrapped".outPath == p.outPath;
         assert
           p.meta.outputsToInstall == [ "out" ] && p.outPath == p.out.outPath && p.meta.mainProgram == name;
         p.drvPath

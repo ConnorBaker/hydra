@@ -5,6 +5,7 @@ use warnings;
 use parent 'Catalyst';
 use Moose;
 use Hydra::Plugin;
+use Hydra::Helper::JobsetGateway ();
 use Hydra::Model::DB;
 use Hydra::Config qw(getLDAPConfigAmbient signinMethods);
 use Hydra::Helper::OIDC qw(resolveOIDCConfig);
@@ -16,9 +17,10 @@ use Catalyst qw/ConfigLoader
                 Authorization::Roles
                 Session
                 Session::Store::FastMmap
-                Session::State::Cookie
-                Captcha
-                Cache
+                Session::State::Cookie/,
+                # Only the forced jobset UI excludes all account routes.
+                (Hydra::Helper::JobsetGateway::only({}) ? () : 'Captcha'),
+                qw/Cache
                 PrometheusTiny/,
                 '-Log=warn,fatal,error';
 use CatalystX::RoleApplicator;

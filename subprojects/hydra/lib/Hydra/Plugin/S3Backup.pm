@@ -8,8 +8,6 @@ use Fcntl;
 use IO::File;
 use IPC::Run qw(run);
 use IPC::Run3;
-use Net::Amazon::S3;
-use Net::Amazon::S3::Client;
 use Digest::SHA;
 use Nix::Store;
 use Hydra::Model::DB;
@@ -48,6 +46,8 @@ sub buildFinished {
 
     return unless @matching_configs;
     unless (defined $client) {
+        require Net::Amazon::S3;
+        require Net::Amazon::S3::Client;
         $client = Net::Amazon::S3::Client->new( s3 => Net::Amazon::S3->new( retry => 1 ) );
     }
 

@@ -40,6 +40,7 @@ let
     modules = external sharedFiles;
     commonModules = external (lib.intersectLists (production.libraries.direct or [ ]) sharedFiles);
   };
+  leanShared = import ./lean-shared.nix { inherit pkgs leanToolchain; };
   helper = "hydra-managed-build";
   boundary = "lean/Hydra/Agent/NixExecutionBoundary.lean";
   # Lake reads both the dependency source and its traces. Each predecessor
@@ -70,7 +71,29 @@ let
       selected = builtins.filter (library: lib.any (owns library) (allFiles unit)) config.lean_lib;
       localConfig = config // {
         lean_lib = selected;
-        lean_exe = lib.optional link unit.target;
+        # On Linux Lake puts moreLinkArgs before its default Lean archives.
+        lean_exe = lib.optional link (
+          unit.target
+          // lib.optionalAttrs isLinux {
+            moreLinkArgs =
+              (unit.target.moreLinkArgs or [ ])
+              ++ [ "-Wl,--as-needed" ]
+              # Resolve the gRPC adapter against the same OpenSSL used for
+              # its headers before Lean exposes its own crypto symbols.
+              ++ lib.optionals grpc [
+                "-L${lib.getLib pkgs.openssl}/lib"
+                "-Wl,-rpath,${lib.getLib pkgs.openssl}/lib"
+                "-lssl"
+                "-lcrypto"
+              ]
+              ++ [
+                "-lleanshared"
+                "-lLake_shared"
+                "-Wl,-rpath,${leanShared}/lib"
+                "-Wl,-rpath,${leanShared.lake}/lib"
+              ];
+          }
+        );
       };
       program = unit.target.name;
       targets = if link then [ program ] else map (file: "+${graph.${file}.module}:o") unit.files;
@@ -148,7 +171,7 @@ let
         };
       }
       // lib.optionalAttrs (isLinux && link) (
-        import ./lean-native-fixup.nix { inherit pkgs leanToolchain; }
+        import ./lean-native-fixup.nix { inherit pkgs leanToolchain leanShared; }
       )
     );
 
@@ -266,11 +289,13 @@ in
 binaries
 // {
   inherit components;
+  programs = apps;
   production = binaries;
 }
 // lib.optionalAttrs withFixtures {
   inherit
     fixtures
+    verifiers
     lean
     interpreter
     productionLibrary

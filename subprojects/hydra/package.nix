@@ -101,6 +101,15 @@ let
     YAML
     XMLSimple
   ]);
+
+  # Catalyst loads the same controllers and views in both server profiles.
+  # The jobset-only routes cannot create accounts, serve build downloads
+  # or run the backup hook. Keep their optional modules out of the closure.
+  gatewayExcluded = with perlPackages; [
+    CatalystPluginCaptcha
+    FileLibMagic
+    NetAmazonS3
+  ];
 in
 stdenv.mkDerivation (finalAttrs: {
   pname = if serverOnly then "hydra-server-perl" else "hydra-perl";
@@ -143,9 +152,10 @@ stdenv.mkDerivation (finalAttrs: {
     perl
     unzip
   ]
-  ++ perlDeps;
+  ++ lib.optionals (!serverOnly) perlDeps;
 
-  buildInputs = [ perl ] ++ perlDeps;
+  # Meson installs the server scripts and assets without running Catalyst.
+  buildInputs = [ perl ] ++ lib.optionals (!serverOnly) perlDeps;
 
   mesonBuildType = "release";
 
@@ -159,7 +169,8 @@ stdenv.mkDerivation (finalAttrs: {
 
   meta.description = "Hydra's Perl code and web assets, unwrapped, on ${stdenv.system}";
   passthru = {
-    inherit perlDeps;
+    inherit perlDeps gatewayExcluded;
+    gatewayPerlDeps = lib.subtractLists gatewayExcluded perlDeps;
     nix = nixComponents.nix-cli;
   };
 })
