@@ -2,7 +2,7 @@ module
 
 public import HydraWeb.Jobsets.Verdict
 public import HydraWebLocal.Jobsets.OutputPath
-public import HydraNix.Iets
+public import HydraNixReportApi.Report
 public import HydraExecutionLaws.JobPublication.Reads
 public import HydraStoreLaws.PublicationRefinement.Joint
 import all HydraWeb.Jobsets.Verdict

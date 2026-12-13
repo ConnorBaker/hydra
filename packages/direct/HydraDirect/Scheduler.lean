@@ -1,7 +1,7 @@
 module
 
 public import HydraIngestion.Ingestion
-public import HydraNix.Iets
+public import HydraNixReportApi.Report
 
 /-!
 Admission for one requested job output. A positive accepted binding establishes

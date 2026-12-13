@@ -19,7 +19,7 @@ import HydraRegistryLaws.ReportMaterialization.Ordered
 import HydraRegistryLaws.ReportMaterialization.Recovery
 import HydraRegistryLaws.ReportMaterializationRefinement
 import HydraRegistry.StandingEvaluation
-import HydraWorkerRpc.WorkerDispatch
+import HydraWorker.WorkerDispatch
 import HydraExecutionLaws.BackendContract
 import HydraExecutionLaws.BackendSubstitution
 import HydraExecutionLaws.CompletionContext
@@ -33,6 +33,7 @@ import HydraEvaluationApi.Backend
 import HydraEvaluationApi.Journal
 import HydraJobsetApi.ActivityObservation
 import HydraJobsetApi.Service
+import HydraNixReportApi.Report
 import HydraPlacement.Snapshot
 import HydraStoreApi.Capabilities
 import HydraMetering.PhaseSampler
@@ -155,6 +156,10 @@ Each local list or steps request takes one snapshot of the jobsets. A new run ca
 *Operation.* `interpret` gives each event a segmented job name and a job or diagnostic. For one invocation, `run` delivers events to a callback and returns the outcome.
 
 *Adapter obligations.* Deliver events serially and finish all callbacks before returning or raising an I/O error. If a callback throws, stop delivery and report the exception in the outcome or propagate it as an I/O error. Preserve meaning and invocation attribution when normalizing reordered events. The workflow supplies source identity and separate coverage evidence.
+:::
+
+:::definition "nix-evaluator-report" (parent := "evaluation-contracts") (uses := "evaluator-report-interface") (lean := "Hydra.Evaluator.Iets.Job, Hydra.Evaluator.Iets.Diagnostic, Hydra.Evaluator.Iets.Report")
+The Nix report schema supplies a segmented name and a job or diagnostic. A job gives its derivation and reported output entries. An output can have an unknown path. A diagnostic records its message and fatality. Consumers interpret repeated entries and establish coverage from invocation evidence. Iets and `nix-eval-jobs` share these records. Their process and JSONL adapters supply them to the evaluator interface.
 :::
 
 {bpref "evaluator-input-staging"}[Staging] binds the resolved root path, NAR hash and size in the profile. Each route must supply that artifact, justify its references and preserve its closure through use. An input binding alone proves neither transfer nor use.
@@ -436,6 +441,8 @@ Worker dispatch interfaces
 
 :::definition "worker-control-port" (parent := "dispatch-contracts") (uses := "worker-control-session") (lean := "Hydra.Controller.WorkerDispatch.Client, Hydra.Agent.Control.Reply, Hydra.Agent.Control.Failure")
 *Controller to worker.* Submit a command for an exact held dispatch. A reply reports the worker’s observation. Selection and scope refusals precede action. An unobserved command may have taken effect.
+
+The dispatch library defines the port and the grant it accepts. The gRPC adapter encodes the original scoped command and checks the matching reply.
 
 Replacement routes must preserve the ledger, execution scope, selected derivation, output name and any known path through result recovery. The {bpref "worker-control-session"}[worker session] constrains command order and physical observations.
 :::

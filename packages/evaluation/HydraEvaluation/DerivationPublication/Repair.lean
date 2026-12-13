@@ -3,7 +3,7 @@ module
 public import HydraEvaluation.DerivationPublication
 public import HydraEvaluation.Profiles
 public import HydraEvaluation.JournalAuthority
-import HydraSql.Sql
+import HydraFoundation.Hex
 
 /-!
 An operator may repeat a missed export from a retained positive report. Authority
@@ -15,7 +15,7 @@ and provision the current cache policy. The journal does not record that policy.
 
 namespace Hydra.Evaluator.DerivationPublication.Repair
 
-open Lean Journal Hydra.Completion
+open Lean Journal
 
 /-- Producer fields of a headless report citation. Scheduler operation,
 assignment and route are outside the producer's authority. -/
@@ -62,8 +62,8 @@ private def identifier (text : String) : Except String UInt64 := do
 private def decodeFields (json : Json) : Except String Fields := do
   let wire : Wire ← fromJson? json
   unless toJson wire == json do throw "unexpected publication citation fields"
-  let some binding := Sql.decodeBlob wire.binding | throw "invalid publication binding"
-  unless Sql.encodeBlob binding == wire.binding do throw "noncanonical publication binding"
+  let some binding := Hex.decode wire.binding | throw "invalid publication binding"
+  unless Hex.encode binding == wire.binding do throw "noncanonical publication binding"
   let offset := (Profiles.journalBinding ByteArray.empty (some ByteArray.empty)).size
   let token := binding.extract offset (offset + 32)
   let profileBinding := binding.extract (offset + 32) binding.size
@@ -180,7 +180,7 @@ public def republish {id : JournalAuthority.Id} (config : Config) (executable : 
     return .skipped
   let wire : Wire := {
     authority := id.val, invocation := toString attempt.invocation, attempt := toString attempt.number
-    ordinal := toString ordinal, binding := Sql.encodeBlob page.source
+    ordinal := toString ordinal, binding := Hex.encode page.source
     name := report.name, output := selected.output, derivation := job.drvPath, outputs := job.outputs }
   let citation ← IO.ofExcept (Citation.decode id (toJson wire))
   run config executable profile reader citation

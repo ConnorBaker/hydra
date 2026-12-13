@@ -1,5 +1,5 @@
 import HydraWorkerRpc.Grpc
-import HydraWorkerRpc.WorkerDispatch
+import HydraWorker.WorkerDispatch
 
 /-! The native gRPC adapter for the controller's worker control client. -/
 

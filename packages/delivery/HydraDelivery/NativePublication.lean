@@ -3,7 +3,7 @@ module
 public import HydraWorker.NativeResult
 public import HydraSql.ReservedEvidence
 public import HydraDelivery.RetainedPublication
-public import HydraWorkerRpc.WorkerDispatch
+public import HydraWorker.WorkerDispatch
 import HydraStore.VerifiedTransfer
 
 /-! Publish an already completed native realization while preserving its

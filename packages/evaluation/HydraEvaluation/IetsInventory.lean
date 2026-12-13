@@ -1,7 +1,7 @@
 module
 
 public import HydraEvaluationApi.Journal
-public import HydraPlacement.ShardPlanner
+public import HydraEvaluation.IetsGeometry
 public import Lean.Data.Json
 public import Mathlib.Data.Set.Basic
 

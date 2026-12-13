@@ -1,6 +1,7 @@
 module
 
 public import HydraCompletion.Postgres.Launch
+public import HydraCompletion.Postgres.Publication
 public import HydraSql.ReservedEvidence
 import all HydraCompletion.Postgres
 import all HydraCompletion.Postgres.Launch
@@ -91,6 +92,12 @@ public def openPool (authority : LaunchAuthority) (name : String) (slots : UInt6
   let provision := s!"
     DO $provision$ BEGIN
       PERFORM pg_advisory_xact_lock(hashtext('{table}.schema'));
+      IF to_regnamespace('{table}') IS NOT NULL AND (
+        to_regclass('{table}.recoverable_requests') IS NULL OR to_regclass('{table}.recoverable_grants') IS NULL OR
+        to_regclass('{table}.slot_pool') IS NULL OR to_regclass('{table}.slot_grants') IS NULL
+      ) THEN
+        RAISE EXCEPTION 'incomplete PostgreSQL evidenced pool';
+      END IF;
       PERFORM set_config('hydra.new_evidence_pool', (to_regnamespace('{table}') IS NULL)::text, true);
     END $provision$;"
   let configure := s!"
@@ -101,6 +108,16 @@ public def openPool (authority : LaunchAuthority) (name : String) (slots : UInt6
         ALTER TABLE {table}.slot_pool ADD COLUMN route_authority text;
         INSERT INTO {table}.slot_pool (singleton, name, slots, route_scope, route_authority)
         VALUES (true, decode('{encoded}', 'hex'), {slots}, {route}, {provider});
+        CREATE TABLE {table}.publication_policy (
+          singleton boolean PRIMARY KEY CHECK (singleton), binding bytea);
+        INSERT INTO {table}.publication_policy VALUES (true, NULL);
+        CREATE TABLE {table}.publications (
+          request_id numeric(20,0) NOT NULL, generation numeric(20,0) NOT NULL,
+          native_result bytea NOT NULL CHECK (octet_length(native_result) BETWEEN 1 AND 16384),
+          retention_reference bytea NOT NULL CHECK (octet_length(retention_reference) BETWEEN 1 AND 16384),
+          PRIMARY KEY (request_id, generation),
+          FOREIGN KEY (request_id, generation) REFERENCES {table}.recoverable_requests (request_id, generation)
+        );
       END IF;
     END $configure$;
     SELECT encode(uuid_send(lineage), 'hex') FROM {table}.slot_pool WHERE {binding}"
@@ -118,5 +135,80 @@ public def openPool (authority : LaunchAuthority) (name : String) (slots : UInt6
     {sql}" false
   let lineage : LedgerLineage := ⟨table, identity, discard (execute "SELECT 1" true)⟩
   return representation.2 ⟨lineage, execute⟩
+
+open Hydra.Completion.Postgres.Publication (Authorization Target Link)
+
+private def policyBytes (destination : String) : String :=
+  s!"decode('{Sql.encodeBlob destination.toUTF8}', 'hex')"
+
+private def checkPolicy (destination : String) : String := s!"
+    DO $policy$ BEGIN
+      IF NOT EXISTS (SELECT 1 FROM {table}.publication_policy
+          WHERE singleton AND binding = {policyBytes destination}) THEN
+        RAISE EXCEPTION 'PostgreSQL native publication destination policy changed';
+      END IF;
+    END $policy$;"
+
+/-- Bind the destination once. Only a fresh pool provisions the unbound
+singleton and empty journal. Existing initialized journals reopen unchanged.
+An older pool without these tables is indistinguishable from a partial
+restore and can still serve completion, but cannot open publication. -/
+public def Pool.openPublication (pool : Pool) (policy : Authorization String) : IO LedgerLineage := do
+  let destination := policy.input
+  discard <| pool.adapter.execute s!"
+    SELECT pg_advisory_xact_lock(hashtext('{table}.publications'));
+    UPDATE {table}.publication_policy SET binding = {policyBytes destination}
+      WHERE singleton AND binding IS NULL AND NOT EXISTS (SELECT 1 FROM {table}.publications);
+    {checkPolicy destination}" false
+  return pool.adapter.lineage
+
+private def Pool.terminal (pool : Pool) (target : Target) : IO String := do
+  let lineage := pool.adapter.lineage
+  unless target.lineage.domain == lineage.domain && target.lineage.identity == lineage.identity do
+    throw (IO.userError "native publication belongs to another completion ledger")
+  let dispatch := target.dispatch
+  let descriptor ← Sql.encodeDispatchDescriptor dispatch.descriptor
+  let key := target.key
+  return s!"
+    SELECT r.request_id, r.generation, r.success_reference
+    FROM {table}.recoverable_requests AS r {winningGrantJoin scope}
+    WHERE (r.request_id, r.generation) = ({key.request}, {key.generation})
+      AND r.state = 'succeeded' AND r.success_reference = decode('{Sql.encodeBlob target.result}', 'hex')
+      AND g.operation = {dispatch.operation} AND g.claimant = {dispatch.claimant}
+      AND g.assignment::text = '{dispatch.assignment}' AND g.descriptor = decode('{descriptor}', 'hex')"
+
+/-- Check the original winner, terminal bytes and pinned destination before
+observing a retained link. A missing matching terminal is an error. -/
+public def Pool.readPublication (pool : Pool) (request : Authorization Target) : IO (Option ByteArray) := do
+  let target := request.input
+  let success ← pool.terminal target
+  let answer ← pool.adapter.execute s!"
+    {checkPolicy target.destination}
+    SELECT CASE WHEN p.request_id IS NULL THEN 'unpublished'
+      WHEN p.native_result = r.success_reference THEN encode(p.retention_reference, 'hex')
+      ELSE 'conflict' END
+    FROM ({success}) AS r LEFT JOIN {table}.publications AS p USING (request_id, generation)" true
+  if answer.isEmpty then throw (IO.userError "missing matching terminal native grant")
+  if answer == "unpublished" then return none
+  let some reference := Sql.decodeBlob answer
+    | throw (IO.userError "the retained publication belongs to a different native result")
+  return some reference
+
+/-- Recheck the same target under the live writer gate in the insert
+transaction. Only the exact retained link may replay a committed entry. -/
+public def Pool.commitPublication (pool : Pool) (request : Authorization Link) : IO Bool := do
+  let ⟨target, reference⟩ := request.input
+  let success ← pool.terminal target
+  let link := s!"decode('{Sql.encodeBlob reference}', 'hex')"
+  let answer ← pool.adapter.execute s!"
+    {checkPolicy target.destination}
+    INSERT INTO {table}.publications
+    SELECT request_id, generation, success_reference, {link} FROM ({success}) AS r
+    ON CONFLICT (request_id, generation) DO NOTHING;
+    SELECT EXISTS (
+      SELECT 1 FROM ({success}) AS r JOIN {table}.publications AS p USING (request_id, generation)
+      WHERE p.native_result = r.success_reference AND p.retention_reference = {link}
+    )" false
+  return answer == "t"
 
 end Hydra.Completion.Postgres.Evidence

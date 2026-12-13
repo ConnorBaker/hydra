@@ -132,6 +132,10 @@ name = "hydra-lib-nix-execution"
 path = "packages/nix-execution"
 
 [[require]]
+name = "hydra-lib-nix-report-api"
+path = "packages/nix-report-api"
+
+[[require]]
 name = "hydra-lib-notifications"
 path = "packages/notifications"
 

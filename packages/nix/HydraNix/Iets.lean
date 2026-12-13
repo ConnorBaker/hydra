@@ -1,8 +1,8 @@
 module
 
-public import Batteries.Data.Except
 public import HydraEvaluationApi.Backend
 public import HydraNix.IetsContext
+public import HydraNixReportApi.Report
 public import Lean.Data.Json
 import Std.Sync.Mutex
 
@@ -15,27 +15,6 @@ that produced the records.
 namespace Hydra.Evaluator.Iets
 
 open Lean
-
-public structure Job where
-  /-- The derivation path reported for this job. -/
-  drvPath : String
-  /-- Output names with their paths when already known. -/
-  outputs : Array (String × Option String)
-  deriving DecidableEq
-
-public structure Diagnostic where
-  /-- The error reported by the evaluator. -/
-  message : String
-  /-- Whether the error interrupts discovery. -/
-  fatal : Bool
-  deriving DecidableEq
-
-public structure Report where
-  /-- The attribute path as separate names, including literal dots within names. -/
-  name : List String
-  /-- A successful job discovery or an explicitly reported evaluation error. -/
-  result : Except Diagnostic Job
-  deriving DecidableEq
 
 /-- Failures of the invocation or report stream. Job diagnostics are carried by `Report`. -/
 public inductive RunError where

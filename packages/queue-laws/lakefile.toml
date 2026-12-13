@@ -46,8 +46,8 @@ name = "hydra-lib-ingestion"
 path = "../ingestion"
 
 [[require]]
-name = "hydra-lib-nix"
-path = "../nix"
+name = "hydra-lib-nix-report-api"
+path = "../nix-report-api"
 
 [[require]]
 name = "hydra-lib-placement-laws"

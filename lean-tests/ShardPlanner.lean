@@ -1,4 +1,4 @@
-import HydraPlacement.ShardPlanner
+import HydraEvaluationShards.ShardPlanner
 
 open Hydra.Evaluator.ShardPlanner
 

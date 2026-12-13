@@ -30,6 +30,21 @@ example (_journal : Journal) (_completed : Completed) : True := by
   fail_if_success have : IO Bool := _journal.commit _completed "unrelated".toUTF8
   trivial
 
+-- Checkpoint descriptions are ordinary data. A read or plain bytes
+-- cannot stand in for authorization from the verified commit path.
+open Hydra.Completion.Postgres.Publication (Authorization Target Link) in
+example (_pool : Postgres.Evidence.Pool) (_query : Authorization Target) (_link : Link) : True := by
+  fail_if_success
+    suffices Authorization Link from trivial
+    constructor
+  fail_if_success have : Authorization Link := Postgres.Publication.authorize _link
+  fail_if_success have : IO Bool := _pool.commitPublication _query
+  fail_if_success have : IO Bool := _pool.commitPublication _link
+  fail_if_success have : IO Bool := _pool.commitPublication _link.reference
+  fail_if_success have : IO LedgerLineage := _pool.openPublication _link.target.destination
+  fail_if_success have : IO String := _pool.adapter.execute "SELECT 1" true
+  trivial
+
 example {_destination _other : Destination} {_result _next : Completed}
     (_checked : Current _destination _result) : True := by
   fail_if_success have : Current _other _result := _checked
@@ -310,6 +325,24 @@ private def pgTest (mode : String) (psql nix nixStore directory : System.FilePat
     fails (NativePublication.Postgres.openJournal pool destination) "replaced a missing publication policy"
     discard <| sql "INSERT INTO hydra_reserved_evidenced.publication_policy
       TABLE hydra_reserved_evidenced.policy_copy"
+    -- Missing relations must never be silently replaced with empty
+    -- history. Older pools with neither journal table still serve receipts.
+    let other ← openDestination nix nixStore "/nix/store" { settings directory with authority := 82 }
+    discard <| sql "ALTER TABLE hydra_reserved_evidenced.publications RENAME TO lost_links"
+    fails (NativePublication.Postgres.openJournal pool destination) "recreated missing links"
+    discard <| sql "ALTER TABLE hydra_reserved_evidenced.publication_policy RENAME TO lost_policy"
+    let reopened ← Postgres.Evidence.openPool scope "native" 1
+    let .terminal (.succeeded original) ← reopened.store.read key
+      | throw (IO.userError "missing publication metadata hid completion")
+    require (original == receipt) "changed completion while reopening without publication"
+    fails (NativePublication.Postgres.openJournal reopened other) "rebound a missing journal"
+    discard <| sql "ALTER TABLE hydra_reserved_evidenced.lost_links RENAME TO publications"
+    fails (NativePublication.Postgres.openJournal reopened destination) "replaced missing policy table"
+    discard <| sql "ALTER TABLE hydra_reserved_evidenced.lost_policy RENAME TO publication_policy;
+      ALTER TABLE hydra_reserved_evidenced.slot_grants RENAME TO lost_holds"
+    fails (Postgres.Evidence.openPool scope "native" 1) "recreated missing capacity history"
+    discard <| sql "ALTER TABLE hydra_reserved_evidenced.lost_holds RENAME TO slot_grants"
+    require (← publish journal destination completed) "lost restored journal"
     let request : Promotion.Request := ⟨"close", pgScope, primary, ⟨"next", 1⟩, ⟨"publication", 0⟩⟩
     let some _ ← Postgres.Gate.close admin request "" | throw (IO.userError "failed to close writer")
     fenced (journal.read completed)

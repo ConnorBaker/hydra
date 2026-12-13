@@ -321,19 +321,32 @@ private structure RunObservation where
 
 private structure AccountingSnapshot where
   grant : Option NamedQueue.EvaluationGrant
-  attempt : Attempt
+  receipt : DurableReceipt
   source : ByteArray
   marker : Terminal EvaluationOutcome
   retained : Array (SelectedIntent × Key)
 
 private def AccountingSnapshot.agrees (left right : AccountingSnapshot) : Bool :=
-  left.grant == right.grant && left.attempt == right.attempt && left.source.data == right.source.data &&
+  left.grant == right.grant && left.receipt == right.receipt && left.source.data == right.source.data &&
     left.marker.reportCount == right.marker.reportCount && left.marker.outcome == right.marker.outcome &&
     decide (left.retained = right.retained)
 
 private inductive AccountingWork where
   | checking (task : Task Accounting)
   | checked (result : Accounting)
+
+private def AccountingWork.busy : AccountingWork → BaseIO Bool
+  | .checking task => return !(← IO.hasFinished task)
+  | .checked _ => pure false
+
+private abbrev AccountingEntry := AccountingSnapshot × AccountingWork
+
+-- Keep reconciliation separate from replay of the two historical handles
+-- in a browser comparison. Each slot owns at most one task. An unfinished
+-- task stays in its slot until its result can be read.
+private structure AccountingCache where
+  latest : AccountingEntry
+  historical : List AccountingEntry := []
 
 private structure RemoteService where
   targets : Array Jobset
@@ -345,7 +358,7 @@ private structure RemoteService where
   direct : Option (Runtime × String)
   observations : Std.Mutex (Std.HashMap Scope RunObservation)
   recovery : Recovery
-  accounting : Std.Mutex (Std.HashMap Scope (AccountingSnapshot × AccountingWork))
+  accounting : Std.Mutex (Std.HashMap Scope AccountingCache)
   shardDatabase : Option (System.FilePath × System.FilePath)
 
 private def RemoteService.note (service : RemoteService) (run : DurableReceipt)
@@ -537,13 +550,13 @@ private def RemoteService.recordAccounting (service : RemoteService) (run : Dura
     (source : ByteArray) (marker : Terminal EvaluationOutcome) (retained : Array (SelectedIntent × Key)) : BaseIO Unit :=
   service.accounting.atomically do
     let recorded ← get
-    if let some (snapshot, work) := recorded[run.scope]? then
-      if snapshot.attempt.invocation > run.attempt.invocation then return
-      if let .checking task := work then
-        if !(← IO.hasFinished task) then return
+    let cache : Option AccountingCache := recorded[run.scope]?
+    if let some (snapshot, work) := cache.map (·.latest) then
+      if snapshot.receipt.attempt.invocation > run.attempt.invocation then return
+      if ← work.busy then return
     let ordered := retained.qsort (fun left right => left.2.request < right.2.request)
-    let snapshot := ⟨none, run.attempt, source, marker, ordered⟩
-    set (recorded.insert run.scope (snapshot, .checked .accounted))
+    let snapshot := ⟨none, run, source, marker, ordered⟩
+    set (recorded.insert run.scope ⟨(snapshot, .checked .accounted), cache.elim [] AccountingCache.historical⟩)
 
 private def awaitBuilds (tasks : Array (Task (Except IO.Error Bool))) (evaluation : Except IO.Error Unit) : IO Bool := do
   let mut failure := evaluation
@@ -687,11 +700,30 @@ private def RemoteService.readAccounting (service : RemoteService) (receipt : Du
     (session : DurableEvaluator.Session ByteArray) (marker : Terminal EvaluationOutcome)
     (retained : Array (SelectedIntent × Key)) : BaseIO Accounting := service.accounting.atomically do
   let recorded ← get
-  let expected : AccountingSnapshot := ⟨grant, receipt.attempt, session.source, marker, retained⟩
+  let expected : AccountingSnapshot := ⟨grant, receipt, session.source, marker, retained⟩
+  let cache : Option AccountingCache := recorded[receipt.scope]?
+  -- Invocation order selects a slot only. Reuse still requires the exact
+  -- receipt, evaluator grant, journal binding, seal and retained work.
+  let newer := cache.filter fun c => c.latest.1.receipt.attempt.invocation > receipt.attempt.invocation
+  let history := cache.elim [] AccountingCache.historical
+  let same := fun (entry : AccountingEntry) => entry.1.receipt.attempt == receipt.attempt
   let checking : Accounting := .pending (some "Checking the retained evaluator reports")
+  let current := if newer.isSome then history.find? same else cache.map AccountingCache.latest
+  -- Keep the other half of a comparison. On a miss prefer evicting the
+  -- least recently used finished entry and leave live checks running.
+  let mut keep := history.filter (!same ·)
+  if newer.isSome then
+    if let [recent, older] := keep then
+      if ← older.2.busy then
+        if ← recent.2.busy then return checking
+        keep := [older]
+      else keep := [recent]
+  let save := fun (work : AccountingWork) => recorded.insert receipt.scope <|
+    match newer with
+    | some c => { c with historical := (expected, work) :: keep }
+    | none => ⟨(expected, work), history⟩
   let mut pending := checking
-  if let some (snapshot, work) := recorded[receipt.scope]? then
-    if snapshot.attempt.invocation > receipt.attempt.invocation then return checking
+  if let some (snapshot, work) := current then
     let result ← match work with
       | .checked result => pure result
       | .checking task =>
@@ -701,15 +733,18 @@ private def RemoteService.readAccounting (service : RemoteService) (receipt : Du
       match result with
       | .pending _ true => pending := result
       | _ =>
-        set (recorded.insert receipt.scope (snapshot, .checked result))
+        set (save (.checked result))
         return result
-  if ← service.recovery.isActive receipt.attempt then return pending
+  -- Recovery only records the latest attempt. An older run must be able
+  -- to check its own read-only snapshot even during a recovery sweep.
+  if newer.isNone then
+    if ← service.recovery.isActive receipt.attempt then return pending
   let task ← BaseIO.asTask (prio := .dedicated) do
     let checked ← (checkReportAccounting session marker retained).toBaseIO
     match checked with
     | .ok result => return result
     | .error cause => return .pending (some s!"Cannot account for the evaluator reports: {cause}") true
-  set (recorded.insert receipt.scope (expected, .checking task))
+  set (save (.checking task))
   return pending
 
 /-- Only a successful decision with a matching direct result supplies a

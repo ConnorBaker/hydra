@@ -1,5 +1,6 @@
 module
 
+public import HydraQueue.NamedEvaluationMaterialization
 public import HydraQueue.NamedEvaluationMaterialization.SQLite
 public import HydraQueueLaws.NamedEvaluationMaterialization.Runtime
 public import HydraAdmission.RemoteEvaluationWork.NamedCapacity

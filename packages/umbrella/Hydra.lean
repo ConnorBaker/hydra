@@ -179,7 +179,7 @@ public import HydraElasticityLaws.WarmPool.PressureTrace
 public import HydraElasticity.WarmPool.SQLite
 public import HydraElasticity.WarmPool.SQLite.Inspection
 public import HydraElasticity.WarmPool.Verified
-public import HydraWorkerRpc.WorkerDispatch
+public import HydraWorker.WorkerDispatch
 public import HydraWorkerLaws.WorkerDispatch.Interval
 public import HydraQueue.WorkerDispatch.Projected
 public import HydraExecutionLaws.Denotation
@@ -198,6 +198,7 @@ public import HydraEvaluationRpc.Grpc.ReportRanges.Reader
 public import HydraEvaluationLaws.Grpc.ReportRanges.SQLite
 public import HydraEvaluationLaws.Grpc.ReportRanges.Seal
 public import HydraEvaluationLaws.Grpc.ReportRanges.Session
+public import HydraNixReportApi.Report
 public import HydraNix.Iets
 public import HydraNix.IetsContext
 public import HydraEvaluation.IetsInventory
@@ -224,7 +225,8 @@ public import HydraEvaluation.Remote
 public import HydraIngestion.ReportDelivery
 public import HydraIngestion.ReportStream
 public import HydraEvaluation.SQLiteJournal
-public import HydraPlacement.ShardPlanner
+public import HydraEvaluation.IetsGeometry
+public import HydraEvaluationShards.ShardPlanner
 public import HydraEvaluation.Usage
 public import HydraJobsetApi.ActivityObservation
 public import HydraEvaluationLaws.Protocol.AsyncEvaluationStart

@@ -2,5 +2,5 @@
 
 mkLeanLibrary {
   src = ./.;
-  meta.description = "Placement constraints, shard planning and HiGHS integration";
+  meta.description = "Placement constraints and HiGHS integration";
 }

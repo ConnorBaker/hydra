@@ -15,7 +15,7 @@ import HydraRegistryLaws.ReportMaterialization.Runtime
 import HydraQueueLaws.ReportMaterialization.Streaming.Pass
 import HydraQueueLaws.ReportMaterialization.Streaming.Replay
 import HydraAdmission.ReservationGrantTrace
-import HydraWorkerRpc.WorkerDispatch
+import HydraWorker.WorkerDispatch
 import HydraQueue.WorkerDispatch.Projected
 import HydraCompletionApi.Delivery
 import HydraIngestion.ReportDelivery
@@ -27,6 +27,7 @@ import HydraSessions.AuthorityCall.Unary
 import HydraExecutionLaws.Protocol.CompletionRecovery
 import HydraExecutionLaws.Protocol.CompletionRecovery.Persistence
 import HydraExecutionLaws.Protocol.CompletionSession
+import HydraExecutionLaws.SuccessfulDispatch
 import HydraSessions.Dialogue
 import HydraSessions.Discovery
 import HydraSessions.DiscoveryProjection
@@ -1126,8 +1127,8 @@ Two histories can reuse generation, claimant and assignment for different work. 
 *Open obligation.* Correlate each authenticated call, identity and receipt with one request and result history across cuts, retries, conflicts and replacement. Show recovery of the durable grant and terminal answer under the persistence, notification and transport assumptions. Prove eventual dispatch and response separately for live services and retrying participants.
 :::
 
-:::proof "completion-session-refinement" (uses := "recover-committed-completion")
-*Proof plan.* For {bpref "worker-report-replay"}[ordinary proposals], justify the order and interpretation of the installed guard calls, the issued dispatch and the decision policy. An IO error can hide a committed decision. For an authoritative read started after exposure, place its reply in a covered history containing that exposure. Justify the timer, connectivity and response assumptions of the {bpref "completion-waiter"}[waiter] for the deployed caller and service.
+:::proof "completion-session-refinement" (uses := "recover-committed-completion, reconciliation-winner")
+*Proof plan.* For {bpref "worker-report-replay"}[ordinary proposals], justify the order and interpretation of the installed guard calls, the issued dispatch and the decision policy. Place lookup and guarded success in one history to identify the {bpref "reconciliation-winner"}[winning dispatch]. An IO error can hide a committed decision. For an authoritative read started after exposure, place its reply in a covered history containing that exposure. Justify the timer, connectivity and response assumptions of the {bpref "completion-waiter"}[waiter] for the deployed caller and service.
 :::
 
 # Worker execution control
@@ -1498,6 +1499,12 @@ The session binds each lookup to a listed generation and each worker report to i
 Each cycle requests keys first. Each key had a dispatch when listed. Read failure or an absent dispatch ends the path. Otherwise the worker messages preserve generation and assignment. Resolution returns the exact decision, including a stale assignment or a prior commitment.
 
 Each synchronous branch from a successful inventory gives a typed path. The projected roles admit its finite trace and terminate along it.
+:::
+
+:::theorem "reconciliation-winner" (parent := "reconciliation-protocol") (uses := "current-dispatch-recovery, grant-receipt-replay, successful-dispatch-history") (lean := "Hydra.Completion.GrantRecovery.State.resolve_success_iff, Hydra.Completion.GrantRecovery.State.forked_dispatch")
+Read a pending dispatch. After any finite sequence of steps in that grant history, propose success for the same generation, claimant and assignment. The guard returns `committed` or `alreadyCommitted` exactly when the resulting state names the full dispatch as winner, including the operation and work descriptor omitted from the proposal.
+
+Two branches can reuse even the operation, claimant and assignment for different work. A proposal based on the first branch can commit the second branch’s descriptor.
 :::
 
 ## Correspondence with an observed sweep

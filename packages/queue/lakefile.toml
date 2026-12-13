@@ -46,6 +46,10 @@ name = "hydra-lib-nix"
 path = "../nix"
 
 [[require]]
+name = "hydra-lib-nix-report-api"
+path = "../nix-report-api"
+
+[[require]]
 name = "hydra-lib-placement-rpc-config"
 path = "../placement-rpc-config"
 

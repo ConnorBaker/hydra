@@ -662,6 +662,8 @@ For a successful scheduled decision without a positive worker observation, one r
 
 This checks the displayed inventory. The registry and worker still have to justify each row’s attribution. Even separate positive retention checks need a common view to establish {bpref "joint-capture-transfer"}[joint availability].
 
+The gateway tracks accounting for the latest invocation and up to two historical reads per jobset. A historical read checks its own receipt, evaluator grant, source, seal and ordered registrations. With both historical checks in flight, a third history read stays pending until one returns. Current work uses a separate slot.
+
 :::theorem "retained-output-path" (parent := "jobset-web-implementation") (uses := "gateway-retained-publication") (lean := "Hydra.Web.Jobsets.OutputPath.agrees, Hydra.Web.Jobsets.OutputPath.agrees_iff, Hydra.Web.Jobsets.OutputPath.checkRetained, Hydra.Web.Jobsets.OutputPath.checkRetained_spec, Hydra.Web.Jobsets.OutputPath.checkRetained_other")
 The display keeps a retained path exactly when the current observation confirms it, the registered report declares the output once, and any literal and surviving local realization agree with the path. Adding a different output has no effect. On disagreement the display withholds the path and marks retention unconfirmed.
 :::
@@ -750,8 +752,10 @@ Recovery resumes prepared roots. Replay after commit reply loss checks durable r
 Receipts bind the root. Copy checks both full closures. Use distinct authority namespaces per root directory and bind destination policy before dispatch. Preserve dependencies since realization, selector meanings and protected roots. A point check cannot guarantee future retention.
 :::
 
-:::definition "postgres-native-publication" (parent := "jobset-web-implementation") (uses := "native-retained-publication, postgres-routed-launch-authority") (lean := "Hydra.Completion.Postgres.Evidence.openPool, Hydra.Completion.Postgres.Evidence.Pool.store, Hydra.Controller.NativePublication.Postgres.openJournal")
+:::definition "postgres-native-publication" (parent := "jobset-web-implementation") (uses := "native-retained-publication, postgres-routed-launch-authority") (lean := "Hydra.Completion.Postgres.Evidence.openPool, Hydra.Completion.Postgres.Evidence.Pool.store, Hydra.Completion.Postgres.Evidence.Pool.readPublication, Hydra.Completion.Postgres.Evidence.Pool.commitPublication, Hydra.Controller.NativePublication.Postgres.openJournal")
 The PostgreSQL adapter reserves a separate pool for decisions carrying exact success receipts. Each operation checks the ledger identity and authority binding in the transaction. Routed calls also check the writer epoch. A fixed endpoint requires exclusive writable history. The publication journal binds one destination policy and links a retained reference only to the exact successful grant.
+
+The delivery adapter submits scoped checkpoint inputs. The pool owns the SQL and rechecks the destination and original success with each read or commit. An incomplete journal restore leaves completion available and publication closed. Fresh pools provision their journal before accepting work. An older pool with both publication tables absent needs an explicit migration to publish.
 
 This adapter requires a trusted claimant and checked receipt. Connecting a managed worker, its physical settlement and the gateway to this pool remains open. Existing PostgreSQL deployments record status alone and cannot recover a receipt from a displayed output path.
 :::

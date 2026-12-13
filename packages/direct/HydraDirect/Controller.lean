@@ -3,6 +3,7 @@ module
 public import Batteries.Data.Except
 public import HydraEvaluationApi.Backend
 public import HydraDirect.Scheduler
+public import HydraNix.Iets
 import all HydraIngestion.Ingestion
 import all HydraIngestion.EvaluationIngestion
 import Std.Sync.Mutex

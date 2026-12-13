@@ -1,7 +1,8 @@
 module
 
 public import HydraQueue.ReportMaterialization.Core
-public import HydraEvaluation.IetsJournal
+public import HydraEvaluation.IetsJournal.Terminal
+public import HydraNixReportApi.Report
 
 /-! The Iets interpretation of the report journal and registration loop. -/
 

@@ -1,7 +1,7 @@
 module
 
-public import HydraWorkerRpc.WorkerDispatch
-import all HydraWorkerRpc.WorkerDispatch
+public import HydraWorker.WorkerDispatch
+import all HydraWorker.WorkerDispatch
 import all Init.System.ST
 import all Init.System.IO
 import all Init.Control.Except

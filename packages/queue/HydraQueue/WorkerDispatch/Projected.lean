@@ -2,7 +2,7 @@ module
 
 public import HydraWorker.ExecutionAuthority.Observation
 public import HydraQueue.NamedRealizationConsumer
-public import HydraWorkerRpc.WorkerDispatch.Observation
+public import HydraWorker.WorkerDispatch.Observation
 public import HydraWorker.Protocol.WorkerControl.Exchange
 import HydraFoundation.EST
 import all HydraQueue.NamedRealizationConsumer

@@ -1,7 +1,7 @@
 module
 
 public import HydraNix.DerivationJson
-public import HydraNix.Iets
+public import HydraNixReportApi.Report
 public import HydraNix.Outputs
 import all HydraNix.DerivationJson
 

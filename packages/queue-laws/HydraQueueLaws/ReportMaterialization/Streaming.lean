@@ -3,6 +3,7 @@ module
 public import HydraQueueLaws.NamedEvaluationMaterialization.Runtime
 public import HydraRegistryLaws.ReportMaterialization.History
 public import HydraEvaluationLaws.Grpc.ReportRanges.JournalPull
+public import HydraEvaluation.IetsJournal
 import HydraFoundation.EST
 import all HydraRegistryLaws.ReportMaterialization.Runtime
 import all HydraQueue.ReportMaterialization

@@ -2,5 +2,5 @@
 
 mkLeanLibrary {
   src = ./.;
-  meta.description = "Parallel evaluation, shard authority and report materialization";
+  meta.description = "Shard planning, parallel evaluation, authority and report materialization";
 }

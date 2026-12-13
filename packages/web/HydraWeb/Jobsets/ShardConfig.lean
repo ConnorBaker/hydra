@@ -1,7 +1,7 @@
 module
 
 public import HydraEvaluation.Profiles.Binding
-public import HydraPlacement.ShardPlanner
+public import HydraEvaluation.IetsGeometry
 import Std.Net.Addr
 
 /-! A fixed Iets partition retained with the original web trigger. -/

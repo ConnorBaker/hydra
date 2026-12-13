@@ -1,9 +1,9 @@
 module
 
-public import HydraNix.Iets
-public import HydraQueue.NamedEvaluationMaterialization
+public import HydraNixReportApi.Report
+public import HydraQueue.NamedEvaluationMaterialization.Selection
 public import HydraRegistryLaws.ReportMaterializationRefinement
-import all HydraQueue.NamedEvaluationMaterialization
+import all HydraQueue.NamedEvaluationMaterialization.Selection
 import all HydraEvaluationLaws.Protocol.ReportMaterialization
 
 /-! A one-page selection model. The caller fixes the producer's rules, evidence

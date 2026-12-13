@@ -87,12 +87,12 @@ import HydraElasticityLaws.WarmPool.Pressure.Verified
 import HydraElasticity.WarmPool.SQLite
 import HydraElasticity.WarmPool.SQLite.Inspection
 import HydraElasticity.WarmPool.Verified
-import HydraWorkerRpc.WorkerDispatch
+import HydraWorker.WorkerDispatch
 import HydraWorkerRpc.WorkerDispatch.Grpc
 import HydraQueueLaws.WorkerDispatch.GrpcHistory
 import HydraWorkerLaws.WorkerDispatch.Interval
 import HydraQueue.WorkerDispatch.GrpcObservation
-import HydraWorkerRpc.WorkerDispatch.Observation
+import HydraWorker.WorkerDispatch.Observation
 import HydraPlacementRpc.Grpc
 import HydraPlacementLaws.Visits
 import HydraStore.DerivationReplica

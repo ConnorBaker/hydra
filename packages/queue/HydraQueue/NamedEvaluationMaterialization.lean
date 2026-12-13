@@ -1,6 +1,8 @@
 module
 
 public import HydraAdmission.RemoteEvaluationWork.NamedCapacity
+public import HydraQueue.NamedEvaluationMaterialization.Selection
+import HydraSql.ResourceReservation
 import HydraWorker.LaunchDescriptor
 import HydraSql.Sql
 import HydraQueue.DurableQueue.Capacity
@@ -19,48 +21,18 @@ reservation release. The realization registry owns the resulting intent. -/
 namespace Hydra.Controller.NamedEvaluationMaterialization
 
 open Hydra.Completion
-open Hydra.Completion.ResourceReservation (Charge Limit)
+open Hydra.Completion.ResourceReservation (Limit)
 open Hydra.Completion.ResourceReservedSQLite (RecordedGrant)
 open Hydra.Controller.RemoteEvaluationWork
 open Hydra.Evaluator
 open Hydra.Evaluator.Journal (Attempt)
 open Lean (FromJson Json ToJson toJson)
 
-/-- A configured alternative for a selected realization. -/
-public structure Placement where
-  /-- Stable identifier within this realization request. -/
-  id : String
-  /-- The eligible worker named to the planner. -/
-  worker : String
-  /-- The trusted operation identity for attaching this placement. -/
-  operation : UInt64
-  /-- The authorized claimant. -/
-  claimant : UInt64
-  /-- The worker profile that interprets this exact realization. -/
-  profile : String
-  /-- The target store configured for this placement. -/
-  targetStore : String
-  /-- The placement's exact named demand. -/
-  demand : Array Charge
-  deriving FromJson, ToJson
+public section
 
-/-- Select one output at an exact segmented name in a provisioned stream. -/
-public structure Rule where
-  /-- The stable evaluator journal authority. -/
-  authority : String
-  /-- The attributed evaluator profile. -/
-  profile : String
-  /-- The segmented name selected in the evaluation. -/
-  name : List String
-  /-- The named output sought in its positive report. -/
-  output : String
-  /-- The provisioned artifact origin of this evaluator. -/
-  originStore : String
-  /-- The absolute logical store directory used by the reported derivation. -/
-  storeDir : String := "/nix/store"
-  /-- Immutable eligible workers, in order of preference. -/
-  placements : Array Placement
-  deriving FromJson, ToJson
+deriving instance FromJson, ToJson for Placement, Rule
+
+end
 
 /-- The fixed selection rule and one reader-side page bound. -/
 public structure Config where
@@ -171,12 +143,6 @@ private def checkSelections (sqlite registrations : System.FilePath) (grant : Re
   let requested : Array Selection ← IO.ofExcept (Lean.fromJson? selected)
   unless requested.size == rules.size && rules.all (fun rule => requested.contains ⟨rule.name, rule.output⟩) do
     throw (IO.userError "report policy does not match the retained evaluation selections")
-
-/-- Select the configured outputs present in the first accepted positive
-answer at this exact segmented name. An unresolved path still names an output. -/
-public def selectedOutputs (rules : Array Rule) (name : List String) (job : Iets.Job) : Array String :=
-  rules.filterMap fun rule =>
-    if rule.name == name && job.outputs.any (·.1 == rule.output) then some rule.output else none
 
 private def advance (sqlite registrations : System.FilePath) (store : ResourceReservation.Store)
     (resolve : String → Option (Endpoint StartFailure))

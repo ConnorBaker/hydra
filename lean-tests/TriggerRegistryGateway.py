@@ -105,8 +105,8 @@ def run(gateway, evaluator, registry, sqlite, nix_eval_jobs=None, iets=None):
         },
     }
 
-    def request(token=None):
-        url = f"http://127.0.0.1:{web}/api/v1/jobsets/{label}/jobs"
+    def request(token=None, *, suffix=""):
+        url = f"http://127.0.0.1:{web}/api/v1/jobsets/{label}/jobs{suffix}"
         body = None
         if token is not None:
             url += "/trigger"
@@ -121,9 +121,18 @@ def run(gateway, evaluator, registry, sqlite, nix_eval_jobs=None, iets=None):
             text=True, timeout=3,
         ).splitlines()
 
-    def hit_eval(invocation):
-        latest = request()["jobset"]["latest"]
-        return latest["id"] == invocation and latest["evaluation"]["status"] == "succeeded"
+    def accounted(run, invocation):
+        # Both journals seal successfully without the selected output. Only
+        # accounting for the whole journal makes that omission conclusive.
+        return (run["id"] == invocation and run["evaluation"]["status"] == "succeeded"
+                and run["status"] == "failed" and run["builds"] == [])
+
+    def accounted_epoch(invocation):
+        jobset = request()["jobset"]
+        return accounted(jobset["latest"], invocation) and jobset["epoch"]
+
+    def historical(epoch, invocation):
+        return request(suffix=f"/runs/{epoch}/{invocation}")["run"]
 
     with ExitStack() as stack:
         def launch(executable, settings, bind, name):
@@ -229,11 +238,16 @@ def run(gateway, evaluator, registry, sqlite, nix_eval_jobs=None, iets=None):
                         "profiles": [{"key": "jobs", "source": source, "evaluationArgs": options}]},
                         f"127.0.0.1:{evaluation}", "evaluator")
         ready(worker, evaluation)
-        until(lambda: hit_eval(1), "cold gateway did not recover the original accepted trigger")
+        epoch = until(lambda: accounted_epoch(1), "cold gateway did not recover the original accepted trigger")
         assert launches.read_text().splitlines() == ["iets"]
         assert request(trigger)["replayed"] and rows() == retained
         assert request("fresh trigger")["accepted"]
-        until(lambda: hit_eval(2), "fresh run did not use the next invocation from the same allocator")
+        second_epoch = until(lambda: accounted_epoch(2), "fresh run did not use the same allocator")
+        # Reopen the original run through its retained evaluator after the
+        # replacement has a verdict. Neither read should launch a producer.
+        until(lambda: accounted(historical(epoch, 1), 1),
+              "older run stayed pending after the newer run was accounted for")
+        assert accounted_epoch(2), "historical replay displaced the latest verdict"
         assert launches.read_text().splitlines() == ["iets", "nix-eval-jobs"]
         assert rows()[0] == retained[0] and len(rows()) == 2
 
@@ -250,10 +264,27 @@ def run(gateway, evaluator, registry, sqlite, nix_eval_jobs=None, iets=None):
         assert report(directory / "evaluator.sqlite", 1) == report(next_journal, 2)
         assert request(trigger)["replayed"] and rows()[0] == retained[0]
 
+        # A comparison can request two older runs in succession. Poll both
+        # even while one check is pending, then verify the latest separately.
+        assert request("third trigger")["accepted"]
+        until(lambda: accounted_epoch(3), "third run did not finish")
+
+        def comparison():
+            a = historical(epoch, 1)
+            b = historical(second_epoch, 2)
+            return accounted(a, 1) and accounted(b, 2)
+
+        until(comparison, "comparison could not recover both historical verdicts")
+        assert accounted_epoch(3)
+        assert launches.read_text().splitlines() == ["iets", "nix-eval-jobs", "nix-eval-jobs"]
+        # Cached accounting cannot replace a missing terminal observation.
+        stop(worker)
+        assert historical(epoch, 1)["status"] == "pending"
+        assert accounted(historical(second_epoch, 2), 2)
+
         # A fresh managed pool can change providers between runs. Check the
         # immutable registrations while both execution endpoints are offline.
         stop(cold)
-        stop(worker)
         stop(current)
         managed_db = directory / "managed.sqlite"
         managed["remote"]["registry"]["database"] = str(managed_db)

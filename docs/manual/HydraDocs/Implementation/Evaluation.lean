@@ -88,7 +88,7 @@ import HydraEvaluationLaws.Profiles.ManagedObservation
 import HydraEvaluation.Remote
 import HydraEvaluationLaws.Remote.Poll
 import HydraEvaluation.SQLiteJournal
-import HydraPlacement.ShardPlanner
+import HydraEvaluationShards.ShardPlanner
 import HydraEvaluation.Usage
 import HydraEvaluation.Usage.Execution
 import HydraEvaluationLaws.Protocol.EvaluationPrelaunch

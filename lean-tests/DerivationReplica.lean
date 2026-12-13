@@ -6,6 +6,7 @@ import HydraWorkerRpc.WorkerDispatch.Grpc
 import HydraWorkerRpc.NamedAuthority.Worker
 import HydraElasticity.WarmPool.SQLite
 import HydraWorker.LaunchScope.Preparation
+import HydraNix.Iets
 import HydraRegistryLaws.PositiveDiscovery
 
 open Hydra.Controller

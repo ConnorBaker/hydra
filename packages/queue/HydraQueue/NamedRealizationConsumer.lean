@@ -1,6 +1,6 @@
 module
 
-public import HydraWorkerRpc.WorkerDispatch
+public import HydraWorker.WorkerDispatch
 public import HydraSql.ResourceReservation
 public import HydraWorker.ReservationScope.Core
 public import HydraWorkerRecovery.Recovery.Core
