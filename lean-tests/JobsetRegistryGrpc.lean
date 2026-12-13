@@ -90,10 +90,11 @@ private def rejectExtraRequest (port : UInt16) : IO Unit := do
     unless status.code == .invalidArgument do throw (IO.userError "registry accepted an extra unary request frame")
 
 private def configFor (backend : String) (executable locator : System.FilePath) : Json :=
+  -- Exercise the packaged SQLite listener with its default backend.
   let backendFields := if backend == "sqlite" then [("database", toJson locator)]
-    else [("postgres", Json.mkObj [("service", toJson serviceName), ("serviceFile", toJson locator)])]
-  Json.mkObj ([("authority", toJson authority), ("backend", toJson backend),
-    ("executable", toJson executable)] ++ backendFields)
+    else [("backend", toJson backend),
+      ("postgres", Json.mkObj [("service", toJson serviceName), ("serviceFile", toJson locator)])]
+  Json.mkObj ([("authority", toJson authority), ("executable", toJson executable)] ++ backendFields)
 
 private def endpointProbe (port : UInt16) (executable config directory : System.FilePath) : IO Unit := do
   let endpoint : Endpoint := ⟨"localhost", port, 5000⟩

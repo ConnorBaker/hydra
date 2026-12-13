@@ -9,7 +9,7 @@ open Lean Hydra.Controller
 
 private structure Config where
   authority : String
-  backend : String := "sqlite"
+  backend : String
   executable : Option System.FilePath := none
   database : Option System.FilePath := none
   postgres : Option Hydra.Agent.RecoveryPostgres.Target := none
@@ -69,7 +69,8 @@ private def serve (file bind : String) : IO Unit := do
     unless #["authority", "backend", "executable", "database", "postgres", "colocatedGateway",
         "invocationRanges"].contains field do
       throw (IO.userError s!"unknown trigger registry setting {field}")
-  let config : Config ← IO.ofExcept (fromJson? json)
+  -- Default only an omitted key. An explicit null still fails String decoding.
+  let config : Config ← IO.ofExcept (fromJson? (.obj (fields.insertIfNew "backend" (toJson "sqlite"))))
   if fields.contains "invocationRanges" && config.invocationRanges.isNone then
     throw (IO.userError "expected a nonempty invocationRanges array")
   unless !config.authority.trimAscii.isEmpty && config.authority.utf8ByteSize ≤ 1024 do
