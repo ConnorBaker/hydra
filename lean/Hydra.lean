@@ -57,8 +57,12 @@ public import Hydra.Controller.DurableQueue.EligibilityCheck
 public import Hydra.Controller.DurableQueue.Pins
 public import Hydra.Controller.EvaluationWork
 public import Hydra.Controller.ExecutorDirectory
+public import Hydra.Controller.ExecutorDirectory.Admission
+public import Hydra.Controller.ExecutorDirectory.Command
 public import Hydra.Controller.ExecutorDirectory.Kubernetes
 public import Hydra.Controller.ExecutorDirectory.Named
+public import Hydra.Controller.ExecutorDirectory.Observation
+public import Hydra.Controller.ExecutorDirectory.Postgres
 public import Hydra.Controller.GrantProposalJournal
 public import Hydra.Controller.GrantRecoveryTrace
 public import Hydra.Controller.JobsetDispatch
@@ -161,6 +165,7 @@ public import Hydra.Controller.WarmPool.Fleet
 public import Hydra.Controller.WarmPool.History
 public import Hydra.Controller.WarmPool.Inspection
 public import Hydra.Controller.WarmPool.Kubernetes.Incarnation
+public import Hydra.Controller.WarmPool.Kubernetes.Launch
 public import Hydra.Controller.WarmPool.Kubernetes.Readiness
 public import Hydra.Controller.WarmPool.Pressure
 public import Hydra.Controller.WarmPool.Pressure.Verified
@@ -203,6 +208,7 @@ public import Hydra.Evaluator.JournalAuthority.SQLite
 public import Hydra.Evaluator.ManagedIets
 public import Hydra.Evaluator.ManagedIets.Telemetry
 public import Hydra.Evaluator.NixEvalJobs
+public import Hydra.Evaluator.Outputs
 public import Hydra.Evaluator.PhaseTelemetry
 public import Hydra.Evaluator.PostgresJournal
 public import Hydra.Evaluator.Prelaunch

@@ -7,8 +7,12 @@ import Hydra.Agent.NixExecutionBoundary
 import Hydra.Agent.RealizationTelemetry
 import Hydra.Controller.DurableQueue
 import Hydra.Controller.ExecutorDirectory
+import Hydra.Controller.ExecutorDirectory.Admission
+import Hydra.Controller.ExecutorDirectory.Command
 import Hydra.Controller.ExecutorDirectory.Kubernetes
 import Hydra.Controller.ExecutorDirectory.Named
+import Hydra.Controller.ExecutorDirectory.Observation
+import Hydra.Controller.ExecutorDirectory.Postgres
 import Hydra.Controller.JobsetDispatch
 import Hydra.Controller.LiveAdmission
 import Hydra.Controller.Planning
@@ -41,6 +45,7 @@ import Hydra.Scheduler.CommonDimensions
 import Hydra.Scheduler.Envelope
 import Hydra.Scheduler.ForecastGuard
 import Hydra.Scheduler.Grpc
+import Hydra.Scheduler.Grpc.Routes
 import Hydra.Scheduler.Grpc.Unary
 import Hydra.Scheduler.Grpc.Upload
 import Hydra.Scheduler.Grpc.Upload.Allocation
@@ -250,11 +255,41 @@ A caller can register a node as an evaluator, a builder or both. The directory k
 The local provider serializes trusted updates in one process. Restarting from an empty directory loses that protection. Shared writers must preserve revisions and agree on changes for each role. Authentication and fresh worker identities remain provider obligations.
 :::
 
-:::theorem "named-executor-routes" (parent := "placement-implementation") (uses := "executor-directory, routed-placement-offers") (lean := "Hydra.Controller.ExecutorDirectory.Role.ofCall, Hydra.Controller.ExecutorDirectory.Snapshot.routes, Hydra.Controller.ExecutorDirectory.Snapshot.routes_iff, Hydra.Controller.ExecutorDirectory.observe, Hydra.Controller.ExecutorDirectory.guard_some_iff")
+:::theorem "executor-directory-observation" (parent := "placement-implementation") (uses := "executor-directory") (lean := "Hydra.Controller.ExecutorDirectory.Observation, Hydra.Controller.ExecutorDirectory.Observation.Advances, Hydra.Controller.ExecutorDirectory.Observation.Advances.trans, Hydra.Controller.ExecutorDirectory.Observation.routes, Hydra.Controller.ExecutorDirectory.Observation.routes_iff, Hydra.Controller.ExecutorDirectory.Observation.routes_eq, Hydra.Controller.ExecutorDirectory.Snapshot.observation, Hydra.Controller.ExecutorDirectory.Snapshot.advances, Hydra.Controller.ExecutorDirectory.Snapshot.routes_eq")
+A deployment chooses how to identify a directory history, resolve a call to a role and approve an entry. A route passes exactly when the resolved role in the requested history has an approved entry. Admission can also take a route predicate directly.
+
+Across accepted changes in one history, each role keeps its revision and entire entry or advances its revision. This includes absent entries. With fixed resolution and approval, the same revision preserves that role’s routing decision. Registering another role at the same address leaves this check unchanged.
+:::
+
+In `lean-tests/ExecutorDirectory.lean`, a second provider reuses the history identifier and revision with a different worker at the same address. The address still passes the roster, while a policy requiring the original worker rejects it. The reset provider then accepts an old drain. Providers must preserve the history behind each comparison.
+
+:::definition "postgres-executor-directory" (parent := "placement-implementation") (uses := "executor-directory") (lean := "Hydra.Controller.ExecutorDirectory.Address, Hydra.Controller.ExecutorDirectory.Postgres.provision, Hydra.Controller.ExecutorDirectory.Postgres.openWith, Hydra.Controller.ExecutorDirectory.Postgres.openProvider")
+Provision one PostgreSQL directory for a named reservation history and activation. Controllers open the existing directory. A mismatched identity is refused locally. Each database read or change locks the matching identity through commit. A registration at revision zero competes to insert the role. Later changes compare the stored revision. Withdrawal removes the address and keeps the row.
+
+In `lean-tests/ExecutorDirectoryPostgres.lean` two controllers compete to register one worker, then to drain or withdraw it. A fresh process recovers the other role’s withdrawal after a lost reply. Provisioning the same identity leaves both revisions intact.
+
+All controllers must use one protected writer history. Recovery must preserve the identity and all committed revisions, including withdrawals. Restoring an older copy under the same identity could make a stale registration succeed.
+:::
+
+:::theorem "named-executor-routes" (parent := "placement-implementation") (uses := "executor-directory, executor-directory-observation, routed-placement-offers") (lean := "Hydra.Controller.ExecutorDirectory.Role.ofCall, Hydra.Controller.ExecutorDirectory.Snapshot.routes, Hydra.Controller.ExecutorDirectory.Snapshot.routes_iff, Hydra.Controller.ExecutorDirectory.observe, Hydra.Controller.ExecutorDirectory.guard_some_iff")
 The optional Lean admission reader uses a fixed snapshot or a provider read. A successful recheck needs the configured history and activation, an active route for the claimant and decoded role, approval of that entry and the original authorization. Callers pin the actual ledger and check route compatibility, including one configured claimant per evaluator journal. A reader that sees a drain keeps the address for recovery and withholds the route from new offers and pending retries. A grant can race the last read. Draining leaves prior grants intact, so work already admitted can still start.
 :::
 
 In `lean-tests/ExecutorDirectory.lean`, an evaluator drains during planning. The builder can take the same machine’s only slot. Withdrawing the builder leaves its charge intact. Every placement using that slot must charge it at one authority or use a disjoint budget. Requiring a running replica before granting work would stall a pool that wakes only on grants.
+
+:::theorem "fixed-executor-admission" (parent := "placement-implementation") (uses := "named-executor-routes, postgres-executor-directory") (lean := "Hydra.Controller.ExecutorDirectory.Admission.approves, Hydra.Controller.ExecutorDirectory.Admission.approved_iff")
+A route passes exactly when the directory matches the reservation identity and the call names a matching active entry at the configured host and port. Evaluation also needs the configured journal authority.
+:::
+
+For an initialized local named queue, set `executorDirectory.psql` to an absolute path and share the trusted `evaluators` and `realizationWorkers` configuration with the consumers. Supply at least one route. Omitting a list withholds that kind of work. Give every scheduler replica the same policy. Omitting `executorDirectory` disables the check.
+
+`hydra-scheduler reconcile` checks the ledger history and activation, reads the directory for planning and rechecks before first-grant authorization, including retries. Failed directory reads after startup defer admission. Keep the service enrolled at zero replicas when a grant triggers startup. A later drain can race with submission. The check permits worker replacement at the same address and leaves the launch gate, existing holds and explicit evaluator replacement to their authorities. The shared directory does not replicate the SQLite queue.
+
+:::definition "executor-directory-command" (parent := "placement-implementation") (uses := "fixed-executor-admission") (lean := "Hydra.Controller.ExecutorDirectory.Command.runFile, Hydra.Controller.ExecutorDirectory.Admission.psql, Hydra.Controller.ExecutorDirectory.Admission.roster")
+The operator command reads the local `named-pins` identity and checks the directory against it. `show` records the role, revision, entry or absence, history and scope. Each change compares the saved observation with a fresh read and submits the matching revision. A saved observation grants no permission or lease. Protect it from edits and read again after any conflict or lost reply.
+:::
+
+See {ref "executor-operator"}[enroll and drain a worker] for the queue settings and commands.
 
 :::theorem "kubernetes-executor-refresh" (parent := "placement-implementation") (uses := "executor-directory, kubernetes-activation-readiness") (lean := "Hydra.Controller.ExecutorDirectory.Kubernetes.refresh, Hydra.Controller.ExecutorDirectory.Kubernetes.Confirmed, Hydra.Controller.ExecutorDirectory.Kubernetes.refresh_ready")
 A ready candidate uses the enabled realization route read before inspecting the pinned Deployment. The selected running, ready Pod supplies its UID. For an unchanged UID the directory confirms the identity and role revision again. For a replacement it acknowledges the conditional update at that revision, preserving the route.
@@ -391,6 +426,14 @@ Match acknowledged submissions to successful solves on the original snapshot and
 :::
 
 Reused handles after expiry can yield identical acknowledgements for different results. Headers cannot identify a computation.
+
+:::theorem "native-placement-routes" (parent := "planner-rpc-implementation") (uses := "paired-unary-placement, placement-upload-handler") (lean := "Hydra.Scheduler.Grpc.nativeServer, Hydra.Scheduler.Grpc.Routes.Ran, Hydra.Scheduler.Grpc.Routes.plan_route, Hydra.Scheduler.Grpc.Routes.delivered, Hydra.Scheduler.Grpc.Routes.finish_route")
+The native listener registers Plan after the health service. The pinned server selects the same Plan handler by path with or without uploads. For one accepted call, match the first decoded message to the submitted bytes and the successful handler output to the received payload. With the {bpref "paired-unary-placement"}[codec assumptions], that batch contains just one request and the planner produced the accepted plan.
+
+An OK Finish encodes the count of a retained success or a fresh result. In the fresh case the planner produced a validated plan for the assembled snapshot and the handler published its encoded rows before replying. Identifying the invocation that reached the caller and connecting later reads to this upload generation remain {bpref "grpc-placement-session-refinement"}[open].
+:::
+
+In `lean-tests/PlacementUpload.lean`, a planner reports failure with status OK. Finish, its retry and Read all return an internal error after one planner call.
 
 :::theorem "placement-upload-recovery" (parent := "planner-rpc-implementation") (uses := "placement-upload-handler, placement-upload-conversation") (lean := "Hydra.Scheduler.Grpc.Upload.Server.recovery_iff, Hydra.Scheduler.Grpc.Upload.Server.false_zero, Hydra.Scheduler.Grpc.Upload.Client.Submitted.session, Hydra.Scheduler.Grpc.Upload.Client.run_correspondence")
 Fix a successful solve and successful read loop. Given compatible lookups from that generation and faithful decoding, recovery equals that solve iff a zero declaration implies an empty result. Positive counts meet the first page check. False zero yields empty advice without reading. Another invocation could legitimately return empty.

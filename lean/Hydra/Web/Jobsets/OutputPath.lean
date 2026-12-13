@@ -1,6 +1,7 @@
 module
 
 public import Hydra.Jobset.Service
+public import Hydra.Evaluator.Outputs
 
 /-! Compare a realized path with the registered output declaration.
 A floating output may have no literal path. -/
@@ -11,20 +12,14 @@ open Hydra.Jobset
 
 /-- One declaration of the requested output, with agreement on any literal path. -/
 public def agrees (outputs : Array (String × Option String)) (name path : String) : Bool :=
-  match (outputs.filter (·.1 == name)).toList.map Prod.snd with
-  | [expected] => expected.all (· == path)
-  | _ => false
+  Hydra.Evaluator.Outputs.agrees outputs name path
 
 /-- Exactly one declaration matches the name, and any literal path matches the realization. -/
 public theorem agrees_iff (outputs : Array (String × Option String)) (name path : String) :
     agrees outputs name path = true ↔
       ∃ expected, (outputs.filter (·.1 == name)).toList.map Prod.snd = [expected] ∧
         ∀ literal ∈ expected, literal = path := by
-  unfold agrees
-  generalize (outputs.filter (·.1 == name)).toList.map Prod.snd = paths
-  cases paths with
-  | nil => simp
-  | cons expected rest => cases rest <;> cases expected <;> simp
+  exact Hydra.Evaluator.Outputs.agrees_iff outputs name path
 
 /-- Only expose a currently retained root consistent with the registered
 selection and any surviving local realization of the same work. Neither
@@ -62,7 +57,7 @@ public theorem checkRetained_other (outputs : Array (String × Option String))
     (observed : Publication × Option String) :
     checkRetained (outputs.push (other, extra)) name realized observed =
       checkRetained outputs name realized observed := by
-  simp [checkRetained, agrees, distinct]
+  simp [checkRetained, agrees, Hydra.Evaluator.Outputs.agrees, Hydra.Evaluator.Outputs.named, distinct]
 
 /-- After a restart a floating declaration alone cannot disambiguate a
 retained path. A surviving realization can exclude a conflicting path. -/
@@ -71,6 +66,6 @@ public theorem floating_path (name path other : String) (distinct : other ≠ pa
     let observed : Publication × Option String := (⟨"prod", true, none⟩, some path)
     (checkRetained outputs name none observed).2 = some path ∧
       (checkRetained outputs name (some other) observed).2 = none := by
-  simp [checkRetained, agrees, distinct]
+  simp [checkRetained, agrees, Hydra.Evaluator.Outputs.agrees, Hydra.Evaluator.Outputs.named, distinct]
 
 end Hydra.Web.Jobsets.OutputPath

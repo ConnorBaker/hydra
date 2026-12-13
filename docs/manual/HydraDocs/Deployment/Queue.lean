@@ -197,6 +197,24 @@ Enable `realizationEligibility` on every named issuer. Older binaries can ignore
   * Query failure or unsupported system withholds the offer. The check stages nothing. Workers still prepare inputs. A grant fixes the worker.
 :::
 
+## Enroll and drain a worker
+%%%
+tag := "executor-operator"
+%%%
+
+Before accepting work, use the {bpref "executor-directory-command"}[operator command] to control which configured routes can receive grants. Initialize the empty named queue with `nix run .#hydra-scheduler -- reconcile ./queue.json --once`. Add `"executorDirectory":{"psql":"/absolute/path/to/psql"}` to the queue file. Configure a dedicated PostgreSQL writer in libpq for the operator and scheduler. For the builder above, register its current instance as follows.
+
+```
+umask 077
+export PGSERVICE=hydra_directory
+hydra_directory() { nix run .#hydra-scheduler -- directory ./queue.json "$@"; }
+hydra_directory provision
+hydra_directory show realization 19 > builder.json
+hydra_directory register builder.json node-1 127.0.0.1 50070
+```
+
+For the evaluator, use `hydra_directory show evaluation 7 east > evaluator.json` then `hydra_directory register evaluator.json node-2 127.0.0.1 50060`. To begin draining the builder, run `hydra_directory show realization 19 > current.json`, inspect it and run `hydra_directory drain current.json`. Read again before `withdraw` or another `register`. Draining and withdrawal remain available after removal from the roster. Neither revokes a grant or stops a submission already past its last check.
+
 ## Show the winning worker’s output
 
 After success the {bpref "scheduled-report-path"}[gateway] shows `reportedPath` only for one matching evaluator entry with an absolute path. Floating outputs can show only the derivation. By default `outputPath` and `publication` stay empty.

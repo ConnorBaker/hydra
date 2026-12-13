@@ -223,7 +223,21 @@ At a fixed snapshot, the projected caller can observe success exactly when polic
 If the change commits and its reply is lost, every answered retry of the same request returns false while replacements preserve identity and the role’s revision never decreases.
 :::
 
-A cut can also precede application. If a competitor changes the same role first, the identical retry returns the same negative reply. Read the current entry to learn which route is recorded. A {bpref "jobset-registration-protected-replay"}[trigger retry] can instead recover the original run because the registry retains its binding. Authenticating the registrar and preserving the directory across controllers remain provider obligations.
+:::theorem "executor-registration-effect" (parent := "protocols") (uses := "executor-registration, executor-directory-observation") (lean := "Hydra.Protocol.ExecutorRegistration.Agrees, Hydra.Protocol.ExecutorRegistration.AtomicAt, Hydra.Protocol.ExecutorRegistration.AtomicAt.of_role, Hydra.Protocol.ExecutorRegistration.submit_effect, Hydra.Protocol.ExecutorRegistration.readback_iff, Hydra.Protocol.ExecutorRegistration.submit_read")
+To interpret a submitted change, identify the provider states immediately before and after its comparison. The provider must preserve the directory identity and accept exactly when the identity and revision match and the change applies. Check the resulting entry and revision for that role. Other roles must stay unchanged and rejection must preserve every entry and revision.
+
+Success installs the change and consumes one revision. A later successful read in the same history satisfies the {bpref "executor-directory-observation"}[observation law] for that role. The directory identity must match. At the new revision, the read must show the exact installed entry or its removal. At a higher revision, the law places no restriction on the entry. This check alone cannot establish the full history.
+:::
+
+For example, absence at revisions 2 and 3 passes the observation check. After withdrawal at revision 2, only registration can consume the next revision, so revision 3 must contain an entry.
+
+:::theorem "executor-registration-retry" (parent := "protocols") (uses := "executor-registration-effect, authority-call-retry") (lean := "Hydra.Protocol.ExecutorRegistration.Retried, Hydra.Protocol.ExecutorRegistration.submit_retry, Hydra.Protocol.ExecutorRegistration.drain_ambiguous")
+Suppose the first submission succeeds at the server. With the same policy, both comparisons checked as above and the revision preserved or increased in the same directory, a completed exact retry returns false and changes nothing. These results admit a caller trace with a cut before delivery of the first reply.
+
+For an occupied role, allow both a drain and a withdrawal at the current revision. The caller hears the same failed drain retry if the drain committed before the cut or if the cut came first and a competing withdrawal won. Both outcomes have the same revision. Only the drain retains the route.
+:::
+
+Read the current entry to learn which route is recorded. A {bpref "jobset-registration-protected-replay"}[trigger retry] can instead recover the original run because the registry retains its binding. Adapters must justify caller authentication, the order of actual calls and reads across controllers, and where a connection cut occurred.
 
 # Jobset gateway
 %%%
@@ -966,8 +980,8 @@ Both roles can terminate on the projection of any such finite service path from 
 
 The {bpref "native-placement-upload"}[upload client] checks the combined plan against the original snapshot. A matching position alone cannot establish which plan supplied a page.
 
-:::theorem "grpc-placement-session-refinement" (parent := "placement-protocol") (uses := "paired-unary-placement, unary-reused-connection, snapshot-placement-service, unary-placement-client, placement-upload-handler, placement-upload-recovery, placement-upload-table, placement-upload-input") (tags := "open-obligation")
-*Open obligation.* The {bpref "unary-placement-client"}[unary caller] classifies returned outcomes at the transport boundary. Establish {bpref "paired-unary-placement"}[invocation pairing and codec fidelity] for unary calls. Match upload failures and cuts to caller events.
+:::theorem "grpc-placement-session-refinement" (parent := "placement-protocol") (uses := "paired-unary-placement, native-placement-routes, unary-reused-connection, snapshot-placement-service, unary-placement-client, placement-upload-handler, placement-upload-recovery, placement-upload-table, placement-upload-input") (tags := "open-obligation")
+*Open obligation.* The {bpref "unary-placement-client"}[unary caller] classifies returned outcomes at the transport boundary. Match each unary call to its {bpref "native-placement-routes"}[handler invocation] and establish {bpref "paired-unary-placement"}[codec fidelity]. Match upload failures and cuts to caller events.
 
 * {bpref "placement-upload-delivery"}[Input delivery] must tie Begin to its allocation and Append to each exact edit. The {bpref "placement-upload-input"}[assembly law] needs faithful decoding within one generation. Matching acknowledgements can hide reordered requests.
 

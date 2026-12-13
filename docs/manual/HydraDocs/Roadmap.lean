@@ -175,7 +175,7 @@ Two reads of the first output agree with the sole interpretation and return a us
 Configured jobset execution
 :::
 
-:::theorem "web-jobset-publication" (parent := "running-jobset") (uses := "job-output-to-store, early-job-admission, report-materialization-runtime, remote-discovery-refinement, evaluation-start-transport-refinement, jobset-gateway-transport-refinement, assignment-grant-recovery, request-policy-refinement, publication-acknowledgment-refinement") (tags := "open-obligation")
+:::theorem "web-jobset-publication" (parent := "running-jobset") (uses := "job-output-to-store, early-job-admission, report-materialization-runtime, remote-discovery-refinement, evaluation-start-transport-refinement, jobset-gateway-transport-refinement, assignment-grant-recovery, request-policy-refinement, publication-acknowledgment-refinement, captured-display-reads") (tags := "open-obligation")
 *Open obligation.* Link the configured jobset’s durable trigger to observed publication. An eligible positive must be able to reach realization during evaluation. Gateway replacement must recover outstanding work from retained authority and resume the same attributed attempt when the evaluator is available. After covered failures the web view must cite the exact decision and publication evidence.
 :::
 

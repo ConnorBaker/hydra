@@ -35,8 +35,8 @@ variable {Route : Type}
 checks the advertised instance and destination against its own roster. -/
 public def Snapshot.routes (s : Snapshot Route) (id : Identity)
     (approve : Role → Entry Route → Bool) : LiveAdmission.Routes UInt64 UInt64 String :=
-  fun call => decide (s.identity = id) && (Role.ofCall call).any fun role =>
-    (s.lookup role).any fun entry => !entry.draining && approve role entry
+  Observation.routes s.observation id Role.ofCall fun role entry =>
+    !entry.draining && approve role entry
 
 /-- Both a static snapshot and a fresh provider read supply the same
 observation hook for named admission. -/
@@ -50,9 +50,20 @@ public theorem Snapshot.routes_iff (s : Snapshot Route) (id : Identity)
     s.routes id approve call = true ↔
       s.identity = id ∧ ∃ role entry, Role.ofCall call = some role ∧
         s.lookup role = some entry ∧ entry.draining = false ∧ approve role entry = true := by
-  cases h : Role.ofCall call with
-  | none => simp [routes, h]
-  | some role => simp [routes, h, Option.any_eq_true]
+  rw [routes, Observation.routes_iff]
+  cases h : Role.ofCall call <;> simp [observation]
+
+/-- An unchanged role revision preserves this admission check across a
+serialized history, even if other roles on the same machine have changed. -/
+public theorem Snapshot.routes_eq {s t : Snapshot Route}
+    (history : Relation.ReflTransGen (fun x y : Snapshot Route =>
+      ∃ role revision change, x.apply role revision change = some y) s t)
+    (id : Identity) (approve : Role → Entry Route → Bool)
+    {call : Call UInt64 UInt64 String} {role : Role}
+    (resolved : Role.ofCall call = some role) (same : t.revision role = s.revision role) :
+    t.routes id approve call = s.routes id approve call :=
+  Observation.routes_eq id (fun role (entry : Entry Route) => !entry.draining && approve role entry)
+    resolved (Snapshot.advances history role) same
 
 /-- Success at the pre-submission recheck requires a matching observation
 and the original authorization. A withdrawal after the observation may

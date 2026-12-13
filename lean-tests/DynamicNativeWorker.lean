@@ -1,6 +1,7 @@
 import Hydra.Agent.Recovery
 import Hydra.Agent.Grpc
 import Hydra.Completion.ReservedSQLite
+import Hydra.Evaluator.DerivationEvidence
 import Hydra.Evaluator.Grpc.Endpoint
 
 open Lean Hydra Hydra.Agent Hydra.Agent.Grpc Hydra.Completion
@@ -10,6 +11,24 @@ open Std.Net Std.Async
 private def expect [DecidableEq α] [Repr α] (label : String) (actual expected : α) : IO Unit := do
   unless actual = expected do
     throw (IO.userError s!"{label}: expected {repr expected}, got {repr actual}")
+
+private def checkDeclarations : IO Unit := do
+  let path := some "/nix/store/result"
+  let job : Evaluator.Iets.Job := ⟨"/nix/store/example.drv", #[("out", path), ("dev", path)]⟩
+  let select := fun j => Evaluator.DerivationEvidence.request "/nix/store" j "out"
+  let selected ← IO.ofExcept (select job)
+  expect "single floating declaration" (select { job with outputs := #[("out", none)] }).isOk true
+  for (first, second) in [(path, some "/nix/store/wrong"), (path, path), (none, path),
+      (path, none), (none, none)] do
+    expect "ambiguous selected output"
+      (select { job with outputs := #[("out", first), ("out", second)] }).isOk false
+  let drv : Evaluator.DerivationJson.Derivation :=
+    ⟨"x86_64-linux", #[("out", .inputAddressed "result")], #[], #[]⟩
+  let extra := { drv with outputs := drv.outputs.push ("out", .inputAddressed "wrong") }
+  let check := fun entries => (Evaluator.DerivationEvidence.observe selected ⟨entries⟩).isOk
+  expect "distinct output names can share a path" (check #[("example.drv", drv)]) true
+  expect "ambiguous graph declaration" (check #[("example.drv", extra)]) false
+  expect "ambiguous graph entry" (check #[("example.drv", drv), ("example.drv", extra)]) false
 
 private def instantiate (nix : String) (store builder system name field : String) : IO String := do
   let expression := r#"let job = derivation {
@@ -118,6 +137,7 @@ private def replacedDuringPreflight (sqlite database : System.FilePath) : IO Uni
 def main (arguments : List String) : IO Unit := do
   let [worker, sqlite, nix, nixStore, builder, system, dir] := arguments
     | throw (IO.userError "expected WORKER SQLITE NIX NIX-STORE BUILDER SYSTEM PRIVATE-DIRECTORY")
+  checkDeclarations
   let directory := System.FilePath.mk dir
   replacedDuringPreflight sqlite (directory / "preflight-race.sqlite")
   let storeRoot := directory / "store"

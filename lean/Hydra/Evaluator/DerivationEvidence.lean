@@ -2,6 +2,8 @@ module
 
 public import Hydra.Evaluator.DerivationJson
 public import Hydra.Evaluator.Iets
+public import Hydra.Evaluator.Outputs
+import all Hydra.Evaluator.DerivationJson
 
 /-!
 Connect a positive evaluation report to the selected entry of a derivation
@@ -24,14 +26,24 @@ public structure Request (storeDir : System.FilePath) (job : Iets.Job) (name : S
   pathMatches : (storeDir / basename).toString = job.drvPath
   /-- The job reported this selected output and optional path. -/
   reported : (name, reportedPath) ∈ job.outputs
+  /-- No second declaration can be hidden behind the selected one. -/
+  unique : Outputs.named job.outputs name = [reportedPath]
 
 private theorem namedEntry_mem {α : Type} {entries : Array (String × α)}
-    {name key : String} {value : α} (found : entries.find? (fun entry => entry.1 == name) =
-      some (key, value)) : (name, value) ∈ entries := by
-  have equal : key = name := beq_iff_eq.mp
-    (Array.find?_some (p := fun entry : String × α => entry.1 == name) found)
-  rw [← equal]
-  exact Array.mem_of_find?_eq_some found
+    {name : String} {value : α} (found : Outputs.named entries name = [value]) :
+    (name, value) ∈ entries := by
+  have mem : value ∈ Outputs.named entries name := by simp [found]
+  simp [Outputs.named] at mem
+  exact mem
+
+/-- A checked request agrees with a path exactly when its optional
+literal does. A floating output still requires a single declaration. -/
+public theorem Request.agrees_iff {storeDir : System.FilePath} {job : Iets.Job}
+    {name : String} (selected : Request storeDir job name) (path : String) :
+    Outputs.agrees job.outputs name path = true ↔
+      ∀ literal ∈ selected.reportedPath, literal = path := by
+  rw [Outputs.agrees_iff, selected.unique]
+  simp
 
 /-- Validate the derivation path and one literal output name before issuing
 a store query or constructing a Nix installable. -/
@@ -46,16 +58,17 @@ public def request (storeDir : System.FilePath) (job : Iets.Job) (name : String)
     unless !name.isEmpty && !name.contains ',' && !name.contains '^' && !name.contains '#' &&
         name != "*" do
       throw s!"expected one named output, received {name}"
-    match found : job.outputs.find? (fun entry => entry.1 == name) with
-    | none => throw s!"output {name} was absent from the admitted job for {job.drvPath}"
-    | some (_, path) =>
+    match found : Outputs.named job.outputs name with
+    | [] => throw s!"output {name} was absent from the admitted job for {job.drvPath}"
+    | [path] =>
       if let some path := path then
         let some outputBase := (System.FilePath.mk path).fileName
           | throw s!"expected a reported output path in {storeDir}, received {path}"
         unless outputBase != "." && outputBase != ".." &&
             (storeDir / outputBase).toString == path do
           throw s!"expected a reported output path in {storeDir}, received {path}"
-      return ⟨basename, path, samePath, namedEntry_mem found⟩
+      return ⟨basename, path, samePath, namedEntry_mem found, found⟩
+    | _ => throw s!"duplicate output {name} in the admitted job for {job.drvPath}"
   else
     throw s!"expected a derivation path in {storeDir}, received {job.drvPath}"
 
@@ -86,21 +99,30 @@ public structure Observation {storeDir : System.FilePath} {job : Iets.Job} {name
   declares : (name, declaration) ∈ derivation.outputs
   /-- Literal paths from both observations agree whenever both are known. -/
   pathsAgree : agrees storeDir selected.reportedPath declaration
+  /-- One entry in the supplied graph names this derivation. -/
+  uniqueEntry : Outputs.named document.derivations selected.basename = [derivation]
+  /-- This entry has only one declaration of the selected output. -/
+  uniqueOutput : Outputs.named derivation.outputs name = [declaration]
 
 /-- Check the graph returned by a trusted origin or realizing-store query. -/
 public def observe {storeDir : System.FilePath} {job : Iets.Job} {name : String}
     (selected : Request storeDir job name) (document : Document) :
     Except String (Observation selected document) := do
-  match documents : document.find? selected.basename with
-  | none => throw s!"{job.drvPath} was absent from the selected store's derivation document"
-  | some derivation =>
-    match declares : derivation.outputs.find? (fun entry => entry.1 == name) with
-    | none => throw s!"output {name} was absent from the derivation document for {job.drvPath}"
-    | some (_, declaration) =>
+  match entry : Outputs.named document.derivations selected.basename with
+  | [] => throw s!"{job.drvPath} was absent from the selected store's derivation document"
+  | [derivation] =>
+    have documents : document.find? selected.basename = some derivation := by
+      have h := congrArg List.head? entry
+      simpa [Outputs.named, Document.find?, List.head?_filter] using h
+    match declares : Outputs.named derivation.outputs name with
+    | [] => throw s!"output {name} was absent from the derivation document for {job.drvPath}"
+    | [declaration] =>
       if pathsAgree : agrees storeDir selected.reportedPath declaration then
-        return ⟨derivation, declaration, documents, namedEntry_mem declares, pathsAgree⟩
+        return ⟨derivation, declaration, documents, namedEntry_mem declares, pathsAgree, entry, declares⟩
       else
         throw s!"output {name} in the admitted job disagrees with the derivation document"
+    | _ => throw s!"duplicate output {name} in the derivation document for {job.drvPath}"
+  | _ => throw s!"duplicate derivation entry for {job.drvPath}"
 
 /-- When both observations supply literal paths, the selected evaluator path
 is exactly the path denoted by the declared basename in this store. -/

@@ -60,7 +60,8 @@ private def finish (state : State) (wire : UploadPosition) : Transfer UploadAck 
     | .compute pages => do
       let result ← liftM (m := IO)
         (Server.solve state.planner state.policy.retainedBytes header pages)
-      edit state (.publish wire.upload_id result)
+      let _ ← edit state (.publish wire.upload_id result)
+      pure result
   ExceptT.mk (pure (Server.finishReply wire header result))
 
 private def read (state : State) (limits : Limits) (wire : UploadPosition) : Transfer UploadOutputPage := do
@@ -74,22 +75,30 @@ private def release (state : State) (wire : UploadId) : Transfer UploadAck :=
 private def text : WireType × Bool := (.lengthDelimited, true)
 private def nested : WireType × Bool := (.lengthDelimited, false)
 
-private def registerMethod (server : _root_.Grpc.Server) (limits : Limits) (name : String)
+private def handleMethod (limits : Limits)
     (fields : Array (WireType × Bool)) (decode : ByteArray → Except String Request)
-    (handle : Request → Nat → Transfer Reply) (encode : Reply → ByteArray) : _root_.Grpc.Server :=
-  Hydra.Transport.Grpc.registerUnary server service name fun payload => do
+    (handle : Request → Nat → Transfer Reply) (encode : Reply → ByteArray) : _root_.Grpc.UnaryHandler :=
+  fun payload => do
     if payload.size > limits.requestBytes then
       return (ByteArray.empty, .resourceExhausted "scheduler upload message is too large")
     match Grpc.checkFields payload fields *> decode payload with
     | .error cause => return (ByteArray.empty, .invalidArgument cause)
     | .ok request =>
       match ← (handle request payload.size).run with
-      | .error cause => return (ByteArray.empty, cause)
+      | .error cause =>
+        if cause.code == .ok then
+          return (ByteArray.empty, .internal "upload returned OK as an error")
+        return (ByteArray.empty, cause)
       | .ok reply =>
         let response := encode reply
         if response.size > limits.replyBytes then
           return (ByteArray.empty, .resourceExhausted "scheduler upload reply is too large")
         return (response, .ok)
+
+private def registerMethod (server : _root_.Grpc.Server) (limits : Limits) (name : String)
+    (fields : Array (WireType × Bool)) (decode : ByteArray → Except String Request)
+    (handle : Request → Nat → Transfer Reply) (encode : Reply → ByteArray) : _root_.Grpc.Server :=
+  Hydra.Transport.Grpc.registerUnary server service name (handleMethod limits fields decode handle encode)
 
 /-- Add an in-memory positional upload service to an existing native listener.
 Use `handler` for the parser and encoded request guard. -/

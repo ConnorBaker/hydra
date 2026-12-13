@@ -11,6 +11,7 @@ import Hydra.Web.Jobsets.SharedResult
 import Hydra.Web.Jobsets.EvaluationAdmission
 import Hydra.Web.Jobsets.IetsDurableEvaluator
 import Hydra.Web.Jobsets.NativeWorker
+import Hydra.Web.Jobsets.NativeAdmission
 import Hydra.Web.Jobsets.NamedQueue
 import Hydra.Agent.RecoveryPostgres.RouteConfig
 import Hydra.Controller.JobsetRunRegistry.ColocatedSQLite
@@ -97,11 +98,15 @@ structure RemoteConfig where
   namedQueue : Option NamedQueue.Config := none
   /-- Separate registration and reads from the controllers polling PostgreSQL. -/
   headlessReconciliation : Bool := false
+  /-- Issue native realization grants only through the shared admission journal. -/
+  plannedRealization : Bool := false
 
 instance : FromJson RemoteConfig where
   fromJson? json := do
     let fields ← json.getObj?
     return {
+      plannedRealization := (← (fields.get? "plannedRealization").mapM
+        (fromJson? (α := Bool))).getD false
       headlessReconciliation := (← (fields.get? "headlessReconciliation").mapM
         (fromJson? (α := Bool))).getD false
       evaluator := (← (fields.get? "evaluator").mapM (fromJson? (α := Option RemoteEvaluator))).join
@@ -173,6 +178,7 @@ private structure Stores where
   reservedPublication : Option ReservedPublication
   evaluation : Option EvaluationAdmission.Pool
   worker : Option NativeWorker.Pool
+  admission : Option NativeAdmission.Controller
 
 private def pinnedTool (executable : Option System.FilePath) (environment : String) : IO System.FilePath := do
   let path ← match executable with
@@ -183,10 +189,22 @@ private def pinnedTool (executable : Option System.FilePath) (environment : Stri
   unless path.isAbsolute do throw (IO.userError s!"expected an absolute path for {environment}")
   return path
 
+/-- Preserve existing bytes for both direct modes. A planned authority must
+reject an issuer that can bypass the shared proposal journal. -/
+private def workerBinding (headless planned : Bool) (route : ByteArray) : ByteArray :=
+  let worker := toJson (RegistrationSql.encodeHex route)
+  if planned then
+    (Json.mkObj [("headlessReconciliation", .bool true), ("plannedRealization", .bool true),
+      ("worker", worker)]).compress.toUTF8
+  else if headless then
+    (Json.mkObj [("headlessReconciliation", .bool true), ("worker", worker)]).compress.toUTF8
+  else route
+
 private def RemoteRegistry.open (config : RemoteRegistry) (direct : Option Tools)
     (reservations : Option RemoteReservations) (publication : Option Publication.Config)
     (evaluation : Option (EvaluationAdmission.Config × Array String))
-    (worker : Option NativeWorker.Config) (managedEvaluation scheduled headless : Bool) : IO Stores := do
+    (worker : Option NativeWorker.Config) (managedEvaluation scheduled headless planned : Bool)
+    (planner : Option NativeAdmission.Planner) : IO Stores := do
   let last := UInt64.ofNatLT (UInt64.size - 1) (by decide)
   match config with
   | .sqlite database executable =>
@@ -197,31 +215,31 @@ private def RemoteRegistry.open (config : RemoteRegistry) (direct : Option Tools
     let intents ← SQLiteRealizationRegistration.openRegistration sqlite database first last
     let completion ← Hydra.Completion.SQLite.openGuardedStore sqlite database
     if scheduled then
-      return ⟨triggers, intents, completion, none, none, none, none, none⟩
+      return ⟨triggers, intents, completion, none, none, none, none, none, none⟩
     let some tools := direct | throw (IO.userError "missing direct execution tools")
     if let some worker := worker then
       let some declared := reservations | throw (IO.userError "native worker dispatch requires a reservation pool")
       unless worker.movableEndpoint == some true || worker.dynamicScope.isSome do
         SQLiteMode.bind sqlite database (.nativeWorker (worker.binding tools))
       let native ← NativeWorker.openSQLite sqlite database declared.pool declared.slots.toUInt64 worker tools
-      return ⟨triggers, intents, completion, none, none, none, evaluation, some native⟩
+      return ⟨triggers, intents, completion, none, none, none, evaluation, some native, none⟩
     match reservations, publication with
     | some declared, some configuration =>
       let destination ← Publication.openDestination tools configuration
       let pool ← SharedRealization.openEvidenceSQLite sqlite database declared.pool declared.slots.toUInt64
       SQLiteMode.bind sqlite database (.reservedRetained destination.binding)
-      return ⟨triggers, intents, completion, none, none, some ⟨destination, pool⟩, evaluation, none⟩
+      return ⟨triggers, intents, completion, none, none, some ⟨destination, pool⟩, evaluation, none, none⟩
     | some declared, none =>
       SQLiteMode.bind sqlite database (.sharedResult (SharedResult.binding tools))
       let shared ← SharedRealization.openEvidenceSQLite sqlite database declared.pool declared.slots.toUInt64
-      return ⟨triggers, intents, completion, some shared, none, none, evaluation, none⟩
+      return ⟨triggers, intents, completion, some shared, none, none, evaluation, none, none⟩
     | none, some configuration =>
       let gateway ← Publication.openGateway sqlite database tools configuration
       SQLiteMode.bind sqlite database (.retained gateway.binding)
-      return ⟨triggers, intents, completion, none, some gateway, none, evaluation, none⟩
+      return ⟨triggers, intents, completion, none, some gateway, none, evaluation, none, none⟩
     | none, none =>
       SQLiteMode.bind sqlite database .ordinary
-      return ⟨triggers, intents, completion, none, none, none, evaluation, none⟩
+      return ⟨triggers, intents, completion, none, none, none, evaluation, none, none⟩
   | .postgres executable target routed =>
     let some tools := direct | throw (IO.userError "missing direct execution tools")
     if worker.isSome && target.isNone && routed.isNone then
@@ -254,15 +272,14 @@ private def RemoteRegistry.open (config : RemoteRegistry) (direct : Option Tools
     let triggers ← PostgresJobsetRunRegistry.openWith execute
     let intents ← PostgresRealizationRegistration.openWith execute 0 last
     let completion ← Hydra.Completion.Postgres.openGuardedWith execute
-    -- Preserve the original bytes for existing deployments. The split
-    -- role gets its own binding so a stale gateway cannot resume polling.
-    let binding := worker.map fun config =>
-      let route := config.binding tools
-      if headless then (Json.mkObj [("headlessReconciliation", .bool true),
-        ("worker", toJson (RegistrationSql.encodeHex route))]).compress.toUTF8 else route
+    let binding := worker.map fun config => workerBinding headless planned (config.binding tools)
     let evaluation ← EvaluationAdmission.openPostgres execute evaluationPolicy
       (PostgresMode.statement binding scope evaluationPolicy.poolBinding)
-    return ⟨triggers, intents, completion, none, none, none, evaluation, native⟩
+    let admission ← planner.mapM fun plan => do
+      let (some pool, some worker) := (reservations, native)
+        | throw (IO.userError "planned realization requires a reserved native worker")
+      NativeAdmission.openWith execute pool.pool pool.slots worker plan
+    return ⟨triggers, intents, completion, none, none, none, evaluation, native, admission⟩
 
 def RemoteEvaluator.endpoint (evaluator : RemoteEvaluator) : Grpc.Endpoint :=
   { host := evaluator.host, port := evaluator.port.toUInt16 }
@@ -277,26 +294,6 @@ private def configuredProfile (config : RemoteConfig) (jobset : Jobset) : IO Pro
     evaluationArgs := jobset.evaluationArgs
     bindingDescriptor := ← IetsDurableEvaluator.bindingDescriptor (profile.managedExecution.getD false)
       profile.nixEvalJobs profile.inputArtifact }
-
-private structure WorkEvidence where
-  derivationPath : String
-  outputs : Array (String × Option String)
-  originStore : Option String := none
-  deriving FromJson
-
-private def WorkEvidence.encode (derivationPath : String) (outputs : Array (String × Option String)) : ByteArray :=
-  (Json.mkObj [("derivationPath", toJson derivationPath), ("outputs", toJson outputs)]).compress.toUTF8
-
-private def WorkEvidence.decode (intent : SelectedIntent) : IO WorkEvidence := do
-  let some text := String.fromUTF8? intent.evidence | throw (IO.userError "invalid registered work evidence")
-  let json ← IO.ofExcept (Json.parse text)
-  if (json.getObjVal? "parent").isOk then
-    let report ← IO.ofExcept (ShardAuthority.Materialize.SelectedIntent.report? intent)
-    let producer ← IO.ofExcept (ShardAuthority.Materialize.Report.producer report)
-    let job ← IO.ofExcept (ShardAuthority.Materialize.Report.job report)
-    return ⟨job.drvPath, job.outputs, some producer.originStore⟩
-  let evidence : WorkEvidence ← IO.ofExcept (fromJson? json)
-  return { evidence with originStore := none }
 
 private structure BuildObservation where
   active : Bool := false
@@ -482,14 +479,37 @@ private def RemoteService.buildReservedPublication (service : RemoteService) (pu
         if ← lease.complete decision then return some (.ok realized.result)
         return none
 
+/-- One controller step. Leave unknown work, a missing grant and a hold
+awaiting retirement eligible for the next recovery pass. -/
+def RemoteConfig.advanceWorker (remote : RemoteConfig) (worker : NativeWorker.Pool)
+    (key : Key) (job : Iets.Job) (output : String) : IO Unit := do
+  let advance := if remote.plannedRealization then worker.advanceGranted else worker.advance
+  unless ← advance key job output do
+    throw (IO.userError "Native worker completion or retirement remains unconfirmed")
+
+/-- In planned mode a completed step requires the consumer of an existing
+grant to confirm a terminal decision and no remaining hold for that grant. -/
+theorem RemoteConfig.planned_step {remote : RemoteConfig} (planned : remote.plannedRealization = true)
+    (worker : NativeWorker.Pool) (key : Key) (job : Iets.Job) (output : String)
+    (s t : ST.Internal.Void IO.RealWorld) :
+    remote.advanceWorker worker key job output s = .ok () t ↔
+      worker.advanceGranted key job output s = .ok true t := by
+  simp only [advanceWorker, planned, ite_true]
+  constructor
+  · intro done
+    obtain ⟨b, _, called, finish⟩ := Hydra.EST.bind_ok.mp done
+    cases b <;> cases finish
+    exact called
+  · intro called
+    exact Hydra.EST.bind_ok.mpr ⟨_, _, called, rfl⟩
+
 private def RemoteService.build (service : RemoteService) (run : DurableReceipt)
     (intent : SelectedIntent) (key : Key) : IO Bool := do
   if let some worker := service.stores.worker then
     let evidence ← WorkEvidence.decode intent
     if ← IO.checkCanceled then return false
     service.observeBuild run key do
-      unless ← worker.advance key ⟨evidence.derivationPath, evidence.outputs⟩ intent.origin.selection do
-        throw (IO.userError "Native worker completion or retirement remains unconfirmed")
+      service.remote.advanceWorker worker key ⟨evidence.derivationPath, evidence.outputs⟩ intent.origin.selection
       return none
     return true
   if let some publication := service.stores.reservedPublication then
@@ -886,14 +906,17 @@ private def profileBinding (profile : Profiles.Profile) (route : RemoteEvaluator
   IetsDurableEvaluator.binding profile executable
 
 private def configureRemoteService (jobsets : Array Jobset) (remote : RemoteConfig)
-    (fallback : Option String) (direct : Option Config) : IO RemoteService := do
+    (fallback : Option String) (direct : Option Config)
+    (planner : Option NativeAdmission.Planner := none) : IO RemoteService := do
+  if remote.plannedRealization && !remote.headlessReconciliation then
+    throw (IO.userError "plannedRealization requires headlessReconciliation")
   if remote.headlessReconciliation then
     IO.ofExcept remote.checkHeadless
     if jobsets.isEmpty then throw (IO.userError "headlessReconciliation requires a configured jobset")
   if remote.namedQueue.isNone && direct.isNone then
     throw (IO.userError "a gateway without local tools requires namedQueue")
   if direct.any (·.realizationPlanner.isSome) then
-    throw (IO.userError "realizationPlanner currently applies to process-local direct realization")
+    throw (IO.userError "a remote realizationPlanner belongs only on the planned --reconcile controller")
   validateJobsets jobsets
   let routes := remote.evaluator.toList.toArray ++ remote.retainedEvaluators
   let routeNames := routes.map (·.authority)
@@ -981,6 +1004,7 @@ private def configureRemoteService (jobsets : Array Jobset) (remote : RemoteConf
   let evaluation := remote.evaluationAdmission.map (·, authorities)
   let stores ← remote.registry.open (direct.map (·.tools)) remote.reservations remote.publication evaluation
     remote.realizationWorker managedEvaluation remote.namedQueue.isSome remote.headlessReconciliation
+    remote.plannedRealization planner
   let stores := match attached with
     | none => stores
     | some (_, _, registry) => { stores with triggers := registry }
@@ -1044,13 +1068,33 @@ def withRemoteService (config : Config) (remote : RemoteConfig)
   let service ← openDirect config remote
   service.withGateway (if service.scheduled.isSome then id else service.withPolling) use
 
-/-- Poll retained triggers without exposing a web listener. Each controller
-has its own scan position and tasks. They share one registration history,
-evaluator authority, realization pool and native worker policy. -/
-def withReconciliation (config : Config) (remote : RemoteConfig) (use : IO α) : IO α := do
+/-- The advisory planner cannot block observation and retirement of prior
+grants. A failed pass leaves durable proposals for the next pass. -/
+private def RemoteService.withAdmission (service : RemoteService)
+    (controller : NativeAdmission.Controller) (use : IO α) : IO α := do
+  let scopes := service.targets.map fun jobset => (jobset.project, jobset.name)
+  let task ← BaseIO.asTask (prio := .dedicated) do
+    while !(← IO.checkCanceled) do
+      let pass := controller.run service.durable scopes service.stores.intents service.evaluator.available
+      if let .error cause ← pass.toBaseIO then
+        discard <| (IO.eprintln s!"hydra-web-gateway: realization admission failed: {cause}").toBaseIO
+      IO.sleep 2000
+  try service.withPolling use
+  finally IO.cancel task
+
+/-- Poll retained triggers without exposing a web listener. In planned mode
+one controller loop proposes grants and another revisits registered work.
+Every replica uses the same registration history and reservation pools. -/
+def withReconciliation (config : Config) (remote : RemoteConfig) (use : IO α)
+    (planner : Option NativeAdmission.Planner := none) : IO α := do
   unless remote.headlessReconciliation do
     throw (IO.userError "expected remote.headlessReconciliation = true")
-  let service ← openDirect config remote
-  service.withPolling use
+  unless remote.plannedRealization == config.realizationPlanner.isSome &&
+      remote.plannedRealization == planner.isSome do
+    throw (IO.userError "plannedRealization and the controller realizationPlanner must be enabled together")
+  let service ← configureRemoteService config.jobsets remote (some config.tools.iets)
+    (some { config with realizationPlanner := none }) planner
+  let some controller := service.stores.admission | return ← service.withPolling use
+  service.withAdmission controller use
 
 end Hydra.Web.Jobsets

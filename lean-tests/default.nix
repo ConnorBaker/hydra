@@ -195,6 +195,17 @@ pkgs.runCommand "hydra-lean-laws" { } ''
       "" "$PGHOST" "$PGPORT" >> "$PGDATA/postgresql.conf"
     trap '${pkgs.coreutils}/bin/timeout --kill-after=5s 25s "$pg_bin/pg_ctl" -w -m immediate stop || true' EXIT
     ${pkgs.coreutils}/bin/timeout --kill-after=5s 30s "$pg_bin/pg_ctl" -w -l "$TMPDIR/postgres.log" start
+    "$pg_bin/createdb" native_admission
+    PGDATABASE=native_admission check_lean --run ${./PostgresNativeAdmission.lean} "$pg_bin/psql"
+    echo "Checking executor directory comparisons and recovery across controller restarts"
+    "$pg_bin/createdb" executor_directory
+    for mode in seed recover; do
+      PGDATABASE=executor_directory check_lean --run ${./ExecutorDirectoryPostgres.lean} "$mode" "$pg_bin/psql"
+    done
+    "$pg_bin/createdb" executor_directory_cli
+    PGDATABASE=executor_directory_cli ${pkgs.coreutils}/bin/timeout --kill-after=5s 90s \
+      ${pkgs.python3}/bin/python3 ${./ExecutorDirectoryCommand.py} \
+      ${leanLibrary}/bin/hydra-scheduler ${pkgs.sqlite.bin}/bin/sqlite3 "$pg_bin/psql"
     echo "Checking independently opened PostgreSQL promotion route clients"
     for mode in seed publish recover; do
       check_lean --run ${./PromotionRoute.lean} "$mode" postgres "$pg_bin/psql" postgres

@@ -52,6 +52,7 @@ import Hydra.Web.Jobsets.GatewayObservation
 import Hydra.Web.Jobsets.IetsDurableEvaluator
 import Hydra.Web.Jobsets.NamedQueue
 import Hydra.Web.Jobsets.NamedResult
+import Hydra.Web.Jobsets.NativeAdmission
 import Hydra.Web.Jobsets.NativeRegistration
 import Hydra.Web.Jobsets.NativeWorker
 import Hydra.Web.Jobsets.PostgresMode
@@ -66,6 +67,7 @@ import Hydra.Web.Jobsets.SharedResult
 import Hydra.Web.Jobsets.Inventory
 import Hydra.Web.Jobsets.Verdict
 import Hydra.Web.Jobsets.PublicationReads
+import Hydra.Web.Jobsets.PublicationReads.Capture
 import Hydra.Web.Jobsets.Refusal
 import Hydra.Web.Jobsets.OutputPath
 import VersoBlueprint
@@ -230,6 +232,30 @@ With `remote.headlessReconciliation` enabled, the gateway keeps registration and
 Separate controllers scan the same PostgreSQL history. Each owns its cursor and running tasks. They can recover the registered evaluation operation and the original fixed-profile realization grant. Authority checks govern launch and settlement. Neither registration nor a scan elects a leader.
 
 For {ref "headless-reconciliation"}[separate reconciliation], configure a fresh scope with an explicit fixed writer, evaluation admission and one reserved native worker. The PostgreSQL policy binding rejects switching modes afterward. Controllers must cover the registered jobsets. Every role must resolve a retained evaluator authority to the same persistent journal.
+
+:::theorem "native-planned-grant-recovery" (parent := "jobset-web-implementation") (uses := "headless-jobset-reconciliation") (lean := "Hydra.Web.Jobsets.NativeWorker.Pool.offer, Hydra.Web.Jobsets.NativeWorker.Pool.advanceGranted, Hydra.Web.Jobsets.NativeWorker.Pool.advanceGranted_receipt, Hydra.Web.Jobsets.NativeWorker.Pool.advanceGranted_missing")
+If the receipt lookup for a fixed offer returns `none`, `advanceGranted` returns false in the state left by the lookup. A true return requires a recorded grant for the offer’s first call in this pool.
+:::
+
+The worker consumer leaves grants to admission. Even if one planner omits the realization, a second controller can grant it. The call carries the claimant and descriptor but omits the worker name and endpoint. Bind them to this authority throughout recovery. A receipt can outlive dispatch or lose to a successor. Use `observe` to identify a winning result.
+
+The SQLite fixture in `NativeWorkerAuthority.lean` sees no reservation or worker command on a missing receipt, grants the offered call and retires its superseded hold after reopening. Conflicting declarations of the selected output block both placement and path recovery.
+
+:::theorem "native-realization-admission" (parent := "jobset-web-implementation") (uses := "headless-jobset-reconciliation, postgres-grant-proposal-journal") (lean := "Hydra.Web.Jobsets.NativeAdmission.openWith, Hydra.Web.Jobsets.NativeAdmission.Controller.run, Hydra.Web.Jobsets.NativeAdmission.authorize, Hydra.Web.Jobsets.NativeAdmission.authorize_some_iff")
+For the captured work, authorization returns a submission result exactly when a realization offers that full first-grant call and the submission produces that result and final state.
+:::
+
+A controller matches registered intents to retained selections by invocation, attempt number, segmented job name and output in its configured jobsets. It offers at most one fixed worker profile per matching realization. The materializer must bind each report to the right attempt. The profile and selection must remain valid through grant. This check also applies to retries. A failed plan selects no fresh work. Previously prepared calls can still recover or retry.
+
+In the PostgreSQL test, two controllers select different requests for the last slot. One holds it. The other proposal stays pending until the first unused dispatch retires and releases capacity.
+
+:::theorem "planned-realization-step" (parent := "jobset-web-implementation") (uses := "native-realization-admission, native-planned-grant-recovery") (lean := "Hydra.Web.Jobsets.RemoteConfig.advanceWorker, Hydra.Web.Jobsets.RemoteConfig.planned_step")
+In planned mode the native worker step completes exactly when `advanceGranted` returns true with the same final I/O state.
+:::
+
+A true return requires a terminal decision and no remaining hold for the recovered grant. The decision can be a failure.
+
+The controller runs admission separately from recovery. A missing grant or outstanding hold leaves work for another pass, even after report accounting. Repeated scans require retained histories and responsive authorities. A planner that always selects nothing can leave fresh requests waiting indefinitely.
 
 ## Remote registration and listener replacement
 
@@ -414,6 +440,18 @@ Suppose the durable display succeeds and passes that comparison. Require a posit
 
 The job’s displayed names and paths, in order, then admit attributed reads. The reads cover precisely the selected name and artifact pairs. Their set of artifacts equals the receipt’s roots.
 :::
+
+:::theorem "captured-display-reads" (parent := "jobset-web-implementation") (uses := "displayed-publication-reads, published-output-reads, joint-capture-transfer") (lean := "Hydra.Web.Jobsets.PublicationReads.capture_reads_iff")
+Fix a positive report for the registered attempt and input. Require a successful display whose rows for this job match one terminal bundle. In the same store namespace, use the requested destination selector to capture exactly the selected roots and check the result against the origin’s entire closure table. The receiving table must describe one coherent observation.
+
+This fixes a nonempty list of candidate replies in display order. They cover every selected name, even when two names share a path. The caller may read these replies exactly when it cites the original input and one admitted realization supplies each displayed path’s exact identity at this observation. The policy can leave unrelated outputs unspecified.
+:::
+
+:::theorem "changed-publication-dependency" (parent := "jobset-web-implementation") (uses := "captured-display-reads") (lean := "Hydra.Web.Jobsets.PublicationReads.changed_dependency")
+Two closed tables can agree on the exact root and record different NAR hashes for the same dependency. Comparing receiving rows with the origin rejects that change.
+:::
+
+The gateway must still obtain and authenticate the report, bundle and captures. Repeated matching metadata reads alone cannot establish an atomic observation or later availability.
 
 :::theorem "displayed-path-swap" (parent := "jobset-web-implementation") (uses := "displayed-bundle-check") (lean := "Hydra.Web.Jobsets.PublicationReads.swapped_paths")
 Swapping the paths of two outputs preserves the path multiset and permits a successful historical verdict. The bundle comparison rejects the swap.

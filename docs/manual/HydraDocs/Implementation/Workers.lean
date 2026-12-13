@@ -74,6 +74,7 @@ import Hydra.Controller.WarmPool.Incarnation
 import Hydra.Controller.WarmPool.Inspection
 import Hydra.Controller.WarmPool.Kubernetes
 import Hydra.Controller.WarmPool.Kubernetes.Incarnation
+import Hydra.Controller.WarmPool.Kubernetes.Launch
 import Hydra.Controller.WarmPool.Kubernetes.Readiness
 import Hydra.Controller.WarmPool.Pressure
 import Hydra.Controller.WarmPool.Pressure.Verified
@@ -718,6 +719,14 @@ Every readiness check, including enrollment and steady service, requires exactly
 An `activated` return with this provider gives a projected activation trace. After the acknowledged write, the provider reads the Deployment and then the Pod and ReplicaSet inventory. The UID used to reopen the gate belongs to the selected Pod reporting both `Running` and `Ready=True`. A terminal phase contradicts readiness even if the condition still says true.
 :::
 
+:::theorem "activated-worker-claim" (parent := "warm-pool-implementation") (uses := "kubernetes-activation-readiness, named-authority-served-claim, named-instance-claim, warm-worker-launch-gate") (lean := "Hydra.Controller.WarmPool.Kubernetes.Enforces, Hydra.Controller.WarmPool.Kubernetes.activated_start")
+Pair a fresh direct Start with its actual service exchange for the activated claimant. Activation reopens the gate for the selected running, ready Pod. If the journal still enforces that opening at the claim, Start used that Pod UID for the exact dispatch.
+
+The caller must justify the ordering, reply attribution and retained gate. Readiness can lapse without revoking an earlier opening. Directory approval supplies no launch permission.
+:::
+
+In `WarmPool.lean`, deleting only the gate formerly allowed an ordinary claim. The named SQLite authority now requires both gate and scaler membership absent for ordinary claims. Bound claims require the matching gate and a valid scaler epoch. Opening an older ordinary queue with no gates initializes the missing scaler table. Upgrade all launch writers before relying on this check. Recover inconsistent enrollments offline. Losing both records can still look like an unenrolled worker.
+
 These reads can observe different instants. Availability through permission issue and use remains open.
 
 ## From a meter to a standby
@@ -852,8 +861,8 @@ History alone permits permission on an old connection, inherited names or deleti
 One read-only SQLite query checks history, scope, gate schema and enrollments. Assume retained history and assigned holds. Compare each row with a later provider read. Unavailability leaves the comparison unknown. Pressure preview uses observed charges and zero watermark. Live scaling may already have consumed the interval.
 :::
 
-:::theorem "warm-pool-correspondence" (parent := "warm-pool-implementation") (uses := "warm-pool-inspection, warm-pool-inspection-match, warm-pool-fleet-turn, kubernetes-activation-readiness, baseline-published-poll, warm-pool-delayed-deletion, named-replacement-bind, named-staged-start, worker-execution-refinement") (tags := "open-obligation")
-*Open obligation.* Identify inspected histories and prove read-only observation. Derive ordered histories from {bpref "warm-pool-projection"}[projected turns], SQLite enrollments, claims and provider writes across uncertainty and restart. Charge all pending permissions and attempts. Justify version, readiness and template transitions. Restrict deletion to intended old instances. Bind permission issue through use to the current worker and SQL history. Cover delayed calls reaching old listeners and competing claims between {bpref "named-replacement-bind"}[replacement] permission and dispatch reads. Attribute and preserve imported or reused inputs. Account for repeated staging by superseded Pods and daemon work surviving worker loss.
+:::theorem "warm-pool-correspondence" (parent := "warm-pool-implementation") (uses := "warm-pool-inspection, warm-pool-inspection-match, warm-pool-fleet-turn, kubernetes-activation-readiness, activated-worker-claim, baseline-published-poll, warm-pool-delayed-deletion, named-replacement-bind, named-staged-start, worker-execution-refinement") (tags := "open-obligation")
+*Open obligation.* Identify inspected histories and prove read-only observation. Derive ordered histories from {bpref "warm-pool-projection"}[projected turns], SQLite enrollments, claims and provider writes across uncertainty and restart. Charge all pending permissions and attempts. Justify version, readiness and template transitions. Restrict deletion to intended old instances. Bind permission issue through use to the current worker and SQL history. Establish the {bpref "activated-worker-claim"}[retained gate and matching claim] at handoff. Cover delayed calls reaching old listeners and competing claims between {bpref "named-replacement-bind"}[replacement] permission and dispatch reads. Attribute and preserve imported or reused inputs. Account for repeated staging by superseded Pods and daemon work surviving worker loss.
 
 Pair concurrent turns with requests and replies. Justify pressure population, clocks and restart continuity. Match network exchanges and file reads to writes across publication failure, stale reads and lost replay state. Prove service under explicit provider, routing, retry and settlement assumptions.
 :::

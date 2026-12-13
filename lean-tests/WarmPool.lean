@@ -223,6 +223,21 @@ private def exercise (sqlite db : System.FilePath) (seed : Option Bool) : IO Uni
   let fresh ← grant ledger 4
   let sql := fun statement => IO.Process.run { cmd := sqlite.toString, args := #[db.toString, statement] }
   let listener := Recovery.openDirectNamedSQLite sqlite db lineage scope (some 19)
+  -- Losing one enrollment record must not turn a warm worker into
+  -- an ordinary one, nor leave a gate usable without its scaler.
+  discard <| sql "CREATE TABLE prior AS SELECT * FROM hydra_resource_worker_scaler"
+  for key in ["19", ""] do
+    discard <| sql s!"DELETE FROM hydra_resource_worker_scaler WHERE claimant='{key}'"
+    rejected current
+    rejected (openGate scope #[19])
+    let .claim .refused ← call (.claimAt fresh fourth)
+      | throw (IO.userError "orphaned gate allowed launch")
+    let .claim .refused ← NamedAuthority.serve route inspect ledger (← listener) route (.claimAt fresh fourth)
+      | throw (IO.userError "reopened journal trusted an orphaned gate")
+    discard <| sql s!"INSERT INTO hydra_resource_worker_scaler SELECT * FROM prior WHERE claimant='{key}'"
+  require ((← current).admitted == some fourth) "lost healthy binding"
+  discard <| sql "DELETE FROM hydra_resource_worker_gate WHERE claimant='21'"
+  rejected (openGate scope #[21])
   for blob in ["FF", "20"] do
     discard <| sql s!"UPDATE hydra_resource_worker_gate SET instance=X'{blob}' WHERE claimant='19'"
     rejected current
@@ -236,6 +251,14 @@ private def exercise (sqlite db : System.FilePath) (seed : Option Bool) : IO Uni
   rejected (openGate scope #[19])
   let .claim .refused ← call (.claimAt fresh fourth)
     | throw (IO.userError "missing gate allowed launch")
+
+  let .claim .refused ← NamedAuthority.serve route inspect ledger legacy route (.claim fresh)
+    | throw (IO.userError "missing gate enabled plain claim")
+  let .refused ← localJournal.claim fresh.key fresh.dispatch
+    | throw (IO.userError "missing gate enabled local claim")
+  let some managed := localJournal.managed | throw (IO.userError "missing execution journal")
+  let .refused ← managed.claim fresh.key fresh.dispatch ⟨"boundary", "one"⟩
+    | throw (IO.userError "missing gate enabled managed claim")
 
   -- A legacy open bit cannot establish which instance is serving.
   discard <| sql s!"DROP TABLE hydra_resource_worker_gate;

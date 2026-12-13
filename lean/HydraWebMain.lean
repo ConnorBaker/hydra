@@ -8,7 +8,8 @@ private def usage := String.intercalate "\n" [
   "usage: hydra-web-gateway CONFIG [PORT] (default 8089, IPv4 loopback)",
   "       hydra-web-gateway --reconcile CONFIG (no listener)",
   "Set remote.headlessReconciliation to true for separate reconciliation.",
-  "Requires PostgreSQL, evaluator admission and a fixed native worker with reservations."]
+  "Requires PostgreSQL, evaluator admission and a fixed native worker with reservations.",
+  "For remote.plannedRealization configure realizationPlanner only on --reconcile."]
 
 private def toolPath (name : String) : IO String := do
   let some path ← IO.getEnv name
@@ -23,6 +24,8 @@ private inductive Gateway where
 private def readConfig (file : System.FilePath) : IO Gateway := do
   let config ← IO.ofExcept (Json.parse (← IO.FS.readFile file))
   let fields ← IO.ofExcept config.getObj?
+  if fields.contains "plannedRealization" then
+    throw (IO.userError "set plannedRealization inside remote")
   if fields.contains "headlessReconciliation" then
     throw (IO.userError "set headlessReconciliation inside remote")
   let remote : Option Jobsets.RemoteConfig ← IO.ofExcept ((fields.get? "remote").mapM fromJson?)
@@ -58,7 +61,8 @@ private def serve (terminate interrupt : Signal.Waiter) (port : UInt16) (service
 private def reconcile (terminate interrupt : Signal.Waiter) (gateway : Gateway) : IO Bool := do
   let .direct config (some remote) := gateway
     | throw (IO.userError "--reconcile requires a direct remote configuration")
-  Jobsets.withReconciliation config remote do
+  let planner ← config.realizationPlanner.mapM Hydra.Scheduler.Grpc.configuredPlanner
+  Jobsets.withReconciliation config remote (planner := planner) do
     IO.eprintln "Hydra reconciliation started"
     (Selectable.one #[
       .case terminate.selector fun () => pure true,

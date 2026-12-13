@@ -1,4 +1,5 @@
-import Hydra.Controller.ExecutorDirectory.Named
+import Hydra.Controller.ExecutorDirectory.Admission
+import Hydra.Controller.SQLiteJobsetRunRegistry
 import Hydra.Controller.DurableQueue
 import Hydra.Controller.RemoteEvaluationWork.Descriptor
 import Hydra.Controller.SQLiteGrantProposalJournal
@@ -12,9 +13,61 @@ open Hydra.Completion Hydra.Agent
 private def expect (ok : Bool) (message : String) : IO Unit := do
   unless ok do throw (IO.userError message)
 
+open Lean (Json fromJson? toJson)
+
+private def directoryConfig (sqlite dir : System.FilePath) : IO Unit := do
+  let registrations := dir / "registry.sqlite"
+  let ledger := dir / "queue.sqlite"
+  let file := dir / "queue.json"
+  let limits : Array ResourceReservation.Limit := #[⟨"cpu", 1⟩]
+  let fields := [("sqlite", toJson sqlite), ("registrations", toJson registrations),
+    ("ledger", toJson ledger), ("pool", toJson "queue"), ("resourceLimits", toJson limits),
+    ("evaluationScopes", toJson #["ci"])]
+  let base := Json.mkObj fields
+  let eval ← IO.ofExcept (Json.parse
+    r#"{"authority":"journal","claimant":"7","host":"127.0.0.1","port":1024}"#)
+  let worker ← IO.ofExcept (Json.parse r#"{"claimant":"7","host":"worker","port":1025}"#)
+  let builders := ("realizationWorkers", toJson #[worker])
+  let evaluators := ("evaluators", toJson #[eval])
+  let directory := ("executorDirectory", Json.mkObj [("psql", toJson "/bin/psql")])
+  let full := Json.mkObj (directory :: builders :: evaluators :: fields)
+  let fixed ← IO.ofExcept (Admission.roster full)
+  let instanceId ← IO.ofExcept (WorkerInstance.parse "node")
+  let entry : Entry Address := ⟨instanceId, ⟨"worker", 1025⟩, false⟩
+  expect (Admission.approves fixed (.realization 7) entry) "missing builder"
+  expect (!Admission.approves fixed (.evaluation 7 "journal") entry &&
+    !Admission.approves fixed (.realization 7) { entry with route := ⟨"worker", 1024⟩ })
+    "crossed role or port"
+  for family in [builders, evaluators] do
+    let partialRoster ← IO.ofExcept (Admission.roster (Json.mkObj [family]))
+    expect (partialRoster.size == 1) "missing single-family roster"
+  expect ((Admission.roster (Json.mkObj [("evaluators", toJson #[eval, eval])])).isOk == false)
+    "duplicate authority"
+  expect ((Admission.psql base).toOption == some none &&
+    !(Admission.psql (Json.mkObj [("executorDirectory", .null)])).isOk) "directory opt-in"
+  discard <| SQLiteJobsetRunRegistry.openRegistry sqlite registrations
+  IO.FS.writeFile file base.compress
+  discard <| DurableQueue.runFile file true
+  let config ← IO.ofExcept (fromJson? (α := DurableQueue.Config) full)
+  let identity ← DurableQueue.Pins.read config
+  IO.FS.writeFile file full.compress
+  let .error _ ← (DurableQueue.runFile file true).toBaseIO
+    | throw (IO.userError "configured directory ignored")
+  let reads ← IO.mkRef 0
+  let pinned : DurableQueue.PinnedRoutes := ⟨identity, do
+    reads.modify (· + 1)
+    return fun _ => true⟩
+  for stale in [{ identity with history := "other" }, { identity with scope := "other" }] do
+    let .error _ ← (DurableQueue.run config true (directory := some { pinned with identity := stale })).toBaseIO
+      | throw (IO.userError "mismatched directory accepted")
+  expect ((← reads.get) == 0) "queried a mismatched directory"
+  discard <| DurableQueue.runFile file true (openDirectory := some fun _ _ => pure pinned)
+  expect ((← reads.get) > 0) "configured reader skipped"
+
 def main (args : List String) : IO Unit := do
   let [sqlite] := args | throw (IO.userError "expected pinned SQLite executable")
   IO.FS.withTempDir fun dir => do
+    directoryConfig sqlite dir
     let ledger := dir / "ledger.sqlite"
     let store ← ResourceReservedSQLite.openStore sqlite ledger "shared" #[⟨"cpu", 1⟩]
     let journal ← SQLiteGrantProposalJournal.openJournal sqlite ledger "local"
@@ -71,3 +124,33 @@ def main (args : List String) : IO Unit := do
     expect (!(← provider.update id build 1 .withdraw) && !(← routes) buildCall)
       "stale withdrawal succeeded or old policy approved replacement"
     expect ((← provider.read).lookup build |>.any (·.worker == newer)) "lost replacement"
+
+    -- A fixed destination can serve more than one lifetime.
+    let endpoint : Address := ⟨"worker", 1025⟩
+    let roster : Std.HashMap Role Address := ({} : Std.HashMap Role Address).insert build endpoint
+    let address := Admission.approves roster
+    let original := fun role entry => address role entry && entry.worker == worker
+    let fresh := Provider.localMemory (Snapshot.empty (Route := Address) id)
+    let first ← fresh
+    expect (← first.update id build 0 (.register worker endpoint)) "first route missing"
+    let before ← first.read
+    expect (← first.update id eval 0 (.register newer endpoint)) "evaluator registration failed"
+    let concurrent ← first.read
+    expect (concurrent.revision build == before.revision build &&
+      concurrent.routes id original buildCall && !concurrent.routes id address evalCall)
+      "an evaluator registration changed the builder or crossed roles"
+    expect (← first.update id build 1 (.register newer endpoint)) "replacement missing"
+    let after ← first.read
+    expect (before.routes id original buildCall && after.routes id address buildCall &&
+      !after.routes id original buildCall && !(← first.update id build 1 .drain))
+      "address approval confused with lifetime or stale update"
+
+    -- Resetting the provider under the same pin breaks revision continuity.
+    let reset ← fresh
+    expect (← reset.update id build 0 (.register newer endpoint)) "reset registration failed"
+    let fork ← reset.read
+    let revision := before.revision build
+    expect (decide (before.identity = fork.identity) && revision == fork.revision build &&
+      fork.routes id address buildCall && !fork.routes id original buildCall &&
+      (← reset.update id build revision .drain))
+      "an old comparison should match across a deliberately reused pin and revision"

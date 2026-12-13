@@ -75,6 +75,31 @@ private def checkHeadless (durable : DurableService) : IO Unit := do
   let flag := "headlessReconciliation"
   let active ← IO.ofExcept (parse (settings.setObjVal! flag (toJson true)))
   IO.ofExcept active.checkHeadless
+  let policy := "plannedRealization"
+  let planned ← IO.ofExcept (parse ((settings.setObjVal! flag (toJson true)).setObjVal! policy (toJson true)))
+  IO.ofExcept planned.checkHeadless
+  unless planned.plannedRealization && !active.plannedRealization do
+    throw (IO.userError "lost the explicit realization policy")
+  for bad in [Json.null, toJson "true"] do
+    if (parse (settings.setObjVal! policy bad)).isOk then
+      throw (IO.userError "accepted a malformed realization policy")
+  let config : Hydra.Web.Jobsets.Config := {
+    tools := ⟨"/iets", "/nix", "/nix-store", "daemon", "/nix/store"⟩
+    jobsets := #[⟨"fixture", "build", true, "current", #[], #[⟨["job"], "out"⟩]⟩] }
+  let endpoint ← IO.ofExcept (fromJson? (α := Hydra.Scheduler.RemotePlanner)
+    (Json.mkObj [("host", toJson "127.0.0.1"), ("port", toJson 3)]))
+  let controller := { config with realizationPlanner := some endpoint }
+  let advisor : NativeAdmission.Planner := fun _ => pure (.error "unexpected planner call")
+  let reject := fun (reason : String) (start : IO Unit) => do
+    let .error cause ← start.toBaseIO | throw (IO.userError "accepted mismatched role")
+    unless cause.toString.contains reason do throw cause
+  reject "requires headlessReconciliation" <|
+    withRemoteService config { legacy with plannedRealization := true } (fun _ => pure ())
+  reject "only on the planned --reconcile" <|
+    withRemoteService controller planned (fun _ => pure ())
+  for (mode, file, callback) in [(planned, config, none), (planned, controller, none),
+      (planned, config, some advisor), (active, controller, some advisor)] do
+    reject "enabled together" (withReconciliation file mode (pure ()) callback)
   if (parse (settings.setObjVal! flag (toJson "true"))).isOk then
     throw (IO.userError "accepted a malformed reconciliation mode")
   let routed : Hydra.Agent.RecoveryPostgres.Routing.Config :=
@@ -87,7 +112,7 @@ private def checkHeadless (durable : DurableService) : IO Unit := do
     if config.checkHeadless.isOk then
       throw (IO.userError "accepted an incomplete split controller")
 
-  for (mode, expected) in [(active, #[]), (legacy, #["poll", "wake"])] do
+  for (mode, expected) in [(active, #[]), (planned, #[]), (legacy, #["poll", "wake"])] do
     let events ← IO.mkRef (#[] : Array String)
     let wake := fun (_ : DurableReceipt) => do
       events.modify (·.push "wake")

@@ -1,8 +1,9 @@
-import Grpc.Health
 import Hydra.Scheduler.Grpc
 import Hydra.Scheduler.Grpc.Upload
 import Hydra.Controller.DurableQueue
 import Hydra.Controller.DurableQueue.Pins
+import Hydra.Controller.ExecutorDirectory.Admission
+import Hydra.Controller.ExecutorDirectory.Command
 import Hydra.Controller.Planning.WorkerLocality.Grpc
 import Hydra.Controller.WarmPool.Command
 import Hydra.Controller.NamedEvaluationConsumer.SQLite
@@ -53,10 +54,8 @@ private def serve (address : String) (options : List String) : IO UInt32 := do
   if host.trimAscii.isEmpty || port == 0 || port >= 65536 then
     throw (IO.userError "expected a host and a port in 1 through 65535")
   let (limits, remainder) ← IO.ofExcept (Limits.parseOptions options)
-  let planner (snapshot : Snapshot) : IO (Except Grpc.Status Snapshot.Plan) :=
-    pure (snapshot.plan.mapError fun cause => .invalidArgument cause)
-  let base := Grpc.Health.register Grpc.Server.empty
-  let server := Hydra.Scheduler.Grpc.registerWithPlanner base planner limits
+  let planner := Hydra.Scheduler.Grpc.firstFitPlanner
+  let server := Hydra.Scheduler.Grpc.nativeServer planner limits
   let config : H2.ServerConfig := { host, port := port.toUInt16 }
   match remainder with
     | [] => Hydra.Scheduler.Grpc.serveH2c server config limits
@@ -69,12 +68,13 @@ private def serve (address : String) (options : List String) : IO UInt32 := do
   return 0
 
 private def usage :=
-  "usage: hydra-scheduler HOST:PORT [--request-bytes N] [--reply-bytes N] [--upload-bytes N] | reconcile CONFIG [--once] | execute-evaluations CONFIG [--once] | replace-evaluation CONFIG REQUEST | execute-realizations CONFIG [--once] | named-pins QUEUE_JSON | warm-pool CONFIG [--once | --inspect]"
+  "usage: hydra-scheduler HOST:PORT [--request-bytes N] [--reply-bytes N] [--upload-bytes N] | reconcile CONFIG [--once] | execute-evaluations CONFIG [--once] | replace-evaluation CONFIG REQUEST | execute-realizations CONFIG [--once] | named-pins QUEUE_JSON | warm-pool CONFIG [--once | --inspect] | directory QUEUE_JSON COMMAND"
 
 private def reconcile (file : String) (once : Bool) : IO UInt32 := do
   discard <| Hydra.Controller.DurableQueue.runFile file once (some openRemotePlanner)
     (observeWorker := some Hydra.Controller.Planning.WorkerLocality.Grpc.observe)
     (observeGroup := some Hydra.Controller.Planning.WorkerLocality.Grpc.observeGroup)
+    (openDirectory := some Hydra.Controller.ExecutorDirectory.Admission.openDirectory)
   return 0
 
 private def evaluatorEndpoint (route : Hydra.Controller.NamedEvaluationConsumer.Route) :
@@ -102,6 +102,8 @@ private def executeRealizations (file : String) (once : Bool) : IO UInt32 := do
 
 def main : List String → IO UInt32
   | ["--help"] | ["-h"] => IO.println usage *> pure 0
+  | "directory" :: file :: args => Hydra.Controller.ExecutorDirectory.Command.runFile file args
+  | "directory" :: _ => throw (IO.userError usage)
   | ["named-pins", file] => Hydra.Controller.DurableQueue.Pins.runFile file
   | "named-pins" :: _ => throw (IO.userError usage)
   | ["warm-pool", file] => Hydra.Controller.WarmPool.runFile file false

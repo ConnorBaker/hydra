@@ -55,6 +55,25 @@ private def reply (authority : ReservedStore) (quiescent : IO.Ref Bool)
     require (← quiescent.get) "gateway tried to settle before the worker confirmed quiescence"
     return .settlement (.settled (← authority.release key handle.dispatch.assignment))
 
+private def checkOutputs (sqlite : System.FilePath) : IO Unit := IO.FS.withTempDir fun root => do
+  let authority ← ReservedSQLite.openStore sqlite (root / "ledger") "native" 1
+  let contacted ← IO.mkRef false
+  let client : Client := ⟨fun _ _ => do
+    contacted.set true
+    return .error .launchRejected⟩
+  let pool ← NativeWorker.openWithClient authority worker tools client
+  let duplicate := { job with outputs := job.outputs.push ("out", some "/nix/store/wrong") }
+  require (!(← (pool.advance key duplicate "out").toBaseIO).isOk) "accepted conflicting outputs"
+  require (!(pool.offer duplicate "out").isOk) "offered an ambiguous output"
+  require (!(← (pool.advanceGranted key duplicate "out").toBaseIO).isOk) "replayed an ambiguous output"
+  require ((← authority.held).isEmpty && !(← contacted.get)) "ambiguous report granted work"
+  let valid := { job with outputs := job.outputs.push ("other", none) }
+  discard (pool.advance key valid "out").toBaseIO
+  require (← contacted.get) "an unrelated output blocked the expected grant"
+  require ((← authority.resolve key 0 0 .succeeded) == .committed) "failed to record success"
+  require (← pool.observe key valid "out").2.isSome "lost the matching path"
+  require (← pool.observe key duplicate "out").2.isNone "ambiguous report inherited a path"
+
 private def exercise (sqlite database : System.FilePath) : IO Unit := do
   let authority ← ReservedSQLite.openStore sqlite database "native-recovery" 2
   let commands ← IO.mkRef (#[] : Array Command)
@@ -63,7 +82,18 @@ private def exercise (sqlite database : System.FilePath) : IO Unit := do
     commands.modify (·.push command)
     return (← (reply authority quiescent handle command).toBaseIO).mapError .unobserved⟩
   let gateway ← NativeWorker.openWithClient authority worker tools client
-  require (!(← gateway.advance key job "out")) "the old result settled the logical generation"
+  let store ← IO.ofExcept gateway.authority
+  let offer ← IO.ofExcept (gateway.offer job "out")
+  let call := offer.firstCall key
+  require (offer.worker == worker.name && call.operation == 0 && call.request.claimant == 0)
+    "the fixed worker identity changed"
+  require (!(← gateway.advanceGranted key job "out")) "missing grant appeared terminal"
+  require ((← store.read key) == .unknown && (← store.held).isEmpty && (← commands.get).isEmpty)
+    "the consumer reserved, granted or contacted a worker before admission"
+  store.reserve key
+  let .grant (.recorded (.granted 0)) ← store.grant key call.operation call.request
+    | throw (IO.userError "failed to grant the offered call")
+  require (!(← gateway.advanceGranted key job "out")) "the old result settled the logical generation"
   let issued ← commands.get
   require (!(issued.contains (.complete result))) "the old result was submitted after replacement"
   require (issued.contains .confirmQuiescence && !(issued.contains .settle))
@@ -74,15 +104,17 @@ private def exercise (sqlite database : System.FilePath) : IO Unit := do
   quiescent.set true
   commands.set #[]
   let cold ← NativeWorker.openWithClient reopened worker tools client
-  require (!(← cold.advance key job "out")) "retiring an old hold settled its pending successor"
+  require (!(← cold.advanceGranted key job "out")) "retiring an old hold settled its pending successor"
   require ((← commands.get) == #[.bind, .revoke, .confirmQuiescence, .settle])
     "cold reconciliation tried to inspect or start the original worker instead of only retiring it"
   require ((← reopened.held) == #[(key, 1)]) "the old physical settlement released a different assignment"
   require ((← reopened.resolve key 9 1 .succeeded) == .committed) "the replacement could not decide"
+  require (← cold.advanceGranted key job "out") "lost retirement after terminal replacement"
+  require ((← reopened.held) == #[(key, 1)]) "recovery released the winning replacement"
   let (.terminal .succeeded, none) ← cold.observe key job "out"
     | throw (IO.userError "the replacement's success inherited the original path")
   IO.println "Native web reconciliation ignored a superseded result and settled only its exact old hold."
 
 def main : List String → IO Unit
-  | [sqlite, database] => checkLegacyBinding *> exercise sqlite database
+  | [sqlite, database] => checkLegacyBinding *> checkOutputs sqlite *> exercise sqlite database
   | _ => throw (IO.userError "expected SQLITE DATABASE")

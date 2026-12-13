@@ -5,10 +5,12 @@
   iets,
   routed ? false,
   headless ? false,
+  planned ? false,
   beforeDetachedRead ? false,
   externalRoute ? false,
 }:
 
+assert !planned || headless;
 assert !headless || !routed;
 assert !beforeDetachedRead || routed;
 assert !externalRoute || (routed && !beforeDetachedRead);
@@ -17,7 +19,9 @@ let
   inherit (pkgs) lib;
   postgres = pkgs.postgresql_17;
   name =
-    if headless then
+    if planned then
+      "hydra-postgres-planned-reconciliation"
+    else if headless then
       "hydra-postgres-headless-reconciliation"
     else if externalRoute then
       "hydra-postgres-external-route-gateway"
@@ -63,6 +67,23 @@ let
       user=postgres
     ''}
   '';
+  plannerOracle =
+    let
+      runtime = pkgs.python3.withPackages (python: [
+        python.grpcio
+        python.protobuf
+      ]);
+      generator = pkgs.python3.withPackages (python: [ python.grpcio-tools ]);
+      fixture = pkgs.runCommand "hydra-planner-gate" { nativeBuildInputs = [ generator ]; } ''
+        mkdir -p "$out"
+        cp ${../lean/Hydra/Scheduler/Grpc/scheduler.proto} scheduler.proto
+        python -m grpc_tools.protoc --proto_path=. --python_out="$out" --grpc_python_out="$out" scheduler.proto
+        cp ${./planner-gate.py} "$out/gate.py"
+      '';
+    in
+    pkgs.writeShellScript "hydra-planner-gate" ''
+      exec ${runtime}/bin/python3 ${fixture}/gate.py "$@"
+    '';
   provisionDatabase = {
     ensureDatabases = [ database ];
     ensureUsers = [
@@ -113,11 +134,13 @@ in
         sandbox-build-dir = "/build";
         substitute = false;
       };
-      networking.firewall.allowedTCPPorts = lib.optionals headless [
-        5432
-        20060
-        20070
-      ];
+      networking.firewall.allowedTCPPorts =
+        lib.optionals headless [
+          5432
+          20060
+          20070
+        ]
+        ++ lib.optional planned 20081;
       services.postgresql = lib.mkIf (!routed) (
         provisionDatabase
         // {
@@ -216,6 +239,10 @@ in
       fixture = shlex.join([
           "${pkgs.coreutils}/bin/env", "TMPDIR=${state}",
           ${lib.optionalString headless ''"HYDRA_FIXTURE_HEADLESS_HOST=${nodes.machine.networking.primaryIPAddress}",''}
+          ${lib.optionalString planned ''
+            "HYDRA_FIXTURE_SCHEDULER=${leanRuntime}/bin/hydra-scheduler",
+            "HYDRA_FIXTURE_ORACLE=${plannerOracle}",
+          ''}
           "${pkgs.python3}/bin/python3", "${../lean-tests/PostgresNativeWorkerGateway.py}",
           "${leanRuntime}/bin/hydra-web-gateway", "${leanRuntime}/bin/hydra-lean-evaluator",
           "${leanRuntime}/bin/hydra-worker", "${pkgs.lib.getExe iets}",
@@ -238,7 +265,7 @@ in
           machine.succeed(f"systemd-run --unit={unit} --remain-after-exit {fixture}")
           try:
               machine.wait_until_succeeds("test -f ${state}/start-peer", timeout=timedelta(seconds=140))
-              config = machine.succeed("cat ${state}/gateway.json")
+              config = machine.succeed("cat ${state}/${if planned then "controller" else "gateway"}.json")
               peer.succeed(f"printf %s {shlex.quote(config)} > /run/peer.json")
               peer.succeed("test ! -e ${state}/jobs.nix && test ! -e ${state}/trace-iets")
               peer.succeed(f"systemd-run --unit={controller} ${leanRuntime}/bin/hydra-web-gateway --reconcile /run/peer.json")

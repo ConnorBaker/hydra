@@ -77,6 +77,29 @@ private def checkUnaryReply : IO Unit := do
   let .error (.invalidReply _) ← planWith small (fun _ => pure (.ok ⟨.ok, payload, #[], #[ok]⟩)) current
     | throw (IO.userError "accepted an oversized reply")
 
+open Hydra.Scheduler.Grpc in
+private def checkUploadError : IO Unit := do
+  let calls ← IO.mkRef 0
+  let planner : Upload.Server.Planner := fun _ => do
+    calls.modify (· + 1)
+    return .error .ok
+  let server ← Upload.register (nativeServer planner .default) { retainedBytes := 65536 }
+    .default planner
+  let invoke := fun (name : String) (input : ByteArray) => do
+    let some method := server.methods.find? (fun m => m.service == Upload.service && m.method == name)
+      | throw (IO.userError s!"missing {name}")
+    let .clientStream handler := method.handler | throw (IO.userError "expected a whole request check")
+    handler #[input]
+  let snapshot : Snapshot := ⟨"failure", #[⟨"cpu", 1, 0⟩], #[]⟩
+  let (payload, status) ← invoke "Begin" (Upload.Client.header snapshot).encode
+  expect (status.code == .ok) "opening an empty upload failed"
+  let opened ← IO.ofExcept (UploadAck.decode payload)
+  let request := UploadPosition.encode ⟨opened.upload_id, "0"⟩
+  for name in ["Finish", "Finish", "Read"] do
+    let (body, result) ← invoke name request
+    expect (result.code == .internal && body.isEmpty && (← calls.get) == 1)
+      s!"{name} lost or recomputed a retained planner error"
+
 open Hydra.Scheduler.Grpc.Upload.Response in
 private def checkResults : IO Unit := do
   let snapshot : Snapshot := ⟨"jobs", #[⟨"cpu", 2, 0⟩],
@@ -352,6 +375,7 @@ private def withServer (expected : Snapshot)
 
 def main : IO Unit := do
   checkUnaryReply
+  checkUploadError
   checkBegin
   checkResults
   checkLifetime

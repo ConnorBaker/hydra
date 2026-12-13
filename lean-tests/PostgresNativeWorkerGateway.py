@@ -237,6 +237,64 @@ def contend(psql, env, query, port):
     return run
 
 
+# The sequence increments survive the failed transaction. Observe a real attempted
+# write before killing the controller. No controller is running when a gate is removed.
+def interrupt_issuance(work, query, controller, local):
+    until(lambda: len(log_entries(work / "empty-plans")) >= 2, "repeated empty plans for a real offer")
+    assert len(set(log_entries(work / "empty-plans"))) == 1
+    assert query("SELECT count(*) FROM hydra_grant_proposals.calls") == "0"
+    assert query(f"SELECT count(*) FROM {LAUNCH_SCHEMA}.slot_grants") == "0"
+    assert not log_entries(work / "build-invocations.log")
+    query(f"""
+        CREATE SEQUENCE public.charge_attempt;
+        CREATE SEQUENCE public.receipt_attempt;
+        CREATE FUNCTION public.interrupt_issuance() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+          PERFORM nextval(TG_ARGV[0]::regclass);
+          RAISE EXCEPTION 'interrupted issuance at %', TG_ARGV[0];
+        END;
+        $$;
+        CREATE TRIGGER fail_charge BEFORE INSERT ON {LAUNCH_SCHEMA}.slot_grants
+          FOR EACH ROW EXECUTE FUNCTION public.interrupt_issuance('public.charge_attempt');
+        CREATE TRIGGER fail_receipt BEFORE UPDATE OF receipt ON hydra_grant_proposals.calls
+          FOR EACH ROW EXECUTE FUNCTION public.interrupt_issuance('public.receipt_attempt');
+    """)
+    (work / "allow-plan").touch()
+
+    def interrupt(process, marker):
+        until(lambda: query(f"SELECT is_called FROM public.{marker}_attempt") == "t", f"{marker} attempt")
+        assert process.poll() is None
+        process.kill()
+        process.wait(timeout=5)
+
+    interrupt(local, "charge")
+    (work / "allow-plan").unlink()
+    assert set(log_entries(work / "selected")) == {log_entries(work / "empty-plans")[0].split()[0]}
+    proposal = "SELECT (to_jsonb(c) - 'receipt')::text FROM hydra_grant_proposals.calls c"
+    pending = proposal + " WHERE receipt IS NULL"
+    original = query(pending)
+    assert original and len(original.splitlines()) == 1
+    assert query(f"SELECT count(*) FROM {LAUNCH_SCHEMA}.recoverable_grants") == "0"
+    assert query(f"SELECT count(*) FROM {LAUNCH_SCHEMA}.slot_grants") == "0"
+    assert not log_entries(work / "build-invocations.log")
+    query(f"DROP TRIGGER fail_charge ON {LAUNCH_SCHEMA}.slot_grants")
+    interrupt(controller("resume-preparation"), "receipt")
+    assert query(pending) == original
+    assert query(f"SELECT held::text FROM {LAUNCH_SCHEMA}.slot_grants") == "true"
+    assert query(EXACT_PROPOSAL + " AND c.receipt IS NULL") == original
+    query("DROP TRIGGER fail_receipt ON hydra_grant_proposals.calls")
+    resumed = controller("resume-grant")
+    until(lambda: query(SETTLED_PROPOSAL) == original, "same proposal to recover its exact assignment")
+    return resumed, original
+
+
+EXACT_PROPOSAL = f"""SELECT (to_jsonb(c) - 'receipt')::text FROM hydra_grant_proposals.calls c
+    JOIN {LAUNCH_SCHEMA}.recoverable_grants r USING (request_id, generation, operation, claimant, descriptor)
+    JOIN {LAUNCH_SCHEMA}.slot_grants g USING (request_id, generation, operation)
+    WHERE c.expected IS NOT DISTINCT FROM r.expected AND r.assignment IS NOT NULL"""
+SETTLED_PROPOSAL = EXACT_PROPOSAL + " AND c.receipt = r.assignment::text"
+
+
 class RoutedPostgres:
     """The real promotion CLI controls an independently retained route to two guests."""
 
@@ -364,6 +422,9 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
     assert cut is None or (cut in ("before-detached-read", "external-route-authority") and promotion), cut
     worker_port, evaluator_port, first_port, second_port = free_ports(4)
     headless = os.getenv("HYDRA_FIXTURE_HEADLESS_HOST")
+    scheduler = os.getenv("HYDRA_FIXTURE_SCHEDULER")
+    if scheduler:
+        assert headless
     if headless:
         assert not promotion
         worker_port, evaluator_port = 20070, 20060
@@ -457,7 +518,13 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
         web["remote"]["headlessReconciliation"] = True
         web["remote"]["evaluator"]["host"] = headless
         web["remote"]["realizationWorker"]["host"] = headless
+    if scheduler:
+        web["remote"]["plannedRealization"] = True
     gateway_config = json_file(work / "gateway.json", web)
+    controller_config = gateway_config
+    if scheduler:
+        planner = {"host": headless, "port": 20081, "timeoutMs": 10000}
+        controller_config = json_file(work / "controller.json", web | {"realizationPlanner": planner})
 
     def expect_config_rejection(executable, config, label, address, message):
         attempt = subprocess.run(
@@ -486,8 +553,8 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
         def start(executable, config, address, port, label):
             log = work / f"{label}.log"
             with log.open("w") as stream:
-                process = subprocess.Popen([executable, config, str(address)], env=environment,
-                                           stdout=stream, stderr=subprocess.STDOUT)
+                args = [executable, str(address)] if config is None else [executable, config, str(address)]
+                process = subprocess.Popen(args, env=environment, stdout=stream, stderr=subprocess.STDOUT)
             cleanup.callback(stop, process)
 
             def listening():
@@ -505,6 +572,9 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
         bind = "0.0.0.0" if headless else "127.0.0.1"
         start(evaluator, evaluator_config, f"{bind}:{evaluator_port}", evaluator_port, "evaluator")
         managed_worker = start(worker, worker_config, f"{bind}:{worker_port}", worker_port, "worker")
+        if scheduler:
+            start(scheduler, None, "127.0.0.1:20080", 20080, "planner")
+            start(os.environ["HYDRA_FIXTURE_ORACLE"], work, "0.0.0.0:20081", 20081, "planner-gate")
         first = gateway_at(first_port, "gateway-first")
         peer_gateway = gateway_at(second_port, "gateway-peer")
         assert query("SELECT mode FROM hydra_web_gateway.completion_mode") == "native-worker"
@@ -541,7 +611,7 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
         def controller(label):
             log = work / f"{label}.log"
             with log.open("w") as stream:
-                process = subprocess.Popen([gateway, "--reconcile", gateway_config], env=environment,
+                process = subprocess.Popen([gateway, "--reconcile", controller_config], env=environment,
                                            stdout=stream, stderr=subprocess.STDOUT)
             cleanup.callback(stop, process)
             until(lambda: "Hydra reconciliation started" in log.read_text(), "controller startup")
@@ -575,6 +645,8 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
                 assert query(f"SELECT count(*) FROM {LAUNCH_SCHEMA}.slot_grants") == "0"
                 assert not log_entries(producer_log) and not log_entries(dispatch_log)
                 local = controller("controller-first")
+                if scheduler:
+                    local, prepared = interrupt_issuance(work, query, controller, local)
             if detached:
                 executor_pid, executor_unit = detached.observe_process()
                 original_claim = query(claim_query)
@@ -637,7 +709,7 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
         expect_mode_conflict("changed-worker", altered, "native-worker")
         if headless:
             incompatible = json.loads(json.dumps(web))
-            del incompatible["remote"]["headlessReconciliation"]
+            del incompatible["remote"]["plannedRealization" if scheduler else "headlessReconciliation"]
             expect_mode_conflict("changed-reconciliation", incompatible, "native-worker")
         elif evaluation_quota:
             ordinary_evaluation = json.loads(json.dumps(web))
@@ -704,6 +776,18 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
         if headless:
             local = controller("controller-reopened")
             next_run = contend(psql, query_env, query, first_port)
+            if scheduler:
+                binding = ("SELECT request_id || '/0' FROM hydra_realization_registration.bindings "
+                           f"WHERE invocation = {next_run}")
+                key, = until(lambda: query(binding), "second registration to commit").splitlines()
+
+                def peers():
+                    return {row.split()[1] for row in log_entries(work / "empty-plans") if row.startswith(key + " ")}
+
+                until(lambda: len(peers()) == 2, "both hosts offering the second registered generation")
+                assert query("SELECT count(*) FROM hydra_grant_proposals.calls") == "1"
+                assert query(f"SELECT count(*) FROM {LAUNCH_SCHEMA}.slot_grants") == "1"
+                (work / "allow-plan").touch()
             until(lambda: settled_state().splitlines() == ["false:retired-claimed:whole-action-joined"] * 2,
                   "both requests to settle")
             assert query(winner + f" WHERE b.invocation = {invocation}") == original
@@ -715,6 +799,12 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
             grants = [f"{invocation}:false", f"{next_run}:false"]
             until(lambda: sorted(query(evaluation_query).splitlines()) == sorted(grants),
                   "both evaluation grants to settle")
+            if scheduler:
+                assert query("SELECT count(*) FROM hydra_grant_proposals.calls") == "2"
+                until(lambda: len(query(SETTLED_PROPOSAL).splitlines()) == 2, "both proposals settled")
+                assert prepared in query(SETTLED_PROPOSAL).splitlines()
+                actual = query("SELECT request_id || '/' || generation FROM hydra_grant_proposals.calls")
+                assert set(actual.splitlines()) == set(log_entries(work / "selected"))
             invocation = str(next_run)
             for port in (first_port, second_port):
                 result = until(lambda: success(port), "second invocation to become visible")

@@ -1,3 +1,4 @@
+import Grpc.Health
 import Grpc.Server
 import Hydra.EST
 import Hydra.Scheduler.Grpc.Generated
@@ -160,6 +161,11 @@ def registerWithPlanner (base : _root_.Grpc.Server)
     (planner : Snapshot → IO (Except _root_.Grpc.Status Snapshot.Plan))
     (limits : Limits := .default) : _root_.Grpc.Server :=
   Hydra.Transport.Grpc.registerUnary base service method (handlePlan planner limits)
+
+/-- The native scheduler listeners register Plan after the health service. -/
+def nativeServer (planner : Snapshot → IO (Except _root_.Grpc.Status Snapshot.Plan))
+    (limits : Limits) : _root_.Grpc.Server :=
+  registerWithPlanner (_root_.Grpc.Health.register _root_.Grpc.Server.empty) planner limits
 
 /-- The unary service's reference planner. -/
 def firstFitPlanner (snapshot : Snapshot) : IO (Except _root_.Grpc.Status Snapshot.Plan) :=

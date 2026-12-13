@@ -80,7 +80,7 @@ The `jobset-gateway` VM checks two runs through rendered results and bytes. Laun
 tag := "headless-reconciliation"
 %%%
 
-For {bpref "headless-jobset-reconciliation"}[separate controllers] on a fixed PostgreSQL deployment, set `"headlessReconciliation": true` inside `remote` before first use. Start the following commands in separate terminals with the same gateway configuration.
+For {bpref "headless-jobset-reconciliation"}[separate controllers] on a fixed PostgreSQL deployment, set `"headlessReconciliation": true` inside `remote` before first use. For direct admission, run the following commands in separate terminals with the same gateway configuration. Omit `realizationPlanner`.
 
 ```
 nix run .#hydra-web -- ./gateway.json
@@ -91,9 +91,27 @@ The first process serves the site and gateway. It accepts triggers and reads res
 
 * Start with a fresh registry. Set `remote.registry.backend` to `postgres`. Supply `remote.registry.postgres.service` and an absolute `serviceFile` naming the same fixed writer for all replicas. Configure at least one jobset. Keep jobset scopes, evaluator authorities, profiles, store selectors, pools and slot limits identical across replicas. Preserve the journals and outstanding grants across restarts.
 * Configure `remote.evaluator`, `remote.evaluationAdmission`, `remote.reservations` and a fixed endpoint with `remote.realizationWorker.profiles`. Run the {ref "remote-evaluator-deployment"}[evaluator] and {ref "realization-worker-deployment"}[worker] separately. Match the worker ledger to the realization pool. Use durable launch permissions before replicating or restarting workers.
-* Omit `workers`, `realizationPlanner`, `namedQueue`, `shards`, `shardReplayReports`, `triggerRegistry`, `postgresRoute`, movable or dynamic workers and publication. The launcher supplies the usual pinned tools. It skips web state and the Perl server for `--reconcile`.
+* Omit `workers`, `namedQueue`, `shards`, `shardReplayReports`, `triggerRegistry`, `postgresRoute`, movable or dynamic workers and publication. The launcher supplies the usual pinned tools. It skips web state and the Perl server for `--reconcile`.
 
 TERM or INT stops local polling. Remote calls and work can survive. Restart a reconciler with the same configuration to revisit the retained history. With `remote.headlessReconciliation` absent or false, the gateway keeps its usual behavior. The registry rejects changing this mode after the first binding.
+
+## Use a planner for native realization
+
+For {bpref "native-realization-admission"}[planned admission], set `"plannedRealization": true` inside `remote` alongside `headlessReconciliation` on every role before opening a fresh registry. Keep the web configuration free of planner endpoints. Copy it to `controller.json` and add the following top-level field only to that copy.
+
+```
+"realizationPlanner": {"host": "127.0.0.1", "port": 50080}
+```
+
+Run each command in a separate terminal. The following example places them on one host.
+
+```
+nix run .#hydra-scheduler -- 127.0.0.1:50080
+nix run .#hydra-web -- ./gateway.json
+nix run .#hydra-web -- --reconcile ./controller.json
+```
+
+Keep the UTF-8 encoding of `native-realization/` followed by the pool name within 16384 bytes. Use matching versions and one protected writer for every role. The registry binds the choice of admission policy. The planner proposes work for a single fixed worker. PostgreSQL records proposals and controls capacity. Losing the planner can delay new grants. Controllers can still recover earlier proposals and {bpref "planned-realization-step"}[retire existing grants]. Evaluation keeps its own admission pool.
 
 # Running separate services locally
 %%%

@@ -125,10 +125,11 @@ nix build -L --no-link .#hydraJobs.nixosTests.scheduled-jobset-shared-slot.x86_6
 nix build -L --no-link .#hydraJobs.nixosTests.scheduled-jobset-repair.x86_64-linux
 ```
 
-The two-host example checks the producer’s local result while the controller lacks the derivation and output. To check two controllers recovering a jobset against one PostgreSQL writer, run the following separate test.
+The two-host example checks the producer’s local result while the controller lacks the derivation and output. The following tests use two controllers and one PostgreSQL writer. The second also checks that recovery preserves a planned worker grant when a controller stops.
 
 ```
 nix build -L --no-link .#checks.x86_64-linux.postgres-headless-reconciliation
+nix build -L --no-link .#checks.x86_64-linux.postgres-planned-reconciliation
 ```
 
 ### Compare evaluators and transfer the results

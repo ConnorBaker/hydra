@@ -21,6 +21,7 @@ pkgs.writeShellApplication {
       printf '       hydra-web --reconcile CONFIG (no listeners)\n'
       printf 'Set remote.headlessReconciliation to true for separate reconciliation.\n'
       printf 'Requires PostgreSQL, evaluator admission and a fixed native worker with reservations.\n'
+      printf 'For remote.plannedRealization configure realizationPlanner only on --reconcile.\n'
     }
 
     if [[ $# == 1 && ( $1 == --help || $1 == -h ) ]]; then

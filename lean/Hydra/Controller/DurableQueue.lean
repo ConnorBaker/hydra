@@ -145,6 +145,8 @@ public structure Config where
   withdrawals : Option (Array Withdrawal) := none
   /-- Emit structured diagnostics to stdout under this logical authority label. -/
   reportAuthority : Option String := none
+  /-- Fail closed when a configured directory has no adapter. -/
+  requiresDirectory : Bool := false
 
 public instance : FromJson Config where
   fromJson? json := do
@@ -173,6 +175,7 @@ public instance : FromJson Config where
       interval := ← json.getObjValAs? (Option Nat) "interval"
       wakeOnRegistrationChange := (← json.getObjValAs? (Option Bool) "wakeOnRegistrationChange").getD false
       withdrawals := ← (fields.get? "withdrawals").mapM fromJson?
+      requiresDirectory := fields.contains "executorDirectory"
       reportAuthority := ← json.getObjValAs? (Option String) "reportAuthority" }
 
 private structure ForecastResource where
@@ -480,6 +483,12 @@ private def requireOrdinary (sqlite ledger : System.FilePath) : IO Unit := do
   unless enabled == "0" do
     throw (IO.userError "this ledger requires retirement-aware admission; configure withdrawals (possibly [])")
 
+/-- Bind a route reader to the exact named ledger and activation observed
+when the directory was opened. -/
+public structure PinnedRoutes where
+  identity : NamedRealizationConsumer.Identity
+  read : IO (LiveAdmission.Routes UInt64 UInt64 String)
+
 /-- Observe registrations on startup and after periodic wakes. A run's
 binding and a realization intent's evidence carry the trusted immutable
 placement enrollment. This scope uses distinct request-ID ranges for the
@@ -496,7 +505,12 @@ public def run (config : Config) (once : Bool)
     (live : Option LiveComparison := none)
     (observeWorker : Option Planning.WorkerLocality.Observe := none)
     (observeGroup : Option Planning.WorkerLocality.ObserveGroup := none)
-    (routes : IO (LiveAdmission.Routes UInt64 UInt64 String) := pure fun _ => true) : IO AdmissionLoop.Exit := do
+    (routes : IO (LiveAdmission.Routes UInt64 UInt64 String) := pure fun _ => true)
+    (directory : Option PinnedRoutes := none) : IO AdmissionLoop.Exit := do
+  if config.requiresDirectory && directory.isNone then
+    throw (IO.userError "executorDirectory requires a directory adapter")
+  if directory.isSome && config.resourceLimits.isNone then
+    throw (IO.userError "executorDirectory requires a named queue")
   if live.isSome && config.recordingForecast.isSome then
     throw (IO.userError "configure either a recording forecast or a live comparison")
   let live := live <|> config.recordingForecast.map (Planning.RecordingFile.refine clockMs)
@@ -562,6 +576,18 @@ public def run (config : Config) (once : Bool)
   let ledgerIdentity ← vector.mapM fun _ => do
     Hydra.Agent.Recovery.prepareNamedSQLite sqlite config.ledger
     Hydra.Agent.ReservationScope.readNamedSQLite sqlite config.ledger
+  let routes ← match directory with
+    | none => pure routes
+    | some guard => do
+      let id := guard.identity
+      unless NamedRealizationConsumer.origin authority.lineage = some (id.domain, id.history) ∧
+          ledgerIdentity = some id.scope do
+        throw (IO.userError "executor directory differs from the opened reservation history or activation")
+      pure (do
+        let allowed ← routes
+        let active ← guard.read
+        NamedRealizationConsumer.verifySQLite id sqlite config.ledger
+        return fun call => allowed call && active call)
   let paged ← config.registrationPageSize.mapM fun limit => do
     let cursor ← SQLiteCursor.openRegistrationPages sqlite config.ledger config.evaluationScopes
     let sources : Array RegistrationSource :=
@@ -711,7 +737,13 @@ public def runFile (file : System.FilePath) (once : Bool)
     (openRemote : Option OpenRemotePlanner := none)
     (live : Option LiveComparison := none)
     (observeWorker : Option Planning.WorkerLocality.Observe := none)
-    (observeGroup : Option Planning.WorkerLocality.ObserveGroup := none) : IO AdmissionLoop.Exit :=
-  do run (← readJson file) once openRemote live observeWorker observeGroup
+    (observeGroup : Option Planning.WorkerLocality.ObserveGroup := none)
+    (openDirectory : Option (Json → Config → IO PinnedRoutes) := none) : IO AdmissionLoop.Exit := do
+  let json ← IO.ofExcept (Json.parse (← IO.FS.readFile file))
+  let config : Config ← IO.ofExcept (fromJson? json)
+  let directory ← if config.requiresDirectory then
+    openDirectory.mapM (fun acquire => acquire json config)
+  else pure none
+  run config once openRemote live observeWorker observeGroup (directory := directory)
 
 end Hydra.Controller.DurableQueue

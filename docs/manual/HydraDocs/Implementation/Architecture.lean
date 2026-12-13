@@ -57,7 +57,9 @@ A worker can evaluate, build or do both. Operators configure which workers can s
 * *Routing.* Named consumers read routes at startup. They poll for {bpref "current-grant-discovery-interface"}[granted work] and check authority before launch. The {bpref "headless-named-realization-consumer"}[named build consumer] can resolve a hostname on each gRPC call. Its evaluation counterpart accepts IPv4 or `localhost`. A missing route can leave work waiting with capacity still charged.
 * *Replacement.* A Kubernetes Service can route to a new Pod for an existing worker. The optional {ref "warm-worker-deployment"}[scaler] checks readiness and binds the Pod UID before the first claim. In the {ref "warm-worker-checks"}[replacement test], a new Pod can claim an unused grant after admission. Replacing the Pod alone leaves an unresolved claim charged.
 
-An optional {bpref "executor-directory"}[directory] records an address and a worker lifetime for each enrolled role. The {bpref "executor-registration"}[registration protocol] compares the last observed revision, even when the address is unchanged. A {bpref "kubernetes-executor-refresh"}[Kubernetes observer] can refresh an enrolled builder’s Pod identity. The {bpref "named-executor-routes"}[admission check] can use this directory to filter offers and recheck a proposed grant. The examples on this page still load routes from configuration.
+An optional {bpref "executor-directory"}[directory] records an address and a worker lifetime for each enrolled role. The {bpref "executor-registration"}[registration protocol] compares the last observed revision, even when the address is unchanged. A {bpref "kubernetes-executor-refresh"}[Kubernetes observer] can refresh an enrolled builder’s Pod identity.
+
+In the named queue, an {ref "executor-operator"}[operator] can enroll {bpref "fixed-executor-admission"}[configured endpoints] in a {bpref "postgres-executor-directory"}[shared directory]. The scheduler {bpref "named-executor-routes"}[filters offers] and rechecks the route before submission. Changing the directory leaves running consumers on their configured routes.
 
 # One host
 %%%

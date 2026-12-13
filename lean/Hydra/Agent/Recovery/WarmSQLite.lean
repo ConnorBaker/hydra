@@ -11,12 +11,23 @@ namespace Hydra.Agent.Recovery.WarmSQLite
 
 open Hydra.Completion
 
+-- The launch journal also needs the scaler membership test before the
+-- first warm enrollment. Introduce a missing counter only for a new
+-- scaler table with no existing gates.
 private def schema := "
   CREATE TABLE IF NOT EXISTS hydra_resource_worker_gate (
     claimant TEXT PRIMARY KEY NOT NULL,
     scope BLOB NOT NULL CHECK (length(scope) = 32),
     instance BLOB CHECK (instance IS NULL OR length(instance) BETWEEN 1 AND 128)
-  ) STRICT;"
+  ) STRICT;
+  CREATE TEMP TABLE provision AS SELECT NOT EXISTS (
+    SELECT 1 FROM sqlite_schema WHERE name = 'hydra_resource_worker_scaler') AS fresh;
+  CREATE TABLE IF NOT EXISTS hydra_resource_worker_scaler (
+    claimant TEXT PRIMARY KEY NOT NULL,
+    epoch INTEGER NOT NULL CHECK (epoch > 0 OR (epoch = 0 AND claimant = ''))
+  ) STRICT;
+  INSERT INTO hydra_resource_worker_scaler SELECT '', 0 FROM provision WHERE fresh
+    AND NOT EXISTS (SELECT 1 FROM hydra_resource_worker_gate);"
 
 -- NULL and an empty BLOB have the same SQLite hex encoding. Keep the
 -- closed case distinct so corrupt bindings cannot look closed.
@@ -54,13 +65,24 @@ private def checkGates (query : String → IO String) (scope : String) (claimant
       let ["gate", value] := row.splitOn ":" | throw (IO.userError "invalid worker gate")
       discard (decodeBinding value)
 
+-- A disjoint fleet can advance the global counter. A serving gate still
+-- needs its own positive epoch within that history.
+private def enrolled (who : String) := s!"EXISTS (
+    SELECT 1 FROM hydra_resource_worker_scaler AS s
+    JOIN hydra_resource_worker_scaler AS counter ON counter.claimant = ''
+    WHERE s.claimant = {who} AND typeof(s.epoch) = 'integer'
+      AND typeof(counter.epoch) = 'integer' AND s.epoch BETWEEN 1 AND counter.epoch)"
+
 -- Both the INSERT and the classification of a prior claim require the
 -- presented lifetime. A plain journal never acts for an enrolled claimant.
 private def permits (scope : Option ByteArray) (required : Option UInt64)
     (presented : Option WorkerInstance) : String :=
   match required, presented, scope with
-  | none, none, _ => "NOT EXISTS (SELECT 1 FROM hydra_resource_worker_gate WHERE claimant = g.claimant)"
-  | some claimant, some worker, some bytes => s!"g.claimant = '{claimant}' AND EXISTS (
+  | none, none, _ => "NOT EXISTS (
+      SELECT 1 FROM hydra_resource_worker_gate WHERE claimant = g.claimant)
+    AND NOT EXISTS (SELECT 1 FROM hydra_resource_worker_scaler WHERE claimant = g.claimant)"
+  | some claimant, some worker, some bytes => s!"g.claimant = '{claimant}'
+    AND {enrolled "g.claimant"} AND EXISTS (
       SELECT 1 FROM hydra_resource_worker_gate
       WHERE claimant = g.claimant AND scope = X'{Sql.encodeBlob bytes}'
         AND instance = X'{Sql.encodeBlob worker.text.toUTF8}')"
@@ -84,13 +106,6 @@ private def charged (who : String) : String := s!"EXISTS (
 -- empty key holds the global counter in the same upsert as the fleet.
 private def previous := "
   BEGIN IMMEDIATE;
-  CREATE TEMP TABLE provision AS SELECT NOT EXISTS (
-    SELECT 1 FROM sqlite_schema WHERE name = 'hydra_resource_worker_scaler') AS fresh;
-  CREATE TABLE IF NOT EXISTS hydra_resource_worker_scaler (
-    claimant TEXT PRIMARY KEY NOT NULL,
-    epoch INTEGER NOT NULL CHECK (epoch > 0 OR (epoch = 0 AND claimant = ''))
-  ) STRICT;
-  INSERT INTO hydra_resource_worker_scaler SELECT '', 0 FROM provision WHERE fresh;
   SELECT epoch FROM hydra_resource_worker_scaler WHERE claimant = '';
   COMMIT;"
 
@@ -112,7 +127,9 @@ private def enroll (scope : String) (claimants : Array UInt64) (prior : Nat) : S
           OR (epoch = 0 AND claimant <> ''))
       AND (SELECT count(*) FROM fleet) = {claimants.size} AND NOT EXISTS (
       SELECT 1 FROM fleet AS f LEFT JOIN hydra_resource_worker_gate AS w ON f.id = w.claimant
-      WHERE w.scope <> X'{scope}' OR (w.claimant IS NULL AND {charged "f.id"})) AS ok;
+      LEFT JOIN hydra_resource_worker_scaler AS s ON f.id = s.claimant
+      WHERE (w.claimant IS NULL) <> (s.claimant IS NULL)
+        OR w.scope <> X'{scope}' OR (w.claimant IS NULL AND {charged "f.id"})) AS ok;
     INSERT INTO hydra_resource_worker_gate (claimant, scope, instance)
       SELECT id, X'{scope}', NULL FROM fleet WHERE (SELECT ok FROM ready) = 1
       ON CONFLICT (claimant) DO NOTHING;
@@ -125,6 +142,7 @@ private def enroll (scope : String) (claimants : Array UInt64) (prior : Nat) : S
 
 private def selected (scope : String) (who : UInt64) (owner : Nat) := s!"
   claimant = '{who}' AND scope = X'{scope}' AND {active scope}
+  AND {enrolled s!"'{who}'"}
   AND EXISTS (SELECT 1 FROM hydra_resource_worker_scaler
     WHERE claimant = '{who}' AND epoch = {owner})"
 

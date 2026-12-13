@@ -40,6 +40,7 @@ import Hydra.Controller.ShardAuthority.SQLite.ReportRefinement
 import Hydra.Controller.ShardAuthority.Sealing
 import Hydra.Evaluator.Capture
 import Hydra.Evaluator.DerivationEvidence
+import Hydra.Evaluator.Outputs
 import Hydra.Evaluator.DerivationJson
 import Hydra.Evaluator.DerivationPublication
 import Hydra.Evaluator.DerivationPublication.Repair
@@ -207,10 +208,12 @@ A materialized open prefix suffices. The citation checks attempt, immutable jour
 The version 4 decoder preserves store basenames, output forms, source dependencies and requested outputs throughout nested input derivations. Literal paths require explicit declarations.
 :::
 
-:::theorem "iets-derivation-correspondence" (parent := "evaluator-backend") (uses := "iets-positive-discovery-refinement, derivation-json-observations") (lean := "Hydra.Controller.PositiveDiscovery.Citation.queryDerivation, Hydra.Agent.observeDerivation, Hydra.Evaluator.DerivationEvidence.Observation, Hydra.Evaluator.DerivationEvidence.Observation.literal_path_eq")
-For one accepted job output, the Nix client queries the reported derivation in the declared store namespace. Successful version 4 validation preserves its graph entry, all input requirements and the selected declaration even for unresolved outputs. Known literal paths agree. The client must see the producer’s original derivation object or an identical copy.
+:::theorem "iets-derivation-correspondence" (parent := "evaluator-backend") (uses := "iets-positive-discovery-refinement, derivation-json-observations") (lean := "Hydra.Controller.PositiveDiscovery.Citation.queryDerivation, Hydra.Agent.observeDerivation, Hydra.Evaluator.DerivationEvidence.Request, Hydra.Evaluator.DerivationEvidence.Request.unique, Hydra.Evaluator.DerivationEvidence.Request.agrees_iff, Hydra.Evaluator.DerivationEvidence.Observation, Hydra.Evaluator.DerivationEvidence.Observation.uniqueEntry, Hydra.Evaluator.DerivationEvidence.Observation.uniqueOutput, Hydra.Evaluator.DerivationEvidence.Observation.literal_path_eq, Hydra.Evaluator.Outputs.named, Hydra.Evaluator.Outputs.agrees, Hydra.Evaluator.Outputs.agrees_iff")
+For one accepted job output, the Nix client queries the reported derivation in the declared store namespace. A checked request has one declaration of the selected name. A successful version 4 observation identifies exactly one matching graph entry and one declaration there. A candidate path agrees with the request precisely when it matches any supplied literal. A floating output still needs a realization to learn its path. The client must see the producer’s original derivation object or an identical copy.
 [iets command reference](https://github.com/numtide/iets/blob/1e5aae36bbc046f0d4086df95aea6ef60da50c3a/docs/reference/commands.md) [Derivation JSON](https://github.com/numtide/iets/blob/1e5aae36bbc046f0d4086df95aea6ef60da50c3a/src/api/drvshow.rs)
 :::
+
+The typed report can repeat a name, for example with one literal and one unresolved path. Both orders fail. Different names can share the same path. The {bpref "retained-output-path"}[display check] uses the same agreement rule.
 
 ## Source placement
 
