@@ -42,6 +42,8 @@ def check(root):
     def spawn(command, **kwargs):
         pid = len(actions) + 1
         actions.append(command)
+        if command[0] == "worker":
+            snapshots[command[2]] = launcher["read_config"](command[1])
         if command[0] == "web":
             snapshots["web"] = launcher["read_config"](command[1])
             # A later edit must not change the routes given to the scheduler.
@@ -99,6 +101,7 @@ def check(root):
         (dict(evaluator="one"), "evaluator"),
         (dict(evaluators=["one", "two"]), "evaluator"),
         (dict(worker="missing"), "worker"),
+        (dict(workers=["missing"]), "worker"),
         (dict(scheduler="queue"), "scheduler"),
         (dict(planner=dict(backend="reference")), "scheduler"),
         (dict(planner=dict(backend="highs")), "highsPlanner"),
@@ -176,6 +179,43 @@ def check(root):
         ], summary
         assert actions[0][0] == ("scheduler" if backend == "reference" else "highs")
         assert any(command[0] == "worker" for command in actions)
+
+    # Worker order is independent of claimant order. Other routes stay external.
+    first = launcher["read_config"](root / "worker")
+    second_worker = dict(ledger=first["ledger"] | dict(claimant="20"))
+    save("other", second_worker)
+    other_route = dict(host="127.0.0.1", port=50201, claimant="20")
+    queue["realizationWorkers"].extend([other_route, dict(host="external", port=50202, claimant="21")])
+    pair = enabled | dict(workers=["other", "worker"], allowUnsettledWorker=True)
+    reject(settings=local | dict(workers=["worker"]))
+    reject(settings=pair | dict(worker="worker"))
+    reject(settings=pair | dict(allowUnsettledWorker=False))
+    for bad in ([], "other", ["worker", "worker"]):
+        reject(settings=pair | dict(workers=bad))
+    for bad in (dict(port=50200), dict(host="external")):
+        queue["realizationWorkers"][1] = other_route | bad
+        reject(settings=pair)
+    for claimant in ("019", str(2**64)):
+        queue["realizationWorkers"][1] = other_route | dict(claimant=claimant)
+        save("other", dict(ledger=second_worker["ledger"] | dict(claimant=claimant)))
+        reject(settings=pair)
+    queue["realizationWorkers"][1] = other_route
+    save("other", dict(ledger=second_worker["ledger"] | dict(database="wrong")))
+    reject(settings=pair)
+    save("other", second_worker | dict(managedNix=dict(directory=str(root / "managed"))))
+    save("worker", first | dict(managedNix=dict(directory=str(root / "managed"))))
+    reject(settings=pair)
+    save("other", second_worker)
+    save("worker", first)
+
+    assert "2 realization workers" in start(pair)[0]
+    for i, (port, claimant) in enumerate([(50201, "20"), (50200, "19")]):
+        endpoint = f"127.0.0.1:{port}"
+        launch, probe_call = actions[4 + 2*i:6 + 2*i]
+        assert launch[0] == "worker" and launch[2] == endpoint and not launch[1].exists()
+        assert probe_call == ["probe", f"-addr={endpoint}"]
+        assert snapshots[endpoint]["ledger"] == first["ledger"] | dict(claimant=claimant, database=queue["ledger"])
+    assert actions[8][0] == "web" and actions[-4:] == [("wait", pid) for pid in (7, 5, 3, 1)]
 
     # Losing the first child during the second probe must prevent web startup.
     interrupt = True

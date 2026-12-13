@@ -21,7 +21,7 @@ def provision(evaluator, path, settings):
     return authority
 
 
-def initialize(templates, evaluator, directory):
+def initialize(templates, evaluator, directory, two_builders=False):
     def read(role):
         return json.loads((templates / f"scheduled-{role}.json").read_text())
 
@@ -49,6 +49,8 @@ def initialize(templates, evaluator, directory):
     remote["registry"]["database"] = queue["registrations"] = "state/registry.sqlite"
     named["ledger"] = queue["ledger"] = worker["ledger"]["database"] = "state/ledger.sqlite"
     limits = queue["resourceLimits"] + [{"name": "eval2", "maximum": 1}]
+    if two_builders:
+        limits.append({"name": "build2", "maximum": 1})
     for owner in [queue, named, worker["ledger"]]:
         owner["resourceLimits"] = limits
 
@@ -68,6 +70,35 @@ def initialize(templates, evaluator, directory):
         for endpoint, offer in zip([first, second], named["evaluationPlacements"], strict=True)
     ]
     rules = queue["materialization"]["selections"]
+    deployment = {
+        "stateDirectory": "state",
+        "gateway": "scheduled-gateway.json",
+        "evaluators": files,
+        "scheduler": "scheduled-queue.json",
+        "allowUnsettledWorker": True,
+        "webPort": 3002,
+        "gatewayPort": 8091,
+    }
+    if two_builders:
+        for rule in rules:
+            first_build, = rule["placements"]
+            rule["placements"].append(first_build | {
+                "id": "two", "worker": "second-builder", "operation": "30", "claimant": "20",
+                "demand": [{"name": "build2", "units": 1}],
+            })
+        first_route, = queue["realizationWorkers"]
+        queue["realizationWorkers"].append(first_route | {"port": 50073, "claimant": "20"})
+        named.update(readCapacity=True, readActivities=True,
+                     resultWorkers=[r | {"timeoutMs": 1000} for r in queue["realizationWorkers"]])
+        endpoint = {"host": "127.0.0.1", "port": 50080}
+        queue.update(remotePlanner=endpoint, reportAuthority=queue["pool"])
+        deployment.update(planner=endpoint | {"backend": "highs"}, readSchedulerRoster=True,
+                          workers=["scheduled-worker.json", "second-worker.json"])
+        worker["recordActivities"] = True
+        write(directory / "second-worker.json", worker | {"ledger": worker["ledger"] | {"claimant": "20"}})
+    else:
+        deployment["worker"] = "scheduled-worker.json"
+
     queue["materialization"]["selections"] = [
         rule | {"authority": authority} for authority in [primary, secondary] for rule in rules
     ]
@@ -76,16 +107,7 @@ def initialize(templates, evaluator, directory):
     write(directory / "scheduled-worker.json", worker)
     write(directory / "scheduled-queue.json", queue)
     path = directory / "deployment.json"
-    write(path, {
-        "stateDirectory": "state",
-        "gateway": "scheduled-gateway.json",
-        "evaluators": files,
-        "worker": "scheduled-worker.json",
-        "scheduler": "scheduled-queue.json",
-        "allowUnsettledWorker": True,
-        "webPort": 3002,
-        "gatewayPort": 8091,
-    })
+    write(path, deployment)
     print(path)
 
 
@@ -94,9 +116,10 @@ if __name__ == "__main__":
     parser.add_argument("templates", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("evaluator", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("directory", type=Path, help="new private directory for configuration and state")
+    parser.add_argument("--two-builders", action="store_true", help="use HiGHS and two local realization workers")
     args = parser.parse_args()
     os.umask(0o077)
     try:
-        initialize(args.templates, args.evaluator, args.directory)
+        initialize(args.templates, args.evaluator, args.directory, args.two_builders)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         parser.error(str(error))

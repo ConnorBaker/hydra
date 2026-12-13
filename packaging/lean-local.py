@@ -245,6 +245,39 @@ def worker_boundary(root, remote, config, allow_unsettled, queue):
     return number, absolute_role_path(root, managed.get("directory"), "worker managedNix.directory")
 
 
+def bundled_workers(root, config, remote, queue, copies):
+    plural = "workers" in config
+    if plural:
+        files = config["workers"]
+        if queue is None or "worker" in config or not isinstance(files, list) or not files:
+            raise DeploymentError("deployment.workers requires a nonempty array, a scheduler and no worker field")
+    else:
+        files = [config["worker"]] if "worker" in config else []
+
+    services = []
+    claimants = set()
+    boundaries = set()
+    for index, file in enumerate(files):
+        path = config_path(root, file, "workers entry" if plural else "worker")
+        settings = read_config(path)
+        role = f"worker-{index}" if plural else "worker"
+        if queue is not None and resolve_databases(root, settings, "ledger.database"):
+            copies[role] = settings
+        number, boundary = worker_boundary(root, remote, settings, config.get("allowUnsettledWorker"), queue)
+        if plural:
+            claimant = settings["ledger"]["claimant"]
+            if (not re.fullmatch(r"0|[1-9][0-9]{0,19}", claimant)
+                    or int(claimant) >= 2**64 or claimant in claimants):
+                raise DeploymentError("bundled workers require distinct canonical UInt64 claimants")
+            claimants.add(claimant)
+            if boundary is not None:
+                if boundary in boundaries:
+                    raise DeploymentError("bundled workers require separate managedNix directories")
+                boundaries.add(boundary)
+        services.append((role, path, number, boundary))
+    return services
+
+
 def grpc_ready(probe, number):
     try:
         result = subprocess.run(
@@ -363,12 +396,12 @@ def planner_service(value, gateway, queue, scheduler, highs):
     return command, number
 
 
-def launch_summary(producers, worker_config, queue, planner_backend):
+def launch_summary(producers, workers, queue, planner_backend):
     services = []
     if producers:
         services.append("1 evaluator" if len(producers) == 1 else f"{len(producers)} evaluators")
-    if worker_config:
-        services.append("1 realization worker")
+    if workers:
+        services.append("1 realization worker" if len(workers) == 1 else f"{len(workers)} realization workers")
     if queue is not None:
         services.append("the scheduler")
     if planner_backend:
@@ -393,8 +426,9 @@ def run(deployment, web, evaluator, worker, probe, scheduler, highs):
     for field in ("evaluator", "evaluators"):
         if field in config:
             require(evaluator, field, "evaluator")
-    if "worker" in config:
-        require(worker, "worker", "worker")
+    for field in ("worker", "workers"):
+        if field in config:
+            require(worker, field, "worker")
     if "scheduler" in config:
         require(scheduler, "scheduler", "scheduler")
     backend = None
@@ -406,7 +440,6 @@ def run(deployment, web, evaluator, worker, probe, scheduler, highs):
             require(highs, "highs planner", "highsPlanner")
 
     gateway = config_path(root, config.get("gateway"), "gateway")
-    worker_config = config_path(root, config["worker"], "worker") if "worker" in config else None
     web_port = port(config.get("webPort", 3000), "webPort")
     gateway_port = port(config.get("gatewayPort", 8089), "gatewayPort")
     gateway_config = read_config(gateway)
@@ -420,7 +453,7 @@ def run(deployment, web, evaluator, worker, probe, scheduler, highs):
 
     ports = [web_port, gateway_port]
     remote = {}
-    if worker_config or any(field in config for field in ("evaluator", "evaluators", "scheduler")):
+    if any(field in config for field in ("evaluator", "evaluators", "worker", "workers", "scheduler")):
         remote = object_value(gateway_config.get("remote"), "gateway remote")
     queue = None
     copies = {}
@@ -446,12 +479,8 @@ def run(deployment, web, evaluator, worker, probe, scheduler, highs):
             copies["gateway"] = gateway_config
     producers = bundled_evaluators(root, config, remote, queue)
     ports.extend(number for _, number in producers)
-    if worker_config:
-        settings = read_config(worker_config)
-        if queue is not None and resolve_databases(root, settings, "ledger.database"):
-            copies["worker"] = settings
-        worker_port, boundary = worker_boundary(root, remote, settings, config.get("allowUnsettledWorker"), queue)
-        ports.append(worker_port)
+    workers = bundled_workers(root, config, remote, queue, copies)
+    ports.extend(number for _, _, number, _ in workers)
     if "planner" in config:
         planner_command, planner_port = planner_service(config["planner"], gateway_config, queue, scheduler, highs)
         ports.append(planner_port)
@@ -479,8 +508,6 @@ def run(deployment, web, evaluator, worker, probe, scheduler, highs):
                 queue_file = directory / "scheduler"
             if "gateway" in copies:
                 gateway = directory / "gateway"
-            if "worker" in copies:
-                worker_config = directory / "worker"
         for number in ports:
             ensure_port_free(number)
         scratch = state / "tmp"
@@ -490,7 +517,7 @@ def run(deployment, web, evaluator, worker, probe, scheduler, highs):
         signal.signal(signal.SIGINT, supervisor.request_stop)
         signal.signal(signal.SIGTERM, supervisor.request_stop)
         try:
-            print(launch_summary(producers, worker_config, queue, backend), flush=True)
+            print(launch_summary(producers, workers, queue, backend), flush=True)
             if "planner" in config:
                 supervisor.start(
                     "planner", planner_command,
@@ -502,7 +529,11 @@ def run(deployment, web, evaluator, worker, probe, scheduler, highs):
                     [evaluator, evaluator_config, f"{LOOPBACK}:{evaluator_port}"],
                     lambda number=evaluator_port: grpc_ready(probe, number),
                 )
-            if worker_config and supervisor.stop_signal is None:
+            for role, worker_config, worker_port, boundary in workers:
+                if supervisor.stop_signal is not None:
+                    break
+                if role in copies:
+                    worker_config = directory / role
                 if boundary is not None and not (boundary / "boundary.json").exists():
                     boundary.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
                     result = subprocess.run(
@@ -512,8 +543,9 @@ def run(deployment, web, evaluator, worker, probe, scheduler, highs):
                     if result.returncode != 0:
                         raise DeploymentError(f"cannot provision the managed worker boundary at {boundary}")
                 supervisor.start(
-                    "realization worker", [worker, worker_config, f"{LOOPBACK}:{worker_port}"],
-                    lambda: grpc_ready(probe, worker_port),
+                    f"realization worker {worker_port}" if len(workers) > 1 else "realization worker",
+                    [worker, worker_config, f"{LOOPBACK}:{worker_port}"],
+                    lambda number=worker_port: grpc_ready(probe, number),
                 )
             supervisor.start(
                 "web", [web, gateway, str(web_port), str(gateway_port)],

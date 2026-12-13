@@ -62,7 +62,44 @@ def serve(index, machine, route, history, scope):
 
 
 def once(command):
-    controller.succeed(scheduler(command), timeout=timeout)
+    return controller.succeed(scheduler(command), timeout=timeout)
+
+
+def decisions():
+    return [json.loads(line) for line in controller.succeed(f"cat {state}/highs.log").splitlines()
+            if line.startswith("{")]
+
+
+def placed(kind, offer):
+    # Fresh --once processes can reuse a snapshot ID. Isolate this call's
+    # planner diagnostic, then follow the scheduler's selection into SQLite.
+    previous = len(decisions())
+    rows = [json.loads(line) for line in once("reconcile").splitlines() if line.startswith("{")]
+    (decision,) = decisions()[previous:]
+    (plan,) = [row for row in rows if row["event"] == "planning"]
+    assert plan["authority"] == plan["pool"] == "competition" and plan["mode"] == "remote", plan
+    assert plan["status"] == "proposed" and plan["readyRequests"] == 1, plan
+    assert decision["snapshot"] == plan["snapshot"] + "/remote-window", decision
+    assert type(decision["selected"]) is int and decision["selected"] == 1, decision
+    assert decision["optimalityVerified"] is False, decision
+    resources = plan["resources"]
+    held = {r["name"]: r["held"] for r in resources}
+    (demand,) = offer["demand"]
+    assert held["eval"] == held["build"] == "1" and held[demand["name"]] == "0", plan
+    assert all(r["limit"] == "1" for r in resources), plan
+    (choice,) = plan["selections"]
+    assert choice["kind"] == kind and choice["machine"] == offer["worker"], plan
+    assert choice["operation"] == offer["operation"] and choice["alternative"] == offer.get("id", offer["worker"])
+    assert choice["charges"] == [str(int(r["name"] == demand["name"])) for r in resources], plan
+    (receipt,) = [row for row in rows if row["event"] == "admission" and row["status"] == "grantReceipt"]
+    assert receipt["stage"] == "submission" and receipt["source"] == "authority" and receipt["assignment"] == "0"
+    assert all(receipt[k] == plan[k] for k in ("authority", "pool", "session", "sweep")), receipt
+    assert all(receipt[k] == choice[k] for k in ("request", "generation", "operation")), receipt
+    grant = sql(controller, ledger, f"""
+        SELECT request_id, generation, claimant, assignment, slot_held
+        FROM hydra_resource_reserved_grants WHERE operation='{offer["operation"]}'""")
+    expected = [choice["request"], choice["generation"], offer["claimant"], receipt["assignment"], "1"]
+    assert grant == "|".join(expected), grant
 
 
 def through(command, database, statement, expected):
@@ -131,7 +168,7 @@ configure(controller, f"{state}/gateway.json", {
         "namedQueue": capacity | {"ledger": ledger, "evaluationPlacements": offers, "resultWorkers": workers},
     },
 })
-configure(controller, f"{state}/queue.json", capacity | {
+queue = capacity | {
     "sqlite": sqlite, "ledger": ledger, "registrations": registry,
     "evaluationScopes": [f'["demo","{job}"]' for job in names],
     "evaluators": [route | {"claimant": offer["claimant"], "trustDirectSuccess": True, "enablePrelaunch": True}
@@ -141,7 +178,8 @@ configure(controller, f"{state}/queue.json", capacity | {
         "storeDir": "/nix/store", "placements": builds,
     } for route in routes]},
     "realizationWorkers": workers, "realizationBatch": 1,
-})
+}
+configure(controller, f"{state}/queue.json", queue)
 controller.succeed("systemctl start scheduled-web")
 controller.wait_until_succeeds(curl("first", "-H", "Accept: application/json"), timeout=timeout)
 once("reconcile")
@@ -166,12 +204,18 @@ with subtest("An early positive report reserves the preferred builder while the 
     assert sql(producer, journal, attempt) == "1|0|1|1"
     assert grants() == "17|7|1|eval|1\n29|19|1|build|1"
 
-with subtest("The same eligible roster places the second trigger on the two other destinations"):
+with subtest("HiGHS selects the other evaluator and builder while both preferred slots are held"):
+    controller.succeed("systemctl start scheduled-highs")
+    controller.wait_for_open_port(tools["plannerPort"], addr="127.0.0.1", timeout=timeout)
+    configure(controller, f"{state}/queue.json", queue | {
+        "reportAuthority": "competition",
+        "remotePlanner": {"host": "127.0.0.1", "port": tools["plannerPort"]},
+    })
     second = submit("second")
-    once("reconcile")
+    placed("evaluation", offers[1])
     assert grants() == "17|7|1|eval|1\n18|8|1|eval2|1\n29|19|1|build|1"
     through("execute-evaluations", registry, intents, "2")
-    once("reconcile")
+    placed("realization", builds[1])
     assert sql(producer, journal, attempt) == "1|0|1|1"
     assert grants().splitlines()[-2:] == ["29|19|1|build|1", "30|20|1|build2|1"]
     producer.succeed(f"""printf '%s\\n' '"release"' > {gate}""", timeout=timeout)

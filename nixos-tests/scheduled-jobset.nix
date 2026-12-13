@@ -1,6 +1,6 @@
 # Exercise the scheduled gateway with a remote evaluator. The named queue has
-# one SQLite writer domain. In the competition test, only its authority
-# services share the controller with the gateway and scheduler.
+# one SQLite writer domain. In the competition test, the planner and two
+# authority services share the controller with the gateway and scheduler.
 {
   system,
   nixpkgs,
@@ -36,6 +36,7 @@ let
   evaluatorPort = 18060;
   authorityPort = 18075; # Competition uses this port and the next one.
   receiverPort = 18077;
+  plannerPort = 18078;
   cachePort = 18080;
   extraFeatures = lib.optional paired "ca-derivations";
   builder = import ./kubernetes/managed-builder.nix {
@@ -137,6 +138,13 @@ let
         ExecStart = "${lib.getExe worker} --reconcile-named ${state}/inventory.json";
         StandardOutput = "append:${state}/passes";
         StandardError = "journal";
+      };
+    };
+    systemd.services.scheduled-highs = lib.mkIf competition {
+      serviceConfig = {
+        Type = "exec";
+        ExecStart = "${lib.getExe leanPrograms.hydra-scheduler-highs} ${pkgs.highs}/bin/highs ${pkgs.coreutils}/bin/timeout 127.0.0.1:${toString plannerPort}";
+        StandardError = "append:${state}/highs.log";
       };
     };
     systemd.services.scheduled-web = {
@@ -262,6 +270,7 @@ in
         workerPort = builder.settings.port;
       }
       // lib.optionalAttrs competition {
+        inherit plannerPort;
         alternateProducer = nodes.alternateproducer.networking.primaryIPAddress;
       }
       // lib.optionalAttrs paired {

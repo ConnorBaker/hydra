@@ -9,6 +9,7 @@ web examples does not measure relative evaluator speed.
 | Compare outputs on one service | [Direct run](#compare-outputs-directly) | 3001 |
 | Observe separate evaluation and build slots | [Scheduled run](#run-the-comparison-through-the-scheduler) | 3002 |
 | Let the planner choose an evaluator | [Two evaluator services](#offer-both-jobsets-to-two-evaluator-services) | 3002 |
+| Let HiGHS choose evaluators and builders | [Two builders](#offer-two-builders-to-highs) | 3002 |
 | Collect reports and timings on pinned inputs | [Nixpkgs releases](#compare-full-nixpkgs-releases) | No UI |
 
 ## Prepare the checkout
@@ -22,7 +23,7 @@ mkdir -p .lake/tmp _out
 export TMPDIR="$PWD/.lake/tmp"
 ```
 
-Before starting either scheduled setup, check the
+Before starting a scheduled setup, check the
 [trust and shutdown assumptions](#stopping-a-scheduled-run).
 
 For each web setup, open the two linked pages. Click **Evaluate jobset**
@@ -111,14 +112,42 @@ comparison, use a different directory. Retire the old directory and
 its output link only after all work there has settled and its services
 have stopped.
 
+### Offer two builders to HiGHS
+
+Stop any previous bundle first. Keep the pinned inputs available and
+initialize a fresh directory.
+
+```sh
+nix build .#hydra-evaluator-comparison --out-link _out/two-builder-inputs
+nix run .#hydra-init-evaluator-comparison -- --two-builders _out/two-builders
+nix run .#hydra -- _out/two-builders/deployment.json
+```
+
+Trigger both jobsets. The two local workers listen on ports 50072 and
+50073. Each has one build slot. The scheduler asks HiGHS on port 50080
+to place evaluations and builds. Within a sweep, match a `planning`
+selection to the `grantReceipt` with the same request, generation and
+operation. On **Machine status**, look for routes 19 and 20. Open a build
+to see which worker reports the result.
+
+The generated deployment lists the two worker files in `workers`. This
+option requires a scheduler and replaces the single `worker` field.
+Each bundled worker shares the queue’s ledger, pool and limits. Give
+each a distinct claimant and loopback port. Managed workers also need
+separate execution directories.
+
+Both workers use the same Nix daemon. A cached greeting can finish
+quickly and both jobs can use the same worker. To restart, repeat only
+the launcher command.
+
 ## Check scheduled outputs
 
-For either scheduled setup, open [Iets](http://127.0.0.1:3002/jobset/compare/iets)
+For any scheduled setup, open [Iets](http://127.0.0.1:3002/jobset/compare/iets)
 and [nix-eval-jobs](http://127.0.0.1:3002/jobset/compare/nix-eval-jobs).
-Compare the **Evaluator-reported path** on the two successful runs.
-That address comes from the admitted report. It cannot prove current
-availability or retention. If evaluation left the output path unknown,
-the page shows only the derivation.
+Compare the paths on the two successful runs. If the gateway has a
+worker result it shows **Recorded realization path**. Otherwise it
+shows the **Evaluator-reported path** when known. Neither observation
+guarantees current availability or retention.
 
 In another terminal at the checkout root, use curl and jq to read both
 derivations, query the daemon and check the files against the input.
@@ -145,7 +174,7 @@ Expect different run IDs, identical derivation and output paths, and
 
 ### Stopping a scheduled run
 
-Both scheduled examples trust a successful return to cover all work by
+The scheduled examples trust a successful return to cover all work by
 the evaluator and the synchronous Nix built-in. Use only trusted local
 clients and a trusted daemon with no delegated work left running.
 A failure or interruption can leave a slot charged. Let work settle before

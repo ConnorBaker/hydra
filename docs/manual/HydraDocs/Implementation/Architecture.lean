@@ -112,7 +112,7 @@ In the {ref "scheduled-host-competition"}[three-host check], the controller runs
 
 {flow_chart HydraDocs.Scheduled.diagram "Arrows point from callers to the services, stores and local functions they use. Each remote host runs one evaluator, report journal, build worker and Nix daemon."}
 
-The gateway registers triggers and reads results. The test runs three scheduler commands. `reconcile` asks the inline planner for advice and submits grant proposals. `execute-evaluations` and `execute-realizations` drive the remote services over gRPC. Each worker calls its authority on the controller to claim work and report completion.
+The gateway registers triggers and reads results. The test runs three scheduler commands. For the first jobset, `reconcile` uses the inline planner shown above. For the second, it asks a HiGHS service on the controller for placements over gRPC. It submits each selection to the ledger. `execute-evaluations` and `execute-realizations` drive the remote services over gRPC. Each worker calls its authority on the controller to claim work and report completion.
 
 The first jobset evaluates on A and builds on B. The second reverses the roles. Both evaluators create the same derivation locally before either build starts. The outputs stay on the workers. The test stops A’s worker. The second run still shows success, but its {bpref "scheduled-worker-result"}[worker result] disappears even though B holds the same path.
 

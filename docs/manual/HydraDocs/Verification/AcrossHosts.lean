@@ -79,7 +79,7 @@ The opt-in `scheduled-jobset-competition` fixture submits two Perl jobsets. The 
 * * Condition
   * Required observation
 * * FIFO after the first report, first build admitted but deferred
-  * With both preferred resources charged, the second submission wins the other evaluator and builder. Operations, journals, citations, assignments and charges must agree.
+  * With both preferred slots held, HiGHS selects the only evaluator and builder whose demands still fit. The check matches each selection to its grant receipt and ledger entry. Journals and citations must agree with these assignments.
 * * Same derivation in both stores, neither output present
   * One sweep entry produces the output only on the preferred builder. Further visits produce it on both.
 * * Both tokens replayed after settlement
