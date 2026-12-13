@@ -7,6 +7,7 @@ import Hydra.Controller.NamedEvaluationConsumer
 import Hydra.Controller.NamedEvaluationConsumer.SQLite
 import Hydra.Controller.NamedEvaluationMaterialization
 import Hydra.Controller.NamedEvaluationMaterialization.OpenPrefix
+import Hydra.Controller.NamedEvaluationMaterialization.Prior
 import Hydra.Controller.NamedEvaluationMaterialization.Refinement
 import Hydra.Controller.NamedEvaluationMaterialization.SQLite
 import Hydra.Controller.ParallelEvaluation
@@ -319,7 +320,7 @@ Equal attributed bindings imply equal valid operation tokens and equal profile b
 :::
 
 :::definition "grpc-evaluation-report-chunks" (parent := "journal-evaluator-implementation") (uses := "grpc-evaluation-journal-page, sqlite-evaluation-journal") (lean := "Hydra.Evaluator.Grpc.registerChunks, Hydra.Evaluator.Grpc.readRetainedReport, Hydra.Evaluator.SQLiteJournal.reportChunks")
-SQLite slices the BLOB and reads binding and terminal state in one statement. Limits are 1 MiB per range, 16 MiB per report and 2 MiB combined source and outcome. Check attempt, ordinal, byte offset, total and source each time. Preserve the first terminal observation. Initial seals must recur unchanged. Later sealing leaves an initially open page open.
+SQLite slices the BLOB and reads binding and terminal state in one statement. Limits are 1 MiB per range, 16 MiB per report and 2 MiB combined source and outcome. Check attempt, ordinal, byte offset, total and source each time. The first range fixes the page’s terminal status. If initially sealed, every range must carry that seal. An initially open page stays open even if a seal arrives later.
 
 Ranges share the page deadline without cursor advance or producer calls. Only complete reconstruction yields the original ordinal’s page. Semantic retries may repeat it. Assume one immutable report under the named authority.
 :::
@@ -356,8 +357,8 @@ Protect the attempt’s source and ordinal prefix through the requested report. 
 
 This projection omits terminal metadata. At ordinal zero, any positive count and outcome can pass. Count one can hide a second protected report.
 
-:::theorem "retained-report-seal" (parent := "journal-evaluator-implementation") (uses := "retained-report-protected-history") (lean := "Hydra.Evaluator.Grpc.ReportRanges.Trace.returned_seal, Hydra.Evaluator.Grpc.ReportRanges.History.SealedRange, Hydra.Evaluator.Grpc.ReportRanges.History.sealed_page")
-A returned seal occurred unchanged on every accepted range. Under protected history, let any range agree with a reachable applied snapshot bearing the supplied seal. Its count equals that snapshot’s full report count.
+:::theorem "retained-report-seal" (parent := "journal-evaluator-implementation") (uses := "retained-report-protected-history") (lean := "Hydra.Evaluator.Grpc.ReportRanges.Trace.observed_seal, Hydra.Evaluator.Grpc.ReportRanges.Trace.returned_seal, Hydra.Evaluator.Grpc.ReportRanges.History.SealedRange, Hydra.Evaluator.Grpc.ReportRanges.History.sealed_page")
+Within one pull, all seals on accepted ranges have the same count and outcome, even across unmarked ranges. A returned seal occurred on every accepted range. Under protected history, let any range agree with a reachable applied snapshot bearing the supplied seal. Its count equals that snapshot’s full report count.
 
 That list extends the protected prefix. The page contains the requested report and agrees with the seal if marked. Initially open pulls stay unmarked. A reader holding the seal can accept either page at the requested ordinal.
 :::
@@ -754,12 +755,20 @@ Successful classification of framed rows under producer rules preserves open-tab
 No seal or successful suffix required. Equal job observations preserve the first positive. Differences conflict. Successful page classification matches required membership. Order, multiplicity, input attribution and registration success remain separate.
 :::
 
-:::definition "named-report-checkpoint" (parent := "evaluation-admission-implementation") (uses := "headless-named-evaluation-consumer, selection-from-open-prefix, iets-report-materialization, report-registration-lost-reply, named-sqlite-replay") (lean := "Hydra.Controller.NamedEvaluationMaterialization.openSweep, Hydra.Controller.NamedEvaluationMaterialization.SQLite.openJournal, Hydra.Controller.DurableQueue.SQLiteCursor.openReportSweep, Hydra.Evaluator.Remote.pollFresh, Hydra.Controller.ReportMaterialization.Core.registerRows")
-Optional sweep visits retained initial grants even after release. Ledger pins selection policy and checks supplied enrollment selections, mandatory for browser scheduling. Each visit reads at most one bounded page per selected grant, checking attempt, attributed source, offset, contiguous ordinals and terminal consistency.
+:::theorem "named-sqlite-replay" (parent := "evaluation-admission-implementation") (uses := "named-report-visit") (lean := "Hydra.Controller.NamedEvaluationMaterialization.Visit.Opened, Hydra.Controller.NamedEvaluationMaterialization.Visit.priorQuery, Hydra.Controller.NamedEvaluationMaterialization.Visit.Cell, Hydra.Controller.NamedEvaluationMaterialization.Visit.Opened.prior, Hydra.Controller.NamedEvaluationMaterialization.Visit.Lookup, Hydra.Controller.NamedEvaluationMaterialization.Visit.Lookup.agrees, Hydra.Controller.NamedEvaluationMaterialization.Visit.Appended.replayed, Hydra.Controller.NamedEvaluationMaterialization.Visit.Replay, Hydra.Controller.NamedEvaluationMaterialization.Visit.Opened.consecutive, Hydra.Controller.NamedEvaluationMaterialization.Visit.Replay.ordinals, Hydra.Controller.NamedEvaluationMaterialization.Visit.Replay.receipt, Hydra.Controller.NamedEvaluationMaterialization.Visit.omitted")
+SQLite requests each fresh name’s first answer. Assume nonblank cells decode to exactly those matches in the replayed prefix plus possible concurrent appends. Parsing restores the answers. The ordinal guard excludes extensions on success, so restored membership and ordered registrations agree with prefix replay for this page.
 
-Keep first bytes and ordinal per segmented name. Require receipts for all outputs introduced by page selection before advancing. Lost replies can hide registration. Old-offset replay recovers its key. Commit progress and any new marker together. Complete at acknowledged terminal count.
+Chain returned appends from zero for fixed grant, descriptor, policy and registry, carrying frontier and marker forward. Rows cover each earlier ordinal exactly once. Every request due in one pass has a positive response. Dropping a selected first answer makes its duplicate at ordinal one require registration again.
+:::
 
-{bpref "named-sqlite-replay"}[SQLite replay] reconstructs ordered requests from successful appends given first-answer lookup. Key recovery requires immutable reports and protected ledger and registration histories. Separate registration and checkpoint transactions need correspondence. Eventual visitation under churn remains open.
+Establish participating visits, producer history, pinned policy and SQL response contract separately. Requested names cannot expose loss of unrelated reports or prior registrations. A commit hidden by error needs independent storage evidence.
+
+:::definition "named-report-checkpoint" (parent := "evaluation-admission-implementation") (uses := "headless-named-evaluation-consumer, selection-from-open-prefix, iets-report-materialization, report-registration-lost-reply, named-sqlite-replay") (lean := "Hydra.Controller.NamedEvaluationMaterialization.openSweep, Hydra.Controller.NamedEvaluationMaterialization.SQLite.openJournal, Hydra.Controller.NamedEvaluationMaterialization.SQLite.Journal.readRound, Hydra.Controller.DurableQueue.SQLiteCursor.openReportSweep, Hydra.Evaluator.Remote.pollFresh, Hydra.Controller.ReportMaterialization.Core.registerRows")
+The optional sweep scans unfinished initial grants even after release. The {bpref "finite-report-sweep"}[bound on visits] assumes a finite set of possible keys per round and counts successful advances. Each round fixes the highest request ID among initial evaluation grants. Saving that bound with the last visited grant prevents higher IDs from extending the round across restarts. An empty suffix starts a new round, including late grants behind the cursor.
+
+The ledger pins selection policy. Check any supplied enrollment selections. Browser scheduling requires them. Read at most one bounded report page per selected grant. Verify attempt, source, contiguous ordinals from the saved offset and terminal consistency. Keep first bytes and ordinal per segmented name.
+
+Advance the report offset with any new terminal marker only after receipts for all selected outputs. Finish at the terminal count. {bpref "named-sqlite-replay"}[SQLite replay] reconstructs ordered requests from successful appends given first-answer lookup. Key recovery after reply loss requires immutable reports and protected histories. Cross-transaction correspondence and eventual visitation under churn remain open.
 :::
 
 ### Retrying materialization from an open journal

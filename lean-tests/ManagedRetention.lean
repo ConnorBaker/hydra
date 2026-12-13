@@ -117,6 +117,12 @@ private def live (sqlite nix nixStore directory : System.FilePath) : IO Unit := 
     "private store fixture grant failed"
   let preparation := nixPreparation registry 10 (pure "verify")
   let backend := nixReleaser release 10
+  let some dispatch ← authority.completion.dispatch key | throw (IO.userError "missing dispatch")
+  let foreign ← registry.reserve (Hydra.Controller.RetainedPublication.nixKey 11 key 1) publication
+  let .error _ ← (preparation.retain key dispatch foreign.reference).toBaseIO |
+    throw (IO.userError "retained another namespace's preparation")
+  let .pending ← registry.observe foreign "unstaged" |
+    throw (IO.userError "foreign preparation changed before staging")
   let lost := { authority with stage := fun key work reference => do
     require ((← authority.stage key work reference) = .staged) "private store preparation did not stage"
     throw (IO.userError "stage reply lost") }
@@ -136,6 +142,21 @@ private def live (sqlite nix nixStore directory : System.FilePath) : IO Unit := 
   require ((← authority.acquire reference holder) = .held) "consumer could not hold its publication"
   require ((← reclaim authority backend reference) = .consumersActive)
     "physical release ran during a durable consumer hold"
+  -- Even an active binding cannot be borrowed by another owner.
+  let other := nixPreparation (Claimant := UInt64) (Descriptor := String) registry 11 (pure "other")
+  let .error _ ← (other.observe key dispatch reference).toBaseIO |
+    throw (IO.userError "observed another namespace's reference")
+  let .error _ ← (preparation.observe key {dispatch with operation := 2} reference).toBaseIO |
+    throw (IO.userError "observed another operation's reference")
+  let .error _ ← (preparation.retain {key with generation := 4} dispatch reference).toBaseIO |
+    throw (IO.userError "retained another generation's reference")
+  -- Both encodings decode to the same handle. The hold covers only the original bytes.
+  let variant := reference ++ " ".toUTF8
+  let original ← IO.ofExcept (Hydra.Store.Retention.Handle.decodeReference reference)
+  let decoded ← IO.ofExcept (Hydra.Store.Retention.Handle.decodeReference variant)
+  require (variant ≠ reference ∧ decoded = original) "expected a noncanonical reference"
+  let .error _ ← (backend.release ⟨key, 1⟩ variant).toBaseIO |
+    throw (IO.userError "released a noncanonical reference")
   let badOwner ← (backend.release ⟨key, 2⟩ reference).toBaseIO
   let .error _ := badOwner | throw (IO.userError "physical release accepted a mismatched owner")
   let _ ← gc

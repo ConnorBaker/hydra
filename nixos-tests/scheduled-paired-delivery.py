@@ -1,6 +1,7 @@
 # The operator chooses one recorded trigger and segmented selection. Only
 # the packaged issuer constructs the order, after worker garbage collection.
-def issue_order(host, row, receiver, directory, order, cache_env):
+def issue_order(host, retained, receiver, directory, order, cache_env):
+    row = retained[0]
     assert row.selection is not None
     request = f"{state}/issue.json"
     receipt = f"{state}/original.json"
@@ -9,8 +10,10 @@ def issue_order(host, row, receiver, directory, order, cache_env):
         "history": row.grant["history"], "scope": row.grant["scope"], "selection": row.selection,
     }
     configure(host, receipt, json.loads(row.receipt))
-    command = ["env", cache_env, tools["worker"], "--issue-named", f"{boundary}/worker.json",
-               f"{state}/retained", request, receipt]
+    worker = ["env", cache_env, tools["worker"]]
+    local = [f"{boundary}/worker.json", f"{state}/retained"]
+    command = [*worker, "--issue-named", *local, request, receipt]
+    resume = [*worker, "--resume-named", *local]
 
     # Both jobs exist on this run and print the same dotted spelling. The
     # other job cannot authorize this receipt, even at a fresh order path.
@@ -24,10 +27,51 @@ def issue_order(host, row, receiver, directory, order, cache_env):
         host.succeed(f"test ! -e {path} && test ! -L {path}")
 
     configure(host, request, issue)
+    # Block the staging file for the public export. The first process
+    # must leave the binding intact and no public order behind.
+    host.succeed(f"mkdir {order}.new")
+    refused(host, [*command, order], "expected a regular named delivery file")
+    saved = host.succeed(f"cat {order}.issuance")
+    inode = host.succeed(f"stat -c %i {order}.issuance")
+    host.succeed(f"test ! -e {order} && test ! -L {order}")
+    host.succeed(f"rmdir {order}.new")
+
+    # Substitute the same job from the next run, keeping the first
+    # worker receipt and reference. Retry cannot retarget the binding.
+    (later,) = [r for r in retained[1:] if r.selection and r.selection["job"] == job]
+    assert later.output != row.output and later.selection is not None
+    trigger = later.selection["trigger"]
+    assert later.selection == row.selection | {"trigger": trigger, "invocation": "2"}
+    assert trigger != row.selection["trigger"]
+    assert row.selection["invocation"] == "1"
+    configure(host, request, issue | {"selection": later.selection})
+    refused(host, [*command, order], "named delivery issuance changed")
+    host.succeed(f"test ! -e {order} && test ! -L {order}")
+    assert host.succeed(f"cat {order}.issuance") == saved
+    host.succeed(f"rm {request} {receipt}")
+
+    def recover():
+        host.succeed(shlex.join([*resume, order]), timeout=timeout)
+        assert host.succeed(f"cat {order}.issuance") == saved
+        assert host.succeed(f"stat -c %i {order}.issuance") == inode
+        return host.succeed(f"cat {order}")
+
+    raw = recover()
+    host.succeed(f"unlink {order}")
+    repeated = recover()
+    assert repeated == raw
+
+    # A public copy alone cannot stand in for the local binding.
+    host.succeed(f"cp {order} {wrong}")
+    refused(host, [*resume, wrong], "named delivery order lacks issuance evidence")
+    host.succeed(f"test ! -e {wrong}.issuance && test ! -L {wrong}.issuance")
+    print(f"Resumed {job!r} for invocation 1 without issue files after rejecting invocation 2", flush=True)
+
+    configure(host, request, issue)
+    configure(host, receipt, json.loads(row.receipt))
     issue_command = shlex.join([*command, order])
     host.succeed(issue_command, timeout=timeout)
-    raw = host.succeed(f"cat {order}")
-    saved = host.succeed(f"cat {order}.issuance")
+    assert host.succeed(f"cat {order}") == raw and host.succeed(f"cat {order}.issuance") == saved
     configure(host, request, issue | {"receiver": receiver + "-other"})
     refused(host, [*command, order], "named delivery issuance changed")
     assert host.succeed(f"cat {order}") == raw and host.succeed(f"cat {order}.issuance") == saved
@@ -57,7 +101,8 @@ def issue_order(host, row, receiver, directory, order, cache_env):
 
 # The receiving guest gets no worker ledger or upload credentials.
 class RemoteDelivery:
-    def __init__(self, host, dest, source, public, row):
+    def __init__(self, host, dest, source, public, retained):
+        row = retained[0]
         self.host, self.dest, self.source, self.row = host, dest, source, row
         self.ack = f"{state}/sender-ack.json"
         self.calls = f"{state}/publishes"
@@ -74,7 +119,7 @@ class RemoteDelivery:
         publisher = f"{state}/publish"
         self.history = self.snapshot()
         cache_env = host.succeed(f"cat {state}/cache.env").strip()
-        raw = issue_order(host, row, route["receiver"], directory, order, cache_env)
+        raw = issue_order(host, retained, route["receiver"], directory, order, cache_env)
         self.order = json.loads(raw)
         dest.succeed("umask 077; " + shlex.join(["printf", "%s", raw]) + f" > {order}")
         assert dest.succeed(f"cat {order}") == raw

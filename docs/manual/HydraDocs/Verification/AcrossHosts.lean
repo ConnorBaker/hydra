@@ -310,7 +310,9 @@ The opt-in `scheduled-jobset-comparison-niks3` fixture repeats gated spare-capac
 After the newer run completes and the evaluator stops, issue the first retained `dev` of the first `demo/main` run. `--issue-named` takes the original trigger, invocation, segmented name, worker report and reference, local registry and ledger configuration, pinned history, scope and receiver.
 
 * Both `["early.job"]` and `["early", "job"]` have positive reports. Swapping names while retaining the receipt must create neither order nor issuance record at a fresh path.
-* Exact retry preserves both files. Changing receiver fails without modifying them. Check issued fields against the original receipt and full admission descriptor.
+* Make `order.json.new` a directory. Require failure with a saved record and no export. Remove the directory. Reject the same job’s second trigger and invocation, which select a different path.
+* Remove the request and receipt files. Run `--resume-named`, delete the export and resume again. Require identical exports and an unchanged record. Reject an order without its record.
+* Exact issuance retry preserves both files. Changing receiver fails without modifying them. Check issued fields against the original receipt and full admission descriptor.
 * Copy the order to the receiver. `--serve-named-receiver` uses its own route, public key and retention directory. Trust provisioned inputs and isolated links. Upload rights stay on the controller.
 
 Probe the niks3 HTTP read proxy with `curl`. Each positive response must identify the expected `StorePath` and include a line beginning `Sig: outputs:`.
@@ -334,7 +336,7 @@ Grant IDs, slot holds and build log stay fixed. The {ref "scheduled-receiver-che
 
 ## Checking the delivery adapter in isolation
 
-* `lean-tests/NamedRetention.lean` uses SQLite and simulated execution records. {bpref "named-delivery-worker-read"}[Issuance] reads the original grant after settlement. It rejects wrong claimants, another generation’s reference for the same output, released bindings and replacement grants. Replacement can still justify worker retention.
+* `lean-tests/NamedRetention.lean` uses SQLite and simulated execution records. {bpref "named-delivery-worker-read"}[Issuance] reads the original grant after settlement. It rejects wrong claimants, another generation’s reference for the same output, released bindings and replacement grants. Replacement can still justify worker retention. With a synthetic citation and two grants for one closure, recovery must reject a changed invocation and fail once the original hold ends.
 * `lean-tests/NamedDeliveryGrpc.lean` in `lean-laws` needs no listener or store. With artifact and nonce fixed, the {bpref "named-delivery-echo"}[decoder] rejects an old confirmation after reassignment. Oversized replies fail after simulated installation. A fresh probe succeeds without publication and a read pinned to the recovered reference gives a fresh observation.
 
 For regeneration, build `protocGenLean4Grpc` from pinned `lean-grpc`. Set `PROTOC` to the Nix-provided protobuf compiler and run `bash lean/Hydra/Controller/NamedDelivery/regenerate.sh` from the repository root. The script adapts the final namespace terminator to Lean.

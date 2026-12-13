@@ -53,12 +53,7 @@ def handle (claimant : UInt64) (scope : String)
 profile before reading its source and destination metadata. -/
 def register (server : _root_.Grpc.Server) (claimant : UInt64) (scope : String)
     (observe : Array String → IO (Option Nat)) : _root_.Grpc.Server :=
-  -- The library's unary dispatch selects the first message. Inspect the
-  -- full list here so an extra message cannot silently evade validation.
-  server.registerClientStream service method fun messages =>
-    match messages with
-    | #[bytes] => handle claimant scope observe bytes
-    | _ => pure (ByteArray.empty, .invalidArgument "expected one footprint group")
+  Hydra.Transport.Grpc.registerUnary server service method (handle claimant scope observe)
 
 def fetch (endpoint : Hydra.Transport.Grpc.Endpoint) (untilMs : Nat)
     (request : ByteArray) : IO ByteArray :=

@@ -136,7 +136,7 @@ def handle (call : Call) (bytes : ByteArray) : IO (ByteArray × _root_.Grpc.Stat
   return (encodeReply bytes reply, .ok)
 
 def register (server : _root_.Grpc.Server) (call : Call) : _root_.Grpc.Server :=
-  server.register service method (handle call)
+  Hydra.Transport.Grpc.registerUnary server service method (handle call)
 
 /-- Serve a protected network. Authentication is a deployment obligation. -/
 def serve (host : String) (port : UInt16) (call : Call) : IO Unit :=

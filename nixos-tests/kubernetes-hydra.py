@@ -1,4 +1,4 @@
-start_kubernetes(parallel=True)
+start_kubernetes()
 timeout = timedelta(seconds=180)
 servers = {"kube1": kube1, "kube2": kube2, "kube3": kube3}
 builder_nodes = ("kube1", "kube3")

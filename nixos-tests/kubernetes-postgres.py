@@ -68,12 +68,19 @@ def postgres_sql(machine, pod, statement, database="hydra", *, direct=False):
     status, answer = machine.execute(postgres_shell_join(["k3s", "kubectl", "-n", "hydra", "exec", pod,
                                                           "-c", "postgres", "--", *client]),
                                      timeout=postgres_datetime.timedelta(seconds=15))
-    return answer.strip() if status == 0 else None
+    if status != 0:
+        print("PostgreSQL command failed", pod, database, direct, status, flush=True)
+        return None
+    return answer.strip()
 
 
 def postgres_apps_ready(machine, writer):
-    return all(postgres_sql(machine, writer, "SELECT current_user", database) == "hydra"
-               for database in ("hydra_a", "hydra_b"))
+    for database in ("hydra_a", "hydra_b"):
+        user = postgres_sql(machine, writer, "SELECT current_user", database)
+        if user != "hydra":
+            print("PostgreSQL user probe failed", writer, database, user, flush=True)
+            return False
+    return True
 
 
 def postgres_quorum_ready(machine):
@@ -91,9 +98,12 @@ def postgres_quorum_ready(machine):
         return None
     quorum = postgres_objects(machine, "failoverquorums", "--field-selector=metadata.name=hydra-db")["items"]
     if len(quorum) != 1:
+        print("Unexpected PostgreSQL failover quorum count", writer, len(quorum), flush=True)
         return None
     status = quorum[0].get("status", {})
     if status.get("primary") != writer[0] or status.get("standbyNumber") != 1 or len(status.get("standbyNames", [])) != 2:
+        print("Unexpected PostgreSQL failover quorum", writer, status.get("primary"),
+              status.get("standbyNumber"), status.get("standbyNames"), flush=True)
         return None
     health = postgres_sql(machine, writer[0], """
         SELECT current_setting('synchronous_commit') = 'on'
@@ -101,9 +111,10 @@ def postgres_quorum_ready(machine):
            AND count(*) FILTER (WHERE state = 'streaming' AND sync_state = 'quorum') = 2
         FROM pg_stat_replication
     """, "postgres", direct=True)
-    if health != "t" or not postgres_apps_ready(machine, writer[0]):
+    if health != "t":
+        print("PostgreSQL synchronous replication probe failed", writer, health, flush=True)
         return None
-    return writer
+    return writer if postgres_apps_ready(machine, writer[0]) else None
 
 
 def postgres_writer_ip(machine, writer):

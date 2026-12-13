@@ -126,6 +126,27 @@ theorem handler_ok {k : UInt64} {scope : String} {obs : Observer}
         exact ⟨value, measured, by assumption, rfl⟩
       · cases rest; cases good
 
+/-- At the decoded message boundary, an OK response requires exactly
+one request and a count returned by the observer on its descriptors. -/
+theorem dispatch_ok {k : UInt64} {scope : String}
+    {messages : Array ByteArray} {reply : ByteArray} {status : _root_.Grpc.Status}
+    (run : Hydra.Transport.Grpc.oneRequest (handle k scope obs) messages s = .ok (reply, status) t)
+    (good : status.code = .ok) :
+    ∃ request calls measured, messages = #[request] ∧
+      decodeRequest k scope request = .ok calls ∧
+      obs (calls.map (·.request.descriptor)) s = .ok (some measured) t ∧
+      (toString measured).utf8ByteSize ≤ 64 ∧ reply = encodeReply request measured := by
+  obtain ⟨request, rfl, handled⟩ := Hydra.Transport.Grpc.oneRequest_ok run good
+  cases decoded : decodeRequest k scope request with
+  | error =>
+    unfold handle at handled
+    rw [decoded] at handled
+    cases handled
+    cases good
+  | ok calls =>
+    obtain ⟨measured, observed⟩ := handler_ok decoded handled good
+    exact ⟨request, calls, measured, rfl, decoded, observed⟩
+
 /-- Retain every proposal even when several map to one derivation. -/
 structure Query where
   /-- Worker provisioned on the route. -/

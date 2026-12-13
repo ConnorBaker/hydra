@@ -1,3 +1,5 @@
+import Hydra.Controller.NamedDelivery.Issuance
+import Hydra.Controller.NamedDelivery.Command
 import Hydra.Controller.NamedDelivery.SQLite.Worker
 import Hydra.Agent.Recovery
 import Hydra.Agent.ReservationScope
@@ -215,24 +217,27 @@ def main (args : List String) : IO Unit := do
   let read := fun who => NamedDelivery.SQLite.Worker.read sql db who ledger (replay fresh client output) reopened
   refuses (read 4 call.key source) "missing exact named grant"
   -- Another generation selects the identical artifact on its first grant.
-  let original := { prior with key := ⟨5, 0⟩ }
-  store.authority.reserve original.key
-  let .grant (.recorded (.granted 0)) ←
-      store.authority.grant original.key original.operation original.request
-    | throw (IO.userError "missing scheduled grant")
-  let some won ← store.authority.dispatch original.key | throw (IO.userError "missing scheduled dispatch")
-  let selected := ExecutionBoundary.Binding.mk original.key won
-  let .acquired ← managed.claim original.key won (fresh.identity selected)
-    | throw (IO.userError "missing scheduled claim")
-  let some () ← fresh.runRetaining selected (pure ((), some report))
-    | throw (IO.userError "missing scheduled result")
-  let .committed ← store.authority.resolve original.key 4 0 .succeeded
-    | throw (IO.userError "missing scheduled decision")
-  let .claimed ← journal.retire original.key won | throw (IO.userError "missing scheduled retirement")
-  let some stopped ← fresh.retire selected | throw (IO.userError "missing scheduled drain")
-  require (← managed.recordQuiet original.key won stopped) "missing scheduled quiescence"
-  require (← store.authority.release original.key 0) "missing scheduled settlement"
-  let held ← retain original none
+  let schedule (number : UInt64) := do
+    let original := { prior with key := ⟨number, 0⟩ }
+    store.authority.reserve original.key
+    let .grant (.recorded (.granted 0)) ←
+        store.authority.grant original.key original.operation original.request
+      | throw (IO.userError "missing scheduled grant")
+    let some won ← store.authority.dispatch original.key | throw (IO.userError "missing scheduled dispatch")
+    let selected := ExecutionBoundary.Binding.mk original.key won
+    let .acquired ← managed.claim original.key won (fresh.identity selected)
+      | throw (IO.userError "missing scheduled claim")
+    let some () ← fresh.runRetaining selected (pure ((), some report))
+      | throw (IO.userError "missing scheduled result")
+    let .committed ← store.authority.resolve original.key 4 0 .succeeded
+      | throw (IO.userError "missing scheduled decision")
+    let .claimed ← journal.retire original.key won | throw (IO.userError "missing scheduled retirement")
+    let some stopped ← fresh.retire selected | throw (IO.userError "missing scheduled drain")
+    require (← managed.recordQuiet original.key won stopped) "missing scheduled quiescence"
+    require (← store.authority.release original.key 0) "missing scheduled settlement"
+    let held ← retain original none
+    return (original, held)
+  let (original, held) ← schedule 5
   let ref ← IO.ofExcept (NamedReceipt.encode held >>= (·.getObjValAs? String "reference"))
   refuses (read 4 original.key source) "does not match the winning selection"
   refuses (read 9 original.key ref) "belongs to another worker"
@@ -244,8 +249,47 @@ def main (args : List String) : IO Unit := do
     winner.derivation == drv && winner.output == "dev" && winner.path == output &&
     claim.root.path == output && PublicationEvidence.sameMetadata claim.table held.original)
     "issuance lost the terminal grant or selected root"
+  -- Use a synthetic registration and the SQLite worker reader. Interrupt
+  -- export, then record another winning grant for the identical closure.
+  let order := dir / "order"
+  let staging := dir / "order.new"
+  let bindingFile := dir / "order.issuance"
+  let job := ["ci", "pkg"]
+  let selection : NamedDelivery.Issuance.Selection :=
+    ⟨db.toString, "project", "jobset", "first", "1", job, "dev"⟩
+  let request : NamedDelivery.Issuance.Request :=
+    ⟨"receiver", (dir / "receiver-pins").toString, ref, history, scope, selection⟩
+  let citation : NamedDelivery.Issue.Citation :=
+    ⟨history, scope, 5, 0, job, "dev", drv, some output, #[winner.offer]⟩
+  let issue := fun supplied => NamedDelivery.Issuance.run order supplied fun req invocation => do
+    require (req == request && invocation == 1) "issuer selected a different occurrence"
+    return ⟨pure (citation, .str "first-report"), fun key => read 4 key req.source⟩
+  let receipt ← IO.ofExcept (NamedReceipt.encode held)
+  refuses (issue none) "missing named delivery issuance"
+  IO.FS.createDir staging
+  refuses (issue (some (request, receipt))) "expected a regular named delivery file"
+  IO.FS.removeDir staging
+  let saved ← IO.FS.readFile bindingFile
+  require (!(← order.pathExists)) "order exported despite interrupted issuance"
+  let (later, current) ← schedule 6
+  let otherRef ← IO.ofExcept (NamedReceipt.encode current >>= (·.getObjValAs? String "reference"))
+  let next ← read 4 later.key otherRef
+  require (next.path == winner.path && otherRef != ref &&
+    PublicationEvidence.sameMetadata current.original held.original) "expected identical later bytes"
+  let replacement := { request with selection := { selection with invocation := "2" } }
+  refuses (issue (some (replacement, receipt))) "named delivery issuance changed"
+  require (!(← order.pathExists)) "changed invocation exported the order"
+  issue none
+  let issued : NamedDelivery.Order ← NamedDelivery.Command.readExact order
+  require (issued.request == "5" && issued.source == ref && issued.receipt == receipt &&
+    (← IO.FS.readFile bindingFile) == saved) "recovery changed the first issuance"
+  let exported ← IO.FS.readFile order
   require (← release.release held.handle) "lost scheduled retention"
   refuses (read 4 original.key ref) "requires active worker retention"
+  refuses (issue none) "requires active worker retention"
+  require ((← IO.FS.readFile order) == exported && (← IO.FS.readFile bindingFile) == saved)
+    "failed recovery changed the order or its binding"
+  require (← release.release current.handle) "lost later retention"
   -- Exercise the post-removal retry with the real registered successor.
   require ((← handover (some bytes)).handle.reference == bytes) "handover retry changed the binding"
   let handed ← IO.mkRef false

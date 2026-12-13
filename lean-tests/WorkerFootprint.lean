@@ -76,27 +76,32 @@ private def registrations (python chmod script : String) (dir : System.FilePath)
     check "group-missing-row" #[a, b] none 3
 
 -- A second gRPC message must not silently disappear at unary dispatch.
-private def groupDispatch : IO Unit := do
+private def checkDispatch : IO Unit := do
   let a ← sample "local" "local"
   let b ← sample "local" "local" (key := 4)
   let reads ← IO.mkRef 0
-  let server := Group.register Grpc.Server.empty 7 scope fun _ => do
-    reads.modify (· + 1)
-    return some 0
-  let headers := #[Grpc.Metadata.contentTypeGrpc,
-    Grpc.Metadata.path "hydra.footprint.v1.WorkerFootprint" "ObserveGroup"]
-  let request := Group.encodeRequest (nonce 1) scope #[a, b]
-  let frame := Grpc.Message.encodeId request
-  let good ← server.handlerFor none false 1 headers frame true false
-  let reply ← Hydra.Transport.Grpc.unaryBody "group" 132 ⟨good.headers, good.trailers, good.body, none⟩
-  unless decodeReply request reply == some 0 &&
-      (decodeReply (Group.encodeRequest (nonce 1) scope #[b, a]) reply).isNone do
-    throw (IO.userError "group reply did not bind request order")
-  for bad in [frame ++ frame, Grpc.Message.encodeId (Group.encodeRequest (nonce 1) scope #[a, a])] do
-    let result ← server.handlerFor none false 1 headers bad true false
-    unless (Grpc.Client.statusFromHeaders result.headers result.trailers).code == .invalidArgument &&
-        result.body.isEmpty && (← reads.get) == 1 do
-      throw (IO.userError "multiple frames or duplicate job reached the observer")
+  let observe := reads.modify (· + 1) *> pure (some 0)
+  let server := register Grpc.Server.empty 7 scope fun _ => observe
+  let server := Group.register server 7 scope fun _ => observe
+  let check (method : String) (request other malformed : ByteArray) : IO Unit := do
+    let headers := #[Grpc.Metadata.contentTypeGrpc,
+      Grpc.Metadata.path "hydra.footprint.v1.WorkerFootprint" method]
+    let send := fun body => server.handlerFor none false 1 headers body true false
+    let frame := Grpc.Message.encodeId request
+    reads.set 0
+    let good ← send frame
+    let reply ← Hydra.Transport.Grpc.unaryBody method 132 ⟨good.headers, good.trailers, good.body, none⟩
+    unless decodeReply request reply == some 0 && (decodeReply other reply).isNone &&
+        (← reads.get) == 1 do
+      throw (IO.userError s!"{method} did not answer exactly the submitted request")
+    for bad in [frame ++ frame, frame ++ Grpc.Message.encodeId other, Grpc.Message.encodeId malformed] do
+      let result ← send bad
+      unless (Grpc.Client.statusFromHeaders result.headers result.trailers).code == .invalidArgument &&
+          result.body.isEmpty && (← reads.get) == 1 do
+        throw (IO.userError s!"{method} accepted extra messages or malformed input, reads={(← reads.get)}")
+  check "Observe" (encodeRequest (nonce 1) scope a) (encodeRequest (nonce 2) scope b) ByteArray.empty
+  let batch := Group.encodeRequest (nonce 1) scope
+  check "ObserveGroup" (batch #[a, b]) (batch #[b, a]) (batch #[a, a])
 
 -- The first named worker in WorkerLocality.py is serving on loopback.
 private def live (port origin target first second : String) : IO Unit := do
@@ -114,7 +119,7 @@ def main (args : List String) : IO Unit := do
   if let ["--live", port, origin, target, first, second] := args then
     return ← live port origin target first second
   let [python, chmod, script] := args | throw (IO.userError "expected Python, chmod and path-info fixture")
-  groupDispatch
+  checkDispatch
   IO.FS.withTempDir (registrations python chmod script)
   let call ← sample "local" "local"
   let request := encodeRequest (nonce 0) scope call

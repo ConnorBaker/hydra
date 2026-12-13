@@ -73,27 +73,46 @@ def finishExtent (closed : UploadAck) (token : String) (snapshot : Snapshot) :
   check closed token snapshot 0 extent
   return extent
 
-def exchange (call : Read.Call) (limits : Limits) (opened : UploadAck) (snapshot : Snapshot) :
+/-- A decoded Begin acknowledgment matching this snapshot's identifier,
+zero starting position and request count. The reply cannot establish
+routing or distinguish reuse of the same identifier and count. -/
+structure Opened (snapshot : Snapshot) where
+  private mk ::
+  /-- Decoded response to Begin. -/
+  wire : UploadAck
+  /-- The upload identifier has the required representation. -/
+  shape : tokenShape wire.upload_id = true
+  /-- The acknowledgment names this snapshot at offset zero with its full request count. -/
+  matched : check wire wire.upload_id snapshot 0 snapshot.requests.size = .ok ()
+
+def acceptBegin (snapshot : Snapshot) (wire : UploadAck) : Except PlanError (Opened snapshot) :=
+  if good : tokenShape wire.upload_id then
+    match confirmed : check wire wire.upload_id snapshot 0 snapshot.requests.size with
+    | .error cause => .error cause
+    | .ok () => .ok ⟨wire, good, confirmed⟩
+  else .error (.invalidReply "invalid placement upload token")
+
+def exchange (call : Read.Call) (limits : Limits) {snapshot : Snapshot} (opened : Opened snapshot) :
     IO (Except PlanError Snapshot.Plan) := do
-  let token := opened.upload_id
-  match check opened token snapshot 0 snapshot.requests.size with
+  let token := opened.wire.upload_id
+  match ← sendPages call limits token snapshot with
   | .error e => return .error e
   | .ok () =>
-    match ← sendPages call limits token snapshot with
+    let request : UploadPosition := ⟨token, toString snapshot.requests.size⟩
+    match ← ack call "Finish" request.encode with
     | .error e => return .error e
-    | .ok () =>
-      let request : UploadPosition := ⟨token, toString snapshot.requests.size⟩
-      match ← ack call "Finish" request.encode with
+    | .ok closed =>
+      match finishExtent closed token snapshot with
       | .error e => return .error e
-      | .ok closed =>
-        match finishExtent closed token snapshot with
-        | .error e => return .error e
-        | .ok extent => Read.readPlan call token snapshot extent
+      | .ok extent => Read.readPlan call token snapshot extent
 
 def header (snapshot : Snapshot) : UploadHeader :=
   ⟨Grpc.encodeRequest { snapshot with requests := #[] }, toString snapshot.requests.size⟩
 
 abbrev Endpoint := Nat → Read.Call
+
+private def release (call : Read.Call) {snapshot : Snapshot} (opened : Opened snapshot) :=
+  call "Release" (UploadId.encode ⟨opened.wire.upload_id⟩)
 
 /-- Ordinary Release errors are discarded. A thrown IO exception still
 propagates as in the underlying unary adapter. -/
@@ -104,13 +123,14 @@ def run (endpoint : Endpoint) (deadline : Nat) (snapshot : Snapshot) (limits : L
   | .ok () =>
     match ← ack (endpoint deadline) "Begin" (header snapshot).encode with
     | .error e => return .error e
-    | .ok opened =>
-      if tokenShape opened.upload_id then
-        let result ← exchange (endpoint deadline) limits opened snapshot
+    | .ok wire =>
+      match acceptBegin snapshot wire with
+      | .error e => return .error e
+      | .ok opened =>
+        let result ← exchange (endpoint deadline) limits opened
         let now ← IO.monoMsNow
-        let _ ← endpoint (min deadline (now + 250)) "Release" (UploadId.encode ⟨opened.upload_id⟩)
+        let _ ← release (endpoint (min deadline (now + 250))) opened
         return result
-      else return .error (.invalidReply "invalid placement upload token")
 
 end Client
 

@@ -86,6 +86,31 @@ private def check (label : String) (offers : Batch) (ledger : Option LedgerLinea
     (← outcomes.get) == #[some effect] && call == expected.val)
     s!"{label}: wrong planner calls, effect or exact grant proposal"
 
+-- Equal elapsed time and CPU totals. A has room for 500 milli-threads in
+-- both projected slots. A steady load fits, but a one-slot burst requires B.
+private def checkPhases (offers : Batch) (ledger : LedgerLineage) : IO Unit := do
+  for (burst, finish, effect) in [(false, 11, PhaseAdvice.Effect.preserved),
+      (true, 11, .changed), (true, 12, .unavailable)] do
+    let now ← IO.mkRef 10
+    let provider := { policy with
+      clock := now.get
+      prepare := fun targets => do
+        let (config, records) ← policy.prepare targets
+        let records := records.map fun row =>
+          let cpu := if burst && row.profile.citation.worker == "A" then 500 else 250
+          { row with profile.points := #[⟨500, some cpu, none, none⟩, ⟨500, some (500 - cpu), none, none⟩] }
+        return ({ config with slotUsec := 500, slots := 2 }, records) }
+    let planner := fun (projected : Snapshot) => do
+      -- At 12 ms the report expires while the planner is working.
+      now.set finish
+      return projected.plan
+    let incumbent ← IO.ofExcept offers.snapshot.plan
+    let answer ← Measured.refine provider ledger "pool" planner offers incumbent
+    let expected := if effect == .changed then "B" else "A"
+    expect ((← now.get) == finish && answer.result.2 == some effect &&
+      answer.result.1.selected.map (·.alternative.machine) == #[expected])
+      s!"phase comparison at {finish} ms with burst={burst} lost the load shape or deadline"
+
 private def lineage (sqlite db : System.FilePath) : IO LedgerLineage := do
   let some id := (← ReservedSQLite.openStore sqlite db "pool" 1).lineage
     | throw (IO.userError "missing SQLite lineage")
@@ -100,6 +125,7 @@ private def fixture (sqlite dir : System.FilePath) : IO Unit := do
     "invalid ledger controls"
   let one ← capture
   let two ← capture
+  checkPhases one original
   expect (one.snapshot == two.snapshot) "handoff changed the hard snapshot"
   let saved ← IO.mkRef (none : Option Scope.Tag)
   check "original" one original { policy with fetch := fun t => do

@@ -24,7 +24,7 @@ local notation "Receipt" => Registration ByteArray ByteArray
 theorem installed (authority : ByteArray) (registry : ByteRegistry) :
     (Grpc.register (_root_.Grpc.Health.register _root_.Grpc.Server.empty) authority registry).methods[1]? =
       some ⟨"hydra.registry.v1.JobsetRunRegistry", "Register",
-        .unary fun _ => registerHandler authority registry⟩ := by rfl
+        .clientStream (Hydra.Transport.Grpc.oneRequest (registerHandler authority registry))⟩ := by rfl
 
 /-- One invocation at a physical listener serving the given authority. The
 input history is supplied independently of both the rows and any reply. -/
@@ -152,5 +152,28 @@ theorem replayed {calls : List Invocation} {before epoch} {run : Run ByteArray B
   rw [confirmed] at port
   cases port
   exact ⟨rfl, response⟩
+
+open Hydra.Protocol.JobsetRegistryRead
+
+/-- Both observations preserve uniqueness. Inventory can permute the
+registrations and paging can select only a sublist of the snapshot. -/
+theorem snapshot_distinct (view : Snapshot ByteArray ByteArray ByteArray ByteArray)
+    (scope : ByteArray) (after : UInt64) (limit : Nat) :
+    Grpc.distinct (observe view (.inventory scope)) = true ∧
+      Grpc.distinct (observe view (.page scope after limit)) = true := by
+  have triggers : ((view.rows scope).map Prod.fst).Nodup :=
+    List.pairwise_map.mpr (view.unique scope)
+  have invocations : ((view.rows scope).map (·.2.attempt.invocation)).Nodup := by
+    apply List.pairwise_map.mpr
+    exact (view.ordered scope).imp fun h eq => (Nat.ne_of_lt h) (congrArg UInt64.toNat eq)
+  constructor
+  · exact (Grpc.distinct_iff _).mpr
+      ⟨triggers.perm ((view.complete scope).symm.map _), invocations.perm ((view.complete scope).symm.map _)⟩
+  · rw [Grpc.distinct_iff]
+    simp only [observe, Recovery.page, Recovery.pending, List.toList_toArray]
+    have sub := (List.take_sublist (min limit maxPageSize)
+      ((view.rows scope).filter fun row => decide (after.toNat < invocation row))).trans
+      (List.filter_sublist ..)
+    exact ⟨triggers.sublist (sub.map _), invocations.sublist (sub.map _)⟩
 
 end Hydra.Controller.JobsetRunRegistry.GrpcObservation

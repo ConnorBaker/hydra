@@ -236,8 +236,7 @@ public def openSweep (sqlite ledger registrations : System.FilePath) (store : Re
   let observe ← DurableQueue.SQLiteCursor.openReportSweep sqlite ledger
   return do
     let cursor ← observe
-    let rows ← journal.page cursor.after batch
-    let rows ← if rows.isEmpty && cursor.after.isSome then journal.page none batch else pure rows
+    let (rows, marker) ← journal.readRound cursor batch
     let workers ← rows.mapM fun grant => IO.asTask (prio := .dedicated)
       (advance sqlite registrations store resolve journal registry limits config grant)
     let mut failed := false
@@ -245,7 +244,7 @@ public def openSweep (sqlite ledger registrations : System.FilePath) (store : Re
       if let .error cause ← IO.wait worker then
         failed := true
         IO.eprintln s!"hydra-scheduler: evaluation reports {grant.anchor}: {cause}"
-    if let some last := rows.back? then discard <| cursor.advance last.anchor
+    if let some next := marker then discard <| cursor.advance next
     return failed
 
 end Hydra.Controller.NamedEvaluationMaterialization

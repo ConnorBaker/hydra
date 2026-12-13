@@ -452,9 +452,16 @@ nix run .#hydra-realization-worker -- --issue-named ./worker.json /var/lib/hydra
 
 The {bpref "named-delivery-worker-read"}[worker] recovers the winner even after capacity release and checks retired launch evidence and current retention. The {bpref "named-delivery-attribution"}[order] takes operation and assignment from the ledger. Worker results supply floating paths.
 
-* Keep `order.json.issuance` and original inputs, including the receipt tag. Retry unchanged. A new observation tag is permissible.
-* Retry rechecks live evidence and restores missing `order.json` from the {bpref "named-delivery-issuance"}[record]. An orphan order fails. Missing retention requires separate recovery.
-* Authenticate selection and authorize the receiver independently. The exported order omits jobset and trigger.
+The issuer saves the {bpref "named-delivery-issuance"}[record] `order.json.issuance` before export. Protect it against loss and rollback. After an interrupted export or lost reply, resume without `issue.json` or `retained.json`.
+
+```
+d=/var/lib/hydra/send-1
+nix run .#hydra-realization-worker -- --resume-named ./worker.json /var/lib/hydra/retention "$d/order.json"
+```
+
+* Both commands recheck registration, the winner and live retention before restoring a missing export. `--issue-named` rejects any change to the selection or receipt, including its tag. A fresh observation may have a new tag.
+* If the record is missing, resume fails. The exported order omits jobset and trigger. Authenticate the selection and authorize the receiver independently.
+* Delivery requires a separate command.
 
 ## Using another issuer
 

@@ -272,7 +272,8 @@ variable {answers : Request → Reply → Prop}
 public def initial (request : Request) (serviceValue : Value Request Reply) : Configuration Request Reply :=
   ⟨endpoints Request Reply, fun | .client, _ => .request request | .service, _ => serviceValue⟩
 
-private def afterRequest (request : Request) : Configuration Request Reply :=
+/-- Both projected roles retain the request. Only the service can send next. -/
+public def afterRequest (request : Request) : Configuration Request Reply :=
   ⟨fun | .client => .pre (.recvValue .service ()) .nil
        | .service => .pre (.sendValue .client (.call () [.var ()])) .nil,
     fun _ _ => .request request⟩
@@ -361,6 +362,42 @@ private theorem only_response (step : (serviceLts answers).Tr (afterRequest requ
               obtain ⟨rfl, allowed⟩ := result
               exact ⟨answer, rfl, by intro r; rw [hn]; cases r <;> rfl, by rw [update]; rfl,
                 by rw [update]; rfl, allowed⟩
+
+/-- The service can only reply after receiving the request. -/
+public theorem no_second_request (other : Request) :
+    ¬ (serviceLts answers).Tr (afterRequest request)
+      (.com .client .service (.request other)) next := by
+  intro step
+  obtain ⟨_, impossible, _⟩ := only_response step
+  cases impossible
+
+/-- Reading every input as a request reaches the reply phase exactly for
+the retained request alone, independently of the service's answer relation. -/
+public theorem request_trace_iff (messages : Array Request) :
+    (serviceLts answers).MTr (initial request old)
+      (messages.toList.map fun q => .com .client .service (.request q)) (afterRequest request) ↔
+    messages = #[request] := by
+  constructor
+  · intro trace
+    obtain ⟨items⟩ := messages
+    cases items with
+    | nil =>
+      generalize eq : afterRequest request = state at trace
+      cases trace
+      have impossible := congrArg (fun cfg => cfg.net .client) eq
+      cases impossible
+    | cons q tail =>
+      cases trace with
+      | stepL first rest =>
+        obtain ⟨same, rfl⟩ := only_request first
+        cases same
+        cases tail with
+        | nil => rfl
+        | cons other _ =>
+          cases rest with
+          | stepL second _ => exact (no_second_request other second).elim
+  · rintro rfl
+    exact .stepL (request_step answers request old) .refl
 
 /-- Every terminated exchange delivers the original request and a permitted
 reply. The service cell contains the request, not a successor state. -/

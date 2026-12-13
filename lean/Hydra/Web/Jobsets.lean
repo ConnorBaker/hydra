@@ -4,6 +4,7 @@ public import Hydra.Agent
 public import Hydra.Controller
 public import Hydra.Controller.JobsetDispatch
 public import Hydra.Web.Jobsets.Definition
+public import Hydra.Web.Jobsets.Inventory
 public import Hydra.Scheduler.RemotePlanner
 import Std.Sync.Mutex
 
@@ -190,16 +191,35 @@ private def evaluationStatus : Except IO.Error (Except Iets.RunError Unit) → E
   | .ok (.error (.commandFailed code diagnostic)) => ⟨.failed, some s!"Iets exited with code {code}: {diagnostic}"⟩
   | .ok (.error (.invalidReport line cause)) => ⟨.failed, some s!"Iets report line {line}: {cause}"⟩
 
+/-- Project one local observation without turning a missing reply into a
+worker failure. Only an observed result supplies a path and worker label. -/
+public def localBuild (selection : Selection) (derivationPath : String)
+    (observation : Except Failure Realized) : Build :=
+  match observation with
+  | .ok result =>
+    { selection, derivationPath, status := .succeeded,
+      outputPath := some result.path, worker := result.worker }
+  | .error (.failed message) => { selection, derivationPath, status := .failed, message := some message }
+  | .error (.unconfirmed message) =>
+    { selection, derivationPath, status := .unconfirmed, message := some message }
+
+/-- Even identical diagnostics preserve the distinction between a rejection
+or terminal failure and a missing outcome. -/
+public theorem localBuild_unconfirmed_iff (selection derivationPath observation) :
+    (localBuild selection derivationPath observation).status = .unconfirmed ↔
+      ∃ message, observation = .error (.unconfirmed message) := by
+  cases observation with
+  | ok => simp [localBuild]
+  | error failure => cases failure <;> simp [localBuild]
+
 private def LocalService.realize (service : LocalService) (index id : Nat) (selection : Selection)
     (admission : Admission) : IO Unit := do
+  let derivationPath := admission.job.drvPath
   service.updateRun index id fun run =>
-    { run with builds := run.builds.push { selection, status := .running, derivationPath := admission.job.drvPath } }
-  let (status, path, message, worker) ← try
-    let realized ← service.runtime.realize admission
-    pure (Status.succeeded, some realized.path, none, realized.worker)
-  catch cause => pure (Status.failed, none, some cause.toString, none)
+    { run with builds := run.builds.push { selection, status := .running, derivationPath } }
+  let result := localBuild selection derivationPath (← service.runtime.observeRealization admission)
   service.updateRun index id fun run => { run with builds := run.builds.map fun build =>
-    if build.selection == selection then { build with status, outputPath := path, message, worker } else build }
+    if build.selection == selection then result else build }
 
 private def LocalService.evaluate (service : LocalService) (index : Nat) (jobset : Jobset) (run : Run) : IO Unit := do
   let source : Invocation := ⟨run.id, jobset.source, jobset.arguments⟩
@@ -224,17 +244,38 @@ private def LocalService.evaluate (service : LocalService) (index : Nat) (jobset
       failure := failure.or (some cause)
   if let some cause := failure then throw cause
 
+/-- After joining the local tasks, a conclusive failure of any requirement
+defeats the run. Otherwise all observations must have succeeded to claim success. -/
+public def localStatus (discoveryFailed : Bool) (builds : Array Build) : Status :=
+  if discoveryFailed || builds.any (·.status == .failed) then .failed
+  else if builds.all (·.status == .succeeded) then .succeeded
+  else .unconfirmed
+
+/-- An uncertain build leaves a run unconfirmed unless an independent
+failure already rules out success. -/
+public theorem localStatus_of_unconfirmed (discoveryFailed : Bool) (builds : Array Build)
+    (uncertain : ∃ build ∈ builds, build.status = .unconfirmed) :
+    localStatus discoveryFailed builds =
+      if discoveryFailed || builds.any (·.status == .failed) then .failed else .unconfirmed := by
+  obtain ⟨build, member, status⟩ := uncertain
+  have h : ¬ builds.all (·.status == .succeeded) := by
+    intro all
+    obtain ⟨i, bound, rfl⟩ := Array.getElem_of_mem member
+    have success := Array.all_eq_true.mp all i bound
+    simp [status] at success
+  simp [localStatus, h]
+
 private def LocalService.execute (service : LocalService) (index : Nat) (jobset : Jobset) (run : Run) : IO Unit := do
   let evaluated ← (service.evaluate index jobset run).toBaseIO
   service.state.atomically do
     modify fun state => { state with entries := state.entries.modify index fun entry =>
       let latest := entry.latest.map fun observed =>
-        let missing := observed.builds.size != jobset.selections.size
-        let failed := observed.evaluation.status != .succeeded || observed.builds.any (·.status != .succeeded)
+        let missing := !(exactSelections jobset.selections observed.builds)
+        let discoveryFailed := !evaluated.isOk || missing || observed.evaluation.status != .succeeded
         let message := match evaluated with
           | .error cause => some cause.toString
           | .ok () => if missing then some "Some selected outputs have no accepted admission" else none
-        let status : Status := if evaluated.isOk && !missing && !failed then .succeeded else .failed
+        let status := localStatus discoveryFailed observed.builds
         let evaluation : EvaluationStatus :=
           if observed.evaluation.status == .running then ⟨.failed, message⟩ else observed.evaluation
         { observed with status, evaluation, message }
@@ -257,7 +298,8 @@ private def LocalService.trigger (service : LocalService) (project name : String
 
 /-- Open a process-local service with caller-supplied evaluation and realization.
 Accepted triggers share the active invocation while it is running. The next
-trigger after termination creates a new invocation and replaces that observation.
+trigger after observation ends creates a new invocation, even with the same
+token and an unconfirmed result. Earlier work can outlive its observation.
 Forcing a trigger bypasses the enabled policy. -/
 public def openWith (jobsets : Array Jobset) (runtime : Runtime) : IO Service := do
   validateJobsets jobsets

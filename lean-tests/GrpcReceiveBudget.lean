@@ -37,14 +37,13 @@ private def checkWireReceive : IO Unit := do
     let .v4 endpoint ← listener.getSockName | throw (IO.userError "expected an IPv4 fixture socket")
     let calls ← IO.mkRef (0 : Nat)
     let largeReply := ByteArray.mk (Array.replicate 4096 32)
-    let server := Grpc.Server.empty
-      |>.register service "Echo" (fun bytes => do
-        calls.modify (· + 1)
-        return (bytes, .ok))
-      |>.register service "LargeReply" (fun _ =>
-        pure (largeReply, .ok))
-      |>.registerServerStream service "Stream" (fun bytes =>
-        pure (#[bytes, "second".toUTF8], .ok))
+
+    let server := registerUnary Grpc.Server.empty service "Echo" fun bytes => do
+      calls.modify (· + 1)
+      return (bytes, .ok)
+    let server := registerUnary server service "LargeReply" fun _ => pure (largeReply, .ok)
+    let server := server.registerServerStream service "Stream" fun bytes =>
+      pure (#[bytes, "second".toUTF8], .ok)
     -- Keep the reply at its original wire size regardless of installed codecs.
     let identityOnly : H2.StreamHandler := fun stream fields =>
       server.handlerFor none false stream (fields.filter (·.name != "grpc-accept-encoding".toUTF8))
@@ -76,7 +75,20 @@ private def checkWireReceive : IO Unit := do
       unless echoed.status.code == .ok && echoed.message == exact && (← calls.get) == 1 do
         throw (IO.userError "the same connection did not accept an exact-limit unary request")
 
+      -- A missing message and two complete messages both fail without an effect.
       let request ← Grpc.Message.encodeIO "first".toUTF8
+      let absent ← H2.Client.unaryAsync connection (headers "Echo") ByteArray.empty
+      let split ← H2.Client.startRequestAsync connection (headers "Echo") request false
+      H2.sendFramesAsync connection.transport #[H2.Frame.data split request true]
+      let repeated ← H2.Client.awaitUnaryAsync connection split (some 1000)
+      for refused in #[absent, repeated] do
+        let status := Grpc.Client.statusFromHeaders refused.headers refused.trailers
+        unless status.code == .invalidArgument && (← calls.get) == 1 do
+          throw (IO.userError "invalid unary message count reached the handler")
+      let empty ← Grpc.Client.unaryCallAsync connection service "Echo" "localhost" ByteArray.empty
+      unless empty.status.code == .ok && empty.message.isEmpty && (← calls.get) == 2 do
+        throw (IO.userError "one empty protobuf message did not invoke the handler once")
+
       let response ← H2.Client.unaryAsync connection (headers "Stream") request
       let values ← IO.ofExcept (← Grpc.Message.decodeAllIO (Bytes.Slice.ofByteArray response.data))
       let status := Grpc.Client.statusFromHeaders response.headers response.trailers

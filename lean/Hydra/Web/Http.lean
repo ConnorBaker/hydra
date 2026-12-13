@@ -1,4 +1,4 @@
-import Hydra.Protocol.JobsetGateway
+import Hydra.Protocol.JobsetGateway.Handler
 import Std.Http
 
 /-! The local JSON API used by the Perl web application. -/
@@ -6,22 +6,13 @@ import Std.Http
 namespace Hydra.Web.Http
 
 open Lean Std.Async Std.Http
-open Hydra.Protocol.JobsetGateway (ServiceReply Result checkReply)
-
-private def invoke (service : Jobset.Service) : (command : Jobset.Command) → IO (ServiceReply command)
-  | .list => service.list
-  | .read project name => service.read project name
-  | .trigger project name force identity => service.trigger project name force identity
+open Hydra.Protocol.JobsetGateway (Result handle)
 
 /-- Call the service once with the decoded command and check its reply before
 serialization. Unavailability leaves a trigger's effect uncertain. The caller
 is responsible for authorization before submitting a command. -/
-def dispatch (service : Jobset.Service) (command : Jobset.Command) : IO (Result command) := do
-  match ← (invoke service command).toBaseIO with
-  | .ok reply => return checkReply command reply
-  | .error cause =>
-    discard (IO.eprintln s!"hydra-web-gateway: {cause}").toBaseIO
-    return .unavailable
+def dispatch (service : Jobset.Service) (command : Jobset.Command) : IO (Result command) :=
+  handle service (fun cause => IO.eprintln s!"hydra-web-gateway: {cause}") command
 
 private def maxRequestBytes : Nat := 4096
 
@@ -100,7 +91,7 @@ private def route (service : Jobset.Service) (request : Request Body.Stream) :
     let .observed answer ← dispatch service (.read project name) | unavailable
     match answer with
     | some jobset => jsonResponse .ok (Json.mkObj [("jobset", toJson jobset.val)])
-    | none => errorResponse .notFound "unknown jobset"
+    | none => errorResponse .notFound "unknown jobset" (code := some "unknown_jobset")
   | #["api", "v1", "jobsets", project, name, "trigger"], .post =>
     trigger service project name request
   | #["api", "v1", "jobsets"], _ | #["api", "v1", "jobsets", _, _], _ =>

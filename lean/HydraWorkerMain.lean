@@ -110,6 +110,7 @@ private def usage := "usage: hydra-worker CONFIG [HOST:PORT] (default 127.0.0.1:
   "       hydra-worker --serve-named-authority CONFIG HOST:PORT\n" ++
   "       hydra-worker --init-managed-nix DIRECTORY\n" ++
   "       hydra-worker --issue-named CONFIG REGISTRY ISSUE.json RECEIPT.json ORDER.json\n" ++
+  "       hydra-worker --resume-named CONFIG REGISTRY ORDER.json\n" ++
   "       hydra-worker --retain-named CONFIG REGISTRY REQUEST.json [REFERENCE]\n" ++
   "       hydra-worker --serve-named-receiver CONFIG ORDER.json\n" ++
   "       hydra-worker --deliver-named CONFIG ORDER.json ACK.json\n" ++
@@ -427,7 +428,7 @@ private structure RetentionRequest where
 
 private inductive RetentionAction where
   | retain (reference : Option String)
-  | issue (receipt destination : System.FilePath)
+  | issue (inputs : Option (System.FilePath × System.FilePath))
 
 private def namedResult (config : Config) (ledger : LedgerConfig) (nix nixStore : System.FilePath)
     (resolve : String → IO NixSelection) (directory file : System.FilePath)
@@ -477,17 +478,21 @@ private def namedResult (config : Config) (ledger : LedgerConfig) (nix nixStore 
     let retained ← Controller.NamedRetention.retain authority boundary registry grant.call
       (reference.map String.toUTF8) handover
     IO.println (← IO.ofExcept (Store.NamedReceipt.encode retained)).compress
-  | .issue receipt destination =>
-    let (request, invocation) ← Controller.NamedDelivery.Issuance.read file
-    let original ← IO.ofExcept (Json.parse (← IO.FS.readFile receipt))
-    let id ← pinned request.history request.scope
-    let sel := request.selection
-    let read := Controller.NamedDelivery.SQLite.Registration.read sqlite sel.registrations database
-      id.history id.scope limits sel.project sel.jobset sel.trigger invocation sel.job sel.output
-    Controller.NamedDelivery.Issuance.run destination request original read fun key => do
-      let (authority, boundary, registry) ← openSource id
-      Controller.NamedDelivery.SQLite.Worker.read sqlite database claimant authority boundary registry
-        key request.source
+  | .issue inputs =>
+    let supplied ← inputs.mapM fun (request, receipt) => do
+      let selection : Controller.NamedDelivery.Issuance.Request ←
+        Controller.NamedDelivery.Command.readExact request
+      let original ← IO.ofExcept (Json.parse (← IO.FS.readFile receipt))
+      pure (selection, original)
+    Controller.NamedDelivery.Issuance.run file supplied fun request invocation => do
+      let id ← pinned request.history request.scope
+      let sel := request.selection
+      let read := Controller.NamedDelivery.SQLite.Registration.read sqlite sel.registrations database
+        id.history id.scope limits sel.project sel.jobset sel.trigger invocation sel.job sel.output
+      return ⟨read, fun key => do
+        let (authority, boundary, registry) ← openSource id
+        Controller.NamedDelivery.SQLite.Worker.read sqlite database claimant authority boundary registry
+          key request.source⟩
 
 private inductive DestinationAction where
   | receive (selector : String)
@@ -670,8 +675,10 @@ def main : List String → IO UInt32
       IO.eprintln "managed Nix launch route is still pending after the observation budget"
       return Agent.NixExecutionBoundary.retryRouteExitStatus
   | ["--issue-named", file, directory, request, receipt, destination] =>
-    runWorker file (.retained directory request (.issue receipt destination)) *> pure 0
-  | "--issue-named" :: _ => throw (IO.userError usage)
+    runWorker file (.retained directory destination (.issue (some (request, receipt)))) *> pure 0
+  | ["--resume-named", file, directory, destination] =>
+    runWorker file (.retained directory destination (.issue none)) *> pure 0
+  | "--issue-named" :: _ | "--resume-named" :: _ => throw (IO.userError usage)
   | "--retain-named" :: file :: directory :: request :: rest => do
     unless rest.length ≤ 1 do throw (IO.userError usage)
     runWorker file (.retained directory request (.retain rest.head?))

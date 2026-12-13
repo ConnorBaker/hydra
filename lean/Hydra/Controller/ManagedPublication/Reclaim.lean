@@ -65,21 +65,46 @@ private theorem io_pure {α : Type} {a b : α} :
 private theorem io_throw {α : Type} {e : IO.Error} {b : α} :
     ¬ (throw e : IO α) s = .ok b t := fun h => by cases h
 
+/-- Validation accepts exactly the canonical handles for this dispatch. -/
+public theorem checkOwner_iff {handle : Store.Retention.Handle} :
+    (∃ checked, checkOwner namespaceId owner reference = .ok checked ∧ checked.val = handle) ↔
+      Store.Retention.Handle.decodeReference reference = .ok handle ∧
+      handle.reference = reference ∧
+      handle.key = RetainedPublication.nixKey namespaceId owner.key owner.operation := by
+  constructor
+  · rintro ⟨checked, _, rfl⟩
+    exact checked.property
+  · rintro ⟨decoded, valid⟩
+    unfold checkOwner
+    split
+    · grind
+    · rename_i actual h
+      cases Except.ok.inj (h.symm.trans decoded)
+      exact ⟨_, dite_eq_left valid, rfl⟩
+
 private theorem nix_release_iff :
     (nixReleaser release namespaceId).release owner reference s = .ok () t ↔
       ∃ handle, Store.Retention.Handle.decodeReference reference = .ok handle ∧
+        handle.reference = reference ∧
         handle.key = RetainedPublication.nixKey namespaceId owner.key owner.operation ∧
         release.release handle s = .ok true t := by
   unfold nixReleaser
-  cases h : Store.Retention.Handle.decodeReference reference with
-  | error e => simp [IO.ofExcept, h, io_bind, io_throw]
-  | ok handle =>
-    simp [IO.ofExcept, h, io_bind, io_pure]
-    split
-    · rename_i valid
-      simp [io_bind, valid, io_pure, io_throw]
-    · rename_i invalid
-      simp [io_bind, io_throw, invalid]
+  simp only [io_bind]
+  constructor
+  · rintro ⟨checked, u, ok, b, v, done, rest⟩
+    cases h : checkOwner namespaceId owner reference with
+    | error e => simp [h, IO.ofExcept, io_throw] at ok
+    | ok handle =>
+      simp [h, IO.ofExcept, io_pure] at ok
+      obtain ⟨rfl, rfl⟩ := ok
+      obtain ⟨decoded, canonical, key⟩ := handle.property
+      cases b
+      · cases rest
+      · cases rest
+        exact ⟨_, decoded, canonical, key, done⟩
+  · rintro ⟨handle, decoded, canonical, key, done⟩
+    obtain ⟨checked, ok, rfl⟩ := checkOwner_iff.mpr ⟨decoded, canonical, key⟩
+    exact ⟨checked, s, by rw [ok]; rfl, true, t, done, rfl⟩
 
 /-- The managed Nix call acknowledges reclamation exactly when retirement
 identified this dispatch and the release authority acknowledged this
@@ -89,6 +114,7 @@ public theorem nix_reclaim_iff {authority : Authority UInt64 Claimant Descriptor
       ∃ u handle,
         authority.retire reference s = .ok (.ready owner) u ∧
         Store.Retention.Handle.decodeReference reference = .ok handle ∧
+        handle.reference = reference ∧
         handle.key = RetainedPublication.nixKey namespaceId owner.key owner.operation ∧
         release.release handle u = .ok true t := by
   rw [reclaim_ready_iff]

@@ -27,13 +27,16 @@ public inductive Status where
   | succeeded
   /-- The operation reported failure. -/
   | failed
-  deriving BEq, Repr
+  /-- Local observation ended without establishing the realization outcome. -/
+  | unconfirmed
+  deriving BEq, ReflBEq, LawfulBEq, Repr
 
 public instance : ToJson Status := ⟨fun status => toJson (match status with
   | .pending => "pending"
   | .running => "running"
   | .succeeded => "succeeded"
-  | .failed => "failed")⟩
+  | .failed => "failed"
+  | .unconfirmed => "unconfirmed")⟩
 
 /-- Evaluation status observed independently of realization. -/
 public structure EvaluationStatus where

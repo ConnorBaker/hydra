@@ -44,17 +44,19 @@ public structure Session (request : Request) where
   header : Option Header
   /-- The next offset is the length of this prefix. -/
   bytes : ByteArray
+  /-- A seal seen anywhere in this pull, even after an initially open range. -/
+  observedSeal : Option (Terminal ByteArray)
 
 /-- A fresh pull starts without a prefix. -/
-public def Session.start (r : Request) : Session r := ⟨none, .empty⟩
+public def Session.start (r : Request) : Session r := ⟨none, .empty, none⟩
 
 variable {r : Request}
 
-/-- A seal at offset zero must persist. If initially open, this check
-does not compare later markers with one another. -/
+/-- An initially sealed pull requires every range to carry a seal.
+The session compares the markers themselves. -/
 public def Header.agrees (h : Header) (c : ReportChunk ByteArray ByteArray) : Bool :=
   h.source == c.source && h.size == c.size &&
-    h.terminal.all fun marker => c.terminal == some marker
+    (h.terminal.isNone || c.terminal.isSome)
 
 /-- Check attribution, cursor, progress and metadata together. Equality of
 these fields cannot detect different bytes at the same retained position. -/
@@ -64,7 +66,8 @@ public def Session.valid (s : Session r) (f : Fragment) : Bool :=
     c.offset == s.bytes.size && decide (0 < r.limit) && decide (c.offset ≤ c.size) &&
     c.bytes.size == min r.limit (c.size - c.offset) &&
     c.terminal.all (fun marker => decide (r.ordinal < marker.reportCount)) &&
-    s.header.all (fun h => decide (s.bytes.size < h.size) && h.agrees c)
+    s.header.all (fun h => decide (s.bytes.size < h.size) && h.agrees c) &&
+    s.observedSeal.all (fun marker => c.terminal.all (· == marker))
 
 /-- Accept exactly the next bounded range. Failure ends this pull. -/
 public def Session.accept (s : Session r) (f : Fragment) : Option (Session r) :=
@@ -72,7 +75,7 @@ public def Session.accept (s : Session r) (f : Fragment) : Option (Session r) :=
     let c := f.chunk
     let first := s.header.getD ⟨c.source, c.size, c.terminal⟩
     let buffer := if s.header.isNone then ByteArray.emptyWithCapacity c.size ++ s.bytes else s.bytes
-    some ⟨some first, buffer ++ c.bytes⟩
+    some ⟨some first, buffer ++ c.bytes, s.observedSeal <|> c.terminal⟩
   else none
 
 /-- Produce a singleton page only at the original advertised length. -/

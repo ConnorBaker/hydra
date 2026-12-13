@@ -18,6 +18,7 @@ import Hydra.Agent.LaunchScope
 import Hydra.Agent.LaunchScope.Preparation
 import Hydra.Agent.NamedAuthority
 import Hydra.Agent.NamedAuthority.Completion
+import Hydra.Agent.NamedAuthority.Grpc
 import Hydra.Agent.NamedAuthority.Nix
 import Hydra.Agent.NamedAuthority.Worker
 import Hydra.Agent.NativeResult
@@ -52,6 +53,7 @@ import Hydra.Controller.NamedRealizationConsumer.SQLite
 import Hydra.Controller.NamedRealizationConsumer.SQLiteProjection
 import Hydra.Controller.Planning
 import Hydra.Controller.Planning.Baseline.Grpc
+import Hydra.Controller.Planning.Baseline.Grpc.Exchange
 import Hydra.Controller.Planning.Baseline.Json
 import Hydra.Controller.Planning.Baseline.Producer
 import Hydra.Controller.Planning.Baseline.Relay
@@ -85,6 +87,8 @@ import Hydra.Controller.WorkerDispatch.Observation
 import Hydra.Scheduler.Grpc
 import Hydra.Scheduler.Visits
 import Hydra.Store.DerivationReplica
+import Hydra.Controller.WorkerDispatch.Grpc.Reply
+import Hydra.Agent.Grpc.Routes
 import VersoBlueprint
 import VersoManual
 
@@ -314,6 +318,18 @@ Completion requires `claimed` or `retired-claimed`. Release also accepts `retire
 Only a {bpref "named-authority-lost-claim"}[fresh claim reply] permits launch. Lost claims can strand charges. Failed releases leave settlement uncertain. Protect route and caller, reserve the claimant for direct work and justify whole-attempt quiescence. Managed recovery needs its own boundary.
 :::
 
+:::definition "named-authority-handler" (parent := "queue-admission-implementation") (uses := "named-authority-exchange") (lean := "Hydra.Agent.NamedAuthority.Grpc.register, Hydra.Agent.NamedAuthority.Grpc.handle, Hydra.Agent.NamedAuthority.Grpc.client")
+The handler rejects a request that fails decoding before calling the authority. A callback error or a reply of the wrong kind returns `unavailable` after the call. A claim may already have consumed permission.
+:::
+
+:::theorem "named-authority-receipt" (parent := "queue-admission-implementation") (uses := "named-authority-exchange") (lean := "Hydra.Agent.NamedAuthority.Grpc.decodeReply_exact")
+Decoder acceptance implies a decoded route and command, a matching answer and canonical reply bytes echoing the entire request.
+:::
+
+A bound claim uses operation 8 (`CLAIM_AT`) with instance field 8. Legacy operation 4 omits it. An optional field on 4 could be ignored. An old handler rejects 8. Decoding reconstructs the command and checks canonical encoding.
+
+The client draws 32 bytes per invocation, including retries. `NamedAuthorityGrpc.lean` checks 21 result tags and rejects a receipt after changing only the token. A simulated error after claim yields unavailable with an empty body. Retry with a new token observes `alreadyClaimed`.
+
 :::theorem "named-direct-completion" (parent := "queue-admission-implementation") (uses := "named-direct-authority, worker-guarded-completion") (lean := "Hydra.Agent.ExecutionAuthority.Worker.UsesExecutionAt, Hydra.Agent.ExecutionAuthority.Worker.UsesExecutionAt.withLaunchCheck, Hydra.Agent.NamedAuthority.Route.execution, Hydra.Agent.NamedAuthority.openWorker_uses_execution, Hydra.Agent.NamedAuthority.openNix_uses_execution, Hydra.Agent.NamedAuthority.complete_resolve")
 Direct workers install per-dispatch guards preserved by launch checks. A returned guard receipt comes from a typed call with the original operation, descriptor, key, claimant, assignment and decision. IO errors give no conclusion. Attribution and effect depend on transport and ledger.
 :::
@@ -385,6 +401,20 @@ Only explicit preliminary launch or scope refusals from the configured authority
 
 Quiescence queries the execution verifier for the caller’s handle. The default packaged Nix verifier declines after launch. Results therefore leave launched holds charged. Unused permissions permit revocation and settlement. Restart and external effects need further {bpref "worker-execution-refinement"}[correspondence].
 :::
+
+:::theorem "worker-control-decode-rejection" (parent := "worker-control-implementation") (uses := "grpc-worker-control, grpc-method-lookup") (lean := "Hydra.Agent.Grpc.Routes.Malformed, Hydra.Agent.Grpc.Routes.Rejects, Hydra.Agent.Grpc.Routes.ordinary_rejects, Hydra.Agent.Grpc.Routes.evidenced_rejects")
+For either worker table, if the control decoder rejects the sole message, the handler at the Control path returns an empty payload and `invalidArgument` before any route read, history read or worker action.
+:::
+
+`WorkerCompletionEcho.lean` tests the decoder separately. Before range checks on the original varints, adding 2⁶⁴ to Start or Settled preserved its decoded value. The adapter also rejects malformed UTF-8 and empty evidence submessages. Reordered fields and explicit scalar defaults remain valid outside canonical completion.
+
+:::theorem "worker-reply-session" (parent := "worker-control-implementation") (uses := "grpc-worker-control, unary-reply-observation") (lean := "Hydra.Controller.WorkerDispatch.Client.Accepts, Hydra.Controller.WorkerDispatch.Client.viaGrpc_answered")
+An accepted worker reply comes from the callback on the encoded command at the client’s IO boundaries. Its status is OK and the reply checker accepts the payload for this dispatch, command and scope.
+
+For each complete response that yields this callback result through {bpref "unary-reply-observation"}[unary validation], the projected exchange admits exactly that payload under the client’s checks. Deployment must link the response to this invocation. A replay can pass the same checks.
+:::
+
+The worker loopback test sends conflicting completion messages in one response. Both clients using owned connections leave the command unconfirmed, as for a missing reply. The command may still have taken effect. A callback that supplies only a previously selected message cannot establish the original reply count.
 
 :::definition "controller-worker-dispatch" (parent := "worker-control-implementation") (uses := "worker-control-port, read-only-grant-receipt") (lean := "Hydra.Controller.WorkerDispatch.current, Hydra.Controller.WorkerDispatch.recover, Hydra.Controller.WorkerDispatch.Client.advance, Hydra.Controller.WorkerDispatch.Client.retire")
 Observe a current grant or recover its exact proposal receipt after completion or supersession. Advance binds that handle, starts pending work and proposes success only for policy-approved local reports. After an uncertain command, reroute to the same authority and retry that grant.
@@ -472,8 +502,8 @@ Separate interpreter IO boundaries imply neither worker order nor persistence. C
 *Open obligation.* Relate commands and replies, including effects with lost replies, to one dispatch and occurrence. Preserve scope across controller replacement. Establish phase continuity per cache, effect destinations and one shared launch history. Show quiescence covers physical work at settlement and logical reports leave physical phase unchanged. Cut tests leave trace refinement and endpoint selection open.
 :::
 
-:::proof "controller-worker-trace-refinement" (uses := "managed-nix-result-recovery")
-*Proof plan.* The {bpref "worker-dispatch-observation"}[grant lookup] identifies the returned handle. Match {bpref "worker-advance-observation"}[controller calls] to {bpref "worker-cache-observation"}[worker reads]. Record each cache’s initial phase and intervening commands. A pending cache can reply after another starts the same dispatch. For missing replies consider both effect and no effect before retry. Dispatch lookup cannot distinguish them.
+:::proof "controller-worker-trace-refinement" (uses := "managed-nix-result-recovery, worker-reply-session")
+*Proof plan.* The {bpref "worker-dispatch-observation"}[grant lookup] identifies the returned handle. Match {bpref "worker-advance-observation"}[controller calls] to {bpref "worker-cache-observation"}[worker reads]. Attribute each {bpref "worker-reply-session"}[checked reply] to its call. Record each cache’s initial phase and intervening commands. A pending cache can reply after another starts the same dispatch. For missing replies consider both effect and no effect before retry. Dispatch lookup cannot distinguish them.
 
 For managed Nix, tie the retained transcript to the original occurrence and exact binding. Treat recovered output as historical and confirm quiescence separately for settlement. Other executors need a {bpref "remote-execution-boundary"}[boundary covering their work].
 :::
@@ -717,9 +747,35 @@ Changed challenges reject old replies but can retrieve unchanged data and timest
 
 Canonically repeating a 32-byte challenge still decodes. Ensure freshness externally.
 
+:::theorem "baseline-latest-exchange" (parent := "warm-pool-implementation") (uses := "authority-call-exchange, baseline-rpc-body") (lean := "Hydra.Controller.Planning.Baseline.Grpc.handle_ok, Hydra.Controller.Planning.Baseline.Grpc.network, Hydra.Controller.Planning.Baseline.Grpc.exchange_trace, Hydra.Controller.Planning.Baseline.Grpc.completed_trace")
+Use successful gRPC handler returns as the service relation. Each admits termination from any initial service cell. Termination delivers the request and its correlated response. Decoding with that challenge recovers the pair read by the handler, including meter identity and timestamps.
+:::
+
+An empty cell or failed read excludes success. Projection requires the actual response. Anyone knowing the challenge can encode another pair. Protect the route and bind the producer to the intended population.
+
+:::theorem "baseline-paired-poll" (parent := "warm-pool-implementation") (uses := "baseline-latest-exchange, baseline-rpc-body") (lean := "Hydra.Controller.Planning.Baseline.Grpc.fetch, Hydra.Controller.Planning.Baseline.Grpc.same_nonce, Hydra.Controller.Planning.Baseline.Grpc.read_ok, Hydra.Controller.Planning.Baseline.Grpc.Correlation, Hydra.Controller.Planning.Baseline.Grpc.Paired, Hydra.Controller.Planning.Baseline.Grpc.Delivered, Hydra.Controller.Planning.Baseline.Grpc.read_trace, Hydra.Controller.Planning.Baseline.Grpc.expired, Hydra.Controller.Planning.Baseline.Grpc.old_reply")
+A successful poll draws a challenge, fetches a response to the encoded request and decodes the pair. Its final monotonic clock sample strictly precedes the deadline. Even a valid response at the deadline fails.
+
+Pair each successful fetch with a successful configured handler invocation. Relate endpoint, deadline, both IO boundaries and identical request and response bodies. Then the handler decoded exactly the client’s 32 bytes and read the same pair. The projections admit termination with those bodies.
+:::
+
+Deployment must establish invocation pairing. Repeated challenges admit old responses even when the handler can no longer produce them. Randomness guarantees neither uniqueness nor sample freshness.
+
 :::definition "baseline-file-relay" (parent := "warm-pool-implementation") (uses := "warm-pool-pressure-command, baseline-sampling-task, baseline-rpc-body") (lean := "Hydra.Controller.Planning.Baseline.Pair.encode, Hydra.Controller.Planning.Baseline.Relay.compatible, Hydra.Controller.Planning.Baseline.Relay.accepts, Hydra.Controller.Planning.Baseline.Relay.relayOnce, Hydra.Controller.Planning.Baseline.Relay.runFile")
 Accept expected-meter intervals including zero. Check both ages and monotonic deadline at receipt and after staging. Even expired files constrain elapsed end to advance and UTC to stay nondecreasing. A later stamp alone could refresh stale data. Allow overlap. Require counter continuity, one trusted writer and atomic rename. Scheduling and rename can delay visibility. Recheck freshness and eligibility at use.
 :::
+
+:::theorem "baseline-relay-replay" (parent := "warm-pool-implementation") (uses := "baseline-latest-exchange, warm-pool-pressure-evidence") (lean := "Hydra.Controller.Planning.Baseline.Grpc.advances, Hydra.Controller.Planning.Baseline.Grpc.eligible, Hydra.Controller.Planning.Baseline.Grpc.repeated_read")
+With a retained pair, acceptance requires identical meter, strictly increasing elapsed endpoint and nondecreasing UTC endpoint. Without one, a positive pressure signal implies `Relay.accepts` under the same policy and cut.
+
+A fresh challenge can still return the same pair.
+
+* The retained file prevents reacceptance at any cut.
+* The rule’s elapsed watermark independently prevents a second signal even with changed demand.
+* Removing both permits replay at the original cut.
+:::
+
+Relay acceptance alone guarantees neither deadlines, file size compliance nor publication. Preserve the observation through {bpref "baseline-file-relay"}[file replacement]. It may expire before the {bpref "warm-pressure-activation"}[scheduler checks it].
 
 :::theorem "baseline-publication-trace" (parent := "warm-pool-implementation") (uses := "baseline-file-relay, baseline-relay-replay, warm-pressure-activation") (lean := "Hydra.Controller.Planning.Baseline.Relay.Checked, Hydra.Controller.Planning.Baseline.Relay.Published, Hydra.Controller.Planning.Baseline.Relay.publication, Hydra.Controller.Planning.Baseline.Relay.Published.checks, Hydra.Controller.Planning.Baseline.Relay.Visible, Hydra.Controller.Planning.Baseline.Relay.published_pressure_iff, Hydra.Controller.Planning.Baseline.Relay.published_activation")
 Successful `relayOnce` returns the polled pair after staging at most 65,536 encoded JSON bytes and renaming to destination. Both checks use the same optional prior observation and precede the common deadline. Rename and later observation can exceed it.
@@ -728,6 +784,10 @@ Suppose the rule reads that path and every successful decode gives that pair. A 
 :::
 
 One writer can replace high usage with zero before reading without changing path or meter. Equal data can predate rename and imply no order. Read failure satisfies agreement vacuously without signaling. {bpref "baseline-published-poll"}[Poll attribution] concerns handler identity.
+
+:::theorem "baseline-published-poll" (parent := "warm-pool-implementation") (uses := "baseline-paired-poll, baseline-publication-trace") (lean := "Hydra.Controller.Planning.Baseline.Grpc.published_trace")
+Assume pairing at the relay’s configured host, port and timeout. In a published turn, poll and publication agree on the pair read by the handler and the exact IO boundaries of the poll. The relay staged the encoded pair before renaming the file.
+:::
 
 ## When can a delayed contraction commit?
 

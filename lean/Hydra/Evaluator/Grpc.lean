@@ -1,3 +1,4 @@
+import Hydra.Transport.Grpc
 import Grpc.Server
 import Hydra.Evaluator.Grpc.Endpoint
 import Hydra.Evaluator.Grpc.ReportRanges.Reader
@@ -270,7 +271,7 @@ private def registerRead (base : _root_.Grpc.Server) (kind : ReadMethod) (author
     (handle : _root_.Grpc.UnaryHandler) : _root_.Grpc.Server :=
   let base := { base with methods := base.methods.filter fun entry =>
     entry.service != service || (entry.method != kind.name && entry.method != kind.qualified) }
-  let server := base.register service kind.name handle
+  let server := Hydra.Transport.Grpc.registerUnary base service kind.name handle
   match authority with
   | none => server
   | some id =>

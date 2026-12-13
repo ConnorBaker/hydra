@@ -17,6 +17,7 @@ import Hydra.Controller.RealizationHandoff
 import Hydra.Controller.ReportMaterialization.Ordered
 import Hydra.Controller.ReportMaterialization.Recovery
 import Hydra.Controller.ReportMaterializationRefinement
+import Hydra.Controller.StandingEvaluation
 import Hydra.Controller.WorkerDispatch
 import Hydra.Denotation.BackendContract
 import Hydra.Denotation.BackendSubstitution
@@ -28,6 +29,7 @@ import Hydra.Denotation.Persistence
 import Hydra.Denotation.ScopedCompletionObservations
 import Hydra.Evaluator.Backend
 import Hydra.Evaluator.Journal
+import Hydra.Jobset.Service
 import Hydra.Scheduler.Snapshot
 import Hydra.Store.Capabilities
 import Hydra.Usage.PhaseSampler
@@ -53,6 +55,9 @@ Each interface defines operations, observable results and obligations after inte
 * * Interface
   * Input or scope
   * Observable result
+* * {bpref "jobset-service-interface"}[Jobset]
+  * Configured scope and command
+  * Summary, detail or trigger result
 * * {ref "evaluation-interface"}[Evaluation]
   * Invocation and job name
   * Attributed job or diagnostic. Absence requires coverage
@@ -103,15 +108,27 @@ Terminal status records how evaluation ended. A missing name establishes {bpref 
 Evaluation interface
 :::
 
+:::definition "jobset-service-interface" (parent := "evaluation-contracts") (lean := "Hydra.Jobset.Service, Hydra.Jobset.TriggerResult")
+`list` returns summaries. `read` returns detail for a project and jobset or reports absence. The caller authorizes `trigger` for the project, jobset, force flag and optional trigger identity. An I/O error can hide a committed trigger.
+
+The {bpref "jobset-gateway-session"}[gateway] distinguishes reuse of an active run from replay of a durable registration. Only the latter requires recovery by trigger identity.
+:::
+
 :::definition "evaluator-report-interface" (parent := "evaluation-contracts") (uses := "accepted-report-prefix") (lean := "Hydra.Evaluator.Backend")
 *Operation.* `interpret` gives each event a segmented job name and a job or diagnostic. For one invocation, `run` delivers events to a callback and returns the outcome.
 
-*Adapter obligations.* Serialize callbacks and finish them before returning or raising an I/O error. Preserve meaning and invocation attribution when normalizing reordered events. The workflow supplies source identity and separate coverage evidence.
+*Adapter obligations.* Deliver events serially and finish all callbacks before returning or raising an I/O error. If a callback throws, stop delivery and report the exception in the outcome or propagate it as an I/O error. Preserve meaning and invocation attribution when normalizing reordered events. The workflow supplies source identity and separate coverage evidence.
 :::
 
 {bpref "evaluator-input-staging"}[Staging] binds the resolved root path, NAR hash and size in the profile. Each route must supply that artifact, justify its references and preserve its closure through use. An input binding alone proves neither transfer nor use.
 
 ## Registering an invocation
+
+:::definition "standing-trigger-interface" (parent := "evaluation-contracts") (uses := "standing-evaluation-evidence") (lean := "Hydra.Controller.StandingEvaluation.Journal, Hydra.Controller.StandingEvaluation.Registration")
+Accept a trigger atomically. An exact retry confirms it. A changed request at that identity conflicts. Observe all accepted occurrences once each and the qualifying source pairs at one committed state. The {bpref "standing-evaluation-snapshot-plan"}[outstanding request calculation] assumes those pairs are exact.
+
+Register the resolved input by source occurrence. Bind the effective inputs, provenance and specification. Exact retries recover the original completion key and initial attempt. Fresh bindings receive distinct identities or fail on exhaustion. Changed bindings conflict. Either write can commit before reply loss.
+:::
 
 :::definition "scoped-jobset-registration" (parent := "evaluation-contracts") (lean := "Hydra.Controller.JobsetRunRegistry.Registry, Hydra.Controller.JobsetRunRegistry.maxPageSize")
 *Write.* Within a scope, `ensure` binds a trigger to its request, candidate launch binding and allocated invocation. The same request recovers the original binding even if the candidate changes. A changed request conflicts. Exhaustion prevents new allocations.
@@ -283,8 +300,14 @@ A deployment can expose each capability independently.
 Realization and destination evidence
 :::
 
-:::theorem "joint-artifact-capabilities" (parent := "artifact-capabilities") (uses := "realization-witness, reference-closure-certificate") (lean := "Hydra.Store.Capabilities.observePublication, Hydra.Store.Capabilities.Request.select_eq_some_iff, Hydra.Store.Capabilities.RealizationView.resolveChain_of_classified, Hydra.Store.Capabilities.CertifiedView.usable, Hydra.Store.Capabilities.selected_and_usable")
-Realization returns a candidate, refusal or uncertainty. Check all names in one candidate and request one closure observation for those exact artifacts. An interrupted read preserves the selection. Given a policy-admitted interpretation, successful selection, sound classification of generated derivations and a closure certificate, the selected result is admissible and usable in that view.
+:::definition "artifact-capability-interfaces" (parent := "artifact-capabilities") (uses := "realization-witness, addressed-closure-certificate") (lean := "Hydra.Store.Capabilities.Realizer, Hydra.Store.Capabilities.DestinationReader, Hydra.Store.Capabilities.Failure")
+`realize` takes a context, root derivation, chain and selected names. It returns a candidate interpretation. `read` takes a store context, destination and exact roots. It returns a certificate for one identified view.
+
+A refusal precedes any effect of that call. Uncertainty or interruption leaves effects unresolved.
+:::
+
+:::theorem "joint-artifact-capabilities" (parent := "artifact-capabilities") (uses := "artifact-capability-interfaces") (lean := "Hydra.Store.Capabilities.observePublication, Hydra.Store.Capabilities.Request.select_eq_some_iff, Hydra.Store.Capabilities.RealizationView.resolveChain_of_classified, Hydra.Store.Capabilities.CertifiedView.usable, Hydra.Store.Capabilities.selected_and_usable")
+Resolve the chain even for an empty selection. An incomplete answer prevents the read. A failed read preserves the checked selection. Given a policy-admitted interpretation, successful selection, sound classification of generated derivations and a closure certificate, the selected result is admissible and usable in that view.
 :::
 
 # Admission and dispatch
@@ -349,11 +372,11 @@ Placement contracts
 :::
 
 :::definition "placement-snapshot-interface" (parent := "placement-contracts") (uses := "scoped-capacity, scoped-reservation") (lean := "Hydra.Scheduler.Snapshot, Hydra.Scheduler.Snapshot.Plan, Hydra.Scheduler.Snapshot.validate")
-*Input.* A fixed finite snapshot contains evaluation and realization work, eligible alternatives, resource dimensions, capacities and all counted charges. Each alternative names a destination and a nonnegative demand per dimension.
+*Input.* A fixed finite snapshot contains evaluation and realization work, eligible alternatives, resource dimensions, capacities and all counted charges. Each alternative identifies a machine and supplies one nonnegative charge per dimension in resource order. Check all offers, including unselected ones.
 
-*Output.* A batch echoes the snapshot identifier. Validate at most one offered choice per work identity. Add demands to held charges in order and check cumulative capacity. No dimensions means no bound.
+*Output.* A batch echoes the snapshot identifier. It may omit feasible work. Check at most one selection per request, matching its kind and complete offered alternative. Add demands to held charges in order and check cumulative capacity. No dimensions means no bound.
 
-Feasibility applies only to that snapshot. The authority rechecks current assignment, eligibility and charges at grant. Expiry, readiness, locality, history and store evidence inform policy only where justified.
+The {bpref "validated-placement-candidates"}[controller] recovers grant calls from the original offers. Feasibility applies only to that snapshot. The authority rechecks current assignment, eligibility and charges at grant. Expiry, readiness, locality, history and store evidence inform policy only where justified.
 :::
 
 ## Interpreting resource measurements

@@ -66,13 +66,44 @@ sub _json_object {
     # Keep the upstream response body out of errors returned to the web client.
     my $result = eval { decode_json($response->content) };
     die "Jobset gateway returned an invalid JSON object\n" unless ref $result eq 'HASH';
+    # Each reply selects one operation result or a tagged error.
+    my @tags = grep { exists $result->{$_} } qw(jobset jobsets accepted code);
+    die "Jobset gateway returned an ambiguous reply\n"
+        unless @tags == 1 && ($tags[0] eq 'code' || !exists $result->{error});
     return $result;
 }
 
 sub _json_reply {
     my ($response) = @_;
-    die "Jobset gateway returned HTTP " . $response->code . "\n" unless $response->is_success;
+    die "Jobset gateway returned HTTP " . $response->code . "\n" unless $response->code == 200;
     return _json_object($response);
+}
+
+sub _run_id {
+    my ($id) = @_;
+    return encode_json([$id]) =~ /\A\[(?:0|[1-9][0-9]*)\]\z/;
+}
+
+sub _status {
+    my ($value) = @_;
+    return ref $value eq 'HASH' && ($value->{status} // '') =~ /\A(?:pending|running|succeeded|failed|unconfirmed)\z/;
+}
+
+sub _check_run {
+    my ($run) = @_;
+    die "Jobset gateway returned an invalid run\n"
+        unless _status($run) && _run_id($run->{id}) && _status($run->{evaluation})
+        && defined $run->{source} && !ref $run->{source} && ref $run->{builds} eq 'ARRAY';
+    for my $build (@{$run->{builds}}) {
+        die "Jobset gateway returned an invalid build\n"
+            unless _status($build) && ref $build->{selection} eq 'HASH'
+            && ref $build->{selection}->{name} eq 'ARRAY' && defined $build->{selection}->{output};
+        my $publication = $build->{publication};
+        next unless defined $publication;
+        die "Jobset gateway returned an invalid publication\n"
+            unless ref $publication eq 'HASH' && defined $publication->{destination}
+            && is_bool($publication->{retained});
+    }
 }
 
 sub _jobset {
@@ -89,17 +120,26 @@ sub list_jobsets {
     my ($self) = @_;
     my $result = _json_reply($self->_request('GET', '/api/v1/jobsets'));
     die "Jobset gateway returned an invalid jobset list\n" unless ref $result->{jobsets} eq 'ARRAY';
-    return [map { _jobset($_) } @{$result->{jobsets}}];
+    for my $row (@{$result->{jobsets}}) {
+        _jobset($row);
+        die "Jobset gateway returned an invalid summary\n"
+            unless exists $row->{runId} && (!defined $row->{runId} || _run_id($row->{runId}));
+    }
+    return $result->{jobsets};
 }
 
 sub read_jobset {
     my ($self, $project, $name) = @_;
     my $response = $self->_request('GET', _jobset_path($project, $name));
-    return undef if $response->code == 404;
+    return undef if $response->code == 404 && (_json_object($response)->{code} // '') eq 'unknown_jobset';
     my $result = _json_reply($response);
     my $jobset = _jobset($result->{jobset});
     die "Jobset gateway returned a different jobset\n"
         unless $jobset->{project} eq $project && $jobset->{name} eq $name;
+    die "Jobset gateway returned an incomplete jobset\n"
+        unless exists $jobset->{latest} && defined $jobset->{source} && !ref $jobset->{source}
+        && ref $jobset->{selections} eq 'ARRAY';
+    _check_run($jobset->{latest}) if defined $jobset->{latest};
     return $jobset;
 }
 
@@ -112,28 +152,30 @@ sub trigger_jobset {
     $body->{triggerId} = $trigger_id if defined $trigger_id;
     my $response = $self->_request('POST', _jobset_path($project, $name) . '/trigger', $body);
     my $status = $response->code;
-    return {status => 'unknown'} if $status == 404;
-    if ($status == 400 || $status == 409 || $status == 503) {
+    if ($status == 400 || $status == 404 || $status == 409 || $status == 503) {
         my $error = _json_object($response);
         my $code = $error->{code} // '';
+        return {status => 'unknown'} if $status == 404 && $code eq 'unknown_jobset';
         return {status => 'invalid_id'} if $status == 400
             && ($code eq 'trigger_id_required' || $code eq 'invalid_trigger_id');
         return {status => 'conflict'} if $status == 409 && $code eq 'trigger_conflict';
-        return {status => 'disabled'} if $status == 409 && ($code eq 'jobset_disabled'
-            || ($code eq '' && ($error->{error} // '') eq 'jobset is disabled'));
+        return {status => 'disabled'} if $status == 409 && $code eq 'jobset_disabled';
         return {status => 'exhausted'} if $status == 503 && $code eq 'run_identity_exhausted';
     }
     die "Jobset gateway returned HTTP $status\n" unless $status == 202;
     my $result = _json_object($response);
     die "Jobset gateway returned an invalid trigger receipt\n"
         unless is_bool($result->{accepted}) && $result->{accepted}
-        && encode_json([$result->{runId}]) =~ /\A\[(?:0|[1-9][0-9]*)\]\z/;
+        && _run_id($result->{runId});
     if (exists $result->{durable}) {
         die "Jobset gateway returned an invalid durable trigger receipt\n"
-            unless is_bool($result->{durable}) && $result->{durable} && is_bool($result->{replayed});
+            unless defined $trigger_id && !ref $trigger_id && $trigger_id =~ /[^\t\n\r ]/
+            && !exists $result->{reused}
+            && is_bool($result->{durable}) && $result->{durable} && is_bool($result->{replayed});
         return {status => 'registered', runId => $result->{runId}, replayed => $result->{replayed}};
     }
-    die "Jobset gateway returned an invalid local trigger receipt\n" unless is_bool($result->{reused});
+    die "Jobset gateway returned an invalid local trigger receipt\n"
+        unless !exists $result->{replayed} && is_bool($result->{reused});
     return {status => 'accepted', runId => $result->{runId}, reused => $result->{reused}};
 }
 

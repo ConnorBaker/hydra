@@ -70,6 +70,7 @@ Open [example/main](http://127.0.0.1:3000/jobset/example/main) and choose *Evalu
 
 * *Trigger.* The local gateway keeps only the latest run per jobset in memory. An active run returns its existing ID on {bpref "jobset-trigger-coalescing"}[repeat submission]. Restart recovery requires a durable binding to evaluation and work.
 * *Success.* Selected builds can start on accepted reports. Evaluation and every selection must succeed. A missing selection fails the run. Proving absence requires coverage.
+* *Unconfirmed.* If the gateway could not establish a build outcome, the worker might still be running. Triggering again after local observation ends can repeat work, even with the same token.
 * *Shutdown.* TERM or INT stops admission. The local gateway terminates and waits for its evaluators. A remote gateway cancels local reconciliation. Outstanding calls and remote work can survive shutdown.
 
 The `jobset-gateway` VM checks two runs through rendered results and bytes. Launcher shutdown checks that the evaluator group stops and an independent evaluator survives. See {ref "verification"}[early dispatch checks].
@@ -280,31 +281,33 @@ tag := "lean-grpc-endpoints"
 
 The {ref "lean-web-deployment"}[web gateway] accepts HTTP jobset commands. `hydra-scheduler reconcile` admits enrolled work to the {ref "headless-admission-deployment"}[queue]. No listed RPC submits an arbitrary flake.
 
+Use the {bpref "grpc-method-lookup"}[full method path], for example `/hydra.worker.v1.RealizationWorker/Control`.
+
 :::table +header
-* * Service
+* * Protobuf service
   * Client and calls
-* * `Scheduler`
+* * `hydra.scheduler.v1.Scheduler`
   * `remotePlanner` targets `hydra-scheduler` or `hydra-scheduler-highs`. Reconciliation uses {bpref "grpc-snapshot-planner"}[`Plan`] on bounded windows. Advice reserves nothing.
-* * `SnapshotUpload`
+* * `hydra.scheduler.v1.SnapshotUpload`
   * Enable `--upload-bytes` on `hydra-scheduler` for the {bpref "native-placement-upload"}[paged client] `Hydra.Scheduler.Grpc.Upload.planBefore`. `Begin`, `Append`, `Finish`, `Read`, then best-effort `Release`.
-* * `JobsetRunRegistry`
+* * `hydra.registry.v1.JobsetRunRegistry`
   * `triggerRegistry.listeners` connects to colocated `hydra-trigger-registry` processes sharing SQLite. {bpref "native-trigger-registry"}[`Register`, `Lookup`, `Latest`, `Page` and `Inventory`]. Admission reads SQLite directly.
-* * `JobsetEvaluation`
+* * `hydra.evaluator.v1.JobsetEvaluation`
   * Queue `evaluators` target `hydra-evaluator-worker`. `execute-evaluations` calls {bpref "grpc-evaluation-start"}[`Start`] or, for protected journals, `StartAtAuthority` and {bpref "prelaunch-grpc"}[`Prelaunch`].
-* * `ReportPages`
+* * `hydra.evaluator.v1.ReportPages`
   * Same evaluator. {bpref "grpc-evaluation-journal-page"}[`ReadPage` or `ReadPageAtAuthority`]. Large reports can use {bpref "grpc-evaluation-report-chunks"}[`ReadReportChunk` or `ReadReportChunkAtAuthority`].
-* * `RealizationWorker`
+* * `hydra.worker.v1.RealizationWorker`
   * Queue `realizationWorkers` target `hydra-realization-worker`. `execute-realizations` calls {bpref "grpc-worker-control"}[`Control`] on an assigned dispatch. Actions are `BIND`, `START`, `OBSERVE`, `REVOKE`, `CONFIRM_QUIESCENCE`, `COMPLETE` and `SETTLE`.
-* * `NamedAuthority`
+* * `hydra.authority.v1.NamedAuthority`
   * Direct worker `namedAuthority` targets `hydra-realization-worker --serve-named-authority` beside the ledger. {bpref "named-authority-receipt"}[`Invoke`] supports `VERIFY`, `PERMISSION`, `CURRENT`, {bpref "named-authority-served-claim"}[`CLAIM`], `RETIRE`, `RESOLVE` and `RELEASE`. Warm pools use `CLAIM_AT` to identify the worker instance.
-* * `WorkerFootprint`
+* * `hydra.footprint.v1.WorkerFootprint`
   * Configure a named claimant and dynamic launch scopes for one target. Match `footprintScope` pins for {bpref "worker-footprint-observation"}[`Observe`]. `perStore` also supports {bpref "worker-footprint-group"}[`ObserveGroup`].
 * * `hydra.delivery.v1.Receiver`
   * `hydra-realization-worker --serve-named-receiver` handles {bpref "named-delivery-echo"}[`Reconcile`] for one {ref "named-delivery-deployment"}[delivery]. `PROBE` checks retention, `INSTALL` can fetch from the cache and `OBSERVE` checks a specific reference.
-* * `Baseline`
+* * `hydra.baseline.v1.Baseline`
   * `hydra-phase-collect --relay-baseline` calls {bpref "baseline-paired-poll"}[`Latest`] on `--serve-baseline` and publishes accepted pairs to a file.
 :::
 
 The {bpref "worker-control-exchange"}[worker model] fixes dispatch and lineage. The native reply omits internal lineage and the phase pair. A {bpref "worker-control-interruption"}[lost reply] can leave launch uncertain.
 
-`Health.Check` probes planner, evaluator, trigger registry and realization worker listeners. The separate named authority, receiver and baseline listeners omit it. `Completion` and `DurableCompletion` are test services. The {ref "nix-grpc-store-deployment"}[Nix store transport] has separate endpoints.
+`/grpc.health.v1.Health/Check` probes planner, evaluator, trigger registry and realization worker listeners. The separate named authority, receiver and baseline listeners omit it. `Completion` and `DurableCompletion` are test services. The {ref "nix-grpc-store-deployment"}[Nix store transport] has separate endpoints.

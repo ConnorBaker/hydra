@@ -1,3 +1,6 @@
+import Hydra.Agent.Grpc.Routes
+import Hydra.Transport.Grpc.Routes
+import Hydra.Transport.Grpc.Reply
 import VersoBlueprint
 import VersoManual
 
@@ -5,6 +8,8 @@ open Verso.Genre Manual
 open Informal
 
 set_option verso.blueprint.project "HydraDocs"
+set_option verso.blueprint.autoDeps.expandUntagged false
+set_option verso.blueprint.externalCode.strictResolve true
 
 #doc (Manual) "Transports" =>
 %%%
@@ -41,6 +46,41 @@ The {ref "lean-web-deployment"}[local web app] starts the site and gateway. By d
 * * {ref "nix-grpc-store-deployment"}[Remote Nix store]
   * Optional `nix-grpc-store` plugin and server
   * Store operations over `grpc://` using the Linux web or worker variants
+:::
+
+# Native gRPC
+%%%
+tag := "native-unary-transport"
+%%%
+
+:::group "service-transport"
+Service transport
+:::
+
+:::definition "native-grpc-endpoints" (parent := "service-transport") (lean := "Hydra.Transport.Grpc.AddressResolver, Hydra.Transport.Grpc.systemResolve, Hydra.Transport.Grpc.Endpoint.authority, Hydra.Transport.Grpc.Endpoint.deadline, Hydra.Transport.Grpc.Endpoint.withConnectionBefore, Hydra.Transport.Grpc.Endpoint.callBefore, Hydra.Transport.Grpc.boundedUnaryResponse, Hydra.Transport.Grpc.listenH2c")
+Native clients use literal IPs or system DNS, preserving the host and bracketing IPv6 in HTTP authority. One monotonic deadline covers resolution, TCP attempts, HTTP/2 handshake and call. TCP failure permits another address. After connection the client runs at most one action, closes on exit and leaves ambiguous replay to callers.
+
+Trigger registry, evaluator journal reads and protected writes, and scheduler share a fragmented unary receive loop. Its step budget allows one per wire byte plus a completion check. The connection enforces size and time independently.
+
+Listeners bind numeric IPv4 or IPv6 addresses subject to application restrictions. All routes must preserve the intended authority and history.
+:::
+
+:::theorem "unary-request-cardinality" (parent := "service-transport") (uses := "native-grpc-endpoints, unary-request-session") (lean := "Hydra.Transport.Grpc.registerUnary, Hydra.Transport.Grpc.oneRequest, Hydra.Transport.Grpc.oneRequest_session, Hydra.Transport.Grpc.oneRequest_singleton, Hydra.Transport.Grpc.oneRequest_rejected, Hydra.Transport.Grpc.oneRequest_ok")
+The adapter submits the complete batch of decoded messages to the {bpref "unary-request-session"}[session receiver]. A sole message, even an empty payload, gives the original handler action with all its effects and errors. Zero or multiple messages return invalid argument without calling the application handler.
+:::
+
+The pinned unary dispatcher substitutes empty bytes for an absent message and drops later messages. Hydra uses buffered dispatch at half-close to preserve the distinction. The {bpref "native-registration-handler"}[registry] installs this adapter on Register. Correct routing and complete frame decoding remain transport obligations.
+
+:::theorem "unary-reply-observation" (parent := "service-transport") (uses := "native-grpc-endpoints, unary-reply-session") (lean := "Hydra.Transport.Grpc.unaryBody, Hydra.Transport.Grpc.unaryResult, Hydra.Transport.Grpc.Decoded, Hydra.Transport.Grpc.unaryBody_decoded, Hydra.Transport.Grpc.unaryResult_session, Hydra.Transport.Grpc.unaryResult_answered")
+If the adapter returns OK, one decoder call on the full data buffer returns the exact payload with no remainder. This holds at the adapter’s IO boundaries with the supplied size limit. A returned failure status requires absent data. One empty message differs from absence.
+
+For an OK result, a projected exchange explains that payload exactly when the chosen relation permits it for the request. The decoder’s framing contract and attribution to the actual service remain assumptions.
+:::
+
+:::theorem "grpc-method-lookup" (parent := "service-transport") (uses := "unary-request-cardinality") (lean := "Hydra.Transport.Grpc.Routes.path, Hydra.Transport.Grpc.Routes.Unique, Hydra.Transport.Grpc.Routes.lookup, Hydra.Transport.Grpc.Routes.Unique.resolves, Hydra.Transport.Grpc.Routes.shadow, Hydra.Agent.Grpc.Routes.base, Hydra.Agent.Grpc.Routes.Probes, Hydra.Agent.Grpc.Routes.ordinary, Hydra.Agent.Grpc.Routes.evidenced")
+The pinned server selects the first matching `/service/method` path. With distinct paths, lookup returns each registered handler at its own path. Service `A/B` with method `C` shadows service `A` with method `B/C` if registered first.
+
+Health, optional footprint probes and either worker control variant have distinct paths in the checked compositions. Each enabled probe resolves to its own guarded callback. The listener must install that table and supply the intended request path.
 :::
 
 # Receipts and artifact bytes

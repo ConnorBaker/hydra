@@ -135,13 +135,13 @@ private def checkProgress : IO Unit := do
   require (complete.bytes == "abc".toUTF8 && complete.finish.isSome) "the exact suffix did not finish"
 
 private inductive Change where
-  | binding | size | lostSeal | outcome | count | missing | laterSeal | stable
+  | binding | size | lostSeal | outcome | count | missing | laterSeal | lateConflict | stable
   deriving BEq, Repr
 
 private def checkObservations : IO Unit := do
   let mode ← IO.mkRef Change.stable
   let offsets ← IO.mkRef (#[] : Array Nat)
-  let total := Grpc.maxChunkBytes + 1
+  let total := 2 * Grpc.maxChunkBytes + 1
   let chunks : ReportChunks ByteArray ByteArray := fun requested ordinal offset limit _ => do
     offsets.modify (·.push offset)
     let change ← mode.get
@@ -150,7 +150,9 @@ private def checkObservations : IO Unit := do
     let binding := if later && change == .binding then "other journal".toUTF8 else source
     let size := if later && change == .size then total + 1 else total
     let terminal := match later, change with
-      | false, .laterSeal | true, .lostSeal => none
+      | false, .laterSeal | false, .lateConflict | true, .lostSeal => none
+      | true, .lateConflict =>
+        if offset == Grpc.maxChunkBytes then some marker else some { marker with reportCount := 3 }
       | true, .outcome => some { marker with outcome := "different".toUTF8 }
       | true, .count => some { marker with reportCount := 3 }
       | _, _ => some marker
@@ -158,17 +160,20 @@ private def checkObservations : IO Unit := do
     return .chunk ⟨requested, ordinal, offset, size, binding, terminal,
       ByteArray.mk (Array.replicate (min limit (size - offset)) byte)⟩
   withPeer (Grpc.registerChunks _root_.Grpc.Server.empty chunks) fun endpoint => do
-    for change in #[Change.binding, .size, .lostSeal, .outcome, .count, .missing, .stable, .laterSeal] do
+    for change in #[Change.binding, .size, .lostSeal, .outcome, .count, .missing, .stable, .laterSeal, .lateConflict] do
       mode.set change
       offsets.set #[]
       let result ← Grpc.readRetainedReport endpoint (← endpoint.deadline) attempt 1
-      require ((← offsets.get) == #[0, Grpc.maxChunkBytes]) s!"wrong retry offsets for {repr change}"
+      let expected := if [Change.stable, .laterSeal, .lateConflict].contains change then
+          #[0, Grpc.maxChunkBytes, 2 * Grpc.maxChunkBytes]
+        else #[0, Grpc.maxChunkBytes]
+      require ((← offsets.get) == expected) s!"wrong retry offsets for {repr change}"
       match change, result with
       | .missing, .error (.status status) =>
         require (status.code == .notFound) "missing suffix did not stop the pull"
       | .binding, .error (.invalidReply _) | .size, .error (.invalidReply _)
       | .lostSeal, .error (.invalidReply _) | .outcome, .error (.invalidReply _)
-      | .count, .error (.invalidReply _) => pure ()
+      | .count, .error (.invalidReply _) | .lateConflict, .error (.invalidReply _) => pure ()
       | .stable, .ok (.page page) | .laterSeal, .ok (.page page) =>
         let #[entry] := page.reports | throw (IO.userError "expected a single complete report")
         let stable := change == .stable

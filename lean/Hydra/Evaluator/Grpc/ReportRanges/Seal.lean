@@ -19,25 +19,43 @@ open Hydra.AuthorityPromotion (State)
 variable {r : Request} {fs : List Fragment} {s : Session r}
   {page : Page ByteArray ByteArray ByteArray} {marker : Terminal ByteArray}
 
-private theorem same_marker {seen : Option (Terminal ByteArray)}
-    (test : (seen == some marker) = true) : seen = some marker := by
-  cases seen with
-  | none => contradiction
-  | some seen =>
-    obtain ⟨count, outcome⟩ := seen
-    obtain ⟨n, y⟩ := marker
-    change ((count == n) && (outcome == y)) = true at test
-    simp at test
-    simp [test]
+private theorem same_marker {a b : Terminal ByteArray} (test : (a == b) = true) : a = b := by
+  obtain ⟨count, outcome⟩ := a
+  obtain ⟨n, y⟩ := b
+  change ((count == n) && (outcome == y)) = true at test
+  simp at test
+  simp [test]
+
+/-- All seals in one pull agree, including seals seen only after an
+initially open range. An unmarked range cannot erase a prior marker. -/
+public theorem Trace.observed_seal (trace : Trace r fs s) {f : Fragment}
+    (mem : f ∈ fs) (seen : f.chunk.terminal = some marker) :
+    s.observedSeal = some marker := by
+  induction trace with
+  | start => contradiction
+  | @step prior next g fs _ accepted ih =>
+    unfold Session.accept at accepted
+    split at accepted
+    · rename_i valid
+      cases accepted
+      rcases List.mem_cons.mp mem with rfl | prev
+      · cases old : prior.observedSeal with
+        | none => simp [seen]
+        | some m =>
+          have equal : (marker == m) = true := by
+            simpa [Session.valid, old, seen] using (Bool.and_eq_true_iff.mp valid).2
+          simp [same_marker equal]
+      · simp [ih prev]
+    · contradiction
 
 private theorem consistent (trace : Trace r fs s) :
     match s.header with
     | none => fs = []
     | some header => ∀ m, header.terminal = some m →
-        ∀ f ∈ fs, f.chunk.terminal = some m := by
+        s.observedSeal = some m ∧ ∀ f ∈ fs, f.chunk.terminal = some m := by
   induction trace with
   | start => rfl
-  | @step prior next f fs _ accepted ih =>
+  | @step prior next f fs previous accepted ih =>
     unfold Session.accept at accepted
     split at accepted
     · rename_i valid
@@ -46,16 +64,23 @@ private theorem consistent (trace : Trace r fs s) :
       | none =>
         rw [old] at ih
         change fs = [] at ih
-        simp [ih]
+        subst fs
+        cases previous
+        simp [Session.start]
       | some header =>
         rw [old] at ih
         simp only [Option.getD_some]
-        intro m known g mem
+        intro m known
+        obtain ⟨kept, all⟩ := ih m known
+        refine ⟨by simp [kept], ?_⟩
+        intro g mem
         rcases List.mem_cons.mp mem with rfl | prev
-        · apply same_marker
-          simp [Session.valid, old, Header.agrees, known] at valid
-          exact valid.2.2.2
-        · exact ih m known g prev
+        · cases h : g.chunk.terminal with
+          | none => simp [Session.valid, old, Header.agrees, known, h] at valid
+          | some t =>
+            simp [Session.valid, kept, h] at valid
+            exact congrArg some (same_marker valid.2)
+        · exact all g prev
     · contradiction
 
 /-- If the page is sealed, every accepted fragment carried that same
@@ -70,7 +95,7 @@ public theorem Trace.returned_seal (trace : Trace r fs s) (done : s.finish = som
     rw [eq] at h
     split at done
     · cases done
-      exact h marker returned
+      exact (h marker returned).2
     · contradiction
 
 namespace History
@@ -153,7 +178,7 @@ public theorem unjustified_seal :
   intro n outcome
   let marker : Option (Terminal ByteArray) := some ⟨n + 1, outcome⟩
   let f : Fragment := ⟨request.authority, ⟨request.attempt, 0, 0, 0, .empty, marker, .empty⟩⟩
-  let session : Session request := ⟨some ⟨.empty, 0, marker⟩, .empty⟩
+  let session : Session request := ⟨some ⟨.empty, 0, marker⟩, .empty, marker⟩
   refine ⟨f, session, ⟨state, 1, .empty, [.empty, .empty], marker, 0, .refl,
     ⟨rfl, List.prefix_rfl, List.prefix_rfl⟩, rfl⟩, .step .start ?_, rfl⟩
   simp [Session.start, Session.accept, Session.valid, request, f, marker, session,

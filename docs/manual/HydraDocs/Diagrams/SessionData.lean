@@ -25,7 +25,9 @@ private def phaseOf (states : Array Name) (messageCtor : Name) (index : Expr) : 
 /-- Read the constructor-level graph from a phase type and a message family indexed
 by source and target, optionally with a middle event index. Use the constructor
 name to distinguish moves even when they have the same event. The graph omits
-events, payloads and proof arguments. Both endpoints must reduce to phase constructors. -/
+events, payloads and proof arguments. A repeated phase variable gives a loop
+on each phase constructor before checking guards. Other endpoints must reduce
+to phase constructors. -/
 public def extract (phase message : Name) : MetaM (Array Name × Array Transition) := do
   let phaseInfo ← getConstInfoInduct phase
   let messageInfo ← getConstInfoInduct message
@@ -40,15 +42,19 @@ public def extract (phase message : Name) : MetaM (Array Name × Array Transitio
       unless indexType.isAppOfArity phase phaseInfo.numParams do
         throwError "session diagram: {message} has an index of type {indexType}, expected {phase}"
   let states := phaseInfo.ctors.toArray
-  let edges ← messageInfo.ctors.toArray.mapM fun ctor => do
+  let edges ← messageInfo.ctors.toArray.flatMapM fun ctor => do
     let info ← getConstInfoCtor ctor
     forallTelescopeReducing info.type fun _ result => do
       unless result.isAppOfArity message arity do
         throwError "session diagram: {ctor} does not return a fully applied {message}"
       let args := result.getAppArgs
-      let source ← phaseOf states ctor args[sourceIndex]!
-      let target ← phaseOf states ctor args[targetIndex]!
-      return { label := ctor, source, target }
+      let source := args[sourceIndex]!
+      let target := args[targetIndex]!
+      if source.isFVar && source == target then
+        return states.map fun phase => { label := ctor, source := phase, target := phase }
+      let source ← phaseOf states ctor source
+      let target ← phaseOf states ctor target
+      return #[{ label := ctor, source, target }]
   return (states, edges)
 
 end HydraDocs.SessionDiagramData

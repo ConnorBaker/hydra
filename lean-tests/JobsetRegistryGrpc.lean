@@ -229,15 +229,25 @@ private def volumeRows (count : Nat) : Array (ByteArray × Run ByteArray ByteArr
   (List.range count).toArray.map fun index =>
     ⟨(toString index).toUTF8, ⟨submission, payload, ⟨(index + 1).toUInt64, 0⟩⟩⟩
 
+private def observedRows (key : ByteArray) : Array (ByteArray × Run ByteArray ByteArray) :=
+  let row (id : ByteArray) (n : UInt64) (attempt := 0) :=
+    (id, (⟨submission, binding, ⟨n, attempt⟩⟩ : Run ByteArray ByteArray))
+  let a := row ByteArray.empty 1
+  let b := row trigger 2
+  if key == "repeat-trigger".toUTF8 then #[a, b, row ByteArray.empty 3]
+  else if key == "repeat-invocation".toUTF8 then #[a, b, row cutTrigger 1 1]
+  else if key == "unordered".toUTF8 then #[b, a]
+  else volumeRows (if key == otherScope then 300 else 256)
+
 private def serveVolume (port : UInt16) (multiframe := false) : IO Unit := do
   let database : RPC := {
     ensure := fun _ _ _ _ => pure .conflict
     lookup := fun _ _ => pure none
     latest := fun _ => pure none
-    inventory := fun scope => pure (volumeRows (if scope == otherScope then 300 else 256))
+    inventory := fun scope => pure (observedRows scope)
     page := fun scope after count => do
       let start := after.toNat
-      return (volumeRows (if scope == otherScope then 300 else 256)).extract start
+      return (observedRows scope).extract start
         (start + min count JobsetRunRegistry.maxPageSize) }
   let server := if multiframe then
       let payload := Proto.Wire.encodeUInt32 (envelope scope) 3 1
@@ -263,6 +273,18 @@ private def volumeProbe (interpreter fixture : System.FilePath) : IO Unit := do
   try
     let client := openAt normal
     waitFor "opening the larger response listener" ((·.isNone) <$> client.lookup scope trigger)
+    -- Two rows for one trigger can pass both cursor and size checks.
+    let rejects := fun read => do
+      let .error cause ← (read : IO (Array (ByteArray × Run ByteArray ByteArray))).toBaseIO
+        | throw (IO.userError "accepted a repeated trigger or invocation")
+      require (cause.toString.contains "repeated a trigger or invocation")
+        s!"unexpected registry error {cause}"
+    rejects (client.page "repeat-trigger".toUTF8 0 3)
+    rejects (client.inventory "repeat-trigger".toUTF8)
+    rejects (client.inventory "repeat-invocation".toUTF8)
+    let shuffled ← client.inventory "unordered".toUTF8
+    require (shuffled.map (·.2.attempt.invocation) == #[2, 1])
+      "inventory check changed the supplied listing"
     let page ← client.page scope 0 80
     require (page.size == 80 && page.foldl (fun n entry => n + entry.2.binding.size) 0 > 4 * 1024 * 1024)
       "a complete recovery page above the library's default unary limit was not readable"

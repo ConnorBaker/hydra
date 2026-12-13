@@ -16,7 +16,9 @@ You choose *Evaluate jobset* on `demo/main`. The browser loses the reply. Did Hy
 
 *Recover the run*
 
-Replay the original form submission to the same project and jobset, including the hidden `triggerId`. A fresh form can carry a different token. On an exact retry the {bpref "scoped-jobset-registration"}[registry] returns the original run. Keep the run ID from the {ref "jobset-gateway-protocol"}[registration confirmation]. The page can already show a newer run. Registration alone says nothing about build success.
+With durable registration, replay the original form submission to the same project and jobset, including the hidden `triggerId`. A fresh form can carry a different token. On an exact retry the {bpref "scoped-jobset-registration"}[registry] returns the original run. Keep the run ID from the {ref "jobset-gateway-protocol"}[registration confirmation]. The page can already show a newer run. Registration alone says nothing about build success.
+
+The {ref "lean-web-deployment"}[in-memory gateway] joins an active run but ignores the token. Once local observation ends, resubmitting the form can start another run while earlier work continues.
 
 *Follow one output*
 

@@ -2,6 +2,7 @@ import Hydra.EST
 import Hydra.Controller.JobsetRunRegistry
 import Hydra.Transport.Grpc
 import Proto
+import Std.Data.HashSet.Lemmas
 
 /-! Native protobuf transport for an exact trigger registry. A listener serves
 one configured logical authority. Recovery remains a property of the backend
@@ -185,7 +186,7 @@ private def handle (authority : ByteArray) (registry : ByteRegistry) (method : M
 backend calls return an unavailable observation, including after an uncertain commit. -/
 def register (server : _root_.Grpc.Server) (authority : ByteArray) (registry : ByteRegistry) : _root_.Grpc.Server :=
   (#[Method.register, .lookup, .latest, .page, .inventory]).foldl (init := server) fun listener method =>
-    _root_.Grpc.Server.register listener service method.name (handle authority registry method)
+    Hydra.Transport.Grpc.registerUnary listener service method.name (handle authority registry method)
 
 /-- The Register entry installed on the native server. -/
 def registerHandler (authority : ByteArray) (registry : ByteRegistry) : _root_.Grpc.UnaryHandler :=
@@ -280,6 +281,45 @@ private def observed (call : IO (Result × Array Entry)) : IO (Array Entry) := d
   let (.observed, entries) ← call | throw (IO.userError "trigger registry read returned a write receipt")
   return entries
 
+-- The same scope can have many rows. Avoid a quadratic comparison of
+-- trigger bytes on an inventory larger than the normal recovery page.
+private def uniqueBy {α β : Type} [BEq β] [Hashable β] (key : α → β)
+    (seen : Std.HashSet β) : List α → Bool
+  | [] => true
+  | row :: rows => !seen.contains (key row) && uniqueBy key (seen.insert (key row)) rows
+
+private theorem uniqueBy_iff {α β : Type} [BEq β] [Hashable β] [LawfulBEq β] (key : α → β)
+    (seen : Std.HashSet β) (rows : List α) :
+    uniqueBy key seen rows = true ↔
+      (rows.map key).Nodup ∧ ∀ x ∈ rows, key x ∉ seen := by
+  induction rows generalizing seen with
+  | nil => simp [uniqueBy]
+  | cons x xs ih =>
+    simp [uniqueBy, ih, List.nodup_cons, Std.HashSet.mem_insert]
+    grind
+
+/-- Check the two identities in one scope, allowing arbitrary inventory order. -/
+def distinct (rows : Array (ByteArray × Run ByteArray ByteArray)) : Bool :=
+  uniqueBy Prod.fst ∅ rows.toList && uniqueBy (fun r => r.2.attempt.invocation) ∅ rows.toList
+
+theorem distinct_iff (rows : Array (ByteArray × Run ByteArray ByteArray)) :
+    distinct rows = true ↔
+      (rows.toList.map Prod.fst).Nodup ∧ (rows.toList.map (·.2.attempt.invocation)).Nodup := by
+  simp [distinct, uniqueBy_iff]
+
+private def checkBatch (rows : Array Entry) : IO (Array Entry) := do
+  unless distinct rows do throw (IO.userError "trigger registry repeated a trigger or invocation")
+  return rows
+
+private theorem batch_distinct {found rows : Array Entry}
+    {s t : ST.Internal.Void IO.RealWorld} (ok : checkBatch found s = .ok rows t) :
+    distinct rows = true := by
+  unfold checkBatch at ok
+  split at ok
+  · cases ok
+    assumption
+  · cases ok
+
 private def single (call : IO (Result × Array Entry)) : IO (Option Entry) := do
   match ← observed call with
   | #[] => return none
@@ -313,7 +353,7 @@ def client (authority : ByteArray) (endpoint : IO Endpoint)
         unless received == trigger do throw (IO.userError "trigger registry reply changed the trigger")
         return run
     latest := fun scope => single (request scope .latest)
-    inventory := fun scope => observed (request scope .inventory)
+    inventory := fun scope => observed (request scope .inventory) >>= checkBatch
     page := fun scope after limit => do
       let entries ← observed (request scope (.page after limit))
       unless entries.size ≤ min limit maxPageSize do
@@ -323,8 +363,30 @@ def client (authority : ByteArray) (endpoint : IO Endpoint)
         unless cursor < run.attempt.invocation do
           throw (IO.userError "trigger registry page is not ordered after the exclusive cursor")
         cursor := run.attempt.invocation
-      return entries
+      checkBatch entries
   }
+
+/-- The two multi-row reads reject repetition before returning any rows.
+The provider must still establish completeness for the requested snapshot. -/
+theorem client_distinct {authority : ByteArray} {endpoint : IO Endpoint}
+    {resolve : Hydra.Transport.Grpc.AddressResolver} {scope : ByteArray}
+    {rows : Array (ByteArray × Run ByteArray ByteArray)}
+    {s t : ST.Internal.Void IO.RealWorld}
+    (returned : (client authority endpoint resolve).inventory scope s = .ok rows t ∨
+      ∃ after limit, (client authority endpoint resolve).page scope after limit s = .ok rows t) :
+    distinct rows = true := by
+  rcases returned with inventory | ⟨after, limit, page⟩
+  · unfold client at inventory
+    obtain ⟨_, _, _, checked⟩ := EST.bind_ok.mp inventory
+    exact batch_distinct checked
+  · unfold client at page
+    dsimp only at page
+    obtain ⟨_, _, _, rest⟩ := EST.bind_ok.mp page
+    split at rest
+    · obtain ⟨_, _, _, checked⟩ := EST.bind_ok.mp rest
+      exact batch_distinct checked
+    · obtain ⟨_, _, impossible, _⟩ := EST.bind_ok.mp rest
+      cases impossible
 
 /-- The unary adapter decoded a replay for this invocation. Correlating
 that reply with one server response needs separate transport evidence. -/

@@ -33,6 +33,8 @@ tag := "check-browser-replay"
 :::table +header
 * * Input or failure
   * Response or effect
+* * The Perl helper test `JobsetGateway.t` supplies partial reads, untagged route errors and ambiguous receipts.
+  * Require a complete HTTP 200 read or a 404 tagged `unknown_jobset` for absence. Keep local reuse distinct from durable replay. Only registration requires a nonblank trigger identity.
 * * Scripted loopback service returns the wrong project or jobset, or returns registration for an anonymous trigger.
   * Generic HTTP 500. A blank identity instead yields 400.
 * * First identified request raises an error.

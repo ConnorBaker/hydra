@@ -18,6 +18,7 @@ import Hydra.Controller.JobsetRunRegistry.ColocatedSQLite
 import Hydra.Controller.JobsetRunRegistry.Grpc
 import Hydra.Controller.JobsetRunRegistry.GrpcObservation
 import Hydra.Controller.JobsetRunRegistry.Recovery
+import Hydra.Controller.JobsetRunRegistry.Revisits
 import Hydra.Controller.NativePublication
 import Hydra.Controller.NativePublication.SQLite
 import Hydra.Controller.Notifications
@@ -40,6 +41,7 @@ import Hydra.Store.Retention
 import Hydra.Store.VerifiedTransfer
 import Hydra.Transport.Grpc
 import Hydra.Web.Http
+import Hydra.Web.Http.Endpoint
 import Hydra.Web.Http.Observation
 import Hydra.Web.Http.ReadRecovery
 import Hydra.Web.Jobsets
@@ -61,6 +63,8 @@ import Hydra.Web.Jobsets.Remote
 import Hydra.Web.Jobsets.SQLiteMode
 import Hydra.Web.Jobsets.ScheduledRead
 import Hydra.Web.Jobsets.SharedResult
+import Hydra.Web.Jobsets.Inventory
+import Hydra.Web.Jobsets.Verdict
 import VersoBlueprint
 import VersoManual
 
@@ -73,7 +77,7 @@ set_option verso.blueprint.externalCode.strictResolve true
 
 #doc (Manual) "Controllers and jobsets" =>
 
-A {ref "jobset-gateway-protocol"}[trigger receipt] confirms registration. Scheduling, execution and publication have separate observations. See {ref "scheduled-cross-host-checks"}[cross-host replay].
+Local acceptance starts or joins a run. A {bpref "typed-gateway-registration"}[durable receipt] confirms registration. Scheduling, execution and publication have separate observations. See {ref "scheduled-cross-host-checks"}[cross-host replay].
 
 :::table +header
 * * Operation
@@ -133,16 +137,28 @@ Jobset service and HTTP gateway
 ## From a trigger to a durable run
 
 :::definition "jobset-web-gateway" (parent := "jobset-web-implementation") (uses := "jobset-gateway-session, controller-with-evaluator, selected-job-admission") (lean := "Hydra.Web.Jobsets.openWith, Hydra.Web.Jobsets.openService, Hydra.Web.Http.serve")
-The local service lists jobsets, reads the latest run per jobset and coalesces active triggers. Selected work can start on its report. Evaluation and build statuses remain separate. A local build marked `failed` can reflect an unconfirmed worker reply.
+The local service lists jobsets, reads the latest run per jobset and coalesces active triggers. Selected work can start on its report. Evaluation and build statuses remain separate. An inconclusive worker observation leaves the build `unconfirmed`.
 
-IPv4 loopback JSON maps unknown jobsets to 404, disabled triggers to 409 and acceptance to 202 with run identity. Local replies report reuse. Durable replies report replay. The {ref "lean-web-deployment"}[Perl site] checks loopback access and request origin. The deployment must restrict access to authorized callers.
+The IPv4 loopback gateway returns 409 for a disabled trigger. The {ref "lean-web-deployment"}[Perl site] checks loopback access and request origin. The deployment must restrict access to authorized callers.
 :::
+
+:::theorem "local-jobset-uncertainty" (parent := "jobset-web-implementation") (uses := "jobset-web-gateway") (lean := "Hydra.Web.Jobsets.localBuild_unconfirmed_iff, Hydra.Web.Jobsets.localStatus_of_unconfirmed")
+A local build is unconfirmed exactly when its dispatch observation is unconfirmed. If any build is unconfirmed, the aggregate reports failure when the discovery check or a build failed. Otherwise the aggregate is unconfirmed.
+:::
+
+The gateway fails the run if a selection is missing, even when the evaluator finished successfully. It preserves the evaluator’s status.
 
 :::theorem "jobset-recovery-no-skip" (parent := "jobset-web-implementation") (uses := "scoped-jobset-registration") (lean := "Hydra.Controller.JobsetRunRegistry.Recovery.resume_at_cut, Hydra.Controller.JobsetRunRegistry.Recovery.page_at_cut_empty_iff, Hydra.Controller.JobsetRunRegistry.Recovery.eventual_coverage, Hydra.Controller.JobsetRunRegistry.Recovery.advance_after_refusal_skips, Hydra.Controller.JobsetRunRegistry.Recovery.moving_cut_can_prevent_wraparound, Hydra.Controller.JobsetRunRegistry.Recovery.page_at_cut")
 Exact keyset pages over an immutable ordered prefix ignore appends above the cut. Advancing through confirmed receipts preserves the ordered remainder. An empty eligible page at positive limit proves exhaustion. Eventual confirmation of a nonempty prefix of each nonempty remainder gives finite traversal.
 
 Advancing past two offers after the first declines loses both. A moving cut can outrun one confirmation per page forever.
 :::
+
+:::theorem "finite-report-sweep" (parent := "jobset-web-implementation") (uses := "jobset-recovery-no-skip") (lean := "Hydra.Controller.JobsetRunRegistry.Recovery.coverage_at_finite_cut")
+Fix a finite set of possible keys for one round. Each read may see a different strictly ordered subset. Take a positive page limit and advance to the last key of each nonempty page. With `N` possible keys, at most `N` advances precede the first empty suffix. Every key initially ahead and continuously visible through that read occurs on a returned page.
+:::
+
+For unfinished reports, compare the full grant tuple within the round’s request bound. A grant behind the cursor needs a fresh round that includes it. The bound counts successful advances. Workers can stall and competing cursor writes can lose.
 
 :::theorem "typed-gateway-registration" (parent := "jobset-web-implementation") (uses := "jobset-web-gateway, scoped-jobset-registration") (lean := "Hydra.Web.Jobsets.DurableService.gateway, Hydra.Web.Jobsets.DurableService.check, Hydra.Web.Jobsets.DurableService.registered_iff, Hydra.Web.Jobsets.DurableService.opened, Hydra.Web.Jobsets.DurableService.Uses.withField, Hydra.Web.Jobsets.DurableService.Resolved, Hydra.Web.Jobsets.DurableService.Candidate.withField, Hydra.Web.Jobsets.DurableService.candidate, Hydra.Web.Jobsets.DurableService.Candidate, Hydra.Web.Jobsets.DurableService.Recorded, Hydra.Web.Jobsets.DurableService.register_recorded, Hydra.Web.Jobsets.DurableService.retained_of_lookup, Hydra.Web.Jobsets.DurableService.register_retained, Hydra.Web.Jobsets.DurableService.opened_resolved, Hydra.Web.Jobsets.DurableService.Resolved.withField, Hydra.Web.Jobsets.DurableService.invalid_operation")
 For nonblank tokens the gateway returns a registration exactly when it accepts a receipt matching project, jobset, token and force and reconciles it. The reply reports invocation and replay even if reconciliation returns false.
@@ -154,11 +170,29 @@ On a miss for a nonblank trigger, a resolver offering a token of length other th
 The gateway supplies scope and token to the decoder. A misrouted reply with matching force can pass. Attribution requires a faithful route and registry.
 :::
 
-:::theorem "http-gateway-dispatch" (parent := "jobset-web-implementation") (uses := "jobset-gateway-checked-reply, typed-gateway-registration") (lean := "Hydra.Web.Http.Observation.operation, Hydra.Web.Http.Observation.dispatch_outcome, Hydra.Web.Http.Observation.dispatch_exchange, Hydra.Web.Http.Observation.detail_iff, Hydra.Web.Http.Observation.registration_iff, Hydra.Web.Http.Observation.retry_registration, Hydra.Web.Http.Observation.exception_or_cut")
+:::theorem "http-gateway-dispatch" (parent := "jobset-web-implementation") (uses := "jobset-gateway-checked-reply, typed-gateway-registration") (lean := "Hydra.Web.Http.dispatch, Hydra.Web.Http.Observation.operation, Hydra.Web.Http.Observation.dispatch_outcome, Hydra.Web.Http.Observation.dispatch_exchange, Hydra.Web.Http.Observation.detail_iff, Hydra.Web.Http.Observation.registration_iff, Hydra.Web.Http.Observation.retry_registration, Hydra.Web.Http.Observation.exception_or_cut")
 The decoded handler calls the exact service command and checks its reply. Returned details match both names. Exceptions yield unavailability. Each result admits a complete projected exchange and caller trace. Loss cuts the caller session.
 
 After a lost registration reply, retry the project, jobset, nonblank token and force in a new session. Looking up the same raw run replays its invocation and reconciles the identical receipt across independent services and IO states. Key preservation, authentication and wire delivery remain external.
 :::
+
+:::theorem "jobset-gateway-endpoint" (parent := "jobset-web-implementation") (uses := "jobset-gateway-exchange, http-gateway-dispatch") (lean := "Hydra.Web.Http.Observation.dispatched, Hydra.Web.Http.Observation.endpoint_iff")
+Fix the decoded command, configured service and initial IO state. Constrain replies to the handler’s result. A synchronous request and reply are possible exactly when the caller sends that command and the gateway sends the checked service answer or, on exception, unavailability.
+:::
+
+:::theorem "jobset-gateway-read-failure" (parent := "jobset-web-implementation") (uses := "jobset-gateway-endpoint, jobset-gateway-checked-reply") (lean := "Hydra.Web.Http.Observation.failed_read_is_not_absence")
+When a read raises an exception, checking the key alone would allow an absent jobset. The handler admits unavailability and excludes absence.
+:::
+
+:::theorem "jobset-gateway-reuse-replay" (parent := "jobset-web-implementation") (uses := "jobset-gateway-substitution, jobset-gateway-endpoint") (lean := "Hydra.Web.Http.Observation.callerTraces_eq, Hydra.Web.Http.Observation.reuse_is_not_replay")
+For the same service, initial IO state and loss model, the HTTP dispatcher and the shared handler with any error reporter allow the same one-call traces. Later IO effects, termination and delivery remain separate obligations.
+
+If dispatch returned durable replay, local reuse with the same run number and Boolean passes the command checks. The caller may observe replay or a cut. Reporting reuse would change the trace.
+:::
+
+`GET /api/v1/jobsets` lists summaries. `GET /api/v1/jobsets/{project}/{name}` returns one detail. The {ref "check-browser-replay"}[Perl client] recognizes absence only on a 404 tagged `unknown_jobset`. A route error, a 206 partial response or a 500 service error leaves the observation unavailable.
+
+A successful `POST /api/v1/jobsets/{project}/{name}/trigger` returns 202 and `runId`. Local `reused: true` means this trigger joined an active run. With `durable: true`, `replayed: true` means the service previously registered this submission.
 
 :::theorem "gateway-read-after-retry" (parent := "jobset-web-implementation") (uses := "http-gateway-dispatch, invoked-registration-history") (lean := "Hydra.Web.Jobsets.DurableService.Displayed, Hydra.Web.Jobsets.DurableService.readDetail, Hydra.Web.Jobsets.DurableService.absent, Hydra.Web.Jobsets.DurableService.detail_origin, Hydra.Web.Http.ReadRecovery.Serves, Hydra.Web.Http.ReadRecovery.Protects, Hydra.Web.Http.ReadRecovery.latest, Hydra.Web.Http.ReadRecovery.retry_and_detail, Hydra.Web.Http.ReadRecovery.unprotected")
 Protect the scoped token, submission, attempt and binding behind a registration reply. An exact retry at another frontend with a covered lookup recovers the same invocation and reconciliation receipt.
@@ -180,18 +214,18 @@ No-skip assumes exact pages and eventual submission. Concurrent database corresp
 
 ## Remote registration and listener replacement
 
-:::definition "native-grpc-endpoints" (parent := "jobset-web-implementation") (lean := "Hydra.Transport.Grpc.AddressResolver, Hydra.Transport.Grpc.systemResolve, Hydra.Transport.Grpc.Endpoint.authority, Hydra.Transport.Grpc.Endpoint.deadline, Hydra.Transport.Grpc.Endpoint.withConnectionBefore, Hydra.Transport.Grpc.Endpoint.callBefore, Hydra.Transport.Grpc.boundedUnaryResponse, Hydra.Transport.Grpc.listenH2c")
-Native clients use literal IPs or system DNS, preserving the host and bracketing IPv6 in HTTP authority. One monotonic deadline covers resolution, TCP attempts, HTTP/2 handshake and call. TCP failure permits another address. After connection the client runs at most one action, closes on exit and leaves ambiguous replay to callers.
-
-Trigger registry, evaluator journal reads and protected writes, and scheduler share a fragmented unary receive loop. Its step budget allows one per wire byte plus a completion check. The connection enforces size and time independently.
-
-Listeners bind numeric IPv4 or IPv6 addresses subject to application restrictions. All routes must preserve the intended authority and history.
-:::
+See {ref "native-unary-transport"}[unary dispatch and routing] for the shared client and listener behavior.
 
 :::definition "native-trigger-registry" (parent := "jobset-web-implementation") (uses := "scoped-jobset-registration, journal-invocation-namespace, native-grpc-endpoints") (lean := "Hydra.Controller.JobsetRunRegistry.Grpc.register, Hydra.Controller.JobsetRunRegistry.Grpc.client, Hydra.Controller.JobsetRunRegistry.Grpc.serveH2c")
-Native gRPC supports registration, point and latest reads, pages and single-snapshot inventory. Protobuf preserves opaque scope, trigger, submission and binding bytes. Clients check registry, scope, receipt identity, fresh candidate, exclusive cursor and count. Replay may return the original candidate.
+Native gRPC supports registration, point and latest reads, pages and single-snapshot inventory. Protobuf preserves opaque scope, trigger, submission and binding bytes. Clients check registry, scope, receipt identity, fresh candidate, exclusive cursor and count. Replay must recover the original binding even when a retry proposes another.
 
 Backend I/O failure leaves the call unconfirmed. Oversized replies fail whole. Per-call listener changes require the same writer or protected successor. The backend controls atomicity, recovery and allocation.
+:::
+
+:::theorem "native-registry-distinct" (parent := "jobset-web-implementation") (uses := "native-trigger-registry, jobset-registry-read-agreement") (lean := "Hydra.Controller.JobsetRunRegistry.Grpc.distinct, Hydra.Controller.JobsetRunRegistry.Grpc.distinct_iff, Hydra.Controller.JobsetRunRegistry.Grpc.client_distinct, Hydra.Controller.JobsetRunRegistry.GrpcObservation.snapshot_distinct")
+Each page or inventory returned by the client has distinct triggers and distinct invocation IDs. Every scoped snapshot passes this check, even when the inventory is reordered.
+
+Increasing invocation IDs alone allow two entries for one trigger. Uniqueness still permits skipped rows. The provider must justify completeness and the association with the requested scope and cursor.
 :::
 
 :::theorem "native-registration-handler" (parent := "jobset-web-implementation") (uses := "native-trigger-registry, invoked-registration-history") (lean := "Hydra.Controller.JobsetRunRegistry.Grpc.Admitted, Hydra.Controller.JobsetRunRegistry.Grpc.registerHandler_eq, Hydra.Controller.JobsetRunRegistry.Grpc.registrationResponse, Hydra.Controller.JobsetRunRegistry.GrpcObservation.installed, Hydra.Controller.JobsetRunRegistry.GrpcObservation.invoked, Hydra.Controller.JobsetRunRegistry.GrpcObservation.unavailable, Hydra.Controller.JobsetRunRegistry.GrpcObservation.Issued, Hydra.Controller.JobsetRunRegistry.GrpcObservation.incompatible, Hydra.Controller.JobsetRunRegistry.GrpcObservation.origin, Hydra.Controller.JobsetRunRegistry.GrpcObservation.Corresponds, Hydra.Controller.JobsetRunRegistry.GrpcObservation.replayed")
@@ -315,6 +349,14 @@ On success `outputPath` comes exactly from the worker. Status and `reportedPath`
 
 A positive gRPC probe requires unary success under the supplied scope and full dispatch. If the corresponding interpreter served it, the observed bundle includes that exact named output and path. Assume correct registry attribution of segmented name, report and request to run, authentic winner and protected worker routing. Delivery, restart recovery and continued presence remain external.
 :::
+
+:::theorem "durable-run-verdict" (parent := "jobset-web-implementation") (uses := "gateway-read-after-retry, scheduled-worker-result") (lean := "Hydra.Web.Jobsets.exactSelections, Hydra.Web.Jobsets.exactSelections_iff, Hydra.Web.Jobsets.verdict, Hydra.Web.Jobsets.displayRun, Hydra.Web.Jobsets.displayRun_succeeded_iff, Hydra.Web.Jobsets.ScheduledRead.repeated_selection")
+The durable display reports success exactly when report accounting is complete, evaluation and every build succeeded, and the builds match the registered selections up to order. The comparison preserves name segments, outputs and multiplicity.
+
+For a successful scheduled decision without a positive worker observation, one requested output can succeed without a realized path or publication observation. If two distinct outputs were requested, repeating that row leaves the verdict pending.
+:::
+
+This checks the displayed inventory. The registry and worker still have to justify each row’s attribution. Even separate positive retention checks need a common view to establish {bpref "joint-capture-transfer"}[joint availability].
 
 ## Realization and publication through the gateway
 

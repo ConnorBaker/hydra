@@ -1,3 +1,4 @@
+import Hydra.Web.Jobsets
 import Hydra.Web.Jobsets.NamedQueue
 import Hydra.Web.Jobsets.Gateway
 import Hydra.Web.Http
@@ -36,7 +37,9 @@ private def checkCommands (curl : System.FilePath) : IO Unit := do
         throw (IO.userError s!"unexpected gateway response for {path} (expected {status}): {raw}")
     let failure := Json.mkObj [("error", toJson "gateway request failed")]
     check "fixture/publication" 200 (Json.mkObj [("jobset", toJson detail)]) #[]
-    check "fixture/absent" 404 (Json.mkObj [("error", toJson "unknown jobset")]) #[]
+    let missing := Json.mkObj [("error", toJson "unknown jobset"), ("code", toJson "unknown_jobset")]
+    check "fixture/absent" 404 missing #[]
+    check "fixture/absent/trigger" 404 missing #["--json", "{\"force\":false}"]
     check "fixture/error" 500 failure #[]
     check "other/publication" 500 failure #[]
     check "fixture/other" 500 failure #[]
@@ -176,6 +179,52 @@ private def checkEnrollment : IO Unit := do
   let .error _ ← (register (NamedQueue.enroll changed wrong)).toBaseIO
     | throw (IO.userError "fresh acceptance replaced submitted placement")
 
+-- The same diagnostic must not make a missing reply look like a refusal.
+-- Reusing the form token after local observation ends is a fresh trigger.
+private def checkLocal : IO Unit := do
+  let job : Jobset := ⟨"demo", "one", true, "source", #[], #[⟨["job"], "out"⟩]⟩
+  let effects ← IO.mkRef (0 : Nat)
+  let runtime : Runtime := {
+    evaluate := fun _ => {
+      interpret := fun (report, _) => (report.name, report.result)
+      run := fun emit => do
+        emit (⟨["job"], .ok ⟨"job.drv", #[("out", none)]⟩⟩, "")
+        return .ok () }
+    dispatch := fun _ => do
+      let n ← effects.modifyGet fun n => (n, n + 1)
+      match n with
+      | 0 => return .error (.unconfirmed "no result")
+      | 1 => return .error (.failed "no result")
+      | _ => throw (IO.userError "lost worker reply") }
+  let partialJob := { job with name := "two", selections := job.selections.push ⟨["missing"], "out"⟩ }
+  let service ← openWith #[job, partialJob] runtime
+  let finished := fun (name : String) (id : Nat) => do
+    for _ in [:200] do
+      if let some detail ← service.read "demo" name then
+        if let some run := detail.latest then
+          if run.id == id && run.status != .running then return run
+      IO.sleep 10
+    throw (IO.userError "local run did not finish")
+  for (expected, n) in #["unconfirmed", "failed", "unconfirmed"].zipIdx do
+    let .accepted id false ← service.trigger "demo" "one" false (some "same-token")
+      | throw (IO.userError "a finished local trigger was coalesced")
+    let run ← finished job.name id
+    let #[build] := run.builds | throw (IO.userError "missing local build")
+    unless id == n + 1 && (← effects.get) == id && run.evaluation.status == .succeeded &&
+        toJson run.status == toJson expected && toJson build.status == toJson expected &&
+        build.outputPath.isNone && build.publication.isNone && build.message.isSome do
+      throw (IO.userError s!"unexpected local outcome: {(toJson run).compress}")
+
+  -- An omitted selection fails the run even when evaluation succeeded
+  -- and the only dispatched build still has an uncertain outcome.
+  let .accepted id false ← service.trigger "demo" partialJob.name false none
+    | throw (IO.userError "missing selection fixture did not start")
+  let run ← finished partialJob.name id
+  let #[build] := run.builds | throw (IO.userError "expected one admitted selection")
+  unless run.status == .failed && run.evaluation.status == .succeeded &&
+      build.status == .unconfirmed && build.selection.name == ["job"] && (← effects.get) == 4 do
+    throw (IO.userError s!"unexpected missing selection outcome: {(toJson run).compress}")
+
 def main : List String → IO Unit
-  | [curl] => checkCommands curl *> checkDurable *> checkEnrollment
+  | [curl] => checkCommands curl *> checkLocal *> checkDurable *> checkEnrollment
   | _ => throw (IO.userError "expected CURL")

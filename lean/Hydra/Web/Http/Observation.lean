@@ -15,10 +15,7 @@ open Hydra.Web.Jobsets.DurableService
 local notation "Token" => ST.Internal.Void IO.RealWorld
 
 /-- The service operation selected by the decoded command. -/
-def operation (service : Service) : (c : Command) → IO (ServiceReply c)
-  | .list => service.list
-  | .read p n => service.read p n
-  | .trigger p n f k => service.trigger p n f k
+abbrev operation := Hydra.Protocol.JobsetGateway.invoke
 
 variable {service : Service} {c : Command} {s t : Token}
 
@@ -28,19 +25,8 @@ theorem dispatch_outcome (service : Service) (c : Command) (s : Token) :
     dispatch service c s = match operation service c s with
       | .ok raw u => .ok (checkReply c raw) u
       | .error cause u =>
-        .ok .unavailable ((IO.eprintln s!"hydra-web-gateway: {cause}").toBaseIO u).state := by
-  have expand : dispatch service c = (do
-      match ← (operation service c).toBaseIO with
-      | .ok reply => return checkReply c reply
-      | .error cause =>
-        discard (IO.eprintln s!"hydra-web-gateway: {cause}").toBaseIO
-        return .unavailable) := by cases c <;> rfl
-  rw [expand]
-  have applyBase {α β} (x : BaseIO α) (f : α → IO β) :
-      (x.toIO >>= f) s = f (x s).val (x s).state := rfl
-  erw [applyBase]
-  unfold EIO.toBaseIO
-  cases operation service c s <;> rfl
+        .ok .unavailable ((IO.eprintln s!"hydra-web-gateway: {cause}").toBaseIO u).state :=
+  handle_outcome service (fun cause => IO.eprintln s!"hydra-web-gateway: {cause}") c s
 
 /-- The typed caller and both projected roles can make the exchange for
 each returned result, including the response after a service exception. -/
@@ -66,7 +52,7 @@ theorem detail_iff {p n : String} (detail : {d : Hydra.Jobset.Detail // d.projec
     dispatch service (.read p n) s = .ok (.observed (some detail)) t ↔
       service.read p n s = .ok (some detail.val) t := by
   rw [dispatch_outcome]
-  simp only [operation]
+  simp only [operation, invoke]
   cases hx : service.read p n s with
   | error => simp
   | ok raw u =>
@@ -87,7 +73,7 @@ theorem registration_iff :
       (¬ k.trimAscii.isEmpty = true) ∧
       service.trigger p n f (some k) s = .ok (.registered runId b) t := by
   rw [dispatch_outcome]
-  simp only [operation]
+  simp only [operation, invoke]
   cases hx : service.trigger p n f (some k) s with
   | error => simp
   | ok raw u =>

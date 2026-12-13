@@ -96,9 +96,10 @@ public def openRealizationSweep (sqlite ledger : System.FilePath) (claimants : A
     (lineage : LedgerLineage) : IO (IO WindowCursor) :=
   openCursor sqlite ledger (Lean.toJson ("held-realization-v1", claimants.qsort (· < ·))) (some lineage)
 
-/-- Open the independent report scan under this ledger's fixed selection policy. -/
+/-- Open the report scan under this ledger's fixed selection policy. The
+bounded scan starts afresh on upgrade. Per-grant report positions survive. -/
 public def openReportSweep (sqlite ledger : System.FilePath) : IO (IO WindowCursor) :=
-  openCursor sqlite ledger (Lean.toJson "headless-selected-reports-v1")
+  openCursor sqlite ledger (Lean.toJson "headless-selected-reports-v2")
 
 end SQLiteCursor
 end Hydra.Controller.DurableQueue

@@ -5,6 +5,9 @@
 }:
 
 let
+  lake = builtins.fromTOML (builtins.readFile ../lakefile.toml);
+  applications = builtins.filter (target: (target.srcDir or ".") == "lean") lake.lean_exe;
+  roots = map (target: target.root or target.name) applications;
   boundedRegistrationReads = pkgs.writeShellScript "bounded-registration-reads" ''
     input="$(${pkgs.coreutils}/bin/cat)"
     case "$input" in
@@ -74,6 +77,9 @@ pkgs.runCommand "hydra-lean-laws" { } ''
     ${leanLibrary}/bin/hydra-lean -DwarningAsError=true --run ${./ReportMaterialization.lean}
   check_lean --run ${./RegistryFork.lean} ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/registry-fork"
   check_lean --run ${./EvaluatorGrpcDeadline.lean}
+  for root in ${pkgs.lib.escapeShellArgs roots}; do
+    check_lean --run ${./GrpcRegistrations.lean} "$root"
+  done
   check_lean --run ${./GrpcReceiveBudget.lean}
   check_lean --run ${./PlacementUpload.lean}
   check_lean ${./PlacementBoundary.lean}

@@ -1,4 +1,5 @@
 import Hydra.Denotation.JobPublication
+import Hydra.Denotation.JobPublication.Reads
 import VersoBlueprint
 import VersoManual
 
@@ -74,7 +75,7 @@ The {ref "lean-web-deployment"}[launcher] combines the Perl UI and Lean jobset g
 * *Completion.* The {bpref "web-native-worker-realization"}[status route] records completion. A descendant can hold capacity after Nix succeeds. {bpref "managed-local-nix-execution"}[Managed settlement] checks quiescence.
 * *Recovery.* The {ref "managed-publication-checks"}[managed evaluator test] replaces the gateway and publishes a recorded result to another store on the same guest. Gateway and direct worker share SQLite.
 * *Retention.* {ref "named-retention-deployment"}[Local protection] requires the journal and selected bytes through capture, then source protection through confirmation. {ref "scheduled-receiver-checks"}[Cross-host tests] check the transferred closure.
-* *Issuance.* {ref "named-order-deployment"}[`--issue-named`] reads local registrations and the worker ledger on the original managed `named-sqlite` worker. The first report for the name must be positive and checkpointed. Evaluation may remain open. A {bpref "named-delivery-worker-read"}[winning grant] must have no predecessor. The {bpref "named-delivery-issuance"}[issuer] checks the {bpref "named-delivery-attribution"}[offer and retained output] against the selection. Preserve the worker receipt, pinned reference and issuance record.
+* *Issuance.* {ref "named-order-deployment"}[`--issue-named`] reads local registrations and the worker ledger on the original managed `named-sqlite` worker. The first report for the name must be positive and checkpointed. Evaluation may remain open. A {bpref "named-delivery-worker-read"}[winning grant] must have no predecessor. The {bpref "named-delivery-issuance"}[issuer] checks the {bpref "named-delivery-attribution"}[offer and retained output] against the selection. `--resume-named` recovers the original request and receipt from the protected issuance record and rechecks both histories and live retention.
 * *Delivery.* The operator, independently of the scheduler and gateway, provisions both ends with one {ref "named-delivery-deployment"}[order] for a retained output and initiates retries. While pending, `--deliver-named` probes first and pushes to niks3 only on request. After confirmation is recorded, both `--deliver-named` and `--check-named-delivery` only ask the receiver to recheck the saved reference. Neither {bpref "named-delivery-command"}[command] releases roots.
 
 # Checked models and open specifications
@@ -131,12 +132,24 @@ An attributed publication is admissible exactly when three witnesses agree.
 3. One certificate accepted at the destination contains those outputs and resolves every reference within the certificate.
 :::
 
+:::definition "publication-reads" (parent := "end-to-end") (uses := "service-denotation, service-prefixes") (lean := "Hydra.JobPublication.reads")
+For a successful publication, a caller pins the source and asks for selected output names in order. The replies are prefixes of the values supplied by one attributed answer. Without an answer for that source there are no such prefixes.
+:::
+
+:::theorem "published-output-reads" (parent := "end-to-end") (uses := "publication-reads, attributed-job-publication, ci-and-direct-realization") (lean := "Hydra.JobPublication.mem_reads_iff, Hydra.JobPublication.published_reads_iff")
+Start from a positive lookup and allow any further membership records. Ask only for selected names, covering each at least once. A complete exchange is permitted exactly when the pinned source matches the original, one interpretation admitted for that source and job resolves the chain and supplies every reply, and each returned root is usable at the same destination observation. These checks establish one answer and joint usability. An empty selection still requires chain resolution.
+:::
+
+:::theorem "repeated-output-omission" (parent := "end-to-end") (uses := "publication-reads") (lean := "Hydra.JobPublication.duplicate_hides_missing_output")
+Two reads of the first output agree with the sole interpretation and return a usable root. The second selected output is unavailable. Counting two replies would miss the omission.
+:::
+
 :::theorem "job-output-to-store" (parent := "end-to-end") (uses := "iets-derivation-correspondence, attributed-job-publication, joint-artifact-capabilities, nix-realization-refinement, nix-store-refinement, nix-verified-output-transfer, artifact-publication") (tags := "open-obligation")
 *Open obligation.* Interpret the derivation and output names under the accepted membership’s provenance. Establish one coherent realization of generated derivations and one observation of the artifacts and reference closure at the destination. Justify advertised availability across evaluation, realization and transfer systems.
 :::
 
-:::proof "job-output-to-store" (uses := "compose-output-lookups, generated-output-publication, reference-closure-certificate, nix-cited-publication-bridge, retained-job-transfer")
-*Proposed argument.* Link the {bpref "iets-derivation-correspondence"}[report] to the origin derivation and declared outputs. Apply attributed publication. Check every declared reference during {bpref "retained-job-transfer"}[transfer], bind the {bpref "named-receipt-handoff"}[receipt] to the route and prove full selection coverage at the receiver. Interval guarantees require protection throughout handoff.
+:::proof "job-output-to-store" (uses := "compose-output-lookups, generated-output-publication, reference-closure-certificate, nix-cited-publication-bridge, retained-job-transfer, published-output-reads")
+*Proposed argument.* Link the {bpref "iets-derivation-correspondence"}[report] to the origin derivation and declared outputs. Apply attributed publication. Check every declared reference during {bpref "retained-job-transfer"}[transfer], bind the {bpref "named-receipt-handoff"}[receipt] to the route and prove every selected name was queried. Apply {bpref "published-output-reads"}[complete reads] with one interpretation and a common receiver observation. Interval guarantees require protection throughout handoff.
 :::
 
 :::theorem "named-delivery-deployment-refinement" (parent := "end-to-end") (uses := "attributed-job-publication, named-delivery-issuance, named-delivery-command, named-delivery-retention, named-delivery-echo, named-receipt-transfer, publication-retention-contract") (tags := "open-obligation")
@@ -157,10 +170,10 @@ Configured jobset execution
 *Open obligation.* Link the configured jobset’s durable trigger to observed publication. An eligible positive must be able to reach realization during evaluation. Gateway replacement must recover outstanding work from retained authority and resume the same attributed attempt when the evaluator is available. After covered failures the web view must cite the exact decision and publication evidence.
 :::
 
-:::proof "web-jobset-publication" (uses := "remote-jobset-registration-recovery, gateway-retained-publication, scheduled-evaluator-selection, scheduled-journal-route, scheduled-journal-observation, scheduled-worker-result")
+:::proof "web-jobset-publication" (uses := "remote-jobset-registration-recovery, gateway-retained-publication, scheduled-evaluator-selection, scheduled-journal-route, scheduled-journal-observation, scheduled-worker-result, durable-run-verdict")
 *Proposed argument.* Recover the original offers and winning journal. Bind trigger, first citation, dispatch, decision and receipt to one request. Verify the citation and decision authority at commit. A first-page seal can cover unread rows.
 
-Authenticate the winning dispatch for a {bpref "scheduled-worker-result"}[worker path]. Establish publication separately. Preserve uncertainty after reply loss until the authority answers. With revocation, establish the {bpref "guarded-outcome-refinement"}[order of replacement and resolution].
+Authenticate the winning dispatch for a {bpref "scheduled-worker-result"}[worker path]. Check the {bpref "durable-run-verdict"}[displayed selection]. Establish publication separately. Preserve uncertainty after reply loss until the authority answers. With revocation, establish the {bpref "guarded-outcome-refinement"}[order of replacement and resolution].
 :::
 
 ## Replication and continued service
@@ -190,8 +203,8 @@ htmlSplit := .never
 ## What still separates the examples from the goals
 
 * *Tested across hosts.* {ref "scheduled-cross-host-checks"}[Both evaluators] feed scheduled builds. For each, change source and profile between runs of one jobset. Gated cases drop the first trigger reply after commit and restart the gateway with its registry intact. Replay must recover the first binding while the second run stays latest.
-* *{ref "scheduled-niks3-checks"}[niks3 fixture].* Issue a local order for one output per provider. Recheck the original retention reference after collection. Reject different job segments with identical dotted spelling. Repeated issuance must preserve the order and record. Retry a successful upload reported as failed. Restore only the pending sender record and require fresh {bpref "named-receipt-handoff"}[confirmation] with niks3 offline.
-* *Open.* Verify {bpref "named-delivery-deployment-refinement"}[attribution] and recover pending deliveries without driver intervention. Interrupt after saving issuance, then recover the same run’s order despite identical later bytes. Interrupt {bpref "named-output-handover"}[handover] and account for provisional roots on restart. Compare the signed cache with bounded direct transfer between Nix daemons. Interrupt transfer, authorize source collection separately, recheck the destination independently after collection and then remove destination protection. Distinguish historical success from current availability.
+* *{ref "scheduled-niks3-checks"}[niks3 fixture].* Issue a local order for one output per provider. Recheck the original retention reference after collection. Reject different job segments with identical dotted spelling. Recover the same order after blocking export and removing both inputs. Retry a successful upload reported as failed. Restore only the pending sender record and require fresh {bpref "named-receipt-handoff"}[confirmation] with niks3 offline.
+* *Open.* Verify {bpref "named-delivery-deployment-refinement"}[attribution] and recover pending deliveries without driver intervention. Recover the original order across hosts when a later run yields identical bytes. Interrupt {bpref "named-output-handover"}[handover] and account for provisional roots on restart. Compare the signed cache with bounded direct transfer between Nix daemons. Interrupt transfer, authorize source collection separately, recheck the destination independently after collection and then remove destination protection. Distinguish historical success from current availability.
 
 ## Integration checks
 

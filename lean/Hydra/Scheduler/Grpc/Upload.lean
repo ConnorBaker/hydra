@@ -77,7 +77,7 @@ private def nested : WireType × Bool := (.lengthDelimited, false)
 private def registerMethod (server : _root_.Grpc.Server) (limits : Limits) (name : String)
     (fields : Array (WireType × Bool)) (decode : ByteArray → Except String Request)
     (handle : Request → Nat → Transfer Reply) (encode : Reply → ByteArray) : _root_.Grpc.Server :=
-  _root_.Grpc.Server.register server service name fun payload => do
+  Hydra.Transport.Grpc.registerUnary server service name fun payload => do
     if payload.size > limits.requestBytes then
       return (ByteArray.empty, .resourceExhausted "scheduler upload message is too large")
     match Grpc.checkFields payload fields *> decode payload with

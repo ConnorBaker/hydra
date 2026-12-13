@@ -100,7 +100,7 @@ private theorem absent_read {gateway : Jobset.Service}
     (miss : dispatch gateway (.read p n) s = .ok (.observed none) t) :
     gateway.read p n s = .ok none t := by
   rw [Observation.dispatch_outcome] at miss
-  simp only [Observation.operation] at miss
+  simp only [Observation.operation, invoke] at miss
   cases h : gateway.read p n s with
   | error => rw [h] at miss; cases miss
   | ok raw =>

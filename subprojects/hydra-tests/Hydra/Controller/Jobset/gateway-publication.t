@@ -19,7 +19,7 @@ sub render {
             project => 'example', name => 'jobs', source => '/nix/store/source',
             enabled => JSON::PP::false,
             latest => {
-                id => 7, source => '/nix/store/source', status => 'succeeded',
+                id => 7, source => '/nix/store/source', status => $build->{status},
                 evaluation => {status => 'succeeded'}, builds => [$build],
             },
         },
@@ -64,9 +64,11 @@ $html = render({%scheduled, reportedPath => undef});
 like($html, qr/Derivation <code>\/nix\/store\/job&lt;1&gt;\.drv<\/code>/, 'identify the floating derivation');
 unlike($html, qr/reported/, 'no inferred result path');
 
-for my $status (qw(pending failed)) {
+for my $status (qw(pending failed unconfirmed)) {
     $html = render({%scheduled, status => $status});
     unlike($html, qr/reported/, "no reported result for $status");
+    like($html, qr/<dt>Run status<\/dt><dd>\Q$status\E<\/dd>/, "run shows $status");
+    like($html, qr/<td>\Q$status\E<\/td>/, "build shows $status");
 }
 
 done_testing;

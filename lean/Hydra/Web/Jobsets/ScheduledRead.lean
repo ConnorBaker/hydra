@@ -343,4 +343,25 @@ theorem attributed {token : ByteArray} {admitted : Ledger → Prop}
   exact ⟨req, work, offered, ⟨before, after, read⟩, ⟨ledger, valid, saved⟩,
     decoded, route, protectedMode, attempt, profile, bytes, op, binding⟩
 
+/-- Without a positive worker observation, a successful decision covers one
+selected output after successful evaluation and accounting. It supplies no realized
+path or retention evidence. Duplicating it cannot cover another selection. -/
+theorem repeated_selection (q : NamedResult.Query) (other : Hydra.Jobset.Selection)
+    (different : other ≠ q.selection) :
+    let row := q.build none
+    let status := fun targets builds => (verdict targets ⟨.succeeded, none⟩ builds .accounted).1
+    status #[q.selection] #[row] = .succeeded ∧ row.outputPath = none ∧ row.publication = none ∧
+      status #[q.selection, other] #[row, row] = .pending := by
+  intro row status
+  have one : exactSelections #[q.selection] #[row] = true :=
+    (exactSelections_iff _ _).mpr (List.Perm.refl _)
+  have two : ¬ exactSelections #[q.selection, other] #[row, row] = true := by
+    rw [exactSelections_iff]
+    intro aligned
+    have member := aligned.symm.subset (show other ∈ #[q.selection, other].toList by simp)
+    change other ∈ [q.selection, q.selection] at member
+    simp [different] at member
+  have success : row.status = .succeeded := rfl
+  refine ⟨?_, rfl, rfl, ?_⟩ <;> simp [status, verdict, one, two, success]
+
 end Hydra.Web.Jobsets.ScheduledRead

@@ -6,6 +6,7 @@ public import Hydra.Agent.ExecutionAuthority
 public import Hydra.Agent.ExecutionAuthority.Caches
 public import Hydra.Agent.ExecutionAuthority.Completion
 public import Hydra.Agent.ExecutionAuthority.CompletionHistory
+public import Hydra.Agent.ExecutionAuthority.CompletionSession
 public import Hydra.Agent.ExecutionAuthority.Launch
 public import Hydra.Agent.ExecutionAuthority.Origin
 public import Hydra.Agent.ExecutionAuthority.Prelaunch
@@ -60,6 +61,7 @@ public import Hydra.Controller.JobsetDispatch
 public import Hydra.Controller.JobsetRunRegistry
 public import Hydra.Controller.JobsetRunRegistry.Allocation
 public import Hydra.Controller.JobsetRunRegistry.Recovery
+public import Hydra.Controller.JobsetRunRegistry.Revisits
 public import Hydra.Controller.LiveAdmission
 public import Hydra.Controller.ManagedPublication
 public import Hydra.Controller.ManagedPublication.Reclaim
@@ -83,6 +85,7 @@ public import Hydra.Controller.Notifications.Inbox
 public import Hydra.Controller.Notifications.Refinement
 public import Hydra.Controller.Notifications.Runtime
 public import Hydra.Controller.Notifications.Subscribers
+public import Hydra.Controller.Notifications.Subscribers.Recovery
 public import Hydra.Controller.ParallelEvaluation
 public import Hydra.Controller.Planning
 public import Hydra.Controller.Planning.Baseline
@@ -92,6 +95,7 @@ public import Hydra.Controller.Planning.Baseline.Relay.Core
 public import Hydra.Controller.Planning.Baseline.Relay.File
 public import Hydra.Controller.Planning.Baseline.Relay.Pressure
 public import Hydra.Controller.Planning.Measured
+public import Hydra.Controller.Planning.Measured.Trace
 public import Hydra.Controller.Planning.LocalityFile
 public import Hydra.Controller.Planning.RecordingFile
 public import Hydra.Controller.Planning.Scope
@@ -202,6 +206,8 @@ public import Hydra.Evaluator.ShardPlanner
 public import Hydra.Evaluator.Usage
 public import Hydra.Protocol.AsyncEvaluationStart
 public import Hydra.Protocol.AuthorityCall
+public import Hydra.Protocol.AuthorityCall.Reply
+public import Hydra.Protocol.AuthorityCall.Unary
 public import Hydra.Protocol.CompletionRecovery
 public import Hydra.Protocol.CompletionRecovery.Persistence
 public import Hydra.Protocol.CompletionSession
@@ -216,6 +222,8 @@ public import Hydra.Protocol.EvaluationSweeps
 public import Hydra.Protocol.EvaluationShard
 public import Hydra.Protocol.EvaluationSweeps.Causality
 public import Hydra.Protocol.JobsetGateway
+public import Hydra.Protocol.JobsetGateway.Handler
+public import Hydra.Protocol.JobsetGateway.Service
 public import Hydra.Protocol.JobsetRegistration
 public import Hydra.Protocol.JobsetRegistration.AllocationHistory
 public import Hydra.Protocol.JobsetRegistration.Promotion

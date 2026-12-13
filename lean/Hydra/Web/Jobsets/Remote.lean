@@ -1,4 +1,5 @@
 import Hydra.Web.Jobsets.ReadDetail
+import Hydra.Web.Jobsets.Verdict
 import Hydra.Web.Jobsets.Recovery
 import Hydra.Web.Jobsets.Sharded
 import Hydra.Web.Jobsets.SQLiteMode
@@ -707,19 +708,7 @@ private def RemoteService.readRun (service : RemoteService) (receipt : DurableRe
       | some _, some message => pure (.rejected message)
       | some (terminal, session), none => service.readAccounting receipt grant session terminal selected
       | none, message => pure (.pending message)
-  let missing := builds.size != receipt.binding.selections.size
-  let unfinished := builds.any fun build => build.status == .pending || build.status == .running
-  let failed := evaluation.status == .failed || builds.any (·.status == .failed)
-  let (status, diagnostic) := match accounting with
-    | .pending diagnostic _ => (Status.pending, diagnostic)
-    | .rejected diagnostic => (if unfinished then Status.pending else .failed, some diagnostic)
-    | .accounted =>
-      let status := if unfinished then Status.pending else if failed || missing then .failed else .succeeded
-      let diagnostic := if missing then some "Some selected outputs have no accepted admission" else none
-      (status, diagnostic)
-  let message := diagnostic.or (observed.bind (·.message))
-  return ⟨⟨receipt.attempt.invocation.toNat, receipt.binding.source, status, evaluation, builds, message⟩,
-    rfl, rfl⟩
+  return displayRun receipt evaluation builds accounting (observed.bind (·.message))
 
 private def RemoteService.read (service : RemoteService) : String → String → IO (Option Detail) :=
   service.durable.readDetail service.targets service.readRun

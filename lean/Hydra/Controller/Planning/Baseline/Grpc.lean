@@ -97,7 +97,7 @@ def handle (latest : IO (Option Pair)) : _root_.Grpc.UnaryHandler := fun bytes =
 
 /-- Accept exactly one uncompressed challenge on the dedicated listener. -/
 def handler (latest : IO (Option Pair)) : H2.StreamHandler :=
-  let server := _root_.Grpc.Server.register { _root_.Grpc.Server.empty with maxMsgSize := challengeSize }
+  let server := Hydra.Transport.Grpc.registerUnary { _root_.Grpc.Server.empty with maxMsgSize := challengeSize }
     service method (handle latest)
   let dispatch : H2.StreamHandler := server.handlerFor
   Hydra.Transport.Grpc.limitUnaryRequest challengeSize fun stream headers data ended sent => do

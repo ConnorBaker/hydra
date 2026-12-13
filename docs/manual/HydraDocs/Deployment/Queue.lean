@@ -231,6 +231,8 @@ nix run .#hydra-scheduler -- execute-realizations ./queue.json
 
 The {bpref "headless-named-evaluation-consumer"}[consumer] advances held attempts and reads one page per visited grant even after release. It registers selected positives before checkpointing. Keep journals through consumption. Both route types accept `timeoutMs`. Set `materialization.reportPage` to 1–256. Each command’s `evaluationBatch` or `realizationBatch` accepts 1–32, default 8.
 
+Upgrading to {bpref "named-report-checkpoint"}[bounded report rounds] restarts the grant scan and preserves report offsets and terminal markers. A grant behind the cursor or above the round’s upper request ID waits for a later round.
+
 ## Release capacity after execution
 %%%
 tag := "queue-settlement-deployment"

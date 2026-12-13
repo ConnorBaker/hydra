@@ -167,8 +167,53 @@ def Cleanup (endpoint : Endpoint) (deadline : Nat) (token : String) (before afte
     endpoint (min deadline (now + 250)) "Release" (UploadId.encode ⟨token⟩) middle =
       .ok reply after
 
-/-- Ordinary client returns. Failures before a well-formed token stop at
-that point. After one, even a rejected Begin range goes through cleanup. -/
+/-- A successful Begin check retains exactly the decoded reply. -/
+private theorem acceptBegin_ok {wire : UploadAck} {opened : Opened snapshot}
+    (ok : acceptBegin snapshot wire = .ok opened) : opened.wire = wire := by
+  unfold acceptBegin at ok
+  split at ok
+  · split at ok <;> cases ok
+    rfl
+  · contradiction
+
+/-- Begin checks all four fields before any use of the returned token. -/
+theorem acceptBegin_iff {wire : UploadAck} :
+    (∃ opened, acceptBegin snapshot wire = .ok opened) ↔
+      tokenShape wire.upload_id = true ∧ wire.snapshot_id = snapshot.id ∧
+      wire.position = "0" ∧ wire.total = toString snapshot.requests.size := by
+  constructor
+  · rintro ⟨opened, accepted⟩
+    rw [← acceptBegin_ok accepted]
+    have canonical := check_ok opened.matched
+    exact ⟨opened.shape, congrArg UploadAck.snapshot_id canonical,
+      congrArg UploadAck.position canonical, congrArg UploadAck.total canonical⟩
+  · rintro ⟨shape, id, position, total⟩
+    have matched : check wire wire.upload_id snapshot 0 snapshot.requests.size = .ok () := by
+      simp [check, Response.checkAck, id, position, total, Except.mapError,
+        show Nat.repr 0 = "0" from rfl]
+    unfold acceptBegin
+    split
+    · split
+      · rename_i failed
+        rw [matched] at failed
+        contradiction
+      · exact ⟨_, rfl⟩
+    · contradiction
+
+/-- Rejection returns at the state immediately after the Begin call.
+No cleanup call intervenes. -/
+theorem run_rejected {wire : UploadAck} {cause : PlanError}
+    (valid : snapshot.validate ⟨snapshot.id, #[]⟩ = .ok ())
+    (received : ack (endpoint deadline) "Begin" (header snapshot).encode before = .ok (.ok wire) after)
+    (bad : acceptBegin snapshot wire = .error cause) :
+    run endpoint deadline snapshot limits before = .ok (.error cause) after := by
+  unfold run
+  simp only [valid]
+  refine EST.bind_ok.mpr ⟨_, _, received, ?_⟩
+  simp only [bad]
+  rfl
+
+/-- Ordinary returns use a handle only after the complete Begin check. -/
 inductive Return (endpoint : Endpoint) (deadline : Nat) (snapshot : Snapshot) (limits : Limits)
     (before : World) : Except PlanError Snapshot.Plan → World → Prop where
   /-- Reject invalid input locally. -/
@@ -181,20 +226,18 @@ inductive Return (endpoint : Endpoint) (deadline : Nat) (snapshot : Snapshot) (l
       (failure : ack (endpoint deadline) "Begin" (header snapshot).encode before =
         .ok (.error cause) after) :
       Return endpoint deadline snapshot limits before (.error cause) after
-  /-- A malformed token is never used for cleanup. -/
-  | malformed {opened after}
+  /-- An uncorrelated acknowledgment stops at Begin, including for cleanup. -/
+  | rejected {wire cause after}
       (valid : snapshot.validate ⟨snapshot.id, #[]⟩ = .ok ())
-      (received : Acknowledged (endpoint deadline) "Begin" (header snapshot).encode before opened after)
-      (bad : tokenShape opened.upload_id = false) :
-      Return endpoint deadline snapshot limits before
-        (.error (.invalidReply "invalid placement upload token")) after
-  /-- Cleanup runs with the issued token regardless of the exchange result. -/
-  | attempted {opened mid last outcome after}
+      (received : Acknowledged (endpoint deadline) "Begin" (header snapshot).encode before wire after)
+      (bad : acceptBegin snapshot wire = .error cause) :
+      Return endpoint deadline snapshot limits before (.error cause) after
+  /-- Cleanup uses the checked handle even after a failed exchange. -/
+  | attempted {opened : Opened snapshot} {mid last outcome after}
       (valid : snapshot.validate ⟨snapshot.id, #[]⟩ = .ok ())
-      (received : Acknowledged (endpoint deadline) "Begin" (header snapshot).encode before opened mid)
-      (good : tokenShape opened.upload_id = true)
-      (body : exchange (endpoint deadline) limits opened snapshot mid = .ok outcome last)
-      (cleanup : Cleanup endpoint deadline opened.upload_id last after) :
+      (received : Acknowledged (endpoint deadline) "Begin" (header snapshot).encode before opened.wire mid)
+      (body : exchange (endpoint deadline) limits opened mid = .ok outcome last)
+      (cleanup : Cleanup endpoint deadline opened.wire.upload_id last after) :
       Return endpoint deadline snapshot limits before outcome after
 
 /-- An ordinary return stops before acquiring a handle or invokes cleanup after the exchange. -/
@@ -212,17 +255,22 @@ theorem run_return (ok : run endpoint deadline snapshot limits before = .ok outc
     obtain ⟨result, mid, received, step⟩ := EST.bind_ok.mp ok
     cases result with
     | error => cases step; exact .failed (by assumption) received
-    | ok opened =>
+    | ok wire =>
       dsimp only at step
-      split at step
-      · obtain ⟨value, last, body, step⟩ := EST.bind_ok.mp step
+      cases accepted : acceptBegin snapshot wire with
+      | error cause =>
+        simp only [accepted] at step
+        cases step
+        exact .rejected (by assumption) (ack_ok received) accepted
+      | ok opened =>
+        simp only [accepted] at step
+        obtain ⟨value, last, body, step⟩ := EST.bind_ok.mp step
         obtain ⟨now, middle, clock, step⟩ := EST.bind_ok.mp step
         obtain ⟨reply, final, release, step⟩ := EST.bind_ok.mp step
         cases step
-        exact .attempted (by assumption) (ack_ok received) (by assumption) body
+        exact .attempted (opened := opened) (by assumption)
+          (by rw [acceptBegin_ok accepted]; exact ack_ok received) body
           ⟨now, middle, reply, clock, release⟩
-      · cases step
-        exact .malformed (by assumption) (ack_ok received) (by simp_all)
 
 /-- A successful caller has the entire input exchange, the actual read
 loop on the acknowledged extent, and one cleanup attempt in IO order. -/
@@ -233,31 +281,26 @@ theorem run_success (ok : run endpoint deadline snapshot limits before = .ok (.o
       Read.readPlan (endpoint deadline) token snapshot extent startRead = .ok (.ok plan) last ∧
       Cleanup endpoint deadline token last after := by
   cases run_return ok with
-  | @attempted opened mid last _ _ valid received good body cleanup =>
+  | @attempted opened mid last _ _ valid received body cleanup =>
     unfold exchange at body
-    cases h : check opened opened.upload_id snapshot 0 snapshot.requests.size with
-    | error => simp only [h] at body; cases body
+    obtain ⟨sent, sealed, sentOk, step⟩ := EST.bind_ok.mp body
+    cases sent with
+    | error => cases step
     | ok u =>
       cases u
-      simp only [h] at body
-      obtain ⟨sent, sealed, sentOk, step⟩ := EST.bind_ok.mp body
-      cases sent with
+      obtain ⟨closed, startRead, closeOk, step⟩ := EST.bind_ok.mp step
+      cases closed with
       | error => cases step
-      | ok u =>
-        cases u
-        obtain ⟨closed, startRead, closeOk, step⟩ := EST.bind_ok.mp step
-        cases closed with
-        | error => cases step
-        | ok wire =>
-          cases finish : finishExtent wire opened.upload_id snapshot with
-          | error => simp only [finish] at step; cases step
-          | ok extent =>
-            simp only [finish] at step
-            obtain ⟨bound, echoed⟩ := finish_ok finish
-            obtain ⟨pages, calls, assembled⟩ := sendPages_trace sentOk
-            exact ⟨valid, opened.upload_id, extent, startRead, last,
-              ⟨good, bound, mid, sealed, pages, by rw [← check_ok h]; exact received,
-                calls, assembled, by rw [← echoed]; exact ack_ok closeOk⟩, step, cleanup⟩
+      | ok wire =>
+        cases finish : finishExtent wire opened.wire.upload_id snapshot with
+        | error => simp only [finish] at step; cases step
+        | ok extent =>
+          simp only [finish] at step
+          obtain ⟨bound, echoed⟩ := finish_ok finish
+          obtain ⟨pages, calls, assembled⟩ := sendPages_trace sentOk
+          exact ⟨valid, opened.wire.upload_id, extent, startRead, last,
+            ⟨opened.shape, bound, mid, sealed, pages, by rw [← check_ok opened.matched]; exact received,
+              calls, assembled, by rw [← echoed]; exact ack_ok closeOk⟩, step, cleanup⟩
 
 /-- No provenance is needed for the caller's advisory observation. -/
 theorem planBefore_trace {host : String} {address : Std.Net.SocketAddressV4}

@@ -1,3 +1,4 @@
+import Hydra.Controller.NamedEvaluationMaterialization.SQLite
 import Hydra.Controller.DurableQueue
 import Hydra.Controller.DurableQueue.SQLiteIdentity
 import Hydra.Controller.SQLiteGrantProposalJournal
@@ -192,11 +193,79 @@ private def wirePrefix (scheduler : String) (sqlite guard dir : System.FilePath)
   finally
     listener.close
 
+-- A report marker can precede its last row. A growing grant inventory must
+-- let the reader return to that row even when every one-grant page is full.
+private def reportRounds (sqlite dir : System.FilePath) : IO Unit := do
+  IO.FS.createDirAll dir
+  let registrations := dir / "runs.sqlite"
+  let ledger := dir / "ledger.sqlite"
+  discard <| SQLiteJobsetRunRegistry.openRegistry sqlite registrations
+  let store ← ResourceReservedSQLite.openStore sqlite ledger "reports" #[⟨"cpu", 5⟩]
+  discard <| SQLiteGrantProposalJournal.openJournal sqlite ledger "reports"
+  DurableQueue.SQLiteIdentity.bind sqlite registrations ledger true
+  let grant := fun (n : UInt64) => do
+    let key : Key := ⟨n, 0⟩
+    let work ← IO.ofExcept (ResourceReservation.Binding.encode ⟨s!"evaluation {n}", #[⟨"cpu", 1⟩]⟩)
+    store.authority.reserve key
+    let .grant (.recorded (.granted 0)) ← store.authority.grant key n ⟨9, none, work⟩
+      | throw (IO.userError s!"could not grant evaluation {n}")
+  let reopen := do
+    let observe ← DurableQueue.SQLiteCursor.openReportSweep sqlite ledger
+    return (← NamedEvaluationMaterialization.SQLite.openJournal sqlite ledger 100 "policy".toUTF8,
+      ← observe)
+  let visit := fun (expected : UInt64) => do
+    let (journal, cursor) ← reopen
+    let (rows, token) ← journal.readRound cursor 1
+    let #[row] := rows | throw (IO.userError "expected one report grant")
+    expect (row.call.key.request == expected)
+      s!"expected report grant {expected}, got {row.call.key.request}"
+    if expected == 1 then
+      let before ← journal.position row
+      let raw := if before.next == 0 then
+        r#"{"attrPath":["a"],"drvPath":"a.drv","outputs":{"out":null}}"#
+      else
+        r#"{"attrPath":["b"],"drvPath":"b.drv","outputs":{"out":null}}"#
+      let report ← IO.ofExcept (Hydra.Evaluator.IetsJournal.decodeReport raw.toUTF8)
+      journal.append row before #[⟨before.next, report⟩] (some ⟨2, .completed⟩)
+    let some token := token | throw (IO.userError "missing report cursor")
+    expect (← cursor.advance token) "could not advance the report sweep"
+    return row
+  let (journal, stale) ← reopen
+  for limit in [0, 33] do
+    let .error _ ← (journal.readRound stale limit).toBaseIO
+      | throw (IO.userError s!"accepted report page size {limit} on an empty ledger")
+  let (#[], none) ← journal.readRound stale 1
+    | throw (IO.userError "empty ledger moved the report sweep")
+  grant 1
+  grant 2
+  let (#[preview], some token) ← journal.readRound stale 1
+    | throw (IO.userError "missing initial report page")
+  expect (preview.call.key.request == 1) "the report sweep started out of order"
+  let first ← visit 1
+  grant 3
+  discard <| visit 2
+  expect (!(← stale.advance token)) "a stale reader advanced the report sweep"
+  let ⟨1, some ⟨2, .completed⟩⟩ ← journal.position first
+    | throw (IO.userError "lost the first report or terminal marker")
+  grant 4
+  discard <| visit 1
+  expect ((← journal.position first).next == 2) "the deferred report did not resume"
+  discard <| visit 2
+  discard <| visit 3
+  let last ← visit 4
+  -- Another reader finishes the last grant before this round reaches it.
+  discard <| visit 2
+  discard <| visit 3
+  journal.finishUnselected last
+  grant 5
+  discard <| visit 2
+
 def main (args : List String) : IO Unit := do
   let [scheduler, sqlite, guard, dir] := args
     | throw (IO.userError "expected scheduler, SQLite, guarded SQLite and scratch directory")
   let dir := System.FilePath.mk dir
+  reportRounds sqlite (dir / "reports")
   appendWhileDeferred scheduler (System.FilePath.mk sqlite) (System.FilePath.mk guard) (dir / "append")
   paging scheduler (System.FilePath.mk sqlite) (System.FilePath.mk guard) (dir / "paging")
   wirePrefix scheduler (System.FilePath.mk sqlite) (System.FilePath.mk guard) (dir / "wire")
-  IO.println "bounded registration rounds, deferred revisit, legacy resume, exact proposal and wire prefix passed"
+  IO.println "bounded report and registration rounds, deferred revisit, legacy resume, exact proposal and wire prefix passed"

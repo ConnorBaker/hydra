@@ -1,4 +1,6 @@
+import Batteries.Tactic.OpenPrivate
 import Hydra.Controller.WorkerDispatch.Grpc
+import Hydra.Evaluator.Grpc.Endpoint
 
 /-! Replay a successful transport observation against other worker commands.
 The scope and handle alone do not distinguish two proposed output records. -/
@@ -18,6 +20,34 @@ private def echo (bytes : ByteArray) (result : UInt32) : IO ControlReply := do
   let request ← IO.ofExcept (ControlRequest.decode bytes)
   return { dispatch := request.dispatch, operation := request.operation, result := result,
            evidence := request.evidence, reservation_scope := request.reservation_scope }
+
+open private decodeRequest in Hydra.Agent.Grpc.callVia
+
+-- A tenth byte of 2 adds 2^64 to the low bits. Zero padding remains valid.
+private def padded (low last : UInt8) : ByteArray :=
+  ByteArray.mk #[low + 128,128,128,128,128,128,128,128,128,last]
+
+private def checkFields : IO Unit := do
+  let held : hydra_worker_v1.HeldDispatch := ⟨"3", "5", "7", "11", "13", "profile"⟩
+  let dispatch := Proto.Wire.encodeBytes .empty 1 held.encode
+  let start := ByteArray.mk #[16, 2]
+  let profile := Proto.Wire.encodeBytes { held with profile := "" }.encode 6 (ByteArray.mk #[255])
+  -- Reorder fields, pad START and make the default string explicit.
+  let valid := ByteArray.mk #[16] ++ padded 2 0 ++ dispatch ++ ByteArray.mk #[34, 0]
+  let .ok (⟨observed, .start⟩, "") := decodeRequest valid
+    | throw (IO.userError "valid reordered worker request rejected")
+  unless observed == handle do throw (IO.userError "worker handle changed")
+  for bad in [dispatch.push 16 ++ padded 2 2, dispatch ++ padded 16 2 ++ ByteArray.mk #[2],
+      ByteArray.mk #[10] ++ padded held.encode.size.toUInt8 2 ++ held.encode ++ start,
+      Proto.Wire.encodeBytes .empty 1 profile ++ start, dispatch ++ start ++ ByteArray.mk #[26, 0]] do
+    if let .ok _ := decodeRequest bad then throw (IO.userError "malformed command accepted")
+  let settle := fun suffix => (client "" fun request => do
+    return (← echo request 0).encode ++ suffix).send handle .settle
+  let .ok (.settlement (.settled true)) ← settle (ByteArray.mk #[24, 14, 32, 0])
+    | throw (IO.userError "explicit default phase changed settlement")
+  for bad in [ByteArray.mk #[24] ++ padded 14 2, ByteArray.mk #[24, 14, 50, 0]] do
+    let .error (.unobserved _) ← settle bad
+      | throw (IO.userError "malformed reply confirmed settlement")
 
 private def reject (scope : String) (bytes : ByteArray) (dispatch := handle) (evidence := output) : IO Unit := do
   let route := client scope (fun _ => pure bytes)
@@ -65,7 +95,78 @@ private def checkLimit : IO Unit := do
   let .error (.invalidRequest _) ← send (full ++ "y")
     | throw (IO.userError "reply allowance increased the request limit")
 
+open Std.Async Std.Net
+
+private def checkEnvelope : IO Unit := do
+  let check := Hydra.Transport.Grpc.unaryResult 0
+  let refused : Grpc.Status := { code := .notFound, message := "unknown worker profile" }
+  let empty := Grpc.Message.encodeId ByteArray.empty
+  let only := Grpc.Metadata.trailersOnly refused
+  let result ← check ⟨only, #[], .empty, none⟩
+  unless result.status.code == .notFound && result.status.message == refused.message do
+    throw (IO.userError "trailers-only refusal changed")
+  let success : H2.Response := ⟨Grpc.Metadata.http200, Grpc.Metadata.statusHeaders .ok, empty, none⟩
+  let single ← check success
+  unless single.status.code == .ok && single.message.isEmpty do
+    throw (IO.userError "one empty protobuf value did not count as a message")
+  for invalid in #[{ success with data := .empty }, { success with data := empty ++ empty },
+      { success with rstErrorCode := some 0 }, ⟨Grpc.Metadata.trailersOnly .ok, #[], .empty, none⟩,
+      ⟨only, #[], empty, none⟩, ⟨only, Grpc.Metadata.statusHeaders refused, .empty, none⟩] do
+    if let .ok _ ← (check invalid).toBaseIO then
+      throw (IO.userError "malformed unary response supplied a result")
+
+-- Both completion replies identify the exact command but disagree on its result.
+-- The server has observed a command even if the caller cannot use the reply.
+private def checkSingleReply : IO Unit := do
+  let listener ← TCP.Socket.Server.mk
+  try
+    listener.bind (.v4 ⟨IPv4Addr.ofParts 127 0 0 1, 0⟩)
+    listener.listen 4
+    let .v4 address ← listener.getSockName | throw (IO.userError "expected an IPv4 fixture socket")
+    let calls ← IO.mkRef (0 : Nat)
+    let server := Grpc.Server.empty.registerServerStream "hydra.worker.v1.RealizationWorker" "Control"
+      fun bytes => do
+        let committed := (← echo bytes 8).encode
+        let conflict := (← echo bytes 3).encode
+        let n ← calls.modifyGet fun n => (n, n + 1)
+        let replies := match n % 3 with
+          | 0 => #[committed, conflict]
+          | 1 => #[]
+          | _ => #[committed]
+        return (replies, .ok)
+    let peer ← IO.asTask (prio := .dedicated) do
+      for _ in [:6] do
+        let socket ← listener.accept.block
+        try
+          (H2.serveTransportAsync (H2.tcpTransportAsync socket) server.handlerFor).block
+        finally
+          socket.close
+    let endpoint : Hydra.Transport.Grpc.Endpoint := ⟨"127.0.0.1", address.port, 5000⟩
+    let legacy : Hydra.Evaluator.Grpc.Endpoint := ⟨endpoint.host, endpoint.port, 5000⟩
+    let named := Client.viaGrpc fun service method payload => do
+      endpoint.callBefore (← endpoint.deadline) service method payload
+    let native := Client.viaGrpc fun service method payload => do
+      legacy.callBefore (← legacy.deadline) service method payload
+    for route in [named, native] do
+      let send := route.send handle (.complete output)
+      let duplicate ← send
+      let missing ← send
+      let single ← send
+      let .error (.unobserved _) := duplicate
+        | throw (IO.userError "two conflicting replies confirmed a completion")
+      let .error (.unobserved _) := missing
+        | throw (IO.userError "missing worker reply was usable")
+      let .ok (.completion (.decided .committed)) := single
+        | throw (IO.userError "single worker reply did not confirm completion")
+    IO.ofExcept (← IO.wait peer)
+    unless (← calls.get) == 6 do throw (IO.userError "expected six server observations")
+  finally
+    listener.close
+
 def main : IO Unit := do
+  checkFields
+  checkEnvelope
+  checkSingleReply
   for scope in ["", String.ofList (List.replicate 64 'b')] do
     for (code, reply) in ([(3, .completion (.decided .conflict)), (7, .completion .unknown),
         (8, .completion (.decided .committed)), (9, .completion (.decided .alreadyCommitted)),

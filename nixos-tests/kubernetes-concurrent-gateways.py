@@ -420,7 +420,8 @@ with subtest("Remove only the answering gateway with the original execution char
         original_rows = single_history(lane, receipt, intent)
         original_descendant = descendant()
         socket_id = unread_socket()
-        assert postgres_quorum_ready(observer) == writer
+        ready = postgres_quorum_ready(observer)
+        assert ready == writer, (writer, ready)
     web.kubectl("scale", f"deployment/hydra-web-{answering}", "--replicas=0")
     web.kubectl("wait", "--for=delete", "pod/" + pods[answering]["metadata"]["name"], "--timeout=120s")
     postgres_eventually(lambda: all_routes_ready({uids[survivor]}), "original surviving gateway only")
@@ -432,7 +433,8 @@ with subtest("Remove only the answering gateway with the original execution char
 
 if lose_writer:
     with subtest("Promote a different writer while the answering gateway is absent and the reply unread"):
-        assert postgres_quorum_ready(observer) == writer
+        ready = postgres_quorum_ready(observer)
+        assert ready == writer, (writer, ready)
         controllers, leases_before = controller_snapshot()
         print("Envoy controllers before writer crash", controllers, leases_before, flush=True)
         assert len(controllers) == len({node for _, node in controllers.values()}) == 2

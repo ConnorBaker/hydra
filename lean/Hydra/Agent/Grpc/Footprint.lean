@@ -90,7 +90,7 @@ def handle (claimant : UInt64) (scope : String)
 provisioned route and read metadata for the requested derivation alone. -/
 def register (server : _root_.Grpc.Server) (claimant : UInt64) (scope : String)
     (observe : String → IO (Option Nat)) : _root_.Grpc.Server :=
-  server.register service method (handle claimant scope observe)
+  Hydra.Transport.Grpc.registerUnary server service method (handle claimant scope observe)
 
 /-- The single connection action shared by the client and its correspondence proof. -/
 def fetchMethod (method : String) (endpoint : Hydra.Transport.Grpc.Endpoint) (untilMs : Nat)

@@ -1,3 +1,4 @@
+import Hydra.Transport.Grpc
 import Hydra.EST
 import Hydra.Agent.Grpc.Completion
 import Hydra.Agent.ExecutionAuthority
@@ -14,7 +15,6 @@ named output. Transfer of store objects uses the configured Nix store client. -/
 namespace Hydra.Agent.Grpc
 
 open Hydra.Agent.ExecutionAuthority Hydra.Completion Hydra.WorkerExecution
-open Proto.Wire (WireType)
 open hydra_worker_v1 (HeldDispatch ControlRequest ControlReply)
 
 /-- The exact held dispatch for the configured ledger, including the
@@ -48,22 +48,52 @@ private def maxMessageBytes := 32768
 def validProfile (value : String) : Bool :=
   LaunchDescriptor.validProfile value
 
-private def checkShape (bytes : ByteArray) (required : Nat) (types : Array WireType)
-    (limit := maxMessageBytes) :
-    Except String Unit := do
+private inductive FieldKind where
+  | code
+  | text
+  | message
+
+-- The generated decoder normalizes varints to UInt64, then narrows codes.
+-- Check each key, code and length before either conversion can hide overflow.
+-- At byte ten only zero padding is possible for a UInt32.
+private def read32 (source : Bytes.Slice) (start : Nat) : Except String (Nat × Nat) := do
+  let (value, next) ← Proto.Wire.decodeVarint source start
+  unless value.toNat < UInt32.size && (next - start < 10 || source.get? (start + 9) == some 0) do
+    throw "worker control field exceeds uint32"
+  return (value.toNat, next)
+
+private def checkShape (bytes : ByteArray) (required : Nat) (types : Array FieldKind)
+    (limit := maxMessageBytes) : Except String Unit := do
   unless bytes.size ≤ limit do throw "worker control message exceeds its size limit"
-  let fields ← Proto.Wire.decodeFields (Bytes.Slice.ofByteArray bytes)
+  let source := Bytes.Slice.ofByteArray bytes
   let mut seen := Array.replicate types.size false
-  for field in fields do
-    if field.number == 0 then throw "invalid worker control field number"
-    let index := field.number - 1
+  let mut pos := 0
+  for _ in [:types.size] do
+    if pos == bytes.size then break
+    let (key, start) ← read32 source pos
+    if key / 8 == 0 then throw "invalid worker control field number"
+    let index := key / 8 - 1
     let some expected := types[index]? | throw "unknown worker control field"
-    unless field.wireType == expected && !seen[index]! do
+    let wire := match expected with
+      | .code => Proto.Wire.WireType.varint
+      | .text | .message => .lengthDelimited
+    unless key % 8 == wire.toNat && !seen[index]! do
       throw "wrong wire type or repeated worker control field"
-    if field.wireType == .varint then
-      let (value, _) ← Proto.Wire.decodeVarint (Bytes.Slice.ofByteArray field.payload) 0
-      unless value.toNat < UInt32.size do throw "worker control tag is out of range"
+    let (value, next) ← read32 source start
+    pos := next
+    if wire == .lengthDelimited then
+      pos := next + value
+      unless pos ≤ bytes.size do throw "truncated worker control field"
+      match expected with
+      | .text =>
+        unless (String.fromUTF8? (bytes.extract next pos)).isSome do throw "invalid worker text"
+      | .message =>
+        -- Dispatch and evidence both have required fields. A present empty
+        -- submessage would otherwise be indistinguishable from absence.
+        if value == 0 then throw "empty worker control submessage"
+      | .code => pure ()
     seen := seen.set! index true
+  unless pos == bytes.size do throw "extra worker control fields"
   for index in [:required] do
     unless seen[index]! do throw "missing worker control field"
 
@@ -83,7 +113,7 @@ private def encodeHandle (handle : DispatchHandle) : ByteArray :=
     toString handle.dispatch.assignment, handle.dispatch.descriptor⟩
 
 private def decodeHandle (bytes : ByteArray) : Except String DispatchHandle := do
-  checkShape bytes 6 (Array.replicate 6 .lengthDelimited)
+  checkShape bytes 6 (Array.replicate 6 .text)
   let wire ← HeldDispatch.decode bytes
   unless !wire.profile.trimAscii.isEmpty && wire.profile.utf8ByteSize ≤ maxDescriptorBytes do
     throw "invalid worker dispatch descriptor size"
@@ -94,7 +124,7 @@ private def encodeEvidence (observed : Evidence) : ByteArray :=
   hydra_worker_v1.Evidence.encode ⟨observed.derivationPath, observed.outputName, observed.outputPath⟩
 
 private def decodeEvidence (bytes : ByteArray) : Except String Evidence := do
-  checkShape bytes 3 (Array.replicate 3 .lengthDelimited)
+  checkShape bytes 3 (Array.replicate 3 .text)
   let wire ← hydra_worker_v1.Evidence.decode bytes
   unless !wire.derivation_path.isEmpty && !wire.output_name.isEmpty && !wire.output_path.isEmpty do
     throw "worker evidence requires the derivation, output name, and output path"
@@ -117,7 +147,7 @@ private def encodeRequest (request : Request) (scope : String) : ByteArray :=
   ControlRequest.encode ⟨encodeHandle request.handle, request.command.code, request.command.data, scope⟩
 
 private def decodeRequest (bytes : ByteArray) : Except String (Request × String) := do
-  checkShape bytes 2 #[.lengthDelimited, .varint, .lengthDelimited, .lengthDelimited]
+  checkShape bytes 2 #[.message, .code, .message, .text]
   let wire ← ControlRequest.decode bytes
   let handle ← decodeHandle wire.dispatch
   unless wire.reservation_scope.isEmpty || ReservationScope.valid wire.reservation_scope do
@@ -194,8 +224,7 @@ private def decodeReply (request : Request) (bytes : ByteArray) (scope : String)
   let limit := match request.command with
     | .complete _ => maxMessageBytes + 2
     | _ => maxMessageBytes
-  checkShape bytes 3 #[.lengthDelimited, .varint, .varint, .varint, .varint, .lengthDelimited,
-    .lengthDelimited] limit
+  checkShape bytes 3 #[.message, .code, .code, .code, .code, .message, .text] limit
   let wire ← ControlReply.decode bytes
   let handle ← decodeHandle wire.dispatch
   unless handle = request.handle ∧ wire.operation = request.command.code do
@@ -315,7 +344,7 @@ structure RouteAuthority where
 private def registerCommands (server : _root_.Grpc.Server) (worker : NixWorker Decision)
     (complete : DispatchHandle → Evidence → IO CompletionReply)
     (launchAllowed : String → Bool) (authority : Option RouteAuthority) : _root_.Grpc.Server :=
-  _root_.Grpc.Server.register server serviceName methodName fun bytes => do
+  Hydra.Transport.Grpc.registerUnary server serviceName methodName fun bytes => do
     let .ok (request, scope) := decodeRequest bytes
       | return (ByteArray.empty, .invalidArgument "invalid worker control request")
     let (observed, retained) ← match authority with

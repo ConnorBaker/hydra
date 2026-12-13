@@ -155,6 +155,29 @@ public inductive Step (request : Request Profile Binding) (observed : Observatio
 
 variable {request : Request Profile Binding} {observed : Observation Profile Binding}
 
+/-- Discarding preserves the exact state and requires either a mismatch
+or missing evidence for that physical call. -/
+public theorem discard_iff {source target : State} {envelope : Envelope Profile} :
+    (transport request observed).Tr source (.discard envelope) target ↔
+      target = source ∧ ¬ (source.accepts request envelope ∧
+        observed envelope.call request (.accepted envelope.admission)) := by
+  change Step request observed source (.discard envelope) target ↔ _
+  constructor
+  · intro step
+    cases step with
+    | discard unconfirmed => exact ⟨rfl, unconfirmed⟩
+  · rintro ⟨rfl, unconfirmed⟩
+    exact .discard unconfirmed
+
+/-- A reply to another method can be discarded in every Start state. -/
+public theorem wrong_method_discards (request : Request Profile Binding)
+    (observed : Observation Profile Binding) (state : State) (envelope : Envelope Profile)
+    (wrong : envelope.method ≠ .start) :
+    (transport request observed).Tr state (.discard envelope) state := by
+  refine discard_iff.mpr ⟨rfl, ?_⟩
+  rintro ⟨accepts, _⟩
+  cases state <;> simp [State.accepts, Envelope.matches, wrong] at accepts
+
 private theorem step_visible {source target : State} {event : TransportEvent Profile}
     (step : Step request observed source event target) :
     (EvaluationStart.caller request observed.logical).MTr (source.phase request)

@@ -1,3 +1,4 @@
+import Hydra.Protocol.AuthorityCall.Unary
 import Grpc.Client
 import Grpc.Server
 import Std.Async
@@ -99,6 +100,26 @@ private def headerValues (headers : Array Hpack.HeaderField) (name : String) : A
   let name := _root_.Grpc.Metadata.ascii name
   headers.filterMap fun field => if field.name == name then some field.value else none
 
+private def responseEncoding (label : String) (response : H2.Response) :
+    Except String _root_.Grpc.Compression.Algorithm := do
+  unless response.rstErrorCode.isNone &&
+      headerValues response.headers ":status" == #[_root_.Grpc.Metadata.ascii "200"] &&
+      (headerValues response.trailers ":status").isEmpty do
+    throw s!"{label} requires an uninterrupted HTTP 200 response"
+  let #[content] := headerValues response.headers "content-type"
+    | throw s!"{label} reply requires one gRPC protobuf content type"
+  let some content := String.fromUTF8? content | throw s!"{label} content type is not UTF-8"
+  let media := (content.takeWhile (· != ';')).trimAscii.toString.toLower
+  unless media == "application/grpc" || media == "application/grpc+proto" do
+    throw s!"{label} reply requires a gRPC protobuf content type"
+  match headerValues response.headers "grpc-encoding" with
+  | #[] => return _root_.Grpc.Compression.Algorithm.identity
+  | #[value] =>
+    let some encoding := String.fromUTF8? value >>= _root_.Grpc.Compression.Algorithm.parse?
+      | throw s!"unsupported {label} response encoding"
+    return encoding
+  | _ => throw s!"multiple {label} response encodings"
+
 /-- Require a successful protobuf gRPC response with one message and an
 explicit success trailer before interpreting an effect receipt. The caller
 checks non-success statuses separately when they have protocol meaning. -/
@@ -106,32 +127,34 @@ def unaryBody (label : String) (maxReplyBytes : Nat) (response : H2.Response) : 
   let status := _root_.Grpc.Client.statusFromHeaders response.headers response.trailers
   unless status.code == .ok do
     throw (IO.userError s!"{label} observation unconfirmed: {status.code.toUInt32} {status.message}")
-  let envelope : Except String _root_.Grpc.Compression.Algorithm := do
-    unless headerValues response.headers ":status" == #[_root_.Grpc.Metadata.ascii "200"] &&
-      (headerValues response.trailers ":status").isEmpty &&
-      (headerValues response.headers "grpc-status").isEmpty &&
+  unless (headerValues response.headers "grpc-status").isEmpty &&
       headerValues response.trailers "grpc-status" == #[_root_.Grpc.Metadata.ascii "0"] do
-      throw s!"{label} reply requires HTTP 200 and a successful grpc-status trailer"
-    let #[content] := headerValues response.headers "content-type"
-      | throw s!"{label} reply requires one gRPC protobuf content type"
-    let some content := String.fromUTF8? content | throw s!"{label} content type is not UTF-8"
-    let media := (content.takeWhile (· != ';')).trimAscii.toString.toLower
-    unless media == "application/grpc" || media == "application/grpc+proto" do
-      throw s!"{label} reply requires a gRPC protobuf content type"
-    match headerValues response.headers "grpc-encoding" with
-    | #[] => return _root_.Grpc.Compression.Algorithm.identity
-    | #[value] =>
-      let some encoding := String.fromUTF8? value >>= _root_.Grpc.Compression.Algorithm.parse?
-        | throw s!"unsupported {label} response encoding"
-      return encoding
-    | _ => throw s!"multiple {label} response encodings"
-  let encoding ← IO.ofExcept envelope
+    throw (IO.userError s!"{label} reply requires a successful grpc-status trailer")
+  let encoding ← IO.ofExcept (responseEncoding label response)
   let frame := Bytes.Slice.ofByteArray response.data
   unless !frame.isEmpty && frame.get! 0 ≤ 1 && (frame.get! 0 == 0 || encoding != .identity) do
     throw (IO.userError s!"invalid {label} response compression flag")
   let (payload, trailing) ← IO.ofExcept (← _root_.Grpc.Message.decodeOneIO frame true encoding maxReplyBytes)
   unless trailing.isEmpty do throw (IO.userError s!"{label} requires one unary reply")
   return payload
+
+/-- A worker may explicitly refuse a command before applying it. Accept
+a canonical failure in trailers or a Trailers-Only response with no data.
+Successful calls require exactly one decoded reply before any projection
+to the single-message library result. -/
+def unaryResult (maxReplyBytes : Nat) (response : H2.Response) : IO _root_.Grpc.CallResult := do
+  let status := _root_.Grpc.Client.statusFromHeaders response.headers response.trailers
+  if status.code == .ok then
+    let message ← unaryBody "unary" maxReplyBytes response
+    return ⟨status, message, response.headers, response.trailers⟩
+  discard <| IO.ofExcept (responseEncoding "unary" response)
+  let initial := headerValues response.headers "grpc-status"
+  let final := headerValues response.trailers "grpc-status"
+  let expected := #[_root_.Grpc.Metadata.ascii (toString status.code.toUInt32)]
+  unless response.data.isEmpty && ((initial.isEmpty && final == expected) ||
+      (initial == expected && response.trailers.isEmpty)) do
+    throw (IO.userError "expected one explicit unary failure status without a message")
+  return ⟨status, ByteArray.empty, response.headers, response.trailers⟩
 
 private def limitReceive (transport : H2.AsyncByteTransport) (limit : Nat) : BaseIO H2.AsyncByteTransport := do
   let received ← IO.mkRef (0 : Nat)
@@ -205,11 +228,22 @@ def Endpoint.withConnectionBefore [Inhabited α] (endpoint : Endpoint) (deadline
   let addresses ← before deadline (resolve endpoint.host endpoint.port)
   withAddressesBefore addresses deadline action maxReceivedWireBytes
 
+-- Keep the pinned library's receive behavior when no wire budget is configured.
+-- Only project to a CallResult after examining the complete response.
+private def callUnary (connection : H2.ClientConn) (maxReceivedWireBytes : Option Nat)
+    (service method authority : String) (request : ByteArray) : Async _root_.Grpc.CallResult := do
+  let response ← match maxReceivedWireBytes with
+    | some budget => boundedUnaryResponse connection budget service method authority request
+    | none => do
+      let (stream, timeout) ← _root_.Grpc.Client.startUnaryAsync connection service method authority request
+      H2.Client.awaitUnaryAsync connection stream timeout
+  unaryResult _root_.Grpc.Message.defaultMaxMsgSize response
+
 /-- Send one unary call using the configured HTTP authority. -/
 def Endpoint.callBefore (endpoint : Endpoint) (deadline : Nat) (service method : String)
     (request : ByteArray) (resolve : AddressResolver := systemResolve) : IO _root_.Grpc.CallResult :=
   endpoint.withConnectionBefore deadline (resolve := resolve) fun connection =>
-    _root_.Grpc.Client.unaryCallAsync connection service method endpoint.authority request
+    callUnary connection none service method endpoint.authority request
 
 /-- Use an existing IPv4 address under the same socket ownership and
 deadline policy. -/
@@ -217,10 +251,60 @@ def withConnectionBefore [Inhabited α] (address : SocketAddressV4) (deadline : 
     (action : H2.ClientConn → Async α) (maxReceivedWireBytes : Option Nat := none) : IO α :=
   withAddressesBefore #[.v4 address] deadline action maxReceivedWireBytes
 
-/-- Make a library unary call before the same absolute connection deadline. -/
+/-- Make a checked unary call before the same absolute connection deadline. -/
 def callBefore (host : String) (address : SocketAddressV4) (deadline : Nat)
-    (service method : String) (request : ByteArray) : IO _root_.Grpc.CallResult :=
-  withConnectionBefore address deadline fun connection =>
-    _root_.Grpc.Client.unaryCallAsync connection service method host request
+    (service method : String) (request : ByteArray)
+    (maxReceivedWireBytes : Option Nat := none) : IO _root_.Grpc.CallResult :=
+  withConnectionBefore address deadline (maxReceivedWireBytes := maxReceivedWireBytes) fun connection =>
+    callUnary connection maxReceivedWireBytes service method host request
+
+open Hydra.Protocol.AuthorityCall (Received received_iff receive? receive_none_iff)
+
+/-- Invoke the handler only with the request that reached the reply phase
+on the complete decoded input. A single empty payload is a valid input. -/
+def oneRequest (handle : _root_.Grpc.UnaryHandler) : _root_.Grpc.Stream.ClientStreamHandler :=
+  fun messages => match receive? messages with
+    | some request => handle request.val
+    | none => pure (ByteArray.empty, .invalidArgument "expected one request message")
+
+/-- Use the buffered handler to check the whole request at half-close.
+The pinned unary dispatcher forwards only the first decoded message. -/
+def registerUnary (server : _root_.Grpc.Server) (service method : String)
+    (handle : _root_.Grpc.UnaryHandler) : _root_.Grpc.Server :=
+  server.registerClientStream service method (oneRequest handle)
+
+/-- Forward a sole message unchanged, including errors and side effects. -/
+theorem oneRequest_singleton (handle : _root_.Grpc.UnaryHandler) (bytes : ByteArray) :
+    oneRequest handle #[bytes] = handle bytes := by rfl
+
+/-- A cardinality error cannot invoke the application handler. -/
+theorem oneRequest_rejected (handle : _root_.Grpc.UnaryHandler) (messages : Array ByteArray)
+    (invalid : messages.size ≠ 1) :
+    oneRequest handle messages =
+      pure (ByteArray.empty, .invalidArgument "expected one request message") := by
+  simp [oneRequest, receive?, invalid]
+
+/-- Classify the handler action before it runs. The request branch preserves
+the whole application action, including failures after effects. -/
+theorem oneRequest_session (handle : _root_.Grpc.UnaryHandler) (messages : Array ByteArray) :
+    (∃ q, Received messages q ∧ oneRequest handle messages = handle q) ∨
+    ((¬ ∃ q, Received messages q) ∧ oneRequest handle messages =
+      pure (ByteArray.empty, .invalidArgument "expected one request message")) := by
+  cases h : receive? messages with
+  | some q => exact .inl ⟨q.val, q.property, by simp [oneRequest, h]⟩
+  | none => exact .inr ⟨(receive_none_iff messages).mp h, by simp [oneRequest, h]⟩
+
+/-- Success preserves the sole input, application reply and both IO boundaries. -/
+theorem oneRequest_ok {messages : Array ByteArray} {handle : _root_.Grpc.UnaryHandler}
+    {status : _root_.Grpc.Status} {reply : ByteArray} {s t : ST.Internal.Void IO.RealWorld}
+    (run : oneRequest handle messages s = .ok (reply, status) t)
+    (good : status.code = .ok) :
+    ∃ bytes, messages = #[bytes] ∧ handle bytes s = .ok (reply, status) t := by
+  rcases oneRequest_session handle messages with ⟨q, received, action⟩ | ⟨_, rejected⟩
+  · rw [action] at run
+    exact ⟨q, received_iff.mp received, run⟩
+  · rw [rejected] at run
+    cases run
+    cases good
 
 end Hydra.Transport.Grpc

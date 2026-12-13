@@ -25,9 +25,8 @@ def Endpoint.callBefore (endpoint : Endpoint) (deadline : Nat) (service method :
     (request : ByteArray) (maxReceivedWireBytes : Option Nat := none) : IO _root_.Grpc.CallResult := do
   let some address := Hydra.Transport.Grpc.ipv4Address? endpoint.host
     | throw (IO.userError "expected an IPv4 evaluator address")
-  Hydra.Transport.Grpc.withConnectionBefore ⟨address, endpoint.port⟩ deadline
-    (fun connection => _root_.Grpc.Client.unaryCallAsync connection service method endpoint.host request)
-    maxReceivedWireBytes
+  Hydra.Transport.Grpc.callBefore endpoint.host ⟨address, endpoint.port⟩ deadline
+    service method request maxReceivedWireBytes
 
 /-- Wire bound for a provisioned journal name, in UTF-8 bytes. -/
 def maxJournalLabelBytes := 1024

@@ -10,6 +10,58 @@ open Std.Async Std.Net
 private def expect (condition : Bool) (message : String) : IO Unit :=
   unless condition do throw (IO.userError message)
 
+-- Reusing the snapshot ID can make a stale unary answer admissible after
+-- the planner's preferred placement changes. The reply carries references
+-- to local offers, including when the work changes kind.
+open Hydra.Scheduler.Grpc in
+private def checkUnaryReply : IO Unit := do
+  let a : Snapshot.Alternative := ⟨"a", "A", #[1, 0]⟩
+  let b : Snapshot.Alternative := ⟨"b", "B", #[0, 1]⟩
+  let prior : Snapshot := ⟨"same", #[⟨"A slots", 1, 1⟩, ⟨"B slots", 1, 0⟩],
+    #[⟨"job", .realization, #[a, b]⟩]⟩
+  let old ← IO.ofExcept prior.plan
+  let #[choice] := old.selected | throw (IO.userError "expected one placement")
+  let rows := Proto.Wire.encodeBytes ByteArray.empty 1 (encodeSelection choice)
+  let payload := hydra_scheduler_v1.PlanReply.encode ⟨prior.id, rows⟩
+  let ok : Hpack.HeaderField := ⟨"grpc-status".toUTF8, "0".toUTF8⟩
+  let replay := planWith .default fun _ => pure (.ok ⟨.ok, payload, #[], #[ok]⟩)
+  let current := { prior with resources := #[⟨"A slots", 1, 0⟩, ⟨"B slots", 1, 0⟩] }
+  let fresh ← IO.ofExcept current.plan
+  expect (choice.alternative == b && fresh.selected == #[⟨"job", .realization, a⟩] &&
+      (← replay current).toOption == some old)
+    "a feasible earlier plan should pass even when first fit changes"
+  let switched := { current with requests := #[⟨"job", .evaluation, #[a, b]⟩] }
+  let expected : Snapshot.Plan := ⟨current.id, #[⟨"job", .evaluation, b⟩]⟩
+  expect (!(switched.validate old).isOk && (← replay switched).toOption == some expected)
+    "the reply must resolve against the caller's work kind"
+  let busy := { current with resources := #[⟨"A slots", 1, 0⟩, ⟨"B slots", 1, 1⟩] }
+  for invalid in [busy, { current with id := "other" }] do
+    let .error (.invalidReply _) ← replay invalid
+      | throw (IO.userError "stale reply bypassed current capacity or snapshot identity")
+  let cut := fun _ => throw (IO.userError "connection lost")
+  let .error (.transport _) ← planWith .default cut current
+    | throw (IO.userError "the unary caller did not report the transport cut")
+  let sent ← IO.mkRef false
+  let reject := fun _ => do
+    sent.set true
+    return .ok (⟨.invalidArgument "declined", ByteArray.empty, #[], #[]⟩ : _root_.Grpc.CallResult)
+  let tiny ← IO.ofExcept (Hydra.Scheduler.Envelope.Limits.checked 1 1)
+  let .error (.invalidRequest _) ← planWith .default reject { current with id := "" }
+    | throw (IO.userError "expected invalid snapshot rejection")
+  let .error (.invalidRequest _) ← planWith tiny reject current
+    | throw (IO.userError "expected request limit rejection")
+  expect (!(← sent.get)) "a local rejection reached the unary transport"
+  let .error (.status status) ← planWith .default reject current
+    | throw (IO.userError "lost the planner's rejection")
+  expect ((← sent.get) && status.code == .invalidArgument) "incorrect peer status"
+  let .error (.invalidReply _) ← planWith .default (fun _ => pure (.error "bad frame")) current
+    | throw (IO.userError "expected a rejected reply for a bad frame")
+  let .error (.invalidReply _) ← planWith .default (fun _ => pure (.ok ⟨.ok, payload, #[], #[]⟩)) current
+    | throw (IO.userError "accepted a reply without a success trailer")
+  let small ← IO.ofExcept (Hydra.Scheduler.Envelope.Limits.checked (encodeRequest current).size 1)
+  let .error (.invalidReply _) ← planWith small (fun _ => pure (.ok ⟨.ok, payload, #[], #[ok]⟩)) current
+    | throw (IO.userError "accepted an oversized reply")
+
 open Hydra.Scheduler.Grpc.Upload.Response in
 private def checkResults : IO Unit := do
   let snapshot : Snapshot := ⟨"jobs", #[⟨"cpu", 2, 0⟩],
@@ -95,6 +147,46 @@ private def checkLifetime : IO Unit := do
   expect (failure.code == .internal && failure.message == "solver failed" &&
     retain 69 idle refreshed && !retain 70 idle refreshed && !(complete 61 refreshed (.ok #[])).isOk)
     "replay changed the outcome or failed to refresh retention"
+
+-- A crossed Begin reply can carry a real handle for someone else's upload.
+-- Use the table edits to distinguish a refusal from destructive cleanup.
+open Hydra.Scheduler.Grpc.Upload in
+private def checkBegin : IO Unit := do
+  let snapshot : Snapshot := ⟨"jobs", #[⟨"cpu", 2, 0⟩], #[]⟩
+  let token := String.ofList (List.replicate 64 'a')
+  let policy : Policy := { retainedBytes := 1000 }
+  let matched : UploadAck := ⟨token, snapshot.id, "0", "0"⟩
+  for reply in [{ matched with snapshot_id := "other" }, { matched with total := "1" },
+      { matched with position := "1" }, { matched with position := "00" },
+      { matched with upload_id := "short" }, matched] do
+    let .ok (_, table) := (Edit.begin token ⟨reply.snapshot_id, snapshot.resources, 0⟩ 10).run policy 1 {}
+      | throw (IO.userError "fixture allocation failed")
+    let live ← IO.mkRef table
+    let calls ← IO.mkRef (#[] : Array String)
+    let peer : Client.Endpoint := fun _ method bytes => do
+      calls.modify (·.push method)
+      match method with
+      | "Begin" => return .ok reply.encode
+      | "Finish" => return .error (.transport (IO.userError "lost Finish"))
+      | "Release" =>
+        let wire ← IO.ofExcept (UploadId.decode bytes)
+        let .ok (ack, next) := (Edit.release wire.upload_id).run policy 2 (← live.get)
+          | throw (IO.userError "invalid cleanup token")
+        live.set next
+        return .ok ack.encode
+      | _ => throw (IO.userError s!"unexpected upload method {method}")
+    let correct := reply.upload_id == token && reply.snapshot_id == snapshot.id &&
+      reply.total == "0" && reply.position == "0"
+    match ← Client.run peer ((← IO.monoMsNow) + 5000) snapshot .default with
+    | .error (.invalidReply _) =>
+      expect ((← calls.get) == #["Begin"] && (← live.get).contains token &&
+        !correct)
+        "a rejected Begin handle was used or a valid one rejected"
+    | .error (.transport _) =>
+      expect ((← calls.get) == #["Begin", "Finish", "Release"] && (← live.get).isEmpty &&
+        correct)
+        "cleanup requires a matching Begin, even on failure"
+    | _ => throw (IO.userError "unexpected upload outcome")
 
 private def fixtureSnapshot : Snapshot :=
   let machine := String.ofList (List.replicate (48 * 1024) 'w')
@@ -244,6 +336,8 @@ private def withServer (expected : Snapshot)
     listener.close
 
 def main : IO Unit := do
+  checkUnaryReply
+  checkBegin
   checkResults
   checkLifetime
   checkLargePlan

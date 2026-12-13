@@ -42,7 +42,7 @@ A pinned SQLite probe recovered the exact report after killing the writer just a
 The evaluator uses stored gzip and the controller Nix-pinned gzip. To prevent the observed pipe deadlock, the dependency patch uses Lean’s `IO.Process.binOutput` to drain stdout and stderr while writing input.
 
 * The pure session distinguishes complete empty reports from unfinished reads. It rejects repeated prefixes, empty nonprogressing suffixes and changed authorities or ordinals.
-* The gRPC client rejects changed source or length, a missing suffix and loss or alteration of an initial seal. Retries start at byte zero. An initially open observation stays open even if later ranges carry a seal.
+* The gRPC client rejects changed source or length, a missing suffix and loss or alteration of an initial seal. Retries start at byte zero. An initially open observation stays open if later ranges agree on a seal. Contradictory later counts fail the pull.
 
 *Retention assumption.* A scripted peer splices two diagnostics with identical source, length and seal. The client accepts valid Iets bytes matching neither original. Reconstruction requires the authority to {bpref "retained-report-chunk-reconstruction"}[preserve each ordinal’s bytes].
 

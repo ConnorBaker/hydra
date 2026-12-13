@@ -1,5 +1,6 @@
 import Grpc.Channel
 import Grpc.Server
+import Hydra.EST
 import Hydra.Scheduler.Grpc.Generated
 import Hydra.Scheduler.Snapshot
 import Hydra.Scheduler.RemotePlanner
@@ -135,7 +136,7 @@ and check every successful result against the original snapshot. -/
 def registerWithPlanner (base : _root_.Grpc.Server)
     (planner : Snapshot → IO (Except _root_.Grpc.Status Snapshot.Plan))
     (limits : Limits := .default) : _root_.Grpc.Server :=
-  _root_.Grpc.Server.register base service method fun bytes => do
+  Hydra.Transport.Grpc.registerUnary base service method fun bytes => do
     if bytes.size > limits.requestBytes then
       return (ByteArray.empty, .resourceExhausted "scheduler request is too large")
     match decodeRequest bytes with
@@ -301,7 +302,8 @@ private def receive (limits : Limits) (call : IO (Except String _root_.Grpc.Call
     if response.message.size > limits.replyBytes then return .error (.invalidReply "scheduler reply is too large")
     return .ok response.message
 
-private def planWith (limits : Limits) (call : ByteArray → IO (Except String _root_.Grpc.CallResult))
+/-- Validate one snapshot, invoke the supplied unary transport and check the response. -/
+def planWith (limits : Limits) (call : ByteArray → IO (Except String _root_.Grpc.CallResult))
     (snapshot : Snapshot) : IO (Except PlanError Snapshot.Plan) := do
   match Snapshot.validate snapshot ⟨snapshot.id, #[]⟩ with
   | .error cause => return .error (.invalidRequest cause)
@@ -407,3 +409,263 @@ def configuredPlanner (remote : RemotePlanner) :
     return advice.mapError fun cause => s!"remote planner: {cause.message}"
 
 end Hydra.Scheduler.Grpc
+
+namespace Hydra.Scheduler.Grpc.Unary
+
+open Hydra.Scheduler.Envelope (Limits)
+
+local notation "World" => ST.Internal.Void IO.RealWorld
+local notation "Result" => _root_.Grpc.CallResult
+
+variable {limits : Limits} {before after : World} {s : Snapshot} {p : Snapshot.Plan}
+  {call : ByteArray → IO (Except String Result)}
+
+private theorem decode_valid {bytes : ByteArray} (ok : decodeReply s bytes = .ok p) :
+    s.validate p = .ok () := by
+  unfold decodeReply at ok
+  simp only [bind, Except.bind] at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  split at ok
+  · split at ok <;> try contradiction
+    split at ok <;> try contradiction
+    cases ok
+    assumption
+  · cases ok
+
+private theorem received {action : IO (Except String Result)} {bytes : ByteArray}
+    (ok : receive limits action before = .ok (.ok bytes) after) :
+    ∃ reply, action before = .ok (.ok reply) after ∧
+      (reply.status.code == .ok) = true ∧ confirmedSuccess reply.trailers = true ∧
+      reply.message.size ≤ limits.replyBytes ∧ reply.message = bytes := by
+  unfold receive at ok
+  obtain ⟨value, middle, read, rest⟩ := EST.bind_ok.mp ok
+  change EST.Out.ok (action.toBaseIO before).val (action.toBaseIO before).state = _ at read
+  unfold EIO.toBaseIO at read
+  cases h : action before with
+  | error => rw [h] at read; cases read; cases rest
+  | ok result =>
+    rw [h] at read
+    cases read
+    cases result with
+    | error => cases rest
+    | ok reply =>
+      simp only at rest
+      split at rest <;> try cases rest
+      split at rest <;> try cases rest
+      split at rest <;> cases rest
+      exact ⟨reply, rfl, by assumption, by assumption, by omega, rfl⟩
+
+/-- The owned connection's attempt at the Plan method. An exception here
+does not establish whether any bytes reached the planner. -/
+def attempt (host : String) (address : Std.Net.SocketAddressV4) (deadline : Nat) (limits : Limits) :=
+  callNativeBefore host address deadline limits service method
+
+/-- Observations from one successful unary client call. The peer can return
+a reply unrelated to any solver run. -/
+def Accepted (limits : Limits) (call : ByteArray → IO (Except String Result))
+    (s : Snapshot) (p : Snapshot.Plan) (before after : World) : Prop :=
+  s.validate ⟨s.id, #[]⟩ = .ok () ∧ (encodeRequest s).size ≤ limits.requestBytes ∧
+    ∃ reply, call (encodeRequest s) before = .ok (.ok reply) after ∧
+      (reply.status.code == .ok) = true ∧
+      headerValues reply.trailers "grpc-status" == #[_root_.Grpc.Metadata.ascii "0"] ∧
+      reply.message.size ≤ limits.replyBytes ∧ decodeReply s reply.message = .ok p
+
+/-- The returned plan passes the original caller's validator. -/
+theorem Accepted.valid (h : Accepted limits call s p before after) :
+    s.validate p = .ok () := by
+  obtain ⟨_, _, _, _, _, _, _, decoded⟩ := h
+  exact decode_valid decoded
+
+private theorem success (ok : planWith limits call s before = .ok (.ok p) after) :
+    Accepted limits call s p before after := by
+  unfold planWith at ok
+  cases valid : s.validate ⟨s.id, #[]⟩ with
+  | error => rw [valid] at ok; cases ok
+  | ok value =>
+    cases value
+    simp only [valid] at ok
+    split at ok
+    · cases ok
+    · rename_i bound
+      obtain ⟨result, middle, got, done⟩ := EST.bind_ok.mp ok
+      cases result with
+      | error => cases done
+      | ok bytes =>
+        obtain ⟨reply, sent, status, trailers, size, rfl⟩ := received got
+        change EST.Out.ok ((decodeReply s reply.message).mapError PlanError.invalidReply) middle =
+          EST.Out.ok (.ok p) after at done
+        cases decoded : decodeReply s reply.message with
+        | error => rw [decoded] at done; cases done
+        | ok =>
+          rw [decoded] at done
+          cases done
+          exact ⟨valid, Nat.le_of_not_gt bound, reply, sent, status, trailers, size, decoded⟩
+
+private theorem returned (h : Accepted limits call s p before after) :
+    planWith limits call s before = .ok (.ok p) after := by
+  obtain ⟨valid, fits, reply, sent, status, trailers, size, decoded⟩ := h
+  unfold planWith
+  simp only [valid, ite_eq_right (Nat.not_lt.mpr fits)]
+  refine EST.bind_ok.mpr ⟨.ok reply.message, after, ?_, ?_⟩
+  · unfold receive
+    refine EST.bind_ok.mpr ⟨.ok (.ok reply), after, ?_, ?_⟩
+    · let action := call (encodeRequest s)
+      change EST.Out.ok (action.toBaseIO before).val (action.toBaseIO before).state = _
+      unfold EIO.toBaseIO action
+      rw [sent]
+    · change confirmedSuccess reply.trailers = true at trailers
+      simp only [status, trailers, ite_true, ite_eq_right (Nat.not_lt.mpr size)]
+      rfl
+  · change EST.Out.ok ((decodeReply s reply.message).mapError PlanError.invalidReply) after =
+      EST.Out.ok (.ok p) after
+    rw [decoded]
+    rfl
+
+/-- Exact success criterion for an arbitrary unary transport. -/
+theorem success_iff :
+    planWith limits call s before = .ok (.ok p) after ↔ Accepted limits call s p before after :=
+  ⟨success, returned⟩
+
+variable {host : String} {address : Std.Net.SocketAddressV4} {deadline : Nat}
+
+/-- The owned connection must return the payload accepted by this invocation. -/
+theorem remote_success_iff :
+    planRemoteBefore host address deadline s limits before = .ok (.ok p) after ↔
+      Accepted limits (attempt host address deadline limits) s p before after :=
+  success_iff
+
+/-- The same checks apply after the supplied channel's unary operation. -/
+theorem channel_success_iff {channel : _root_.Grpc.Channel} :
+    planOn channel s before = .ok (.ok p) after ↔
+      Accepted .default (fun bytes => .ok <$> channel.unary "hydra.scheduler.v1.Scheduler" "Plan" bytes)
+        s p before after :=
+  success_iff
+
+/-- A failed transport action returns a cut even if the remote solver ran. -/
+theorem remote_cut {cause : IO.Error} (valid : s.validate ⟨s.id, #[]⟩ = .ok ())
+    (fits : (encodeRequest s).size ≤ limits.requestBytes)
+    (failed : attempt host address deadline limits (encodeRequest s) before = .error cause after) :
+    planRemoteBefore host address deadline s limits before = .ok (.error (.transport cause)) after := by
+  change planWith limits (attempt host address deadline limits) s before = _
+  unfold planWith
+  simp only [valid, ite_eq_right (Nat.not_lt.mpr fits)]
+  refine EST.bind_ok.mpr ⟨.error (.transport cause), after, ?_, rfl⟩
+  unfold receive
+  refine EST.bind_ok.mpr ⟨.error cause, after, ?_, rfl⟩
+  let action := attempt host address deadline limits (encodeRequest s)
+  change EST.Out.ok (action.toBaseIO before).val (action.toBaseIO before).state = _
+  unfold EIO.toBaseIO action
+  rw [failed]
+
+/-- A constant transport can reuse the response from any successful
+invocation at the same snapshot. It ignores its input and leaves state
+unchanged, independent of any planner. -/
+theorem replayable (ok : planWith limits call s before = .ok (.ok p) after) :
+    ∃ reply : Result, ∀ world : World,
+      planWith limits (fun _ => pure (.ok reply)) s world = .ok (.ok p) world := by
+  obtain ⟨valid, fits, reply, _, status, trailers, size, decoded⟩ := success ok
+  exact ⟨reply, fun _ => returned ⟨valid, fits, reply, rfl, status, trailers, size, decoded⟩⟩
+
+/-- A returned error identifies how far the caller got. Rejection records
+the status actually supplied by the transport, which can be local. -/
+def Failed (limits : Limits) (call : ByteArray → IO (Except String Result))
+    (s : Snapshot) (err : PlanError) (before after : World) : Prop :=
+  let valid := s.validate ⟨s.id, #[]⟩ = .ok () ∧ (encodeRequest s).size ≤ limits.requestBytes
+  let action := call (encodeRequest s) before
+  match err with
+  | .invalidRequest _ => before = after ∧ ¬ valid
+  | .transport cause => valid ∧ action = .error cause after
+  | .status status => valid ∧ ∃ response, action = .ok (.ok response) after ∧
+      (response.status.code == .ok) = false ∧ response.status = status
+  | .invalidReply _ => valid ∧ ∃ reply, action = .ok reply after ∧
+      ∀ response, reply = .ok response → (response.status.code == .ok) = true ∧
+        ¬ (confirmedSuccess response.trailers = true ∧ response.message.size ≤ limits.replyBytes ∧
+          (decodeReply s response.message).isOk)
+
+/-- Invert the running client's error at the transport boundary. -/
+theorem failure {err : PlanError}
+    (bad : planWith limits call s before = .ok (.error err) after) :
+    Failed limits call s err before after := by
+  unfold planWith at bad
+  cases valid : s.validate ⟨s.id, #[]⟩ with
+  | error =>
+    rw [valid] at bad
+    cases bad
+    simp [Failed, valid]
+  | ok value =>
+    cases value
+    simp only [valid] at bad
+    split at bad
+    · rename_i large
+      cases bad
+      simp [Failed, Nat.not_le.mpr large]
+    rename_i fits
+    have ready := And.intro valid (Nat.le_of_not_gt fits)
+    obtain ⟨payload, mid, got, done⟩ := EST.bind_ok.mp bad
+    unfold receive at got
+    obtain ⟨value, state, read, rest⟩ := EST.bind_ok.mp got
+    let action := call (encodeRequest s)
+    change EST.Out.ok (action.toBaseIO before).val (action.toBaseIO before).state = _ at read
+    unfold EIO.toBaseIO at read
+    cases h : action before with
+    | error =>
+      rw [h] at read
+      cases read; cases rest; cases done
+      exact ⟨ready, h⟩
+    | ok result =>
+      rw [h] at read
+      cases read
+      cases result with
+      | error =>
+        cases rest; cases done
+        exact ⟨ready, _, h, fun _ same => by cases same⟩
+      | ok response =>
+        simp only at rest
+        split at rest
+        · rename_i status
+          split at rest
+          · rename_i trailer
+            split at rest
+            · rename_i large
+              cases rest; cases done
+              refine ⟨ready, _, h, ?_⟩
+              intro _ same
+              cases same
+              exact ⟨status, fun ok => Nat.not_le.mpr large ok.2.1⟩
+            · cases rest
+              change EST.Out.ok ((decodeReply s response.message).mapError PlanError.invalidReply) _ =
+                EST.Out.ok (.error err) after at done
+              cases decoded : decodeReply s response.message with
+              | error =>
+                rw [decoded] at done; cases done
+                refine ⟨ready, _, h, ?_⟩
+                intro _ same
+                cases same
+                exact ⟨status, by simp [decoded, Except.isOk, Except.toBool]⟩
+              | ok => rw [decoded] at done; cases done
+          · rename_i missing
+            cases rest; cases done
+            refine ⟨ready, _, h, ?_⟩
+            intro _ same
+            cases same
+            exact ⟨status, fun ok => missing ok.1⟩
+        · rename_i refused
+          cases rest; cases done
+          exact ⟨ready, response, h, Bool.eq_false_iff.mpr refused, rfl⟩
+
+/-- Local rejection needs no property of the transport and leaves the
+input world unchanged. -/
+theorem preflight (bad : ¬ (s.validate ⟨s.id, #[]⟩ = .ok () ∧
+    (encodeRequest s).size ≤ limits.requestBytes)) :
+    ∃ message, planWith limits call s before = .ok (.error (.invalidRequest message)) before := by
+  unfold planWith
+  cases valid : s.validate ⟨s.id, #[]⟩ with
+  | error cause => exact ⟨cause, rfl⟩
+  | ok value =>
+    cases value
+    have large := Nat.lt_of_not_ge (fun fits => bad ⟨valid, fits⟩)
+    simp only [ite_eq_left large]
+    exact ⟨_, rfl⟩
+
+end Hydra.Scheduler.Grpc.Unary

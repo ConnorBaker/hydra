@@ -2,6 +2,7 @@ module
 
 public import Hydra.Completion.ResourceReservedSQLite
 public import Hydra.Evaluator.IetsJournal
+public import Hydra.Controller.DurableQueue.SQLiteCursor
 import all Hydra.Completion.ResourceReservedSQLite
 import Hydra.Completion.SQLiteHistory
 import Hydra.Completion.Sql
@@ -27,8 +28,9 @@ public abbrev Rows := Array (Journal.ReportAt (Iets.Report × String))
 /-- The unfinished, originally granted report obligations under one pinned
 materialization policy. -/
 public structure Journal where
-  /-- Return a bounded page strictly after the supplied anchor. -/
-  page : Option String → Nat → IO (Array RecordedGrant)
+  /-- Read one page of unfinished grants. After visiting it, advance the
+  observed cursor with the returned marker, if present. -/
+  readRound : DurableQueue.WindowCursor → Nat → IO (Array RecordedGrant × Option String)
   /-- Restore only the frontier, independently of the number of reports. -/
   position : RecordedGrant → IO Position
   /-- Retrieve first answers for the names appearing on this page. -/
@@ -77,8 +79,6 @@ private def schema : String := s!"
 
 private def page (sqlite ledger : System.FilePath) (maximumRequest : UInt64)
     (after : Option String) (limit : Nat) : IO (Array RecordedGrant) := do
-  unless 0 < limit && limit ≤ 32 do
-    throw (IO.userError "report grant inventory limit must be in 1 through 32")
   let after ← afterCondition after
   let maximum := toString maximumRequest
   let rows ← SQLiteHistory.query sqlite ledger s!"
@@ -93,6 +93,48 @@ private def page (sqlite ledger : System.FilePath) (maximumRequest : UInt64)
     ORDER BY length(request_id), request_id, generation, operation LIMIT {limit};"
   if rows.isEmpty then return #[]
   (rows.splitOn "\n").toArray.mapM decodeRecordedGrant
+
+private structure Round where
+  after : String
+  through : UInt64
+  deriving Lean.FromJson, Lean.ToJson
+
+-- Include completed grants so that finishing the last one cannot lower the
+-- boundary. A delayed grant below the anchor waits for the following round.
+private def latest (sqlite ledger : System.FilePath) (maximumRequest : UInt64) : IO (Option UInt64) := do
+  let maximum := toString maximumRequest
+  -- Separate seeks keep the expression index usable even when the ledger
+  -- contains a long suffix of realization grants of the same digit length.
+  let row ← SQLiteHistory.query sqlite ledger s!"
+    WITH originals AS (
+      SELECT request_id FROM {tablePrefix}_grants WHERE assignment IS NOT NULL AND expected IS NULL
+    )
+    SELECT COALESCE(
+      (SELECT request_id FROM originals
+       WHERE length(request_id) = {maximum.length} AND request_id <= '{maximum}'
+       ORDER BY request_id DESC LIMIT 1),
+      (SELECT request_id FROM originals
+       WHERE length(request_id) < {maximum.length}
+       ORDER BY length(request_id) DESC, request_id DESC LIMIT 1));"
+  if row.isEmpty then return none
+  return some (← ReservedSQLite.decodeUInt64 row)
+
+-- Save the upper bound and the exact last tuple together. Only an empty
+-- suffix starts another round, since a grant can finish between reads.
+private def readRound (sqlite ledger : System.FilePath) (maximumRequest : UInt64)
+    (cursor : DurableQueue.WindowCursor) (limit : Nat) : IO (Array RecordedGrant × Option String) := do
+  unless 0 < limit && limit ≤ 32 do
+    throw (IO.userError "report grant inventory limit must be in 1 through 32")
+  if let some encoded := cursor.after then
+    let round : Round ← IO.ofExcept (Lean.Json.parse encoded >>= Lean.fromJson?)
+    unless round.through ≤ maximumRequest do
+      throw (IO.userError "report scan exceeds the evaluation request range")
+    let rows ← page sqlite ledger round.through (some round.after) limit
+    if let some last := rows.back? then
+      return (rows, some (toJson { round with after := last.anchor }).compress)
+  let some through ← latest sqlite ledger maximumRequest | return (#[], none)
+  let rows ← page sqlite ledger through none limit
+  return (rows, rows.back?.map fun last => (toJson (⟨last.anchor, through⟩ : Round)).compress)
 
 private def key (grant : RecordedGrant) : String :=
   s!"{SQLiteHistory.keyCondition grant.call.key} AND operation = '{grant.call.operation}'"
@@ -215,7 +257,7 @@ public def openJournal (sqlite ledger : System.FilePath) (maximumRequest : UInt6
     COMMIT;"
   unless status == "ready" do
     throw (IO.userError "the named evaluation ledger belongs to a different report selection policy")
-  return ⟨page sqlite ledger maximumRequest, position sqlite ledger, prior sqlite ledger,
+  return ⟨readRound sqlite ledger maximumRequest, position sqlite ledger, prior sqlite ledger,
     append sqlite ledger, finishUnselected sqlite ledger⟩
 
 end Hydra.Controller.NamedEvaluationMaterialization.SQLite

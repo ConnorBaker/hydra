@@ -176,7 +176,7 @@ def push_outputs(host, dest, source, retained, paths, controls):
     rest = [row.output for row in retained[1:]]
     for path in sorted(paths):
         check(path, False)
-    remote = RemoteDelivery(host, dest, source, public, retained[0])
+    remote = RemoteDelivery(host, dest, source, public, retained)
     remote.interrupt()
     check_absent(dest, *paths, *controls)
     for path in sorted(paths):

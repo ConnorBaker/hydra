@@ -1,0 +1,102 @@
+module
+
+public import Hydra.Controller.Notifications.Subscribers
+import all Hydra.Controller.Notifications.Subscribers
+import all Hydra.Controller.Notifications.Inbox
+import all Hydra.Controller.Notifications
+import Hydra.EST
+import all Init.System.IO
+import all Init.System.ST
+
+/-! The subscriber can confirm admission before the sender knows whether
+its own acknowledgement committed. These are separate observations. -/
+
+namespace Hydra.Controller.Notifications.Subscribers
+
+open Hydra.Protocol
+
+local notation "Token" => ST.Internal.Void IO.RealWorld
+
+section Acknowledgement
+
+variable {Event Subscriber Payload Evidence : Type}
+variable [DecidableEq Event] [DecidableEq Subscriber] [DecidableEq Payload]
+local notation "Row" => Occurrence (Event × Subscriber) Subscriber Payload
+
+private theorem bind_ok {α β : Type} {x : IO α} {a : α} {s t : Token}
+    (h : x s = .ok a t) (f : α → IO β) : (x >>= f) s = f a t :=
+  EST.bind_of_ok _ h
+
+/-- After an inbox confirms the occurrence, the attempt propagates exactly
+the errors of the sender's acknowledgement. A confirmed deposit does not
+determine whether that write committed or the recipient acted on the message. -/
+public theorem acknowledgement_error_iff
+    {sender : Store (Event × Subscriber) Subscriber Payload Row}
+    {route : Subscriber → Store (Event × Subscriber) Subscriber Payload Evidence}
+    {event : Event} {sub : Subscriber} {payload : Payload}
+    {s a b c t : Token} {status : WriteResult} {downstream : Option Evidence} {cause : IO.Error}
+    (pending : sender.lookup (event, sub) s = .ok (some ⟨⟨sub, payload⟩, none⟩) a)
+    (deposit : (route sub).record (occurrence event sub payload) a = .ok status b)
+    (admitted : status = .recorded ∨ status = .replayed)
+    (seen : (route sub).lookup (event, sub) b = .ok (some ⟨⟨sub, payload⟩, downstream⟩) c) :
+    let row := occurrence event sub payload
+    (RequestReply.caller row (Inbox.Accepts (some ⟨row.binding, downstream⟩))).MTr
+      .ready [.request row, .response row] (.accepted row) ∧
+    (attempt sender (receiver route) row s = .error cause t ↔
+      sender.acknowledge row row c = .error cause t) := by
+  let row := occurrence event sub payload
+  refine ⟨RequestReply.response_trace ⟨rfl, downstream, rfl⟩, ?_⟩
+  have sent : (Inbox.receiver (route sub)).deliver row a = .ok (some row) b :=
+    EST.bind_ok.mpr ⟨status, b, deposit, by rcases admitted with rfl | rfl <;> rfl⟩
+  have checked : (Inbox.receiver (route sub)).verify row row b = .ok true c :=
+    Inbox.verified_iff.mpr ⟨_, seen, rfl, downstream, rfl⟩
+  change (attempt sender (receiver route) (occurrence event sub payload) s = _ ↔ _)
+  rw [routed]
+  change (attempt sender (Inbox.receiver (route sub)) row s = _ ↔ _)
+  change sender.lookup row.id s = .ok (some ⟨row.binding, none⟩) a at pending
+  unfold attempt
+  simp only [bind_ok pending, ne_eq, not_true_eq_false, ite_false, Option.isSome_none,
+    Bool.false_eq_true, bind_ok sent, bind_ok checked, ite_true]
+  constructor
+  · intro failed
+    rcases EST.bind_error.mp failed with error | ⟨_, _, _, impossible⟩
+    · exact error
+    · cases impossible
+  · exact fun h => EST.bind_error.mpr (.inl h)
+
+end Acknowledgement
+
+/-- Even a complete sweep for every hint list can leave the same obligation
+pending forever. The inbox replays a verified deposit while each sender
+acknowledgement fails without committing. -/
+public theorem repeated_sweeps_without_acknowledgement (cause : IO.Error) :
+    let row := occurrence () () ()
+    ∃ (sender : Store (Unit × Unit) Unit Unit (Occurrence (Unit × Unit) Unit Unit))
+      (route : Unit → Store (Unit × Unit) Unit Unit Unit),
+      ∀ (s : Token) (hints : List (Unit × Unit)),
+        sender.pending s = .ok [row] s ∧
+        sender.lookup row.id s = .ok (some ⟨row.binding, none⟩) s ∧
+        (route ()).record row s = .ok .replayed s ∧
+        (route ()).lookup row.id s = .ok (some ⟨row.binding, some ()⟩) s ∧
+        (receiver route).verify row row s = .ok true s ∧
+        sender.acknowledge row row s = .error cause s ∧
+        reconcile sender (receiver route) hints s = ⟨.ok [(row.id, .error cause)], s⟩ := by
+  let row := occurrence () () ()
+  let sender : Store (Unit × Unit) Unit Unit (Occurrence (Unit × Unit) Unit Unit) :=
+    ⟨fun _ => pure .replayed, fun _ _ => throw cause, fun _ => pure (some ⟨row.binding, none⟩),
+      pure [row]⟩
+  let route : Unit → Store (Unit × Unit) Unit Unit Unit := fun _ =>
+    ⟨fun _ => pure .replayed, fun _ _ => pure .replayed, fun _ => pure (some ⟨row.binding, some ()⟩),
+      pure []⟩
+  refine ⟨sender, route, fun s hints => ⟨rfl, rfl, rfl, rfl, rfl, rfl, ?_⟩⟩
+  have order : prioritize hints [row] = [row] := by
+    exact List.perm_singleton.mp (prioritize_perm ..)
+  unfold reconcile
+  change (do
+    let results ← (prioritize hints [row]).mapM fun r =>
+      (r.id, ·) <$> (attempt sender (receiver route) r).toBaseIO
+    pure (.ok results) : BaseIO (Except IO.Error _)) s = _
+  rw [order]
+  rfl
+
+end Hydra.Controller.Notifications.Subscribers

@@ -8,6 +8,7 @@ import Hydra.Controller.NamedDelivery
 import Hydra.Controller.NamedDelivery.Command
 import Hydra.Controller.NamedDelivery.Confirmation
 import Hydra.Controller.NamedDelivery.Core
+import Hydra.Controller.NamedDelivery.Grpc
 import Hydra.Controller.NamedDelivery.Issuance
 import Hydra.Controller.NamedDelivery.Issue
 import Hydra.Controller.NamedDelivery.Issue.Delivery
@@ -220,14 +221,14 @@ Local Nix retention and SQLite completion recover the exact reference after proc
 One SQLite authority records completion and reference lifetime. New success requires the winning grant’s exact open reference and confirmed live retention. Retirement waits while the staging grant can resolve, including pending confirmation. After settlement or supersession it closes admission to new holds and reports readiness only once all holds end. Preserve history, hold endings and close records for recovery and exact historical reads.
 :::
 
-:::definition "managed-nix-publication" (parent := "retained-publication-implementation") (uses := "sqlite-retention-authority, nix-retention-registry, retained-publication-runner") (lean := "Hydra.Controller.ManagedPublication.run, Hydra.Store.Retention.Registry.reserve, Hydra.Controller.ManagedPublication.nixPreparation, Hydra.Controller.ManagedPublication.nixReleaser")
-The controller records the immutable reference and stages it with the completion authority. It installs and observes the root before resolving. An interruption can leave an unrooted manifest. The reclaimer matches the acknowledged owner to the Nix namespace and fences delayed installation. Uncertain release can retry the same retirement and effect. Independent roots can still protect shared dependencies.
+:::definition "managed-nix-publication" (parent := "retained-publication-implementation") (uses := "sqlite-retention-authority, nix-retention-registry, recoverable-generation-runner") (lean := "Hydra.Controller.ManagedPublication.Preparation, Hydra.Controller.ManagedPublication.run, Hydra.Store.Retention.Registry.reserve, Hydra.Controller.ManagedPublication.nixPreparation, Hydra.Controller.ManagedPublication.nixReleaser, Hydra.Controller.ManagedPublication.Owned, Hydra.Controller.ManagedPublication.checkOwner")
+The controller records the immutable reference and stages it with the completion authority. It keeps the dispatch through installation and observation before resolving. Both operations check the namespace, request, generation, operation and canonical reference. Without that check, a preparer could install another namespace’s pending root. An interruption can leave an unrooted manifest. The reclaimer matches the acknowledged owner to the Nix namespace and fences delayed installation. Uncertain release can retry the same retirement and effect. Independent roots can still protect shared dependencies.
 
 {bpref "retention-release-authority-refinement"}[Correspondence] requires actual transactions and Nix root arbitration. Preserve both authorities, exclusive namespaces per scope and a precise hold policy. Ordinary reads give point observations. Interval guarantees require holds.
 :::
 
-:::theorem "managed-release-acknowledgment" (parent := "retained-publication-implementation") (uses := "managed-nix-publication, managed-publication-retention") (lean := "Hydra.Completion.ManagedRetention.reclaim_ready_iff, Hydra.Completion.ManagedRetention.reclaim_blocked, Hydra.Controller.ManagedPublication.nix_reclaim_iff")
-A declined retirement passes through unchanged. Reclamation returns `ready` for an owner exactly when retirement names it and the backend then acknowledges release of its exact reference. Nix requires a handle matching namespace, owner key and operation, and a positive release decision.
+:::theorem "managed-release-acknowledgment" (parent := "retained-publication-implementation") (uses := "managed-nix-publication, managed-publication-retention") (lean := "Hydra.Completion.ManagedRetention.reclaim_ready_iff, Hydra.Completion.ManagedRetention.reclaim_blocked, Hydra.Controller.ManagedPublication.checkOwner_iff, Hydra.Controller.ManagedPublication.nix_reclaim_iff")
+A declined retirement passes through unchanged. Reclamation returns `ready` for an owner exactly when retirement names it and the backend then acknowledges release of its exact reference. The Nix check accepts exactly a handle with the supplied bytes and the expected namespace, owner key and operation. Adding a space can preserve the decoded handle while changing the reference. Reclamation also requires a positive release decision.
 :::
 
 Physical collection and other consumers’ safety remain separate obligations.
@@ -291,6 +292,16 @@ The issuer must authenticate the link from worker report to job, output and winn
 Without a reference, only a matching probe reply requesting publication permits upload. Installation follows successful publication. With a reference, observe only. Refusal ends the attempt. Lost replies leave effects uncertain. Retry the original order and report.
 :::
 
+:::definition "named-delivery-handler" (parent := "retained-publication-implementation") (uses := "named-delivery-controller") (lean := "Hydra.Controller.NamedDelivery.Grpc.handler, Hydra.Controller.NamedDelivery.Grpc.handle, Hydra.Controller.NamedDelivery.Grpc.client")
+The receiver checks the request before invoking the callback. If the reply exceeds the limit, the handler returns `resourceExhausted`. The caller still needs to check whether installation took effect.
+:::
+
+:::theorem "named-delivery-echo" (parent := "retained-publication-implementation") (uses := "named-delivery-controller") (lean := "Hydra.Controller.NamedDelivery.Grpc.decodeReply_exact")
+Decoder acceptance implies canonical answer bytes and a successful controller check against the exact request. Two assignments can share an artifact and a reused nonce. The full echo rejects a changed descriptor even then.
+
+Replay against the original request passes under the same byte limit. Deployment must supply a fresh challenge, trusted channel and evidence of the receiver’s observation.
+:::
+
 :::definition "named-delivery-registration" (parent := "retained-publication-implementation") (uses := "web-named-queue, named-report-checkpoint, named-queue-pin-observation") (lean := "Hydra.Controller.NamedDelivery.SQLite.Registration.read")
 The SQLite issuer resolves project, jobset and trigger, checks the invocation and selects one intent by job segments and output. It requires a pinned source, matching history, worker scope and limits, and one evaluation grant matching an enrolled alternative. The producer must use the registered attempt.
 
@@ -315,12 +326,16 @@ For floating `out`, the {bpref "named-delivery-controller"}[order check] can acc
 Readers must establish run provenance, successful dispatch and worker observation. Only the winner supplies the assignment. Protect inputs and issuance record.
 :::
 
-:::definition "named-delivery-issuance" (parent := "retained-publication-implementation") (uses := "named-delivery-attribution, named-delivery-registration, named-delivery-worker-read") (lean := "Hydra.Controller.NamedDelivery.Issuance.Selection, Hydra.Controller.NamedDelivery.Issuance.Request, Hydra.Controller.NamedDelivery.Issuance.read, Hydra.Controller.NamedDelivery.Issuance.run")
-Under a local lock, `hydra-worker --issue-named` checks registration and worker evidence and saves request, citation, report reference and assembled order before export. Retry rechecks live evidence. A fresh tag may validate the original receipt. Changing receipt or receiver fails.
+:::definition "named-delivery-issuance" (parent := "retained-publication-implementation") (uses := "named-delivery-attribution, named-delivery-registration, named-delivery-worker-read") (lean := "Hydra.Controller.NamedDelivery.Issuance.Selection, Hydra.Controller.NamedDelivery.Issuance.Request, Hydra.Controller.NamedDelivery.Issuance.Record, Hydra.Controller.NamedDelivery.Issuance.Readers, Hydra.Controller.NamedDelivery.Issuance.run")
+Under a local lock, `hydra-worker --issue-named` checks registration and worker evidence and saves request, citation, report reference and assembled order in `ORDER.issuance` before export.
 
-An agreeing retry restores an interrupted export from the saved record. Preserve that record. The same order can represent distinct occurrences such as `["early.job"]` and `["early", "job"]`.
+`hydra-worker --resume-named CONFIG REGISTRY ORDER` reads the original request and receipt from that record. Both commands recheck registration, winning assignment and live retention. A fresh tag may validate the original receipt. An agreeing retry restores a missing export.
 
-Separate reads require protected histories and inputs, exclusive paths, cooperating writers, atomic rename and a durable first record. Operator authentication and delivery are separate.
+Preserve protected histories, exclusive paths, cooperating writers, atomic rename and the first record. Operator authentication and delivery remain separate.
+:::
+
+:::theorem "named-delivery-issuance-replay" (parent := "retained-publication-implementation") (uses := "named-delivery-issuance") (lean := "Hydra.Controller.NamedDelivery.Issuance.replay, Hydra.Controller.NamedDelivery.Issuance.replay_iff")
+The replay check returns the saved order exactly when the full request agrees and comparisons of citation, evidence and order pass. A different invocation fails even with identical bytes. The {bpref "issued-delivery-report"}[same order] can represent distinct segmented names.
 :::
 
 :::theorem "named-delivery-confirmation" (parent := "retained-publication-implementation") (uses := "named-delivery-controller") (lean := "Hydra.Controller.NamedDelivery.Ack.valid, Hydra.Controller.NamedDelivery.Ack.pinned, Hydra.Controller.NamedDelivery.confirmed")

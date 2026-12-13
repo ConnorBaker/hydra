@@ -133,7 +133,7 @@ public theorem premature :
   let x : Fragment := ⟨q.authority, ⟨q.attempt, 7, 0, 2, .empty, none, ⟨#[1]⟩⟩⟩
   let partialPage : Page ByteArray ByteArray ByteArray :=
     ⟨q.attempt, .empty, 7, #[⟨7, ⟨#[1]⟩⟩], none⟩
-  let t : Session q := ⟨some ⟨.empty, 2, none⟩, ⟨#[1]⟩⟩
+  let t : Session q := ⟨some ⟨.empty, 2, none⟩, ⟨#[1]⟩, none⟩
   have one : Trace q [x] t := .step .start (by
     simp [Session.accept, Session.start, Session.valid, q, x, t]
     constructor <;> rfl)

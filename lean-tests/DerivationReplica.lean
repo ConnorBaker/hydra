@@ -141,9 +141,9 @@ open Hydra.Agent.LaunchScope.Preparation
 
 private def transport (server : _root_.Grpc.Server) : WorkerDispatch.ScopedTransport :=
   WorkerDispatch.ScopedTransport.viaGrpc fun service method bytes => do
-    let some ⟨_, _, .unary call⟩ := server.methods.find? fun m => m.service == service && m.method == method
+    let some ⟨_, _, .clientStream call⟩ := server.methods.find? fun m => m.service == service && m.method == method
       | throw (IO.userError "missing handler")
-    let (body, status) ← call {} bytes
+    let (body, status) ← call #[bytes]
     return ⟨status, body, #[], _root_.Grpc.Metadata.trailersOnly status⟩
 
 -- Exercise scoped worker commands in process. Each worker has fresh state.

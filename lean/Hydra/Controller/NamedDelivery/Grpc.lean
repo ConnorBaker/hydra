@@ -93,7 +93,7 @@ def handle (maxBytes : Nat) (call : Call) : _root_.Grpc.UnaryHandler := fun byte
 
 /-- Reject extra frames before the unary dispatcher can run the first action. -/
 def handler (maxBytes : Nat) (call : Call) : H2.StreamHandler :=
-  let server := _root_.Grpc.Server.register { _root_.Grpc.Server.empty with maxMsgSize := maxBytes }
+  let server := Hydra.Transport.Grpc.registerUnary { _root_.Grpc.Server.empty with maxMsgSize := maxBytes }
     service method (handle maxBytes call)
   let dispatch : H2.StreamHandler := server.handlerFor
   Hydra.Transport.Grpc.limitUnaryRequest maxBytes fun stream headers data ended sent => do

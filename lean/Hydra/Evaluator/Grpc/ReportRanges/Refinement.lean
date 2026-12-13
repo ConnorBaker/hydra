@@ -186,7 +186,7 @@ private def position : Request := ⟨none, ⟨1, 1⟩, 0, 1⟩
 private def fragment (i : Nat) (x : UInt8) : Fragment :=
   ⟨none, ⟨position.attempt, 0, i, 2, .empty, none, ⟨#[x]⟩⟩⟩
 private def stage (bytes : ByteArray) : Session position :=
-  ⟨some ⟨.empty, 2, none⟩, bytes⟩
+  ⟨some ⟨.empty, 2, none⟩, bytes, none⟩
 
 /-- If successive calls can use different histories at one position, each
 slice can be genuine while their concatenation belongs to neither report. -/
