@@ -9,15 +9,13 @@ use Hydra::Helper::CatalystUtils;
 use JSON::MaybeXS;
 use Net::Prometheus;
 use Hydra::Helper::JobsetGateway;
-use JSON::PP ();
-use MIME::Base64 qw(encode_base64url decode_base64url);
 use URI::Escape qw(uri_escape_utf8);
 
 # A dot can belong to a segment. Never reconstruct the path from a display name.
 sub gatewayJobUrl {
     my ($self, $c, $project, $name, $segments) = @_;
     return $c->uri_for('/job', uri_escape_utf8($project), uri_escape_utf8($name),
-        encode_base64url(encode_json($segments)));
+        $c->controller('Jobset')->gatewayToken($segments));
 }
 
 
@@ -26,10 +24,8 @@ sub job : Chained('/') PathPart('job') CaptureArgs(3) {
 
     if ($c->stash->{jobsetGatewayOnly}) {
         notFound($c, 'This job page is unavailable.') unless $c->action->name eq 'overview';
-        my $segments = eval { JSON::PP->new->utf8->allow_bignum->decode(decode_base64url($jobName)) };
-        notFound($c, 'Invalid job name.')
-            unless Hydra::Helper::JobsetGateway::valid_segmented_name($segments)
-                && encode_base64url(encode_json($segments)) eq $jobName;
+        my $segments = $c->controller('Jobset')->gatewayDecodeToken($jobName);
+        notFound($c, 'Invalid job name.') unless Hydra::Helper::JobsetGateway::valid_segmented_name($segments);
         $c->stash->{gatewayJobsetName} = [$projectName, $jobsetName];
         $c->stash->{gatewayJobSegments} = $segments;
         return;

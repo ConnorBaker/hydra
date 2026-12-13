@@ -175,6 +175,10 @@ rejects('invalid jobset path component', $list, 200, {jobsets => [{%{$rows->[0]}
     my $history = {project => 'p', name => 'j', runs => [
         {epoch => '17', id => 0}, {epoch => undef, id => 2}, {epoch => '19', id => 10}]};
     my $saved = {project => 'p', name => 'j', epoch => '17', selections => [$selection], run => $run};
+    is(reply($read, 200, {jobset => {%$detail, logsEnabled => $yes}})->{logsEnabled}, $yes, 'jobset logs enabled');
+    rejects('invalid jobset log flag', $read, 200, {jobset => {%$detail, logsEnabled => 'false'}});
+    is(reply($get_run, 200, {%$saved, logsEnabled => $no})->{logsEnabled}, $no, 'run logs disabled');
+    rejects('invalid run log flag', $get_run, 200, {%$saved, logsEnabled => 1});
     my $observed = reply($list_runs, 200, $history);
     is_deeply($observed, $history, "history with a legacy record");
     is(encode_json([map { $_->{id} } @{$observed->{runs}}]), "[0,2,10]", "history IDs remain numbers");
@@ -301,6 +305,49 @@ rejects('invalid jobset path component', $list, 200, {jobsets => [{%{$rows->[0]}
         @request = ();
         eval { $gateway->read_job_page('p', 'j', $bad) };
         ok($@ && !@request, 'invalid job name rejected before request');
+    }
+}
+{
+    my $sel = {name => ['a.b', "x /+%\x{3b2}"], output => 'out'};
+    my $key = {project => 'p', name => 'j', epoch => '17', id => 0, selection => $sel, step => undef};
+    my $log = {key => $key, derivationPath => '/store/main.drv', source => 'local-store',
+        text => '0', truncated => $no};
+    my $step = {ordinal => 0, subject => '/store/other.drv'};
+    my $child = {%$log, key => {%$key, step => $step}, derivationPath => $step->{subject},
+        source => 'mirror', text => "\x{3b2}" x 32768, truncated => $yes};
+    my $whole = sub { $gateway->read_build_log('p', 'j', '17', '0', $sel) };
+    my $part = sub { $gateway->read_build_log('p', 'j', '17', '0', $sel, $step) };
+    my $base = '/api/v1/jobsets/p/j/logs/17/0/'
+        . '%7B%22name%22%3A%5B%22a.b%22%2C%22x%20%2F%2B%25%CE%B2%22%5D%2C%22output%22%3A%22out%22%7D';
+    $reads = 0;
+    is_deeply(reply($whole, 200, {log => $log}), $log, 'recorded derivation log');
+    is_deeply(\@request, ['GET', $base], 'one exact selection, no caller-supplied derivation');
+    my $tail = reply($part, 200, {log => $child});
+    is_deeply($tail, $child, 'step zero with a 64 KiB UTF-8 tail');
+    is(encode_json([$tail->{key}{id}, $tail->{key}{step}{ordinal}]), '[0,0]', 'numeric key fields');
+    is_deeply(\@request, ['GET', "$base/%7B%22ordinal%22%3A0%2C%22subject%22%3A%22%2Fstore%2Fother.drv%22%7D"],
+        'step ordinal and expected subject');
+    is($reads, 2, 'one call per log');
+    is(reply($part, 404, {code => 'unknown_log'}), undef, 'log unavailable');
+    rejects('wrong absence tag', $whole, 404, {code => 'unknown_run'});
+    rejects('mixed absence and success', $whole, 404, {code => 'unknown_log', log => $log});
+    rejects('log service error', $part, 500, {error => 'failed'});
+    rejects('build log in place of a step', $part, 200, {log => $log});
+    rejects('step log in place of a build', $whole, 200, {log => $child});
+    rejects('different derivation', $part, 200, {log => {%$child, derivationPath => '/other'}});
+    for my $change ({project => 'q'}, {name => 'k'}, {epoch => '18'}, {id => 1},
+                    {selection => {%$sel, name => ['a', 'b', $sel->{name}[1]]}},
+                    {selection => {%$sel, output => 'dev'}}, {step => {%$step, ordinal => 1}}) {
+        rejects('wrong log key', $part, 200, {log => {%$child, text => '', key => {%{$child->{key}}, %$change}}});
+    }
+    for my $change ({source => ''}, {source => " \t\n\r"}, {text => 0}, {truncated => 'false'}, {text => $child->{text} . '!'},
+                    {derivationPath => ''}, {private => 'extra'}) {
+        rejects('invalid log response', $whole, 200, {log => {%$log, %$change}});
+    }
+    for my $args ([{%$sel, path => '/other'}], [$sel, {%$step, ordinal => '0'}], [$sel, {%$step, subject => ''}]) {
+        @request = ();
+        eval { $gateway->read_build_log('p', 'j', '17', '0', @$args) };
+        ok($@ && !@request, 'reject an invalid log key before sending');
     }
 }
 $run->{status} = 'other';

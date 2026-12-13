@@ -86,6 +86,16 @@ From the *Status* menu, open any of these views. Each makes a {bpref "jobset-sta
 * *Machine status* lists configured roles. For direct worker pools, *In use* counts outstanding calls from this gateway. A listed role can be offline.
 * *Queue Runner Status* shows the service mode, shared limits when available and latest progress counts. Select a linked count to inspect the matching evaluations or builds. These counts cannot establish queue depth or free capacity.
 
+## Inspect a build
+
+On *Build steps* or *Latest steps*, select a step number to inspect its subject, provider and duration when reported. Numbers follow start order within this build. A closed step can have an unknown outcome.
+
+Local build logs are off by default. Builder output can contain secrets. Enable logs only if everyone with access to the site or gateway may read them. Use a `daemon` or `local` store without `workers` or `remote`. Add `"localBuildLogs": true` at the top level of `jobsets.json`, restart and evaluate again.
+
+When enabled, choose *View log* on the build’s *Summary* or on a *build* step. The gateway {bpref "jobset-log-selection"}[checks the recorded selection] and, for a step, its position and subject. The store can return a log from another attempt at the same derivation. Read the build or step status for its recorded outcome.
+
+The viewer shows up to the last 64 KiB of UTF-8 text and marks truncation. An empty log is a successful read. The local reader handles one lookup at a time. A missing log, changed step, busy reader or store timeout can return a 404.
+
 ## Follow a job across runs
 
 On *Jobs* or *Builds*, select a job name to open its {bpref "jobset-job-page-exchange"}[history]. The page lists currently selected outputs above the outputs selected in each retained run. A page can contain only *Not selected* rows. Use *Next page* when available. For a reported build, select its linked output to inspect the build.
@@ -148,7 +158,7 @@ Keep the UTF-8 encoding of `native-realization/` followed by the pool name withi
 tag := "local-hydra-deployment"
 %%%
 
-For the local greeting, run `nix run .#hydra-local-direct -- ./examples/local/deployment.json`. It starts the site and `hydra-direct-gateway`. The gateway file accepts `jobsets`, optional `tools` and `workers`. Omit `realizationPlanner` or set it to `null`. Every other top-level field, including `remote`, is rejected. The store selectors in `tools` and `workers` can still point to remote Nix stores. The gateway retains each jobset’s runs in memory until restart and counts outstanding calls to configured workers.
+For the local greeting, run `nix run .#hydra-local-direct -- ./examples/local/deployment.json`. It starts the site and `hydra-direct-gateway`. The gateway file requires `jobsets`. Optional fields include `tools`, `workers` and `localBuildLogs`. Omit `realizationPlanner` or set it to `null`. Every other top-level field, including `remote`, is rejected. The store selectors in `tools` and `workers` can still point to remote Nix stores. The gateway retains each jobset’s runs in memory until restart and counts outstanding calls to configured workers.
 
 Use `hydra-local-web` for the general `hydra-web-gateway`, including remote jobsets or a planner running separately. Both launchers reject requests to start extra services. The greeting uses the same {bpref "jobset-web-gateway"}[local jobset service] through either gateway. The {bpref "jobset-trigger-coalescing"}[trigger law] concerns that service. Package selection and launcher wiring require separate checks.
 

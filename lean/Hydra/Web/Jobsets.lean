@@ -7,6 +7,7 @@ public import Hydra.Web.Jobsets.Definition
 public import Hydra.Web.Jobsets.Inventory
 public import Hydra.Web.Jobsets.OutputPath
 public import Hydra.Scheduler.RemotePlanner
+import Hydra.Store.Nix.Log
 import Std.Sync.Mutex
 import Std.Data.TreeMap
 import all Init.System.IO
@@ -41,6 +42,8 @@ public structure Config where
   workers : Option (Array Worker) := none
   /-- Optional advisory planner for the process-local direct worker pool. -/
   realizationPlanner : Option Scheduler.RemotePlanner := none
+  /-- Allow log reads from the explicitly trusted local store. -/
+  localBuildLogs : Bool := false
 
 public instance : FromJson Config where
   fromJson? json := do
@@ -48,6 +51,7 @@ public instance : FromJson Config where
     return {
       tools := ← json.getObjValAs? Tools "tools"
       jobsets := ← json.getObjValAs? (Array Jobset) "jobsets"
+      localBuildLogs := (← (fields.get? "localBuildLogs").mapM fromJson?).getD false
       workers := ← (fields.get? "workers").mapM fromJson?
       realizationPlanner := (← (fields.get? "realizationPlanner").mapM
         (fromJson? (α := Option Scheduler.RemotePlanner))).join }
@@ -459,12 +463,30 @@ private def LocalService.trigger (service : LocalService) (project name : String
     set (⟨entries, state.nextRunId + 1⟩ : State)
     return .accepted run.id false
 
+/-- A trusted reader for the local realization store, keyed by derivation. -/
+public abbrev LogReader := String → IO (Option Store.Realization.Log)
+
+private def LocalService.log (service : LocalService) (reader : LogReader) (key : LogKey) :
+    IO (Option BuildLog) := do
+  let some detail ← service.run key.project key.name key.epoch key.id | return none
+  let some path := key.resolve detail | return none
+  return (← reader path).map fun result =>
+    ⟨key, path, result.text, result.truncated, "local-store"⟩
+
+private def Config.logReader (config : Config) : IO (Option LogReader) := do
+  unless config.localBuildLogs do return none
+  if config.workers.isSome then
+    throw (IO.userError "localBuildLogs requires local realization without a worker pool")
+  let tools := config.tools
+  return some (← Store.Nix.openLogReader tools.nixStore tools.store tools.storeDir)
+
 /-- Open a process-local service with caller-supplied evaluation and realization.
 Accepted triggers share the active invocation while it is running. The next
 trigger after observation ends creates a new invocation, even with the same
 token and an unconfirmed result. Earlier work can outlive its observation.
 Forcing a trigger bypasses the enabled policy. -/
-public def openWith (jobsets : Array Jobset) (runtime : Runtime) : IO Service := do
+public def openWith (jobsets : Array Jobset) (runtime : Runtime)
+    (logReader : Option LogReader := none) : IO Service := do
   validateJobsets jobsets
   let entries := jobsets.map (fun jobset : Jobset => ({ jobset } : Entry))
   let epoch ← freshEpoch false
@@ -472,16 +494,16 @@ public def openWith (jobsets : Array Jobset) (runtime : Runtime) : IO Service :=
   return ⟨service.list, service.read, (fun project name force _ => service.trigger project name force),
     service.history, service.run, service.historyPage,
     (do return { mode := .local, machines := ← runtime.machines, jobsets := ← service.list }),
-    service.steps, service.jobPage⟩
+    service.steps, service.jobPage, logReader.map service.log⟩
 
 /-- Check the static operator configuration and use the configured Iets and Nix tools. -/
 public def openService (config : Config) : IO Service := do
-  openWith config.jobsets (← config.runtime)
+  openWith config.jobsets (← config.runtime) (← config.logReader)
 
 /-- Open the local gateway for one service lifetime and close its Iets launches on exit. -/
 public def withLocalService (config : Config) (use : Service → IO α)
     (planner : Option Planner := none) : IO α :=
   Iets.withProcesses fun processes => do
-    use (← openWith config.jobsets (← config.runtime (some processes) planner))
+    use (← openWith config.jobsets (← config.runtime (some processes) planner) (← config.logReader))
 
 end Hydra.Web.Jobsets

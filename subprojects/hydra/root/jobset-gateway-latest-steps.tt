@@ -31,7 +31,7 @@
             [% INCLUDE "jobset-gateway-job-link.tt" projectName=row.project jobsetName=row.name segments=build.selection.name %]
             / <a [% HTML.attributes(href => url _ '#tabs-steps') %] title="Build steps"><code>[% HTML.escape(build.selection.output) %]</code></a>
           </h3>
-          [% INCLUDE "jobset-gateway-steps.tt" grouped=1 %]
+          [% INCLUDE "jobset-gateway-steps.tt" grouped=1 buildLink=url %]
         [% END %]
       [% END %]
     </section>

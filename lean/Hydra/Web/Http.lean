@@ -114,6 +114,36 @@ private def historyPage (service : Jobset.Service) (p n width : String)
   | .expired => expired
   | .page page => jsonResponse .ok (toJson page)
 
+private def withLogFlag (enabled : Bool) (detail : Json) : Json :=
+  if enabled then detail.setObjVal! "logsEnabled" true else detail
+
+-- An extra field could silently turn a request for a step into a request
+-- for the enclosing build. Accept exactly the fields of the path token.
+private def token? {α : Type} [FromJson α] [ToJson α] (segment : String) : Option α := do
+  let json ← (Json.parse segment).toOption
+  let value ← (fromJson? (α := α) json).toOption
+  guard (toJson value == json)
+  return value
+
+private def logRequest (service : Jobset.Service) (project name epoch id encoded : String)
+    (activity : Option String) : ContextAsync (Response Body.Full) := do
+  let invalid := errorResponse .badRequest "invalid log request" (code := some "invalid_log")
+  let some runId := decimal? id | invalid
+  let some selection := token? (α := Jobset.Selection) encoded | invalid
+  unless !epoch.trimAscii.isEmpty && Jobset.validJob selection.name &&
+      Jobset.validOutput selection.output do return ← invalid
+  let step ← match activity with
+    | none => pure none
+    | some segment =>
+      let some item := token? (α := Jobset.LogStep) segment | return ← invalid
+      if item.subject.isEmpty then return ← invalid
+      pure (some item)
+  let .observed answer ← dispatch service (.log ⟨project, name, epoch, runId, selection, step⟩)
+    | unavailable
+  match answer with
+  | some log => jsonResponse .ok (Json.mkObj [("log", toJson log.val)])
+  | none => errorResponse .notFound "unknown log" (code := some "unknown_log")
+
 private def route (service : Jobset.Service) (request : Request Body.Stream) :
     ContextAsync (Response Body.Full) := do
   let .originForm path _ := request.line.uri
@@ -133,7 +163,7 @@ private def route (service : Jobset.Service) (request : Request Body.Stream) :
   | #["api", "v1", "jobsets", project, name], .get =>
     let .observed answer ← dispatch service (.read project name) | unavailable
     match answer with
-    | some jobset => jsonResponse .ok (Json.mkObj [("jobset", toJson jobset.val)])
+    | some jobset => jsonResponse .ok (Json.mkObj [("jobset", withLogFlag jobset.2 (toJson jobset.1.val))])
     | none => errorResponse .notFound "unknown jobset" (code := some "unknown_jobset")
   | #["api", "v1", "jobsets", project, name, "runs"], .get =>
     let .observed answer ← dispatch service (.history project name) | unavailable
@@ -160,12 +190,18 @@ private def route (service : Jobset.Service) (request : Request Body.Stream) :
         (code := some "invalid_run")
     let .observed answer ← dispatch service (.run project name epoch runId) | unavailable
     match answer with
-    | some detail => jsonResponse .ok (toJson detail.val)
+    | some detail => jsonResponse .ok (withLogFlag detail.2 (toJson detail.1.val))
     | none => errorResponse .notFound "unknown run" (code := some "unknown_run")
+  | #["api", "v1", "jobsets", p, n, "logs", epoch, id, selection], .get =>
+    logRequest service p n epoch id selection none
+  | #["api", "v1", "jobsets", p, n, "logs", epoch, id, selection, step], .get =>
+    logRequest service p n epoch id selection (some step)
   | #["api", "v1", "jobsets", project, name, "trigger"], .post =>
     trigger service project name request
   | #["api", "v1", "operations"], _ | #["api", "v1", "steps"], _
   | #["api", "v1", "jobsets"], _ | #["api", "v1", "jobsets", _, _], _
+  | #["api", "v1", "jobsets", _, _, "logs", _, _, _], _
+  | #["api", "v1", "jobsets", _, _, "logs", _, _, _, _], _
   | #["api", "v1", "jobsets", _, _, "runs"], _
   | #["api", "v1", "jobsets", _, _, "runs", _, _], _
   | #["api", "v1", "jobsets", _, _, "jobs", _, "page", _, "first"], _

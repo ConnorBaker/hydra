@@ -1,0 +1,29 @@
+[% USE HTML %]
+[% step = gatewayStep %]
+[% WRAPPER layout.tt title="Build step $gatewayStepNumber" %]
+  <div class="gateway-results">
+    <p>Step numbers follow the reported start order for this build.</p>
+    <table class="info-table">
+      <tr><th>Evaluation</th><td><a [% HTML.attributes(href => gatewayRunUrl) %]>Run [% gatewayRun.id %]</a></td></tr>
+      <tr><th>Build</th><td>
+        <a [% HTML.attributes(href => gatewayBuildLink _ '#tabs-steps') %]>[% HTML.escape(gatewayJobName(gatewayBuild.selection.name)) %]
+          / [% HTML.escape(gatewayBuild.selection.output) %]</a>
+      </td></tr>
+      <tr><th>Step</th><td>[% HTML.escape(step.kind) %]</td></tr>
+      <tr><th>Subject</th><td><code>[% HTML.escape(step.subject) %]</code></td></tr>
+      [% IF step.provider.length %]<tr><th>Provider</th><td>[% HTML.escape(step.provider) %]</td></tr>[% END %]
+      [% IF step.elapsedMs.length %]<tr><th>Duration</th><td>[% step.elapsedMs %] ms</td></tr>[% END %]
+      <tr><th>Activity</th><td>[% IF step.closed %]Closed[% ELSE %]Open[% END %]</td></tr>
+      <tr><th>Status</th><td>[% IF step.status %][% HTML.escape(step.status) %][% ELSE %]Unknown[% END %]</td></tr>
+      [% IF step.kind == 'build' %]
+        <tr><th>Build log</th><td>
+          [% IF gatewayLogsEnabled && step.subject.length %]
+            [% token = c.controller('Jobset').gatewayToken([step.subject]) %]
+            <a [% HTML.attributes(href => gatewayBuildLink _ '/step/' _ gatewayStepNumber _ '/log/' _ token) %]>View log</a>
+          [% ELSIF gatewayLogsEnabled.defined && !gatewayLogsEnabled %]Log access is disabled.
+          [% ELSE %]Log access is unavailable.[% END %]
+        </td></tr>
+      [% END %]
+    </table>
+  </div>
+[% END %]

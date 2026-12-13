@@ -24,6 +24,12 @@
         [% IF build.derivationPath.length %]
           <tr><th>Derivation</th><td><code>[% HTML.escape(build.derivationPath) %]</code></td></tr>
         [% END %]
+        <tr><th>Build log</th><td>
+          [% IF gatewayLogsEnabled %]
+            <a [% HTML.attributes(href => gatewayBuildLink _ '/log') %]>View log</a>
+          [% ELSIF gatewayLogsEnabled.defined %]Log access is disabled.
+          [% ELSE %]Log access is unavailable.[% END %]
+        </td></tr>
         [% IF build.publication || build.outputPath.length || build.reportedPath.length %]
           <tr><th>Output path and publication</th><td>[% INCLUDE "jobset-gateway-path.tt" detail=1 %]</td></tr>
         [% END %]
@@ -32,7 +38,7 @@
       <p>A recorded path may no longer be available. This page does not check your access to the files.</p>
     </div>
     <div class="tab-pane" id="tabs-steps">
-      [% INCLUDE "jobset-gateway-steps.tt" %]
+      [% INCLUDE "jobset-gateway-steps.tt" buildLink=gatewayBuildLink %]
     </div>
   </div>
 [% END %]

@@ -51,4 +51,13 @@ public structure Activity where
 can omit the callback without changing the request's outcome. -/
 public abbrev Observer := Array Activity → BaseIO Unit
 
+/-- A log tail reported for a derivation at lookup time. Its presence
+identifies neither a particular build attempt nor its outcome. -/
+public structure Log where
+  /-- UTF-8 text, possibly empty. -/
+  text : String
+  /-- The reader omitted leading bytes. -/
+  truncated : Bool
+  deriving ToJson, Repr
+
 end Hydra.Store.Realization

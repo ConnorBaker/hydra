@@ -24,6 +24,8 @@ private def readConfig (config : Json) : IO Gateway := do
   let remote : Option Jobsets.RemoteConfig ← IO.ofExcept ((fields.get? "remote").mapM fromJson?)
   let tools ← Command.readTools config
   if let some route := remote then
+    if (fields.get? "localBuildLogs").any (· != .bool false) then
+      throw (IO.userError "localBuildLogs requires a local gateway without remote")
     if route.namedQueue.isSome then
       if fields.contains "workers" || (fields.get? "realizationPlanner").any (· != .null) then
         throw (IO.userError "namedQueue requires exclusive scheduler control")

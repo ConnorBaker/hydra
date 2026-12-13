@@ -1,6 +1,7 @@
 module
 
 public import Hydra.Store.Realization.Activity
+import Hydra.Store.Nix.Path
 import Std.Data.HashMap
 import Std.Data.HashSet.Basic
 
@@ -18,12 +19,7 @@ public abbrev Observer := Hydra.Store.Realization.Observer
 private def subject? (dir : System.FilePath) (kind : ActivityKind) (event : Json) : Option String := do
   let fields ← (event.getObjValAs? (Array Json) "fields").toOption
   let path ← (← fields[0]?).getStr?.toOption
-  let name ← (System.FilePath.mk path).fileName
-  guard (dir.isAbsolute && (dir / name).toString == path && name.utf8ByteSize ≤ 255)
-  let hash := (name.take 32).toString
-  guard (hash.length == 32 && hash.toList.all ("0123456789abcdfghijklmnpqrsvwxyz".contains ·))
-  guard ((name.drop 32).startsWith "-" && name.length > 33 &&
-    name.toList.all (fun c => c.isAlphanum || "+-._?=".contains c))
+  let name ← Hydra.Store.Nix.pathName? dir path
   guard (kind != .build || name.endsWith ".drv")
   return path
 

@@ -8,7 +8,12 @@
       <tbody>
         [% FOREACH step IN build.activities %]
           <tr>
-            <td data-field="Step">[% HTML.escape(step.kind) %]</td>
+            <td data-field="Step">
+              [% IF buildLink %]
+                <a [% HTML.attributes(href => buildLink _ '/step/' _ loop.count) %]>#[% loop.count %]</a>
+              [% END %]
+              <span>[% HTML.escape(step.kind) %]</span>
+            </td>
             <td data-field="Subject" class="gateway-path"><code>[% HTML.escape(step.subject) %]</code></td>
             <td data-field="Provider">[% IF step.provider.length %][% HTML.escape(step.provider) %][% ELSE %]—[% END %]</td>
             <td data-field="Duration">[% IF step.elapsedMs.length %][% HTML.escape(step.elapsedMs) %] ms[% ELSE %]—[% END %]</td>

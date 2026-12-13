@@ -1,0 +1,26 @@
+[% USE HTML %]
+[% log = gatewayLog %]
+[% key = log.key %]
+[% WRAPPER layout.tt title="Build log" %]
+  <div class="gateway-results">
+    <p class="text-break">
+      <a [% HTML.attributes(href => gatewayBuildLink) %]>[% HTML.escape(key.project) %] / [% HTML.escape(key.name) %]
+        &middot; Run [% key.id %] &middot; [% HTML.escape(gatewayJobName(key.selection.name)) %]
+        / [% HTML.escape(key.selection.output) %]</a>
+      [% IF gatewayStepNumber %]
+        &middot; <a [% HTML.attributes(href => gatewayBuildLink _ '/step/' _ gatewayStepNumber) %]>Step [% gatewayStepNumber %]</a>
+      [% END %]
+    </p>
+    <p class="text-break">Log for <code>[% HTML.escape(log.derivationPath) %]</code>
+      from [% IF log.source == 'local-store' %]the local store[% ELSE %][% HTML.escape(log.source) %][% END %].
+      The store may return a log from another attempt. This log does not establish the outcome of this run.</p>
+    [% IF log.truncated %]
+      <p class="alert alert-warning">Only the end of the log is shown. Earlier text was omitted.</p>
+    [% END %]
+    [% IF log.text.length %]
+      <pre id="build-log"><code>[% HTML.escape(log.text) %]</code></pre>
+    [% ELSE %]
+      <p>The store returned an empty log.</p>
+    [% END %]
+  </div>
+[% END %]

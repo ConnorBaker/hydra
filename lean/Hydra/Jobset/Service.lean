@@ -16,7 +16,7 @@ public structure Selection where
   name : List String
   /-- The selected output name. -/
   output : String
-  deriving FromJson, ToJson, BEq, Repr
+  deriving FromJson, ToJson, BEq, DecidableEq, Repr
 
 /-- Reported progress of evaluation, a build, or the aggregate invocation. -/
 public inductive Status where
@@ -470,6 +470,62 @@ public structure RunDetail where
   run : Run
   deriving ToJson
 
+/-- A zero-based activity position and the subject the caller observed there. -/
+public structure LogStep where
+  /-- Position in the trace in start order. -/
+  ordinal : Nat
+  /-- Expected derivation subject at this position. -/
+  subject : String
+  deriving FromJson, ToJson, DecidableEq, Repr
+
+/-- Address a build or a build activity within a retained invocation. -/
+public structure LogKey where
+  /-- Configured project. -/
+  project : String
+  /-- Jobset within the project. -/
+  name : String
+  /-- History containing the invocation. -/
+  epoch : String
+  /-- Invocation number within that history. -/
+  id : Nat
+  /-- Original segmented name and exact output. -/
+  selection : Selection
+  /-- Omit to request the admitted build itself. -/
+  step : Option LogStep := none
+  deriving ToJson, DecidableEq, Repr
+
+/-- A provider's current log for a derivation. Repeated attempts can share
+this derivation. The text attests neither an attempt nor its result. -/
+public structure BuildLog where
+  /-- The requested build or activity. -/
+  key : LogKey
+  /-- The derivation resolved from retained evidence. -/
+  derivationPath : String
+  /-- Observed log text, possibly empty. -/
+  text : String
+  /-- Whether the provider omitted text. -/
+  truncated : Bool
+  /-- Provenance label supplied by the service. -/
+  source : String
+  deriving ToJson, Repr
+
+/-- Resolve the path from the retained observation. The supplied subject
+is only a check against stale or misaddressed step links. -/
+public def LogKey.resolve (key : LogKey) (detail : RunDetail) : Option String := do
+  guard (!detail.epoch.trimAscii.isEmpty && detail.project == key.project &&
+    detail.name == key.name && detail.epoch == key.epoch && detail.run.id == key.id)
+  guard (detail.selections.toList.filter (· == key.selection) = [key.selection])
+  let [build] := detail.run.builds.toList.filter (·.selection == key.selection) | none
+  match key.step with
+  | none =>
+    guard (!build.derivationPath.isEmpty)
+    return build.derivationPath
+  | some step =>
+    let trace ← build.activities
+    let activity ← trace[step.ordinal]?
+    guard (activity.kind == .build && !activity.subject.isEmpty && activity.subject == step.subject)
+    return activity.subject
+
 /-- The authoritative reply to a jobset trigger. -/
 public inductive TriggerResult where
   /-- The project and jobset were absent from this scope. -/
@@ -557,6 +613,8 @@ public inductive Command where
   | operations
   /-- Observe activities for the latest visible runs. -/
   | steps
+  /-- Read a provider log addressed through a retained invocation. -/
+  | log (key : LogKey)
   /-- Read one named jobset's observation. -/
   | read (project name : String)
   /-- List the retained run identities for a jobset. -/
@@ -598,5 +656,16 @@ public structure Service where
   /-- Project the configured and retained selections for one job. -/
   jobPage : String → String → List String → Option HistoryCursor → Nat → IO JobResult :=
     fun _ _ _ _ _ => throw (IO.userError "job history unavailable")
+
+  /-- Optional derivation log provider scoped to this service's observations. -/
+  logReader : Option (LogKey → IO (Option BuildLog)) := none
+
+/-- Capability alone says nothing about whether a particular log exists. -/
+public def Service.logsEnabled (service : Service) : Bool :=
+  service.logReader.isSome
+
+/-- A missing provider or absent log supplies no text. A read can also fail. -/
+public def Service.log (service : Service) (key : LogKey) : IO (Option BuildLog) :=
+  service.logReader.elim (pure none) (· key)
 
 end Hydra.Jobset

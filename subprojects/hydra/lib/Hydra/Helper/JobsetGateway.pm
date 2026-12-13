@@ -2,6 +2,7 @@ package Hydra::Helper::JobsetGateway;
 
 use strict;
 use warnings;
+use Encode qw(encode_utf8);
 use HTTP::Request;
 use JSON::MaybeXS qw(encode_json is_bool);
 use JSON::PP ();
@@ -76,7 +77,7 @@ sub _json_object {
     my $result = eval { JSON::PP->new->utf8->allow_bignum->decode($response->content) };
     die "Jobset gateway returned an invalid JSON object\n" unless ref $result eq 'HASH';
     # Each reply selects one operation result or a tagged error.
-    my @tags = grep { exists $result->{$_} } qw(jobset jobsets runs run job steps operations accepted code);
+    my @tags = grep { exists $result->{$_} } qw(jobset jobsets runs run job log steps operations accepted code);
     die "Jobset gateway returned an ambiguous reply\n"
         unless @tags == 1 && ($tags[0] eq 'code' || !exists $result->{error});
     return $result;
@@ -128,6 +129,13 @@ sub valid_segmented_name {
 sub _valid_output {
     my ($output) = @_;
     return _string($output) && $output =~ /[^\t\n\r ]/ && $output ne '*' && $output !~ /[,^#]/;
+}
+
+# The log command accepts only a name and output, never a store path or worker.
+sub valid_selection {
+    my ($selection) = @_;
+    return ref $selection eq 'HASH' && keys %$selection == 2
+        && valid_segmented_name($selection->{name}) && _valid_output($selection->{output});
 }
 
 sub _check_selections {
@@ -283,6 +291,7 @@ sub read_jobset {
         unless $jobset->{project} eq $project && $jobset->{name} eq $name;
     die "Jobset gateway returned an incomplete jobset\n"
         unless exists $jobset->{latest} && _string($jobset->{source})
+        && (!exists $jobset->{logsEnabled} || is_bool($jobset->{logsEnabled}))
         && (!defined $jobset->{epoch} || _epoch($jobset->{epoch}))
         && ref $jobset->{selections} eq 'ARRAY';
     _check_selections($jobset->{selections});
@@ -451,6 +460,48 @@ sub _check_history_page {
     }
 }
 
+sub valid_log_step {
+    my ($step) = @_;
+    return ref $step eq 'HASH' && keys %$step == 2 && _nat($step->{ordinal})
+        && _string($step->{subject}) && length $step->{subject};
+}
+
+sub read_build_log {
+    my ($self, $project, $name, $epoch, $id, $selection, $step) = @_;
+    die "Invalid jobset log request\n"
+        unless _epoch($epoch) && defined $id && !ref $id && $id =~ /\A(?:0|[1-9][0-9]*)\z/
+        && valid_selection($selection)
+        && (!defined $step || valid_log_step($step));
+    my $json = JSON::MaybeXS->new(utf8 => 1, canonical => 1);
+    my $token = $json->encode($selection);
+    my $path = _jobset_path($project, $name) . "/logs/$epoch/$id/" . uri_escape($token);
+    # The subject checks that the ordinal still refers to the same recorded step.
+    # Only the service may choose a store path from its own record.
+    $path .= '/' . uri_escape($json->encode($step)) if defined $step;
+    my $response = $self->_request('GET', $path);
+    return undef if $response->code == 404 && (_json_object($response)->{code} // '') eq 'unknown_log';
+    my $log = _json_reply($response)->{log};
+    die "Jobset gateway returned an invalid log\n"
+        unless ref $log eq 'HASH' && keys %$log == 5
+        && _string($log->{source}) && $log->{source} =~ /[^\t\n\r ]/
+        && _string($log->{derivationPath}) && length $log->{derivationPath}
+        && _string($log->{text}) && length(encode_utf8($log->{text})) <= 65536
+        && is_bool($log->{truncated});
+    my $key = $log->{key};
+    die "Jobset gateway returned a different log key\n"
+        unless ref $key eq 'HASH' && keys %$key == 6
+        && _string($key->{project}) && $key->{project} eq $project
+        && _string($key->{name}) && $key->{name} eq $name
+        && _epoch($key->{epoch}) && $key->{epoch} eq $epoch
+        && _nat($key->{id}) && compare_ids($key->{id}, $id) == 0
+        && valid_selection($key->{selection}) && $json->encode($key->{selection}) eq $token
+        && exists $key->{step} && (defined $step
+            ? valid_log_step($key->{step}) && compare_ids($key->{step}{ordinal}, $step->{ordinal}) == 0
+                && $key->{step}{subject} eq $step->{subject} && $log->{derivationPath} eq $step->{subject}
+            : !defined $key->{step});
+    return $log;
+}
+
 sub read_run {
     my ($self, $project, $name, $epoch, $id) = @_;
     die "Invalid run identity\n"
@@ -459,6 +510,7 @@ sub read_run {
     my $detail = $self->_history_reply($project, $name, "/runs/$epoch/$id", 'unknown_run') // return undef;
     die "Jobset gateway returned a different run\n"
         unless _epoch($detail->{epoch}) && $detail->{epoch} eq $epoch
+        && (!exists $detail->{logsEnabled} || is_bool($detail->{logsEnabled}))
         && ref $detail->{run} eq 'HASH'
         && ref $detail->{selections} eq 'ARRAY';
     my $selected = _check_selections($detail->{selections});

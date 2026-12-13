@@ -88,14 +88,14 @@ public theorem cut_ends {events : List (Event command)} {after : Phase command}
 
 /-- A returned detail cannot identify another project or jobset. -/
 public theorem detail_matches {project name : String} (answer : Reply (.read project name))
-    (detail : Detail) (present : answer.map Subtype.val = some detail) :
+    (detail : Detail) (present : answer.map (fun x => x.1.val) = some detail) :
     detail.project = project ∧ detail.name = name := by
   cases answer with
   | none => cases present
   | some exactDetail =>
-    have equal : exactDetail.val = detail := Option.some.inj present
+    have equal : exactDetail.1.val = detail := Option.some.inj present
     subst detail
-    exact exactDetail.property
+    exact exactDetail.1.property
 
 /-- The participants of the application exchange. -/
 public inductive Role where
@@ -200,9 +200,9 @@ public theorem exchange_trace (observes : Observes) (request : Command) (gateway
   exact ⟨final, .stepL (requestStep observes request gatewayValue) (.stepL received .refl), rfl, fun _ => rfl⟩
 
 /-- The bridge exposes the original detail exactly when both names match. -/
-public theorem checkedRead_observed_iff (project name : String) (detail : Detail) :
-    (∃ reply, checkedRead project name (some detail) = .observed reply ∧
-      reply.map Subtype.val = some detail) ↔ detail.project = project ∧ detail.name = name := by
+public theorem checkedRead_observed_iff (enabled : Bool) (project name : String) (detail : Detail) :
+    (∃ reply, checkedRead enabled project name (some detail) = .observed reply ∧
+      reply.map (fun x => (x.1.val, x.2)) = some (detail, enabled)) ↔ detail.project = project ∧ detail.name = name := by
   simp only [checkedRead]
   split <;> simp_all
 
@@ -224,17 +224,17 @@ public def admissible : Observes
 
 /-- Every checked service response admits a projected exchange under
 the key and trigger identity restrictions. -/
-public theorem checked_exchange (request : Command) (raw : ServiceReply request) (old : Value) :
+public theorem checked_exchange (enabled : Bool) (request : Command) (raw : ServiceReply request) (old : Value) :
     ∃ final : Configuration,
       (endpointLts admissible).MTr (initial request old)
         [.com .caller .gateway (.command request),
-         .com .gateway .caller (.result request (checkReply request raw))] final ∧
-      final.store .caller () = .result request (checkReply request raw) ∧
+         .com .gateway .caller (.result request (checkReply enabled request raw))] final ∧
+      final.store .caller () = .result request (checkReply enabled request raw) ∧
       ∀ role, final.net role = .nil := by
   apply exchange_trace
   cases request with
   | list | operations | steps => trivial
-  | read | history | historyPage | jobPage | run => trivial
+  | read | history | historyPage | jobPage | run | log => trivial
   | trigger project name force identity =>
     cases raw <;> try exact True.intro
     by_cases h : identity.any (fun id => !id.trimAscii.isEmpty) = true <;>
@@ -242,10 +242,10 @@ public theorem checked_exchange (request : Command) (raw : ServiceReply request)
 
 /-- Even when the service has produced a checked response, a caller that
 observes a cut cannot later receive that response in the same invocation. -/
-public theorem cut_excludes_checked_reply (request : Command) (raw : ServiceReply request)
+public theorem cut_excludes_checked_reply (enabled : Bool) (request : Command) (raw : ServiceReply request)
     (after : Phase request) :
     (caller request).MTr .ready [.request, .cut] .cut ∧
-      ¬ (caller request).MTr .cut [.response (checkReply request raw)] after := by
+      ¬ (caller request).MTr .cut [.response (checkReply enabled request raw)] after := by
   exact ⟨cut_trace request, fun trace => by cases (cut_ends trace).1⟩
 
 end Hydra.Protocol.JobsetGateway

@@ -133,6 +133,12 @@ pkgs.runCommand "hydra-lean-laws" { } ''
   ''}
   echo "Checking jobset registration and evaluator journal recovery across processes"
   check_lean --run ${./JobsetGateway.lean} ${pkgs.lib.getExe pkgs.curl}
+  (
+    root="$TMPDIR/jobset-logs"
+    mkdir -p "$root/store"
+    export NIX_STORE_DIR="$root/store" NIX_LOG_DIR="$root/log" NIX_STATE_DIR="$root/state"
+    check_lean --run ${./JobsetGateway.lean} --logs ${pkgs.nix}/bin/nix-store "$root"
+  )
   ${pkgs.coreutils}/bin/timeout --kill-after=5s 60s \
     ${leanLibrary}/bin/hydra-lean -DwarningAsError=true --run ${./JobsetRunRegistry.lean} \
     record ${pkgs.sqlite.bin}/bin/sqlite3 "$PWD/jobset-runs.sqlite3"

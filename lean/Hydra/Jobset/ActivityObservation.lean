@@ -2,6 +2,7 @@ module
 
 public import Hydra.Jobset.Service
 import all Hydra.Jobset.Service
+import all Hydra.Store.Realization.Activity
 
 /-! Attribute a displayed step to one selected build in one retained invocation. -/
 
@@ -48,6 +49,44 @@ public theorem RunDetail.activity_iff (detail : RunDetail) (key : ActivityKey) (
   | nil => simp
   | cons b bs =>
     cases bs <;> simp [and_assoc, Option.bind_eq_some_iff]
+
+/-- Resolving a step to a path requires a unique configured selection
+and a unique admitted build. It reads exactly that trace position and
+checks the expected subject without relying on a verdict. -/
+public theorem LogKey.resolve_step_iff (key : LogKey) (detail : RunDetail) (step : LogStep)
+    (atStep : key.step = some step) (path : String) :
+    key.resolve detail = some path ↔
+      detail.epoch.trimAscii.isEmpty = false ∧ detail.project = key.project ∧
+      detail.name = key.name ∧ detail.epoch = key.epoch ∧ detail.run.id = key.id ∧
+      detail.selections.toList.filter (· == key.selection) = [key.selection] ∧
+      ∃ build trace activity,
+        detail.run.builds.toList.filter (·.selection == key.selection) = [build] ∧
+        build.activities = some trace ∧ trace[step.ordinal]? = some activity ∧
+        activity.kind = .build ∧ activity.subject.isEmpty = false ∧
+        activity.subject = step.subject ∧ activity.subject = path := by
+  have kind (k : ActivityKind) : (k == .build) = true ↔ k = .build := by
+    cases k <;> constructor <;> intro h <;> first | rfl | contradiction
+  unfold LogKey.resolve
+  cases h : detail.run.builds.toList.filter (·.selection == key.selection) with
+  | nil => simp [guard]
+  | cons b bs =>
+    cases bs <;> simp [guard, atStep, kind, Option.bind_eq_some_iff, and_assoc]
+
+/-- A build-level lookup uses only the unique admission in the selected
+invocation. A result path, publication or status cannot supply a log key. -/
+public theorem LogKey.resolve_build_iff (key : LogKey) (detail : RunDetail)
+    (atBuild : key.step = none) (path : String) :
+    key.resolve detail = some path ↔
+      detail.epoch.trimAscii.isEmpty = false ∧ detail.project = key.project ∧
+      detail.name = key.name ∧ detail.epoch = key.epoch ∧ detail.run.id = key.id ∧
+      detail.selections.toList.filter (· == key.selection) = [key.selection] ∧
+      ∃ build, detail.run.builds.toList.filter (·.selection == key.selection) = [build] ∧
+        build.derivationPath.isEmpty = false ∧ build.derivationPath = path := by
+  unfold LogKey.resolve
+  cases h : detail.run.builds.toList.filter (·.selection == key.selection) with
+  | nil => simp [guard]
+  | cons b bs =>
+    cases bs <;> simp [guard, atBuild, Option.bind_eq_some_iff, and_assoc]
 
 /-- The scheduled decision alone carries no activity trace. -/
 public theorem Build.scheduled_no_activities (selection status drv outputs message) :

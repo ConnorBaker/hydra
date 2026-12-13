@@ -10,7 +10,8 @@ use Hydra::Helper::JobsetGateway;
 use Hydra::Helper::JobsetComparison qw(compare_runs);
 use Hydra::Config;
 use JSON::MaybeXS ();
-use MIME::Base64 qw(encode_base64url);
+use JSON::PP ();
+use MIME::Base64 qw(encode_base64url decode_base64url);
 use URI::Escape qw(uri_escape_utf8);
 use UUID::URandom qw(create_uuid_string);
 
@@ -42,7 +43,7 @@ sub gatewayJobName {
 sub jobsetChain :Chained('/') :PathPart('jobset') :CaptureArgs(2) {
     my ($self, $c, $projectName, $jobsetName) = @_;
 
-    my $detail = $c->action->name =~ /\Agateway_(?:runs?|build)\z/;
+    my $detail = $c->action->name =~ /\Agateway_(?:runs?|build|step|log|step_log)\z/;
     if ($c->stash->{jobsetGatewayOnly}) {
         notFound($c, "This jobset page is unavailable.") unless $detail || $c->action->name eq 'jobset';
         my $method = $c->request->method;
@@ -82,9 +83,23 @@ sub jobset :Chained('jobsetChain') :PathPart('') :Args(0) :ActionClass('REST::Fo
 
 # A selection identifies one output of one segmented attribute path. Compare
 # the canonical token from the service instead of parsing the rendered label.
+sub gatewayToken {
+    my ($self, $array) = @_;
+    return encode_base64url(JSON::MaybeXS::encode_json($array));
+}
+
+
+sub gatewayDecodeToken {
+    my ($self, $token) = @_;
+    my $value = eval { JSON::PP->new->utf8->allow_bignum->decode(decode_base64url($token)) };
+    return undef unless ref $value eq 'ARRAY' && eval { $self->gatewayToken($value) eq $token };
+    return $value;
+}
+
+
 sub _selectionToken {
     my ($selection) = @_;
-    return encode_base64url(JSON::MaybeXS::encode_json([$selection->{name}, $selection->{output}]));
+    return __PACKAGE__->gatewayToken([$selection->{name}, $selection->{output}]);
 }
 
 
@@ -251,6 +266,7 @@ sub _gatewayRun {
     notFound($c, 'This run is unavailable.') unless defined $detail;
     $self->_gatewayView($c, $detail->{epoch}, $detail->{run});
     $c->stash->{gatewaySelections} = $detail->{selections};
+    $c->stash->{gatewayLogsEnabled} = $detail->{logsEnabled};
     return $detail->{run};
 }
 
@@ -263,14 +279,91 @@ sub gateway_run :Chained('jobsetChain') :PathPart('run') :Args(2) {
 }
 
 
-sub gateway_build :Chained('jobsetChain') :PathPart('build') :Args(3) {
+sub gateway_build_key :Chained('jobsetChain') :PathPart('build') :CaptureArgs(3) {
     my ($self, $c, $epoch, $id, $token) = @_;
+    my $parts = $self->gatewayDecodeToken($token);
+    notFound($c, 'Invalid build reference.')
+        unless $epoch =~ /\A[1-9][0-9]{0,39}\z/ && $id =~ /\A(?:0|[1-9][0-9]*)\z/
+            && $parts && @$parts == 2;
+    my $selection = { name => $parts->[0], output => $parts->[1] };
+    notFound($c, 'Invalid build selection.') unless Hydra::Helper::JobsetGateway::valid_selection($selection);
+    my $stash = $c->stash;
+    $stash->{gatewayBuildKey} = [$epoch, $id, $selection];
+    $stash->{gatewayBuildLink} = $self->gatewayBuildUrl($c, @{$stash->{gatewayJobsetName}}, $epoch, $id, $selection);
+}
+
+
+sub _gatewayBuild {
+    my ($self, $c) = @_;
+    my ($epoch, $id, $selection) = @{$c->stash->{gatewayBuildKey}};
     my $run = $self->_gatewayRun($c, $epoch, $id);
+    my $token = _selectionToken($selection);
     my ($build) = grep { _selectionToken($_->{selection}) eq $token } @{$run->{builds}};
     notFound($c, 'This build is unavailable.') unless $build;
     $c->stash->{gatewayBuild} = $build;
+    return $build;
+}
+
+
+sub gateway_build :Chained('gateway_build_key') :PathPart('') :Args(0) {
+    my ($self, $c) = @_;
+    my $build = $self->_gatewayBuild($c);
     $c->stash->{template} = 'jobset-gateway-build.tt';
     $self->status_ok($c, entity => $build);
+}
+
+
+sub gateway_step_number :Chained('gateway_build_key') :PathPart('step') :CaptureArgs(1) {
+    my ($self, $c, $number) = @_;
+    # Display numbers start at one. Check exact integer conversion before indexing.
+    notFound($c, 'Invalid step number.')
+        unless $number =~ /\A[1-9][0-9]*\z/ && JSON::MaybeXS::encode_json([0 + $number]) eq "[$number]";
+    $c->stash->{gatewayStepNumber} = $number;
+}
+
+
+sub gateway_step :Chained('gateway_step_number') :PathPart('') :Args(0) {
+    my ($self, $c) = @_;
+    my $build = $self->_gatewayBuild($c);
+    my $number = $c->stash->{gatewayStepNumber};
+    notFound($c, 'This step is unavailable.') unless $build->{activities} && $number <= @{$build->{activities}};
+    my $step = $build->{activities}->[$number - 1];
+    $c->stash->{gatewayStep} = $step;
+    $c->stash->{template} = 'jobset-gateway-step.tt';
+    $self->status_ok($c, entity => $step);
+}
+
+
+sub gateway_log :Chained('gateway_build_key') :PathPart('log') :Args(0) {
+    my ($self, $c) = @_;
+    $self->_gatewayLog($c, undef);
+}
+
+
+sub gateway_step_log :Chained('gateway_step_number') :PathPart('log') :Args(1) {
+    my ($self, $c, $token) = @_;
+    my $expected = $self->gatewayDecodeToken($token);
+    notFound($c, 'Invalid step reference.') unless $expected && @$expected == 1;
+    # The service checks the expected subject against the recorded build step.
+    my $step = {ordinal => $c->stash->{gatewayStepNumber} - 1, subject => $expected->[0]};
+    notFound($c, 'Invalid step reference.') unless Hydra::Helper::JobsetGateway::valid_log_step($step);
+    $self->_gatewayLog($c, $step);
+}
+
+
+sub _gatewayLog {
+    my ($self, $c, $step) = @_;
+    badRequest($c, 'A log link takes no query parameters.') if keys %{$c->req->query_parameters};
+    my $stash = $c->stash;
+    my $log = $self->gatewayRequest($c, sub {
+        $_[0]->read_build_log(@{$stash->{gatewayJobsetName}}, @{$stash->{gatewayBuildKey}}, $step)
+    });
+    notFound($c, 'No log is available. The recorded build or step may have changed, or log access may be disabled.')
+        unless defined $log;
+    $stash->{gatewayJobName} = \&gatewayJobName;
+    $stash->{gatewayLog} = $log;
+    $stash->{template} = 'jobset-gateway-log.tt';
+    $self->status_ok($c, entity => $log);
 }
 
 

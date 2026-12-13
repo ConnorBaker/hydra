@@ -169,7 +169,7 @@ theorem retry_and_detail {list read wake} (uses : first.Uses old)
         current.latest (scopeBytes (p,n)) a = .ok (observe v (.latest (scopeBytes (p,n)))) b →
         dispatch (front.gateway list' (front.readDetail jobs reader) wake') (.read p n) a =
           .ok (.observed reply) c →
-        ∃ detail shown, reply = some detail ∧ detail.val.latest = some shown ∧
+        ∃ detail shown, reply = some detail ∧ detail.1.val.latest = some shown ∧
           ((shown.id = id ∧ shown.source = r.val.binding.source) ∨
             (id < shown.id ∧ ∃ cmd attempt, issued cmd attempt ∧
               cmd.call.address.1 = scopeBytes (p,n) ∧ attempt.invocation.toNat = shown.id))) := by
@@ -186,7 +186,7 @@ theorem retry_and_detail {list read wake} (uses : first.Uses old)
     obtain ⟨last, hit, sent, relation⟩ := latest served saved
     rw [hit] at raw
     obtain ⟨shown, present, sameId, sameSource⟩ :=
-      detail_origin (reader := reader) (jobs := jobs) used raw ((detail_iff detail).mp done)
+      detail_origin (reader := reader) (jobs := jobs) used raw ((detail_iff detail).mp done).1
     refine ⟨detail, shown, rfl, present, ?_⟩
     rcases relation with rfl | newer
     · exact .inl ⟨sameId.trans number, sameSource token r.val rfl decoded⟩

@@ -21,7 +21,7 @@ theorem endpoint_iff (service : Service) (s : Token) (c : Command) (old sent rec
     (∃ final, (endpointLts (dispatched service s)).MTr (initial c old)
       [.com .caller .gateway sent, .com .gateway .caller received] final) ↔
       sent = .command c ∧
-        ((∃ raw t, operation service c s = .ok raw t ∧ received = .result c (checkReply c raw)) ∨
+        ((∃ raw t, operation service c s = .ok raw t ∧ received = .result c (checkReply service.logsEnabled c raw)) ∨
          (∃ cause u, operation service c s = .error cause u ∧ received = .result c .unavailable)) := by
   constructor
   · rintro ⟨final, trace⟩
@@ -120,8 +120,8 @@ theorem reuse_is_not_replay {service : Service} {s t : Token} {p n k : String} {
     let localReply : Result c := .observed (.accepted id true)
     let replay : Result c := .observed (.registered id true)
     let traces := callerTraces (dispatched service s) c
-    checkReply c (.accepted id true) = localReply ∧
-      checkReply c (.registered id true) = replay ∧
+    checkReply service.logsEnabled c (.accepted id true) = localReply ∧
+      checkReply service.logsEnabled c (.registered id true) = replay ∧
       [.request, .response replay] ∈ traces ∧
       [.request, .cut] ∈ traces ∧
       [.request, .response localReply] ∉ traces := by
@@ -185,7 +185,8 @@ private theorem run_exchange_iff {service : Service} {t : Token}
     (∃ final, (endpointLts (dispatched service t)).MTr (initial run old)
       [.com .caller .gateway (.command run),
        .com .gateway .caller (.result run (.observed answer))] final) ↔
-      ∃ v, service.run p n epoch id t = .ok (answer.map Subtype.val) v := by
+      ∃ v, service.run p n epoch id t = .ok (answer.map fun x => x.1.val) v ∧
+        answer.all (fun x => x.2 == service.logsEnabled) := by
   intro run
   constructor
   · rintro ⟨_, trace⟩
@@ -214,7 +215,8 @@ theorem history_run_iff (first second : Service) (s t : Token) (old next : Value
          .com .gateway .caller (.result run (.observed answer))] final) ↔
       (∃ h u, first.history p n s = .ok (some h) u ∧ h.project = p ∧ h.name = n ∧
         h.runs[index]? = some ⟨some epoch, id⟩) ∧ ¬epoch.trimAscii.isEmpty = true ∧
-      ∃ v, second.run p n epoch id t = .ok (answer.map Subtype.val) v := by
+      ∃ v, second.run p n epoch id t = .ok (answer.map fun x => x.1.val) v ∧
+        answer.all (fun x => x.2 == second.logsEnabled) := by
   intro query run
   constructor
   · rintro ⟨received, listed, final, history, selection, lookup⟩
@@ -270,7 +272,8 @@ theorem page_run_iff (first second : Service) (s t : Token) (old next : Value)
          .com .gateway .caller (.result run (.observed answer))] final) ↔
       (∃ u, first.historyPage p n cursor limit s = .ok (.page page) u) ∧
       (page.runs[index]? = some ⟨some epoch, id⟩ ∧ ¬epoch.trimAscii.isEmpty = true) ∧
-      ∃ v, second.run p n epoch id t = .ok (answer.map Subtype.val) v := by
+      ∃ v, second.run p n epoch id t = .ok (answer.map fun x => x.1.val) v ∧
+        answer.all (fun x => x.2 == second.logsEnabled) := by
   intro query run
   let response : Reply query := ⟨.page page, valid⟩
   constructor
@@ -327,5 +330,55 @@ theorem job_page_iff (service : Service) (s : Token) (old : Value)
     refine ⟨t, ?_⟩
     rw [dispatch_outcome]
     simp [operation, query, invoke, read, checkReply, valid]
+
+/-- At the projected endpoints a missing log is possible only for a
+disabled reader or an explicit miss. A present checked log is the exact
+value returned by the configured reader on this key. -/
+theorem log_exchange_iff (service : Service) (s : Token) (old : Value)
+    (key : Jobset.LogKey) (answer : Reply (.log key)) :
+    (∃ final, (endpointLts (dispatched service s)).MTr (initial (.log key) old)
+      [.com .caller .gateway (.command (.log key)),
+       .com .gateway .caller (.result (.log key) (.observed answer))] final) ↔
+      (service.logReader = none ∧ answer = none) ∨
+      ∃ reader t, service.logReader = some reader ∧
+        reader key s = .ok (answer.map Subtype.val) t := by
+  rw [endpoint_iff]
+  simp only [operation, invoke, Service.log]
+  cases service.logReader with
+  | none =>
+    have disabled : (pure none : IO (Option Jobset.BuildLog)) s = .ok none s := rfl
+    simp [disabled, checkReply]
+  | some reader =>
+    cases result : reader key s with
+    | error => simp [result]
+    | ok raw t =>
+      cases raw with
+      | none => cases answer <;> simp [result, checkReply]
+      | some item =>
+        by_cases good : logMatches key item
+        · cases answer <;> simp [result, checkReply, good, Subtype.ext_iff]
+          exact eq_comm
+        · cases answer with
+          | none => simp [result, checkReply, good]
+          | some log =>
+            have other : item ≠ log.val := by rintro rfl; exact good log.property
+            simp [result, checkReply, good, other]
+
+/-- Changing log support is visible on a present jobset even when both
+gateways answer every log request with absence. -/
+theorem log_support_visible {service other : Service} {s t : Token} (u : Token)
+    {p n : String} (detail : { d : Jobset.Detail // d.project = p ∧ d.name = n })
+    (read : service.read p n s = .ok (some detail.val) t)
+    (changed : service.logsEnabled ≠ other.logsEnabled) :
+    ¬ callerTraces (dispatched service s) (.read p n) ⊆
+      callerTraces (dispatched other u) (.read p n) := by
+  let answer : Result (.read p n) := .observed (some (detail, service.logsEnabled))
+  have seen : dispatched service s (.read p n) answer :=
+    ⟨t, (detail_iff (detail, service.logsEnabled)).mpr ⟨read, rfl⟩⟩
+  intro compatible
+  have possible : [.request, .response answer] ∈ callerTraces (dispatched service s) (.read p n) :=
+    ⟨⟨_, response_trace _⟩, by simpa using seen⟩
+  obtain ⟨_, done⟩ := (compatible possible).2 answer (by simp)
+  exact changed ((detail_iff (detail, service.logsEnabled)).mp done).2
 
 end Hydra.Web.Http.Observation

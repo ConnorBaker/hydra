@@ -54,6 +54,18 @@ derivation path. Open each run’s build to compare steps. Nix can reuse
 existing outputs even on your first run, so you may see fewer steps or
 none. An empty list alone cannot confirm a cache hit.
 
+## Optional local build logs
+
+Only enable logs if everyone who can reach the UI and gateway may read
+builder output, which can contain secrets. Add `"localBuildLogs": true`
+at the top level of [gateway.json](gateway.json), restart Hydra and
+evaluate again. This requires a `local` or `daemon` store without a
+worker pool.
+
+On a build or a build activity, click **View log** for up to 64 KiB from
+the end of the current Nix log for that derivation. It may come from a
+different attempt. The built-in greeting often produces an empty log.
+
 ## Stop
 
 Press Ctrl+C in the launch terminal to free loopback ports 3000 (web UI)

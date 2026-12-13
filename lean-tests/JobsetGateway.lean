@@ -1,3 +1,4 @@
+import Hydra.Store.Nix.Log
 import Hydra.Web.Jobsets
 import Hydra.Web.Jobsets.NamedQueue
 import Hydra.Web.Jobsets.Remote
@@ -41,7 +42,20 @@ private def checkCommands (curl : System.FilePath) : IO Unit := do
     configured := #["dev"]
     history := ⟨"fixture", "publication", #[bound], 0, some bound, none⟩
     rows := #[⟨bound, #["out", "dev"], some ⟨.running, .succeeded, #[⟨"out", .succeeded⟩]⟩⟩] }
+  let key : Hydra.Jobset.LogKey := ⟨"fixture", "publication", "71", 9, ⟨["a.b"], "out"⟩, none⟩
+  let step := { key with step := some ⟨0, "/step.drv"⟩ }
+  let log : Hydra.Jobset.BuildLog := ⟨step, "/step.drv", "", false, "fixture"⟩
+  -- Both readers miss, but the same detail reveals which service offers lookup.
+  for enabled in [false, true] do
+    let reader := if enabled then some (fun _ => pure none) else service.logReader
+    let gateway := { service with logReader := reader }
+    let .observed none ← Hydra.Web.Http.dispatch gateway (.log key)
+      | throw (IO.userError "missing log treated as evidence")
+    let .observed (some (_, flag)) ← Hydra.Web.Http.dispatch gateway (.read key.project key.name)
+      | throw (IO.userError "missing detail")
+    unless flag == enabled do throw (IO.userError "dropped log capability")
   let service := { service with
+    logReader := some fun request => pure (if request.step.isSome then some log else none)
     jobPage := fun _ _ _ cursor limit => do
       unless limit == 1 do throw (IO.userError "changed page width")
       if cursor.isSome then return .expired
@@ -67,7 +81,18 @@ private def checkCommands (curl : System.FilePath) : IO Unit := do
     request "steps" 200 (Json.mkObj [("steps", Json.arr #[])]) #[]
     request "steps" 500 failure #[]
     let check := fun (path : String) => request s!"jobsets/{path}"
-    check "fixture/publication" 200 (Json.mkObj [("jobset", toJson detail)]) #[]
+    check "fixture/publication" 200
+      (Json.mkObj [("jobset", (toJson detail).setObjVal! "logsEnabled" true)]) #[]
+    let logs := "fixture/publication/logs/71/9/%7B%22name%22%3A%5B%22a.b%22%5D%2C%22output%22%3A%22out%22"
+    let activity := fun (i : Nat) => logs ++ "%7D/%7B%22ordinal%22%3A" ++ toString i ++
+      "%2C%22subject%22%3A%22%2Fstep.drv%22%7D"
+    check (logs ++ "%7D") 404
+      (Json.mkObj [("error", toJson "unknown log"), ("code", toJson "unknown_log")]) #[]
+    check (activity 0) 200 (Json.mkObj [("log", toJson log)]) #[]
+    check (activity 1) 500 failure #[]
+    check (activity 0) 405 (Json.mkObj [("error", toJson "expected GET")]) #["--request", "POST"]
+    check (logs ++ "%2C%22step%22%3A0%7D") 400
+      (Json.mkObj [("error", toJson "invalid log request"), ("code", toJson "invalid_log")]) #[]
     let jobs := "fixture/publication/jobs/"
     let dotted := jobs ++ "%5B%22a.b%22%5D/page/1/"
     check (dotted ++ "first") 200 (toJson page) #[]
@@ -428,6 +453,32 @@ private def checkDirect : IO Unit := do
       unless shown.outputPath.isNone && shown.worker.isNone do
         throw (IO.userError "displayed a conflicting historical output")
 
+-- Seed this test's private log directory. Only nix-store reads it.
+private def checkLogs (nixStore root : System.FilePath) : IO Unit := do
+  let store := root / "store"
+  let folder := root / "log" / "drvs" / "00"
+  IO.FS.createDirAll folder
+  let name := "000000000000000000000000000000-fixture.drv"
+  let drv := (store / ("00" ++ name)).toString
+  let read ← Hydra.Store.Nix.openLogReader nixStore "local" store
+  unless !(← (Hydra.Store.Nix.openLogReader nixStore "ssh://invalid" store).toBaseIO).isOk &&
+      (← read drv).isNone do
+    throw (IO.userError "accepted remote store or absent log")
+  let file := folder / name
+  for value in ["", "first\n", "replacement\n"] do
+    IO.FS.writeFile file value
+    let some log ← read drv | throw (IO.userError "missing local Nix log")
+    unless log.text == value && !log.truncated do throw (IO.userError "wrong local Nix log")
+  unless (← read ((store / "." / ("00" ++ name)).toString)).isNone do
+    throw (IO.userError "accepted a noncanonical log path")
+  -- Cut inside the first scalar and preserve the last line.
+  let tail := String.ofList (List.replicate 65530 'x') ++ "end\n"
+  IO.FS.writeFile file ("€" ++ tail)
+  unless (← read drv).any (fun log => log.truncated && log.text == tail) do
+    throw (IO.userError "wrong UTF-8 log tail")
+  IO.FS.writeBinFile file ⟨#[65, 255, 66]⟩
+  unless (← read drv).isNone do throw (IO.userError "invalid UTF-8 log appeared as text")
+
 -- IDs above the JavaScript integer range remain distinct inside the adapter.
 -- A failed child also emits a stop. No status follows from closure.
 private def checkActivities : IO Unit := do
@@ -454,6 +505,7 @@ private def checkActivities : IO Unit := do
   unless empty.any (·.isEmpty) && (parse line).isNone && (parse (a ++ "\n" ++ a)).isNone &&
       (parse (start 1 105 path)).isNone && (parse (start 1 108 "/private/other")).isNone do
     throw (IO.userError "invented or ambiguous activity evidence")
+  let parentDrv := "/nix/store/22222222222222222222222222222222-parent.drv"
   let job : Jobset := ⟨"demo", "steps", true, "source", #[], #[⟨["child"], "out"⟩]⟩
   let calls ← IO.mkRef (0 : Nat)
   -- Replacing a configured dispatcher must also replace its observed path.
@@ -462,13 +514,16 @@ private def checkActivities : IO Unit := do
     evaluate := fun _ => {
       interpret := fun (report, _) => (report.name, report.result)
       run := fun emit => do
-        emit (⟨["child"], .ok ⟨drv, #[("out", none)]⟩⟩, "")
+        emit (⟨["child"], .ok ⟨parentDrv, #[("out", none)]⟩⟩, "")
         return .ok () }
     dispatch := fun observer _ => do
       calls.modify (· + 1)
       if let some observe := observer then observe rows
       throw (IO.userError "client failure") }
-  let service ← openWith #[job] runtime
+  let reads ← IO.mkRef (#[] : Array String)
+  let service ← openWith #[job] runtime (some fun derivation => do
+    reads.modify (·.push derivation)
+    return some ⟨"", false⟩)
   let #[never] ← service.list | throw (IO.userError "missing untriggered summary")
   let registered := { never with latest := some (.registered 1 none) }
   unless never.latest.isNone && registered.runId == some 1 && registered.epoch.isNone &&
@@ -507,6 +562,28 @@ private def checkActivities : IO Unit := do
               steps.epoch == detail.epoch && trace.selection == build.selection &&
               toJson trace.activities == toJson rows && (← calls.get) == 1 do
             throw (IO.userError "steps changed identity, evidence or repeated dispatch")
+          let some epoch := detail.epoch | throw (IO.userError "no retained epoch")
+          let key : Hydra.Jobset.LogKey := ⟨job.project, job.name, epoch, id, build.selection, none⟩
+          let disabled := { service with logReader := none }
+          unless service.logsEnabled && !disabled.logsEnabled && (← disabled.log key).isNone do
+            throw (IO.userError "log capability disagrees with configured reader")
+          let step := fun ordinal subject => { key with step := some ⟨ordinal, subject⟩ }
+          let some retained ← service.run job.project job.name epoch id
+            | throw (IO.userError "no retained build")
+          unless (key.resolve { retained with selections := #[build.selection, build.selection] }).isNone &&
+              (key.resolve { retained with run := { run with builds := #[build, build] } }).isNone do
+            throw (IO.userError "ambiguous log selection")
+          for wrong in [{ key with epoch := epoch ++ "0" }, { key with name := "other" },
+              { key with id := id + 1 }, { key with selection := ⟨["child"], "dev"⟩ },
+              step 0 parentDrv, step 1 path, step 2 path, step 4 drv] do
+            unless (← service.log wrong).isNone do throw (IO.userError "unscoped log")
+          for (query, expected) in [(key, parentDrv), (step 0 drv, drv), (step 3 drv, drv)] do
+            let some log ← service.log query | throw (IO.userError "missing derivation log")
+            unless decide (log.key = query) && log.source == "local-store" &&
+                log.derivationPath == expected && log.text.isEmpty && !log.truncated do
+              throw (IO.userError "lost log provenance or empty text")
+          unless (← reads.get) == #[parentDrv, drv, drv] && (← calls.get) == 1 do
+            throw (IO.userError "invalid log read or repeated dispatch")
           return
     IO.sleep 10
   throw (IO.userError "activity test timed out")
@@ -589,4 +666,5 @@ private def checkLocal : IO Unit := do
 def main : List String → IO Unit
   | [curl] =>
     checkCommands curl *> checkOperations *> checkDirect *> checkLocal *> checkActivities *> checkDurable *> checkEnrollment
-  | _ => throw (IO.userError "expected CURL")
+  | ["--logs", nixStore, root] => checkLogs nixStore root
+  | _ => throw (IO.userError "expected CURL or --logs NIX-STORE ROOT")

@@ -7,7 +7,7 @@ HTTP gateway and its session semantics. -/
 
 namespace Hydra.Protocol.JobsetGateway
 
-open Hydra.Jobset (Command Summary Operations StepSummary Detail History HistoryResult HistoryCursor JobResult RunDetail TriggerResult Service)
+open Hydra.Jobset (Command Summary Operations StepSummary LogKey BuildLog Detail History HistoryResult HistoryCursor JobResult RunDetail TriggerResult Service)
 
 /-- Check a returned page against the scoped request. Only a continuation
 can report that the original upper bound has expired. -/
@@ -26,18 +26,26 @@ public def jobPageMatches (p n : String) (job : List String) (cursor : Option Hi
   | .page page => page.history.project == p && page.history.name == n &&
       page.job == job && page.valid cursor limit
 
+/-- A log must cite the complete lookup. A step also fixes the reported
+derivation. Empty text is distinct from a missing reply. -/
+public def logMatches (key : LogKey) (log : BuildLog) : Bool :=
+  decide (log.key = key) && !log.source.trimAscii.isEmpty && !log.derivationPath.isEmpty &&
+    log.text.utf8ByteSize ≤ 65536 && key.step.all (·.subject == log.derivationPath)
+
 /-- The result type of a successful observation. An absent detail applies to
-the requested key. Any present detail identifies that exact key. -/
+the requested key. Any present detail identifies that exact key. Present jobset and run
+details also advertise whether the gateway provides log lookup. -/
 public abbrev Reply : Command → Type
   | .list => Array Summary
   | .operations => Operations
   | .steps => Array StepSummary
-  | .read project name => Option { detail : Detail // detail.project = project ∧ detail.name = name }
+  | .log key => Option { log : BuildLog // logMatches key log }
+  | .read project name => Option ({ detail : Detail // detail.project = project ∧ detail.name = name } × Bool)
   | .history p n => Option { h : History // h.project = p ∧ h.name = n }
   | .historyPage p n cursor limit => { r : HistoryResult // pageMatches p n cursor limit r }
   | .jobPage p n job cursor limit => { r : JobResult // jobPageMatches p n job cursor limit r }
-  | .run p n epoch id => Option { d : RunDetail // d.project = p ∧ d.name = n ∧
-      d.epoch = epoch ∧ d.run.id = id ∧ ¬epoch.trimAscii.isEmpty = true }
+  | .run p n epoch id => Option ({ d : RunDetail // d.project = p ∧ d.name = n ∧
+      d.epoch = epoch ∧ d.run.id = id ∧ ¬epoch.trimAscii.isEmpty = true } × Bool)
   | .trigger _ _ _ _ => TriggerResult
 
 /-- The observable result of a call when the authority sends a reply. -/
@@ -49,11 +57,11 @@ public inductive Result (command : Command) where
 
 /-- Check a service read before exposing it. A wrong key is a service failure,
 distinct from a successful lookup of an absent key. -/
-public def checkedRead (project name : String) (answer : Option Detail) : Result (.read project name) :=
+public def checkedRead (enabled : Bool) (project name : String) (answer : Option Detail) : Result (.read project name) :=
   match answer with
   | none => .observed none
   | some detail =>
-    if h : detail.project = project ∧ detail.name = name then .observed (some ⟨detail, h⟩)
+    if h : detail.project = project ∧ detail.name = name then .observed (some (⟨detail, h⟩, enabled))
     else .unavailable
 
 /-- A history is scoped by the two requested names. The service supplies
@@ -66,13 +74,13 @@ public def checkedHistory (p n : String) (answer : Option History) : Result (.hi
     else .unavailable
 
 /-- Reusing a numeric identifier in another history cannot satisfy a run lookup. -/
-public def checkedRun (p n epoch : String) (id : Nat) (answer : Option RunDetail) :
+public def checkedRun (enabled : Bool) (p n epoch : String) (id : Nat) (answer : Option RunDetail) :
     Result (.run p n epoch id) :=
   match answer with
   | none => .observed none
   | some detail =>
     if h : detail.project = p ∧ detail.name = n ∧ detail.epoch = epoch ∧
-        detail.run.id = id ∧ ¬epoch.trimAscii.isEmpty = true then .observed (some ⟨detail, h⟩)
+        detail.run.id = id ∧ ¬epoch.trimAscii.isEmpty = true then .observed (some (⟨detail, h⟩, enabled))
     else .unavailable
 
 /-- A durable registration or replay requires an explicit occurrence identity.
@@ -90,6 +98,7 @@ public abbrev ServiceReply : Command → Type
   | .list => Array Summary
   | .operations => Operations
   | .steps => Array StepSummary
+  | .log .. => Option BuildLog
   | .read .. => Option Detail
   | .history .. => Option History
   | .historyPage .. => HistoryResult
@@ -98,17 +107,20 @@ public abbrev ServiceReply : Command → Type
   | .trigger .. => TriggerResult
 
 /-- Interpret one service response at the original decoded command. -/
-public def checkReply : (request : Command) → ServiceReply request → Result request
+public def checkReply (enabled : Bool) : (request : Command) → ServiceReply request → Result request
   | .list, summaries => .observed summaries
   | .operations, status => .observed status
   | .steps, steps => .observed steps
-  | .read project name, detail => checkedRead project name detail
+  | .log _, none => .observed none
+  | .log key, some log =>
+    if h : logMatches key log then .observed (some ⟨log, h⟩) else .unavailable
+  | .read project name, detail => checkedRead enabled project name detail
   | .history p n, history => checkedHistory p n history
   | .historyPage p n cursor limit, raw =>
     if h : pageMatches p n cursor limit raw then .observed ⟨raw, h⟩ else .unavailable
   | .jobPage p n job cursor limit, raw =>
     if h : jobPageMatches p n job cursor limit raw then .observed ⟨raw, h⟩ else .unavailable
-  | .run p n epoch id, detail => checkedRun p n epoch id detail
+  | .run p n epoch id, detail => checkedRun enabled p n epoch id detail
   | .trigger project name force identity, answer => checkedTrigger project name force identity answer
 
 /-- Select the service action with the complete decoded command. -/
@@ -116,6 +128,7 @@ public def invoke (service : Service) : (c : Command) → IO (ServiceReply c)
   | .list => service.list
   | .operations => service.operations
   | .steps => service.steps
+  | .log key => service.log key
   | .read p n => service.read p n
   | .history p n => service.history p n
   | .historyPage p n cursor limit => service.historyPage p n cursor limit
@@ -128,7 +141,7 @@ service exception leaves the response unavailable. -/
 public def handle (service : Service) (report : IO.Error → IO Unit) (c : Command) :
     IO (Result c) := do
   match ← (invoke service c).toBaseIO with
-  | .ok reply => return checkReply c reply
+  | .ok reply => return checkReply service.logsEnabled c reply
   | .error cause =>
     discard (report cause).toBaseIO
     return .unavailable

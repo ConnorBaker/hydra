@@ -33,6 +33,7 @@ import Hydra.Controller.SQLiteJobsetRunRegistry
 import Hydra.Controller.SQLiteRealizationRegistration
 import Hydra.Controller.SharedRealization
 import Hydra.Controller.StandingEvaluation
+import Hydra.Jobset.ActivityObservation
 import Hydra.Jobset.Service
 import Hydra.Protocol.JobsetRegistration.AllocationHistory
 import Hydra.Protocol.JobsetRegistration.Realization
@@ -162,8 +163,8 @@ In the {ref "local-hydra-deployment"}[local example], open *Projects*, then *loc
   * Currently selected outputs and {bpref "jobset-job-page-exchange"}[selections by run], with reported builds when available
   * All evaluated jobs, aggregate constituents and charts
 * * Inspect build steps
-  * Latest local steps per jobset and reported activities on linked builds
-  * Live progress, ordering and step comparisons across builds, individual step pages and logs
+  * Latest local steps per jobset, numbered activity pages on linked builds and optional {bpref "jobset-log-exchange"}[local derivation logs]
+  * Live progress, ordering and step comparisons across builds, and attempt-specific logs
 * * Check status
   * Latest evaluations, pending and running build counts, configured roles, limits and pool usage
   * Earlier active work, queue order, worker liveness and free capacity
@@ -234,7 +235,7 @@ Dropping every trigger ID at the local service boundary preserves the whole clie
 In `lean-tests/JobsetPlacement.lean`, the finite planner selects the first eligible worker. An injected empty plan defers the same request without calling a worker.
 
 :::theorem "http-gateway-dispatch" (parent := "jobset-web-implementation") (uses := "jobset-gateway-checked-reply, typed-gateway-registration") (lean := "Hydra.Web.Http.dispatch, Hydra.Web.Http.Observation.operation, Hydra.Web.Http.Observation.dispatch_outcome, Hydra.Web.Http.Observation.dispatch_exchange, Hydra.Web.Http.Observation.detail_iff, Hydra.Web.Http.Observation.registration_iff, Hydra.Web.Http.Observation.replay_lookup, Hydra.Web.Http.Observation.retry_registration, Hydra.Web.Http.Observation.exception_or_cut")
-The decoded handler calls the exact service command and checks its reply. Returned details match both names. Exceptions yield unavailability. Each result admits a complete projected exchange and caller trace. Loss cuts the caller session.
+The decoded handler calls the exact service command and checks its reply. Returned details match both names and carry the service’s log capability. Exceptions yield unavailability. Each result admits a complete projected exchange and caller trace. Loss cuts the caller session.
 
 After a lost registration reply, retry the project, jobset, nonblank token and force in a new session. Looking up the same raw run replays its invocation and reconciles the identical receipt across independent services and IO states. Key preservation, authentication and wire delivery remain external.
 :::
@@ -254,7 +255,7 @@ When a read raises an exception, checking the key alone would allow an absent jo
 :::
 
 :::theorem "jobset-gateway-run-lookup" (parent := "jobset-web-implementation") (uses := "jobset-gateway-endpoint, jobset-gateway-checked-reply") (lean := "Hydra.Web.Http.Observation.history_iff, Hydra.Web.Http.Observation.run_iff, Hydra.Web.Http.Observation.wrong_epoch")
-At a decoded history or run command, dispatch returns a well-keyed answer exactly when the service returns those same data. This includes explicit absence. The history keeps the service’s order.
+At a decoded history or run command, dispatch returns a well-keyed answer exactly when the service returns those same data. A present run also carries the responding service’s log capability. This check leaves explicit absence unchanged. The history keeps the service’s order.
 
 Suppose two epochs both contain run 7. If the service answers a request for the first epoch with the second epoch’s record, the projected roles can exchange unavailability. The caller cannot observe a run or even absence from that invocation.
 :::
@@ -298,6 +299,20 @@ The projected endpoints can deliver a job page exactly when the requested servic
 :::
 
 The names `["a.b"]` and `["a","b"]` would both print as `a.b` if joined with dots. A page for either name fails the other request. A cursor bounds the run numbers, so the caller repeats the job name on every page.
+
+:::theorem "jobset-log-selection" (parent := "jobset-web-implementation") (uses := "jobset-service-interface") (lean := "Hydra.Jobset.LogStep, Hydra.Jobset.LogKey, Hydra.Jobset.LogKey.resolve, Hydra.Jobset.LogKey.resolve_build_iff, Hydra.Jobset.LogKey.resolve_step_iff")
+Fix a retained run. Resolution requires the requested project, jobset, nonblank epoch and run number. The segmented job name and output must occur exactly once among its selections and identify exactly one build. A build request then resolves exactly its nonempty derivation path. A step request instead requires a build activity at the zero-based position in that build’s trace. Its recorded subject must be nonempty and equal the expected subject. The recorded value supplies the path.
+:::
+
+A position can refer to another derivation after the trace changes. Checking the subject rejects that link. Repeating the same derivation can still produce a different log.
+
+:::theorem "jobset-log-exchange" (parent := "jobset-web-implementation") (uses := "jobset-gateway-endpoint, jobset-gateway-substitution, jobset-log-selection") (lean := "Hydra.Jobset.BuildLog, Hydra.Jobset.Service.logsEnabled, Hydra.Jobset.Service.log, Hydra.Protocol.JobsetGateway.logMatches, Hydra.Web.Http.Observation.log_exchange_iff, Hydra.Web.Http.Observation.log_support_visible")
+The projected endpoints can return a present log exactly when the configured reader returns it on this key and the reply passes the checks. It must echo the full key, give a nonblank source and nonempty derivation path, match the subject for a step and contain at most 64 KiB of UTF-8 text. Empty text is a present observation. Only a disabled reader or an explicit miss permits an absence reply.
+
+Disabling a reader that always misses preserves those misses. It changes the caller trace for a present jobset detail because that reply advertises log support.
+:::
+
+The local adapter resolves the path from retained evidence. The protocol alone cannot establish that a reader used this resolver. The store’s current log may belong to another attempt and gives no build verdict. Enable logs only for readers trusted with builder output.
 
 :::theorem "jobset-history-lookup" (parent := "jobset-web-implementation") (uses := "jobset-service-interface, typed-gateway-registration") (lean := "Hydra.Web.Jobsets.DurableService.history_iff")
 For a configured jobset and positive `UInt64` run number, request one registration after the preceding number. A read returns a run exactly when the first receipt matches the number and epoch and the reader successfully observes that receipt. The reply carries its original selections, run number and source.

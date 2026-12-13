@@ -27,7 +27,8 @@ public def forgetTriggerId (service : Service) : Service :=
 /-- For arbitrary evaluation and realization effects, opening the local
 interpreter already makes trigger IDs unobservable by the service. -/
 public theorem openWith_forgets {jobsets : Array Jobset} {runtime : Runtime}
-    {service : Service} {s t : Token} (opened : openWith jobsets runtime s = .ok service t) :
+    {reader : Option LogReader} {service : Service} {s t : Token}
+    (opened : openWith jobsets runtime reader s = .ok service t) :
     forgetTriggerId service = service := by
   unfold openWith at opened
   obtain ⟨_, _, _, opened⟩ := EST.bind_ok.mp opened
@@ -53,9 +54,15 @@ public theorem withLocalService_forgets (config : Config) (use : Service → IO 
     simp only
     change EST.bind _ _ u = EST.bind _ _ u
     unfold EST.bind
-    cases next : openWith config.jobsets runtime u with
+    cases log : config.logReader u with
     | error => rfl
-    | ok service v => simp [Function.comp, openWith_forgets next]
+    | ok reader v =>
+      simp only
+      change EST.bind _ _ v = EST.bind _ _ v
+      unfold EST.bind
+      cases next : openWith config.jobsets runtime reader v with
+      | error => rfl
+      | ok service w => simp [Function.comp, openWith_forgets next]
 
 /-- With no planner supplied, successful setup excludes any configured
 planner endpoint. Without a roster the runtime labels the two local tools

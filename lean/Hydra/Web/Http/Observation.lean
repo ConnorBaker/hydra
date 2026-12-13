@@ -24,7 +24,7 @@ variable {service : Service} {c : Command} {s t : Token}
 A service exception yields unavailability after logging. -/
 theorem dispatch_outcome (service : Service) (c : Command) (s : Token) :
     dispatch service c s = match operation service c s with
-      | .ok raw u => .ok (checkReply c raw) u
+      | .ok raw u => .ok (checkReply service.logsEnabled c raw) u
       | .error cause u =>
         .ok .unavailable ((IO.eprintln s!"hydra-web-gateway: {cause}").toBaseIO u).state :=
   handle_outcome service (fun cause => IO.eprintln s!"hydra-web-gateway: {cause}") c s
@@ -40,7 +40,7 @@ theorem dispatch_exchange {answer : Result c} (old : Value)
   refine ⟨response_trace _, ?_⟩
   rw [dispatch_outcome] at done
   cases h : operation service c s with
-  | ok raw => rw [h] at done; cases done; exact checked_exchange c raw old
+  | ok raw => rw [h] at done; cases done; exact checked_exchange service.logsEnabled c raw old
   | error =>
     rw [h] at done
     cases done
@@ -49,9 +49,10 @@ theorem dispatch_exchange {answer : Result c} (old : Value)
 
 /-- A present detail is precisely the one read with the requested names,
 without an intervening service call. The key proof travels with the value. -/
-theorem detail_iff {p n : String} (detail : {d : Hydra.Jobset.Detail // d.project = p ∧ d.name = n}) :
+theorem detail_iff {p n : String} (detail : {d : Hydra.Jobset.Detail // d.project = p ∧ d.name = n} × Bool) :
     dispatch service (.read p n) s = .ok (.observed (some detail)) t ↔
-      service.read p n s = .ok (some detail.val) t := by
+      service.read p n s = .ok (some detail.1.val) t ∧ detail.2 = service.logsEnabled := by
+  obtain ⟨detail, enabled⟩ := detail
   rw [dispatch_outcome]
   simp only [operation, invoke]
   cases hx : service.read p n s with
@@ -61,7 +62,7 @@ theorem detail_iff {p n : String} (detail : {d : Hydra.Jobset.Detail // d.projec
     | none => simp [checkReply, checkedRead]
     | some d =>
       by_cases matchesKey : d.project = p ∧ d.name = n
-      · simp [checkReply, checkedRead, matchesKey, Subtype.ext_iff]
+      · simp [checkReply, checkedRead, matchesKey, Subtype.ext_iff]; grind
       · have diff : d ≠ detail.val := by rintro rfl; exact matchesKey detail.property
         simp [checkReply, checkedRead, matchesKey, diff]
 
@@ -92,7 +93,8 @@ fields come from the service observation at that key. A missing run requires
 a successful absence observation at that same key. -/
 theorem run_iff {p n epoch : String} {id : Nat} (answer : Reply (.run p n epoch id)) :
     dispatch service (.run p n epoch id) s = .ok (.observed answer) t ↔
-      service.run p n epoch id s = .ok (answer.map Subtype.val) t := by
+      service.run p n epoch id s = .ok (answer.map fun x => x.1.val) t ∧
+      answer.all (fun x => x.2 == service.logsEnabled) := by
   rw [dispatch_outcome]
   simp only [operation, invoke]
   cases service.run p n epoch id s with
@@ -103,11 +105,11 @@ theorem run_iff {p n epoch : String} {id : Nat} (answer : Reply (.run p n epoch 
     | some d =>
       simp only [checkReply, checkedRun]
       split
-      · cases answer <;> simp [Subtype.ext_iff]
+      · obtain _ | ⟨a, enabled⟩ := answer <;> simp [Subtype.ext_iff]; grind
       · cases answer with
         | none => simp
         | some a =>
-          have diff : d ≠ a.val := by rintro rfl; exact ‹¬_› a.property
+          have diff : d ≠ a.1.val := by rintro rfl; exact ‹¬_› a.1.property
           simp [diff]
 
 variable {p n k : String} {f b : Bool} {runId : Nat}

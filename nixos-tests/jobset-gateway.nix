@@ -21,7 +21,7 @@ let
           name = "hydra-gateway-" + artifact;
           inherit system builder artifact;
           allowSubstitutes = false;
-          args = [ "-c" "printf '%s\\n' \"$artifact\" > \"$out\"" ];
+          args = [ "-c" "echo \"building $artifact\" >&2; printf '%s\\n' \"$artifact\" > \"$out\"" ];
         };
       } // (if gate == null then { } else {
         waitForVerification = assert import gate == "release"; { };
@@ -71,6 +71,7 @@ let
 
   config = pkgs.writeText "jobset-gateway-test.json" (
     builtins.toJSON {
+      localBuildLogs = true;
       jobsets = [
         (jobset "gated" "first-artifact" true)
         (jobset "other" "second-artifact" false)
@@ -92,6 +93,7 @@ in
     nix.settings = {
       experimental-features = [ "nix-command" ];
       substitute = false;
+      keep-build-log = true;
     };
 
     systemd.services.hydra-jobset-gateway-test = {
@@ -200,10 +202,13 @@ in
         (build,) = run["builds"]
         assert build["outputPath"] in build_page, build_page
         steps = re.findall(
-            r'<tr>\s*<td\b[^>]*>([^<]*)</td>\s*<td\b[^>]*><code>([^<]*)</code>', build_page,
+            r'<a\s+href="([^"]+)">#([0-9]+)</a>\s*<span>([^<]*)</span>\s*</td>\s*'
+            r'<td\b[^>]*><code>([^<]*)</code>', build_page,
         )
-        expected = [(row["kind"], row["subject"]) for row in build.get("activities") or []]
-        assert [(kind, unescape(subject)) for kind, subject in steps] == expected, build_page
+        expected = [(f"{build_url}/step/{n}", str(n), row["kind"], row["subject"])
+                    for n, row in enumerate(build.get("activities") or [], start=1)]
+        assert [(urljoin(build_url, url), n, kind, unescape(subject))
+                for url, n, kind, subject in steps] == expected, build_page
         assert json.loads(request(run_path)) == run
         assert json.loads(request(build_path)) == build
         return run["id"], run_path, build_path
@@ -276,6 +281,28 @@ in
             and row["closed"] and row.get("status") is None
             for row in artifact["activities"]
         ), artifact
+
+    with subtest("The local store supplies the configured build and step logs"):
+        index = next(i for i, row in enumerate(artifact["activities"])
+                     if row["kind"] == "build" and row["subject"] == artifact["derivationPath"])
+        step_path = f"{old_build}/step/{index + 1}"
+        assert json.loads(request(step_path)) == artifact["activities"][index]
+        for route, step in (
+            (old_build, None),
+            (step_path, {"ordinal": index, "subject": artifact["derivationPath"]}),
+        ):
+            page = request(route, accept="text/html")
+            (log_url,) = [url for url in links(page, route) if url.startswith(web_url + route + "/log")]
+            log_path = log_url.removeprefix(web_url)
+            log = json.loads(request(log_path))
+            assert log["key"] == {
+                "project": project, "name": "other", "epoch": old_run.split("/")[-2],
+                "id": first, "selection": artifact["selection"], "step": step,
+            }, log
+            assert log["derivationPath"] == artifact["derivationPath"]
+            assert log["source"] == "local-store" and log["truncated"] is False
+            assert "building second-artifact" in log["text"]
+            assert "building second-artifact" in request(log_path, accept="text/html")
 
     with subtest("Evaluation history keeps the original run and build after a later trigger"):
         previous = json.loads(request(old_run))

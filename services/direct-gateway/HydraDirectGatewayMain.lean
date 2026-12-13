@@ -10,7 +10,7 @@ private def usage := String.intercalate "\n" [
 private def readConfig (config : Json) : IO Jobsets.Config := do
   let fields ← IO.ofExcept config.getObj?
   for (field, value) in fields do
-    unless ["tools", "jobsets", "workers"].contains field ||
+    unless ["tools", "jobsets", "workers", "localBuildLogs"].contains field ||
         (field == "realizationPlanner" && value == .null) do
       throw (IO.userError s!"unsupported direct gateway field {field}\n{usage}")
   Command.directConfig config (← Command.readTools config)

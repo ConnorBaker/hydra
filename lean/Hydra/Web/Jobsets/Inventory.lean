@@ -5,8 +5,6 @@ public import Hydra.Jobset.Service
 namespace Hydra.Web.Jobsets
 open Hydra.Jobset
 
-deriving instance DecidableEq for Selection
-
 private def order (s : Selection) := s.output :: s.name
 private def before (a b : Selection) := decide (order a ≤ order b)
 
