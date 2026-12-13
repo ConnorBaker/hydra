@@ -3,7 +3,8 @@ import Hydra.Scheduler.Grpc.Upload.Input
 import Hydra.Scheduler.Grpc.Upload.ReceiptSize
 
 /-! Begin admits only allocations whose acknowledgment fits the listener.
-A cut after allocation can still hide the handle from the caller. -/
+A cut after allocation can still hide the handle from the caller. Read
+copies a page source before rendering it outside the lock. -/
 
 namespace Hydra.Scheduler.Grpc.Upload
 
@@ -142,5 +143,114 @@ theorem Client.begin_failed {snapshot : Snapshot} {err : PlanError}
   have unavailable : ack (endpoint deadline) "Begin" (header snapshot).encode a =
       .ok (.error err) b := EST.bind_ok.mpr ⟨_, _, failed, rfl⟩
   exact EST.bind_ok.mpr ⟨_, _, unavailable, rfl⟩
+
+open hydra_scheduler_v1 (UploadPosition UploadOutputPage)
+open private read in register
+open private bind_ok from Hydra.Scheduler.Grpc.Routes
+
+/-- An OK Read at the registered path copies from the listener's mutex,
+refreshes the table and renders the copy. The key need not survive delivery. -/
+theorem Server.read_receipt
+    (registered : register (nativeServer planner limits) policy limits planner u = .ok server v)
+    (ran : Routes.Ran server "/hydra.scheduler.v1.SnapshotUpload/Read" messages payload status a b)
+    (good : status.code = .ok) :
+    ∃ table : Std.Mutex Entries, ∃ input wire view now next range encoded bytes,
+      (liftM (m := BaseIO) (Std.Mutex.new (∅ : Entries)) : IO (Std.Mutex Entries)) u = .ok table v ∧
+      messages = #[input] ∧
+      (checkFields input #[text, text] *> UploadPosition.decode input) = .ok wire ∧
+      (Edit.read wire).Applied table policy view a b now next ∧
+      render wire.upload_id limits.replyBytes view = .ok (range, ⟨encoded, bytes⟩) ∧
+      payload = UploadOutputPage.encode ⟨encoded, bytes⟩ := by
+  unfold register at registered
+  dsimp only at registered
+  split at registered
+  · obtain ⟨table, _, created, rest⟩ := EST.bind_ok.mp registered
+    cases rest
+    obtain ⟨handle, found, run⟩ := ran
+    let state : State := State.mk policy table planner
+    change some (_root_.Grpc.MethodHandler.clientStream (oneRequest (handleMethod limits
+      #[text, text] UploadPosition.decode (fun request _ => read state limits request)
+      UploadOutputPage.encode))) = _ at found
+    cases found
+    obtain ⟨input, wire, reply, single, decoded, ok, rfl⟩ := method_ok run good
+    obtain ⟨view, mid, copied, step⟩ := bind_ok ok
+    obtain ⟨⟨range, page⟩, _, rendered, final⟩ := bind_ok step
+    cases final
+    change EST.Out.ok (render wire.upload_id limits.replyBytes view) mid = _ at rendered
+    obtain ⟨packed, rfl⟩ := EST.Out.ok.inj rendered
+    obtain ⟨now, next, committed⟩ := applied copied
+    exact ⟨table, input, wire, view, now, next, range, reply.range, reply.selected,
+      created, single, decoded, committed, packed, rfl⟩
+  · obtain ⟨_, _, thrown, _⟩ := EST.bind_ok.mp registered
+    cases thrown
+
+open Hydra.Protocol.Placement.Upload
+open Server (Log)
+
+/-- One accepted page of a paired Read extends the actual client trace and
+the table log at the same cursor. The caller advances by the decoded rows.
+The two codec premises concern the request and reply envelope only. -/
+theorem Client.read_step {call : Read.Call} {before after : World} {token : String}
+    {snapshot : Snapshot} {selected updated : Response.Rows} {extent : Nat}
+    {range : UploadAck} {bytes : ByteArray}
+    (registered : register (nativeServer planner limits) policy limits planner u = .ok server v)
+    (received : call "Read" (UploadPosition.encode ⟨token, toString selected.size⟩) before =
+      .ok (.ok payload) after)
+    (decoded : Read.decode payload = .ok (range, bytes))
+    (accepted : Response.push token snapshot extent selected range
+      (fun _ => decodeSelectionBatch snapshot bytes) = .ok updated)
+    (sent : messages[0]? = some (UploadPosition.encode ⟨token, toString selected.size⟩))
+    (ran : Routes.Ran server "/hydra.scheduler.v1.SnapshotUpload/Read" messages payload status a b)
+    (good : status.code = .ok)
+    (request : UploadPosition.decode (UploadPosition.encode ⟨token, toString selected.size⟩) =
+      .ok ⟨token, toString selected.size⟩)
+    (reply : ∀ ack : UploadAck, ∀ data, payload = UploadOutputPage.encode ⟨ack.encode, data⟩ →
+      Read.decode payload = .ok (ack, data)) :
+    ∃ table : Std.Mutex Entries, ∃ view now next rows,
+      let time := IO.monoMsNow (table.mutex.lock a).state
+      let prior := ((Std.Mutex.ref table).get : BaseIO Entries) time.state
+      (liftM (m := BaseIO) (Std.Mutex.new (∅ : Entries)) : IO (Std.Mutex Entries)) u = .ok table v ∧
+      messages = #[UploadPosition.encode ⟨token, toString selected.size⟩] ∧
+      (Edit.read ⟨token, toString selected.size⟩).Applied table policy view a b now next ∧
+      (∀ draws tail last, Log policy token next draws tail last →
+        Log policy token prior.val draws ((selected.size, range, bytes) :: tail) last) ∧
+      decodeSelectionBatch snapshot bytes = .ok rows ∧ updated = selected ++ rows ∧
+      (∀ tail last, Read.Trace call token snapshot updated.size after tail last →
+        Read.Trace call token snapshot selected.size before (⟨range, rows⟩ :: tail) last) ∧
+      (Session.caller snapshot).Tr (.reading token extent selected.toList)
+        (.read token snapshot.id selected.size extent rows.toList)
+        (.reading token extent updated.toList) := by
+  obtain ⟨table, input, wire, view, now, next, ack, encoded, data,
+    created, single, parsed, copied, rendered, output⟩ := Server.read_receipt registered ran good
+  subst messages
+  have same : input = UploadPosition.encode ⟨token, toString selected.size⟩ := Option.some.inj sent
+  subst input
+  cases fields : checkFields (UploadPosition.encode ⟨token, toString selected.size⟩) #[text, text] with
+  | error => rw [fields] at parsed; cases parsed
+  | ok checked =>
+    cases checked
+    rw [fields] at parsed
+    cases request.symm.trans parsed
+    have commit := copied.2.1
+    obtain ⟨header, _, retained, _, _, same, _⟩ := Server.lookup_ok (Server.commit_ok commit)
+    subst view
+    obtain ⟨_, encoding, _⟩ := Server.render_ok rendered
+    subst encoded
+    obtain ⟨ackEq, dataEq⟩ := Prod.mk.inj (Except.ok.inj (decoded.symm.trans (reply ack data output)))
+    rw [← ackEq, ← dataEq] at rendered
+    obtain ⟨rows, batch, pushed⟩ := Response.push_decoded accepted
+    obtain ⟨_, positive, rfl⟩ := Response.push_exact (page := ⟨range, rows⟩) pushed
+    have bound : selected.size + rows.size ≤ extent := by
+      by_contra over
+      cases h : Response.checkAck range token snapshot.id selected.size extent <;>
+        simp [Response.push, h, bind, Except.bind, over] at pushed
+    refine ⟨table, _, now, next, rows, created, rfl, copied,
+      fun _ _ _ rest => .observed commit rendered rest, batch, rfl, ?_, ?_⟩
+    · intro tail last rest
+      rw [Array.size_append] at rest
+      exact .cons received decoded batch rest
+    · simp only [Array.toList_append, ← Array.length_toList (xs := selected)]
+      exact ⟨.read token extent selected.toList rows.toList (by simpa using positive)
+        (by simpa using bound), rfl⟩
 
 end Hydra.Scheduler.Grpc.Upload

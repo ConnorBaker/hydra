@@ -305,4 +305,21 @@ public theorem retained_of_lookup {registry : Registry ByteArray ByteArray ByteA
   cases uses
   exact ⟨run, t, lookup, same, decoded.2 t⟩
 
+/-- A different request encoding conflicts on lookup alone, before decoding
+the binding or consulting the current configuration. -/
+public theorem conflict_of_lookup {registry : Registry ByteArray ByteArray ByteArray ByteArray}
+    {run} (uses : service.Uses registry) (valid : ¬ token.trimAscii.isEmpty = true)
+    (lookup : registry.lookup (scopeBytes (project,name)) token.toUTF8 s = .ok (some run) t)
+    (changed : run.request.data ≠ (forceBytes force).data) :
+    service.trigger wake project name force (some token) s = .ok .triggerConflict t := by
+  cases uses
+  have refused : service.register (project,name) token force s = .ok .conflict t := by
+    simp only [register, valid]
+    refine Hydra.EST.bind_ok.mpr ⟨_, t, lookup, ?_⟩
+    unfold forceBytes at changed
+    simp [changed]
+    rfl
+  simp only [trigger, Option.filter, valid, Bool.not_false, ↓reduceIte]
+  exact Hydra.EST.bind_ok.mpr ⟨_, t, refused, rfl⟩
+
 end Hydra.Web.Jobsets.DurableService

@@ -85,6 +85,42 @@ private def invokeUpload (server : _root_.Grpc.Server) (name : String) (input : 
   let .clientStream handler := method.handler | throw (IO.userError "expected a whole request check")
   handler #[input]
 
+-- Keep one real Read reply in flight while another call releases the handle.
+-- A read at the exact end succeeds but cannot extend the client's selection prefix.
+open Hydra.Scheduler.Grpc in
+private def checkDelayedRead : IO Unit := do
+  let input : Snapshot := ⟨"single", #[⟨"cpu", 1, 0⟩],
+    #[⟨"build", .realization, #[⟨"slot", "A", #[1]⟩]⟩]⟩
+  let expected ← IO.ofExcept input.plan
+  let server ← Upload.register (nativeServer firstFitPlanner .default)
+    { active := 1, retainedBytes := 65536 } .default firstFitPlanner
+  let invoke := invokeUpload server
+  let calls ← IO.mkRef (#[] : Array String)
+  let delayed : Upload.Read.Call := fun name request => do
+    calls.modify (·.push name)
+    let (payload, status) ← invoke name request
+    if name == "Release" then
+      expect (status.code == .notFound) "cleanup still found the released upload"
+    if status.code != .ok then return .error (.status status)
+    if name == "Read" then
+      let wire ← IO.ofExcept (UploadPosition.decode request)
+      let (last, endStatus) ← invoke "Read" (UploadPosition.encode ⟨wire.upload_id, "1"⟩)
+      let (range, bytes) ← IO.ofExcept (Upload.Read.decode last)
+      IO.ofExcept (Upload.Response.checkAck range wire.upload_id input.id 1 1)
+      let rows ← IO.ofExcept (decodeSelectionBatch input bytes)
+      expect (endStatus.code == .ok && rows.isEmpty &&
+        !(Upload.Response.push wire.upload_id input 1 expected.selected range (fun _ => .ok rows)).isOk)
+        "the exact-end reply was missing or passed as a selection page"
+      let (_, released) ← invoke "Release" (UploadId.encode ⟨wire.upload_id⟩)
+      let (_, missing) ← invoke "Read" request
+      expect (released.code == .ok && missing.code == .notFound)
+        "release did not remove the upload before delivery"
+    return .ok payload
+  let .ok answer ← Upload.Client.run (fun _ => delayed) 1000 input .default
+    | throw (IO.userError "a delayed Read reply failed after release")
+  expect (answer == expected && (← calls.get) == #["Begin", "Append", "Finish", "Read", "Release"])
+    "the client changed the retained proposal or repeated a call"
+
 open Hydra.Scheduler.Grpc in
 private def checkBeginBudget : IO Unit := do
   let size := (UploadAck.encode ⟨String.ofList (List.replicate 64 'a'), "s", "0", "0"⟩).size
@@ -438,6 +474,7 @@ private def withServer (expected : Snapshot)
 def main : IO Unit := do
   checkUnaryReply
   checkUploadError
+  checkDelayedRead
   checkBeginBudget
   checkCursorBudget 10
   checkCursorBudget 100

@@ -59,6 +59,7 @@ public import Hydra.Controller.EvaluationWork
 public import Hydra.Controller.ExecutorDirectory
 public import Hydra.Controller.ExecutorDirectory.Admission
 public import Hydra.Controller.ExecutorDirectory.Command
+public import Hydra.Controller.ExecutorDirectory.Drain
 public import Hydra.Controller.ExecutorDirectory.Kubernetes
 public import Hydra.Controller.ExecutorDirectory.Kubernetes.Admission
 public import Hydra.Controller.ExecutorDirectory.Named
@@ -82,6 +83,7 @@ public import Hydra.Controller.NamedDelivery.SQLite.Registration
 public import Hydra.Controller.NamedDelivery.SQLite.Worker
 public import Hydra.Controller.NamedEvaluationConsumer
 public import Hydra.Controller.NamedEvaluationConsumer.SQLite
+public import Hydra.Controller.NamedEvaluationMaterialization.Delivery
 public import Hydra.Controller.NamedEvaluationMaterialization.Interrupted
 public import Hydra.Controller.NamedEvaluationMaterialization.OpenPrefix
 public import Hydra.Controller.NamedEvaluationMaterialization.Prior

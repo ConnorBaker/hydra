@@ -986,12 +986,12 @@ Both roles can terminate on the projection of any such finite service path from 
 
 The {bpref "native-placement-upload"}[upload client] checks the combined plan against the original snapshot. A matching position alone cannot establish which plan supplied a page.
 
-:::theorem "grpc-placement-session-refinement" (parent := "placement-protocol") (uses := "paired-unary-placement, native-placement-routes, placement-upload-begin, unary-reused-connection, snapshot-placement-service, unary-placement-client, placement-upload-handler, placement-upload-recovery, placement-upload-table, placement-upload-input") (tags := "open-obligation")
+:::theorem "grpc-placement-session-refinement" (parent := "placement-protocol") (uses := "paired-unary-placement, native-placement-routes, placement-upload-begin, placement-upload-read-receipt, unary-reused-connection, snapshot-placement-service, unary-placement-client, placement-upload-handler, placement-upload-recovery, placement-upload-table, placement-upload-input") (tags := "open-obligation")
 *Open obligation.* The {bpref "unary-placement-client"}[unary caller] classifies returned outcomes at the transport boundary. Match each unary call to its {bpref "native-placement-routes"}[handler invocation] and establish {bpref "paired-unary-placement"}[codec fidelity]. Match upload failures and cuts to caller events.
 
 * {bpref "placement-upload-delivery"}[Input delivery] must tie each successful {bpref "placement-upload-begin"}[Begin reply] to its allocation and Append to each exact edit. The {bpref "placement-upload-input"}[assembly law] needs faithful decoding within one generation. Matching acknowledgements can hide reordered requests.
 
-* {bpref "placement-upload-table"}[Retention] assumes serialized history without key reuse. Identify the solve even for repeated Finish. Match each decoded Read to its copy and preserve selections through decoding.
+* {bpref "placement-upload-table"}[Retention] assumes serialized history without key reuse. Identify the solve even for repeated Finish. A {bpref "placement-upload-read-receipt"}[paired Read] establishes one caller step. Match the calls across the full exchange and preserve selections through decoding.
 * {bpref "placement-upload-recovery"}[Recovery] needs independent evidence for a zero count. A false zero hides nonempty advice. Copies may arrive after Release. Check cleanup and delayed releases against reused keys.
 
 * The {bpref "remote-queue-placement"}[queue caller] bounds owned connections by the invocation deadline. Serialize calls on each {bpref "unary-reused-connection"}[reused connection]. Distinguish local size refusals from service replies and attribute any caller retries separately.

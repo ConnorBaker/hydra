@@ -69,6 +69,7 @@ import Hydra.Web.Jobsets.Inventory
 import Hydra.Web.Jobsets.Verdict
 import Hydra.Web.Jobsets.PublicationReads
 import Hydra.Web.Jobsets.PublicationReads.Capture
+import Hydra.Web.Jobsets.PublicationReads.Substitution
 import Hydra.Web.Jobsets.Refusal
 import Hydra.Web.Jobsets.OutputPath
 import VersoBlueprint
@@ -194,7 +195,7 @@ Dropping every trigger ID at the local service boundary preserves the whole clie
 
 In `lean-tests/JobsetPlacement.lean`, the finite planner selects the first eligible worker. An injected empty plan defers the same request without calling a worker.
 
-:::theorem "http-gateway-dispatch" (parent := "jobset-web-implementation") (uses := "jobset-gateway-checked-reply, typed-gateway-registration") (lean := "Hydra.Web.Http.dispatch, Hydra.Web.Http.Observation.operation, Hydra.Web.Http.Observation.dispatch_outcome, Hydra.Web.Http.Observation.dispatch_exchange, Hydra.Web.Http.Observation.detail_iff, Hydra.Web.Http.Observation.registration_iff, Hydra.Web.Http.Observation.retry_registration, Hydra.Web.Http.Observation.exception_or_cut")
+:::theorem "http-gateway-dispatch" (parent := "jobset-web-implementation") (uses := "jobset-gateway-checked-reply, typed-gateway-registration") (lean := "Hydra.Web.Http.dispatch, Hydra.Web.Http.Observation.operation, Hydra.Web.Http.Observation.dispatch_outcome, Hydra.Web.Http.Observation.dispatch_exchange, Hydra.Web.Http.Observation.detail_iff, Hydra.Web.Http.Observation.registration_iff, Hydra.Web.Http.Observation.replay_lookup, Hydra.Web.Http.Observation.retry_registration, Hydra.Web.Http.Observation.exception_or_cut")
 The decoded handler calls the exact service command and checks its reply. Returned details match both names. Exceptions yield unavailability. Each result admits a complete projected exchange and caller trace. Loss cuts the caller session.
 
 After a lost registration reply, retry the project, jobset, nonblank token and force in a new session. Looking up the same raw run replays its invocation and reconciles the identical receipt across independent services and IO states. Key preservation, authentication and wire delivery remain external.
@@ -218,7 +219,17 @@ If dispatch returned durable replay, local reuse with the same run number and Bo
 
 A successful `POST /api/v1/jobsets/{project}/{name}/trigger` returns 202 and `runId`. Local `reused: true` means this trigger joined an active run. With `durable: true`, `replayed: true` means the service previously registered this submission.
 
-:::theorem "gateway-read-after-retry" (parent := "jobset-web-implementation") (uses := "http-gateway-dispatch, invoked-registration-history") (lean := "Hydra.Web.Jobsets.DurableService.Displayed, Hydra.Web.Jobsets.DurableService.readDetail, Hydra.Web.Jobsets.DurableService.absent, Hydra.Web.Jobsets.DurableService.detail_origin, Hydra.Web.Http.ReadRecovery.Serves, Hydra.Web.Http.ReadRecovery.Protects, Hydra.Web.Http.ReadRecovery.latest, Hydra.Web.Http.ReadRecovery.retry_and_detail, Hydra.Web.Http.ReadRecovery.unprotected")
+:::theorem "gateway-protected-trigger" (parent := "jobset-web-implementation") (uses := "http-gateway-dispatch, invoked-registration-history") (lean := "Hydra.Web.Jobsets.DurableService.conflict_of_lookup, Hydra.Web.Http.ReadRecovery.Serves, Hydra.Web.Http.ReadRecovery.protected_trigger")
+A registry can commit before its response is lost. Unavailability alone leaves commitment unknown.
+
+Fix a protected row for the project, jobset and nonblank trigger token. Suppose the replacement gateway reads that row from a snapshot that preserves the protected history. Different force bytes yield a conflict before the gateway decodes the binding. With equal bytes and a matching decoded receipt, dispatch passes that receipt to the wake callback and replays the original invocation even if the jobset has since been removed.
+:::
+
+A stored JSON Boolean with extra whitespace can decode to the requested flag yet conflict with the gateway’s compact encoding. The current gateway writes the compact form.
+
+In `lean-tests/JobsetGateway.lean`, the registry saves run 8 and throws. The first response is unavailable. With the row retained, a gateway without the jobset replays run 8. An injected error reporter that clears the in-memory row leaves the first response unchanged and the retry reports an unknown jobset.
+
+:::theorem "gateway-read-after-retry" (parent := "jobset-web-implementation") (uses := "gateway-protected-trigger, invoked-registration-history") (lean := "Hydra.Web.Jobsets.DurableService.Displayed, Hydra.Web.Jobsets.DurableService.readDetail, Hydra.Web.Jobsets.DurableService.absent, Hydra.Web.Jobsets.DurableService.detail_origin, Hydra.Web.Http.ReadRecovery.Protects, Hydra.Web.Http.ReadRecovery.latest, Hydra.Web.Http.ReadRecovery.retry_and_detail, Hydra.Web.Http.ReadRecovery.unprotected")
 Protect the scoped token, submission, attempt and binding behind a registration reply. An exact retry at another frontend with a covered lookup recovers the same invocation and reconciliation receipt.
 
 At an independently covered latest read of a configured jobset, successful detail shows that invocation and registered source or a larger invocation with an issued command in scope. Settings may change. One promotion can erase all unprotected history.
@@ -466,6 +477,12 @@ This fixes a nonempty list of candidate replies in display order. They cover eve
 
 :::theorem "changed-publication-dependency" (parent := "jobset-web-implementation") (uses := "captured-display-reads") (lean := "Hydra.Web.Jobsets.PublicationReads.changed_dependency")
 Two closed tables can agree on the exact root and record different NAR hashes for the same dependency. Comparing receiving rows with the origin rejects that change.
+:::
+
+:::theorem "destination-substitution" (parent := "jobset-web-implementation") (uses := "publication-read-substitution, durable-run-verdict, published-output-reads") (lean := "Hydra.Web.Jobsets.PublicationReads.display_order, Hydra.Web.Jobsets.PublicationReads.destination_substitution_iff")
+A successful display lists every selected output for each registered job. Fix one job’s positive citation, facts and realization policy. Even after further membership records, the replacement adds no possible artifact replies exactly when every admissible answer usable at a replacement cut is usable at a single original cut. The original cut may vary by answer but must cover all its selected outputs.
+
+This compares only the selected artifact identities. The deployment must justify the candidate cuts and their relation to the realization. Identical replies cannot establish {bpref "changed-publication-dependency"}[unchanged dependencies] or continued access.
 :::
 
 The gateway must still obtain and authenticate the report, bundle and captures. Repeated matching metadata reads alone cannot establish an atomic observation or later availability.

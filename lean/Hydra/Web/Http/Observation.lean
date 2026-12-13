@@ -86,6 +86,21 @@ open Hydra.Controller.JobsetRunRegistry (Registry)
 variable {first : DurableService} {old : Registry ByteArray ByteArray ByteArray ByteArray}
     {wake : DurableReceipt → BaseIO Bool}
 
+/-- A matching lookup determines the checked replay and the receipt
+passed to recovery, even if the first handler returned no registration. -/
+theorem replay_lookup {list read run} {r : Matched (p,n) k f}
+    (uses : first.Uses old) (valid : ¬ k.trimAscii.isEmpty = true)
+    (lookup : old.lookup (scopeBytes (p,n)) k.toUTF8 s = .ok (some run) t)
+    (same : run.request.data = (forceBytes f).data)
+    (decoded : Decodes (p,n) k run r.val) :
+    first.register (p,n) k f s = .ok (.accepted r.val true) t ∧
+    dispatch (first.gateway list read wake) (.trigger p n f (some k)) s =
+      .ok (.observed (.registered run.attempt.invocation.toNat true)) (wake r.val t).state := by
+  have accepted := register_retained valid (retained_of_lookup uses lookup same decoded)
+  refine ⟨accepted, registration_iff.mpr ⟨valid, ?_⟩⟩
+  exact (registered_iff (service := first) (wake := wake) (project := p) (name := n)
+    (force := f) valid).mpr ⟨r, t, accepted, by rw [decoded.attempt], rfl⟩
+
 /-- A successful handler can have an unheard response. If another configured
 handler reads the same raw run at this scope and token, it wakes recovery
 with the identical receipt and returns the same invocation as a replay.
@@ -111,11 +126,8 @@ theorem retry_registration {list read} (uses : first.Uses old)
   refine ⟨r, run, u, record, dec, done, ?_, ?_⟩
   · rw [← dec.attempt, id]
   · intro retry current list' read' wake' s' u' configured lookup
-    have saved := retained_of_lookup configured lookup record.1 dec
-    refine ⟨register_retained valid saved, ?_⟩
-    refine registration_iff.mpr ⟨valid, ?_⟩
-    exact (registered_iff (service := retry) (wake := wake') (project := p) (name := n)
-      (force := f) valid).mpr ⟨r, u', register_retained valid saved, id, rfl⟩
+    rw [← id, dec.attempt]
+    exact replay_lookup (r := r) configured valid lookup record.1 dec
 
 /-- An exception from the selected service does not abort the handler.
 The caller may receive an unavailable response or lose even that response.

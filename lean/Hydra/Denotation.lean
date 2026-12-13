@@ -47,6 +47,7 @@ public import Hydra.Denotation.JobsetRun
 public import Hydra.Denotation.JobPublication
 public import Hydra.Denotation.JobPublication.Reads
 public import Hydra.Denotation.JobPublication.Retained
+public import Hydra.Denotation.JobPublication.Substitution
 public import Hydra.Denotation.JointExecution
 public import Hydra.Denotation.KeyedUpdate
 public import Hydra.Denotation.MembershipHistory

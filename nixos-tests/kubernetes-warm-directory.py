@@ -54,7 +54,18 @@ with subtest("Enroll the fixed Services and admit a cold worker before it has a 
     current(1, 2, first_uid)
 
 
-with subtest("Publish the replacement Pod on the same Service while the launch gate still pins its predecessor"):
+observer = "hydra-worker-observer-20"
+
+
+def observed(expected):
+    lines = kube2.succeed(f"journalctl -q -o cat -u {observer}.service --no-pager").splitlines()
+    return any(json.loads(line) == expected for line in lines if line.startswith("{"))
+
+
+with subtest("The observer publishes a replacement on the same Service while the launch gate pins its predecessor"):
+    kube2.succeed(f"systemctl start {observer}.timer")
+    until(lambda: observed({"status": "ready"} | route(1, first_uid)))
+    observe(1, 2, first_uid)
     (old,) = pods(1)
     assert old["metadata"]["uid"] == first_uid
     kube2.succeed(shlex.join(["k3s", "kubectl", "-n", "hydra", "delete", "pod",
@@ -77,8 +88,8 @@ with subtest("Publish the replacement Pod on the same Service while the launch g
     until(replaced)
     service = get("service/" + names[1])
     assert service["metadata"]["uid"] == service_ids[1] and service["spec"]["clusterIP"] == services[1]
-    current(1, 3, new_uid)
-    active_route = current(1, 3, new_uid)
+    until(lambda: observed({"status": "ready"} | route(1, new_uid)))
+    active_route = observe(1, 3, new_uid)
     assert admitted_uid(1) == first_uid.encode() and not ready(1)
     expect(1, "pending|1|")
 
@@ -104,8 +115,10 @@ with subtest("Publish the replacement Pod on the same Service while the launch g
 
 
 with subtest("Drain survives another refresh and the scaler can still authorize the held assignment"):
+    kube2.succeed(f"systemctl stop {observer}.timer {observer}.service")
     run_directory("drain", active_route)
-    refresh(1, {"status": "disabled"})
+    kube2.succeed(f"systemctl start {observer}.timer")
+    until(lambda: observed({"status": "disabled"}))
     observe(1, 4, new_uid, draining=True)
     kube2.succeed(shlex.join(["systemd-run", "--unit=scaler-rebound", *scaler]))
     until(lambda: ready(1))

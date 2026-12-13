@@ -24,6 +24,7 @@ import Hydra.Denotation.BackendSubstitution
 import Hydra.Denotation.CompletionContext
 import Hydra.Denotation.InvocationHistory
 import Hydra.Denotation.InvocationNamespace
+import Hydra.Denotation.JobPublication.Substitution
 import Hydra.Denotation.ObservationKeys
 import Hydra.Denotation.Persistence
 import Hydra.Denotation.ScopedCompletionObservations
@@ -213,10 +214,10 @@ A final registry justifying the session permits a fresh replay. Earlier writes a
 
 ### Recovering after an interrupted page
 
-:::theorem "report-materialization-runtime" (parent := "report-materialization-refinement") (uses := "ordered-registration-correspondence, report-receipt-checkpoint-counterexample, selection-from-open-prefix, ordered-runtime-retry, ordered-runtime-lost-reply, ordered-runtime-resumed, ordered-runtime-selection, open-report-pass, named-report-visit, named-sqlite-replay, named-report-interruption") (tags := "open-obligation")
+:::theorem "report-materialization-runtime" (parent := "report-materialization-refinement") (uses := "ordered-registration-correspondence, report-receipt-checkpoint-counterexample, selection-from-open-prefix, ordered-runtime-retry, ordered-runtime-lost-reply, ordered-runtime-resumed, ordered-runtime-selection, open-report-pass, named-report-visit, named-first-report-receipt, named-sqlite-replay, named-report-interruption") (tags := "open-obligation")
 *Open obligation.* Preserve citations and keys across interruption, duplication, page splits and sealing.
 
-*Established.* The {bpref "ordered-runtime-page"}[successful step] relates a proposed checkpoint to its poll, classification and ordered registrations. The {bpref "ordered-runtime-selection"}[selection rule] uses the first report for a name when it supplies the requested output.
+*Established.* The {bpref "ordered-runtime-page"}[successful step] relates a proposed checkpoint to its poll, classification and ordered registrations. The {bpref "ordered-runtime-selection"}[selection rule] uses the first report for a name when it supplies the requested output. A {bpref "named-first-report-receipt"}[first unmarked page] can produce registration receipts before the consumer observes a seal.
 
 *Lost page notification.* {bpref "ordered-runtime-retry"}[Retry] from the old checkpoint with identical fresh rows, interpretation, job observations, selection and evidence functions. The same intents and keys follow if successful registrations and callbacks record each returned pair, preserve earlier bindings and those bindings survive interruption and polling.
 
@@ -707,6 +708,14 @@ For a family of legal languages `L`, the key check implies `I(u) ⊆ L(u)` for e
 For a fixed client and projection, the check follows if each input has a matching input with the same key whose backend admits all the implementation’s backend traces.
 :::
 
+## Comparing output observations
+
+:::theorem "publication-read-substitution" (parent := "backend-correctness") (uses := "publication-reads") (lean := "Hydra.JobPublication.reads_subset_iff, Hydra.JobPublication.covering_reads_iff, Hydra.JobPublication.separate_reads_miss_correlation")
+Fix the cited source and ask for every selected output in one order. If the original permits every reply sequence the replacement allows for that order, it does so for every finite order, including repeated names and prefixes of replies. The converse holds too. Even an empty selection requires an original answer whenever the replacement permits one.
+
+One original answer must match all the names read together. For example, suppose two Boolean outputs must agree. A replacement allowing any pair passes every test that reads only one name, even repeatedly. Reading both exposes the difference.
+:::
+
 ## Comparing completion authorities
 
 :::theorem "completion-context-substitution" (parent := "backend-correctness") (uses := "completion-store-interface, persistence-contract, finite-backend-substitution") (lean := "Hydra.BackendSubstitution.CompletionContext.Correct, Hydra.BackendSubstitution.CompletionContext.Legal, Hydra.BackendSubstitution.CompletionContext.protocol, Hydra.BackendSubstitution.CompletionContext.explains, Hydra.BackendSubstitution.CompletionContext.outcomes, Hydra.BackendSubstitution.CompletionContext.contextual, Hydra.BackendSubstitution.CompletionContext.writes_substitution, Hydra.BackendSubstitution.CompletionContext.Recorded, Hydra.BackendSubstitution.CompletionContext.projected, Hydra.BackendSubstitution.CompletionContext.answered_only, Hydra.BackendSubstitution.CompletionContext.retry_distinguishes")
@@ -733,6 +742,6 @@ A client reads once and exposes only the reply. Generation 0 of request 7 is pen
 Consolidating a retry and reordering an unrelated reservation can shorten the journal while preserving all scoped reads. Prefix extension fails. Conversely, preserving a terminal entry while dropping a rejected first receipt changes one query answer.
 :::
 
-:::theorem "backend-substitution" (parent := "backend-correctness") (uses := "backend-refinement, backend-contract, observation-key-soundness, completion-context-substitution, scoped-completion-substitution") (tags := "open-obligation")
-*Open obligation.* Establish trace refinement for deployed adapters and their asynchronous composition under covered faults. Basic completion omits grants, guards and evidence receipts. Fixed snapshots exclude subsequent writes. Justify each operation’s histories and fault coverage. Prove promised progress on admissible maximal executions under the same environmental assumptions.
+:::theorem "backend-substitution" (parent := "backend-correctness") (uses := "backend-refinement, backend-contract, observation-key-soundness, completion-context-substitution, scoped-completion-substitution, publication-read-substitution, destination-substitution") (tags := "open-obligation")
+*Open obligation.* Establish trace refinement for deployed adapters and their asynchronous composition under covered faults. Basic completion omits grants, guards and evidence receipts. A {bpref "destination-substitution"}[comparison of output replies] leaves later access open. Fixed snapshots exclude subsequent writes. Justify each operation’s histories and fault coverage. Prove promised progress on admissible maximal executions under the same environmental assumptions.
 :::

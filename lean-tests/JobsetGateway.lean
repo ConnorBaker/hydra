@@ -201,7 +201,25 @@ private def checkDurable : IO Unit := do
         some r == observed[0]? && r.scope == ("fixture","build") && r.triggerId == " key " &&
         r.force && r.binding.source == "current") do
       throw (IO.userError "wrong recovery receipt")
-  checkHeadless reopened
+    if cut then
+      checkHeadless reopened
+      -- The same unavailable response can lead to a different retry if
+      -- the error reporter forgets the in-memory registry row.
+      saved.set none
+      wakes.set #[]
+      let .unavailable ← Hydra.Protocol.JobsetGateway.handle original (fun _ => saved.set none) (request true)
+        | throw (IO.userError "expected the same unavailable response")
+      let .observed .unknown ← dispatch retry (request true)
+        | throw (IO.userError "replayed a forgotten registration")
+      unless (← wakes.get).isEmpty do throw (IO.userError "unexpected recovery wake")
+  -- Equal decoded force does not suffice when the stored bytes differ.
+  saved.set (some { old with request := " true ".toUTF8 })
+  wakes.set #[]
+  let some decoded ← reopened.lookup ("fixture","build") " key "
+    | throw (IO.userError "expected decodable row")
+  let .observed .triggerConflict ← dispatch retry (request true)
+    | throw (IO.userError "stored byte mismatch did not conflict")
+  unless decoded.force && (← wakes.get).isEmpty do throw (IO.userError "wrong conflict or wake")
 
 -- Preserve named enrollment across a changed placement and a racing Ensure.
 private def checkEnrollment : IO Unit := do

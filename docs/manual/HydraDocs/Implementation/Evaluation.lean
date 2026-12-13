@@ -6,6 +6,7 @@ import Hydra.Controller.DurableQueue.SQLiteCursor
 import Hydra.Controller.NamedEvaluationConsumer
 import Hydra.Controller.NamedEvaluationConsumer.SQLite
 import Hydra.Controller.NamedEvaluationMaterialization
+import Hydra.Controller.NamedEvaluationMaterialization.Delivery
 import Hydra.Controller.NamedEvaluationMaterialization.Interrupted
 import Hydra.Controller.NamedEvaluationMaterialization.OpenPrefix
 import Hydra.Controller.NamedEvaluationMaterialization.Prior
@@ -786,6 +787,12 @@ In a working state reachable from ready, the checkpoint guard requires a binding
 Successful classification of framed rows under producer rules preserves open-table input and all earlier names including diagnostics. Offer exactly on first binding to a job containing a requested output, even with unknown path. Cite ordinal, attempt, segments and output. Evidence uses original input and job.
 
 No seal or successful suffix required. Equal job observations preserve the first positive. Differences conflict. Successful page classification matches required membership. Order, multiplicity, input attribution and registration success remain separate.
+:::
+
+:::theorem "named-first-report-receipt" (parent := "evaluation-admission-implementation") (uses := "named-report-visit, runtime-page-delivery") (lean := "Hydra.Controller.NamedEvaluationMaterialization.Visit.Observed.first_page, Hydra.Controller.NamedEvaluationMaterialization.Visit.Observed.first_receipt")
+Suppose the selected consumer returns normally after polling a nonempty page from ordinal zero. Assume neither the journal position nor the page carries a terminal marker. The page matches the reader’s reply and the session permits another pull. No prior row has an ordinal below zero, so the prior lookup must be empty. The registry returns a receipt for every selection due from the page before the consumer appends its rows.
+
+If the first row reports a job, the registry returns a key under the parent request and generation for each configured output the job declares, even with an unresolved path. A replay can return an existing key. The receipt says nothing about whether the producer is still running or a worker has started.
 :::
 
 :::theorem "named-sqlite-replay" (parent := "evaluation-admission-implementation") (uses := "named-report-visit") (lean := "Hydra.Controller.NamedEvaluationMaterialization.Visit.Opened, Hydra.Controller.NamedEvaluationMaterialization.Visit.priorQuery, Hydra.Controller.NamedEvaluationMaterialization.Visit.Cell, Hydra.Controller.NamedEvaluationMaterialization.Visit.Opened.prior, Hydra.Controller.NamedEvaluationMaterialization.Visit.Lookup, Hydra.Controller.NamedEvaluationMaterialization.Visit.Lookup.agrees, Hydra.Controller.NamedEvaluationMaterialization.Visit.Appended.replayed, Hydra.Controller.NamedEvaluationMaterialization.Visit.Replay, Hydra.Controller.NamedEvaluationMaterialization.Visit.Opened.consecutive, Hydra.Controller.NamedEvaluationMaterialization.Visit.Replay.ordinals, Hydra.Controller.NamedEvaluationMaterialization.Visit.Replay.receipt, Hydra.Controller.NamedEvaluationMaterialization.Visit.omitted")

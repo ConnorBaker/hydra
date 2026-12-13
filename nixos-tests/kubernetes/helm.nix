@@ -20,7 +20,7 @@ in
       # The scenario separately checks application readiness and actual routing.
       kube.succeed(
           shlex.join(["printf", "%s", json.dumps(values)]) + " | " +
-          shlex.join([*helm, "install", release, "${../../deploy/helm/hydra}", "--values", "-"]),
+          shlex.join([*helm, "install", release, "${import ../helm/fixture.nix}", "--values", "-"]),
           timeout=timeout,
       )
       status = json.loads(kube.succeed(

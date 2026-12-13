@@ -241,7 +241,9 @@ nix run .#hydra-scheduler -- directory ./routed.json refresh-kubernetes ./pool.j
 * `ready` reports an observed Pod UID and the configured address. It cannot establish continued readiness or verify Service routing.
 * `unavailable` leaves enrollment intact. `disabled` means the role is absent or draining. After an error or conflict inspect the role and repeat the whole observation.
 
-Keep the queue activation and Service binding stable. Serialize observations per claimant and stop the old observer before handoff. The queue, directory and cluster have no joint transaction. The scaler still controls the launch gate.
+For periodic refresh on NixOS, import `nixos-modules/worker-observer.nix` on the ledger host once per claimant. See `deploy/helm/hydra/README.md` for the timer settings. In one continuous directory history, only explicit registration can {bpref "executor-drain-readback"}[reopen a drained role]. A request that passed the route check before the drain can still reach admission.
+
+Keep the queue activation and Service binding stable. Serialize observations per claimant. Before handoff, stop the timer and service and prevent the previous observer from restarting. The queue, directory and cluster have no joint transaction. The scaler still controls the launch gate.
 
 ## Check eligibility and configure input probes
 

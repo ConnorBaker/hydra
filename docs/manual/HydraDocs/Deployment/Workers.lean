@@ -33,15 +33,15 @@ tag := "worker-stores-deployment"
 
 Direct placement uses the web `workers` array. Each entry supplies a name, store, `systems` and `slots`. The controller stages the derivation closure from the source store, realizes the selected output through Nix and checks it at the assigned worker. Slots limit one gateway process. For status-only routes, arrange destination copies separately with Nix.
 
-For {bpref "direct-gateway-placement"}[process-local placement], run `nix run .#hydra-scheduler -- 127.0.0.1:50061` and set `realizationPlanner` alongside `workers`.
+For {bpref "direct-gateway-placement"}[process-local placement] with a separate planner, use `hydra-web-gateway`. Run `nix run .#hydra-scheduler -- 127.0.0.1:50061` and set `realizationPlanner` alongside `workers`.
 
 ```
 "realizationPlanner": { "host": "127.0.0.1", "port": 50061, "timeoutMs": 5000 }
 ```
 
-* Omitted planner — built-in finite planner.
+* Without a planner endpoint, the gateway uses the built-in finite planner. This is the only option for `hydra-local-direct`.
 * Configured planner — numeric IPv4 or `localhost`, native gRPC over h2c, default timeout 10 s. Deferral or failure returns a placement diagnostic without a worker call.
-* Durable `remote` gateway — rejects this option. Each grant needs a recoverable worker route.
+* The durable `remote` listener rejects this option. For `remote.plannedRealization`, configure the endpoint only on the {ref "headless-reconciliation"}[separate controller] running `--reconcile`.
 
 For `grpc://` stores run `nix run .#hydra-web-grpc-store -- ./gateway.json`. The VM check `nix build -L .#checks.x86_64-linux.jobset-distribution` stages two derivations with `AddMultipleToStore` and calls `BuildDerivation` on separate `nix-grpc-store-server` guests during evaluation. It checks UI attribution and each output closure on its worker. The controller and sibling lack that output.
 

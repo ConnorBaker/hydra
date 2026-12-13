@@ -262,6 +262,68 @@ ledger host. Even a failed `--once` can supersede the running scaler.
 nix run .#hydra-scheduler -- warm-pool ./pool.json --inspect
 ```
 
+### Refresh the directory after Pod replacement
+
+This optional step is for a named queue with a PostgreSQL executor
+directory. Leave the scaler running. A replacement can become Ready and
+receive Service traffic while the directory still shows the old Pod UID.
+
+On the ledger host, set `executorDirectory.psql` in the queue to the
+absolute `psql` path and configure the fixed Service in `realizationWorkers`.
+Use `hydra-scheduler directory QUEUE provision` once for a new directory.
+For each route, save the JSON from the following command to a file.
+
+```sh
+hydra-scheduler directory QUEUE show realization CLAIMANT > OBSERVATION
+```
+
+Pass that file as `OBSERVATION` to
+`hydra-scheduler directory QUEUE register OBSERVATION INSTANCE HOST PORT`.
+For a worker with no Pod yet, use a distinct label such as `cold-20` for
+`INSTANCE`. Keep the Service enrolled so the first grant can wake the worker.
+
+On NixOS, import the [observer](../../../nixos-modules/worker-observer.nix)
+once per claimant on the ledger host. Unit names use only the claimant
+number, so keep these numbers distinct across queues on that host.
+Use an unsigned 64-bit decimal string without leading zeros.
+Here `hydra` is the Hydra flake input.
+
+```nix
+imports = [
+  (import "${hydra}/nixos-modules/worker-observer.nix" {
+    scheduler = hydra.packages.x86_64-linux.hydra-scheduler;
+    user = "hydra";
+    queue = "/etc/hydra/queue.json";
+    pool = "/etc/hydra/observer-pool.json";
+    claimant = "20";
+    intervalSeconds = 30;
+  })
+];
+```
+
+Match the scaler's absolute ledger path, history, scope and Deployment pins.
+Give the NixOS user read access to the protected SQLite files and a
+kubeconfig that can get the Deployment and list Pods and ReplicaSets.
+Configure libpq in the systemd service to reach the same PostgreSQL writer
+with permission to update the directory. The service does not inherit
+your shell settings. Helm installs neither the observer nor its credentials.
+
+The timer runs `hydra-scheduler directory QUEUE refresh-kubernetes POOL CLAIMANT`.
+The interval starts when each run finishes. Check
+`journalctl -u hydra-worker-observer-20.service`.
+
+* `ready` confirms or updates the observed Pod UID at the fixed route.
+* `unavailable` leaves the enrollment unchanged.
+* `disabled` means the role was missing or draining.
+
+A failed run may have committed an update. The next run reads the role
+again. Never automate refresh with `register`, which can undo a drain.
+Refresh cannot open the launch gate.
+
+Keep only one observer active per claimant. Before handoff, stop its timer
+and service and prevent the previous host from restarting it. The timer
+provides no leader election or database failover.
+
 ### Prewarm a standby under load
 
 The optional `pressure` setting in `pool.json` needs a charged source and
@@ -282,7 +344,9 @@ replacement. Drain or fence all SQLite children before upgrading from
 a version without enrollment checks.
 
 Before changing or removing the release, drain the pool and stop the
-scaler. Fence workers using older `daemon` bindings. Upgrade the ledger
+scaler and any observer timers and services. Verify the Deployment UIDs
+and Service addresses before restarting them. Fence workers using older
+`daemon` bindings. Upgrade the ledger
 offline with older writers fenced. Use matching worker, authority and
 scaler versions. Mixed rollouts are unsupported.
 
@@ -299,6 +363,7 @@ Run one at a time and allow room for images and the host in addition to guest me
 | `kubernetes-hydra-builder-loss` | Two evaluator hosts, two builder hosts and a PostgreSQL quorum. Lose the builder hosting a standby. | 16 GiB |
 | `kubernetes-concurrent-gateways` | Both web replicas serve the same routes | 16 GiB |
 | [`kubernetes-warm-pool`](../../../nixos-tests/kubernetes-warm-pool.nix) | Grant-driven scaling, reuse and Pod replacement | 8 GiB |
+| [`kubernetes-warm-directory`](../../../nixos-tests/kubernetes-warm-directory.py) | A local PostgreSQL directory, automatic Pod replacement observation and explicit re-enrollment after drain | 8 GiB |
 | `kubernetes-warm-pressure` | CPU pressure prepares a standby before its grant | 8 GiB |
 | `kubernetes-warm-jobset` | Two host evaluators instantiate the same derivation. A grant wakes the second worker. Helm deploys only the workers. | 10 GiB |
 | [`kubernetes-warm-transfer`](../../../nixos-tests/kubernetes-warm-transfer.py) | Stage inputs from a signed cache and compare placement with `kubernetes-warm-transfer-reference`. | 10 GiB per run |

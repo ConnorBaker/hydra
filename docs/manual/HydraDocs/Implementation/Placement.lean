@@ -9,6 +9,7 @@ import Hydra.Controller.DurableQueue
 import Hydra.Controller.ExecutorDirectory
 import Hydra.Controller.ExecutorDirectory.Admission
 import Hydra.Controller.ExecutorDirectory.Command
+import Hydra.Controller.ExecutorDirectory.Drain
 import Hydra.Controller.ExecutorDirectory.Kubernetes
 import Hydra.Controller.ExecutorDirectory.Kubernetes.Admission
 import Hydra.Controller.ExecutorDirectory.Kubernetes.Command
@@ -309,8 +310,16 @@ Fix a call resolving to this role. Its route decisions agree with the refreshed 
 If the named roster approves a call, registering another UID at the same address preserves that approval. Route approval alone cannot establish the launching instance or grant permission to launch.
 :::
 
-:::definition "kubernetes-directory-command" (parent := "placement-implementation") (uses := "kubernetes-executor-refresh, executor-directory-command") (lean := "Hydra.Controller.ExecutorDirectory.Kubernetes.Command.runFile, Hydra.Controller.WarmPool.readTarget")
-The {ref "warm-worker-refresh"}[refresh command] selects a claimant from the scaler configuration and checks the ledger path, history and activation against the named queue. Each directory read checks any enrolled address against the queue configuration. A ready observation can replace the Pod UID at that address. It neither registers a new route nor changes replicas, capacity or launch permission.
+:::theorem "executor-drain-readback" (parent := "placement-implementation") (uses := "kubernetes-refresh-admission, named-executor-routes, executor-registration-effect") (lean := "Hydra.Controller.ExecutorDirectory.Snapshot.Enabled, Hydra.Controller.ExecutorDirectory.Snapshot.disabled, Hydra.Controller.ExecutorDirectory.Snapshot.Registered, Hydra.Controller.ExecutorDirectory.Snapshot.enabled_origin, Hydra.Controller.ExecutorDirectory.Kubernetes.Confirmed.enabled_before, Hydra.Controller.ExecutorDirectory.Snapshot.stays_disabled, Hydra.Controller.ExecutorDirectory.guard_disabled, Hydra.Controller.ExecutorDirectory.Kubernetes.refresh_disabled")
+After a successful drain or withdrawal, consider a serialized history of accepted directory changes. If the role is enabled again, some registration must have reopened it. A different registration may have installed the UID and route at the role’s latest revision.
+
+Assume the {bpref "executor-directory-observation"}[observation law] holds from the refresh read until the atomic replacement. The entry must still be enabled immediately before that write. If every registration for this role replaces an enabled entry, the role stays disabled. The admission guard defers a call when it reads that role as disabled.
+
+A read before the drain can still lead to submission afterward. Draining does not cancel existing grants. Registering the same UID and address again can restore eligibility.
+:::
+
+:::definition "kubernetes-directory-command" (parent := "placement-implementation") (uses := "kubernetes-executor-refresh, executor-directory-command, executor-drain-readback") (lean := "Hydra.Controller.ExecutorDirectory.Kubernetes.Command.runFile, Hydra.Controller.WarmPool.readTarget")
+The {ref "warm-worker-refresh"}[refresh command] selects a claimant from the scaler configuration and checks the ledger path, history and activation against the named queue. Each directory read checks any enrolled address against the queue configuration. With valid pins and a matching route, refresh on a drained role returns `disabled` before querying Kubernetes. A ready observation can replace the Pod UID at that address. It neither registers a new route nor changes replicas, capacity or launch permission.
 :::
 
 The operator enrolls the worker and binds its route and reservation domain. Serialize refreshes per claimant and fence handoff. A shared directory must enforce the comparison across replicas. The reads cannot guarantee continued readiness or that the route reaches this Pod. Recheck launch permission. Keep the grant that wakes a cold worker independent of readiness.
@@ -483,7 +492,15 @@ An OK Begin identifies the draw, the registered table edit and the initial recei
 For a valid snapshot, an error returned by the Begin endpoint ends the caller at that call. A transport cut can hide a successful allocation.
 :::
 
-In `lean-tests/PlacementUpload.lean`, one byte less than the final acknowledgment for 10 or 100 requests would fit Begin’s own reply. The listener rejects both uploads and keeps its only slot free. At the exact limit, repeating Finish uses one solve. Dropping an accepted Begin reply leaves the slot occupied.
+:::theorem "placement-upload-read-receipt" (parent := "planner-rpc-implementation") (uses := "placement-upload-begin, placement-upload-table, placement-upload-session") (lean := "Hydra.Scheduler.Grpc.Upload.Server.read_receipt, Hydra.Scheduler.Grpc.Upload.Client.read_step")
+An OK Read at the registered path requires exactly one decoded request. The server copies the result and refreshes the entry under the table lock, then renders the copy.
+
+Match the caller’s accepted page to that invocation by the exact request and reply bytes. Assume the position and reply envelope round trip. The copy at the caller’s offset can precede any table log starting from the updated state. The caller advances by the decoded rows without exceeding the declared count. The full exchange still requires one ordered history, a single generation and faithful selection decoding.
+:::
+
+In `lean-tests/PlacementUpload.lean`, a Read at the exact end returns an empty page within the default budget. The client rejects it because it makes no progress. An earlier nonempty reply still completes the plan even though Release removes the entry before delivery.
+
+In a separate test, one byte less than the final acknowledgment for 10 or 100 requests would fit Begin’s own reply. The listener rejects both uploads and keeps its only slot free. At the exact limit, repeating Finish uses one solve. Dropping an accepted Begin reply leaves the slot occupied.
 
 ## Validating inputs and finishing the upload
 

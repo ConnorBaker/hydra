@@ -88,6 +88,40 @@ theorem unprotected (cut : Cut issued scope) (seen : row ∈ cut.rows)
 variable {first : DurableService} {old : Ledger}
   {p n token : String} {force replayed : Bool} {id : Nat} {s t : Token}
 
+private theorem lookup_saved {key : ByteArray} {run : Run ByteArray ByteArray}
+    (served : Serves issued before scope view) (saved : (key, run) ∈ before.protectedLog) :
+    observe view (.lookup scope key) = some run := by
+  apply (Protocol.JobsetRegistryRead.lookup_iff ..).mpr
+  rw [Protocol.JobsetRegistryRead.observe]
+  simpa using (view.complete scope).mem_iff.mpr (member served saved)
+
+/-- A protected row determines retries even after a lost registry response.
+A byte mismatch suffices for conflict. Replay additionally needs the binding
+to decode as a receipt for the requested scope, token and force flag. -/
+theorem protected_trigger {retry : DurableService} {current list read wake run}
+    (valid : ¬ token.trimAscii.isEmpty = true) (uses : retry.Uses current)
+    (served : Serves issued before (scopeBytes (p,n)) view)
+    (saved : (token.toUTF8, run) ∈ before.protectedLog)
+    (lookup : current.lookup (scopeBytes (p,n)) token.toUTF8 s =
+      .ok (observe view (.lookup (scopeBytes (p,n)) token.toUTF8)) t) :
+    (run.request.data ≠ (forceBytes force).data →
+      dispatch (retry.gateway list read wake) (.trigger p n force (some token)) s =
+        .ok (.observed .triggerConflict) t) ∧
+    (run.request.data = (forceBytes force).data → ∀ r : Matched (p,n) token force,
+      Decodes (p,n) token run r.val →
+      dispatch (retry.gateway list read wake) (.trigger p n force (some token)) s =
+        .ok (.observed (.registered run.attempt.invocation.toNat true)) (wake r.val t).state) := by
+  rw [lookup_saved served saved] at lookup
+  constructor
+  · intro changed
+    rw [Observation.dispatch_outcome]
+    simp only [Observation.operation, Protocol.JobsetGateway.invoke, gateway,
+      conflict_of_lookup uses valid lookup changed]
+    rfl
+  · intro same r decoded
+    exact (Observation.replay_lookup (list := list) (read := read) (wake := wake) (r := r)
+      uses valid lookup same decoded).2
+
 /-- Protection associates every successful registration path, including
 a lookup hit or a raced replay, with its exact raw row. -/
 def Protects (before : AuthorityPromotion.State Row) (first : DurableService) (old : Ledger)
@@ -144,11 +178,7 @@ theorem retry_and_detail {list read wake} (uses : first.Uses old)
   refine ⟨r, u, ?_, woke, ?_, ?_⟩
   · rw [decoded.attempt, number]
   · intro next current v l read' wake' a b used served lookup
-    have same : observe v (.lookup (scopeBytes (p,n)) token.toUTF8) = some run := by
-      apply (Protocol.JobsetRegistryRead.lookup_iff ..).mpr
-      rw [Protocol.JobsetRegistryRead.observe]
-      simpa using (v.complete (scopeBytes (p,n))).mem_iff.mpr (member served saved)
-    rw [same] at lookup
+    rw [lookup_saved served saved] at lookup
     exact retry l read' wake' a b used lookup
   · intro front current v l jobs reader wake' a b c reply configured used served raw done
     obtain _ | detail := reply

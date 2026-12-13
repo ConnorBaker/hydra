@@ -203,7 +203,19 @@ in
         cluster.nodes.kube2
         common
       ]
-      ++ lib.optional browser controller;
+      ++ lib.optional browser controller
+      ++ lib.optionals directory [
+        (import ../nixos-modules/worker-observer.nix {
+          scheduler = leanPrograms.hydra-scheduler;
+          user = "root";
+          queue = "/run/queue.json";
+          pool = "/run/pool.json";
+          claimant = "20";
+          intervalSeconds = 5;
+        })
+        # Start after the fixture has provisioned the queue and enrolled B.
+        { systemd.timers.hydra-worker-observer-20.wantedBy = lib.mkForce [ ]; }
+      ];
       services.postgresql = lib.mkIf directory {
         enable = true;
         ensureDatabases = [ "root" ];

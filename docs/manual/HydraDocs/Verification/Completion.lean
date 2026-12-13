@@ -227,12 +227,12 @@ Run the {ref "warm-worker-refresh"}[directory] variant on the same three guests.
 nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-warm-directory.x86_64-linux
 ```
 
-1. Keep A busy. Require the queue to defer the next request until B’s Service is enrolled. An unavailable B at zero replicas can receive a grant that wakes it.
-2. Stop the scaler. Refresh the directory from B’s live Pod and replace that Pod. Refresh again and require `START` through the same Service to return application `UNAVAILABLE` while the launch gate still names the old Pod.
-3. Drain B. Refresh must preserve the drain. The scaler can still admit the replacement for the held grant.
+1. Keep A busy. Require the queue to defer the next request until B’s Service is enrolled. Enroll B at zero replicas. Check that refresh returns `unavailable` and the next grant wakes B.
+2. Stop the scaler. Start the NixOS observer timer on the ledger host. Check B’s Pod UID, replace the Pod and wait for the observer to record the new UID. Require `START` through the same Service to return application `UNAVAILABLE` while the launch gate still names the old Pod.
+3. Stop the observer, drain B and restart the observer. Check that it reports `disabled` and {bpref "executor-drain-readback"}[preserves the drain]. Restart the scaler and require the replacement to launch the already granted build.
 4. Stop the scaler before releasing B to prevent scale-down. Keep A busy. B now has free capacity, but the next request must stay pending until the same Pod and Service are registered again. Require that request to run once on B.
 
-The test assumes one controller and correct Service routing. It cannot establish continued readiness or safe controller handoff.
+Helm installs the workers. The test assumes one controller, one observer and correct Service routing. It leaves continued readiness and safe handoff open.
 
 # Warming a standby before the next grant
 %%%
