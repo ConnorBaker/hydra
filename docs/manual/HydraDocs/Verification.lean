@@ -50,7 +50,7 @@ mkdir -p .lake/tmp
 export TMPDIR="$PWD/.lake/tmp"
 ```
 
-The Linux workflow builds the manual and runs the grouped suite below. The runner needs access to KVM. A single build job can start several guests concurrently. Allow room for the host in addition to 12 GiB of guest memory for `kubernetes-cluster` or 8 GiB for `kubernetes-managed-builders`.
+The Linux workflow builds the manual and runs the grouped suite below. The runner needs access to KVM for the {ref "integration-test-backends"}[guest failure tests]. A single build job can start several guests concurrently. Allow room for the host in addition to 12 GiB of guest memory for `kubernetes-cluster` or 8 GiB for `kubernetes-managed-builders`.
 
 ```
 nix build -L --no-link .#hydra-design-manual
@@ -62,6 +62,15 @@ The runner snapshots the Git flake once and evaluates groups of guests separatel
 The runner lists the standalone and VM checks in one place. The standalone checks live in `lean-tests/` and `subprojects/nar-transfer/`. VM definitions live in `nixos-tests/`. Interpreted Lean fixtures use the compiler and modules from `hydra-lean-runtime.lean`.
 
 The manual package runs the native Blueprint checker, then `scripts/check-blueprint-graph.cjs` against the generated site. The second check follows every claim to its local anchor, verifies the preview association and rejects cycles or missing graph nodes. A valid graph can still contain open specifications. Inspect the prose backlog and the prerequisite frontier of the guarantee under review.
+
+## Integration test backends
+%%%
+tag := "integration-test-backends"
+%%%
+
+The NixOS test driver runs QEMU guests defined by `nodes` and systemd-nspawn containers defined by `containers`. On Linux, the QEMU fixtures use KVM. Separate guest kernels make a powered-off listener, a crashed data writer, and the Kubernetes container runtime and networking part of the tested failure domain. The ingress fixtures exercise receipt recovery through a stable address while the authoritative history remains available.
+
+An all-container HAProxy run also exercised the application exchange and listener process loss. That fixture used distinct unit names for its listeners. The container backend shares the host kernel and needs a builder with `uid-range` support. It is a faster option for proxy and service-level checks where the host kernel and namespace isolation are outside the claim. The startup and failover of real Kubernetes pods and the whole-guest outage checks use QEMU. [Pinned NixOS test driver manual](https://github.com/NixOS/nixpkgs/blob/c8885d2a398f53541d10ffc942829889bb43c941/nixos/doc/manual/development/writing-nixos-tests.section.md#test-machines-ssec-nixos-test-machines)
 
 ## Check one component
 %%%
@@ -732,13 +741,19 @@ tag := "scheduled-niks3-checks"
 
 The opt-in `scheduled-jobset-comparison-niks3` repeats the gated spare-capacity comparison for Iets and `nix-eval-jobs`. After worker retention and garbage collection, the driver starts niks3 on each provider’s controller with local PostgreSQL, a disposable RustFS bucket and guest-generated credentials.
 
-The driver takes the source reference from the worker’s original retention report and provisions the same trusted order on the controller and the separate receiver for the first selected output. It ties the worker receipt and source reference to the checked grant and its full descriptor. The receiver runs `--serve-named-receiver` with its own cache route, signing public key and retention directory. The test trusts its isolated network and keeps upload rights on the controller.
+For each provider, the driver requests the first retained `dev` output from the first run of `demo/main`. A newer run has already completed and the evaluator guest has shut down. The controller runs `--issue-named` with the original trigger and invocation, the segmented job name, the worker’s original retention report and its reference. The driver also supplies the local registry and ledger configuration, pinned history and scope, and intended receiver.
+
+Both `["early.job"]` and `["early", "job"]` have positive reports. Substituting the other job while keeping the receipt must fail at a fresh path without creating an order or issuance record. Issuing twice for the correct selection must preserve both files. Changing the receiver between calls must fail and leave both files unchanged. The driver compares the issued fields with the original worker evidence and the full grant descriptor from the managed admission.
+
+The driver copies the issued order to the separate receiver. The receiver runs `--serve-named-receiver` with its own cache route, signing public key and retention directory. The test trusts the provisioned inputs and isolated network and keeps upload rights on the controller.
 
 The receiver probes the niks3 HTTP read proxy with `curl`. Metadata for every path in the four selected closures must initially return 404. The controller runs `--deliver-named`. A test wrapper runs `niks3 push` for the first selection and returns failure after a successful upload. Both delivery records must remain pending. The receiver must still lack every selected path, and `--check-named-delivery` must fail. Metadata for the first closure must now return 200 and the rest 404. After the driver pushes the other three outputs, every selected path must return 200 while job derivations and unselected outputs must return 404. Each positive response must name the expected `StorePath` and include a line starting with `Sig: outputs:`.
 
 Retrying the same order must call the publisher again, install just the first closure and yield matching confirmation records on both guests. The other three outputs follow the manual route. The driver then stops the cache endpoint and restarts the receiving listener. It simulates a lost acknowledgement by restoring only the caller’s pending record after success. Delivery and a subsequent check must return fresh observations of the original destination reference without a third publisher call. Grant identifiers, slot holds and the build log must match their earlier values. The {ref "scheduled-receiver-checks"}[offline checks] include this first receiving report after the controller shuts down.
 
 ### Checking the delivery adapter in isolation
+
+The worker fixture in `lean-tests/NamedRetention.lean` combines the SQLite grant ledger with simulated execution records. It checks that {bpref "named-delivery-worker-read"}[issuance can read an original grant after settlement] and rejects a mismatched claimant, a reference to the same output under another generation, a released binding and a replacement grant. A replacement can still justify worker retention.
 
 `lean-tests/NamedDeliveryGrpc.lean` runs in `lean-laws` without a live listener or Nix store. It changes the selected assignment while keeping the artifact and nonce fixed. The {bpref "named-delivery-echo"}[reply decoder] must reject the old confirmation. The fixture also forces the unary handler to reject an oversized reply after a simulated installation. A new probe then succeeds without publishing, and a read pinned to the recovered reference returns a fresh observation.
 

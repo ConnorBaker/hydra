@@ -45,6 +45,11 @@ import Hydra.Controller.EvaluationEnrollment
 import Hydra.Controller.EvaluationEnrollment.Selection
 import Hydra.Controller.NamedDelivery.Command
 import Hydra.Controller.NamedDelivery.Confirmation
+import Hydra.Controller.NamedDelivery.Issue
+import Hydra.Controller.NamedDelivery.Issue.Delivery
+import Hydra.Controller.NamedDelivery.Issuance
+import Hydra.Controller.NamedDelivery.SQLite.Registration
+import Hydra.Controller.NamedDelivery.SQLite.Worker
 import Hydra.Controller.NamedEvaluationMaterialization.OpenPrefix
 import Hydra.Controller.NamedEvaluationMaterialization.Refinement
 import Hydra.Controller.NamedEvaluationMaterialization.SQLite
@@ -2823,10 +2828,50 @@ The issuer must authenticate the link from the worker report to the job, selecte
 With no receiving reference, the controller probes first. Only a matching request for publication in the probe reply permits an upload. The controller asks for installation only after the publisher succeeds. With a known reference it asks only for observation. A refusal ends the attempt. A lost reply leaves the effect uncertain. Retry the same order with the original worker report.
 :::
 
+:::definition "named-delivery-registration" (parent := "retained-publication-implementation") (uses := "web-named-queue, named-report-checkpoint, named-queue-pin-observation") (lean := "Hydra.Controller.NamedDelivery.SQLite.Registration.read")
+For a scheduled SQLite run, the issuer looks up the project, jobset and trigger, checks the invocation and selects one registered intent by segmented job name and output. It requires a pinned source, matching ledger history, worker scope and limits, and one successful evaluator grant matching an enrolled alternative. The producer must use the registered attempt.
+
+The first checkpointed answer for that name must be positive at the cited ordinal and contain the selected output exactly once. The issuer reconstructs the registration evidence from the grant, answer and retained placement policy and compares the bytes, including the worker offers. A later report for the same name cannot substitute for the first. If registration committed ahead of the checkpoint, retry after the report sweep advances. The evaluator need not have finished.
+
+This adapter relies on protected, unforked histories and faithful report checkpoints across separate reads. The resulting offers still require a winning worker result.
+:::
+
+:::theorem "named-delivery-worker-read" (parent := "retained-publication-implementation") (uses := "named-worker-retention, named-delivery-controller") (lean := "Hydra.Controller.NamedDelivery.SQLite.Worker.read_winner")
+A successful worker read traces the scoped terminal dispatch, the managed selection check for its exact original proposal at the winning assignment, and a live observation of the supplied retention reference. The returned report covers the selected path under the key for that history, request and generation. The ledger checks bracket these calls. No active scheduler hold is required.
+
+Two generations can retain identical output bytes under different keys. Using the other generation’s reference fails even while its root is live. A replacement grant can still justify retention. Scheduled issuance requires the registered offer with no predecessor.
+
+This traces successive calls. It assumes faithful SQLite, launch and registry histories and a coherent store. The managed boundary interprets the saved transcript. The read does not prove that the original report was authentic, bind it to a job name by itself or promise continuing protection. The issuer compares the current observation with the original receipt and checks the citation separately.
+:::
+
+:::theorem "named-delivery-attribution" (parent := "retained-publication-implementation") (uses := "named-delivery-controller") (lean := "Hydra.Controller.NamedDelivery.Issue.Offer, Hydra.Controller.NamedDelivery.Issue.Citation, Hydra.Controller.NamedDelivery.Issue.Winner, Hydra.Controller.NamedDelivery.Issue.Target, Hydra.Controller.NamedDelivery.Issue.assemble, Hydra.Controller.NamedDelivery.Issue.attributed")
+Successful assembly matches the requested job segments and output to the supplied citation. The winner agrees on ledger history, launch scope, request and generation. Its operation, claimant and entire descriptor occur together in one registered alternative. The parsed launch agrees with the cited derivation, output and optional path. The joined result supplies the actual path, which must match any known path and the retained root.
+
+For a floating output, the {bpref "named-delivery-controller"}[order check] alone can accept a descriptor for `dev` in place of `out`. Assembly rejects that substitution even if the supplied alternatives and winner both contain the wrong descriptor. The order keeps the original report and target. The worker observation must agree on source reference, root and every closure entry, including dependencies. Its tag may differ.
+
+The readers must tie the citation to the intended run and the winner to a successful assignment and worker observation. The assignment comes from the winner alone. Preserve the issuance record and protect these inputs.
+:::
+
+:::definition "named-delivery-issuance" (parent := "retained-publication-implementation") (uses := "named-delivery-attribution, named-delivery-registration, named-delivery-worker-read") (lean := "Hydra.Controller.NamedDelivery.Issuance.Selection, Hydra.Controller.NamedDelivery.Issuance.Request, Hydra.Controller.NamedDelivery.Issuance.read, Hydra.Controller.NamedDelivery.Issuance.run")
+`hydra-worker --issue-named` ties one scheduled selection to a delivery order. Under a local lock the issuer checks the registration and worker evidence, assembles the order and saves the request, citation, report reference and order together before exporting the order. A retry checks the live evidence again. A new observation tag can validate the original receipt. Replacing that receipt or changing the receiver fails.
+
+If export stops after saving the record, an agreeing retry can recreate the missing order. An order alone cannot recover the attribution. For example, `["early.job"]` and `["early", "job"]` can name separate occurrences of the same work. Preserve the issuer’s record even when the orders coincide.
+
+This requires protected local inputs and histories, exclusive file names, cooperating writers, atomic rename and preservation of the first record. The checks span several reads. They neither authenticate the operator nor deliver the result.
+:::
+
 :::theorem "named-delivery-confirmation" (parent := "retained-publication-implementation") (uses := "named-delivery-controller") (lean := "Hydra.Controller.NamedDelivery.Ack.valid, Hydra.Controller.NamedDelivery.Ack.pinned, Hydra.Controller.NamedDelivery.confirmed")
 For a prepared session, every typed acknowledgment has a canonical receiving reference. Its handle fixes the receiving directory, a key derived from the worker key and a destination derived from the worker reference. Its report matches the selected root and the worker’s full closure metadata. Any previously supplied receiving reference agrees exactly.
 
 A respondent could echo a new challenge with an old report. The {bpref "named-delivery-echo"}[reply check] alone cannot establish a current observation. Authenticate the channel and both peers.
+:::
+
+:::theorem "issued-delivery-report" (parent := "retained-publication-implementation") (uses := "named-delivery-attribution, named-delivery-confirmation, named-delivery-session") (lean := "Hydra.Controller.NamedDelivery.Issue.delivered_report, Hydra.Controller.NamedDelivery.Issue.pinned_retry, Hydra.Controller.NamedDelivery.Issue.substitute_job")
+For an assembled order, a successful {bpref "named-delivery-session"}[delivery] returns a report matching the worker observation at issuance, including the resolved output path and every closure entry. If the citation specifies an output path, it agrees. The order accepts the receiving reference decoded from the report.
+
+If a successful retry uses the reference checked from the first successful delivery, both reports name that reference and match the same held closure. Their observation tags can differ. Without the pin a different receiving reference can pass. A trusted receiver must establish current possession because an old report in a matching reply can pass these checks.
+
+For example, changing both job names from one segment `a.b` to two segments `a` and `b` preserves the assembled order. Keep the protected citation to distinguish the jobs.
 :::
 
 :::theorem "named-receiver-probe" (parent := "retained-publication-implementation") (uses := "named-receipt-active-retry, saved-receipt-recheck") (lean := "Hydra.Store.NamedReceipt.Handoff.Bound, Hydra.Store.NamedReceipt.Handoff.checkBound, Hydra.Store.NamedReceipt.Receiver.checkReport, Hydra.Store.NamedReceipt.Receiver.probe, Hydra.Store.NamedReceipt.Receiver.probe_returns, Hydra.Store.NamedReceipt.Receiver.openCall")

@@ -1,3 +1,4 @@
+import HydraDocs.Background
 import HydraDocs.Deployment
 import HydraDocs.Design
 import HydraDocs.DistributionStudy
@@ -71,11 +72,12 @@ A worker finishes, but the controller loses the reply. Can the caller retry safe
 tag := "reference"
 %%%
 
-Look up a term in the {ref "terminology"}[glossary]. To trace a design choice, compare the {ref "design-review"}[review of existing Hydra behavior] with the {ref "distribution-study"}[study of distributed backends]. To check the evidence behind a particular claim, use the {ref "blueprint-index"}[Blueprint index].
+Look up a term in the {ref "terminology"}[glossary]. To trace a design choice, compare the {ref "design-review"}[review of existing Hydra behavior] with the {ref "distribution-study"}[study of distributed backends]. For restart and transfer behavior, see {ref "service-store-background"}[Service and store background]. To check the evidence behind a particular claim, use the {ref "blueprint-index"}[Blueprint index].
 
 {include 2 HydraDocs.Terminology}
 {include 2 HydraDocs.Review}
 {include 2 HydraDocs.DistributionStudy}
+{include 2 HydraDocs.Background}
 
 ## Blueprint index
 %%%
