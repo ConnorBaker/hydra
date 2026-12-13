@@ -30,8 +30,8 @@ def ScopedTransport.viaGrpc (call : String → String → ByteArray → IO _root
     ScopedTransport where
   send scope := (Client.viaGrpc call scope).send
 
-/-- Use a channel to a worker serving the unscoped protocol. -/
-def Client.onChannel (channel : _root_.Grpc.Channel) : Client :=
-  Client.viaGrpc (_root_.Grpc.Channel.unary channel)
+/-- Use a caller-owned h2c connection to a worker serving the unscoped protocol. -/
+def Client.onChannel (channel : Hydra.Transport.Grpc.UnaryChannel) : Client :=
+  Client.viaGrpc channel.call
 
 end Hydra.Controller.WorkerDispatch

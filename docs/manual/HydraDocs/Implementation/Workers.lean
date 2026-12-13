@@ -414,7 +414,7 @@ An accepted worker reply comes from the callback on the encoded command at the c
 For each complete response that yields this callback result through {bpref "unary-reply-observation"}[unary validation], the projected exchange admits exactly that payload under the client’s checks. Deployment must link the response to this invocation. A replay can pass the same checks.
 :::
 
-The worker loopback test sends conflicting completion messages in one response. Both clients using owned connections leave the command unconfirmed, as for a missing reply. The command may still have taken effect. A callback that supplies only a previously selected message cannot establish the original reply count.
+In a loopback test a simulated worker returned both committed and conflict. Selecting the first reply made the client report a commit. Checking the whole response leaves the outcome unknown on fresh and {bpref "unary-reused-connection"}[reused connections]. A callback that supplies only a payload must establish reply cardinality itself.
 
 :::definition "controller-worker-dispatch" (parent := "worker-control-implementation") (uses := "worker-control-port, read-only-grant-receipt") (lean := "Hydra.Controller.WorkerDispatch.current, Hydra.Controller.WorkerDispatch.recover, Hydra.Controller.WorkerDispatch.Client.advance, Hydra.Controller.WorkerDispatch.Client.retire")
 Observe a current grant or recover its exact proposal receipt after completion or supersession. Advance binds that handle, starts pending work and proposes success only for policy-approved local reports. After an uncertain command, reroute to the same authority and retry that grant.
@@ -761,12 +761,14 @@ Pair each successful fetch with a successful configured handler invocation. Rela
 
 Deployment must establish invocation pairing. Repeated challenges admit old responses even when the handler can no longer produce them. Randomness guarantees neither uniqueness nor sample freshness.
 
-:::definition "baseline-file-relay" (parent := "warm-pool-implementation") (uses := "warm-pool-pressure-command, baseline-sampling-task, baseline-rpc-body") (lean := "Hydra.Controller.Planning.Baseline.Pair.encode, Hydra.Controller.Planning.Baseline.Relay.compatible, Hydra.Controller.Planning.Baseline.Relay.accepts, Hydra.Controller.Planning.Baseline.Relay.relayOnce, Hydra.Controller.Planning.Baseline.Relay.runFile")
+:::definition "baseline-file-relay" (parent := "warm-pool-implementation") (uses := "warm-pool-pressure-command, baseline-sampling-task, baseline-rpc-body") (lean := "Hydra.Controller.Planning.Baseline.Pair.encode, Hydra.Controller.Planning.Baseline.Relay.compatible, Hydra.Controller.Planning.Baseline.Relay.consistentCpu, Hydra.Controller.Planning.Baseline.Relay.accepts, Hydra.Controller.Planning.Baseline.Relay.relayOnce, Hydra.Controller.Planning.Baseline.Relay.runFile")
 Accept expected-meter intervals including zero. Check both ages and monotonic deadline at receipt and after staging. Even expired files constrain elapsed end to advance and UTC to stay nondecreasing. A later stamp alone could refresh stale data. Allow overlap. Require counter continuity, one trusted writer and atomic rename. Scheduling and rename can delay visibility. Recheck freshness and eligibility at use.
 :::
 
-:::theorem "baseline-relay-replay" (parent := "warm-pool-implementation") (uses := "baseline-latest-exchange, warm-pool-pressure-evidence") (lean := "Hydra.Controller.Planning.Baseline.Grpc.advances, Hydra.Controller.Planning.Baseline.Grpc.eligible, Hydra.Controller.Planning.Baseline.Grpc.repeated_read")
-With a retained pair, acceptance requires identical meter, strictly increasing elapsed endpoint and nondecreasing UTC endpoint. Without one, a positive pressure signal implies `Relay.accepts` under the same policy and cut.
+:::theorem "baseline-relay-replay" (parent := "warm-pool-implementation") (uses := "baseline-file-relay, baseline-latest-exchange, warm-pool-pressure-evidence") (lean := "Hydra.Controller.Planning.Baseline.Grpc.advances, Hydra.Controller.Planning.Baseline.Relay.accepted_counters, Hydra.Controller.Planning.Baseline.Grpc.eligible, Hydra.Controller.Planning.Baseline.Grpc.repeated_read")
+With a retained pair, acceptance requires the same meter, a strictly later elapsed end and a nondecreasing UTC end. Compare each new endpoint with both retained endpoints. Later elapsed times require at least as much reported cumulative CPU. Equal times require equal counts. The relay permits overlap and cannot compare against discarded history.
+
+Without a retained pair, a positive pressure signal implies `Relay.accepts` under the same policy and cut.
 
 A fresh challenge can still return the same pair.
 

@@ -94,6 +94,7 @@ import Hydra.Web.Jobsets.IetsDurableEvaluator
 import Hydra.Web.Jobsets.PostgresMode
 import Hydra.Web.Jobsets.ShardConfig
 import Hydra.Web.Jobsets.Sharded
+import Hydra.Evaluator.Remote.Replay
 import VersoBlueprint
 import VersoManual
 
@@ -393,7 +394,13 @@ Successful open poll witnesses an actual session-valid page at the cursor. Typed
 Propagated I/O exceptions originate in reads, including decoding. Same-cursor retry success fits the session. A first-row job followed by failure at the next cursor implies no end delivery on that first poll. The model inbox preserves the job through all later deliveries.
 :::
 
-Readers agreeing on attempt, source and ordinal can disagree on unread bytes. Caller supplies provenance and interpretation. Producer correspondence, history continuity and actual callback and dispatch effects remain open.
+:::theorem "resumed-report-prefix" (parent := "journal-evaluator-implementation") (uses := "runtime-page-delivery") (lean := "Hydra.Evaluator.Remote.Poll.Calls, Hydra.Evaluator.Remote.Poll.Calls.prefix_iff, Hydra.Evaluator.Remote.Poll.Calls.complete_iff, Hydra.Evaluator.Remote.Poll.mixed_readers")
+Across finite polls, the consumer’s rows form a prefix of a proposed journal exactly when the resumed prefix agrees and every fresh report matches its ordinal there. Readers and limits may change. Retries after I/O failure keep the cursor.
+
+At completion, equality with the full list additionally requires its length to match the retained count. Two readers can agree on attempt, source, count and outcome yet supply `[false, true]` from `[false, false]` and `[true, true]`.
+:::
+
+The caller must establish one history and the provenance and interpretation of its rows. Actual callback and dispatch effects remain open.
 
 # Durable shard discovery
 

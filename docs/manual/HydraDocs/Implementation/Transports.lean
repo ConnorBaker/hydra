@@ -1,6 +1,8 @@
 import Hydra.Agent.Grpc.Routes
-import Hydra.Transport.Grpc.Routes
+import Hydra.Controller.WorkerDispatch.Grpc
+import Hydra.Scheduler.Grpc
 import Hydra.Transport.Grpc.Reply
+import Hydra.Transport.Grpc.Routes
 import VersoBlueprint
 import VersoManual
 
@@ -75,6 +77,10 @@ The pinned unary dispatcher substitutes empty bytes for an absent message and dr
 If the adapter returns OK, one decoder call on the full data buffer returns the exact payload with no remainder. This holds at the adapter’s IO boundaries with the supplied size limit. A returned failure status requires absent data. One empty message differs from absence.
 
 For an OK result, a projected exchange explains that payload exactly when the chosen relation permits it for the request. The decoder’s framing contract and attribution to the actual service remain assumptions.
+:::
+
+:::definition "unary-reused-connection" (parent := "service-transport") (uses := "unary-reply-observation") (lean := "Hydra.Transport.Grpc.UnaryChannel, Hydra.Transport.Grpc.UnaryChannel.call, Hydra.Agent.Grpc.callOn, Hydra.Controller.WorkerDispatch.Client.onChannel, Hydra.Scheduler.Grpc.planOn")
+Worker and planner callers can reuse an h2c connection one call at a time. The caller supplies the HTTP authority and owns the connection. Each call checks the whole response before selecting a payload.
 :::
 
 :::theorem "grpc-method-lookup" (parent := "service-transport") (uses := "unary-request-cardinality") (lean := "Hydra.Transport.Grpc.Routes.path, Hydra.Transport.Grpc.Routes.Unique, Hydra.Transport.Grpc.Routes.lookup, Hydra.Transport.Grpc.Routes.Unique.resolves, Hydra.Transport.Grpc.Routes.shadow, Hydra.Agent.Grpc.Routes.base, Hydra.Agent.Grpc.Routes.Probes, Hydra.Agent.Grpc.Routes.ordinary, Hydra.Agent.Grpc.Routes.evidenced")

@@ -12,7 +12,7 @@ private def expect [DecidableEq α] [Repr α] (expected actual : α) : IO Unit :
   unless actual = expected do
     throw (IO.userError s!"expected {repr expected}, got {repr actual}")
 
-private def call (channel : _root_.Grpc.Channel) (command : Command) : IO Reply := do
+private def call (channel : Hydra.Transport.Grpc.UnaryChannel) (command : Command) : IO Reply := do
   match ← callOn channel ⟨handle, command⟩ with
   | .ok reply => return reply
   | .error (.transport cause) => throw cause
@@ -27,7 +27,7 @@ private def connect (port : UInt16) : Nat → IO _root_.Grpc.Channel
       IO.sleep 50
       connect port n
 
-private def awaitResult (channel : _root_.Grpc.Channel) : Nat → IO Evidence
+private def awaitResult (channel : Hydra.Transport.Grpc.UnaryChannel) : Nat → IO Evidence
   | 0 => throw (IO.userError "detached PostgreSQL executor did not return a checked result")
   | n + 1 => do
     match ← call channel .observe with
@@ -65,8 +65,9 @@ private def exercise (service : Hydra.Agent.RecoveryPostgres.Service) (worker ni
       ("PGSERVICEFILE", some "/no-such-postgres-service"), ("PGPASSWORD", some "synthetic-unrelated-password")]
   }
   try
-    let channel ← connect port 160
+    let owner ← connect port 160
     try
+      let channel : Hydra.Transport.Grpc.UnaryChannel := ⟨← owner.get, owner.host⟩
       expect (.binding .bound) (← call channel .bind)
       expect (.start .started) (← call channel .start)
       expect output (← awaitResult channel 160)
@@ -80,7 +81,7 @@ private def exercise (service : Hydra.Agent.RecoveryPostgres.Service) (worker ni
       expect (.settlement (.settled true)) (← call channel .settle)
       expect #[] (← store.held)
     finally
-      _root_.Grpc.Channel.close channel
+      _root_.Grpc.Channel.close owner
   finally
     server.kill
     discard <| server.wait

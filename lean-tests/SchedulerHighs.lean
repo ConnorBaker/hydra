@@ -16,12 +16,12 @@ private def exampleSnapshot : Snapshot :=
     request "realize" .realization #[2, 3]
   ]⟩
 
-private def solution (values : String) : String :=
-  s!"Model status\nOptimal\n\n# Primal solution values\nFeasible\nObjective 2\n# Columns 3\n{values}\n# Rows 5\n"
+private def solution (values : String) (objective : Nat := 2) : String :=
+  s!"Model status\nOptimal\n\n# Primal solution values\nFeasible\nObjective {objective}\n# Columns 3\n{values}\n# Rows 5\n"
 
 private def optimum (config : Highs.Config) (snapshot : Snapshot) : IO Snapshot.Plan := do
   let .ok (.candidate result .optimal) ← Highs.solve config snapshot
-    | throw (IO.userError s!"expected an optimal HiGHS candidate for {snapshot.id}")
+    | throw (IO.userError s!"expected HiGHS to report Optimal for {snapshot.id}")
   return result.val
 
 -- The first offer consumes all shared scratch space. HiGHS can instead
@@ -52,6 +52,15 @@ private def checkPhases (config : Highs.Config) : IO Unit := do
   let incumbent ← optimum config phaseSnapshot
   let work := incumbent.selected.map (·.requestId)
   require (work == #["evaluate", "build"]) "unexpected hard-capacity optimum"
+  -- An absent history or one unmeasured alternative of selected work
+  -- prevents the second call. No estimates are needed for "large".
+  let complete := forecast 0 1 1 0
+  let incomplete := { complete with charge := fun request offer =>
+    if offer.id == "build-B" then none else complete.charge request offer }
+  for prediction in [{ complete with dimensions := #[], charge := fun _ _ => none }, incomplete] do
+    let comparison ← IO.ofExcept (PhaseAdvice.prepare phaseSnapshot incumbent prediction)
+    require (comparison.projection.isNone && PhaseAdvice.finish comparison none == incumbent)
+      "missing estimates changed the hard incumbent"
   let compareFit := fun (prediction : PhaseAdvice.Forecast) (machines : Array String) => do
     let comparison ← IO.ofExcept (PhaseAdvice.prepare phaseSnapshot incumbent prediction)
     let some projected := comparison.projection
@@ -73,15 +82,43 @@ private def checkPhases (config : Highs.Config) : IO Unit := do
   -- Both early slots are occupied. The build alone fits on B.
   compareFit (forecast 1 1 1 0) #["B"]
 
+-- A one-request gap can fit within the solver's relative tolerance.
+-- Validate a fixed witness even if a later solver closes the gap.
+private def checkGap (config : Highs.Config) : IO Unit := do
+  let rows := (Array.range 5).map fun j => (Array.range 40).map fun i =>
+    ((j + 1) * (i + 1) * (i + 7) + j * 23 + i * 5 + 3) % 99 + 1
+  let resources := rows.mapIdx fun i row =>
+    (⟨s!"d{i}", row.toList.sum / 2, 0⟩ : Snapshot.Resource)
+  let offer := fun (i : Nat) =>
+    (⟨"e", "A", rows.map fun row => row[i]?.getD 0⟩ : Snapshot.Alternative)
+  let indices := Array.range 10080
+  let snapshot : Snapshot := ⟨"gap", resources,
+    indices.map fun i => ⟨toString i, .evaluation, #[offer i]⟩⟩
+  let chosen := #[0, 1, 3, 6, 11, 12, 14, 15, 17, 19, 21, 24, 26, 27, 28, 29, 32, 33, 34, 35, 36, 37, 39]
+  let feasible := indices.filter fun i => i ≥ 40 || chosen.contains i
+  let witness : Snapshot.Plan := ⟨snapshot.id,
+    feasible.map fun i => ⟨toString i, .evaluation, offer i⟩⟩
+  IO.ofExcept (snapshot.validate witness)
+  require (witness.selected.size == 10063) "unexpected placement witness size"
+  match ← Highs.solve config snapshot with
+  | .ok (.candidate plan stop) =>
+    IO.println s!"HiGHS reported {stop.description} with {plan.val.selected.size} placements, validated witness 10063"
+  | .ok (.noIncumbent stop) =>
+    unless decide (stop = .timeLimit ∨ stop = .processTimeout) do
+      throw (IO.userError s!"unexpected gap model status {stop.description}")
+    IO.println s!"HiGHS reported {stop.description} without a candidate, validated witness 10063"
+  | .error cause => throw (IO.userError s!"HiGHS gap comparison failed: {repr cause}")
+
 def main : List String → IO Unit
   | [solver, timeout] => do
     let snapshot := exampleSnapshot
     let config : Highs.Config := ⟨solver, timeout, 1500⟩
     checkPhases config
+    checkGap config
     let firstFit ← IO.ofExcept snapshot.plan
     require (firstFit.selected.size == 1) "the control policy should realize only the large offer"
     let .ok (.candidate result .optimal) ← Highs.solve config snapshot
-      | throw (IO.userError "pinned HiGHS failed to supply an optimal candidate")
+      | throw (IO.userError "pinned HiGHS did not report Optimal")
     require (result.val.selected.map (·.requestId) == #["evaluate", "realize"])
       "HiGHS should place both smaller requests under CPU and memory charges"
     require ((snapshot.validate result.val).isOk) "the candidate failed exact capacity validation"
@@ -96,6 +133,21 @@ def main : List String → IO Unit
     let infeasible := "Model status\nInfeasible\n\n# Primal solution values\nNone\n"
     let .ok (.noIncumbent .infeasible) := Highs.interpretSolution snapshot infeasible
       | throw (IO.userError "solver infeasibility was misclassified")
+
+    -- A binary dual vector or a later solve cannot fill a missing primal.
+    let report := solution "x0 0\nx1 1\nx2 1"
+    let crossed := report.replace "# Columns" "# Dual solution values\nFeasible\n# Columns"
+    let later := report.replace "# Columns" "# Rows 5\n# Columns"
+    for malformed in [crossed, later, report ++ report, solution "x0 1\nx1 0\nx2 0"] do
+      let .error (.invalidSolution _) := Highs.interpretSolution snapshot malformed
+        | throw (IO.userError "accepted a crossed, duplicate or inconsistent solver report")
+    -- A consistent objective and exact feasibility still cannot certify
+    -- the solver's status. Both smaller requests fit in place of one.
+    let .ok (.candidate smaller .optimal) :=
+        Highs.interpretSolution snapshot (solution "x0 1\nx1 0\nx2 0" 1)
+      | throw (IO.userError "lost a feasible advisory placement")
+    require (smaller.val.selected.size < result.val.selected.size)
+      "the synthetic optimum label should admit a plan with more requests"
 
     let oversized := solution "x0 1\nx1 1\nx2 0"
     let .error (.invalidSolution _) := Highs.interpretSolution snapshot oversized

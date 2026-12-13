@@ -65,6 +65,8 @@ import Hydra.Web.Jobsets.ScheduledRead
 import Hydra.Web.Jobsets.SharedResult
 import Hydra.Web.Jobsets.Inventory
 import Hydra.Web.Jobsets.Verdict
+import Hydra.Web.Jobsets.PublicationReads
+import Hydra.Web.Jobsets.Refusal
 import VersoBlueprint
 import VersoManual
 
@@ -141,6 +143,14 @@ The local service lists jobsets, reads the latest run per jobset and coalesces a
 
 The IPv4 loopback gateway returns 409 for a disabled trigger. The {ref "lean-web-deployment"}[Perl site] checks loopback access and request origin. The deployment must restrict access to authorized callers.
 :::
+
+:::theorem "direct-worker-refusal" (parent := "jobset-web-implementation") (uses := "direct-gateway-placement, jobset-web-gateway, request-resolution") (lean := "Hydra.Controller.JobsetDispatch.Pool.supports, Hydra.Controller.JobsetDispatch.Pool.dispatch_failed_iff, Hydra.Web.Jobsets.Runtime.observeBundleFrom_failed_iff, Hydra.Web.Jobsets.Config.runtime_failed_iff, Hydra.Web.Jobsets.Runtime.realize_forgets_failure")
+For a gateway configured with a successfully opened {bpref "direct-gateway-placement"}[direct pool], `observeBundleFrom` returns `failed` exactly when the selected origin reports a required system for the admitted job and output that no configured worker supports. The origin can be the default store or an explicit one.
+
+Two callbacks can return the same message with `failed` and `unconfirmed`. The throwing `realize` helper erases the distinction.
+:::
+
+{bpref "request-policy-refinement"}[Request policy] must still bind the admission and origin to the generation and justify treating refusal by this inventory as terminal.
 
 :::theorem "local-jobset-uncertainty" (parent := "jobset-web-implementation") (uses := "jobset-web-gateway") (lean := "Hydra.Web.Jobsets.localBuild_unconfirmed_iff, Hydra.Web.Jobsets.localStatus_of_unconfirmed")
 A local build is unconfirmed exactly when its dispatch observation is unconfirmed. If any build is unconfirmed, the aggregate reports failure when the discovery check or a build failed. Otherwise the aggregate is unconfirmed.
@@ -357,6 +367,20 @@ For a successful scheduled decision without a positive worker observation, one r
 :::
 
 This checks the displayed inventory. The registry and worker still have to justify each row’s attribution. Even separate positive retention checks need a common view to establish {bpref "joint-capture-transfer"}[joint availability].
+
+:::theorem "displayed-bundle-check" (parent := "jobset-web-implementation") (uses := "durable-run-verdict") (lean := "Hydra.Web.Jobsets.PublicationReads.request, Hydra.Web.Jobsets.PublicationReads.matchesBundle, Hydra.Web.Jobsets.PublicationReads.matchesBundle_iff")
+For one segmented job name, take the direct outputs in the original registration. A separate comparison checks each displayed row against the cited derivation and one terminal bundle. Each output must occur once in the job report. Its realized path must match the bundle and any known literal.
+:::
+
+:::theorem "displayed-publication-reads" (parent := "jobset-web-implementation") (uses := "displayed-bundle-check, durable-run-verdict, published-output-reads, nix-cited-publication-bridge, joint-capture-transfer") (lean := "Hydra.Web.Jobsets.PublicationReads.displayed_reads")
+Suppose the durable display succeeds and passes that comparison. Require a positive lookup at the registered attempt with its original source and arguments, an admitted exact Nix interpretation, and a joint receipt checked at one coherent receiving observation.
+
+The job’s displayed names and paths, in order, then admit attributed reads. The reads cover precisely the selected name and artifact pairs. Their set of artifacts equals the receipt’s roots.
+:::
+
+:::theorem "displayed-path-swap" (parent := "jobset-web-implementation") (uses := "displayed-bundle-check") (lean := "Hydra.Web.Jobsets.PublicationReads.swapped_paths")
+Swapping the paths of two outputs preserves the path multiset and permits a successful historical verdict. The bundle comparison rejects the swap.
+:::
 
 ## Realization and publication through the gateway
 

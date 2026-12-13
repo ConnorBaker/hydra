@@ -1,5 +1,6 @@
 module
 
+public import Hydra.Controller.Planning.Binding
 public import Hydra.Controller.Planning.WorkerLocality
 public import Hydra.Scheduler.Locality.Coverage
 import all Hydra.Controller.Planning
@@ -206,75 +207,10 @@ public theorem refine_changed {advice : PhaseAdvice.Advice offers.snapshot incum
     · cases ok
       exact False.elim (changed PhaseAdvice.Advice.unavailable_plan)
 
-private abbrev Calls := Array (Hydra.GrantProposal.Call UInt64 UInt64 String)
-
-private def bindSelection (offers : Capture) (choice : Snapshot.Selection) :
-    Except (Error String) (BoundSelection UInt64 UInt64 String) :=
-  match offers.callFor choice.requestId choice.alternative.id with
-  | none => .error (.missingBinding choice.requestId choice.alternative.id)
-  | some call => .ok ⟨choice, call.val, call.property⟩
-
-private def recover (offers : Capture)
-    (reply : Except IO.Error (Except (Error String) (Snapshot.Plan × Option PhaseAdvice.Effect))) :
-    Except (Error String) Calls :=
-  let interpreted : Except (Error String) (Array (BoundSelection UInt64 UInt64 String)) := do
-    let (plan, _) ← (reply.mapError Error.plannerIO).bind id
-    (offers.snapshot.validate plan).mapError .invalidPlan
-    plan.selected.mapM (bindSelection offers)
-  interpreted.map (·.map BoundSelection.call)
-
-private theorem returned {watch : Option (Observer UInt64 UInt64 String String)}
-    {refiner : OfferedRefinement UInt64 UInt64 String} {calls : Calls}
-    (run : (candidates offers planner watch (some refiner) s).val = .ok calls) :
-    let first := if watch.isSome then (IO.monoMsNow s).state else s
-    recover offers ((invoke offers planner (some refiner)).toBaseIO first).val = .ok calls := by
-  dsimp only
-  cases watch <;> simp only [candidates, recover, Option.isSome_none, Option.isSome_some,
-    Bool.false_eq_true, ↓reduceIte] at run ⊢
-  all_goals
-    rw [← run]
-    simp only [Bind.bind, Pure.pure]
-    congr 2
-    funext answer
-    congr 1
-    funext _
-    congr 1
-    funext sel
-    unfold bindSelection
-    cases offers.callFor sel.requestId sel.alternative.id <;> rfl
-
 /-- Each hard offer in reply order retained its original local call. -/
 @[expose] public def Bound (offers : Capture) (result : Snapshot.Plan)
     (calls : Array (Hydra.GrantProposal.Call UInt64 UInt64 String)) : Prop :=
-  List.Forall₂ (fun choice call =>
-    (offers.callFor choice.requestId choice.alternative.id).map Subtype.val = some call)
-    result.selected.toList calls.toList
-
-private theorem recovered {effect : Option PhaseAdvice.Effect} {calls : Calls}
-    (ok : recover offers (.ok (.ok (result, effect))) = .ok calls) :
-    Bound offers result calls := by
-  unfold recover at ok
-  cases valid : offers.snapshot.validate result with
-  | error => simp [valid, Except.mapError, Except.bind, Except.map, Bind.bind] at ok
-  | ok =>
-    cases bound : result.selected.mapM (bindSelection offers) with
-    | error => simp [valid, bound, Except.mapError, Except.bind, Except.map, Bind.bind] at ok
-    | ok rows =>
-      simp [valid, bound, Except.mapError, Except.bind, Except.map, Bind.bind] at ok
-      subst calls
-      rw [Array.mapM_eq_mapM_toList] at bound
-      cases mapped : result.selected.toList.mapM (bindSelection offers) <;>
-        rw [mapped] at bound <;> cases bound
-      unfold Bound
-      rw [Array.toList_map, List.toList_toArray, List.forall₂_map_right_iff]
-      refine List.Forall₂.imp ?_ (List.mapM_eq_ok_iff_forall₂.mp mapped)
-      intro sel item found
-      unfold bindSelection at found
-      split at found
-      · cases found
-      · rename_i target got
-        cases found
-        simp [got]
+  Planning.Bound offers result calls
 
 /-- For an actual successful queue invocation, the returned calls are
 bound in plan order. Either this is the first plan, or the same planner
@@ -290,35 +226,13 @@ public theorem candidates_trace {watch : Option (Observer UInt64 UInt64 String S
       (result = incumbent ∨ ∃ authority t, lineage = some authority ∧
         Compared clock config policy observe authority planner offers incumbent result u t) := by
   intro first
-  have got := returned ok
-  change recover offers ((invoke offers planner _).toBaseIO first).val = .ok calls at got
-  unfold EIO.toBaseIO at got
-  cases invoked : invoke offers planner
-      (some (refine clock config policy observe lineage pool planner)) first with
-  | error => rw [invoked] at got; cases got
-  | ok reply t =>
-    rw [invoked] at got
-    cases reply with
-    | error => cases got
-    | ok pair =>
-      obtain ⟨result, effect⟩ := pair
-      have bound := recovered (result := result) (effect := effect) got
-      unfold invoke at invoked
-      obtain ⟨response, u, solved, rest⟩ := EST.bind_ok.mp invoked
-      cases response with
-      | error => cases rest
-      | ok incumbent =>
-        dsimp only at rest
-        cases valid : offers.snapshot.validate incumbent <;> rw [valid] at rest
-        case error => cases rest
-        obtain ⟨advice, _, compared, done⟩ := EST.bind_ok.mp rest
-        refine ⟨incumbent, result, u, solved, valid, bound, ?_⟩
-        have samePlan := congrArg Prod.fst (Except.ok.inj (EST.Out.ok.inj done).1)
-        change advice.result.1 = result at samePlan
-        rw [← samePlan]
-        by_cases same : advice.result.1 = incumbent
-        · exact .inl same
-        obtain ⟨authority, pin, trace⟩ := refine_changed compared valid same
-        exact .inr ⟨authority, _, pin, trace⟩
+  obtain ⟨incumbent, result, u, solved, valid, _, bound, _, advice, _, compared, samePlan⟩ :=
+    candidates_bound ok
+  refine ⟨incumbent, result, u, solved, valid, bound, ?_⟩
+  rw [← samePlan]
+  by_cases same : advice.result.1 = incumbent
+  · exact .inl same
+  obtain ⟨authority, pin, trace⟩ := refine_changed compared valid same
+  exact .inr ⟨authority, _, pin, trace⟩
 
 end Hydra.Controller.Planning.WorkerLocality

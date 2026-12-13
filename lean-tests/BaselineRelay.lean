@@ -115,6 +115,20 @@ private def exercise (sqlite dir : System.FilePath) : IO Unit := do
   discard <| step seen none .cold
   check ((← checkPressure pool rule worker (some (now - 2000)) 0) == (high.last.clockUsec, some 500))
     "missing high interval before replacement"
+  -- A relay restart must retain the cumulative CPU boundary. Each new
+  -- interval alone has a valid high rate, including the hidden reset.
+  let interval := fun (start cpuStart cpuEnd : Nat) =>
+    let later := pair 2 0
+    { later with
+      first := { later.first with clockUsec := start, cpuUsec := some cpuStart },
+      last := { later.last with cpuUsec := some cpuEnd } }
+  for inconsistent in [interval 4000 0 500, interval 4000 1400 2100,
+      interval 3000 1600 2600, interval 2500 900 2500, interval 2500 1600 3000] do
+    deliver (some inconsistent) false
+  check (Relay.accepts config.meter (some high) (interval 2500 1200 2000) now)
+    "a consistent overlap was rejected"
+  check (Relay.accepts config.meter (some high) (interval 3000 1500 1500) now)
+    "a matching boundary with zero CPU was rejected"
   let low := pair 2 0
   deliver (some low) true
   -- Same path and meter, but the intervening zero now determines the decision.

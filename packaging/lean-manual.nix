@@ -20,7 +20,7 @@ let
   };
   setupLake = import ./lean-dependencies.nix { inherit pkgs; };
 in
-pkgs.stdenv.mkDerivation {
+pkgs.stdenv.mkDerivation (finalAttrs: {
   pname = "hydra-design-manual";
   version = leanToolchain.version;
   src = source;
@@ -40,6 +40,26 @@ pkgs.stdenv.mkDerivation {
   dontConfigure = true;
   passthru.lean = leanRuntime.lean;
 
+  passthru.tests = lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+    layout =
+      pkgs.runCommand "hydra-manual-layout"
+        {
+          nativeBuildInputs = [ (pkgs.python3.withPackages (p: [ p.playwright ])) ];
+          CHROMIUM = lib.getExe pkgs.chromium;
+          FONTCONFIG_FILE = pkgs.makeFontsConf {
+            fontDirectories = [
+              pkgs.dejavu_fonts
+              pkgs.liberation_ttf
+            ];
+          };
+        }
+        ''
+          export HOME="$TMPDIR"
+          python3 ${../scripts/check-manual-layout.py} ${finalAttrs.finalPackage}
+          touch "$out"
+        '';
+  };
+
   buildPhase = ''
     runHook preBuild
     ${setupLake}
@@ -57,4 +77,4 @@ pkgs.stdenv.mkDerivation {
     cp -R _out/site/html-multi/. "$out/"
     runHook postInstall
   '';
-}
+})

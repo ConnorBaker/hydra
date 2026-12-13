@@ -170,10 +170,10 @@ Configured jobset execution
 *Open obligation.* Link the configured jobset’s durable trigger to observed publication. An eligible positive must be able to reach realization during evaluation. Gateway replacement must recover outstanding work from retained authority and resume the same attributed attempt when the evaluator is available. After covered failures the web view must cite the exact decision and publication evidence.
 :::
 
-:::proof "web-jobset-publication" (uses := "remote-jobset-registration-recovery, gateway-retained-publication, scheduled-evaluator-selection, scheduled-journal-route, scheduled-journal-observation, scheduled-worker-result, durable-run-verdict")
+:::proof "web-jobset-publication" (uses := "remote-jobset-registration-recovery, gateway-retained-publication, scheduled-evaluator-selection, scheduled-journal-route, scheduled-journal-observation, scheduled-worker-result, durable-run-verdict, displayed-publication-reads")
 *Proposed argument.* Recover the original offers and winning journal. Bind trigger, first citation, dispatch, decision and receipt to one request. Verify the citation and decision authority at commit. A first-page seal can cover unread rows.
 
-Authenticate the winning dispatch for a {bpref "scheduled-worker-result"}[worker path]. Check the {bpref "durable-run-verdict"}[displayed selection]. Establish publication separately. Preserve uncertainty after reply loss until the authority answers. With revocation, establish the {bpref "guarded-outcome-refinement"}[order of replacement and resolution].
+Authenticate the winning dispatch for a {bpref "scheduled-worker-result"}[worker path]. Check the {bpref "durable-run-verdict"}[displayed selection]. For direct outputs, {bpref "displayed-publication-reads"}[ordered reads] require additional evidence. The gateway still needs to obtain and authenticate the joint receipt and run the {bpref "displayed-bundle-check"}[bundle comparison]. Preserve uncertainty after reply loss until the authority answers. With revocation, establish the {bpref "guarded-outcome-refinement"}[order of replacement and resolution].
 :::
 
 ## Replication and continued service

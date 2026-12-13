@@ -31,6 +31,7 @@ public import Hydra.Denotation.EvaluationRecovery
 public import Hydra.Denotation.EvidencedCompletion
 public import Hydra.Denotation.ExecutionAdmission
 public import Hydra.Denotation.ExecutionAuthority
+public import Hydra.Denotation.ExecutionSettlement
 public import Hydra.Denotation.Fencing
 public import Hydra.Denotation.FiniteSupport
 public import Hydra.Denotation.GrantAuthorization

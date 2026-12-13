@@ -27,7 +27,7 @@ theorem advances {policy : Policy} {previous pair : Pair} {cutMs : Nat}
   split at accepted
   · contradiction
   simp only [Option.all, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at accepted
-  exact ⟨accepted.2.1.1, accepted.2.1.2, accepted.2.2⟩
+  exact ⟨accepted.2.2.1.1, accepted.2.2.1.2, accepted.2.2.2⟩
 
 /-- With no retained file, a pressure signal satisfies the relay's checks
 at that same cut, using that same policy. The relay also admits low CPU. -/

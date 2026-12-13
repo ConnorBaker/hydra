@@ -1,4 +1,3 @@
-import Grpc.Channel
 import Grpc.Server
 import Hydra.EST
 import Hydra.Scheduler.Grpc.Generated
@@ -312,11 +311,10 @@ def planWith (limits : Limits) (call : ByteArray → IO (Except String _root_.Gr
     if bytes.size > limits.requestBytes then return .error (.invalidRequest "scheduler request is too large")
     return (← receive limits (call bytes)) >>= fun payload => (decodeReply snapshot payload).mapError .invalidReply
 
-/-- Request a plan over a native Lean channel, with one in-flight call per
-channel. Reconstruct exact offers and validate the whole plan against the
-original snapshot. -/
-def planOn (channel : _root_.Grpc.Channel) (snapshot : Snapshot) : IO (Except PlanError Snapshot.Plan) :=
-  planWith .default (fun bytes => .ok <$> _root_.Grpc.Channel.unary channel service method bytes) snapshot
+/-- Request a plan over a caller-owned h2c connection, one call at a time.
+Reconstruct exact offers and validate the whole plan against the original snapshot. -/
+def planOn (channel : Hydra.Transport.Grpc.UnaryChannel) (snapshot : Snapshot) : IO (Except PlanError Snapshot.Plan) :=
+  planWith .default (fun bytes => .ok <$> channel.call service method bytes) snapshot
 
 private def responseEncoding (headers : Array Hpack.HeaderField) :
     Except String _root_.Grpc.Compression.Algorithm := do
@@ -536,9 +534,9 @@ theorem remote_success_iff :
   success_iff
 
 /-- The same checks apply after the supplied channel's unary operation. -/
-theorem channel_success_iff {channel : _root_.Grpc.Channel} :
+theorem channel_success_iff {channel : Hydra.Transport.Grpc.UnaryChannel} :
     planOn channel s before = .ok (.ok p) after ↔
-      Accepted .default (fun bytes => .ok <$> channel.unary "hydra.scheduler.v1.Scheduler" "Plan" bytes)
+      Accepted .default (fun bytes => .ok <$> channel.call "hydra.scheduler.v1.Scheduler" "Plan" bytes)
         s p before after :=
   success_iff
 

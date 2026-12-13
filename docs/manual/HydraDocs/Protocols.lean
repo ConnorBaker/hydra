@@ -20,6 +20,7 @@ import Hydra.Evaluator.ReportDelivery
 import Hydra.Evaluator.ReportStream
 import Hydra.Protocol.AsyncEvaluationStart
 import Hydra.Protocol.AuthorityCall
+import Hydra.Protocol.AuthorityCall.Projection
 import Hydra.Protocol.AuthorityCall.Unary
 import Hydra.Protocol.CompletionRecovery
 import Hydra.Protocol.CompletionRecovery.Persistence
@@ -43,6 +44,7 @@ import Hydra.Protocol.JobsetRegistration
 import Hydra.Protocol.JobsetRegistration.Promotion
 import Hydra.Protocol.JobsetRegistration.Service
 import Hydra.Protocol.JobsetRegistryRead
+import Hydra.Protocol.JobsetRegistryRead.Projection
 import Hydra.Protocol.JobsetRegistryRead.Registration
 import Hydra.Protocol.NamedAuthority
 import Hydra.Protocol.NamedAuthority.Rebind
@@ -188,6 +190,16 @@ The receiver checks the whole input and returns the request with a proof of that
 After the request, the projected roles terminate with a particular answer at the caller exactly when the reply list contains that answer alone and the service relation permits it. Even an identical second reply violates the exchange.
 :::
 
+:::theorem "unary-caller-projection" (parent := "protocols") (uses := "authority-call-exchange, accepted-placement-exchange") (lean := "Hydra.Protocol.AuthorityCall.callerEvent, Hydra.Protocol.AuthorityCall.Projected, Hydra.Protocol.AuthorityCall.projected_iff")
+Fix the request and reply relation. Project each terminating synchronous exchange to the submission and returned payload. These traces are exactly the accepted traces of the local caller using that relation. The submission still identifies the request even though the response event omits it.
+:::
+
+:::theorem "unary-reply-key" (parent := "protocols") (uses := "unary-caller-projection, observation-key-soundness") (lean := "Hydra.Protocol.AuthorityCall.AcceptsBy, Hydra.Protocol.AuthorityCall.acceptsBy_sound_iff")
+Suppose the caller accepts any reply permitted for some request with the same key. Every accepted trace has a terminating exchange for the submitted request exactly when equal keys imply identical sets of permitted replies.
+:::
+
+The {bpref "placement-caller-session"}[caller diagram] has the same phases for either check. The type enforces the chosen relation. A matching exchange shows what is possible. The adapter must still justify which call produced the reply.
+
 :::theorem "authority-call-retry" (parent := "protocols") (lean := "Hydra.Protocol.AuthorityCall.caller, Hydra.Protocol.AuthorityCall.network, Hydra.Protocol.AuthorityCall.trace_projection, Hydra.Protocol.AuthorityCall.cut_hides_application, Hydra.Protocol.AuthorityCall.recovered_reply_trace, Hydra.Protocol.AuthorityCall.delivered_at")
 The caller retains the request across a cut. Hiding applications and permitted authority changes during disconnection projects every finite network trace to a legal caller trace. Cuts before and after application look identical. After recovery, a state-preserving retry can deliver its own reply. Agreement with the lost reply needs a replay law.
 
@@ -278,6 +290,12 @@ A snapshot has distinct triggers and strictly increasing positive invocation num
 
 The {bpref "accepted-placement-exchange"}[caller session] accepts exactly the request followed by a reply pairing that command with its snapshot observation. Equal data for another query fails. The projected endpoints admit this synchronous exchange.
 :::
+
+:::theorem "registry-query-key" (parent := "jobset-gateway-protocol") (uses := "jobset-registry-read-exchange, unary-reply-key") (lean := "Hydra.Protocol.JobsetRegistryRead.endpointLts_eq, Hydra.Protocol.JobsetRegistryRead.query_key_iff, Hydra.Protocol.JobsetRegistryRead.misattributed_reply")
+At a fixed snapshot the registry endpoint computes precisely the caller’s attributed replies. Checking against any query with the same key is sound exactly when the key identifies the entire query. A collision admits the other query’s reply locally even though the submitted query has no such exchange.
+:::
+
+Two scopes can both have empty inventories. The rows alone cannot identify the scope. The caller may retain attribution locally without requiring a wire echo.
 
 :::theorem "jobset-registry-read-agreement" (parent := "jobset-gateway-protocol") (uses := "jobset-registry-read-exchange") (lean := "Hydra.Protocol.JobsetRegistryRead.lookup_iff, Hydra.Protocol.JobsetRegistryRead.lookup_retained, Hydra.Protocol.JobsetRegistryRead.page_at_cut, Hydra.Protocol.JobsetRegistryRead.skipped_first")
 Lookup finds a run iff inventory pairs it with the trigger. Appending registrations preserves successful lookups. For a fixed cursor and limit, filtering a later page at the earlier latest invocation, inclusive, recovers the earlier page whenever that cutoff exists.
@@ -923,7 +941,7 @@ Both roles can terminate on the projection of any such finite service path from 
 
 The {bpref "native-placement-upload"}[upload client] checks the combined plan against the original snapshot. A matching position alone cannot establish which plan supplied a page.
 
-:::theorem "grpc-placement-session-refinement" (parent := "placement-protocol") (uses := "snapshot-placement-service, unary-placement-client, placement-upload-handler, placement-upload-recovery, placement-upload-table, placement-upload-input") (tags := "open-obligation")
+:::theorem "grpc-placement-session-refinement" (parent := "placement-protocol") (uses := "unary-reused-connection, snapshot-placement-service, unary-placement-client, placement-upload-handler, placement-upload-recovery, placement-upload-table, placement-upload-input") (tags := "open-obligation")
 *Open obligation.* The {bpref "unary-placement-client"}[unary caller] classifies returned outcomes at the transport boundary. Attribute each success to a producer run on the full request. Match upload failures and cuts to caller events.
 
 * {bpref "placement-upload-delivery"}[Input delivery] must tie Begin to its allocation and Append to each exact edit. The {bpref "placement-upload-input"}[assembly law] needs faithful decoding within one generation. Matching acknowledgements can hide reordered requests.
@@ -931,7 +949,7 @@ The {bpref "native-placement-upload"}[upload client] checks the combined plan ag
 * {bpref "placement-upload-table"}[Retention] assumes serialized history without key reuse. Identify the solve even for repeated Finish. Match each decoded Read to its copy and preserve selections through decoding.
 * {bpref "placement-upload-recovery"}[Recovery] needs independent evidence for a zero count. A false zero hides nonempty advice. Copies may arrive after Release. Check cleanup and delayed releases against reused keys.
 
-* The {bpref "remote-queue-placement"}[queue caller] bounds owned connections by the invocation deadline. Account for locally generated statuses and all retries on reusable channels, including concurrent attempts.
+* The {bpref "remote-queue-placement"}[queue caller] bounds owned connections by the invocation deadline. Serialize calls on each {bpref "unary-reused-connection"}[reused connection]. Distinguish local size refusals from service replies and attribute any caller retries separately.
 
 The {bpref "reserved-grant-planner-session"}[grant exchange] separately checks eligibility, assignment and capacity.
 :::

@@ -12,6 +12,7 @@ private def propose (config : Highs.Config) (snapshot : Snapshot) :
     IO.eprintln (Json.mkObj [
       ("snapshot", toJson snapshot.id),
       ("termination", toJson termination.description),
+      ("optimalityVerified", toJson false),
       ("selected", toJson selected)]).compress
   match ← Highs.solve config snapshot with
   | .ok (.candidate candidate termination) =>

@@ -157,3 +157,11 @@ main pre:not([class]) {
   }
   main table.tabular :is(td, th) { padding: .4rem .5rem; }
 }
+
+@media (700px < width <= 1100px) {
+  main .bp_extras {
+    display: flex;
+    flex-wrap: wrap;
+    max-inline-size: 100%;
+  }
+}

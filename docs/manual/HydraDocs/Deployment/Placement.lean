@@ -62,7 +62,7 @@ tag := "highs-placement-deployment"
 
 * `--time-limit-ms` defaults to 1,000 ms on one solver thread. Budget another second for writing results before outer termination, plus transport time.
 * `--request-bytes` and `--reply-bytes` independently bound messages. Match the queue limits.
-* The {bpref "highs-snapshot-advice"}[adapter] logs the snapshot, termination reason and checked selection count. Timeout can yield a checked incumbent or no advice. The queue retains reservation and dispatch.
+* The {bpref "highs-snapshot-advice"}[adapter] logs the snapshot ID, reported termination and selection count when present. A report of `Optimal` does not certify a {bpref "maximum-cardinality-advice"}[maximum count]. Timeout can yield a checked incumbent or no advice. The queue retains reservation and dispatch.
 
 # Choosing scheduling inputs
 %%%

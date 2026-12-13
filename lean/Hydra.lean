@@ -206,6 +206,7 @@ public import Hydra.Evaluator.ShardPlanner
 public import Hydra.Evaluator.Usage
 public import Hydra.Protocol.AsyncEvaluationStart
 public import Hydra.Protocol.AuthorityCall
+public import Hydra.Protocol.AuthorityCall.Projection
 public import Hydra.Protocol.AuthorityCall.Reply
 public import Hydra.Protocol.AuthorityCall.Unary
 public import Hydra.Protocol.CompletionRecovery
@@ -230,6 +231,7 @@ public import Hydra.Protocol.JobsetRegistration.Promotion
 public import Hydra.Protocol.JobsetRegistration.Realization
 public import Hydra.Protocol.JobsetRegistration.Service
 public import Hydra.Protocol.JobsetRegistryRead
+public import Hydra.Protocol.JobsetRegistryRead.Projection
 public import Hydra.Protocol.JobsetRegistryRead.Registration
 public import Hydra.Protocol.JointObservation
 public import Hydra.Protocol.NamedAuthority

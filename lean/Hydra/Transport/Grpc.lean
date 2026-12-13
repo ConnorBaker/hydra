@@ -239,6 +239,25 @@ private def callUnary (connection : H2.ClientConn) (maxReceivedWireBytes : Optio
       H2.Client.awaitUnaryAsync connection stream timeout
   unaryResult _root_.Grpc.Message.defaultMaxMsgSize response
 
+/-- A caller-owned h2c connection for sequential unary calls. The caller
+supplies the HTTP authority and replaces a closed or failed connection.
+This adapter provides no pooling, credentials, deadlines or retries. -/
+structure UnaryChannel where
+  /-- Existing HTTP/2 connection, used for at most one call at a time. -/
+  connection : H2.ClientConn
+  /-- HTTP authority supplied on each call over this connection. -/
+  authority : String
+
+/-- Check the whole response before exposing a single reply. Use the
+library's default message size limit in both directions. -/
+def UnaryChannel.call (channel : UnaryChannel) (service method : String)
+    (request : ByteArray) : IO _root_.Grpc.CallResult := do
+  if request.size > _root_.Grpc.Message.defaultMaxMsgSize then
+    return ⟨.resourceExhausted "message too large", ByteArray.empty, #[], #[]⟩
+  if (← channel.connection.state.get).wentAway then
+    throw (IO.userError "unary call after HTTP/2 GOAWAY")
+  (callUnary channel.connection none service method channel.authority request).block
+
 /-- Send one unary call using the configured HTTP authority. -/
 def Endpoint.callBefore (endpoint : Endpoint) (deadline : Nat) (service method : String)
     (request : ByteArray) (resolve : AddressResolver := systemResolve) : IO _root_.Grpc.CallResult :=

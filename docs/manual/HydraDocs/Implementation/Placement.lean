@@ -31,6 +31,7 @@ import Hydra.Evaluator.ManagedIets.Telemetry
 import Hydra.Evaluator.PhaseTelemetry
 import Hydra.Evaluator.Usage.Execution
 import Hydra.Hex.Injective
+import Hydra.Protocol.Placement.Service
 import Hydra.Protocol.PlacementUpload
 import Hydra.Scheduler.CommonDimensions
 import Hydra.Scheduler.Envelope
@@ -80,6 +81,7 @@ import Hydra.Usage.PhaseProfile
 import Hydra.Usage.PhaseProjection
 import Hydra.Usage.PhaseRecording
 import Hydra.Usage.SystemdTelemetry
+import Hydra.Controller.Planning.Binding
 import VersoBlueprint
 import VersoManual
 
@@ -193,23 +195,37 @@ In `lean-tests/PhaseAdvice.lean`, reversing request order passes projected valid
 
 The {ref "local-planner-deployment"}[launcher] supports reference and HiGHS planners.
 
-:::definition "direct-gateway-placement" (parent := "placement-implementation") (uses := "grpc-snapshot-planner, snapshot-placement-validation") (lean := "Hydra.Controller.JobsetDispatch.Pool.openWith, Hydra.Controller.JobsetDispatch.Pool.run, Hydra.Scheduler.Grpc.configuredPlanner")
+:::definition "direct-gateway-placement" (parent := "placement-implementation") (uses := "grpc-snapshot-planner, snapshot-placement-validation") (lean := "Hydra.Controller.JobsetDispatch.Planner, Hydra.Controller.JobsetDispatch.Pool.openWith, Hydra.Controller.JobsetDispatch.Pool.run, Hydra.Scheduler.Grpc.configuredPlanner")
 The local gateway offers eligible workers by observed derivation system, with trusted inventory, slot limits and live process charges. It defaults to finite planning or calls the advisory gRPC service.
 
 The dispatcher plans outside the pool lock, validates the reply, then rechecks and charges the selected worker under lock. Contention can require replanning. Empty, invalid or absent advice issues no call. Durable admission requires a route fixed before grant and recoverable from it.
 :::
 
-:::definition "highs-snapshot-advice" (parent := "placement-implementation") (uses := "grpc-snapshot-planner, snapshot-placement-validation") (lean := "Hydra.Scheduler.Highs.solve, Hydra.Scheduler.Highs.Outcome, Hydra.Scheduler.Highs.interpretSolution")
-HiGHS maximizes placed requests using one binary variable per offer, at most one per request, subject to remaining capacity. The model excludes precedence and total work budgets.
+:::theorem "maximum-cardinality-advice" (parent := "placement-implementation") (uses := "phase-advice-effect, snapshot-placement-service") (lean := "Hydra.Protocol.Placement.Service.maximumCardinality, Hydra.Protocol.Placement.Service.maximumCardinality_advice_iff, Hydra.Protocol.Placement.Service.excludes_maximumCardinality")
+On a fixed snapshot, a maximum-count service can deliver a feasible plan exactly when no valid plan selects more requests. Ties are allowed.
 
-Active rows require residual capacity and coefficient sum each at most `2^53 - 1`. Despite solver tolerances, the adapter requires one binary value per column and returns a plan validated on original offers and natural-number charges. HiGHS determines ties and reports optimality.
-
-Termination status and incumbent validity are separate. No fit permits a checked empty plan. Timeout without an incumbent fails. Both planners share protobuf messages. Admission rechecks current capacity and eligibility.
+For any checked incumbent and any phase advice, the restored plan admits such an exchange iff the incumbent does. The ordered work stays fixed, including on partial or missing forecasts. A larger feasible plan rules out this exchange before and after comparison. This result identifies no particular producer.
 :::
 
-:::definition "validated-placement-candidates" (parent := "placement-implementation") (uses := "snapshot-placement-validation") (lean := "Hydra.Controller.Planning.OfferedAlternative, Hydra.Controller.Planning.Offers.capture, Hydra.Controller.Planning.Offers.callFor, Hydra.Controller.Planning.candidates")
-Each offer carries a grant call indexed by request generation. The controller derives the snapshot and lookup table together, validates the whole reply, then recovers generation-matched calls in reply order. Planner failure, invalidity or missing bindings abort the batch. Callers supply eligible offers. Submission still checks authority and capacity.
+:::definition "highs-snapshot-advice" (parent := "placement-implementation") (uses := "grpc-snapshot-planner, snapshot-placement-validation, maximum-cardinality-advice") (lean := "Hydra.Scheduler.Highs.solve, Hydra.Scheduler.Highs.Outcome, Hydra.Scheduler.Highs.interpretSolution")
+The HiGHS model maximizes placed requests with one binary variable per offer, at most one per request, subject to remaining capacity. Each active resource row requires residual capacity and coefficient sum at most `2^53 - 1`.
+
+The adapter checks one binary value per offer, restores original offers and validates natural-number charges. A solver time limit can leave a checked incumbent, including an empty one. Without an incumbent the service returns an error.
+
+The diagnostic records `termination` separately from `optimalityVerified: false`. The shared RPC returns only the checked plan. Admission rechecks current capacity and eligibility.
 :::
+
+:::theorem "highs-primal-section" (parent := "placement-implementation") (uses := "highs-snapshot-advice") (lean := "Hydra.Scheduler.Highs.candidate_primal")
+Every interpreted candidate has a feasible primal header with objective equal to its selected count. The column heading gives the number of offers. Only the optional bound and gap lines can intervene. A missing primal section cannot borrow columns from a later dual section. Row activities, bounds and solver tolerances remain unchecked.
+:::
+
+In `lean-tests/SchedulerHighs.lean`, the pinned solver reported `Optimal` at 10,062 requests while a plan for 10,063 validated on the same input. The remaining gap fits the solver’s tolerance. The fixture records the observed count so a better solve can also pass.
+
+:::theorem "validated-placement-candidates" (parent := "placement-implementation") (uses := "snapshot-placement-validation, phase-advice-effect") (lean := "Hydra.Controller.Planning.OfferedAlternative, Hydra.Controller.Planning.Offers.capture, Hydra.Controller.Planning.Offers.callFor, Hydra.Controller.Planning.candidates, Hydra.Controller.Planning.Bound, Hydra.Controller.Planning.Bound.keys, Hydra.Controller.Planning.candidates_bound")
+On success the planner returned a valid plan for the captured snapshot. Optional refinement receives that capture and plan. The final plan passes the same checks and preserves the ordered request IDs. Each grant call comes from the capture’s lookup for the final request and alternative, in that order.
+:::
+
+In `LiveAdmission.lean`, identical snapshots and replies recover different operations, claimants, assignment expectations and descriptors from two captures. Changing only the generation, machine or charge invalidates the typed reply. Producer identity, fresh worker capabilities and grant authorization require separate evidence.
 
 ## Placement inputs and alternatives
 

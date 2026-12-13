@@ -135,7 +135,7 @@ private def checkSingleReply : IO Unit := do
           | _ => #[committed]
         return (replies, .ok)
     let peer ← IO.asTask (prio := .dedicated) do
-      for _ in [:6] do
+      for _ in [:7] do
         let socket ← listener.accept.block
         try
           (H2.serveTransportAsync (H2.tcpTransportAsync socket) server.handlerFor).block
@@ -147,7 +147,7 @@ private def checkSingleReply : IO Unit := do
       endpoint.callBefore (← endpoint.deadline) service method payload
     let native := Client.viaGrpc fun service method payload => do
       legacy.callBefore (← legacy.deadline) service method payload
-    for route in [named, native] do
+    let checkRoute (route : Client) : IO Unit := do
       let send := route.send handle (.complete output)
       let duplicate ← send
       let missing ← send
@@ -158,8 +158,17 @@ private def checkSingleReply : IO Unit := do
         | throw (IO.userError "missing worker reply was usable")
       let .ok (.completion (.decided .committed)) := single
         | throw (IO.userError "single worker reply did not confirm completion")
+    checkRoute named
+    checkRoute native
+    let socket ← TCP.Socket.Client.mk
+    try
+      (socket.connect (.v4 address)).block
+      let connection ← (H2.Client.connectTransportAsync (H2.tcpTransportAsync socket)).block
+      checkRoute (Client.onChannel ⟨connection, endpoint.host⟩)
+    finally
+      socket.close
     IO.ofExcept (← IO.wait peer)
-    unless (← calls.get) == 6 do throw (IO.userError "expected six server observations")
+    unless (← calls.get) == 9 do throw (IO.userError "expected nine server observations")
   finally
     listener.close
 

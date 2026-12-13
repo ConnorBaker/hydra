@@ -62,6 +62,8 @@ mkdir -p .lake/tmp
 export TMPDIR="$PWD/.lake/tmp"
 ```
 
+Run `nix build --no-link .#hydra-design-manual.tests.layout` to check formula rendering and horizontal overflow in the packaged manual with Chromium.
+
 The Linux workflow builds the manual and runs the grouped suite below. The runner needs access to KVM for the {ref "integration-test-backends"}[guest failure tests]. A single build job can start several guests concurrently. Allow room for the host in addition to 12 GiB of guest memory for `kubernetes-cluster` or 8 GiB for `kubernetes-managed-builders`.
 
 ```

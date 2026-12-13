@@ -3,7 +3,7 @@ module
 public import Hydra.Scheduler.Snapshot
 
 /-! HiGHS proposes a finite placement from the offers in one Hydra snapshot.
-The solve maximizes the number of selected requests. The choice among equal
+The model maximizes the number of selected requests. The choice among equal
 solutions is solver policy. Admission still belongs to the reservation
 authority.
 -/
@@ -118,14 +118,9 @@ private def checked (snapshot : Snapshot) (selected : Array Snapshot.Selection) 
   | .ok () => .ok ⟨plan, valid⟩
   | .error reason => .error (.invalidSolution reason)
 
-private def columnValues (offers : Array Snapshot.Selection) (lines : List String) :
+private def binaryValues (offers : Array Snapshot.Selection) (body : List String) :
     Except Error (Array Snapshot.Selection) := do
   let words := fun (line : String) => (line.splitOn " ").filter (!·.isEmpty)
-  let tail := lines.dropWhile (!·.startsWith "# Columns ")
-  let heading :: body := tail
-    | throw (.invalidSolution "missing HiGHS column section")
-  unless words heading == ["#", "Columns", toString offers.size] do
-    throw (.invalidSolution "HiGHS column count does not match the model")
   let fields := body.take offers.size
   unless (body[offers.size]?.any (·.startsWith "# Rows ")) do
     throw (.invalidSolution "truncated or excess HiGHS column values")
@@ -145,17 +140,41 @@ private def columnValues (offers : Array Snapshot.Selection) (lines : List Strin
   return (offers.zip values).filterMap fun (offer, selected) =>
     if selected == some true then some offer else none
 
+private def columnValues (offers : Array Snapshot.Selection) (lines : List String) :
+    Except Error (Array Snapshot.Selection) := do
+  let words := fun (line : String) => (line.splitOn " ").filter (!·.isEmpty)
+  let objective :: report := lines
+    | throw (.invalidSolution "missing HiGHS objective")
+  -- The pinned MIP writer may include this pair after the objective.
+  -- Searching for columns would cross into a later section on truncation.
+  let columnsStart := match report with
+    | bound :: gap :: tail =>
+      if bound.startsWith "Objective_bound " && gap.startsWith "MIP_rel_gap " then tail
+      else report
+    | _ => report
+  let heading :: body := columnsStart
+    | throw (.invalidSolution "missing HiGHS column section")
+  unless words heading == ["#", "Columns", toString offers.size] do
+    throw (.invalidSolution "HiGHS column count does not match the model")
+  let selected ← binaryValues offers body
+  unless words objective == ["Objective", toString selected.size] do
+    throw (.invalidSolution "HiGHS objective does not match the selected request count")
+  return selected
+
 private def checkSnapshot (snapshot : Snapshot) : Except Error Unit :=
   (snapshot.validate ⟨snapshot.id, #[]⟩).mapError .invalidSnapshot
 
 /-- Interpret the pinned solver's raw solution format. Every column must
-appear exactly once with a binary value. The solver's floating-point
-solution status by itself supplies no feasibility guarantee. -/
+appear exactly once with a binary value in the primal section. Check
+the unit objective against the number selected. Optimality remains
+a solver report even after exact feasibility validation. -/
 public def interpretSolution (snapshot : Snapshot) (raw : String) : Except Error (Outcome snapshot) := do
   checkSnapshot snapshot
   let lines := ((raw.splitOn "\n").map (·.trimAscii.toString)).filter (!·.isEmpty)
   let "Model status" :: modelStatus :: "# Primal solution values" :: availability :: body := lines
     | throw (.invalidSolution "malformed HiGHS solution header")
+  if body.any (fun line => line == "Model status" || line == "# Primal solution values") then
+    throw (.invalidSolution "repeated HiGHS solution header")
   let termination := terminationOf modelStatus
   match termination, availability with
   | .optimal, "Feasible" | .timeLimit, "Feasible" | .iterationLimit, "Feasible"
@@ -212,5 +231,68 @@ public def solve (config : Config) (snapshot : Snapshot) : IO (Except Error (Out
   | .ok lp =>
     try run config snapshot lp
     catch error => return .error (.processFailure error.toString)
+
+private theorem columnValues_prefix {offers selected : Array Snapshot.Selection} {lines : List String}
+    (ok : columnValues offers lines = .ok selected) :
+    ∃ objective report heading body, lines = objective :: report ∧
+      (objective.splitOn " ").filter (!·.isEmpty) = ["Objective", toString selected.size] ∧
+      (heading.splitOn " ").filter (!·.isEmpty) = ["#", "Columns", toString offers.size] ∧
+      (report = heading :: body ∨ ∃ bound gap, report = bound :: gap :: heading :: body ∧
+        bound.startsWith "Objective_bound " ∧ gap.startsWith "MIP_rel_gap ") := by
+  unfold columnValues at ok
+  simp only [Bind.bind, Except.bind, Pure.pure, Except.pure, throw] at ok
+  split at ok <;> try contradiction
+  rename_i objective report
+  split at ok <;> try contradiction
+  rename_i heading body start
+  split at ok <;> try contradiction
+  rename_i header
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  rename_i count
+  cases ok
+  refine ⟨objective, report, heading, body, rfl, eq_of_beq count, eq_of_beq header, ?_⟩
+  split at start
+  · rename_i bound gap tail
+    split at start
+    · rename_i diagnostics
+      exact .inr ⟨bound, gap, by rw [start], Bool.and_eq_true _ _ |>.mp diagnostics⟩
+    · exact .inl start
+  · exact .inl start
+
+/-- Candidate reports contain a feasible primal heading with the exact
+selected count. The column heading follows immediately or after the two
+MIP diagnostics. No bound, gap or optimality claim is verified. -/
+public theorem candidate_primal {s : Snapshot} {raw : String} {termination : Termination}
+    {plan : { plan : Snapshot.Plan // s.validate plan = .ok () }}
+    (ok : interpretSolution s raw = .ok (.candidate plan termination)) :
+    ∃ status objective report heading body,
+      ((raw.splitOn "\n").map (·.trimAscii.toString)).filter (!·.isEmpty) =
+        "Model status" :: status :: "# Primal solution values" :: "Feasible" :: objective :: report ∧
+      (objective.splitOn " ").filter (!·.isEmpty) = ["Objective", toString plan.val.selected.size] ∧
+      (heading.splitOn " ").filter (!·.isEmpty) = ["#", "Columns", toString (s.requests.flatMap (·.alternatives)).size] ∧
+      (report = heading :: body ∨ ∃ bound gap, report = bound :: gap :: heading :: body ∧
+        bound.startsWith "Objective_bound " ∧ gap.startsWith "MIP_rel_gap ") := by
+  unfold interpretSolution at ok
+  simp only [Bind.bind, Except.bind, Pure.pure, Except.pure, throw] at ok
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  rename_i status availability lines header
+  split at ok <;> try contradiction
+  split at ok <;> try contradiction
+  all_goals try solve | cases ok
+  all_goals
+    split at ok <;> try contradiction
+    rename_i values found
+    split at ok <;> try contradiction
+    rename_i answer passed
+    cases ok
+    obtain ⟨objective, report, heading, body, rfl, count, columns, layout⟩ :=
+      columnValues_prefix found
+    unfold checked at passed
+    dsimp only at passed
+    split at passed <;> cases passed
+    refine ⟨status, objective, report, heading, body, header, count, ?_, layout⟩
+    simpa [Highs.columns, Array.size_flatMap] using columns
 
 end Hydra.Scheduler.Highs

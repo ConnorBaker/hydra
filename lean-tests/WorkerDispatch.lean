@@ -53,9 +53,9 @@ private def withServer (server : _root_.Grpc.Server) (exercise : UInt16 → IO U
   finally
     listener.close
 
-private def withChannel (port : UInt16) (exercise : _root_.Grpc.Channel → IO α) : IO α := do
+private def withChannel (port : UInt16) (exercise : Hydra.Transport.Grpc.UnaryChannel → IO α) : IO α := do
   let channel ← _root_.Grpc.Channel.connectH2c "127.0.0.1" port
-  try exercise channel finally _root_.Grpc.Channel.close channel
+  try exercise ⟨← channel.get, channel.host⟩ finally _root_.Grpc.Channel.close channel
 
 private def withClient (port : UInt16) (exercise : Client → IO α) : IO α :=
   withChannel port fun channel => exercise (.onChannel channel)
@@ -121,7 +121,7 @@ private def exercise (sqlite database : System.FilePath) : IO Unit := do
       let some initial ← current store proposal.key | throw (IO.userError "expected current held grant")
       withChannel port fun channel => do
         let wrongScope := String.ofList (List.replicate 64 'a')
-        let wrongScopeClient := Client.viaGrpc (_root_.Grpc.Channel.unary channel) wrongScope
+        let wrongScopeClient := Client.viaGrpc channel.call wrongScope
         let .error .scopeRejected ← wrongScopeClient.send initial.handle .bind
           | throw (IO.userError "scope refusal lost its logical outcome")
       withClient port fun client => do
@@ -263,8 +263,8 @@ private def switchedLedger (sqlite root : System.FilePath) : IO Unit := do
         | throw (IO.userError "legacy worker did not bind before route activation")
       let scopeA ← activate sqlite db
       require (scopeA != scopeB) "fixture route tokens unexpectedly identical"
-      let routeA := Client.viaGrpc (_root_.Grpc.Channel.unary channel) scopeA
-      let routeB := Client.viaGrpc (_root_.Grpc.Channel.unary channel) scopeB
+      let routeA := Client.viaGrpc channel.call scopeA
+      let routeB := Client.viaGrpc channel.call scopeB
       let .error .scopeRejected ← routeB.send handle .bind
         | throw (IO.userError "worker accepted a foreign scope before substitution")
       let .ok (.phase (some .quiescent)) ← routeA.send handle .revoke
@@ -332,8 +332,8 @@ private def overlappingCaches (sqlite database : System.FilePath) (managed : Boo
     (some ⟨Hydra.Agent.ReservationScope.observeSQLite sqlite database .scalar, proposal.request.claimant⟩)
   withServer (serve a) fun portA => withServer (serve b) fun portB =>
     withChannel portA fun channelA => withChannel portB fun channelB => do
-      let first := Client.viaGrpc (_root_.Grpc.Channel.unary channelA) scope
-      let second := Client.viaGrpc (_root_.Grpc.Channel.unary channelB) scope
+      let first := Client.viaGrpc channelA.call scope
+      let second := Client.viaGrpc channelB.call scope
       let .ok (.binding .bound) ← second.send grant.handle .bind
         | throw (IO.userError "B did not bind the pending grant")
       let cut := cutAfter first .start (· == .start .started)

@@ -8,6 +8,7 @@ import Hydra.Denotation.ConcurrentGrants
 import Hydra.Denotation.EvaluationFailover
 import Hydra.Denotation.EvaluationRecovery
 import Hydra.Denotation.ExecutionAuthority
+import Hydra.Denotation.ExecutionSettlement
 import Hydra.Denotation.GrantAuthorization
 import Hydra.Denotation.JobsetRun
 import Hydra.Denotation.JointExecution
@@ -1115,7 +1116,13 @@ Assume holds match charged phases exactly and satisfy all limits. Every finite h
 Replacement preserves the prior hold if present and adds another. The old assignment fails every future use check. A valid first grant with usable inputs admits permission, start, confirmed quiescence and settlement restoring the original holds. Withdrawal of authorization between permission and start blocks a locally possible start.
 :::
 
-:::theorem "authority-history-correspondence" (parent := "launch-and-settlement") (uses := "authority-history-safety, concurrent-grant-history, worker-execution-refinement") (tags := "open-obligation")
+:::theorem "execution-settlement-history" (parent := "launch-and-settlement") (uses := "authority-history-safety") (lean := "Hydra.ExecutionAuthority.release_after_start, Hydra.ExecutionAuthority.no_regrant, Hydra.ExecutionAuthority.released_iff, Hydra.ExecutionAuthority.missing_assignment")
+Start a finite authority history with safe accounting and an active or stopping attempt. If its hold is absent at the end, the same history contains a quiescence confirmation for that attempt followed by its settlement. Logical completion and replacement alone cannot discharge it.
+
+If the initial authority also records that assignment, the converse holds. Once released, the identity stays uncharged. Without that premise, a safe snapshot can show active work against an unassigned generation and allow the same identity to start again after settlement. Confirmation is trusted. A missing report supplies no such evidence.
+:::
+
+:::theorem "authority-history-correspondence" (parent := "launch-and-settlement") (uses := "execution-settlement-history, authority-history-safety, concurrent-grant-history, worker-execution-refinement") (tags := "open-obligation")
 *Open obligation.* Exhibit one history per shared scope covering grants, policy, decisions, worker steps and writer recovery. Separate orders require independent resources, authority and eligibility. Restore authentic complete assignments, principals, workers and charges. Model distinct physical attempts separately. Establish usability through each input read and cessation of all activity before releasing a silent worker’s hold.
 :::
 

@@ -14,6 +14,30 @@ private abbrev AdmissionObservation := AdmissionLoop.Observation UInt64 UInt64 S
 private def expect (ok : Bool) (failure : String) : IO Unit := do
   unless ok do throw (IO.userError failure)
 
+-- The same public snapshot and solver reply can name different grant
+-- calls. Resolve only the capture supplied to this invocation.
+private def checkBinding : IO Unit := do
+  let old : Call := ⟨⟨31, 4⟩, 5, ⟨7, none, "old descriptor"⟩⟩
+  let fresh : Call := ⟨old.key, 6, ⟨9, some 2, "new descriptor"⟩⟩
+  let capture := fun (call : Call) => Planning.Offers.capture "reused" #[⟨"cpu", 2, 0⟩]
+    #[⟨call.key, .realization, #[⟨⟨"choice", "worker", #[1]⟩, call, rfl⟩]⟩]
+  let prior ← IO.ofExcept (capture old)
+  let current ← IO.ofExcept (capture fresh)
+  expect (prior.snapshot == current.snapshot) "private grant fields leaked into snapshot"
+  let reply ← IO.ofExcept prior.snapshot.plan
+  let replay := fun (_ : Snapshot) => pure (.ok reply : Except String Snapshot.Plan)
+  for (offers, call) in [(prior, old), (current, fresh)] do
+    let .ok calls ← Planning.candidates offers replay
+      | throw (IO.userError "valid selection rejected")
+    expect (decide (calls = #[call])) "planner reply crossed local grant bindings"
+  let #[choice] := reply.selected | throw (IO.userError "expected one placement")
+  for selection in [{ choice with requestId := "31/5" },
+      { choice with alternative.machine := "other" }, { choice with alternative.charges := #[2] }] do
+    let changed := { reply with selected := #[selection] }
+    let .error (.invalidPlan _) ← Planning.candidates current
+        (fun _ => pure (.ok changed : Except String Snapshot.Plan))
+      | throw (IO.userError "same-sized plan substituted a different offer")
+
 private def fixture (sqlite : System.FilePath) : IO Unit := IO.FS.withTempDir fun directory => do
   let runs ← SQLiteJobsetRunRegistry.openRegistry sqlite (directory / "runs.sqlite")
   let intents ← SQLiteRealizationRegistration.openRegistration sqlite (directory / "intents.sqlite") 64 68
@@ -204,5 +228,6 @@ private def policyFallThrough (sqlite : System.FilePath) : IO Unit :=
 
 def main (args : List String) : IO Unit := do
   let [sqlite] := args | throw (IO.userError "expected pinned sqlite executable")
+  checkBinding
   fixture sqlite
   policyFallThrough sqlite

@@ -84,17 +84,30 @@ def postgres_apps_ready(machine, writer):
 
 
 def postgres_quorum_ready(machine):
+    # A running replica bootstrap Job can occupy the third host for minutes.
+    # Wait for three postgres containers before polling the writer and quorum.
+    pods = postgres_kubectl(machine, "-n", "hydra", "get", "pods", "-l", "cnpg.io/cluster=hydra-db",
+                            "--field-selector=status.phase=Running", "--no-headers",
+                            "-o", "custom-columns=NAME:.metadata.name,NODE:.spec.nodeName,"
+                            "OWNERS:.metadata.ownerReferences[*].kind,CONTAINERS:.spec.containers[*].name")
+    rows = [line.split() for line in pods.splitlines()]
+    if any(len(row) != 4 for row in rows) or len({row[0] for row in rows}) != len(rows):
+        print("Unexpected PostgreSQL pod listing", flush=True)
+        return None
+    instances = {name: node for name, node, owners, containers in rows
+                 if "Job" not in owners.split(",") and "postgres" in containers.split(",")}
+    placement = set(instances.values())
+    if len(instances) != 3 or len(placement) != 3 or placement != {row[1] for row in rows}:
+        print("Waiting for three PostgreSQL instances", rows, flush=True)
+        return None
     writer = postgres_writer(machine)
-    # Keep full Pod objects and their managed fields off the VM serial channel.
-    nodes = postgres_kubectl(machine, "-n", "hydra", "get", "pods", "-l", "cnpg.io/cluster=hydra-db",
-                             "--field-selector=status.phase=Running", "-o=jsonpath={.items[*].spec.nodeName}")
-    placement = set(nodes.split())
     affinity = postgres_objects(machine, "cluster/hydra-db")["spec"]["affinity"]["nodeAffinity"]
     terms = affinity["requiredDuringSchedulingIgnoredDuringExecution"]["nodeSelectorTerms"]
     allowed = {host for term in terms for expression in term["matchExpressions"]
                if expression["key"] == "kubernetes.io/hostname" and expression["operator"] == "In"
                for host in expression["values"]}
-    if writer is None or len(placement) != 3 or not placement <= allowed:
+    if writer is None or instances.get(writer[0]) != writer[1] or not placement <= allowed:
+        print("Unexpected PostgreSQL writer or placement", writer, instances, allowed, flush=True)
         return None
     quorum = postgres_objects(machine, "failoverquorums", "--field-selector=metadata.name=hydra-db")["items"]
     if len(quorum) != 1:

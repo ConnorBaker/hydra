@@ -2,6 +2,7 @@ module
 
 public import Hydra.Protocol.Placement
 public import Hydra.Protocol.AuthorityCall
+public import Hydra.Scheduler.PhaseAdvice
 import all Hydra.Scheduler.Snapshot
 
 /-!
@@ -16,7 +17,7 @@ can be nondeterministic or partial. Advice never authorizes dispatch.
 namespace Hydra.Protocol.Placement.Service
 
 open Cslib Cslib.StatefulProcesses
-open Hydra.Scheduler (Snapshot)
+open Hydra.Scheduler
 open AuthorityCall (Role)
 
 /-- Possible successful proposals of one planner, before validation. -/
@@ -111,5 +112,30 @@ public theorem admissible_omission (planned : s.plan = .ok p) (nonempty : p.sele
   have delivered := (exchange_iff (fun _ candidate => candidate.selected = #[]) s empty).mpr ⟨rfl, valid⟩
   refine ⟨delivered, caller_trace delivered, fun same => nonempty ?_⟩
   exact congrArg Snapshot.Plan.selected (Except.ok.inj (planned.symm.trans ((firstFit_iff ..).mp same)))
+
+/-- The proposed count bounds all admissible counts on this observation.
+The exchange also requires feasibility and permits any tie. -/
+public def maximumCardinality : Producer := fun snapshot plan =>
+  ∀ other, snapshot.Valid other → other.selected.size ≤ plan.selected.size
+
+/-- Refining placements preserves and reflects the count objective on the
+original hard observation, even when a projected solve is partial. This
+does not identify which planner produced the refined placement. -/
+public theorem maximumCardinality_advice_iff (advice : PhaseAdvice.Advice s p)
+    (valid : s.validate p = .ok ()) :
+    Delivered maximumCardinality s advice.result.1 ↔ Delivered maximumCardinality s p := by
+  obtain ⟨work, checked⟩ := advice.result_refines valid
+  have count : advice.result.1.selected.size = p.selected.size := by
+    simpa only [Array.size_map] using congrArg Array.size work
+  rw [exchange_iff, exchange_iff, and_iff_left ((s.validate_iff _).mp checked),
+    and_iff_left ((s.validate_iff _).mp valid)]
+  simp only [maximumCardinality, count]
+
+/-- A larger feasible alternative rules out a maximum-count exchange,
+even if the accepted plan passes validation or carries an optimum label. -/
+public theorem excludes_maximumCardinality {other : Snapshot.Plan}
+    (valid : s.validate other = .ok ()) (larger : p.selected.size < other.selected.size) :
+    ¬ Delivered maximumCardinality s p := fun exchange =>
+  Nat.not_le_of_lt larger (((exchange_iff ..).mp exchange).1 other ((s.validate_iff _).mp valid))
 
 end Hydra.Protocol.Placement.Service

@@ -516,10 +516,10 @@ def callVia (call : String → String → ByteArray → IO _root_.Grpc.CallResul
       return .error (.invalidReply "successful worker call requires grpc-status trailers")
     return (decodeReply request result.message scope).mapError .invalidReply
 
-/-- Submit the exact worker command on the supplied channel. Replies match
+/-- Submit the exact worker command over a caller-owned h2c connection. Replies match
 its dispatch and operation. Every completion status must also echo the
 submitted output evidence in the generated encoding. -/
-def callOn (channel : _root_.Grpc.Channel) (request : Request) : IO (Except Error Reply) :=
-  callVia (_root_.Grpc.Channel.unary channel) request
+def callOn (channel : Hydra.Transport.Grpc.UnaryChannel) (request : Request) : IO (Except Error Reply) :=
+  callVia channel.call request
 
 end Hydra.Agent.Grpc

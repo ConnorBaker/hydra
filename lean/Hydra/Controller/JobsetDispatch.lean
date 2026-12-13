@@ -135,22 +135,31 @@ private def Pool.charge (pool : Pool) (index limit : Nat) : BaseIO Bool := pool.
   set { state with running := state.running.modify index (· + 1) }
   return true
 
-private def Pool.acquire (pool : Pool) (system request : String) : IO (Except Error (Nat × Worker)) := do
+private inductive Acquisition where
+  | cancelled
+  | deferred
+  | assigned (index : Nat) (worker : Worker)
+
+private def Pool.acquire (pool : Pool) (system request : String) : IO Acquisition := do
   repeat
-    let some observed ← pool.waitCapacity system | return .error .cancelled
+    let some observed ← pool.waitCapacity system | return .cancelled
     let snapshot := pool.snapshot system request observed
     let plan ← IO.ofExcept (← pool.planner snapshot)
     IO.ofExcept (snapshot.validate plan)
-    let some choice := plan.selected[0]? | return .error (.deferred system)
+    let some choice := plan.selected[0]? | return .deferred
     let some index := pool.workers.findIdx? (·.name == choice.alternative.machine)
       | throw (IO.userError "placement selected an unknown realization worker")
     let some worker := pool.workers[index]?
       | throw (IO.userError "placement selected an invalid realization worker")
-    if ← pool.charge index worker.slots then return .ok (index, worker)
+    if ← pool.charge index worker.slots then return .assigned index worker
 
 private def Pool.release (pool : Pool) (index : Nat) : BaseIO Unit := do
   pool.state.atomically (modify fun state => { state with running := state.running.modify index Nat.pred })
   pool.changed.notifyAll
+
+/-- The fixed inventory declares support, regardless of currently available capacity. -/
+public def Pool.supports (pool : Pool) (system : String) : Bool :=
+  pool.workers.any (·.systems.contains system)
 
 /-- Observe compatible capacity and obtain advice before charging a slot.
 A competing charge can require a new observation. The planner can defer.
@@ -159,12 +168,13 @@ counts calls from this pool, while remote work may outlive a failed call. -/
 public def Pool.run (pool : Pool) (system : String) (work : Worker → IO Value)
     (request : String := "selected-output") :
     BaseIO (Except Error (Observed Value)) := do
-  unless pool.workers.any (·.systems.contains system) do
+  unless pool.supports system do
     return .error (.noEligibleWorker system)
   match ← (pool.acquire system request).toBaseIO with
   | .error cause => return .error (.placementFailed cause)
-  | .ok (.error cause) => return .error cause
-  | .ok (.ok (index, worker)) =>
+  | .ok .cancelled => return .error .cancelled
+  | .ok .deferred => return .error (.deferred system)
+  | .ok (.assigned index worker) =>
     let result ← try (work worker).toBaseIO finally pool.release index
     return match result with
     | .error cause => .error (.workerFailed worker.name cause)
