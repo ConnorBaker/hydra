@@ -97,7 +97,7 @@ Each interface defines operations, observable results and obligations after inte
   * Receipt or unconfirmed delivery
 :::
 
-{ref "semantics"}[Request semantics] defines admissible answers. {ref "protocols"}[Protocols and sessions] constrain exchanges. {ref "implementations"}[Adapters] must establish {ref "backend-conformance"}[conformance] under stated failures and progress assumptions. {ref "external-realization-ingress"}[External submission] is a proposal.
+{ref "semantics"}[Request semantics] defines admissible answers. {ref "protocols"}[Protocols and sessions] constrain exchanges. {ref "implementations"}[Adapters] must establish {ref "backend-conformance"}[conformance] under stated failures and progress assumptions. The {ref "external-realization-ingress"}[external submission contract] includes a local implementation for configured targets.
 
 # Evaluation and discovery
 %%%
@@ -388,17 +388,17 @@ Realization registration
 Registration may precede reservation. Recheck demand and eligibility. {bpref "current-grant-discovery-interface"}[Discovery] enumerates current grants. {bpref "recoverable-completion-store"}[Dispatch] retrieves authority and work for a generation. Backends must justify identity, unique allocation, atomicity and recovery.
 :::
 
-### Proposed submissions from external evaluators
+### Submissions from external evaluators
 %%%
 tag := "external-realization-ingress"
 %%%
 
-*Proposal.* Extend the trusted {ref "headless-admission-deployment"}[headless route] to external CI. Authorize each operation in the caller’s scope. Shared execution can leave separate delivery obligations at different destinations.
+The trusted {ref "headless-admission-deployment"}[headless route] provides {ref "local-build-ingress-deployment"}[local gRPC submission] for approved inputs. A wider ingress would authorize each caller and account for separate delivery obligations when requests share execution.
 
-* `Submit` would bind a scoped token in one protected history. Persist token and request before sending. Specify the authenticated immutable input closure, derivation, output, optional path, policy and any destination. Preserve inputs through staging.
-* `Observe` would read without allocation. Check the expected key or verify the returned request or repeat `Submit` exactly. Absence cannot exclude a concurrent submission. Pending confirmation can hide registration.
+* `Submit` binds a scoped token in one protected history. Persist token and request before sending. The local service requires a configured immutable build and a pre-provisioned closure. A delivery destination belongs to a separate policy and effect.
+* `Observe` reads without allocation. Check the expected key or verify the returned request or repeat `Submit` exactly. Absence describes one read. Pending confirmation can hide registration.
 
-The {bpref "selection-registration-interface"}[registry] would bind request, alternatives and demands under a fresh origin disjoint from other submissions and evaluator origins. Resume that binding after interruption. Return a receipt only after key commitment. Work may start before acknowledgement. Exact retries recover the receipt even at capacity. Changed requests must conflict to prevent two outputs acquiring distinct keys under one token.
+The {bpref "selection-registration-interface"}[registry] binds request, alternatives and demands under a fresh origin disjoint from evaluator invocations. Resume that binding after interruption. Return a receipt after key commitment. Work may start before acknowledgement. Exact retries recover the receipt even at capacity. Changed requests conflict under one token.
 
 Bind results to key, assignment, operation and output. Observe grants, decisions, holds and {bpref "completion-without-publication"}[current availability] separately.
 

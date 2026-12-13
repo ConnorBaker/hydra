@@ -111,3 +111,41 @@ def replay_original(machine, producer, first, second):
     observed = json.loads(result_page(machine, detail))
     assert observed["latest"] == fresh and observed["source"] == fresh["source"]
     assert replay_snapshot(machine, producer) == after
+
+
+def recover_producer(machine, producer, authority, invocation, post, url, retained):
+    # The producer has sealed both reports. The controller has admitted
+    # only the first one and still charges the original evaluator.
+    boot = "cat /proc/sys/kernel/random/boot_id"
+    previous = producer.succeed(boot).strip()
+    identity = "SELECT authority FROM hydra_eval_authority"
+    assert read(producer, journal, identity) == authority
+    history = replay_snapshot(machine, producer)
+    assert len(history["reports"]) == 2 and len(history["intents"]) == 1
+    assert len(history["producers"]) == len(history["builds"]) == 1
+    held = ("SELECT slot_held FROM hydra_resource_reserved_grants "
+            f"WHERE request_id='{invocation}' AND operation='17'")
+    assert read(machine, ledger, held) == "1" and charge(machine, invocation, "17") == "eval|1"
+    producer.succeed("journalctl --sync && sync", timeout=timeout)
+    start = time.monotonic()
+    producer.crash()
+    # The browser route and the worker remain on the original controller.
+    # Do not follow the redirect into an evaluator read until recovery.
+    assert machine.succeed(post) == f"303 {url}"
+    assert read(machine, ledger, held) == "1"
+    check_handover(machine, retained)
+    assert selected_closure(machine, retained.output) == retained.closure
+
+    producer.start()
+    producer.wait_for_unit("multi-user.target", timeout=timeout)
+    current = producer.succeed(boot).strip()
+    assert previous and current and previous != current
+    assert read(producer, journal, identity) == authority
+    assert replay_snapshot(machine, producer) == history
+    producer.succeed("systemctl start scheduled-cache scheduled-evaluator", timeout=timeout)
+    for port in (tools["cachePort"], tools["evaluatorPort"]):
+        producer.wait_for_open_port(port, timeout=timeout)
+    check_replay(machine, post, url, invocation)
+    assert replay_snapshot(machine, producer) == history
+    print(f"Recovered evaluator for run {invocation} in {time.monotonic() - start:.2f}s "
+          "with original reports and outstanding grant", flush=True)

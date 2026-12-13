@@ -73,6 +73,13 @@ bash scripts/test-lean-linux.sh
 
 The runner snapshots the Git flake once and evaluates groups of guests separately to limit memory use. Nix can reuse components across groups. The runner includes standalone checks from `lean-tests/`, `packaging/` and `subprojects/nar-transfer/`, plus VM checks from `nixos-tests/`.
 
+```
+nix build -L --no-link .#checks.x86_64-linux.build-ingress
+nix build -L --no-link .#checks.x86_64-linux.lean-laws.tests.build-notifications
+```
+
+The ingress fixture verifies native submission, replay after restart, scheduler dispatch, the greeting output and the observed slot release. The notification fixture compares a lost completion write with a lost reply after commit, then verifies independent subscriber receipts across interrupted acknowledgement and gateway replacement.
+
 Interpreted fixtures can select `hydra-lean-runtime.interpreter`. The `lean-laws` suite uses `hydra-lean-runtime.productionLibrary` to run production executables and import each entry point for the gRPC registration check. The combined `hydra-lean-runtime.lean` package also includes the VM verifier executables and their modules.
 
 Nix prebuilds the patched `vbp` executable and the manual’s external Lean dependencies in `hydra-manual-tools`. Prose and CSS edits can reuse this build. Changing the set of external imports can invalidate it. To render `hydra-design-manual`, Lake uses a writable copy of the tools and builds the local modules reachable from `HydraDocsMain`. It may relink libraries.
@@ -293,6 +300,7 @@ Each cross-host comparison defines eight guests. After the input origin shuts do
 ```
 nix build -L --no-link .#hydraJobs.nixosTests.scheduled-jobset-comparison.x86_64-linux
 nix build -L --no-link .#checks.x86_64-linux.scheduled-jobset-comparison-highs
+nix build -L --no-link .#checks.x86_64-linux.scheduled-jobset-comparison-producer-recovery
 nix build -L --no-link .#hydraJobs.nixosTests.scheduled-jobset-comparison-niks3.x86_64-linux
 nix build -L --no-link .#hydraJobs.nixosTests.scheduled-jobset-comparison-shared-slot.x86_64-linux
 nix build -L --no-link .#hydraJobs.nixosTests.scheduled-jobset-comparison-live.x86_64-linux

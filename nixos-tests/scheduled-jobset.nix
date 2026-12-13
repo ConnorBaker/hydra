@@ -15,6 +15,7 @@
   repair ? false,
   paired ? false,
   highs ? false,
+  producerRecovery ? false,
   live ? false,
   nix-eval-jobs ? null,
   niks3 ? null,
@@ -24,6 +25,7 @@ assert !(repair && sharedSlot);
 assert example == null || !(competition || paired || repair || sharedSlot);
 assert !competition || !(paired || repair || sharedSlot);
 assert niks3 == null || (paired && !live);
+assert !producerRecovery || (paired && !sharedSlot && !live && !highs && niks3 == null);
 assert !highs || (paired && !sharedSlot && !live && niks3 == null);
 assert !live || (paired && !sharedSlot);
 assert !paired || (nix-eval-jobs != null && !repair);
@@ -188,6 +190,8 @@ let
     // lib.optionalAttrs (paired && !live) { "fs.lease-break-time" = 240; };
     virtualisation = {
       memorySize = 2048;
+      # The offline direct build must still find the original derivations.
+      writableStoreUseTmpfs = lib.mkIf producerRecovery false;
       writableStore = true;
       additionalPaths = [ pkgs.bash ];
     };
@@ -205,6 +209,12 @@ let
       substitute = false;
       sandbox = true;
     };
+    # Register the VM image only on first boot. Reimporting its unsigned
+    # base paths could overwrite the signatures installed by setup_cache.
+    systemd.services.register-nix-paths.unitConfig.ConditionPathExists =
+      lib.mkIf producerRecovery "!${state}/store-trust.conf";
+    # Keep the capture and signed cache access evidence from the first boot.
+    services.journald.settings.Journal.Storage = lib.mkIf producerRecovery "persistent";
     systemd.services.scheduled-evaluator = {
       environment.IETS_CACHE = "false";
       serviceConfig = {
@@ -226,6 +236,7 @@ in
     + lib.optionalString repair "-repair"
     + lib.optionalString paired "-comparison"
     + lib.optionalString highs "-highs"
+    + lib.optionalString producerRecovery "-producer-recovery"
     + lib.optionalString (niks3 != null) "-niks3"
     + lib.optionalString live "-live"
     + lib.optionalString sharedSlot "-shared-slot";
@@ -322,6 +333,7 @@ in
             (builtins.readFile ./scheduled-evaluator-stage.py)
             (builtins.readFile ./scheduled-paired-input.py)
             ''
+              producer_recovery = ${if producerRecovery then "True" else "False"}
               compare_planners = ${if highs then "True" else "False"}
               live = ${if live then "True" else "False"}
               staging = PairedInput(inputcache, inputreplica)

@@ -89,6 +89,8 @@ The same fixture exercises the {bpref "postgres-evidenced-launch-authority"}[man
 
 The `postgres-evidenced-worker-gateway` VM exercises the {bpref "web-fixed-postgres-evidence"}[fixed managed gateway]. It replaces a worker and gateway during one real build, checks that the held slot survives until the detached executor joins, and checks the recovered receipt, exact settlement and receiving closure after restart. PostgreSQL remains the same writer throughout this scenario.
 
+The `postgres-routed-evidenced-worker-gateway` fixture uses two PostgreSQL guests with physical replication and a surviving SQLite route. During a charged detached build it promotes the standby and fences the former writer. It checks that the surviving authority recovers the original assignment, records exactly one release, and publishes the receiving closure. The check reads the former writer separately to detect stale settlement or publication.
+
 The configured worker uses native gRPC and SCRAM PostgreSQL. Despite conflicting ambient settings, supervisor and detached reader agree on authenticated service and claim. The reader rejects another pool. Injected systemd and Nix commands check absence of the ambient password and supply checked output for completion and settlement. The managed Nix VM exercises actual processes.
 
 :::table +header

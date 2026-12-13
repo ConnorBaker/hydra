@@ -349,19 +349,22 @@ The first command separately observes an open predecessor and unused successor. 
 
 Repeat the second command to advance bounded pages through Start and settlement. Old reports and hold survive replacement. Automatic registration reads only first grants. Supply a separate reader for successor reports.
 
-# Proposed ad hoc build RPCs
+# Ad hoc build RPCs
+%%%
+tag := "local-build-ingress-deployment"
+%%%
 
-{ref "external-realization-ingress"}[Proposal only]. Hydra serves neither unary method in `examples/headless/proposal/build_ingress.proto`. See adjacent `submit.json` and `observed.json`. Both would require authorization, protected shared history, message bounds and a 32-byte manifest digest.
+Run `nix run .#hydra-build-ingress -- ./ingress.json 127.0.0.1:50115` with the named queue and a trusted local client. The service accepts pre-provisioned local derivations. Set `authority`, `history`, and `scope` for the named queue. Embed the scheduler configuration as `queue` and set `targets` to the approved builds, origin stores, and placements. Each approved build includes its input manifest digest. Preserve the registry, ledger, and scope across restarts.
 
 :::table +header
 * * Call
   * Contract
 * * `BuildIngress.Submit`
-  * Bind a scoped token to immutable work. Exact committed retry returns the same receipt and key. Changed destination conflicts. Registration reserves no capacity.
+  * Bind a scoped token to immutable work. Exact committed retry returns the same receipt and key. Changing the accepted build conflicts. Registration precedes capacity reservation.
 * * `BuildIngress.Observe`
-  * Recover by token and optional expected key. Report assignment, decision and charge separately. A successful build can lack an output at destination. Failed inspection leaves availability unknown.
+  * Recover by token and optional expected key. Report assignment, decision and charge separately. Failed inspection leaves the operation unconfirmed.
 :::
 
-Compare validated fields including optional presence. Equivalent protobuf encodings can differ. `rejected` precedes binding, `exhausted` is definitive allocation failure after binding and `pending` leaves registration uncertain. Timeout proves neither refusal nor absence. Reads can differ in time. Each charge concerns one assignment.
+Compare validated fields including optional presence. Equivalent protobuf encodings can differ. Rejection and exhaustion both leave an unused token unbound. A timeout calls for exact retry or observation at the same authority. Each reported charge concerns the checked assignment.
 
-For `dev`, CI could stage inputs and submit references with a logical destination. The service would resolve profiles, reconciliation would reserve capacity, the worker would obtain launch permission and the publisher would verify delivery independently.
+The {ref "external-realization-ingress"}[broader contract] includes staging and delivery. The current service rejects a supplied destination and leaves artifact retention to a separate verified store workflow.

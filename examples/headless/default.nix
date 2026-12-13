@@ -38,7 +38,7 @@ example
   tests.build-ingress = pkgs.runCommand "hydra-build-ingress-test" { } ''
     export TMPDIR="$PWD/ingress-tmp"
     mkdir -p "$TMPDIR" generated
-    cp ${./proposal/build_ingress.proto} generated/build_ingress.proto
+    cp ${../../services/build-ingress/build_ingress.proto} generated/build_ingress.proto
     ${python}/bin/python3 -m grpc_tools.protoc --proto_path=generated \
       --python_out=generated --grpc_python_out=generated generated/build_ingress.proto
     export PYTHONPATH="$PWD/generated"

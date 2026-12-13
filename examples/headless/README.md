@@ -2,7 +2,7 @@
 
 Run one fixed job to see the scheduler grant a slot and a worker build
 the output. A retry finds the same request. The example takes no arguments.
-For the proposed client interface, see [gRPC submission](#proposed-grpc-submission).
+For external CI, see [gRPC submission](#grpc-submission).
 
 ## Run the example
 
@@ -52,21 +52,22 @@ For a separate Kubernetes deployment, see the [Helm examples](../../deploy/helm/
 The [deployment guide](../../docs/manual/HydraDocs/Deployment.lean)
 covers other entry points.
 
-## Proposed gRPC submission
+## gRPC submission
 
-Hydra does not serve these RPCs. The [schema](proposal/build_ingress.proto)
-and example messages describe a proposed contract for an external CI client.
+`nix run .#hydra-build-ingress -- ./ingress.json 127.0.0.1:50115` serves
+[`BuildIngress`](../../services/build-ingress/build_ingress.proto) for a
+trusted client on loopback. Set `authority`, `history`, and `scope` to the
+identity of the configured named queue. Embed the scheduler configuration
+in `queue`. Each `targets` entry supplies an approved `build`, an
+`originStore`, and scheduler `placements`. The worker needs the approved
+derivation and its inputs in the configured store. The [integration fixture](../../lean-tests/BuildIngress.py)
+sets up a queue, target, and client together.
 
-1. Save the [request](proposal/submit.json) before calling `Submit`. It
-   selects `dev` for `release-cache`. The source, path and digest are
-   illustrative. The worker can discover the output path during realization.
-2. On timeout, retry the same request or call `Observe` with its identity.
-   Compare the returned specification and include the expected key when
-   known. A registration receipt confirms enrollment.
-3. Read the [observation](proposal/observed.json) before announcing a release.
-   Here the build succeeded, the worker still holds capacity and the cache
-   lost a previously delivered output. Recover delivery and check the cache
-   itself. A receiver may already have the bytes.
+Save the request before calling `Submit`. A retry with the same token and
+build returns the original registration. A different build for that token
+conflicts. On timeout, retry or call `Observe` with the token and expected
+key when known. Observe the decision and slot charge independently.
 
-The [interface guide](../../docs/manual/HydraDocs/Interfaces.lean) explains
-the assumptions a submission service would have to satisfy.
+This service reports registration, decision, and grant observations. It
+rejects a supplied delivery destination. For a broader delivery exchange,
+see the proposed [submission](proposal/submit.json) and [observation](proposal/observed.json).

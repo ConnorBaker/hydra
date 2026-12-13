@@ -43,6 +43,7 @@ The {ref "lean-web-deployment"}[launcher] combines the Perl UI and Lean jobset g
 
 * *Local.* Run `nix run .#hydra-local-direct -- ./examples/local/deployment.json` from the checkout on Linux with flakes and a running Nix daemon. Trigger `local/hello` and read `greeting.txt` at the displayed output path. {ref "local-hydra-deployment"}[In-memory history] ends at restart.
 * *Scheduled.* A {ref "named-queue-deployment"}[scheduled trigger] records work and a fixed evaluator placement or eligible offers. Evaluation and realization receive separate grants. In the {ref "named-competition-check"}[single-host test], holding a slot changes both winners. Replay preserves them after release. The {ref "scheduled-host-competition"}[three-host test] covers both competitions.
+* *External CI.* {ref "local-build-ingress-deployment"}[Local gRPC submission] registers operator-approved builds in the named queue. Clients can recover the original receipt and observe the winning grant and its charge.
 * *Job page.* A {bpref "scheduled-report-path"}[reported path] after success does not establish current availability. For paths resolved during realization, {bpref "scheduled-worker-result"}[lookup] needs the successful decision’s winning assignment. Status can remain visible while the worker is offline.
 
 ## Local orchestration and placement
@@ -75,9 +76,11 @@ The {ref "lean-web-deployment"}[launcher] combines the Perl UI and Lean jobset g
 
 * *Completion.* The {bpref "web-native-worker-realization"}[status route] records completion. A descendant can hold capacity after Nix succeeds. {bpref "managed-local-nix-execution"}[Managed settlement] checks quiescence.
 * *Recovery.* The {ref "managed-publication-checks"}[managed evaluator test] replaces the gateway and publishes a recorded result to another store on the same guest. Gateway and direct worker share SQLite.
+* *PostgreSQL evidence.* The fixed-writer VM replaces the worker and gateway during a detached build and verifies the original result, exact release and receiving closure. The {bpref "web-routed-postgres-evidence"}[routed mode] adds guarded writer promotion with the same completion and publication history.
 * *Retention.* {ref "named-retention-deployment"}[Local protection] requires the journal and selected bytes through capture, then source protection through confirmation. {ref "scheduled-receiver-checks"}[Cross-host tests] check the transferred closure.
 * *Issuance.* {ref "named-order-deployment"}[`--issue-named`] reads local registrations and the worker ledger on the original managed `named-sqlite` worker. The first report for the name must be positive and checkpointed. Evaluation may remain open. A {bpref "named-delivery-worker-read"}[winning grant] must have no predecessor. The {bpref "named-delivery-issuance"}[issuer] checks the {bpref "named-delivery-attribution"}[offer and retained output] against the selection. `--resume-named` recovers the original request and receipt from the protected issuance record and rechecks both histories and live retention.
 * *Delivery.* The operator provisions both ends with one {ref "named-delivery-deployment"}[order] per retained output. Retry manually or use a {bpref "named-delivery-reconciliation-report"}[timer] over a protected inventory. While pending, `--deliver-named` probes first and pushes to niks3 only on request. After confirmation, both `--deliver-named` and `--check-named-delivery` only ask the receiver to recheck the saved reference. Neither {bpref "named-delivery-command"}[command] releases roots.
+* *Build notices.* The ordinary SQLite gateway can {bpref "build-decision-notification-projection"}[reconstruct historical decisions] and admit them to independent subscriber inboxes. The inbox receipt concerns admission. Plugin execution and external delivery require separate evidence.
 
 # Checked models and open specifications
 %%%
@@ -220,6 +223,8 @@ htmlSplit := .never
 ## What still separates the examples from the goals
 
 * *Tested across hosts.* {ref "scheduled-cross-host-checks"}[Both evaluators] feed scheduled builds. For each, change source and profile between runs of one jobset. Gated cases drop the first trigger reply after commit and restart the gateway with its registry intact. Replay must recover the first binding while the second run stays latest.
+* *Planner substitution.* The paired HiGHS fixture fixes Iets in both runs and changes only the configured planner. It compares both output closures at two revisions, checks the placement and grant observations, and reads the retained receiver after the source guests stop.
+* *Producer reboot.* The paired producer-recovery fixture uses both evaluators. It reboots the producer with its flushed disk retained after the first managed evaluation joins and while its grant is charged. Ingress stays on the controller, and the worker checks its first retained output during the outage. Recovered reports complete the first run before the test submits the next revision and checks the receiving closure.
 * *{ref "scheduled-niks3-checks"}[niks3 fixture].* Start with one order per provider. Reject a different segmented name with identical dotted spelling. Recover the order after export fails and both inputs disappear. Retry a successful upload reported as failed. Recheck retention after collection. The first receiver must refuse another controller’s order for the same output. Separately, interrupt the sender’s confirmation write with niks3 offline. Require a {bpref "named-delivery-reconciliation-report"}[timer retry] to recover the original reference from the receiver.
 * *Open.* Verify {bpref "named-delivery-deployment-refinement"}[attribution] and account for every pending order, including those missing from the retry inventory. Within one history, recover the original order across hosts when a later run yields identical bytes. Interrupt {bpref "named-output-handover"}[handover] and account for provisional roots on restart. Compare the signed cache with bounded direct transfer between Nix daemons. Interrupt transfer, authorize source collection separately, recheck the destination independently after collection and then remove destination protection. Distinguish historical success from current availability.
 
@@ -259,7 +264,7 @@ htmlSplit := .never
 ## Survive loss of a host
 
 * *Tested.* {ref "kubernetes-failure-checks"}[Kubernetes] loses the answering gateway and writer host with trigger reply unread. The survivor must recover and admit another trigger. Another jobset uses independent capacity. Builder loss leaves an unresolved charge after reboot.
-* *Check.* In the single-guest `postgres-native-worker-gateway` fixture, kill a gateway during a build. Require another jobset to wait for the same slot until the surviving worker joins the original build. Check both outputs through both gateways.
+* *Tested.* The fixed-writer status and evidence fixtures preserve charged work across gateway replacement. The evidence fixture also replaces the worker and verifies publication in a separate store.
 * *Open.* Compete across jobsets sharing capacity after host loss. Recover or fence the missing producer, account for delegated work and reuse the released slot for another build. Test journal disk loss separately from reboot with retained data.
 
 ## Parallel work and remaining evidence
@@ -285,6 +290,7 @@ htmlSplit := .never
 ## Fixed writer with replaceable gateways
 
 * *Tested.* `postgres-native-worker-gateway` retains writer, registry, worker and journal during gateway replacement. Replay recovers trigger and result. Quiescence precedes slot release.
+* *Tested.* `postgres-evidenced-worker-gateway` also retains the detached occurrence across worker replacement. It checks the canonical result receipt, the exact released slot, and the receiving closure after garbage collection.
 * *{ref "managed-publication-checks"}[Managed Iets].* Preserve SQLite histories on one guest. Interrupt the gateway after the first citation and grant, after worker success and after publication. The third replacement must recover the published path with the worker offline and the source output deleted.
 * *Open.* Repeat these interruptions on independent hosts. Distinguish address changes from registry replacement at one address.
 
@@ -292,7 +298,7 @@ htmlSplit := .never
 
 * *Required.* {bpref "authority-handoff-history"}[Close the writer] and apply its final protected prefix before publishing the successor route. Missing closure or cutoff leaves handoff pending.
 * *Tested.* {ref "routed-realization-deployment"}[Routed PostgreSQL] uses an independent SQLite route ledger. One direct promotion preserves a consumed claim through successor settlement of a live builder.
-* *Open.* Extend status recovery to retained artifacts and the other {bpref "replicated-web-jobset-publication"}[publication authorities].
+* *Evidenced handoff.* `postgres-routed-evidenced-worker-gateway` exercises physical promotion and fencing during a charged build. The successor recovers the original occurrence, settles the slot once, and publishes the exact retained result. The test keeps the route authority, worker boundary and receiving store. The general {bpref "replicated-web-jobset-publication"}[publication correspondence] remains open.
 
 ## Fenced topology across authority loss
 

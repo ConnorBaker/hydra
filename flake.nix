@@ -342,6 +342,8 @@
         // nixpkgs.lib.optionalAttrs (system == "x86_64-linux") {
           scheduled-jobset-comparison-highs =
             hydraJobs.nixosTests.scheduled-jobset-comparison-highs.${system};
+          scheduled-jobset-comparison-producer-recovery =
+            hydraJobs.nixosTests.scheduled-jobset-comparison-producer-recovery.${system};
         }
         // nixpkgs.lib.optionalAttrs (builtins.elem system linuxSystems) (
           import ./packaging/lean/checks.nix {

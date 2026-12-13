@@ -218,7 +218,7 @@ Match plan scope and writer names. Services select named instances with applicat
 * Registration and worker state wait for the new gate. A detached executor retries pending routes for up to 60 s after claim consumption. Failure to recover the exact claim keeps the hold charged.
 * Preserve the evaluator journal and worker-local execution boundary. See {bpref "postgres-worker-launch-refinement"}[open correspondence obligations].
 
-The {bpref "web-routed-worker-realization"}[routed gateway composition] covers the native status-only worker route with a single evaluator per run.
+Choose the {bpref "web-routed-worker-realization"}[status-only route] with fixed profiles, or the {bpref "web-routed-postgres-evidence"}[evidenced route] with `dynamicScope`, `ledger.evidencedResults`, and local managed Nix. Both use one evaluator per run. Use a separate fresh evidenced pool and preserve the activation, destination policy and execution directory through promotion. The routed evidence fixture promotes the active PostgreSQL writer during a charged build and checks the same result and receiving-store retention afterwards.
 
 # Running a direct worker on another host
 %%%

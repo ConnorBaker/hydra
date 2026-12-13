@@ -359,7 +359,7 @@ def check_join(machine, producer, client, provider, revision, request, grant, in
 
 
 def controlled_jobs(machine, producer, provider, client, revision, invocation, authority,
-                    source, attempt, expected_calls, detail):
+                    source, attempt, expected_calls, detail, post, url):
     assert launches(producer) == expected_calls[:-1]
     gate = arm(producer, revision)
     # With the original cache gone, only the replica can supply the pinned
@@ -417,12 +417,16 @@ def controlled_jobs(machine, producer, provider, client, revision, invocation, a
     reports = reports_at(producer, attempt, source, sealed=True)
     facts = facts_of(producer, reports, revision)
     assert set(facts) == set(names.values()) and launches(producer) == expected_calls
+    if producer_recovery and invocation == 1:
+        with subtest(f"{provider} loses the producer after managed exit and before grant release"):
+            check_exit(producer, provider, revision, invocation, source, attempt, reader[1])
+            recover_producer(machine, producer, authority, invocation, post, url, retained[names[first]])
     machine.succeed(scheduler("execute-evaluations"), timeout=timeout)
     check_exit(producer, provider, revision, invocation, source, attempt, reader[1])
     assert reports[0] == prefix[0] and tuple(json.loads(reports[1])["attrPath"]) == names[second]
     assert read(machine, registry, "SELECT request_id, CAST(evidence AS TEXT) FROM hydra_realization_intents "
                 f"WHERE invocation='{invocation}' AND attempt_number='0' AND ordinal='0'") == first_intent
-    if shared_slot:
+    if shared_slot or producer_recovery:
         assert read(machine, ledger, "SELECT slot_held FROM hydra_resource_reserved_grants "
                     f"WHERE request_id='{invocation}' AND operation='17'") == "0"
     sibling, _, inspected = inspect_report(machine, producer, authority, invocation, source, 1, reports[1])
@@ -535,7 +539,7 @@ def run_revision(machine, producer, provider, client, revision, invocation, sett
     }
     if start is None:
         data = controlled_jobs(machine, producer, provider, client, revision, invocation, authority,
-                               source, attempt, expected_calls, detail)
+                               source, attempt, expected_calls, detail, post, url)
     reports, facts, realized, retained, prerequisite = data
     assert set(realized) == set(facts)
     check_input_separation(machine, producer, revision)

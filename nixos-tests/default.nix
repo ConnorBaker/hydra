@@ -73,6 +73,7 @@ let
       repair ? false,
       paired ? false,
       highs ? false,
+      producerRecovery ? false,
       niks3 ? null,
       live ? false,
     }:
@@ -85,6 +86,7 @@ let
         repair
         paired
         highs
+        producerRecovery
         niks3
         live
         ;
@@ -230,6 +232,10 @@ in
   scheduled-jobset-comparison-highs.x86_64-linux = scheduledJobset {
     paired = true;
     highs = true;
+  };
+  scheduled-jobset-comparison-producer-recovery.x86_64-linux = scheduledJobset {
+    paired = true;
+    producerRecovery = true;
   };
   scheduled-jobset-comparison-niks3.x86_64-linux = scheduledJobset {
     paired = true;

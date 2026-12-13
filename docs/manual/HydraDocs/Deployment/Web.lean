@@ -466,6 +466,8 @@ Use the {bpref "grpc-method-lookup"}[full method path], for example `/hydra.work
   * Enable `--upload-bytes` on `hydra-scheduler` for the {bpref "native-placement-upload"}[paged client] `Hydra.Scheduler.Grpc.Upload.planBefore`. `Begin`, `Append`, `Finish`, `Read`, then best-effort `Release`.
 * * `hydra.registry.v1.JobsetRunRegistry`
   * `triggerRegistry.listeners` connects to colocated `hydra-trigger-registry` processes sharing SQLite. {bpref "native-trigger-registry"}[`Register`, `Lookup`, `Latest`, `Page` and `Inventory`]. Admission reads SQLite directly.
+* * `hydra.adhoc.v1.BuildIngress`
+  * {ref "local-build-ingress-deployment"}[`hydra-build-ingress`] accepts configured local builds and observes their retained registration, decision, and grant from a named queue.
 * * `hydra.evaluator.v1.JobsetEvaluation`
   * Queue `evaluators` target `hydra-evaluator-worker`. `execute-evaluations` calls {bpref "grpc-evaluation-start"}[`Start`] or, for protected journals, `StartAtAuthority` and {bpref "prelaunch-grpc"}[`Prelaunch`].
 * * `hydra.evaluator.v1.ReportPages`
@@ -484,4 +486,17 @@ Use the {bpref "grpc-method-lookup"}[full method path], for example `/hydra.work
 
 The {bpref "worker-control-exchange"}[worker model] fixes dispatch and lineage. The native reply omits internal lineage and the phase pair. A {bpref "worker-control-interruption"}[lost reply] can leave launch uncertain.
 
-`/grpc.health.v1.Health/Check` probes planner, evaluator, trigger registry and realization worker listeners. The separate named authority, receiver and baseline listeners omit it. `Completion` and `DurableCompletion` are test services. The {ref "nix-grpc-store-deployment"}[Nix store transport] has separate endpoints.
+`/grpc.health.v1.Health/Check` probes planner, evaluator, trigger registry, build ingress and realization worker listeners. The named authority, receiver and baseline listeners have their own endpoints. `Completion` and `DurableCompletion` are test services. The {ref "nix-grpc-store-deployment"}[Nix store transport] has separate endpoints.
+
+# Build notice inboxes
+
+Ordinary unscheduled SQLite jobsets can opt in to {bpref "build-decision-notification-projection"}[historical build decisions]. Provision one sender journal and a different inbox per subscriber.
+
+```
+nix run .#hydra-web -- --provision-notifications /var/lib/hydra/notification-sender.sqlite
+nix run .#hydra-web -- --provision-notifications /var/lib/hydra/team-inbox.sqlite
+```
+
+Store the printed identities in `remote.notifications`. Give `sender` its `database` and `identity`. Each entry in `subscribers` has `name`, `generation` and `inbox` with its own `database` and `identity`. Use absolute paths. The registry binds the roster and journal identities on first startup. Preserve them through restart and keep separate protected histories. Each configured subscriber can receive retained decisions from the configured scopes.
+
+An inbox acknowledgement records admission. Sending an email, calling a webhook, or publishing an output requires an independent recipient or delivery adapter.
