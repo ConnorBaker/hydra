@@ -269,6 +269,8 @@
           };
         }
         // (nixpkgs.lib.optionalAttrs (builtins.elem system linuxSystems) {
+          cpu-policy = packages.${system}.hydra-cpu-policy.tests.unit;
+          cpu-arbitration = packages.${system}.hydra-cpu-arbitration.tests.unit;
           completion-failover = hydraJobs.nixosTests.completion-failover.${system};
           completion-history = hydraJobs.nixosTests.completion-history.${system};
           evaluator-journal = hydraJobs.nixosTests.evaluator-journal.${system};
@@ -388,8 +390,7 @@
           hydra-helm-examples = pkgs.callPackage ./nixos-tests/helm { };
           hydra-lean-runtime = leanRuntime;
           hydra-run = leanRuntime.components.hydra-run;
-          hydra-nar-transfer = import ./packaging/nar-transfer.nix {
-            inherit pkgs;
+          hydra-nar-transfer = pkgs.callPackage ./subprojects/nar-transfer/package.nix {
             craneLib = crane.mkLib pkgs;
           };
           hydra-scheduler = pkgs.writeShellScriptBin "hydra-scheduler" ''
@@ -474,8 +475,12 @@
           hydra-headless-example = import ./examples/headless {
             inherit pkgs leanRuntime;
           };
-          hydra-cpu-arbitration = import ./packaging/lean-cpu-arbitration.nix {
-            inherit pkgs leanRuntime tribuchet;
+          hydra-cpu-policy = pkgs.callPackage ./subprojects/hydra-cpu-policy/package.nix {
+            inherit tribuchet;
+          };
+          hydra-cpu-arbitration = pkgs.callPackage ./subprojects/hydra-cpu-arbitration/package.nix {
+            inherit (packages.${system}) hydra-cpu-policy;
+            inherit (leanRuntime.components) hydra-managed-build;
           };
           iets-with-branch-inventory = iets.packages.${system}.default.overrideAttrs (old: {
             patches = (old.patches or [ ]) ++ [ ./packaging/patches/iets-branch-inventory.patch ];
@@ -483,8 +488,10 @@
           tribuchet-agent-protocol = import ./subprojects/tribuchet-agent-protocol {
             inherit tribuchet system;
           };
-          tribuchet-transfer-benchmark = import ./benchmarks/tribuchet-transfer {
-            inherit pkgs;
+          tribuchet-transfer-benchmark = pkgs.callPackage ./benchmarks/tribuchet-transfer/package.nix {
+            probe = packages.${system}.tribuchet-transfer-probe;
+          };
+          tribuchet-transfer-probe = pkgs.callPackage ./benchmarks/tribuchet-transfer/probe/package.nix {
             tribuchet = tribuchet.packages.${system}.default;
           };
           nix-with-grpc-store = grpcNix;

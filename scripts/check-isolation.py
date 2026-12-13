@@ -28,7 +28,7 @@ users = {
     },
     "hydra-worker": local | headless | {"hydra-realization-worker", "hydra-realization-worker-grpc-store"},
     "hydra-headless-register": headless,
-    "hydra-managed-build": {"hydra-cpu-arbitration"},
+    "hydra-managed-build": {"hydra-cpu-arbitration", "cpu-arbitration-test"},
 }
 # Change the provider again after adding or removing an import. Editing
 # the reader itself cannot show whether the dependency actually changed.
@@ -53,6 +53,13 @@ other = {
     ),
     "core-options": {"hydra-design-manual"},
     "rust": {"hydra-ws"},
+    "cpu-policy": {"hydra-cpu-policy", "hydra-cpu-arbitration", "cpu-policy-test", "cpu-arbitration-test"},
+    "cpu-policy-test": {"cpu-policy-test"},
+    "cpu-arbitration-test": {"cpu-arbitration-test"},
+    "nar-transfer": {"hydra-nar-transfer", "nar-transfer-test"},
+    "nar-transfer-test": {"nar-transfer-test"},
+    "transfer-probe": {"tribuchet-transfer-probe", "tribuchet-transfer-benchmark"},
+    "transfer-runner": {"tribuchet-transfer-benchmark"},
     "remote": {"hydra-design-manual"},
     "http": {"hydra-design-manual"},
     "wrapper": web | direct_site,
@@ -74,6 +81,11 @@ def verify(results, roots, cases):
         raise SystemExit("Missing local hydra app")
     if not {"hydra-admin", "hydra-perl"} <= baseline["wrapped"].keys():
         raise SystemExit("Missing admin or unwrapped Perl package")
+    # An unlisted consumer would disappear from every intersection below.
+    expected = set().union(*users.values(), *other.values())
+    missing = expected - baseline["wrapped"].keys() - baseline["apps"].keys()
+    if missing:
+        raise SystemExit(f"Missing isolation consumers: {sorted(missing)}")
     for case, state in {"base": baseline, **results}.items():
         if state["raw"].keys() != roots.keys() or state["outputs"].keys() != roots.keys():
             raise SystemExit(f"{case}: component names differ from lakefile.toml")
@@ -250,6 +262,13 @@ def check(base):
         "private": ("lean/Hydra/Scheduler/Highs.lean", {"hydra-scheduler-highs"}),
         "docs": ("docs/manual/HydraDocs.lean", set()),
         "rust": ("subprojects/hydra-ws/src/main.rs", set()),
+        "cpu-policy": ("subprojects/hydra-cpu-policy/src/main.rs", set()),
+        "cpu-policy-test": ("subprojects/hydra-cpu-policy/src/tests.rs", set()),
+        "cpu-arbitration-test": ("subprojects/hydra-cpu-arbitration/test.py", set()),
+        "nar-transfer": ("subprojects/nar-transfer/src/lib.rs", set()),
+        "nar-transfer-test": ("subprojects/nar-transfer/tests/transfer.rs", set()),
+        "transfer-probe": ("benchmarks/tribuchet-transfer/probe/probe.rs", set()),
+        "transfer-runner": ("benchmarks/tribuchet-transfer/run.py", set()),
         "wrapper": ("packaging/lean-local.py", set()),
         "perl": ("subprojects/hydra/lib/Hydra/Helper/JobsetGateway.pm", set()),
         "admin": ("subprojects/hydra/script/hydra-create-user", set()),
@@ -285,7 +304,9 @@ def check(base):
             file.write_text(text + "\npublic def Hydra.Store.DerivationFootprint.isolationProbe : Nat := 1\n")
         else:
             edit = dict.fromkeys(("wrapper", "perl", "admin", "notify", "fetch"), "# changed")
-            edit.update(rust="// changed", docs="-- changed")
+            edit.update(docs="-- changed")
+            if Path(path).suffix in {".rs", ".py"}:
+                edit[name] = "// changed" if Path(path).suffix == ".rs" else "# changed"
             file.write_text(text + "\n" + edit.get(name, "example : True := True.intro") + "\n")
 
         shutil.copymode(source / path, file)

@@ -1,24 +1,28 @@
-{ pkgs, craneLib }:
+{
+  lib,
+  craneLib,
+  nix,
+}:
 
 let
-  inherit (pkgs) lib;
-  root = ../subprojects/nar-transfer;
+  rust = lib.fileset.fileFilter (file: file.hasExt "rs");
+  manifest = (lib.importTOML ./Cargo.toml).package;
   source =
     extra:
     lib.fileset.toSource {
-      inherit root;
+      root = ./.;
       fileset = lib.fileset.unions (
         [
-          (root + "/Cargo.toml")
-          (root + "/Cargo.lock")
-          (root + "/src")
+          ./Cargo.toml
+          ./Cargo.lock
+          (rust ./src)
         ]
         ++ extra
       );
     };
   common = {
-    pname = "hydra-nar-transfer";
-    version = "0.1.0";
+    pname = manifest.name;
+    inherit (manifest) version;
     src = source [ ];
     strictDeps = true;
   };
@@ -32,16 +36,16 @@ let
         common
         // {
           inherit cargoArtifacts;
-          src = source [ (root + "/tests") ];
+          src = source [ (rust ./tests) ];
           doInstallCargoArtifacts = false;
           env.HYDRA_NAR_TRANSFER_EXE = lib.getExe transfer;
-          env.NIX_STORE_EXE = "${pkgs.nix}/bin/nix-store";
+          env.NIX_STORE_EXE = "${nix}/bin/nix-store";
         }
       );
       meta = {
         description = "Content-defined transfer and verification of exact NAR bytes";
         license = lib.licenses.mit;
-        mainProgram = "hydra-nar-transfer";
+        mainProgram = common.pname;
         platforms = lib.platforms.unix;
       };
     }

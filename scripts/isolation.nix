@@ -30,6 +30,10 @@ let
     "hydra-init-two-hosts"
     "hydra-headless-example"
     "hydra-cpu-arbitration"
+    "hydra-cpu-policy"
+    "hydra-nar-transfer"
+    "tribuchet-transfer-benchmark"
+    "tribuchet-transfer-probe"
     "hydra-server"
     "hydra-gateway-server"
     "hydra-perl"
@@ -76,6 +80,9 @@ let
         // {
           # The hydra app launches hydra-local. The hydra package includes admin tools.
           hydra-admin = pkgs.hydra.drvPath;
+          cpu-policy-test = self.checks.${system}.cpu-policy.drvPath;
+          cpu-arbitration-test = self.checks.${system}.cpu-arbitration.drvPath;
+          nar-transfer-test = self.checks.${system}.nar-transfer.drvPath;
         };
       apps = builtins.mapAttrs (
         name: app:

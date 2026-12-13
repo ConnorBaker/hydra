@@ -729,14 +729,15 @@ The {ref "kubernetes-failure-checks"}[Kubernetes checks] cover two workers, sepa
 tag := "check-cpu-arbitration"
 %%%
 
-The {ref "cpu-arbitration-deployment"}[CPU arbitration package] tests Tribuchet policy before guest execution.
+The {ref "cpu-arbitration-deployment"}[CPU arbitration] checks run separately from the guest.
+Use `nix build -L --no-link .#checks.x86_64-linux.cpu-policy .#checks.x86_64-linux.cpu-arbitration` to test the sampler and its caller.
 
 :::table +header
 * * Simulation
   * Required behavior
-* * `packaging/lean-cpu-policy-tests.rs`, synthetic threads and cgroups
+* * `subprojects/hydra-cpu-policy/src/tests.rs`, synthetic threads and cgroups
   * Younger build qualifies at five seconds despite reversed IDs. Lower leader demand or host memory clears recommendation. Gap, changed invocation, moved thread, existing freeze or missing frozen-time counter discards comparison.
-* * `packaging/lean-cpu-arbitration-test.py`, files, pipes and simulated manager
+* * `subprojects/hydra-cpu-arbitration/test.py`, files, pipes and simulated manager
   * Exercise expiry, lost acknowledgements and ambiguous writes. Replacing frozen path thaws original file only. No writes for stale sample, missing owner lock or existing freeze. Proposal age 500 ms before first or at second query leaves registration unspent.
 * * Helper ready four ticks late
   * Discard earlier choices. Clear tick sends nothing. Forward only subsequent fresh choice. Changed or missing pair, expiry, malformed frames or closed pipe blocks new holds. Timely activation under contention remains open.

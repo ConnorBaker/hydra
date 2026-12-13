@@ -2,6 +2,7 @@
 # CI only recompiles hydra's own crates.
 {
   lib,
+  callPackage,
   version,
   craneLib,
   protobuf,
@@ -20,29 +21,43 @@
   withOtel ? false,
 }:
 let
+  # Keep embedded SQL alongside Rust. Other workspace-wide inputs include
+  # the offline SQLx descriptions and schemas compiled by build scripts.
+  sources = lib.fileset.fileFilter (file: file.hasExt "rs" || file.hasExt "sql");
+  schemas = lib.fileset.fileFilter (file: file.hasExt "proto") ../subprojects/proto;
+  config = lib.fileset.fileFilter (file: file.hasExt "toml") ../.cargo;
+  queries = lib.fileset.fileFilter (file: file.hasExt "json") ../.sqlx;
   src = lib.fileset.toSource {
     root = ../.;
     fileset = lib.fileset.unions [
       ../Cargo.toml
       ../Cargo.lock
       ../clippy.toml
-      ../.cargo
-      ../.sqlx
+      config
+      queries
       ../subprojects/hydra-queue-runner/Cargo.toml
-      ../subprojects/hydra-queue-runner/src
-      ../subprojects/hydra-queue-runner/examples
+      (sources ../subprojects/hydra-queue-runner/src)
+      (sources ../subprojects/hydra-queue-runner/examples)
       ../subprojects/hydra-builder/Cargo.toml
-      ../subprojects/hydra-builder/src
+      (sources ../subprojects/hydra-builder/src)
       ../subprojects/hydra-evaluator/Cargo.toml
-      ../subprojects/hydra-evaluator/src
+      (sources ../subprojects/hydra-evaluator/src)
       ../subprojects/hydra-ws/Cargo.toml
-      ../subprojects/hydra-ws/src
+      (sources ../subprojects/hydra-ws/src)
       ../subprojects/hydra-ad-hoc/Cargo.toml
-      ../subprojects/hydra-ad-hoc/src
-      ../subprojects/crates
+      (sources ../subprojects/hydra-ad-hoc/src)
+      (sources ../subprojects/crates)
+      (lib.fileset.fileFilter (
+        file:
+        lib.elem file.name [
+          "Cargo.toml"
+          "sqlx.toml"
+          "LICENSE"
+        ]
+      ) ../subprojects/crates)
       # For unit tests which want to spin up a fresh database
       ../subprojects/hydra/sql/hydra.sql
-      ../subprojects/proto
+      schemas
     ];
   };
 
@@ -124,11 +139,11 @@ let
     ) ([ manifest ] ++ builtins.attrValues (manifest.target or { }));
 
   componentSource =
-    pname:
+    crate:
     let
       members = map (m: m.key) (
         builtins.genericClosure {
-          startSet = [ { key = ../subprojects + "/${pname}"; } ];
+          startSet = [ { key = crate; } ];
           operator = localDeps;
         }
       );
@@ -139,13 +154,13 @@ let
         [
           ../Cargo.toml
           ../Cargo.lock
-          ../.cargo
-          ../.sqlx
+          config
+          queries
         ]
-        ++ lib.optional (lib.elem ../subprojects/crates/proto members) ../subprojects/proto
+        ++ lib.optional (lib.elem ../subprojects/crates/proto members) schemas
         ++ lib.concatMap (dir: [
           (dir + "/Cargo.toml")
-          (dir + "/src")
+          (sources (dir + "/src"))
           (lib.fileset.maybeMissing (dir + "/build.rs"))
           (lib.fileset.maybeMissing (dir + "/sqlx.toml"))
         ]) members
@@ -155,19 +170,24 @@ let
   # Cargo still needs targets for every manifest in the workspace. Reuse
   # Crane's dependency skeleton for members outside this binary's closure.
   dummySrc = craneLib.mkDummySrc commonArgs;
-  mkCrate =
-    { pname, meta }:
+  buildHydraBinary =
+    { crate, meta }:
+    let
+      pname = (lib.importTOML (crate + "/Cargo.toml")).package.name;
+    in
     craneLib.buildPackage (
       buildArgs
       // {
         inherit pname;
-        src = componentSource pname;
+        src = componentSource crate;
         postPatch = ''
           cp -r --update=none ${dummySrc}/subprojects .
         '';
         cargoBuildExtraArgs = "--bin ${pname}";
         meta = {
           mainProgram = pname;
+          license = lib.licenses.gpl3Only;
+          platforms = lib.platforms.unix;
         }
         // meta;
       }
@@ -216,28 +236,17 @@ in
     tests
     ;
 
-  hydra-builder = mkCrate {
-    pname = "hydra-builder";
-    meta.description = "Hydra builder (Rust)";
+  hydra-builder = callPackage ../subprojects/hydra-builder/package.nix { inherit buildHydraBinary; };
+
+  hydra-queue-runner = callPackage ../subprojects/hydra-queue-runner/package.nix {
+    inherit buildHydraBinary;
   };
 
-  hydra-queue-runner = mkCrate {
-    pname = "hydra-queue-runner";
-    meta.description = "Hydra queue runner (Rust)";
+  hydra-evaluator = callPackage ../subprojects/hydra-evaluator/package.nix {
+    inherit buildHydraBinary;
   };
 
-  hydra-evaluator = mkCrate {
-    pname = "hydra-evaluator";
-    meta.description = "Hydra evaluator (Rust)";
-  };
+  hydra-ws = callPackage ../subprojects/hydra-ws/package.nix { inherit buildHydraBinary; };
 
-  hydra-ws = mkCrate {
-    pname = "hydra-ws";
-    meta.description = "Hydra ws server (Rust)";
-  };
-
-  hydra-ad-hoc = mkCrate {
-    pname = "hydra-ad-hoc";
-    meta.description = "hydra-ad-hoc (experimental, optional): Hydra Builds for ad hoc jobs and ad hoc store usage, over the nix daemon protocol";
-  };
+  hydra-ad-hoc = callPackage ../subprojects/hydra-ad-hoc/package.nix { inherit buildHydraBinary; };
 }

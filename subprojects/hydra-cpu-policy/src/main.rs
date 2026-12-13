@@ -13,7 +13,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-// These modules are supplied at build time by lean-cpu-policy.nix.
+// These modules are supplied at build time by package.nix.
 #[rustfmt::skip]
 mod fsutil;
 #[rustfmt::skip]
@@ -24,7 +24,6 @@ mod policy;
 mod sample;
 use sample::{mean, stat_state};
 #[cfg(test)]
-#[path = "lean-cpu-policy-tests.rs"]
 mod tests;
 
 use fsutil::stat_field;

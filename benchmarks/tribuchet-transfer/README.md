@@ -25,7 +25,7 @@ Each trial starts with an empty 128 MiB cache and runs `initial`, `repeated`, `c
 For `changed`, compare `missing_zstd` (new compressed frames) with `whole_zstd` (the entire compressed NAR).
 Both use zstd level 3.
 `raw` is the NAR length, `missing_raw` is the uncompressed length of missed chunks and `cached_zstd` counts compressed bytes read from the cache.
-The [probe](./probe.rs) checks both reconstructions against the pinned `nix-store --dump`.
+The [probe](./probe/probe.rs) checks both reconstructions against the pinned `nix-store --dump`.
 The driver requires zero missing frame bytes on both exact replays and consistent byte counts across five trials.
 
 Timing fields ending in `_us` report median elapsed or process CPU microseconds.
