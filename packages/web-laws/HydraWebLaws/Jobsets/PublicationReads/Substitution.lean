@@ -2,8 +2,8 @@ module
 
 public import HydraExecutionLaws.JobPublication.Substitution
 public import HydraWebLaws.Jobsets.PublicationReads
+import HydraExecutionLaws.JobPublication.Reads
 import all HydraExecutionLaws.JobPublication
-import all HydraExecutionLaws.JobPublication.Reads
 import all HydraWebLaws.Jobsets.PublicationReads
 
 /-! A replacement test for the exact artifact identities of one registered job.

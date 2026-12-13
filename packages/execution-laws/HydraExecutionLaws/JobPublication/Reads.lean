@@ -49,7 +49,9 @@ public theorem mem_reads_iff (results : Set (Source × (Name → Artifact))) (so
     exact ⟨_, ⟨((source, answer), rows.map Prod.fst), ⟨⟨allowed, trivial⟩, rfl⟩, rfl⟩,
       (replies answer).mpr seen⟩
 
-private theorem usable_range_iff (view : DestinationObservation Artifact Address)
+/-- At a single destination observation the whole answer is usable exactly
+when each named output is usable, even if several names share one root. -/
+public theorem usable_range_iff (view : DestinationObservation Artifact Address)
     (answer : Name → Artifact) :
     AddressedClosure.usable view.references view.resolve view.accepted (Set.range answer) ↔
       ∀ n, AddressedClosure.usable view.references view.resolve view.accepted {answer n} := by
