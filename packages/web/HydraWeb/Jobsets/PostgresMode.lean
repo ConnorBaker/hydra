@@ -24,20 +24,78 @@ public def bindingHex (workerRoute : Option ByteArray) (scope : Option String)
     encode (Json.mkObj [
       ("completion", toJson completionBinding), ("evaluation", toJson (encode policy))]).compress.toUTF8
 
+/-- A fixed managed ledger. The stored destination is the canonical policy
+of the opened receiving adapter, including its retention directory. -/
+public structure Evidence where
+  pool : String
+  slots : UInt64
+  identity : String
+  destination : Option String
+
+private def blob (value : String) : String :=
+  s!"decode('{Hydra.Controller.RegistrationSql.encodeHex value.toUTF8}', 'hex')"
+
+-- NULL means publication is still unconfigured. Empty bytes cannot encode
+-- a native destination object and permanently select no publication.
+private def Evidence.publication (policy : Evidence) : String :=
+  blob (policy.destination.getD "")
+
+private def Evidence.ledger (policy : Evidence) : String :=
+  s!"p.singleton AND p.name = decode('ff', 'hex') || {blob policy.pool}
+    AND p.slots = {policy.slots} AND p.route_scope IS NULL AND p.route_authority IS NULL
+    AND convert_to(encode(uuid_send(p.lineage), 'hex'), 'UTF8') = {blob policy.identity}"
+
+/-- Catalog and bootstrap compare the activation against both the original
+ledger and the full gateway policy in one snapshot. -/
+private def Evidence.pinned (policy : Evidence) (binding : String) : String :=
+  s!"EXISTS (SELECT 1 FROM hydra_reserved_evidenced.slot_pool p
+    JOIN hydra_reserved_evidenced.worker_scope w USING (singleton, lineage)
+    JOIN hydra_reserved_evidenced.publication_policy d USING (singleton)
+    WHERE {policy.ledger} AND w.binding = decode('{binding}', 'hex')
+      AND d.binding = {policy.publication})"
+
+/-- Check the exact worker and evaluator policy of a fixed service. -/
+public def Evidence.pins (policy : Evidence) (worker : ByteArray) (evaluation : Option ByteArray) : String :=
+  policy.pinned (bindingHex (some worker) none evaluation)
+
+-- Only the transaction which inserted the gateway policy may create the
+-- activation. An existing gateway with a missing scope must fail closed.
+private def Evidence.activate (policy : Evidence) (binding : String) : String :=
+  s!"
+      PERFORM pg_advisory_xact_lock(hashtext('hydra_reserved_evidenced.publications'));
+      IF fresh THEN
+        CREATE TABLE hydra_reserved_evidenced.worker_scope (
+          singleton boolean PRIMARY KEY CHECK (singleton), lineage uuid NOT NULL,
+          identity bytea NOT NULL CHECK (octet_length(identity) = 32), binding bytea NOT NULL
+        );
+        INSERT INTO hydra_reserved_evidenced.worker_scope
+        SELECT true, p.lineage, uuid_send(gen_random_uuid()) || uuid_send(gen_random_uuid()),
+          decode('{binding}', 'hex') FROM hydra_reserved_evidenced.slot_pool p WHERE {policy.ledger};
+        UPDATE hydra_reserved_evidenced.publication_policy SET binding = {policy.publication}
+          WHERE singleton AND binding IS NULL AND NOT EXISTS (SELECT 1 FROM hydra_reserved_evidenced.publications);
+        IF NOT FOUND THEN
+          RAISE EXCEPTION 'PostgreSQL worker activation requires an unused publication policy';
+        END IF;
+      END IF;
+      IF NOT {policy.pinned binding} THEN
+        RAISE EXCEPTION 'PostgreSQL evidenced worker activation differs';
+      END IF;"
+
 /-- Bind the exact gateway policy inside the transaction that provisions its
 admission authority. This statement returns no rows and raises on mismatch.
 The gateway history tables and any native worker pool must already exist. -/
 public def statement (workerRoute : Option ByteArray) (scope : Option String := none)
-    (evaluationPolicy : Option ByteArray := none) : String :=
+    (evaluationPolicy : Option ByteArray := none) (evidence : Option Evidence := none) : String :=
   let mode := if workerRoute.isSome then "native-worker" else "ordinary"
   let binding := bindingHex workerRoute scope evaluationPolicy
   let permitsHistory := if workerRoute.isNone && evaluationPolicy.isNone then "true" else "false"
+  let schema := if evidence.isSome then "hydra_reserved_evidenced" else "hydra_reserved_launch_completion"
   let unusedPool := if workerRoute.isSome then
-    "AND NOT EXISTS (SELECT 1 FROM hydra_reserved_launch_completion.recoverable_requests)"
+    s!"AND NOT EXISTS (SELECT 1 FROM {schema}.recoverable_requests)"
     else ""
   s!"
     DO $bind_gateway_mode$
-    DECLARE verdict text;
+    DECLARE verdict text; fresh boolean;
     BEGIN
       PERFORM pg_advisory_xact_lock(hashtext('hydra_web_gateway.completion_mode'));
       CREATE SCHEMA IF NOT EXISTS hydra_web_gateway;
@@ -54,11 +112,16 @@ public def statement (workerRoute : Option ByteArray) (scope : Option String := 
         AND NOT EXISTS (SELECT 1 FROM hydra_completion.authorized_requests)
         {unusedPool})
       ON CONFLICT DO NOTHING;
+      fresh := FOUND;
+      IF fresh AND to_regclass('hydra_reserved_evidenced.worker_scope') IS NOT NULL THEN
+        RAISE EXCEPTION 'PostgreSQL worker activation without its original gateway policy';
+      END IF;
       verdict := COALESCE((SELECT CASE WHEN mode = '{mode}' AND binding = decode('{binding}', 'hex')
         THEN 'ready' ELSE 'different' END FROM hydra_web_gateway.completion_mode WHERE singleton), 'used');
       IF verdict <> 'ready' THEN
         RAISE EXCEPTION 'the PostgreSQL jobset registry cannot use completion mode %: %', '{mode}', verdict;
       END IF;
+      {evidence.elim "" (·.activate binding)}
     END;
     $bind_gateway_mode$;"
 

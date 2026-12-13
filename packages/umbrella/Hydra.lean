@@ -101,6 +101,7 @@ public import HydraNotifications.Notifications.Refinement
 public import HydraNotifications.Notifications.Runtime
 public import HydraNotifications.Notifications.Subscribers
 public import HydraNotifications.Notifications.Subscribers.Recovery
+public import HydraNotificationsSQLite.SQLite
 public import HydraEvaluationShards.ParallelEvaluation
 public import HydraPlanning.Planning
 public import HydraPlanning.Planning.Baseline

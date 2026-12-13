@@ -31,6 +31,7 @@ import HydraNixExecution.NixExecutionBoundary.Result
 import HydraWorkerLaws.NixExecutionBoundary.Retirement
 import HydraWorker.Recovery
 import HydraWorkerRecovery.Recovery.Core
+import HydraWorkerRecoveryPostgres.Evidence
 import HydraWorkerRecoveryPostgres.Service
 import HydraWorkerRecoveryPostgres.Routing
 import HydraWorkerLaws.RemoteExecution
@@ -667,7 +668,11 @@ The PostgreSQL completion adapter opens the managed unit pool and journal togeth
 
 The worker adapter supplies the protected libpq service shared with the detached Nix executor. Before handoff, the executor checks pool, quota, grant and occurrence without schema initialization. Writer changes require {bpref "postgres-worker-launch-refinement"}[correspondence].
 
-The configured worker uses the status-only pool. The {bpref "postgres-evidenced-launch-authority"}[managed evidence pool] can retain exact result references in the guarded success transaction and keep settlement in the same history. Connecting the worker and detached executor to that pool remains open.
+This pool records status. The {bpref "postgres-evidenced-launch-authority"}[managed evidence pool] can retain exact result references in the guarded success transaction and keep settlement in the same history.
+:::
+
+:::definition "postgres-evidenced-detached-read" (parent := "worker-control-implementation") (uses := "postgres-evidenced-launch-authority, managed-local-nix-execution") (lean := "Hydra.Agent.RecoveryPostgres.detachedEvidence, Hydra.Completion.Postgres.Evidence.Detached.verify, Hydra.Completion.Postgres.Evidence.Detached.readClaim, Hydra.Completion.Postgres.Evidence.Detached.readLaunchable")
+The fixed-service reader pins the original lineage, pool, quota and managed mode in its transactions. A historical claim can remain available after resolution or replacement. Current launch eligibility requires the exact claimed operation, a pending held assignment and an occurrence still eligible for entry. The reader leaves schema initialization to the original authority. The protected local boundary arbitrates entry against retirement.
 :::
 
 :::definition "postgres-routed-launch-authority" (parent := "worker-control-implementation") (uses := "postgres-routed-transaction, postgres-managed-worker-launches, promotion-route-authority") (lean := "Hydra.Agent.RecoveryPostgres.LaunchAuthority, Hydra.Agent.RecoveryPostgres.LaunchAuthority.routed, Hydra.Agent.RecoveryPostgres.LaunchAuthority.externalRoute, Hydra.Agent.RecoveryPostgres.openWith, Hydra.Agent.RecoveryPostgres.Routing.openPool, Hydra.Agent.NixExecutionBoundary.LaunchLedger.readClaim")

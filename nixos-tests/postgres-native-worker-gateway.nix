@@ -4,12 +4,14 @@
   leanPrograms,
   iets,
   routed ? false,
+  evidenced ? false,
   headless ? false,
   planned ? false,
   beforeDetachedRead ? false,
   externalRoute ? false,
 }:
 
+assert !evidenced || (!headless && !routed);
 assert !planned || headless;
 assert !headless || !routed;
 assert !beforeDetachedRead || routed;
@@ -19,7 +21,9 @@ let
   inherit (pkgs) lib;
   postgres = pkgs.postgresql_17;
   name =
-    if planned then
+    if evidenced then
+      "hydra-postgres-evidenced-worker-gateway"
+    else if planned then
       "hydra-postgres-planned-reconciliation"
     else if headless then
       "hydra-postgres-headless-reconciliation"
@@ -76,11 +80,33 @@ let
           root = ../lean-tests;
           fileset = lib.fileset.unions [
             ../lean-tests/PostgresNativeWorkerGateway.py
-            ../lean-tests/PostgresSharedCapacity.py
+            (
+              if evidenced then
+                ../lean-tests/PostgresWorkerEvidence.py
+              else
+                ../lean-tests/PostgresSharedCapacity.py
+            )
           ];
         };
       in
       "${files}/PostgresNativeWorkerGateway.py";
+  python =
+    if evidenced then
+      pkgs.python3.withPackages (p: [
+        p.grpcio
+        p.protobuf
+      ])
+    else
+      pkgs.python3;
+  workerControl =
+    let
+      generator = pkgs.python3.withPackages (p: [ p.grpcio-tools ]);
+    in
+    pkgs.runCommand "hydra-worker-control-probe" { nativeBuildInputs = [ generator ]; } ''
+      mkdir -p "$out"
+      cp ${../packages/worker-rpc/HydraWorkerRpc/Grpc/control.proto} control.proto
+      python -m grpc_tools.protoc --proto_path=. --python_out="$out" --grpc_python_out="$out" control.proto
+    '';
   plannerOracle =
     let
       runtime = pkgs.python3.withPackages (python: [
@@ -257,7 +283,8 @@ in
             "HYDRA_FIXTURE_SCHEDULER=${pkgs.lib.getExe leanPrograms.hydra-scheduler}",
             "HYDRA_FIXTURE_ORACLE=${plannerOracle}",
           ''}
-          "${pkgs.python3}/bin/python3", "${driver}",
+          ${lib.optionalString evidenced ''"HYDRA_FIXTURE_POSTGRES_EVIDENCE=1", "PYTHONPATH=${workerControl}",''}
+          "${python}/bin/python3", "${driver}",
           "${pkgs.lib.getExe leanPrograms.hydra-web-gateway}", "${pkgs.lib.getExe leanPrograms.hydra-lean-evaluator}",
           "${pkgs.lib.getExe leanPrograms.hydra-worker}", "${pkgs.lib.getExe iets}",
           "${postgres}/bin/psql", "${pkgs.sqlite.bin}/bin/sqlite3",

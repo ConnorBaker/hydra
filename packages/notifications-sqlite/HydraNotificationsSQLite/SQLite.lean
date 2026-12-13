@@ -1,0 +1,179 @@
+module
+
+public import HydraNotifications.Notifications
+public import Lean.Data.Json
+public import HydraSql.Sql
+import HydraSql.SQLiteHistory
+
+/-! SQLite notification journals. The primary key selects one immutable
+binding in a logical scope. A non-null receipt records the first acceptance
+by the caller. Receipt validation belongs to the caller. -/
+
+namespace Hydra.Controller.Notifications.SQLite
+
+open Hydra.Completion.Sql (encodeBlob decodeBlob runInput)
+open Hydra.Completion.SQLiteHistory
+open Lean (ToJson FromJson toJson fromJson? Json)
+
+/-- A handle to a particular notification history. Keep its identity outside
+the database for replacement. Copies and rollbacks still require fencing. -/
+public structure History where
+  private mk ::
+  identity : String
+  private run : String → IO String
+
+private def domain := "hydra_notifications"
+
+/-- Reopen a retained history without creating a file, schema or identity.
+Every subsequent command repeats the identity check under its own lock. -/
+public def resume (executable database : System.FilePath) (identity : String) : IO History := do
+  let database ← absoluteDatabasePath database
+  let lineage := atIdentity domain identity executable database
+  let run := queryPinned lineage executable database
+  discard <| run "SELECT scope, id, destination, payload, receipt FROM hydra_notifications LIMIT 0;"
+  return ⟨identity, run⟩
+
+/-- Initialize local storage and obtain its identity. Use `resume` when an
+existing history is required. Durability assumes a filesystem honoring the
+SQLite rollback journal and EXTRA synchronization. -/
+public def provision (executable database : System.FilePath) : IO History := do
+  let database ← initializeStore executable database ""
+  -- Feed complete statements on separate lines. The shell may continue
+  -- after a failed CHECK within a single SQL argument even with -bail.
+  -- On stdin the first failure closes the connection before COMMIT.
+  let identity ← runInput executable #["-batch", "-bail", "-init", "/dev/null", "-noheader",
+    "-list", "-cmd", ".timeout 5000", "-ifexists", "--", database.toString] "
+    PRAGMA synchronous = EXTRA;
+    PRAGMA temp_store = MEMORY;
+    BEGIN IMMEDIATE;
+    CREATE TEMP TABLE provision (
+      prior INTEGER NOT NULL CHECK (prior IN (0, 2)),
+      views INTEGER NOT NULL CHECK (views = 0)
+    );
+    INSERT INTO provision SELECT count(*), count(*) FILTER (WHERE type = 'view')
+      FROM sqlite_schema WHERE type IN ('table', 'view')
+      AND name COLLATE NOCASE IN ('hydra_notifications', 'hydra_notifications_lineage');
+    CREATE TABLE IF NOT EXISTS hydra_notifications (
+      scope BLOB NOT NULL,
+      id BLOB NOT NULL,
+      destination BLOB NOT NULL,
+      payload BLOB NOT NULL,
+      receipt BLOB,
+      PRIMARY KEY (scope, id)
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS hydra_notifications_lineage (
+      singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+      identity BLOB NOT NULL CHECK (length(identity) = 32)
+    ) STRICT;
+    INSERT INTO hydra_notifications_lineage SELECT 1, randomblob(32) FROM provision WHERE prior = 0;
+    SELECT lower(hex(identity)) FROM hydra_notifications_lineage WHERE singleton = 1;
+    COMMIT;" (rejectStderr := true)
+  resume executable database identity
+
+private def invalid := IO.userError "invalid SQLite notification journal observation"
+
+private def encode {α : Type} [ToJson α] (value : α) : String :=
+  encodeBlob (toJson value).compress.toUTF8
+
+private def decode {α : Type} [FromJson α] [ToJson α] (field : String) : IO α := do
+  let some bytes := decodeBlob field | throw invalid
+  let some text := String.fromUTF8? bytes | throw invalid
+  let .ok json := Json.parse text | throw invalid
+  let .ok value := fromJson? (α := α) json | throw invalid
+  unless encode value == field do throw invalid
+  return value
+
+private def literal {α : Type} [DecidableEq α] [ToJson α] [FromJson α] (value : α) : IO String := do
+  let field := encode value
+  unless (← decode field) = value do
+    throw (IO.userError "lossy SQLite notification encoding")
+  return s!"X'{field}'"
+
+private def write (history : History) (command key exact : String) : IO WriteResult := do
+  match ← history.run s!"
+    BEGIN IMMEDIATE;
+    {command};
+    SELECT CASE WHEN changes() = 1 THEN 'recorded' ELSE COALESCE((
+      SELECT CASE WHEN {exact} THEN 'replayed' ELSE 'conflict' END
+      FROM hydra_notifications WHERE {key}
+    ), 'unknown') END;
+    COMMIT;" with
+  | "recorded" => return .recorded
+  | "replayed" => return .replayed
+  | "conflict" => return .conflict
+  | "unknown" => return .unknown
+  | _ => throw invalid
+
+variable {Id Destination Payload Receipt : Type}
+  [DecidableEq Id] [ToJson Id] [FromJson Id]
+  [DecidableEq Destination] [ToJson Destination] [FromJson Destination]
+  [DecidableEq Payload] [ToJson Payload] [FromJson Payload]
+
+/-- Keep the scope, field types and canonical JSON codecs fixed for the life
+of each journal. Use distinct scopes for independent journals. Shared inbox
+IDs must include the publisher namespace. Pending rows follow binary order
+of encoded IDs in one read transaction. -/
+public def History.store [DecidableEq Receipt] [ToJson Receipt] [FromJson Receipt]
+    (history : History) (scope : String) : Store Id Destination Payload Receipt :=
+  let scope := s!"X'{encodeBlob scope.toUTF8}'"
+  let key := fun (id : String) => s!"scope = {scope} AND id = {id}"
+  let binding := fun (dest payload : String) => s!"destination = {dest} AND payload = {payload}"
+  {
+    record := fun row => do
+      let id ← literal row.id
+      let dest ← literal row.binding.destination
+      let payload ← literal row.binding.payload
+      write history s!"
+        INSERT INTO hydra_notifications (scope, id, destination, payload)
+          VALUES ({scope}, {id}, {dest}, {payload})
+          ON CONFLICT (scope, id) DO NOTHING" (key id) (binding dest payload)
+    acknowledge := fun row receipt => do
+      let slot := key (← literal row.id)
+      let matchesBinding := binding (← literal row.binding.destination) (← literal row.binding.payload)
+      let evidence ← literal receipt
+      write history s!"
+        UPDATE hydra_notifications SET receipt = {evidence}
+          WHERE {slot} AND {matchesBinding} AND receipt IS NULL"
+        slot s!"{matchesBinding} AND receipt = {evidence}"
+    lookup := fun id => do
+      let slot := key (← literal id)
+      let answer ← history.run s!"
+        SELECT COALESCE((
+          SELECT lower(hex(destination)) || ':' || lower(hex(payload)) || ':' ||
+            CASE WHEN receipt IS NULL THEN '-' ELSE lower(hex(receipt)) END
+          FROM hydra_notifications WHERE {slot}
+        ), 'absent');"
+      if answer == "absent" then return none
+      let [dest, payload, receipt] := answer.splitOn ":" | throw invalid
+      let receipt ← if receipt == "-" then pure none else some <$> decode receipt
+      return some ⟨⟨← decode dest, ← decode payload⟩, receipt⟩
+    pending := do
+      let pending := s!"scope = {scope} AND receipt IS NULL"
+      let answer ← history.run s!"
+        BEGIN;
+        SELECT count(*) FROM hydra_notifications WHERE {pending};
+        SELECT lower(hex(id)), lower(hex(destination)), lower(hex(payload))
+          FROM hydra_notifications WHERE {pending} ORDER BY id;
+        COMMIT;"
+      let count :: rows := answer.splitOn "\n" | throw invalid
+      unless count == toString rows.length do throw invalid
+      rows.mapM fun line => do
+        let [id, dest, payload] := line.splitOn "|" | throw invalid
+        return ⟨← decode id, ← decode dest, ← decode payload⟩
+  }
+
+local instance : ToJson (Occurrence Id Destination Payload) where
+  toJson row := toJson (row.id, row.binding.destination, row.binding.payload)
+
+local instance : FromJson (Occurrence Id Destination Payload) where
+  fromJson? json := do
+    let (id, dest, payload) ← fromJson? (α := Id × Destination × Payload) json
+    return ⟨id, dest, payload⟩
+
+/-- A publisher using the exact deposited occurrence as an inbox receipt.
+Admission establishes no subsequent processing by the recipient. -/
+public def History.publisher (history : History) (scope : String) :
+    Store Id Destination Payload (Occurrence Id Destination Payload) :=
+  history.store scope
+
+end Hydra.Controller.Notifications.SQLite

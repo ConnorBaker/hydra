@@ -10,12 +10,12 @@ name = "lean-grpc"
 rev  = "2e7712ae2f43a26a03790b573e2d788616cef655"
 
 [[require]]
-name = "hydra-lib-registry"
-path = "../../packages/registry"
+name = "hydra-lib-completion"
+path = "../../packages/completion"
 
 [[require]]
-name = "hydra-lib-worker-recovery-postgres"
-path = "../../packages/worker-recovery-postgres"
+name = "hydra-lib-registry"
+path = "../../packages/registry"
 
 [[lean_exe]]
 moreLinkArgs = [ "-lssl", "-lcrypto", "-lleanshared", "-lLake_shared" ]

@@ -2,12 +2,16 @@ import HydraAdmission.LiveAdmission
 import HydraWebLocal.Jobsets.OutputPath
 import HydraWorker.Recovery
 import HydraWorkerRecoveryPostgres.Service
+import HydraWorkerRecoveryPostgres.Evidence
 import HydraWorker.LaunchScope
 import HydraCompletion.ReservedSQLite
 import HydraDelivery.NativePublication.SQLite
+import HydraDelivery.NativePublication.Postgres
 import HydraWorkerRpc.WorkerDispatch.Grpc
 import HydraEvaluationRpc.Grpc.Endpoint
 import HydraWebLocal.Jobsets
+import HydraWeb.Jobsets.EvaluationAdmission
+import HydraWeb.Jobsets.PostgresMode
 import HydraWeb.Jobsets.SQLiteMode
 
 /-! A realization route for a configured native worker.
@@ -92,7 +96,7 @@ def Config.movableBinding (config : Config) (tools : Tools) (pool : String) (slo
     ("slots", toJson (toString slots)), ("claimant", toJson (0 : Nat))
   ]).compress.toUTF8
 
-/-- Keep the evidenced SQLite policy fixed for every gateway sharing the registry. -/
+/-- Keep the evidenced worker policy fixed for every gateway sharing the registry. -/
 def Config.evidenceBinding (config : Config) (tools : Tools) (pool : String) (slots : UInt64)
     (publication : Option String := none) : ByteArray :=
   let route := [
@@ -192,7 +196,7 @@ def openWithClient (store : ReservedStore) (config : Config) (tools : Tools) (cl
     IO Pool := do
   config.validate tools
   if config.dynamicScope.isSome then
-    throw (IO.userError "dynamicScope requires the evidenced SQLite realization authority")
+    throw (IO.userError "dynamicScope requires an evidenced realization authority")
   return ⟨.inl store, config, tools, client, none⟩
 
 private def clientFor (config : Config) (scope : Option String) : Client :=
@@ -241,6 +245,33 @@ def openPostgres (service : Hydra.Agent.RecoveryPostgres.Service) (pool : String
   let (store, _) ← Hydra.Agent.RecoveryPostgres.openService service pool slots
   openWith store config tools
 
+/-- Prepare a fixed managed route. The activation transaction binds the
+worker, ledger and destination alongside evaluator admission before a scoped
+client or publication journal becomes available to the gateway. -/
+def openEvidencePostgres (service : RecoveryPostgres.Service) (pool : String) (slots : UInt64)
+    (config : Config) (tools : Tools) (evaluation : EvaluationAdmission.PostgresPolicy) :
+    IO (Pool × ByteArray × PostgresMode.Evidence × Option EvaluationAdmission.Pool) := do
+  config.validate tools
+  let some scope := config.dynamicScope | throw (IO.userError "expected a dynamicScope")
+  unless scope.originStore == "local" && scope.targetStore == "local" && tools.storeDir.toString == "/nix/store" do
+    throw (IO.userError "managed PostgreSQL realization requires local stores under /nix/store")
+  let destination ← config.publication.mapM (NativePublication.openDestination tools.nix tools.nixStore tools.storeDir)
+  let managed ← RecoveryPostgres.openEvidenceService service pool slots
+  let store := managed.pool.store
+  let some lineage := store.lineage | throw (IO.userError "missing managed PostgreSQL ledger")
+  let policy : PostgresMode.Evidence := ⟨pool, slots, lineage.identity, destination.map (·.binding)⟩
+  let route := config.evidenceBinding tools pool slots policy.destination
+  let binding := (Json.mkObj [
+    ("managedPostgres", toJson (RegistrationSql.encodeHex route)),
+    ("domain", toJson lineage.domain), ("identity", toJson lineage.identity)
+  ]).compress.toUTF8
+  let admission ← EvaluationAdmission.openPostgres service.transaction evaluation
+    (PostgresMode.statement (some binding) none evaluation.poolBinding (some policy))
+  let token ← managed.readActivation
+  let publication ← destination.mapM fun receiving => do
+    return (⟨← NativePublication.Postgres.openJournal managed.pool receiving, receiving⟩ : Publication)
+  return (⟨.inr store, config, tools, clientFor config (some token), publication⟩, binding, policy, admission)
+
 /-- The status-only authority used by the scalar planner. Evidenced
 launches require a different completion interface. -/
 def Pool.authority (pool : Pool) : Except String ReservedStore :=
@@ -256,6 +287,11 @@ private def Pool.launchOffer (pool : Pool) (job : Iets.Job) (output : String) :
     Except String (LaunchDescriptor.Expected × LiveAdmission.Placement UInt64 UInt64 String) := do
   let expected ← pool.config.expected pool.tools job output
   return (expected, ← pool.placement expected)
+
+/-- Reconstruct the descriptor for a catalog observation without granting
+a planner access to an evidenced authority. -/
+def Pool.descriptor (pool : Pool) (job : Iets.Job) (output : String) : Except String String := do
+  return (← pool.launchOffer job output).2.descriptor
 
 /-- One eligible fixed worker. The admission caller supplies the generation
 to Placement.firstCall. Selection alone grants no launch permission. The

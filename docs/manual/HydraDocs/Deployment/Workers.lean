@@ -144,7 +144,7 @@ Before claiming, the worker observes the cached derivation, copies its closure, 
 
 Share database, `ledger.pool` and `ledger.slots` across the pool.
 
-PostgreSQL `ledger.json` records only the absence of a SQLite identity. Dedicate the directory to one pool history. Enforce writer exclusivity and fence obsolete routes externally.
+The status-only PostgreSQL worker leaves the lineage pin empty. The evidenced worker records the PostgreSQL domain and identity in `ledger.json`. Dedicate the directory to one pool history. Enforce writer exclusivity and fence obsolete routes externally.
 
 Both processes select the service explicitly. Preserve the binding during outstanding calls and protect the service file and libpq `passfile`. Detached services need access after supervisor exit. Exclude passwords from worker settings, arguments and environment. Writer moves require {bpref "postgres-worker-launch-refinement"}[promotion correspondence].
 
@@ -166,9 +166,11 @@ Single-evaluator routes require a fresh registry, `remote.reservations` and `rem
 
 * {bpref "web-dynamic-worker-realization"}[Dynamic SQLite, checked historical receipt]. Replace `remote.realizationWorker.profiles` with `dynamicScope` containing `key`, `originStore` matching `tools.store`, `targetStore` and `systems`. Match `launchScopes` on the worker and `storeDir` to `tools.storeDir`. Omit worker profiles. Enable `ledger.durableLaunches` and `ledger.evidencedResults`. Preserve endpoint and scope on restart. The gateway activates the evidenced authority before worker calls.
 
-For {bpref "native-retained-publication"}[automatic publication] on dynamic SQLite, set `remote.realizationWorker.publication` before admission. Keep `remote.reservations` and omit `remote.publication`. Give the gateway access to `sourceStore` (worker target) and preserve the closure until delivery. Include `destination` label, local receiving `store`, absolute protected GC `rootDirectory` and distinct unsigned 64-bit `authority` per registry sharing that directory. The {ref "managed-publication-checks"}[test] uses two stores on one host.
+* {bpref "web-fixed-postgres-evidence"}[Dynamic fixed PostgreSQL, checked historical receipt]. Use the same dynamic scope on the gateway and worker with both execution stores set to `local` under `/nix/store`. Select the same named libpq writer, pool and quota. Enable `ledger.durableLaunches` and `ledger.evidencedResults` with `managedNix`. Start from a fresh managed history and preserve the worker's execution directory across replacement. The gateway activates the route before dispatch.
 
-For gateway replacement in this configuration, preserve the SQLite registry, reservation history, evaluator journal and destination roots. The gateway may still need to publish a committed worker result. It checks retention before displaying the path.
+For {bpref "native-retained-publication"}[automatic publication] on either dynamic backend, set `remote.realizationWorker.publication` before admission. Keep `remote.reservations` and omit `remote.publication`. Give the gateway access to `sourceStore` (worker target) and preserve the closure until delivery. Include `destination` label, local receiving `store`, absolute protected GC `rootDirectory` and distinct unsigned 64-bit `authority` per registry sharing that directory. The {ref "managed-publication-checks"}[test] uses two stores on one host.
+
+For gateway replacement in either dynamic configuration, preserve the registry, reservation history, evaluator journal and destination roots. The gateway may still need to publish a committed worker result. It checks retention before displaying the path.
 
 Registration pins completion policy and worker configuration. Service paths and roles can differ while targeting the same protected writer. A redirected file can violate this condition. Fixed gateways lack promotion fencing. Provide retention and cross-host execution recovery separately.
 

@@ -25,6 +25,7 @@ import HydraDelivery.NativePublication.Postgres
 import HydraDelivery.NativePublication.SQLite
 import HydraNotifications.Notifications
 import HydraNotifications.Notifications.Refinement
+import HydraNotificationsSQLite.SQLite
 import HydraRegistry.PostgresJobsetRunRegistry
 import HydraAdmission.PreparedGrant
 import HydraDelivery.PublicationDispatch
@@ -491,6 +492,8 @@ See {ref "native-unary-transport"}[unary dispatch and routing] for the shared cl
 :::definition "native-trigger-registry" (parent := "jobset-web-implementation") (uses := "scoped-jobset-registration, journal-invocation-namespace, native-grpc-endpoints") (lean := "Hydra.Controller.JobsetRunRegistry.Grpc.register, Hydra.Controller.JobsetRunRegistry.Grpc.client, Hydra.Controller.JobsetRunRegistry.Grpc.serveH2c")
 Native gRPC supports registration, point and latest reads, pages and single-snapshot inventory. Protobuf preserves opaque scope, trigger, submission and binding bytes. Clients check registry, scope, receipt identity, fresh candidate, exclusive cursor and count. Replay must recover the original binding even when a retry proposes another.
 
+The standalone service defaults to a SQLite database. A named libpq service supplies the optional PostgreSQL backend. Both accept the same registration and observation requests. The accepted binding is the command receipt for an evaluation trigger.
+
 Backend I/O failure leaves the call unconfirmed. Oversized replies fail whole. Per-call listener changes require the same writer or protected successor. The backend controls atomicity, recovery and allocation.
 :::
 
@@ -735,17 +738,17 @@ During single-evaluator consumption the gateway retries failed commands, includi
 
 The gateway rechecks exact held dispatch before worker advancement and result proposal for the selection. Worker guards cover later changes. Recovery matches grant to terminal assignment for the path and reconciles lost replies or uncertain retirement. Fixed PostgreSQL shares one libpq service across registration, mode checks and launch authority. {bpref "web-routed-worker-realization"}[Routed PostgreSQL] supports cooperative handoff.
 
-Managed PostgreSQL commits status. {bpref "web-dynamic-worker-realization"}[Evidenced SQLite] recovers artifacts for new derivations, with separate destination {bpref "native-retained-publication"}[retention]. Dynamic placement and {bpref "controller-worker-trace-refinement"}[deployment correspondence] remain open.
+The fixed-profile mode commits status. {bpref "web-dynamic-worker-realization"}[Dynamic SQLite] and {bpref "web-fixed-postgres-evidence"}[dynamic fixed PostgreSQL] recover artifact receipts for new derivations, with separate destination {bpref "native-retained-publication"}[retention]. Dynamic placement and {bpref "controller-worker-trace-refinement"}[deployment correspondence] remain open.
 :::
 
 :::definition "web-dynamic-worker-realization" (parent := "jobset-web-implementation") (uses := "remote-jobset-registration-recovery, fresh-scoped-worker-start, native-evidenced-result, sql-unit-reserved-grants") (lean := "Hydra.Web.Jobsets.NativeWorker.Config.evidenceBinding, Hydra.Web.Jobsets.SQLiteMode.bindEvidencedWorker, Hydra.Web.Jobsets.NativeWorker.openSQLite, Hydra.Web.Jobsets.NativeWorker.Pool.advance, Hydra.Web.Jobsets.NativeWorker.Pool.observe")
 For one provisioned origin, target and supported systems, gateway and worker check the selected graph before grant and claim respectively. Grants retain derivation, output, route and any reported path. Shared evidenced SQLite identity guards every native call against coincident grants elsewhere.
 
-Worker artifact and success commit together. After reply loss a replacement matches assignment and original grant to retrieve the receipt even after collection or worker outage. Availability and physical release require separate evidence. The registry fixes endpoint and scope. PostgreSQL, migration and fleet placement remain separate obligations.
+Worker artifact and success commit together. After reply loss a replacement matches assignment and original grant to retrieve the receipt even after collection or worker outage. Availability and physical release require separate evidence. The registry fixes endpoint and scope. Migration and fleet placement remain separate obligations.
 :::
 
 :::definition "native-retained-publication" (parent := "jobset-web-implementation") (uses := "web-dynamic-worker-realization, worker-ledger-continuity, nix-verified-output-transfer, nix-retention-registry") (lean := "Hydra.Controller.NativePublication.readCompleted, Hydra.Controller.NativePublication.Journal.read, Hydra.Controller.NativePublication.publish, Hydra.Store.Retention.Registry.matchesReference, Hydra.Controller.NativePublication.observe, Hydra.Controller.NativePublication.Current.exactRoot, Hydra.Controller.NativePublication.SQLite.openJournal, Hydra.Web.Jobsets.NativeWorker.Pool.advance, Hydra.Web.Jobsets.NativeWorker.Pool.observePublication")
-Publication of a historical native success requires the pinned completion ledger. The dynamic gateway uses SQLite. Each journal read and commit checks terminal success, winning assignment, operation, claimant, descriptor and receipt. Only matching success without a reference counts as unpublished.
+Publication of a historical native success requires the pinned completion ledger. The dynamic gateway supports SQLite and a fixed PostgreSQL writer. Each journal read and commit checks terminal success, winning assignment, operation, claimant, descriptor and receipt. Only matching success without a reference counts as unpublished.
 
 Recovery resumes prepared roots. Replay after commit reply loss checks durable reference, destination policy and artifact without source contact or root repair. Current checks require canonical reference, registered retention and agreement with worker path, NAR hash and size. Missing indirect roots hide the published path despite remaining bytes. Success persists. Settlement remains separate.
 
@@ -757,13 +760,19 @@ The PostgreSQL adapter reserves a separate pool for decisions carrying exact suc
 
 The delivery adapter submits scoped checkpoint inputs. The pool owns the SQL and rechecks the destination and original success with each read or commit. If either publication table is absent and the completion pool is intact, completion reads still work and opening the publication journal fails. Fresh pools provision those tables before accepting work. An older pool with both tables absent needs an explicit migration to publish.
 
-This adapter requires a trusted claimant and checked receipt. Existing PostgreSQL deployments record status alone. An output path supplies no success receipt for publication.
+This adapter requires a trusted claimant and checked receipt. A completion stored through the status-only mode carries no result receipt for publication.
 :::
 
 :::definition "postgres-evidenced-launch-authority" (parent := "jobset-web-implementation") (uses := "postgres-native-publication, postgres-managed-worker-launches") (lean := "Hydra.Completion.Postgres.Evidence.openManagedPool, Hydra.Completion.Postgres.Evidence.ManagedPool.pool, Hydra.Completion.Postgres.Evidence.ManagedPool.journal, Hydra.Completion.Postgres.Evidence.ManagedPool.readLaunchable")
 One managed pool supplies the launch journal, completion history and publication authority. Claim checks use the current assignment in that history. Settlement requires an unused permission closed against later claims or a matching retained quiescence attestation. PostgreSQL checks the attestation's identity. The worker supplies evidence of actual termination.
 
-Provision a fresh managed history. Reopening checks its mode, pool and quota and requires its launch and release guards. Connecting the detached executor, managed worker and gateway to this mode remains open.
+Provision a fresh managed history. Reopening checks its mode, pool and quota and requires its launch and release guards. The {bpref "postgres-evidenced-detached-read"}[detached reader] verifies current eligibility against the original history.
+:::
+
+:::definition "web-fixed-postgres-evidence" (parent := "jobset-web-implementation") (uses := "postgres-evidenced-launch-authority, postgres-evidenced-detached-read, native-retained-publication") (lean := "Hydra.Web.Jobsets.NativeWorker.openEvidencePostgres, Hydra.Completion.Postgres.Evidence.ManagedPool.readActivation, Hydra.Web.Jobsets.PostgresCatalog.read")
+The gateway binds one fixed worker route, evaluator policy, ledger identity and optional receiving destination. Activation and those bindings commit together. The worker can listen for health before activation. Its control requests require the retained scope and claimant zero. Catalog reads compare the original assignment and descriptor. Publication uses the exact stored success receipt and checks current retention independently.
+
+Use one writable PostgreSQL history and preserve the worker's protected execution directory. Reopening rejects missing or changed policy. Keep live provider tables under the adapter's control. Routing and writer promotion for the evidenced mode remain open.
 :::
 
 ### Replacing a worker or moving its endpoint
@@ -834,6 +843,14 @@ Use {bpref "notification-subscriber-recovery"}[one key per subscriber and event]
 
 :::definition "notification-reconciliation-runner" (parent := "recoverable-dispatch-implementation") (uses := "notification-contract") (lean := "Hydra.Controller.Notifications.reconcile")
 Hints order the authoritative inventory. The runner journals acknowledgements and exposes uncertainty for reconciliation. Deployment must establish {bpref "notification-backend-refinement"}[persistence and receiver correspondence].
+
+The deployed Perl notifier reads its PostgreSQL build and retry records. Connecting deployed notification producers and recipients to this journal remains open.
+:::
+
+:::definition "sqlite-notification-journal" (parent := "recoverable-dispatch-implementation") (uses := "notification-contract, notification-reconciliation-runner") (lean := "Hydra.Controller.Notifications.SQLite.provision, Hydra.Controller.Notifications.SQLite.resume, Hydra.Controller.Notifications.SQLite.History.store, Hydra.Controller.Notifications.SQLite.History.publisher")
+The SQLite adapter scopes an immutable binding and the first acknowledgement to a retained history. Provision the journal and its identity together and keep the identity for replacement. A complete pending read uses one transaction. Missing history causes refusal. Callers preserve codecs, routes and identities and exclude diverging copies or rollback.
+
+The inbox fixture verifies separate subscriber receipts after interrupted writes and replacement. An exact receipt establishes inbox admission. A recipient's subsequent effect and retry progress require separate evidence.
 :::
 
 :::theorem "notification-hint-journal-refinement" (parent := "recoverable-dispatch-implementation") (uses := "notification-reconciliation-runner, independent-notification-orders") (lean := "Hydra.Controller.Notifications.verified_batch_perm, Hydra.Controller.Notifications.hint_order_preserves_journal, Hydra.Controller.Notifications.conflicting_receipts_are_order_sensitive")

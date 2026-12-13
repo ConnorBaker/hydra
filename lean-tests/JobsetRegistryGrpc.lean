@@ -1,4 +1,4 @@
-import HydraWorkerRecoveryPostgres.Service
+import HydraCompletion.Postgres.Service
 import HydraRegistry.JobsetRunRegistry.ColocatedSQLite
 import HydraRegistry.JobsetRunRegistry.Grpc
 import HydraRegistry.PostgresJobsetRunRegistry
@@ -35,7 +35,7 @@ private def registryFor (backend : String) (executable locator : System.FilePath
   if backend == "sqlite" then
     SQLiteJobsetRunRegistry.openRegistry executable locator
   else
-    let target : Hydra.Agent.RecoveryPostgres.Target := ⟨serviceName, locator⟩
+    let target : Hydra.Completion.Postgres.ServiceTarget := ⟨serviceName, locator⟩
     PostgresJobsetRunRegistry.openWith (target.connection executable).transaction
 
 private def serveCut (backend : String) (executable locator marker : System.FilePath) (port : UInt16) : IO Unit := do
@@ -156,6 +156,9 @@ private def exercise (backend : String) (tool locator executable interpreter fix
   try
     let survivor ← IO.Process.spawn {
       cmd := executable.toString
+      -- A fixed service must ignore ambient libpq settings, even a startup option
+      -- that would cause PostgreSQL to reject every connection.
+      env := #[("PGOPTIONS", some "-c hydra_invalid_parameter=1")]
       args := #[config.toString, s!"127.0.0.1:{secondPort}"] }
     try
       let first := openAt firstPort

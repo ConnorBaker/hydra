@@ -1,0 +1,17 @@
+defaultTargets = [ "HydraNotificationsSQLite" ]
+name           = "hydra-lib-notifications-sqlite"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-notifications"
+path = "../notifications"
+
+[[require]]
+name = "hydra-lib-sql"
+path = "../sql"
+
+[[lean_lib]]
+globs = [ "HydraNotificationsSQLite.+" ]
+name  = "HydraNotificationsSQLite"

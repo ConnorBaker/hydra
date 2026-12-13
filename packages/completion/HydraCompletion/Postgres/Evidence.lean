@@ -106,6 +106,21 @@ private def Settlement.check : Settlement → String
         AND tgfoid = to_regprocedure('{table}.require_launch_settlement()')
         AND tgenabled IN ('O', 'A'))"
 
+private def Settlement.binding (mode : Settlement) (encoded : String) (slots : UInt64)
+    (route provider : String) : String :=
+  s!"singleton AND name = decode('{encoded}', 'hex') AND slots = {slots}
+    AND route_scope IS NOT DISTINCT FROM {route} AND route_authority IS NOT DISTINCT FROM {provider}{mode.check}"
+
+private def pinned (authority : LaunchAuthority) (binding identity : String) : Transaction :=
+  fun sql _ => authority.transaction s!"
+    DO $pin$ BEGIN
+      IF NOT EXISTS (SELECT 1 FROM {table}.slot_pool
+        WHERE {binding} AND uuid_send(lineage) = decode('{identity}', 'hex')) THEN
+        RAISE EXCEPTION 'PostgreSQL evidenced ledger changed';
+      END IF;
+    END $pin$;
+    {sql}" false
+
 private def provisionPool (mode : Settlement) (authority : LaunchAuthority)
     (name : String) (slots : UInt64) : IO Pool := do
   let encoded ← mode.encode name
@@ -113,8 +128,7 @@ private def provisionPool (mode : Settlement) (authority : LaunchAuthority)
     | .standalone => ""
     | .managed => s!"EXECUTE $managed${Hydra.Agent.RecoveryPostgres.schema .evidenced}$managed$;"
   let (route, provider) ← modeLiterals authority.mode
-  let binding := s!"singleton AND name = decode('{encoded}', 'hex') AND slots = {slots}
-    AND route_scope IS NOT DISTINCT FROM {route} AND route_authority IS NOT DISTINCT FROM {provider}{mode.check}"
+  let binding := mode.binding encoded slots route provider
   -- Capture freshness under the schema lock before issuing any DDL. A
   -- partial restore must not rebind existing grants to a new authority.
   let provision := s!"
@@ -154,14 +168,7 @@ private def provisionPool (mode : Settlement) (authority : LaunchAuthority)
     (provision ++ recoverableSchema scope ++ ReservedPostgres.schema table ++ configure) false
   unless identity.length == 32 && (Sql.decodeBlob identity).isSome do
     throw (IO.userError "PostgreSQL evidenced pool has a different pool or routing authority")
-  let execute : Transaction := fun sql _ => authority.transaction s!"
-    DO $pin$ BEGIN
-      IF NOT EXISTS (SELECT 1 FROM {table}.slot_pool
-        WHERE {binding} AND uuid_send(lineage) = decode('{identity}', 'hex')) THEN
-        RAISE EXCEPTION 'PostgreSQL evidenced ledger changed';
-      END IF;
-    END $pin$;
-    {sql}" false
+  let execute := pinned authority binding identity
   let lineage : LedgerLineage := ⟨table, identity, discard (execute "SELECT 1" true)⟩
   return representation.2 ⟨lineage, execute⟩
 
@@ -201,6 +208,46 @@ public def ManagedPool.readLaunchable (managed : ManagedPool) (key : Key)
     (dispatch : GrantRecovery.Dispatch UInt64 UInt64 String) :
     IO (Option Hydra.Agent.Recovery.ManagedPermission) :=
   readLaunchableIn .evidenced managed.pool.adapter.execute key dispatch "true"
+
+/-- The gateway creates this route token once, in its policy transaction.
+Workers may start earlier, but cannot accept a scoped command until that
+transaction commits on the same managed reservation history. -/
+public def ManagedPool.readActivation (managed : ManagedPool) : IO String := do
+  let adapter := managed.pool.adapter
+  let token ← adapter.execute s!"
+    SELECT encode(identity, 'hex') FROM {table}.worker_scope
+    WHERE singleton AND uuid_send(lineage) = decode('{adapter.lineage.identity}', 'hex')" true
+  unless token.length == 64 && (Sql.decodeBlob token).isSome do
+    throw (IO.userError "missing or invalid PostgreSQL evidenced worker scope")
+  return token
+
+/-- Observations available to a detached executor. Each operation checks the
+original managed authority inside its own transaction without provisioning. -/
+public structure Detached where
+  /-- Check the configured service before binding a local execution directory. -/
+  verify : IO Unit
+  /-- A retained occurrence, even after retirement or resolution. -/
+  readClaim : Key → GrantRecovery.Dispatch UInt64 UInt64 String →
+    IO (Option Hydra.Agent.Recovery.ManagedPermission)
+  /-- Only a current, pending and held claim, before local admission. -/
+  readLaunchable : Key → GrantRecovery.Dispatch UInt64 UInt64 String →
+    IO (Option Hydra.Agent.Recovery.ManagedPermission)
+
+/-- Use the worker's original lineage. Never discover or adopt a new identity
+from the selected writer. A fixed writer still requires exclusive history. -/
+public def detached (authority : LaunchAuthority) (name : String) (slots : UInt64)
+    (domain identity : String) : IO Detached := do
+  unless domain == table && identity.length == 32 && (Sql.decodeBlob identity).isSome do
+    throw (IO.userError "invalid PostgreSQL evidenced ledger binding")
+  let encoded ← Settlement.managed.encode name
+  let (route, provider) ← modeLiterals authority.mode
+  let binding := Settlement.managed.binding encoded slots route provider
+  let execute := pinned authority binding identity
+  return {
+    verify := discard (execute "SELECT 1" true)
+    readClaim := fun key dispatch => readManaged .evidenced execute key dispatch
+    readLaunchable := fun key dispatch => readLaunchableIn .evidenced execute key dispatch "true"
+  }
 
 open Hydra.Completion.Postgres.Publication (Authorization Target Link)
 

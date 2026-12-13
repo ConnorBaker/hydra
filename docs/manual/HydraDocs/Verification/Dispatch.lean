@@ -87,6 +87,8 @@ The {bpref "postgres-managed-worker-launches"}[PostgreSQL launch fixture] races 
 
 The same fixture exercises the {bpref "postgres-evidenced-launch-authority"}[managed evidence pool]. A grant in a separate status history supplies no permission there. Exact terminal bytes survive restart while capacity stays held. A matching retired occurrence with fixture-supplied quiescence permits release. Wrong occurrence, mode, missing journal or disabled settlement trigger cause refusal.
 
+The `postgres-evidenced-worker-gateway` VM exercises the {bpref "web-fixed-postgres-evidence"}[fixed managed gateway]. It replaces a worker and gateway during one real build, checks that the held slot survives until the detached executor joins, and checks the recovered receipt, exact settlement and receiving closure after restart. PostgreSQL remains the same writer throughout this scenario.
+
 The configured worker uses native gRPC and SCRAM PostgreSQL. Despite conflicting ambient settings, supervisor and detached reader agree on authenticated service and claim. The reader rejects another pool. Injected systemd and Nix commands check absence of the ambient password and supply checked output for completion and settlement. The managed Nix VM exercises actual processes.
 
 :::table +header

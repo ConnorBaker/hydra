@@ -266,6 +266,17 @@ private def RemoteRegistry.open (config : RemoteRegistry) (direct : Option Tools
       | some route, _ => route.transaction
       | none, some service => service.transaction
       | none, none => Hydra.Completion.Postgres.transactionOn { cmd := psql.toString }
+    let triggers ← PostgresJobsetRunRegistry.openWith execute
+    let intents ← PostgresRealizationRegistration.openWith execute 0 last
+    let completion ← Hydra.Completion.Postgres.openGuardedWith execute
+    if let some config := worker.filter (·.dynamicScope.isSome) then
+      let (some fixed, none, some declared) := (service, route, reservations)
+        | throw (IO.userError "dynamicScope requires a fixed PostgreSQL service and reservation pool")
+      let (native, binding, evidence, evaluation) ← NativeWorker.openEvidencePostgres
+        fixed declared.pool declared.slots.toUInt64 config tools evaluationPolicy
+      let catalog := PostgresCatalog.read execute native binding none evaluationPolicy.poolBinding
+        declared.pool declared.slots (readGrants := readGrants) (evidence := some evidence)
+      return ⟨triggers, intents, completion, none, none, none, evaluation, some native, none, some catalog⟩
     let native ← worker.mapM fun worker => do
       let some declared := reservations
         | throw (IO.userError "native worker dispatch requires a reservation pool")
@@ -275,9 +286,6 @@ private def RemoteRegistry.open (config : RemoteRegistry) (direct : Option Tools
       let some service := service
         | throw (IO.userError "native PostgreSQL realization requires an explicit registry service")
       NativeWorker.openPostgres service declared.pool declared.slots.toUInt64 worker tools
-    let triggers ← PostgresJobsetRunRegistry.openWith execute
-    let intents ← PostgresRealizationRegistration.openWith execute 0 last
-    let completion ← Hydra.Completion.Postgres.openGuardedWith execute
     let binding := worker.map fun config => workerBinding headless planned (config.binding tools)
     let evaluation ← EvaluationAdmission.openPostgres execute evaluationPolicy
       (PostgresMode.statement binding scope evaluationPolicy.poolBinding)
@@ -1021,7 +1029,8 @@ private def configureRemoteService (jobsets : Array Jobset) (remote : RemoteConf
     if worker.movableEndpoint == some true && shardDatabase.isNone then
       throw (IO.userError "movableEndpoint requires a SQLite jobset registry")
     if worker.dynamicScope.isSome && shardDatabase.isNone then
-      throw (IO.userError "dynamicScope requires a SQLite jobset registry")
+      let .postgres _ (some _) none := remote.registry
+        | throw (IO.userError "dynamicScope requires SQLite or a fixed PostgreSQL registry")
   let mut plans : Std.HashMap Scope ShardConfig.Plan := {}
   for policy in remote.shards do
     let scopeId := (policy.project, policy.jobset)

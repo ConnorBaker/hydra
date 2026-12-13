@@ -12,7 +12,7 @@ from lean_workspace import executables, packages
 
 
 # Consumers whose names differ from their executable. Linux embeds the managed
-# build helper in NixExecutionBoundary, imported by both worker and collector.
+# build helper in the worker's NixExecutionBoundary module.
 local = {"hydra-local", "hydra", "default"}
 direct_site = {"hydra-local-direct"}
 web = local | {"hydra-local-web"}
@@ -320,7 +320,7 @@ def check(base):
     if len(roots) != len(entries):
         raise SystemExit("Duplicate Lake executable name")
     cases = {name: (path, {name}) for name, path in roots.items()}
-    cases["hydra-managed-build"][1].update({"hydra-phase-collect", "hydra-worker"})
+    cases["hydra-managed-build"][1].add("hydra-worker")
     forecast = "hydra-phase-forecast"
     direct = "hydra-direct-gateway"
     # An existing import with one reader must not become a shared external

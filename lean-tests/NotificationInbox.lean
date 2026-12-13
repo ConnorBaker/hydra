@@ -1,4 +1,5 @@
 import Mathlib.Data.Nat.Pairing
+import HydraNotificationsSQLite.SQLite
 import HydraNotifications.Notifications.Subscribers
 
 open Hydra.Controller.Notifications
@@ -10,59 +11,14 @@ private def db (sqlite file sql : String) : IO String := do
   let output ← IO.Process.run {cmd := sqlite, args := #["-batch", "-bail", file, sql]}
   return output.trimAscii.toString
 
-private def number (s : String) : IO Nat := do
-  let some n := s.toNat? | throw (IO.userError s!"expected a numeric inbox field, got {s}")
-  return n
-
-private def parse (s : String) : IO (Row × Bool) := do
-  let [event, sub, dest, body, seen] := s.splitOn "|"
-    | throw (IO.userError s!"unexpected notification entry {s}")
-  unless seen == "0" || seen == "1" do throw (IO.userError s!"invalid acknowledgement flag {seen}")
-  return (⟨(← number event, ← number sub), ← number dest, ← number body⟩, seen == "1")
-
--- Canonical decimal text keeps the entire Nat key. In this fixture the
--- only valid receipt is the occurrence itself, so one flag suffices.
-private def key (id : Nat × Nat) := s!"event='{id.1}' AND subscriber='{id.2}'"
-
+-- Count actual admissions independently of the adapter's replies.
 private def openDB (sqlite path : String) : IO Journal := do
-  let run := db sqlite path
-  discard <| run "
-    CREATE TABLE IF NOT EXISTS events(
-      event TEXT, subscriber TEXT, dest TEXT, body TEXT, seen INTEGER DEFAULT 0,
-      PRIMARY KEY(event, subscriber));
-    CREATE TABLE IF NOT EXISTS admissions(event TEXT, subscriber TEXT);
-    CREATE TRIGGER IF NOT EXISTS deposit AFTER INSERT ON events
-      BEGIN INSERT INTO admissions VALUES(NEW.event, NEW.subscriber); END;"
-  let criteria := fun (r : Row) =>
-    s!"{key r.id} AND dest='{r.binding.destination}' AND body='{r.binding.payload}'"
-  let write := fun (sql : String) (r : Row) => do
-    match ← run s!"BEGIN IMMEDIATE; {sql};
-      SELECT CASE WHEN changes()=1 THEN 'recorded'
-      WHEN EXISTS(SELECT * FROM events WHERE {criteria r}) THEN 'replayed'
-      WHEN EXISTS(SELECT * FROM events WHERE {key r.id}) THEN 'conflict'
-      ELSE 'unknown' END; COMMIT;" with
-    | "recorded" => pure WriteResult.recorded
-    | "replayed" => pure .replayed
-    | "conflict" => pure .conflict
-    | "unknown" => pure .unknown
-    | answer => throw (IO.userError s!"unexpected write result for {r.id} in {path}: {answer}")
-  return {
-    record := fun r =>
-      write s!"INSERT OR IGNORE INTO events(event,subscriber,dest,body)
-        VALUES('{r.id.1}','{r.id.2}','{r.binding.destination}','{r.binding.payload}')" r
-    acknowledge := fun r receipt =>
-      if r = receipt then write s!"UPDATE events SET seen=1 WHERE {criteria r} AND seen=0" r
-      else pure .conflict
-    lookup := fun id => do
-      let result ← run s!"SELECT * FROM events WHERE {key id};"
-      if result.isEmpty then return none
-      let (r, seen) ← parse result
-      return some ⟨r.binding, if seen then some r else none⟩
-    pending := do
-      let rows ← run "SELECT * FROM events WHERE seen=0 ORDER BY event,subscriber;"
-      if rows.isEmpty then return []
-      (rows.splitOn "\n").mapM fun s => do return (← parse s).1
-  }
+  let history ← SQLite.provision sqlite path
+  discard <| db sqlite path "
+    CREATE TABLE IF NOT EXISTS admissions(id BLOB);
+    CREATE TRIGGER IF NOT EXISTS deposit AFTER INSERT ON hydra_notifications
+      BEGIN INSERT INTO admissions VALUES(NEW.id); END;"
+  return history.publisher "journal"
 
 private def require (b : Bool) (msg : String) : IO Unit :=
   unless b do throw (IO.userError msg)
@@ -97,8 +53,8 @@ private def exercise (sqlite dir : String) : IO Unit := do
     "sender receipt missing or changed"
   require ((← replacement.lookup row.id) == some ⟨row.binding, some row⟩)
     "recipient lost its receipt"
-  let count := s!"SELECT count(*) FROM admissions WHERE {key row.id};"
-  require ((← db sqlite dst count) == "1") "the same inbox admitted a duplicate"
+  let count := "SELECT count(*) FROM admissions;"
+  require ((← db sqlite dst count) == "2") "the same inbox admitted a duplicate"
   let .ok [] ← reconcile sender' recover [row.id]
     | throw (IO.userError "sender attempted an acknowledged occurrence again")
   let wrong := Subscribers.occurrence 5 17 99
@@ -205,9 +161,81 @@ private def publishers (sqlite dir : String) (withOrigin : Bool) : IO Unit := do
   let key := if withOrigin then "publisher and event" else "local event alone"
   IO.println s!"Using {key}, two publishers acknowledged {admissions} inbox admission(s)."
 
+-- The recipient owns its own receipt vocabulary. Check the first accepted
+-- value survives conflicts and that a failed snapshot is never empty.
+private def history (sqlite dir : String) : IO Unit := do
+  let path := dir ++ "/history"
+  let original ← SQLite.provision sqlite path
+  let scope := "a'|\nλ\x00b"
+  let first : Store String String String String := original.store scope
+  let other : Store String String String String := original.store "a'|\nλ"
+  let large := String.ofList (List.replicate 40000 'x')
+  let a : Occurrence String String String := ⟨"a", scope, large⟩
+  let b : Occurrence String String String := ⟨"b", "", scope⟩
+  let changed := {a with binding := ⟨"", large⟩}
+  require ((← first.acknowledge a scope) == .unknown) "acknowledged an absent occurrence"
+  for row in [b, a] do
+    require ((← first.record row) == .recorded) "missing new binding"
+  require ((← first.pending) == [a, b]) "incomplete or unordered inventory"
+  require ((← other.pending) == []) "pending rows leaked across scopes"
+  require ((← other.record changed) == .recorded) "independent key unavailable"
+  require ((← first.record changed) == .conflict) "changed destination replayed"
+  require ((← first.acknowledge changed scope) == .conflict) "acknowledged wrong destination"
+  require ((← first.acknowledge a scope) == .recorded) "receipt missing"
+  let replacement ← SQLite.resume sqlite path original.identity
+  let reopened : Store String String String String := replacement.store scope
+  require ((← reopened.acknowledge a scope) == .replayed) "receipt failed to replay"
+  require ((← reopened.acknowledge a "") == .conflict) "accepted a later receipt"
+  require ((← reopened.record a) == .replayed) "exact binding failed to replay"
+  require ((← reopened.lookup a.id) == some ⟨a.binding, some scope⟩) "first receipt changed"
+  require ((← reopened.pending) == [b] && (← other.pending) == [changed]) "wrong pending scope"
+  IO.FS.rename path (path ++ ".retained")
+  let fresh ← SQLite.provision sqlite path
+  let .error _ ← (SQLite.resume sqlite path original.identity).toBaseIO
+    | throw (IO.userError "resumed an unrelated history")
+  let .error _ ← reopened.pending.toBaseIO
+    | throw (IO.userError "missing history appeared empty")
+  let .error _ ← (reopened.record a).toBaseIO
+    | throw (IO.userError "wrote to another history")
+  let empty : Store String String String String := fresh.store scope
+  require ((← empty.pending) == []) "guard did not protect the unrelated history"
+  discard <| db sqlite path "DROP TABLE hydra_notifications;"
+  let .error _ ← (SQLite.provision sqlite path).toBaseIO
+    | throw (IO.userError "recreated a lost journal under its old identity")
+  let .error _ ← empty.pending.toBaseIO
+    | throw (IO.userError "lost table appeared empty")
+
+private def provisioning (sqlite dir : String) : IO Unit := do
+  let path := dir ++ "/provision"
+  -- An existing index forces the second CREATE TABLE to fail. The first
+  -- table must disappear too, so a later fresh provision can succeed.
+  discard <| db sqlite path "
+    CREATE TABLE unrelated (n INTEGER);
+    CREATE INDEX hydra_notifications_lineage ON unrelated(n);"
+  let .error _ ← (SQLite.provision sqlite path).toBaseIO
+    | throw (IO.userError "provisioned despite a schema collision")
+  let tables := "SELECT count(*) FROM sqlite_schema WHERE type = 'table'
+    AND name IN ('hydra_notifications', 'hydra_notifications_lineage');"
+  require ((← db sqlite path tables) == "0") "failed provision left a partial journal"
+  discard <| db sqlite path "DROP INDEX hydra_notifications_lineage;"
+  let peer ← IO.asTask (prio := .dedicated) (SQLite.provision sqlite path)
+  let original ← SQLite.provision sqlite path
+  let concurrent ← IO.ofExcept (← IO.wait peer)
+  require (concurrent.identity == original.identity) "concurrent provision split the history"
+  let store : Journal := original.publisher "test"
+  require ((← store.record (Subscribers.occurrence 5 17 42)) == .recorded) "record failed"
+  discard <| db sqlite path "DROP TABLE hydra_notifications_lineage;"
+  let .error _ ← (SQLite.provision sqlite path).toBaseIO
+    | throw (IO.userError "attached a new identity to retained rows")
+  require ((← db sqlite path tables) == "1") "failed provision recreated the lost lineage"
+  require ((← db sqlite path "SELECT count(*) FROM hydra_notifications;") == "1")
+    "failed provision removed retained rows"
+
 def main (args : List String) : IO Unit := do
   let [sqlite] := args | throw (IO.userError "expected the SQLite executable")
   IO.FS.withTempDir fun root => do
+    provisioning sqlite root.toString
+    history sqlite root.toString
     exercise sqlite root.toString
     subscribers sqlite root.toString
     publishers sqlite root.toString false

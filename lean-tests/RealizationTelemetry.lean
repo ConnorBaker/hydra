@@ -209,7 +209,9 @@ def main (args : List String) : IO Unit := do
   let root := System.FilePath.mk directory
   let manager ← manager shell chmod root
   checkAttachment manager root
-  let boundary ← Boundary.openNew (root / "boundary")
+  IO.FS.createDir (root / "boundary")
+  IO.FS.writeFile (root / "boundary" / "boundary.json") "[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,255]"
+  let boundary ← Boundary.reopen (root / "boundary")
   let binding : Binding := ⟨⟨7, 1⟩, ⟨3, 2, 4, "exact descriptor"⟩⟩
   let early ← (Target.openAdmitted boundary binding "worker-a" "recipe").toBaseIO
   expect (!early.isOk) "a pending binding cannot open a measured occurrence"
@@ -220,6 +222,10 @@ def main (args : List String) : IO Unit := do
     let target ← Target.openAdmitted boundary binding "worker-a" "recipe"
     expect (target.identity.occurrence == "7-1-4" && target.attempt == "7/1")
       "the reader must retain the exact attempt and assignment occurrence"
+    expect (target.unit == "hydra-build-0-1-2-3-4-5-6-7-8-9-10-11-12-13-14-255-7-1-4.service" &&
+      Hydra.Agent.NixExecutionBoundary.executorUnitName target.identity ==
+        "hydra-executor-0-1-2-3-4-5-6-7-8-9-10-11-12-13-14-255-7-1-4.service")
+      "the observer must select the managed build unit for this scope and occurrence"
     let meter := root / "cgroup" / "system.slice" / target.unit
     IO.FS.createDirAll meter
     let first := "00000000000000000000000000000001"

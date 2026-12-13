@@ -19,7 +19,8 @@ POOL = "fixed-writer-realization"
 SERVICE = "hydra_gateway_fixture"
 TRIGGER = {"force": False, "triggerId": "committed-before-reply"}
 ROUTE = f"/api/v1/jobsets/{PROJECT}/{JOBSET}"
-LAUNCH_SCHEMA = "hydra_reserved_launch_completion"
+EVIDENCED = os.getenv("HYDRA_FIXTURE_POSTGRES_EVIDENCE") == "1"
+LAUNCH_SCHEMA = "hydra_reserved_evidenced" if EVIDENCED else "hydra_reserved_launch_completion"
 EVALUATION_SCHEMA = "hydra_reserved_evaluation"
 SCOPE = "gateway-and-worker"
 
@@ -84,7 +85,7 @@ def drop_trigger_reply(connection):
     connection.sendall(headers + payload)
 
 
-def instrument(work, bash, executable, role, log):
+def instrument(work, bash, executable, role, log, signing_key=None):
     wrapper = work / f"trace-{role}"
     gate = ""
     if role == "nix":
@@ -98,6 +99,9 @@ def instrument(work, bash, executable, role, log):
         )
     else:
         gate = f"printf '%s\\n' launched >> {shlex.quote(str(log))}\n"
+    if signing_key:
+        # The detached systemd unit deliberately clears inherited NIX_CONFIG.
+        gate += f"export NIX_CONFIG={shlex.quote('secret-key-files = ' + str(signing_key))}\n"
     wrapper.write_text(f"#!{bash}\n{gate}exec {shlex.quote(executable)} \"$@\"\n")
     wrapper.chmod(0o700)
     return str(wrapper)
@@ -496,8 +500,17 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
     producer_log = work / "evaluation-launches.log"
     dispatch_log = work / "build-invocations.log"
     producer = instrument(work, bash, iets, "iets", producer_log)
-    wrapped_nix = instrument(work, bash, nix, "nix", dispatch_log)
-    compete = not headless and not routed
+    signing_key = None
+    if EVIDENCED:
+        import PostgresWorkerEvidence as evidence
+
+        assert not headless and not routed
+        signing_key, public = work / "worker.key", work / "worker.pub"
+        checked([nix_store, "--store", "local", "--generate-binary-cache-key", "fixture-worker-1",
+                 signing_key, public], env=environment)
+        environment["NIX_CONFIG"] += f"extra-trusted-public-keys = {public.read_text().strip()}\n"
+    wrapped_nix = instrument(work, bash, nix, "nix", dispatch_log, signing_key)
+    compete = not headless and not routed and not EVIDENCED
     builder = (
         "set -eu\n"
         '"$coreutils/bin/mkfifo" "$PWD/release"\n'
@@ -507,6 +520,11 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
         "printf '%s\\n' 'managed build after gateway loss' > \"$out\"\n"
     )
 
+    dependency = ""
+    if EVIDENCED:
+        dependency = 'dependency = builtins.toFile "fixture-input" "dependency bytes";'
+        builder += 'printf "%s" "$dependency" >> "$out"\n'
+
     def prepare(source, key, name):
         source.write_text(f"""
           {{ job = derivation {{
@@ -514,6 +532,7 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
             system = {json.dumps(system)};
             builder = builtins.storePath {json.dumps(str(Path(bash).parent.parent))} + "/bin/bash";
             coreutils = builtins.storePath {json.dumps(coreutils)};
+            {dependency}
             allowSubstitutes = false;
             args = [ "-c" {json.dumps(builder)} ];
           }}; }}
@@ -551,13 +570,13 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
         "iets": producer, "sqlite": sqlite, "journal": str(work / "reports.sqlite"),
         "profiles": sources,
     })
-    worker_config = json_file(work / "worker.json", {
+    worker_settings = {
         "nix": wrapped_nix, "nixStore": nix_store,
         "ledger": {"backend": "postgres", "executable": psql, **target,
                    "pool": POOL, "slots": 1, "durableLaunches": True},
         "managedNix": {"directory": str(boundary), "systemdRun": systemd_run},
         "profiles": profiles,
-    })
+    }
     web = {
         "tools": {"iets": producer, "nix": nix, "nixStore": nix_store, "store": "local", "storeDir": "/nix/store"},
         "jobsets": [{"project": PROJECT, "name": JOBSET, "source": str(source), "evaluationArgs": evaluation_args,
@@ -572,6 +591,9 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
                                   "profiles": profiles},
         },
     }
+    if EVIDENCED:
+        receiver = evidence.configure(work, system, worker_settings, web["remote"]["realizationWorker"])
+    worker_config = json_file(work / "worker.json", worker_settings)
     if compete:
         other_route = f"/api/v1/jobsets/{PROJECT}/other"
         web["jobsets"].append(web["jobsets"][0] | {"name": "other", "source": str(other)})
@@ -637,6 +659,8 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
         bind = "0.0.0.0" if headless else "127.0.0.1"
         start(evaluator, evaluator_config, f"{bind}:{evaluator_port}", evaluator_port, "evaluator")
         managed_worker = start(worker, worker_config, f"{bind}:{worker_port}", worker_port, "worker")
+        if EVIDENCED:
+            evidence.check_inactive(worker_port)
         if scheduler:
             start(scheduler, None, "127.0.0.1:20080", 20080, "planner")
             start(os.environ["HYDRA_FIXTURE_ORACLE"], work, "0.0.0.0:20081", 20081, "planner-gate")
@@ -726,10 +750,15 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
             lease = query(f"SELECT state || ':' || (quiet_evidence IS NOT NULL)::text FROM {LAUNCH_SCHEMA}.launches")
             assert lease == "claimed:false", lease
             assert query(f"SELECT held::text FROM {LAUNCH_SCHEMA}.slot_grants") == "true"
-            if routed and routed.external:
+            if EVIDENCED or (routed and routed.external):
                 held = execution_snapshot(query)
                 occurrence = check_held(held, invocation, profiles[0])
                 assert locate_build(occurrence) == (pid, marker)
+            if EVIDENCED:
+                handoff = evidence.check_dispatch(query, worker_port, worker, environment, systemctl,
+                                                  occurrence, held[3], checked)
+                managed_worker.kill()
+                managed_worker.wait(timeout=5)
             if headless or compete:
                 original = query(winner)
                 assert original and len(original.splitlines()) == 1
@@ -771,7 +800,7 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
             assert locate_build() == (pid, marker) and len(log_entries(dispatch_log)) == 1
             assert not Path(output).exists() and not Path(other_output).exists()
 
-        gateway_at(first_port, "gateway-reopened")
+        reopened = gateway_at(first_port, "gateway-reopened")
         same = http(first_port, trigger=True)
         assert same == replay, (same, replay)
         if routed and routed.external:
@@ -819,6 +848,12 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
         until(lambda: release_builder(marker), "the original Nix builder to accept release")
         expected_content = "managed build after gateway loss\n"
 
+        if EVIDENCED:
+            expected_content += evidence.await_join(boundary, occurrence, handoff, output, until)
+            assert execution_snapshot(query) == held and not query(f"SELECT 1 FROM {LAUNCH_SCHEMA}.publications")
+            assert not (work / "receiver" / output.lstrip("/")).exists()
+            managed_worker = start(worker, worker_config, f"{bind}:{worker_port}", worker_port, "worker-reopened")
+
         def settled_state():
             return query(f"""SELECT g.held::text || ':' || l.state || ':' || convert_from(l.quiet_evidence, 'UTF8')
                 FROM {LAUNCH_SCHEMA}.slot_grants AS g
@@ -853,6 +888,17 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
             assert query(f"SELECT state FROM {LAUNCH_SCHEMA}.recoverable_requests") == "succeeded"
             assert query(evaluation_query) == f"{invocation}:false"
 
+        if EVIDENCED:
+            publication = until(lambda: evidence.publication(query), "exact PostgreSQL publication")
+            evidence.check_settlement(held, execution_snapshot(query), publication, output, work, receiver,
+                                      nix, nix_store, environment, checked)
+            evidence.reject_execution(worker, environment, handoff, "launch permission missing or ineligible")
+            for process in (reopened, peer_gateway):
+                stop(process)
+            gateway_at(first_port, "gateway-after-publication")
+            gateway_at(second_port, "peer-after-publication")
+            assert http(first_port, trigger=True) == replay
+
         def success(port, *, route=ROUTE, run=None, path=output):
             latest = http(port, route=route)["jobset"]["latest"]
             if latest["status"] != "succeeded":
@@ -860,6 +906,8 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
             build, = latest["builds"]
             assert str(latest["id"]) == (invocation if run is None else str(run)), latest
             assert build["status"] == "succeeded" and build["worker"] == "managed", build
+            if EVIDENCED:
+                assert build["publication"]["destination"] == "verified-receiver" and build["publication"]["retained"], build
             assert build["outputPath"] == path, build
             return (latest["id"], build["status"], build["outputPath"], build["worker"])
 
@@ -879,7 +927,9 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
         assert query(f"SELECT count(*) FROM {LAUNCH_SCHEMA}.launches") == str(count)
         assert query(f"SELECT count(*) FROM {LAUNCH_SCHEMA}.slot_grants") == str(count)
         assert len(log_entries(dispatch_log)) == count and log_entries(producer_log) == ["launched"] * count
-        assert managed_worker.poll() is None, "the original managed worker exited"
+        assert managed_worker.poll() is None, "the managed worker exited"
+        if EVIDENCED:
+            assert evidence.publication(query) == publication
         if headless:
             local = controller("controller-reopened")
             next_run = contend(psql, query_env, query, first_port)
@@ -943,7 +993,9 @@ if __name__ == "__main__":
         for logfile in sorted(directory.glob("*.log")):
             print(f"{logfile.name}:\n{logfile.read_text()[-6500:]}", file=sys.stderr)
         raise
-    if os.getenv("HYDRA_FIXTURE_HEADLESS_HOST"):
+    if EVIDENCED:
+        print("Replacement recovered one detached Nix result, settled the grant and retained the exact publication")
+    elif os.getenv("HYDRA_FIXTURE_HEADLESS_HOST"):
         print("Recovery and concurrent registration passed with two headless reconcilers")
     else:
         print("Two native gateways recovered a held PostgreSQL grant and its managed Nix occurrence")

@@ -1,11 +1,12 @@
 module
 
 public import HydraWorker.ExecutionAuthority
-public import HydraWorker.ExecutionBoundary
+public import HydraNixExecution.NixExecutionBoundary.SystemdUnit
 public import HydraManagedBuild.NixExecutionBoundary.Build
 public import HydraNixExecution.NixExecutionBoundary.OutputRoot
 public import HydraWorkerRecoveryPostgres.Service
 public import HydraWorkerRecoveryPostgres.SQLiteRoute
+import HydraWorkerRecoveryPostgres.Evidence
 import HydraWorker.Recovery
 import HydraSql.SQLiteHistory
 import HydraWorker.LaunchDescriptor
@@ -32,6 +33,7 @@ public inductive LaunchLedger where
   | sqliteEvidence (executable database : System.FilePath)
   | sqliteNamed (executable database : System.FilePath)
   | postgres (service : RecoveryPostgres.Service) (pool : String) (slots : UInt64)
+  | postgresEvidence (service : RecoveryPostgres.Service) (pool : String) (slots : UInt64)
   | postgresRouted (target : RecoveryPostgres.SQLiteRoute.Target) (pool : String) (slots : UInt64)
   | postgresRoutedAuthority (target : RecoveryPostgres.Routing.Target) (pool : String) (slots : UInt64)
   deriving FromJson, ToJson
@@ -40,13 +42,13 @@ private def LaunchLedger.validate : LaunchLedger → IO Unit
   | .sqlite executable database | .sqliteEvidence executable database | .sqliteNamed executable database =>
     unless executable.isAbsolute && database.isAbsolute do
       throw (IO.userError "managed SQLite requires absolute executable and database paths")
-  | .postgres service _ _ => service.validate
+  | .postgres service _ _ | .postgresEvidence service _ _ => service.validate
   | .postgresRouted target _ _ => target.validate
   | .postgresRoutedAuthority target _ _ => target.validate
 
 private def LaunchLedger.domain : LaunchLedger → Option String
   | .sqlite .. => some "hydra_reserved"
-  | .sqliteEvidence .. => some "hydra_reserved_evidenced"
+  | .sqliteEvidence .. | .postgresEvidence .. => some "hydra_reserved_evidenced"
   | .sqliteNamed .. => some "hydra_resource_reserved"
   | _ => none
 
@@ -57,16 +59,20 @@ private def LaunchLedger.checkOrigin (ledger : LaunchLedger) (origin : Option (S
 
 private def LaunchLedger.pin (ledger : LaunchLedger) (boundary : Boundary)
     (lineage : Option LedgerLineage) : IO Unit := do
-  ledger.checkOrigin (lineage.map fun l => (l.domain, l.identity))
+  let origin := lineage.map fun l => (l.domain, l.identity)
+  ledger.checkOrigin origin
   match ledger with
   | .sqlite executable database | .sqliteEvidence executable database | .sqliteNamed executable database =>
     let some expected := lineage | throw (IO.userError "missing SQLite ledger binding")
     discard <| SQLiteHistory.queryPinned expected executable database "SELECT 1;"
+  | .postgresEvidence service pool slots =>
+    (← RecoveryPostgres.detachedEvidence service pool slots origin).verify
   | _ => pure ()
   boundary.pinLedger lineage
 
-/-- Check the held launch identity at the detached executor's authority.
-SQLite reads require the original worker lineage in the claim transaction.
+/-- Read the recorded launch identity for diagnostics. This alone does
+not establish eligibility. SQLite and PostgreSQL evidence reads require
+the original worker lineage in the claim transaction.
 They cannot provision or rebind the launch journal. -/
 public def LaunchLedger.readClaim (ledger : LaunchLedger) (grant : Handle UInt64 UInt64 String)
     (origin : Option (String × String) := none) : IO (Option Recovery.ManagedPermission) := do
@@ -75,6 +81,8 @@ public def LaunchLedger.readClaim (ledger : LaunchLedger) (grant : Handle UInt64
   | .sqlite executable database | .sqliteEvidence executable database | .sqliteNamed executable database =>
     let some (domain, identity) := origin | throw (IO.userError "missing SQLite ledger binding")
     Recovery.readManagedSQLiteAt domain identity executable database grant.key grant.dispatch
+  | .postgresEvidence service pool slots =>
+    (← RecoveryPostgres.detachedEvidence service pool slots origin).readClaim grant.key grant.dispatch
   | .postgres service pool slots =>
     RecoveryPostgres.readClaim service pool slots grant.key grant.dispatch
   | .postgresRouted target pool slots =>
@@ -99,6 +107,9 @@ private inductive ClaimObservation where
 private def LaunchLedger.observeClaim (ledger : LaunchLedger) (grant : Handle UInt64 UInt64 String)
     (origin : Option (String × String)) : IO ClaimObservation := do
   ledger.checkOrigin origin
+  if let .postgresEvidence service pool slots := ledger then
+    let reader ← RecoveryPostgres.detachedEvidence service pool slots origin
+    return .observed (← reader.readLaunchable grant.key grant.dispatch)
   let some (target, pool, slots) := ledger.routed? | return .observed (← ledger.readClaim grant origin)
   let deadline := (← IO.monoMsNow) + 60000
   repeat
@@ -216,25 +227,16 @@ public def supports (selection : NixSelection) : Bool :=
   selection.origin.store == "local" && selection.target.store == "local" &&
     selection.storeDir == ("/nix/store" : System.FilePath)
 
-private def managerUnitName (identity : Recovery.ExecutionIdentity) (role : String) : String :=
-  let scope := identity.boundary.replace "[" "" |>.replace "]" "" |>.replace "," "-"
-  s!"hydra-{role}-{scope}-{identity.occurrence}.service"
-
-/-- The transient build unit for a managed execution occurrence. Its manager
-reports the separate cgroup and invocation observed by telemetry collectors. -/
-public def buildUnitName (identity : Recovery.ExecutionIdentity) : String :=
-  managerUnitName identity "build"
-
-private def Handoff.unitName (handoff : Handoff) (role : String) : String :=
+private def Handoff.identity (handoff : Handoff) : Recovery.ExecutionIdentity :=
   let binding : Binding := ⟨handoff.handle.key, handoff.handle.dispatch⟩
-  managerUnitName ⟨handoff.scope, binding.occurrence⟩ role
+  ⟨handoff.scope, binding.occurrence⟩
 
-private def Handoff.runService (handoff : Handoff) (role : String) (options : Array String)
+private def Handoff.runService (handoff : Handoff) (role unit : String) (options : Array String)
     (program : System.FilePath) (arguments : Array String) : IO String := do
   let result ← IO.Process.output {
     cmd := handoff.configuration.systemdRun.toString
     args := #["--quiet", "--wait", "--pipe", "--collect", "--property=Type=exec",
-      s!"--unit={handoff.unitName role}"] ++ options ++ #["--", program.toString] ++ arguments
+      s!"--unit={unit}"] ++ options ++ #["--", program.toString] ++ arguments
     env := #[("PGPASSWORD", none)]
   }
   unless result.exitCode == 0 do
@@ -277,7 +279,7 @@ private def packagedBuildHelper : Option System.FilePath := none
 
 private def Handoff.joinBuild (handoff : Handoff) (installable : String)
     (mode : BuildMode) (outLink : Option System.FilePath) : IO CommandExit := do
-  let unit := handoff.unitName "build"
+  let unit := buildUnitName handoff.identity
   let helper := match mode, outLink with
     | .standard, none => "--run-managed-nix-build"
     | .floating, none => "--run-managed-nix-ca-build"
@@ -285,7 +287,7 @@ private def Handoff.joinBuild (handoff : Handoff) (installable : String)
     | .floating, some _ => "--run-managed-nix-rooted-ca-build"
   let args := #[helper, handoff.configuration.nix.toString, unit, installable] ++
     (outLink.map (fun base => #[base.toString])).getD #[]
-  let reply ← handoff.runService "build"
+  let reply ← handoff.runService "build" unit
     #["--property=ExitType=cgroup", "--property=KillMode=control-group",
       "--property=ProtectControlGroups=yes", "--property=PrivateNetwork=yes",
       "--property=NoNewPrivileges=yes",
@@ -404,7 +406,7 @@ public def openExecution (config : Configuration) (resolve : String → IO NixSe
       let payload := if protectOutput then
           toJson (⟨handoff, selected.target.executable⟩ : ProtectedHandoff)
         else toJson handoff
-      discard <| handoff.runService "executor" options config.worker
+      discard <| handoff.runService "executor" (executorUnitName expected) options config.worker
         #["--execute-managed-nix", payload.compress]
       let some recovered ← recoverResult expected handle
         | throw (IO.userError "managed Nix executor returned without an exact checked result")

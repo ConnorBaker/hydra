@@ -1,4 +1,4 @@
-import HydraWorkerRecoveryPostgres.Service
+import HydraCompletion.Postgres.Service
 import HydraRegistry.JobsetRunRegistry.ColocatedSQLite
 import HydraRegistry.JobsetRunRegistry.Grpc
 import HydraRegistry.PostgresJobsetRunRegistry
@@ -12,7 +12,7 @@ private structure Config where
   backend : String
   executable : Option System.FilePath := none
   database : Option System.FilePath := none
-  postgres : Option Hydra.Agent.RecoveryPostgres.Target := none
+  postgres : Option Hydra.Completion.Postgres.ServiceTarget := none
   colocatedGateway : Option Bool := none
   invocationRanges : Option (Array JobsetRunRegistry.InvocationRange) := none
   deriving FromJson

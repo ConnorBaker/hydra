@@ -1,6 +1,6 @@
 module
 
-public import HydraNixExecution.NixExecutionBoundary
+public import HydraNixExecution.NixExecutionBoundary.SystemdUnit
 public import HydraMetering.PhaseRecording
 public import HydraMetering.SystemdTelemetry
 

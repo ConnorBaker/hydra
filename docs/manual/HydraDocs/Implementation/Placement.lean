@@ -3,7 +3,7 @@ import HydraWorker.ExecutionBoundary
 import HydraWorkerRpc.Grpc.Footprint
 import HydraWorkerRpc.Grpc.Footprint.Group
 import HydraWorker.LaunchScope.Preparation
-import HydraNixExecution.NixExecutionBoundary
+import HydraNixExecution.NixExecutionBoundary.SystemdUnit
 import HydraNixExecution.RealizationTelemetry
 import HydraQueue.DurableQueue
 import HydraDirectory.ExecutorDirectory
@@ -582,7 +582,7 @@ Establish marker and recording integrity, manager identity, cgroup membership an
 :::
 
 :::definition "managed-realization-cgroup-telemetry" (parent := "forecast-implementation") (uses := "elapsed-phase-recording, linux-phase-meter, phase-forecast-feed, managed-worker-recovery") (lean := "Hydra.Agent.ExecutionBoundary.Boundary.observesUnjoinedAdmission, Hydra.Agent.NixExecutionBoundary.buildUnitName, Hydra.Agent.RealizationTelemetry.Target.openAdmitted, Hydra.Agent.RealizationTelemetry.openSystemd, Hydra.Agent.RealizationTelemetry.collectRecording")
-Before join, an external observer checks the admitted assignment, derives the executor-owned unit from its occurrence and pins the first observed invocation. `hydra-phase-collect CONFIG` emits profiles identifying occurrence and invocation without offsets. It cannot launch, settle or report results.
+Before join, an external observer checks the admitted assignment, derives the build unit from its occurrence and pins the first observed invocation. The launcher and collector share the module that names the executor and build units. `hydra-phase-collect CONFIG` emits profiles identifying occurrence and invocation without offsets.
 
 `--recording` requires positive `ExecMainStartTimestampMonotonic` for that invocation, distinct invocations per start, a shared monotonic clock and a complete interval. Service main-process `launch` can precede Nix. The {bpref "aligned-recording-forecast"}[recording] includes unit, first-reading lag and stop reason. Both tails remain unmeasured. Missing start or interval fails without output.
 :::

@@ -400,6 +400,16 @@ in
     }
   );
 
+  postgres-evidenced-worker-gateway = forEachSystem (
+    system:
+    import ./postgres-native-worker-gateway.nix {
+      inherit system nixpkgs;
+      leanPrograms = leanProgramsFor system;
+      iets = ietsFor system;
+      evidenced = true;
+    }
+  );
+
   postgres-routed-worker-gateway = forEachSystem (
     system:
     import ./postgres-native-worker-gateway.nix {

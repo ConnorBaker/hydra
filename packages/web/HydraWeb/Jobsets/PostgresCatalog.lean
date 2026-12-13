@@ -21,7 +21,7 @@ private def nullable (text : Option String) : String :=
   text.elim "NULL" fun s => s!"convert_from({blob s.toUTF8}, 'UTF8')"
 
 private def pins (binding : ByteArray) (route : Option Routing.Target)
-    (evaluation : Option ByteArray) (pool : String) (slots : Nat) : String :=
+    (evaluation : Option ByteArray) (pool : String) (slots : Nat) (evidence : Option PostgresMode.Evidence) : String :=
   let scope := route.map (·.scope)
   let identity := route.bind fun r => match r.provider with
     | .postgres _ id _ => some (toJson id).compress
@@ -32,12 +32,15 @@ private def pins (binding : ByteArray) (route : Option Routing.Target)
       WHERE singleton AND binding = {blob bytes})
     AND EXISTS (SELECT 1 FROM hydra_reserved_evaluation.slot_pool
       WHERE singleton AND name = {blob bytes})"
-  s!"EXISTS (SELECT 1 FROM hydra_web_gateway.completion_mode
-      WHERE singleton AND mode = 'native-worker' AND binding = decode('{policy}', 'hex'))
-    AND EXISTS (SELECT 1 FROM hydra_reserved_launch_completion.slot_pool
+  let realization := match evidence with
+    | some policy => policy.pins binding evaluation
+    | none => s!"EXISTS (SELECT 1 FROM hydra_reserved_launch_completion.slot_pool
       WHERE singleton AND name = {blob pool.toUTF8} AND slots = {slots}
         AND launch_route_scope IS NOT DISTINCT FROM {nullable scope}
-        AND launch_route_authority IS NOT DISTINCT FROM {nullable identity})
+        AND launch_route_authority IS NOT DISTINCT FROM {nullable identity})"
+  s!"EXISTS (SELECT 1 FROM hydra_web_gateway.completion_mode
+      WHERE singleton AND mode = 'native-worker' AND binding = decode('{policy}', 'hex'))
+    AND {realization}
     AND NOT EXISTS (SELECT 1 FROM hydra_jobset_run_registry.allocation)
     {evaluator}"
 
@@ -66,7 +69,7 @@ private def winner (enabled : Bool) : String :=
     WHEN s.held IS NOT NULL THEN concat(g.operation, ':', g.claimant, ':', g.assignment, ':', s.held::int)
     ELSE 'invalid' END"
 
-private def statement (guard : String) (evaluation readGrants : Bool) (scopes : Array Scope)
+private def statement (guard schema : String) (evaluation readGrants : Bool) (scopes : Array Scope)
     (query : CatalogQuery) : String :=
   let values := scopes.mapIdx fun i scope => s!"({i}, {blob (toJson scope).compress.toUTF8})"
   let configured := if values.isEmpty then "SELECT 0, NULL::bytea WHERE false"
@@ -76,8 +79,8 @@ private def statement (guard : String) (evaluation readGrants : Bool) (scopes : 
   let evalGrant := winner (readGrants && evaluation)
   let evaluator := if evaluation then joins "hydra_reserved_evaluation" "p.invocation" ++
     slot "hydra_reserved_evaluation" readGrants else ""
-  let realize := joins "hydra_reserved_launch_completion" "b.request_id" ++
-    slot "hydra_reserved_launch_completion" readGrants
+  let realize := joins schema "b.request_id" ++
+    slot schema readGrants
   -- The indexed lateral seeks return only IDs, including one extra for
   -- continuation. Fetch bindings and decisions for the displayed IDs only.
   s!"WITH configured(idx, scope) AS ({configured}), candidates AS (
@@ -129,8 +132,7 @@ private def build (worker : NativeWorker.Pool) (run : DurableReceipt)
   unless intent.origin.attempt == run.attempt && run.binding.selections.contains selection do throw invalid
   let entry ← check answer descriptor do
     let evidence ← WorkEvidence.decode intent
-    let offer ← IO.ofExcept (worker.offer ⟨evidence.derivationPath, evidence.outputs⟩ selection.output)
-    return offer.descriptor
+    IO.ofExcept (worker.descriptor ⟨evidence.derivationPath, evidence.outputs⟩ selection.output)
   let observed ← grant.elim (pure (CatalogSql.work key entry)) (CatalogSql.observe key entry)
   return ⟨selection, some intent.ordinal, observed⟩
 
@@ -141,12 +143,15 @@ registration with a previously allocated ID. -/
 def read (execute : Postgres.Transaction) (worker : NativeWorker.Pool)
     (binding : ByteArray) (route : Option Routing.Target) (evaluation : Option ByteArray)
     (pool : String) (slots : Nat) (targets : Array Jobset) (token : String)
-    (query : CatalogQuery) (readGrants := false) : IO CatalogResult := do
+    (query : CatalogQuery) (readGrants := false) (evidence : Option PostgresMode.Evidence := none) : IO CatalogResult := do
   unless query.valid && query.limit ≤ maxHistoryPageSize do throw invalid
   if query.before.any (·.scope != token) then return .expired
   let scopes := targets.map fun target => (target.project, target.name)
-  let guard := pins binding route evaluation pool slots
-  let reply ← execute (statement guard evaluation.isSome readGrants scopes query) true
+  if let some policy := evidence then
+    unless route.isNone && policy.pool == pool && policy.slots.toNat == slots do throw invalid
+  let guard := pins binding route evaluation pool slots evidence
+  let schema := if evidence.isSome then "hydra_reserved_evidenced" else "hydra_reserved_launch_completion"
+  let reply ← execute (statement guard schema evaluation.isSome readGrants scopes query) true
   let count :: rows := reply.splitOn "\n" | throw invalid
   let some total := count.toNat? | throw invalid
   let mut runs : Array CatalogRun := #[]
