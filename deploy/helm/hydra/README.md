@@ -3,18 +3,18 @@
 ## Example setups
 
 [Render the examples locally](#try-the-chart) to inspect the resources.
-The [values files](examples/) contain placeholders. Choose one deployment
-path for a disposable test cluster.
+The [values files](examples/) are render examples with placeholder addresses, profiles and image paths.
+For a runnable disposable cluster, [choose a K3s test](#check-the-setups-on-k3s).
+The chart alone does not provision a production system.
 
 | Path | Releases | Where the work runs |
 | --- | --- | --- |
 | [Browser and backend](#prepare-the-browser-and-backend-releases) | Install `hydra-backend` first, then `hydra-web` | Kubernetes runs the evaluator and gateways. Services route builds to host-managed workers. |
 | [Reusable workers](#scale-reusable-realization-workers) | Install `hydra-workers` separately | Kubernetes runs the workers. The scheduler and scaler on the ledger host control admission and replica counts. |
 
-The chart defaults to no roles. Pick at least one. Resource names are
-fixed, so install each role only once per namespace. The chart installs
-no HorizontalPodAutoscaler. The [K3s checks](#check-the-setups-on-k3s)
-supply the images, paths and profiles for each scenario.
+Enable at least one role.
+Resource names are fixed, so install each role only once per namespace.
+The chart installs no HorizontalPodAutoscaler.
 
 ## Try the chart
 
@@ -45,66 +45,88 @@ helm template hydra-workers "$chart" -n hydra -f "$chart/examples/workers.yaml"
 
 ## Prepare the browser and backend releases
 
-You need Helm, kubectl and a cluster with the `hydra` namespace.
-Preload the images on the selected hosts for `imagePullPolicy: Never`.
+The [browser test](../../../nixos-tests/kubernetes-hydra.py) supplies the dependencies below outside Helm.
+For your own test cluster, use Helm and kubectl with the `hydra` namespace.
+Block submissions until both registries have distinct invocation ranges.
 
-Before installing the web release, provision Gateway API resources,
-Envoy Gateway, a CloudNativePG cluster and writer Service. The Secret
-named by `web.databaseSecret` must contain `username` and `password`.
-Keep credentials out of values files.
+### Prepare the hosts and databases
+
+1. Install the Gateway API resources, Envoy Gateway and a Gateway with the configured listener.
+   Provision CloudNativePG, its writer Service and one database per lane (`hydra_a` and `hydra_b` in the example).
+   Give the web application access to both databases through the Secret named by `web.databaseSecret` with keys `username` and `password`.
+   Provision a private libpq service file for each host worker to reach its own lane’s database.
+   Keep credentials out of Helm values.
+2. Preload the [evaluator](../../../nixos-tests/kubernetes/evaluator.nix) and [web](../../../nixos-tests/kubernetes-hydra-web.nix) images on their respective nodes for `imagePullPolicy: Never`.
+   Match executable paths to the images.
+   On the evaluator host, prepare the journal directory and its `tmp` subdirectory.
+   The Pod mounts the host daemon socket, journal directory and Nix store.
+   The mount hides the image’s `/nix/store`.
+   Keep the evaluator, configuration target, source and dependencies rooted in the host store as in the evaluator fixture’s `node.virtualisation.additionalPaths`.
+   The test driver pauses and resumes work through named pipes.
+   For independent runs use jobs and workers without those gates.
+3. [Prepare each managed builder](../../../nixos-tests/kubernetes/managed-builder.py) with the selected derivation closure in its local store.
+   Match the worker profile to the actual derivation and output paths.
+   Configure durable launches with the lane’s PostgreSQL database, pool and one slot.
+   The [systemd fixture](../../../nixos-tests/kubernetes/managed-builder.nix) runs `--init-managed-nix` once for a fresh execution directory.
+   Preserve that directory across restarts.
+   Start the worker and check it directly.
+   The chart advertises its IPv4 address through a selectorless Service and an EndpointSlice that declares readiness even if the worker is down.
 
 ### Install the fixed backend
 
-Save a customized copy of [backend.yaml](examples/backend.yaml) as
-`backend.yaml` in the checkout root.
-
-1. Set the evaluator hostname. Match `evaluator.state` to the journal
-   directory in the image’s `/etc/hydra/evaluator.json`. Prepare that
-   directory, its `tmp` subdirectory and the fixture gates. The evaluator
-   uses the host Nix store and daemon socket.
-2. Start the managed systemd workers on their assigned hosts. Each
-   builder entry advertises one IPv4 address through a selectorless
-   Service and an EndpointSlice. The slice declares readiness. Check
-   each worker separately.
+Save a customized [backend.yaml](examples/backend.yaml) in the checkout root.
+Set the evaluator hostname and match `evaluator.state` to the journal directory in the image’s `/etc/hydra/evaluator.json`.
+Supply the actual builder nodes, addresses and ports.
 
 ```sh
 chart=deploy/helm/hydra
 helm install hydra-backend "$chart" -n hydra -f backend.yaml
+kubectl -n hydra rollout status deployment/hydra-evaluator
 kubectl -n hydra get services
 ```
 
-The evaluator requests one replica on one host. A rolling update can
-overlap Pods. The tests cover fresh installs and recovery on the original
-journal disk. Upgrades, fencing competing producers and recovery after
-losing that disk remain open.
+The evaluator requests one replica on one host.
+A rolling update can overlap Pods.
+The tests cover fresh installs and recovery on the original journal disk.
+Upgrades, fencing competing producers and recovery after losing that disk remain open.
 
 ### Connect the gateways
 
-Save a customized copy of [web.yaml](examples/web.yaml) as `web.yaml` in
-the checkout root. Use the ClusterIPs printed above for
-`web.evaluator.host` and each lane’s `worker.host`. Match ports, profiles
-and worker identities. Each lane binds one jobset hostname to a database,
-pool and worker. Set the Gateway, listener, writer Service and Secret names.
+Save a customized [web.yaml](examples/web.yaml) in the checkout root.
+Use the assigned ClusterIPs for `web.evaluator.host` and each lane’s `worker.host`.
+Match ports, identities, evaluator arguments and realization profiles to the backend.
+Each lane binds one jobset hostname to a database, pool and worker.
+Set the Gateway, listener, writer Service and Secret names.
 
-For concurrent service, add `--set web.concurrent=true` to the install.
-The proxies log browser traffic in this mode. Use synthetic data.
+By default only the primary starts.
+The driver explicitly scales the Deployments and switches Service selectors for failover.
+For [concurrent service](../../../nixos-tests/kubernetes-concurrent-gateways.py), add `--set web.concurrent=true` to the install.
+In that mode, also check the rollout of `deployment/hydra-web-replacement` before expecting both hosts to serve the same routes.
+Use synthetic data because the proxies log browser traffic in this mode.
 
 ```sh
 chart=deploy/helm/hydra
 helm install hydra-web "$chart" -n hydra -f web.yaml
+kubectl -n hydra rollout status deployment/hydra-web-primary
 kubectl -n hydra get deployments,httproutes
 ```
 
-When separate registries share an evaluator journal, provision disjoint
-invocation ranges before submitting work. Point each lane’s hostname at
-the Gateway and check its jobset page for **Evaluate jobset**. With the
-sample hostnames, public port and project, open
+### Before the first submission
+
+The two registries share an evaluator journal.
+After the gateways initialize their schemas, allocate disjoint invocation numbers in each database.
+The [test helper](../../../nixos-tests/kubernetes-hydra-web.py) checks that `hydra_jobset_run_registry.runs` is empty before setting the bounds and start of `hydra_jobset_run_registry.invocations`.
+The browser test uses 1–1000 in `hydra_a` and 1001–2000 in `hydra_b`.
+These finite ranges are for fresh test histories only.
+Never reset a sequence on restart or reuse numbers from the journal.
+The standalone registry listener’s `invocationRanges` option does not configure these databases.
+
+Once both ranges are in place, check that the Gateway is programmed and the HTTPRoutes report `Accepted` and `ResolvedRefs`.
+Point each hostname at the Gateway.
+Check each jobset page for **Evaluate jobset**.
+With the sample hostnames, public port and project, open
 `http://first.hydra.test:30082/jobset/cluster/first` and
 `http://second.hydra.test:30082/jobset/cluster/second`.
-
-By default only the primary starts. The test driver explicitly scales
-the Deployments and switches Service selectors for failover. In concurrent
-mode both hosts serve the same routes.
 
 ## Scale reusable realization workers
 
@@ -112,7 +134,7 @@ Start with [workers.yaml](examples/workers.yaml). Each direct worker gets
 a ConfigMap, a Recreate Deployment and a stable gRPC Service. The separate
 `builders` list advertises host-managed endpoints.
 
-Follow the [deployment walkthrough](../../../docs/manual/HydraDocs/Deployment.lean)
+Follow the [deployment walkthrough](../../../docs/manual/HydraDocs/Deployment/Autoscaling.lean)
 under **Autoscaling direct realization workers** for the queue, authority
 listeners, Helm install and `pool.json`. Keep admission paused during setup.
 
@@ -194,7 +216,7 @@ by missing inputs, configure a cache on every launch scope.
    enable `workerLocality`. If a required worker cannot answer, the
    scheduler keeps its original plan.
 3. Keep the default `perOffer` for one slot per worker. For multi-slot
-   workers, see [per-store accounting](../../../docs/manual/HydraDocs/Deployment.lean)
+   workers, see [per-store accounting](../../../docs/manual/HydraDocs/Deployment/Placement.lean)
    before changing the queue.
 
 ### Install and bind the workers
@@ -261,18 +283,19 @@ scaler versions. Mixed rollouts are unsupported.
 
 ## Check the setups on K3s
 
-The Linux `helm-chart` check renders the examples offline. For the
-[NixOS tests](../../../nixos-tests/default.nix), use x86-64 Linux with
-KVM. Run each separately. Allow room for images and the host in addition
-to guest memory.
+The Linux [`helm-chart` check](../../../nixos-tests/helm/) renders the examples offline.
+For the [NixOS tests](../../../nixos-tests/default.nix), use x86-64 Linux with KVM.
+Each test creates its own cluster with fixture-specific values.
+Run one at a time and allow room for images and the host in addition to guest memory.
 
 | Test | What to check | Guest memory |
 | --- | --- | --- |
 | `kubernetes-hydra` | Browser submission and writer failure with both releases | 16 GiB |
 | `kubernetes-concurrent-gateways` | Both web replicas serve the same routes | 16 GiB |
-| `kubernetes-warm-pool` | Grant-driven scaling, reuse and Pod replacement | 8 GiB |
+| [`kubernetes-warm-pool`](../../../nixos-tests/kubernetes-warm-pool.nix) | Grant-driven scaling, reuse and Pod replacement | 8 GiB |
 | `kubernetes-warm-pressure` | CPU pressure prepares a standby before its grant | 8 GiB |
 | `kubernetes-warm-jobset` | Two host evaluators instantiate the same derivation. A grant wakes the second worker. Helm deploys only the workers. | 10 GiB |
+| [`kubernetes-warm-transfer`](../../../nixos-tests/kubernetes-warm-transfer.py) | Stage inputs from a signed cache and compare placement with `kubernetes-warm-transfer-reference`. | 10 GiB per run |
 
 Choose a test from the table and set `scenario` to its name.
 
@@ -283,5 +306,5 @@ scenario=kubernetes-hydra
 nix build -L --no-link ".#hydraJobs.nixosTests.$scenario.x86_64-linux"
 ```
 
-See [Verification](../../../docs/manual/HydraDocs/Verification.lean)
+See [Verification](../../../docs/manual/HydraDocs/Verification/Completion.lean)
 for the full scenarios and remaining checks.
