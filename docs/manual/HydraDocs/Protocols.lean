@@ -2,6 +2,7 @@ import Cslib.Languages.Mech.Choreography.Basic
 import Hydra.Agent.ExecutionAuthority.Caches
 import Hydra.Agent.ExecutionAuthority.Report
 import Hydra.Agent.NamedAuthority.Grpc
+import Hydra.Controller.NamedDelivery.Grpc
 import Hydra.Controller.NamedEvaluationMaterialization.Prior
 import Hydra.Controller.NamedEvaluationMaterialization.Visit
 import Hydra.Controller.Planning.Baseline.Grpc.Exchange
@@ -45,6 +46,7 @@ import Hydra.Protocol.JobsetRegistryRead.Registration
 import Hydra.Protocol.NamedAuthority
 import Hydra.Protocol.NamedAuthority.Rebind
 import Hydra.Protocol.NamedAuthority.Staging
+import Hydra.Protocol.NamedDelivery
 import Hydra.Protocol.PagedReportDelivery
 import Hydra.Protocol.Placement
 import Hydra.Protocol.Placement.Scope
@@ -1352,6 +1354,32 @@ This extension of the {bpref "receipt-handoff-retry"}[retry session] allows prep
 With successful checks available, lookup and the two requests distinguish all four phases. After the same installation and lost reply, loss of a root permits repair under the original reference. Release instead prevents repair. Every trace prefix from a tombstone preserves it, even when the operation ended before its first root was installed. No new call or disconnected retry then yields a positive answer. Each positive answer from a fresh call or retry projects to the caller session and describes an active binding at the decision.
 
 An earlier acknowledgement can still match the request. Restoring an earlier pending snapshot can even allow a repair with the same reference. Preserve the registry history without rollback or forks. The session models decisions and changes between attempts. It leaves delayed delivery after release outside the model. The {bpref "named-receipt-active-retry"}[adapter checks] concern separate reads. Neither an atomic receive nor permission to release the source follows.
+:::
+
+## When does delivery require an upload?
+
+A receiver might already hold the output, even after an installation reply was lost. Without a known receiving reference, the {bpref "named-delivery-controller"}[sender] probes first. With a known reference it only observes.
+
+{choreography_sequence HydraDocs.ChoreographyDiagramData.namedDelivery "One successful installation. The sender orders three separate exchanges. The publisher can be a local callback. Its return alone says nothing about the receiving store."}
+
+:::theorem "named-delivery-session" (parent := "protocols") (uses := "authority-call-exchange, named-delivery-confirmation") (lean := "Hydra.Protocol.NamedDelivery.Exchange, Hydra.Protocol.NamedDelivery.exchange_iff, Hydra.Protocol.NamedDelivery.Conversation, Hydra.Protocol.NamedDelivery.perform_iff, Hydra.Protocol.NamedDelivery.Routed, Hydra.Protocol.NamedDelivery.send_origin, Hydra.Protocol.NamedDelivery.delivered, Hydra.Protocol.NamedDelivery.refused_probe, Hydra.Protocol.NamedDelivery.retry_hit")
+The controller’s typed loop returns a confirmation or refusal exactly along the corresponding sequence of projected calls. Each returned report comes from a prepared session for the original order and any pinned reference. Each receiving call that returns a typed answer checks the echoed order, challenge and action.
+
+A refusal at the probe stops the attempt, even if publication and installation could succeed separately. Only a request for publication permits a push. An installation error after a successful push leaves the effect uncertain. If a later probe confirms the same order, that retry succeeds independently of the publisher.
+:::
+
+This accounts for calls made directly by the controller. A callback could have private effects. A lost reply can lead to another upload if the next probe still requests one.
+
+:::theorem "named-delivery-echo" (parent := "protocols") (uses := "named-delivery-controller") (lean := "Hydra.Controller.NamedDelivery.Grpc.decodeReply_exact")
+An accepted reply is for the caller’s exact request. Its complete bytes equal the canonical encoding of that answer and the controller’s reply check succeeds. A nonce alone would miss an answer for another assignment if the same nonce were reused. For example, two selections can have the same retained artifact and different descriptors. Replaying one confirmation for the other fails the full echo check.
+
+This implication covers the reply decoder. Replaying a previously valid answer against its original request under the same byte limit satisfies the decoder. The parties still need a fresh challenge, a trusted channel and evidence that the receiver actually made its observation.
+:::
+
+:::theorem "named-delivery-retention" (parent := "protocols") (uses := "named-delivery-session, receipt-retention-retry") (lean := "Hydra.Protocol.NamedDelivery.lookup, Hydra.Protocol.NamedDelivery.receiving_iff, Hydra.Protocol.NamedDelivery.handoff")
+Treat the protected order as the subject and the report as evidence of one fresh check. A positive probe uses the reference in the reply. Like an observation under a pinned reference, it requires an active binding. An installation can also complete an absent or pending binding. Once the lookup sees a release marker it cannot confirm or reinstall that key. A reply based on an earlier check can still arrive after release.
+
+Each such decision projects to the unary handoff and its accepting caller. A matching message alone cannot identify the receiver’s phase. The deployment must establish the binding, the actual lookup and the fresh store check independently.
 :::
 
 ## Observing a selection together

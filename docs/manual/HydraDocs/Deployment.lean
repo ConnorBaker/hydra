@@ -280,6 +280,7 @@ For placement advice alone, call `Scheduler.Plan`. The {ref "headless-admission-
 * `RealizationWorker` — Point the queue’s `realizationWorkers` at `hydra-realization-worker`. `execute-realizations` uses {bpref "grpc-worker-control"}[`Control`] for an assigned dispatch.
 * `NamedAuthority` — A direct worker’s `namedAuthority` points back to `hydra-realization-worker --serve-named-authority` beside the ledger. `Invoke` carries {bpref "named-instance-claim"}[launch claims] and other authority operations.
 * `WorkerFootprint` — With matching `footprintScope` pins, the queue asks the realization worker for {ref "worker-locality-deployment"}[missing input sizes] via `Observe`. The optional `perStore` policy can also call {bpref "worker-footprint-group"}[`ObserveGroup`].
+* `hydra.delivery.v1.Receiver` — Run `hydra-realization-worker --serve-named-receiver` for one {ref "named-delivery-deployment"}[provisioned delivery]. `Reconcile` carries probes, installation requests and observations. The bytes travel through the binary cache.
 * `Baseline` — Point `hydra-phase-collect --relay-baseline` at `--serve-baseline` on the measured host. The relay publishes an accepted {bpref "baseline-paired-poll"}[`Latest`] sample pair to a file.
 
 The {ref "protocols"}[protocols and sessions] describe role behavior separately from encoding. For example, the {bpref "worker-control-exchange"}[worker exchange] fixes one dispatch and ledger lineage. A {bpref "worker-control-interruption"}[lost reply] can leave launch uncertain. `Health.Check` probes a listener. `Completion` and `DurableCompletion` are test services. The {ref "nix-grpc-store-deployment"}[Nix store transport] has its own endpoints.
@@ -767,9 +768,9 @@ The Lean gateway reports Nix outputs. A tarball or a test report can travel insi
 * *Worker store.* The {bpref "headless-named-realization-consumer"}[consumer] checks the worker result. The worker realizes the output in its target store. The queue does not automatically upload or retain it.
 * *Scheduled web UI.* The evaluator can supply `reportedPath`. Opt into `resultWorkers` for the {bpref "scheduled-worker-result"}[winning worker’s `outputPath`]. Neither path proves current availability.
 * *Worker retention.* After a successful managed `named-sqlite` build with a retired, quiescent claim, {ref "named-retention-deployment"}[`--retain-named`] roots the output locally and issues a receipt. The direct worker in the greeting example cannot issue one.
-* *Another store.* Arrange a separate upload of the closure to a trusted binary cache. Send the authenticated worker receipt and independently pinned reference to the receiver. {ref "named-receipt-deployment"}[`--receive-named`] verifies the local closure and retains it under a separate GC root.
+* *Another store.* Use {ref "named-receipt-deployment"}[`--receive-named`] after a separate cache upload, or {ref "named-delivery-deployment"}[`--deliver-named`] to coordinate a push and verification on a receiving host.
 
-The separate {bpref "native-retained-publication"}[dynamic SQLite gateway] can publish outputs automatically. The named queue leaves uploads to a publisher, as in the {ref "scheduled-niks3-checks"}[niks3 example].
+The separate {bpref "native-retained-publication"}[dynamic SQLite gateway] can publish outputs automatically.
 
 Each row on a jobset page can reflect a different read. For a release that requires several outputs together, check the complete selection at one destination observation. The {bpref "named-output-set-transfer"}[transfer rule] explains which observations can be combined.
 
@@ -839,6 +840,96 @@ nix run .#hydra-realization-worker -- --recheck-received \
 ```
 
 The command checks the decoded report against the worker evidence and registry directory, then observes the same reference locally. It returns a current observation. A different nonempty tag can pass the saved report check. Authenticate the original replies separately. Protect the receiving registry, root and store together. A single successful check cannot establish continuous retention or independence from worker failure. None of these commands changes job completion or releases the worker's root.
+
+## Delivering one retained output with niks3
+%%%
+tag := "named-delivery-deployment"
+%%%
+
+Use this route when the worker should push a retained closure on request and a separate host should verify and root it. The operator starts one listener for one order and runs the {bpref "named-delivery-command"}[delivery command] on the worker. Choose this route or {ref "named-receipt-deployment"}[manual import] before the first delivery. The listener refuses an existing binding for this key without its own delivery record.
+
+### Provision one order
+
+* Start with {ref "named-retention-deployment"}[worker retention]. Keep the worker registry, root and bytes protected through confirmation. Both hosts use their own local `/nix/store`. Give the publisher read access to the worker’s local store and the receiver permission to import and register indirect roots. Use persistent filesystems with locking and atomic rename for both registries.
+* Configure a signed niks3 cache. Trust its public key on the receiver. Install the publisher separately on the worker by absolute path. Give only the publisher upload access. The packaged worker supplies Nix. A publisher wrapper must provide paths for any other helpers.
+* Protect the cleartext gRPC connection against eavesdropping and impersonation. Authenticate both peers externally. The {bpref "named-delivery-echo"}[reply check] correlates messages. The receiver name and directory alone cannot authenticate a host.
+
+On each host prepare a private persistent directory such as `/var/lib/hydra/send-1`. On the worker put `grant.json` and the original `retained.json` there. Pin the worker reference separately in `worker.reference` from the trusted job record. Supply `dispatch.json` with the winning `claimant` as a decimal string and `descriptor` as the full original named capacity string. Check these against the intended job, revision and selected output. Equal output bytes cannot establish that association.
+
+Use canonical decimal strings without leading zeros for the grant numbers and lowercase hexadecimal for the two 32-byte identities. The descriptor must specify both stores, target `local` and store directory `/nix/store`. Preserve its exact bytes even if it omitted the output path.
+
+Choose a receiver identity and the canonical absolute path to its separate private registry. Assemble the order once with Python 3.
+
+```
+python3 - <<'PY'
+from pathlib import Path
+import json
+base = Path("/var/lib/hydra/send-1")
+def read(name):
+    return json.loads((base / name).read_text())
+order = read("grant.json")
+dispatch = read("dispatch.json")
+order.update(claimant=dispatch["claimant"], descriptor=dispatch["descriptor"],
+             receiver="release", directory="/var/lib/hydra/received",
+             source=(base / "worker.reference").read_text().rstrip("\n"),
+             receipt=read("retained.json"))
+with (base / "order.json").open("x") as output:
+    json.dump(order, output)
+PY
+```
+
+Provision that same authenticated `order.json` on the receiving host. Keep the original receipt including its observation tag. Do not regenerate the order on retry.
+
+### Start the receiver and deliver
+
+Replace the example addresses and paths. Run from matching checkouts on both hosts. On the receiver save `listener.json` beside the order. Use the cache’s read URL.
+
+```
+{"host":"192.0.2.30","port":50076,"maxBytes":4194304,
+ "receiver":"release","directory":"/var/lib/hydra/received",
+ "cache":"https://cache.example.org"}
+```
+
+```
+d=/var/lib/hydra/send-1
+nix run .#hydra-realization-worker -- --serve-named-receiver "$d/listener.json" "$d/order.json"
+```
+
+Wait for the listener to bind. It has no health probe. On the worker save `sender.json` beside the order. Here `directory` names the original worker retention registry.
+
+```
+{"host":"192.0.2.30","port":50076,"maxBytes":4194304,"deadlineMs":60000,
+ "receiver":"release","directory":"/var/lib/hydra/retention",
+ "publisher":"/run/current-system/sw/bin/niks3"}
+```
+
+Reserve an absolute acknowledgement path and its `.lock` and `.new` companions for this order on a filesystem supporting locking and atomic rename. Start with the acknowledgement absent.
+
+```
+d=/var/lib/hydra/send-1
+export NIKS3_SERVER_URL=https://uploads.example.org
+export NIKS3_AUTH_TOKEN_FILE=/run/credentials/niks3-token
+nix run .#hydra-realization-worker -- --deliver-named "$d/sender.json" "$d/order.json" "$d/ack.json"
+```
+
+The {bpref "named-delivery-controller"}[controller] saves the order and probes first. Only a {bpref "named-receiver-probe"}[matching need for installation] triggers a live worker retention check and `niks3 push` of the selected path with `NIX_REMOTE=local`. After a successful push, the receiver checks again, imports missing paths, verifies the entire local closure including reused paths and retains it. The command prints the {bpref "named-delivery-confirmation"}[confirmed receiving report] on success.
+
+### Recover and recheck
+
+After an uncertain reply, repeat the same `--deliver-named` command. A push can repeat and an interrupted import can leave unrooted paths. Preserve both histories, including the receiver’s per-key `.delivery.json` record. Never roll either side back. A confirmed reference on either side restricts retries to observation. A released binding or a missing root after confirmation cannot be repaired by retrying.
+
+Once `ack.json` holds a confirmed report, check current retention without uploading. Keep the receiver running.
+
+```
+d=/var/lib/hydra/send-1
+nix run .#hydra-realization-worker -- --check-named-delivery "$d/sender.json" "$d/order.json" "$d/ack.json"
+```
+
+After outstanding calls finish, stop the foreground receiver with Ctrl+C. Restart it with the same order, registry and store before retrying.
+
+Size `maxBytes` on both peers for each complete protobuf message, including the echoed request and receiving report. A timeout or oversized reply can follow a successful install. The deadline applies to each client call. Bound the publisher and receiver operations separately.
+
+The {ref "scheduled-niks3-checks"}[test driver] supplies the order and schedules retries. The queue and web gateway do neither. Delivery does not change completion, release a root or prove future availability.
 
 ## Pausing a competing local build
 %%%
@@ -2240,7 +2331,7 @@ The Linux flake packages `nix-with-grpc-store` and `nix-grpc-store-server` for t
 
 For {ref "warm-worker-deployment"}[worker staging], a niks3 binary cache URL can serve as `derivationCache` if it exposes the full derivation closure to stock Nix over HTTP(S) with the required trust settings. Publishing build outputs alone need not supply the derivation or its inputs. The {ref "warm-transfer-checks"}[transfer test] uses a signed HTTP cache. Neither test exercises the farm chart or niks3. [Farm cache and API addresses](https://github.com/Mic92/nix-grpc-store/blob/1136edcf65413ab721385ed599b11e79e291dacc/docs/kubernetes.md#L32-L35)
 
-If you already run niks3, use its HTTP(S) cache read URL for {ref "named-receipt-deployment"}[receiving named outputs] and provision the signing public key separately. Arrange for a trusted publisher to push the selected closures. In the {ref "scheduled-niks3-checks"}[scheduled example] the test driver does this after worker retention. In this setup neither the queue nor the web gateway uploads the outputs. The web page reports build results without certifying cache availability.
+If you already run niks3, use its HTTP(S) cache read URL for {ref "named-receipt-deployment"}[receiving named outputs] and provision the signing public key separately. Arrange for a trusted publisher to push the selected closures. In the {ref "scheduled-niks3-checks"}[scheduled example], the operator provisions an explicit delivery order for the first selected output after worker retention. The controller calls the publisher through `--deliver-named` for that output. The driver pushes the other three directly. In this setup neither the queue nor the web gateway uploads the outputs. The web page reports build results without certifying cache availability.
 
 The `nix-grpc-store` service runs next to the Nix daemon that imports, realizes, and serves the closure. The pinned client validates static input and output requirements before delegating the build. It can report sibling outputs alongside the requested one. Hydra checks the reported paths and projects the selected name in its response. [Pinned farm client](https://github.com/Mic92/nix-grpc-store/blob/1136edcf65413ab721385ed599b11e79e291dacc/src/client/build.cc#L636-L668)
 

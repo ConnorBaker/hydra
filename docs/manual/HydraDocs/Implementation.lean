@@ -43,6 +43,8 @@ import Hydra.Controller.AdmissionLoop
 import Hydra.Controller.AdmissionReport
 import Hydra.Controller.EvaluationEnrollment
 import Hydra.Controller.EvaluationEnrollment.Selection
+import Hydra.Controller.NamedDelivery.Command
+import Hydra.Controller.NamedDelivery.Confirmation
 import Hydra.Controller.NamedEvaluationMaterialization.OpenPrefix
 import Hydra.Controller.NamedEvaluationMaterialization.Refinement
 import Hydra.Controller.NamedEvaluationMaterialization.SQLite
@@ -193,6 +195,7 @@ import Hydra.Store.DerivationReplica.Advertised
 import Hydra.Store.DerivationReplica.SQLite
 import Hydra.Store.NamedReceipt
 import Hydra.Store.NamedReceipt.Handoff
+import Hydra.Store.NamedReceipt.Receiver
 import Hydra.Store.NamedReceipt.Recovery
 import Hydra.Store.Nix
 import Hydra.Store.PublicationEvidence
@@ -2768,7 +2771,7 @@ The acknowledgment alone leaves physical collection and the safety of other cons
 tag := "named-result-handoff"
 %%%
 
-Use {ref "named-retention-deployment"}[worker retention] to protect a completed result. The {ref "named-receipt-deployment"}[receiver] checks the selected closure at another store. The {ref "scheduled-niks3-checks"}[niks3 example] supplies the intervening upload separately.
+Use {ref "named-retention-deployment"}[worker retention] to protect a completed result. For {ref "named-receipt-deployment"}[manual import], arrange the cache upload and carry the evidence to the receiver. Alternatively, provision the same order at both sites and run the {ref "named-delivery-deployment"}[delivery command]. It coordinates the upload and receiving checks for one selected output. The {ref "scheduled-niks3-checks"}[niks3 example] exercises both routes.
 
 :::definition "named-worker-retention" (parent := "retained-publication-implementation") (uses := "headless-named-realization-consumer, managed-nix-result-recovery, nix-retention-registry") (lean := "Hydra.Completion.ResourceReservedSQLite.recordedGrant, Hydra.Controller.NamedRetention.retain")
 The worker’s `--retain-named` command checks the winning named SQLite grant, its successful terminal assignment and a retired, quiescent claim at the original execution boundary. It relies on that trusted boundary to recover the joined result, checks the selected output and verifies its current local closure. The registry binds an indirect root to the ledger history, request and generation. A retry can require the same reference.
@@ -2810,6 +2813,36 @@ Suppose receive returned locally but the caller lost the reply. Retry with the s
 A successful local observe matched the historical binding and read active retention with its own tag. In both cases the registry performed a destination capture against the recorded table. Tags can repeat. A deployment must still justify the capture’s coherence and correlate the response with the call.
 
 Release can intervene between a historical match and the active check. If that check reports release, both commands return an inactive error at the end of the read. Receive stops before copying or installing. Observe also refuses pending or missing bindings. A receive that saw a pending binding may already have copied paths by the time installation discovers release. The calls acquire locks separately. An earlier positive reply may arrive after release.
+:::
+
+### Delivering one retained output
+
+:::definition "named-delivery-controller" (parent := "retained-publication-implementation") (uses := "named-receipt-handoff") (lean := "Hydra.Controller.NamedDelivery.Order, Hydra.Controller.NamedDelivery.Order.check, Hydra.Controller.NamedDelivery.prepare, Hydra.Controller.NamedDelivery.perform, Hydra.Controller.NamedDelivery.Request.accept, Hydra.Controller.NamedDelivery.Session.send, Hydra.Controller.NamedDelivery.Session.run, Hydra.Controller.NamedDelivery.deliver")
+The issuer must authenticate the link from the worker report to the job, selected output and winning assignment. Two outputs can have the same contents. The worker key alone identifies only the ledger history, request and generation. The controller checks the source reference and rejects a known output path that disagrees with the report. When the descriptor omits the path, the controller relies on the issuer for that association.
+
+With no receiving reference, the controller probes first. Only a matching request for publication in the probe reply permits an upload. The controller asks for installation only after the publisher succeeds. With a known reference it asks only for observation. A refusal ends the attempt. A lost reply leaves the effect uncertain. Retry the same order with the original worker report.
+:::
+
+:::theorem "named-delivery-confirmation" (parent := "retained-publication-implementation") (uses := "named-delivery-controller") (lean := "Hydra.Controller.NamedDelivery.Ack.valid, Hydra.Controller.NamedDelivery.Ack.pinned, Hydra.Controller.NamedDelivery.confirmed")
+For a prepared session, every typed acknowledgment has a canonical receiving reference. Its handle fixes the receiving directory, a key derived from the worker key and a destination derived from the worker reference. Its report matches the selected root and the worker’s full closure metadata. Any previously supplied receiving reference agrees exactly.
+
+A respondent could echo a new challenge with an old report. The {bpref "named-delivery-echo"}[reply check] alone cannot establish a current observation. Authenticate the channel and both peers.
+:::
+
+:::theorem "named-receiver-probe" (parent := "retained-publication-implementation") (uses := "named-receipt-active-retry, saved-receipt-recheck") (lean := "Hydra.Store.NamedReceipt.Handoff.Bound, Hydra.Store.NamedReceipt.Handoff.checkBound, Hydra.Store.NamedReceipt.Receiver.checkReport, Hydra.Store.NamedReceipt.Receiver.probe, Hydra.Store.NamedReceipt.Receiver.probe_returns, Hydra.Store.NamedReceipt.Receiver.openCall")
+A successful local probe can request publication only when it received no reference. Every positive report encodes the result of a local observation using the supplied reference when present. If a known reference matches the historical record but the managed root has disappeared, observation fails. That failure cannot authorize another upload. Neither a refusal nor a failed observation establishes release or absence.
+:::
+
+The `--serve-named-receiver` listener binds one order to the receiving key before serving calls. It refuses an existing binding without the corresponding order record. Before replying it saves the first confirmation. Even if that reply is lost, the next probe observes the saved reference.
+
+Without a known reference, the receiver can request publication for an absent binding or a matching preparation without a managed link. It checks for release, conflicts and read errors. Installation rechecks the order and registry after copying outside the local locks. Two callers can copy twice. A concurrent release can leave imported bytes without a root.
+
+The {bpref "named-delivery-session"}[sender’s session] requires a probe before upload and successful publication before installation. On each valid call the receiver checks its provisioned order and current local state. It requires no transcript of an earlier probe.
+
+:::definition "named-delivery-command" (parent := "retained-publication-implementation") (uses := "named-delivery-confirmation, named-receiver-probe") (lean := "Hydra.Controller.NamedDelivery.Command.sender, Hydra.Controller.NamedDelivery.Command.listener, Hydra.Controller.NamedDelivery.Command.publish, Hydra.Controller.NamedDelivery.Command.run")
+The sender’s `--deliver-named` command saves the order before the first probe. Only a request for publication triggers a live check of the worker’s root, reference and closure followed by the configured publisher’s `push` command. A successful push alone cannot confirm receipt. The sender keeps the first checked confirmation and returns the report checked on this attempt. With a saved confirmation, `--check-named-delivery` asks the receiver to observe the same reference without reading the worker store or contacting the cache.
+
+Preserve the sender file and the receiver’s order record, registry and release markers across restarts. Losing the registry history can hide a prior release. Keep the store identities, cache route, per-key locks and atomic file replacement under operator control. Protect the source through confirmation. Neither delivery nor rechecking releases a root.
 :::
 
 ### When are all the outputs available together?

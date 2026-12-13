@@ -1,6 +1,7 @@
 module
 
 import Hydra.Agent.WorkerInstance
+import Hydra.Controller.NamedDelivery
 import Hydra.Evaluator.Prelaunch
 public import Hydra.Protocol.CompletionRecovery
 public import Hydra.Protocol.Discovery
@@ -72,6 +73,17 @@ private def requestReply (Request Reply : Type) :=
 public def receiptHandoff : Except String (List Arrow) :=
   requestReplyArrows (Hydra.Protocol.ReceiptHandoff.exchange Unit Unit Unit)
     "Caller" "Receiving registry" "subject, reference?" "attest"
+
+/-- One installation path through the sender. The publisher is a separate
+role even when the callback executes locally. -/
+public def namedDelivery : Except String (List Arrow) := do
+  let receive := requestReply Hydra.Controller.NamedDelivery.Request
+    Hydra.Controller.NamedDelivery.Reply "Sender" "Receiver"
+  let probe ← receive "probe" "need"
+  let publish ← requestReply Hydra.Controller.NamedDelivery.Order Unit
+    "Sender" "Publisher" "order" "returned"
+  let install ← receive "install" "confirmed"
+  return probe ++ publish ++ install
 
 /-- One delivered joint call. The two unit parameters erase the payloads
 for display. The caller checks the full certificate in the session. -/

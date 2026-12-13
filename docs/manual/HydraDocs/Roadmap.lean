@@ -58,7 +58,8 @@ Choose the check by the evidence you need.
 
 * *Did the build finish?* The {bpref "web-native-worker-realization"}[status route] records completion. Nix can exit successfully while a descendant still holds the slot. The {bpref "managed-local-nix-execution"}[execution boundary] checks quiescence before settlement.
 * *Can the gateway recover the output?* The {ref "managed-publication-checks"}[test with a managed evaluator and direct worker] replaces the gateway and publishes the recorded worker result to another store on the same guest. The gateway and direct worker share SQLite state.
-* *Can a separate receiver use it?* The {ref "scheduled-receiver-checks"}[cross-host tests] verify a closure after transfer. The driver arranges the signed cache and supplies the trusted receipt and reference separately. The {ref "named-retention-deployment"}[worker retention command] protects a local result. The operator must preserve the journal and selected bytes through the first verified capture.
+* *Can a separate receiver use it?* The {ref "named-retention-deployment"}[worker retention command] protects a local result. Preserve the journal and selected bytes through capture and keep the source protected through confirmation. The {ref "scheduled-receiver-checks"}[cross-host tests] check the destination closure after transfer.
+* *Who initiates delivery?* An operator provisions one order at both ends and invokes the {ref "named-delivery-deployment"}[delivery command] for one retained output. While the order is pending, `--deliver-named` probes first and pushes to niks3 only if requested. Once the sender records confirmation, both `--deliver-named` and `--check-named-delivery` only ask the receiver to recheck the saved reference. Neither {bpref "named-delivery-command"}[command] releases a root. The gateway and scheduler leave order issuance and retries to the operator.
 
 # Checked models and open specifications
 %%%
@@ -124,6 +125,12 @@ An attributed publication requires one accepted historical membership, one coher
 *Proposed argument.* Link the {bpref "iets-derivation-correspondence"}[cited report] to its derivation and output declaration at the origin. Apply the attributed publication theorem to that selection. For {bpref "retained-job-transfer"}[transfer], check every declared reference and bind the {bpref "named-receipt-handoff"}[worker receipt] to the intended route. Establish that the receiving observation covers the full selection. For availability over an interval, account for protection throughout the handoff.
 :::
 
+:::theorem "named-delivery-deployment-refinement" (parent := "end-to-end") (uses := "attributed-job-publication, named-delivery-command, named-delivery-retention, named-delivery-echo, named-receipt-transfer, publication-retention-contract") (tags := "open-obligation")
+*Open obligation.* Establish that each confirmed order, including one recovered after a lost reply, traces to the authorized assignment and the intended receiving authority. Show how the issuer authenticates the worker report and binds it and the independently pinned source reference to the accepted job at its revision, selected output, winning grant and assignment. Two assignments can produce identical bytes. A correct destination closure alone cannot identify the winner.
+
+Provision the same immutable order at both ends and authenticate the channel to the designated receiver. Show that each confirmation reflects a fresh check of its active root and entire closure. A peer can echo a new challenge with an old report. Preserve both histories, including releases, through the covered failures. Keep the source protected through confirmation. For later use, justify continued protection at the receiver or obtain a fresh observation.
+:::
+
 ## Configured web jobset
 
 :::group "running-jobset"
@@ -168,7 +175,9 @@ Use one jobset with two successive source revisions. Include an early job, a del
 
 The {ref "scheduled-cross-host-checks"}[cross-host comparisons] connect two evaluators to scheduled builds. For each provider the tests change the source and profile between runs of the same jobset. The gated variants drop the first trigger response after commit and restart the gateway with the registry intact. Replaying that token after the second run must recover the original binding and leave the second run visible as the latest.
 
-The next milestone is to automate the {bpref "named-receipt-handoff"}[handoff to an independent receiver]. Authenticate the worker receipt for the selected job and assignment. Keep the source protected until the receiver acknowledges a verified closure. Interrupt the {bpref "named-output-handover"}[local handover] and account for provisional roots on restart. Compare a signed cache with bounded direct transfer between Nix daemons. Interrupt the transfer, lose the acknowledgement and retry. After source collection, recheck the destination independently. Then remove its protection to distinguish historical success from current availability.
+The {ref "scheduled-niks3-checks"}[niks3 fixture] supplies one trusted order per provider and takes the worker reference from the retention report. It retries after the publisher reports failure despite a successful upload. To exercise {bpref "named-receipt-handoff"}[handoff] recovery, the driver restores only the sender’s pending record and requires a fresh confirmation with niks3 offline.
+
+The next milestone is to {bpref "named-delivery-deployment-refinement"}[issue the order from authenticated job and assignment evidence] and recover pending deliveries without the test driver. Interrupt the {bpref "named-output-handover"}[local handover] and account for provisional roots on restart. Compare the signed cache with bounded direct transfer between Nix daemons. Interrupt a transfer in flight. After separately authorized source collection, recheck the destination independently. Then remove its protection to distinguish historical success from current availability.
 
 ## Integration checks
 
