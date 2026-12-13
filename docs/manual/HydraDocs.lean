@@ -6,6 +6,7 @@ import HydraDocs.Guide
 import HydraDocs.Implementation
 import HydraDocs.Interfaces
 import HydraDocs.Protocols
+import HydraDocs.Publishing.FormulaTests
 import HydraDocs.Publishing.SourcePages
 import HydraDocs.Review
 import HydraDocs.Roadmap

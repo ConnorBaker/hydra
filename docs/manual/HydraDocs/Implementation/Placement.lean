@@ -499,7 +499,7 @@ Both singleton histories match the same offer. With zero offsets, the first ten-
 :::
 
 :::theorem "paused-forecast" (parent := "forecast-implementation") (uses := "recorded-cpu-slots, paused-accounting") (lean := "Hydra.Usage.Pause.slot_bound, Hydra.Usage.Pause.compression_changes_forecast")
-On the proposed worker, a successful local CPU estimate bounds each overlapping sample’s mean over its full elapsed duration. For an accepted split, `1000 × CPU μs ≤ rate × (paused μs + eligible μs)` with rate in milli-threads.
+For an in-range CPU slot on the proposed worker, a successful estimate in milli-threads bounds each overlapping sample’s mean over its full elapsed duration. A valid split of the same two readings counts both paused and eligible time.
 
 Removing eight microseconds with zero CPU use and 30 sampled bytes shifts a later interval into the first slot, now 500 milli-threads and 10 bytes. Halving the later interval doubles its rate at fixed work.
 :::

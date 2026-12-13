@@ -30,6 +30,8 @@ import Hydra.Scheduler.Admission
 import Hydra.Scheduler.BudgetSelection
 import Hydra.Usage.Pause
 import Hydra.Usage.ProfileCharge
+import HydraDocs.Formula.Demand
+import HydraDocs.Formula.Publication
 import VersoBlueprint
 import VersoManual
 
@@ -73,7 +75,7 @@ tag := "design-semantics"
 
 The {bpref "evidence-demand"}[demand] of a request relates accepted facts to justified results.
 
-* Deterministic operations preserve meaning. For interpretation `μ` and semantic operation `F`, `μ (f x) = F (μ x)`. Equal meanings are interchangeable.
+* For a deterministic operation, interpreting its result must give the same answer as applying the specified operation to the interpreted input. Equal meanings are interchangeable.
 
 * When several outcomes are allowed, the reported values must be jointly admissible. {ref "design-progress"}[Progress] additionally requires a strategy that meets the service promise under its stated assumptions.
 
@@ -94,11 +96,8 @@ Independent choices can yield a {bpref "mixed-output-counterexample"}[tuple no r
 Evidence and composition
 :::
 
-:::definition "evidence-demand" (parent := "demand") (lean := "Hydra.Demand, Hydra.Demand.bind, Hydra.Demand.mem_bind, Hydra.Demand.residual, Hydra.Demand.residual_apply")
-`D : Set Fact → Set Result` maps accepted facts to justified results. Both orders are inclusion. Monotonicity means `E ⊆ F → D E ⊆ D F`.
-
-* `b ∈ bind D K E ↔ ∃ a ∈ D E, b ∈ K a E`.
-* `residual D A E = D (A ∪ E)` supplies `A` in advance.
+:::definition "evidence-demand" (parent := "demand") (lean := "Hydra.Demand, Hydra.Demand.bind, Hydra.Demand.mem_bind, Hydra.Demand.residual, Hydra.Demand.residual_apply, HydraDocs.Formula.demand, HydraDocs.Formula.bind, HydraDocs.Formula.residual")
+A {ref "design-demand"}[demand] maps accepted facts to justified results. A monotone demand preserves every justified result when facts are added. Binding uses the same facts for both stages. A residual supplies some facts in advance.
 :::
 
 :::theorem "applicative-evidence-composition" (parent := "demand") (uses := "evidence-demand") (lean := "Hydra.Demand.bind_eq_readerT, Hydra.Demand.image2_eq_readerT, Hydra.Demand.image2_eq_bind")
@@ -153,10 +152,7 @@ Job discovery and provenance
 :::
 
 :::definition "discovery-observation" (parent := "evaluation") (lean := "Hydra.Evaluation.Discovery, Hydra.Evaluation.Discovery.lookup, Hydra.Evaluation.InputObservation, Hydra.Evaluation.Result, Hydra.Evaluation.Observation, Hydra.Evaluation.Observation.admissible, Hydra.Evaluation.Result.cite")
-A discovery pairs a partial report map `R` with coverage `C`.
-
-* `R n` defined → the reported job or diagnostic.
-* `R n` undefined → absent if `n ∈ C`, unknown otherwise.
+A discovery pairs a partial map of names to jobs or diagnostics with a set of covered names. The {ref "design-lookup"}[lookup rules] consult coverage only for unreported names.
 
 An input observation records identity, effective input key and provenance. Each answer cites a discovery and its source observation.
 :::
@@ -173,8 +169,8 @@ Extension holds exactly when lookups agree at all previously reported names, reg
 For admitted evidence, admissibility factors through specification, effective inputs and evaluation context. Reuse at equal values retains the new input observation and original provenance. The caller still checks whether its policy admits this prefix or sealed outcome.
 :::
 
-:::theorem "absence-requires-coverage" (parent := "evaluation") (uses := "discovery-observation") (lean := "Hydra.Evaluation.Discovery.lookup_absent_iff, Hydra.Evaluation.Discovery.reports_do_not_determine_absence")
-`absent n ↔ n ∈ C ∧ R n undefined`. Identical reports with different coverage can give absence and uncertainty.
+:::theorem "absence-requires-coverage" (parent := "evaluation") (uses := "discovery-observation") (lean := "Hydra.Evaluation.Discovery.lookup_absent_iff, Hydra.Evaluation.Discovery.reports_do_not_determine_absence, Hydra.Evaluation.Discovery.lookup_present_iff, Hydra.Evaluation.Discovery.lookup_error_iff, Hydra.Evaluation.Discovery.lookup_unknown_iff")
+Absence requires a covered name with no report. Identical reports with different coverage can give absence and uncertainty.
 :::
 
 :::theorem "known-discovery-observation-stability" (parent := "evaluation") (uses := "report-lookup-stability, absence-requires-coverage") (lean := "Hydra.Evaluation.Discovery.lookup_eqOn_known_iff, Hydra.Evaluation.Discovery.extendsReports_can_change_absence")
@@ -543,9 +539,9 @@ Publication requires every selected name to resolve to a usable root under one r
 Retention fixes references and requires publication at every promised observation.
 :::
 
-:::theorem "publication-establishes-usability" (parent := "availability") (uses := "publication-observation, usable-root-adjunction") (lean := "Hydra.Publication.published_iff, Hydra.Publication.published_union")
+:::theorem "publication-establishes-usability" (parent := "availability") (uses := "publication-observation, usable-root-adjunction") (lean := "Hydra.Publication.published_iff, Hydra.Publication.published_union, HydraDocs.Formula.batch")
 Publication holds iff every selected lookup succeeds and the destination accepts the joint reference closure.
-With fixed realization and view, `publish (S ∪ T) ↔ publish S ∧ publish T`.
+With fixed realization and view, the {ref "design-usable-outputs"}[union of two selections] is published exactly when each selection is published.
 :::
 
 :::theorem "generated-output-publication" (parent := "availability") (uses := "dynamic-output-lookup, publication-establishes-usability") (lean := "Hydra.Publication.resolved_publication_iff, Hydra.Publication.resolved_publication_empty_iff")
@@ -745,17 +741,13 @@ CI judgments and standing obligations
 :::
 
 :::theorem "scoped-jobset-judgments" (parent := "standing-policies") (uses := "finite-evidence-supports, reuse-accepted-evidence") (lean := "Hydra.JobsetObservation.mem_premises_iff, Hydra.JobsetObservation.reportsAt_union, Hydra.JobsetObservation.judgments_union, Hydra.JobsetObservation.judgments_mono, Hydra.JobsetObservation.pending_batches_can_complete, Hydra.JobsetObservation.removing_scope_changes_judgment")
-Each premise needs a citation in scope. For fixed policy demand `D` and premise sets `A, B` from that scope, `D (A ∪ B) = residual D A B`. Support grows with evidence, possibly to conflict.
+Each premise needs a citation in scope. Under a fixed policy, supplying in-scope premises in two stages by {ref "design-demand"}[residual demand] gives the same judgments as supplying their union. Support grows with evidence, possibly to conflict.
 
 Two pending batches can jointly support success. Status alone loses their premises. Pooling across invocations can admit the wrong output.
 :::
 
 :::theorem "finite-jobset-verdict" (parent := "standing-policies") (uses := "scoped-jobset-judgments") (lean := "Hydra.JobsetObservation.allRequired_succeeded_iff, Hydra.JobsetObservation.allRequired_failed_iff, Hydra.JobsetObservation.allRequired_success_union, Hydra.JobsetObservation.allRequired_pending_of_open, Hydra.JobsetObservation.allRequired_conflict_iff")
-For finite required sets and common evidence,
-
-* `success S ↔ accounted ∧ ∀ x ∈ S, satisfied x`
-* `failure S ↔ discoveryFailed ∨ ∃ x ∈ S, impossible x`
-* `success (S ∪ T) ↔ success S ∧ success T`
+For a finite set of required selections, the evidence supports {ref "design-judgments"}[success] exactly when discovery is accounted for and every selection is satisfied. The same evidence supports success for the union of two sets exactly when it supports success for each. It supports failure exactly when discovery failed or a required selection is impossible.
 
 No supported verdict means pending. Support for both means inconsistency.
 
@@ -827,14 +819,13 @@ A second cutoff after the source observation excludes that run even at the same 
 :::definition "standing-obligations" (parent := "standing-policies") (uses := "replacement-standing-demand, job-membership, request-resolution, dispatch-obligation") (lean := "Hydra.StandingObligation.Citation, Hydra.StandingObligation.select, Hydra.StandingObligation.Policy, Hydra.StandingObligation.owing")
 The {bpref "standing-policy-reconciliation"}[evaluation rule] covers rechecks and revisions. A one-shot delivery citation fixes the source occurrence, effective inputs, job name, reported job, output and destination.
 
-* `retry key = (subscriber generation, citation)`
-* `protects work ↔ active ∧ unacknowledged ∧ opening ≤ observation < expiry`
-
-Equal citations coalesce despite provenance differences. Include required distinctions in source identity.
+The retry key pairs the subscriber generation with the citation. Within that generation, equal citations coalesce despite provenance differences. Include required distinctions in source identity.
 :::
 
 :::theorem "standing-delivery-recovery" (parent := "standing-policies") (uses := "standing-obligations, authorized-demand-withdrawal") (lean := "Hydra.StandingObligation.select_iff, Hydra.StandingObligation.replacement_iff, Hydra.StandingObligation.reason_iff, Hydra.StandingObligation.pending_record, Hydra.StandingObligation.pending_ack, Hydra.StandingObligation.selected_shared, Hydra.StandingObligation.expired, Hydra.StandingObligation.withdrawn")
 One qualifying result must supply both source pair and positive job binding. Under fixed terms, a single replacement preserves a selected citation iff both still match. Batch replay preserves receipts.
+
+A subscriber generation protects a work item exactly when it is active and some recorded, unacknowledged occurrence for that generation is within its window and linked by policy to that item. The window includes opening and excludes expiry.
 
 If one of two subscribers acknowledges and withdraws, recovery retains its receipt and the other’s pending occurrence. The active subscriber protects shared work during its window. Late batches cannot revive withdrawals. Pending delivery can outlast every supporting window.
 :::
@@ -885,8 +876,8 @@ tag := "design-measurements"
 Resources and budgets
 :::
 
-:::theorem "scoped-cpu-accounting" (parent := "resource-accounting") (lean := "Hydra.EvaluationCost.cpuDelta_split, Hydra.EvaluationCost.cpuTotal_union_add_inter")
-Within one epoch, `Δ(a,c) = Δ(a,b) + Δ(b,c)` across a shared CPU counter reading. Combining scopes counts shared physical events once. Replay preserves the charged set.
+:::theorem "scoped-cpu-accounting" (parent := "resource-accounting") (lean := "Hydra.EvaluationCost.cpuDelta_eq_some_iff, Hydra.EvaluationCost.cpuDelta_split, Hydra.EvaluationCost.cpuTotal_union_add_inter")
+For one CPU counter and epoch, two valid adjacent increments add to the increment over the full interval. Both require readings in clock order with nondecreasing counts. Combining scopes counts each shared charge once when retries preserve its identity and amount.
 :::
 
 :::theorem "aligned-memory-samples" (parent := "resource-accounting") (lean := "Hydra.EvaluationCost.observeSampledPeak_eq_some_iff, Hydra.EvaluationCost.observeSampledPeak_eq_none_iff, Hydra.EvaluationCost.sampledPeak_split, Hydra.EvaluationCost.sampledPeak_add_le, Hydra.EvaluationCost.same_individual_peaks_different_overlap")
@@ -929,12 +920,12 @@ Recovery can find registration before reservation or assignment. Account for tha
 
 ## Capacity and reservations
 
-:::definition "scoped-capacity" (parent := "scheduling") (lean := "Hydra.Capacity.load, Hydra.Capacity.withinCapacity")
-Fix a finite allocation set `A` at one observation. For each resource `r`, load is `Lᵣ(A) = ∑ a ∈ A, chargeᵣ(a)`. Capacity requires `Lᵣ(A) ≤ limitᵣ`. One allocation can charge worker and pool. Reservation policy may count pending grants. Physical limits must include replaced attempts still consuming resources.
+:::definition "scoped-capacity" (parent := "scheduling") (lean := "Hydra.Capacity.load, Hydra.Capacity.withinCapacity, Hydra.Capacity.withinCapacity_iff")
+At one observation, each {ref "design-charges"}[resource limit] bounds the sum of charges over the finite set of allocations. One allocation can charge worker and pool. Reservation policy may count pending grants. Physical limits must include replaced attempts still consuming resources.
 :::
 
 :::theorem "scoped-capacity-composition" (parent := "scheduling") (uses := "scoped-capacity") (lean := "Hydra.Capacity.load_union, Hydra.Capacity.load_union_add_load_inter, Hydra.Capacity.withinCapacity_union_iff_of_disjoint_support, Hydra.Capacity.withinCapacity_union_iff_of_disjoint_support_over_baseline")
-In any additive commutative monoid, `L(A ∪ B) + L(A ∩ B) = L(A) + L(B)`. Loads on disjoint sets therefore add.
+For charges in an additive commutative monoid, the loads of the union and intersection of two finite allocation sets sum to the two original loads. Loads on disjoint sets therefore add.
 For canonically ordered charges, take fresh, mutually disjoint batches with disjoint resource support. Checking each against the same baseline is equivalent to checking their union with that baseline counted once.
 :::
 
@@ -1140,7 +1131,7 @@ Planning and progress under partial evidence
 A frame pairs context and ordered bundle history. Start with justified history. Each effect checks prerequisites at use. One permitted outcome fixes both next context and optional emission. Fulfillment requires one execution whose final observation and exact history justify the answer. Preserve correlations in bundles and demand. Separate output checks may combine incompatible realizations. Shared pools need {bpref "authority-and-capacity"}[authority checks] in the effects.
 :::
 
-:::theorem "plan-execution-refinement" (parent := "planning-and-progress") (uses := "joint-fulfillment") (lean := "Hydra.Joint.run_append, Hydra.Joint.history_prefix, Hydra.Joint.at_use, Hydra.Joint.Refines, Hydra.Joint.Refines.append, Hydra.Joint.Refines.possible, Hydra.Joint.incompatible_cut")
+:::theorem "plan-execution-refinement" (parent := "planning-and-progress") (uses := "joint-fulfillment") (lean := "Hydra.Joint.run_append, Hydra.Joint.history_prefix, Hydra.Joint.at_use, Hydra.Joint.Refines, Hydra.Joint.Refines.append, Hydra.Joint.Refines.possible, Hydra.Joint.incompatible_cut, HydraDocs.Formula.frame, HydraDocs.Formula.plans")
 Concatenation composes relations through one frame. Refinement preserves successful endpoints under context projection and the entire emitted history. Refinements using the same projection compose and preserve possible answers for observers using it. Erasing history can join incompatible pairs. An always-blocking implementation refines vacuously.
 :::
 
