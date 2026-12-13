@@ -256,7 +256,7 @@ The gateway checks command and reply correlation. Durable replay requires the re
 
 :::definition "jobset-gateway-session" (parent := "jobset-gateway-protocol") (uses := "jobset-trigger-coalescing") (lean := "Hydra.Jobset.Command, Hydra.Protocol.JobsetGateway.Reply, Hydra.Protocol.JobsetGateway.Phase, Hydra.Protocol.JobsetGateway.Message, Hydra.Protocol.JobsetGateway.caller")
 * *List* returns the configured jobsets, possibly none.
-* *Operations* returns the configured roles, pool limits and usage where known, and a jobset listing. Pool usage and the listing may come from different reads.
+* *Operations* returns a jobset listing, configured roles and any reported limits, usage and scheduler worker routes. Capacity and usage can be sampled separately from the listing.
 * *Steps* reports the latest visible run per configured jobset. A registration alone supplies no build list. A missing activity trace differs from an observed empty trace.
 * *Read* distinguishes an unknown jobset, a jobset with no run and a latest run. Evaluation and build outcomes are separate.
 * *Catalog* asks for visible invocations across jobsets. Each page identifies its evidence source. A continuation fixes the scope and excludes the previous boundary.

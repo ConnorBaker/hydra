@@ -11,25 +11,31 @@
       <dd class="col-sm-9">
         [% IF setup.evaluation == 'tool' %]The gateway starts Iets on demand.
         [% ELSIF setup.evaluation == 'service' %]The gateway uses an evaluator service.
-        [% ELSE %]The scheduler assigns work to configured evaluators.[% END %]
+        [% ELSE %]The scheduler assigns work to evaluators configured in the gateway.[% END %]
       </dd>
       <dt class="col-sm-3">Realization</dt>
       <dd class="col-sm-9">
         [% IF setup.realization == 'store' %]The gateway requests builds through the configured Nix store.
         [% ELSIF setup.realization == 'worker' %]Builds go to a designated worker.
         [% ELSIF setup.realization == 'pool' %]The gateway uses a worker pool.
-        [% ELSE %]A separate scheduler assigns builds. This gateway does not list its workers.[% END %]
+        [% ELSE %]A separate scheduler assigns builds to workers.[% END %]
       </dd>
       [% IF setup.placement == 'advisory' || setup.placement == 'reference' %]
         <dt class="col-sm-3">Build placement</dt>
         <dd class="col-sm-9">[% IF setup.placement == 'advisory' %]Advisory planner[% ELSE %]Reference planner[% END %]</dd>
       [% END %]
     </dl>
+  [% ELSIF inventory.mode == 'scheduled' %]
+    <p>The gateway did not report evaluator routes.</p>
   [% ELSE %]
     <p>The gateway did not report how it runs evaluations and builds. Executor details are unavailable.</p>
   [% END %]
   [% IF inventory.machines.size %]
-    <h2>Configured executors</h2>
+    [% IF inventory.mode == 'scheduled' %]
+      <h2>Gateway evaluator routes</h2>
+    [% ELSE %]
+      <h2>Configured executors</h2>
+    [% END %]
     <p>Each row describes a configured route. Multiple routes can share a host. The gateway does not check liveness here.</p>
     <div class="gateway-results table-responsive">
       <table class="table table-sm table-striped gateway-records">
@@ -74,6 +80,23 @@
       <p>Pool slots limit concurrent calls from this gateway. In use counts outstanding calls in that pool.</p>
     [% END %]
   [% END %]
+  [% IF inventory.mode == 'scheduled' %]
+    <h2>Scheduler worker routes</h2>
+    [% IF !inventory.realizationRoutes.defined %]
+      <p>The gateway did not report the scheduler’s worker routes.</p>
+    [% ELSIF !inventory.realizationRoutes.size %]
+      <p>The scheduler configuration lists no worker routes.</p>
+    [% ELSE %]
+      <p>Each claimant ID identifies a worker route in the scheduler configuration supplied to this gateway.
+        The list does not show which jobs a worker can accept or whether it is online.</p>
+      <ul class="gateway-results list-inline text-break" id="scheduler-worker-routes">
+        [% FOREACH claimant IN inventory.realizationRoutes %]
+          <li class="list-inline-item"><code>[% HTML.escape(claimant) %]</code></li>
+        [% END %]
+      </ul>
+    [% END %]
+  [% END %]
+  [% INCLUDE "jobset-gateway-resources.tt" report=inventory %]
   <p>See <a [% HTML.attributes(href => c.uri_for('/queue-runner-status')) %]>Queue Runner Status</a>
     for jobset activity and reported service limits.</p>
 [% END %]

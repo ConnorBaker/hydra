@@ -40,10 +40,18 @@ def wait_latest(predicate):
     return json.loads(machine.succeed(detail))["latest"]
 
 
-def observe(path):
+def observe(path, *, origin=origin):
     return json.loads(machine.succeed(shlex.join([
         tools["curl"], "-fsS", "--max-time", "10", "-H", "Accept: application/json", origin + path,
     ]), timeout=timeout))
+
+
+def check_capacity(page, *, evaluation_held):
+    resources = sorted(page["resources"], key=lambda row: row["name"])
+    assert resources == [
+        {"name": "build", "capacity": 1, "charged": 0, "free": 1},
+        {"name": "eval", "capacity": 1, "charged": evaluation_held, "free": 1 - evaluation_held},
+    ], resources
 
 
 def check_history(evaluation_state):
@@ -132,7 +140,7 @@ configure("gateway", {
         "evaluator": route | {"iets": tools["iets"]},
         "profiles": [{"project": "demo", "jobset": "scheduled", "profile": "jobs", "managedExecution": True}],
         "registry": {"backend": "sqlite", "database": registry, "executable": tools["sqlite"]},
-        "namedQueue": pool | {"ledger": ledger, "evaluationPlacement": evaluation},
+        "namedQueue": pool | {"ledger": ledger, "evaluationPlacement": evaluation, "readCapacity": True},
     },
 })
 queue = pool | {
@@ -214,6 +222,8 @@ with subtest("The packaged scheduler realizes the reported job while the evaluat
     assert inventory["topology"] == runner["topology"] == {
         "evaluation": "scheduled", "realization": "scheduled", "placement": "scheduled",
     }, inventory
+    check_capacity(inventory, evaluation_held=1)
+    check_capacity(runner, evaluation_held=1)
     (executor,) = inventory["machines"]
     assert executor["role"] == "evaluation" and executor["profiles"] == 1, executor
     # The launcher shares a journal stream across roles. Match the HiGHS
@@ -313,6 +323,12 @@ with subtest("The checkout example runs both queue stages with HiGHS and serves 
     output_file = greeting["outputPath"] + "/greeting.txt"
     machine.succeed(shlex.join([tools["cmp"], output_file, f"{example}/examples/local/files/greeting.txt"]))
     wait_settlement(0, ledger=f"{database}/ledger.sqlite")
+    machines = observe("/machines", origin=base)
+    assert machines["realizationRoutes"] == ["19"], machines
+    (evaluator,) = machines["machines"]
+    assert evaluator["role"] == "evaluation" and evaluator["profiles"] == 1, evaluator
+    check_capacity(machines, evaluation_held=0)
+    check_capacity(observe("/queue-runner-status", origin=base), evaluation_held=0)
     assert read(f"{database}/evaluator.sqlite", attempts) == "1|0|1|0"
     assert read(f"{database}/registry.sqlite", runs) == f"1|{trigger}"
     # Match remote planning decisions without depending on log ordering or a proof of optimality.

@@ -374,6 +374,7 @@ pkgs.runCommand "hydra-lean-laws" { } ''
     check_lean --run ${./WorkerRecovery.lean} "$mode" ${pkgs.sqlite.bin}/bin/sqlite3 "$PWD/worker.sqlite3"
   done
   check_lean --run ${./NamedFailure.lean} ${pkgs.sqlite.bin}/bin/sqlite3 "$PWD/named-failure.sqlite3"
+  check_lean --run ${./NamedResources.lean} ${pkgs.sqlite.bin}/bin/sqlite3 "$PWD/named-resources.sqlite3"
   check_lean --run ${./NamedAuthority.lean} ${pkgs.sqlite.bin}/bin/sqlite3 "$PWD/named-authority.sqlite3"
   check_lean --run ${./NamedAuthorityGrpc.lean}
   check_lean --run ${./NamedDeliveryGrpc.lean}

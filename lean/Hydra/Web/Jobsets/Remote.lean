@@ -1120,7 +1120,49 @@ private def RemoteService.operations (service : RemoteService) (evaluators : Arr
     machines := evaluators ++ workers
     jobsets := ← service.list
     evaluationSlots := remote.evaluationAdmission.map (·.slots)
-    realizationSlots := remote.reservations.map (·.slots) }
+    realizationSlots := remote.reservations.map (·.slots)
+    realizationRoutes := remote.namedQueue.bind (·.realizationRoutes)
+    resources := ← service.scheduled.elim (pure none) (·.resources) }
+
+/-- The roster is a configuration projection. The optional pool reading
+comes from the installed queue callback after the jobset listing. -/
+theorem RemoteService.operations_queue {service : RemoteService} {evaluators : Array Machine}
+    {s t : ST.Internal.Void IO.RealWorld} {status : Operations}
+    (read : service.operations evaluators s = .ok status t) :
+    status.realizationRoutes = service.remote.namedQueue.bind (·.realizationRoutes) ∧
+      ∃ a b, service.list a = .ok status.jobsets b ∧
+        (service.scheduled.elim (pure none) (·.resources)) b = .ok status.resources t := by
+  unfold operations at read
+  cases hw : service.remote.realizationWorker
+  case' none =>
+    cases hd : service.direct
+    case' some pair => obtain ⟨_, _⟩ := pair
+    all_goals simp only [hw, hd] at read
+    case' some => obtain ⟨_, _, _, read⟩ := EST.bind_ok.mp read
+  case' some => simp only [hw] at read
+  all_goals
+    obtain ⟨⟨_, _⟩, a, _, read⟩ := EST.bind_ok.mp read
+    obtain ⟨_, b, listed, read⟩ := EST.bind_ok.mp read
+    obtain ⟨_, _, resources, read⟩ := EST.bind_ok.mp read
+    cases read
+    exact ⟨rfl, a, b, listed, resources⟩
+
+/-- For a consumer using the disclosed configuration, the displayed IDs
+are in route order, without duplicates, and exactly index its client map. -/
+theorem RemoteService.operations_roster {service : RemoteService} {evaluators : Array Machine}
+    {s t : ST.Internal.Void IO.RealWorld} {status : Operations}
+    {queue : NamedQueue.Config} {roster : NamedQueue.SchedulerRoster}
+    {connect : NamedRealizationConsumer.Route → α} {clients : Std.HashMap UInt64 α}
+    (read : service.operations evaluators s = .ok status t)
+    (scheduled : service.remote.namedQueue = some queue)
+    (disclosed : queue.schedulerRoster = some roster)
+    (built : roster.consumer.clients connect = .ok clients) :
+    ∃ ids, status.realizationRoutes = some ids ∧
+      ids = roster.consumer.realizationWorkers.map (·.claimant) ∧
+      ids.toList.Nodup ∧ ∀ k, k ∈ ids ↔ k ∈ clients := by
+  obtain ⟨unique, keys⟩ := NamedRealizationConsumer.Config.client_keys built
+  refine ⟨_, ?_, rfl, by simpa using unique, fun k => (keys k).symm⟩
+  simp [(operations_queue read).1, scheduled, NamedQueue.Config.realizationRoutes, disclosed]
 
 private def RemoteService.withPolling (service : RemoteService) (use : IO α) : IO α :=
   let scopes := service.targets.map fun jobset => (jobset.project, jobset.name)

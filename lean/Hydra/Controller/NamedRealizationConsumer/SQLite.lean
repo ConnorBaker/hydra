@@ -13,7 +13,7 @@ public import Hydra.Completion.SQLiteHistory
 import all Hydra.Completion.SQLiteHistory
 import all Init.System.ST
 import Hydra.Controller.DurableQueue.SQLiteCursor
-import Std.Data.HashMap
+public import Std.Data.HashMap
 
 /-! Recover a bounded page of named realization holds from a SQLite queue. -/
 
@@ -134,6 +134,58 @@ public theorem same_snapshot {id : Identity} (ledger : Ledger id)
     rw [b s ()]
     grind)
 
+private def addClient (connect : Route → α) (clients : Std.HashMap UInt64 α) (route : Route) :
+    Except String (Std.HashMap UInt64 α) := do
+  unless !route.host.trimAscii.isEmpty && 0 < route.port && route.port < UInt16.size &&
+      0 < route.timeoutMs.getD 5000 && !clients.contains route.claimant do
+    throw "configure distinct claimants with a host, port and positive deadline"
+  return clients.insert route.claimant (connect route)
+
+/-- Validate the same configured routes for dispatch and for an optional
+startup observation. Each claimant names one realization route. -/
+public def Config.clients (config : Config) (connect : Route → α) :
+    Except String (Std.HashMap UInt64 α) := do
+  if config.realizationWorkers.isEmpty then throw "configure at least one realization worker"
+  config.realizationWorkers.foldlM (addClient connect) {}
+
+private theorem client_keys (connect : Route → α) (routes : List Route)
+    (start finish : Std.HashMap UInt64 α)
+    (ok : routes.foldlM (addClient connect) start = .ok finish) :
+    (routes.map Route.claimant).Nodup ∧
+    (∀ k ∈ routes.map Route.claimant, k ∉ start) ∧
+    ∀ k, k ∈ finish ↔ k ∈ start ∨ k ∈ routes.map Route.claimant := by
+  induction routes generalizing start with
+  | nil =>
+    cases ok
+    simp
+  | cons hd tl ih =>
+    rw [List.foldlM_cons] at ok
+    unfold addClient at ok
+    split at ok
+    · rename_i valid
+      have absent : hd.claimant ∉ start := by
+        simp only [Bool.and_eq_true] at valid
+        simpa using valid.2
+      obtain ⟨nodup, unused, final⟩ :=
+        ih (start.insert hd.claimant (connect hd)) ok
+      simp only [Std.HashMap.mem_insert, beq_iff_eq] at unused final
+      simp only [List.map_cons, List.nodup_cons, List.mem_cons]
+      grind
+    · cases ok
+
+/-- A successful consumer has a route for exactly the configured claimants.
+The same check rules out duplicate claimant IDs. -/
+public theorem Config.client_keys {config : Config} {connect : Route → α}
+    {clients : Std.HashMap UInt64 α} (ok : config.clients connect = .ok clients) :
+    (config.realizationWorkers.toList.map Route.claimant).Nodup ∧
+    ∀ k, k ∈ clients ↔ k ∈ config.realizationWorkers.map Route.claimant := by
+  unfold Config.clients at ok
+  split at ok
+  · cases ok
+  · rw [← Array.foldlM_toList] at ok
+    obtain ⟨unique, _, mem⟩ := Hydra.Controller.NamedRealizationConsumer.client_keys _ _ _ _ ok
+    exact ⟨unique, fun k => by simpa using mem k⟩
+
 /-- Scan a bounded page, resuming from the claimant roster's durable cursor
 across process replacements. Each uncertain attempt keeps its own charge. -/
 public def runFile (file : System.FilePath) (first last : UInt64) (once : Bool)
@@ -163,13 +215,7 @@ public def runFile (file : System.FilePath) (first last : UInt64) (once : Bool)
     SELECT EXISTS (SELECT 1 FROM hydra_queue_capacity_mode WHERE mode = 'named')
        AND EXISTS (SELECT 1 FROM hydra_queue_registration_binding WHERE singleton = 1);"
   unless named == "1" do throw (IO.userError "expected an initialized named-capacity queue ledger")
-  let mut clients : Std.HashMap UInt64 WorkerDispatch.ScopedTransport := {}
-  for route in config.realizationWorkers do
-    unless !route.host.trimAscii.isEmpty && 0 < route.port && route.port < UInt16.size &&
-        0 < route.timeoutMs.getD 5000 && !clients.contains route.claimant do
-      throw (IO.userError "configure distinct claimants with a host, port and positive deadline")
-    clients := clients.insert route.claimant (connect route)
-  if clients.isEmpty then throw (IO.userError "configure at least one realization worker")
+  let clients ← IO.ofExcept (config.clients connect)
   verify
   let store ← ResourceReservedSQLite.openPinnedStore sqlite config.ledger config.pool config.resourceLimits lineage
   let journal ← Recovery.openNamedSQLite sqlite config.ledger (some lineage) (some scope)

@@ -176,8 +176,8 @@ In the {ref "local-hydra-deployment"}[local example], open *Projects*, then *loc
   * Latest local steps per jobset, numbered activity pages on linked builds and optional {bpref "jobset-log-exchange"}[local derivation logs]
   * Live progress, ordering and step comparisons across builds, and attempt-specific logs
 * * Check status
-  * Latest counts, {bpref "jobset-catalog-exchange"}[work across runs], configured executors, limits and pool usage
-  * Queue order, worker liveness and free capacity
+  * Latest counts, {bpref "jobset-catalog-exchange"}[work across runs], configured executors, {bpref "scheduled-roster-projection"}[scheduler routes], pool usage and shared queue capacity
+  * Queue order, worker liveness and actual machine load
 * * Trace dependencies
   * Derivation and output paths when supplied
   * Build and runtime dependency graphs and reverse links
@@ -224,6 +224,14 @@ For a dense local index, a positive page width smaller than the remaining count 
 
 :::theorem "scheduled-catalog-assignment" (parent := "jobset-web-implementation") (uses := "jobset-work-catalog") (lean := "Hydra.Web.Jobsets.CatalogSql.work_assigned, Hydra.Web.Jobsets.NamedCatalog.correlated_terminal")
 Both SQL adapters mark a pending request as assigned exactly when the authority records a current assignment for it. The named queue also checks the original evaluator offers. For a terminal evaluation the check accepts a particular offer exactly when its assignment matches the decision and every other offer was absent or refused. A replacement can decide the same request under a different assignment. In that case the gateway rejects the page.
+:::
+
+:::definition "scheduled-pool-resources" (parent := "jobset-web-implementation") (uses := "jobset-service-interface") (lean := "Hydra.Jobset.PoolResource, Hydra.Jobset.PoolResource.accounted, Hydra.Web.Jobsets.NamedQueue.readResources, Hydra.Web.Jobsets.NamedQueue.readResources_disabled")
+The named SQLite gateway can publish the units held against each shared limit. Operators enable this for the entire pool, including work outside the visible jobsets. Disabling publication returns no reading. A missing reading differs from an observed empty pool.
+
+Each row divides capacity into charged and free units. A terminal decision can still hold a charge until release. A free unit does not identify an available worker. The jobset listing and the capacity reading may observe different moments.
+
+The reader checks the ledger lineage, worker scope and pool together and matches the configured limits. Its correspondence with outstanding charges depends on the reservation writer, retained history and SQLite transaction semantics. Restoring matching identities on an independent copy still requires deployment fencing.
 :::
 
 The named SQLite gateway reads a page of configured invocations and their selected intents, then checks the bound ledger for those keys. A decision may arrive between the reads. Build rows require a citation of the original evaluation grant, report ordinal and selected output. The page width counts invocations. One invocation can have many builds. A terminal decision can still hold capacity.
@@ -293,6 +301,12 @@ Fix one decoded Operations or Steps command and an initial state for each servic
 :::
 
 A gateway that returns an empty steps list on failure introduces a successful observation where the original could report only unavailability.
+
+:::theorem "scheduled-roster-projection" (parent := "jobset-web-implementation") (uses := "jobset-service-interface, jobset-status-replacement") (lean := "Hydra.Controller.NamedRealizationConsumer.Config.clients, Hydra.Controller.NamedRealizationConsumer.Config.client_keys, Hydra.Web.Jobsets.NamedQueue.Config.checkRoster, Hydra.Web.Jobsets.NamedQueue.Config.realizationRoutes, Hydra.Web.Jobsets.RemoteService.operations_queue, Hydra.Web.Jobsets.RemoteService.operations_roster")
+A successful remote Operations read reports the configured scheduler roster when disclosed. For a realization consumer that constructs its client map from this same configuration, the reported claimant IDs occur once each, in route order, and are exactly the keys in the map. Without a disclosed roster the field carries no observation. The gateway lists jobsets before requesting the separate pool reading from the installed queue. Without a queue it returns no pool reading.
+
+Reordering disclosed claimants distinguishes successful reads. Changing an endpoint while preserving the ordered IDs leaves this projection unchanged. Deployment must bind the gateway’s copy to the actual consumer configuration. The IDs alone establish neither placement nor worker availability.
+:::
 
 :::theorem "jobset-gateway-read-failure" (parent := "jobset-web-implementation") (uses := "jobset-gateway-endpoint, jobset-gateway-checked-reply") (lean := "Hydra.Web.Http.Observation.failed_read_is_not_absence")
 When a read raises an exception, checking the key alone would allow an absent jobset. The handler admits unavailability and excludes absence.

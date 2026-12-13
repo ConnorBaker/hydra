@@ -37,10 +37,18 @@ def check(root):
     config = dict(gateway="gateway", scheduler="queue", evaluators=["two", "one"], stateDirectory="state")
     actions = []
     stopped = set()
+    snapshots = {}
 
     def spawn(command, **kwargs):
         pid = len(actions) + 1
         actions.append(command)
+        if command[0] == "web":
+            snapshots["web"] = launcher["read_config"](command[1])
+            # A later edit must not change the routes given to the scheduler.
+            if "schedulerRoster" in snapshots["web"]["remote"]["namedQueue"]:
+                save("queue", {})
+        if command[0] == "scheduler" and command[1] in ("reconcile", "execute-evaluations", "execute-realizations"):
+            snapshots[command[1]] = launcher["read_config"](command[2])
         return SimpleNamespace(pid=pid, wait=lambda: actions.append(("wait", pid)))
 
     interrupt = False
@@ -64,6 +72,7 @@ def check(root):
     def start(settings=config, gateway=remote, evaluators=routes, commands=full):
         actions.clear()
         stopped.clear()
+        snapshots.clear()
         save("deployment", settings)
         save("gateway", dict(remote=gateway))
         save("queue", queue | dict(evaluators=evaluators))
@@ -111,6 +120,9 @@ def check(root):
     ], summary
     assert actions == [["web", root / "gateway", "3000", "8089"], ("wait", 1)], actions
 
+    reject(settings=local | dict(readSchedulerRoster=True))
+    reject(settings=config | dict(readSchedulerRoster="true"))
+    reject(gateway=remote | dict(namedQueue=named | dict(schedulerRoster={})))
     reject(settings=config | dict(evaluators=["one"]))
     reject(settings=config | dict(evaluators=["one", "one"]))
     reject(settings=config | dict(evaluator="one"))
@@ -130,6 +142,24 @@ def check(root):
     assert summary[0] == "Hydra will launch the web UI, the gateway, 2 evaluators and the scheduler.", summary
     assert actions[:4] == expected and actions[4][0] == "web"
     assert [cmd[1] for cmd in actions[5:8]] == ["reconcile", "execute-evaluations", "execute-realizations"]
+
+    assert "schedulerRoster" not in snapshots["web"]["remote"]["namedQueue"]
+    # Opting in exposes configured routes even without a local worker.
+    queue["ledger"] = str(root / "ledger")
+    queue["registrations"] = str(root / "registrations")
+    published = capacity | dict(ledger=queue["ledger"], registrations=queue["registrations"],
+                                realizationWorkers=queue["realizationWorkers"])
+    absolute = remote | dict(namedQueue=named | dict(ledger=queue["ledger"]),
+                             registry=registry | dict(database=queue["registrations"]))
+    enabled = config | dict(readSchedulerRoster=True)
+    alias = absolute["namedQueue"] | dict(ledger=f"{root}/./ledger")
+    reject(settings=enabled, gateway=absolute | dict(namedQueue=alias))
+    assert start(enabled, gateway=absolute) == summary
+    assert snapshots["web"]["remote"]["namedQueue"] == absolute["namedQueue"] | dict(schedulerRoster=published)
+    for operation in ("reconcile", "execute-evaluations", "execute-realizations"):
+        assert snapshots[operation] == queue
+    assert launcher["read_config"](root / "gateway") == dict(remote=absolute)
+    assert not actions[4][1].exists() and not actions[5][2].exists()
 
     # The summary describes local commands only, without authority or file names.
     save("worker", dict(ledger=dict(**capacity, database="ledger", claimant="19",

@@ -115,7 +115,11 @@ Callers can group the summaries from `list` by project name. `read` reports whet
 
 `operations` pairs one listing with the configured execution routes. When available, `topology` describes how the gateway delegates evaluation, realization and placement. An evaluator command and a store selector can suffice to execute work with no separate executors in `machines`.
 
+When supplied, `realizationRoutes` lists the scheduler’s configured worker claimant IDs in route order. A result reader for a past build supplies no evidence of a current route. Neither a route nor a free slot establishes eligibility.
+
 A route can advertise systems or fixed profiles without being reachable. A direct worker’s `inUse` counts outstanding calls from this gateway’s pool. A failed call can release a slot while remote work continues. Shared reservation limits apply across routes. The listing and the counters can come from different instants.
+
+When available, `resources` covers the whole pool, including charges outside the listed jobsets. Each named resource reports its capacity, charged units and uncharged remainder. Missing readings differ from a successful read with no resources.
 
 `steps` reports the latest run for each configured jobset where available. Registration alone leaves the build list unknown. Earlier runs may still be active.
 

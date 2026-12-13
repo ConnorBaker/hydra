@@ -238,12 +238,16 @@ Open [local/hello](http://127.0.0.1:3011/jobset/local/hello), select *Evaluate j
 * * Observation
   * What to check
 * * Machine status
-  * The evaluator route. The scheduler manages the worker separately.
+  * The evaluator route and {bpref "scheduled-roster-projection"}[scheduler worker routes]. Each worker route lists its configured claimant ID.
 * * Run history
   * Registrations and decisions. An assignment can still be pending.
+* * Shared queue capacity
+  * Open *Machine status* or *Queue Runner Status*. This example enables `remote.namedQueue.readCapacity` in `gateway.json` to sample {bpref "scheduled-pool-resources"}[pool charges]. Each page reads separately.
 * * Scheduler stdout
   * Planning events for `local-scheduled` report `held` and `limit` before admission for that batch. Both `eval` and `build` have one slot. A short charge can fall between observations.
 :::
+
+The example enables `readSchedulerRoster` in `deployment.json`. It defaults to false and requires a bundled scheduler when enabled. The launcher supplies `remote.namedQueue.schedulerRoster` from the scheduler configuration at startup and rejects this field in `gateway.json`. Use identical resolved registry and ledger paths in both configurations. Restart the bundle to pick up route changes.
 
 Wait for work to settle before Ctrl+C. Interruption can leave a slot charged. Keep inputs and profiles stable and preserve the three databases in `_out/local-scheduled` together. After restart, a successful build can retain the evaluator’s path while losing worker and step details. Trigger again for fresh observations.
 

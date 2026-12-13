@@ -12,6 +12,7 @@ import Hydra.Web.Jobsets.SQLiteMode
 import Hydra.Web.Jobsets.NamedResult
 import Hydra.Controller.NamedRealizationConsumer.SQLite
 import Hydra.Transport.Grpc
+import Batteries.Tactic.OpenPrivate
 
 /-! In scheduled mode the gateway registers a trigger, reads the original
 attributed evaluator journal and observes realization decisions. The queue
@@ -23,6 +24,16 @@ namespace Hydra.Web.Jobsets.NamedQueue
 open Lean Hydra.Jobset Hydra.Controller Hydra.Completion
 open Hydra.Controller.RegistrationSql (SelectedIntent)
 
+/-- Optional projection of the scheduler's startup configuration. -/
+structure SchedulerRoster where
+  /-- The queue's registration database. -/
+  registrations : System.FilePath
+  /-- The realization consumer's ledger, pool and route configuration. -/
+  consumer : NamedRealizationConsumer.Config
+
+instance : FromJson SchedulerRoster where
+  fromJson? json := do return ⟨← json.getObjValAs? _ "registrations", ← fromJson? json⟩
+
 structure Config where
   ledger : System.FilePath
   pool : String
@@ -32,6 +43,10 @@ structure Config where
   resultWorkers : Option (Array NamedRealizationConsumer.Route) := none
   /-- Read optional diagnostics only after a checked worker output. -/
   readActivities : Bool := false
+  /-- Publish reservation usage across the whole pool, including other jobsets. -/
+  readCapacity : Bool := false
+  /-- Opt in to publishing realization route IDs for this queue. -/
+  schedulerRoster : Option SchedulerRoster := none
 
 instance : FromJson Config where
   fromJson? json := do
@@ -41,7 +56,25 @@ instance : FromJson Config where
       resourceLimits := ← json.getObjValAs? (Array ResourceReservation.Limit) "resourceLimits"
       evaluation := ← EvaluationEnrollment.Schedule.decode json
       resultWorkers := ← json.getObjValAs? (Option (Array NamedRealizationConsumer.Route)) "resultWorkers"
-      readActivities := ← fromJson? ((← json.getObj?).getD "readActivities" (toJson false)) }
+      readActivities := ← fromJson? ((← json.getObj?).getD "readActivities" (toJson false))
+      readCapacity := ← fromJson? ((← json.getObj?).getD "readCapacity" (toJson false))
+      schedulerRoster := ← json.getObjValAs? (Option SchedulerRoster) "schedulerRoster" }
+
+/-- Validate the startup inventory against the effective queue configuration.
+The operator must supply the same configuration to the scheduler. -/
+def Config.checkRoster (config : Config) (database : System.FilePath) : Except String Unit := do
+  let some roster := config.schedulerRoster | return ()
+  let consumer := roster.consumer
+  let sorted := fun (limits : Array ResourceReservation.Limit) => limits.qsort (fun x y => x.name < y.name)
+  unless roster.registrations == database && consumer.ledger == config.ledger &&
+      consumer.pool == config.pool && sorted consumer.resourceLimits == sorted config.resourceLimits do
+    throw "scheduler roster must match the registration database, ledger, pool and limits"
+  discard <| consumer.clients (fun _ => ())
+
+/-- Expose only claimant IDs from the realization consumer. Historical
+result readers and possible placement offers are separate configurations. -/
+def Config.realizationRoutes (config : Config) : Option (Array UInt64) :=
+  config.schedulerRoster.map fun roster => roster.consumer.realizationWorkers.map (·.claimant)
 
 /-- Candidate authorities to check against configured routes at startup.
 A legacy placement continues to use its original single producer. -/
@@ -69,6 +102,7 @@ structure Gateway where
   results : Nat → NamedResult.Reader
   /-- Reuse the confirmed result's route for optional, read-only enrichment. -/
   activityRoute : UInt64 → Option (String × Transport.Grpc.Endpoint) := fun _ => none
+  resources : IO (Option (Array PoolResource)) := pure none
 
 private def parse (bytes : ByteArray) : Except String Json := do
   let some text := String.fromUTF8? bytes | throw "invalid scheduled work binding"
@@ -194,6 +228,45 @@ def readAssignment (registry : JobsetRunRegistry.Registry ByteArray ByteArray By
   let reports ← rows run authority operation assignment
   return some (EvaluationGrant.mk authority operation assignment, reports)
 
+open private capacity tablePrefix from Hydra.Completion.ResourceReservedSQLite
+
+/-- Sample all dimensions together through the scheduler's capacity reader.
+Guard both original identities and the configured pool in that transaction.
+An unavailable reading must never appear as a pool with no charges. -/
+def readResources (sqlite : System.FilePath) (config : Config) (lineage : LedgerLineage)
+    (identity : String) : IO (Option (Array PoolResource)) := do
+  unless config.readCapacity && lineage.domain == tablePrefix &&
+      Agent.ReservationScope.valid identity do return none
+  try
+    let pool := Sql.encodeBlob config.pool.toUTF8
+    let loads ← capacity fun sql => do
+      let text ← SQLiteHistory.queryPinned lineage sqlite config.ledger s!"
+        BEGIN;
+        SELECT EXISTS (SELECT 1 FROM {tablePrefix}_scope
+          WHERE singleton = 1 AND name = X'{pool}')
+          AND EXISTS (SELECT 1 FROM hydra_resource_worker_scope
+          WHERE singleton = 1 AND identity = X'{identity}');
+        {sql}
+        COMMIT;"
+      let "1" :: rows := text.splitOn "\n" | throw (IO.userError "named capacity scope changed")
+      return String.intercalate "\n" rows
+    let limits := config.resourceLimits.qsort (fun x y => x.name < y.name)
+    unless loads.map (fun l => (l.name, l.limit)) == limits.map (fun l => (l.name, l.maximum)) do
+      return none
+    let mut result := #[]
+    for row in loads do
+      if h : row.held ≤ row.limit then
+        result := result.push (⟨row.name, row.limit, row.held, h⟩ : PoolResource)
+      else return none
+    return some result
+  catch _ => return none
+
+/-- A disabled publication performs no capacity observation. -/
+theorem readResources_disabled (sqlite : System.FilePath) (config : Config)
+    (lineage : LedgerLineage) (identity : String) (disabled : config.readCapacity = false) :
+    readResources sqlite config lineage identity = pure none := by
+  simp [readResources, disabled]
+
 /-- Open the queue's two protected histories and pin the registry to its
 configured completion authority. Jobsets share this single named ledger.
 Each deployment preserves both histories, including their identity binding. -/
@@ -201,6 +274,7 @@ def openSQLiteWithIdentity (sqlite database : System.FilePath) (config : Config)
     (registry : JobsetRunRegistry.Registry ByteArray ByteArray ByteArray ByteArray)
     (encode : String → Array (String × Option String) → ByteArray) : IO (Gateway × LedgerLineage × String) := do
   unless config.ledger.isAbsolute do throw (IO.userError "expected an absolute named queue ledger path")
+  IO.ofExcept (config.checkRoster database)
   let mode := DurableQueue.Capacity.Mode.named config.resourceLimits
   IO.ofExcept (mode.validate config.pool)
   IO.ofExcept config.evaluation.validate
@@ -223,7 +297,8 @@ def openSQLiteWithIdentity (sqlite database : System.FilePath) (config : Config)
     config.readActivities
   let evaluation := readAssignment registry config store.authority (selected sqlite database encode)
   let some lineage := store.authority.lineage | throw (IO.userError "missing named queue lineage")
-  return (⟨enroll config, evaluation, progress store.authority launches, results, activityRoute⟩, lineage, identity)
+  return (⟨enroll config, evaluation, progress store.authority launches, results, activityRoute,
+    readResources sqlite config lineage identity⟩, lineage, identity)
 
 /-- Open the scheduled observations without a batched reader. -/
 def openSQLite (sqlite database : System.FilePath) (config : Config)

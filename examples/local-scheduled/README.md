@@ -37,10 +37,24 @@ and builds.
    for `Hello from Hydra!`. Nix can reuse an output, so **Build steps**
    can be empty.
 3. Open **Status** → **Run history** to inspect scheduled work. An
-   assignment can still be pending. **Machine status** lists the
-   evaluator route. The scheduler manages the worker separately.
+   assignment can still be pending. On **Machine status**, check the evaluator
+   route and look for `19` under **Scheduler worker routes**.
+
+[deployment.json](deployment.json) enables `readSchedulerRoster`.
+The launcher takes worker routes from [queue.json](queue.json) at
+startup. A listed route can be offline. This option defaults to `false`
+and works independently of the capacity display.
 
 ## Inspect the slots
+
+Open **Machine status** or **Queue Runner Status** and find **Shared
+queue capacity**. This example sets `remote.namedQueue.readCapacity`
+to `true` in [gateway.json](gateway.json). It defaults to `false`.
+
+Each page samples the entire pool separately. **Charged** can include
+completed work awaiting release. **Free** counts uncharged units. A free
+slot cannot guarantee a worker is available. A missing reading leaves
+the charge unknown.
 
 In a second terminal at the checkout root, use `jq` to inspect
 planning events.
@@ -73,7 +87,8 @@ a slot charged. Keep the registry, evaluator journal and ledger together
 in `_out/local-scheduled`. Evaluation uses `--impure`. Keep inputs, profiles
 and tools unchanged while work is active or recovering.
 
-Repeat the start command to restart. An old build can retain its status
+Repeat the start command to restart. Refresh while the gateway checks
+retained evaluator reports. An old build can retain its status
 and **Evaluator-reported path** while losing the worker name, recorded
 realization path and step details. Trigger again for fresh observations.
 Neither path guarantees the output still exists.

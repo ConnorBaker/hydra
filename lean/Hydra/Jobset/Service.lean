@@ -665,6 +665,29 @@ public structure Topology where
   placement : Placement
   deriving ToJson, BEq, Repr
 
+/-- One named dimension of a shared reservation pool. Holds count charged
+units, regardless of which jobs are visible or currently executing. -/
+public structure PoolResource where
+  /-- Resource dimension within this pool. -/
+  name : String
+  /-- Maximum units the pool can reserve in this dimension. -/
+  capacity : Nat
+  /-- Units still held, including reservations awaiting release. -/
+  charged : Nat
+  /-- The total charge respects the pool limit. -/
+  within : charged ≤ capacity
+
+/-- Remaining quota at the observation, before any later grants. -/
+public def PoolResource.free (r : PoolResource) : Nat := r.capacity - r.charged
+
+public theorem PoolResource.accounted (r : PoolResource) :
+    r.charged + r.free = r.capacity :=
+  Nat.add_sub_of_le r.within
+
+public instance : ToJson PoolResource := ⟨fun r => Json.mkObj [
+  ("name", toJson r.name), ("capacity", toJson r.capacity),
+  ("charged", toJson r.charged), ("free", toJson r.free)]⟩
+
 /-- Configured roles, shared limits and one jobset listing. Pool usage and
 the listing are separate observations. No cross-provider snapshot is assumed. -/
 public structure Operations where
@@ -680,6 +703,12 @@ public structure Operations where
   realizationSlots : Option Nat := none
   /-- The delegation paths, absent when the runtime does not report them. -/
   topology : Option Topology := none
+  /-- Whole-pool reservation units sampled independently of the jobset listing.
+  When absent the gateway has no observation to publish. -/
+  resources : Option (Array PoolResource) := none
+  /-- Configured scheduler realization claimants in route order, when disclosed.
+  This inventory supplies no placement, availability or capacity evidence. -/
+  realizationRoutes : Option (Array UInt64) := none
   deriving ToJson
 
 /-- The evidence consulted for a cross-jobset observation. -/

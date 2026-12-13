@@ -653,6 +653,51 @@ sub catalog {
     return $page;
 }
 
+sub _scheduled_list {
+    my ($ops, $field) = @_;
+    my $list = $ops->{$field};
+    return undef unless defined $list;
+    die "Invalid scheduled inventory\n"
+        unless $ops->{mode} eq 'scheduled' && ref $list eq 'ARRAY';
+    my $topology = $ops->{topology};
+    die "Scheduled inventory conflicts with execution topology\n"
+        if $topology && grep { $topology->{$_} ne 'scheduled' } qw(evaluation realization placement);
+    return $list;
+}
+
+sub _check_realization_routes {
+    my ($ops) = @_;
+    my $routes = _scheduled_list($ops, 'realizationRoutes') // return;
+    # Keep claimant IDs in configured order as decimal strings, independent
+    # of executor labels and observed assignments.
+    my %seen;
+    for my $id (@$routes) {
+        die "Invalid realization route\n"
+            unless _string($id) && $id =~ /\A(?:0|[1-9][0-9]*)\z/
+            && compare_ids($id, '18446744073709551615') <= 0 && !$seen{$id}++;
+    }
+}
+
+sub _check_resources {
+    my ($ops) = @_;
+    my $resources = _scheduled_list($ops, 'resources') // return;
+    my %seen;
+    for my $row (@$resources) {
+        die "Invalid shared resource\n"
+            unless _record($row, qw(name capacity charged free))
+            && _string($row->{name}) && $row->{name} =~ /[^\t\n\r ]/
+            && !$seen{$row->{name}}++;
+        for my $field (qw(capacity charged free)) {
+            die "Invalid resource quantity\n"
+                unless _nat($row->{$field}) && $row->{$field} <= 9223372036854775807;
+        }
+        # Subtract after checking the order to stay in the signed integer range.
+        die "Inconsistent resource balance\n"
+            unless $row->{charged} <= $row->{capacity}
+            && $row->{free} == $row->{capacity} - $row->{charged};
+    }
+}
+
 sub operations {
     my ($self) = @_;
     my $ops = _json_reply($self->_request('GET', '/api/v1/operations'))->{operations};
@@ -690,6 +735,8 @@ sub operations {
                 unless exists $machine->{$field} && (!defined $machine->{$field} || _nat($machine->{$field}));
         }
     }
+    _check_resources($ops);
+    _check_realization_routes($ops);
     # Older peers mixed local tools with executor routes in the same array.
     # Their display names cannot tell us which entries represent executors.
     $ops->{machines} = [] unless $topology;

@@ -1,0 +1,29 @@
+[% IF report.mode == 'scheduled' %]
+  <h2>Shared queue capacity</h2>
+  [% IF !report.resources.defined %]
+    <p>Capacity readings are unavailable.</p>
+  [% ELSIF !report.resources.size %]
+    <p>The shared pool reported no resources.</p>
+  [% ELSE %]
+    <p>The gateway samples the whole pool separately from executor and jobset reports.
+      Charged shows the amount held against each limit. Free shows uncharged units.
+      A worker may still be unavailable.</p>
+    <div class="gateway-results table-responsive">
+      <table class="table table-sm table-striped gateway-records">
+        <thead>
+          <tr><th class="w-25">Resource</th><th>Capacity</th><th>Charged</th><th>Free</th></tr>
+        </thead>
+        <tbody>
+          [% FOREACH resource IN report.resources %]
+            <tr>
+              <td data-field="Resource" class="text-break">[% HTML.escape(resource.name) %]</td>
+              <td class="text-break" data-field="Capacity">[% resource.capacity %]</td>
+              <td class="text-break" data-field="Charged">[% resource.charged %]</td>
+              <td class="text-break" data-field="Free">[% resource.free %]</td>
+            </tr>
+          [% END %]
+        </tbody>
+      </table>
+    </div>
+  [% END %]
+[% END %]

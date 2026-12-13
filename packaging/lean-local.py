@@ -410,6 +410,13 @@ def run(deployment, web, evaluator, worker, probe, scheduler, highs):
     web_port = port(config.get("webPort", 3000), "webPort")
     gateway_port = port(config.get("gatewayPort", 8089), "gatewayPort")
     gateway_config = read_config(gateway)
+    roster = config.get("readSchedulerRoster", False)
+    if type(roster) is not bool or (roster and "scheduler" not in config):
+        raise DeploymentError("readSchedulerRoster must be a boolean and requires a scheduler when enabled")
+    configured = gateway_config.get("remote")
+    named = configured.get("namedQueue") if isinstance(configured, dict) else None
+    if isinstance(named, dict) and "schedulerRoster" in named:
+        raise DeploymentError("set readSchedulerRoster in the deployment instead of supplying schedulerRoster")
 
     ports = [web_port, gateway_port]
     remote = {}
@@ -425,6 +432,18 @@ def run(deployment, web, evaluator, worker, probe, scheduler, highs):
         if resolve_databases(root, remote, "registry.database", "namedQueue.ledger"):
             copies["gateway"] = gateway_config
         check_scheduler(root, remote, queue)
+        if roster:
+            # Give all three scheduler commands the same startup snapshot
+            # as the inventory, even when the database paths were absolute.
+            if "pool" not in queue:
+                raise DeploymentError("scheduler roster requires a named pool")
+            if (queue["ledger"] != remote["namedQueue"]["ledger"]
+                    or queue["registrations"] != remote["registry"]["database"]):
+                raise DeploymentError("scheduler roster requires identical gateway and scheduler database paths")
+            fields = ("registrations", "pool", "ledger", "resourceLimits", "realizationWorkers")
+            remote["namedQueue"]["schedulerRoster"] = {field: queue[field] for field in fields}
+            copies["scheduler"] = queue
+            copies["gateway"] = gateway_config
     producers = bundled_evaluators(root, config, remote, queue)
     ports.extend(number for _, number in producers)
     if worker_config:

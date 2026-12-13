@@ -24,7 +24,8 @@
         "demand": [{ "name": "eval", "units": 1 }]
       },
       "resultWorkers": [{ "claimant": "19", "host": "127.0.0.1", "port": 50112, "timeoutMs": 1000 }],
-      "readActivities": true
+      "readActivities": true,
+      "readCapacity": true
     }
   }
 }

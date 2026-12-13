@@ -44,6 +44,7 @@ sub page {
 
 my $machines = page('/machines');
 is($machines->code, 200, 'machine status');
+unlike($machines->decoded_content, qr{Scheduler worker routes}, 'no scheduler roster for an ordinary pool');
 like($machines->decoded_content, qr{&lt;agent&gt;.*&lt;system&gt;}s, 'escaped machine labels');
 like($machines->decoded_content, qr{data-field="In use">0</td>}, 'observed zero');
 like($machines->decoded_content, qr{data-field="In use">Unknown</td>}, 'usage missing');
@@ -77,7 +78,7 @@ for my $path ('/machines', $runner) {
     local $ops->{machines} = [];
     my $html = page('/machines')->decoded_content;
     like($html, qr{No external Hydra executors are configured.*Iets on demand.*Nix store}s, 'describe direct execution');
-    unlike($html, qr{<table|Unknown|Pool slots}, 'no invented machine rows or capacity');
+    unlike($html, qr{<table|Unknown|Pool slots|Shared queue capacity}, 'no invented machine rows or capacity');
     like($html, qr{href="[^"]*/queue-runner-status"}, 'runner details');
     unlike(page($runner)->decoded_content, qr{Shared slot limits|Unknown}, 'omit absent service limits');
     my $inventory = decode_json(page('/machines', 'application/json')->content);
@@ -111,7 +112,50 @@ for my $path ('/machines', $runner) {
     local $ops->{mode} = 'scheduled';
     local $ops->{topology} = {map { $_ => 'scheduled' } qw(evaluation realization placement)};
     local $ops->{machines} = [$evaluator];
-    like(page('/machines')->decoded_content, qr{does not list its workers}, 'scheduled workers remain outside this inventory');
+    like(page('/machines')->decoded_content, qr{did not report}, 'older gateway has no scheduler roster');
+    local $ops->{realizationRoutes} = undef;
+    like(page('/machines')->decoded_content, qr{did not report}, 'unavailable roster is not an empty list');
+    $ops->{realizationRoutes} = [];
+    like(page('/machines')->decoded_content, qr{lists no worker routes}, 'reported empty roster');
+    $ops->{realizationRoutes} = ['18446744073709551615', '0', '7'];
+    @reads = ();
+    my $routes = page('/machines')->decoded_content;
+    is_deeply(\@reads, ['GET /api/v1/operations'], 'one read for evaluator and worker routes');
+    like($routes, qr{Gateway evaluator routes.*&lt;agent&gt;.*Scheduler worker routes.*Shared queue capacity}s,
+        'separate gateway, scheduler and shared capacity observations');
+    my @ids = $routes =~ m{<li class="list-inline-item"><code>([0-9]+)</code></li>}g;
+    is_deeply(\@ids, $ops->{realizationRoutes}, 'realization claimant IDs once in configured order');
+    my $payload = page('/machines', 'application/json')->content;
+    like($payload, qr/"realizationRoutes":\["18446744073709551615","0","7"\]/, 'claimant IDs remain decimal strings');
+    is(scalar @{decode_json($payload)->{machines}}, 1, 'the evaluator is the only gateway route');
+    {
+        local $ops->{topology} = undef;
+        like(page('/machines')->decoded_content, qr{did not report evaluator routes.*18446744073709551615}s,
+            'missing gateway topology does not hide the scheduler roster');
+    }
+    {
+        local $ops->{realizationRoutes} = ['7', '7'];
+        is(page('/machines')->code, 502, 'duplicate claimant cannot masquerade as another route');
+    }
+    for my $path ('/machines', $runner) {
+        local $ops->{resources} = undef;
+        like(page($path)->decoded_content, qr/Capacity readings are unavailable/, 'no capacity reading');
+        $ops->{resources} = [];
+        like(page($path)->decoded_content, qr/shared pool reported no resources/, 'empty pool');
+        $ops->{resources} = [
+            {name => '<cpu>', capacity => 9223372036854775807, charged => 1, free => 9223372036854775806},
+            {name => '0', capacity => 0, charged => 0, free => 0},
+        ];
+        @reads = ();
+        my $html = page($path)->decoded_content;
+        is_deeply(\@reads, ['GET /api/v1/operations'], 'same operations response');
+        like($html, qr{Shared queue capacity.*&lt;cpu&gt;.*9223372036854775807.*9223372036854775806}s,
+            'exact pool quantities and escaped name');
+        like($html, qr{data-field="Free">0</td>}, 'zero remains visible');
+        my $json = page($path, 'application/json')->content;
+        like($json, qr/"free":9223372036854775806\b/, 'large integer preserved in JSON');
+        is_deeply(decode_json($json)->{resources}, $ops->{resources}, 'same ordered shared resources');
+    }
 }
 {
     local $ops->{topology} = {evaluation => 'service', realization => 'worker', placement => 'direct'};

@@ -456,6 +456,60 @@ rejects('invalid jobset path component', $list, 200, {jobsets => [{%{$rows->[0]}
     is($elapsed->(1250), '1.250s', 'subsecond precision');
     is($elapsed->(90061005), '1d 1h 1m 1.005s', 'multi-day duration');
 }
+{
+    my $ops = {mode => 'scheduled', machines => [], jobsets => [],
+        evaluationSlots => undef, realizationSlots => undef};
+    my $read = sub { $gateway->operations };
+    is_deeply(reply($read, 200, {operations => $ops}), $ops, 'legacy operations without capacity');
+    my $empty = {name => '0', capacity => 0, charged => 0, free => 0};
+    my $large = {name => 'pool', capacity => 9223372036854775807,
+        charged => 9223372036854775806, free => 1};
+    my $other = {name => 'pool ', capacity => 9007199254740993, charged => 1, free => 9007199254740992};
+    for my $value (undef, [], [$large, $empty, $other]) {
+        my $sample = {%$ops, resources => $value};
+        is_deeply(reply($read, 200, {operations => $sample}), $sample, 'preserve null, empty and ordered capacity');
+    }
+    $ops->{topology} = {map { $_ => 'scheduled' } qw(evaluation realization placement)};
+    $ops->{resources} = [$large];
+    my $row = reply($read, 200, {operations => $ops})->{resources}[0];
+    is(encode_json([@$row{qw(capacity charged free)}]), '[9223372036854775807,9223372036854775806,1]',
+        'resource quantities stay exact JSON numbers');
+    for my $bad ({name => " \t\n\r"}, {name => 0}, {capacity => '0'}, {charged => -1},
+                 {free => $no}, {free => undef}, {free => 0.5}, {charged => 1}, {diagnostic => 'extra'},
+                 {capacity => 9223372036854775808, charged => 9223372036854775808}) {
+        rejects('invalid capacity observation', $read, 200, {operations => {%$ops, resources => [{%$empty, %$bad}]}});
+    }
+    for my $bad ({}, [$empty, $empty], [{%$large, free => 0}], [{%$other, charged => 0}]) {
+        rejects('inconsistent resource inventory', $read, 200, {operations => {%$ops, resources => $bad}});
+    }
+    rejects('capacity outside scheduled mode', $read, 200, {operations => {%$ops, mode => 'remote', resources => []}});
+    rejects('capacity conflicts with topology', $read, 200,
+        {operations => {%$ops, topology => {%{$ops->{topology}}, placement => 'direct'}}});
+}
+{
+    my $read = sub { $gateway->operations };
+    my $ops = {mode => 'scheduled', jobsets => [], machines => [],
+        evaluationSlots => undef, realizationSlots => undef,
+        topology => {map { $_ => 'scheduled' } qw(evaluation realization placement)}};
+    my $routes = ['18446744073709551615', '0', '9007199254740993', '9007199254740992'];
+    for my $value (undef, [], $routes) {
+        my $sample = {%$ops, realizationRoutes => $value};
+        my $reply = reply($read, 200, {operations => $sample});
+        is(encode_json([$reply->{realizationRoutes}]), encode_json([$value]),
+            'preserve null, empty, or ordered decimal claimant IDs');
+        is_deeply($reply->{machines}, [], 'a claimant is not an observed machine');
+    }
+    for my $bad ({}, [''], ['00'], ['+1'], ['-1'], ['1 '], ['1', '1'],
+                 [undef], [$no], [0], [18446744073709551615], ['18446744073709551616']) {
+        rejects('invalid realization roster', $read, 200, {operations => {%$ops, realizationRoutes => $bad}});
+    }
+    is_deeply(reply($read, 200, {operations => {%$ops, topology => undef, realizationRoutes => []}})->{realizationRoutes},
+        [], 'an empty roster is independent of executor metadata');
+    rejects('roster outside scheduled mode', $read, 200,
+        {operations => {%$ops, mode => 'remote', realizationRoutes => ['1']}});
+    rejects('roster conflicts with placement', $read, 200,
+        {operations => {%$ops, realizationRoutes => ['1'], topology => {%{$ops->{topology}}, placement => 'direct'}}});
+}
 $run->{status} = 'other';
 rejects('unknown run status', $read, 200, $latest);
 is(reply($read, 404, {code => 'unknown_jobset'}), undef, 'absent jobset');

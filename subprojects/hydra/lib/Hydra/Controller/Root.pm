@@ -490,6 +490,7 @@ sub _gatewayRunner {
     my ($self, $c) = @_;
     my $ops = $c->controller('Jobset')->gatewayRequest($c, sub { $_[0]->operations });
     my %overview = map { $_ => $ops->{$_} } qw(mode topology evaluationSlots realizationSlots);
+    $overview{resources} = $ops->{resources} if exists $ops->{resources};
     my $jobsets = $ops->{jobsets};
     $overview{configured} = scalar @$jobsets;
     $overview{enabled} = 0 + grep { $_->{enabled} } @$jobsets;
@@ -547,6 +548,8 @@ sub machines :Local Args(0) {
             +{ map { $_ => $machine->{$_} } qw(role name systems profiles slots inUse) }
         } @{$ops->{machines}};
         my $result = {mode => $ops->{mode}, topology => $ops->{topology}, machines => \@roles};
+        $result->{resources} = $ops->{resources} if exists $ops->{resources};
+        $result->{realizationRoutes} = $ops->{realizationRoutes} if exists $ops->{realizationRoutes};
         my %columns;
         for my $role (@roles) {
             $columns{systems} = 1 if @{$role->{systems}};

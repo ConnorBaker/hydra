@@ -23,8 +23,9 @@ open Hydra.Completion in
 private def catalog (sqlite database : System.FilePath) : IO Unit := do
   let source := database.addExtension "registrations"
   let ledger := database.addExtension "ledger"
-  let config : NamedQueue.Config := ⟨ledger, "fixture", #[⟨"cpu", 4⟩],
-    .single ⟨"evaluator", 17, 7, #[⟨"cpu", 1⟩]⟩, none, false⟩
+  let config : NamedQueue.Config := {
+    ledger, pool := "fixture", resourceLimits := #[⟨"cpu", 4⟩]
+    evaluation := .single ⟨"evaluator", 17, 7, #[⟨"cpu", 1⟩]⟩ }
   let registry ← SQLiteJobsetRunRegistry.openRegistry sqlite source
   discard <| SQLiteRealizationRegistration.openRegistration sqlite source
     DurableQueue.firstRealization DurableQueue.lastRealization
