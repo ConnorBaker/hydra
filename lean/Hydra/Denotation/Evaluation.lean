@@ -66,6 +66,20 @@ public theorem lookup_present_iff (discovery : Discovery Name Job Diagnostic) (n
     (job : Job) : discovery.lookup name = .present job ↔ discovery.report name = some (.ok job) :=
   lookup_report_iff discovery name (.ok job)
 
+/-- A diagnostic is visible as soon as its report is accepted. -/
+public theorem lookup_error_iff (discovery : Discovery Name Job Diagnostic) (name : Name)
+    (diagnostic : Diagnostic) :
+    discovery.lookup name = .error diagnostic ↔ discovery.report name = some (.error diagnostic) :=
+  lookup_report_iff discovery name (.error diagnostic)
+
+/-- Without a report or a coverage witness, the answer is unknown. -/
+public theorem lookup_unknown_iff (discovery : Discovery Name Job Diagnostic) (name : Name) :
+    discovery.lookup name = .unknown ↔ discovery.report name = none ∧ name ∉ discovery.coverage := by
+  classical
+  cases reported : discovery.report name with
+  | none => simp [lookup, reported]
+  | some answer => cases answer <;> simp [lookup, reported]
+
 /-- A later discovery view preserves every previously accepted named report. -/
 public abbrev ExtendsReports (earlier later : Discovery Name Job Diagnostic) : Prop :=
   ∀ name answer, earlier.report name = some answer → later.report name = some answer

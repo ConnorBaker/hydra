@@ -74,6 +74,7 @@ public import Hydra.Denotation.RetentionRelease
 public import Hydra.Denotation.RoutedQuiescence
 public import Hydra.Denotation.SchedulerProgress
 public import Hydra.Denotation.ScopedCompletionObservations
+public import Hydra.Denotation.Service
 public import Hydra.Denotation.ShardAssembly
 public import Hydra.Denotation.ShardAuthority
 public import Hydra.Denotation.ShardReportAuthority

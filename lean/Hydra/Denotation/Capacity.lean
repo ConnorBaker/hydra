@@ -26,6 +26,14 @@ public def withinCapacity [AddCommMonoid Quantity] [LE Quantity] (limit : Resour
     (charge : Allocation → Resource → Quantity) (active : Finset Allocation) : Prop :=
   ∀ resource, load charge active resource ≤ limit resource
 
+/-- Capacity bounds the total charge of the full allocation set on each resource. -/
+public theorem withinCapacity_iff [AddCommMonoid Quantity] [LE Quantity]
+    (limit : Resource → Quantity) (charge : Allocation → Resource → Quantity)
+    (holds : Finset Allocation) :
+    withinCapacity limit charge holds ↔
+      ∀ r, (∑ h ∈ holds, charge h r) ≤ limit r :=
+  Iff.rfl
+
 /-- Check the supplied snapshot by enumerating the resources of the scope.
 Coordinating concurrent admissions against a current snapshot is a separate operation. -/
 public def checkWithinCapacity [Fintype Resource] [AddCommMonoid Quantity] [LE Quantity]
