@@ -67,6 +67,8 @@ let
   };
 in
 {
+  inherit libraries;
+
   groups = lib.mapAttrs (
     id: files:
     describe files (lib.tail (closure [ id ] imports))

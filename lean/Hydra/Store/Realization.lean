@@ -70,12 +70,10 @@ private theorem observeOutputs_scope {client : Nix.Client} {storeDir : System.Fi
     {document : Document} {derivationPath : String} {report : Json} {bundle : Bundle}
     (observed : observeOutputs client storeDir document derivationPath report = .ok bundle) :
     bundle.derivationPath = derivationPath ∧ bundle.client = client ∧ bundle.storeDir = storeDir := by
-  cases paths : readOutputPaths storeDir document derivationPath report with
-  | error cause => simp [observeOutputs, paths] at observed
-  | ok outputs =>
-    simp [observeOutputs, paths] at observed
-    subst bundle
-    exact ⟨rfl, rfl, rfl⟩
+  unfold observeOutputs at observed
+  cases paths : readOutputPaths storeDir document derivationPath report <;>
+    rw [paths] at observed <;> cases observed
+  exact ⟨rfl, rfl, rfl⟩
 
 /-- Interpret the stdout of a successful `nix build --store <client.store> --json`
 with one concrete derivation installable. The caller supplies the v4 document

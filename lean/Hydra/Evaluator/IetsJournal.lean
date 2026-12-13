@@ -122,7 +122,6 @@ public theorem prelaunch_lookup_unknown {Id Key Provenance : Type*}
     let reports : ReportStream.Reports (List String) Iets.Job Iets.Diagnostic := .empty
     let marker : ReportStream.EndMarker (List String) TerminalOutcome := ⟨0, .prelaunchRejected diagnostic, none⟩
     (reports.project source (some marker)).discovery.lookup name = .unknown := by
-  classical
   intro reports marker
   let discovery := (reports.project source (some marker)).discovery
   change discovery.lookup name = .unknown
@@ -130,11 +129,10 @@ public theorem prelaunch_lookup_unknown {Id Key Provenance : Type*}
     simp [reports, ReportStream.Reports.report, ReportStream.Reports.empty]
   have noReport : discovery.report name = none := by
     simp [discovery, Hydra.Evaluation.Prefix.discovery, ReportStream.Reports.project_report, missing]
-  by_cases covered : name ∈ discovery.coverage
-  · have absent := (Hydra.Evaluation.Discovery.lookup_absent_iff discovery name).mpr ⟨noReport, covered⟩
-    have certified := ((reports.lookup_absent_iff source marker name).mp absent).2.2
-    simp [marker] at certified
-  · simp [Hydra.Evaluation.Discovery.lookup, noReport, covered]
+  refine (Hydra.Evaluation.Discovery.lookup_unknown_iff discovery name).mpr ⟨noReport, ?_⟩
+  intro covered
+  have absent := (Hydra.Evaluation.Discovery.lookup_absent_iff discovery name).mpr ⟨noReport, covered⟩
+  exact ((reports.lookup_absent_iff source marker name).mp absent).2.2
 
 /-- Capture an invocation under the caller's immutable source binding. The
 generic capture operation commits each report and handles uncertain writes. -/

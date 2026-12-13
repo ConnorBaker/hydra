@@ -2,7 +2,8 @@ module
 
 public import Cslib.Languages.Mech.Choreography.Basic
 public import Cslib.Languages.StatefulProcesses.Network
-public import Hydra.Jobset.Service
+public import Hydra.Protocol.JobsetGateway.Core
+import all Hydra.Protocol.JobsetGateway.Core
 
 /-! One logical caller request to an already selected jobset authority.
 Replies depend on the operation and its key. A transport cut and a returned
@@ -11,21 +12,7 @@ unavailability observation both leave the effect of a trigger uncertain. -/
 namespace Hydra.Protocol.JobsetGateway
 
 open Cslib Cslib.StatefulProcesses
-open Hydra.Jobset (Command Summary Detail TriggerResult)
-
-/-- The result type of a successful observation. An absent detail applies to
-the requested key. Any present detail identifies that exact key. -/
-public abbrev Reply : Command → Type
-  | .list => Array Summary
-  | .read project name => Option { detail : Detail // detail.project = project ∧ detail.name = name }
-  | .trigger _ _ _ _ => TriggerResult
-
-/-- The observable result of a call when the authority sends a reply. -/
-public inductive Result (command : Command) where
-  /-- The authority returned an observation of the requested operation. -/
-  | observed (reply : Reply command)
-  /-- The authority could not return an observation of the operation. -/
-  | unavailable
+open Hydra.Jobset (Command Detail)
 
 /-- Phases of the caller's session for one exact command. -/
 public inductive Phase (command : Command) where
@@ -212,31 +199,12 @@ public theorem exchange_trace (observes : Observes) (request : Command) (gateway
     exact .call (.cons .var .nil) ⟨rfl, observed⟩
   exact ⟨final, .stepL (requestStep observes request gatewayValue) (.stepL received .refl), rfl, fun _ => rfl⟩
 
-/-- Check a service read before exposing it. A wrong key is a service failure,
-distinct from a successful lookup of an absent key. -/
-public def checkedRead (project name : String) (answer : Option Detail) : Result (.read project name) :=
-  match answer with
-  | none => .observed none
-  | some detail =>
-    if h : detail.project = project ∧ detail.name = name then .observed (some ⟨detail, h⟩)
-    else .unavailable
-
 /-- The bridge exposes the original detail exactly when both names match. -/
 public theorem checkedRead_observed_iff (project name : String) (detail : Detail) :
     (∃ reply, checkedRead project name (some detail) = .observed reply ∧
       reply.map Subtype.val = some detail) ↔ detail.project = project ∧ detail.name = name := by
   simp only [checkedRead]
   split <;> simp_all
-
-/-- A durable registration or replay requires an explicit occurrence identity.
-The service remains responsible for the actual durable binding. -/
-public def checkedTrigger (project name : String) (force : Bool) (identity : Option String)
-    (answer : TriggerResult) : Result (.trigger project name force identity) :=
-  match answer with
-  | .registered run replayed =>
-    if identity.any (fun id => !id.trimAscii.isEmpty) then .observed (.registered run replayed)
-    else .unavailable
-  | other => .observed other
 
 /-- A nonblank identity is necessary and sufficient for the bridge to
 preserve a returned registration with its exact run and replay flag. -/
@@ -246,18 +214,6 @@ public theorem checkedTrigger_registered_iff (project name : String) (force : Bo
       .observed (.registered run replayed) ↔ identity.any (fun id => !id.trimAscii.isEmpty) = true := by
   simp only [checkedTrigger]
   split <;> simp_all
-
-/-- Service response before correlating a detail with the requested key. -/
-public abbrev ServiceReply : Command → Type
-  | .list => Array Summary
-  | .read .. => Option Detail
-  | .trigger .. => TriggerResult
-
-/-- Interpret one service response at the original decoded command. -/
-public def checkReply : (request : Command) → ServiceReply request → Result request
-  | .list, summaries => .observed summaries
-  | .read project name, detail => checkedRead project name detail
-  | .trigger project name force identity, answer => checkedTrigger project name force identity answer
 
 /-- The reply type imposes the read key. For durable success, additionally
 require an explicit identity. Authorization and history remain separate. -/

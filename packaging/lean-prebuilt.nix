@@ -2,6 +2,7 @@
   pkgs,
   leanToolchain,
   modules,
+  commonModules ? [ ],
 }:
 let
   inherit (pkgs) lib;
@@ -109,7 +110,13 @@ let
     group:
     let
       shared = imports group modules;
-      base = if shared == [ ] then null else build group shared null;
+      # Start with the shared imports used by the smaller role. Other
+      # readers can extend the same package tree with the remaining imports.
+      common = imports group commonModules;
+      remaining = lib.subtractLists common shared;
+      extend = base: extra: if extra == [ ] then base else build group extra base;
+      base = extend null common;
+      full = extend base remaining;
     in
     group
     // {
@@ -118,9 +125,10 @@ let
       forModules =
         names:
         let
-          extra = lib.subtractLists shared (imports group names);
+          requested = imports group names;
+          needsFull = common == [ ] || lib.intersectLists remaining requested != [ ];
         in
-        if extra == [ ] then base else build group extra base;
+        extend (if needsFull then full else base) (lib.subtractLists shared requested);
     };
   built = map prebuild groups;
 in

@@ -102,7 +102,7 @@ private theorem addPaths_lookup
       cases first with
       | mk firstName firstPath =>
         simp only [Prod.mk.injEq, List.mem_cons]
-        aesop
+        grind
 
 /-- Extend these observations with all the named outputs observed together
 in a bundle. The paths must have one common store scope. Each existing

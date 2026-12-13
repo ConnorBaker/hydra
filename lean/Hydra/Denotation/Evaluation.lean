@@ -1,6 +1,6 @@
 module
 
-public import Mathlib.Data.Set.Basic
+public import Mathlib.Data.Set.Operations
 
 /-!
 # Evaluation observations
@@ -155,9 +155,10 @@ public theorem lookup_restrict (discovery : Discovery Name Job Diagnostic) (scop
     (name : Name) :
     (discovery.restrict scope).lookup name =
       (if name ∈ scope then discovery.lookup name else .unknown) := by
+  have inter : name ∈ discovery.coverage ∩ scope ↔ name ∈ discovery.coverage ∧ name ∈ scope := Iff.rfl
   by_cases inside : name ∈ scope
-  · cases reported : discovery.report name <;> simp [lookup, restrict, Set.mem_inter_iff, inside, reported]
-  · simp [lookup, restrict, Set.mem_inter_iff, inside]
+  · cases reported : discovery.report name <;> simp [lookup, restrict, inter, inside, reported]
+  · simp [lookup, restrict, inter, inside]
 
 /-- The same reports can support either absence or uncertainty. -/
 public theorem reports_do_not_determine_absence :
@@ -166,7 +167,7 @@ public theorem reports_do_not_determine_absence :
         covered.lookup () = .absent ∧ uncovered.lookup () = .unknown := by
   refine ⟨⟨fun _ => none, Set.univ⟩, ⟨fun _ => none, ∅⟩, rfl, ?_, ?_⟩
   · simp [lookup]
-  · simp [lookup]
+  · exact (lookup_unknown_iff _ _).mpr ⟨rfl, id⟩
 
 /-- Extending only the report bindings can replace an observed absence with
 presence even if the coverage scope stays fixed. -/

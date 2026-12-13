@@ -34,9 +34,11 @@ let
   external = files: lib.unique (lib.concatMap (file: graph.${file}.external) files);
   # A private import must not invalidate other applications' external artifacts.
   shared = lib.filterAttrs (_: unit: unit.shared) production.groups;
+  sharedFiles = lib.concatMap (unit: unit.files) (builtins.attrValues shared);
   setupLake = import ./lean-prebuilt.nix {
     inherit pkgs leanToolchain;
-    modules = external (lib.concatMap (unit: unit.files) (builtins.attrValues shared));
+    modules = external sharedFiles;
+    commonModules = external (lib.intersectLists (production.libraries.direct or [ ]) sharedFiles);
   };
   helper = "hydra-managed-build";
   boundary = "lean/Hydra/Agent/NixExecutionBoundary.lean";

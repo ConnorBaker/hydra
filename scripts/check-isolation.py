@@ -139,10 +139,26 @@ def check_direct(state, graph, root):
         "Hydra.Web.Jobsets.Remote", "Hydra.Web.Jobsets.NativeWorker", "Hydra.Web.Jobsets.Durable",
         "Hydra.Web.Jobsets.PostgresMode", "Hydra.Web.Jobsets.SQLiteMode", "Hydra.Evaluator.Remote",
         "Hydra.Scheduler.Grpc", "Hydra.Scheduler.Highs",
+        "Hydra.Agent", "Hydra.Store.DerivationReplica", "Hydra.Store.PublicationEvidence",
+        "Hydra.Protocol.JobsetGateway", "Hydra.Denotation.Capacity", "Hydra.Denotation.Availability",
+        "Hydra.Scheduler.Placement", "Hydra.Scheduler.Snapshot",
     }
     unexpected = forbidden.intersection(graph[f]["module"] for f in staged)
     if unexpected:
-        raise SystemExit(f"Service modules in the direct gateway: {sorted(unexpected)}")
+        raise SystemExit(f"Unexpected modules in the direct gateway: {sorted(unexpected)}")
+
+    # Check every layer of the Mathlib prebuild, including inherited caches.
+    # lean-prebuilt.nix generates one import per requested root in buildCommand.
+    family = ("Batteries", "Cslib", "Mathlib")
+    needed = {m for f in expected for m in graph[f]["external"] if m.partition(".")[0] in family}
+    layers = [p for p in paths if p.endswith("-hydra-lean-mathlib-dependencies.drv")]
+    prepared = set()
+    if layers:
+        query = ["nix-store", *opts, "--query", "--binding", "buildCommand", *layers]
+        commands = subprocess.check_output(query, text=True)
+        prepared = {line.removeprefix("import ") for line in commands.splitlines() if line.startswith("import ")}
+    if prepared != needed:
+        raise SystemExit(f"Direct Mathlib prebuild differs from imports: {sorted(prepared ^ needed)}")
 
 
 def check(base):

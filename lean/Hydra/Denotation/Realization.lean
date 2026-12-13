@@ -1,6 +1,6 @@
 module
 
-public import Mathlib.Data.Set.Prod
+public import Mathlib.Data.Set.Operations
 
 /-! Joint observations of named outputs of a realization witness, and
 resolution of output-name chains in a fixed selection of witnesses.
@@ -20,11 +20,13 @@ public theorem independent_projections_exact_iff (joint : Set (A × B)) :
     rw [← equal]
     exact ⟨⟨x, hx, rfl⟩, ⟨y, hy, rfl⟩⟩
   · intro recombine
-    apply le_antisymm
-    · rintro ⟨a, b⟩ ⟨⟨x, hx, ha⟩, ⟨y, hy, hb⟩⟩
+    apply Set.ext
+    rintro ⟨a, b⟩
+    constructor
+    · rintro ⟨⟨x, hx, ha⟩, ⟨y, hy, hb⟩⟩
       simpa only [ha, hb] using recombine x hx y hy
-    · intro pair hp
-      exact ⟨⟨pair, hp, rfl⟩, ⟨pair, hp, rfl⟩⟩
+    · intro hp
+      exact ⟨⟨(a, b), hp, rfl⟩, ⟨(a, b), hp, rfl⟩⟩
 
 /-- The two equal-coordinate Boolean pairs permit a mixed pair in the
 product of their projections. No admissible pair witnesses that answer. -/

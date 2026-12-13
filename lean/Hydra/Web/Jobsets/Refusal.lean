@@ -39,7 +39,7 @@ private theorem Pool.run_refusal {α} (pool : Pool) (system : String) (work : Wo
         cases hr : (call u).val <;> rw [hr] at h <;> cases h; cases he
   · rename_i no
     have hp {α} (x : α) : (pure x : BaseIO α) s = ⟨x, s⟩ := rfl
-    simp [no, hp]
+    simp [no, hp, and_assoc]
     intro _
     exact Failure.failed.injEq _ _ |>.to_iff.trans eq_comm
 
@@ -169,7 +169,7 @@ public theorem Config.runtime_failed_iff (c : Config) (processes : Option Evalua
   obtain ⟨pool, _, opened, h⟩ := started
   have hw : pool.workers = workers := by
     cases planner with
-    | none => exact inventory workers (pure ∘ Scheduler.Snapshot.plan) pool _ _ opened
+    | none => exact inventory workers (pure ∘ Scheduler.Snapshot.planFast) pool _ _ opened
     | some p => exact inventory workers p pool _ _ opened
   cases h
   rw [Runtime.observeBundleFrom_failed_iff]

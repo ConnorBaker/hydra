@@ -2,6 +2,7 @@ module
 
 public import Hydra.Protocol.JobsetGateway.Service
 public import Mathlib.Data.Set.Basic
+import all Hydra.Protocol.JobsetGateway.Core
 import all Init.System.IO
 import all Init.System.ST
 
@@ -14,22 +15,6 @@ namespace Hydra.Protocol.JobsetGateway
 open Hydra.Jobset (Command Service)
 
 local notation "Token" => ST.Internal.Void IO.RealWorld
-
-/-- Select the service action with the complete decoded command. -/
-public def invoke (service : Service) : (c : Command) → IO (ServiceReply c)
-  | .list => service.list
-  | .read p n => service.read p n
-  | .trigger p n f k => service.trigger p n f k
-
-/-- Check the service result before delivery. A reporting failure after a
-service exception leaves the response unavailable. -/
-public def handle (service : Service) (report : IO.Error → IO Unit) (c : Command) :
-    IO (Result c) := do
-  match ← (invoke service c).toBaseIO with
-  | .ok reply => return checkReply c reply
-  | .error cause =>
-    discard (report cause).toBaseIO
-    return .unavailable
 
 /-- The post-state on exception includes the attempt to report it. -/
 public theorem handle_outcome (service : Service) (report : IO.Error → IO Unit)

@@ -240,7 +240,8 @@ public theorem lookup_absent_iff (reports : Reports Name Job Diagnostic)
   by_cases complete : reports.Complete marker.reportCount
   · simpa [project, complete, openPrefix] using
       (openPrefix reports source).finish_lookup_absent_iff marker.terminal marker.certificate rfl name
-  · simp [project, complete, Discovery.lookup_absent_iff, Prefix.discovery, openPrefix, Phase.coverage]
+  · have empty : name ∉ (∅ : Set Name) := id
+    simp [project, complete, Discovery.lookup_absent_iff, Prefix.discovery, openPrefix, Phase.coverage, empty]
 
 /-- A terminal marker arriving ahead of a declared report cannot establish absence. -/
 public theorem lookup_not_absent_of_gap (reports : Reports Name Job Diagnostic)

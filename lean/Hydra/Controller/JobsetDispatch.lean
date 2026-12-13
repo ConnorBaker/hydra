@@ -1,8 +1,8 @@
 module
 
-public import Hydra.Agent
+public import Hydra.Agent.Direct
 public import Hydra.Scheduler
-public import Hydra.Scheduler.Snapshot
+public import Hydra.Scheduler.Snapshot.Basic
 import Std.Data.HashSet.Basic
 import Std.Sync.Mutex
 
@@ -96,9 +96,9 @@ public def Pool.openWith (workers : Array Worker) (planner : Planner) : IO Pool 
     stores := stores.insert worker.store
   return ⟨workers, planner, ← Std.Mutex.new ⟨Array.replicate workers.size 0, 0⟩, ← Std.Condvar.new⟩
 
-/-- Use the local finite reference planner with the same admission checks. -/
+/-- Use the local reference planner with running resource totals. -/
 public def Pool.open (workers : Array Worker) : IO Pool :=
-  Pool.openWith workers (pure ∘ Snapshot.plan)
+  Pool.openWith workers (pure ∘ Snapshot.planFast)
 
 private def Pool.resources (pool : Pool) (running : Array Nat) : Array Snapshot.Resource :=
   pool.workers.mapIdx fun index worker => ⟨worker.name, worker.slots, running[index]?.getD 0⟩
@@ -145,7 +145,7 @@ private def Pool.acquire (pool : Pool) (system request : String) : IO Acquisitio
     let some observed ← pool.waitCapacity system | return .cancelled
     let snapshot := pool.snapshot system request observed
     let plan ← IO.ofExcept (← pool.planner snapshot)
-    IO.ofExcept (snapshot.validate plan)
+    IO.ofExcept (snapshot.validateFast plan)
     let some choice := plan.selected[0]? | return .deferred
     let some index := pool.workers.findIdx? (·.name == choice.alternative.machine)
       | throw (IO.userError "placement selected an unknown realization worker")

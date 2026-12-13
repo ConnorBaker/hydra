@@ -307,9 +307,8 @@ public theorem lookup_unknown_of_pending (state : State Name Job Diagnostic Term
     (source : InputObservation Id Key Provenance) (name : Name)
     (pending : state.ready = none) (missing : state.reports.report name = none) :
     (state.project source).discovery.lookup name = .unknown := by
-  classical
   rw [project_eq, pending]
-  simp [Prefix.discovery, Discovery.lookup, Phase.coverage, missing]
+  exact (Discovery.lookup_unknown_iff _ _).mpr ⟨missing, id⟩
 
 /-- A report arriving at position one is visible before position zero. Its replay after
 the marker stutters. An unrelated missing name becomes absent when position zero arrives. -/

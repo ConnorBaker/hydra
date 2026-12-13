@@ -1,6 +1,6 @@
 module
 
-public import Hydra.Agent
+public import Hydra.Agent.Direct
 public import Hydra.Controller
 public import Hydra.Controller.JobsetDispatch
 public import Hydra.Web.Jobsets.Definition

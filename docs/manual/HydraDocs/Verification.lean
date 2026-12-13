@@ -93,11 +93,30 @@ An edit confined to one program should leave unrelated programs’ derivations u
 
 Nix follows each Lean executable’s imports through `packaging/lean-imports.json` and links it separately. The five Rust workspace programs build separately with the same workspace features.
 
-`packaging/lean-roles.nix` lists library imports shared by production roles. Nix uses these hints to group modules for caching. A program reuses a group only if it needs all its sources and prerequisites. A smaller import can compile a subset separately. Private imports can extend the cached external packages for one program. Changes to the hints, shared dependencies or helpers can affect several programs.
+Build the {bpref "direct-jobset-profile"}[direct gateway] alone with `nix build -L --no-link .#hydra-lean-runtime.components.hydra-direct-gateway`. If your Lean code relied on transitive imports, add the modules it needs explicitly.
 
-Leave the hints in place when adding an import. If you rename or remove a listed library, update its hint. The isolation check flags missing libraries.
+:::table +header
+* * Direct gateway imports
+  * Additional client import
+* * `Hydra.Agent.Direct` for selected builds
+  * `Hydra.Agent` for replica staging
+* * `Hydra.Scheduler.Snapshot.Basic` for indexed planning and validation
+  * `Hydra.Scheduler.Snapshot` for the reference model and the {bpref "snapshot-planner-equivalence"}[planner] and {bpref "snapshot-validation-equivalence"}[validator] proofs
+* * `Hydra.Protocol.JobsetGateway.Core` for checked replies
+  * `Hydra.Protocol.JobsetGateway.Handler` for {bpref "jobset-gateway-substitution"}[caller trace proofs]
+:::
 
-In the pinned Lean shell, regenerate the graph after changing imports, source paths or Lake targets with `python3 scripts/check-lean.py --update-imports`. Run `nix build --no-link .#checks.x86_64-linux.lean-imports` to compare it with source headers. With flake inputs cached, run `python3 scripts/check-isolation.py` in the same shell to compare package paths after edits to temporary copies of tracked files. Build the affected component and run its fixtures to check linking and execution.
+The direct pool defaults to `planFast` and checks proposals with `validateFast`. In proofs relating them to the reference operations, rewrite with `Snapshot.plan_eq_fast` and `Snapshot.validate_eq_fast` where `rfl` no longer suffices.
+
+`Hydra.Denotation.Evaluation` and `Hydra.Denotation.Realization` import `Mathlib.Data.Set.Operations`. Import `Mathlib.Data.Set.Basic` or `Mathlib.Data.Set.Prod` explicitly if you need their additional lemmas.
+
+`packaging/lean-roles.nix` guides cache sharing. A program reuses a group only if it needs all its sources and prerequisites. A smaller import can compile a subset separately. Leave the hints in place when adding an import. Update a hint if you rename or remove a listed library.
+
+Nix groups Batteries, CSLib and Mathlib together. On a cold build, the direct gateway starts with just the shared imports it needs from this group. Lake builds their transitive dependencies. Nix can still fetch whole package sources. Other programs can extend this cache with the remaining shared imports and then add private imports. A cold full build pays for an extra link before compiling the remaining imports. Adopting this layout can cause a one-time rebuild of programs whose sources stayed the same.
+
+In the pinned Lean shell, regenerate the graph after changing imports, source paths or Lake targets with `python3 scripts/check-lean.py --update-imports`. Run `nix build --no-link .#checks.x86_64-linux.lean-imports` to compare it with source headers.
+
+With flake inputs cached, run `python3 scripts/check-isolation.py` in the same shell to compare package paths after edits to temporary copies of tracked files. For `hydra-local-direct`, this check also compares staged Lean sources and requested Batteries, CSLib and Mathlib imports with the import graph. Build the affected component and run its fixtures to check linking and execution.
 
 Run `nix build -L --no-link .#checks.x86_64-linux.lean-laws` for the standalone journal, recovery, allocation and publication checks. To run the collector and mixed-journal check on its own, use `nix build -L --no-link .#checks.x86_64-linux.iets-inventory-journal`.
 

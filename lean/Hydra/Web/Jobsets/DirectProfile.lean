@@ -1,5 +1,6 @@
 module
 
+public import Hydra.Scheduler.Snapshot
 public import Hydra.Web.Jobsets
 public import Hydra.Web.Jobsets.Gateway
 import all Hydra.Web.Jobsets.Gateway
@@ -77,6 +78,7 @@ public theorem Config.runtime_direct {config : Config} {processes : Option Hydra
     · cases opened
     · obtain ⟨pool, _, used, opened⟩ := EST.bind_ok.mp opened
       cases opened
+      rw [Hydra.Scheduler.Snapshot.plan_eq_fast]
       exact ⟨trivial, rfl, pool, used, rfl⟩
     · cases opened
   · cases opened

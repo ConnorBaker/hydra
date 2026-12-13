@@ -1,3 +1,4 @@
+import Hydra.Protocol.JobsetGateway.Handler
 import Hydra.Web.Http
 import Hydra.Web.Jobsets.GatewayObservation
 import Hydra.EST

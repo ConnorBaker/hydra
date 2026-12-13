@@ -211,10 +211,10 @@ In `lean-tests/PhaseAdvice.lean`, reversing request order passes projected valid
 
 The {ref "local-planner-deployment"}[launcher] supports reference and HiGHS planners.
 
-:::definition "direct-gateway-placement" (parent := "placement-implementation") (uses := "grpc-snapshot-planner, snapshot-placement-validation") (lean := "Hydra.Controller.JobsetDispatch.Planner, Hydra.Controller.JobsetDispatch.Pool.openWith, Hydra.Controller.JobsetDispatch.Pool.run, Hydra.Scheduler.Grpc.configuredPlanner")
-The local gateway offers eligible workers by observed derivation system, with trusted inventory, slot limits and live process charges. It defaults to finite planning or calls the advisory gRPC service.
+:::definition "direct-gateway-placement" (parent := "placement-implementation") (uses := "grpc-snapshot-planner, snapshot-placement-validation, snapshot-planner-equivalence, snapshot-validation-equivalence") (lean := "Hydra.Controller.JobsetDispatch.Planner, Hydra.Controller.JobsetDispatch.Pool.open, Hydra.Controller.JobsetDispatch.Pool.openWith, Hydra.Controller.JobsetDispatch.Pool.run, Hydra.Scheduler.Grpc.configuredPlanner")
+With a configured pool for process-local jobsets, the dispatcher trusts the roster to identify workers that support the observed derivation system. It supplies their slot limits and current pool charges. Both gateways default to the indexed finite planner. The full gateway can instead request advice over gRPC.
 
-The dispatcher plans outside the pool lock, validates the reply, then rechecks and charges the selected worker under lock. Contention can require replanning. Empty, invalid or absent advice issues no call. Durable admission requires a route fixed before grant and recoverable from it.
+The dispatcher plans outside the pool lock, checks the reply with the indexed validator, then rechecks and charges the selected worker under lock. Contention can require replanning. A planner failure, invalid reply or empty selection prevents a worker call. Durable admission requires a route fixed before grant and recoverable from it.
 :::
 
 :::theorem "maximum-cardinality-advice" (parent := "placement-implementation") (uses := "phase-advice-effect, snapshot-placement-service") (lean := "Hydra.Protocol.Placement.Service.maximumCardinality, Hydra.Protocol.Placement.Service.maximumCardinality_advice_iff, Hydra.Protocol.Placement.Service.excludes_maximumCardinality")
