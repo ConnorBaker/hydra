@@ -32,7 +32,7 @@
 # Lean tools
 /.lake/
 /lean/.lake/
-/packages/*/.lake/
+/packages/**/.lake/
 /services/*/.lake/
 /.beam/
 /_out/

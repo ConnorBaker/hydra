@@ -6,11 +6,11 @@ warningAsError = true
 
 [[require]]
 name = "hydra-lib-notifications"
-path = "../notifications"
+path = "../core"
 
 [[require]]
 name = "hydra-lib-sql"
-path = "../sql"
+path = "../../sql"
 
 [[lean_lib]]
 globs = [ "HydraNotificationsSQLite.+" ]

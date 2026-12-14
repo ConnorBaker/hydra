@@ -116,6 +116,16 @@ tag := "service-packages"
 
 Run Lake from the repository root. The root package owns the manual and fixtures. Its manifest pins the workspace dependencies. Each library or service owns a `lakefile.toml` with its direct requirements and a `package.nix` with its build recipe. The `Hydra` umbrella is for exploring the combined model. The workspace check builds all packages, including modules outside that umbrella.
 
+### Place a module
+
+Use nested modules for concepts that belong together. [Mathlib](https://github.com/leanprover-community/mathlib4/blob/v4.37.0-rc1/lakefile.lean) groups mathematical subjects within its main library. [Batteries](https://github.com/leanprover-community/batteries/tree/87486d547af639cb39c01f0d2f8025aa47d7dde1/Batteries) groups data structures, control abstractions and Lean utilities. [CSLib](https://github.com/leanprover/cslib/blob/9e39574834fb71045320561c54dd2408e95edda8/ORGANISATION.md) groups foundations, logic, languages and computability. [Lean](https://github.com/leanprover/lean4/blob/0b77e12952ad39077d80d8bd6b66d601f225c321/src/Lean.lean) has separate library roots such as `Init`, `Std` and `Lean`, with subsystems such as elaboration, metaprogramming and compilation under `Lean`.
+
+Group Hydra packages by responsibility. Keep the model and caller contracts available to procedures and protocol proofs. Put concrete adapters and their correspondence proofs beside the provider code. Service entry points select adapters and assemble the runnable program. Give a library a separate Lake package when its consumers need an independently importable or buildable boundary.
+
+In `packages/notifications/`, `core/` owns decision messages and subscriber behavior, and `sqlite/` owns the SQLite journal and roster. The SQLite leaf requires the sibling core package. Both have separate Lake and Nix entries. The responsibility directory groups the sources without adding a dependency.
+
+### Find a source directory
+
 :::table +header
 * * Task
   * Source directory
@@ -147,7 +157,7 @@ Each native consumer uses one Batteries provider. A Batteries-only import graph 
 
 ## Check package boundaries
 
-A local Lake `require` resolves its `path` relative to the `lakefile.toml` that declares it. The root file indexes the workspace. Each child file lists the direct packages its modules import. `python3 scripts/check-lean.py --check-imports` checks both missing and unused child requirements using Lean’s import parser. It checks the workspace package paths and external pins too.
+A local Lake `require` resolves its `path` relative to the `lakefile.toml` that declares it. The root file indexes the workspace. Each child file lists the direct packages its modules import. `lean -DwarningAsError=true --run packaging/LeanImports.lean --check-imports` checks the package paths and compares missing or unused child requirements using Lean’s import parser. The Nix workspace also checks the external dependency pins.
 
 Review the module and declaration at each edge. For example, `HydraWorkerLaws.WorkerDispatch.Interval` takes a named reservation interface from `HydraCompletionApi.ResourceReservation`. The SQLite adapter can implement that interface and import the JSON codec separately. Realization eligibility uses the route types directly. Production composition and proofs about a particular adapter can use provider modules when they need the provider’s behavior. Reexported declarations and instances can still pull dependencies into a module’s closure.
 
@@ -248,7 +258,7 @@ The direct pool defaults to `planFast` and checks proposals with `validateFast`.
 
 `HydraStoreApi.Evaluation` and `HydraStoreApi.Realization` import `Mathlib.Data.Set.Operations`. Import `Mathlib.Data.Set.Basic` or `Mathlib.Data.Set.Prod` explicitly if you need their additional lemmas.
 
-In the pinned Lean shell, regenerate the graph after changing imports, source paths or Lake targets with `python3 scripts/check-lean.py --update-imports`. Run `nix build --no-link .#checks.x86_64-linux.lean-imports` to compare it with source headers.
+In the pinned Lean shell, regenerate the graph after changing imports, source paths or Lake targets with `lean -DwarningAsError=true --run packaging/LeanImports.lean --update-imports`. Run `nix build --no-link .#checks.x86_64-linux.lean-imports` to compare it with source headers. Use `--check` in place of `--update-imports` to build the workspace and check standalone fixtures locally.
 
 With flake inputs cached, run `python3 scripts/check-isolation.py` in the same shell. It compares package paths after edits to temporary copies of tracked files. Build the affected component and run its fixtures to check linking and execution.
 

@@ -2,7 +2,7 @@ import Lean
 import Lake.Load.Toml
 
 /-! Regenerate the direct imports used by Nix source filters with
-`python3 scripts/check-lean.py --update-imports`.
+`lean --run packaging/LeanImports.lean --update-imports`.
 Read Lake configurations and parse headers without building modules,
 loading their dependencies or evaluating their commands. After a Lake
 build, `--check-visibility` reads the resulting .ilean files. -/
@@ -46,16 +46,26 @@ private structure Workspace where
 private def expectedGlob (root : Name) (service : Bool) : Lake.Glob :=
   if service || root == `Hydra then .one root else .submodules root
 
+private def validKey (key : String) : Bool :=
+  !key.isEmpty && key.toList.all fun c => c.isLower || c.isDigit || c == '-'
+
 private def packageAt (root dir : FilePath) (name : Name) : IO Package := do
-  let [kind, key] := dir.components | throw (IO.userError s!"unexpected package path {dir}")
-  unless ["packages", "services"].contains kind && ![".", "..", ""].contains key &&
-      dir.toString == kind ++ "/" ++ key do throw (IO.userError s!"unexpected package path {dir}")
+  let kind :: keys := dir.components | throw (IO.userError s!"unexpected package path {dir}")
+  unless ((kind == "packages" && !keys.isEmpty) || (kind == "services" && keys.length == 1)) &&
+      keys.all validKey && dir.toString == String.intercalate "/" (kind :: keys) do
+    throw (IO.userError s!"unexpected package path {dir}")
+  let service := kind == "services"
+  let validName := match kind, keys, name with
+    | "services", [key], .str .anonymous s => s == "hydra-" ++ key
+    | "packages", _, .str .anonymous s =>
+      s.startsWith "hydra-lib-" && validKey (s.dropPrefix "hydra-lib-").toString
+    | _, _, _ => false
+  unless validName do throw (IO.userError s!"invalid package name {name} at {dir}")
   let cfg ← load (root / dir)
   unless cfg.pkgDecl.baseName == name && cfg.pkgDecl.config.srcDir == "." do
     throw (IO.userError s!"package name or source directory mismatch at {dir}")
   let #[target] := cfg.targetDecls | throw (IO.userError s!"expected one target at {dir}")
   unless cfg.defaultTargets == #[target.name] do throw (IO.userError s!"wrong default target at {dir}")
-  let service := kind == "services"
   let moduleRoot ← if service then do
     let some (exe : Lake.LeanExeConfig target.name) := target.config? Lake.LeanExe.configKind
       | throw (IO.userError s!"expected an executable at {dir}")
@@ -72,6 +82,12 @@ private def packageAt (root dir : FilePath) (name : Name) : IO Package := do
     throw (IO.userError s!"invalid module root {moduleRoot} at {dir}")
   return ⟨name, dir.toString, moduleRoot, service, cfg.depConfigs⟩
 
+private def dependencyPath (consumer provider : Package) : String :=
+  let src := (FilePath.mk consumer.dir).components
+  let dst := (FilePath.mk provider.dir).components
+  let common := ((src.zip dst).takeWhile fun (a, b) => a == b).length
+  String.intercalate "/" (List.replicate (src.length - common) ".." ++ dst.drop common)
+
 private def checkDependencies (packages : Std.TreeMap String Package) : IO Unit := do
   let mut remaining : Array (Name × Array Name) := #[]
   for (_, pkg) in packages do
@@ -82,8 +98,7 @@ private def checkDependencies (packages : Std.TreeMap String Package) : IO Unit 
         if provider.isSome then throw (IO.userError s!"{pkg.dir}: {dep.name} requires a local path")
         continue
       let some provider := provider | throw (IO.userError s!"{pkg.dir}: undeclared package {dep.name}")
-      let base := if pkg.service then "../../packages/" else "../"
-      unless !provider.service && dir.toString == base ++ (provider.dir.dropPrefix "packages/").toString do
+      unless !provider.service && dir.toString == dependencyPath pkg provider do
         throw (IO.userError s!"{pkg.dir}: wrong path {dir} for {dep.name}")
       deps := deps.push dep.name
     remaining := remaining.push (pkg.name, deps)
@@ -104,6 +119,9 @@ private def workspace (root : FilePath) : IO Workspace := do
     let some (.path dir _) := dep.src? | continue
     let pkg ← packageAt root dir dep.name
     if owners.contains pkg.moduleRoot then throw (IO.userError s!"duplicate root {pkg.moduleRoot}")
+    if let some other := packages.values.find? fun p =>
+        pkg.dir.startsWith (p.dir ++ "/") || p.dir.startsWith (pkg.dir ++ "/") then
+      throw (IO.userError s!"overlapping package directories {pkg.dir} and {other.dir}")
     packages := packages.insert pkg.dir pkg
     owners := owners.insert pkg.moduleRoot pkg
     targets := targets.push (if pkg.service then pkg.name else pkg.moduleRoot)
@@ -129,8 +147,8 @@ private def sources (root : FilePath) (ws : Workspace) : IO Sources := do
             !ws.packages.contains (path.dropSuffix "/lakefile.toml").toString then
           throw (IO.userError s!"undeclared local package {path}")
         if file.extension != some "lean" then continue
-        let _ :: key :: _ := (FilePath.mk path).components | throw (IO.userError s!"unexpected source {path}")
-        let some pkg := ws.packages.get? (dir ++ "/" ++ key) | throw (IO.userError s!"unowned source {path}")
+        let some pkg := ws.packages.values.find? (fun p => path.startsWith (p.dir ++ "/"))
+          | throw (IO.userError s!"unowned source {path}")
         owner := some pkg
       if file.extension != some "lean" then continue
       let name ← moduleNameOfFileName file (some (owner.elim base fun p => root / p.dir))
@@ -221,15 +239,7 @@ private def checkVisibility (root : FilePath) (ws : Workspace) : IO Unit := do
         errors := errors.push s!"{loc}: command references private {decl} from {dep.name}"
   unless errors.isEmpty do throw (IO.userError (String.intercalate "\n" errors.toList))
 
-def main (args : List String) : IO Unit := do
-  let visibility := args.head? == some "--check-visibility"
-  let root ← match (if visibility then args.drop 1 else args) with
-    | [] => IO.currentDir
-    | [dir] => IO.FS.realPath dir
-    | _ => throw (IO.userError "usage: lean --run packaging/LeanImports.lean [--check-visibility] [root]")
-  let ws ← workspace root
-  if visibility then return ← checkVisibility root ws
-  let files ← sources root ws
+private def importGraph (root : FilePath) (ws : Workspace) (files : Sources) : IO String := do
   let mut used : NameMap (Array Name) := ∅
   let mut lines := #[]
   for (key, name, owner) in files do
@@ -246,4 +256,76 @@ def main (args : List String) : IO Unit := do
     let some deps := used.find? pkg.name | throw (IO.userError s!"empty package {pkg.dir}")
     for dep in pkg.deps do
       unless deps.contains dep.name do throw (IO.userError s!"{pkg.dir}: unused dependency {dep.name}")
-  IO.println ("{\n" ++ String.intercalate ",\n" lines.toList ++ "\n}")
+  return "{\n" ++ String.intercalate ",\n" lines.toList ++ "\n}\n"
+
+-- The isolation check compares these Lake targets with actual Nix inputs.
+private structure Targets where
+  roots : Std.TreeMap String String
+  libraries : Std.TreeMap String String
+  deriving ToJson
+
+private def targets (ws : Workspace) : IO Targets := do
+  let mut roots : Std.TreeMap String String := ∅
+  let mut libraries : Std.TreeMap String String := ∅
+  for (_, pkg) in ws.packages do
+    if pkg.service then
+      roots := roots.insert (pkg.name.toString false) (modToFilePath pkg.dir pkg.moduleRoot "lean").toString
+    else
+      libraries := libraries.insert (pkg.name.toString false) pkg.dir
+  for target in ws.root.targetDecls do
+    let name := target.name.toString false
+    if let some (exe : Lake.LeanExeConfig target.name) := target.config? Lake.LeanExe.configKind then
+      if roots.contains name then throw (IO.userError s!"duplicate Lake executable name {name}")
+      roots := roots.insert name (modToFilePath exe.srcDir exe.root "lean").toString
+    if let some (lib : Lake.LeanLibConfig target.name) := target.config? Lake.LeanLib.configKind then
+      if lib.srcDir == "nixos-tests" then libraries := libraries.insert name lib.srcDir.toString
+  return ⟨roots, libraries⟩
+
+private def lake (root : FilePath) (args : Array String) : IO Unit := do
+  let child ← IO.Process.spawn { cmd := "lake", args, cwd := some root }
+  unless (← child.wait) == 0 do throw (IO.userError s!"lake {args[0]!} failed")
+
+private def check (root : FilePath) (ws : Workspace) (files : Sources) : IO Unit := do
+  -- Each local package has exactly one default target. Only the workspace
+  -- root needs explicit target names because it defaults to the manual.
+  let mut build := #["build"]
+  for target in ws.root.targetDecls do
+    build := build.push ("@/" ++ target.name.toString false)
+  for (_, pkg) in ws.packages do
+    build := build.push ("@" ++ pkg.name.toString false)
+  lake root build
+  checkVisibility root ws
+  let built := (← targets ws).roots.values
+  for (path, name, _) in files do
+    if (FilePath.mk path).parent != some "nixos-tests" || built.contains path then continue
+    if path == "nixos-tests/lean-denotation.lean" then
+      IO.println s!"Deferred to the Linux VM check for SQLite: {path}"
+    else if !(ws.root.targetDecls.any fun target =>
+        (target.config? Lake.LeanLib.configKind).any fun (lib : Lake.LeanLibConfig target.name) =>
+          lib.srcDir == "nixos-tests" && lib.isLocalModule name) then
+      IO.println s!"Checking {path}"
+      lake root #["lean", path, "--", "-DwarningAsError=true"]
+
+def main (args : List String) : IO Unit := do
+  let (mode, dirs) := match args with
+    | flag :: rest => if flag.startsWith "--" then (flag, rest) else ("", args)
+    | [] => ("", [])
+  let root ← match dirs with
+    | [] => IO.currentDir
+    | [dir] => IO.FS.realPath dir
+    | _ => throw (IO.userError "expected at most one workspace directory")
+  let ws ← workspace root
+  if mode == "--check-visibility" then return ← checkVisibility root ws
+  let files ← sources root ws
+  let graph ← importGraph root ws files
+  let manifest := root / "packaging/lean-imports.json"
+  match mode with
+  | "" => IO.print graph
+  | "--update-imports" => IO.FS.writeFile manifest graph
+  | "--check-imports" | "--check" | "--targets" =>
+    let current ← if ← manifest.pathExists then IO.FS.readFile manifest else pure ""
+    unless current == graph do
+      throw (IO.userError "Stale imports. Run lean --run packaging/LeanImports.lean --update-imports.")
+    if mode == "--check" then check root ws files
+    if mode == "--targets" then IO.println (toJson (← targets ws)).compress
+  | _ => throw (IO.userError s!"unknown option {mode}")

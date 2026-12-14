@@ -54,11 +54,11 @@ path = "../nix-report-api"
 
 [[require]]
 name = "hydra-lib-notifications"
-path = "../notifications"
+path = "../notifications/core"
 
 [[require]]
 name = "hydra-lib-notifications-sqlite"
-path = "../notifications-sqlite"
+path = "../notifications/sqlite"
 
 [[require]]
 name = "hydra-lib-queue"

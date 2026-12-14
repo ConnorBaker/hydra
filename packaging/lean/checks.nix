@@ -31,7 +31,7 @@ in
       ${leanToolchain}/bin/lean -DwarningAsError=true --run ${../LeanImports.lean} ${sources} > "$out"
       if ! ${pkgs.diffutils}/bin/diff -u ${../lean-imports.json} "$out"; then
         echo 'Regenerate the Lean import graph from the repository root:' >&2
-        echo 'python3 scripts/check-lean.py --update-imports' >&2
+        echo 'lean --run packaging/LeanImports.lean --update-imports' >&2
         exit 1
       fi
     '';

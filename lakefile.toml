@@ -145,11 +145,11 @@ path = "packages/nix-report-api"
 
 [[require]]
 name = "hydra-lib-notifications"
-path = "packages/notifications"
+path = "packages/notifications/core"
 
 [[require]]
 name = "hydra-lib-notifications-sqlite"
-path = "packages/notifications-sqlite"
+path = "packages/notifications/sqlite"
 
 [[require]]
 name = "hydra-lib-placement"

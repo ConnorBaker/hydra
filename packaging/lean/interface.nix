@@ -15,8 +15,10 @@ let
       p: lib.nameValuePair p.path (map (target: target // { srcDir = p.path; }) p.config.lean_lib)
     ) workspace.libraries
   );
-  owner = file: lib.concatStringsSep "/" (lib.take 2 (lib.splitString "/" file));
-  library = lib.filterAttrs (file: _: builtins.hasAttr (owner file) libraries) workspace.graph;
+  owner =
+    file: lib.findFirst (path: lib.hasPrefix "${path}/" file) null (builtins.attrNames libraries);
+  library = lib.filterAttrs (file: _: owner file != null) workspace.graph;
+  apiPath = domain: workspace.byName."hydra-lib-${domain}-api".path;
   paths = lib.mapAttrs' (file: row: lib.nameValuePair row.module file) library;
   select =
     modules:
@@ -36,7 +38,7 @@ let
       # A seed may depend only on profiles requested in full. Unrelated
       # profile imports must not invalidate this build.
       owners = lib.unique (map owner files);
-      profiles = lib.filterAttrs (domain: _: builtins.elem "packages/${domain}-api" owners) interfaces;
+      profiles = lib.filterAttrs (domain: _: builtins.elem (apiPath domain) owners) interfaces;
       included = lib.filter (ms: lib.all (m: builtins.elem m roots) ms) (builtins.attrValues profiles);
       setup = import ./prebuilt.nix {
         inherit pkgs leanToolchain;
@@ -113,7 +115,7 @@ let
       (
         domain: entries:
         let
-          path = "packages/${domain}-api";
+          path = apiPath domain;
           targets = libraries.${path};
           root = (builtins.head targets).name;
           modules = map (entry: "${root}.${entry}") entries;

@@ -8,8 +8,6 @@ import subprocess
 import tempfile
 import tomllib
 
-from lean_workspace import executables, packages
-
 
 # Consumers whose names differ from their executable. Linux embeds the managed
 # build helper in the worker's NixExecutionBoundary module.
@@ -117,8 +115,10 @@ def verify(results, roots, cases):
     print(f"Checked {len(roots)} Lean executables and their consumers across {len(results)} variants")
 
 
-def imports(tree):
-    return subprocess.check_output(["lean", "-DwarningAsError=true", "--run", "packaging/LeanImports.lean"], cwd=tree)
+def imports(tree, *args):
+    return subprocess.check_output(
+        ["lean", "-DwarningAsError=true", "--run", "packaging/LeanImports.lean", *args], cwd=tree
+    )
 
 
 def derivations(paths, opts):
@@ -209,8 +209,8 @@ def check_component_imports(graph):
         "packages/queue/HydraQueue/DurableQueue/RealizationEnrollment.lean": (
             "packages/registry-sql/",
         ),
-        "packages/notifications/HydraNotifications/Notifications/BuildDecisions.lean": (
-            "packages/notifications-sqlite/", "packages/sql/", "packages/web/",
+        "packages/notifications/core/HydraNotifications/Notifications/BuildDecisions.lean": (
+            "packages/notifications/sqlite/", "packages/sql/", "packages/web/",
         ),
         "packages/completion/HydraCompletion/PromotionRoute/Store.lean": ("packages/sql/",),
         "packages/forecast/HydraForecast/RecordingForecast/Coverage.lean": ("packages/sql/",),
@@ -433,21 +433,14 @@ def check(base):
     manifest = "packaging/lean-imports.json"
     if not (base / "flake.lock").is_file():
         raise SystemExit("Missing flake.lock")
-    if (base / manifest).read_bytes() != imports(base):
-        raise SystemExit("Stale imports. Run python3 scripts/check-lean.py --update-imports.")
+    targets = json.loads(imports(base, "--targets"))
     graph = json.loads((base / manifest).read_bytes())
     check_component_imports(graph)
     if any(mathlib in row["external"] for row in graph.values()):
         raise SystemExit(f"Choose a fresh Mathlib import to replace {mathlib}")
-    entries = list(executables(base))
-    roots = {
-        t["name"]: str(directory / t.get("srcDir", ".") / (t.get("root", t["name"]).replace(".", "/") + ".lean"))
-        for _, directory, t in entries
-    }
-    programs = {t["name"] for _, directory, t in entries if directory != Path(".")}
-    verifiers = {t["name"] for _, _, t in entries if t.get("srcDir") == "nixos-tests"}
-    if len(roots) != len(entries):
-        raise SystemExit("Duplicate Lake executable name")
+    roots = targets["roots"]
+    programs = {name for name, path in roots.items() if path.startswith("services/")}
+    verifiers = {name for name, path in roots.items() if path.startswith("nixos-tests/")}
     cases = {name: (path, {name}) for name, path in roots.items()}
     cases["hydra-managed-build"][1].add("hydra-worker")
     forecast = "hydra-phase-forecast"
@@ -458,14 +451,7 @@ def check(base):
                if any(shared_mathlib in graph[f]["external"] for f in closure(graph, [roots[name]]))}
     if len(readers) != 1 or direct in readers:
         raise SystemExit(f"Choose a single-reader import for this case instead of {shared_mathlib}")
-    libraries = {
-        config["name"]: directory for directory, config in packages(base)
-        if directory.is_relative_to("packages")
-    }
-    workspace = tomllib.loads((base / "lakefile.toml").read_text())
-    libraries.update({
-        lib["name"]: Path(lib["srcDir"]) for lib in workspace["lean_lib"] if lib.get("srcDir") == "nixos-tests"
-    })
+    libraries = {name: Path(path) for name, path in targets["libraries"].items()}
     placement = libraries["hydra-lib-placement"]
     placement_users = {name for name, root in roots.items()
                        if any(Path(f).is_relative_to(placement) for f in closure(graph, [root]))}
@@ -593,6 +579,8 @@ if __name__ == "__main__":
         base = Path(work) / "base"
         files = subprocess.check_output(["git", "ls-files", "-z"], cwd=root).decode().split("\0")
         for path in filter(None, files):
+            if not os.path.lexists(root / path):  # Deleted in the working tree.
+                continue
             (base / path).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(root / path, base / path, follow_symlinks=False)
         check(base)

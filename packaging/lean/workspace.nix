@@ -8,6 +8,14 @@ let
   local = builtins.filter (req: req ? path) root.require;
   library = req: lib.hasPrefix "packages/" req.path;
   byName = lib.listToAttrs (map (req: lib.nameValuePair req.name req) local);
+  dependencyPath =
+    consumer: provider:
+    let
+      src = lib.splitString "/" consumer.path;
+      dst = lib.splitString "/" provider.path;
+      common = lib.lists.commonPrefixLength src dst;
+    in
+    lib.concatStringsSep "/" (map (_: "..") (lib.drop common src) ++ lib.drop common dst);
   pinned =
     dep:
     builtins.attrNames dep == [
@@ -47,13 +55,12 @@ let
         if dep ? path then
           let
             other = byName.${dep.name};
-            prefix = if library req then ".." else "../../packages";
           in
           library other
           &&
             dep == {
               inherit (other) name;
-              path = "${prefix}/${baseNameOf other.path}";
+              path = dependencyPath req other;
             }
         else
           pinned dep;
@@ -113,17 +120,24 @@ assert lib.assertMsg (
   && lib.allUnique (map (dep: dep.path) local)
   && builtins.all (
     req:
-    builtins.match "(packages|services)/[a-z0-9-]+" req.path != null
-    &&
-      req == {
-        name = (if library req then "hydra-lib-" else "hydra-") + baseNameOf req.path;
-        inherit (req) path;
-      }
+    builtins.attrNames req == [
+      "name"
+      "path"
+    ]
+    && (
+      if library req then
+        builtins.match "packages(/[a-z0-9-]+)+" req.path != null
+        && builtins.match "hydra-lib-[a-z0-9-]+" req.name != null
+      else
+        builtins.match "services/[a-z0-9-]+" req.path != null && req.name == "hydra-${baseNameOf req.path}"
+    )
+    && !lib.any (other: lib.hasPrefix "${req.path}/" other.path) local
   ) local
 ) "Expected a unique Lake package name and path for each library and service";
 {
   inherit
     root
+    byName
     packages
     services
     externalImports
