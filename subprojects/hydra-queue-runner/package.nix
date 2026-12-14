@@ -2,5 +2,5 @@
 
 buildHydraBinary {
   crate = ./.;
-  meta.description = "Hydra queue runner (Rust)";
+  meta.description = "Rust queue runner that dispatches Hydra build steps to builders over gRPC";
 }

@@ -196,18 +196,14 @@ fn configure_endpoint(endpoint: Endpoint) -> Endpoint {
 #[tracing::instrument(err)]
 pub async fn init_client(cli: &crate::config::Cli) -> Result<BuilderClient, BuilderError> {
     if !cli.mtls_configured_correctly() {
-        tracing::error!(
-            "mtls configured inproperly, please pass all options: \
-            server_root_ca_cert_path, client_cert_path, client_key_path and domain_name!"
-        );
-        return Err(BuilderError::Configuration(
-            crate::config::ConfigError::MtlsIncomplete,
-        ));
+        let error = crate::config::ConfigError::MtlsIncomplete;
+        tracing::error!("{error}");
+        return Err(BuilderError::Configuration(error));
     }
 
     tracing::info!("connecting to {}", cli.gateway_endpoint);
     let channel = if cli.mtls_enabled() {
-        tracing::info!("mtls is enabled");
+        tracing::info!("mTLS is enabled");
         let (server_root_ca_cert, client_identity, domain_name) =
             cli.get_mtls().await.map_err(BuilderError::Configuration)?;
         let tls = tonic::transport::ClientTlsConfig::new()

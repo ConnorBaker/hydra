@@ -14,41 +14,32 @@ Catalyst::ScriptRunner->run('Hydra', 'Server');
 
 =head1 NAME
 
-hydra_server.pl - Catalyst Test Server
+hydra-server - serve the Hydra web application with Starman
 
 =head1 SYNOPSIS
 
-hydra_server.pl [options]
+    hydra-server [options]
 
-   -d --debug           force debug mode
-   -f --fork            handle each request in a new process
-                        (defaults to false)
-   -? --help            display this help and exits
-   -h --host            host (defaults to all)
-   -p --port            port (defaults to 3000)
-   -k --keepalive       enable keep-alive connections
-   -r --restart         restart when files get modified
-                        (defaults to false)
-   -rd --restart_delay  delay between file checks
-                        (ignored if you have Linux::Inotify2 installed)
-   -rr --restart_regex  regex match files that trigger
-                        a restart when modified
-                        (defaults to '\.yml$|\.yaml$|\.conf|\.pm$')
-   --restart_directory  the directory to search for
-                        modified files, can be set multiple times
-                        (defaults to '[SCRIPT_DIR]/..')
-   --follow_symlinks    follow symlinks in search directories
-                        (defaults to false. this is a no-op on Win32)
-   --background         run the process in the background
-   --pidfile            specify filename for pid file
-
- See also:
-   perldoc Catalyst::Manual
-   perldoc Catalyst::Manual::Intro
+    -? --help                 Show this help
+    -d --debug                Enable debug mode
+    -h --host HOST            Listen on HOST (default all interfaces)
+    -p --port PORT            Listen on PORT (default 3000)
+       --workers N            Start N worker processes (default 5)
+       --min_servers N        Minimum number of workers
+       --max_servers N        Maximum number of workers
+       --min_spare_servers N  Minimum number of spare workers
+       --max_spare_servers N  Maximum number of spare workers
+       --max_requests N       Maximum requests per worker
+       --backlog N            Limit the connection backlog
+       --user USER            Run as USER
+       --group GROUP          Run as GROUP
+       --background           Run in the background
+       --pidfile FILE         Write the process ID to FILE
 
 =head1 DESCRIPTION
 
-Run a Catalyst Testserver for this application.
+Run Hydra's Catalyst web application with Starman. Under systemd socket
+activation the server inherits the listening sockets from systemd.
 
 =head1 AUTHORS
 

@@ -163,6 +163,7 @@ impl AsyncWrite for Stream {
     }
 }
 
+/// Stream live Hydra build and step logs over WebSockets.
 #[derive(Parser, Debug)]
 #[clap(
     author,
@@ -171,11 +172,11 @@ impl AsyncWrite for Stream {
     long_about = None,
 )]
 pub(crate) struct Cli {
-    /// Address to bind the WebSocket server
+    /// TCP address, Unix socket path, or `-` for systemd socket activation
     #[arg(short, long, default_value = "[::1]:9283")]
     pub bind: BindSocket,
 
-    /// Config path
+    /// Path to the TOML configuration file
     #[clap(short, long, default_value = "ws-config.toml")]
     pub config_path: String,
 }

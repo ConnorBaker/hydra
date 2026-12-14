@@ -21,7 +21,7 @@ in
       enable = lib.mkEnableOption "QueueBuilder";
 
       queueRunnerAddr = lib.mkOption {
-        description = "Queue Runner address to the grpc server";
+        description = "gRPC endpoint of the Hydra queue runner, passed to the builder as `--gateway-endpoint`.";
         type = lib.types.singleLineStr;
       };
 

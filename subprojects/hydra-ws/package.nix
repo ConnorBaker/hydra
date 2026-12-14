@@ -2,5 +2,5 @@
 
 buildHydraBinary {
   crate = ./.;
-  meta.description = "Hydra ws server (Rust)";
+  meta.description = "Rust WebSocket server for live Hydra build and step logs";
 }

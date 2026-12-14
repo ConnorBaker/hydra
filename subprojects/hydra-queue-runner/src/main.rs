@@ -100,7 +100,7 @@ async fn main() -> color_eyre::Result<()> {
 
     if !state.mtls.configured_correctly() {
         tracing::error!(
-            "mtls configured inproperly, please pass all options: server_cert_path, server_key_path and client_ca_cert_path!"
+            "mTLS requires --server-cert-path, --server-key-path and --client-ca-cert-path"
         );
         return Err(eyre::eyre!("Configuration issue"));
     }

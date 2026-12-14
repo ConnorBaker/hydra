@@ -11,7 +11,7 @@ pub enum BuilderError {
     #[error("Parsing configuration")]
     Configuration(#[from] crate::config::ConfigError),
 
-    #[error("Parsing gateway endpoint")]
+    #[error("Parsing the queue runner gRPC endpoint (--gateway-endpoint)")]
     GatewayEndpoint(#[source] http::uri::InvalidUri),
 
     #[error("Parsing Nix store URL: {0}")]
@@ -20,7 +20,7 @@ pub enum BuilderError {
     #[error("Loading Nix configuration")]
     LoadNixConfig(#[source] eyre::Report),
 
-    #[error("Gateway API missing host")]
+    #[error("Missing host in the queue runner gRPC endpoint (--gateway-endpoint)")]
     GatewayMissingHost,
 
     #[error("Connecting to channel")]

@@ -65,14 +65,14 @@ impl BindSocket {
 }
 
 #[derive(Parser, Debug)]
-#[command(about = "Nix daemon proxy that turns build requests into ad-hoc Hydra builds")]
+#[command(about = "Submit ad hoc Hydra builds through a Nix daemon proxy")]
 pub(crate) struct Cli {
-    /// Unix socket to listen on for nix daemon connections, or `-` to
+    /// Unix socket to listen on for Nix daemon connections, or `-` to
     /// inherit one from systemd socket activation.
     #[arg(short, long, default_value = "/tmp/hydra-ad-hoc.sock")]
     pub socket: BindSocket,
 
-    /// Config path
+    /// Path to the TOML configuration file
     #[arg(short, long, default_value = "ad-hoc.toml")]
     pub config_path: String,
 }

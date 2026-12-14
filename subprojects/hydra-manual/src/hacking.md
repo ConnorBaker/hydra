@@ -33,7 +33,7 @@ The Hydra interface will be available on port 63333, with an admin user named "a
 You can run just the Hydra web server in your source tree as follows:
 
 ```console
-$ ./src/script/hydra-server
+$ ./subprojects/hydra/script/hydra-server
 ```
 
 You can run Hydra's test suite with the following:

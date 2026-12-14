@@ -19,16 +19,16 @@ Catalyst::ScriptRunner->run('Hydra', 'DevServer');
 
 =head1 NAME
 
-hydra_server.pl - Catalyst Test Server
+hydra-dev-server - run the Hydra development server
 
 =head1 SYNOPSIS
 
-hydra_server.pl [options]
+hydra-dev-server [options]
 
    -d --debug           force debug mode
    -f --fork            handle each request in a new process
                         (defaults to false)
-   -? --help            display this help and exits
+   -? --help            display this help and exit
    -h --host            host (defaults to all)
    -p --port            port (defaults to 3000)
    -k --keepalive       enable keep-alive connections
@@ -53,7 +53,7 @@ hydra_server.pl [options]
 
 =head1 DESCRIPTION
 
-Run a Catalyst Testserver for this application.
+Run Hydra's Catalyst development server. Use C<--restart> to reload after source changes.
 
 =head1 AUTHORS
 

@@ -17,7 +17,10 @@ use config::HydraConfig;
 use evaluator::Evaluator;
 
 #[derive(clap::Parser, Debug)]
-#[command(name = "hydra-evaluator", about = "Hydra jobset evaluation scheduler")]
+#[command(
+    name = "hydra-evaluator",
+    about = "Schedule and evaluate Hydra jobsets with nix-eval-jobs"
+)]
 struct Cli {
     /// Path to the evaluator's configuration file
     #[arg(

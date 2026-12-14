@@ -17,13 +17,13 @@ pub enum ConfigError {
     },
 
     #[error(
-        "mTLS configured improperly, please pass all options: \
-        server_root_ca_cert_path, client_cert_path, client_key_path and domain_name"
+        "mTLS requires \
+        --server-root-ca-cert-path, --client-cert-path, --client-key-path and --domain-name"
     )]
     MtlsIncomplete,
 }
 
-/// Hydra builder: connects to the queue runner and runs build jobs.
+/// Run Nix builds assigned by the Hydra queue runner over gRPC.
 //
 // `config_path` is meta-config: it only locates the TOML file holding the
 // operational settings (`AppConfig`); it is not itself part of either
@@ -47,27 +47,27 @@ pub struct Args {
 /// Connection and security options passed on the command line.
 #[derive(clap::Args, Debug)]
 pub struct Cli {
-    /// Gateway endpoint
+    /// Queue runner gRPC endpoint (HTTP, HTTPS, or unix:///path/to/socket without mTLS)
     #[clap(short, long, default_value = "http://[::1]:50051")]
     pub gateway_endpoint: String,
 
-    /// Path to Server root ca cert
+    /// Path to the root CA certificate for the queue runner
     #[clap(long)]
     pub server_root_ca_cert_path: Option<std::path::PathBuf>,
 
-    /// Path to Client cert
+    /// Path to the builder certificate
     #[clap(long)]
     pub client_cert_path: Option<std::path::PathBuf>,
 
-    /// Path to Client key
+    /// Path to the builder private key
     #[clap(long)]
     pub client_key_path: Option<std::path::PathBuf>,
 
-    /// Domain name for mtls
+    /// Queue runner domain name for mTLS
     #[clap(long)]
     pub domain_name: Option<String>,
 
-    /// File to Authorization token, can be use as an alternative to mTLS
+    /// Path to the authorization token file
     #[clap(long)]
     pub authorization_file: Option<std::path::PathBuf>,
 }
@@ -101,7 +101,7 @@ const fn default_mem_psi_threshold() -> f32 {
 }
 
 /// Reloadable builder settings read from the TOML config file. Connection
-/// and security options (gateway endpoint, mTLS, auth token) stay on the
+/// and security options (queue runner endpoint, mTLS, auth token) stay on the
 /// CLI; everything operational lives here. Empty `systems` /
 /// `supported_features` fall back to values read from `nix show-config`.
 #[derive(Debug, serde::Deserialize)]
@@ -229,19 +229,19 @@ impl Cli {
         let server_root_ca_cert_path = self
             .server_root_ca_cert_path
             .as_deref()
-            .ok_or(ConfigError::MissingOption("server_root_ca_cert_path"))?;
+            .ok_or(ConfigError::MissingOption("--server-root-ca-cert-path"))?;
         let client_cert_path = self
             .client_cert_path
             .as_deref()
-            .ok_or(ConfigError::MissingOption("client_cert_path"))?;
+            .ok_or(ConfigError::MissingOption("--client-cert-path"))?;
         let client_key_path = self
             .client_key_path
             .as_deref()
-            .ok_or(ConfigError::MissingOption("client_key_path"))?;
+            .ok_or(ConfigError::MissingOption("--client-key-path"))?;
         let domain_name = self
             .domain_name
             .as_deref()
-            .ok_or(ConfigError::MissingOption("domain_name"))?;
+            .ok_or(ConfigError::MissingOption("--domain-name"))?;
 
         let server_root_ca_cert = fs_err::tokio::read_to_string(server_root_ca_cert_path)
             .await

@@ -2,5 +2,5 @@
 
 buildHydraBinary {
   crate = ./.;
-  meta.description = "Hydra evaluator (Rust)";
+  meta.description = "Rust jobset evaluator that runs nix-eval-jobs and records results in PostgreSQL";
 }

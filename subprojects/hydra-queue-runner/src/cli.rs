@@ -29,34 +29,35 @@ impl std::str::FromStr for BindSocket {
     }
 }
 
+/// Dispatch Hydra build steps to connected builders over gRPC.
 #[derive(Parser, Debug)]
 #[clap(author, version, about, long_about = None)]
 pub struct Cli {
-    /// REST server bind, either a `SocketAddr` or `-` to use `ListenFD` (systemd socket activation)
+    /// HTTP API TCP address, or `-` for systemd socket activation
     #[clap(short, long, default_value = "[::1]:8080")]
     pub rest_bind: BindSocket,
 
-    /// GRPC server bind, either a `SocketAddr`, a Path for a Unix Socket or `-` to use `ListenFD` (systemd socket activation, TCP or Unix)
+    /// Builder gRPC listener TCP address, Unix socket path, or `-` for systemd socket activation
     #[clap(short, long, default_value = "[::1]:50051")]
     pub grpc_bind: BindSocket,
 
-    /// Config path
+    /// Path to the TOML configuration file
     #[clap(short, long, default_value = "config.toml")]
     pub config_path: String,
 
-    /// Path to Server cert
+    /// Path to the gRPC server certificate
     #[clap(long)]
     pub server_cert_path: Option<std::path::PathBuf>,
 
-    /// Path to Server key
+    /// Path to the gRPC server private key
     #[clap(long)]
     pub server_key_path: Option<std::path::PathBuf>,
 
-    /// Path to Client ca cert
+    /// Path to the CA certificate used to verify builder certificates
     #[clap(long)]
     pub client_ca_cert_path: Option<std::path::PathBuf>,
 
-    /// Dangerous to disable this, this is only implemented so we can manually trigger only one build
+    /// Skip automatic queue monitoring for manual single-build tests. Dispatch remains active.
     #[clap(long, default_value_t = false)]
     pub disable_queue_monitor_loop: bool,
 }

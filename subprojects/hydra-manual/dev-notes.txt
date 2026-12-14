@@ -4,7 +4,7 @@
 
 * Running the test server:
 
-  $ DBIC_TRACE=1 ./script/hydra_server.pl
+  $ DBIC_TRACE=1 ./subprojects/hydra/script/hydra-dev-server
 
 * Setting the maximum number of concurrent builds per system type:
 
@@ -40,9 +40,9 @@
 
   - Set HYDRA_DATA to /somewhere.
   
-  - Run hydra_init.pl
+  - Run hydra-init
 
-  - Start hydra_server
+  - Start hydra-server
 
   - Visit http://localhost:3000/
 
@@ -50,7 +50,7 @@
 
   - Create a project, jobset etc.
 
-  - Start hydra_evaluator and hydra_queue_runner
+  - Start hydra-evaluator and hydra-queue-runner
 
 
 * Job selection:

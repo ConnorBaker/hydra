@@ -70,16 +70,16 @@ impl MtlsConfig {
         let server_cert_path = self
             .server_cert_path
             .as_deref()
-            .ok_or(ConfigError::MissingOption("server_cert_path"))?;
+            .ok_or(ConfigError::MissingOption("--server-cert-path"))?;
         let server_key_path = self
             .server_key_path
             .as_deref()
-            .ok_or(ConfigError::MissingOption("server_key_path"))?;
+            .ok_or(ConfigError::MissingOption("--server-key-path"))?;
 
         let client_ca_cert_path = self
             .client_ca_cert_path
             .as_deref()
-            .ok_or(ConfigError::MissingOption("client_ca_cert_path"))?;
+            .ok_or(ConfigError::MissingOption("--client-ca-cert-path"))?;
         let client_ca_cert = fs_err::tokio::read_to_string(client_ca_cert_path).await?;
         let client_ca_cert = tonic::transport::Certificate::from_pem(client_ca_cert);
 
