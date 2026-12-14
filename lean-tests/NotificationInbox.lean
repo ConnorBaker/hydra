@@ -378,8 +378,8 @@ private def consumerRetry (sqlite dir : String) : IO Unit := do
     require ((← run (label ++ "-other") true hints) == .conflict) "missed the changed receipt"
 
 
--- Vary only scheduling. Lose replies at the same durable effects by key,
--- regardless of which call runs first. Compare at completed sweep boundaries.
+-- Compare fixed interruptions by key with a sender that loses connectivity
+-- after its first acknowledgement commits but before returning the reply.
 private def compareHints (sqlite dir : String) : IO Unit := do
   let event : BuildDecisions.Event := {
     history := "source", project := "p", jobset := "j", invocation := 1,
@@ -389,7 +389,7 @@ private def compareHints (sqlite dir : String) : IO Unit := do
   let a := notice event
   let b := notice {event with generation := 5}
   let fresh := notice {event with invocation := 2, request := 4, generation := 0}
-  let run := fun (name : String) hints => do
+  let run := fun (name : String) (firstOnly : Bool) hints => do
     let src := dir ++ "/" ++ name ++ "-sender"
     let dst := dir ++ "/" ++ name ++ "-inbox"
     let sender ← SQLite.provision sqlite src
@@ -400,11 +400,17 @@ private def compareHints (sqlite dir : String) : IO Unit := do
     let receiver ← route.receiver sqlite event.history
     for row in [a, b] do
       require ((← outbox.record row) == .recorded) "missing build decision"
+    let committed ← IO.mkRef false
     let interrupted := {receiver with deliver := fun row => do
       let result ← receiver.deliver row
-      if row == a then throw (IO.userError "lost admission reply")
+      if !firstOnly && row == a then throw (IO.userError "lost admission reply")
       return result}
     let lostAck := {outbox with acknowledge := fun row receipt => do
+      if firstOnly then
+        unless ← committed.get do
+          let .recorded ← outbox.acknowledge row receipt | throw (IO.userError "first write refused")
+          committed.set true
+        throw (IO.userError "uncertain acknowledgement")
       let result ← outbox.acknowledge row receipt
       if row == b then throw (IO.userError "lost acknowledgement reply")
       return result}
@@ -412,18 +418,23 @@ private def compareHints (sqlite dir : String) : IO Unit := do
       | throw (IO.userError "could not read the original inventory")
     for (id, result) in attempts do
       let .error cause := result | throw (IO.userError "expected a lost reply")
-      require (cause.toString == if id == a.id then "lost admission reply" else "lost acknowledgement reply")
-        "wrong interruption point"
+      let expected := if firstOnly then "uncertain acknowledgement"
+        else if id == a.id then "lost admission reply" else "lost acknowledgement reply"
+      require (cause.toString == expected) "wrong interruption point"
 
     let reopened := SQLite.BuildDecisions.outbox (← SQLite.resume sqlite src sender.identity) event.history route
     let replacement ← route.receiver sqlite event.history
-    require ((← reopened.pending) == [a]) "the wrong decision survived as pending"
-    require ((← reopened.lookup b.id) == some ⟨b.binding, some b⟩) "lost the committed receipt"
+    let [first, last] := attempts.map Prod.fst | throw (IO.userError "expected two original attempts")
+    let (pending, accepted) := if firstOnly && first == a.id then (b, a) else (a, b)
+    require ((← reopened.pending) == [pending] && (← reopened.lookup pending.id) == some ⟨pending.binding, none⟩)
+      "the wrong decision survived as pending"
+    require ((← reopened.lookup accepted.id) == some ⟨accepted.binding, some accepted⟩)
+      "lost the committed receipt"
     for row in [a, b] do
       require (← replacement.verify row row) "missing pre-cut inbox admission"
     let .ok [(id, .ok (.acknowledgement .recorded))] ← reconcile reopened replacement hints
       | throw (IO.userError "did not recover the interrupted admission")
-    require (id == a.id) "retried the acknowledged decision"
+    require (id == pending.id) "retried the acknowledged decision"
     require ((← reopened.record fresh) == .recorded) "fresh decision refused after recovery"
     let .ok [(next, .ok (.acknowledgement .recorded))] ← reconcile reopened replacement []
       | throw (IO.userError "fresh decision required a wake-up")
@@ -432,12 +443,17 @@ private def compareHints (sqlite dir : String) : IO Unit := do
       require ((← reopened.lookup row.id) == some ⟨row.binding, some row⟩) "wrong sender receipt"
       require (← replacement.verify row row) "wrong retained inbox binding"
     require ((← db sqlite dst "SELECT count(*) FROM admissions;") == "3") "duplicate inbox deposit"
-    return attempts.map Prod.fst
-  let polled ← run "polled" []
+    return [first, last]
+  let polled ← run "polled" false []
   let [first, last] := polled | throw (IO.userError "expected two polling attempts")
-  let hinted ← run "hinted" [last, fresh.id, last]
+  let hinted ← run "hinted" false [last, fresh.id, last]
   require (polled.contains a.id && polled.contains b.id && hinted == [last, first])
     "duplicate and unknown hints did not reorder the two original attempts"
+  let [before, after] ← run "outage-polled" true []
+    | throw (IO.userError "expected two attempts despite sender outage")
+  let reordered ← run "outage-hinted" true [after, fresh.id, after]
+  require ([before, after].contains a.id && [before, after].contains b.id && reordered == [after, before])
+    "the outage did not move the committed receipt to the other occurrence"
 
 def main (args : List String) : IO Unit := do
   let [sqlite] := args | throw (IO.userError "expected the SQLite executable")

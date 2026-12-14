@@ -1018,6 +1018,12 @@ For unique inventory keys and fixed receipt evidence per row, reference journal 
 Three orders with two supplied receipts and one missing receipt agree. A receiver generating receipts by global contact order breaks the premise and changes the journal. Backend effects and failures need separate correspondence.
 :::
 
+:::theorem "notification-replay-remaining" (parent := "recoverable-dispatch-implementation") (uses := "notification-hint-journal-refinement, delivery-record-refinement") (lean := "Hydra.Controller.Notifications.pending_after_receipts, Hydra.Controller.Notifications.replay_remaining")
+Fix one verified receipt per occurrence. Start with the complete pending inventory, with each key listed once. An interruption may leave any subset of these receipts committed at the sender. Count each commit once, including commits whose replies were lost. Assume no other sender writes.
+
+A fresh inventory now contains exactly the remaining occurrences. Apply their receipts once each in any hint order. The sender has no pending occurrences and retains exactly the bindings and receipts of the uninterrupted batch. The model requires the actual committed subset. Per-occurrence error reports alone cannot identify it, as the {ref "check-notification-inbox"}[SQLite fixture] illustrates.
+:::
+
 ## Bounded reconciliation
 
 :::definition "bounded-dispatch-reconciliation" (parent := "recoverable-dispatch-implementation") (uses := "current-grant-discovery-interface, recoverable-generation-runner") (lean := "Hydra.Controller.Reconcile.runWith, Hydra.Controller.Reconcile.run, Hydra.Controller.Reconcile.SweepError")

@@ -65,6 +65,67 @@ public theorem hint_order_preserves_journal [BEq Id]
       inventory.foldl (acceptVerified receiptFor) initial :=
   (verified_batch_perm receiptFor initial unique (prioritize_perm hints inventory).symm).symm
 
+section Recovery
+
+local notation "Row" => Occurrence Id Destination Payload
+local notation "Ledger" => State Id Destination Payload Receipt
+
+variable (receipt : Occurrence Id Destination Payload → Receipt)
+
+local notation "accept" => acceptVerified (fun row => some (receipt row))
+
+/-- Only the actual committed sender writes remove occurrences from pending.
+A missing reply by itself identifies no such write. -/
+public theorem pending_after_receipts (initial : Ledger) (committed : List Row) (row : Row) :
+    row ∈ (committed.foldl accept initial).journal.pending ↔
+    row ∈ initial.journal.pending ∧ row ∉ committed := by
+  induction committed generalizing initial with
+  | nil => simp
+  | cons first rest ih =>
+    rw [List.foldl_cons, ih]
+    have pending := congrArg Hydra.Delivery.Queue.pending
+      (initial.journal.recover_acknowledge {first})
+    change (initial.journal.acknowledge {first}).pending =
+      initial.journal.pending \ {first} at pending
+    simp only [acceptVerified, State.journal_acknowledge, pending, Set.mem_sdiff,
+      Set.mem_singleton_iff, List.mem_cons]
+    tauto
+
+/-- Starting with a complete unique pending inventory, commit a subset of
+its exact receipts and make no other sender changes. Processing the remaining
+complete inventory with the same receipts then recovers the exact sender
+state of an uninterrupted batch, regardless of the recovery hints. -/
+public theorem replay_remaining (initial : Ledger) (inventory committed remaining : List Row)
+    (hints : List Id)
+    (complete : ∀ row, row ∈ inventory ↔ row ∈ initial.journal.pending)
+    (unique : (inventory.map Occurrence.id).Nodup)
+    (subset : committed ⊆ inventory) (once : committed.Nodup)
+    (current : ∀ row, row ∈ remaining ↔ row ∈ (committed.foldl accept initial).journal.pending)
+    (dedup : (remaining.map Occurrence.id).Nodup) :
+    let recovered := (prioritize hints remaining).foldl accept (committed.foldl accept initial)
+    recovered = inventory.foldl accept initial ∧ recovered.journal.pending = ∅ := by
+  have exactRows (r : Row) : r ∈ remaining ↔ r ∈ inventory ∧ r ∉ committed := by
+    rw [current, pending_after_receipts, complete]
+  have distinct : (committed ++ remaining).Nodup := by
+    refine List.nodup_append.mpr ⟨once, List.Nodup.of_map _ dedup, ?_⟩
+    rintro r member _ later rfl
+    exact ((exactRows _).mp later).2 member
+  have order : inventory.Perm (committed ++ remaining) := by
+    apply (List.perm_ext_iff_of_nodup (List.Nodup.of_map _ unique) distinct).mpr
+    intro r
+    rw [List.mem_append, exactRows]
+    have : r ∈ committed → r ∈ inventory := fun member => subset member
+    tauto
+  have same := verified_batch_perm (fun r => some (receipt r)) initial unique order
+  rw [List.foldl_append] at same
+  dsimp only
+  rw [hint_order_preserves_journal _ _ _ dedup, ← same]
+  refine ⟨rfl, Set.eq_empty_of_forall_notMem fun r => ?_⟩
+  rw [pending_after_receipts, complete]
+  exact fun pair => pair.2 pair.1
+
+end Recovery
+
 /-- Permuting proposals of different receipts for the same occurrence can
 change its retained evidence. Both executions retain the first receipt. -/
 public theorem conflicting_receipts_are_order_sensitive :

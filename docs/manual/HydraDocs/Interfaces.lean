@@ -763,7 +763,7 @@ For an inventory with unique keys, invariance under every hint list at every inp
 A client that reads the first result can distinguish two sweeps with the same pending inventory and no receipts. Continued service requires persistent sender and recipient histories and further service opportunities.
 :::
 
-:::theorem "notification-backend-refinement" (parent := "backend-correctness") (uses := "notification-replacement-sweep, notification-inbox-replay, notification-subscriber-recovery, notification-projection-cut, build-decision-acknowledgement, build-decision-retention, notification-retry-observations, notification-publisher-identity, notification-hint-journal-refinement, notification-sweep-observation") (tags := "open-obligation")
+:::theorem "notification-backend-refinement" (parent := "backend-correctness") (uses := "notification-replacement-sweep, notification-inbox-replay, notification-subscriber-recovery, notification-projection-cut, build-decision-acknowledgement, build-decision-retention, notification-retry-observations, notification-publisher-identity, notification-hint-journal-refinement, notification-sweep-observation, notification-replay-remaining") (tags := "open-obligation")
 *Open obligation.* Preserve scoped inventory and first exact acknowledgement through replacement. After reply loss, relate repeatable recipient effects or observations to the acknowledgement. Specify outage visibility and recipient assumptions for progress.
 :::
 

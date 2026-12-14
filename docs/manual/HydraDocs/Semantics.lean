@@ -1352,7 +1352,19 @@ Wait out temporary ineligibility or withdraw the operation permanently. Unavaila
 Grant first preserves receipt, dispatch and allocation through retirement and recovery reads. Retirement first permits recovery of a lost retirement reply by reading the fence. The caller can clear preparation. Another operation can win that generation. Renewed eligibility cannot revive the old operation.
 :::
 
-:::theorem "scheduler-progress" (parent := "planning-and-progress") (uses := "grant-retry-window, watched-dispatch-decision, held-page-dispatch-decision, held-decision-persistence, sqlite-held-service, authority-history-correspondence, standing-obligations, plan-execution-refinement, placement-feasibility-composition, stale-placement-race") (tags := "open-obligation")
+:::theorem "paged-live-service" (parent := "planning-and-progress") (uses := "paged-first-fit-progress, paged-grant-recovery-window, watched-dispatch-decision") (lean := "Hydra.CausalAdmission.FirstSince, Hydra.CausalAdmission.paged_live_service")
+Watch one realization from a chosen source turn. Allow earlier misses. Starting at a later or equal turn `b`, require page progress, submission on eligible visits and room after budgeting for predecessors through the rank bound, through the selecting turn if reached earlier. The first visit selecting the request under first fit occurs by `b + delay`, counting committed turns of that source.
+
+The adapter must map the selected offer to the worker and operation of the freshly prepared call for the watched generation and work. Count retries from preparation. Require service by `resume + s` and observation within `d` ticks of the first serviced contact `u` at or after resume. Preserve caller and receipt across retries, keep the generation pending while unrecorded and track complete batches of independent events after grant. If still unrecorded at `u`, the offer and snapshot must cover the actual charges and load at that contact, with permission and usable inputs.
+
+Admission occurs by `u`, possibly before recovery. The caller knows assignment zero in the state after the first observation at or after `u`, by `u + d + 1`. The dispatch, original charge context and hold stay live from grant through that state. Worker start needs separate evidence.
+:::
+
+:::proof "paged-live-service"
+If no selection occurred through the bound, the whole page window would be available and first fit would select the request there. Take the earliest selecting visit, then the earliest serviced and observed contacts in their respective intervals. Apply the live retry result with a one-tick service window at `u`. Separate recurring {bpref "missed-page-budget"}[capacity and visits] or {bpref "bounded-prepared-grant-progress"}[readiness and replies] can miss each other forever.
+:::
+
+:::theorem "scheduler-progress" (parent := "planning-and-progress") (uses := "paged-live-service, grant-retry-window, watched-dispatch-decision, held-page-dispatch-decision, held-decision-persistence, sqlite-held-service, authority-history-correspondence, standing-obligations, plan-execution-refinement, placement-feasibility-composition, stale-placement-race") (tags := "open-obligation")
 *Open obligation.* For each promised class, prove progress on maximal executions under explicit eligibility, capacity, retry and fairness assumptions.
 
 * Establish roster coverage, visits and valid permissions, workers, inputs and charges. Alternating classes can still starve a job.

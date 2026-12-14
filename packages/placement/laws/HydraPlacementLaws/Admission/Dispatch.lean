@@ -110,6 +110,98 @@ public theorem Retry.live {s : Snapshot} {p : Snapshot.Plan} {x : Snapshot.Selec
     unfold Accepted at next ⊢
     rwa [record, caller]
 
+/-- First occurrence at or after a cut, in the clock of the given trace. -/
+@[expose] public def FirstSince (cut : Nat) (p : Nat → Prop) (t : Nat) : Prop :=
+  cut ≤ t ∧ p t ∧ ∀ u, cut ≤ u → u < t → ¬p u
+
+private theorem firstSince_exists {cut : Nat} {p : Nat → Prop}
+    (hit : ∃ t, cut ≤ t ∧ p t) : ∃ t, FirstSince cut p t := by
+  classical
+  obtain ⟨lo, yes⟩ := Nat.find_spec hit
+  exact ⟨Nat.find hit, lo, yes, fun u ge lt ok => Nat.find_min hit lt ⟨ge, ok⟩⟩
+
+open Snapshot in
+/-- From a persistent watched realization to a live dispatch. The page
+clock counts committed turns of this source. Retry tick zero is the
+preparation of the first selected offer, not the start of the page trace.
+Service and observation bounds count retry ticks. A lost grant before
+restoration is allowed. Only the first serviced retry after restoration
+needs a budget check, and only if the receipt is still absent. -/
+public theorem paged_live_service {n : Nat} {i : Fin (n+1)} {snapshots : Nat → Snapshot}
+    (w : Visits.Watch i snapshots) (key : Key) (work : Work)
+    (candidate : Nat → Alternative → Candidate) (events : ωSequence Batch)
+    (start window resume service response : Nat)
+    (kind : w.kind = .realization)
+    (later : start ≤ window)
+    (served : ∃ t, resume ≤ t ∧ t ≤ resume + service ∧ contacts t ≠ .unavailable)
+    (heard : ∀ u, FirstSince resume (fun k => contacts k ≠ .unavailable) u →
+      ∃ t, u ≤ t ∧ t ≤ u + response ∧ contacts t = .observed) :
+    let picked := fun t => (w.page t).visits w.rank ∧
+      Visits.Selected (snapshots (Visits.slot i t)) ⟨w.id, .realization, w.offers t⟩
+    let bound := window + (w.page window).delay w.rank
+    (∀ t, window ≤ t → t ≤ bound → (∀ u, start ≤ u → u < t → ¬picked u) →
+      Visits.Step w.rank (w.page t) (w.page (t+1)) ∧ w.submitted t ∧
+      Visits.Room (snapshots (Visits.slot i t)) (w.offers t) (w.allowance t)) →
+    (∀ t, FirstSince start picked t → t ≤ bound →
+      ∀ p, (snapshots (Visits.slot i t)).plan = .ok p →
+      ∀ a ∈ (w.offers t).toList, Selection.mk w.id .realization a ∈ p.selected →
+      let target := candidate t a
+      target.key = key ∧ target.work = work ∧
+      (states 0).caller = .pending target.call ∧ (states 0).record target.call = none ∧
+      ∀ u v, FirstSince resume (fun k => contacts k ≠ .unavailable) u →
+        FirstSince u (fun k => contacts k = .observed) v →
+        Reconciles states contacts target 0 v ∧ Tracked states contacts events target v ∧
+        (∀ k, k ≤ v → (states k).record target.call = none →
+          (states k).authority.completion.authority target.key = .pending none) ∧
+        ((states u).record target.call = none →
+          Covered (snapshots (Visits.slot i t)) p ⟨w.id, .realization, a⟩ (states u).authority target)) →
+    ∃ t, FirstSince start picked t ∧ t ≤ bound ∧
+      ∃ p, (snapshots (Visits.slot i t)).plan = .ok p ∧
+      ∃ a ∈ (w.offers t).toList, Selection.mk w.id .realization a ∈ p.selected ∧
+      let target := candidate t a
+      target.key = key ∧ target.work = work ∧ (states 0).caller = .pending target.call ∧
+      ∃ u v, FirstSince resume (fun k => contacts k ≠ .unavailable) u ∧ u ≤ resume + service ∧
+        FirstSince u (fun k => contacts k = .observed) v ∧ v ≤ u + response ∧
+        (states (v+1)).caller = .settled target.call (.granted 0) ∧
+        ∃ g, g ≤ u ∧ contacts g ≠ .unavailable ∧ Admitted (states g).authority target ∧
+          ∀ k, g < k → k ≤ v+1 →
+            Live (states g).authority.reservation.context target.call 0 (states k).authority := by
+  intro picked bound turns prepare
+  have hit : ∃ t, start ≤ t ∧ t ≤ bound ∧ picked t := by
+    by_contra miss
+    have aligned := fun t (lo : window ≤ t) (hi : t ≤ bound) =>
+      turns t lo hi (fun u ge lt yes => miss ⟨u, ge, lt.le.trans hi, yes⟩)
+    obtain ⟨t, lo, hi, seen, chosen⟩ := Visits.within w window
+      (fun t l h => ⟨(aligned t l h).1, (aligned t l h).2.1⟩)
+      (fun t l h => (aligned t l h).2.2)
+    rw [kind] at chosen
+    exact miss ⟨t, later.trans lo, hi, seen, chosen⟩
+  obtain ⟨t, low, ⟨high, selected⟩, earlier⟩ := firstSince_exists hit
+  have first : FirstSince start picked t :=
+    ⟨low, selected, fun u lo lt yes => earlier u lo lt ⟨lt.le.trans high, yes⟩⟩
+  obtain ⟨p, planned, a, offered, chosen⟩ := first.2.1.2
+  obtain ⟨gen, job, pending, fresh, history⟩ := prepare t first high p planned a offered chosen
+  obtain ⟨m, lo, hi, ok⟩ := served
+  obtain ⟨u, send⟩ := firstSince_exists (p := fun k => contacts k ≠ .unavailable) ⟨m, lo, ok⟩
+  obtain ⟨j, lower, upper, observed⟩ := heard u send
+  obtain ⟨v, recv⟩ := firstSince_exists (p := fun k => contacts k = .observed) ⟨j, lower, observed⟩
+  obtain ⟨steps, track, current, budget⟩ := history u v send recv
+  have last : u + 0 + (v-u) = v := by have := recv.1; omega
+  have retry : Retry (snapshots (Visits.slot i t)) p ⟨w.id, .realization, a⟩
+      (candidate t a) states contacts u 0 (v-u) := by
+    refine ⟨pending, fresh, last.symm ▸ steps, ?_, ?_, ⟨u, le_rfl, le_rfl, send.2.1⟩,
+      ⟨v, recv.1, last.ge, recv.2.1⟩⟩
+    · exact fun k h => current k (h.trans last.le)
+    · intro k l h
+      obtain rfl : k = u := by omega
+      exact budget
+  rw [← last] at track
+  have result := retry.live planned chosen track
+  rw [last] at result
+  exact ⟨t, first, high, p, planned, a, offered, chosen, gen, job, pending, u, v, send,
+    (le_of_not_gt fun h => send.2.2 m lo h ok).trans hi, recv,
+    (le_of_not_gt fun h => recv.2.2 j lower h observed).trans upper, result⟩
+
 /-- A report is indexed by the exact candidate. Its attribution to real
 work is an adapter obligation. A missing report, missed contact or policy
 abstention makes no decision. -/
