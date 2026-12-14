@@ -344,6 +344,129 @@ public theorem history_preserves {before after : State}
     | begin request => exact ih.trans (begin_preserves _ request)
     | install promotion => exact ih.trans (install_preserves _ promotion)
 
+/-- A successful reservation leaves an exact retry pending without mutation. -/
+public theorem begin_pending_replay {state : State} {request : Request}
+    (reserved : (state.begin request).1 = .pending) :
+    (state.begin request).2.begin request = (.pending, (state.begin request).2) := by
+  grind [begin]
+
+/-- A retained reservation can only stay pending or pass to the first
+publication of that same request. An unrelated later reservation may then
+withhold routing even while this request's historical receipt is available. -/
+public theorem reservation_survives {before after : State} {request : Request}
+    (held : before.begin request = (.pending, before))
+    (history : Relation.ReflTransGen Step before after) :
+    after.begin request = (.pending, after) ∨
+      ∃ receipt, receipt.request = request ∧ after.begin request = (.completed receipt, after) := by
+  induction history with
+  | refl => exact .inl held
+  | @tail mid last _ step ih =>
+    rcases ih with pending | ⟨receipt, exactRequest, retained⟩
+    · have same : mid.pending = some request := by
+        have view := begin_pending (state := mid) (request := request) (by rw [pending])
+        rw [pending] at view
+        grind [State.view]
+      cases step with
+      | begin other =>
+        left
+        have unchanged : (mid.begin other).2 = mid := by simp [begin, same]; grind
+        rwa [unchanged]
+      | install promotion =>
+        rcases install_cases mid promotion with unchanged | ⟨published, reserved, _, exact⟩
+        · rw [unchanged]
+          exact .inl pending
+        have eq := Option.some.inj (reserved.symm.trans same)
+        subst request
+        rw [published]
+        exact .inr ⟨promotion.receipt, rfl, begin_replay exact.1
+          (by simp [publish, Function.update_self]) rfl⟩
+    · have info : request.scope = mid.scope ∧ mid.receipt request.operation = some receipt := by
+        clear * - retained
+        grind [begin]
+      have scope : last.scope = mid.scope := by
+        cases step with
+        | begin => clear * - mid; grind [begin]
+        | install promotion =>
+          rcases install_cases mid promotion with unchanged | ⟨published, _⟩
+          · rw [unchanged]
+          · rw [published]; rfl
+      exact .inr ⟨receipt, exactRequest, begin_replay (info.1.trans scope.symm)
+        ((history_preserves (.single step)).2.2 _ _ info.2) exactRequest⟩
+
+/-- Forgetting the reservation alone lets a rival take the very same
+predecessor and watermark, even if no publication receipt was lost. -/
+public theorem reservation_matters {request rival : Request}
+    (valid : request.valid = true) (other : rival.valid = true)
+    (same : Matches rival request.scope request.expected request.watermark)
+    (different : request ≠ rival) :
+    let free := initial request.scope request.expected request.watermark
+    let held := (free.begin request).2
+    held.current = free.current ∧ held.watermark = free.watermark ∧
+      held.receipt = free.receipt ∧ held.view = .pending request ∧
+      (held.begin rival).1 ≠ .pending ∧ (free.begin rival).1 = .pending := by
+  intro free held
+  have reserved : held.pending = some request := by simp [held, free, initial, begin, valid, Matches]
+  refine ⟨?_, ?_, ?_, by simp [view, reserved], pending_exclusive reserved different, ?_⟩ <;>
+    simp [held, free, initial, begin, valid, Matches, other, same.1, same.2.1, same.2.2]
+
 end State
+
+/-- Committed transactions on the route authority itself. Its admission
+epoch is independent of the data writer incarnation in a request. -/
+public inductive Command where
+  | begin (request : Request)
+  | install (promotion : VerifiedPromotion)
+
+/-- Interpret a log of route transactions from a common provisioning state. -/
+public def replay (initial : State) (log : List Command) : State :=
+  log.foldl (fun state command => match command with
+    | .begin request => (state.begin request).2
+    | .install promotion => (state.install promotion).2) initial
+
+/-- Extending a route journal has the same effect as a history of committed
+transactions, including any number of exact retries or refusals. -/
+public theorem replay_prefix (initial : State) {earlier log : List Command} (h : earlier <+: log) :
+    Relation.ReflTransGen State.Step (replay initial earlier) (replay initial log) := by
+  obtain ⟨tail, rfl⟩ := h
+  unfold replay
+  rw [List.foldl_append]
+  generalize List.foldl _ initial earlier = state
+  induction tail generalizing state with
+  | nil => exact .refl
+  | cons cmd rest ih =>
+    cases cmd with
+    | begin request => exact .head (.begin request) (ih _)
+    | install promotion => exact .head (.install promotion) (ih _)
+
+/-- After the route service closes, a cached client loses admission. Every
+later authorized snapshot preserves all prior protected receipts and lets
+a coordinator retry an earlier pending request without changing state. -/
+public theorem route_service_recovery
+    {before closed after : AuthorityHandoff.State Command}
+    {epoch laterEpoch : Nat} {log laterLog : List Command}
+    (authorized : before.CanAuthorize epoch log)
+    (drain : Relation.ReflTransGen AuthorityHandoff.State.Step
+      (before.authorize epoch log authorized) closed)
+    (fenced : closed.admission = .fenced)
+    (history : Relation.ReflTransGen AuthorityHandoff.State.Step closed after)
+    (later : after.CanAuthorize laterEpoch laterLog)
+    (initial : State) :
+    let original := replay initial log
+    let recovered := replay initial laterLog
+    ¬ after.CanUse epoch ∧ original.Preserves recovered ∧
+      ∀ request, original.begin request = (.pending, original) →
+        recovered.begin request = (.pending, recovered) ∨
+          ∃ receipt, receipt.request = request ∧
+            recovered.begin request = (.completed receipt, recovered) := by
+  have steps := replay_prefix initial
+    (AuthorityHandoff.State.authorized_reply_survives authorized (drain.trans history) later)
+  refine ⟨?_, State.history_preserves steps, fun _ held => State.reservation_survives held steps⟩
+  have le := (AuthorityPromotion.State.preserves_of_steps (AuthorityHandoff.State.refines drain)).1
+  change before.authority.writer.epoch ≤ closed.authority.writer.epoch at le
+  have le' := (AuthorityPromotion.State.preserves_of_steps (AuthorityHandoff.State.refines history)).1
+  intro stale
+  have eq := Nat.le_antisymm (authorized.1.2.trans_le le)
+    (le'.trans_eq stale.2.symm)
+  exact AuthorityHandoff.State.cached_route_fenced fenced history (eq ▸ stale)
 
 end Hydra.Completion.PromotionRoute

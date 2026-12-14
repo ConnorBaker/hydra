@@ -69,8 +69,14 @@ Both command-line clients classify resolution under serialization. PostgreSQL lo
 Reserving an exact request withdraws the scope’s route until installation, preserving journal and epoch. Finite histories preserve receipts and covered watermarks. Epochs never decrease. Exact retries recover the pending reservation or first published receipt without mutation. Installation publishes at the closed journal cut given authoritative fence and candidate replication prefixes.
 :::
 
-:::theorem "promotion-route-ablations" (parent := "authority-promotion") (uses := "promotion-route-history") (lean := "Hydra.Completion.PromotionRoute.State.watermark_matters, Hydra.Completion.PromotionRoute.State.receipt_history_matters")
-Equal writer and epoch can mask different watermarks and reservation decisions. Erasing receipts preserves the route but can turn a completed promotion’s retry into refusal after the predecessor advances.
+:::theorem "route-service-recovery" (parent := "authority-promotion") (uses := "promotion-route-history, authority-handoff-history") (lean := "Hydra.Completion.PromotionRoute.State.begin_pending_replay, Hydra.Completion.PromotionRoute.State.reservation_survives, Hydra.Completion.PromotionRoute.replay_prefix, Hydra.Completion.PromotionRoute.route_service_recovery")
+A coordinator can retry a reservation after the route service itself changes writers. Interpret committed route transactions from one provisioning state. Protect the authorized snapshot and close the old service epoch. At any later authorized snapshot the cached epoch cannot admit transactions. Prior receipts survive and an exact retry of a pending operation returns pending or its first publication receipt without changing state. A different reservation can now withhold the route while the old receipt remains readable.
+
+A stable service name can resolve to another endpoint. Providers must establish one protected route history and exclusive admission across endpoints, independently of fencing the data writer.
+:::
+
+:::theorem "promotion-route-ablations" (parent := "authority-promotion") (uses := "promotion-route-history") (lean := "Hydra.Completion.PromotionRoute.State.watermark_matters, Hydra.Completion.PromotionRoute.State.receipt_history_matters, Hydra.Completion.PromotionRoute.State.reservation_matters")
+Equal writer and epoch can mask different watermarks and reservation decisions. Erasing receipts preserves the route but can turn a completed promotion’s retry into refusal after the predecessor advances. Losing just the pending request lets a rival reserve the same writer and watermark even with every receipt intact.
 :::
 
 :::definition "sqlite-promotion-route" (parent := "authority-promotion") (uses := "promotion-route-history") (lean := "Hydra.Completion.PromotionRoute.SQLite.openStore, Hydra.Completion.PromotionRoute.pendingView_exact, Hydra.Completion.PromotionRoute.receiptView_exact")
