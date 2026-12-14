@@ -10,6 +10,7 @@ import HydraQueueLaws.NamedEvaluationMaterialization.Delivery
 import HydraQueueLaws.NamedEvaluationMaterialization.Interrupted
 import HydraQueueLaws.NamedEvaluationMaterialization.OpenPrefix
 import HydraQueueLaws.NamedEvaluationMaterialization.Prior
+import HydraQueueLaws.NamedEvaluationMaterialization.Progress
 import HydraQueueLaws.NamedEvaluationMaterialization.Refinement
 import HydraQueueSQLite.NamedEvaluationMaterialization.Journal
 import HydraEvaluationShards.ParallelEvaluation
@@ -927,13 +928,25 @@ Require successful registry replies to preserve bindings in one history across i
 
 In the native scheduler fixture a registration committed despite reply loss. A cursor write stopped before commit left the next ordinal at one. Losing the cursor reply after commit advanced it to two. Both retries preserved the same key and evidence. A hidden commit needs a separate storage observation.
 
-:::definition "named-report-checkpoint" (parent := "evaluation-admission-implementation") (uses := "headless-named-evaluation-consumer, selection-from-open-prefix, iets-report-materialization, report-registration-lost-reply, named-sqlite-replay") (lean := "Hydra.Controller.NamedEvaluationMaterialization.openSweep, Hydra.Controller.NamedEvaluationMaterialization.openRounds, Hydra.Controller.NamedEvaluationMaterialization.SQLite.openJournal, Hydra.Controller.NamedEvaluationMaterialization.SQLite.Journal.readRound, Hydra.Controller.DurableQueue.SQLiteCursor.openReportSweep, Hydra.Evaluator.Remote.pollFresh, Hydra.Controller.ReportMaterialization.Core.registerRows")
+:::definition "named-report-checkpoint" (parent := "evaluation-admission-implementation") (uses := "headless-named-evaluation-consumer, selection-from-open-prefix, iets-report-materialization, report-registration-lost-reply, named-sqlite-replay") (lean := "Hydra.Controller.NamedEvaluationMaterialization.openSweep, Hydra.Controller.NamedEvaluationMaterialization.SQLite.openJournal, Hydra.Controller.NamedEvaluationMaterialization.SQLite.Journal.readRound, Hydra.Controller.DurableQueue.SQLiteCursor.openReportSweep, Hydra.Evaluator.Remote.pollFresh, Hydra.Controller.ReportMaterialization.Core.registerRows")
 The optional sweep scans unfinished initial grants even after release. The {bpref "finite-report-sweep"}[bound on visits] assumes a finite set of possible keys per round and counts successful advances. Each round fixes the highest request ID among initial evaluation grants. Saving that bound with the last visited grant prevents higher IDs from extending the round across restarts. An empty suffix starts a new round, including late grants behind the cursor.
 
 The ledger pins selection policy. Each visit rechecks enrollment, grant and assignment before reading a bounded page at the durable offset. Verify attempt, source, contiguous ordinals and terminal consistency. Keep the first bytes and ordinal for each segmented name. An acknowledged nonempty append can prompt another visit while the journal is open or its terminal count remains ahead. After a lost reply, the next round reads the durable position.
 
 Advance the report offset with any new terminal marker only after receipts for all selected outputs. Finish at the terminal count. {bpref "named-sqlite-replay"}[SQLite replay] reconstructs ordered requests from successful appends given first-answer lookup. Key recovery after reply loss requires immutable reports and protected histories. Cross-transaction correspondence and eventual visitation under churn remain open.
 :::
+
+:::theorem "named-report-drain" (parent := "evaluation-admission-implementation") (uses := "named-report-visit, runtime-page-delivery") (lean := "Hydra.Controller.NamedEvaluationMaterialization.Visit.Observed.sealed_page, Hydra.Controller.NamedEvaluationMaterialization.Visit.Complete, Hydra.Controller.NamedEvaluationMaterialization.Visit.unmarked_incomplete, Hydra.Controller.NamedEvaluationMaterialization.Visit.Contact, Hydra.Controller.NamedEvaluationMaterialization.Visit.Contact.Sealed, Hydra.Controller.NamedEvaluationMaterialization.Visit.eventually_complete")
+Fix a selected grant, producer and marker. A successful visit whose validated page carries that new or retained marker must return an append. Below the marker count it appends at least one row. At the count it appends just the marker. Reaching the count without the marker leaves the checkpoint incomplete, even at zero.
+
+Assume the durable offset never decreases or exceeds the marker count and the marker persists once recorded. If the checkpoint stays incomplete, require arbitrarily late such visits starting at the observed position. Assume each corresponding returned append leaves the next observation at least as far as the end of its page and with its marker. Then eventually the checkpoint stays at the exact count with that marker. Neither grant enumeration nor a successful registry receipt establishes these service and storage premises.
+:::
+
+:::definition "named-report-batching" (parent := "evaluation-admission-implementation") (uses := "named-report-checkpoint, finite-report-sweep") (lean := "Hydra.Controller.NamedEvaluationMaterialization.openRounds")
+The {ref "check-report-backlog"}[native scheduler fixture] commits fifteen pages starting at ordinal four, checks every report and recovers the late selection at ordinal 483. On the measured replay two inventory batches committed eight and seven pages. These observations supply neither a guaranteed page size nor a bound on elapsed time.
+:::
+
+The {bpref "durable-run-verdict"}[browser verdict] concerns successful evaluation, accounting and the exact selected builds. The gateway can replay the retained evaluator journal independently of the scheduler’s report copy. In a full release comparison both displays succeeded with seven selected builds each while both scheduler offsets were still below 50,000 of 83,739 reports. This does not establish {bpref "named-report-drain"}[checkpoint completion].
 
 ### Retrying materialization from an open journal
 
