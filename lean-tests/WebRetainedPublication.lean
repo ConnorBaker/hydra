@@ -1,4 +1,4 @@
-import HydraWeb.Jobsets.Publication
+import HydraWeb.Jobsets.SelectedPublication
 import HydraWeb.Jobsets.Remote
 import HydraWeb.Jobsets.SQLiteMode
 import HydraWebLocal.Http
@@ -13,13 +13,14 @@ private def require (condition : Bool) (message : String) : IO Unit := do
   unless condition do throw (IO.userError message)
 
 private def key : Key := ⟨0, 0⟩
+private def second : Key := ⟨1, 0⟩
 private def last : UInt64 := UInt64.ofNatLT (UInt64.size - 1) (by decide)
 
 private def jobset : Jobset := {
   project := "fixture"
   name := "publication"
   source := "fixture"
-  selections := #[⟨["job"], "out"⟩]
+  selections := #[⟨["job"], "out"⟩, ⟨["alias"], "out"⟩]
 }
 
 private def admissionFor (path : String) : Admission :=
@@ -110,8 +111,7 @@ private def reopen (sqlite nix nixStore directory : System.FilePath) : IO Unit :
     "historical success implied current retention or changed destination"
   IO.println "Web publication requires destination retention, reopens exact success, and keeps history after root loss."
 
-private abbrev EvidencedPool := SharedRealization.Pool
-  (Evidenced.Decision ByteArray) (Evidenced.Observation ByteArray)
+open Publication (EvidencedPool)
 
 private def openReserved (sqlite nix nixStore directory : System.FilePath) :
     IO (Tools × Publication.Destination × EvidencedPool) := do
@@ -133,9 +133,11 @@ private def registerWork (sqlite database : System.FilePath) (admission : Admiss
   let intents ← SQLiteRealizationRegistration.openRegistration sqlite database 0 last
   let evidence := (Json.mkObj [("derivationPath", toJson admission.job.drvPath),
     ("outputs", toJson admission.job.outputs)]).compress.toUTF8
-  let .registered registered ← intents.ensure ⟨⟨run.attempt, ["job"], "out"⟩, 0, evidence⟩
-    | throw (IO.userError "fixture realization registration failed")
-  require (registered == key) "fixture resolved a different generation"
+  for selection in jobset.selections, ordinal in [:jobset.selections.size] do
+    let .registered registered ← intents.ensure
+        ⟨⟨run.attempt, selection.name, selection.output⟩, ordinal, evidence⟩
+      | throw (IO.userError "fixture realization registration failed")
+    require (registered == if ordinal == 0 then key else second) "fixture resolved a different generation"
 
 private def recordReserved (sqlite nix nixStore directory : System.FilePath) : IO Unit := do
   let (tools, destination, pool) ← openReserved sqlite nix nixStore directory
@@ -176,19 +178,65 @@ private def checkHttp (curl : System.FilePath) (url : String) (path : Option Str
   let raw ← IO.Process.run {
     cmd := curl.toString
     args := #["--noproxy", "*", "--fail", "--silent", "--show-error", "--max-time", "10", url] }
-  let build ← IO.ofExcept do
+  let builds ← IO.ofExcept do
     let payload ← Json.parse raw
     let detail ← payload.getObjVal? "jobset"
     let latest ← detail.getObjVal? "latest"
-    let #[build] ← latest.getObjValAs? (Array Json) "builds" | throw "expected one HTTP build"
-    return build
-  let status ← IO.ofExcept (build.getObjValAs? String "status")
-  let actualPath ← IO.ofExcept (build.getObjValAs? (Option String) "outputPath")
-  let publication ← IO.ofExcept (build.getObjVal? "publication")
-  let destination ← IO.ofExcept (publication.getObjValAs? String "destination")
-  let retained ← IO.ofExcept (publication.getObjValAs? Bool "retained")
-  require (status == "succeeded" && actualPath == path && retained == path.isSome && destination == "publication")
-    "HTTP output disagreed with historical success or the current publication"
+    latest.getObjValAs? (Array Json) "builds"
+  require (builds.size == jobset.selections.size) "HTTP lost an accepted selection"
+  for build in builds, selection in jobset.selections do
+    let shown ← IO.ofExcept (build.getObjValAs? Hydra.Jobset.Selection "selection")
+    let status ← IO.ofExcept (build.getObjValAs? String "status")
+    let actualPath ← IO.ofExcept (build.getObjValAs? (Option String) "outputPath")
+    let publication ← IO.ofExcept (build.getObjVal? "publication")
+    let destination ← IO.ofExcept (publication.getObjValAs? String "destination")
+    let retained ← IO.ofExcept (publication.getObjValAs? Bool "retained")
+    require (shown == selection && status == "succeeded" && actualPath == path &&
+      retained == path.isSome && destination == "publication")
+      s!"HTTP disagreed with historical success or joint retention for {selection.name}: {build.compress}"
+
+private def links (directory : System.FilePath) : IO (Array System.FilePath) := do
+  return ((← (directory / "roots").readDir).filter (·.fileName.endsWith ".root-0")).map (·.path)
+
+private def checkIncomplete (destination : Publication.Destination) (pool : EvidencedPool)
+    (requests : Array Publication.Request) (cause : String) : IO Unit := do
+  let builds ← destination.readSelected pool jobset.selections requests
+  require (builds.size == requests.size && builds.all fun build =>
+    build.status == .succeeded && build.outputPath.isNone && build.publication.any (!·.retained))
+    s!"{cause} changed history or exposed partial retention"
+
+private def checkSurvivor (destination : Publication.Destination) (pool : EvidencedPool)
+    (survivor : Key) (root : String) : IO Unit := do
+  let (.terminal .succeeded, some (current, some path)) ← destination.read pool.read survivor
+    | throw (IO.userError "the surviving root was lost")
+  require (current.retained && path == root) "the surviving root changed"
+
+private def publishSibling (tools : Tools) (destination : Publication.Destination) (pool : EvidencedPool)
+    (config : Publication.Config) (root : String) : IO Unit := do
+  -- A second accepted job has the same derivation and bytes, but needs its own grant and root.
+  let sibling := { admissionFor root with selection := ⟨["alias"], "out"⟩ }
+  let work := Publication.describe tools.store 1 sibling
+  let .acquired lease ← pool.acquire second work.encode
+    | throw (IO.userError "the reconciled returned call left its old slot occupied")
+  let bundle ← checkedBuild tools root
+  let runtime := { tools.runtime with dispatch := fun _ _ => pure (.ok bundle) }
+  let .ok accepted ← runtime.observeBundle sibling
+    | throw (IO.userError "the second selection did not accept the same realization")
+  let some (.succeeded reference) ← destination.propose lease tools.store 1 sibling accepted
+    | throw (IO.userError "the second grant did not prepare retention")
+  require (← lease.complete (.succeeded reference)) "the second grant did not complete"
+  let .error _ ← (destination.captureSelected #[(key, reference)]).toBaseIO
+    | throw (IO.userError "the second reference certified the first request")
+  let .none ← destination.captureSelected #[(second, reference), (second, reference)]
+    | throw (IO.userError "one reference counted twice")
+  let first : Publication.Request := {
+    key, work := Publication.describe tools.store 0 (admissionFor root), outputs := sibling.job.outputs }
+  let next : Publication.Request := { key := second, work, outputs := sibling.job.outputs }
+  let elsewhere ← Publication.openDestination tools { config with destination := "elsewhere" }
+  checkIncomplete elsewhere pool #[first, next] "wrong destination"
+  checkIncomplete destination pool #[first] "missing registration"
+  checkIncomplete destination pool #[first, { next with work.ordinal := 2 }] "changed report ordinal"
+  checkIncomplete destination pool #[{ first with key := second }, { next with key }] "swapped grants"
 
 private def reopenReserved (sqlite nix nixStore directory curl : System.FilePath) : IO Unit := do
   let (tools, destination, pool) ← openReserved sqlite nix nixStore directory
@@ -206,9 +254,11 @@ private def reopenReserved (sqlite nix nixStore directory curl : System.FilePath
     | throw (IO.userError "recovery did not bind the verified publication to its reserved success")
   require (current.retained && root == (← IO.FS.readFile (directory / "root-path")))
     "reserved completion returned a different or unverified publication"
-  let .acquired _ ← pool.acquire other "another request"
-    | throw (IO.userError "the reconciled returned call left its old slot occupied")
+  let #[firstLink] ← links directory | throw (IO.userError "expected one recovered root")
   let (_, config) ← openFixture sqlite nix nixStore directory
+  publishSibling tools destination pool config root
+  let #[secondLink] := (← links directory).filter (· != firstLink)
+    | throw (IO.userError "expected a separate root for the second grant")
   let service ← openRemoteService { tools, jobsets := #[jobset] } {
     evaluator := some { authority := "fixture", host := "127.0.0.1", port := 1, iets := none }
     profiles := #[{ project := jobset.project, jobset := jobset.name, profile := "fixture" }]
@@ -220,13 +270,23 @@ private def reopenReserved (sqlite nix nixStore directory curl : System.FilePath
     let some (.v4 address) := server.localAddr | throw (IO.userError "fixture HTTP address unavailable")
     let url := s!"http://127.0.0.1:{address.port}/api/v1/jobsets/fixture/publication"
     checkHttp curl url (some root)
-    removeRoot directory root
+    -- Neither singleton observation may certify the pair, even across successive requests.
+    IO.FS.removeFile secondLink
+    checkSurvivor destination pool key root
+    checkHttp curl url none
+    IO.FS.removeFile firstLink
+    -- Re-register the indirect root because Nix can prune dangling GC links during a read.
+    discard <| IO.Process.run {
+      cmd := nixStore.toString
+      args := #["--store", config.store, "--realise", "--add-root", secondLink.toString,
+        "--indirect", "--", root] }
+    checkSurvivor destination pool second root
     checkHttp curl url none
   let (.terminal .succeeded, some (current, none)) ← destination.read pool.read key
     | throw (IO.userError "the combined read confused historical success and current retention")
   require (!current.retained && current.destination == "publication")
     "the missing indirect GC root changed the destination or exposed a retained path"
-  IO.println "Reserved web publication recovers an exact preparation without another launch and releases its slot."
+  IO.println "Reserved web publication recovers its grant and exposes paths only for a jointly retained selection."
 
 def main : List String → IO Unit
   | ["reopen-reserved", sqlite, nix, nixStore, directory, curl] =>

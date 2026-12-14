@@ -22,10 +22,13 @@ namespace Hydra.Controller.NamedEvaluationConsumer
 open Hydra.Controller.RemoteEvaluationWork (Descriptor)
 
 /-- A replacement preserves the provisioned inputs and moves to a higher
-attempt in the same invocation, with distinct token and grant operation. -/
-@[expose] public def validReplacement (old next : Descriptor) (operation nextOperation : UInt64) : Bool :=
+attempt in the same invocation, with distinct token and grant operation.
+The original journal remains mandatory unless the operator designates a
+specific replacement authority. -/
+@[expose] public def validReplacement (old next : Descriptor) (operation nextOperation : UInt64)
+    (authority : String := old.authority) : Bool :=
   old.attempt.invocation == next.attempt.invocation && old.attempt.number < next.attempt.number &&
   old.operation != next.operation && operation != nextOperation && old.profile == next.profile &&
-  old.profileBinding == next.profileBinding && old.authority == next.authority && next.requiresAuthority
+  old.profileBinding == next.profileBinding && authority == next.authority && next.requiresAuthority
 
 end Hydra.Controller.NamedEvaluationConsumer

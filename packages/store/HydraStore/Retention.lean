@@ -388,6 +388,33 @@ public def Registry.observe (registry : Registry) (handle : Handle) (observation
     unless ← rootsRegistered registry binding do return .pending
     return .retained (← receipt handle binding (← capture registry binding observation))
 
+/-- Check the single-output bindings in request order under one registry
+lock. Equal roots can belong to different handles. Each closure must be
+complete on its own and agree on shared dependencies. A successful result
+is one capture of all selected roots, subject to the same store coherence
+premise as a single capture. The lock excludes cooperating releases only
+until this operation returns. -/
+public def Registry.observeSelected (registry : Registry) (handles : Array Handle)
+    (observation : String) : IO (Option PublicationEvidence.Receipt) := do
+  if handles.isEmpty then return none
+  registry.withLock do
+    let mut roots := #[]
+    let mut expected : Table := {}
+    for handle in handles do
+      registry.checkHandle handle
+      let some binding ← readForHandle registry handle | return none
+      if ← released registry handle.key then return none
+      let #[root] ← binding.roots | return none
+      let table := binding.table
+      unless checkClosure table #[root] && (← rootsRegistered registry binding) do return none
+      for (address, metadata) in table do
+        match expected[address]? with
+        | some previous => unless previous == metadata do return none
+        | none => expected := expected.insert address metadata
+      roots := roots.push root
+    let scope : Scope := ⟨registry.destination, observation, registry.storeDir⟩
+    return some (← PublicationEvidence.capture registry.nix registry.client scope roots (some expected))
+
 /-- Verify a durable reference at a fresh observation. -/
 public def Registry.observeReference (registry : Registry) (reference : ByteArray)
     (observation : String) : IO Observation := do

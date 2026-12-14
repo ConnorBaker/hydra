@@ -79,7 +79,9 @@ import HydraWebLocal.Jobsets.Inventory
 import HydraWeb.Jobsets.Verdict
 import HydraWebLaws.Jobsets.PublicationReads
 import HydraWebLaws.Jobsets.PublicationReads.Capture
+import HydraWebLaws.Jobsets.PublicationReads.Run
 import HydraWebLaws.Jobsets.PublicationReads.Substitution
+import HydraWeb.Jobsets.SelectedPublication
 import HydraWebLaws.Jobsets.Refusal
 import HydraWebLocal.Jobsets.OutputPath
 import VersoBlueprint
@@ -701,6 +703,12 @@ Fix a positive report for the registered attempt and input. Require a successful
 This fixes a nonempty list of candidate replies in display order. They cover every selected name, even when two names share a path. The caller may read these replies exactly when it cites the original input and one admitted realization supplies each displayed path’s exact identity at this observation. The policy can leave unrelated outputs unspecified.
 :::
 
+:::theorem "displayed-release-eligibility" (parent := "jobset-web-implementation") (uses := "displayed-publication-reads, captured-display-reads, aggregate-judgments") (lean := "Hydra.Web.Jobsets.PublicationReads.run_eligible_iff")
+Take a successful display with a positive citation, a bundle match and a checked delivery for each registered job. Require all deliveries to describe one receiving observation. Each displayed derivation and path identifies the corresponding artifact there. The union of the selected artifacts is usable together.
+
+That answer satisfies a release policy exactly when its job inventory is complete, no recorded diagnostic is fatal under the policy, and one admitted interpretation per job supplies every displayed output. Registration fixes the selected output names.
+:::
+
 :::theorem "changed-publication-dependency" (parent := "jobset-web-implementation") (uses := "captured-display-reads") (lean := "Hydra.Web.Jobsets.PublicationReads.changed_dependency")
 Two closed tables can agree on the exact root and record different NAR hashes for the same dependency. Comparing receiving rows with the origin rejects that change.
 :::
@@ -712,6 +720,12 @@ This compares only the selected artifact identities. The deployment must justify
 :::
 
 The gateway must still obtain and authenticate the report, bundle and captures. Repeated matching metadata reads alone cannot establish an atomic observation or later availability.
+
+:::definition "reserved-selection-publication" (parent := "jobset-web-implementation") (uses := "displayed-bundle-check, durable-run-verdict, gateway-retained-publication") (lean := "Hydra.Web.Jobsets.Publication.Destination.readSelected, Hydra.Web.Jobsets.Publication.display_supported")
+The reserved SQLite gateway reads the original selection and its request keys from protected history. For each key it checks the winning dispatch and its retention reference. The receiving registry compares the retained closures in one joint capture. The display preserves the order and historical status of every row. It exposes current paths only when the entire selection passes.
+
+The check relies on immutable attempt-to-request bindings and coherent Nix observations while the roots remain protected. Availability at the receiver can be checked even when the artifacts originated from separate builds. A single admitted source interpretation per job still requires separate evidence.
+:::
 
 :::theorem "displayed-path-swap" (parent := "jobset-web-implementation") (uses := "displayed-bundle-check") (lean := "Hydra.Web.Jobsets.PublicationReads.swapped_paths")
 Swapping the paths of two outputs preserves the path multiset and permits a successful historical verdict. The bundle comparison rejects the swap.

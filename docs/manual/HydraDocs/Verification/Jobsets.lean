@@ -233,6 +233,12 @@ Iets and the direct worker share a store. The receiving store trusts the worker 
   * A fresh gateway reports success with `retained` false and hides the path. Output bytes remain readable. The success receipt and publication reference persist.
 :::
 
+The reserved SQLite {bpref "reserved-selection-publication"}[selection check] also runs in `lean-laws`. It publishes two registered jobs with the same store path through separate grants. Removing either root independently leaves the other output verifiable in isolation. The HTTP view preserves both success decisions and withholds both current paths. The fixture also rejects a foreign grant, a changed citation, an incomplete selection and a mismatched destination.
+
+## Replace an evaluator after journal loss
+
+`lean-laws` runs headless scheduler and evaluator processes over loopback. A scripted producer reports one job and waits. The fixture checkpoints that report and then either preserves the old journal or stops the producer and removes its journal. Two capacity settings test refusal and acceptance of a replacement. With spare capacity an explicitly chosen successor emits its own reports, seals and releases its charge. The lost predecessor stays charged, and its prior materialization remains bound to the original report. Exact retry recovers the grant. Browser ingress, automatic reassignment and reconstruction of missing reports remain separate obligations.
+
 ## Recover a registration without another submission
 
 :::table +header

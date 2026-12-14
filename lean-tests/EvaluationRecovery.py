@@ -12,7 +12,7 @@ import sys
 import tempfile
 
 
-def scenario(work, limit, common, listener, rows, lean, test, evaluator, sqlite, bash, scheduler):
+def scenario(work, limit, common, listener, rows, lean, test, evaluator, sqlite, bash, scheduler, *, lose_journal):
     work.mkdir()
     wait = common["await_observation"]
     gate = work / "gate"
@@ -37,6 +37,7 @@ def scenario(work, limit, common, listener, rows, lean, test, evaluator, sqlite,
     )
     producer.chmod(0o700)
     target = listener(common, evaluator, sqlite, work, "journal")
+    current = target
     ledger = work / "ledger.sqlite"
     queue = work / "queue.json"
     route = {"authority": target.authority, "claimant": "17", "host": "127.0.0.1",
@@ -45,21 +46,45 @@ def scenario(work, limit, common, listener, rows, lean, test, evaluator, sqlite,
                 "registrations": str(work / "registrations.sqlite"),
                 "resourceLimits": [{"name": "cpu", "maximum": limit}], "evaluationScopes": [],
                 "evaluators": [route]}
+    registrations = settings["registrations"]
+    placement = {"id": "local", "worker": "builder", "operation": "51", "claimant": "19",
+                 "profile": "build", "targetStore": "local", "demand": [{"name": "cpu", "units": 1}]}
+    settings["materialization"] = {"reportPage": 1, "selections": [
+        {"authority": target.authority, "profile": "gated", "originStore": "local",
+         "storeDir": "/nix/store", "name": [name], "output": "out", "placements": [placement]}
+        for name in ("first", "last")]}
     queue.write_text(json.dumps(settings))
+
+    def checkpoint():
+        assert rows(ledger, "SELECT operation FROM hydra_resource_reserved_grants "
+                            "WHERE assignment IS NOT NULL AND expected IS NULL") == [("41",)]
+        assert rows(ledger, "SELECT * FROM hydra_queue_report_cursor") == [("91", "0", "41", "1", None, None)]
+        return (rows(ledger, "SELECT * FROM hydra_queue_report_rows"),
+                rows(registrations, "SELECT request_id,evidence FROM hydra_realization_intents"))
 
     def phase(name):
         subprocess.run([lean, "-DwarningAsError=true", "--run", test, name, sqlite, str(work),
-                        target.authority, str(target.port), str(limit)], check=True, timeout=20)
+                        target.authority, current.authority, str(current.port), str(limit)], check=True, timeout=20)
 
     def advance(command="execute-evaluations"):
-        subprocess.run([scheduler, command, queue, "--once"], check=True, timeout=15)
+        args = [scheduler, command, queue, "--once"]
+        if current is target:
+            subprocess.run(args, check=True, timeout=15)
+            return
+        # The original report remains unavailable. A failed pass must
+        # still advance independent work, including the successor.
+        result = subprocess.run(args, capture_output=True, text=True, timeout=15)
+        assert result.returncode > 0 and "evaluation reports 91:0:41:" in result.stderr, result
+        assert "wrong evaluator authority" in result.stderr, result
+        if not (work / "replacement").exists():
+            assert "held evaluation 91:0:41:" in result.stderr, result
 
     def attempt(number):
-        return rows(target.journal, "SELECT source,next_ordinal,outcome FROM hydra_eval_attempts "
+        return rows(current.journal, "SELECT source,next_ordinal,outcome FROM hydra_eval_attempts "
                                     f"WHERE invocation='91' AND number='{number}'")
 
     def reports(number):
-        return rows(target.journal, "SELECT ordinal,report FROM hydra_eval_reports "
+        return rows(current.journal, "SELECT ordinal,report FROM hydra_eval_reports "
                                     f"WHERE invocation='91' AND number='{number}' ORDER BY ordinal")
 
     def grant(assignment):
@@ -88,6 +113,12 @@ def scenario(work, limit, common, listener, rows, lean, test, evaluator, sqlite,
         process = target.serve(stack, log)
         stack.callback(cleanup)
         advance("reconcile")
+        # Fixture-only registration for report attribution. The grant is
+        # seeded independently in Lean, bypassing placement and ingress.
+        subprocess.run([sqlite, registrations, "INSERT INTO hydra_jobset_runs "
+                        "(invocation, scope, trigger, submission, binding) VALUES "
+                        "(91, CAST('[]' AS BLOB), CAST('trigger' AS BLOB), "
+                        "CAST('submission' AS BLOB), CAST('{}' AS BLOB))"], check=True)
         phase("seed")
         original = grant(0)
         request = {"request": 91, "generation": 0, "operation": 41, "claimant": 17,
@@ -103,6 +134,12 @@ def scenario(work, limit, common, listener, rows, lean, test, evaluator, sqlite,
         assert prior[0][0][1:] == ("1", None) and prior[1][0][0] == "0"
         first = launches.read_text().splitlines()
         assert len(first) == 1
+        advance()
+        saved = checkpoint()
+        [(_, evidence)] = saved[1]
+        citation = json.loads(evidence)["headlessReport"]
+        assert citation["authority"] == target.authority and citation["attempt"] == "1"
+        assert citation["name"] == ["first"] and citation["operation"] == "41"
         process.kill()
         assert process.wait(timeout=10) == -signal.SIGKILL
         # The separate producer is still blocked. The controller has no
@@ -113,31 +150,78 @@ def scenario(work, limit, common, listener, rows, lean, test, evaluator, sqlite,
             wait(lambda: stopped.exists() and stopped.read_text() == first[0], "old producer exit")
 
         replace(valid, accepted=False)  # Transport loss proves nothing about the journal.
-        target.serve(stack, log)
+        if lose_journal:
+            stop_old()
+            # Discard SQLite history, including any uncheckpointed writes.
+            # Reusing the filename and routing the old label to the new
+            # listener must not confer the old authority.
+            target.journal.unlink()
+            for suffix in ("-wal", "-shm", "-journal"):
+                Path(str(target.journal) + suffix).unlink(missing_ok=True)
+            current = listener(common, evaluator, sqlite, work, "journal", exclude=(target.port,))
+            assert current.authority != target.authority
+            current.reject(current.settings | {"prelaunchAuthority": target.authority}, b"journal_authority_mismatch")
+            stale = route | {"port": current.port}
+            settings["evaluators"] = [stale, stale | {"authority": current.authority}]
+            queue.write_text(json.dumps(settings))
+        process = current.serve(stack, log)
         stack.callback(cleanup)
-        advance()  # Exact retry of the original Start does not rerun the producer.
+        advance()
         assert launches.read_text().splitlines() == first
+        assert checkpoint() == saved
+        if lose_journal:
+            assert not attempt(1) and not reports(1)
+            replace(valid, accepted=False)
+            request["nextAt"] = {"authority": current.authority, "attempt": request.pop("nextAttempt")}
+            valid.write_text(json.dumps(request))
 
         invalid = work / "invalid.json"
 
-        def refuse(**updates):
+        def refuse(reason=None, attempt=None, **updates):
+            if attempt is not None:
+                if lose_journal:
+                    updates["nextAt"] = request["nextAt"] | {"attempt": attempt}
+                else:
+                    updates["nextAttempt"] = attempt
             invalid.write_text(json.dumps(request | updates))
-            replace(invalid, accepted=False)
+            replace(invalid, accepted=False, reason=reason)
 
-        queue.write_text(json.dumps(settings | {"evaluators": [route | {"enablePrelaunch": False}]}))
-        replace(valid, accepted=False)
+        disabled = settings["evaluators"].copy()
+        disabled[0] = disabled[0] | {"enablePrelaunch": False}
+        queue.write_text(json.dumps(settings | {"evaluators": disabled}))
+        replace(valid, accepted=False, reason="a protected evaluator requires an authority-bound adapter")
         queue.write_text(json.dumps(settings))
+        if lose_journal:
+            exclusive = "provide exactly one of nextAttempt or nextAt"
+            refuse(nextAttempt=2, reason=exclusive)
+            refuse(nextAt=None, reason=exclusive)
+            refuse(nextAt={"authority": target.authority, "attempt": 2}, reason="distinct journal authority")
+            stale, fresh_route = settings["evaluators"]
+            wrong = [stale, fresh_route | {"claimant": "18"}]
+            queue.write_text(json.dumps(settings | {"evaluators": wrong}))
+            replace(valid, accepted=False, reason="original claimant")
+            queue.write_text(json.dumps(settings))
+            # Another writer has claimed attempt three on the successor.
+            subprocess.run([sqlite, current.journal, "INSERT INTO hydra_eval_attempts "
+                            "(invocation, number, source) VALUES ('91', '3', CAST('other' AS BLOB))"], check=True)
+            refuse(attempt=3, reason="replacement attempt is not unused")
         refuse(descriptor=original.replace("gated", "other"))
         refuse(expected=0)
         refuse(assignment=1)
-        refuse(nextAttempt=1)
+        refuse(attempt=1)
         refuse(nextToken=[11] * 32)
         refuse(nextOperation=41)
+        state = "SELECT state,winning_operation FROM hydra_resource_reserved_requests"
+        assert rows(ledger, state) == [("pending", "41")]
+        expected_prior = ([], []) if lose_journal else prior
         if limit == 2:
             replace(valid, accepted=False, reason="insufficient capacity for both evaluator attempts")
             phase("old")
-            stop_old()
-            assert not attempt(2) and prior == (attempt(1), reports(1))
+            assert checkpoint() == saved
+            if not lose_journal:
+                stop_old()
+            assert not attempt(2) and launches.read_text().splitlines() == first
+            assert (attempt(1), reports(1)) == expected_prior
             return
 
         # Two callers present the same immutable request. Both must recover
@@ -149,27 +233,33 @@ def scenario(work, limit, common, listener, rows, lean, test, evaluator, sqlite,
         assert json.loads(fresh)["demand"] == json.loads(original)["demand"]
         assert not attempt(2) and launches.read_text().splitlines() == first
         refuse(nextToken=[13] * 32)
-        refuse(nextAttempt=3, nextOperation=43, nextToken=[13] * 32)
+        refuse(attempt=3, nextOperation=43, nextToken=[13] * 32)
         advance()
         wait(lambda: len(reports(2)) == 1, "fresh work before successor completion")
         replace(valid)
         advance()
         phase("open")
-        assert prior == (attempt(1), reports(1))
+        assert rows(ledger, state) == [("pending", "42")]
+        assert expected_prior == (attempt(1), reports(1))
+        assert checkpoint() == saved
 
-        stop_old()
+        if not lose_journal:
+            stop_old()
         common["unblock"](gate)
         wait(lambda: attempt(2)[0][1:] == ("2", b'"completed"'), "successful fresh completion")
         advance()
         replace(valid)
         phase("done")
+        assert checkpoint() == saved
         latest = launches.read_text().splitlines()
         assert len(latest) == 2 and latest[:1] == first
-        assert prior == (attempt(1), reports(1)) and grant(0) == original and grant(1) == fresh
-        assert rows(ledger, "SELECT state,winning_operation FROM hydra_resource_reserved_requests") == [
-            ("succeeded", "42")]
+        assert expected_prior == (attempt(1), reports(1)) and grant(0) == original and grant(1) == fresh
+        assert rows(ledger, state) == [("succeeded", "42")]
         assert rows(ledger, "SELECT operation,slot_held FROM hydra_resource_reserved_grants "
                            "WHERE assignment IS NOT NULL ORDER BY assignment") == [("41", 1), ("42", 0)]
+        if lose_journal:
+            common["stop"](process)
+            replace(valid)  # Both listeners offline, only the durable receipt remains.
         assert [json.loads(report)["attrPath"] for _, report in reports(2)] == [["first"], ["last"]]
 
 
@@ -178,10 +268,12 @@ def main(helpers, lean, test, evaluator, sqlite, bash, scheduler, prelaunch):
     shared = runpy.run_path(prelaunch)
     work = Path(tempfile.mkdtemp(prefix="recovery-", dir=os.environ["TMPDIR"])).resolve()
     print(work, flush=True)
-    for limit in [2, 4]:
-        scenario(work / f"limit-{limit}", limit, common, shared["Listener"], shared["rows"],
-                 lean, test, evaluator, sqlite, bash, scheduler)
-    print("guarded replacement preserved interrupted reports and charges through fresh success")
+    for lose_journal in (False, True):
+        for limit in (2, 4):
+            name = "lost" if lose_journal else "retained"
+            scenario(work / f"{name}-{limit}", limit, common, shared["Listener"], shared["rows"],
+                     lean, test, evaluator, sqlite, bash, scheduler, lose_journal=lose_journal)
+    print("checked charged evaluator replacement with retained and lost journals")
 
 
 if __name__ == "__main__":

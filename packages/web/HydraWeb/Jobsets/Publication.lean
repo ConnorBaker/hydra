@@ -33,6 +33,7 @@ public structure Destination where
   private mk ::
   private config : Config
   private tools : Tools
+  private registry : Retention.Registry
   private retention : Retainer
   /-- Stable destination binding persisted by the work registry. -/
   binding : ByteArray
@@ -59,7 +60,7 @@ public def openDestination (tools : Tools) (config : Config) : IO Destination :=
     config.destination tools.storeDir
   let config := { config with rootDirectory := ← IO.FS.realPath config.rootDirectory }
   let binding := (Json.mkObj [("destination", toJson config), ("storeDir", toJson tools.storeDir)]).compress.toUTF8
-  return ⟨config, tools, RetainedPublication.nixRetention registry config.authority.toUInt64 observation, binding⟩
+  return ⟨config, tools, registry, RetainedPublication.nixRetention registry config.authority.toUInt64 observation, binding⟩
 
 /-- Open unreserved evidenced completion and its designated local store. -/
 public def openGateway (sqlite database : System.FilePath) (tools : Tools) (config : Config) :
@@ -176,6 +177,23 @@ public def Destination.read (destination : Destination)
       | .error _ => (none, some "Current retention verification failed")
     return (.terminal .succeeded, some (⟨destination.config.destination, root.isSome, message⟩, root))
   | ⟨history, _⟩ => return (Evidenced.Observation.status history, none)
+
+/-- The logical destination bound by the work registry. -/
+public def Destination.name (destination : Destination) : String := destination.config.destination
+
+/-- Both SQLite gateways grant only operation zero. Require the canonical
+reference of each distinct work item before observing any roots. -/
+public def Destination.captureSelected (destination : Destination)
+    (references : Array (Key × ByteArray)) : IO (Option PublicationEvidence.Receipt) := do
+  let mut handles := #[]
+  let mut seen : Std.HashSet String := {}
+  for (key, reference) in references do
+    let owned ← IO.ofExcept (ManagedPublication.checkOwner destination.config.authority.toUInt64
+      ⟨key, 0⟩ reference)
+    if seen.contains owned.val.key then return none
+    seen := seen.insert owned.val.key
+    handles := handles.push owned.val
+  destination.registry.observeSelected handles (← observation)
 
 /-- Observe the unreserved gateway's completion and publication. -/
 public def Gateway.read (gateway : Gateway) (key : Key) :

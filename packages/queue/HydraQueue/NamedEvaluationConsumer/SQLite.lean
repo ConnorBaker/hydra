@@ -151,6 +151,14 @@ public def runFile (file : System.FilePath) (maximumEvaluation : UInt64) (once :
   let config ← IO.ofExcept (Json.parse (← IO.FS.readFile file) >>= fromJson?)
   run config maximumEvaluation once endpointFor
 
+-- An older command requires the numeric nextAttempt. Omitting it for a
+-- transfer makes old parsers reject the request instead of ignoring a
+-- destination field and reserving work at the original journal.
+private structure Destination where
+  authority : String
+  attempt : Nat
+  deriving FromJson
+
 private structure Replacement where
   request : Nat
   generation : Nat
@@ -159,19 +167,24 @@ private structure Replacement where
   expected : Option Nat
   descriptor : String
   assignment : Nat
-  nextAttempt : Nat
+  nextAttempt : Option Nat := none
+  nextAt : Option Destination := none
   nextOperation : Nat
   nextToken : Array Nat
   deriving FromJson
 
 private def Replacement.original (intent : Replacement) (maximumEvaluation : UInt64) :
-    Except String GrantCall := do
+    Except String (GrantCall × UInt64 × Option String) := do
+  let (attempt, authority) ← match intent.nextAttempt, intent.nextAt with
+    | some attempt, none => pure (attempt, none)
+    | none, some target => pure (target.attempt, some target.authority)
+    | _, _ => throw "provide exactly one of nextAttempt or nextAt"
   unless intent.request ≤ maximumEvaluation.toNat &&
-      [intent.generation, intent.operation, intent.claimant, intent.nextAttempt,
+      [intent.generation, intent.operation, intent.claimant, attempt,
         intent.nextOperation].all (· < UInt64.size) && intent.nextToken.all (· < 256) do
     throw "invalid replacement request range, grant identifier, attempt or token"
-  return ⟨⟨intent.request.toUInt64, intent.generation.toUInt64⟩, intent.operation.toUInt64,
-    ⟨intent.claimant.toUInt64, intent.expected, intent.descriptor⟩⟩
+  return (⟨⟨intent.request.toUInt64, intent.generation.toUInt64⟩, intent.operation.toUInt64,
+    ⟨intent.claimant.toUInt64, intent.expected, intent.descriptor⟩⟩, attempt.toUInt64, authority)
 
 -- Browser selections and citations remain tied to the original producer.
 -- Check the bound enrollment even if this invocation omits materialization.
@@ -196,7 +209,7 @@ public def replaceFile (file request : System.FilePath) (maximumEvaluation : UIn
     (endpointFor : Route → Except String (Endpoint StartFailure)) : IO Authorized.Assignment := do
   let config : Config ← IO.ofExcept (Json.parse (← IO.FS.readFile file) >>= fromJson?)
   let intent : Replacement ← IO.ofExcept (Json.parse (← IO.FS.readFile request) >>= fromJson?)
-  let old ← IO.ofExcept (intent.original maximumEvaluation)
+  let (old, attempt, authority) ← IO.ofExcept (intent.original maximumEvaluation)
   let descriptor ← IO.ofExcept (NamedCapacity.interpret old.request.descriptor)
   let configured ← routes config.evaluators endpointFor
   let some (route, endpoint) := configured[descriptor.authority]?
@@ -207,7 +220,13 @@ public def replaceFile (file request : System.FilePath) (maximumEvaluation : UIn
   checkHeadless config sqlite old.key
   let .bound protectedRoute := endpoint
     | throw (IO.userError "replacement requires the protected journal adapter")
-  replace store protectedRoute old intent.assignment intent.nextAttempt.toUInt64 intent.nextOperation.toUInt64
-    ⟨intent.nextToken.map UInt8.ofNat⟩
+  let destination ← authority.mapM fun authority => do
+    let some (_, candidate) := configured[authority]?
+      | throw (IO.userError "missing successor evaluator route")
+    let .bound (authority := id) target := candidate
+      | throw (IO.userError "missing protected successor evaluator route")
+    return (⟨id, target⟩ : (id : JournalAuthority.Id) × Protected StartFailure id)
+  replace store protectedRoute old intent.assignment attempt intent.nextOperation.toUInt64
+    ⟨intent.nextToken.map UInt8.ofNat⟩ destination
 
 end Hydra.Controller.NamedEvaluationConsumer

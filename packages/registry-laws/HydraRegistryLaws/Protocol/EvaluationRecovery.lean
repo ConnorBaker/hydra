@@ -43,6 +43,20 @@ public structure Profile where
   ⟨work.attempt, ⟨work.authority, work.profile, work.profileBinding.toUTF8⟩,
     some work.profileBinding.toUTF8, some work.operation⟩
 
+/-- Even an explicitly redirected attempt preserves the invocation and
+profile inputs. The Start names exactly the designated authority. Freshness
+across unrelated grants remains an allocator obligation. -/
+public theorem validReplacement_at {old next : Descriptor} {operation nextOperation : UInt64}
+    {authority : String} (valid : validReplacement old next operation nextOperation authority = true) :
+    (request next).profile = { (request old).profile with authority } ∧
+    next.attempt.invocation = old.attempt.invocation ∧
+    old.attempt.number < next.attempt.number ∧
+    next.operation ≠ old.operation ∧ nextOperation ≠ operation ∧ next.requiresAuthority = true := by
+  simp only [validReplacement, Bool.and_eq_true, beq_iff_eq, bne_iff_ne, decide_eq_true_eq] at valid
+  obtain ⟨⟨⟨⟨⟨⟨⟨inv, higher⟩, token⟩, op⟩, name⟩, binding⟩, target⟩, protectedRoute⟩ := valid
+  refine ⟨?_, inv.symm, higher, token.symm, op.symm, protectedRoute⟩
+  simp only [request, target, name, binding]
+
 /-- The command's comparison and identity checks. Permission to replace,
 capacity, globally fresh identities and journal reads are separate premises. -/
 public structure Plan where
@@ -218,18 +232,16 @@ public theorem confirmed_successor (trace : (session p o).MTr s events t)
     o.begin reply.call (request p.next) (.accepted reply.admission) := by
   have heard := AsyncEvaluationStart.trace_confirmation_matches (project_trace trace).2
     (envelope := reply) (List.mem_filterMap.mpr ⟨_, confirmed, rfl⟩)
-  have checked := p.valid
-  simp only [validReplacement, Bool.and_eq_true, beq_iff_eq, bne_iff_ne, decide_eq_true_eq] at checked
-  obtain ⟨⟨⟨⟨⟨⟨⟨inv, higher⟩, token⟩, _⟩, name⟩, binding⟩, authority⟩, _⟩ := checked
+  obtain ⟨profile, inv, higher, token, _⟩ := validReplacement_at p.valid
   refine ⟨?_, ?_, ?_, ?_, heard⟩
   · rw [heard.1.2.2.2.1]
-    simp only [request, authority, name, binding]
+    exact profile
   · rw [heard.1.2.2.1]
-    exact inv.symm
+    exact inv
   · rw [heard.1.2.2.1]
     exact higher
   · rw [heard.1.2.2.2.2]
-    exact fun same => token (Option.some.inj same.symm)
+    exact fun same => token (Option.some.inj same)
 
 /-- A protected adapter attributing a confirmed echo to a validated identity
 must name exactly the original journal. Physical attribution remains trusted. -/

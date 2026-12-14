@@ -1,11 +1,12 @@
 module
 
 public import HydraWeb.Jobsets.Verdict
-public import HydraWebLocal.Jobsets.OutputPath
+public import HydraWeb.Jobsets.SelectedPublication
 public import HydraNixReportApi.Report
 public import HydraExecutionLaws.JobPublication.Reads
 public import HydraStoreLaws.PublicationRefinement.Joint
 import all HydraWeb.Jobsets.Verdict
+import all HydraWeb.Jobsets.SelectedPublication
 
 /-! A separate evidence check for one job in a successful durable display.
 Use the original registration, a single terminal Nix bundle, and a joint
@@ -22,29 +23,6 @@ public def request (run : DurableReceipt) (name : List String) (job : Iets.Job) 
     Capabilities.Request String String :=
   ⟨job.drvPath, [], ((run.binding.selections.toList.filter (·.name == name)).map
     Selection.output).toFinset⟩
-
-/-- Check each displayed realization path for this job against the same
-terminal bundle. A missing path or a reported path alone cannot pass. -/
-public def matchesBundle (name : List String) (job : Iets.Job)
-    (terminal : String → Option String) (builds : Array Build) : Bool :=
-  (builds.toList.filter (·.selection.name == name)).all fun b =>
-    b.derivationPath == job.drvPath &&
-    b.outputPath == terminal b.selection.output &&
-    b.outputPath.any (OutputPath.agrees job.outputs b.selection.output)
-
-/-- Each row uses the cited derivation and a single declaration of its
-output. A known literal path must agree with the realized path. -/
-public theorem matchesBundle_iff (name : List String) (job : Iets.Job)
-    (terminal : String → Option String) (builds : Array Build) :
-    matchesBundle name job terminal builds = true ↔
-      ∀ b ∈ builds.toList.filter (·.selection.name == name),
-        b.derivationPath = job.drvPath ∧ b.outputPath = terminal b.selection.output ∧
-        ∃ path expected, b.outputPath = some path ∧
-          (job.outputs.filter (·.1 == b.selection.output)).toList.map Prod.snd = [expected] ∧
-          ∀ literal ∈ expected, literal = path := by
-  rw [matchesBundle, List.all_eq_true]
-  refine forall_congr' fun b => forall_congr' fun _ => ?_
-  cases b.outputPath <;> simp [OutputPath.agrees_iff, and_assoc]
 
 variable {run : DurableReceipt} {name : List String} {job : Iets.Job}
     {evaluation : EvaluationStatus} {builds : Array Build}

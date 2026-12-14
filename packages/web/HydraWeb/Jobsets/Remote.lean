@@ -7,7 +7,7 @@ import HydraWeb.Jobsets.Sharded
 import HydraWeb.Jobsets.SQLiteMode
 import HydraWeb.Jobsets.PostgresCatalog
 import HydraWeb.Jobsets.PostgresMode
-import HydraWeb.Jobsets.Publication
+import HydraWeb.Jobsets.SelectedPublication
 import HydraWebLocal.Jobsets.OutputPath
 import HydraWeb.Jobsets.SharedResult
 import HydraWeb.Jobsets.EvaluationAdmission
@@ -785,12 +785,6 @@ inductive DirectResult where
   /-- Check the retained publication against the report and any cached path. -/
   | retained (publication : Option (Hydra.Jobset.Publication × Option String))
 
-private def directStatus (history : Hydra.Completion.Observation) (active : Bool) : Status :=
-  match history with
-  | .terminal .succeeded => .succeeded
-  | .terminal _ => .failed
-  | _ => if active then .running else .pending
-
 /-- Construct the caller's build from the selected authority. A configured
 publication supplies its own path independently of historical success. -/
 def directBuild (selection : Selection) (job : Iets.Job) (history : Hydra.Completion.Observation)
@@ -860,14 +854,11 @@ private def RemoteService.readUnreserved (service : RemoteService) (observed : O
       let (history, winner) ← SharedResult.observe shared key (sharedWork store intent evidence)
       pure (history, .shared winner)
     else do
-      match service.stores.publication, service.stores.reservedPublication with
-      | some gateway, _ =>
+      match service.stores.publication with
+      | some gateway =>
         let (history, publication) ← gateway.read key
         pure (history, .retained publication)
-      | none, some reserved =>
-        let (history, publication) ← reserved.destination.read reserved.pool.read key
-        pure (history, .retained publication)
-      | none, none => pure (← service.stores.completion.read key, .ordinary)
+      | none => pure (← service.stores.completion.read key, .ordinary)
   return directBuild selection job history (localWork.any (·.active)) (localWork.bind (·.result)) source
 
 /-- In the shared branch the gateway passes exactly the winner returned by
@@ -898,7 +889,6 @@ private theorem RemoteService.readUnreserved_ordinary
     {s u t : ST.Internal.Void IO.RealWorld} {evidence history}
     (direct : service.stores.worker = none) (ordinary : service.stores.shared = none)
     (noPublication : service.stores.publication = none)
-    (noReserved : service.stores.reservedPublication = none)
     (decoded : WorkEvidence.decode intent s = .ok evidence u)
     (read : service.stores.completion.read key u = .ok history t)
     (observed : Option RunObservation) :
@@ -909,7 +899,7 @@ private theorem RemoteService.readUnreserved_ordinary
         (work.bind (·.result)) .ordinary) t := by
   dsimp only [readUnreserved]
   refine Hydra.EST.bind_ok.mpr ⟨_, _, decoded, ?_⟩
-  simp only [direct, ordinary, noPublication, noReserved]
+  simp only [direct, ordinary, noPublication]
   exact Hydra.EST.bind_ok.mpr ⟨_, _, read, rfl⟩
 
 private def RemoteService.readBuild (service : RemoteService) (observed : Option RunObservation) (started : Nat)
@@ -954,7 +944,18 @@ private def RemoteService.readRun (service : RemoteService) (receipt : DurableRe
     | some _ => pure scheduledRows
     | none => pure ((← service.stores.intents.observe).filter (·.1.origin.attempt == receipt.attempt))
   let started ← IO.monoMsNow
-  let pending ← selected.mapM fun (intent, key) => service.readBuild observed started intent key
+  let pending ← match service.stores.reservedPublication with
+    | none => selected.mapM fun (intent, key) => service.readBuild observed started intent key
+    | some reserved => do
+      let (_, store) ← service.dispatcher
+      let requests ← selected.mapM fun (intent, key) => do
+        let evidence ← WorkEvidence.decode intent
+        let localWork := observed.bind (fun run => run.builds[buildKey key]?)
+        return ({
+          key, work := sharedWork store intent evidence, outputs := evidence.outputs
+          active := localWork.any (·.active), cached := localWork.bind (·.result) } : Publication.Request)
+      let builds ← reserved.destination.readSelected reserved.pool receipt.binding.selections requests
+      pure (builds.map fun build _ => pure build)
   let accounting ← if sharded then
       pure (if evaluation.status == .succeeded || evaluation.status == .failed then .accounted
         else .pending evaluation.message)

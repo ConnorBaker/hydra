@@ -332,22 +332,24 @@ Ordinary begin can win without launching. Preparation failure can leave the mark
 
 ## Replacing an interrupted headless evaluation
 
-{bpref "evaluation-replacement-command"}[Replacement] requires a current charged grant, an open attributed journal and authorization for another producer. Allow overlap. Charge every bounded resource positively and budget both full demands.
+{bpref "evaluation-replacement-command"}[Replacement] requires a current charged grant and authorization for another producer. Budget both full demands and charge every bounded resource positively.
 
 Use the initialized `execute-evaluations` queue, linked absolute `registrations` path and {ref "journal-provisioning"}[protected route]. Browser-pinned registries and enrollments with `evaluationPlacement`, `evaluationPlacements` or `selections` are ineligible even without report sweeping.
 
 Save `replacement.json` before submission. Coordinate new identities across writers.
 
 * Copy old `request`, `generation`, `operation`, `claimant`, `expected`, `assignment` and exact `descriptor` including its resource binding. Encode identities as integers (`"claimant":17`), absent expectation as `null`.
-* Supply higher unused `nextAttempt` in the same invocation and fresh `nextOperation` as integers. Allocate `nextToken` as 32 bytes in a JSON array.
+* Supply a fresh integer `nextOperation` and a 32-byte `nextToken` in a JSON array. Choose a higher unused attempt in the same invocation.
+* Supply the integer `nextAttempt` to keep the journal. The scheduler must observe the original attempt open and the target attempt unused.
+* Alternatively, supply `nextAt` with `authority` and integer `attempt` to choose an independent protected journal configured for the same claimant. Keep the original route configured so the scheduler can recognize the charged predecessor. The scheduler checks the new journal and can proceed while the original journal is unreachable.
 ```
 nix run .#hydra-scheduler -- replace-evaluation ./queue.json ./replacement.json
 nix run .#hydra-scheduler -- execute-evaluations ./queue.json --once
 ```
 
-The first command separately observes an open predecessor and unused successor. The ledger compares the pending assignment and charges the successor with unchanged claimant, authority, profile binding and demand. Exact retry recovers the printed assignment, possibly historical.
+The ledger compares the pending assignment and charges the successor with the same claimant, profile binding and demand. Exact retry recovers the printed assignment, possibly historical. The new journal must have its own authority identity and protected history.
 
-Repeat the second command to advance bounded pages through Start and settlement. Old reports and hold survive replacement. Automatic registration reads only first grants. Supply a separate reader for successor reports.
+Repeat the second command to advance bounded pages through Start and settlement. The command can advance the successor and still report an outage of the original journal. The original grant stays charged until its own release evidence arrives. Automatic registration follows the original grant. Read successor reports separately.
 
 # Ad hoc build RPCs
 %%%

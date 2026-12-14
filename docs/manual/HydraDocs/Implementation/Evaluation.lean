@@ -15,6 +15,7 @@ import HydraQueue.NamedEvaluationMaterialization.SQLite
 import HydraEvaluationShards.ParallelEvaluation
 import HydraEvaluationLaws.ParallelEvaluation.Grpc.Observation
 import HydraRegistryLaws.PositiveDiscovery
+import HydraRegistryLaws.Protocol.EvaluationRecovery
 import HydraRegistry.PostgresRealizationRegistration
 import HydraRegistry.RealizationHandoff
 import HydraAdmission.RemoteEvaluationWork
@@ -713,9 +714,13 @@ Allocate attempts exclusively across grants and registries. All Start calls, inc
 :::
 
 :::definition "evaluation-replacement-command" (parent := "evaluation-admission-implementation") (uses := "headless-named-evaluation-consumer, protected-evaluator-rpcs, evaluation-recovery-session, evaluation-replacement-grant, evaluation-attempt-freshness") (lean := "Hydra.Controller.NamedEvaluationConsumer.validReplacement, Hydra.Controller.NamedEvaluationConsumer.replace, Hydra.Controller.NamedEvaluationConsumer.replaceFile")
-`hydra-scheduler replace-evaluation` checks headless receipt, hold, assignment, current dispatch and open journal. Preserve invocation, authority, claimant, profile and demand with stable effective inputs. Advance attempt and change operation and token. Atomic grant compares assignment and charges against remaining holds without predecessor release. Exact retry recovers the receipt without fresh checks. Consumer rechecks dispatch before Start.
+`hydra-scheduler replace-evaluation` checks the headless receipt, hold, assignment and current dispatch. Preserve invocation, claimant, profile and demand with stable effective inputs. Advance attempt and change operation and token. Within one authority, require an open predecessor and unused successor. With an explicit independent authority, require an unused attempt in that journal and keep the predecessor charged even when its journal is unavailable. Atomic grant compares the assignment and charges against the remaining holds. Exact retry recovers the receipt. The consumer rechecks dispatch before Start.
 
 Predecessors may still report. Preserve their charge until separate release evidence. Grant commitment does not recheck that charge. Adjacent differences alone cannot ensure global token uniqueness. Browser selections stay on original grants and are excluded. Sweeps select only initial grants. Successor and prior-positive eligibility need a {bpref "evaluation-replacement-reports"}[registration rule].
+:::
+
+:::theorem "evaluation-replacement-route-binding" (parent := "evaluation-admission-implementation") (uses := "evaluation-replacement-command, protected-evaluator-rpcs") (lean := "Hydra.Protocol.EvaluationRecovery.validReplacement_at")
+After the replacement descriptor comparison passes, protected Start names exactly the designated journal authority. The invocation and profile binding agree with the predecessor. The attempt number increases and both operation identities change. The existing same-authority recovery exchange retains its original journal premise. Global allocation, alternate-journal progress and physical settlement require additional evidence.
 :::
 
 ## Sharing evaluation capacity across gateways
