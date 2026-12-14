@@ -298,12 +298,13 @@ private def check (root : FilePath) (ws : Workspace) (files : Sources) : IO Unit
   checkVisibility root ws
   let built := (← targets ws).roots.values
   for (path, name, _) in files do
-    if (FilePath.mk path).parent != some "nixos-tests" || built.contains path then continue
+    let some dir := (FilePath.mk path).parent | continue
+    if (dir != "nixos-tests" && dir != "lean-tests") || built.contains path then continue
     if path == "nixos-tests/lean-denotation.lean" then
       IO.println s!"Deferred to the Linux VM check for SQLite: {path}"
     else if !(ws.root.targetDecls.any fun target =>
         (target.config? Lake.LeanLib.configKind).any fun (lib : Lake.LeanLibConfig target.name) =>
-          lib.srcDir == "nixos-tests" && lib.isLocalModule name) then
+          lib.srcDir == dir && lib.isLocalModule name) then
       IO.println s!"Checking {path}"
       lake root #["lean", path, "--", "-DwarningAsError=true"]
 

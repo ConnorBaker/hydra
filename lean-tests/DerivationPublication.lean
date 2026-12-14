@@ -1,4 +1,5 @@
 import HydraEvaluation.DerivationPublication
+import HydraEvaluationApi.Capture
 
 open Lean Hydra.Evaluator Hydra.Evaluator.Journal Hydra.Evaluator.DerivationPublication
 
