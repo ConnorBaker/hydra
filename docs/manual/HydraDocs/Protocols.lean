@@ -18,6 +18,7 @@ import HydraAdmission.ReservationGrantTrace
 import HydraWorker.WorkerDispatch
 import HydraQueue.WorkerDispatch.Projected
 import HydraQueueLaws.BuildIngress
+import HydraQueueLaws.BuildIngress.SQLite
 import HydraCompletionApi.Delivery
 import HydraIngestion.ReportDelivery
 import HydraIngestion.ReportStream
