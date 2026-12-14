@@ -1,5 +1,4 @@
 import HydraAdmission.LiveAdmission
-import HydraAdmissionPostgres.GrantProposalJournal
 import HydraFoundation.Hex
 import HydraRegistryRealizationApi.RealizationRegistration
 import HydraEvaluationShards.ShardAuthority.Materialize
@@ -49,10 +48,10 @@ structure Controller where
 
 /-- All controllers of this pool use the same protected registration,
 proposal and managed launch histories under the same fixed policy. -/
-def openWith (execute : Hydra.Completion.Postgres.Transaction) (pool : String) (slots : Nat)
+def openWith (journal : GrantProposalJournal.Journal UInt64 UInt64 String)
+    (pool : String) (slots : Nat)
     (worker : NativeWorker.Pool) (planner : Planner) : IO Controller := do
   let authority ← IO.ofExcept worker.authority
-  let journal ← PostgresGrantProposalJournal.openWith execute ("native-realization/" ++ pool)
   return ⟨journal, authority, worker, pool, slots, planner⟩
 
 private abbrev SelectionKey := UInt64 × UInt64 × List String × String

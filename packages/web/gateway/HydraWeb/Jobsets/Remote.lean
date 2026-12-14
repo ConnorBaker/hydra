@@ -20,6 +20,7 @@ import HydraWeb.Jobsets.NamedCatalog
 import HydraWorkerRecoveryPostgres.RouteConfig
 import HydraRegistryRealizationApi.RealizationRegistration
 import HydraRegistryColocated.JobsetRunRegistry.ColocatedSQLite
+import HydraAdmissionPostgres.GrantProposalJournal
 import HydraAdmissionSQLite.SharedRealization
 import HydraRegistryPostgres.JobsetRunRegistry
 import HydraRegistryPostgres.RealizationRegistration
@@ -310,7 +311,8 @@ private def RemoteRegistry.open (config : RemoteRegistry) (direct : Option Tools
     let admission ← planner.mapM fun plan => do
       let (some pool, some worker) := (reservations, native)
         | throw (IO.userError "planned realization requires a reserved native worker")
-      NativeAdmission.openWith execute pool.pool pool.slots worker plan
+      let journal ← PostgresGrantProposalJournal.openWith execute ("native-realization/" ++ pool.pool)
+      NativeAdmission.openWith journal pool.pool pool.slots worker plan
     let catalog := do
       let worker ← native
       let declared ← reservations

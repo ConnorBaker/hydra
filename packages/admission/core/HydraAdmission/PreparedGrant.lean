@@ -12,7 +12,7 @@ open Hydra.Completion.GrantRecovery (Receipt)
 open Hydra.Controller.GrantProposalJournal (Journal Settlement)
 open Hydra.GrantProposal (Call)
 
-variable {OperationId Claimant Descriptor : Type}
+variable {OperationId Claimant Descriptor Decision Read : Type}
 
 /-- The observations made by one preparation and possible submission. -/
 public inductive Result (call : Call OperationId Claimant Descriptor) where
@@ -42,7 +42,7 @@ again detects settlement since enumeration. Use this operation again to recover
 and settle a reply. `ReservationGrantTrace.Run.retry` only calls the authority.
 The historical receipt describes the original comparison. -/
 public def run (journal : Journal OperationId Claimant Descriptor)
-    (authority : ReservedStore OperationId Claimant Descriptor)
+    (authority : ReservedStore OperationId Claimant Descriptor Decision Read)
     (call : Call OperationId Claimant Descriptor) : BaseIO (Result call) := do
   match ← (journal.prepare call).toBaseIO with
   | .error cause => return .preparationUncertain cause
@@ -73,7 +73,7 @@ empty authority lookup means no receipt was visible at that read. A delayed
 submission can still commit later. The receipt describes a past comparison. -/
 public def recoverReceipt [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Descriptor]
     (journal : Journal OperationId Claimant Descriptor)
-    (authority : ReservedStore OperationId Claimant Descriptor)
+    (authority : ReservedStore OperationId Claimant Descriptor Decision Read)
     (call : Call OperationId Claimant Descriptor) : BaseIO ReceiptRecovery := do
   match ← (journal.lookup call.key call.operation).toBaseIO with
   | .error cause => return .journalReadFailed cause

@@ -22,10 +22,11 @@ private def RetryReason.result : RetryReason → Except IO.Error Result
   | .uncertain cause => .error cause
   | .reservationRefused => .ok .reservationRefused
 
-variable {OperationId Claimant Descriptor : Type}
+variable {OperationId Claimant Descriptor Decision Read : Type}
 
 private structure RunData (proposal : Proposal OperationId Claimant Descriptor) where
-  store : ReservedStore OperationId Claimant Descriptor
+  /-- Reissue the original grant without retaining access to completion or settlement. -/
+  action : IO Result
   retries : Array RetryReason
   result : Except IO.Error Result
 
@@ -49,16 +50,16 @@ public def Run.retries (trace : Run proposal) : Array RetryReason := (data trace
 /-- The exact return value or I/O error from the most recent call. -/
 public def Run.result (trace : Run proposal) : Except IO.Error Result := (data trace).result
 
-private def submit (store : ReservedStore OperationId Claimant Descriptor)
+private def submit (action : IO Result)
     (proposal : Proposal OperationId Claimant Descriptor) (retries : Array RetryReason) :
     BaseIO (Run proposal) := do
-  let result ← (store.grant proposal.key proposal.operation proposal.request).toBaseIO
-  return (representation proposal).2 ⟨store, retries, result⟩
+  let result ← action.toBaseIO
+  return (representation proposal).2 ⟨action, retries, result⟩
 
 /-- Submit the full proposal once through the supplied store. -/
-public def run (store : ReservedStore OperationId Claimant Descriptor)
+public def run (store : ReservedStore OperationId Claimant Descriptor Decision Read)
     (proposal : Proposal OperationId Claimant Descriptor) : BaseIO (Run proposal) :=
-  submit store proposal #[]
+  submit (store.grant proposal.key proposal.operation proposal.request) proposal #[]
 
 /-- Retry under the bound authority after a refused reservation or uncertain
 call. An observed comparison or conflict ends this session. The caller arranges
@@ -68,7 +69,7 @@ public def Run.retry (previous : Run proposal) : BaseIO (Option (Run proposal)) 
     | .error cause => pure (.uncertain cause)
     | .ok .reservationRefused => pure .reservationRefused
     | .ok (.grant _) => return none
-  return some (← submit (data previous).store proposal (previous.retries.push reason))
+  return some (← submit (data previous).action proposal (previous.retries.push reason))
 
 variable {Input : Type}
 

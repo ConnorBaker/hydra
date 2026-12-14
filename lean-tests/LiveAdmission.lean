@@ -38,13 +38,17 @@ private def checkBinding : IO Unit := do
         (fun _ => pure (.ok changed : Except String Snapshot.Plan))
       | throw (IO.userError "same-sized plan substituted a different offer")
 
-private def fixture (sqlite : System.FilePath) : IO Unit := IO.FS.withTempDir fun directory => do
+-- Drive the same registration, dropped grant reply and recovery against
+-- both completion contracts. Admission must leave the winner intact.
+private def fixture {Decision Read : Type} [DecidableEq Read] (sqlite : System.FilePath)
+    (openPool : System.FilePath → String → UInt64 → IO (ReservedStore UInt64 UInt64 String Decision Read))
+    (success : Decision) (terminal : Read) : IO Unit := IO.FS.withTempDir fun directory => do
   let runs ← SQLiteJobsetRunRegistry.openRegistry sqlite (directory / "runs.sqlite")
   let intents ← SQLiteRealizationRegistration.openRegistration sqlite (directory / "intents.sqlite") 64 68
   let journalFile := directory / "proposals.sqlite"
   let authorityFile := directory / "capacity.sqlite"
   let journal ← SQLiteGrantProposalJournal.openJournal sqlite journalFile "one ordered inventory"
-  let store ← ReservedSQLite.openStore sqlite authorityFile "shared work" 1
+  let store ← openPool authorityFile "shared work" 1
   let scope := "demo".toUTF8
   let .accepted run ← runs.ensure scope "trigger".toUTF8 "recheck".toUTF8 "held inputs".toUTF8
     | throw (IO.userError "fixture could not register its evaluator run")
@@ -133,11 +137,11 @@ private def fixture (sqlite : System.FilePath) : IO Unit := IO.FS.withTempDir fu
   expect (decide ((← journal.pending) = #[evaluation] ∧
     (← store.authority realizationKey) = .unknown) && (← store.held) == #[(evaluationKey, 0)])
     "a lost reply omitted the held evaluation or reserved the omitted realization"
-  let .committed ← store.resolve evaluationKey 7 0 .succeeded
+  let .committed ← store.resolve evaluationKey 7 0 success
     | throw (IO.userError "the held evaluator did not record its outcome")
 
   let restarted ← SQLiteGrantProposalJournal.openJournal sqlite journalFile "one ordered inventory"
-  let reopened ← ReservedSQLite.openStore sqlite authorityFile "shared work" 1
+  let reopened ← openPool authorityFile "shared work" 1
   let worker := { reopened with grant := fun key operation request => do
     submitted.modify (·.push ⟨key, operation, request⟩)
     reopened.grant key operation request }
@@ -198,6 +202,7 @@ private def fixture (sqlite : System.FilePath) : IO Unit := IO.FS.withTempDir fu
       let cycle ← cycles.get
       return fun call => call.key == realizationKey && cycle != 3)
     | throw (IO.userError "unexpected stop during the reopened controller")
+  expect (decide ((← reopened.read evaluationKey) = terminal)) "recovery changed the accepted completion"
   let #[first, held, deferred, raced, offline, blocked, recovered] ← frames.get
     | throw (IO.userError "expected seven observed planning frames")
   expect (decide (first.requests.map (·.kind) = #[.evaluation, .realization] ∧
@@ -270,5 +275,7 @@ private def policyFallThrough (sqlite : System.FilePath) : IO Unit :=
 def main (args : List String) : IO Unit := do
   let [sqlite] := args | throw (IO.userError "expected pinned sqlite executable")
   checkBinding
-  fixture sqlite
+  fixture sqlite (ReservedSQLite.openStore sqlite) .succeeded (.terminal .succeeded)
+  let receipt := ByteArray.mk #[0, 255, 42]
+  fixture sqlite (ReservedSQLite.openEvidenceStore sqlite) (.succeeded receipt) (.terminal (.succeeded receipt))
   policyFallThrough sqlite

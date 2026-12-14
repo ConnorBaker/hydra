@@ -1,6 +1,9 @@
 import HydraAdmissionPostgres.GrantProposalJournal
 import HydraRegistryPostgres.JobsetRunRegistry
 import HydraRegistryPostgres.RealizationRegistration
+import HydraAdmissionSQLite.GrantProposalJournal
+import HydraRegistrySQLite.JobsetRunRegistry
+import HydraRegistrySQLite.RealizationRegistration
 import HydraWeb.Jobsets.NativeAdmission
 
 open Hydra.Agent Hydra.Controller Hydra.Completion Hydra.Web.Jobsets
@@ -46,14 +49,14 @@ private def contested (arrivals : Std.Mutex Nat) (key : Key) (snapshot : Snapsho
     IO.sleep 5
   throw (IO.userError "missing peer planner")
 
-private def exercise (psql : System.FilePath) : IO Unit := do
-  let client : IO.Process.SpawnArgs := {cmd := psql.toString}
-  let tx := Postgres.transactionOn client
-  let authority := RecoveryPostgres.LaunchAuthority.fixed (pure client)
-  let (store, launches) ← RecoveryPostgres.openWith authority pool 1
-  let journal ← PostgresGrantProposalJournal.openWith tx ("native-realization/" ++ pool)
-  let triggers ← PostgresJobsetRunRegistry.openWith tx
-  let intents ← PostgresRealizationRegistration.openWith tx 0 99
+private def exercise
+    (openPool : IO (ReservedStore × Hydra.Agent.Recovery.Journal UInt64 UInt64 String))
+    (openJournal : IO (GrantProposalJournal.Journal UInt64 UInt64 String))
+    (triggers : JobsetRunRegistry.Registry ByteArray ByteArray ByteArray ByteArray)
+    (intents : RealizationHandoff.Registry Hydra.Evaluator.Journal.Attempt (List String) String ByteArray) :
+    IO Unit := do
+  let (store, launches) ← openPool
+  let journal ← openJournal
   let jobset : Jobset := {project := scope.1, name := scope.2, source := "/repo", selections := #[⟨name, "out"⟩]}
   let durable ← openDurable #[jobset, {jobset with name := "other"}] triggers fun _ => do
     return {
@@ -79,7 +82,7 @@ private def exercise (psql : System.FilePath) : IO Unit := do
     | throw (IO.userError "expected a separate attempt")
   let worker ← NativeWorker.openWith store config tools
   let run := fun (owner : NativeWorker.Pool) planner available => do
-    let controller ← NativeAdmission.openWith tx pool 1 owner planner
+    let controller ← NativeAdmission.openWith (← openJournal) pool 1 owner planner
     controller.run durable #[scope] intents available
   let all := fun (_ : DurableReceipt) => true
   let empty := fun (s : Snapshot) => pure (.ok ⟨s.id, #[]⟩ : Except String Snapshot.Plan)
@@ -124,7 +127,7 @@ private def exercise (psql : System.FilePath) : IO Unit := do
 
   let arrivals ← Std.Mutex.new 0
   let submit (key : Key) := do
-    let (peer, _) ← RecoveryPostgres.openWith authority pool 1
+    let (peer, _) ← openPool
     run (← NativeWorker.openWith peer config tools) (contested arrivals key) all
   let left ← IO.asTask (prio := .dedicated) (submit b)
   let right ← IO.asTask (prio := .dedicated) (submit c)
@@ -149,8 +152,23 @@ private def exercise (psql : System.FilePath) : IO Unit := do
   run worker empty all
   require (decide ((← journal.pending) = #[staleCall] ∧ (← store.authority fresh) = .unknown))
     "pending retry bypassed the exact worker binding"
-  IO.println "Independent PostgreSQL controllers recovered prepared calls and contended for one native slot"
+  IO.println "Independent controllers recovered prepared calls and contended for one native slot"
+
+private def journalScope := "native-realization/" ++ pool
 
 def main : List String → IO Unit
-  | [psql] => exercise psql
-  | _ => throw (IO.userError "expected PSQL")
+  | ["postgres", psql] => do
+    let client : IO.Process.SpawnArgs := {cmd := psql}
+    let tx := Postgres.transactionOn client
+    let authority := RecoveryPostgres.LaunchAuthority.fixed (pure client)
+    exercise (RecoveryPostgres.openWith authority pool 1)
+      (PostgresGrantProposalJournal.openWith tx journalScope)
+      (← PostgresJobsetRunRegistry.openWith tx)
+      (← PostgresRealizationRegistration.openWith tx 0 99)
+  | ["sqlite", sqlite] => IO.FS.withTempDir fun directory => do
+    let database := directory / "native.sqlite"
+    exercise (do return (← ReservedSQLite.openStore sqlite database pool 1, ← Recovery.openSQLite sqlite database))
+      (SQLiteGrantProposalJournal.openJournal sqlite database journalScope)
+      (← SQLiteJobsetRunRegistry.openRegistry sqlite database)
+      (← SQLiteRealizationRegistration.openRegistration sqlite database 0 99)
+  | _ => throw (IO.userError "expected postgres PSQL or sqlite SQLITE")

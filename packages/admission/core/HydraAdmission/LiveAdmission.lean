@@ -22,7 +22,7 @@ open Hydra.Controller.GrantProposalJournal (Journal)
 open Hydra.GrantProposal (Call)
 open Hydra.Scheduler (Snapshot)
 
-variable {OperationId Claimant Descriptor : Type}
+variable {OperationId Claimant Descriptor Decision Read : Type}
 
 /-- Registered work and the placements currently offered for its first grant. -/
 public structure Work (OperationId Claimant Descriptor : Type) where
@@ -149,7 +149,7 @@ public structure CapacityView (Descriptor : Type) where
   /-- Align this offered descriptor to those resource dimensions. -/
   charge : Descriptor → Except String (Array Nat)
 
-private def unitCapacity (authority : ReservedStore OperationId Claimant Descriptor)
+private def unitCapacity (authority : ReservedStore OperationId Claimant Descriptor Decision Read)
     (resource : String) (limit : Nat) : IO (CapacityView Descriptor) := do
   return ⟨#[⟨resource, limit, (← authority.held).size⟩], fun _ => .ok #[1]⟩
 
@@ -160,7 +160,7 @@ proposal, and work that already has an assignment or decision. These reads
 are advisory and may come from different states. The grant checks current
 capacity and assignment in its own transaction. -/
 public def observeOffersUsing (journal : Journal OperationId Claimant Descriptor)
-    (authority : ReservedStore OperationId Claimant Descriptor)
+    (authority : ReservedStore OperationId Claimant Descriptor Decision Read)
     (capacity : IO (CapacityView Descriptor)) (inventory : Inventory OperationId Claimant Descriptor)
     (available : Call OperationId Claimant Descriptor → Bool := fun _ => true)
     (eligible : Option (Call OperationId Claimant Descriptor → IO Bool) := none)
@@ -191,7 +191,7 @@ public def observeOffersUsing (journal : Journal OperationId Claimant Descriptor
 /-- Form a planning observation for the shared unit pool and its charged
 holds, including unsettled superseded and resolved assignments. -/
 public def observeOffers (journal : Journal OperationId Claimant Descriptor)
-    (authority : ReservedStore OperationId Claimant Descriptor)
+    (authority : ReservedStore OperationId Claimant Descriptor Decision Read)
     (resource : String) (limit : Nat) (inventory : Inventory OperationId Claimant Descriptor)
     (available : Call OperationId Claimant Descriptor → Bool := fun _ => true) :
     IO (Planning.Offers OperationId Claimant Descriptor) :=
@@ -209,7 +209,7 @@ even on a replan over the same inventory. The route reader runs again before
 authorization, including on pending retry. A fresh offer never requests
 takeover of an existing assignment. -/
 public def runUsing [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Descriptor]
-    (journal : Journal OperationId Claimant Descriptor) (authority : ReservedStore OperationId Claimant Descriptor)
+    (journal : Journal OperationId Claimant Descriptor) (authority : ReservedStore OperationId Claimant Descriptor Decision Read)
     (capacity : IO (CapacityView Descriptor)) (inventory : IO (Inventory OperationId Claimant Descriptor))
     (planner : Snapshot → IO (Except String Snapshot.Plan))
     (authorize : AdmissionLoop.Authorize OperationId Claimant Descriptor) (waitNext : IO AdmissionLoop.Next)
@@ -245,7 +245,7 @@ public def runUsing [DecidableEq OperationId] [DecidableEq Claimant] [DecidableE
 /-- Reconcile work against the shared unit pool through the same exact
 preparation, grant, and receipt recovery used by other capacity views. -/
 public def run [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Descriptor]
-    (journal : Journal OperationId Claimant Descriptor) (authority : ReservedStore OperationId Claimant Descriptor)
+    (journal : Journal OperationId Claimant Descriptor) (authority : ReservedStore OperationId Claimant Descriptor Decision Read)
     (resource : String) (limit : Nat) (inventory : IO (Inventory OperationId Claimant Descriptor))
     (planner : Snapshot → IO (Except String Snapshot.Plan))
     (authorize : AdmissionLoop.Authorize OperationId Claimant Descriptor) (waitNext : IO AdmissionLoop.Next)

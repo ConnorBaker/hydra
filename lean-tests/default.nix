@@ -269,7 +269,7 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
     "$pg_bin/createdb" recoverable_resolution
     PGDATABASE=recoverable_resolution check_lean --run ${./PostgresRecoverableResolution.lean} "$pg_bin/psql"
     "$pg_bin/createdb" native_admission
-    PGDATABASE=native_admission check_lean --run ${./PostgresNativeAdmission.lean} "$pg_bin/psql"
+    PGDATABASE=native_admission check_lean --run ${./NativeAdmission.lean} postgres "$pg_bin/psql"
     "$pg_bin/createdb" native_catalog
     PGDATABASE=native_catalog check_lean --run ${./PostgresCatalog.lean} "$pg_bin/psql"
     echo "Checking executor directory comparisons and recovery across controller restarts"
@@ -497,6 +497,7 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
   check_lean --run ${./NamedRealizationScope.lean} ${pkgs.sqlite.bin}/bin/sqlite3 \
     ${pkgs.bash}/bin/bash ${pkgs.coreutils}/bin/ln "$TMPDIR/realization-scope"
   check_lean --run ${./JobsetPlacement.lean}
+  check_lean --run ${./NativeAdmission.lean} sqlite ${pkgs.sqlite.bin}/bin/sqlite3
   check_lean --run ${./NativeWorkerAuthority.lean} ${pkgs.sqlite.bin}/bin/sqlite3 \
     "$PWD/native-worker-authority.sqlite3"
   ${pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''

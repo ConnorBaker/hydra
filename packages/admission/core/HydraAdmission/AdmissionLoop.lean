@@ -14,7 +14,7 @@ open Hydra.Completion (Key ReservedStore)
 open Hydra.Controller.GrantProposalJournal (Journal)
 open Hydra.GrantProposal (Call)
 
-variable {OperationId Claimant Descriptor : Type}
+variable {OperationId Claimant Descriptor Decision Read : Type}
 
 /-- Run the supplied submission only under authorization that holds through
 the authority's commit. A caller may retain authorization around the action
@@ -52,7 +52,7 @@ public inductive Observation (OperationId Claimant Descriptor : Type) where
   | interrupted
 
 private def submit (journal : Journal OperationId Claimant Descriptor)
-    (authority : ReservedStore OperationId Claimant Descriptor)
+    (authority : ReservedStore OperationId Claimant Descriptor Decision Read)
     (authorize : Authorize OperationId Claimant Descriptor) (call : Call OperationId Claimant Descriptor) :
     BaseIO (Observation OperationId Claimant Descriptor) := do
   match ← (authorize call (PreparedGrant.run journal authority call)).toBaseIO with
@@ -85,7 +85,7 @@ call is recovered once and can be resubmitted at most once per pass. The
 caller supplies operation identities and keeps authorization through commit. -/
 public def reconcilePass [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Descriptor]
     (journal : Journal OperationId Claimant Descriptor)
-    (authority : ReservedStore OperationId Claimant Descriptor)
+    (authority : ReservedStore OperationId Claimant Descriptor Decision Read)
     (planning : IO (PlanningPass OperationId Claimant Descriptor))
     (authorize : Authorize OperationId Claimant Descriptor) :
     BaseIO (Array (Observation OperationId Claimant Descriptor)) := do
@@ -141,7 +141,7 @@ public def reconcilePass [DecidableEq OperationId] [DecidableEq Claimant] [Decid
 /-- Reconcile pending calls and consider one fresh candidate batch. -/
 public def reconcile [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Descriptor]
     (journal : Journal OperationId Claimant Descriptor)
-    (authority : ReservedStore OperationId Claimant Descriptor)
+    (authority : ReservedStore OperationId Claimant Descriptor Decision Read)
     (candidates : IO (Array (Call OperationId Claimant Descriptor)))
     (authorize : Authorize OperationId Claimant Descriptor) :
     BaseIO (Array (Observation OperationId Claimant Descriptor)) :=
@@ -171,7 +171,7 @@ with I/O deadlines and cancellation of individual actions supplied by the caller
 -/
 public def runPass [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Descriptor]
     (journal : Journal OperationId Claimant Descriptor)
-    (authority : ReservedStore OperationId Claimant Descriptor)
+    (authority : ReservedStore OperationId Claimant Descriptor Decision Read)
     (planning : IO (PlanningPass OperationId Claimant Descriptor))
     (authorize : Authorize OperationId Claimant Descriptor)
     (waitNext : IO Next) (observe : Array (Observation OperationId Claimant Descriptor) → IO Unit) :
@@ -188,7 +188,7 @@ public def runPass [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq
 /-- Run one fresh candidate batch at startup and after each supplied wake. -/
 public def run [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Descriptor]
     (journal : Journal OperationId Claimant Descriptor)
-    (authority : ReservedStore OperationId Claimant Descriptor)
+    (authority : ReservedStore OperationId Claimant Descriptor Decision Read)
     (candidates : IO (Array (Call OperationId Claimant Descriptor)))
     (authorize : Authorize OperationId Claimant Descriptor)
     (waitNext : IO Next) (observe : Array (Observation OperationId Claimant Descriptor) → IO Unit) :
