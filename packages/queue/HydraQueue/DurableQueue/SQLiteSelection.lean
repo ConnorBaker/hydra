@@ -88,10 +88,15 @@ private def positive (sqlite ledger : System.FilePath) (lineage : LedgerLineage)
 /-- A scheduled realization and the first checkpointed report that justified
 its registered alternatives. The report preserves the evaluator attribution. -/
 public structure Selection where
+  /-- The request and generation assigned to the registered output. -/
   key : Key
+  /-- The derivation path from the first positive report for the job. -/
   derivation : String
+  /-- The selected output path when the evaluator already knows it. -/
   path : Option String
+  /-- The registered worker alternatives with their original launch descriptors. -/
   offers : Array (LiveAdmission.Placement UInt64 UInt64 String)
+  /-- The exact headless report retained in the registration evidence. -/
   report : Json
 
 /-- Recover the exact registered job and output, with its persisted positive

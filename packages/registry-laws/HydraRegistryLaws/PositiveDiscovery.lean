@@ -1,10 +1,10 @@
 module
 
+public import HydraIngestion.MembershipHistory
 public import HydraNix.Direct
 public import HydraQueue.ReportMaterialization
 import all HydraIngestion.Ingestion
 import all HydraIngestion.EvaluationIngestion
-import all HydraIngestion.MembershipHistory
 
 /-!
 Recover an attributed positive answer from a successfully materialized report
