@@ -825,8 +825,6 @@ Interrupt the controller after a failed charge write and again after a failed re
 
 The SQLite `NativeWorkerGateway.py --planned-published` fixture exercises planned realization before the evaluator seals. It recovers publication after a lost worker reply and planner shutdown. Unmanaged worker capacity stays charged until authoritative retirement. The two fixtures use different jobsets and failure cuts.
 
-*One browser workload on both registries.* `paired-native-publication` runs the same Perl trigger and replay, managed Iets evaluator, planner and worker on two separate guests. It withholds a committed worker reply, then reopens the controller with the worker and planner stopped. The recovered historical build exposes the exact retained path. Both guests retire the original hold after worker recovery and hide the path when the receiving root is removed. Compare the derivation, named output, grant, execution receipt and receiving closure across the two runs.
-
 *Writer promotion on three guests.* In `postgres-routed-worker-gateway`, run the primary, direct standby and Hydra on separate guests. Withhold the route between receipt and replay of the protected WAL on the standby. Reject stale admission at the former writer, replay the WAL and promote the standby.
 
 Both gateways must recover the trigger receipt. The worker must finish the original build using its retained state. The successor records the result and releases the charge while the former writer retains the claim.
@@ -836,6 +834,15 @@ Both gateways must recover the trigger receipt. The worker must finish the origi
 *{bpref "postgres-gateway-evaluation"}[Shared evaluator quota].* On the successor, check that the same evaluation request still has a released slot grant. Reject a gateway without a quota. Both gateways must return the original trigger receipt. Check the log for a single Iets launch.
 
 `postgres-routed-worker-first-read` tests {bpref "routed-worker-pre-entry-retry"}[pre-admission recovery] with the same incremental toolchain. Release executor during promotion and withhold route through one-minute observation budget. Systemd restarts same unit with new main PID without second submission. Claim remains held without local admission. After publication, restarted executor reads original claim and enters one sandboxed build. Successor settles that occurrence after whole-attempt evidence.
+
+## Compare planned publication across registries
+%%%
+tag := "check-native-publication-providers"
+%%%
+
+`paired-native-publication` runs the same Perl jobset form, managed Iets evaluator, planner and worker on separate guests with SQLite and fixed PostgreSQL. An eligible output reaches the worker while evaluation remains open. Each guest loses the worker's committed reply, then reopens the controller with the worker and planner stopped. The replacement reads the original completion and publishes to the receiving store.
+
+The fixture compares the derivation, named output, grant, execution receipt and receiving closure across the two runs. Both guests replay the original trigger, retire the original hold after worker recovery and hide the path when the receiving root is removed. Each retains its own writable registry and completion history throughout.
 
 ## Check eligibility before submission
 
