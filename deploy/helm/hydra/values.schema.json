@@ -172,7 +172,7 @@
       "additionalProperties": false,
       "required": ["authority", "host", "port"],
       "properties": {
-        "authority": {"$ref": "#/definitions/text"},
+        "authority": {"type": "string", "pattern": "[^\t\n\r ]"},
         "host": {"$ref": "#/definitions/ip"},
         "port": {"$ref": "#/definitions/port"}
       }
