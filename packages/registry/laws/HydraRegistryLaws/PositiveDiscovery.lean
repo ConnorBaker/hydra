@@ -1,7 +1,6 @@
 module
 
 public import HydraIngestion.MembershipHistory
-public import HydraNix.Direct
 public import HydraQueue.ReportMaterialization
 import all HydraIngestion.Ingestion
 import all HydraIngestion.EvaluationIngestion
@@ -91,25 +90,5 @@ public theorem Citation.record_lookup (citation : Citation state attempt binding
       some (state.table.source, citation.job) :=
   (history.lookup_record_of_accepts attempt state.table.interpret.result name compatible).trans
     citation.membership
-
-/-- Project the requested output from the same immutable job. When the caller
-supplies a graph from its provisioned store, the checker attaches the specific
-entry and the exact output declaration. -/
-public def Citation.observeDerivation (citation : Citation state attempt binding ordinal name)
-    (storeDir : System.FilePath) (output : String) (document : DerivationJson.Document) :
-    Except String (Σ selected : DerivationEvidence.Request storeDir citation.job output,
-      DerivationEvidence.Observation selected document) := do
-  let selected ← DerivationEvidence.request storeDir citation.job output
-  return ⟨selected, ← DerivationEvidence.observe selected document⟩
-
-/-- Query the provisioned origin using the exact reported derivation and
-selected output. The caller supplies the origin bound to this journal. -/
-public def Citation.queryDerivation (citation : Citation state attempt binding ordinal name)
-    (nix : System.FilePath) (origin : Hydra.Store.Nix.Client) (storeDir : System.FilePath)
-    (output : String) : IO (Σ selected : DerivationEvidence.Request storeDir citation.job output,
-      Agent.ObservedDerivation origin selected) := do
-  let selected ← IO.ofExcept
-    ((DerivationEvidence.request storeDir citation.job output).mapError IO.userError)
-  return ⟨selected, ← Agent.observeDerivation nix origin selected⟩
 
 end Hydra.Controller.PositiveDiscovery

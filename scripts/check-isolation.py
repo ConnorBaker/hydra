@@ -445,7 +445,10 @@ def check_component_imports(graph, roots, libraries):
         "hydra-lib-registry-realization-api": (
             "hydra-lib-registry", "hydra-lib-registry-api", *registry_adapters,
         ),
+        "HydraRegistryLaws.PositiveDiscovery": ("hydra-lib-nix",),
+        "HydraQueueLaws.ReportMaterialization.Derivation": ("HydraNix.Direct",),
         "hydra-lib-registry-laws": (
+            "HydraNix.Direct", "HydraNix.Realization",
             "hydra-lib-admission-rpc", "hydra-lib-evaluation-rpc", *registry_adapters,
         ),
         "hydra-lib-registry-rpc": (

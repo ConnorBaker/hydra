@@ -67,6 +67,7 @@ import HydraAdmission.LiveAdmission
 import HydraQueue.NamedRealizationConsumer
 import HydraQueueSQLite.NamedRealizationConsumer
 import HydraQueueLaws.NamedRealizationConsumer.SQLiteProjection
+import HydraQueueLaws.NamedRealizationConsumer.Selected
 import HydraPlanning.Planning
 import HydraElasticityRpc.Planning.Baseline.Grpc
 import HydraElasticityLaws.Planning.Baseline.Grpc.Exchange
@@ -460,6 +461,14 @@ Assume store and journal share SQLite path, pin and verification actions. Each c
 
 On a snapshot advance this read supplies the route for the {bpref "worker-advance-projection"}[projected Observe exchange]. The caller must still match the send to a worker invocation.
 :::
+
+:::theorem "named-worker-selected-client" (parent := "queue-admission-implementation") (uses := "worker-sqlite-advance-projection, fixed-executor-admission") (lean := "Hydra.Controller.NamedRealizationConsumer.Config.client_at, Hydra.Controller.WorkerDispatch.Projected.sqlite_recovered_send")
+In a successfully opened client table, every configured claimant selects the connector value for its own row. The positive port survives conversion to 16 bits and the effective timeout is positive.
+
+Recover the grant using the original proposal’s winning receipt. Take the transport selected by its claimant and a reply to a command on that handle through the SQLite client. The command passes from the joint pin check to that transport with the checked scope, original key, operation, claimant, assignment and descriptor. The receipt can be historical. These observations alone establish neither current launch permission nor the peer’s identity.
+:::
+
+In `lean-tests/NamedRealizationScope.lean`, swap the endpoints for claimants four and five and reopen the consumer. Each sweep sends Bind then Observe for the same grant and activation. Claimant four’s configured destination changes between sweeps. The test uses recording transports. Agreement with {bpref "fixed-executor-admission"}[directory admission] requires a shared roster.
 
 The {ref "named-result-handoff"}[named result handoff] covers protection after realization.
 

@@ -42,10 +42,6 @@ name = "hydra-lib-ingestion"
 path = "../../evaluation/ingestion"
 
 [[require]]
-name = "hydra-lib-nix"
-path = "../../nix/implementations/cli"
-
-[[require]]
 name = "hydra-lib-queue"
 path = "../../queue/core"
 

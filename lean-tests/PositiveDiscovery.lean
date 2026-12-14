@@ -1,7 +1,7 @@
 import HydraAuthority.RealizationRegistration
 import HydraQueueSQLite.NamedEvaluationMaterialization
 import HydraEvaluation.ReportRanges.Reader
-import HydraRegistryLaws.PositiveDiscovery
+import HydraQueueLaws.ReportMaterialization.Derivation
 
 open Hydra.Controller.PositiveDiscovery
 open Hydra.Controller.RealizationHandoff (Registry)

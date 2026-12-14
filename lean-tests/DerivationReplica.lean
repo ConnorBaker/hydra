@@ -9,7 +9,7 @@ import HydraElasticity.WarmPool.SQLite
 import HydraNixExecution.Agent
 import HydraNixExecution.LaunchScope.Preparation
 import HydraNix.Iets.Report
-import HydraRegistryLaws.PositiveDiscovery
+import HydraQueueLaws.ReportMaterialization.Derivation.Query
 
 open Hydra.Controller
 open Hydra.Evaluation (InputObservation)

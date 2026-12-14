@@ -16,7 +16,7 @@ import HydraEvaluationShards.ParallelEvaluation
 import HydraEvaluationRpcLaws.ParallelEvaluation.Observation
 import HydraEvaluationRpcLaws.ReportRanges.Fallback
 import HydraEvaluationLaws.Remote.JournalPrefix
-import HydraRegistryLaws.PositiveDiscovery
+import HydraQueueLaws.ReportMaterialization.Derivation.Query
 import HydraRegistryLaws.Protocol.EvaluationRecovery
 import HydraRegistryPostgres.RealizationRegistration
 import HydraRegistry.RealizationHandoff
@@ -344,8 +344,18 @@ For two 32-byte operation tokens, equal attributed bindings imply equal tokens a
 Given exact request decoding and delivery of the status from the selected handler call, a qualified Start returning `notFound` establishes matching authority name and no usable profile binding. A missing key or a failed binding calculation can cause the refusal. The handler leaves the effect state and the model journal entry unchanged. The caller session ends at `unknownProfile`.
 :::
 
-:::theorem "evaluation-start-transport-refinement" (parent := "journal-evaluator-implementation") (uses := "legacy-start-trace, managed-start-grpc-pairing, evaluation-start-page-binding, qualified-start-profile-refusal, start-operation-correlation, attributed-evaluation-binding-injective, protected-shard-first-page") (tags := "open-obligation")
-*Open obligation.* For {bpref "legacy-start-trace"}[original Start] and {bpref "managed-start-recovery"}[managed recovery], establish the codec assumptions and verify physical delivery, authorization, reply correlation and a common immutable profile and journal binding across admissions, endpoints, pages and failures. Classify the remaining authority refusals. Timeouts and uncorroborated failures can hide effects.
+:::theorem "qualified-start-precondition" (parent := "journal-evaluator-implementation") (uses := "qualified-start-profile-refusal, evaluation-start-refusal") (lean := "Hydra.Evaluator.Profiles.Service.mismatch, Hydra.Evaluator.Grpc.Start.Authority.precondition, Hydra.Evaluator.Grpc.Start.Authority.RefusalTrace, Hydra.Evaluator.Grpc.Start.Authority.failed_precondition, Hydra.Evaluator.Grpc.Start.Authority.conflict_needs_history")
+Assume exact decoding of this request and pair the caller’s status code with this handler invocation. A `failedPrecondition` response implies one of three cases.
+
+* A different authority label stops the handler before profile lookup. The caller cannot attribute a refusal to the requested authority.
+* If the authority label matches but the configured binding differs, the handler stops before Start. The caller and evaluator traces show a binding mismatch for any prior journal entry.
+* With matching authority label and binding, the service reported a conflict. Projecting that refusal requires a conflicting begin decision in the provider history. A promise about successful admissions holds even for a refused call on a proposed empty history, which cannot explain the conflict.
+
+`EvaluatorGrpcDeadline.lean` submits the same qualified request in all three cases. Only the last reaches the managed callback. Its injected conflict supplies no journal evidence.
+:::
+
+:::theorem "evaluation-start-transport-refinement" (parent := "journal-evaluator-implementation") (uses := "legacy-start-trace, managed-start-grpc-pairing, evaluation-start-page-binding, qualified-start-profile-refusal, qualified-start-precondition, start-operation-correlation, attributed-evaluation-binding-injective, protected-shard-first-page") (tags := "open-obligation")
+*Open obligation.* For {bpref "legacy-start-trace"}[original Start] and {bpref "managed-start-recovery"}[managed recovery], establish the codec assumptions and verify physical delivery, authorization, reply correlation and a common immutable profile and journal binding across admissions, endpoints, pages and failures. Justify negative begin decisions against the retained history and account for other statuses, including unavailable replies. Timeouts and uncorroborated failures can hide effects.
 :::
 
 ## Reading pages and reconstructing large reports

@@ -185,6 +185,25 @@ def main (args : List String) : IO Unit := do
   let current ← ReservationScope.readNamedSQLite sql db
   runFile cfg 0 100 true (fun _ => transport)
   expect ((← requests.get) == #[current, current]) "SQLite consumer missed the active scope"
+  -- Keep claimant order, grant, pin and activation fixed. The consumer
+  -- selects the configured endpoint again when reopened after a swap.
+  let base ← IO.ofExcept (Json.parse (← IO.FS.readFile cfg))
+  let route := fun (owner host : String) (port : Nat) => Json.mkObj
+    [("claimant", toJson owner), ("host", toJson host), ("port", toJson port)]
+  for (host, port, otherHost, otherPort) in
+      [("east", 1, "west", 65535), ("west", 65535, "east", 1)] do
+    let rows := #[route "4" host port, route "5" otherHost otherPort]
+    IO.FS.writeFile cfg (base.setObjVal! "realizationWorkers" (toJson rows)).compress
+    requests.set #[]
+    let commands ← IO.mkRef (#[] : Array Control.Command)
+    runFile cfg 0 100 true fun target => ⟨fun scope handle command => do
+      unless target.claimant == 4 && target.host == host && target.port.toUInt16.toNat == port do
+        return .error .scopeRejected
+      commands.modify (·.push command)
+      transport.send scope handle command⟩
+    expect ((← requests.get) == #[current, current] && (← commands.get) == #[.bind, .observe])
+      "route swap changed the activation or command sequence"
+  configure sql db "4"
   requests.set #[]
   refuse (runFile cfg 0 100 true (fun _ => swapped))
   expect ((← requests.get) == #[current] && (← ReservationScope.readNamedSQLite sql db) != current)

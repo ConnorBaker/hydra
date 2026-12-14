@@ -78,6 +78,7 @@ import HydraPlacementRpc.Grpc.Upload.Table
 import HydraPlacementRpcLaws.Grpc.Upload.Trace
 import HydraPlacementRpc.Grpc.Upload.Transaction
 import HydraForecast.HeldLoad
+import HydraPlacementLaws.HeldLoad
 import HydraPlacementHighs.Highs
 import HydraForecast.Locality
 import HydraPlacementLaws.Locality.Coverage
@@ -732,12 +733,12 @@ For an in-range CPU slot on the proposed worker, a successful estimate in milli-
 Removing eight microseconds with zero CPU use and 30 sampled bytes shifts a later interval into the first slot, now 500 milli-threads and 10 bytes. Halving the later interval doubles its rate at fixed work.
 :::
 
-:::theorem "held-load-projection" (parent := "forecast-implementation") (uses := "aligned-recording-forecast, consecutive-phase-accounting") (lean := "Hydra.Scheduler.HeldLoad.Plan, Hydra.Scheduler.HeldLoad.Binding, Hydra.Scheduler.HeldLoad.Sample, Hydra.Scheduler.HeldLoad.Config, Hydra.Scheduler.HeldLoad.observe, Hydra.Scheduler.HeldLoad.held, Hydra.Scheduler.HeldLoad.grid, Hydra.Scheduler.HeldLoad.cell_eq_some_iff, Hydra.Scheduler.HeldLoad.held_prefix, Hydra.Scheduler.HeldLoad.held_of_observe_none, Hydra.Scheduler.HeldLoad.project")
+:::theorem "held-load-projection" (parent := "forecast-implementation") (uses := "aligned-recording-forecast, consecutive-phase-accounting, recorded-cpu-slots") (lean := "Hydra.Scheduler.HeldLoad.Plan, Hydra.Scheduler.HeldLoad.Binding, Hydra.Scheduler.HeldLoad.Sample, Hydra.Scheduler.HeldLoad.Config, Hydra.Scheduler.HeldLoad.observe, Hydra.Scheduler.HeldLoad.held, Hydra.Scheduler.HeldLoad.grid, Hydra.Scheduler.HeldLoad.cell_eq_some_iff, Hydra.Scheduler.HeldLoad.cell_measurement, Hydra.Scheduler.HeldLoad.cpu_zero_iff, Hydra.Scheduler.HeldLoad.held_prefix, Hydra.Scheduler.HeldLoad.held_of_observe_none, Hydra.Scheduler.HeldLoad.project")
 Competing load needs one meter binding and reading pair per worker. Duplicates or reused scope identities or incarnations across workers on one provider and clock give unknowns. {bpref "common-forecast-support"}[Common support] retains measured zero and removes incomplete keys across destinations.
 
 A matched value fills an in-range positive-width slot iff the cut lies between final reading and origin inclusive, first-reading age at cut is at most `maxAgeUsec` and slot end lies within `persistUsec` of the last reading, including origin delay. Earlier slots share that value before filtering. Unmatched series stay unknown.
 
-Carry forward rounded-up milli-threads or the last memory or runnable gauge. Even measured zero can precede a burst.
+Each known slot uses two readings with the same incarnation identifier and increasing timestamps. CPU is the smallest whole number of milli-threads covering the interval average. A known CPU value is zero exactly when both counters are present and equal. Runnable demand and memory use the final gauge reading. A memory reading requires a declared basis matching the budget. Even measured zero can precede a burst.
 
 `project` takes no readings. It supplies snapshot ID and exclusive deadline for {bpref "phase-forecast-feed"}[checks at use]. Operators align UTC and elapsed clocks, maintain counter continuity and cover competing work, including superseded executions, with disjoint populations excluding proposals.
 :::

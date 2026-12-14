@@ -605,6 +605,125 @@ theorem refused {status : _root_.Grpc.Status}
   exact ⟨EvaluationStart.exchange_trace _ _ _ _ heard,
     .stepL ⟨.request, rfl⟩ (.stepL ⟨.refused .unknownProfile heard, rfl⟩ .refl)⟩
 
+/-- One status code covers two checks before the service call and a
+conflict reported by the service. The precheck and the service use the
+same immutable profile inventory. -/
+theorem precondition {status : _root_.Grpc.Status}
+    (codec : decodeRequest (encode id (identity q)) = .ok (id.val, identity q))
+    (call : handle i.worker server #[encode id (identity q)] i.initial = .ok (bytes, status) i.final)
+    (failed : status.code = .failedPrecondition) :
+    (server ≠ id ∧ i.initial = i.final) ∨
+    (server = id ∧ ((∃ actual, i.worker.profileBinding? q.request.profile = .ok (some actual) ∧
+      actual ≠ q.binding ∧ i.initial = i.final) ∨
+      (i.worker.profileBinding? q.request.profile = .ok (some q.binding) ∧
+        i.applied q (.error .bindingConflict)))) := by
+  obtain ⟨worker, initial, final⟩ := i
+  dsimp only at call ⊢
+  unfold handle handleMutation at call
+  change ((if _ then _ else _) : IO _) initial = _ at call
+  split at call
+  case isFalse => cases call; cases failed
+  dsimp only at call
+  erw [codec] at call
+  dsimp only at call
+  split at call
+  case isFalse => cases call; cases failed
+  split at call
+  case isFalse =>
+    rename_i wrong
+    cases call
+    exact .inl ⟨by rintro rfl; exact wrong (by simp), rfl⟩
+  rename_i matched
+  refine .inr ⟨Subtype.ext (beq_iff_eq.mp matched).symm, ?_⟩
+  split at call
+  case h_2 => cases call; cases failed
+  rename_i actual configured
+  split at call
+  case isFalse =>
+    rename_i different
+    cases call
+    exact .inl ⟨actual, configured, fun h => different (beq_iff_eq.mpr h), rfl⟩
+  rename_i exactBinding
+  have selected : worker.profileBinding? q.request.profile = .ok (some q.binding) := by
+    rw [beq_iff_eq.mp exactBinding] at configured
+    exact configured
+  refine .inr ⟨selected, ?_⟩
+  obtain ⟨res, _, seen, rest⟩ := Hydra.EST.bind_ok.mp call
+  have effect := Legacy.of_lift seen
+  cases res with
+  | error => cases rest; cases failed
+  | ok outcome =>
+    cases outcome with
+    | ok => cases rest; cases failed
+    | error reason =>
+      cases reason <;> cases rest <;> cases failed
+      · exact (Profiles.Service.mismatch effect selected).elim
+      · exact effect
+
+/-- The protocol erases authority labels. Only a refusal from the selected
+authority may be projected onto this caller and evaluator. -/
+def RefusalTrace (i : Invocation) (q : Submission) (entry : Entry) (reason : EvaluationStart.Refusal) :=
+  Legacy.Exchange i q entry entry (.refused reason) ∧
+    (EvaluationStart.caller q.logical (i.heard q entry entry)).MTr .ready
+      [.submit q.logical, .response (.refused reason)] (.refused reason)
+
+private theorem refusal_trace {reason : EvaluationStart.Refusal}
+    (heard : i.heard q prior prior q.logical (.refused reason)) : RefusalTrace i q prior reason :=
+  ⟨EvaluationStart.exchange_trace _ _ _ _ heard,
+    .stepL ⟨.request, rfl⟩ (.stepL ⟨.refused reason heard, rfl⟩ .refl)⟩
+
+/-- Matching the handler and authority allows a refusal trace for profile
+drift at every journal state. A service conflict requires evidence for
+the negative begin decision on the actual journal history. -/
+theorem failed_precondition {status : _root_.Grpc.Status}
+    (run : startAtAuthorityOn endpoint id q.request q.binding q.operation s = .ok (.error (.status status)) t)
+    (failed : status.code = .failedPrecondition) (paired : StatusDelivered i server id q endpoint s t)
+    (codec : decodeRequest (encode id (identity q)) = .ok (id.val, identity q)) :
+    (server ≠ id ∧ i.initial = i.final) ∨
+    (server = id ∧ ((∃ actual, i.worker.profileBinding? q.request.profile = .ok (some actual) ∧
+      actual ≠ q.binding ∧ i.initial = i.final ∧ ∀ initial, RefusalTrace i q initial .bindingMismatch) ∨
+    (i.worker.profileBinding? q.request.profile = .ok (some q.binding) ∧
+      i.applied q (.error .bindingConflict) ∧ ∀ initial,
+      (Hydra.Evaluation.Prelaunch.begin initial q.source).1 = .conflict →
+        RefusalTrace i q initial .bindingConflict))) := by
+  obtain ⟨_, _, _, clock, response, rfl⟩ := attributed (i := i) (server := server) run
+  obtain ⟨_, _, call, same⟩ := paired _ _ _ clock response
+  rcases precondition codec call (same.trans failed) with wrong | ⟨matched, reason⟩
+  · exact .inl wrong
+  refine .inr ⟨matched, ?_⟩
+  rcases reason with mismatch | conflict
+  · obtain ⟨actual, configured, different, unchanged⟩ := mismatch
+    refine .inl ⟨actual, configured, different, unchanged, fun initial => refusal_trace ?_⟩
+    unfold Invocation.heard
+    exact ⟨actual, by simp [Submission.logical, configured]; rfl,
+      fun permits => different (permits _ rfl), rfl⟩
+  · obtain ⟨selected, applied⟩ := conflict
+    refine .inr ⟨selected, applied, fun initial decision => refusal_trace ?_⟩
+    unfold Invocation.heard
+    have permits : q.logical.permits q.binding := fun _ eq => Option.some.inj eq
+    have configured : (i.worker.profileBinding? q.logical.profile).toOption.join = some q.binding := by
+      rw [show q.logical.profile = q.request.profile from rfl, selected]
+      rfl
+    rcases initial with _ | ⟨original | ⟨original, terminal⟩⟩
+    · cases decision
+    all_goals
+      refine ⟨q.binding, original, configured, permits, ?_, ?_, ?_⟩
+      · simp [Submission.view, Submission.logical]
+      · simp [Hydra.Evaluation.Prelaunch.begin] at decision
+        exact Ne.symm decision
+      · simp [Submission.view, Submission.logical]
+
+/-- A provider promise restricted to positive admissions holds vacuously
+for a service conflict, even against an empty history where the protocol
+cannot justify that refusal. -/
+theorem conflict_needs_history (applied : i.applied q (.error .bindingConflict)) :
+    i.Faithful q none ∧ ¬ i.heard q none none q.logical (.refused .bindingConflict) := by
+  refine ⟨fun a admitted => ?_, ?_⟩
+  · unfold Invocation.applied at admitted applied
+    rw [applied] at admitted
+    cases admitted
+  · simp [Invocation.heard, EvaluationStart.observesWith, Submission.logical, Submission.view]
+
 /-- Project the checked admission at the selected journal. The logical
 exchange retains the binding and operation but erases the authority. -/
 theorem accepted

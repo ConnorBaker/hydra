@@ -69,8 +69,32 @@ private def checkLateStart : IO Unit := withListener fun listener port => do
   unless (← calls.get) == 2 do throw (IO.userError "the exact retry did not reach the authority separately")
   IO.ofExcept (← IO.wait peer)
 
+-- Send identical qualified requests. The first two refusals precede the
+-- managed callback. The third trusts an injected conflict without storage.
+private def checkStartRefusals (listener : TCP.Socket.Server) (endpoint : Grpc.Endpoint)
+    (journal : Journal.Store ByteArray ByteArray ByteArray) (profile : Profiles.Profile) : IO Unit := do
+  let calls ← IO.mkRef (0 : Nat)
+  let openWorker := fun configured => Profiles.openService journal "/bin/iets" #[configured]
+    (managedIets := some fun _ _ _ _ => do
+      calls.modify (· + 1)
+      return .conflict)
+  let worker ← openWorker profile
+  let changed ← openWorker { profile with source := "/other.nix" }
+  let id ← JournalAuthority.fresh
+  let other ← JournalAuthority.fresh
+  for (authority, service, count) in [(other, worker, 0), (id, changed, 0), (id, worker, 1)] do
+    let server := Grpc.Start.register _root_.Grpc.Server.empty service
+      (some (authority, fun _ _ _ => throw (IO.userError "unexpected prelaunch")))
+    let peer ← IO.asTask (prio := .dedicated) (serve listener server)
+    let .error (.status status) ← Grpc.Start.startAtAuthorityOn endpoint id request
+        (profile.binding "/bin/iets") operation
+      | throw (IO.userError "expected a qualified Start refusal")
+    IO.ofExcept (← IO.wait peer)
+    unless status.code == .failedPrecondition && (← calls.get) == count do
+      throw (IO.userError "qualified Start misclassified a refusal or invoked the wrong callback")
+
 -- Exercise both endpoints with two individually valid but incompatible messages.
-private def checkStartCardinality : IO Unit := withListener fun listener port => do
+private def checkStartHandlers : IO Unit := withListener fun listener port => do
   let service := "hydra.evaluator.v1.JobsetEvaluation"
   let endpoint : Grpc.Endpoint := { host := "127.0.0.1", port }
   let profile : Profiles.Profile := ⟨request.profile, "/fixture.nix", #[], some ManagedIets.profileDescriptor⟩
@@ -80,6 +104,7 @@ private def checkStartCardinality : IO Unit := withListener fun listener port =>
   let journal : Journal.Store ByteArray ByteArray ByteArray :=
     ⟨fun _ _ => throw unexpected, fun _ _ _ => throw unexpected, fun _ _ => throw unexpected,
       ⟨fun _ _ _ => throw unexpected⟩⟩
+  checkStartRefusals listener endpoint journal profile
   let worker ← Profiles.openService journal "/bin/iets" #[profile] (managedIets := some fun _ _ _ _ => do
     calls.modify (· + 1)
     return .created)
@@ -188,6 +213,6 @@ private def checkFragmentedMutations : IO Unit := withListener fun listener port
 def main : IO Unit := do
   checkSilentHandshake
   checkLateStart
-  checkStartCardinality
+  checkStartHandlers
   checkFragmentedMutations
   IO.println "evaluator gRPC deadlines passed"

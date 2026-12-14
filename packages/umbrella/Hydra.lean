@@ -157,6 +157,7 @@ public import HydraRegistryLaws.ReportMaterialization.Ordered
 public import HydraRegistryLaws.ReportMaterialization.Recovery
 public import HydraRegistryLaws.ReportMaterialization.Resumed
 public import HydraRegistryLaws.ReportMaterialization.Runtime
+public import HydraQueueLaws.ReportMaterialization.Derivation.Query
 public import HydraQueueLaws.ReportMaterialization.Streaming
 public import HydraQueueLaws.ReportMaterialization.Streaming.Pass
 public import HydraQueueLaws.ReportMaterialization.Streaming.Replay
@@ -309,6 +310,7 @@ public import HydraPlacement.BudgetSelection
 public import HydraPlacement.CommonDimensions
 public import HydraForecast.ForecastGuard
 public import HydraForecast.HeldLoad
+public import HydraPlacementLaws.HeldLoad
 public import HydraForecast.Locality
 public import HydraPlacementLaws.Locality.Coverage
 public import HydraForecast.Locality.Grouped
