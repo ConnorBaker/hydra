@@ -325,6 +325,20 @@ private def readChunk (endpoint : Endpoint) (deadline : Nat) (attempt : Attempt)
   if authority.isSome && encodeChunk chunk != bytes then throw (.invalidReply "noncanonical report range")
   return ⟨echo, chunk⟩
 
+/-- Retry a qualified suffix once on an observed UNAVAILABLE status. The
+caller binds the endpoint, authority, attempt, ordinal and absolute deadline
+in the read action. Neither failure nor retry advances the byte position. -/
+def retryRange (authority : Option JournalAuthority.Id)
+    (read : Nat → IO (Except ReadError ReportRanges.Fragment)) (offset : Nat) :
+    IO (Except ReadError ReportRanges.Fragment) := do
+  let first ← read offset
+  match first with
+  | .error (.status status) =>
+    if authority.isSome && offset > 0 && status.code == .unavailable then
+      read offset
+    else pure first
+  | _ => pure first
+
 /-- At least one request observes the size, even for an empty report. -/
 def rangeFuel (reconstructionBytes : Nat) : Nat :=
   max 1 ((reconstructionBytes + maxChunkBytes - 1) / maxChunkBytes)
@@ -337,7 +351,8 @@ private def readRanges (endpoint : Endpoint) (deadline : Nat) (attempt : Attempt
     (reconstructionBytes : Nat) : IO (Except ReadError (Option String × BytesResult)) :=
   let request : ReportRanges.Request := ⟨authority.map (·.val), attempt, ordinal, maxChunkBytes⟩
   ReportRanges.pull request (rangeFuel reconstructionBytes)
-    (fun offset => readChunk endpoint deadline attempt ordinal offset authority reconstructionBytes)
+    (retryRange authority fun offset =>
+      readChunk endpoint deadline attempt ordinal offset authority reconstructionBytes)
     ReadError.invalidReply
 
 /-- Read one page over a native Lean channel. The journal source is returned

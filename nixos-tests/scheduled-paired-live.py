@@ -52,6 +52,17 @@ def journal_sample(producer, invocation, source):
     return reports, "both-open" if len(reports) == len(selections) else "prefix-open"
 
 
+def builder_order(events):
+    # The selected job ran between the wrapper append and quiescence.
+    # Use program order even when driver observations share a millisecond.
+    absent = events["lastAbsentScan"]
+    after = absent is not None and absent["afterSeal"]
+    if events["joined"]["laterJournal"] in ("prefix-open", "both-open"):
+        assert not after
+        return "before-seal"
+    return "after-seal" if after else "unknown"
+
+
 def observe_live(machine, producer, provider, revision, invocation, source, start):
     # Driver completion samples include observation overhead. Never compare
     # clocks between guests. Resource units describe reservations only.
@@ -65,8 +76,9 @@ def observe_live(machine, producer, provider, revision, invocation, source, star
     stages = {}
     baseline = (invocation - 1) * len(selections)
     calls = []
+    previous_scan = None
     charges = {"eval": 0, "build": 0}
-    sql = ("SELECT g.request_id,g.operation,g.slot_held,r.state,CAST(c.resource AS TEXT),c.units "
+    sql = ("SELECT g.request_id,g.generation,g.operation,g.slot_held,r.state,CAST(c.resource AS TEXT),c.units "
            "FROM hydra_resource_reserved_grants g JOIN hydra_resource_reserved_requests r "
            "USING(request_id,generation) JOIN hydra_resource_reserved_charges c "
            "USING(request_id,generation,operation)")
@@ -75,8 +87,8 @@ def observe_live(machine, producer, provider, revision, invocation, source, star
         grants = {}
         usage = {"eval": 0, "build": 0}
         for line in grant_rows:
-            request, operation, held, status, resource, units = line.split("|")
-            assert request not in grants and units == "1"
+            request, generation, operation, held, status, resource, units = line.split("|")
+            assert generation == "0" and request not in grants and units == "1"
             assert (operation, resource) in (("17", "eval"), ("29", "build"))
             grants[request] = (status, held)
             first_grant.setdefault(request, elapsed())
@@ -89,22 +101,32 @@ def observe_live(machine, producer, provider, revision, invocation, source, star
         if all(usage.values()):
             stage.setdefault("chargedTogether", elapsed())
 
-        observed_calls = machine.succeed(f"cat {state}/builds").splitlines()[baseline:]
+        # Only a later scan can establish absence after an observed seal.
+        scan = {"startedMs": elapsed(), "afterSeal": "seal" in stage}
+        raw_calls = machine.succeed(f"cat {state}/builds")
+        assert not raw_calls or raw_calls.endswith("\n")
+        observed_calls = raw_calls.splitlines()
+        assert len(observed_calls) >= baseline
         assert observed_calls[:len(calls)] == calls
         calls = observed_calls
         observed = []
-        for call in calls:
+        seen = set()
+        for call in calls[baseline:]:
             match = re.search(r"/execution/output-([0-9]+)-0-0/result ", call)
             assert match, call
             request = match[1]
+            assert request not in seen
+            seen.add(request)
             events = stages.setdefault(request, {})
             if "wrapper" not in events:
+                events["lastAbsentScan"] = previous_scan
                 observed.append((events, "wrapper", elapsed(), hashlib.sha256(call.encode()).hexdigest()))
             joined = f"{boundary}/execution/{request}-0-0.quiescence"
             if "joined" not in events:
                 code, digest = machine.execute(f"test -s {joined} && sha256sum {joined}")
                 if code == 0:
                     observed.append((events, "joined", elapsed(), digest.split()[0]))
+        previous_scan = scan
         rows, status = journal_sample(producer, invocation, source)
         at = elapsed()
         assert "seal" not in stage or status == "sealed"
@@ -181,6 +203,8 @@ def live_jobs(machine, producer, provider, client, revision, invocation, authori
         (call,) = [line for line in machine.succeed(f"cat {state}/builds").splitlines()
                    if line.endswith(f" -- {drv}^dev")]
         assert hashlib.sha256(call.encode()).hexdigest() == events["wrapper"]["sha256"]
+        # check_join verified the cold selected output and its in-builder log.
+        events["builderOrder"] = builder_order(events)
         assert name not in realized
         realized[name] = paths
         retained[name] = retain_build(machine, request, drv, paths, shared, not retained)

@@ -179,7 +179,7 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
     if [[ -r /proc/self/stat ]]; then
       ticks=$(${pkgs.python3}/bin/python3 -c 'import os; print(os.sysconf("SC_CLK_TCK"))')
       check_lean --run ${./ProcessRecording.lean} ${pkgs.bash}/bin/bash ${pkgs.lib.getExe iets} \
-        "$ticks" ${pkgs.sqlite.bin}/bin/sqlite3
+        "$ticks" ${pkgs.sqlite.bin}/bin/sqlite3 ${pkgs.highs}/bin/highs ${pkgs.coreutils}/bin/timeout
     else
       echo "Process recording fixture unavailable without Linux procfs"
     fi

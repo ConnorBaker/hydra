@@ -357,7 +357,7 @@ Given exact request decoding and delivery of the status from the selected handle
 :::
 
 :::definition "grpc-evaluation-report-chunks" (parent := "journal-evaluator-implementation") (uses := "grpc-evaluation-journal-page, sqlite-evaluation-journal") (lean := "Hydra.Evaluator.Grpc.registerChunks, Hydra.Evaluator.Grpc.readRetainedReport, Hydra.Evaluator.SQLiteJournal.reportChunks")
-SQLite slices the BLOB and reads binding and terminal state in one statement. Each range carries up to 1 MiB of report data and 2 MiB of source and outcome combined. Server and reader bound the total report size independently, each defaulting to 16 MiB. The reader rounds its call allowance up to whole ranges and always allows an initial call. Check attempt, ordinal, byte offset, total and source each time. The first range fixes the page’s terminal status. If initially sealed, every range must carry that seal. An initially open page stays open even if a seal arrives later.
+SQLite slices the BLOB and reads binding and terminal state in one statement. Each range carries up to 1 MiB of report data and 2 MiB of source and outcome combined. Server and reader bound the total report size independently, each defaulting to 16 MiB. The reader rounds its byte budget up to whole range positions and always allows the initial position. A qualified suffix can use a second call at the same position. Check attempt, ordinal, byte offset, total and source each time. The first range fixes the page’s terminal status. If initially sealed, every range must carry that seal. An initially open page stays open even if a seal arrives later.
 
 Ranges share the page deadline without cursor advance or producer calls. Only complete reconstruction yields the original ordinal’s page. Semantic retries may repeat it. Assume one immutable report under the named authority.
 :::
@@ -446,7 +446,15 @@ Success appends exactly the protected report and advances one ordinal, even for 
 
 In `EvaluatorReportChunks.lean` a conflicting seal at byte zero rejects the page. A seal seen only later stays hidden from the poller. The cursor can still expose the prior outcome when it reaches that count. Authenticate outcomes across reads.
 
-:::theorem "native-evaluation-range-fallback" (parent := "journal-evaluator-implementation") (uses := "protected-range-poll, runtime-page-delivery") (lean := "Hydra.Evaluator.Grpc.Fallback.linked, Hydra.Evaluator.Grpc.Fallback.protected_fallback")
+:::theorem "native-evaluation-range-retry" (parent := "journal-evaluator-implementation") (uses := "retained-report-chunk-calls, protected-journal-pull") (lean := "Hydra.Evaluator.Grpc.retryRange, Hydra.Evaluator.Grpc.Fallback.retry_unavailable, Hydra.Evaluator.Grpc.Fallback.retry_other, Hydra.Evaluator.Grpc.Fallback.retry_success, Hydra.Evaluator.Grpc.Fallback.retry_delivered")
+Within a qualified pull, an observed `UNAVAILABLE` status at a positive byte offset triggers one more read at that offset. It keeps the endpoint, request, reconstruction budget and absolute deadline. The second result stands. At byte zero, on legacy routes or after any other observation, the first result stands.
+
+Every decoded success comes from the original read action, possibly after one unavailable observation. Delivery evidence for individual successes extends to the range session. Only accepted fragments advance its prefix. When a pull fails, a new pull starts at zero.
+:::
+
+Matching authority, binding, length and seal can still admit a hybrid report from divergent histories. The loopback fixture observes the splice with and without an interrupted suffix. Both cases require one immutable journal history.
+
+:::theorem "native-evaluation-range-fallback" (parent := "journal-evaluator-implementation") (uses := "protected-range-poll, runtime-page-delivery, native-evaluation-range-retry") (lean := "Hydra.Evaluator.Grpc.Fallback.linked, Hydra.Evaluator.Grpc.Fallback.protected_fallback")
 Start with a valid page limit. Suppose each ordinary call returns `RESOURCE_EXHAUSTED` as the client halves that limit down to one. When the subsequent range pull succeeds on the same endpoint, deadline, reader budget, authority mode, attempt and ordinal, the actual reader returns that reconstruction. This holds with or without a qualified authority.
 
 For an active cursor, require the fragments to come from the handler and its applied snapshots and the protected prefix to contain the requested report. The poll accepts exactly the compatible page and appends one record at that ordinal.

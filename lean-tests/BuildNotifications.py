@@ -251,6 +251,22 @@ exec {shlex.quote(sqlite)} "$@"
                                    AND state = 'pending' AND assignment = '0'""").rowcount == 1
         assert rows(database, decisions) == [("0", "0", "failed"), expected[1]]
         remote["registry"]["executable"] = sqlite
+        # Interrupt projection before A has a sender entry for request 0.
+        # B can finish, leaving no pending rows even though A is still owed.
+        with closing(sqlite3.connect(sender)) as db:
+            db.execute("""CREATE TRIGGER missing BEFORE INSERT ON hydra_notifications
+                          WHEN json_extract(CAST(NEW.destination AS TEXT), '$.name') = 'A'
+                            AND json_extract(CAST(NEW.id AS TEXT), '$[0].request') = 0
+                          BEGIN SELECT RAISE(ABORT, 'projection interrupted'); END""")
+        _, split = start("split")
+        wait_for(lambda: receipts() == 3 and "projection interrupted" in (work / "split.log").read_text(),
+                 "partial projection")
+        stop(split)
+        assert len(sent()) == receipts() == 3
+        assert journal(left) == [entry(a)] and len(journal(right)) == 2
+        with closing(sqlite3.connect(sender)) as db:
+            db.execute("DROP TRIGGER missing")
+
         _, restored = start("restored")
         wait_for(lambda: receipts() == 4, "real decision after source recovery")
         stop(restored)

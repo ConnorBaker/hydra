@@ -92,7 +92,7 @@ def UsesClient (endpoint : Endpoint) (deadline : Nat) (authority : Option Journa
 def request (authority : Option JournalAuthority.Id) (attempt : Journal.Attempt)
     (start : Nat) : ReportRanges.Request := ⟨authority.map (·.val), attempt, start, maxChunkBytes⟩
 
-/-- Maximum number of chunk requests per reconstruction. -/
+/-- Maximum number of range positions per reconstruction, excluding retries. -/
 def fuel (reconstructionBytes : Nat := maxReportBytes) : Nat := rangeFuel reconstructionBytes
 
 /-- The actual reader for the selected authority mode. -/
@@ -111,7 +111,7 @@ theorem linked (valid : 0 < limit ∧ limit ≤ maxPageReports)
     (trace : Exhausted endpoint deadline authority attempt start limit t u)
     (client : UsesClient endpoint deadline authority attempt start read reconstructionBytes)
     (pull : Returns (ReportRanges.pull (request authority attempt start) (fuel reconstructionBytes)
-      read ReadError.invalidReply)
+      (retryRange authority read) ReadError.invalidReply)
       u (.ok (echo, result)) v) :
     (selected endpoint authority reconstructionBytes).readPage attempt start limit s = .ok result v := by
   obtain ⟨_, _, _, _, _, _, _, identity, _⟩ := ReportRanges.pull_trace pull
@@ -155,6 +155,74 @@ theorem linked (valid : 0 < limit ∧ limit ≤ maxPageReports)
 
 open ReportRanges.History
 
+/-- The first unavailable response on a qualified suffix leaves exactly
+one read at the same offset, including when the second call fails. -/
+theorem retry_unavailable {id : JournalAuthority.Id} {offset : Nat}
+    {status : _root_.Grpc.Status} (suffix : 0 < offset)
+    (unavailable : status.code == .unavailable)
+    (first : Returns (read offset) s (.error (.status status)) t) :
+    retryRange (some id) read offset s = read offset t := by
+  unfold retryRange
+  refine (EST.bind_of_ok _ first).trans ?_
+  simp [suffix, unavailable]
+
+/-- Return the original observation unchanged on a legacy read, at byte
+zero, or after any result other than an unavailable status. -/
+theorem retry_other {offset : Nat} {reply : Except ReadError ReportRanges.Fragment}
+    (first : Returns (read offset) s reply t)
+    (stop : authority = none ∨ offset = 0 ∨
+      ∀ status : _root_.Grpc.Status, reply = .error (.status status) → (status.code == .unavailable) = false) :
+    Returns (retryRange authority read offset) s reply t := by
+  unfold Returns retryRange
+  refine (EST.bind_of_ok _ first).trans ?_
+  cases reply with
+  | ok => rfl
+  | error error =>
+    cases error with
+    | status status =>
+      rcases stop with rfl | rfl | other
+      · rfl
+      · simp; rfl
+      · simp [other status rfl]; rfl
+    | _ => rfl
+
+/-- Every successful range used a successful read at that exact offset.
+The only possible preceding observation is one unavailable status on a
+qualified suffix, followed immediately by that same read action. -/
+theorem retry_success {offset : Nat} {f : ReportRanges.Fragment}
+    (ok : Returns (retryRange authority read offset) s (.ok f) u) :
+    Returns (read offset) s (.ok f) u ∨
+      ∃ status : _root_.Grpc.Status, authority.isSome ∧ 0 < offset ∧
+        status.code == .unavailable ∧ ∃ t, Returns (read offset) s (.error (.status status)) t ∧
+          Returns (read offset) t (.ok f) u := by
+  unfold Returns retryRange at ok
+  obtain ⟨first, t, call, rest⟩ := EST.bind_ok.mp ok
+  cases first with
+  | ok fragment =>
+    obtain ⟨same, rfl⟩ := EST.Out.ok.inj rest
+    cases same
+    exact .inl call
+  | error error =>
+    cases error with
+    | status status =>
+      dsimp only at rest
+      split at rest
+      · rename_i guard
+        simp only [Bool.and_eq_true, decide_eq_true_eq] at guard
+        exact .inr ⟨status, guard.1.1, guard.1.2, guard.2, t, call, rest⟩
+      · cases (EST.Out.ok.inj rest).1
+    | _ => cases (EST.Out.ok.inj rest).1
+
+/-- Delivery of each decoded success suffices even after a retry. -/
+theorem retry_delivered {r : ReportRanges.Request}
+    {handler : Journal.ReportChunks ByteArray ByteArray} {metadata : Nat}
+    (wire : Delivered r read handler metadata) :
+    Delivered r (retryRange authority read) handler metadata := by
+  intro offset before fragment after ok
+  rcases retry_success ok with first | ⟨_, _, _, _, t, _, second⟩
+  · exact wire offset before fragment after first
+  · exact wire offset t fragment after second
+
 /-- With delivery and storage evidence for the actual chunk calls, an
 active poll accepts precisely the compatible page. Its one fresh row is
 the protected report, regardless of the original page limit. -/
@@ -167,7 +235,7 @@ theorem protected_fallback {cursor : Remote.Cursor ByteArray ByteArray ByteArray
     (trace : Exhausted endpoint deadline authority cursor.attempt cursor.next limit t u)
     (client : UsesClient endpoint deadline authority cursor.attempt cursor.next read reconstructionBytes)
     (pull : Returns (ReportRanges.pull (request authority cursor.attempt cursor.next) (fuel reconstructionBytes)
-      read ReadError.invalidReply) u (.ok (echo, result)) v)
+      (retryRange authority read) ReadError.invalidReply) u (.ok (echo, result)) v)
     (covered : source :: rows <+: cut.protectedLog)
     (stored : rows[cursor.next]? = some report)
     (wire : Delivered (request authority cursor.attempt cursor.next) read handler metadata)
@@ -179,7 +247,7 @@ theorem protected_fallback {cursor : Remote.Cursor ByteArray ByteArray ByteArray
         p.reports = #[⟨cursor.next, report⟩] ∧ p.cursor.received = cursor.received.push report ∧
         p.cursor.next = cursor.next + 1 ∧ p.cursor.terminal = cursor.terminal.or snap.terminal := by
   obtain ⟨_, snap, auth, applied, binding, prefixRows, _, _, iff, advance⟩ :=
-    protected_poll (cursor := cursor) covered stored wire storage pull
+    protected_poll (cursor := cursor) covered stored (retry_delivered wire) storage pull
       (linked valid budget trace client pull) active
   refine ⟨snap, auth, applied, binding, prefixRows, iff, ?_⟩
   intro p ok

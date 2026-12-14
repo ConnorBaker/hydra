@@ -86,16 +86,19 @@ private def largeReport : ByteArray := Id.run do
 
 -- The reader checks the authority echo even on fallback. It still relies on
 -- that authority to serve immutable slices. Here both reports are valid JSON.
-private def checkSplice (reader : Journal.Reader ByteArray ByteArray ByteArray) : IO Unit := do
+private def checkSplice (reader : Journal.Reader ByteArray ByteArray ByteArray) (interrupted : Bool) : IO Unit := do
   let id ← IO.ofExcept (JournalAuthority.parse ("hydra-journal-v1:" ++ String.ofList (List.replicate 64 'a')))
   let a := largeReport
   let b := (a.set! 128 120).set! (Grpc.maxChunkBytes + 128) 121
   let hybrid := a.extract 0 Grpc.maxChunkBytes ++ b.extract Grpc.maxChunkBytes b.size
   require (a.size == b.size && hybrid != a && hybrid != b) "the splice did not distinguish both reports"
   let offsets ← IO.mkRef (#[] : Array Nat)
+  let positions := if interrupted then #[0, 1, 1, 2, 3, 4] else #[0, 1, 2, 3, 4]
   let server := Grpc.register _root_.Grpc.Server.empty reader (some id)
   let chunks : ReportChunks ByteArray ByteArray := fun requested ordinal offset limit _ => do
     offsets.modify (·.push offset)
+    if interrupted && (← offsets.get).size == 2 then
+      throw (IO.userError "interrupted before switching histories")
     let body := if offset == 0 then a else b
     return .chunk ⟨requested, ordinal, offset, body.size, source, some marker, body.extract offset (offset + limit)⟩
   withPeer (Grpc.registerChunks server chunks (some id)) fun endpoint => do
@@ -105,10 +108,53 @@ private def checkSplice (reader : Journal.Reader ByteArray ByteArray ByteArray) 
     let #[entry] := page.reports | throw (IO.userError "expected exactly one hybrid report")
     require (page.attempt == attempt && page.start == 0 && page.source == source && page.terminal == some marker &&
         entry.ordinal == 0 && entry.report == hybrid &&
-        (← offsets.get) == (List.range 5).toArray.map (· * Grpc.maxChunkBytes))
+        (← offsets.get) == positions.map (· * Grpc.maxChunkBytes))
       "qualified reconstruction did not expose the exact equal-metadata splice"
     let some line := String.fromUTF8? entry.report | throw (IO.userError "hybrid is not UTF-8")
     discard <| IO.ofExcept (Iets.parseLine line)
+
+-- A qualified suffix can retry one unavailable read while its checked
+-- prefix is still in the range session. A returned failure discards it.
+private def checkRetry : IO Unit := do
+  let id ← IO.ofExcept (JournalAuthority.parse ("hydra-journal-v1:" ++ String.ofList (List.replicate 64 'c')))
+  let m := Grpc.maxChunkBytes
+  let bytes := ByteArray.mk (Array.replicate m 65) ++ "z".toUTF8
+  let offsets ← IO.mkRef (#[] : Array Nat)
+  let failures ← IO.mkRef (#[] : Array Nat)
+  let cross ← IO.mkRef false
+  let chunks : ReportChunks ByteArray ByteArray := fun key ordinal offset limit _ => do
+    offsets.modify (·.push offset)
+    if (← failures.get).contains (← offsets.get).size then throw (IO.userError "unavailable")
+    let binding := if offset > 0 && (← cross.get) then "other".toUTF8 else source
+    return .chunk ⟨key, ordinal, offset, bytes.size, binding, some marker,
+      bytes.extract offset (offset + limit)⟩
+  let pages := Grpc.registerBounded _root_.Grpc.Server.empty (fun _ _ _ _ => pure none) (some id)
+  withPeer (Grpc.registerChunks pages chunks (some id)) fun endpoint => do
+    let read := Grpc.readPageAtAuthority endpoint id attempt 1 1
+    for (failAt, expected) in [(#[1], #[0]), (#[2, 3], #[0, m, m])] do
+      offsets.set #[]
+      failures.set failAt
+      let .error (.status status) ← read | throw (IO.userError "expected unavailable range")
+      require (status.code == .unavailable && (← offsets.get) == expected) "incorrect retry bound"
+    -- A fresh call starts at zero. Its single interrupted suffix resumes at m.
+    offsets.set #[]
+    failures.set #[2]
+    let .ok receipt ← read | throw (IO.userError "interrupted suffix was not recovered")
+    let .page page := receipt.value | throw (IO.userError "missing recovered page")
+    let #[row] := page.reports | throw (IO.userError "wrong recovered page width")
+    require ((← offsets.get) == #[0, m, m] && page.source == source && page.terminal == some marker &&
+      row.ordinal == 1 && row.report == bytes) "retry changed the prefix, position or seal"
+    offsets.set #[]
+    let .error (.status status) ← Grpc.readPage endpoint attempt 1 1
+      | throw (IO.userError "legacy reader retried a suffix")
+    require (status.code == .unavailable && (← offsets.get) == #[0, m]) "legacy reader changed offsets"
+    cross.set true
+    for failAt in [#[], #[2]] do
+      offsets.set #[]
+      failures.set failAt
+      let .error (.invalidReply _) ← read | throw (IO.userError "accepted a changed binding")
+      require ((← offsets.get) == (if failAt.isEmpty then #[0, m] else #[0, m, m]))
+        "retried invalid data"
 
 -- Choose a prefix by raw bytes. A zero-byte report still consumes an
 -- ordinal. A later small report must never leap over the first overflow.
@@ -185,7 +231,8 @@ private def checkSQLite (sqlite : String) (database : System.FilePath) : IO Unit
         next.cursor.source == source && next.cursor.outcome == some marker.outcome) "the large report shifted the physical cursor"
     require ((← offsets.get) == (List.range 5).toArray.map (· * Grpc.maxChunkBytes))
       "recovery used a skipped, overlapping, or out-of-range byte cursor"
-  checkSplice journal.reader
+  checkSplice journal.reader false
+  checkSplice journal.reader true
 
 open Grpc.ReportRanges in
 private def checkProgress : IO Unit := do
@@ -426,6 +473,7 @@ def main (args : List String) : IO Unit := do
   checkSQLite sqlite ⟨database⟩
   checkFork sqlite
   checkProgress
+  checkRetry
   checkObservations
   checkShard
   IO.println "Attributed shard delivered a job before the seal and rejected a tokenless start"

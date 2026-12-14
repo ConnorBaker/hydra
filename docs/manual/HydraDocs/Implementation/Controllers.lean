@@ -927,10 +927,12 @@ The SQLite adapter scopes an immutable binding and the first acknowledgement to 
 The inbox fixture verifies separate subscriber receipts after interrupted writes and replacement. An exact receipt establishes inbox admission. A recipient's subsequent effect and retry progress require separate evidence.
 :::
 
-:::definition "build-decision-notification-projection" (parent := "recoverable-dispatch-implementation") (uses := "sqlite-notification-journal, notification-subscriber-recovery") (lean := "Hydra.Controller.Notifications.BuildDecisions.receiver, Hydra.Controller.Notifications.SQLite.BuildDecisions.Config.bind, Hydra.Web.Jobsets.BuildNotifications.Config.withPolling")
+:::definition "build-decision-notification-projection" (parent := "recoverable-dispatch-implementation") (uses := "sqlite-notification-journal, notification-subscriber-recovery, notification-projection-cut") (lean := "Hydra.Controller.Notifications.BuildDecisions.receiver, Hydra.Controller.Notifications.SQLite.BuildDecisions.Config.bind, Hydra.Web.Jobsets.BuildNotifications.Config.withPolling")
 The gateway projects terminal assigned build decisions from retained registrations. The receiver checks publisher history and subscriber identity on delivery and verification. The SQLite adapter pins the roster and journal. Replaying admission leaves the original receipt unchanged. Preserve the registry and journals, and fence copies and rollback.
 
 Each SQLite projection read checks publisher history in the same database transaction as its query. `BuildNotifications.py` substitutes a different history for one completion query and verifies that neither inbox accepts the foreign decision. Returning to the original source recovers the legitimate decision. These separate reads require immutable registrations and terminal decisions. Copies that retain the publisher identity require deployment fencing.
+
+The fixture also interrupts one subscriber’s sender insert. The other subscriber finishes, leaving an empty pending inventory. After replacement a new projection pass recovers the missing subscriber from the retained decision. Each inbox admits the decision once.
 :::
 
 :::theorem "local-build-ingress-replay" (parent := "recoverable-dispatch-implementation") (uses := "selection-registration-interface") (lean := "Hydra.Controller.BuildIngress.replay_registered_iff")

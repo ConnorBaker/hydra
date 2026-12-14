@@ -1632,6 +1632,12 @@ Recovery preserves acknowledgments. Pending occurrences equal recorded occurrenc
 
 Acknowledging an unrecorded occurrence leaves the acknowledgment set unchanged. Early acknowledgments require buffering or retry. Per-occurrence success discharges only covered occurrences. An atomic batch requires acknowledgment of the whole batch.
 
+:::theorem "notification-projection-cut" (parent := "protocol-delivery-recovery") (uses := "notification-subscriber-recovery, notification-sweep-runtime") (lean := "Hydra.Controller.Notifications.Subscribers.project, Hydra.Controller.Notifications.Subscribers.projection_cut, Hydra.Controller.Notifications.Subscribers.reproject")
+A terminal decision is owed to a subscriber whose sender slot is absent. Model one projection step, allowing interruption before recording. Assume any supplied payload agrees with the authoritative decision. A returned sweep with complete, unique inventory from that cut attempts this subscriber exactly once if the record committed and skips it otherwise, for any hints. The attempt uses the authoritative payload and the selected inbox adapter. A lookup change can still prevent contact.
+
+After an initial record and any modeled updates, recording the authoritative payload under the same key replays exactly when the first payload agreed. Otherwise it conflicts. Establish source agreement separately. Matching publisher identifiers alone cannot rule out divergent histories. An empty pending inventory can coexist with an unrecorded subscriber, so recovery needs another opportunity to project retained decisions.
+:::
+
 :::theorem "notification-acknowledgement-error" (parent := "protocol-delivery-recovery") (uses := "notification-subscriber-recovery, notification-inbox-replay") (lean := "Hydra.Controller.Notifications.Subscribers.acknowledgement_error_iff, Hydra.Controller.Notifications.Subscribers.repeated_sweeps_without_acknowledgement")
 After a pending lookup, inbox admission or replay and a matching read, the subscriber exchange permits acceptance. The attempt returns an I/O error exactly when the sender’s acknowledgment does, with the same error and final state.
 

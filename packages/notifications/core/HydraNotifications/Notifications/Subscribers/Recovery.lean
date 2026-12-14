@@ -151,4 +151,77 @@ public theorem paired_admissions {Evidence : Type}
 
 end Publishers
 
+section Projection
+
+variable {Event Subscriber Payload Evidence : Type}
+variable [DecidableEq Event] [DecidableEq Subscriber] [DecidableEq Payload]
+local notation "Row" => Occurrence (Event × Subscriber) Subscriber Payload
+local notation "Sender" => State (Event × Subscriber) Subscriber Payload Row
+
+/-- Project a single subscriber slot. A supplied payload applies the modeled
+record operation, including replay or conflict. Its reply may be lost.
+Interruption before reaching this subscriber leaves the slot unchanged. -/
+public def project (before : Sender) (event : Event) (sub : Subscriber)
+    (committed : Option Payload) : Sender :=
+  committed.elim before fun body => (before.record (occurrence event sub body)).2
+
+/-- A terminal decision alone does not put a missing subscriber in a sweep.
+Given sound projection from the retained source, a returned complete sweep
+whose inventory is taken at this cut attempts the subscriber exactly if
+its record committed.
+The attempted row uses the authoritative decision and its own route.
+The attempt may stop at sender lookup, before contacting that inbox. -/
+public theorem projection_cut
+    {sender : Store (Event × Subscriber) Subscriber Payload Row}
+    {route : Subscriber → Store (Event × Subscriber) Subscriber Payload Evidence}
+    {before : Sender} {event : Event} {sub : Subscriber} {payload : Payload}
+    {source : Event → Option Payload} {committed : Option Payload}
+    {s u t : Token} {hints : List (Event × Subscriber)} {inventory : List Row}
+    {results : List ((Event × Subscriber) × Except IO.Error AttemptResult)}
+    (terminal : source event = some payload)
+    (sound : ∀ body, committed = some body → source event = some body)
+    (missing : before (event, sub) = none)
+    (read : sender.pending s = .ok inventory u)
+    (complete : ∀ row, row ∈ inventory ↔ row ∈ (project before event sub committed).journal.pending)
+    (unique : (inventory.map Occurrence.id).Nodup)
+    (sweep : reconcile sender (receiver route) hints s = ⟨.ok results, t⟩) :
+    (results.map Prod.fst).Nodup ∧
+    ((event, sub) ∈ results.map Prod.fst ↔ committed.isSome) ∧
+    (committed.isSome → ∃ x y result,
+      (attempt sender (Inbox.receiver (route sub)) (occurrence event sub payload)).toBaseIO
+        x = ⟨result, y⟩ ∧ ((event, sub), result) ∈ results) := by
+  obtain ⟨once, keys, covered⟩ :=
+    Runtime.complete_sweep (project before event sub committed)
+      read complete unique sweep
+  refine ⟨once, ?_, ?_⟩
+  · rw [keys]
+    cases committed <;> simp [project, State.record, occurrence, missing]
+  · intro recorded
+    obtain ⟨body, effect⟩ := Option.isSome_iff_exists.mp recorded
+    have same := Option.some.inj (terminal.symm.trans (sound body effect))
+    subst body
+    obtain ⟨x, y, result, step, member⟩ := covered (occurrence event sub payload)
+      (by rw [State.mem_pending_iff]; simp [effect, project, State.record, occurrence, missing])
+    rw [routed] at step
+    exact ⟨x, y, result, step, member⟩
+
+/-- For a fixed event and subscriber, any first payload survives the modeled
+updates. A later projection of the authoritative decision is a replay exactly
+when that payload was right. An incorrect first projection can only conflict,
+even when the publisher identifier and subscriber are unchanged. -/
+public theorem reproject
+    {before later : Sender} {event : Event} {sub : Subscriber} {first actual : Payload}
+    (missing : before (event, sub) = none)
+    (updates : Relation.ReflTransGen Runtime.Update (project before event sub (some first)) later) :
+    later.record (occurrence event sub actual) =
+      (if first = actual then .replayed else .conflict, later) := by
+  let row := occurrence event sub first
+  have recorded : project before event sub (some first) row.id = some ⟨row.binding, none⟩ := by
+    simp [project, State.record, row, occurrence, missing]
+  obtain ⟨receipt, kept⟩ := Inbox.present (row := row) ⟨none, recorded⟩ updates
+  simp only [row, occurrence] at kept
+  simp [State.record, occurrence, kept]
+
+end Projection
+
 end Hydra.Controller.Notifications.Subscribers

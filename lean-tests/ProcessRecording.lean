@@ -2,6 +2,8 @@ import HydraQueue.DurableQueue
 import HydraRegistrySQLite.JobsetRunRegistry
 import HydraRegistrySQLite.RealizationRegistration
 import HydraCompletionSQLite.Reserved
+import HydraCompletionSQLite.ResourceReserved
+import HydraPlacementHighs.Highs
 import HydraEvaluation.PhaseTelemetry
 import HydraForecast.RecordingForecast.Coverage
 import HydraMetering.ProfileCharge
@@ -253,8 +255,64 @@ private def checkBoundary (seen : Array Snapshot) (slot rateA rateB busyA busyB 
   check (fits a == exact && fits b) "advisory capacity boundary changed"
   IO.println s!"slot {slot}: A historical {rateA} + held {busyA}, limit {limit}, B fits"
 
+-- Replay the measured projection at a separate named-capacity authority.
+-- A rival takes only the shared slot after the solve and before submission.
+open Hydra.Scheduler in
+private def checkShared (solver : Highs.Config) (sqlite ledger : System.FilePath)
+    (phase : Snapshot) (key : Key) : IO Unit := do
+  let store ← ResourceReservedSQLite.openStore sqlite ledger "replay" #[⟨"shared", 1⟩, ⟨"B", 1⟩, ⟨"A", 1⟩]
+  let authority := store.authority
+  authority.reserve key
+  let #[request] := phase.requests | throw (IO.userError "expected one evaluation")
+  let #[a, b] := request.alternatives | throw (IO.userError "missing worker")
+  let a := { a with charges := #[1, 0] ++ a.charges }
+  let b := { b with charges := #[0, 1] ++ b.charges }
+  let read (held : Nat) : IO Snapshot := do
+    let loads ← store.capacity
+    check (loads == #[⟨"A", 1, 0⟩, ⟨"B", 1, 0⟩, ⟨"shared", 1, held⟩]) "unexpected named capacity"
+    let resources := loads.map fun row => (⟨row.name, row.limit, row.held⟩ : Snapshot.Resource)
+    return ⟨s!"named/{held}", resources ++ phase.resources.extract 1 phase.resources.size,
+      #[{ request with alternatives := #[a, b] }]⟩
+  let solve (snapshot : Snapshot) : IO Snapshot.Plan := do
+    let .ok (.candidate candidate _) ← Highs.solve solver snapshot
+      | throw (IO.userError s!"missing HiGHS candidate for {snapshot.id}")
+    return candidate.val
+  let free ← read 0
+  let choice := fun offer => (⟨request.id, request.kind, offer⟩ : Snapshot.Selection)
+  check ((free.validate ⟨free.id, #[]⟩).isOk && !(free.validate ⟨free.id, #[choice a]⟩).isOk &&
+    (free.validate ⟨free.id, #[choice b]⟩).isOk) "expected only B or deferral"
+  let plan ← solve free
+  check (plan == (← IO.ofExcept free.plan) && plan == ⟨free.id, #[choice b]⟩) "expected the feasible B selection"
+  let #[selected] := plan.selected | throw (IO.userError "missing selection")
+  let demand := (free.resources.zip selected.alternative.charges).extract 0 3
+    |>.filterMap fun (r, n) => if n > 0 then some (⟨r.name, n⟩ : ResourceReservation.Charge) else none
+  check (demand == #[⟨"B", 1⟩, ⟨"shared", 1⟩]) "unexpected hard demand"
+  let descriptor ← IO.ofExcept (ResourceReservation.Binding.encode ⟨expression, demand⟩)
+  let rival : Key := ⟨100, 0⟩
+  authority.reserve rival
+  let other ← IO.ofExcept (ResourceReservation.Binding.encode ⟨"rival", #[⟨"shared", 1⟩]⟩)
+  let .grant (.recorded (.granted assignment)) ← authority.grant rival 90 ⟨90, none, other⟩
+    | throw (IO.userError "failed to charge shared slot")
+  let .reservationRefused ← authority.grant key 2 ⟨42, none, descriptor⟩
+    | throw (IO.userError "stale solve bypassed shared capacity")
+  check ((← authority.dispatch key).isNone &&
+    (← authority.lookupGrantReceipt key 2 ⟨42, none, descriptor⟩).isNone) "refused proposal recorded"
+  let full ← read 1
+  -- Rebind to the new ID so only the capacity change can reject B.
+  check (!(full.validate ⟨full.id, plan.selected⟩).isOk &&
+    !(full.validate ⟨full.id, #[choice a]⟩).isOk && (← IO.ofExcept full.plan) == ⟨full.id, #[]⟩ &&
+    (← solve full) == ⟨full.id, #[]⟩)
+    "expected a checked empty plan after charging shared capacity"
+  let .committed ← authority.resolve rival 90 assignment .succeeded
+    | throw (IO.userError "rival resolution failed")
+  check (← authority.release rival assignment) "rival charge did not settle"
+  let .grant (.recorded (.granted _)) ← authority.grant key 2 ⟨42, none, descriptor⟩
+    | throw (IO.userError "same B proposal failed after release")
+  check ((← store.capacity) == #[⟨"A", 1, 0⟩, ⟨"B", 1, 1⟩, ⟨"shared", 1, 1⟩]) "wrong retry charges"
+  IO.println "HiGHS chose B, shared-only grant blocked submission, refreshed candidate empty, retry granted"
+
 -- Reuse the two historical files with a fresh authority per control.
-private def trial (sqlite : System.FilePath) (a b : Recording) (files : Array System.FilePath)
+private def trial (solver : Hydra.Scheduler.Highs.Config) (sqlite : System.FilePath) (a b : Recording) (files : Array System.FilePath)
     (busyA busyB : Nat) (left right : Load) (missing : Bool) (expected : UInt64) (effect : String)
     (mode : Trial) (dir : System.FilePath) : IO Unit := do
   let ledger := dir / "ledger"
@@ -313,6 +371,9 @@ private def trial (sqlite : System.FilePath) (a b : Recording) (files : Array Sy
       discard <| DurableQueue.runFile config true (if mode == .inline then none else some capture)
   if mode != .inline then
     checkBoundary (← seen.get) skip rateA rateB busyA busyB right.rate (mode == .exact)
+  if mode == .oneOver then
+    let #[_, phase] ← seen.get | throw (IO.userError "missing comparison")
+    checkShared solver sqlite (dir / "replay.sqlite") phase key
   let first ← IO.FS.withFile report .read fun input => input.getLine
   let plan ← IO.ofExcept (Json.parse first)
   check ((← IO.ofExcept (plan.getObjValAs? String "phaseAdvice")) == effect)
@@ -331,7 +392,7 @@ private def trial (sqlite : System.FilePath) (a b : Recording) (files : Array Sy
     grant.descriptor == expression && (← authority.held) == #[(key, grant.assignment)])
     "wrong grant or hard charge"
 
-private def run (bash iets : String) (sqlite : System.FilePath) (hz : Nat) (directory : System.FilePath) : IO Unit := do
+private def run (solver : Hydra.Scheduler.Highs.Config) (bash iets : String) (sqlite : System.FilePath) (hz : Nat) (directory : System.FilePath) : IO Unit := do
   let (a, x) ← record bash iets "A" hz directory.toString
   let (b, y) ← record bash iets "B" hz directory.toString
   check (x == y && a.profile.execution != b.profile.execution) "result mismatch or reused occurrence"
@@ -348,7 +409,7 @@ private def run (bash iets : String) (sqlite : System.FilePath) (hz : Nat) (dire
     let (busyA, idleB) ← measure left
     let (idleA, busyB) ← measure right
     check (busyA.rate > idleA.rate && busyB.rate > idleB.rate) "indistinguishable process loads"
-    let compare := trial sqlite a b files busyA.rate busyB.rate
+    let compare := trial solver sqlite a b files busyA.rate busyB.rate
     IO.FS.withTempDir (compare busyA idleB false 2 "changed" .inline)
     IO.FS.withTempDir (compare busyA idleB true 1 "unavailable" .inline)
     IO.FS.withTempDir (compare idleA busyB false 1 "preserved" .inline)
@@ -356,7 +417,7 @@ private def run (bash iets : String) (sqlite : System.FilePath) (hz : Nat) (dire
     IO.FS.withTempDir (compare busyA idleB false 1 "preserved" .exact)
 
 def main (args : List String) : IO Unit := do
-  let [bash, iets, ticks, sqlite] := args | throw (IO.userError "expected Bash, Iets CLK_TCK and SQLite")
+  let [bash, iets, ticks, sqlite, highs, timeout] := args | throw (IO.userError "expected Bash, Iets, CLK_TCK, SQLite, HiGHS and timeout")
   let some hz := ticks.toNat? | throw (IO.userError "invalid CLK_TCK")
   check (hz > 0) "zero CLK_TCK"
-  IO.FS.withTempDir (run bash iets sqlite hz)
+  IO.FS.withTempDir (run ⟨highs, timeout, 1500⟩ bash iets sqlite hz)

@@ -235,10 +235,18 @@ Each job forces 500,000 SHA-256 iterations without a lease or FIFO. The replica 
 * * `both-open`
   * Both reports present without seal.
 * * `sealed`
-  * Marker and seal order unresolved.
+  * This read alone leaves marker and seal order unresolved.
 * * Held units and `chargedTogether`
   * Sampled reservations. Polling can miss overlap.
 :::
+
+Each request records `builderOrder` after matching the cold selected output, its builder log and the joined command. The wrapper appends before invoking Nix. The selected job has finished by quiescence. Use this order within one invocation, attempt and generation.
+
+* `before-seal` requires an open journal read after observing quiescence.
+* `after-seal` requires observing seal, then reading the append-only command log while the wrapper line is still absent. `lastAbsentScan` records when the driver began the last scan without that line and whether seal was already known. It is null if the first scan saw the wrapper.
+* `unknown` includes a wrapper first seen after seal without a scan proving absence after seal. An open read after the wrapper alone also leaves the builder start unresolved.
+
+These observations order execution relative to seal. They give no physical start timestamp. Millisecond ties preserve the order of the driver’s checks.
 
 Settlement is required. Overlap, CPU and memory use and relative performance remain unconstrained.
 
