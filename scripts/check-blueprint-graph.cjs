@@ -58,7 +58,19 @@ for (const file of fs.readdirSync(directory, { recursive: true })) {
   const page = new URL(name.split("/").map(encodeURIComponent).join("/"), site);
   const base = new URL(attribute(html.match(/<base\b[^>]*?\shref="([^"]*)"/)?.[1] ?? ""), page);
   if (!base.href.startsWith(site.href)) throw Error("Expected local base in " + name);
-  if (name === "find/index.html") findBase = base;
+  if (name === "find/index.html") {
+    findBase = base;
+    // Check the redirect page's actual index, including names not used by this manual.
+    xref = JSON.parse(source.match(/<script>window\.xref = ([^\n]+);\n/)?.[1] ?? "");
+    const expected = JSON.parse(fs.readFileSync(path.join(directory, "xref.json")));
+    for (const targets of Object.values(expected["«Informal.Block.informal»"].contents)) {
+      for (const target of targets) {
+        if (!Object.hasOwn(target.data, "assessment")) throw Error("Missing public assessment");
+        delete target.data.assessment;
+      }
+    }
+    if (!require("node:util").isDeepStrictEqual(xref, expected)) throw Error("Unexpected redirect index");
+  }
   for (const match of html.matchAll(/<a\b[^>]*?\shref="([^"]*)"/g)) {
     const url = new URL(attribute(match[1]), base);
     if (url.origin === site.origin) links.push({ label: name, href: url.href });
@@ -78,7 +90,6 @@ function checkLink({ label, href }, requireAnchor = true) {
 
   // Demand an exact section lookup, even when Verso could suggest a similar slug.
   if (!requireAnchor && page === "find/index.html" && url.search) {
-    xref ??= JSON.parse(fs.readFileSync(path.join(directory, "xref.json")));
     const domains = url.searchParams.getAll("domain");
     const names = url.searchParams.getAll("name");
     const matches = xref[domains[0]]?.contents?.[names[0]];

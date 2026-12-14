@@ -30,6 +30,35 @@ decreasing_by
   simp only [Lean.Doc.Part.mk.sizeOf_spec]
   omega
 
+-- Verso embeds xref.json on the redirect page. Lookup uses the link targets.
+-- The public xref.json retains the complete assessments.
+private def findIndex (xref : Lean.Json) : Except String Lean.Json := do
+  let key := Informal.TraversalIndex.Nodes.domainName.toString
+  let domain ← xref.getObjVal? key
+  let items ← (← domain.getObjVal? "contents").getObj?
+  let rows ← items.toList.mapM fun (name, entries) => do
+    let targets ← (← entries.getArr?).mapM fun entry => do
+      let data ← (← entry.getObjVal? "data").getObj?
+      return entry.setObjVal! "data" (.obj (data.erase "assessment"))
+    return (name, Lean.Json.arr targets)
+  return xref.setObjVal! key (domain.setObjVal! "contents" (.mkObj rows))
+
+private def compactFind (root : System.FilePath) : IO Unit := do
+  let page := root / "find" / "index.html"
+  let xref ← IO.FS.readFile (root / "xref.json")
+  let marker := "<script>window.xref = "
+  let head :: first :: rest := (← IO.FS.readFile page).splitOn marker
+    | throw (IO.userError "Unexpected Verso find page")
+  let some script := (String.intercalate marker (first :: rest)).dropPrefix? xref
+    | throw (IO.userError "Embedded cross-references differ from xref.json")
+  let index ← IO.ofExcept (Lean.Json.parse xref >>= findIndex)
+  -- A literal closing script tag in a JSON string would end the HTML element.
+  IO.FS.writeFile page <| head ++ marker ++ index.compress.replace "<" "\\u003c" ++ script.copy
+
+private def publishFind : Informal.PreviewManifest.BlueprintExtraStep := fun prepared => do
+  if let .multi := prepared.mode then
+    liftM <| compactFind (prepared.config.destination / "html-multi")
+
 -- Elaboration of the Blueprint render model visits every chapter and declaration.
 set_option maxHeartbeats 500000 in
 def main (args : List String) : IO UInt32 := do
@@ -43,4 +72,4 @@ def main (args : List String) : IO UInt32 := do
       extraCss := {CSS.mk style}
       extraFilesHtml := [(assets, "graph-libs")]
     })
-    (extraSteps := [HydraDocs.Publishing.SourcePages.publish])
+    (extraSteps := [HydraDocs.Publishing.SourcePages.publish, publishFind])
