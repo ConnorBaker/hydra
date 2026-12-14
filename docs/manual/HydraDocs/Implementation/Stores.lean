@@ -408,14 +408,18 @@ A successful retained handoff acquires the registry lock, checks the exact bindi
 
 `--serve-named-receiver` binds one order per receiving key before serving. Existing bindings require the corresponding order record. Saving the first confirmation before reply lets a later probe observe the same reference after reply loss.
 
-:::theorem "named-receiver-verified-transfer" (parent := "retained-publication-implementation") (uses := "named-receiver-probe, named-receipt-handoff, retention-lock-calls") (lean := "Hydra.Store.NamedReceipt.Transfer, Hydra.Store.NamedReceipt.cacheTransfer, Hydra.Store.NamedReceipt.Receiver.cacheTransfer_iff, Hydra.Store.NamedReceipt.Receiver.openCallWith_install")
-On a miss, the receiver calls the provisioned transfer action with the checked root and expected closure. It then verifies the receiving store, including paths already present, before checking order, reference and retention. An existing live receipt can supply confirmation without transfer. The cache implementation verifies the advertisement before copying.
+:::theorem "named-receiver-verified-transfer" (parent := "retained-publication-implementation") (uses := "named-receiver-probe, named-receipt-handoff, retention-lock-calls") (lean := "Hydra.Store.NamedReceipt.Transfer, Hydra.Store.NamedReceipt.cacheTransfer, Hydra.Store.NamedReceipt.Receiver.cacheTransfer_iff, Hydra.Store.NamedReceipt.Receiver.openCallWith_install, Hydra.Store.NamedReceipt.Receiver.openCallWith_difference")
+On an installation miss, the receiver calls the provisioned transfer action with the checked root and expected closure. After a successful transfer, it verifies the receiving store, including paths already present, before checking order, reference and retention. An existing live receipt can supply confirmation without transfer. The cache implementation verifies the advertisement before copying.
+
+Hold the order, registry, request and input IO world fixed. Changing the route can affect a result, including an error, only for a checked installation after a local miss. Both transfer actions then take the same worker reference, tag, store directory, root and metadata.
 
 The action has no registry or release capability in its arguments. It is trusted adapter IO. Continued availability after the receiver’s observation requires retention through the caller’s use.
 :::
 
-:::theorem "named-receiver-confirmation" (parent := "retained-publication-implementation") (uses := "named-receiver-verified-transfer, named-receipt-active-retry, publication-capture-calls") (lean := "Hydra.Store.NamedReceipt.Handoff.ensure_capture, Hydra.Store.NamedReceipt.Receiver.openCallWith_confirmed")
+:::theorem "named-receiver-confirmation" (parent := "retained-publication-implementation") (uses := "named-receiver-verified-transfer, named-receipt-active-retry, publication-capture-calls") (lean := "Hydra.Store.NamedReceipt.Handoff.ensure_capture, Hydra.Store.NamedReceipt.Receiver.openCallWith_confirmed, Hydra.Store.NamedReceipt.Receiver.openCallWith_agree")
 Every positive reply from the configured receiver encodes the confirmation from a live registry observation or a successful pin. A receiving Nix capture checks the selected root and metadata against the retained binding at the returned observation tag.
+
+Across separate runs, two confirmations of the same order and request agree on the receiving key, destination, directory and roots. Both the recorded and newly observed metadata agree at every address. Separate registries can issue different references and observation tags.
 
 A concurrent installer can win before the receiver rechecks. The tag can then differ from the transfer’s observation and the first saved receipt. A release can intervene before the reply reaches the caller. Authentication of the provisioned order and attribution of the network reply require separate evidence.
 :::

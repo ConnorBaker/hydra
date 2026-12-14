@@ -329,4 +329,120 @@ public theorem openCallWith_confirmed
     rw [eq]
     exact ⟨x, y, capture⟩
 
+private theorem different_tail {α β : Type}
+    {x : EST IO.Error IO.RealWorld α} {f g : α → EST IO.Error IO.RealWorld β}
+    (h : (x >>= f) s ≠ (x >>= g) s) : ∃ v u, x s = .ok v u ∧ f v u ≠ g v u := by
+  rw [EST.bind_apply, EST.bind_apply] at h
+  cases seen : x s <;> rw [seen] at h
+  · exact ⟨_, _, rfl, h⟩
+  · exact (h rfl).elim
+
+private theorem different_head {α β : Type}
+    {x y : EST IO.Error IO.RealWorld α} {f : α → EST IO.Error IO.RealWorld β}
+    (h : (x >>= f) s ≠ (y >>= f) s) : x s ≠ y s := by
+  intro eq
+  apply h
+  rw [EST.bind_apply, EST.bind_apply, eq]
+
+private theorem missed
+    (h : localStep order claim registry none none s = .ok none t) :
+    ∃ x y, probe claim registry none x = .ok none y := by
+  unfold localStep at h
+  obtain ⟨_, _, _, _, step⟩ := withOrder_action h
+  simp only at step
+  obtain ⟨reply, _, probed, rest⟩ := EST.bind_ok.mp step
+  cases reply with
+  | none =>
+    obtain (⟨_, known⟩ | ⟨_, _, _, _, _, _, _, bad⟩) := probe_returns probed
+    · rw [known] at probed
+      exact ⟨_, _, probed⟩
+    · contradiction
+  | some =>
+    obtain ⟨_, _, _, rest⟩ := EST.bind_ok.mp rest
+    split at rest
+    case isFalse => cases rest
+    split at rest
+    · obtain ⟨_, _, _, rest⟩ := EST.bind_ok.mp rest
+      cases rest
+    · cases rest
+
+variable {other : Transfer} {peer : Call} {c d : World}
+
+/-- At one input world a change of route can affect even an error only
+on a checked installation after a local miss. The differing actions take
+the same worker reference, observation tag, store directory, root and
+complete metadata. Worlds for separate physical runs need not agree. -/
+public theorem openCallWith_difference
+    (opened : openCallWith order registry transfer a = .ok call b)
+    (also : openCallWith order registry other c = .ok peer d)
+    (different : call q s ≠ peer q s) :
+    (q.order == order) = true ∧ q.check.isOk = true ∧ q.action = .install ∧
+      ∃ claim u tag v, order.check = .ok claim ∧
+        (∃ x y, probe claim registry none x = .ok none y) ∧
+        Handoff.Tagged u tag v ∧
+        transfer ⟨claim.reference, tag, registry.storeDir⟩ claim.root claim.table v ≠
+          other ⟨claim.reference, tag, registry.storeDir⟩ claim.root claim.table v := by
+  unfold openCallWith at opened also
+  obtain ⟨claim, _, selected, opened⟩ := EST.bind_ok.mp opened
+  obtain ⟨alt, _, checked, also⟩ := EST.bind_ok.mp also
+  unfold IO.ofExcept at selected checked
+  cases he : order.check <;> rw [he] at selected checked <;> cases selected
+  cases checked
+  split at opened
+  case isFalse => cases opened
+  rename_i bound
+  simp only [bound] at also
+  obtain ⟨_, _, _, opened⟩ := EST.bind_ok.mp opened
+  obtain ⟨_, _, _, also⟩ := EST.bind_ok.mp also
+  cases opened
+  cases also
+  simp only at different
+  split at different
+  case isFalse => exact (different rfl).elim
+  rename_i agreed
+  cases valid : q.check <;> rw [valid] at different
+  case error => exact (different rfl).elim
+  have ran := different_head different
+  unfold run at ran
+  cases act : q.action <;> rw [act] at ran
+  case probe | observe => exact (ran rfl).elim
+  obtain ⟨reply, _, first, ran⟩ := different_tail ran
+  cases reply
+  case some => exact (ran rfl).elim
+  obtain ⟨tag, _, generated, ran⟩ := different_tail ran
+  have staged := different_head ran
+  unfold stage at staged
+  exact ⟨agreed, rfl, rfl, _, _, _, _, rfl, missed first, Handoff.tag_iff.mpr generated,
+    different_head staged⟩
+
+/-- Two successful confirmations for the same order and request agree
+on the subject and every durable metadata entry, even across different
+registries and IO worlds. The opaque receiving references and observation
+tags may differ. No assertion about current availability follows. -/
+public theorem openCallWith_agree {remote : Registry} {x y : World}
+    {reply : Json} {echo : Request}
+    (opened : openCallWith order registry transfer a = .ok call b)
+    (also : openCallWith order remote other c = .ok peer d)
+    (accepted : call q s = .ok ⟨echoed, .confirmed report⟩ t)
+    (returned : peer q x = .ok ⟨echo, .confirmed reply⟩ y) :
+    echoed = q ∧ echo = q ∧ ∃ claim, order.check = .ok claim ∧
+      ∃ left right : Confirmed claim,
+        encode left.retained = .ok report ∧ encode right.retained = .ok reply ∧
+        (Handoff.answer left).subject = (Handoff.answer right).subject ∧
+        ∀ path : String, left.retained.original[path]? = right.retained.original[path]? ∧
+          left.retained.observation.table[path]? = right.retained.observation.table[path]? := by
+  obtain ⟨eq, _, _, claim, selected, _, dir, left, l, ld, _⟩ :=
+    openCallWith_confirmed opened accepted
+  obtain ⟨eq', _, _, alt, checked, _, loc, right, r, rd, _⟩ :=
+    openCallWith_confirmed also returned
+  cases Except.ok.inj (selected.symm.trans checked)
+  refine ⟨eq, eq', claim, selected, left, right, l, r, ?_, ?_⟩
+  · simp only [Handoff.answer, left.key, right.key, left.destination, right.destination,
+      left.roots, right.roots, ld, rd, dir, loc, Handoff.Subject.mk.injEq, true_and]
+    exact funext fun path => (left.metadata_eq path).symm.trans (right.metadata_eq path)
+  · intro path
+    rw [left.retained.metadata_eq, right.retained.metadata_eq, ← left.metadata_eq,
+      ← right.metadata_eq]
+    exact ⟨rfl, rfl⟩
+
 end Hydra.Store.NamedReceipt.Receiver
