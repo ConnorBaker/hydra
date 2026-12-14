@@ -1,7 +1,9 @@
 import HydraWebLocal.Command
+import HydraWeb.Jobsets.Notifications
 import HydraWeb.Jobsets.Remote
 import HydraPlacementRpc.Grpc
 import HydraNotificationsSQLite.SQLite
+import HydraNotificationsPostgres.Postgres
 
 open Lean Hydra.Web Std.Async
 
@@ -9,6 +11,7 @@ private def usage := String.intercalate "\n" [
   "usage: hydra-web-gateway CONFIG [PORT] (default 8089, IPv4 loopback)",
   "       hydra-web-gateway --reconcile CONFIG (no listener)",
   "       hydra-web-gateway --provision-notifications ABSOLUTE_DATABASE",
+  "       hydra-web-gateway --provision-postgres-notifications SERVICE_FILE SERVICE",
   "Set remote.headlessReconciliation to true for separate reconciliation.",
   "Requires SQLite or a fixed PostgreSQL service, evaluator admission and a reserved fixed worker route.",
   "For remote.plannedRealization configure realizationPlanner only on --reconcile."]
@@ -71,4 +74,8 @@ private def provisionNotifications (database : System.FilePath) : IO Unit := do
 def main : List String → IO Unit
   | ["--reconcile", file] => Command.run usage readConfig reconcile file
   | ["--provision-notifications", database] => provisionNotifications database
+  | ["--provision-postgres-notifications", serviceFile, service] => do
+    let writer ← Jobsets.BuildNotifications.postgresService ⟨service, serviceFile⟩
+    let history ← Hydra.Controller.Notifications.Postgres.provision writer
+    IO.println history.identity
   | args => Command.listen usage readConfig withService args

@@ -3,6 +3,9 @@ module
 public import HydraWeb.Jobsets.Durable
 public import HydraCompletionSQLite.Store
 public import HydraNotificationsSQLite.BuildDecisions
+public import HydraSqlPostgres.Service
+import HydraNotificationsPostgres.Postgres
+import all Init.System.ST
 import HydraAdmission.SweepWake
 import HydraNotifications.Notifications.BuildDecisions
 import HydraRegistryRealizationApi.RealizationRegistration
@@ -19,21 +22,51 @@ namespace Hydra.Web.Jobsets.BuildNotifications
 open Lean Hydra.Controller Hydra.Controller.Notifications
 
 open Hydra.Controller.Notifications.BuildDecisions
-open Hydra.Controller.Notifications.SQLite.BuildDecisions (outbox readSource)
+open Hydra.Controller.Notifications.SQLite.BuildDecisions (Pin bindSource inboxScope outboxScope readSource)
 
-public abbrev Journal := Hydra.Controller.Notifications.SQLite.BuildDecisions.Journal
-public abbrev Route := Hydra.Controller.Notifications.SQLite.BuildDecisions.Route
+/-- An omitted backend selects the original SQLite configuration. A
+PostgreSQL service must be selected explicitly, separately for each journal. -/
+public inductive Journal where
+  | sqlite (journal : SQLite.BuildDecisions.Journal)
+  | postgres (target : Hydra.Sql.Postgres.ServiceTarget) (identity : String)
+
+public instance : FromJson Journal where
+  fromJson? json := do
+    let fields ← json.getObj?
+    match fields.getD "backend" (toJson "sqlite") with
+    | .str "sqlite" => return .sqlite (← fromJson? json)
+    | .str "postgres" =>
+      unless fields.toList.all (fun (key, _) =>
+          ["backend", "service", "serviceFile", "identity"].contains key) do
+        throw "unexpected PostgreSQL notification journal field"
+      return .postgres (← fromJson? json) (← json.getObjValAs? String "identity")
+    | _ => throw "expected notification journal backend sqlite or postgres"
+
+public structure Route where
+  subscriber : Subscriber
+  inbox : Journal
+
+public instance : FromJson Route where
+  fromJson? json := do
+    unless (← json.getObj?).toList.all (fun (key, _) => ["name", "generation", "inbox"].contains key) do
+      throw "expected a notification subscriber name, generation and inbox"
+    return ⟨← fromJson? json, ← json.getObjValAs? Journal "inbox"⟩
 
 /-- Scheduling is local to this gateway. Only the sender and subscriber
 identities enter the durable binding. -/
-public structure Config extends Hydra.Controller.Notifications.SQLite.BuildDecisions.Config where
+public structure Config where
+  sender : Journal
+  subscribers : Array Route
   /-- A changed source file during a pass may shorten the next wait. -/
   wakeOnChange : Bool := false
 
 public instance : FromJson Config where
   fromJson? json := do
     let fields ← json.getObj?
-    return ⟨← fromJson? json, ← fromJson? (fields.getD "wakeOnChange" (toJson false))⟩
+    unless fields.toList.all (fun (key, _) => ["sender", "subscribers", "wakeOnChange"].contains key) do
+      throw "select the notification backend on each journal"
+    return ⟨← json.getObjValAs? Journal "sender", ← json.getObjValAs? (Array Route) "subscribers",
+      ← fromJson? (fields.getD "wakeOnChange" (toJson false))⟩
 
 private def decode [FromJson α] (bytes : ByteArray) : IO α := do
   let some text := String.fromUTF8? bytes | throw (IO.userError "invalid retained jobset bytes")
@@ -65,14 +98,50 @@ private def project (read : String → IO String) (scopes : Array Scope) (histor
 private def report (message : String) : BaseIO Unit := do
   discard <| (IO.eprintln s!"hydra-web-gateway: notifications: {message}").toBaseIO
 
+/-- Reopen the pinned history once per pass. The caller selects the
+ledger scope after opening. Each adapter must also fence every operation. -/
+public structure JournalAccess where
+  pin : Pin
+  resume : String → IO (String → Ledger)
+
+/-- Each subscriber has an independently recoverable inbox. -/
+public structure Subscription where
+  subscriber : Subscriber
+  inbox : JournalAccess
+
+/-- Resolve the same packaged client for provisioning and subsequent
+restarts. The operator's service file supplies the fixed writer. -/
+public def postgresService (target : Hydra.Sql.Postgres.ServiceTarget) : IO Hydra.Sql.Postgres.Service := do
+  let some path ← IO.getEnv "HYDRA_WEB_PSQL"
+    | throw (IO.userError "expected HYDRA_WEB_PSQL for PostgreSQL notifications")
+  let service := target.connection path
+  service.validate
+  return service
+
+private def Journal.access (journal : Journal) (sqlite : System.FilePath) : IO JournalAccess := do
+  match journal with
+  | .sqlite localJournal =>
+    return { pin := localJournal.pin, resume := fun identity => do
+      let opened ← SQLite.resume sqlite localJournal.database identity
+      return fun scope => opened.publisher scope }
+  | .postgres target identity =>
+    let service ← postgresService target
+    return { pin := .remote "postgres" identity, resume := fun expected => do
+      let opened ← Postgres.resume service expected
+      return fun scope => opened.publisher scope }
+
+private def JournalAccess.reopen (journal : JournalAccess) : IO (String → Ledger) :=
+  journal.resume journal.pin.identity
+
 -- A pass stops at its original upper bound even under continuous insertion.
 -- No durable cursor can strand old pending builds or a partially recorded
 -- fan-out. Read errors and conflicts are reported and retried on later passes.
-private def scan (config : Config) (sqlite database : System.FilePath) (scopes : Array Scope)
+private def scan (journal : JournalAccess) (subscribers : Array Subscription)
+    (sqlite database : System.FilePath) (scopes : Array Scope)
     (history : String) : IO Unit := do
   let read := readSource sqlite database history
   let some through ← SQLiteRealizationRegistration.lastRequestUsing read | return
-  let sender ← config.sender.resume sqlite
+  let sender ← journal.reopen
   let mut after := none
   while !(← IO.checkCanceled) do
     let page ← SQLiteRealizationRegistration.pageUsing read after 32
@@ -83,31 +152,50 @@ private def scan (config : Config) (sqlite database : System.FilePath) (scopes :
       | .error e => report s!"request {key.request}: {e}"
       | .ok none => pure ()
       | .ok (some (event, payload)) =>
-        for route in config.subscribers do
+        for route in subscribers do
           let row := Subscribers.occurrence event route.subscriber payload
-          match ← ((outbox sender history route).record row).toBaseIO with
+          match ← ((sender (outboxScope history route.subscriber)).record row).toBaseIO with
           | .ok .recorded | .ok .replayed => pure ()
-          | .ok result => report s!"request {key.request} for {route.name}: {repr result}"
-          | .error e => report s!"request {key.request} for {route.name}: {e}"
+          | .ok result => report s!"request {key.request} for {route.subscriber.name}: {repr result}"
+          | .error e => report s!"request {key.request} for {route.subscriber.name}: {e}"
       if key.request == through then return
       after := some key.request
 
-private def deliver (sqlite : System.FilePath) (journal : Journal) (history : String)
-    (route : Route) : IO Unit := do
-  let sender := outbox (← journal.resume sqlite) history route
-  let receiver ← route.receiver sqlite history
+/-- Each pass opens this subscriber's pinned inbox before constructing
+the receiver that checks history, subscriber and destination. -/
+public def Subscription.receiver (route : Subscription) (history : String) :
+    IO (Receiver (Event × Subscriber) Subscriber Payload Row) := do
+  let inbox ← route.inbox.reopen
+  return BuildDecisions.receiver history route.subscriber (inbox inboxScope)
+
+public theorem Subscription.opened {route : Subscription} {history : String}
+    {s t : ST.Internal.Void IO.RealWorld} {handler : Receiver (Event × Subscriber) Subscriber Payload Row} :
+    route.receiver history s = .ok handler t ↔
+      ∃ inbox, route.inbox.resume route.inbox.pin.identity s = .ok inbox t ∧
+        handler = BuildDecisions.receiver history route.subscriber (inbox "build-decisions-v1") := by
+  change EST.bind (route.inbox.resume route.inbox.pin.identity) (fun inbox state =>
+    EST.Out.ok (BuildDecisions.receiver history route.subscriber
+      (inbox "build-decisions-v1")) state) s = .ok handler t ↔ _
+  unfold EST.bind
+  cases route.inbox.resume route.inbox.pin.identity s <;> simp [eq_comm, and_comm]
+
+private def deliver (journal : JournalAccess) (history : String) (route : Subscription) : IO Unit := do
+  let sender := (← journal.reopen) (outboxScope history route.subscriber)
+  let receiver ← route.receiver history
   let results ← IO.ofExcept (← reconcile sender receiver [])
   for ((event, _), result) in results do
     match result with
     | .ok .alreadyAcknowledged | .ok (.acknowledgement .recorded)
     | .ok (.acknowledgement .replayed) => pure ()
-    | .ok refusal => report s!"request {event.request} for {route.name}: {repr refusal}"
-    | .error e => report s!"request {event.request} for {route.name}: {e}"
+    | .ok refusal => report s!"request {event.request} for {route.subscriber.name}: {repr refusal}"
+    | .error e => report s!"request {event.request} for {route.subscriber.name}: {e}"
 
-private def Config.poll (config : Config) (label : String) (source : System.FilePath)
+private def poll (label : String) (source : Option System.FilePath)
     (pass : IO Unit) : BaseIO (Task Unit) :=
   BaseIO.asTask (prio := .dedicated) do
-    let gate ← if config.wakeOnChange then SweepWake.file source else pure SweepWake.disabled
+    let gate ← match source with
+      | some path => SweepWake.file path
+      | none => pure SweepWake.disabled
     while !(← IO.checkCanceled) do
       gate.arm
       if let .error e ← pass.toBaseIO then report s!"{label}: {e}"
@@ -117,14 +205,25 @@ private def Config.poll (config : Config) (label : String) (source : System.File
 the other inboxes. Acknowledgement means a verified durable admission only.
 The source identity is local to its registry. Retain the schema and fence
 the registry and journals against replacement, copies and rollback. -/
-public def Config.withPolling (config : Config) (sqlite database : System.FilePath)
-    (scopes : Array Scope) (use : IO α) : IO α := do
-  let history ← config.bind sqlite database
-  let projection ← config.poll "projection" database (scan config sqlite database scopes history)
-  let deliveries ← config.subscribers.mapM fun route =>
-    config.poll route.name config.sender.database (deliver sqlite config.sender history route)
+public def withPolling (sqlite database : System.FilePath) (scopes : Array Scope)
+    (sender : JournalAccess) (subscribers : Array Subscription) (wakeOnChange : Bool)
+    (use : IO α) : IO α := do
+  let history ← bindSource sqlite database sender.pin
+    (subscribers.map fun route => (route.subscriber, route.inbox.pin))
+  let projection ← poll "projection" (if wakeOnChange then some database else none)
+    (scan sender subscribers sqlite database scopes history)
+  let deliveries ← subscribers.mapM fun route =>
+    poll route.subscriber.name (if wakeOnChange then sender.pin.file else none)
+      (deliver sender history route)
   try use finally
     IO.cancel projection
     for task in deliveries do IO.cancel task
+
+public def Config.withPolling (config : Config) (sqlite database : System.FilePath)
+    (scopes : Array Scope) (use : IO α) : IO α := do
+  let sender ← config.sender.access sqlite
+  let subscribers ← config.subscribers.mapM fun route => do
+    return Subscription.mk route.subscriber (← route.inbox.access sqlite)
+  BuildNotifications.withPolling sqlite database scopes sender subscribers config.wakeOnChange use
 
 end Hydra.Web.Jobsets.BuildNotifications

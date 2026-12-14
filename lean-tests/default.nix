@@ -279,6 +279,8 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
       "$PGHOST" "$PGPORT" "$PGUSER" > "$TMPDIR/notifications/service.conf"
     check_lean --run ${./NotificationProviders.lean} seed "$pg_bin/psql" \
       ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/notifications"
+    HYDRA_WEB_PSQL="$pg_bin/psql" check_lean --run ${./BuildNotificationJournals.lean} \
+      ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/notifications"
     "$pg_bin/createdb" recoverable_resolution
     PGDATABASE=recoverable_resolution check_lean --run ${./PostgresRecoverableResolution.lean} "$pg_bin/psql"
     "$pg_bin/createdb" native_admission

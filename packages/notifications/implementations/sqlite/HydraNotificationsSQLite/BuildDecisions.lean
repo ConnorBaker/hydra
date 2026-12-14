@@ -18,7 +18,14 @@ deriving instance FromJson, ToJson for Subscriber, Event, Payload
 public structure Journal where
   database : System.FilePath
   identity : String
-  deriving FromJson
+
+public instance : FromJson Journal where
+  fromJson? json := do
+    let fields ← json.getObj?
+    unless fields.toList.all (fun (key, _) => ["backend", "database", "identity"].contains key) &&
+        fields.getD "backend" (toJson "sqlite") == toJson "sqlite" do
+      throw "expected a SQLite notification journal"
+    return ⟨← json.getObjValAs? System.FilePath "database", ← json.getObjValAs? String "identity"⟩
 
 public structure Route where
   name : String
@@ -36,26 +43,50 @@ public def Route.subscriber (route : Route) : Subscriber := ⟨route.name, route
 public def Journal.resume (journal : Journal) (sqlite : System.FilePath) : IO SQLite.History :=
   SQLite.resume sqlite journal.database journal.identity
 
--- Pin the ordered roster, including each inbox identity, before offering
--- any deliveries. Paths may change on replacement. The random publisher
--- namespace belongs to the source registry, even when two publishers
--- use the same sender file and allocate the same numeric request IDs.
-public def Config.bind (config : Config) (sqlite database : System.FilePath) : IO String := do
+/-- A journal's durable identity and the local file to exclude from the
+source registry, if any. Remote locations can change on replacement. -/
+public inductive Pin where
+  | sqlite (database : System.FilePath) (identity : String)
+  | remote (provider identity : String)
+
+public def Journal.pin (journal : Journal) : Pin :=
+  .sqlite journal.database journal.identity
+
+public def Pin.file : Pin → Option System.FilePath
+  | .sqlite database _ => some database
+  | .remote .. => none
+
+public def Pin.identity : Pin → String
+  | .sqlite _ id | .remote _ id => id
+
+-- Existing SQLite histories keep their exact binding bytes. Changing the
+-- provider cannot transfer authority to a copied prefix with the same id.
+private def Pin.binding : Pin → String
+  | .sqlite _ id => id
+  | .remote provider id => provider ++ ":" ++ id
+
+/-- Pin the ordered roster before any delivery. The publisher namespace
+belongs to the source registry, even when other publishers share a sender
+and allocate the same numeric request IDs. -/
+public def bindSource (sqlite database : System.FilePath) (sender : Pin)
+    (subscribers : Array (Subscriber × Pin)) : IO String := do
   let mut paths := #[← Hydra.Sql.SQLite.absoluteDatabasePath database]
   let mut identities := #[]
-  for journal in #[config.sender] ++ config.subscribers.map (·.inbox) do
-    unless journal.database.isAbsolute && !paths.contains journal.database &&
-        journal.identity.utf8ByteSize == 64 && journal.identity == journal.identity.toLower &&
+  for journal in #[sender] ++ subscribers.map Prod.snd do
+    if let some path := journal.file then
+      unless path.isAbsolute && !paths.contains path do
+        throw (IO.userError "notifications require distinct absolute journal paths and pinned identities")
+      paths := paths.push path
+    unless journal.identity.utf8ByteSize == 64 && journal.identity == journal.identity.toLower &&
         (Hydra.Sql.decodeBlob journal.identity).isSome &&
         !identities.contains journal.identity do
       throw (IO.userError "notifications require distinct absolute journal paths and pinned identities")
-    paths := paths.push journal.database
     identities := identities.push journal.identity
-  unless !config.subscribers.isEmpty && config.subscribers.all (fun r => !r.name.trimAscii.isEmpty) &&
-      (config.subscribers.map (·.name)).toList.eraseDups.length == config.subscribers.size do
+  unless !subscribers.isEmpty && subscribers.all (fun r => !r.1.name.trimAscii.isEmpty) &&
+      (subscribers.map (·.1.name)).toList.eraseDups.length == subscribers.size do
     throw (IO.userError "notifications require a nonempty roster of distinct named subscribers")
-  let routes := config.subscribers.map fun r => (r.subscriber, r.inbox.identity)
-  let binding := Hydra.Sql.encodeBlob (toJson (config.sender.identity, routes)).compress.toUTF8
+  let routes := subscribers.map fun (sub, inbox) => (sub, inbox.binding)
+  let binding := Hydra.Sql.encodeBlob (toJson (sender.binding, routes)).compress.toUTF8
   let history ← Hydra.Sql.SQLite.query sqlite database s!"
     BEGIN IMMEDIATE;
     CREATE TEMP TABLE provision AS SELECT NOT EXISTS (
@@ -76,6 +107,10 @@ public def Config.bind (config : Config) (sqlite database : System.FilePath) : I
     throw (IO.userError "notifications require the original sender and subscriber roster")
   return history
 
+public def Config.bind (config : Config) (sqlite database : System.FilePath) : IO String :=
+  bindSource sqlite database config.sender.pin
+    (config.subscribers.map fun route => (route.subscriber, route.inbox.pin))
+
 /-- Check the publisher on the very snapshot that supplies the projected
 rows. A separate path check could miss a switch for just one query. -/
 public def readSource (sqlite database : System.FilePath) (history sql : String) : IO String := do
@@ -94,17 +129,20 @@ public def readSource (sqlite database : System.FilePath) (history sql : String)
     {sql}
     COMMIT;"
 
-private def scope := "build-decisions-v1"
+@[expose] public def inboxScope := "build-decisions-v1"
+
+public def outboxScope (history : String) (subscriber : Subscriber) : String :=
+  (toJson (inboxScope, history, subscriber)).compress
 
 public def outbox (sender : SQLite.History) (history : String) (route : Route) : Ledger :=
-  sender.publisher (toJson (scope, history, route.subscriber)).compress
+  sender.publisher (outboxScope history route.subscriber)
 
 public def Route.receiver (route : Route) (sqlite : System.FilePath) (history : String) :
     IO (Receiver (Event × Subscriber) Subscriber Payload Row) := do
   let inbox ← route.inbox.resume sqlite
-  return Notifications.BuildDecisions.receiver history route.subscriber (inbox.publisher scope)
+  return Notifications.BuildDecisions.receiver history route.subscriber (inbox.publisher inboxScope)
 
-/-- Opening the deployed receiver first resumes the pinned inbox. The guard
+/-- Opening the SQLite receiver first resumes the pinned inbox. The guard
 uses this route's subscriber and the publisher supplied by the caller. -/
 public theorem Route.opened {route : Route} {sqlite : System.FilePath} {history : String}
     {s t : ST.Internal.Void IO.RealWorld} {handler : Receiver (Event × Subscriber) Subscriber Payload Row} :

@@ -30,6 +30,7 @@ pkgs.writeShellApplication {
       printf 'Usage: hydra-web CONFIG [WEB-PORT [GATEWAY-PORT]]\n'
       ${remoteOnly "printf '       hydra-web --reconcile CONFIG (no listeners)\\n'"}
       ${remoteOnly "printf '       hydra-web --provision-notifications ABSOLUTE_DATABASE\\n'"}
+      ${remoteOnly "printf '       hydra-web --provision-postgres-notifications SERVICE_FILE SERVICE\\n'"}
       ${remoteOnly "printf 'Set remote.headlessReconciliation to true for separate reconciliation.\\n'"}
       ${remoteOnly "printf 'Requires PostgreSQL, evaluator admission and a fixed native worker with reservations.\\n'"}
       ${remoteOnly "printf 'For remote.plannedRealization configure realizationPlanner only on --reconcile.\\n'"}
@@ -52,6 +53,15 @@ pkgs.writeShellApplication {
         fi
         umask 077
         export HYDRA_WEB_SQLITE=${pkgs.sqlite}/bin/sqlite3
+        exec ${gateway} "$@"
+      fi
+      if [[ $1 == --provision-postgres-notifications ]]; then
+        if [[ $# != 3 ]]; then
+          usage >&2
+          exit 2
+        fi
+        umask 077
+        export HYDRA_WEB_PSQL=${pkgs.postgresql_17}/bin/psql
         exec ${gateway} "$@"
       fi
       reconcile=false
