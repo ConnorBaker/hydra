@@ -1,6 +1,7 @@
 module
 
 public import HydraDelivery.NamedDelivery
+public import HydraDelivery.NamedDelivery.Files
 import Std.Data.HashSet.Basic
 import HydraFoundation.EST
 import all Init.System.IO
@@ -43,13 +44,6 @@ private structure Record where
   order : Order
   report : Option Json
   deriving FromJson, ToJson
-
-/-- Read a delivery document without silently dropping extra fields. -/
-public def readExact [FromJson α] [ToJson α] (path : System.FilePath) : IO α := do
-  let json ← IO.ofExcept (Json.parse (← IO.FS.readFile path))
-  let value : α ← IO.ofExcept (fromJson? json)
-  unless json == toJson value do throw (IO.userError "unexpected named delivery fields")
-  return value
 
 private def localClaim (order : Order) : IO NamedReceipt.Claim := do
   let claim ← IO.ofExcept order.check
@@ -105,34 +99,6 @@ public def publish (config : Sender) (nix nixStore : System.FilePath) (order : O
     cmd := config.publisher, args := #["push", claim.root.path]
     env := #[("NIX_REMOTE", some "local"), ("PATH", some bin.toString)] }
   unless pushed.exitCode == 0 do throw (IO.userError "named delivery cache publication failed")
-
-/-- Missing is distinct from an inaccessible path or a symlink. -/
-public def regular (path : System.FilePath) : IO Bool := do
-  match ← path.symlinkMetadata.toBaseIO with
-  | .error (.noFileOrDirectory ..) => return false
-  | .error error => throw error
-  | .ok info =>
-    unless info.type == .file do throw (IO.userError "expected a regular named delivery file")
-    return true
-
-/-- Publish a complete JSON value by same-directory rename under the caller’s lock. -/
-public def save [ToJson α] (path : System.FilePath) (value : α) : IO Unit := do
-  let staging := System.FilePath.mk (path.toString ++ ".new")
-  discard <| regular staging
-  IO.FS.withFile staging .write fun file => do
-    file.putStr (toJson value).compress
-    file.flush
-  IO.FS.rename staging path
-
-/-- Cooperating local writers reserve one companion lock per protected file. -/
-public def withLock (path : System.FilePath) (action : IO α) : IO α := do
-  let lock := System.FilePath.mk (path.toString ++ ".lock")
-  discard <| regular lock
-  IO.FS.withFile lock .append fun handle => do
-    unless ← handle.tryLock do throw (IO.userError "named delivery is in progress")
-    try
-      action
-    finally handle.unlock
 
 private def recover (order : Order) (path : System.FilePath) : IO (Option String) := do
   let saved : Record ← readExact path

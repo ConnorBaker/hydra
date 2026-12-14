@@ -324,6 +324,8 @@ def check_component_imports(graph, roots, libraries):
         "HydraForecast.HeldLoad": sql,
         "HydraStore.ArtifactTransfer": realization_adapters,
         "HydraStore.NamedReceipt": realization_adapters,
+        "HydraDelivery.RetainedPublication": ("hydra-lib-store", "hydra-lib-nix"),
+        "HydraDelivery.PublicationDispatch": ("hydra-lib-store", "hydra-lib-nix"),
         "Hydra": ("hydra-lib-queue-rpc",),
         "hydra-lib-queue": (
             "hydra-lib-queue-nix", "hydra-lib-nix-execution", *nix_cli,

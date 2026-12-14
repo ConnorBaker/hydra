@@ -2,7 +2,7 @@ module
 
 public import HydraCompletionApi.Completion
 public import HydraDelivery.NamedDelivery.Issue
-import HydraDelivery.NamedDelivery.Command
+import HydraDelivery.NamedDelivery.Files
 
 /-! One local issuer, one protected file set per delivery. The companion
 record binds the order to the exact occurrence and the producer evidence.
