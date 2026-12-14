@@ -6,6 +6,7 @@ public import HydraNixExecution.ExecutionAuthority
 public import HydraWorkerLaws.ExecutionAuthority.Caches
 public import HydraWorker.ExecutionAuthority.Completion
 public import HydraWorker.ExecutionAuthority.CompletionHistory
+public import HydraWorkerLaws.ExecutionAuthority.CompletionHandoff
 public import HydraWorkerLaws.ExecutionAuthority.CompletionSession
 public import HydraWorkerLaws.ExecutionAuthority.Launch
 public import HydraWorkerLaws.ExecutionAuthority.Origin

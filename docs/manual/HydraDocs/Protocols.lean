@@ -1,5 +1,6 @@
 import Cslib.Languages.Mech.Choreography.Basic
 import HydraWorkerLaws.ExecutionAuthority.Caches
+import HydraWorkerLaws.ExecutionAuthority.CompletionHandoff
 import HydraWorkerLaws.ExecutionAuthority.CompletionSession
 import HydraWorkerLaws.WorkerDispatch.RecoveredReport
 import HydraWorkerLaws.ExecutionAuthority.Report
@@ -1208,6 +1209,14 @@ Distinct operations and descriptors may share guard identity. Check the full han
 Assume one history explains the observed dispatch, the worker’s guarded success proposal and a later read, in that order. A commit or agreeing guard replay fixes the full dispatch in the terminal session, including operation and descriptor. The read returns the exact evidence bytes. An identical retry confirms without changing the model.
 
 Two histories can reuse generation, claimant and assignment for different work. The guard can then succeed for the wrong dispatch even when the bytes agree. The adapter must justify the common history and the evidence policy.
+:::
+
+:::theorem "evidenced-session-handoff" (parent := "protocols") (uses := "evidenced-worker-session, authority-handoff-history") (lean := "Hydra.Agent.ExecutionAuthority.CompletionHistory.served_after_handoff, Hydra.Agent.ExecutionAuthority.CompletionHistory.uncovered_resolution")
+Protect the pending dispatch. An admitted writer, possibly a successor, appends an entry whose projected state matches a guarded success that commits or confirms the same bytes. Require a protected cut covering that entry. Interpret each entry through the later authorized snapshot by zero or more legal decision steps.
+
+The later snapshot recovers the exact dispatch and evidence. Retrying the guard there confirms without changing the decision state. Epochs cannot decrease. After an advance the earlier epoch lacks admission at the later cut. These observations require the adapter to justify the projections and admission checks. They imply neither current availability nor physical retention.
+
+An admitted writer can commit locally while draining. If closure protects only the earlier pending checkpoint, a successor can still serve pending while refusing the old epoch.
 :::
 
 :::theorem "recovered-evidenced-session" (parent := "protocols") (uses := "evidenced-worker-session, recovered-worker-report") (lean := "Hydra.Agent.ExecutionAuthority.CompletionHistory.recovered_session, Hydra.Agent.ExecutionAuthority.CompletionHistory.same_receipt_after_takeover")

@@ -202,7 +202,7 @@ Authenticate the winning dispatch for a {bpref "scheduled-worker-result"}[worker
 
 ## Replication and continued service
 
-:::theorem "replicated-web-jobset-publication" (parent := "running-jobset") (uses := "web-jobset-publication, recoverable-dispatch-refinement, worker-execution-refinement, database-failover-refinement") (tags := "open-obligation")
+:::theorem "replicated-web-jobset-publication" (parent := "running-jobset") (uses := "web-jobset-publication, recoverable-dispatch-refinement, worker-execution-refinement, database-failover-refinement, evidenced-session-handoff") (tags := "open-obligation")
 *Open obligation.* Preserve observations across gateway contention, worker replacement and authority changes. Check shared capacity at grant, keep uncertain attempts charged and recover the committed prefix before the successor serves authoritative reads. Mutable names require a {bpref "mutable-publication-refinement"}[destination guard].
 :::
 
