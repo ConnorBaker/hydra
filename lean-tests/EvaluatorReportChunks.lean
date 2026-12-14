@@ -1,7 +1,7 @@
 import HydraEvaluationShards.ParallelEvaluation.Grpc
 import HydraAdmissionRpc.RemoteEvaluationWork.Grpc
 import HydraEvaluationRpc.Grpc
-import HydraNix.Iets
+import HydraNix.Iets.Report
 import HydraEvaluation.SQLiteJournal
 
 open Hydra.Evaluator Std.Async Std.Net

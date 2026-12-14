@@ -1,7 +1,7 @@
 module
 
 public import HydraEvaluation.IetsInventoryProfile.Binding
-public import HydraEvaluation.IetsInventoryJournal
+public import HydraEvaluation.IetsInventoryJournal.Reader
 
 /-! The direct mixed collector mode of an attributed evaluator profile.
 The configured descriptor fixes the partition and journal namespace before

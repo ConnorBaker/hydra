@@ -3,12 +3,12 @@ module
 public import HydraQueueLaws.NamedEvaluationMaterialization.Runtime
 public import HydraRegistryLaws.ReportMaterialization.History
 public import HydraEvaluationLaws.Grpc.ReportRanges.JournalPull
-public import HydraEvaluation.IetsJournal
+public import HydraEvaluation.IetsJournal.Reader
 import HydraFoundation.EST
 import all HydraRegistryLaws.ReportMaterialization.Runtime
 import all HydraQueue.ReportMaterialization
 import all HydraQueueLaws.NamedEvaluationMaterialization.OpenPrefix
-import all HydraEvaluation.IetsJournal
+import all HydraEvaluation.IetsJournal.Reader
 import all HydraEvaluation.Remote
 import all HydraEvaluationApi.Remote
 import all Init.System.IO

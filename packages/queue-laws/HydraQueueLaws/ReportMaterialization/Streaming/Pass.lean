@@ -11,7 +11,7 @@ import all HydraQueueLaws.NamedEvaluationMaterialization.OpenPrefix
 import all HydraIngestion.Ingestion
 import all HydraEvaluation.Remote
 import all HydraIngestion.EvaluationIngestion
-import all HydraEvaluation.IetsJournal
+import all HydraEvaluation.IetsJournal.Reader
 
 /-! Replay from zero over any finite run of open one-report pages.
 Each step supplies a range conversation with the relay and storage premises

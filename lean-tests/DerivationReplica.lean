@@ -8,7 +8,7 @@ import HydraWorker.NamedAuthority.Worker
 import HydraElasticity.WarmPool.SQLite
 import HydraNixExecution.Agent
 import HydraNixExecution.LaunchScope.Preparation
-import HydraNix.Iets
+import HydraNix.Iets.Report
 import HydraRegistryLaws.PositiveDiscovery
 
 open Hydra.Controller

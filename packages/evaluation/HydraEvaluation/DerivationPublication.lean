@@ -1,6 +1,6 @@
 module
 
-public import HydraEvaluation.IetsJournal
+public import HydraEvaluation.IetsJournal.Reader
 public import HydraNix.DerivationEvidence
 import HydraStore.PublicationEvidence
 

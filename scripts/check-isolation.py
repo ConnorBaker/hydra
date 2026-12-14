@@ -170,9 +170,12 @@ def check_component_imports(graph):
     named_sweep_providers = (
         "packages/completion/", "packages/sql/", "packages/transport/",
         "packages/evaluation-rpc/",
+        "packages/evaluation/HydraEvaluation/IetsInventoryJournal.lean",
+        "packages/evaluation/HydraEvaluation/IetsJournal.lean",
         "packages/evaluation/HydraEvaluation/JournalAuthority/SQLite.lean",
         "packages/evaluation/HydraEvaluation/PostgresJournal.lean",
         "packages/evaluation/HydraEvaluation/SQLiteJournal.lean",
+        "packages/nix/HydraNix/Iets.lean", "packages/nix/HydraNix/IetsContext.lean",
         "packages/nix-execution/", "packages/worker-recovery-postgres/",
         "packages/worker-recovery-sqlite/", "packages/worker-rpc/", "packages/worker-server/",
     ) + realization_adapters

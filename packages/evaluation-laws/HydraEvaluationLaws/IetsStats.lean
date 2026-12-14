@@ -1,6 +1,6 @@
 module
 
-public import HydraEvaluation.IetsJournal
+public import HydraEvaluation.IetsJournal.Reader
 
 /-!
 Process-worker statistics retained in Iets journal reports. Discovery and

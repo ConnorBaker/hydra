@@ -1,7 +1,7 @@
 module
 
 public import HydraCompletion.ResourceReservedSQLite
-public import HydraEvaluation.IetsJournal
+public import HydraEvaluation.IetsJournal.Reader
 public import HydraQueue.DurableQueue.SQLiteCursor
 import all HydraCompletion.ResourceReservedSQLite
 import HydraSql.SQLiteHistory

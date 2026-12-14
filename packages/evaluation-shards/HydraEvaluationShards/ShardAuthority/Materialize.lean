@@ -4,7 +4,7 @@ public import HydraEvaluationShards.ParallelEvaluation
 public import HydraRegistry.RealizationHandoff
 public import HydraEvaluationShards.ShardAuthority.JournalBinding
 public import HydraEvaluationShards.ShardAuthority.SQLite
-public import HydraEvaluation.IetsJournal
+public import HydraEvaluation.IetsJournal.Reader
 import HydraFoundation.Hex
 
 /-!
