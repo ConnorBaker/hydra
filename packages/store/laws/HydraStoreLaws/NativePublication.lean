@@ -158,6 +158,57 @@ public def Journal.accepted (journal : Journal) (result : Completed)
     (reference : ByteArray) (s t : Token) : Prop :=
   ((box Adapter).get journal).commit result reference s = .ok true t
 
+private theorem checked_scope {start u : Token}
+    (policy : journal.checkDestination destination s = .ok () start)
+    (checked : destination.checkNamespace result start = .ok () u) :
+    u = s ∧ result.receipt.result.storeDir = destination.data.registry.storeDir.toString := by
+  have : start = s := by
+    unfold Journal.checkDestination at policy
+    cases binding : ((box Adapter).get journal).destinationBinding <;> rw [binding] at policy
+    · cases policy
+      rfl
+    · dsimp only at policy
+      split at policy <;> cases policy
+      rfl
+  subst start
+  unfold Destination.checkNamespace at checked
+  split at checked
+  · cases checked
+    exact ⟨rfl, eq_of_beq (by assumption)⟩
+  · cases checked
+
+/-- A successful read of the retained result used this exact reference
+from the result journal and captured the singleton artifact against its
+original retention evidence at the configured receiving registry. -/
+@[expose] public def Current.captured {destination : Destination} {result : Completed}
+    (current : Current destination result) (journal : Journal) (s t : Token) : Prop :=
+  ∃ registry tag u v, destination.targets result registry current.retained.handle.key ∧
+    result.receipt.result.storeDir = registry.storeDir.toString ∧
+    journal.read result s = .ok (some current.retained.handle.reference) u ∧
+    registry.observeReference current.retained.handle.reference tag v =
+      .ok (.retained current.retained) t ∧
+    ∃ a b, PublicationEvidence.capture registry.nix registry.client
+      ⟨registry.destination, tag, registry.storeDir⟩ #[result.receipt.result.artifact]
+      (some current.retained.original) a = .ok current.retained.observation b
+
+/-- The read path requires a live observation even when the journal
+already holds a publication reference. This confers no future lease. -/
+public theorem observe_exact {current : Current destination result}
+    (h : observe journal destination result s = .ok (some current) t) :
+    current.captured journal s t := by
+  unfold observe at h
+  obtain ⟨_, start, policy, h⟩ := Hydra.EST.bind_ok.mp h
+  obtain ⟨_, u, checked, h⟩ := Hydra.EST.bind_ok.mp h
+  obtain ⟨same, scope⟩ := checked_scope policy checked
+  subst u
+  obtain ⟨prior, v, read, h⟩ := Hydra.EST.bind_ok.mp h
+  cases prior with
+  | none => cases h
+  | some ref =>
+    obtain ⟨reference, key, tag, w, live, capture⟩ := observed h
+    rw [← reference] at read live
+    exact ⟨_, tag, v, w, ⟨rfl, key.symm⟩, scope, read, live, capture⟩
+
 /-- Successful publication either checked a historical binding or obtained
 a current receiving observation before the journal accepted the same
 reference. The latter includes recovery of interrupted preparations and
@@ -177,23 +228,8 @@ public theorem publish_exact (h : publish journal destination result s = .ok tru
           journal.accepted result ref y t)) := by
   unfold publish at h
   obtain ⟨_, start, policy, h⟩ := Hydra.EST.bind_ok.mp h
-  have : start = s := by
-    unfold Journal.checkDestination at policy
-    cases binding : ((box Adapter).get journal).destinationBinding <;> rw [binding] at policy
-    · cases policy
-      rfl
-    · dsimp only at policy
-      split at policy <;> cases policy
-      rfl
-  subst start
   obtain ⟨_, u, checked, h⟩ := Hydra.EST.bind_ok.mp h
-  have scope : u = s ∧ result.receipt.result.storeDir = destination.data.registry.storeDir.toString := by
-    unfold Destination.checkNamespace at checked
-    split at checked
-    · cases checked
-      exact ⟨rfl, eq_of_beq (by assumption)⟩
-    · cases checked
-  obtain ⟨same, scope⟩ := scope
+  obtain ⟨same, scope⟩ := checked_scope policy checked
   subst u
   obtain ⟨prior, v, read, h⟩ := Hydra.EST.bind_ok.mp h
   cases prior with

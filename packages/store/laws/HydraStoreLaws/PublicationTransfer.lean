@@ -104,4 +104,66 @@ public theorem Selected.named_transfer {request : Capabilities.Request String St
   rw [← exactRoot]
   exact named_receipt_transfer result atWorker atReceiver
 
+/-- Interpret a binding's recorded rows as a graph of exact artifacts.
+Membership here describes a certificate, not current store availability. -/
+@[expose] public def recordedView (table : Table) : DestinationObservation Artifact String where
+  references source := {address | ∃ row, table[source.path]? = some row ∧
+    row.artifact source.path = source ∧ address ∈ row.references}
+  resolve := resolve table
+  accepted := {a | resolve table a.path = some a}
+
+private theorem recorded_coherent (table : Table) :
+    Coherent table (recordedView table).references (recordedView table).resolve
+      (recordedView table).accepted := by
+  intro path row found
+  simp [recordedView, resolve, Metadata.artifact, found]
+
+open Availability
+
+/-- A coherent receiving observation and the original binding agree on
+everything reachable from the retained roots. The table can contain other
+closed components that are unreachable from those roots. -/
+public theorem retained_closure (pin : Retention.Retained)
+    {view : DestinationObservation Artifact String}
+    (coherent : Coherent pin.observation.table view.references view.resolve view.accepted) :
+    let roots := {a | a ∈ pin.observation.roots}
+    referenceClosure view.resolved.refersTo roots =
+      referenceClosure (recordedView pin.original).resolved.refersTo roots ∧
+    referenceClosure (recordedView pin.original).resolved.refersTo roots ⊆ view.accepted :=
+  (transfer_of_receipt pin.observation (agreesOnRows_of_sameMetadata pin.exactMetadata)
+    (recorded_coherent pin.original) coherent).exact.2
+
+/-- At a single coherent view, the roots of every active hold survive
+an availability loss exactly when that loss misses all their recorded
+reachable artifacts. The caller supplies the active holds at the effect,
+including any admitted after another binding was retired. -/
+public theorem retained_after_collection_iff {Hold : Type*} (pins : Hold → Retention.Retained)
+    (active : Set Hold) {view : DestinationObservation Artifact String}
+    (coherent : ∀ i ∈ active, Coherent (pins i).observation.table
+      view.references view.resolve view.accepted) (lost : Set Artifact) :
+    let roots : SetRel Hold Artifact := {p | p.2 ∈ (pins p.1).observation.roots}
+    usable view.resolved.refersTo (view.accepted \ lost) (roots.image active) ↔
+      Disjoint (⋃ i ∈ active, referenceClosure (recordedView (pins i).original).resolved.refersTo
+        {a | a ∈ (pins i).observation.roots}) lost := by
+  intro roots
+  rw [RetentionRelease.usable_after_collection_iff, RetentionRelease.protects_image, usable_iff]
+  have joint : referenceClosure view.resolved.refersTo (roots.image active) =
+      ⋃ i ∈ active, referenceClosure (recordedView (pins i).original).resolved.refersTo
+        {a | a ∈ (pins i).observation.roots} := by
+    ext a
+    rw [mem_referenceClosure]
+    simp only [Set.mem_iUnion, SetRel.mem_image]
+    constructor
+    · rintro ⟨root, ⟨i, hold, member⟩, path⟩
+      refine ⟨i, hold, ?_⟩
+      rw [← (retained_closure (pins i) (coherent i hold)).1]
+      exact (mem_referenceClosure ..).mpr ⟨root, member, path⟩
+    · rintro ⟨i, hold, reached⟩
+      rw [← (retained_closure (pins i) (coherent i hold)).1] at reached
+      obtain ⟨root, member, path⟩ := (mem_referenceClosure ..).mp reached
+      exact ⟨root, ⟨i, hold, member⟩, path⟩
+  rw [joint, and_iff_right]
+  exact Set.iUnion_subset fun i => Set.iUnion_subset fun hold =>
+    (retained_closure (pins i) (coherent i hold)).2
+
 end Hydra.Store.PublicationRefinement

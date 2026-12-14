@@ -264,6 +264,12 @@ A successful configured report check reads one row at the cited ordinal from the
 The authority compares the live assignment separately at the write. Receipt replay can skip the check. In the replacement fixture a required name moves from ordinal zero to one while its registration keeps the first citation. A job outside the manifest remains visible only from an earlier producer.
 :::
 
+:::theorem "sqlite-recorded-shard-check" (parent := "distributed-evaluator-correspondence") (uses := "checked-shard-citation, sqlite-shard-positive-receipts") (lean := "Hydra.Controller.ShardAuthority.Refinement.ReportCall.installed, Hydra.Controller.ShardAuthority.Refinement.ReportCall.recorded, Hydra.Controller.ShardAuthority.Refinement.ReportCall.replay")
+Opening the Iets controller installs the SQLite report port. Assume that receipt lookup cannot return a fresh recording and that the write cannot return one without a checked scope. A fresh recording then requires a lookup miss, a successful journal check on the submitted report and a write call with that scope. The check concerns the submitted report. The returned first citation may come from another producer. Durable commit and the live assignment comparison still need storage evidence.
+
+A prior receipt bypasses verification. In the replacement test a wrong-source check yields an unauthorized reply in isolation. The same check yields a replay if another controller records the exact receipt during the read.
+:::
+
 :::theorem "shard-positive-refinement" (parent := "distributed-evaluator-correspondence") (uses := "iets-finite-request-observations, shard-parent-seal-observations, shard-report-realization-materialization") (lean := "Hydra.Controller.ShardAuthority.Refinement.common, Hydra.Controller.ShardAuthority.Refinement.consistent, Hydra.Controller.ShardAuthority.Refinement.independent_is_insufficient, Hydra.Controller.ShardAuthority.Refinement.open_refinement, Hydra.Controller.ShardAuthority.Refinement.recovered, Hydra.Controller.ShardAuthority.Refinement.completed, Hydra.Controller.ShardAuthority.Refinement.missing, Hydra.Controller.ShardAuthority.Refinement.replacement")
 Fix an Iets input and partition. For finitely many validated journal prefixes, match workers to assignments and cursor bindings, and positives to owning chunks. Suppose each normalized positive set fits a permitted answer. If the permitted family is nonempty and any pair extends to a permitted answer preserving both sets of positives, one answer explains their union. Equal duplicates are harmless. Conflicts violate the assumptions. Without directedness even disjoint positives may fit only separately.
 
@@ -636,7 +642,9 @@ A prior disjointness check suffices if live reasons only shrink before the effec
 *Open obligation.* Relate retirement, admission and physical release at collection time. Establish who may end each promise and how use ends. Readiness requires drained holds and exclusion of new ones. Cover all histories naming the same reference, pending guarded commits, live promises and independent holders. Justify stable bindings and registered protection at every affected route. Check the whole affected closure at the effect or fence conflicting new reasons.
 :::
 
-:::proof "retention-release-authority-refinement" (uses := "retention-lock-calls")
+:::proof "retention-release-authority-refinement" (uses := "retention-lock-calls, retained-closure-loss")
+To apply the {bpref "retained-closure-loss"}[closure criterion], identify every active binding at collection time and supply one coherent observation for them all.
+
 The file adapter exposes the checks and writes between locking and unlocking. A deployment must establish shared lock identity and exclusion and connect the authorized ends of use to collection.
 :::
 

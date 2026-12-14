@@ -454,6 +454,12 @@ Each capture must jointly accept its rows, resolve them at their paths and decla
 The {bpref "retained-job-transfer"}[interval theorem] needs authenticated worker evidence, attribution to the chosen answer, coverage of all selections and coherence at origin and every promised receiving observation. One confirmation leaves GC protection and worker failure independence open.
 :::
 
+:::theorem "retained-closure-loss" (parent := "retained-publication-implementation") (uses := "store-retention-release, named-receipt-transfer, retained-job-transfer, nix-retention-registry") (lean := "Hydra.Store.PublicationRefinement.recordedView, Hydra.Store.PublicationRefinement.retained_closure, Hydra.Store.PublicationRefinement.retained_after_collection_iff")
+At one coherent destination observation, each active binding’s roots reach exactly the same artifacts in its saved table and in the live view. With references and resolutions fixed, all active roots remain jointly usable after a loss of availability exactly when the loss misses the union of those reachable sets.
+
+A later hold can protect a dependency two steps away even after an earlier hold ends. Rows unreachable from any active root need not survive.
+:::
+
 :::theorem "named-output-set-transfer" (parent := "retained-publication-implementation") (uses := "named-receipt-transfer, nix-cited-publication-bridge, retained-job-transfer") (lean := "Hydra.JobPublication.Transfer.range_iff, Hydra.JobPublication.separate_transfers, Hydra.Store.PublicationRefinement.Selected.named_transfer")
 For one checked selection, require a confirmed claim at each output’s path. Under one coherent worker view of the origin table and claims, paths fix exact NAR hashes and sizes. Under one coherent receiving view, the certificates combine across all outputs and shared dependencies.
 

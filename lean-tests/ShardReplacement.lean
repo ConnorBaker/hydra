@@ -31,7 +31,8 @@ private def require (test : Bool) (message : String) : IO Unit := do
   unless test do throw (IO.userError message)
 
 private structure Cut where
-  verified : IO.Promise Unit
+  read : IO.Promise Unit
+  wrongSource : Bool
   resume : IO.Promise Unit
 
 private def selector : Materialize.Select :=
@@ -51,8 +52,11 @@ private def endpoint (journal : JournalStore) (identity : JournalBinding.Identit
     let observation ← journal.reader.readPage attempt start limit
     if let some cut := cut then
       if start == 1 then
-        cut.verified.resolve ()
+        cut.read.resolve ()
         discard (IO.wait cut.resume.result?)
+        if cut.wrongSource then
+          if let .page page := observation then
+            return .page { page with source := "wrong".toUTF8 }
     return observation⟩
 }
 
@@ -141,14 +145,41 @@ private def seed (sqlite directory : System.FilePath) : IO Unit := do
   require ((← first.append origin.attempt 1 delayed.toUTF8) == .appended)
     "could not stage the old producer's delayed report"
 
-private def awaitVerified (cut : Cut) : IO Unit := do
+private def awaitRead (cut : Cut) : IO Unit := do
   for _ in [:500] do
-    if ← cut.verified.isResolved then return ()
+    if ← cut.read.isResolved then return ()
     IO.sleep 10
-  throw (IO.userError "delayed report never reached the prior journal verification cut")
+  throw (IO.userError "delayed report never reached the journal read")
+
+-- A second writer can insert the same physical receipt during verification.
+-- Even a failed source check can then recover the winner at the transaction.
+private def race (sqlite : System.FilePath) (insert : Bool) : IO Unit := IO.FS.withTempDir fun dir => do
+  let (peer, journal, _) ← openController sqlite dir
+  let .recorded (.assigned assignment) ← Replacement.claim peer "initial" shard.id 0 original
+    | throw (IO.userError "missing initial assignment")
+  let origin ← originFor peer original 0
+  newPrefix journal origin
+  require ((← journal.append origin.attempt 1 delayed.toUTF8) == .appended) "missing delayed report"
+  let row ← event origin 1 delayed
+  let .ok job := row.report.result | throw (IO.userError "expected a positive job")
+  let report : SQLite.Report := ⟨peer.config.parent, shard.id, assignment, 1, row.report.name,
+    Materialize.positiveFact job⟩
+  let cut : Cut := ⟨← IO.Promise.new, true, ← IO.Promise.new⟩
+  let (controller, _, _) ← openController sqlite dir (some cut)
+  let pending ← IO.asTask (prio := .dedicated) (controller.authority.acceptReport report)
+  try
+    awaitRead cut
+    require ((← peer.authority.reports peer.config.parent.id) == some #[]) "unexpected prior report"
+    if insert then
+      require ((← peer.authority.acceptReport report) == .recorded report) "missing peer commit"
+  finally
+    cut.resume.resolve ()
+  let .ok reply ← IO.wait pending | throw (IO.userError "failed to classify the receipt")
+  require (reply == (if insert then .replayed report else .unauthorized))
+    "failed check must recover only an intervening exact receipt"
 
 private def replace (sqlite directory : System.FilePath) : IO Unit := do
-  let cut : Cut := ⟨← IO.Promise.new, ← IO.Promise.new⟩
+  let cut : Cut := ⟨← IO.Promise.new, false, ← IO.Promise.new⟩
   let (service, old, second) ← openController sqlite directory (some cut)
   let .replayed (.assigned first) ← Replacement.claim service "initial" shard.id 0 original
     | throw (IO.userError "lost the exact initial claim after controller restart")
@@ -158,7 +189,7 @@ private def replace (sqlite directory : System.FilePath) : IO Unit := do
   let late ← event (← originFor service original 0) 1 delayed
   let oldSubmit ← IO.asTask (prio := .dedicated) (materialize service first late)
   let assigned ← try
-    awaitVerified cut
+    awaitRead cut
     let .recorded (.assigned assignment) ← Replacement.claim service "replace" shard.id 1 successor
       | throw (IO.userError "new producer did not replace the current epoch")
     pure assignment
@@ -273,7 +304,10 @@ def main (args : List String) : IO Unit := do
   let sqlite := System.FilePath.mk sqlite
   let directory := System.FilePath.mk directory
   match phase with
-  | "seed" => seed sqlite directory
+  | "seed" => do
+    race sqlite false
+    race sqlite true
+    seed sqlite directory
   | "replace" => replace sqlite directory
   | "reopen" => reopen sqlite directory
   | _ => throw (IO.userError "expected seed, replace, or reopen")

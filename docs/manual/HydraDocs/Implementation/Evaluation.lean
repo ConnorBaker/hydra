@@ -649,7 +649,7 @@ Faithful complete static capture retains ancestors because the patched collector
 *Open obligation.* Establish unreported-name coverage under one effective input. Direct opt-in capture retains matched same-run inventories. Authenticate worker configuration, source closure and resolved inputs. Account for unresolved ancestors, skipped nodes and aggregate membership beyond finite positives. With pinned pure evaluation, fixed-hash inputs and IFD disabled, inherited `IETS_OFFLINE` alone changed a positive to a named diagnostic despite successful exit.
 :::
 
-:::theorem "durable-shard-runtime-refinement" (parent := "shard-discovery-implementation") (uses := "durable-shard-delegation, checked-shard-citation, shard-report-realization-materialization, shard-parent-seal-observations") (tags := "open-obligation")
+:::theorem "durable-shard-runtime-refinement" (parent := "shard-discovery-implementation") (uses := "durable-shard-delegation, sqlite-recorded-shard-check, checked-shard-citation, shard-report-realization-materialization, shard-parent-seal-observations") (tags := "open-obligation")
 *Open obligation.* Refine concurrent SQLite acceptance, settlement and sealing to guarded discovery across restart and lost replies. Bind journal identities to authorities. Establish common inputs and context across configuration, environment, options and store resolution. Require coherent coverage across replacements and cross-shard ancestor diagnostics. Preserve every required selection through replay. SQLite and NixOS fixtures cover particular inputs and policies.
 :::
 

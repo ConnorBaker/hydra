@@ -502,10 +502,8 @@ private def reportScope (executable database : System.FilePath)
   if ← verify ⟨report.shard, scope⟩ report then return some scope
   return none
 
-private def acceptReport (executable database : System.FilePath)
-    (verify : Option CheckReport) (report : Report) : IO ReportResult := do
-  if let some prior ← lookupReport executable database report then return prior
-  let scope ← reportScope executable database verify report
+private def commitReport (executable database : System.FilePath) (report : Report)
+    (scope : Option String) : IO ReportResult := do
   let parent := blob report.parent.id
   let shard := blob report.shard
   let name := blob report.name
@@ -542,6 +540,12 @@ private def acceptReport (executable database : System.FilePath)
     FROM decision AS d LEFT JOIN hydra_shard_reports AS c ON c.parent = {parent} AND c.name = {name};
     COMMIT;"
   parseReportResult (← query executable database sql)
+
+private def acceptReport (executable database : System.FilePath)
+    (verify : Option CheckReport) (report : Report) : IO ReportResult := do
+  if let some prior ← lookupReport executable database report then return prior
+  let scope ← reportScope executable database verify report
+  commitReport executable database report scope
 
 /-- Open a local rollback-journal authority. Use a filesystem that honors
 SQLite's locking and durability contract, keep the original database across

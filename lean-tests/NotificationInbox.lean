@@ -300,6 +300,7 @@ private def buildDecisions (sqlite dir : String) : IO Unit := do
 
   let resumed := SQLite.BuildDecisions.outbox (← SQLite.resume sqlite src sender.identity) event.history route
   let replacement ← route.receiver sqlite event.history
+  let beforeAdmission ← IO.FS.readBinFile path
   let .ok [(id, .ok (.acknowledgement .recorded))] ← reconcile resumed replacement []
     | throw (IO.userError "did not recover the unconfirmed decision")
   require (id == fresh.id && (← resumed.lookup id) == some ⟨fresh.binding, some fresh⟩ &&
@@ -312,6 +313,23 @@ private def buildDecisions (sqlite dir : String) : IO Unit := do
   let .ok [(_, .ok .alreadyAcknowledged)] ← reconcile stale foreign []
     | throw (IO.userError "prior receipt was treated as a new acknowledgement")
   require (!(← foreign.verify fresh fresh)) "the foreign receiver accepted the later decision"
+  require (!(← BuildDecisions.retained resumed foreign fresh)) "ignored the receiver's scope"
+  require (!(← BuildDecisions.retained resumed replacement row)) "accepted inbox admission alone"
+
+  -- Deliberately violate continuity while preserving the inbox identity.
+  -- The SQLite processes have exited before each snapshot or replacement.
+  let admitted ← IO.FS.readBinFile path
+  for (snapshot, expected) in [(admitted, true), (beforeAdmission, false), (admitted, true)] do
+    IO.FS.writeBinFile path snapshot
+    let reopened ← route.receiver sqlite event.history
+    for hints in [[], [fresh.id, fresh.id]] do
+      let .ok [] ← reconcile resumed reopened hints
+        | throw (IO.userError "a hint revived an acknowledged sender row")
+      require ((← resumed.lookup fresh.id) == some ⟨fresh.binding, some fresh⟩)
+        "the publisher lost its exact receipt"
+      require ((← BuildDecisions.retained resumed reopened fresh) == expected)
+        "failed to distinguish a rolled-back inbox from a retained admission"
+      require ((← reopened.verify fresh fresh) == expected) "the check changed admission"
 
 -- Substitute a different history explicitly at the generic inbox port.
 -- SQLite.resume would reject it under the original identity. Both histories

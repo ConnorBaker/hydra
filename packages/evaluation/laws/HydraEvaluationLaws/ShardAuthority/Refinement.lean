@@ -7,6 +7,7 @@ import all HydraEvaluationShards.ShardAuthority.Materialize
 import all HydraEvaluationShards.ParallelEvaluation
 import HydraFoundation.EST
 import all Init.System.ST
+import all HydraEvaluationShards.ShardAuthority.SQLite
 import all HydraEvaluationShards.ShardAuthority.Sealing
 import all HydraEvaluationShards.ShardAuthority.IetsCoverage
 public import HydraExecutionLaws.DistributedEvaluation
@@ -188,6 +189,100 @@ public theorem checked_citation (ok : ReportChecked c scope r s t) :
       exact ⟨⟨parent ▸ invocation, partition, assigned.symm, attempt, source⟩,
         parent, shard.symm, rfl, row.report, rowAt, observed.2⟩
   · cases checked
+
+/-- One attempt to admit the submitted physical report through the SQLite
+port configured by the controller. The returned report can be an earlier
+producer's canonical citation. -/
+public def ReportCall (config : Config E) (exe db : System.FilePath) (report : SQLite.Report)
+    (reply : SQLite.ReportResult) (s t : Token) : Prop :=
+  SQLite.acceptReport exe db (some (Materialize.checkReport config.reader)) report s = .ok reply t
+
+namespace ReportCall
+
+variable {exe db : System.FilePath} {canonical : SQLite.Report}
+
+/-- The installed controller uses this exact report call on the store path
+returned by initialization. The service may reopen an existing database. -/
+public theorem installed {path : System.FilePath} {realizations : Materialize.RegistrationRegistry}
+    {service : IetsRun.Service E} {a b : Token}
+    (opened : IetsRun.openSQLite exe path c realizations a = .ok service b) :
+    ∃ db, ∀ report reply s t, service.authority.acceptReport report s = .ok reply t ↔
+      ReportCall c exe db report reply s t := by
+  unfold IetsRun.openSQLite at opened
+  split at opened <;> try cases opened
+  obtain ⟨registry, _, port, tail⟩ := EST.bind_ok.mp opened
+  generalize c.initialScopes = scopes at tail
+  cases scopes <;> dsimp only at tail
+  all_goals try split at tail <;> try cases tail
+  all_goals
+    obtain ⟨registration, _, _, installed⟩ := EST.bind_ok.mp tail
+    split at installed <;> try cases installed
+    obtain ⟨_, _, _, sealing⟩ := EST.bind_ok.mp installed
+    obtain ⟨_, _, _, returned⟩ := EST.bind_ok.mp sealing
+    cases returned
+    unfold SQLite.openRegistry at port
+    obtain ⟨db, _, _, linked⟩ := EST.bind_ok.mp port
+    cases linked
+    exact ⟨db, fun _ _ _ _ => Iff.rfl⟩
+
+/-- The physical receipt lookup, before any producer read. -/
+public def Lookup (exe db : System.FilePath) (report : SQLite.Report)
+    (reply : Option SQLite.ReportResult) (s t : Token) : Prop :=
+  SQLite.lookupReport exe db report s = .ok reply t
+
+/-- The controller consulted the live scope and its configured verifier. -/
+public def ScopeCheck (config : Config E) (exe db : System.FilePath) (report : SQLite.Report)
+    (scope : String) (s t : Token) : Prop :=
+  SQLite.reportScope exe db (some (Materialize.checkReport config.reader)) report s =
+    .ok (some scope) t
+
+/-- The observed result of the guarded write, including any concurrent winner.
+A returned tag alone supplies no proof of durability or history continuity. -/
+public def Decision (exe db : System.FilePath) (report : SQLite.Report) (scope : Option String)
+    (reply : SQLite.ReportResult) (s t : Token) : Prop :=
+  SQLite.commitReport exe db report scope s = .ok reply t
+
+/-- A prior receipt can be recovered even with an unrelated or unavailable
+producer configuration. No fresh check or subsequent write is needed. -/
+public theorem replay (hit : Lookup exe db r (some (.replayed canonical)) s t)
+    (config : Config E) : ReportCall config exe db r (.replayed canonical) s t := by
+  unfold ReportCall SQLite.acceptReport
+  refine EST.bind_ok.mpr ⟨_, t, hit, ?_⟩
+  rfl
+
+/-- Two properties of the SQLite queries and their decoded responses are
+explicit premises. Lookup never announces a fresh recording. The transaction
+cannot record a fresh row without a checked scope. Replay remains possible
+at either step. The journal check concerns the submitted physical citation. -/
+public theorem recorded
+    (lookupNeverRecords : ∀ u, ¬ Lookup exe db r (some (.recorded canonical)) s u)
+    (scopeRequired : ∀ u, ¬ Decision exe db r none (.recorded canonical) u t)
+    (returned : ReportCall c exe db r (.recorded canonical) s t) :
+    ∃ u v w scope,
+      Lookup exe db r none s u ∧ ScopeCheck c exe db r scope u w ∧
+      ReportChecked c ⟨r.shard, scope⟩ r v w ∧
+      Decision exe db r (some scope) (.recorded canonical) w t := by
+  unfold ReportCall SQLite.acceptReport at returned
+  obtain ⟨prior, u, lookup, next⟩ := EST.bind_ok.mp returned
+  cases prior with
+  | some prior =>
+    cases next
+    exact (lookupNeverRecords _ lookup).elim
+  | none =>
+    obtain ⟨scope, w, checked, written⟩ := EST.bind_ok.mp next
+    rcases scope with _ | scope
+    · exact (scopeRequired _ written).elim
+    have verifiedScope := checked
+    unfold SQLite.reportScope at checked
+    dsimp only at checked
+    obtain ⟨line, m, _, tail⟩ := EST.bind_ok.mp checked
+    split at tail <;> try cases tail
+    obtain ⟨value, v, _, verified⟩ := EST.bind_ok.mp tail
+    obtain ⟨ok, finish, observed, result⟩ := EST.bind_ok.mp verified
+    cases ok <;> cases result
+    exact ⟨u, v, w, scope, lookup, verifiedScope, observed, written⟩
+
+end ReportCall
 
 /-- Positive facts observed across reads, independent of order, multiplicity
 and the availability of terminal markers. -/

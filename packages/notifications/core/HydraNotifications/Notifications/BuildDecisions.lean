@@ -2,6 +2,7 @@ module
 
 public import HydraNotifications.Notifications.Subscribers
 import all HydraNotifications.Notifications.Subscribers
+import HydraFoundation.EST
 
 /-! A build decision identifies an occurrence in a source history. Each
 subscriber generation has an independent admission and receipt. -/
@@ -107,5 +108,37 @@ public theorem acknowledged
     subst dest subscriber
     exact ⟨source, rfl, inventory, start, body, u, i, j, k, v, status, downstream, rfl,
       (prioritize_perm ..).mem_iff.mp fromRead, calls⟩
+
+/-- Check a specific acknowledgement against the selected receiver,
+even after the occurrence has left the sender's pending inventory. -/
+public def retained (outbox : Ledger)
+    (recipient : Receiver (Event × Subscriber) Subscriber Payload Row) (row : Row) : IO Bool := do
+  let current ← outbox.lookup row.id
+  if current = some ⟨row.binding, some row⟩ then recipient.verify row row else pure false
+
+/-- The sender retained this exact acknowledgement and the guarded inbox
+subsequently reported the same admission. These reads need not be atomic.
+The recipient's own processing receipt is deliberately unconstrained. -/
+public theorem retained_iff {row : Row} :
+    retained sender (receiver history subscriber inbox) row s = .ok true t ↔
+      row.id.1.history = history ∧ row.id.2 = subscriber ∧ row.binding.destination = subscriber ∧
+      ∃ u downstream,
+        sender.lookup row.id s = .ok (some ⟨row.binding, some row⟩) u ∧
+        inbox.lookup row.id u = .ok (some ⟨row.binding, downstream⟩) t := by
+  unfold retained
+  refine EST.bind_ok.trans ?_
+  simp only [receiver, Subscribers.receiver, Bool.and_eq_true, beq_iff_eq]
+  constructor
+  · rintro ⟨current, u, read, verified⟩
+    split at verified <;> [rename_i exactRow; cases verified]
+    subst current
+    split at verified <;> [rename_i route; cases verified]
+    split at verified <;> [rename_i dest; cases verified]
+    obtain ⟨_, found, _, downstream, rfl⟩ := Inbox.verified_iff.mp verified
+    exact ⟨route.1, route.2, dest.symm.trans route.2, u, downstream, read, found⟩
+  · rintro ⟨source, route, dest, u, downstream, read, found⟩
+    refine ⟨_, u, read, ?_⟩
+    simp only [source, route, dest, and_self, ↓reduceIte]
+    exact Inbox.verified_iff.mpr ⟨_, found, rfl, downstream, rfl⟩
 
 end Hydra.Controller.Notifications.BuildDecisions

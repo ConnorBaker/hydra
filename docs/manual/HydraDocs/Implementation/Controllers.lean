@@ -70,6 +70,7 @@ import HydraWebLaws.Jobsets.NativeAttribution.History
 import HydraWebLaws.Jobsets.NativeAttribution.Inventory
 import HydraRegistryStorageLaws.RealizationInventory
 import HydraWebLaws.Jobsets.NativeAttribution.Open
+import HydraWebLaws.Jobsets.NativeAttribution.Retained
 import HydraWeb.Jobsets.NamedCatalog
 import HydraWeb.Jobsets.NamedQueue
 import HydraWeb.Jobsets.NamedResult
@@ -861,6 +862,12 @@ The SQLite observer reads the file resolved when the registry opens. The Postgre
 A database opened from a pre-registration copy can allocate the same key for the same origin with different evidence and ordinal. The provider must establish which protected history supplied the rows. The result covers rows actually returned, including an empty inventory or repeated rows. Missing rows leave coverage open.
 :::
 
+:::theorem "native-trigger-retained-read" (parent := "jobset-web-implementation") (uses := "gateway-protected-history, native-history-inventory, sql-realization-inventory-reflection, native-advertised-artifact, named-receipt-active-retry, publication-capture-calls") (lean := "Hydra.Controller.NativePublication.Current.captured, Hydra.Controller.NativePublication.observe_exact, Hydra.Web.Jobsets.NativeAttribution.trigger_retained")
+Take a checked trigger and a historical answer for its invocation on the direct dynamic worker route with scheduling and separate reserved publication disabled. Protect the registration and serve the page from a covered history in the same scope. At any build position showing publication details and a path, the gateway uses the original receipt and the same position in the inventory after filtering by attempt. It reads the terminal bytes, recovers the winning grant and checks the journal reference against that dispatch. The receiving capture checks the exact singleton root from the decoded worker receipt against its retained evidence.
+
+If the observed inventory reflects the same history as a committed registration for that attempt, segmented name and output, the position has the original ordinal, evidence and key. A substituted inventory key can instead lead to another valid publication. A reference for a different operation key fails the dispatch check even with identical output bytes. Agreement with the selected derivation and output requires the launch descriptor round trip. The proof leaves physical launch, response delivery, rendering and subsequent retention open.
+:::
+
 :::definition "postgres-native-publication" (parent := "jobset-web-implementation") (uses := "native-retained-publication, postgres-routed-launch-authority") (lean := "Hydra.Completion.Postgres.Evidence.openPool, Hydra.Completion.Postgres.Evidence.Pool.store, Hydra.Completion.Postgres.Evidence.Pool.readPublication, Hydra.Completion.Postgres.Evidence.Pool.commitPublication, Hydra.Controller.NativePublication.Postgres.openJournal")
 The PostgreSQL adapter reserves a separate pool for decisions carrying exact success receipts. Each operation checks the ledger identity and authority binding in the transaction. Routed calls also check the writer epoch. A fixed endpoint requires exclusive writable history. The publication journal binds one destination policy and links a retained reference only to the exact successful grant.
 
@@ -977,6 +984,12 @@ Opening the SQLite receiver resumes the configured inbox. The receiver uses the 
 For any hints, a returned sweep’s `acknowledgement` result identifies an inventoried occurrence with matching publisher, subscriber and destination. The sender saw its exact binding pending. The inbox recorded or replayed the occurrence and then confirmed its binding by lookup. Only then did the sender receive that occurrence as a proposed receipt. The sender can still refuse it. A separate `alreadyAcknowledged` result can come from the sender’s lookup alone.
 
 `NotificationInbox.lean` deliberately removes an admission before the confirming read. The sender stays pending and a replacement recovers the decision. Preserving both histories, justifying each database operation and establishing effects after admission remain adapter obligations.
+:::
+
+:::theorem "build-decision-retention" (parent := "recoverable-dispatch-implementation") (uses := "build-decision-acknowledgement") (lean := "Hydra.Controller.Notifications.BuildDecisions.retained, Hydra.Controller.Notifications.BuildDecisions.retained_iff")
+After a decision leaves the pending inventory, a caller can still check one occurrence. With the guarded receiver, the check returns true exactly when the sender reports the matching binding with that occurrence as its receipt, the publisher, subscriber and destination match the route, and the subsequent inbox lookup reports the matching binding. The recipient may have its own processing receipt. These two reads establish neither an atomic snapshot nor continuity between replacements.
+
+The {ref "check-notification-inbox"}[SQLite fixture] deliberately restores an older inbox snapshot with the same identity after acknowledgement. With absent or repeated hints, the sender keeps its receipt and each sweep returns no attempts. The check succeeds before rollback, fails on the older snapshot and succeeds again after restoration. Deployment must still exclude rollback.
 :::
 
 :::theorem "local-build-ingress-replay" (parent := "recoverable-dispatch-implementation") (uses := "selection-registration-interface") (lean := "Hydra.Controller.BuildIngress.replay_registered_iff")

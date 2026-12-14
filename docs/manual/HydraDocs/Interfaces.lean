@@ -26,6 +26,7 @@ import HydraExecutionLaws.BackendContract
 import HydraExecutionLaws.BackendSubstitution
 import HydraExecutionLaws.BackendSubstitution.Ports
 import HydraExecutionLaws.CompletionContext
+import HydraExecutionLaws.GrantAuthorization.History
 import HydraExecutionLaws.GrantAuthorization.Release
 import HydraExecutionLaws.InvocationHistory
 import HydraAuthority.InvocationNamespace
@@ -762,7 +763,7 @@ For an inventory with unique keys, invariance under every hint list at every inp
 A client that reads the first result can distinguish two sweeps with the same pending inventory and no receipts. Continued service requires persistent sender and recipient histories and further service opportunities.
 :::
 
-:::theorem "notification-backend-refinement" (parent := "backend-correctness") (uses := "notification-replacement-sweep, notification-inbox-replay, notification-subscriber-recovery, notification-projection-cut, build-decision-acknowledgement, notification-retry-observations, notification-publisher-identity, notification-hint-journal-refinement, notification-sweep-observation") (tags := "open-obligation")
+:::theorem "notification-backend-refinement" (parent := "backend-correctness") (uses := "notification-replacement-sweep, notification-inbox-replay, notification-subscriber-recovery, notification-projection-cut, build-decision-acknowledgement, build-decision-retention, notification-retry-observations, notification-publisher-identity, notification-hint-journal-refinement, notification-sweep-observation") (tags := "open-obligation")
 *Open obligation.* Preserve scoped inventory and first exact acknowledgement through replacement. After reply loss, relate repeatable recipient effects or observations to the acknowledgement. Specify outage visibility and recipient assumptions for progress.
 :::
 
@@ -854,6 +855,14 @@ The replies agree for every such client exactly when the held sets agree on the 
 For example, both three-slot pools hold the current attempts for A and B. The remaining slot holds superseded attempt 0 of A in one pool and superseded attempt 1 in the other. Releasing attempt 0 makes room for C only in the first pool. Matching assignments, grant receipts and total charges alone miss this difference. The caller must justify settlement independently.
 :::
 
-:::theorem "backend-substitution" (parent := "backend-correctness") (uses := "backend-refinement, two-port-substitution, backend-contract, observation-key-soundness, completion-context-substitution, scoped-completion-substitution, release-then-grant, publication-read-substitution, destination-substitution") (tags := "open-obligation")
+:::theorem "scoped-grant-histories" (parent := "backend-correctness") (uses := "scoped-completion-substitution, concurrent-grant-history, live-grant-history") (lean := "Hydra.GrantAuthorization.Matches, Hydra.GrantAuthorization.covered, Hydra.GrantAuthorization.effect, Hydra.GrantAuthorization.order_agrees, Hydra.GrantAuthorization.admits_iff")
+Compare two reservation states with the same policy context and the same held allocation identities across the whole pool. On the tested generations require equal authority entries and equal grant lookup answers for every operation and request. Use common limits, charges, authorization and eligibility rules.
+
+A finite history may interleave grants on those generations with releases of individual allocations. Each explaining order works on both sides, including the same choice of unanswered calls that took effect. Replays, conflicts and refusals keep their exact answers. Each release reports whether it removed a hold. The final states still agree on the specified observations, so any final test respecting that agreement gives the same admissibility.
+
+This result does not compare dispatch indexes or queries on other generations. The caller must establish that each release is safe. Deployed adapters must still justify their histories.
+:::
+
+:::theorem "backend-substitution" (parent := "backend-correctness") (uses := "backend-refinement, two-port-substitution, backend-contract, observation-key-soundness, completion-context-substitution, scoped-completion-substitution, release-then-grant, scoped-grant-histories, publication-read-substitution, destination-substitution") (tags := "open-obligation")
 *Open obligation.* Establish trace refinement for deployed adapters and their asynchronous composition under covered faults. Basic completion omits grants, guards and evidence receipts. A {bpref "destination-substitution"}[comparison of output replies] leaves later access open. Fixed snapshots exclude subsequent writes. Justify each operation’s histories and fault coverage. Prove promised progress on admissible maximal executions under the same environmental assumptions.
 :::
