@@ -1,0 +1,233 @@
+module
+
+public import HydraNixExecution.NixExecutionBoundary
+import all HydraManagedBuild.NixExecutionBoundary.Build
+import all HydraNixExecution.NixExecutionBoundary
+import all HydraWorkerFilesystem.ExecutionBoundary
+import HydraFoundation.EST
+import all Init.System.ST
+import all Init.System.IO
+
+/-! Evidence from a local managed build. A successful invocation checks
+the unit and report supplied by the configured manager. Containment,
+manager honesty and lasting quiescence need separate deployment evidence. -/
+
+namespace Hydra.Agent.NixExecutionBoundary
+
+open Lean Hydra.Agent.ExecutionBoundary
+
+local notation "Token" => ST.Internal.Void IO.RealWorld
+
+/-- Invoke the configured service manager in wait mode for the whole group. -/
+@[expose] public def buildService (manager helper : System.FilePath) (unit : String)
+    (arguments : Array String) : IO.Process.SpawnArgs where
+  cmd := manager.toString
+  args := #["--quiet", "--wait", "--pipe", "--collect", "--property=Type=exec",
+      s!"--unit={unit}"] ++
+    #["--property=ExitType=cgroup", "--property=KillMode=control-group",
+      "--property=ProtectControlGroups=yes", "--property=PrivateNetwork=yes",
+      "--property=NoNewPrivileges=yes",
+      "--property=InaccessiblePaths=-/nix/var/nix/daemon-socket -/run/dbus/system_bus_socket",
+      "--property=UnsetEnvironment=PGPASSWORD NIX_CONFIG NIX_REMOTE NIX_STORE_DIR NIX_STATE_DIR NIX_USER_CONF_FILES NIX_CONF_DIR"]
+    ++ #["--", helper.toString] ++ arguments
+  env := #[("PGPASSWORD", none)]
+
+/-- The companion executable in packaged builds, the worker otherwise. -/
+public def buildProgram (config : Configuration) : System.FilePath :=
+  packagedBuildHelper.getD config.worker
+
+/-- The selected helper mode, executable, service unit, installable and optional root. -/
+@[expose] public def buildArguments (nix : System.FilePath) (unit installable : String)
+    (mode : BuildMode) (outLink : Option System.FilePath) : Array String :=
+  let helper := match mode, outLink with
+    | .standard, none => "--run-managed-nix-build"
+    | .floating, none => "--run-managed-nix-ca-build"
+    | .standard, some _ => "--run-managed-nix-rooted-build"
+    | .floating, some _ => "--run-managed-nix-rooted-ca-build"
+  #[helper, nix.toString, unit, installable] ++
+    (outLink.map (fun base => #[base.toString])).getD #[]
+
+/-- The manager command, the four-way helper dispatch and its typed reply.
+The Nix exit status can be nonzero even when the manager succeeds. -/
+@[expose] public def ManagerReply (config : Configuration) (unit installable : String)
+    (mode : BuildMode) (link : Option System.FilePath) (observed : CommandExit)
+    (s t : Token) : Prop :=
+  let args := buildArguments config.nix unit installable mode link
+  ∃ output,
+    buildHelper? args.toList = some (buildCommand config.nix unit installable mode link) ∧
+    IO.Process.output (buildService config.systemdRun (buildProgram config) unit args) none s =
+      .ok output t ∧ output.exitCode = 0 ∧
+    (Json.parse output.stdout >>= fromJson?) = .ok observed ∧
+    observed.unit = unit ∧ observed.exitCode < UInt32.size
+
+private theorem manager_reply {handoff : Handoff} {installable : String} {mode : BuildMode}
+    {link : Option System.FilePath} {observed : CommandExit} {s t : Token}
+    (ok : handoff.joinBuild installable mode link s = .ok observed t) :
+    ManagerReply handoff.configuration (buildUnitName handoff.identity) installable mode link
+      observed s t := by
+  unfold Handoff.joinBuild at ok
+  obtain ⟨text, u, run, rest⟩ := Hydra.EST.bind_ok.mp ok
+  unfold Handoff.runService at run
+  obtain ⟨output, v, command, success⟩ := Hydra.EST.bind_ok.mp run
+  split at success
+  · rename_i zero
+    cases success
+    obtain ⟨reply, w, parsed, valid⟩ := Hydra.EST.bind_ok.mp rest
+    split at valid
+    · rename_i checked
+      cases valid
+      simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at checked
+      generalize eq : (Json.parse output.stdout).bind (fromJson? (α := CommandExit)) = result at parsed ⊢
+      cases result with
+      | error => cases parsed
+      | ok x =>
+        cases parsed
+        refine ⟨output, ?_, command, eq_of_beq zero, ?_, checked⟩
+        · cases mode <;> cases link <;> simp [buildArguments, buildHelper?]
+        · exact eq
+    · cases valid
+  · cases success
+
+private theorem decoded {α : Type} {a : α} {raw : Except String α} {s t : Token}
+    (ok : IO.ofExcept raw s = .ok a t) : raw = .ok a ∧ s = t := by
+  cases raw <;> cases ok
+  exact ⟨rfl, rfl⟩
+
+private def handed (json : Json) (handoff : Handoff) : Prop :=
+  (fromJson? json = .ok handoff) ∨ ∃ rooted : ProtectedHandoff,
+    fromJson? json = .ok rooted ∧ rooted.handoff = handoff
+
+/-- Bind the service request to the configuration and complete dispatch
+decoded at entry, including the protected output variant. -/
+public def ServiceInput (request : String) (config : Configuration) (scope : String)
+    (binding : Binding) : Prop :=
+  ∃ json handoff, Json.parse request = .ok json ∧ handed json handoff ∧
+    handoff.configuration = config ∧ handoff.scope = scope ∧
+    binding = ⟨handoff.handle.key, handoff.handle.dispatch⟩
+
+/-- The filesystem operation at the end of a successful detached execution.
+The transcript in this version-two record carries the very report returned
+to the caller. Preservation and replay require a protected directory. -/
+public def JoinedWrite (dir : Boundary) (binding : Binding) (report : String)
+    (rooted : Bool) (t : Token) : Prop :=
+  ∃ path a b c work derivation,
+    dir.decisionFile binding a = .ok path b ∧
+    let transcript : Transcript := ⟨work, derivation, report⟩
+    let record : JoinedRecord := ⟨2, dir.name, binding.admission, some (transcript.encode rooted)⟩
+    writeRecord (path.withExtension "quiescence") (toJson record).compress c = .ok () t
+
+set_option maxHeartbeats 1200000 in
+/-- A completed detached execution received this exact report from a
+successful manager command for the unit derived from the request and
+wrote a matching joined transcript under the reopened boundary. -/
+public theorem completed_service {request report : String} {s t : Token}
+    (ok : execute request s = .ok (.completed report) t) :
+    ∃ config scope binding installable mode, ∃ link : Option System.FilePath,
+    ∃ observed u v a b, ∃ dir : Boundary,
+      ServiceInput request config scope binding ∧
+      Boundary.reopen config.directory a = .ok dir b ∧
+      dir.name = scope ∧ JoinedWrite dir binding report link.isSome t ∧
+      let unit := buildUnitName ⟨scope, binding.occurrence⟩
+      ManagerReply config unit installable mode link observed u v ∧
+        observed.exitCode = 0 ∧ observed.report = report := by
+  unfold execute at ok
+  obtain ⟨json, _, parsed, ok⟩ := Hydra.EST.bind_ok.mp ok
+  split at ok
+  case' isTrue =>
+    obtain ⟨h, _, read, ok⟩ := Hydra.EST.bind_ok.mp ok
+    split at ok
+    case isFalse => cases ok
+    obtain ⟨value, _, forwarded, ok⟩ := Hydra.EST.bind_ok.mp ok
+    cases forwarded
+    have raw : handed json h.handoff := .inr ⟨h, (decoded read).1, rfl⟩
+  case' isFalse =>
+    obtain ⟨h, _, read, ok⟩ := Hydra.EST.bind_ok.mp ok
+    obtain ⟨value, _, forwarded, ok⟩ := Hydra.EST.bind_ok.mp ok
+    cases forwarded
+    have raw : handed json h := .inl (decoded read).1
+  all_goals
+    obtain ⟨_, _, _, ok⟩ := Hydra.EST.bind_ok.mp ok
+    obtain ⟨boundary, _, reopened, ok⟩ := Hydra.EST.bind_ok.mp ok
+    split at ok
+    case isFalse => cases ok
+    rename_i sameScope
+    obtain ⟨_, _, _, ok⟩ := Hydra.EST.bind_ok.mp ok
+    split at ok
+    case isFalse => cases ok
+    obtain ⟨work, _, _, ok⟩ := Hydra.EST.bind_ok.mp ok
+    split at ok
+    case isFalse => cases ok
+    obtain ⟨installable, _, _, ok⟩ := Hydra.EST.bind_ok.mp ok
+    obtain ⟨derivation, _, _, ok⟩ := Hydra.EST.bind_ok.mp ok
+    obtain ⟨claim, _, _, ok⟩ := Hydra.EST.bind_ok.mp ok
+    split at ok
+    case h_2 => cases ok
+    split at ok
+    case h_2 => cases ok
+    split at ok
+    case isFalse => cases ok
+    obtain ⟨result, _, action, ok⟩ := Hydra.EST.bind_ok.mp ok
+    cases result with
+    | none => cases ok
+    | some result =>
+      obtain ⟨text, _, returned, ok⟩ := Hydra.EST.bind_ok.mp ok
+      cases ok
+      have exactResult : result = .ok report := by cases result <;> cases returned; rfl
+      subst result
+      cases returned
+      unfold Boundary.runRetaining at action
+      obtain ⟨decision, _, decisionRead, action⟩ := Hydra.EST.bind_ok.mp action
+      obtain ⟨_, _, _, action⟩ := Hydra.EST.bind_ok.mp action
+      split at action
+      case isFalse => cases action
+      obtain ⟨⟨output, kept⟩, _, action, endRun⟩ := Hydra.EST.bind_ok.mp action
+      obtain ⟨_, _, _, endRun⟩ := Hydra.EST.bind_ok.mp endRun
+      obtain ⟨⟨⟩, _, written, endRun⟩ := Hydra.EST.bind_ok.mp endRun
+      cases endRun
+      obtain ⟨capture, _, _, action⟩ := Hydra.EST.bind_ok.mp action
+      cases capture with
+      | error => cases action
+      | ok captured =>
+        obtain ⟨link, _, _, action⟩ := Hydra.EST.bind_ok.mp action
+        obtain ⟨observed, _, joined, action⟩ := Hydra.EST.bind_ok.mp action
+        split at action
+        case isTrue => cases action
+        rename_i zero
+        have good : observed.exitCode = 0 := by simpa using zero
+        have reportEq : observed.report = report ∧
+            ∃ work, kept = some (Transcript.encode ⟨work, captured.json, report⟩ link.isSome) := by
+          dsimp only at action
+          generalize interpretRealization _ _ _ _ _ _ = answer at action
+          cases answer with
+          | error => cases action
+          | ok bundle =>
+            cases enabled : link.isSome with
+            | false => rw [enabled] at action; cases action; exact ⟨rfl, _, rfl⟩
+            | true =>
+              rw [enabled] at action
+              rcases bundle with ⟨_, _, _, _, outputs⟩
+              rcases outputs with ⟨_ | ⟨⟨name, path⟩, _ | _⟩⟩ <;>
+                obtain ⟨_, _, checked, done⟩ := Hydra.EST.bind_ok.mp action
+              · cases checked
+              · cases done; exact ⟨rfl, _, rfl⟩
+              · cases checked
+        have reply := manager_reply joined
+        obtain ⟨returned, work, keptEq⟩ := reportEq
+        subst kept
+        exact ⟨_, _, _, _, _, _, _, _, _, _, _, boundary,
+          ⟨_, _, (decoded parsed).1, raw, rfl, rfl, rfl⟩, reopened, eq_of_beq sameScope,
+          ⟨decision, _, _, _, work, captured.json, decisionRead, written⟩, reply, good, returned⟩
+
+/-- Matching the reported unit alone cannot identify the full dispatch.
+These bindings disagree on operation, claimant and descriptor
+while naming the same occurrence in any one scope. -/
+public theorem same_unit (scope : String) :
+    let left : Binding := ⟨⟨1, 2⟩, ⟨3, 4, 5, "a"⟩⟩
+    let right : Binding := ⟨⟨1, 2⟩, ⟨66, 55, 5, "b"⟩⟩
+    left.dispatch.operation ≠ right.dispatch.operation ∧
+    left.dispatch.claimant ≠ right.dispatch.claimant ∧
+    left.dispatch.descriptor ≠ right.dispatch.descriptor ∧
+    buildUnitName ⟨scope, left.occurrence⟩ = buildUnitName ⟨scope, right.occurrence⟩ :=
+  ⟨by decide, by decide, by decide, rfl⟩
+
+end Hydra.Agent.NixExecutionBoundary
