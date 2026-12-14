@@ -71,6 +71,7 @@ import HydraWebLaws.Jobsets.NativeAttribution.Inventory
 import HydraRegistryStorageLaws.RealizationInventory
 import HydraWebLaws.Jobsets.NativeAttribution.Open
 import HydraWebLaws.Jobsets.NativeAttribution.Retained
+import HydraWebLaws.Jobsets.NativeAttribution.Completion
 import HydraWeb.Jobsets.NamedCatalog
 import HydraWeb.Jobsets.NamedQueue
 import HydraWeb.Jobsets.NamedResult
@@ -866,6 +867,12 @@ A database opened from a pre-registration copy can allocate the same key for the
 Take a checked trigger and a historical answer for its invocation on the direct dynamic worker route with scheduling and separate reserved publication disabled. Protect the registration and serve the page from a covered history in the same scope. At any build position showing publication details and a path, the gateway uses the original receipt and the same position in the inventory after filtering by attempt. It reads the terminal bytes, recovers the winning grant and checks the journal reference against that dispatch. The receiving capture checks the exact singleton root from the decoded worker receipt against its retained evidence.
 
 If the observed inventory reflects the same history as a committed registration for that attempt, segmented name and output, the position has the original ordinal, evidence and key. A substituted inventory key can instead lead to another valid publication. A reference for a different operation key fails the dispatch check even with identical output bytes. Agreement with the selected derivation and output requires the launch descriptor round trip. The proof leaves physical launch, response delivery, rendering and subsequent retention open.
+:::
+
+:::theorem "native-worker-advertised-commit" (parent := "jobset-web-implementation") (uses := "worker-native-completion, evidenced-worker-session, worker-completion-history, native-advertised-artifact, named-receipt-active-retry") (lean := "Hydra.Web.Jobsets.NativeAttribution.WriterProjection, Hydra.Web.Jobsets.NativeAttribution.GatewayProjection, Hydra.Web.Jobsets.NativeAttribution.advertised_commit")
+Fix a point in one decision history. On the worker side, trace an interpreted completion returning `committed` from the exact pending dispatch through the guard to that point. On the gateway side, place the terminal read for the same key at that point or later. If the worker’s encoded receipt decodes to the original receipt under its handle, a dynamic native read advertising a publication and path recovers the identical dispatch, encoded receipt and result. The receiving capture checks its artifact, and the path agrees with the submitted output evidence.
+
+A different descriptor can have the same claimant and assignment. A successful resolution and a decodable receipt alone cannot identify the winning dispatch. The result requires both projections. It establishes neither physical launch nor continued retention.
 :::
 
 :::definition "postgres-native-publication" (parent := "jobset-web-implementation") (uses := "native-retained-publication, postgres-routed-launch-authority") (lean := "Hydra.Completion.Postgres.Evidence.openPool, Hydra.Completion.Postgres.Evidence.Pool.store, Hydra.Completion.Postgres.Evidence.Pool.readPublication, Hydra.Completion.Postgres.Evidence.Pool.commitPublication, Hydra.Controller.NativePublication.Postgres.openJournal")
