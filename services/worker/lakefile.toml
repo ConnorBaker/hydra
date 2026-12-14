@@ -11,15 +11,15 @@ rev  = "2e7712ae2f43a26a03790b573e2d788616cef655"
 
 [[require]]
 name = "hydra-lib-completion"
-path = "../../packages/completion"
+path = "../../packages/completion/core"
 
 [[require]]
 name = "hydra-lib-delivery"
-path = "../../packages/delivery"
+path = "../../packages/store/delivery"
 
 [[require]]
 name = "hydra-lib-nix-execution"
-path = "../../packages/nix-execution"
+path = "../../packages/nix/execution"
 
 [[require]]
 name = "hydra-lib-sql"
@@ -27,35 +27,35 @@ path = "../../packages/sql"
 
 [[require]]
 name = "hydra-lib-store"
-path = "../../packages/store"
+path = "../../packages/store/core"
 
 [[require]]
 name = "hydra-lib-transport"
-path = "../../packages/transport"
+path = "../../packages/protocol/grpc"
 
 [[require]]
 name = "hydra-lib-worker"
-path = "../../packages/worker"
+path = "../../packages/worker/core"
 
 [[require]]
 name = "hydra-lib-worker-recovery"
-path = "../../packages/worker-recovery"
+path = "../../packages/worker/recovery/core"
 
 [[require]]
 name = "hydra-lib-worker-recovery-postgres"
-path = "../../packages/worker-recovery-postgres"
+path = "../../packages/worker/recovery/postgres"
 
 [[require]]
 name = "hydra-lib-worker-recovery-sqlite"
-path = "../../packages/worker-recovery-sqlite"
+path = "../../packages/worker/recovery/sqlite"
 
 [[require]]
 name = "hydra-lib-worker-rpc"
-path = "../../packages/worker-rpc"
+path = "../../packages/worker/grpc"
 
 [[require]]
 name = "hydra-lib-worker-server"
-path = "../../packages/worker-server"
+path = "../../packages/worker/server"
 
 [[lean_exe]]
 moreLinkArgs = [ "-lssl", "-lcrypto", "-lleanshared", "-lLake_shared" ]

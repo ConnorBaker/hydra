@@ -41,75 +41,75 @@ rev  = "2e7712ae2f43a26a03790b573e2d788616cef655"
 
 [[require]]
 name = "hydra-lib-admission"
-path = "packages/admission"
+path = "packages/admission/core"
 
 [[require]]
 name = "hydra-lib-admission-rpc"
-path = "packages/admission-rpc"
+path = "packages/admission/grpc"
 
 [[require]]
 name = "hydra-lib-authority"
-path = "packages/authority"
+path = "packages/execution/authority"
 
 [[require]]
 name = "hydra-lib-completion"
-path = "packages/completion"
+path = "packages/completion/core"
 
 [[require]]
 name = "hydra-lib-completion-api"
-path = "packages/completion-api"
+path = "packages/completion/api"
 
 [[require]]
 name = "hydra-lib-delivery"
-path = "packages/delivery"
+path = "packages/store/delivery"
 
 [[require]]
 name = "hydra-lib-direct"
-path = "packages/direct"
+path = "packages/jobset/direct"
 
 [[require]]
 name = "hydra-lib-directory"
-path = "packages/directory"
+path = "packages/directory/discovery"
 
 [[require]]
 name = "hydra-lib-directory-api"
-path = "packages/directory-api"
+path = "packages/directory/api"
 
 [[require]]
 name = "hydra-lib-elasticity"
-path = "packages/elasticity"
+path = "packages/elasticity/core"
 
 [[require]]
 name = "hydra-lib-elasticity-laws"
-path = "packages/elasticity-laws"
+path = "packages/elasticity/laws"
 
 [[require]]
 name = "hydra-lib-evaluation"
-path = "packages/evaluation"
+path = "packages/evaluation/runtime"
 
 [[require]]
 name = "hydra-lib-evaluation-api"
-path = "packages/evaluation-api"
+path = "packages/evaluation/api"
 
 [[require]]
 name = "hydra-lib-evaluation-laws"
-path = "packages/evaluation-laws"
+path = "packages/evaluation/laws"
 
 [[require]]
 name = "hydra-lib-evaluation-rpc"
-path = "packages/evaluation-rpc"
+path = "packages/evaluation/grpc"
 
 [[require]]
 name = "hydra-lib-evaluation-shards"
-path = "packages/evaluation-shards"
+path = "packages/evaluation/shards"
 
 [[require]]
 name = "hydra-lib-execution-laws"
-path = "packages/execution-laws"
+path = "packages/execution/laws"
 
 [[require]]
 name = "hydra-lib-forecast"
-path = "packages/forecast"
+path = "packages/planning/forecast"
 
 [[require]]
 name = "hydra-lib-foundation"
@@ -117,15 +117,15 @@ path = "packages/foundation"
 
 [[require]]
 name = "hydra-lib-ingestion"
-path = "packages/ingestion"
+path = "packages/evaluation/ingestion"
 
 [[require]]
 name = "hydra-lib-jobset-api"
-path = "packages/jobset-api"
+path = "packages/jobset/api"
 
 [[require]]
 name = "hydra-lib-managed-build"
-path = "packages/managed-build"
+path = "packages/nix/managed-build"
 
 [[require]]
 name = "hydra-lib-metering"
@@ -133,15 +133,15 @@ path = "packages/metering"
 
 [[require]]
 name = "hydra-lib-nix"
-path = "packages/nix"
+path = "packages/nix/adapter"
 
 [[require]]
 name = "hydra-lib-nix-execution"
-path = "packages/nix-execution"
+path = "packages/nix/execution"
 
 [[require]]
 name = "hydra-lib-nix-report-api"
-path = "packages/nix-report-api"
+path = "packages/nix/report-api"
 
 [[require]]
 name = "hydra-lib-notifications"
@@ -153,67 +153,67 @@ path = "packages/notifications/sqlite"
 
 [[require]]
 name = "hydra-lib-placement"
-path = "packages/placement"
+path = "packages/placement/engine"
 
 [[require]]
 name = "hydra-lib-placement-api"
-path = "packages/placement-api"
+path = "packages/placement/api"
 
 [[require]]
 name = "hydra-lib-placement-laws"
-path = "packages/placement-laws"
+path = "packages/placement/laws"
 
 [[require]]
 name = "hydra-lib-placement-rpc"
-path = "packages/placement-rpc"
+path = "packages/placement/grpc"
 
 [[require]]
 name = "hydra-lib-placement-rpc-config"
-path = "packages/placement-rpc-config"
+path = "packages/placement/grpc-config"
 
 [[require]]
 name = "hydra-lib-placement-session"
-path = "packages/placement-session"
+path = "packages/placement/session"
 
 [[require]]
 name = "hydra-lib-planning"
-path = "packages/planning"
+path = "packages/planning/measurement"
 
 [[require]]
 name = "hydra-lib-queue"
-path = "packages/queue"
+path = "packages/queue/durable"
 
 [[require]]
 name = "hydra-lib-queue-laws"
-path = "packages/queue-laws"
+path = "packages/queue/laws"
 
 [[require]]
 name = "hydra-lib-registry"
-path = "packages/registry"
+path = "packages/registry/core"
 
 [[require]]
 name = "hydra-lib-registry-api"
-path = "packages/registry-api"
+path = "packages/registry/api"
 
 [[require]]
 name = "hydra-lib-registry-colocated"
-path = "packages/registry-colocated"
+path = "packages/registry/colocated"
 
 [[require]]
 name = "hydra-lib-registry-laws"
-path = "packages/registry-laws"
+path = "packages/registry/laws"
 
 [[require]]
 name = "hydra-lib-registry-rpc"
-path = "packages/registry-rpc"
+path = "packages/registry/grpc"
 
 [[require]]
 name = "hydra-lib-registry-sql"
-path = "packages/registry-sql"
+path = "packages/registry/sql"
 
 [[require]]
 name = "hydra-lib-sessions"
-path = "packages/sessions"
+path = "packages/protocol/sessions"
 
 [[require]]
 name = "hydra-lib-sql"
@@ -221,59 +221,59 @@ path = "packages/sql"
 
 [[require]]
 name = "hydra-lib-store"
-path = "packages/store"
+path = "packages/store/core"
 
 [[require]]
 name = "hydra-lib-store-api"
-path = "packages/store-api"
+path = "packages/store/api"
 
 [[require]]
 name = "hydra-lib-store-laws"
-path = "packages/store-laws"
+path = "packages/store/laws"
 
 [[require]]
 name = "hydra-lib-transport"
-path = "packages/transport"
+path = "packages/protocol/grpc"
 
 [[require]]
 name = "hydra-lib-web"
-path = "packages/web"
+path = "packages/web/gateway"
 
 [[require]]
 name = "hydra-lib-web-laws"
-path = "packages/web-laws"
+path = "packages/web/laws"
 
 [[require]]
 name = "hydra-lib-web-local"
-path = "packages/web-local"
+path = "packages/web/local"
 
 [[require]]
 name = "hydra-lib-worker"
-path = "packages/worker"
+path = "packages/worker/core"
 
 [[require]]
 name = "hydra-lib-worker-laws"
-path = "packages/worker-laws"
+path = "packages/worker/laws"
 
 [[require]]
 name = "hydra-lib-worker-recovery"
-path = "packages/worker-recovery"
+path = "packages/worker/recovery/core"
 
 [[require]]
 name = "hydra-lib-worker-recovery-postgres"
-path = "packages/worker-recovery-postgres"
+path = "packages/worker/recovery/postgres"
 
 [[require]]
 name = "hydra-lib-worker-recovery-sqlite"
-path = "packages/worker-recovery-sqlite"
+path = "packages/worker/recovery/sqlite"
 
 [[require]]
 name = "hydra-lib-worker-rpc"
-path = "packages/worker-rpc"
+path = "packages/worker/grpc"
 
 [[require]]
 name = "hydra-lib-worker-server"
-path = "packages/worker-server"
+path = "packages/worker/server"
 
 [[require]]
 name = "hydra-lib-umbrella"

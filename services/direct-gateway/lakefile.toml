@@ -6,7 +6,7 @@ warningAsError = true
 
 [[require]]
 name = "hydra-lib-web-local"
-path = "../../packages/web-local"
+path = "../../packages/web/local"
 
 [[lean_exe]]
 moreLinkArgs = [ "-lleanshared", "-lLake_shared" ]

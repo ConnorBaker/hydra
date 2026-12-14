@@ -106,7 +106,7 @@ let
     in
     pkgs.runCommand "hydra-worker-control-probe" { nativeBuildInputs = [ generator ]; } ''
       mkdir -p "$out"
-      cp ${../packages/worker-rpc/HydraWorkerRpc/Grpc/control.proto} control.proto
+      cp ${../packages/worker/grpc/HydraWorkerRpc/Grpc/control.proto} control.proto
       python -m grpc_tools.protoc --proto_path=. --python_out="$out" --grpc_python_out="$out" control.proto
     '';
   plannerOracle =
@@ -118,7 +118,7 @@ let
       generator = pkgs.python3.withPackages (python: [ python.grpcio-tools ]);
       fixture = pkgs.runCommand "hydra-planner-gate" { nativeBuildInputs = [ generator ]; } ''
         mkdir -p "$out"
-        cp ${../packages/placement-rpc/HydraPlacementRpc/Grpc/scheduler.proto} scheduler.proto
+        cp ${../packages/placement/grpc/HydraPlacementRpc/Grpc/scheduler.proto} scheduler.proto
         python -m grpc_tools.protoc --proto_path=. --python_out="$out" --grpc_python_out="$out" scheduler.proto
         cp ${./planner-gate.py} "$out/gate.py"
       '';

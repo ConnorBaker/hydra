@@ -6,11 +6,11 @@ warningAsError = true
 
 [[require]]
 name = "hydra-lib-completion"
-path = "../../packages/completion"
+path = "../../packages/completion/core"
 
 [[require]]
 name = "hydra-lib-worker-recovery-postgres"
-path = "../../packages/worker-recovery-postgres"
+path = "../../packages/worker/recovery/postgres"
 
 [[lean_exe]]
 moreLinkArgs = [ "-lleanshared", "-lLake_shared" ]

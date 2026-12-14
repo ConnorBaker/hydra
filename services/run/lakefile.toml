@@ -6,15 +6,15 @@ warningAsError = true
 
 [[require]]
 name = "hydra-lib-direct"
-path = "../../packages/direct"
+path = "../../packages/jobset/direct"
 
 [[require]]
 name = "hydra-lib-nix-execution"
-path = "../../packages/nix-execution"
+path = "../../packages/nix/execution"
 
 [[require]]
 name = "hydra-lib-store"
-path = "../../packages/store"
+path = "../../packages/store/core"
 
 [[lean_exe]]
 moreLinkArgs = [ "-lleanshared", "-lLake_shared" ]

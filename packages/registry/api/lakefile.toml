@@ -1,0 +1,13 @@
+defaultTargets = [ "HydraRegistryApi" ]
+name           = "hydra-lib-registry-api"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-evaluation-api"
+path = "../../evaluation/api"
+
+[[lean_lib]]
+globs = [ "HydraRegistryApi.+" ]
+name  = "HydraRegistryApi"

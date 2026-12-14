@@ -6,15 +6,15 @@ warningAsError = true
 
 [[require]]
 name = "hydra-lib-placement"
-path = "../../packages/placement"
+path = "../../packages/placement/engine"
 
 [[require]]
 name = "hydra-lib-placement-rpc"
-path = "../../packages/placement-rpc"
+path = "../../packages/placement/grpc"
 
 [[require]]
 name = "hydra-lib-placement-rpc-config"
-path = "../../packages/placement-rpc-config"
+path = "../../packages/placement/grpc-config"
 
 [[lean_exe]]
 moreLinkArgs = [ "-lssl", "-lcrypto", "-lleanshared", "-lLake_shared" ]

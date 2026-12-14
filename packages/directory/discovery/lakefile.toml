@@ -1,0 +1,45 @@
+defaultTargets = [ "HydraDirectory" ]
+name           = "hydra-lib-directory"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-admission"
+path = "../../admission/core"
+
+[[require]]
+name = "hydra-lib-completion"
+path = "../../completion/core"
+
+[[require]]
+name = "hydra-lib-directory-api"
+path = "../api"
+
+[[require]]
+name = "hydra-lib-elasticity"
+path = "../../elasticity/core"
+
+[[require]]
+name = "hydra-lib-evaluation"
+path = "../../evaluation/runtime"
+
+[[require]]
+name = "hydra-lib-foundation"
+path = "../../foundation"
+
+[[require]]
+name = "hydra-lib-queue"
+path = "../../queue/durable"
+
+[[require]]
+name = "hydra-lib-sql"
+path = "../../sql"
+
+[[require]]
+name = "hydra-lib-worker"
+path = "../../worker/core"
+
+[[lean_lib]]
+globs = [ "HydraDirectory.+" ]
+name  = "HydraDirectory"

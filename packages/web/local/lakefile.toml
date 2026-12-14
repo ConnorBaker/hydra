@@ -1,0 +1,29 @@
+defaultTargets = [ "HydraWebLocal" ]
+name           = "hydra-lib-web-local"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-direct"
+path = "../../jobset/direct"
+
+[[require]]
+name = "hydra-lib-jobset-api"
+path = "../../jobset/api"
+
+[[require]]
+name = "hydra-lib-nix"
+path = "../../nix/adapter"
+
+[[require]]
+name = "hydra-lib-placement-rpc-config"
+path = "../../placement/grpc-config"
+
+[[require]]
+name = "hydra-lib-store-api"
+path = "../../store/api"
+
+[[lean_lib]]
+globs = [ "HydraWebLocal.+" ]
+name  = "HydraWebLocal"

@@ -15,11 +15,11 @@ path = "../../packages/foundation"
 
 [[require]]
 name = "hydra-lib-queue"
-path = "../../packages/queue"
+path = "../../packages/queue/durable"
 
 [[require]]
 name = "hydra-lib-transport"
-path = "../../packages/transport"
+path = "../../packages/protocol/grpc"
 
 [[lean_exe]]
 moreLinkArgs = [ "-lssl", "-lcrypto", "-lleanshared", "-lLake_shared" ]

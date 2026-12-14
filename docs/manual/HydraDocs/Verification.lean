@@ -120,7 +120,7 @@ Run Lake from the repository root. The root package owns the manual and fixtures
 
 Use nested modules for concepts that belong together. [Mathlib](https://github.com/leanprover-community/mathlib4/blob/v4.37.0-rc1/lakefile.lean) groups mathematical subjects within its main library. [Batteries](https://github.com/leanprover-community/batteries/tree/87486d547af639cb39c01f0d2f8025aa47d7dde1/Batteries) groups data structures, control abstractions and Lean utilities. [CSLib](https://github.com/leanprover/cslib/blob/9e39574834fb71045320561c54dd2408e95edda8/ORGANISATION.md) groups foundations, logic, languages and computability. [Lean](https://github.com/leanprover/lean4/blob/0b77e12952ad39077d80d8bd6b66d601f225c321/src/Lean.lean) has separate library roots such as `Init`, `Std` and `Lean`, with subsystems such as elaboration, metaprogramming and compilation under `Lean`.
 
-Group Hydra packages by responsibility. Keep the model and caller contracts available to procedures and protocol proofs. Put concrete adapters and their correspondence proofs beside the provider code. Service entry points select adapters and assemble the runnable program. Give a library a separate Lake package when its consumers need an independently importable or buildable boundary.
+Group Hydra packages by responsibility. Keep the model and caller contracts available to procedures and protocol proofs. Put concrete adapters and their correspondence proofs beside the provider code. Service entry points select adapters and assemble the runnable program. Give a library a separate Lake package when its consumers need an independently importable or buildable boundary. Give a concept within that leaf a module and use explicit public imports for declarations that the leaf reexports.
 
 In `packages/notifications/`, `core/` owns decision messages and subscriber behavior, and `sqlite/` owns the SQLite journal and roster. The SQLite leaf requires the sibling core package. Both have separate Lake and Nix entries. The responsibility directory groups the sources without adding a dependency.
 
@@ -130,11 +130,13 @@ In `packages/notifications/`, `core/` owns decision messages and subscriber beha
 * * Task
   * Source directory
 * * Define a client contract
-  * Under `packages/`, choose `jobset-api/`, `evaluation-api/`, `placement-api/`, `completion-api/` or `store-api/`
+  * The `api/` leaf in `packages/jobset/`, `evaluation/`, `placement/`, `completion/` or `store/`
 * * Trace an admission decision
-  * `packages/admission/` for proposals and `packages/queue/` for durable queue state
+  * `packages/admission/core/` for proposals and `packages/queue/durable/` for durable queue state
 * * Follow a planner call
-  * `packages/placement-session/` for the exchange and `packages/placement-rpc/` for gRPC
+  * `packages/placement/session/` for the exchange and `packages/placement/grpc/` for gRPC
+* * Compare recovery providers
+  * `packages/worker/recovery/` has separate capability, PostgreSQL and SQLite packages
 * * Change a service entry point
   * `services/`, for example `services/scheduler/`
 * * Review the combined imports
@@ -147,7 +149,7 @@ lake build @hydra-scheduler
 lake build Hydra
 ```
 
-[Lake](https://lean-lang.org/doc/reference/latest/Build-Tools-and-Distribution/Lake/) resolves local requirements relative to the package that declares them. Each library has a distinct first module component. For example, `HydraJobsetApi.Service` defines `Hydra.Jobset.Service`. The module lives in `packages/jobset-api/HydraJobsetApi/Service.lean`. Existing clients update `import Hydra.Jobset.Service` to `import HydraJobsetApi.Service` and can keep using the same declaration names.
+[Lake](https://lean-lang.org/doc/reference/latest/Build-Tools-and-Distribution/Lake/) resolves local requirements relative to the package that declares them. `packages/jobset/direct/` uses `path = "../../evaluation/api"` to require `hydra-lib-evaluation-api`. A Lean source path is relative to its library root. For example, `HydraJobsetApi/Service.lean` in `packages/jobset/api/` is imported as `HydraJobsetApi.Service` and defines `Hydra.Jobset.Service`.
 
 The [pinned Lean implementation](https://github.com/leanprover/lean4/blob/0b77e12952ad39077d80d8bd6b66d601f225c321/src/Lean/Util/Path.lean#L56-L82) selects the first matching root before looking for the rest of a module path. For example, split `Hydra.A`, `Hydra.B` and `Hydra.C` across three packages. Lake can pass explicit artifact paths to the compiler, but a standalone client using `LEAN_PATH` misses imports in all six directory orders. Giving the libraries distinct roots allows the same client to find all three. Separate roots also let the manual locate each source file.
 

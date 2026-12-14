@@ -6,7 +6,7 @@ warningAsError = true
 
 [[require]]
 name = "hydra-lib-managed-build"
-path = "../../packages/managed-build"
+path = "../../packages/nix/managed-build"
 
 [[lean_exe]]
 moreLinkArgs = [ "-lleanshared", "-lLake_shared" ]

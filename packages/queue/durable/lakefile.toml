@@ -1,0 +1,94 @@
+defaultTargets = [ "HydraQueue" ]
+name           = "hydra-lib-queue"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+git  = "https://github.com/leanprover-community/batteries"
+name = "batteries"
+rev  = "87486d547af639cb39c01f0d2f8025aa47d7dde1"
+
+[[require]]
+name = "hydra-lib-admission"
+path = "../../admission/core"
+
+[[require]]
+name = "hydra-lib-completion"
+path = "../../completion/core"
+
+[[require]]
+name = "hydra-lib-completion-api"
+path = "../../completion/api"
+
+[[require]]
+name = "hydra-lib-evaluation"
+path = "../../evaluation/runtime"
+
+[[require]]
+name = "hydra-lib-forecast"
+path = "../../planning/forecast"
+
+[[require]]
+name = "hydra-lib-foundation"
+path = "../../foundation"
+
+[[require]]
+name = "hydra-lib-ingestion"
+path = "../../evaluation/ingestion"
+
+[[require]]
+name = "hydra-lib-metering"
+path = "../../metering"
+
+[[require]]
+name = "hydra-lib-nix"
+path = "../../nix/adapter"
+
+[[require]]
+name = "hydra-lib-nix-execution"
+path = "../../nix/execution"
+
+[[require]]
+name = "hydra-lib-nix-report-api"
+path = "../../nix/report-api"
+
+[[require]]
+name = "hydra-lib-placement-rpc-config"
+path = "../../placement/grpc-config"
+
+[[require]]
+name = "hydra-lib-planning"
+path = "../../planning/measurement"
+
+[[require]]
+name = "hydra-lib-registry"
+path = "../../registry/core"
+
+[[require]]
+name = "hydra-lib-registry-sql"
+path = "../../registry/sql"
+
+[[require]]
+name = "hydra-lib-sql"
+path = "../../sql"
+
+[[require]]
+name = "hydra-lib-worker"
+path = "../../worker/core"
+
+[[require]]
+name = "hydra-lib-worker-recovery"
+path = "../../worker/recovery/core"
+
+[[require]]
+name = "hydra-lib-worker-recovery-sqlite"
+path = "../../worker/recovery/sqlite"
+
+[[require]]
+name = "hydra-lib-worker-rpc"
+path = "../../worker/grpc"
+
+[[lean_lib]]
+globs = [ "HydraQueue.+" ]
+name  = "HydraQueue"

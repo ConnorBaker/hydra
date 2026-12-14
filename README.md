@@ -69,7 +69,7 @@ The [operator guide](./docs/manual/HydraDocs/Deployment.lean) covers durable gra
 
 [Lean libraries](./packages/) and [services](./services/) keep their Lake requirements and Nix recipes beside their sources. A service’s `package.nix` also defines its runtime wrapper where needed. [Shared Lean build rules](./packaging/lean/default.nix) select imports and link each program. The [local launcher](./deploy/local/package.nix) composes the services selected in a deployment. Rust applications under `subprojects/` share a Cargo lock file and have local Nix recipes.
 
-[Notifications](./packages/notifications/) shows how to group a responsibility with independent builds for its core and SQLite adapter. Each leaf has its own Lake package and Nix output.
+Packages are grouped by responsibility. [Placement](./packages/placement/) includes independent builds for the API, session types and gRPC adapter. [Notifications](./packages/notifications/) separates its core from the SQLite adapter.
 
 - `nix build .#hydra-scheduler` provides `result/bin/hydra-scheduler` with SQLite configured.
 - `nix build .#hydra-scheduler-unwrapped` builds the native executable.

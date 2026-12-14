@@ -6,7 +6,7 @@ warningAsError = true
 
 [[require]]
 name = "hydra-lib-forecast"
-path = "../../packages/forecast"
+path = "../../packages/planning/forecast"
 
 [[lean_exe]]
 moreLinkArgs = [ "-lleanshared", "-lLake_shared" ]

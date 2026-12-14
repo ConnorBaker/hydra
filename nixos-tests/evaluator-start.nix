@@ -69,8 +69,8 @@ let
     ps.protobuf
   ]);
   generator = pkgs.python3.withPackages (ps: [ ps.grpcio-tools ]);
-  controlWire = ../packages/evaluation-rpc/HydraEvaluationRpc/Grpc/jobset_control.proto;
-  pagesWire = ../packages/evaluation-rpc/HydraEvaluationRpc/Grpc/report_pages.proto;
+  controlWire = ../packages/evaluation/grpc/HydraEvaluationRpc/Grpc/jobset_control.proto;
+  pagesWire = ../packages/evaluation/grpc/HydraEvaluationRpc/Grpc/report_pages.proto;
   client = pkgs.runCommand "hydra-evaluator-start-client" { nativeBuildInputs = [ generator ]; } ''
     mkdir -p "$out"
     cp ${controlWire} jobset_control.proto

@@ -10,15 +10,15 @@ path = "../../packages/notifications/sqlite"
 
 [[require]]
 name = "hydra-lib-placement-rpc"
-path = "../../packages/placement-rpc"
+path = "../../packages/placement/grpc"
 
 [[require]]
 name = "hydra-lib-web"
-path = "../../packages/web"
+path = "../../packages/web/gateway"
 
 [[require]]
 name = "hydra-lib-web-local"
-path = "../../packages/web-local"
+path = "../../packages/web/local"
 
 [[lean_exe]]
 moreLinkArgs = [ "-lssl", "-lcrypto", "-lleanshared", "-lLake_shared" ]

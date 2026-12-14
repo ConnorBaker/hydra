@@ -157,115 +157,136 @@ def closure(graph, roots):
     return seen
 
 
-def check_component_imports(graph):
+def module_path(graph, name):
+    # Script roots can share a module name. Never silently pick one.
+    paths = [path for path, row in graph.items() if row["module"] == name]
+    if len(paths) != 1:
+        raise SystemExit(f"Expected one source for {name}, found {paths}")
+    return paths[0]
+
+
+def check_component_imports(graph, roots, libraries):
     worker_providers = (
-        "packages/worker-server/", "packages/nix-execution/", "packages/store/",
-        "packages/worker-recovery-sqlite/", "packages/sql/",
+        "hydra-lib-worker-server", "hydra-lib-nix-execution", "hydra-lib-store",
+        "hydra-lib-worker-recovery-sqlite", "hydra-lib-sql",
     )
     realization_adapters = (
-        "packages/nix/HydraNix/Realization.lean",
-        "packages/store-api/HydraStoreApi/Realization.lean",
-        "packages/store/HydraStore/VerifiedTransfer.lean",
+        "HydraNix.Realization",
+        "HydraStoreApi.Realization",
+        "HydraStore.VerifiedTransfer",
     )
     evaluator_server = (
-        "packages/evaluation-rpc/HydraEvaluationRpc/Grpc/Start.lean",
-        "packages/evaluation/HydraEvaluation/Capture.lean",
-        "packages/evaluation/HydraEvaluation/IetsInventoryJournal.lean",
-        "packages/evaluation/HydraEvaluation/IetsInventoryLive.lean",
-        "packages/evaluation/HydraEvaluation/IetsJournal.lean",
-        "packages/evaluation/HydraEvaluation/InputStaging.lean",
-        "packages/evaluation/HydraEvaluation/Profiles.lean",
-        "packages/nix/HydraNix/Iets.lean", "packages/nix/HydraNix/IetsContext.lean",
+        "HydraEvaluationRpc.Grpc.Start",
+        "HydraEvaluation.Capture",
+        "HydraEvaluation.IetsInventoryJournal",
+        "HydraEvaluation.IetsInventoryLive",
+        "HydraEvaluation.IetsJournal",
+        "HydraEvaluation.InputStaging",
+        "HydraEvaluation.Profiles",
+        "HydraNix.Iets", "HydraNix.IetsContext",
     )
     named_sweep_providers = (
-        "packages/completion/", "packages/sql/", "packages/transport/",
-        "packages/evaluation-rpc/",
-        "packages/evaluation/HydraEvaluation/JournalAuthority/SQLite.lean",
-        "packages/evaluation/HydraEvaluation/PostgresJournal.lean",
-        "packages/evaluation/HydraEvaluation/SQLiteJournal.lean",
-        "packages/nix-execution/", "packages/worker-recovery-postgres/",
-        "packages/worker-recovery-sqlite/", "packages/worker-rpc/", "packages/worker-server/",
+        "hydra-lib-completion", "hydra-lib-sql", "hydra-lib-transport",
+        "hydra-lib-evaluation-rpc",
+        "HydraEvaluation.JournalAuthority.SQLite",
+        "HydraEvaluation.PostgresJournal",
+        "HydraEvaluation.SQLiteJournal",
+        "hydra-lib-nix-execution", "hydra-lib-worker-recovery-postgres",
+        "hydra-lib-worker-recovery-sqlite", "hydra-lib-worker-rpc", "hydra-lib-worker-server",
     ) + realization_adapters + evaluator_server
     boundaries = {
-        "packages/worker-rpc/HydraWorkerRpc/Grpc.lean": worker_providers,
-        "packages/worker-rpc/HydraWorkerRpc/Grpc/RouteCheck.lean": worker_providers,
-        "packages/worker-rpc/HydraWorkerRpc/WorkerDispatch/Grpc.lean": worker_providers,
-        "packages/registry/HydraRegistry/EvaluationWork.lean": (
-            "packages/evaluation/", "packages/evaluation-rpc/",
+        "HydraWorkerRpc.Grpc": worker_providers,
+        "HydraWorkerRpc.Grpc.RouteCheck": worker_providers,
+        "HydraWorkerRpc.WorkerDispatch.Grpc": worker_providers,
+        "HydraRegistry.EvaluationWork": (
+            "hydra-lib-evaluation", "hydra-lib-evaluation-rpc",
         ),
-        "packages/registry/HydraRegistry/RealizationHandoff.lean": ("packages/ingestion/",),
-        "packages/queue/HydraQueue/NamedEvaluationConsumer.lean": named_sweep_providers,
-        "packages/queue/HydraQueue/NamedRealizationConsumer.lean": named_sweep_providers,
-        "packages/directory/HydraDirectory/ExecutorDirectory/Named.lean": (
-            "packages/queue/HydraQueue/DurableQueue.lean", "packages/sql/",
+        "HydraRegistry.RealizationHandoff": ("hydra-lib-ingestion",),
+        "HydraQueue.NamedEvaluationConsumer": named_sweep_providers,
+        "HydraQueue.NamedRealizationConsumer": named_sweep_providers,
+        "HydraDirectory.ExecutorDirectory.Named": (
+            "HydraQueue.DurableQueue", "hydra-lib-sql",
         ),
-        "packages/directory/HydraDirectory/ExecutorDirectory/Kubernetes.lean": (
-            "packages/directory/HydraDirectory/ExecutorDirectory/Postgres.lean",
-            "packages/queue/", "packages/sql/",
+        "HydraDirectory.ExecutorDirectory.Kubernetes": (
+            "HydraDirectory.ExecutorDirectory.Postgres",
+            "hydra-lib-queue", "hydra-lib-sql",
         ),
-        "packages/directory/HydraDirectory/ExecutorDirectory/Postgres.lean": (
-            "packages/registry-sql/",
+        "HydraDirectory.ExecutorDirectory.Postgres": (
+            "hydra-lib-registry-sql",
         ),
-        "packages/queue/HydraQueue/DurableQueue/RealizationEnrollment.lean": (
-            "packages/registry-sql/",
+        "HydraQueue.DurableQueue.RealizationEnrollment": (
+            "hydra-lib-registry-sql",
         ),
-        "packages/notifications/core/HydraNotifications/Notifications/BuildDecisions.lean": (
-            "packages/notifications/sqlite/", "packages/sql/", "packages/web/",
+        "HydraNotifications.Notifications.BuildDecisions": (
+            "hydra-lib-notifications-sqlite", "hydra-lib-sql", "hydra-lib-web",
         ),
-        "packages/completion/HydraCompletion/PromotionRoute/Store.lean": ("packages/sql/",),
-        "packages/forecast/HydraForecast/RecordingForecast/Coverage.lean": ("packages/sql/",),
-        "packages/forecast/HydraForecast/HeldLoad.lean": ("packages/sql/",),
-        "packages/store/HydraStore/ArtifactTransfer.lean": realization_adapters,
-        "packages/store/HydraStore/NamedReceipt.lean": realization_adapters,
-        "services/lean-evaluator/HydraEvaluatorMain.lean": realization_adapters,
-        "services/scheduler/HydraSchedulerMain.lean": evaluator_server,
-        "services/web-gateway/HydraWebMain.lean": (
-            "packages/evaluation-rpc/HydraEvaluationRpc/Grpc/Start.lean",
+        "HydraCompletion.PromotionRoute.Store": ("hydra-lib-sql",),
+        "HydraForecast.RecordingForecast.Coverage": ("hydra-lib-sql",),
+        "HydraForecast.HeldLoad": ("hydra-lib-sql",),
+        "HydraStore.ArtifactTransfer": realization_adapters,
+        "HydraStore.NamedReceipt": realization_adapters,
+        "hydra-lean-evaluator": realization_adapters,
+        "hydra-scheduler": evaluator_server,
+        "hydra-web-gateway": (
+            "HydraEvaluationRpc.Grpc.Start",
         ),
-        "packages/evaluation-shards/HydraEvaluationShards/ParallelEvaluation.lean": evaluator_server,
-        "packages/evaluation-shards/HydraEvaluationShards/ParallelEvaluation/Grpc.lean": evaluator_server,
-        "services/phase-forecast/HydraPhaseForecastMain.lean": (
-            "packages/placement/HydraPlacement/Model.lean",
-            "packages/placement/HydraPlacement/Placement",
-            "packages/placement/HydraPlacement/Snapshot.lean",
-            "packages/completion/", "packages/sql/HydraSql/Sql.lean",
-            "packages/forecast/HydraForecast/PhaseTelemetry/Advice.lean",
+        "HydraEvaluationShards.ParallelEvaluation": evaluator_server,
+        "HydraEvaluationShards.ParallelEvaluation.Grpc": evaluator_server,
+        "hydra-phase-forecast": (
+            "HydraPlacement.Model",
+            "HydraPlacement.Placement*",
+            "HydraPlacement.Snapshot",
+            "hydra-lib-completion", "HydraSql.Sql",
+            "HydraForecast.PhaseTelemetry.Advice",
         ),
-        "services/phase-collect/HydraPhaseCollectMain.lean": (
-            "packages/placement/", "packages/placement-api/",
-            "packages/forecast/HydraForecast/HeldLoad.lean",
-            "packages/forecast/HydraForecast/PhaseAdvice.lean",
-            "packages/forecast/HydraForecast/RecordingForecast.lean",
+        "hydra-phase-collect": (
+            "hydra-lib-placement", "hydra-lib-placement-api",
+            "HydraForecast.HeldLoad",
+            "HydraForecast.PhaseAdvice",
+            "HydraForecast.RecordingForecast",
         ),
+        "hydra-lib-admission": (
+            "hydra-lib-admission-rpc", "hydra-lib-evaluation-rpc", "hydra-lib-registry-sql",
+        ),
+        "hydra-lib-directory-api": (
+            "hydra-lib-directory", "hydra-lib-queue", "hydra-lib-sql", "hydra-lib-worker-rpc",
+        ),
+        "hydra-lib-registry": (
+            "hydra-lib-registry-colocated", "hydra-lib-registry-rpc", "hydra-lib-registry-sql",
+            "hydra-lib-completion", "hydra-lib-sql", "hydra-lib-transport",
+        ),
+        "hydra-lib-registry-rpc": (
+            "hydra-lib-registry", "hydra-lib-registry-colocated", "hydra-lib-registry-sql",
+            "hydra-lib-sql",
+        ),
+        "hydra-lib-registry-sql": (
+            "hydra-lib-registry-colocated", "hydra-lib-registry-rpc", "hydra-lib-transport",
+        ),
+        "hydra-lib-planning": ("hydra-lib-elasticity", "hydra-lib-transport"),
     }
-    component_roots = {
-        "packages/admission/": (
-            "packages/admission-rpc/", "packages/evaluation-rpc/", "packages/registry-sql/",
-        ),
-        "packages/directory-api/": (
-            "packages/directory/", "packages/queue/", "packages/sql/", "packages/worker-rpc/",
-        ),
-        "packages/registry/": (
-            "packages/registry-colocated/", "packages/registry-rpc/", "packages/registry-sql/",
-            "packages/completion/", "packages/sql/", "packages/transport/",
-        ),
-        "packages/registry-rpc/": (
-            "packages/registry/", "packages/registry-colocated/", "packages/registry-sql/",
-            "packages/sql/",
-        ),
-        "packages/registry-sql/": (
-            "packages/registry-colocated/", "packages/registry-rpc/", "packages/transport/",
-        ),
-        "packages/planning/": ("packages/elasticity/", "packages/transport/"),
-    }
-    for root, providers in component_roots.items():
-        for file in graph:
-            if file.startswith(root):
-                boundaries[file] = boundaries.get(file, ()) + providers
-    for root, providers in boundaries.items():
-        imports = sorted(path for path in closure(graph, [root]) if path.startswith(providers))
-        if imports:
-            raise SystemExit(f"{root}: unexpected provider imports: {imports}")
+
+    # Resolve both sides of every rule against the current Lake workspace.
+    # An empty set on either side would let a stale rule silently pass.
+    def sources(name):
+        if name in libraries:
+            prefix = f"{libraries[name]}/"
+            paths = {path for path in graph if path.startswith(prefix)}
+        elif name in roots:
+            paths = {roots[name]} & graph.keys()
+        elif name.endswith("*"):
+            paths = {path for path, row in graph.items() if row["module"].startswith(name[:-1])}
+        else:
+            return {module_path(graph, name)}
+        if not paths:
+            raise SystemExit(f"No sources for isolation control {name}")
+        return paths
+
+    for component, providers in boundaries.items():
+        forbidden = {path for provider in providers for path in sources(provider)}
+        for root in sorted(sources(component)):
+            imports = sorted(closure(graph, [root]) & forbidden)
+            if imports:
+                raise SystemExit(f"{root}: unexpected provider imports: {imports}")
 
 
 def check_sources(state, graph, roots, directories, opts):
@@ -435,10 +456,11 @@ def check(base):
         raise SystemExit("Missing flake.lock")
     targets = json.loads(imports(base, "--targets"))
     graph = json.loads((base / manifest).read_bytes())
-    check_component_imports(graph)
     if any(mathlib in row["external"] for row in graph.values()):
         raise SystemExit(f"Choose a fresh Mathlib import to replace {mathlib}")
     roots = targets["roots"]
+    libraries = {name: Path(path) for name, path in targets["libraries"].items()}
+    check_component_imports(graph, roots, libraries)
     programs = {name for name, path in roots.items() if path.startswith("services/")}
     verifiers = {name for name, path in roots.items() if path.startswith("nixos-tests/")}
     cases = {name: (path, {name}) for name, path in roots.items()}
@@ -451,14 +473,14 @@ def check(base):
                if any(shared_mathlib in graph[f]["external"] for f in closure(graph, [roots[name]]))}
     if len(readers) != 1 or direct in readers:
         raise SystemExit(f"Choose a single-reader import for this case instead of {shared_mathlib}")
-    libraries = {name: Path(path) for name, path in targets["libraries"].items()}
     placement = libraries["hydra-lib-placement"]
     placement_users = {name for name, root in roots.items()
                        if any(Path(f).is_relative_to(placement) for f in closure(graph, [root]))}
     config = tomllib.loads((base / placement / "lakefile.toml").read_text())
     pin = next(req for req in config["require"] if req["name"] == "mathlib")
-    replica = "packages/store/HydraStore/DerivationReplica/SQLite.lean"
-    footprint = "packages/store/HydraStore/DerivationFootprint.lean"
+    fixture = module_path(graph, "HydraCompletionSession")
+    replica = module_path(graph, "HydraStore.DerivationReplica.SQLite")
+    footprint = module_path(graph, "HydraStore.DerivationFootprint")
     private = "hydra-scheduler-highs"
     service = Path(roots[private]).with_name("lakefile.toml")
     verifier = "hydra-check-nix-store"
@@ -467,10 +489,10 @@ def check(base):
         "service-comment": (service, set()),
         "verifier-options": ("lakefile.toml", {verifier}),
         "package-options": (placement / "lakefile.toml", placement_users),
-        "observation": ("packages/worker-server/HydraWorkerServer/NamedObservationSQLite.lean",
+        "observation": (module_path(graph, "HydraWorkerServer.NamedObservationSQLite"),
                         {"hydra-web-gateway", "hydra-worker"}),
         "worker-recovery-sqlite": (
-            "packages/worker-recovery-sqlite/HydraWorkerRecoverySQLite/Recovery/WarmSQLite.lean",
+            module_path(graph, "HydraWorkerRecoverySQLite.Recovery.WarmSQLite"),
             {"hydra-build-ingress", "hydra-check-managed-nix-evidence", "hydra-headless-register",
              "hydra-scheduler", "hydra-web-gateway", "hydra-worker"},
         ),
@@ -479,20 +501,20 @@ def check(base):
         "direct-math": (roots[direct], {direct}),
         "forecast-remove": (roots[forecast], {forecast}),
         "former-reader": (
-            "packages/forecast/HydraForecast/RecordingForecast/Coverage.lean",
+            module_path(graph, "HydraForecast.RecordingForecast.Coverage"),
             {"hydra-scheduler", "hydra-worker", "hydra-headless-register", "hydra-build-ingress"},
         ),
         "forecast-api": (footprint, {"hydra-worker", forecast}),
         "sqlite-local": (replica, {"hydra-run"}),
         "sqlite-math": (replica, {"hydra-run"}),
         "sqlite-api": (footprint, {"hydra-worker", "hydra-run"}),
-        "fixture": ("nixos-tests/HydraCompletionSession.lean", {"hydra-lean-grpc-server"}),
+        "fixture": (fixture, {"hydra-lean-grpc-server"}),
         "imports": (roots["hydra-check-nix-store"], {"hydra-check-nix-store"}),
-        "new-reader": ("nixos-tests/HydraCompletionSession.lean", {"hydra-lean-grpc-server", "hydra-check-nix-store"}),
-        "remote": ("packages/web/HydraWeb/Jobsets/Remote.lean", {"hydra-web-gateway"}),
-        "http": ("packages/web-local/HydraWebLocal/Http.lean", {"hydra-web-gateway", "hydra-direct-gateway"}),
-        "private": ("packages/placement/HydraPlacement/Highs.lean", {"hydra-scheduler-highs"}),
-        "docs": ("docs/manual/HydraDocs.lean", set()),
+        "new-reader": (fixture, {"hydra-lean-grpc-server", "hydra-check-nix-store"}),
+        "remote": (module_path(graph, "HydraWeb.Jobsets.Remote"), {"hydra-web-gateway"}),
+        "http": (module_path(graph, "HydraWebLocal.Http"), {"hydra-web-gateway", "hydra-direct-gateway"}),
+        "private": (module_path(graph, "HydraPlacement.Highs"), {"hydra-scheduler-highs"}),
+        "docs": (module_path(graph, "HydraDocs"), set()),
         "rust": ("subprojects/hydra-ws/src/main.rs", set()),
         "cpu-policy": ("subprojects/hydra-cpu-policy/src/main.rs", set()),
         "cpu-policy-test": ("subprojects/hydra-cpu-policy/src/tests.rs", set()),
@@ -525,7 +547,9 @@ def check(base):
                 header = "module\n" if text.startswith("module\n") else ""
                 file.write_text(header + f"import {additions[name]}\n" + text.removeprefix(header))
             if name == "forecast-local":
-                require(file.with_name("lakefile.toml"), {"name": "hydra-lib-store", "path": "../../packages/store"})
+                store = "hydra-lib-store"
+                relative = os.path.relpath(tree / libraries[store], file.parent)
+                require(file.with_name("lakefile.toml"), {"name": store, "path": relative})
             if name in ("forecast-math", "direct-math"):
                 require(file.with_name("lakefile.toml"), pin)
             if name == "sqlite-math":

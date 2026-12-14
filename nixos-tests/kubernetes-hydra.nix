@@ -162,7 +162,7 @@ in
           grpcurl = lib.getExe pkgs.grpcurl;
           workerProto = toString (
             pkgs.writeTextDir "control.proto" (
-              builtins.readFile ../packages/worker-rpc/HydraWorkerRpc/Grpc/control.proto
+              builtins.readFile ../packages/worker/grpc/HydraWorkerRpc/Grpc/control.proto
             )
           );
         };

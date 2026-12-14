@@ -11,11 +11,11 @@ rev  = "2e7712ae2f43a26a03790b573e2d788616cef655"
 
 [[require]]
 name = "hydra-lib-evaluation"
-path = "../../packages/evaluation"
+path = "../../packages/evaluation/runtime"
 
 [[require]]
 name = "hydra-lib-evaluation-rpc"
-path = "../../packages/evaluation-rpc"
+path = "../../packages/evaluation/grpc"
 
 [[lean_exe]]
 moreLinkArgs = [ "-lssl", "-lcrypto", "-lleanshared", "-lLake_shared" ]

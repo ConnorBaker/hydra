@@ -1,0 +1,29 @@
+defaultTargets = [ "HydraWorkerRecoverySQLite" ]
+name           = "hydra-lib-worker-recovery-sqlite"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-completion"
+path = "../../../completion/core"
+
+[[require]]
+name = "hydra-lib-completion-api"
+path = "../../../completion/api"
+
+[[require]]
+name = "hydra-lib-sql"
+path = "../../../sql"
+
+[[require]]
+name = "hydra-lib-worker"
+path = "../../core"
+
+[[require]]
+name = "hydra-lib-worker-recovery"
+path = "../core"
+
+[[lean_lib]]
+globs = [ "HydraWorkerRecoverySQLite.+" ]
+name  = "HydraWorkerRecoverySQLite"

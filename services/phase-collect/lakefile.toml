@@ -6,15 +6,15 @@ warningAsError = true
 
 [[require]]
 name = "hydra-lib-elasticity"
-path = "../../packages/elasticity"
+path = "../../packages/elasticity/core"
 
 [[require]]
 name = "hydra-lib-nix-execution"
-path = "../../packages/nix-execution"
+path = "../../packages/nix/execution"
 
 [[require]]
 name = "hydra-lib-planning"
-path = "../../packages/planning"
+path = "../../packages/planning/measurement"
 
 [[lean_exe]]
 moreLinkArgs = [ "-lssl", "-lcrypto", "-lleanshared", "-lLake_shared" ]

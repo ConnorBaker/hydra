@@ -6,31 +6,31 @@ warningAsError = true
 
 [[require]]
 name = "hydra-lib-admission-rpc"
-path = "../../packages/admission-rpc"
+path = "../../packages/admission/grpc"
 
 [[require]]
 name = "hydra-lib-directory"
-path = "../../packages/directory"
+path = "../../packages/directory/discovery"
 
 [[require]]
 name = "hydra-lib-elasticity"
-path = "../../packages/elasticity"
+path = "../../packages/elasticity/core"
 
 [[require]]
 name = "hydra-lib-placement-rpc"
-path = "../../packages/placement-rpc"
+path = "../../packages/placement/grpc"
 
 [[require]]
 name = "hydra-lib-queue"
-path = "../../packages/queue"
+path = "../../packages/queue/durable"
 
 [[require]]
 name = "hydra-lib-transport"
-path = "../../packages/transport"
+path = "../../packages/protocol/grpc"
 
 [[require]]
 name = "hydra-lib-worker-rpc"
-path = "../../packages/worker-rpc"
+path = "../../packages/worker/grpc"
 
 [[lean_exe]]
 moreLinkArgs = [ "-lssl", "-lcrypto", "-lleanshared", "-lLake_shared" ]

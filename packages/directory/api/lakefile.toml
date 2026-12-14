@@ -1,0 +1,22 @@
+defaultTargets = [ "HydraDirectoryApi" ]
+name           = "hydra-lib-directory-api"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+git  = "https://github.com/leanprover-community/mathlib4.git"
+name = "mathlib"
+rev  = "31ce06eaadf4a200c0e1407c5f10953cf606b8f8"
+
+[[require]]
+name = "hydra-lib-sessions"
+path = "../../protocol/sessions"
+
+[[require]]
+name = "hydra-lib-worker-recovery"
+path = "../../worker/recovery/core"
+
+[[lean_lib]]
+globs = [ "HydraDirectoryApi.+" ]
+name  = "HydraDirectoryApi"

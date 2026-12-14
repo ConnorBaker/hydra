@@ -545,7 +545,7 @@ Release permits first fit on A without further CPU advice. Managed Nix builds in
 tag := "worker-locality-checks"
 %%%
 
-Run `nix build -L --no-link .#checks.x86_64-linux.lean-laws` for {ref "worker-locality-deployment"}[worker locality]. Regenerate bindings with pinned `protoc`, built `protocGenLean4Grpc` and `bash packages/worker-rpc/HydraWorkerRpc/Grpc/Footprint/regenerate.sh`.
+Run `nix build -L --no-link .#checks.x86_64-linux.lean-laws` for {ref "worker-locality-deployment"}[worker locality]. Regenerate bindings with pinned `protoc`, built `protocGenLean4Grpc` and `bash packages/worker/grpc/HydraWorkerRpc/Grpc/Footprint/regenerate.sh`.
 
 `PhaseAdvice.lean` gives two requests identical four synthetic scores under different input sharing patterns. {bpref "placement-transfer-estimate"}[Comparison] moves only request two from A to B both times. Counting missing paths once per destination raises bytes by 896 with sharing and lowers them by 128 without. No Nix or HTTP.
 

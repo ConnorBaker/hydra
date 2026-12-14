@@ -6,7 +6,7 @@ warningAsError = true
 
 [[require]]
 name = "hydra-lib-completion-api"
-path = "../completion-api"
+path = "../completion/api"
 
 [[require]]
 name = "hydra-lib-foundation"

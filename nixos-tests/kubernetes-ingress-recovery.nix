@@ -173,7 +173,7 @@ let
     pkgs.runCommand "hydra-kubernetes-ingress-client" { nativeBuildInputs = [ generator ]; }
       ''
         mkdir -p "$out"
-        cp ${../packages/registry-rpc/HydraRegistryRpc/JobsetRunRegistry/registry.proto} registry.proto
+        cp ${../packages/registry/grpc/HydraRegistryRpc/JobsetRunRegistry/registry.proto} registry.proto
         python -m grpc_tools.protoc --proto_path=. --python_out="$out" --grpc_python_out="$out" registry.proto
         cp ${./native-ingress-recovery.py} "$out/fixture.py"
       '';
