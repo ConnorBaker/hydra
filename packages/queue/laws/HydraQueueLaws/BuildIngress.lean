@@ -18,12 +18,16 @@ open Hydra.Completion (Key)
 
 /-- Retain every build field, including optional field presence, on retry. -/
 public structure Submission where
+  /-- The scoped token the caller retains across retries. -/
   id : Identity
+  /-- The full build the caller submitted under that token. -/
   build : Build
 
 /-- A fresh observation can ask for a known key or recover one by identity. -/
 public structure Query where
+  /-- The scoped token whose registration the caller asks to observe. -/
   id : Identity
+  /-- The expected registration key, when the caller already has one. -/
   expected : Option Key
 
 /-- Even conflict and rejection must echo the attempted submission. -/
