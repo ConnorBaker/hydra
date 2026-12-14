@@ -1,5 +1,6 @@
 """One browser, scheduler, Iets and managed Nix scenario on two SQL authorities."""
 
+from base64 import urlsafe_b64encode
 from contextlib import ExitStack, closing
 import json
 import os
@@ -160,6 +161,37 @@ def check_launch(ledger, authority, grant, settled):
     return record
 
 
+def verify_page(html, history, epoch, invocation, drv, output, retained):
+    assert history["project"] == "demo" and history["name"] == "native"
+    assert type(history["run"]["id"]) is int
+    assert history["epoch"] == epoch and history["run"]["id"] == invocation
+    build, = history["run"]["builds"]
+    selection = build["selection"]
+    assert selection == dict(name=["job"], output="out") and build["derivationPath"] == drv
+    assert build["worker"] == "managed" and build["status"] == "succeeded"
+    publication = build["publication"]
+    assert publication["destination"] == "verified-receiver" and publication["retained"] is retained
+    assert build.get("outputPath") == (output if retained else None)
+
+    jobset = "http://127.0.0.1:20100/jobset/demo/native"
+    assert f'Run {invocation} of jobset <a href="{jobset}">demo/native</a>' in " ".join(html.split())
+    key = json.dumps([selection["name"], selection["output"]], separators=(",", ":")).encode()
+    token = urlsafe_b64encode(key).decode().rstrip("=")
+    row, = (r for r in re.findall(r"<tr>(.*?)</tr>", html, re.S) if 'class="gateway-path"' in r)
+    assert '<td data-field="Realization worker">managed</td>' in row
+    assert "succeeded (recorded)" in row
+    cell, = re.findall(r'<td class="gateway-path">(.*?)</td>', row, re.S)
+    assert f'href="{jobset}/build/{epoch}/{invocation}/{token}"' in row
+    assert 'Publication destination <strong>verified-receiver</strong>' in cell
+    assert ("Current retention verified for this read" in cell) is retained
+    assert ("Current retention is unconfirmed" in cell) is not retained
+    if retained:
+        assert f"<code>{output}</code>" in cell
+    else:
+        assert output not in html
+    return publication
+
+
 def run(settings, backend, cleanup):
     work = Path(settings["work"])
     ledger = Ledger(backend, settings)
@@ -247,10 +279,30 @@ def run(settings, backend, cleanup):
     controller = json_file(work / "controller.json", web | {
         "realizationPlanner": dict(host="127.0.0.1", port=20081, timeoutMs=10000)})
     listener = start("listener", "gateway", gateway, "20090", port=20090)
-    with web_pages(settings["server"], work, 20100, 20090) as page:
+    # Observe the actual responses used by Perl. A second HTTP read can see a different root.
+    observer = {"PERL5OPT": f"-I{Path(__file__).resolve().parent} -MObserveJobset"}
+    trace = work / "web" / "gateway.jsonl"
+    api = "http://127.0.0.1:20090/api/v1/jobsets/demo/native"
+
+    def submit(page, token, replayed):
+        trace.write_text("")
+        html = page(token=token)
+        post, redirect = map(json.loads, trace.read_bytes().splitlines())
+        method, url, body, status, raw = post
+        assert (method, url, status) == ("POST", api + "/trigger", 202)
+        command = json.loads(body)
+        assert command["force"] is False and command == {"force": False, "triggerId": token}
+        receipt = json.loads(raw)
+        assert receipt["accepted"] is True and receipt["durable"] is True
+        assert receipt["replayed"] is replayed and type(receipt["runId"]) is int
+        assert redirect[:4] == ["GET", api, "", 200]
+        return html, receipt["runId"]
+
+    with web_pages(settings["server"], work, 20100, 20090, server_env=observer) as page:
         form = page()
         token = re.search(r'name="triggerId"\s+value="([0-9a-f-]{36})"', form)[1]
-        invocation = int(re.search(r"Evaluation request registered as run ([0-9]+)\.", page(token=token))[1])
+        fresh, invocation = submit(page, token, False)
+        assert f"Evaluation request registered as run {invocation}." in fresh
     run = ledger.run()
     assert run["invocation"] == invocation and run["trigger_id"] == token.encode() and run["submission"] == b"false"
     assert json.loads(run["scope"]) == ["demo", "native"]
@@ -315,23 +367,20 @@ def run(settings, backend, cleanup):
     for path in original:
         assert Path(path).read_bytes() == (work / "receiver" / path.lstrip("/")).read_bytes()
 
-    def detail(retained):
-        historical = request(20090, path=f"/runs/{epoch}/{invocation}", timeout=20)
-        assert historical["epoch"] == epoch and historical["run"]["id"] == invocation
-        build, = historical["run"]["builds"]
-        assert build["selection"] == dict(name=["job"], output="out") and build["derivationPath"] == drv
-        assert build["worker"] == "managed" and build["status"] == "succeeded"
-        assert build["publication"]["retained"] == retained and build.get("outputPath") == (output if retained else None)
-        return build["publication"]
+    def detail(page, retained):
+        trace.write_text("")
+        html = page(f"/run/{epoch}/{invocation}")
+        record, = map(json.loads, trace.read_bytes().splitlines())
+        method, url, body, status, raw = record
+        assert (method, url, body, status) == ("GET", f"{api}/runs/{epoch}/{invocation}", "", 200)
+        return verify_page(html, json.loads(raw), epoch, invocation, drv, output, retained)
 
-    with web_pages(settings["server"], work, 20100, 20090) as page:
-        replay = page(token=token)
+    with web_pages(settings["server"], work, 20100, 20090, server_env=observer) as page:
+        replay, repeated = submit(page, token, True)
+        assert repeated == invocation
         assert f"This request was already registered as run {invocation}." in replay
         assert f'/jobset/demo/native/run/{epoch}/{invocation}"' in replay
-        path = f"/run/{epoch}/{invocation}"
-        live = page(path)
-        assert "Current retention verified for this read" in live and f"<code>{output}</code>" in live
-        visible = detail(True)
+        visible = detail(page, True)
         assert selection(work, grant, run, intent, evaluator_grant, profile, False) == (drv, output)
         start("worker-reopened", "worker", worker, "127.0.0.1:20070", port=20070)
         wait_for(lambda: not ledger.grant()[1], "physical worker retirement")
@@ -340,9 +389,7 @@ def run(settings, backend, cleanup):
         wait_for(lambda: request(20090)["jobset"]["latest"]["status"] == "succeeded", "sealed run")
         stop(recovered)
         (roots / (root + ".root-0")).unlink()
-        hidden = detail(False)
-        lost = page(path)
-        assert "Current retention is unconfirmed" in lost and output not in lost
+        hidden = detail(page, False)
     assert ledger.run() == run and ledger.registration() == intent and ledger.proposal() == proposed
     assert ledger.grant() == (grant, False) and ledger.grant(True) == (evaluator_grant, False)
     assert ledger.completion() == completion and ledger.publication() == publication

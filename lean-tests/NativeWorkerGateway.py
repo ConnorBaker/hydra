@@ -58,14 +58,14 @@ def request(port, token=None, *, timeout=4, path=""):
 
 
 @contextmanager
-def web_pages(server, work, port, gateway_port):
+def web_pages(server, work, port, gateway_port, *, server_env=None):
     """Run the packaged Perl frontend against the gateway surviving this cut."""
     origin = f"http://127.0.0.1:{port}"
     jobset = origin + "/jobset/demo/native"
     data = work / "web"
     redirects = []
     (data / "www").mkdir(parents=True, exist_ok=True)
-    env = os.environ | {"HYDRA_JOBSET_GATEWAY_ONLY": "1", "HYDRA_DATA": str(data),
+    env = os.environ | (server_env or {}) | {"HYDRA_JOBSET_GATEWAY_ONLY": "1", "HYDRA_DATA": str(data),
                         "HYDRA_JOBSET_GATEWAY_ENDPOINT": f"http://127.0.0.1:{gateway_port}"}
 
     class Redirect(HTTPRedirectHandler):

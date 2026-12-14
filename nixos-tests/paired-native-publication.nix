@@ -15,6 +15,7 @@ let
     root = ../lean-tests;
     fileset = lib.fileset.unions [
       ../lean-tests/PairedNativePublication.py
+      ../lean-tests/ObserveJobset.pm
       ../lean-tests/NativeWorkerGateway.py
       ../lean-tests/PostgresNativeWorkerGateway.py
     ];
