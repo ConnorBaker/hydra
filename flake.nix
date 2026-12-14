@@ -489,7 +489,13 @@
           };
           hydra-nixpkgs-release = import ./examples/nixpkgs-release {
             inherit pkgs;
-            inherit (packages.${system}) hydra-local;
+            # Both release modes use the scheduler's built-in placement.
+            hydra-local = lib.mkLocalHydra {
+              inherit system;
+              evaluator = true;
+              worker = true;
+              scheduler = true;
+            };
           };
           hydra-compare-releases = import ./scripts/compare-releases.nix {
             inherit pkgs;
