@@ -146,7 +146,7 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
   ${pkgs.coreutils}/bin/timeout --kill-after=5s 60s \
     ${leanLibrary}/bin/hydra-lean -DwarningAsError=true --run ${./ReportMaterialization.lean}
   check_lean --run ${./RegistryFork.lean} ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/registry-fork"
-  check_lean --run ${./EvaluatorGrpcDeadline.lean}
+  check_lean --run ${./EvaluatorGrpcDeadline.lean} ${pkgs.sqlite.bin}/bin/sqlite3
   for root in ${pkgs.lib.escapeShellArgs roots}; do
     check_lean --run ${./GrpcRegistrations.lean} "$root"
   done

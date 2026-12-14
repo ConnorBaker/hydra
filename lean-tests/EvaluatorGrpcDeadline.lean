@@ -1,3 +1,8 @@
+import HydraAdmissionRpc.RemoteEvaluationWork.Grpc
+import HydraAdmission.RemoteEvaluationWork.NamedCapacity
+import HydraCompletionSQLite.ResourceReserved
+import HydraEvaluationRpc.Grpc
+import HydraEvaluationSQLite.Journal
 import HydraEvaluationRpc.Grpc.Client
 import HydraEvaluationRpc.Grpc.Start
 
@@ -210,7 +215,96 @@ private def checkFragmentedMutations : IO Unit := withListener fun listener port
     | throw (IO.userError "fragmented Start reply was rejected")
   IO.ofExcept (← IO.wait legacyPeer)
 
-def main : IO Unit := do
+open Hydra.Completion Hydra.Controller Hydra.Controller.RemoteEvaluationWork
+
+-- A managed callback here records one positive and leaves the journal open.
+-- No operating system process or execution boundary is assumed.
+private def checkManagedRetry (sqlite : System.FilePath) : IO Unit := IO.FS.withTempDir fun dir => do
+  let db := dir / "journal.sqlite"
+  let id ← JournalAuthority.SQLite.provision sqlite db
+  discard <| IO.Process.run {
+    cmd := sqlite.toString, cwd := some dir
+    args := #["journal.sqlite", "VACUUM INTO 'copy.sqlite';"] }
+  let profile : Profiles.Profile := ⟨request.profile, "/fixture.nix", #[], some ManagedIets.profileDescriptor⟩
+  let expected := profile.binding "/bin/iets"
+  let work ← IO.ofExcept (Descriptor.create request.attempt id.val profile.key expected operation true)
+  let charged ← IO.ofExcept (ResourceReservation.Binding.encode ⟨work.encode, #[⟨"cpu", 1⟩]⟩)
+  let store ← ResourceReservedSQLite.openStore sqlite (dir / "pool.sqlite") "managed" #[⟨"cpu", 1⟩]
+  let call : GrantCall := ⟨⟨41, 0⟩, 17, ⟨23, none, charged⟩⟩
+  store.authority.reserve call.key
+  let .grant (.recorded (.granted 0)) ← store.authority.grant call.key call.operation call.request
+    | throw (IO.userError "missing original evaluation grant")
+  let route := fun port timeout => Endpoint.grpcProtected id 23 ⟨"127.0.0.1", port, timeout⟩
+  let report := "{\"attrPath\":[\"job\"],\"drvPath\":\"job.drv\",\"outputs\":{\"out\":null}}"
+  let worker := fun (journal : SQLiteJournal.Protected id) =>
+    Profiles.openService journal.store "/bin/iets" #[profile] (managedIets := some fun key p exe token => do
+      let result ← journal.store.begin key (Profiles.journalBinding (p.binding exe) (some token))
+      if result == .created then
+        let .appended ← journal.store.append key 0 report.toUTF8
+          | throw (IO.userError "could not append the first report")
+      return result)
+  let journal ← SQLiteJournal.openProtected sqlite db id
+  -- A listening socket with no handler suffices to hide the entire request.
+  withListener fun _ port => do
+    let .error (.start (.transport (.timeExpired ..))) ← NamedCapacity.begin store (route port 500) call
+      | throw (IO.userError "expected a cut before delivery")
+    let .unknown ← journal.store.reader.readPage request.attempt 0 1
+      | throw (IO.userError "the undelivered attempt acquired a journal entry")
+  withListener fun listener port => do
+    let service ← worker journal
+    let release ← IO.Promise.new (α := Unit)
+    let hidden ← IO.mkRef (none : Option ByteArray)
+    let server := _root_.Grpc.Server.empty.registerClientStream Grpc.Start.Wire.serviceName
+      Grpc.Start.Wire.authorityMethod fun frames => do
+        let answer ← Grpc.Start.Authority.handle service id frames
+        if answer.2.code == .ok then hidden.set (some answer.1)
+        IO.wait release.result!
+        return answer
+    let peer ← IO.asTask (prio := .dedicated) (serve listener server)
+    let (result, response) ← try
+      let result ← NamedCapacity.begin store (route port 2000) call
+      pure (result, ← hidden.get)
+    finally release.resolve ()
+    let .error (.start (.transport (.timeExpired ..))) := result
+      | throw (IO.userError "expected a lost managed Start reply")
+    let some bytes := response | throw (IO.userError "no hidden successful response")
+    let .ok receipt := Grpc.Start.Authority.decodeReply id ⟨request.attempt, profile.key, expected, operation⟩ bytes
+      | throw (IO.userError "hidden response did not echo the exact request")
+    let .admitted := receipt.value | throw (IO.userError "hidden Start was not fresh")
+    -- The expired client may close before the server writes the reply.
+    discard (IO.wait peer)
+  let copy ← SQLiteJournal.openProtected sqlite (dir / "copy.sqlite") id
+  let .created ← copy.prelaunch request.attempt work.source Prelaunch.encodedOutcome
+    | throw (IO.userError "copied history did not install a prelaunch fence")
+  -- The original and the copied authority can both confirm an existing
+  -- entry. Only the original retains the report from the interrupted call.
+  for (handle, original) in [(← SQLiteJournal.openProtected sqlite db id, true), (copy, false)] do
+    withListener fun listener port => do
+      let endpoint := route port 5000
+      let pages := Grpc.register _root_.Grpc.Server.empty handle.store.reader (some id)
+      let server := Grpc.Start.register pages (← worker handle) (some (id, handle.prelaunch))
+      let retry ← IO.asTask (prio := .dedicated) (serve listener server)
+      let .ok .existing ← NamedCapacity.begin store endpoint call
+        | throw (IO.userError "expected a replayed admission")
+      IO.ofExcept (← IO.wait retry)
+      let .ok (retained, 0) ← NamedCapacity.confirm store endpoint call
+        | throw (IO.userError "replay lost the original assignment")
+      unless retained == work do throw (IO.userError "the original descriptor changed")
+      let read ← IO.asTask (prio := .dedicated) (serve listener server)
+      let .ok page ← Remote.pollFresh (IetsJournal.reader endpoint.reader) retained.attempt retained.source 0 none 2
+        | throw (IO.userError "no page for the exact operation")
+      IO.ofExcept (← IO.wait read)
+      if original then
+        let #[⟨0, ⟨["job"], .ok _⟩, line⟩] := page.reports
+          | throw (IO.userError "the first positive was lost or duplicated")
+        unless line == report && page.terminal.isNone do throw (IO.userError "changed open report")
+      else
+        unless page.reports.isEmpty && page.terminal == some ⟨0, Prelaunch.outcome⟩ do
+          throw (IO.userError "the copied history unexpectedly agreed with the original")
+
+def main (args : List String) : IO Unit := do
+  let [sqlite] := args | throw (IO.userError "expected SQLITE")
+  checkManagedRetry sqlite
   checkSilentHandshake
   checkLateStart
   checkStartHandlers

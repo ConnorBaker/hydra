@@ -55,4 +55,75 @@ theorem paired {store call endpoint s t} {id server : JournalAuthority.Id}
     (endpoint := endpoint) (id := id) run) paired codec
   exact ⟨managed, applied.2, owner⟩
 
+/-- External evidence that this failed receive lost a successful handler
+response. The client alone cannot distinguish it from a cut before delivery.
+The handler may run on a different IO thread, after the caller has returned. -/
+def LostReply (store : Store) (call : GrantCall) (work : Descriptor)
+    (endpoint : Hydra.Evaluator.Grpc.Endpoint) (server id : JournalAuthority.Id)
+    (i : Invocation) (cause : IO.Error) (s t : Token) : Prop :=
+  let request := Authority.encode id (Authority.identity (submission work))
+  ∀ n u v deadline w, store.authority.lookupGrantReceipt call.key call.operation call.request s =
+      .ok (some (.recorded (.granted n))) u →
+    store.authority.dispatch call.key u =
+      .ok (some ⟨call.operation, call.request.claimant, n, call.request.descriptor⟩) v →
+    (liftM endpoint.deadline : IO Nat) v = .ok deadline w →
+    Authority.receive endpoint deadline request w = .error cause t →
+    ∃ bytes, Authority.handle i.service server #[request] i.initial = .ok (bytes, .ok) i.final
+
+/-- Invert the named Begin that returned a transport error. Pair the
+failed native receive with its handler to recover the original managed
+call used by a replayed visit. The particular admission result is derived. -/
+theorem lost {store call endpoint s t cause} {id server : JournalAuthority.Id}
+    {work : Descriptor} {i : Invocation} {claimant : UInt64} {budget assignment : Nat}
+    (decoded : interpret call.request.descriptor = .ok work)
+    (ran : begin store (.bound (Protected.grpc id claimant endpoint budget)) call s =
+      .ok (.error (.start (.transport cause))) t)
+    (stable : ∀ n u, store.authority.lookupGrantReceipt call.key call.operation call.request s =
+      .ok (some (.recorded (.granted n))) u → n = assignment)
+    (paired : LostReply store call work endpoint server id i cause s t)
+    (codec : Authority.decodeRequest (Authority.encode id (Authority.identity (submission work))) =
+      .ok (id.val, Authority.identity (submission work)))
+    (managed : i.service.managedAt work.profile)
+    (owner : ∀ start, i.service.Managed work.profile start →
+      ∀ (profile : Profiles.Profile) (exe : String) result,
+        profile.binding exe = work.profileBinding.toUTF8 →
+        start work.attempt profile exe work.operation i.initial = .ok result i.final →
+        (Hydra.Evaluation.Prelaunch.begin i.prior
+          (Profiles.journalBinding (profile.binding exe) (some work.operation))).1 = result) :
+    server = id ∧ ∃ hidden,
+      Sent store (Protected.grpc id claimant endpoint budget) call work assignment (.error (.transport cause)) s t ∧
+      i.Handled work hidden := by
+  obtain ⟨n, result, sent, answer⟩ :=
+    begin_sent (result := .error (Hydra.Evaluator.Grpc.Start.Error.transport cause)) decoded ran
+  cases result with
+  | ok => cases answer
+  | error failure =>
+    have same : failure = .transport cause := Except.error.inj answer
+    subst failure
+    obtain ⟨u, v, grant, dispatch, run⟩ := sent.2.2
+    obtain ⟨deadline, w, clock, cut⟩ := Authority.attributed (i := invoked i) (q := submission work)
+      (server := server) (endpoint := endpoint) (id := id) (answer := .error (.transport cause)) run
+    obtain ⟨bytes, handled⟩ := paired n u v deadline w grant dispatch clock cut
+    obtain ⟨matched, hidden, applied, _⟩ := Authority.issued (i := invoked i) (server := server) codec handled
+    exact ⟨matched, hidden, stable n u grant ▸ sent, managed, applied, owner⟩
+
+/-- Retrying the native submission can observe the same attributed source
+and replay decision on a copied authority that stopped before launch.
+Those observations do not establish the retention needed by a later visit. -/
+theorem replay_without_continuity (work : Descriptor) (marker : ByteArray) :
+    let expected := (Authority.identity (submission work)).source
+    let original : Entry := some (.producer expected)
+    let copy : Entry := some (.stopped expected marker)
+    source original = source copy ∧
+      (Hydra.Evaluation.Prelaunch.begin original expected).1 = .replayed ∧
+      (Hydra.Evaluation.Prelaunch.begin copy expected).1 = .replayed ∧
+      ¬ Hydra.Evaluation.Prelaunch.Extends original copy := by
+  intro expected original copy
+  refine ⟨rfl, by simp [original, Hydra.Evaluation.Prelaunch.begin],
+    by simp [copy, Hydra.Evaluation.Prelaunch.begin], ?_⟩
+  intro retained
+  have impossible := retained (.producer expected) rfl
+  dsimp [copy] at impossible
+  cases impossible
+
 end Hydra.Controller.RemoteEvaluationWork.NamedCapacity.Restart.Grpc
