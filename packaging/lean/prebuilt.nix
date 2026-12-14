@@ -194,8 +194,13 @@ let
         let
           requested = imports group names;
           needsFull = common == [ ] || lib.intersectLists remaining requested != [ ];
+          # The pinned shared Mathlib imports already build this module.
+          # Base-only consumers still need an extension when they import it.
+          inherited = lib.optional (
+            interfaceSets == null && group.name == "mathlib" && needsFull
+          ) "Batteries.Data.List.Basic";
         in
-        extend (if needsFull then full else base) (lib.subtractLists covered requested);
+        extend (if needsFull then full else base) (lib.subtractLists (covered ++ inherited) requested);
     };
   built = map prebuild groups;
   # Choose once for the whole consumer. Mathlib and CSLib already provide
