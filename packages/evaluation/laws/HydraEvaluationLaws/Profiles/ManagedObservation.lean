@@ -3,6 +3,7 @@ module
 public import HydraEvaluation.Profiles
 import HydraFoundation.EST
 import all HydraEvaluation.Profiles
+import all HydraEvaluation.Profiles.LaunchBinding
 import all Init.System.IO
 import all Init.System.ST
 
