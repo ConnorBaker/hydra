@@ -547,7 +547,7 @@ def worker_cut_timeout(work, journal, database, proxy, processes, output):
 
 
 def dynamic_fixture(gateway, evaluator, worker, sqlite, nix, nix_store, bash, system, directory,
-                    retained=False, managed=None):
+                    retained=False, managed=None, planning=None):
     work = Path(directory).resolve(strict=True)
     store_root = work / "store"
     store = f"local?store={store_root}&state={work / 'nix-state'}&log={work / 'nix-log'}"
@@ -913,6 +913,25 @@ def dynamic_fixture(gateway, evaluator, worker, sqlite, nix, nix_store, bash, sy
                 "authority": 81,
             }
 
+        if planning:
+            scheduler, oracle_program = planning
+            gateway_config["remote"].update(
+                plannedRealization=True, headlessReconciliation=True,
+                evaluationAdmission={"pool": "evaluation", "slots": 1},
+            )
+            scheduler_port = allocate_port()
+            gate_port = allocate_port()
+            controller_file = work / "controller.json"
+            controller_file.write_text(json.dumps(gateway_config | {
+                "realizationPlanner": {"host": "127.0.0.1", "port": gate_port, "timeoutMs": 10000},
+            }))
+
+        def launch(label, *args):
+            with (work / (label + ".log")).open("w") as log:
+                process = subprocess.Popen(args, env=environment, stdout=log, stderr=subprocess.STDOUT)
+            cleanup.callback(stop, process)
+            return process
+
         def interrupt(process):
             process.kill()
             assert process.wait(timeout=3) == -signal.SIGKILL
@@ -980,6 +999,29 @@ def dynamic_fixture(gateway, evaluator, worker, sqlite, nix, nix_store, bash, sy
             gateway_port, first_gateway = start_gateway(gateway_label)
         else:
             first_id = request(gateway_port, first_token)["runId"]
+        if planning:
+            # A committed trigger is insufficient. An empty advice reply must
+            # leave both the proposal and reservation inventories empty.
+            incompatible = json.loads(json.dumps(gateway_config))
+            del incompatible["remote"]["plannedRealization"]
+            target = work / "direct.json"
+            target.write_text(json.dumps(incompatible))
+            failed = subprocess.run([gateway, target, str(allocate_port())], env=environment,
+                                    capture_output=True, text=True, timeout=15)
+            assert failed.returncode and "cannot use completion mode shared: different" in failed.stderr, failed
+            planner = launch("scheduler", scheduler, f"127.0.0.1:{scheduler_port}")
+            oracle = launch("gate", oracle_program, work, f"127.0.0.1:{gate_port}", f"127.0.0.1:{scheduler_port}", "native")
+            issuer = launch("controller", gateway, "--reconcile", controller_file)
+            wait_for(lambda: len((work / "empty-plans").read_text().splitlines()) >= 2,
+                     "repeated empty advice on a nonempty inventory")
+            with closing(sqlite3.connect(database)) as db:
+                (encoded,), = db.execute("SELECT request_id FROM hydra_realization_intents")
+                offer = f"{encoded + 2**63}/0"
+                assert not db.execute("SELECT 1 FROM hydra_grant_proposals").fetchall()
+                assert not db.execute("SELECT 1 FROM hydra_reserved_evidenced_requests").fetchall()
+            assert not launch_log.exists()
+            assert {line.split()[0] for line in (work / "empty-plans").read_text().splitlines()} == {offer}
+            (work / "allow-plan").touch()
         if not proxy.cut.wait(timeout=30):
             processes = {"evaluator": running_evaluator, "worker": running_worker, gateway_label: first_gateway}
             evidence = worker_cut_timeout(work, Path(evaluator_config["journal"]), database, proxy, processes, first[1])
@@ -987,6 +1029,10 @@ def dynamic_fixture(gateway, evaluator, worker, sqlite, nix, nix_store, bash, sy
                 "Timed out waiting for the proxy to drop a reply after worker completion. "
                 "Diagnostic samples follow.\n" + json.dumps(evidence, indent=2)
             )
+        if planning:
+            interrupt(issuer)
+            stop(oracle)
+            stop(planner)
         interrupt(first_gateway)
         proxy.disconnect.set()
         stop(running_worker)
@@ -1014,6 +1060,9 @@ def dynamic_fixture(gateway, evaluator, worker, sqlite, nix, nix_store, bash, sy
             run_tool(nix, "--store", store, "store", "delete", "--ignore-liveness", str(first[1]))
             assert not first[1].exists()
         replacement_port, publisher = start_gateway("gateway-after-cut")
+        if planning:
+            # Existing receipts remain consumable with no worker or planner.
+            launch("controller-recovered", gateway, "--reconcile", controller_file)
         if managed:
             # Observe the commit directly, before any status request to this gateway.
             def committed():
@@ -1079,12 +1128,13 @@ def dynamic_fixture(gateway, evaluator, worker, sqlite, nix, nix_store, bash, sy
                 assert received.read_text() == contents and received_input.read_text() == "dependency bytes"
                 assert publication_origin(first_token, first_id, first_receipt) == origin
 
+            if managed or planning:
                 def evaluation_released():
                     with closing(sqlite3.connect(database)) as db:
                         (held,), = db.execute("SELECT slot_held FROM hydra_scoped_reserved_evaluation_grants")
                     return held == 0
 
-                wait_for(evaluation_released, "managed evaluator to release its original slot")
+                wait_for(evaluation_released, "evaluator to release its original slot")
             link, = roots.glob("*.root-0")
             link.unlink()
             cold_port, cold = start_gateway("gateway-after-root-loss")
@@ -1105,6 +1155,33 @@ def dynamic_fixture(gateway, evaluator, worker, sqlite, nix, nix_store, bash, sy
             stop(cold)
 
         check_charges(first_receipt)
+        if planning:
+            assert (work / "submitted").read_text().splitlines() == [offer]
+            assert (work / "selected").read_text().splitlines() == [offer]
+            with closing(sqlite3.connect(database)) as db:
+                (raw,), = db.execute("SELECT binding FROM hydra_jobset_runs")
+                producer_binding = json.loads(raw)["producer"]
+                grant, = db.execute("SELECT request_id, generation, operation, claimant, assignment, descriptor, "
+                                     "slot_held FROM hydra_scoped_reserved_evaluation_grants")
+                assert grant[:5] == (str(first_id), "0", "0", "0", "0") and grant[6] == 0
+                assert json.loads(grant[5]) == {
+                    "invocation": str(first_id), "attempt": "0", "authority": "fixture-evaluator",
+                    "profile": "evaluation", "operation": producer_binding["operation"],
+                    "profileBinding": bytes(producer_binding["journalSource"]).decode(),
+                }
+                proposal, = db.execute(
+                    "SELECT p.scope, p.request_id || '/' || p.generation, p.operation, p.claimant, p.expected, "
+                    "p.descriptor, p.receipt FROM hydra_grant_proposals p")
+            binding = first_receipt["binding"]
+            assert proposal == (b"native-realization/native", offer, binding["operation"], binding["claimant"],
+                                None, binding["descriptor"].encode(), str(binding["assignment"])), proposal
+            assert offer == f"{binding['request']}/{binding['generation']}"
+            epoch, _, original = publication_origin(first_token, first_id, first_receipt)
+            assert original == reference
+            run = request(replacement_port, path=f"/runs/{epoch}/{first_id}", timeout=20)["run"]
+            assert run["id"] == first_id and run["builds"] == [historical]
+            print("Recovered the exact planned publication after losing the worker reply and planner")
+            return
         if managed:
             print("Recovered the managed Iets selection before seal, verified its destination after source deletion "
                   "and hid the path after root loss", flush=True)
@@ -1183,6 +1260,8 @@ if __name__ == "__main__":
         dynamic_fixture(*sys.argv[2:])
     elif sys.argv[1] == "--managed-published":
         dynamic_fixture(*sys.argv[6:], retained=True, managed=sys.argv[2:6])
+    elif sys.argv[1] == "--planned-published":
+        dynamic_fixture(*sys.argv[4:], retained=True, planning=sys.argv[2:4])
     elif sys.argv[1] == "--published":
         dynamic_fixture(*sys.argv[2:], retained=True)
     else:

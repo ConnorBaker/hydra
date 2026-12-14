@@ -67,10 +67,16 @@ let
     done
     exit 33
   '';
+  plannerOracle = import ../nixos-tests/planner-gate.nix { inherit pkgs; };
   runNativeWorkerGateway = mode: ''
     mkdir "$TMPDIR/native-worker-${mode}-web"
     ${pkgs.coreutils}/bin/timeout --kill-after=5s 120s \
       ${pkgs.python3}/bin/python3 ${./NativeWorkerGateway.py} --${mode} \
+      ${
+        pkgs.lib.optionalString (
+          mode == "planned-published"
+        ) "${pkgs.lib.getExe programs.hydra-scheduler} ${plannerOracle}"
+      } \
       ${pkgs.lib.getExe programs.hydra-web-gateway} ${pkgs.lib.getExe programs.hydra-lean-evaluator} \
       ${pkgs.lib.getExe programs.hydra-worker} ${pkgs.sqlite.bin}/bin/sqlite3 \
       ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store ${pkgs.bash}/bin/bash \
@@ -529,6 +535,7 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
       ${pkgs.stdenv.hostPlatform.system} "$TMPDIR/native-worker-web"
     ${runNativeWorkerGateway "dynamic"}
     ${runNativeWorkerGateway "published"}
+    ${runNativeWorkerGateway "planned-published"}
     ${runBuildNotifications}
     mkdir "$TMPDIR/remote-evaluation-admission"
     ${pkgs.coreutils}/bin/timeout --kill-after=5s 120s \
