@@ -93,6 +93,7 @@ See the {ref "system-architecture"}[deployment diagrams] for one host, remote ev
 :::
 
 {ref "design-measurements"}[Measurements] inform placement. {ref "design-accounting"}[Accounting] assigns costs to actual work.
+The {ref "placement-source-map"}[placement source map] traces one proposal from the model to Lean modules and service entry points.
 
 {include 0 HydraDocs.Design}
 {include 0 HydraDocs.Semantics}

@@ -5,11 +5,6 @@ name           = "hydra-lib-evaluation-shards"
 warningAsError = true
 
 [[require]]
-git  = "https://github.com/leanprover-community/batteries"
-name = "batteries"
-rev  = "87486d547af639cb39c01f0d2f8025aa47d7dde1"
-
-[[require]]
 name = "hydra-lib-evaluation"
 path = "../runtime"
 
@@ -28,18 +23,6 @@ path = "../../placement/engine"
 [[require]]
 name = "hydra-lib-registry-realization-api"
 path = "../../registry/realization-api"
-
-[[require]]
-name = "hydra-lib-sql"
-path = "../../sql/core"
-
-[[require]]
-name = "hydra-lib-sql-sqlite"
-path = "../../sql/implementations/sqlite"
-
-[[require]]
-name = "hydra-lib-store-api"
-path = "../../store/api"
 
 [[lean_lib]]
 globs = [ "HydraEvaluationShards.+" ]

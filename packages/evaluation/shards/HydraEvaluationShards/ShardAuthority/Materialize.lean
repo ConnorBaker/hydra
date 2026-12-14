@@ -3,7 +3,7 @@ module
 public import HydraEvaluationShards.ParallelEvaluation
 public import HydraRegistryRealizationApi.RealizationRegistration
 public import HydraEvaluationShards.ShardAuthority.JournalBinding
-public import HydraEvaluationShards.ShardAuthority.SQLite
+public import HydraEvaluationShards.ShardAuthority.Registry
 public import HydraEvaluation.IetsJournal.Reader
 import HydraFoundation.Hex
 
@@ -41,8 +41,8 @@ public def parentInput (input : ParallelEvaluation.Input) : String :=
   | some operation => (toJson (input.source, snapshot, context, Hex.encode operation)).compress
 
 /-- The immutable shard authority record for the accepted parent. -/
-public def parentFor (attempt : Attempt) (input : ParallelEvaluation.Input) (root : SQLite.Obligation) :
-    SQLite.Parent :=
+public def parentFor (attempt : Attempt) (input : ParallelEvaluation.Input) (root : Ledger.Obligation) :
+    Ledger.Parent :=
   ⟨parentId attempt, parentInput input, root⟩
 
 /-- The exact producer namespace, attempt, origin store, and evaluator
@@ -55,7 +55,7 @@ public def workerIdentity (origin : ParallelEvaluation.Attribution) : String :=
   (JournalBinding.Identity.ofAttempt origin.authority origin.attempt origin.originStore origin.binding).worker
 
 /-- Find the exact producer and artifact origin retained with a citation. -/
-public def Report.producer (report : SQLite.Report) : Except String JournalIdentity :=
+public def Report.producer (report : Ledger.Report) : Except String JournalIdentity :=
   JournalBinding.Identity.parse report.assignment.worker
 
 /-- Canonical positive fact. Object fields give outputs name-based identity,
@@ -71,7 +71,7 @@ public def positiveProjection (report : Iets.Report) : Option (List String × St
   report.result.toOption.map fun job => (report.name, positiveFact job)
 
 /-- Interpret a canonical positive fact for selection or realization. -/
-public def Report.job (report : SQLite.Report) : Except String Iets.Job := do
+public def Report.job (report : Ledger.Report) : Except String Iets.Job := do
   let fact ← (← Json.parse report.fact).getObj?
   let record := Json.mkObj (("attrPath", toJson report.name) :: fact.toList)
   let .ok job := (← Iets.decodeReport record).result | throw "expected an accepted positive report"
@@ -82,16 +82,16 @@ public def Report.job (report : SQLite.Report) : Except String Iets.Job := do
 selected request. Ordinal, assignment, and store belong to its first citation. -/
 public abbrev SelectedIntent := Intent Attempt (List String) String ByteArray
 
-public def intentFor (parentAttempt : Attempt) (canonical : SQLite.Report) (selection : String) :
+public def intentFor (parentAttempt : Attempt) (canonical : Ledger.Report) (selection : String) :
     Except String SelectedIntent := do
   unless canonical.parent.id == parentId parentAttempt do
     throw "accepted report belongs to a different parent attempt"
   return ⟨⟨parentAttempt, canonical.name, selection⟩, canonical.ordinal, (toJson canonical).compress.toUTF8⟩
 
 /-- Recover the first citation stored with a shard realization request. -/
-public def SelectedIntent.report? (intent : SelectedIntent) : Except String SQLite.Report := do
+public def SelectedIntent.report? (intent : SelectedIntent) : Except String Ledger.Report := do
   let some text := String.fromUTF8? intent.evidence | throw "report citation is not UTF-8"
-  let report : SQLite.Report ← Json.parse text >>= fromJson?
+  let report : Ledger.Report ← Json.parse text >>= fromJson?
   let reconstructed ← intentFor intent.origin.attempt report intent.origin.selection
   unless reconstructed = intent do throw "retained citation does not match the realization intent"
   return report
@@ -103,12 +103,12 @@ context, source contents, and origin store of the worker. -/
 public structure ReportReader where
   input : ParallelEvaluation.Input
   origin : ParallelEvaluation.Attribution
-  owns : SQLite.Obligation → List String → Bool
+  owns : Ledger.Obligation → List String → Bool
   reader : Journal.Reader ByteArray ParallelEvaluation.Row IetsJournal.TerminalOutcome
 
 /-- Check that the provisioned route names this exact parent and journal. -/
-public def ReportReader.matches (journal : ReportReader) (parent : SQLite.Parent)
-    (assignment : SQLite.Assignment) : Bool :=
+public def ReportReader.matches (journal : ReportReader) (parent : Ledger.Parent)
+    (assignment : Ledger.Assignment) : Bool :=
   let origin := journal.origin
   journal.input.invocation == parent.id && origin.invocation == parent.id &&
     parentInput journal.input == parent.input && origin.snapshot == journal.input.snapshot &&
@@ -117,8 +117,8 @@ public def ReportReader.matches (journal : ReportReader) (parent : SQLite.Parent
 /-- Verify the committed report at the cited ordinal before accepting a fresh
 submission. An unavailable row leaves verification uncertain. The registry
 performs the current epoch comparison with the eventual write. -/
-public def checkReport (resolve : SQLite.Parent → SQLite.Obligation → SQLite.Assignment →
-    IO (Option ReportReader)) : SQLite.CheckReport := fun obligation report => do
+public def checkReport (resolve : Ledger.Parent → Ledger.Obligation → Ledger.Assignment →
+    IO (Option ReportReader)) : Ledger.CheckReport := fun obligation report => do
   let some journal ← resolve report.parent obligation report.assignment | return false
   let origin := journal.origin
   unless obligation.id == report.shard && journal.matches report.parent report.assignment &&
@@ -143,11 +143,11 @@ public abbrev RegistrationRegistry := RealizationHandoff.Registry Attempt (List 
 /-- Registration attempts preserve an uncertain reply alongside the intent
 that can be retried. -/
 public structure Materialized where
-  canonical : SQLite.Report
+  canonical : Ledger.Report
   registrations : Except String (Array (SelectedIntent × Except IO.Error Result))
 
 private def register (realizations : RegistrationRegistry) (parentAttempt : Attempt)
-    (select : Select) (canonical : SQLite.Report) : IO Materialized := do
+    (select : Select) (canonical : Ledger.Report) : IO Materialized := do
   let intents : Except String (Array SelectedIntent) := do
     let job ← Report.job canonical
     (select canonical.name job).mapM (intentFor parentAttempt canonical)
@@ -174,9 +174,9 @@ public inductive Observation where
 /-- Accept a positive event at the current assignment and register selected
 realizations from the authority's canonical citation. A diagnostic is returned
 as an observation. Parent coverage has its own certificate and authority. -/
-public def accept (authority : SQLite.Registry) (realizations : RegistrationRegistry) (select : Select)
-    (parentAttempt : Attempt) (input : ParallelEvaluation.Input) (root : SQLite.Obligation)
-    (shard : String) (assignment : SQLite.Assignment) (event : ParallelEvaluation.Event) :
+public def accept (authority : Ledger.Registry) (realizations : RegistrationRegistry) (select : Select)
+    (parentAttempt : Attempt) (input : ParallelEvaluation.Input) (root : Ledger.Obligation)
+    (shard : String) (assignment : Ledger.Assignment) (event : ParallelEvaluation.Event) :
     IO (Except Failure Observation) := do
   let parent := parentFor parentAttempt input root
   let origin := event.origin
@@ -187,7 +187,7 @@ public def accept (authority : SQLite.Registry) (realizations : RegistrationRegi
   match event.report.result with
   | .error diagnostic => return .ok (.diagnostic diagnostic)
   | .ok job =>
-    let report : SQLite.Report := ⟨parent, shard, assignment, event.ordinal, event.report.name, positiveFact job⟩
+    let report : Ledger.Report := ⟨parent, shard, assignment, event.ordinal, event.report.name, positiveFact job⟩
     match ← authority.acceptReport report with
     | .unauthorized => return .error .unauthorized
     | .conflict => return .error .conflict
@@ -196,7 +196,7 @@ public def accept (authority : SQLite.Registry) (realizations : RegistrationRegi
 
 /-- Rebuild realization registrations from the parent's retained positives.
 Recovery needs neither a live producer nor a parent coverage certificate. -/
-public def reconcile (authority : SQLite.Registry) (realizations : RegistrationRegistry) (select : Select)
+public def reconcile (authority : Ledger.Registry) (realizations : RegistrationRegistry) (select : Select)
     (parentAttempt : Attempt) : IO (Option (Array Materialized)) := do
   let some reports ← authority.reports (parentId parentAttempt) | return none
   return some (← reports.mapM (register realizations parentAttempt select))

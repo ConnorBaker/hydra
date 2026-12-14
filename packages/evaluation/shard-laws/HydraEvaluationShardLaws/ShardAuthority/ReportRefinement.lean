@@ -1,6 +1,6 @@
 module
 
-public import HydraEvaluationShards.ShardAuthority.SQLite
+public import HydraEvaluationShards.ShardAuthority.Registry
 public import HydraSessions.AuthorityCall
 import all HydraSessions.AuthorityCall
 public import HydraExecutionLaws.ShardReportAuthority
@@ -16,30 +16,31 @@ the authority operation at its effect, independently of a response reaching
 the caller.
 -/
 
-namespace Hydra.Controller.ShardAuthority.SQLite.ReportRefinement
+namespace Hydra.Controller.ShardAuthority.ReportRefinement
 
 open Cslib
+open Hydra.Controller.ShardAuthority.Ledger (Parent Report ReportResult)
 open Hydra.Controller.ShardAuthority Hydra.Protocol
 open Hydra.Evaluation
 
-public abbrev Citation := ShardReportIdentity.Report SQLite.Parent (List String)
+public abbrev Citation := ShardReportIdentity.Report Parent (List String)
   (ShardReportAuthority.Producer String String) String
-public abbrev Reply := ShardReportIdentity.Reply SQLite.Parent (List String)
+public abbrev Reply := ShardReportIdentity.Reply Parent (List String)
   (ShardReportAuthority.Producer String String) String
 public abbrev Frontier := ShardAuthority.State String String String String String (List String)
-public abbrev History := ShardReportIdentity.State SQLite.Parent (List String)
+public abbrev History := ShardReportIdentity.State Parent (List String)
   (ShardReportAuthority.Producer String String) String
 public abbrev Ledger := Frontier × History
 
 /-- Interpret the controller's citation, retaining its parent, scope, producer
 fence, ordinal, segmented job name, and positive fact. -/
-@[expose] public def cite (report : SQLite.Report) : Citation :=
+@[expose] public def cite (report : Report) : Citation :=
   ⟨report.parent, report.name, (report.shard, ⟨report.assignment.epoch, report.assignment.worker⟩),
     report.ordinal, report.fact⟩
 
 /-- The controller registers selected work using the canonical citation returned
 by either successful authority outcome. -/
-@[expose] public def observe : SQLite.ReportResult → Reply
+@[expose] public def observe : ReportResult → Reply
   | .recorded canonical | .replayed canonical => .accepted (cite canonical)
   | .conflict => .conflict
   | .unauthorized => .unauthorized
@@ -47,7 +48,7 @@ by either successful authority outcome. -/
 /-- The policy and input of one parent admission authority. -/
 public structure Contract where
   /-- The immutable parent and its input context. -/
-  parent : SQLite.Parent
+  parent : Parent
   /-- Interpret the obligations and evidence used by the parent authority. -/
   policy : ShardAuthority.Policy String String String String (List String)
   /-- The cited row was committed by the attributed journal for this input. -/
@@ -57,7 +58,7 @@ public structure Contract where
 journal check is evidence for `boundInput`. The current frontier independently
 determines the effect of a fresh submission. -/
 @[expose] public noncomputable def Contract.perform (contract : Contract) (ledger : Ledger)
-    (submitted : SQLite.Report) : Reply × Ledger :=
+    (submitted : Report) : Reply × Ledger :=
   let (reply, reports) := ShardReportAuthority.admit ledger.1 contract.policy.denote contract.parent
     contract.boundInput ledger.2 (cite submitted)
   (reply, ledger.1, reports)
@@ -71,13 +72,13 @@ replace the child while retaining the report history. -/
 
 /-- Reuse the request and reply choreography and its local retry session at
 the report receipt boundary. -/
-public noncomputable abbrev Contract.network (contract : Contract) (submitted : SQLite.Report) :=
+public noncomputable abbrev Contract.network (contract : Contract) (submitted : Report) :=
   AuthorityCall.network contract.perform submitted contract.replacement
 
 /-- A successfully delivered report receipt in the projected CSLib endpoints
 carries the parent's result for the exact submitted citation. -/
-public theorem exchange_trace (contract : Contract) (ledger : Ledger) (submitted : SQLite.Report)
-    (initial : AuthorityCall.Value SQLite.Report Reply) :
+public theorem exchange_trace (contract : Contract) (ledger : Ledger) (submitted : Report)
+    (initial : AuthorityCall.Value Report Reply) :
     ∃ final,
       (AuthorityCall.endpointLts contract.perform ledger).MTr (AuthorityCall.initial submitted initial)
         [.com .client .service (.request submitted),
@@ -88,7 +89,7 @@ public theorem exchange_trace (contract : Contract) (ledger : Ledger) (submitted
 
 /-- Hide the parent effects to recover the submitting role's well-typed
 session. Every retry sends the exact original report. -/
-public theorem project_trace {contract : Contract} {submitted : SQLite.Report}
+public theorem project_trace {contract : Contract} {submitted : Report}
     {before after : AuthorityCall.World contract.perform submitted} {events}
     (trace : (contract.network submitted).MTr before events after) :
     (AuthorityCall.caller submitted (AuthorityCall.Supports contract.perform submitted)).MTr
@@ -97,8 +98,8 @@ public theorem project_trace {contract : Contract} {submitted : SQLite.Report}
 
 /-- The paired observations in the two sides of the cut. In both cases the
 caller retries the fixed report and then observes the reported outcome. -/
-public def Recovers (contract : Contract) (submitted : SQLite.Report) (before after : Ledger)
-    (result : SQLite.ReportResult) : Prop :=
+public def Recovers (contract : Contract) (submitted : Report) (before after : Ledger)
+    (result : ReportResult) : Prop :=
   ∃ events, events.filterMap id =
     [.call submitted, .cut submitted, .call submitted, .response submitted (observe result)] ∧
     (contract.network submitted).MTr (before, .ready) events (after, .answered (observe result))
@@ -109,7 +110,7 @@ committed, the retry recovers its historical citation. If it had not, the
 retry cannot add a fresh predecessor receipt. The earlier journal check was
 valid in both cases. Treating it as authority to write would instead accept
 the stale report. -/
-public theorem replacement_across_cut (contract : Contract) (ledger : Ledger) (submitted : SQLite.Report)
+public theorem replacement_across_cut (contract : Contract) (ledger : Ledger) (submitted : Report)
     (operation worker : String)
     (freshClaim : ledger.1.records operation = none)
     (checked : ShardReportAuthority.Authorized ledger.1 contract.policy.denote contract.parent
@@ -166,4 +167,4 @@ public theorem replacement_across_cut (contract : Contract) (ledger : Ledger) (s
       (.stepL (deliver replaced (ShardReportIdentity.Reply.unauthorized : Reply) ⟨replaced, replaced, fenced⟩)
         .refl)))))
 
-end Hydra.Controller.ShardAuthority.SQLite.ReportRefinement
+end Hydra.Controller.ShardAuthority.ReportRefinement

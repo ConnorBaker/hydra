@@ -1,4 +1,4 @@
-import HydraEvaluationShards.ShardAuthority.IetsCoverage
+import HydraEvaluationShardSQLite.IetsCoverage
 
 open Hydra.Controller.ShardAuthority
 open Hydra.Controller.ShardAuthority.IetsCoverage

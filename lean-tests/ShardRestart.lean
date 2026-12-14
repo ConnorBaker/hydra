@@ -1,5 +1,5 @@
 import HydraEvaluationShards.ShardAuthority.Materialize
-import HydraEvaluationShards.ShardAuthority.Sealing
+import HydraEvaluationShardSQLite.Sealing
 import HydraRegistrySQLite.RealizationRegistration
 import HydraEvaluationSQLite.Journal
 

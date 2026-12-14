@@ -202,6 +202,11 @@ def check_component_imports(graph, roots, libraries):
     )
     # The gateway still supports local jobsets via the direct Iets controller.
     evaluator_launch = (*evaluator_service, "HydraNix.Iets", "HydraNix.IetsContext")
+    shard_storage = ("hydra-lib-evaluation-shard-sqlite", *sql)
+    shard_peers = (
+        "hydra-lib-admission", "hydra-lib-evaluation-shard-grpc",
+        "hydra-lib-evaluation-rpc", "hydra-lib-evaluation-postgres", "hydra-lib-evaluation-sqlite",
+    )
     named_sweep_providers = (
         "hydra-lib-worker-filesystem",
         *sql, "hydra-lib-transport",
@@ -238,11 +243,11 @@ def check_component_imports(graph, roots, libraries):
             "hydra-lib-transport", *sql,
         ),
         "hydra-lib-evaluation-laws": (
-            "hydra-lib-evaluation-shards", "hydra-lib-evaluation-shard-laws",
+            "hydra-lib-evaluation-shards", "hydra-lib-evaluation-shard-laws", "hydra-lib-evaluation-shard-sqlite",
             "hydra-lib-evaluation-sqlite", "hydra-lib-evaluation-rpc", "hydra-lib-transport", *sql,
         ),
         "HydraEvaluation.ShardAuthority.*": (
-            "hydra-lib-evaluation-shards", "hydra-lib-evaluation-shard-laws",
+            "hydra-lib-evaluation-shards", "hydra-lib-evaluation-shard-laws", "hydra-lib-evaluation-shard-sqlite",
             "hydra-lib-evaluation-sqlite", "hydra-lib-evaluation-rpc", "hydra-lib-transport", *sql,
         ),
         "hydra-lib-evaluation-shard-laws": (
@@ -390,10 +395,9 @@ def check_component_imports(graph, roots, libraries):
             "hydra-lib-evaluation-linux", "hydra-lib-metering-linux",
         ),
         "hydra-lib-evaluation-shard-grpc": evaluator_launch,
-        "hydra-lib-evaluation-shards": (
-            "hydra-lib-admission", "hydra-lib-evaluation-shard-grpc",
-            "hydra-lib-evaluation-rpc", "hydra-lib-evaluation-postgres", "hydra-lib-evaluation-sqlite",
-        ),
+        "hydra-lib-evaluation-shards": (*shard_peers, *shard_storage),
+        "hydra-lib-evaluation-shard-sqlite": shard_peers,
+        "HydraEvaluationShardLaws.ShardAuthority.ReportRefinement": shard_storage,
         "hydra-lib-evaluation-sqlite": (
             "hydra-lib-evaluation-postgres", "hydra-lib-evaluation-rpc", "hydra-lib-evaluation-shards",
         ),

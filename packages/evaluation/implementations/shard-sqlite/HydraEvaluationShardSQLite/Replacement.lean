@@ -1,7 +1,7 @@
 module
 
 public import HydraEvaluation.ShardAuthority.Replacement
-public import HydraEvaluationShards.ShardAuthority.IetsRun
+public import HydraEvaluationShardSQLite.IetsRun
 
 /-! Compile a fixed Iets partition's initial claims and replacements to the
 same durable authority commands. Each chunk and assignment epoch has a

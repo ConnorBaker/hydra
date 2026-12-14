@@ -1,8 +1,8 @@
 module
 
-public import HydraEvaluationShards.ShardAuthority.SQLite
+public import HydraEvaluationShardSQLite.Registry
 public import HydraEvaluationShards.ShardAuthority.JournalBinding
-public import HydraEvaluationShards.ShardAuthority.ReplayCheckpoint
+public import HydraEvaluationShardSQLite.ReplayCheckpoint
 public import HydraStoreApi.Evaluation
 public import HydraEvaluation.Remote
 import HydraSqlSQLite.Client

@@ -1,15 +1,15 @@
 module
 
-public import HydraEvaluationShards.ShardAuthority.IetsRun
+public import HydraEvaluationShardSQLite.IetsRun
 import all HydraEvaluationApi.Journal
-import all HydraEvaluationShards.ShardAuthority.IetsRun
+import all HydraEvaluationShardSQLite.IetsRun
 import all HydraEvaluationShards.ShardAuthority.Materialize
 import all HydraEvaluationShards.ParallelEvaluation
 import HydraFoundation.EST
 import all Init.System.ST
-import all HydraEvaluationShards.ShardAuthority.SQLite
-import all HydraEvaluationShards.ShardAuthority.Sealing
-import all HydraEvaluationShards.ShardAuthority.IetsCoverage
+import all HydraEvaluationShardSQLite.Registry
+import all HydraEvaluationShardSQLite.Sealing
+import all HydraEvaluationShardSQLite.IetsCoverage
 public import HydraExecutionLaws.DistributedEvaluation
 public import HydraEvaluationLaws.ShardAuthority.Positive
 

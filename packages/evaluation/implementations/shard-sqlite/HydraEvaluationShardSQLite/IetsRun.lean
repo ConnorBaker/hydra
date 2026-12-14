@@ -1,8 +1,8 @@
 module
 
 public import HydraEvaluationShards.ShardAuthority.Materialize
-public import HydraEvaluationShards.ShardAuthority.Sealing
-public import HydraEvaluationShards.ShardAuthority.IetsCoverage
+public import HydraEvaluationShardSQLite.Sealing
+public import HydraEvaluationShardSQLite.IetsCoverage
 import Batteries.Data.List.Basic
 import Std.Data.HashMap
 import Std.Data.HashSet.Basic

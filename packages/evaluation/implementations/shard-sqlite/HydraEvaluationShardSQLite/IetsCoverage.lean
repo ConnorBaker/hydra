@@ -1,7 +1,7 @@
 module
 
 public import HydraEvaluationShards.ShardAuthority.Materialize
-public import HydraEvaluationShards.ShardAuthority.Sealing
+public import HydraEvaluationShardSQLite.Sealing
 import Std.Data.HashSet.Basic
 
 /-!

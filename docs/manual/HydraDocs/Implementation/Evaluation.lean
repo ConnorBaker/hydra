@@ -35,16 +35,16 @@ import HydraQueue.ReportMaterialization
 import HydraQueue.ReportMaterialization.Core
 import HydraQueueLaws.ReportMaterialization.Streaming
 import HydraRegistrySQLite.RealizationRegistration
-import HydraEvaluationShards.ShardAuthority.IetsCoverage
-import HydraEvaluationShards.ShardAuthority.IetsRun
+import HydraEvaluationShardSQLite.IetsCoverage
+import HydraEvaluationShardSQLite.IetsRun
 import HydraEvaluationShards.ShardAuthority.JournalBinding
 import HydraEvaluationShards.ShardAuthority.Materialize
 import HydraEvaluationLaws.ShardAuthority.Replacement
-import HydraEvaluationShards.ShardAuthority.Replacement
-import HydraEvaluationShards.ShardAuthority.ReplayCheckpoint
-import HydraEvaluationShards.ShardAuthority.SQLite
-import HydraEvaluationShardLaws.ShardAuthority.SQLite.ReportRefinement
-import HydraEvaluationShards.ShardAuthority.Sealing
+import HydraEvaluationShardSQLite.Replacement
+import HydraEvaluationShardSQLite.ReplayCheckpoint
+import HydraEvaluationShardSQLite.Registry
+import HydraEvaluationShardLaws.ShardAuthority.ReportRefinement
+import HydraEvaluationShardSQLite.Sealing
 import HydraEvaluation.Capture
 import HydraNix.DerivationEvidence
 import HydraNix.Outputs
@@ -544,7 +544,7 @@ History continuity, callback effects and dispatch timing need separate evidence.
 
 ## Which child reports can the parent accept?
 
-:::definition "sqlite-shard-frontier" (parent := "shard-discovery-implementation") (uses := "scoped-shard-frontier, shard-settlement-receipt") (lean := "Hydra.Controller.ShardAuthority.SQLite.openRegistry, Hydra.Controller.ShardAuthority.SQLite.Registry.ensurePartition, Hydra.Controller.ShardAuthority.SQLite.initialPartition_exact, Hydra.Controller.ShardAuthority.SQLite.initialPartition_perm, Hydra.Controller.ShardAuthority.SQLite.Registry.submit, Hydra.Controller.ShardAuthority.SQLite.Registry.snapshot")
+:::definition "sqlite-shard-frontier" (parent := "shard-discovery-implementation") (uses := "scoped-shard-frontier, shard-settlement-receipt") (lean := "Hydra.Controller.ShardAuthority.SQLite.openRegistry, Hydra.Controller.ShardAuthority.Ledger.Registry.ensurePartition, Hydra.Controller.ShardAuthority.Ledger.initialPartition_exact, Hydra.Controller.ShardAuthority.Ledger.initialPartition_perm, Hydra.Controller.ShardAuthority.Ledger.Registry.submit, Hydra.Controller.ShardAuthority.Ledger.Registry.snapshot")
 For an immutable parent, check scope and settlement before comparing operation and current child epoch at write time. One transaction can retire the predecessor, install all declared successors and retain the receipt.
 
 Dynamic initialization installs the root obligation. Static initialization commits parent, partition descriptor and peers atomically. Normalization preserves distinct-key nonempty inventories independent of order. Deployment must justify partition coverage. Exact retries recover the binding across peer retirement and controller restart.
@@ -552,21 +552,21 @@ Dynamic initialization installs the root obligation. Static initialization commi
 SQLite batches ≥64 KiB use stdin with unchanged connection and exit checks. Linux tests accept and replay positive and partial-failure seal bindings exceeding the argument limit.
 :::
 
-:::definition "sqlite-shard-positive-receipts" (parent := "shard-discovery-implementation") (uses := "sqlite-shard-frontier, canonical-shard-report-citation") (lean := "Hydra.Controller.ShardAuthority.SQLite.Report, Hydra.Controller.ShardAuthority.SQLite.Registry.acceptReport, Hydra.Controller.ShardAuthority.SQLite.Registry.reports")
+:::definition "sqlite-shard-positive-receipts" (parent := "shard-discovery-implementation") (uses := "sqlite-shard-frontier, canonical-shard-report-citation") (lean := "Hydra.Controller.ShardAuthority.Ledger.Report, Hydra.Controller.ShardAuthority.Ledger.Registry.acceptReport, Hydra.Controller.ShardAuthority.Ledger.Registry.reports")
 Fresh positives require current scope, assignment and validated ordinal. Store the physical receipt and first citation per segmented name. Historical replay recovers that citation across reassignment. Compatible replacements preserve it. Conflicting facts are refused.
 :::
 
 :::definition "shard-report-realization-materialization" (parent := "shard-discovery-implementation") (uses := "sqlite-shard-positive-receipts, remote-evaluation-chunks, realization-registration-replay") (lean := "Hydra.Controller.ShardAuthority.Materialize.workerIdentity, Hydra.Controller.ShardAuthority.Materialize.checkReport, Hydra.Controller.ShardAuthority.Materialize.accept, Hydra.Controller.ShardAuthority.Materialize.intentFor, Hydra.Controller.ShardAuthority.Materialize.reconcile")
-Check parent input, assigned journal row and normalized positive fact. Return diagnostics separately. Agreement after replacement preserves the first journal, ordinal and origin store.
+The registry provider must check parent input, assigned journal row and normalized positive fact. Materialization trusts the canonical citation it returns. Return diagnostics separately. Agreement after replacement preserves the first journal, ordinal and origin store.
 
 After positive commit, register by parent attempt, segmented name and entire selection using the first citation. Sweeps reuse citation and selection policy after interruption or reply loss. Provisioning supplies scope, epoch and durable producer binding.
 :::
 
-:::theorem "shard-report-receipt-session" (parent := "shard-discovery-implementation") (uses := "shard-settlement-receipt, canonical-shard-report-citation") (lean := "Hydra.Controller.ShardAuthority.SQLite.ReportRefinement.cite, Hydra.Controller.ShardAuthority.SQLite.ReportRefinement.observe, Hydra.Controller.ShardAuthority.SQLite.ReportRefinement.exchange_trace, Hydra.Controller.ShardAuthority.SQLite.ReportRefinement.project_trace")
+:::theorem "shard-report-receipt-session" (parent := "shard-discovery-implementation") (uses := "shard-settlement-receipt, canonical-shard-report-citation") (lean := "Hydra.Controller.ShardAuthority.ReportRefinement.cite, Hydra.Controller.ShardAuthority.ReportRefinement.observe, Hydra.Controller.ShardAuthority.ReportRefinement.exchange_trace, Hydra.Controller.ShardAuthority.ReportRefinement.project_trace")
 Interpret a SQLite report by parent, scope, assignment, ordinal, name and fact. New and replayed receipts supply the canonical registration citation. Hiding authority effects and replacements yields a finite caller trace of the two-role choreography.
 :::
 
-:::theorem "shard-report-replacement-cut" (parent := "shard-discovery-implementation") (uses := "shard-report-receipt-session") (lean := "Hydra.Controller.ShardAuthority.SQLite.ReportRefinement.replacement_across_cut")
+:::theorem "shard-report-replacement-cut" (parent := "shard-discovery-implementation") (uses := "shard-report-receipt-session") (lean := "Hydra.Controller.ShardAuthority.ReportRefinement.replacement_across_cut")
 A cut can hide either side of first positive commit. After replacement, retry refuses an uncommitted predecessor report or recovers the committed citation, leaving authority state unchanged. Guard on assignment at effect. An earlier journal check alone admits the stale write. {bpref "durable-shard-runtime-refinement"}[Runtime correspondence] remains open.
 :::
 
@@ -598,7 +598,7 @@ Gateway allowance is independent of trigger and profile. Positive allowances ena
 :::definition "iets-durable-replay-checkpoint" (parent := "shard-discovery-implementation") (uses := "iets-shard-replay-budget, sqlite-shard-positive-receipts") (lean := "Hydra.Controller.ShardAuthority.ReplayCheckpoint.openSQLite, Hydra.Controller.ShardAuthority.ReplayCheckpoint.Store.verify, Hydra.Controller.ShardAuthority.Sealing.Observation.checkpointReplay, Hydra.Controller.ShardAuthority.IetsCoverage.Manifest.complete_append")
 Ordinary replay combines terminal success with per-report checks composable over consecutive ranges. Match parent, retired assignment, settlement, policy version, journal and terminal count. SQLite compares normalized positives with immutable receipts and canonical facts atomically with ordinal advance. Decision awaits every terminal count and parent policy.
 
-Reopening probes ordinal zero for expiry, marker and source. Missing routes, binding changes and compaction block certification. Successive passes can exceed one allowance cumulatively while holding only the new event page. Parent closure still reads positive ledger and frontier together. SQLite and journal correspondence remain open.
+Reopening probes ordinal zero for expiry, marker and source. The provider must retain one journal history across passes. A replacement journal with the same binding and terminal count could otherwise combine a previously checked prefix with a different suffix. Missing routes, binding changes and compaction block certification. Successive passes can exceed one allowance cumulatively while holding only the new event page. Parent closure still reads positive ledger and frontier together. SQLite and journal correspondence remain open.
 :::
 
 :::definition "iets-report-ownership" (parent := "shard-discovery-implementation") (uses := "iets-shard-headless-run, iets-durable-replay-checkpoint") (lean := "Hydra.Controller.ParallelEvaluation.reportInScope, Hydra.Controller.ParallelEvaluation.runAssigned, Hydra.Controller.ShardAuthority.IetsRun.Config.replayChildren, Hydra.Controller.ShardAuthority.IetsCoverage.Manifest.allowsReport")

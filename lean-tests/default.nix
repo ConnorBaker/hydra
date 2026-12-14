@@ -438,6 +438,7 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
   check_lean --run ${./IetsUnsatisfied.lean} ${pkgs.sqlite.bin}/bin/sqlite3 "$PWD/iets-unsatisfied.sqlite3"
   check_lean --run ${./PromotionGuards.lean}
   check_lean --run ${./PromotionPartitionFence.lean}
+  check_lean --run ${./ShardRegistry.lean}
   check_lean --run ${./ShardReports.lean} ${pkgs.sqlite.bin}/bin/sqlite3 "$PWD/shard-reports.sqlite3"
   check_lean --run ${./ShardMaterialize.lean} ${pkgs.sqlite.bin}/bin/sqlite3 "$PWD/shard-materialize.sqlite3"
   for mode in typed-seed typed-close; do

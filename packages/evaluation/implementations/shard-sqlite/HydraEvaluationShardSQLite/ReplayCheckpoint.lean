@@ -1,7 +1,7 @@
 module
 
 public import HydraEvaluationShards.ShardAuthority.JournalBinding
-public import HydraEvaluationShards.ShardAuthority.SQLite
+public import HydraEvaluationShardSQLite.Registry
 import HydraSqlSQLite.Client
 
 /-! Durably verify bounded portions of a settled producer's journal. The

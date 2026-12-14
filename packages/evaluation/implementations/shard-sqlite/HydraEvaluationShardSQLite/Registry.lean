@@ -1,10 +1,8 @@
 module
 
-public import Lean.Data.Json
+public import HydraEvaluationShards.ShardAuthority.Registry
 import HydraSqlSQLite.Client
 import HydraSql.Batch
-import Init.Data.Array.QSort
-import Init.Data.List.Sort
 
 /-!
 # SQLite authority for evaluation scopes
@@ -25,206 +23,16 @@ open Lean
 open Hydra.Sql.SQLite (query initializeStore)
 open Hydra.Sql (encodeBlob)
 
-/-- Stable identity and caller-defined scope that an evaluator must account for. -/
-public structure Obligation where
-  /-- Stable key within the parent. Retired keys remain assigned to their scopes. -/
-  id : String
-  /-- Scope in the interpreter's chosen representation. -/
-  scope : String
-  deriving DecidableEq, Repr, FromJson, ToJson
-
-/-- One accepted evaluation and the exact binding in which its scope is read. -/
-public structure Parent where
-  /-- Stable identity supplied by the request authority. -/
-  id : String
-  /-- Exact encoding of the accepted input and evaluation context. -/
-  input : String
-  /-- The whole request scope. Dynamic registration makes this one outstanding
-  obligation. A static partition installs its submitted peer scopes. -/
-  root : Obligation
-  deriving DecidableEq, Repr, FromJson, ToJson
-
-/-- A nonempty initial inventory indexed by distinct obligation identifiers.
-Sort by identifier so that the durable descriptor ignores presentation order. -/
-public def initialPartition (scopes : Array Obligation) : Option (List Obligation) :=
-  let original := scopes.toList
-  if original ≠ [] ∧ (original.map Obligation.id).Nodup then
-    some (original.mergeSort fun left right => decide (left.id ≤ right.id))
-  else none
-
-/-- Every accepted descriptor contains exactly the requested nonempty inventory
-with distinct keys. Reordering does not change which obligations are installed. -/
-public theorem initialPartition_exact {scopes : Array Obligation} {canonical : List Obligation}
-    (normalized : initialPartition scopes = some canonical) :
-    canonical.Perm scopes.toList ∧ (canonical.map Obligation.id).Nodup ∧ canonical ≠ [] := by
-  simp only [initialPartition] at normalized
-  split at normalized
-  · rename_i valid
-    cases normalized
-    have permuted := List.mergeSort_perm scopes.toList (fun left right => decide (left.id ≤ right.id))
-    refine ⟨permuted, (permuted.map Obligation.id).nodup_iff.mpr valid.2, ?_⟩
-    intro empty
-    rw [empty] at permuted
-    exact valid.1 permuted.symm.eq_nil
-  · simp at normalized
-
-private theorem eq_of_obligation_key {scopes : List Obligation}
-    (distinct : (scopes.map Obligation.id).Nodup) (a b : Obligation)
-    (aMem : a ∈ scopes) (bMem : b ∈ scopes) (sameKey : a.id = b.id) : a = b := by
-  induction scopes with
-  | nil => simp at aMem
-  | cons head tail ih =>
-    have ⟨fresh, uniqueTail⟩ := List.nodup_cons.mp distinct
-    rcases List.mem_cons.mp aMem with rfl | aTail <;> rcases List.mem_cons.mp bMem with rfl | bTail
-    · rfl
-    · exact (fresh (sameKey.symm ▸ List.mem_map_of_mem bTail)).elim
-    · exact (fresh (sameKey ▸ List.mem_map_of_mem aTail)).elim
-    · exact ih uniqueTail aTail bTail
-
-/-- A permutation of the submitted peer inventory produces exactly the same
-descriptor, including for invalid inputs. -/
-public theorem initialPartition_perm {left right : Array Obligation}
-    (permuted : left.toList.Perm right.toList) : initialPartition left = initialPartition right := by
-  have sameShape : (left.toList ≠ [] ∧ (left.toList.map Obligation.id).Nodup) ↔
-      (right.toList ≠ [] ∧ (right.toList.map Obligation.id).Nodup) := by
-    refine and_congr (not_congr ?_) (permuted.map Obligation.id).nodup_iff
-    rw [← List.length_eq_zero_iff, ← List.length_eq_zero_iff, permuted.length_eq]
-  by_cases valid : left.toList ≠ [] ∧ (left.toList.map Obligation.id).Nodup
-  · simp only [initialPartition, ite_eq_left valid, ite_eq_left (sameShape.mp valid)]
-    let leKey (a b : Obligation) := decide (a.id ≤ b.id)
-    have sorted (scopes : List Obligation) : List.Pairwise (fun a b => leKey a b = true)
-        (scopes.mergeSort leKey) := by
-      apply List.pairwise_mergeSort
-      · exact fun _ _ _ ab bc => decide_eq_true (Std.le_trans (of_decide_eq_true ab) (of_decide_eq_true bc))
-      · intro a b
-        simpa only [leKey, Bool.or_eq_true, decide_eq_true_eq] using (Std.le_total (a := a.id) (b := b.id))
-    have leftPerm := List.mergeSort_perm left.toList leKey
-    have rightPerm := List.mergeSort_perm right.toList leKey
-    apply congrArg some
-    refine List.Perm.eq_of_pairwise ?_ (sorted _) (sorted _) (leftPerm.trans (permuted.trans rightPerm.symm))
-    intro a b aMem bMem ab ba
-    exact eq_of_obligation_key valid.2 a b (leftPerm.mem_iff.mp aMem)
-      (permuted.mem_iff.mpr (rightPerm.mem_iff.mp bMem))
-      (Std.le_antisymm (of_decide_eq_true ab) (of_decide_eq_true ba))
-  · simp only [initialPartition, ite_eq_right valid, ite_eq_right ((not_congr sameShape).mp valid)]
-
-/-- Current execution authority for one scope. Epoch zero means unassigned. -/
-public structure Assignment where
-  /-- Stamp incremented by each successful comparison for this obligation. -/
-  epoch : Nat
-  /-- Identity of the worker execution established by the calling protocol.
-  For positive reports it identifies the exact producer journal, including its
-  authority and attempt. -/
-  worker : String
-  deriving DecidableEq, Repr, FromJson, ToJson
-
-/-- Mutations compare one current scope. A settlement carries its certified
-part and the exact description of every deferred successor. -/
-public inductive Command where
-  | claim (id : String) (expectedEpoch : Nat) (worker : String)
-  | settle (id : String) (assignment : Assignment) (covered evidence : String)
-      (successors : Array Obligation)
-  | abandon (id : String) (assignment : Assignment)
-  deriving DecidableEq, Repr, FromJson, ToJson
-
-/-- Classification retained for one command identity under a known parent. -/
-public inductive Receipt where
-  | assigned (assignment : Assignment)
-  | settled
-  | abandoned
-  | refused
-  deriving DecidableEq, Repr
-
-/-- An exact retry recovers the historical receipt even after assignment changes. -/
-public inductive Result where
-  | recorded (receipt : Receipt)
-  | replayed (receipt : Receipt)
-  | conflict
-  | unknownParent
-  deriving DecidableEq, Repr
-
-/-- A parent permanently binds its input and initial obligation inventory. -/
-public inductive Registration where
-  | created
-  | existing
-  | conflict
-  deriving DecidableEq, Repr
-
-/-- One retained scope. A terminal command preserves its historical assignment
-and the evidence and successors supplied with settlement. -/
-public structure Entry where
-  obligation : Obligation
-  predecessor : Option String
-  epoch : Nat
-  worker : Option String
-  terminal : Option Command
-  deriving DecidableEq, Repr, FromJson
-
-/-- A committed observation of one parent's complete retained inventory. -/
-public structure Snapshot where
-  parent : Parent
-  entries : Array Entry
-  deriving DecidableEq, Repr, FromJson
-
-/-- One positive observation from the exact journal bound to a child assignment.
-The worker identity in the assignment names that journal within the scope. -/
-public structure Report where
-  /-- The immutable parent and evaluation input cited by the report. -/
-  parent : Parent
-  /-- The original obligation owned by the producing child. -/
-  shard : String
-  /-- The assignment to which the immutable producer journal belongs. -/
-  assignment : Assignment
-  /-- The committed position in the producer's journal. -/
-  ordinal : Nat
-  /-- The segmented logical job name within the parent. -/
-  name : List String
-  /-- The positive answer normalized under the parent's policy. -/
-  fact : String
-  deriving DecidableEq, Repr, FromJson, ToJson
-
-/-- An accepted compatible answer always recovers the first citation. -/
-public inductive ReportResult where
-  | recorded (canonical : Report)
-  | replayed (canonical : Report)
-  | conflict
-  | unauthorized
-  deriving DecidableEq, Repr
-
-/-- Verify that the exact journal committed this answer at the cited ordinal,
-under the parent's bound input, and that the name belongs to the obligation.
-Bind the producer's effective input context and artifact origin and use the
-policy's canonical encoding of the positive answer. A failed read raises an
-I/O error. The transaction independently checks the assignment. -/
-public abbrev CheckReport := (original : Obligation) → Report → IO Bool
-
-/-- Check the proposed certificate and scope conservation in the immutable
-input and original scope under the stated assignment. This observation can
-be computed before the write. The transaction compares that assignment with
-the live record. A definitive rejection can become a durable refusal. An
-unavailable verification should raise an I/O error. -/
-public abbrev CheckSettlement :=
-  (parent : Parent) → (original : Obligation) → (assignment : Assignment) → (covered evidence : String) →
-    (successors : Array Obligation) → IO Bool
-
-/-- Callable authority for one persistent ledger. Effects can commit even when
-an I/O error leaves their acknowledgement unobserved. Recover using the exact
-original operation and command. -/
-public structure Registry where
-  /-- Bind the parent and install its root obligation in one commit. -/
-  ensure : Parent → IO Registration
-  /-- Bind the parent and install a nonempty, distinct-key initial partition
-  in one commit. The caller establishes that the scopes partition the whole
-  request. Exact retries recover the binding even after the frontier changes. -/
-  ensurePartition : Parent → Array Obligation → IO Registration
-  /-- Submit or recover the command at this parent-scoped operation identity. -/
-  submit : (parent operation : String) → Command → IO Result
-  /-- Observe all retained obligations and their outcomes in one statement. -/
-  snapshot : (parent : String) → IO (Option Snapshot)
-  /-- Accept a fresh report under its exact current assignment, or read its historical receipt. -/
-  acceptReport : Report → IO ReportResult
-  /-- Observe the immutable first citation for each accepted positive name. -/
-  reports : (parent : String) → IO (Option (Array Report))
+-- Keep the SQLite names used by current callers.
+export Ledger (Obligation Parent initialPartition initialPartition_exact initialPartition_perm
+  Assignment Command Command.claim Command.settle Command.settle.inj Command.abandon
+  Receipt Receipt.assigned Receipt.settled Receipt.abandoned Receipt.refused
+  Result Result.recorded Result.replayed Result.conflict Result.unknownParent
+  Registration Registration.created Registration.existing Registration.conflict
+  Entry Snapshot Report ReportResult ReportResult.recorded ReportResult.replayed
+  ReportResult.conflict ReportResult.unauthorized CheckReport CheckSettlement
+  Registry Registry.ensure Registry.ensurePartition Registry.submit Registry.snapshot
+  Registry.acceptReport Registry.reports)
 
 private def schema : String := r#"
 BEGIN IMMEDIATE;
