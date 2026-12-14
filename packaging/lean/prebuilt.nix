@@ -194,11 +194,13 @@ let
         let
           requested = imports group names;
           needsFull = common == [ ] || lib.intersectLists remaining requested != [ ];
-          # The pinned shared Mathlib imports already build this module.
-          # Base-only consumers still need an extension when they import it.
-          inherited = lib.optional (
-            interfaceSets == null && group.name == "mathlib" && needsFull
-          ) "Batteries.Data.List.Basic";
+          # The pinned shared Mathlib imports already build these modules.
+          # Base-only and interface consumers may still need an extension.
+          inherited = lib.optionals (interfaceSets == null && group.name == "mathlib" && needsFull) [
+            "Batteries.Data.List.Basic"
+            "Mathlib.Data.Finset.Basic"
+            "Mathlib.Data.Finset.Image"
+          ];
         in
         extend (if needsFull then full else base) (lib.subtractLists (covered ++ inherited) requested);
     };

@@ -2,5 +2,5 @@
 
 mkLeanLibrary {
   src = ./.;
-  meta.description = "Complete Hydra library and verification imports";
+  meta.description = "Combined Hydra model and verification imports";
 }
