@@ -1,9 +1,8 @@
 module
 
-public import HydraEvaluation.Profiles.Binding
+public import HydraEvaluation.Profiles.LaunchBinding
 public import HydraEvaluation.InputStaging
 public import HydraEvaluation.IetsJournal
-public import HydraEvaluation.ManagedIets.Descriptor
 public import HydraEvaluation.IetsInventoryProfile
 public import HydraEvaluation.IetsInventoryLive
 import HydraEvaluation.NixEvalJobs
@@ -17,29 +16,6 @@ namespace Hydra.Evaluator.Profiles
 
 open Lean Journal
 
-/-- The worker configures the executable and optional managed boundary.
-Both choices are part of the binding checked before Start. -/
-public def nixEvalJobsDescriptor (executable : String) (managed := false) : Except String Json := do
-  unless (System.FilePath.mk executable).isAbsolute && !executable.contains '\x00' do
-    throw "expected an absolute nix-eval-jobs executable"
-  let base := if managed then ManagedIets.profileDescriptor else Json.mkObj []
-  return base.setObjVal! "nixEvalJobs" (toJson executable)
-
-/-- A staged profile binds exactly the root metadata alongside its provider
-and optional managed execution policy. Store routes are never profile data. -/
-public def Profile.inputArtifact? (profile : Profile) : Except String (Option InputStaging.Artifact) := do
-  let some descriptor := profile.bindingDescriptor | return none
-  let .ok raw := descriptor.getObjVal? "inputArtifact" | return none
-  let artifact : InputStaging.Artifact ← fromJson? raw
-  artifact.validate profile.source
-  let managed ← ManagedIets.enabled profile.bindingDescriptor
-  let expected ← match descriptor.getObjVal? "nixEvalJobs" with
-    | .ok value => do nixEvalJobsDescriptor (← value.getStr?) managed
-    | .error _ => pure (if managed then ManagedIets.profileDescriptor else Json.mkObj [])
-  unless descriptor == expected.setObjVal! "inputArtifact" (toJson artifact) do
-    throw "input staging requires an ordinary evaluator profile"
-  return some artifact
-
 /-- Check route agreement now, deferring the actual transfer until a fresh begin. -/
 public def Profile.prepareInput (profile : Profile) (route : Option InputStaging.Route) :
     Except String (IO Unit) := do
@@ -50,42 +26,6 @@ public def Profile.prepareInput (profile : Profile) (route : Option InputStaging
     unless route.profile == profile.key do throw "input staging route belongs to another profile"
     return route.stage profile.source artifact
   | _, _ => throw "input staging requires both a bound artifact and a configured route"
-
-/-- Legacy profiles without this descriptor continue to use Iets. -/
-public def Profile.nixEvalJobs (profile : Profile) : Except String (Option String) := do
-  let some descriptor := profile.bindingDescriptor | return none
-  let staged := (← profile.inputArtifact?).isSome
-  let .ok value := descriptor.getObjVal? "nixEvalJobs" | return none
-  let executable ← value.getStr?
-  let managed ← ManagedIets.enabled profile.bindingDescriptor
-  unless staged || descriptor == (← nixEvalJobsDescriptor executable managed) do
-    throw "nix-eval-jobs cannot be combined with another profile descriptor"
-  return some executable
-
-/-- Recheck the worker-selected executable at each managed handoff. The
-configured default belongs to Iets only. -/
-public def Profile.managedProvider (profile : Profile) (executable : String) :
-    Except String ManagedIets.Provider := do
-  unless ← ManagedIets.enabled profile.bindingDescriptor do throw "expected a managed evaluator profile"
-  unless (System.FilePath.mk executable).isAbsolute && !executable.contains '\x00' &&
-      !profile.source.trimAscii.isEmpty && !profile.source.startsWith "-" &&
-      !profile.source.contains '\x00' && profile.evaluationArgs.all (!·.contains '\x00') do
-    throw "invalid managed executable, source or argument"
-  let some path ← profile.nixEvalJobs | do
-    unless (← profile.inputArtifact?).isSome || profile.bindingDescriptor == some ManagedIets.profileDescriptor do
-      throw "unexpected managed evaluator profile fields"
-    return .iets
-  unless path == executable do throw "managed evaluator differs from the profile executable"
-  return .nixEvalJobs
-
-/-- Resolve the alternate executable and exact profile bytes at both endpoints. -/
-public def Profile.launchBinding (profile : Profile) (executable : String) :
-    Except String (Option String × ByteArray) := do
-  let alternate ← profile.nixEvalJobs
-  let selected := alternate.getD executable
-  if ← ManagedIets.enabled profile.bindingDescriptor then
-    discard <| profile.managedProvider selected
-  return (alternate, profile.binding selected)
 
 public abbrev CaptureResult := Except Capture.Error (Capture.Result (Except Iets.RunError Unit))
 

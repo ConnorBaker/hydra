@@ -4,6 +4,7 @@ public import HydraWeb.Jobsets.Durable
 public import HydraCompletionSQLite.Store
 public import HydraNotificationsSQLite.BuildDecisions
 import HydraNotifications.Notifications.BuildDecisions
+import HydraRegistryRealizationApi.RealizationRegistration
 import HydraRegistrySQLite.JobsetRunRegistry
 import HydraRegistrySQLite.RealizationRegistration
 
@@ -28,7 +29,7 @@ private def decode [FromJson α] (bytes : ByteArray) : IO α := do
   IO.ofExcept (Json.parse text >>= fromJson?)
 
 private def project (read : String → IO String) (scopes : Array Scope) (history : String)
-    (intent : SQLiteRealizationRegistration.SelectedIntent) (key : Hydra.Completion.Key) :
+    (intent : RealizationHandoff.SelectedIntent) (key : Hydra.Completion.Key) :
     IO (Option (Event × Payload)) := do
   let .terminal outcome ← Hydra.Completion.SQLite.readGuardedUsing read key | return none
   let attempt := intent.origin.attempt

@@ -1,4 +1,4 @@
-import HydraQueue.DurableQueue
+import HydraQueueSQLite.DurableQueue
 import HydraRegistrySQLite.JobsetRunRegistry
 import HydraRegistrySQLite.RealizationRegistration
 import HydraCompletionSQLite.Reserved

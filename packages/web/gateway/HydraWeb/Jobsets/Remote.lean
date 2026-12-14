@@ -1,4 +1,5 @@
 import HydraFoundation.EST
+import HydraFoundation.Hex
 import HydraWeb.Jobsets.ReadDetail
 import HydraWeb.Jobsets.Verdict
 import HydraWeb.Jobsets.Recovery
@@ -17,6 +18,7 @@ import HydraWeb.Jobsets.NativeAdmission
 import HydraWeb.Jobsets.NamedQueue
 import HydraWeb.Jobsets.NamedCatalog
 import HydraWorkerRecoveryPostgres.RouteConfig
+import HydraRegistryRealizationApi.RealizationRegistration
 import HydraRegistryColocated.JobsetRunRegistry.ColocatedSQLite
 import HydraAdmission.SharedRealization
 import HydraRegistryPostgres.JobsetRunRegistry
@@ -37,7 +39,7 @@ namespace Hydra.Web.Jobsets
 open Lean Hydra.Controller Hydra.Evaluator Hydra.Jobset
 open Hydra.Evaluator.Journal (Attempt Terminal)
 open Hydra.Completion (GuardedStore Key)
-open Hydra.Controller.RegistrationSql (SelectedIntent)
+open Hydra.Controller.RealizationHandoff (SelectedIntent)
 open DurableEvaluator (Accounting reportConflictMessage)
 
 structure RemoteEvaluator where
@@ -212,7 +214,7 @@ private def pinnedTool (executable : Option System.FilePath) (environment : Stri
 /-- Preserve existing bytes for both direct modes. A planned authority must
 reject an issuer that can bypass the shared proposal journal. -/
 private def workerBinding (headless planned : Bool) (route : ByteArray) : ByteArray :=
-  let worker := toJson (RegistrationSql.encodeHex route)
+  let worker := toJson (Hydra.Hex.encode route)
   if planned then
     (Json.mkObj [("headlessReconciliation", .bool true), ("plannedRealization", .bool true),
       ("worker", worker)]).compress.toUTF8

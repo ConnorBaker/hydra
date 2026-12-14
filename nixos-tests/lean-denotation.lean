@@ -3,7 +3,7 @@ module
 import Hydra
 import HydraAdmission.AdmissionLoop
 import HydraRegistry.EvaluationWork
-import HydraEvaluation.SQLiteJournal
+import HydraEvaluationSQLite.Journal
 import Std.Sync.Mutex
 meta import HydraCompletionSQLite.Reserved
 meta import HydraAdmission.AdmissionLoop
@@ -11,7 +11,7 @@ meta import HydraRegistry.EvaluationWork
 meta import HydraAdmission.Recoverable
 meta import HydraAdmission.SQLiteGrantProposalJournal
 meta import HydraEvaluation.IetsJournal
-meta import HydraEvaluation.SQLiteJournal
+meta import HydraEvaluationSQLite.Journal
 
 open Hydra Hydra.Completion
 

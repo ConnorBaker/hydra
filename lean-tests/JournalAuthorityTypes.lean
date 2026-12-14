@@ -1,6 +1,6 @@
 import HydraQueue.NamedEvaluationConsumer
 import HydraAdmissionRpc.RemoteEvaluationWork.Grpc
-import HydraEvaluation.SQLiteJournal
+import HydraEvaluationSQLite.Journal
 import HydraEvaluation.DerivationPublication.Repair
 
 /-! Ordinary clients keep the authority index across reads, mutations and repair.

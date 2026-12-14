@@ -6,7 +6,7 @@ import HydraQueue.ReportMaterialization
 import HydraRegistrySQLite.RealizationRegistration
 import HydraEvaluationRpc.Grpc.Client
 import HydraEvaluation.IetsJournal
-import HydraEvaluation.SQLiteJournal
+import HydraEvaluationSQLite.Journal
 
 namespace HydraEvaluatorRegistrationTest
 

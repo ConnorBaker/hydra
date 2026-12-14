@@ -1,3 +1,4 @@
+import HydraRegistryRealizationApi.RealizationRegistration
 import HydraWeb.Jobsets.Remote
 import HydraEvaluationLaws.Remote.Poll
 import HydraFoundation.EST
@@ -11,7 +12,7 @@ namespace Hydra.Web.Jobsets.ScheduledRead
 open Hydra.Controller Hydra.Completion Hydra.Evaluator
 open Hydra.Protocol
 open EvaluationEnrollment
-open RegistrationSql (SelectedIntent)
+open RealizationHandoff (SelectedIntent)
 
 local notation "Token" => ST.Internal.Void IO.RealWorld
 local notation "Rows" => Array (SelectedIntent × Key)

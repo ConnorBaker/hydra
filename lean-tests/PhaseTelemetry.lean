@@ -2,7 +2,7 @@ import Batteries.Data.Except
 import HydraCompletionSql.Codec
 import HydraForecast.PhaseTelemetry
 import HydraForecast.PhaseTelemetry.Advice
-import HydraQueue.DurableQueue
+import HydraQueueSQLite.DurableQueue
 
 open Hydra.Scheduler Hydra.Scheduler.PhaseTelemetry Lean
 

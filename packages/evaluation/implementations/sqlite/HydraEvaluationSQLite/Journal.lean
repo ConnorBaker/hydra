@@ -4,7 +4,7 @@ public import HydraEvaluationApi.Journal
 public import HydraEvaluation.JournalAuthority
 public import HydraEvaluation.Prelaunch
 import all HydraEvaluation.JournalAuthority
-import HydraEvaluation.JournalAuthority.SQLite
+import HydraEvaluationSQLite.JournalAuthority
 
 /-! Store attributed evaluator reports and the terminal marker in a local
 SQLite file. Report positions are contiguous within each attempt. A page's

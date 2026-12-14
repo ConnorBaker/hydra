@@ -77,6 +77,10 @@ name = "hydra-lib-queue"
 path = "../../queue/durable"
 
 [[require]]
+name = "hydra-lib-queue-sqlite"
+path = "../../queue/implementations/sqlite"
+
+[[require]]
 name = "hydra-lib-registry"
 path = "../../registry/core"
 

@@ -48,6 +48,10 @@ name = "hydra-lib-admission-rpc"
 path = "packages/admission/implementations/grpc"
 
 [[require]]
+name = "hydra-lib-admission-rpc-laws"
+path = "packages/admission/implementations/grpc-laws"
+
+[[require]]
 name = "hydra-lib-authority"
 path = "packages/execution/authority"
 
@@ -142,6 +146,10 @@ path = "packages/evaluation/implementations/shard-grpc"
 [[require]]
 name = "hydra-lib-evaluation-shards"
 path = "packages/evaluation/shards"
+
+[[require]]
+name = "hydra-lib-evaluation-sqlite"
+path = "packages/evaluation/implementations/sqlite"
 
 [[require]]
 name = "hydra-lib-execution-laws"
@@ -246,6 +254,10 @@ path = "packages/queue/laws"
 [[require]]
 name = "hydra-lib-queue-rpc"
 path = "packages/queue/implementations/grpc"
+
+[[require]]
+name = "hydra-lib-queue-sqlite"
+path = "packages/queue/implementations/sqlite"
 
 [[require]]
 name = "hydra-lib-registry"

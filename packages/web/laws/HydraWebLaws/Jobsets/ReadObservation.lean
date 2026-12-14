@@ -118,9 +118,18 @@ public theorem history_iff {jobs p n epoch id detail} :
 
 open Hydra.Jobset Hydra.Protocol.JobsetRegistryRead
 
-/-- Even a full history page fits in one registry page request. -/
-public theorem history_width : maxHistoryPageSize = Hydra.Controller.JobsetRunRegistry.maxPageSize := by
+/-- The gateway’s widest history request fits within the registry row limit. -/
+public theorem history_width : maxHistoryPageSize ≤ Hydra.Controller.JobsetRunRegistry.maxPageSize := by
   decide +kernel
+
+/-- The registry model preserves the requested history width. Only an
+exhausted snapshot can supply fewer registrations after this cursor. -/
+public theorem history_page_rows (view : Snapshot Scope String Bool LaunchBinding)
+    (scope : Scope) (after : UInt64) {limit : Nat} (width : limit ≤ maxHistoryPageSize) :
+    (observe view (.page scope after limit)).toList =
+      ((view.rows scope).filter fun row => decide (after.toNat < invocation row)).take limit := by
+  simp only [observe, Nat.min_eq_left (Nat.le_trans width history_width), List.toList_toArray]
+  rfl
 
 /-- The durable projection preserves the ordinary history page and its
 final state. No run or build status follows from these registrations. -/

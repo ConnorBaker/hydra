@@ -293,7 +293,7 @@ public structure RunHandle where
   id : Nat
   deriving ToJson, BEq, Repr, DecidableEq, ReflBEq, LawfulBEq
 
-/-- Maximum requested page width, shared with the registry adapter. -/
+/-- Maximum page width accepted by the jobset history interface. -/
 public def maxHistoryPageSize : Nat := 256
 
 /-- Continue after an invocation, retaining the inclusive end of this traversal. -/

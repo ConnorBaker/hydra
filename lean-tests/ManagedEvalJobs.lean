@@ -1,5 +1,5 @@
 import HydraEvaluationLinux.ManagedIets.Detached
-import HydraEvaluation.SQLiteJournal
+import HydraEvaluationSQLite.Journal
 import HydraWeb.Jobsets.IetsDurableEvaluator
 
 open Lean Hydra.Evaluator Hydra.Evaluator.Journal Hydra.Web.Jobsets

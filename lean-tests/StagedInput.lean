@@ -1,8 +1,8 @@
 import HydraWeb.Jobsets.Remote
 import HydraEvaluation.InputStaging
 import HydraEvaluationLinux.ManagedIets.Detached
-import HydraEvaluation.JournalAuthority.SQLite
-import HydraEvaluation.SQLiteJournal
+import HydraEvaluationSQLite.JournalAuthority
+import HydraEvaluationSQLite.Journal
 
 /-! Staging failures at a protected evaluator. The transfer tools deliberately
 do not exist. No network, daemon or system manager participates in this test. -/

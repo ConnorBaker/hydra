@@ -2,5 +2,5 @@
 
 mkLeanLibrary {
   src = ./.;
-  meta.description = "Durable evaluation and realization queues";
+  meta.description = "Queue enrollment, report selection and worker dispatch";
 }

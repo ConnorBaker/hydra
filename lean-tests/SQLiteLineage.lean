@@ -2,8 +2,8 @@ import HydraCompletionSQLite.Reserved.Retirement
 import HydraCompletionSQLite.ResourceReserved
 import HydraCompletionSQLite.History
 import HydraAdmission.RemoteEvaluationWork.NamedCapacity
-import HydraEvaluation.SQLiteJournal
-import HydraEvaluation.JournalAuthority.SQLite
+import HydraEvaluationSQLite.Journal
+import HydraEvaluationSQLite.JournalAuthority
 
 open Hydra.Completion Hydra.Controller.RemoteEvaluationWork Hydra.Evaluator
 

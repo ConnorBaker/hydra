@@ -1,5 +1,5 @@
 import HydraEvaluationShards.ShardAuthority.Sealing
-import HydraEvaluation.SQLiteJournal
+import HydraEvaluationSQLite.Journal
 
 open Hydra.Controller.ShardAuthority
 open Hydra.Evaluator

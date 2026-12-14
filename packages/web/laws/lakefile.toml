@@ -80,6 +80,10 @@ name = "hydra-lib-registry-laws"
 path = "../../registry/laws"
 
 [[require]]
+name = "hydra-lib-registry-realization-api"
+path = "../../registry/realization-api"
+
+[[require]]
 name = "hydra-lib-store"
 path = "../../store/core"
 

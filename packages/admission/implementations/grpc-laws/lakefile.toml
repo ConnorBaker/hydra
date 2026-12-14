@@ -1,0 +1,21 @@
+defaultTargets = [ "HydraAdmissionRpcLaws" ]
+name           = "hydra-lib-admission-rpc-laws"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-admission-rpc"
+path = "../grpc"
+
+[[require]]
+name = "hydra-lib-evaluation-laws"
+path = "../../../evaluation/laws"
+
+[[require]]
+name = "hydra-lib-registry-laws"
+path = "../../../registry/laws"
+
+[[lean_lib]]
+globs = [ "HydraAdmissionRpcLaws.+" ]
+name  = "HydraAdmissionRpcLaws"

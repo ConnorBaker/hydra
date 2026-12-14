@@ -1,5 +1,5 @@
 import HydraAdmission.AdmissionReport
-import HydraQueue.DurableQueue
+import HydraQueueSQLite.DurableQueue
 import HydraAdmission.SQLiteGrantProposalJournal
 import HydraRegistrySQLite.JobsetRunRegistry
 import HydraRegistrySQLite.RealizationRegistration

@@ -4,16 +4,17 @@ import HydraWorkerRecoverySQLite.Recovery.DirectObservation
 import HydraWorkerRecoverySQLite.ReservationScope
 import HydraCompletionSQLite.ResourceReserved
 import HydraQueue.DurableQueue.RequestRange
-import HydraQueue.DurableQueue.Capacity
-import HydraQueue.DurableQueue.SQLiteIdentity
+import HydraQueueSQLite.DurableQueue.Capacity
+import HydraQueueSQLite.DurableQueue.Identity
 import HydraAdmission.EvaluationEnrollment
 import HydraAdmission.EvaluationEnrollment.Selection
 import HydraAdmission.SQLiteGrantProposalJournal
+import HydraRegistryRealizationApi.RealizationRegistration
 import HydraRegistrySQLite.RealizationRegistration
 import HydraWeb.Jobsets.Durable
 import HydraWeb.Jobsets.SQLiteMode
 import HydraWeb.Jobsets.NamedResult
-import HydraQueue.NamedRealizationConsumer.SQLite
+import HydraQueueSQLite.NamedRealizationConsumer
 import HydraTransport.Grpc
 
 /-! In scheduled mode the gateway registers a trigger, reads the original
@@ -24,7 +25,7 @@ charged work. A launch claim records possible execution, never success. -/
 namespace Hydra.Web.Jobsets.NamedQueue
 
 open Lean Hydra.Jobset Hydra.Controller Hydra.Completion
-open Hydra.Controller.RegistrationSql (SelectedIntent)
+open Hydra.Controller.RealizationHandoff (SelectedIntent)
 
 /-- Optional projection of the scheduler's startup configuration. -/
 structure SchedulerRoster where

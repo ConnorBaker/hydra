@@ -4,7 +4,7 @@ public import HydraEvaluationLinux.ManagedIets
 public import HydraEvaluation.Profiles
 public import HydraEvaluation.JournalAuthority
 public import HydraEvaluation.DerivationPublication
-import HydraEvaluation.SQLiteJournal
+import HydraEvaluationSQLite.Journal
 
 /-! The transient capture service owns both the journal begin and the report
 stream. The public evaluator can disappear while that service is waiting for

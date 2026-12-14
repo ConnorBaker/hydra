@@ -1,8 +1,8 @@
 module
 
 public import HydraEvaluation.DerivationPublication.Repair
-import HydraEvaluation.JournalAuthority.SQLite
-import HydraEvaluation.SQLiteJournal
+import HydraEvaluationSQLite.JournalAuthority
+import HydraEvaluationSQLite.Journal
 
 /-! Startup discovery in an append-only SQLite report journal. The physical
 row number bounds this one pass only. It is never a citation or a durable

@@ -84,6 +84,10 @@ name = "hydra-lib-queue-rpc"
 path = "../implementations/grpc"
 
 [[require]]
+name = "hydra-lib-queue-sqlite"
+path = "../implementations/sqlite"
+
+[[require]]
 name = "hydra-lib-registry-laws"
 path = "../../registry/laws"
 

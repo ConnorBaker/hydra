@@ -1,7 +1,7 @@
 import HydraRegistry.JobsetRunRegistry
 import HydraRegistrySQLite.JobsetRunRegistry
 import HydraEvaluation.IetsJournal
-import HydraEvaluation.SQLiteJournal
+import HydraEvaluationSQLite.Journal
 
 open Hydra.Controller Hydra.Evaluator
 

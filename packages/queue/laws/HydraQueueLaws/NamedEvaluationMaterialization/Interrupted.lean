@@ -6,7 +6,7 @@ public import HydraRegistryLaws.ReportMaterialization.History
 import all HydraRegistryLaws.ReportMaterialization.Interrupted
 import all HydraEvaluationLaws.Protocol.ReportMaterialization
 import HydraFoundation.EST
-import all HydraQueue.NamedEvaluationMaterialization
+import all HydraQueueSQLite.NamedEvaluationMaterialization
 import all HydraQueueLaws.NamedEvaluationMaterialization.Visit
 import all HydraRegistryLaws.ReportMaterialization.Runtime
 import all Init.System.IO

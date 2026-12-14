@@ -89,6 +89,10 @@ name = "hydra-lib-evaluation-shards"
 path = "../evaluation/shards"
 
 [[require]]
+name = "hydra-lib-evaluation-sqlite"
+path = "../evaluation/implementations/sqlite"
+
+[[require]]
 name = "hydra-lib-execution-laws"
 path = "../execution/laws"
 
@@ -155,6 +159,10 @@ path = "../planning/implementations/systemd"
 [[require]]
 name = "hydra-lib-queue"
 path = "../queue/durable"
+
+[[require]]
+name = "hydra-lib-queue-sqlite"
+path = "../queue/implementations/sqlite"
 
 [[require]]
 name = "hydra-lib-queue-laws"

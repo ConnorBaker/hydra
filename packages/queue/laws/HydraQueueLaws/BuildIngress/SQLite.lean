@@ -2,8 +2,8 @@ module
 
 public import HydraQueueLaws.BuildIngress
 import all HydraQueueLaws.BuildIngress
-public import HydraQueue.BuildIngress.SQLite
-import all HydraQueue.BuildIngress.SQLite
+public import HydraQueueSQLite.BuildIngress
+import all HydraQueueSQLite.BuildIngress
 import all HydraCompletionApi.Completion
 import all HydraQueue.BuildIngress
 import all Init.System.ST

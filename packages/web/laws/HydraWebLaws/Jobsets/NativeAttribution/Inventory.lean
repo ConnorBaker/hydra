@@ -2,6 +2,7 @@ import Batteries.Tactic.OpenPrivate
 import HydraWeb.Jobsets.Remote
 import HydraWebLaws.Jobsets.ReadObservation
 import HydraFoundation.EST
+import HydraRegistryRealizationApi.RealizationRegistration
 import HydraRegistryLaws.RealizationInventory
 import HydraWebLaws.Jobsets.NativeAttribution
 
@@ -12,7 +13,7 @@ diagnostic callbacks, including when the inventory repeats a row. -/
 namespace Hydra.Web.Jobsets.NativeAttribution
 
 open Hydra.Jobset (Build RunDetail)
-open Hydra.Controller.RegistrationSql (SelectedIntent)
+open Hydra.Controller.RealizationHandoff (SelectedIntent)
 open Hydra.Completion (Key)
 open Hydra.Evaluator.Journal (Attempt)
 open private RemoteService RemoteService.readUnreserved RemoteService.readBuild RemoteService.readRun

@@ -4,9 +4,9 @@ public import HydraAdmission.RemoteEvaluationWork.NamedCapacity
 public import HydraQueue.NamedEvaluationMaterialization.Selection
 public import HydraQueue.NamedPlacement.Offer
 import HydraCompletionSql.Codec
-import HydraQueue.DurableQueue.SQLiteCursor
-import HydraQueue.DurableQueue.SQLiteIdentity
-import HydraQueue.NamedEvaluationMaterialization.SQLite
+import HydraQueueSQLite.DurableQueue.Cursor
+import HydraQueueSQLite.DurableQueue.Identity
+import HydraQueueSQLite.NamedEvaluationMaterialization.Journal
 import HydraQueue.ReportMaterialization
 import HydraRegistrySQLite.RealizationRegistration
 import HydraRegistrySQLite.JobsetRunRegistry

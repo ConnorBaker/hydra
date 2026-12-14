@@ -1,10 +1,10 @@
 module
 
 public import HydraQueue.WorkerDispatch.Projected
-public import HydraQueue.NamedRealizationConsumer.SQLite
+public import HydraQueueSQLite.NamedRealizationConsumer
 import all HydraQueue.WorkerDispatch.Projected
 import all HydraQueue.NamedRealizationConsumer
-import all HydraQueue.NamedRealizationConsumer.SQLite
+import all HydraQueueSQLite.NamedRealizationConsumer
 import all Init.System.IO
 import all Init.System.ST
 

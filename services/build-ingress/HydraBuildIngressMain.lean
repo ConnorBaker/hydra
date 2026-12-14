@@ -1,4 +1,4 @@
-import HydraQueue.BuildIngress.SQLite
+import HydraQueueSQLite.BuildIngress
 import HydraQueueRpc.BuildIngress
 
 open Hydra.Controller.BuildIngress

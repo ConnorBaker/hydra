@@ -6,7 +6,7 @@ import HydraEvaluationRpc.Grpc
 import HydraNix.Iets
 import HydraEvaluation.IetsJournal
 import HydraEvaluation.Remote
-import HydraEvaluation.SQLiteJournal
+import HydraEvaluationSQLite.Journal
 import HydraWeb.Jobsets.Durable
 
 namespace HydraEvaluatorJournalTest

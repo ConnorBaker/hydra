@@ -2,7 +2,7 @@ module
 
 public import HydraQueueLaws.DurableQueue.SQLiteHeldProgress
 public import HydraQueueLaws.DurableQueue.HeldDecision
-public import HydraQueue.NamedRealizationConsumer.SQLite
+public import HydraQueueSQLite.NamedRealizationConsumer
 import all HydraCompletionSQLite.ResourceReserved
 import all HydraCompletionApi.GrantRecovery
 

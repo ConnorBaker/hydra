@@ -2,7 +2,7 @@ module
 
 public import HydraDelivery.NamedDelivery.Issue
 public import HydraCompletionApi.ResourceReservation.Json
-import HydraQueue.DurableQueue.SQLiteSelection
+import HydraQueueSQLite.DurableQueue.Selection
 
 namespace Hydra.Controller.NamedDelivery.SQLite.Registration
 

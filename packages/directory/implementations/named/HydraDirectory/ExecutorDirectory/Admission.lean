@@ -2,8 +2,8 @@ module
 
 public import HydraDirectory.ExecutorDirectory.Named
 public import HydraDirectory.ExecutorDirectory.Postgres
-public import HydraQueue.DurableQueue
-public import HydraQueue.DurableQueue.Pins
+public import HydraQueueSQLite.DurableQueue
+public import HydraQueueSQLite.DurableQueue.Pins
 import HydraQueue.NamedEvaluationConsumer.Route
 import HydraQueue.NamedRealizationConsumer.Route
 import HydraEvaluation.JournalAuthority

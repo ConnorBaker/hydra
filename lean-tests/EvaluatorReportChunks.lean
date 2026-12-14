@@ -4,7 +4,7 @@ import HydraAdmissionRpc.RemoteEvaluationWork.Grpc
 import HydraEvaluationRpc.Grpc
 import HydraEvaluationRpc.Grpc.Start
 import HydraNix.Iets.Report
-import HydraEvaluation.SQLiteJournal
+import HydraEvaluationSQLite.Journal
 
 open Hydra.Evaluator Std.Async Std.Net
 open Hydra.Evaluator.Journal (Attempt ReportChunks)

@@ -4,7 +4,7 @@ public import HydraQueueLaws.NamedEvaluationMaterialization.Visit
 public import HydraSqlSQLite.Client
 public import HydraSql.Batch
 import HydraFoundation.EST
-import all HydraQueue.NamedEvaluationMaterialization.SQLite
+import all HydraQueueSQLite.NamedEvaluationMaterialization.Journal
 import all Init.System.ST
 import all Init.System.IO
 

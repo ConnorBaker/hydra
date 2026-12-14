@@ -1,6 +1,7 @@
 import HydraWeb.Jobsets.NamedQueue
 import HydraWeb.Jobsets.CatalogSql
 import HydraWeb.Jobsets.ReadDetail
+import HydraRegistryRealizationApi.RealizationRegistration
 import HydraRegistryStorage.RealizationRegistration
 import HydraRegistrySQLite.RealizationRegistration
 import HydraSql.Batch
@@ -14,7 +15,7 @@ Neither reading can authorize or initiate execution. -/
 namespace Hydra.Web.Jobsets.NamedCatalog
 
 open Lean Hydra.Controller Hydra.Completion Hydra.Jobset EvaluationEnrollment
-open RegistrationSql (SelectedIntent)
+open RealizationHandoff (SelectedIntent)
 
 private structure Enrollment where
   run : DurableReceipt

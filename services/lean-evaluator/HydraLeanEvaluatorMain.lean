@@ -1,9 +1,10 @@
-import HydraEvaluation.DerivationPublication.Repair.SQLite
+import HydraEvaluation.Profiles
+import HydraEvaluationSQLite.DerivationPublication.Repair
 import HydraEvaluationRpc.Grpc
 import HydraEvaluationRpc.Grpc.Start
 import HydraEvaluationLinux.ManagedIets.Detached
-import HydraEvaluation.SQLiteJournal
-import HydraEvaluation.JournalAuthority.SQLite
+import HydraEvaluationSQLite.Journal
+import HydraEvaluationSQLite.JournalAuthority
 import Grpc.Health
 
 open Lean Hydra.Evaluator

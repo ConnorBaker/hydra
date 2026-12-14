@@ -2,16 +2,16 @@ import HydraNixExecution.Agent
 import HydraCompletionPostgres.Reserved
 import HydraCompletionApi.ResourceReservation.Json
 import HydraCompletionSQLite.ResourceReserved
-import HydraQueue.DurableQueue.SQLiteCursor
+import HydraQueueSQLite.DurableQueue.Cursor
 import HydraQueue.NamedEvaluationConsumer
-import HydraQueue.NamedEvaluationConsumer.SQLite
-import HydraQueue.NamedEvaluationMaterialization
+import HydraQueueSQLite.NamedEvaluationConsumer
+import HydraQueueSQLite.NamedEvaluationMaterialization
 import HydraQueueLaws.NamedEvaluationMaterialization.Delivery
 import HydraQueueLaws.NamedEvaluationMaterialization.Interrupted
 import HydraQueueLaws.NamedEvaluationMaterialization.OpenPrefix
 import HydraQueueLaws.NamedEvaluationMaterialization.Prior
 import HydraQueueLaws.NamedEvaluationMaterialization.Refinement
-import HydraQueue.NamedEvaluationMaterialization.SQLite
+import HydraQueueSQLite.NamedEvaluationMaterialization.Journal
 import HydraEvaluationShards.ParallelEvaluation
 import HydraEvaluationLaws.ParallelEvaluation.Grpc.Observation
 import HydraEvaluationLaws.Grpc.ReportRanges.Fallback
@@ -27,7 +27,7 @@ import HydraAdmission.RemoteEvaluationWork.NamedCapacity
 import HydraAdmission.RemoteEvaluationWork.NamedCapacity.Binding
 import HydraRegistryLaws.RemoteEvaluationWork.NamedCapacity.Restart
 import HydraRegistryLaws.RemoteEvaluationWork.NamedCapacity.Restart.Edit
-import HydraRegistryLaws.RemoteEvaluationWork.NamedCapacity.Restart.Grpc
+import HydraAdmissionRpcLaws.RemoteEvaluationWork.NamedCapacity.Restart
 import HydraRegistryLaws.RemoteEvaluationWork.NamedCapacity.StartObservation
 import HydraAdmission.RemoteEvaluationWork.Quiescence
 import HydraQueue.ReportMaterialization
@@ -49,7 +49,7 @@ import HydraNix.Outputs
 import HydraNix.DerivationJson
 import HydraEvaluation.DerivationPublication
 import HydraEvaluation.DerivationPublication.Repair
-import HydraEvaluation.DerivationPublication.Repair.SQLite
+import HydraEvaluationSQLite.DerivationPublication.Repair
 import HydraEvaluationRpc.Grpc
 import HydraEvaluationRpc.Grpc.Endpoint
 import HydraEvaluationRpc.Grpc.ReportRanges
@@ -78,7 +78,7 @@ import HydraIngestion.Ingestion
 import HydraEvaluation.InputStaging
 import HydraEvaluationApi.Journal
 import HydraEvaluation.JournalAuthority
-import HydraEvaluation.JournalAuthority.SQLite
+import HydraEvaluationSQLite.JournalAuthority
 import HydraEvaluationLinux.ManagedIets
 import HydraEvaluationLinux.ManagedIets.Detached
 import HydraEvaluation.NixEvalJobs
@@ -90,7 +90,7 @@ import HydraEvaluation.Profiles.Binding
 import HydraEvaluationLaws.Profiles.ManagedObservation
 import HydraEvaluation.Remote
 import HydraEvaluationLaws.Remote.Poll
-import HydraEvaluation.SQLiteJournal
+import HydraEvaluationSQLite.Journal
 import HydraEvaluationShards.ShardPlanner
 import HydraEvaluationLinux.Usage
 import HydraEvaluation.Usage.Execution

@@ -1,7 +1,7 @@
 module
 
-public import HydraQueue.NamedEvaluationMaterialization
-public import HydraQueue.NamedEvaluationMaterialization.SQLite
+public import HydraQueueSQLite.NamedEvaluationMaterialization
+public import HydraQueueSQLite.NamedEvaluationMaterialization.Journal
 public import HydraQueueLaws.NamedEvaluationMaterialization.Runtime
 public import HydraAdmission.RemoteEvaluationWork.NamedCapacity
 import HydraFoundation.EST
@@ -11,7 +11,7 @@ import all HydraQueueLaws.NamedEvaluationMaterialization.OpenPrefix
 import all HydraIngestion.Ingestion
 import all HydraIngestion.EvaluationIngestion
 import all HydraQueue.ReportMaterialization.Core
-import all HydraQueue.NamedEvaluationMaterialization
+import all HydraQueueSQLite.NamedEvaluationMaterialization
 import all HydraAdmission.RemoteEvaluationWork
 import all HydraAdmission.RemoteEvaluationWork.NamedCapacity
 import all Init.System.ST

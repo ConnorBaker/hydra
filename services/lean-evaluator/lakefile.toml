@@ -21,6 +21,10 @@ path = "../../packages/evaluation/implementations/linux"
 name = "hydra-lib-evaluation-rpc"
 path = "../../packages/evaluation/implementations/grpc"
 
+[[require]]
+name = "hydra-lib-evaluation-sqlite"
+path = "../../packages/evaluation/implementations/sqlite"
+
 [[lean_exe]]
 moreLinkArgs = [ "-lssl", "-lcrypto", "-lleanshared", "-lLake_shared" ]
 name         = "hydra-lean-evaluator"

@@ -188,7 +188,7 @@ def check_component_imports(graph, roots, libraries):
         "HydraStoreApi.Realization",
         "HydraStore.VerifiedTransfer",
     )
-    evaluator_server = (
+    evaluator_service = (
         "hydra-lib-evaluation-linux",
         "HydraEvaluationRpc.Grpc",
         "HydraEvaluationRpc.Grpc.Start",
@@ -198,18 +198,19 @@ def check_component_imports(graph, roots, libraries):
         "HydraEvaluation.IetsJournal",
         "HydraEvaluation.InputStaging",
         "HydraEvaluation.Profiles",
-        "HydraNix.Iets", "HydraNix.IetsContext",
+        "HydraEvaluation.NixEvalJobs",
     )
+    # The gateway still supports local jobsets via the direct Iets controller.
+    evaluator_launch = (*evaluator_service, "HydraNix.Iets", "HydraNix.IetsContext")
     named_sweep_providers = (
         "hydra-lib-worker-filesystem",
         *sql, "hydra-lib-transport",
         "hydra-lib-evaluation-rpc",
-        "HydraEvaluation.JournalAuthority.SQLite",
         "hydra-lib-evaluation-postgres",
-        "HydraEvaluation.SQLiteJournal",
+        "hydra-lib-evaluation-sqlite",
         "hydra-lib-nix-execution", "hydra-lib-worker-recovery-postgres",
         "hydra-lib-worker-recovery-sqlite", "hydra-lib-worker-rpc", "hydra-lib-worker-server",
-    ) + realization_adapters + evaluator_server
+    ) + realization_adapters + evaluator_launch
     registry_storage = (
         "hydra-lib-registry-storage", "hydra-lib-registry-sqlite", "hydra-lib-registry-postgres",
     )
@@ -217,10 +218,10 @@ def check_component_imports(graph, roots, libraries):
         "hydra-lib-registry-colocated", "hydra-lib-registry-rpc", "hydra-lib-transport",
         *completion_sql,
     )
-    registry_adapters = (
+    registry_implementations = (
         "hydra-lib-registry-colocated", "hydra-lib-registry-rpc", *registry_storage,
-        *sql, "hydra-lib-transport",
     )
+    registry_adapters = (*registry_implementations, *sql, "hydra-lib-transport")
     boundaries = {
         "hydra-lib-store": ("hydra-lib-store-replica-sqlite", *sql),
         "hydra-lib-worker": ("hydra-lib-worker-filesystem",),
@@ -267,11 +268,11 @@ def check_component_imports(graph, roots, libraries):
         "HydraQueue.NamedEvaluationConsumer": named_sweep_providers,
         "HydraQueue.NamedRealizationConsumer": named_sweep_providers,
         "HydraDirectory.ExecutorDirectory.Named": (
-            "HydraQueue.DurableQueue", *sql,
+            "hydra-lib-queue-sqlite", *sql,
         ),
         "HydraDirectory.ExecutorDirectory.Kubernetes": (
             "HydraDirectory.ExecutorDirectory.Postgres",
-            "hydra-lib-queue", *sql,
+            "hydra-lib-queue", "hydra-lib-queue-sqlite", *sql,
         ),
         "HydraDirectory.ExecutorDirectory.Postgres": (
             *registry_storage, *completion_providers,
@@ -289,19 +290,25 @@ def check_component_imports(graph, roots, libraries):
         "HydraStore.ArtifactTransfer": realization_adapters,
         "HydraStore.NamedReceipt": realization_adapters,
         "Hydra": ("hydra-lib-queue-rpc",),
-        "hydra-lib-queue": ("hydra-lib-transport", "hydra-lib-queue-rpc", "hydra-lib-worker-rpc"),
+        "hydra-lib-queue": (
+            "hydra-lib-queue-sqlite", "hydra-lib-queue-rpc", "hydra-lib-worker-rpc", *registry_adapters,
+        ),
+        "hydra-lib-queue-sqlite": (
+            "hydra-lib-transport", "hydra-lib-queue-rpc", "hydra-lib-worker-rpc",
+            "hydra-lib-sql-postgres", "hydra-lib-registry-postgres",
+        ),
         "HydraQueue.BuildIngress": ("hydra-lib-transport", "hydra-lib-queue-rpc", *sql),
         "HydraQueueLaws.BuildIngress": ("hydra-lib-transport", "hydra-lib-queue-rpc", *sql),
-        "hydra-lib-queue-rpc": ("HydraQueue.BuildIngress.SQLite", "hydra-lib-queue-laws", *sql),
+        "hydra-lib-queue-rpc": ("hydra-lib-queue-sqlite", "hydra-lib-queue-laws", *sql),
         "HydraQueueRpc.BuildIngress*": ("HydraQueueRpc.Planning.WorkerLocality", "hydra-lib-worker-rpc"),
         "HydraQueueRpc.Planning.WorkerLocality": ("HydraQueueRpc.BuildIngress*",),
         "HydraQueueRpc.BuildIngress.Receive": ("HydraQueueRpc.BuildIngress",),
         "hydra-build-ingress": (
             "HydraQueueRpc.BuildIngress.Receive", "hydra-lib-queue-laws",
-            "HydraQueue.DurableQueue", "HydraQueue.DurableQueue.Capacity",
+            "HydraQueueSQLite.DurableQueue", "HydraQueueSQLite.DurableQueue.Capacity",
             "HydraAdmission.LiveAdmission", "hydra-lib-planning",
             "hydra-lib-placement", "hydra-lib-placement-api", "hydra-lib-forecast",
-            "HydraQueue.NamedEvaluationMaterialization*",
+            "HydraQueue.NamedEvaluationMaterialization*", "HydraQueueSQLite.NamedEvaluationMaterialization*",
             "HydraQueue.NamedRealizationConsumer",
             "HydraQueue.Planning.WorkerLocality",
             "HydraQueue.ReportMaterialization*",
@@ -309,30 +316,41 @@ def check_component_imports(graph, roots, libraries):
             "hydra-lib-evaluation",
             "hydra-lib-metering", "hydra-lib-metering-linux",
         ),
+        "hydra-worker": (
+            "HydraQueueSQLite.DurableQueue", "HydraQueueSQLite.DurableQueue.Capacity",
+            "HydraQueueSQLite.DurableQueue.Config", "HydraQueueSQLite.DurableQueue.Pins",
+        ),
         "hydra-lean-evaluator": realization_adapters,
         "hydra-postgres-promote": (
             "hydra-lib-worker-recovery-postgres", "HydraCompletionPostgres.Store", "HydraCompletionPostgres.Evidence",
             "HydraCompletionPostgres.Launch", "HydraCompletionPostgres.Publication",
             "HydraCompletionPostgres.Reserved", "HydraCompletionSql.Codec", "HydraCompletionSQLite.History",
         ),
-        "hydra-scheduler": (*evaluator_server, "hydra-lib-metering-linux"),
+        "hydra-scheduler": (*evaluator_launch, "hydra-lib-metering-linux"),
         "hydra-trigger-registry": (
             *completion_sql, "hydra-lib-registry-realization-api",
         ),
-        "hydra-web-gateway": (
-            "HydraEvaluationRpc.Grpc", "HydraEvaluationRpc.Grpc.Start",
-            "hydra-lib-worker-server",
-        ),
+        "hydra-web-gateway": (*evaluator_service, "hydra-lib-worker-server"),
         "HydraEvaluationRpc.Grpc.Client": ("HydraEvaluationRpc.Grpc",),
-        "HydraEvaluationShards.ParallelEvaluation": evaluator_server,
-        "hydra-lib-evaluation-api": ("hydra-lib-evaluation-linux", "hydra-lib-metering-linux"),
-        "hydra-lib-evaluation": (
-            "hydra-lib-evaluation-postgres", "hydra-lib-evaluation-linux", "hydra-lib-metering-linux",
+        "HydraEvaluation.Profiles.LaunchBinding": evaluator_launch,
+        "HydraEvaluation.DerivationPublication.Repair": evaluator_launch,
+        "HydraWeb.Jobsets.IetsDurableEvaluator": evaluator_launch,
+        "HydraRegistryLaws.RemoteJobset": evaluator_launch,
+        "HydraEvaluationShards.ParallelEvaluation": evaluator_launch,
+        "hydra-lib-evaluation-api": (
+            "hydra-lib-evaluation-sqlite", "hydra-lib-evaluation-linux", "hydra-lib-metering-linux",
         ),
-        "hydra-lib-evaluation-shard-grpc": evaluator_server,
+        "hydra-lib-evaluation": (
+            "hydra-lib-evaluation-postgres", "hydra-lib-evaluation-sqlite",
+            "hydra-lib-evaluation-linux", "hydra-lib-metering-linux",
+        ),
+        "hydra-lib-evaluation-shard-grpc": evaluator_launch,
         "hydra-lib-evaluation-shards": (
             "hydra-lib-admission", "hydra-lib-evaluation-shard-grpc",
-            "hydra-lib-evaluation-rpc", "hydra-lib-evaluation-postgres",
+            "hydra-lib-evaluation-rpc", "hydra-lib-evaluation-postgres", "hydra-lib-evaluation-sqlite",
+        ),
+        "hydra-lib-evaluation-sqlite": (
+            "hydra-lib-evaluation-postgres", "hydra-lib-evaluation-rpc", "hydra-lib-evaluation-shards",
         ),
         "hydra-lib-evaluation-postgres": (
             "hydra-lib-evaluation", "hydra-lib-evaluation-rpc", "hydra-lib-evaluation-shards",
@@ -354,15 +372,20 @@ def check_component_imports(graph, roots, libraries):
             "hydra-lib-admission-rpc", "hydra-lib-evaluation-rpc", *registry_storage,
         ),
         "hydra-lib-directory-api": (
-            "hydra-lib-directory", "hydra-lib-directory-memory", "hydra-lib-queue", *sql, "hydra-lib-worker-rpc",
+            "hydra-lib-directory", "hydra-lib-directory-memory", "hydra-lib-queue", "hydra-lib-queue-sqlite", *sql, "hydra-lib-worker-rpc",
         ),
         "hydra-lib-directory-memory": (
-            "hydra-lib-directory", "hydra-lib-queue", "hydra-lib-elasticity", *sql, "hydra-lib-worker-rpc",
+            "hydra-lib-directory", "hydra-lib-queue", "hydra-lib-queue-sqlite", "hydra-lib-elasticity", *sql, "hydra-lib-worker-rpc",
         ),
         "hydra-lib-directory": ("hydra-lib-directory-memory",),
         "hydra-lib-notifications": ("hydra-lib-authority",),
         "HydraWeb.Jobsets.Durable": registry_adapters,
         "HydraWeb.Jobsets.DurableEvaluator": registry_adapters,
+        # Native admission and dispatch use SQL and worker RPC directly.
+        # The gateway opens the registry and passes the selected work.
+        "HydraWeb.Jobsets.NativeAdmission": registry_implementations,
+        "HydraWeb.Jobsets.NativeWorker": registry_implementations,
+        "HydraWeb.Jobsets.PostgresMode": registry_implementations,
         "HydraQueue.ReportMaterialization.Core": registry_adapters,
         "hydra-lib-registry": registry_adapters,
         "hydra-lib-registry-api": (
@@ -370,6 +393,9 @@ def check_component_imports(graph, roots, libraries):
         ),
         "hydra-lib-registry-realization-api": (
             "hydra-lib-registry", "hydra-lib-registry-api", *registry_adapters,
+        ),
+        "hydra-lib-registry-laws": (
+            "hydra-lib-admission-rpc", "hydra-lib-evaluation-rpc", *registry_adapters,
         ),
         "hydra-lib-registry-rpc": (
             "hydra-lib-registry", "hydra-lib-registry-colocated", *registry_storage,
@@ -639,7 +665,7 @@ def check(base):
         "forecast-remove": (roots[forecast], {forecast}),
         "former-reader": (
             module_path(graph, "HydraForecast.RecordingForecast.Coverage"),
-            {"hydra-scheduler", "hydra-worker", "hydra-headless-register"},
+            {"hydra-scheduler", "hydra-headless-register"},
         ),
         "forecast-api": (footprint, {"hydra-worker", forecast}),
         "sqlite-local": (replica, {"hydra-run"}),

@@ -1,7 +1,8 @@
 module
 
 public import HydraQueue.ReportMaterialization
-public import HydraEvaluation.Profiles
+public import HydraEvaluation.Profiles.Binding
+public import HydraEvaluation.IetsJournal.Reader
 
 /-! Start an already registered remote evaluation and materialize its reports
 into durable realization registrations. The caller selects a trusted endpoint

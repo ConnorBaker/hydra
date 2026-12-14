@@ -21,12 +21,12 @@ name = "hydra-lib-placement-rpc"
 path = "../../packages/placement/implementations/grpc"
 
 [[require]]
-name = "hydra-lib-queue"
-path = "../../packages/queue/durable"
-
-[[require]]
 name = "hydra-lib-queue-rpc"
 path = "../../packages/queue/implementations/grpc"
+
+[[require]]
+name = "hydra-lib-queue-sqlite"
+path = "../../packages/queue/implementations/sqlite"
 
 [[require]]
 name = "hydra-lib-transport"

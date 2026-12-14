@@ -2,7 +2,7 @@ import Batteries.Tactic.OpenPrivate
 import Grpc.Client
 import HydraCompletionApi.Completion
 import HydraQueue.BuildIngress
-import HydraQueue.BuildIngress.SQLite
+import HydraQueueSQLite.BuildIngress
 import HydraQueueLaws.BuildIngress.Binding
 import HydraQueueLaws.BuildIngress.Grpc
 import HydraQueueLaws.BuildIngress.SQLite

@@ -1,6 +1,7 @@
 import Batteries.Tactic.OpenPrivate
 import HydraWebLaws.Jobsets.NativeAttribution
 import HydraStoreLaws.NativePublication
+import HydraRegistryRealizationApi.RealizationRegistration
 import HydraWeb.Jobsets.Remote
 import HydraFoundation.EST
 
@@ -90,7 +91,7 @@ private theorem completed {store : ReservedEvidenceStore UInt64 UInt64 String By
 open private Hydra.Web.Jobsets.RemoteService Hydra.Web.Jobsets.RunObservation
   Hydra.Web.Jobsets.RemoteService.readUnreserved Hydra.Web.Jobsets.RemoteService.stores
   Hydra.Web.Jobsets.Stores.worker from HydraWeb.Jobsets.Remote
-open RegistrationSql (SelectedIntent)
+open RealizationHandoff (SelectedIntent)
 open Hydra.Jobset (Build)
 variable {service : Hydra.Web.Jobsets.RemoteService} {observed : Option Hydra.Web.Jobsets.RunObservation}
   {intent : SelectedIntent} {build : Build}

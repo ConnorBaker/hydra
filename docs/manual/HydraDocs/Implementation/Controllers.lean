@@ -10,9 +10,9 @@ import HydraCompletionApi.Reserved
 import HydraCompletionSQLite.ResourceReserved
 import HydraCompletionSQLite.Evidence
 import HydraDirect.Controller
-import HydraQueue.DurableQueue
-import HydraQueue.DurableQueue.Capacity
-import HydraQueue.DurableQueue.SQLiteIdentity
+import HydraQueueSQLite.DurableQueue
+import HydraQueueSQLite.DurableQueue.Capacity
+import HydraQueueSQLite.DurableQueue.Identity
 import HydraAdmission.EvaluationEnrollment
 import HydraAdmission.EvaluationEnrollment.Selection
 import HydraRegistry.EvaluationWork
@@ -353,8 +353,10 @@ At the requested jobset, cursor and width, a checked page result corresponds exa
 
 The check enforces increasing run numbers, the requested range and a full page before a continuation. It cannot prove completeness. After run 1 with an upper bound of run 3, a page containing only run 3 could omit run 2.
 
-:::theorem "jobset-history-cut" (parent := "jobset-web-implementation") (uses := "jobset-history-page") (lean := "Hydra.Web.Jobsets.DurableService.resume_at_cut, Hydra.Web.Jobsets.DurableService.history_width")
-The first page fixes the latest registration as the upper bound. On continuation the durable adapter checks that handle again. If the jobset history has only grown by appending registrations and the registry returns the exact requested rows, the page check receives precisely the handles it would have received at the original cut.
+:::theorem "jobset-history-cut" (parent := "jobset-web-implementation") (uses := "jobset-history-page") (lean := "Hydra.Web.Jobsets.DurableService.resume_at_cut, Hydra.Web.Jobsets.DurableService.history_width, Hydra.Web.Jobsets.DurableService.history_page_rows")
+Every history width accepted by the gateway fits within the registry limit. The registry model returns the requested number of registrations after the cursor, or the entire suffix if it is shorter.
+
+The first page fixes the latest registration as the upper bound. On continuation the durable adapter checks that handle separately, then drops rows newer than the bound from the data page. If the jobset history has only grown by appending registrations and the registry returns the exact requested rows, the page check receives precisely the handles it would have received at the original cut.
 :::
 
 Each page reads in increasing invocation order, starting after the previous page's last run. The HTTP adapter lets the caller choose 1 to 256 handles per page without limiting the total history. A missing or changed upper handle expires the continuation. An empty first page has no continuation. A legacy bound with no epoch cannot distinguish a replacement that reuses its number.
@@ -431,7 +433,7 @@ If dispatch returned durable replay, local reuse with the same run number and Bo
 
 `GET /api/v1/catalog/page/{limit}/first` lists visible invocations across jobsets in decreasing order. Use 1 to 256 or `default` for 256. To continue below the last number, replace `first` with `{id}/{scope}` from `next`. Use positive decimal numbers without leading zeros. The scope has at most 40 digits. Invalid values give 400 with `invalid_catalog`. An expired cursor gives 404 with `expired_catalog`. A service without this capability gives 501 with `unsupported_catalog`. A failed read or invalid reply gives 500.
 
-For bounded traversal, append `/runs/page/{limit}/first` to the jobset URL. Use a canonical positive decimal limit up to 256 or `default` for the registry maximum of 256. When `next` is present, request `/runs/page/{limit}/{after}/{throughID}/{throughEpoch}` using `next.after` and both fields of `next.through`. The run numbers must satisfy `0 < after < throughID`. Omit the last segment for a legacy upper bound with a null epoch. On these routes invalid field values return 400 with `invalid_page`. An expired continuation returns 404 with `expired_history`.
+For bounded traversal, append `/runs/page/{limit}/first` to the jobset URL. Use a canonical positive decimal limit up to 256 or `default` for the gateway maximum of 256. When `next` is present, request `/runs/page/{limit}/{after}/{throughID}/{throughEpoch}` using `next.after` and both fields of `next.through`. The run numbers must satisfy `0 < after < throughID`. Omit the last segment for a legacy upper bound with a null epoch. On these routes invalid field values return 400 with `invalid_page`. An expired continuation returns 404 with `expired_history`.
 
 For one job, append `/jobs/{job}/page/{limit}/first` to the jobset URL. Encode `{job}` as a UTF-8 JSON array of nonempty strings, percent-encoded as one path segment. After path decoding and page validation, an empty array or malformed job name gives 400 with `invalid_job`. The reply contains `job`, current outputs in `configured`, the run page in `history` and one entry in `rows` per run. Use `history.next` to replace `first` with the same continuation fields as above. Each row gives the handle, selected outputs and an optional observation. Empty outputs on this page cannot establish that the job never existed.
 

@@ -48,6 +48,10 @@ name = "hydra-lib-evaluation-shards"
 path = "../shards"
 
 [[require]]
+name = "hydra-lib-evaluation-sqlite"
+path = "../implementations/sqlite"
+
+[[require]]
 name = "hydra-lib-execution-laws"
 path = "../../execution/laws"
 

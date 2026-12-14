@@ -2,15 +2,15 @@ module
 
 public import HydraQueue.NamedEvaluationConsumer
 public import HydraQueue.NamedEvaluationConsumer.Route
-public import HydraQueue.NamedEvaluationMaterialization
+public import HydraQueueSQLite.NamedEvaluationMaterialization
 import HydraCompletionSQLite.ResourceReserved
 import HydraSqlSQLite.Client
-import HydraQueue.DurableQueue.SQLiteCursor
+import HydraQueueSQLite.DurableQueue.Cursor
 import HydraAdmission.RemoteEvaluationWork.Quiescence
-import HydraQueue.DurableQueue.SQLiteIdentity
+import HydraQueueSQLite.DurableQueue.Identity
 import HydraRegistrySQLite.JobsetRunRegistry
 import HydraEvaluation.JournalAuthority
-import HydraEvaluation.SQLiteJournal
+import HydraEvaluationSQLite.Journal
 import Lean.Data.Json
 
 /-! Consume existing named-capacity evaluator grants from a headless queue.

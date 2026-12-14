@@ -1,7 +1,7 @@
 import HydraEvaluationShards.ParallelEvaluation
 import HydraEvaluation.Profiles
 import HydraEvaluation.Prelaunch
-import HydraEvaluation.SQLiteJournal
+import HydraEvaluationSQLite.Journal
 
 open Hydra.Evaluator Hydra.Evaluator.Journal
 

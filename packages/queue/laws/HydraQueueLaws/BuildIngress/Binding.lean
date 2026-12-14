@@ -7,7 +7,7 @@ public import HydraQueue.DurableQueue.RequestRange
 import all HydraEvaluationLaws.Protocol.ReportMaterialization
 import all HydraRegistryLaws.ReportMaterialization.History
 import all HydraRegistrySQLite.RealizationRegistration
-import all HydraQueue.BuildIngress.SQLite
+import all HydraQueueSQLite.BuildIngress
 import all HydraQueue.BuildIngress
 import all HydraQueueLaws.BuildIngress.SQLite
 import all HydraCompletionApi.Completion

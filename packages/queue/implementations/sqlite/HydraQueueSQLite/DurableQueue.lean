@@ -1,13 +1,13 @@
 module
 
 public import HydraAdmission.LiveAdmission
-public import HydraQueue.DurableQueue.Config
+public import HydraQueueSQLite.DurableQueue.Config
 public import HydraQueue.DurableQueue.RequestRange
 public import HydraQueue.DurableQueue.RealizationEligibility
 public import HydraQueue.DurableQueue.RealizationEnrollment
-public import HydraQueue.DurableQueue.Capacity
-public import HydraQueue.NamedRealizationConsumer.SQLite
-public import HydraQueue.DurableQueue.SQLiteCursor
+public import HydraQueueSQLite.DurableQueue.Capacity
+public import HydraQueueSQLite.NamedRealizationConsumer
+public import HydraQueueSQLite.DurableQueue.Cursor
 public import HydraQueue.Planning.WorkerLocality.Grouped
 public import HydraForecast.ForecastGuard
 public import HydraForecast.PhaseAdvice
@@ -21,8 +21,8 @@ import HydraCompletionSQLite.Reserved
 import HydraCompletionSQLite.ResourceReserved
 import HydraSqlSQLite.Client
 import HydraAdmission.AdmissionReport
-import HydraQueue.DurableQueue.SQLiteIdentity
-import HydraAdmission.EvaluationEnrollment
+import HydraQueueSQLite.DurableQueue.Identity
+import HydraQueue.DurableQueue.EnrollmentPlacements
 import HydraAdmission.RetiringAdmission
 import HydraAdmission.SQLiteGrantProposalJournal
 import HydraRegistrySQLite.JobsetRunRegistry
@@ -178,25 +178,6 @@ private def selectRemote (config : Config) (openRemote : Option OpenRemotePlanne
   unless 0 < windowBytes && windowBytes ≤ remote.limits.requestBytes do
     throw (IO.userError "plannerWindowBytes must be positive and within the client request limit")
   some <$> openPlanner remote windowBytes
-
-private def placements (mode : Capacity.Mode) (binding : ByteArray)
-    (evaluation : Option Hydra.Evaluator.Journal.Attempt := none)
-    (intent : Option RealizationHandoff.SelectedIntent := none) : IO (Array Placement) := do
-  let decoded : Except String (Array Placement) := do
-    let some text := String.fromUTF8? binding | throw "expected UTF-8 enrollment"
-    let json ← Json.parse text
-    let json ← evaluation.elim (.ok json) (EvaluationEnrollment.expand json)
-    let rows ← mode.decodePlacements json
-    match mode, intent with
-    | .named _, some selection =>
-      return RealizationEnrollment.filter selection (← RealizationEnrollment.citation json) rows
-    | _, _ => return rows
-  match decoded with
-  | .ok decoded => return decoded
-  | .error reason =>
-    let kind := if evaluation.isSome then "evaluation" else "realization"
-    IO.eprintln s!"hydra-scheduler: ignored {kind} enrollment: {reason}"
-    return #[]
 
 -- Inventory, paged scans and pending grant recovery use the same selection.
 private def realizationPlacements (mode : Capacity.Mode) (intent : RealizationHandoff.SelectedIntent) :

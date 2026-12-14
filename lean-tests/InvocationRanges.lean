@@ -1,6 +1,6 @@
 import HydraRegistryRpc.JobsetRunRegistry.Grpc
 import HydraRegistrySQLite.JobsetRunRegistry
-import HydraEvaluation.SQLiteJournal
+import HydraEvaluationSQLite.Journal
 
 open Hydra.Controller Hydra.Controller.JobsetRunRegistry Lean Std.Async Std.Net
 

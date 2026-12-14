@@ -1,5 +1,5 @@
 import Lean.Meta.Basic
-import HydraQueue.DurableQueue
+import HydraQueueSQLite.DurableQueue
 import HydraAdmission.RemoteEvaluationWork
 import HydraAdmission.RemoteEvaluationWork.Quiescence
 import HydraEvaluation.PhaseTelemetry

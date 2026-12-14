@@ -1,6 +1,6 @@
-import HydraQueue.DurableQueue
-import HydraQueue.DurableQueue.Pins
-import HydraQueue.DurableQueue.SQLiteIdentity
+import HydraQueueSQLite.DurableQueue
+import HydraQueueSQLite.DurableQueue.Pins
+import HydraQueueSQLite.DurableQueue.Identity
 import HydraAdmission.SQLiteGrantProposalJournal
 import HydraRegistrySQLite.JobsetRunRegistry
 import HydraCompletionSQLite.Reserved

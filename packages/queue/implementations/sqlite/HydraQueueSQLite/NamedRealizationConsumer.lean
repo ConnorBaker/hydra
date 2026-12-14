@@ -13,7 +13,7 @@ import all Init.System.IO
 public import HydraCompletionSQLite.History
 import all HydraCompletionSQLite.History
 import all Init.System.ST
-import HydraQueue.DurableQueue.SQLiteCursor
+import HydraQueueSQLite.DurableQueue.Cursor
 public import Std.Data.HashMap
 
 /-! Recover a bounded page of named realization holds from a SQLite queue. -/

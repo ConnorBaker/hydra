@@ -55,10 +55,10 @@ public import HydraDirect.Controller
 public import HydraAdmission.AdmissionLoop
 public import HydraRegistryLaws.DecisionRecovery
 public import HydraQueueLaws.BuildIngress
-public import HydraQueue.DurableQueue
+public import HydraQueueSQLite.DurableQueue
 public import HydraQueueLaws.DurableQueue.EligibilityCheck
 public import HydraQueueLaws.DurableQueue.HeldDecision.Persistence
-public import HydraQueue.DurableQueue.Pins
+public import HydraQueueSQLite.DurableQueue.Pins
 public import HydraQueueLaws.DurableQueue.SQLiteHeldProgress
 public import HydraQueueLaws.DurableQueue.SQLiteHeldProgress.Service
 public import HydraRegistry.EvaluationWork
@@ -90,14 +90,14 @@ public import HydraDelivery.NamedDelivery.Issuance
 public import HydraDelivery.NamedDelivery.SQLite.Registration
 public import HydraDelivery.NamedDelivery.SQLite.Worker
 public import HydraQueue.NamedEvaluationConsumer
-public import HydraQueue.NamedEvaluationConsumer.SQLite
+public import HydraQueueSQLite.NamedEvaluationConsumer
 public import HydraQueueLaws.NamedEvaluationMaterialization.Delivery
 public import HydraQueueLaws.NamedEvaluationMaterialization.Interrupted
 public import HydraQueueLaws.NamedEvaluationMaterialization.OpenPrefix
 public import HydraQueueLaws.NamedEvaluationMaterialization.Prior
 public import HydraQueueLaws.NamedEvaluationMaterialization.Refinement
 public import HydraQueueLaws.NamedEvaluationMaterialization.Visit
-public import HydraQueue.NamedRealizationConsumer.SQLite
+public import HydraQueueSQLite.NamedRealizationConsumer
 public import HydraQueueLaws.NamedRealizationConsumer.SQLiteProjection
 public import HydraDelivery.NamedRetention
 public import HydraNotifications.Notifications
@@ -201,7 +201,7 @@ public import HydraNix.DerivationEvidence
 public import HydraNix.DerivationJson
 public import HydraEvaluation.DerivationPublication
 public import HydraEvaluation.DerivationPublication.Repair
-public import HydraEvaluation.DerivationPublication.Repair.SQLite
+public import HydraEvaluationSQLite.DerivationPublication.Repair
 public import HydraEvaluationLaws.Grpc.ReportRanges.Conversation
 public import HydraEvaluationLaws.Grpc.ReportRanges.History
 public import HydraEvaluationLaws.Grpc.ReportRanges.JournalPull
@@ -224,7 +224,7 @@ public import HydraIngestion.Ingestion
 public import HydraEvaluation.InputStaging
 public import HydraEvaluationApi.Journal
 public import HydraEvaluation.JournalAuthority
-public import HydraEvaluation.JournalAuthority.SQLite
+public import HydraEvaluationSQLite.JournalAuthority
 public import HydraEvaluationLinux.ManagedIets
 public import HydraEvaluationLinux.ManagedIets.Telemetry
 public import HydraEvaluation.NixEvalJobs
@@ -236,7 +236,7 @@ public import HydraEvaluationLaws.Profiles.ManagedObservation
 public import HydraEvaluationApi.Remote
 public import HydraIngestion.ReportDelivery
 public import HydraIngestion.ReportStream
-public import HydraEvaluation.SQLiteJournal
+public import HydraEvaluationSQLite.Journal
 public import HydraEvaluation.IetsGeometry
 public import HydraEvaluationShards.ShardPlanner
 public import HydraEvaluationLinux.Usage

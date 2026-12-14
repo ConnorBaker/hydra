@@ -5,7 +5,7 @@ import HydraWorkerRpc.Grpc.Footprint.Group
 import HydraNixExecution.LaunchScope.Preparation
 import HydraNixExecution.NixExecutionBoundary.SystemdUnit
 import HydraNixExecution.RealizationTelemetry
-import HydraQueue.DurableQueue
+import HydraQueueSQLite.DurableQueue
 import HydraDirectoryApi.ExecutorDirectory
 import HydraDirectory.ExecutorDirectory.Admission
 import HydraDirectory.ExecutorDirectory.Command

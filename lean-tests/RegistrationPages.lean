@@ -1,6 +1,6 @@
-import HydraQueue.NamedEvaluationMaterialization.SQLite
-import HydraQueue.DurableQueue
-import HydraQueue.DurableQueue.SQLiteIdentity
+import HydraQueueSQLite.NamedEvaluationMaterialization.Journal
+import HydraQueueSQLite.DurableQueue
+import HydraQueueSQLite.DurableQueue.Identity
 import HydraAdmission.SQLiteGrantProposalJournal
 import HydraRegistrySQLite.JobsetRunRegistry
 import HydraRegistrySQLite.RealizationRegistration

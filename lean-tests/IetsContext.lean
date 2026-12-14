@@ -3,7 +3,7 @@ import HydraEvaluationShards.ParallelEvaluation
 import HydraEvaluation.Profiles
 import HydraNix.IetsContext
 import HydraAdmission.RemoteEvaluationWork
-import HydraEvaluation.SQLiteJournal
+import HydraEvaluationSQLite.Journal
 
 open Hydra.Controller
 open Hydra.Evaluator

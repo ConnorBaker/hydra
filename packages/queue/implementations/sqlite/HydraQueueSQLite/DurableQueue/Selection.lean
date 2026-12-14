@@ -2,10 +2,11 @@ module
 
 public import HydraAdmission.LiveAdmission
 public import HydraCompletionApi.ResourceReservation.Json
-import all HydraQueue.DurableQueue
-import all HydraQueue.DurableQueue.Pins
-import all HydraQueue.NamedEvaluationMaterialization
-import all HydraQueue.NamedEvaluationMaterialization.SQLite
+import HydraQueue.DurableQueue.EnrollmentPlacements
+import HydraQueue.DurableQueue.RequestRange
+import all HydraQueueSQLite.DurableQueue.Pins.Core
+import all HydraQueueSQLite.NamedEvaluationMaterialization
+import all HydraQueueSQLite.NamedEvaluationMaterialization.Journal
 import HydraRegistrySQLite.JobsetRunRegistry
 import HydraRegistrySQLite.RealizationRegistration
 import HydraAdmission.EvaluationEnrollment

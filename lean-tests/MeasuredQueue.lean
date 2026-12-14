@@ -5,9 +5,9 @@ import HydraNixExecution.ExecutionAuthority
 import HydraNixExecution.LaunchDescriptor
 import HydraWorker.LaunchDescriptor.NamedCapacity
 import HydraEvaluation.Profiles
-import HydraEvaluation.SQLiteJournal
+import HydraEvaluationSQLite.Journal
 import HydraAdmission.RemoteEvaluationWork.NamedCapacity
-import HydraQueue.DurableQueue
+import HydraQueueSQLite.DurableQueue
 import HydraPlanning.Planning.Measured
 import HydraAdmission.SQLiteGrantProposalJournal
 import HydraRegistrySQLite.JobsetRunRegistry

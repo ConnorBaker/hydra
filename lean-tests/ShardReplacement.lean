@@ -2,7 +2,7 @@ import HydraEvaluationLaws.ShardAuthority.Replacement
 import HydraEvaluationShards.ShardAuthority.IetsCoverage
 import HydraRegistrySQLite.RealizationRegistration
 import HydraCompletionSQLite.Reserved
-import HydraEvaluation.SQLiteJournal
+import HydraEvaluationSQLite.Journal
 
 open Hydra.Controller Hydra.Controller.ShardAuthority Hydra.Evaluator
 open Hydra.Evaluator.ShardPlanner (Geometry)

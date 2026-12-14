@@ -1,6 +1,6 @@
 module
 
-import HydraQueue.DurableQueue.Pins
+import HydraQueueSQLite.DurableQueue.Pins
 import HydraDirectory.ExecutorDirectory.Admission
 import HydraDirectory.ExecutorDirectory.Postgres
 import Lean.Data.Json

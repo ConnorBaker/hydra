@@ -1,6 +1,6 @@
 import HydraPlanning.Planning.Baseline.File
 import HydraPlanning.Planning.RecordingFile
-import HydraQueue.DurableQueue
+import HydraQueueSQLite.DurableQueue
 import HydraForecast.PhaseTelemetry.Advice
 import HydraForecast.RecordingForecast.Coverage
 

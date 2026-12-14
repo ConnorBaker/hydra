@@ -1,10 +1,10 @@
 module
 
 public import HydraEvaluationLaws.Grpc.ReportRanges.JournalPull
-public import HydraEvaluation.SQLiteJournal
-import all HydraEvaluation.SQLiteJournal
+public import HydraEvaluationSQLite.Journal
+import all HydraEvaluationSQLite.Journal
 import all HydraEvaluation.JournalAuthority
-import HydraEvaluation.JournalAuthority.SQLite
+import HydraEvaluationSQLite.JournalAuthority
 import all HydraEvaluationRpc.Grpc.ReportRanges.Reader
 import all HydraEvaluationLaws.Grpc.ReportRanges.History
 import all Init.System.ST

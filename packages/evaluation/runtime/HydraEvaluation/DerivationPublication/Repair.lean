@@ -1,7 +1,7 @@
 module
 
 public import HydraEvaluation.DerivationPublication
-public import HydraEvaluation.Profiles
+public import HydraEvaluation.Profiles.LaunchBinding
 public import HydraEvaluation.JournalAuthority
 import HydraFoundation.Hex
 

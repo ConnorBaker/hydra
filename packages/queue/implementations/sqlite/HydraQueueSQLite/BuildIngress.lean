@@ -3,10 +3,11 @@ module
 public import HydraQueue.BuildIngress
 public import Lean.Data.Json
 import HydraQueue.DurableQueue.Capacity.Placements
-import HydraQueue.DurableQueue.Config
+import HydraQueueSQLite.DurableQueue.Config
 import HydraQueue.DurableQueue.RequestRange
-import all HydraQueue.DurableQueue.Pins
-import HydraQueue.DurableQueue.SQLiteIdentity
+import HydraQueueSQLite.DurableQueue.Pins
+import all HydraQueueSQLite.DurableQueue.Pins.Core
+import HydraQueueSQLite.DurableQueue.Identity
 import HydraQueue.NamedPlacement.Offer
 import HydraRegistryStorage.RealizationRegistration
 import all HydraRegistrySQLite.RealizationRegistration
