@@ -33,8 +33,6 @@ hydra-server - serve the Hydra web application with Starman
        --backlog N            Limit the connection backlog
        --user USER            Run as USER
        --group GROUP          Run as GROUP
-       --background           Run in the background
-       --pidfile FILE         Write the process ID to FILE
 
 =head1 DESCRIPTION
 

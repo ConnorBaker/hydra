@@ -26,7 +26,7 @@ hydra-dev-server - run the Hydra development server
 hydra-dev-server [options]
 
    -d --debug           force debug mode
-   -f --fork            handle each request in a new process
+   -f --fork            select the Starman prefork server
                         (defaults to false)
    -? --help            display this help and exit
    -h --host            host (defaults to all)
@@ -44,8 +44,6 @@ hydra-dev-server [options]
                         (defaults to '[SCRIPT_DIR]/..')
    --follow_symlinks    follow symlinks in search directories
                         (defaults to false. this is a no-op on Win32)
-   --background         run the process in the background
-   --pidfile            specify filename for pid file
 
  See also:
    perldoc Catalyst::Manual
