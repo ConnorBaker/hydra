@@ -122,8 +122,11 @@ public inductive RecordField where
 
 /-- The identifier pins the exact terminal bytes, including an empty outcome. -/
 public structure RecordSeal where
+  /-- Exclusive report count in the sealed journal. -/
   reportCount : Nat
+  /-- Size in bytes of the encoded outcome. -/
   outcomeSize : Nat
+  /-- The backend's identifier for those outcome bytes. -/
   snapshot : ByteArray
   deriving BEq
 
@@ -131,14 +134,23 @@ public structure RecordSeal where
 identifies the immutable source and report together. Sealing cannot change
 that pair. A seal has its own identity and may appear during the pull. -/
 public structure RecordChunk where
+  /-- The evaluator invocation and attempt that produced this record. -/
   attempt : Attempt
+  /-- The position of the report within the attempt. -/
   ordinal : Nat
+  /-- The component whose bytes this response carries. -/
   field : RecordField
+  /-- The starting byte offset within that component. -/
   offset : Nat
+  /-- Total size in bytes of the encoded source binding. -/
   sourceSize : Nat
+  /-- Total size in bytes of the encoded report. -/
   reportSize : Nat
+  /-- The backend's identifier for the source and report pair. -/
   snapshot : ByteArray
+  /-- The seal observed by this read. An open read has no seal. -/
   terminal : Option RecordSeal
+  /-- The contiguous bytes beginning at the stated offset. -/
   bytes : ByteArray
 
 /-- The requested component's exact size, absent for an unsealed outcome. -/
