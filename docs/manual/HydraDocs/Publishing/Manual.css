@@ -114,6 +114,10 @@ main table.tabular tr:has(> :nth-child(2):last-child) > :first-child {
 /* Keep wide matrices in header order with the row label in view. */
 main table.tabular:has(tr > :nth-child(4)) {
   --subject-width: 8.5rem;
+  /* The next column may lie entirely beyond the right edge. */
+  background:
+    linear-gradient(to left, white 50%, transparent) right / 24px 100% no-repeat local,
+    linear-gradient(to left, #19395540, transparent) right / 12px 100% no-repeat;
   scroll-padding-inline-start: min(var(--subject-width), max(0px, calc(100% - 9.5rem)));
   scroll-snap-type: x mandatory;
   border-collapse: separate;
@@ -135,7 +139,7 @@ main table.tabular:has(tr > :nth-child(4)) :is(th, td):first-child {
   background-color: #eff4fa;
   border-inline-end: 1px solid #cbd5e1;
 }
-main table.tabular:has(tr > :nth-child(4)) :is(td, th):has(:focus-visible) {
+main table.tabular:has(tr > :nth-child(4)) :is(td, th):not(:first-child):has(:focus-visible) {
   scroll-snap-align: none center;
 }
 
@@ -160,6 +164,11 @@ main pre:not([class]) {
   main .titlepage h1 { font-size: 1.7rem; line-height: 1.25; }
   main :is(a, code), main pre:not([class]) { overflow-wrap: anywhere; }
   main pre:not([class]) { white-space: pre-wrap; }
+}
+
+@container main (width < 30rem) {
+  main .prev-next-buttons > a { flex-basis: 100%; padding-block: .25rem; }
+  main .prev-next-buttons > [rel=next] { text-align: right; }
 }
 
 @container (width < 30rem) {

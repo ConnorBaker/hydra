@@ -24,7 +24,7 @@ These deployments implement different parts of the {ref "hydra"}[jobset flow]. E
   * Builders
   * Shared decisions
 * * {ref "local-system-map"}[One host]
-  * One selected profile
+  * One evaluator with two profiles
   * One local worker
   * SQLite registry and ledger
 * * {ref "two-host-system-map"}[Workstation and worker]
@@ -36,11 +36,11 @@ These deployments implement different parts of the {ref "hydra"}[jobset flow]. E
   * Two remote
   * Registry and ledger on the controller
 * * {ref "replicated-system-map"}[Four K3s guests]
-  * One shared journal
+  * One evaluator with one SQLite journal
   * Two on separate hosts
   * PostgreSQL writer and two standbys
 * * {ref "split-system-map"}[Four guests with separate evaluators]
-  * Two independent journals
+  * Two evaluators with separate SQLite journals
   * Two on separate hosts
   * Same replication policy
 :::
@@ -124,7 +124,9 @@ htmlSplit := .never
 
 Three K3s servers each host a PostgreSQL instance. The writer streams its write-ahead log (WAL) to two standbys and waits for one acknowledgement. Each standby host also runs a web Pod serving both jobsets and a {bpref "kubernetes-managed-builder-endpoints"}[managed builder] dedicated to one. Each jobset has its own database. Both share one evaluator and its SQLite journal on the fourth guest.
 
-{flow_chart HydraDocs.Replicated.diagram "Four K3s guests before the replying frontend and the PostgreSQL writer go offline."}
+{flow_chart HydraDocs.Replicated.diagram "Control and replication paths before the replying frontend and the PostgreSQL writer go offline."}
+
+Before starting each builder, the test copies its derivation closure from the evaluator host’s signed cache to the builder’s local Nix store.
 
 The elected Envoy controller runs on the writer host. Its peer runs on the evaluator host. The two proxies carry browser requests through the {ref "kubernetes-helm-deployment"}[Helm release’s routes]. The {ref "check-concurrent-gateways"}[combined outage test] removes the answering frontend, then powers off the writer host with the reply unread. After promotion and controller takeover, retry through the same ingress returns the original run ID. The test keeps the evaluator disk and both builders.
 

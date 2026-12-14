@@ -276,7 +276,9 @@ Run `nix run .#hydra-realization-worker -- --serve-named-authority ./authority.j
 }
 ```
 
-Run `nix run .#hydra-realization-worker -- ./worker.json 192.0.2.2:50070`. Route claimant `"19"` here in `realizationWorkers` and any `resultWorkers`. `timeoutMs` defaults to 10000 per call. A lost claim reply can leave an unstarted build charged. Timeout gives no permission to relaunch.
+Run `nix run .#hydra-realization-worker -- ./worker.json 192.0.2.2:50070`. Route claimant `"19"` here in `realizationWorkers` and any `resultWorkers`.
+
+The worker’s `namedAuthority.timeoutMs` defaults to 10000 ms per call. The scheduler’s `realizationWorkers[].timeoutMs` and the gateway’s `resultWorkers[].timeoutMs` each default to 5000 ms. All {bpref "scheduled-worker-result"}[worker result lookups] for one detail request share a one-second budget. A lost claim reply can leave an unstarted build charged. Timeout gives no permission to relaunch.
 
 * `namedAuthority.trustDirectSuccess` defaults to false. Success can leave capacity charged indefinitely. Enable only if success covers the {ref "queue-settlement-deployment"}[whole attempt], including descendants and delegated builds.
 * Omit `ledger` and `managedNix`. Supervision and {ref "named-retention-deployment"}[managed retention] require local configuration. Drain and fence before changing modes. Direct authority cannot adopt active managed work.

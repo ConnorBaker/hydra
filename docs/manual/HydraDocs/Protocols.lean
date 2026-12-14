@@ -123,7 +123,7 @@ tag := "protocol-guide"
   * {bpref "jobset-history-follow-up"}[Follow a handle] to a {bpref "jobset-gateway-run-lookup"}[checked reply]
   * {bpref "jobset-gateway-transport-refinement"}[Preserve the handle and original selections]
 * * {ref "build-ingress-protocol"}[Build ingress]
-  * {bpref "build-ingress-retry"}[Retry either call] and {bpref "build-ingress-receipt-recovery"}[recover the saved submission]
+  * {bpref "build-ingress-retry"}[Retry either call] and {bpref "build-ingress-receipt-recovery"}[recover the receipt for a saved submission]
   * {bpref "build-ingress-transport-refinement"}[Read the retained registration]
 * * {bpref "early-dispatch-trace"}[Discovery]
   * Projected endpoints permit dispatch before seal
@@ -649,7 +649,7 @@ Remote evaluation report pages
 The {bpref "durable-evaluation-journal"}[journal] serves bounded pages per attempt. An open page can be empty. A terminal count fixes the sequence extent even before the reader drains it. {bpref "absence-requires-coverage"}[Name absence] requires independent coverage.
 
 :::definition "remote-evaluation-page-session" (parent := "remote-evaluation-protocol") (uses := "durable-evaluation-journal") (lean := "Hydra.Protocol.EvaluationPages.Cursor, Hydra.Protocol.EvaluationPages.Accepts, Hydra.Protocol.EvaluationPages.Phase, Hydra.Protocol.EvaluationPages.Message, Hydra.Protocol.EvaluationPages.Path")
-Pull requests a positive limit at the current position. Acceptance checks attempt, attributed source, position, consecutive reports within the limit, terminal agreement and the count bound. Unknown attempt, offset ahead of prefix and retention expiry are distinct. Transport failure permits retry at the same cursor.
+Pull requests a positive limit at the current position. Acceptance checks attempt, attributed source, position and consecutive reports within the limit. A repeated marker must agree with the first. The reader cannot advance beyond a known count or accept an empty page below it, even if the page omits the marker. Unknown attempt, offset ahead of prefix and retention expiry are distinct. Transport failure permits retry at the same cursor.
 :::
 
 {session_fsm Hydra.Protocol.EvaluationPages.Phase Hydra.Protocol.EvaluationPages.Message "Remote report reader phases generated from the Lean message constructors"}
@@ -659,8 +659,10 @@ Every finite path preserves attempt and source. The cursor advances by the numbe
 :::
 
 :::theorem "remote-evaluation-page-exchange" (parent := "remote-evaluation-protocol") (uses := "remote-evaluation-page-session, mech-syntax") (lean := "Hydra.Protocol.EvaluationPages.exchange, Hydra.Protocol.EvaluationPages.project, Hydra.Protocol.EvaluationPages.endpoints, Hydra.Protocol.EvaluationPages.exchange_trace, Hydra.Protocol.EvaluationPages.endpointLts")
-For one pull and a supplied reply, the projected endpoints can terminate synchronously with the reader retaining the reply to the exact attempt, position and limit. Session acceptance checks the outstanding request. Transport failure supplies no reply.
+The pull specifies the attempt, position and limit. For any supplied reply, the projected endpoints can terminate synchronously with the reader retaining that reply. Even a page for another attempt completes this exchange. The reader’s session rejects that page.
 :::
+
+The {bpref "grpc-evaluation-journal-page"}[native page reader] checks the attempt and starting ordinal. A page for the right attempt can still name another source. The consumer must compare it with the source in its cursor.
 
 :::theorem "bounded-page-delivery-refinement" (parent := "remote-evaluation-protocol") (uses := "remote-evaluation-page-cursor, report-delivery-refinement") (lean := "Hydra.Protocol.PagedReportDelivery.resource_retry_same_cursor, Hydra.Protocol.PagedReportDelivery.resource_retries_wellFounded, Hydra.Protocol.PagedReportDelivery.page_deliveries_match_progress, Hydra.Protocol.PagedReportDelivery.trace_delivers, Hydra.Protocol.PagedReportDelivery.trace_refines_prefix, Hydra.Protocol.PagedReportDelivery.inbox, Hydra.Protocol.PagedReportDelivery.transport")
 For one bound producer, exhaustion retry preserves the cursor and halves the positive limit, a well-founded measure. Finite reads simulate the local inbox with identical final state. Accepted pages deliver ordered rows and a terminal on draining its count, without name coverage. Pulls, retries and stops deliver nothing. Runtime agreement requires matching fresh rows, next ordinal and marker.
@@ -673,15 +675,15 @@ A deadline or size failure at limit one can stop the reader. Progress needs resp
 :::theorem "ordered-range-session" (parent := "remote-evaluation-protocol") (uses := "accepted-placement-exchange, remote-evaluation-page-exchange") (lean := "Hydra.Protocol.RangeSession.Call, Hydra.Protocol.RangeSession.Reply, Hydra.Protocol.RangeSession.Matches, Hydra.Protocol.RangeSession.payload, Hydra.Protocol.RangeSession.Rounds, Hydra.Protocol.RangeSession.Rounds.at_position, Hydra.Protocol.RangeSession.Rounds.push, Hydra.Protocol.RangeSession.PageExchange, Hydra.Protocol.RangeSession.page_exchange, Hydra.Protocol.RangeSession.page_exchange_iff")
 Fix optional authority, attempt, ordinal and positive byte limit. Each {bpref "placement-caller-session"}[accepted request–reply pair] starts at the combined length of all earlier payloads. Replies echo all identifiers and the offset. The offset cannot exceed reported size. Payload length equals the minimum of limit and remaining size. A matching next reply extends the session.
 
-At report limit one, page acceptance is equivalent to an indexed reply and a terminating projected exchange delivering that page. The ordinal advances by zero or one. Range checks alone allow repeated empty replies at the end and cannot establish page acceptance.
+At report limit one, page acceptance is equivalent to both a legal page transition from the waiting reader and a terminating projected exchange delivering that page. The ordinal advances by zero or one. Range checks alone allow repeated empty replies at the end and cannot establish page acceptance.
 :::
 
 {session_sequence HydraDocs.RangeDiagramData.orderedRanges "One reader accepts two replies for the same report. The three-byte prefix determines the next offset. The arrows show the caller’s observations assuming delivery."}
 
-The reader needs an explicit stopping rule.
+A reader requesting one byte can accept the first byte of a two-byte report and stop. That exchange terminates with half the report unread.
 
 :::theorem "projected-range-session" (parent := "remote-evaluation-protocol") (uses := "ordered-range-session, projected-dialogue") (lean := "Hydra.Protocol.RangeSession.Complete, Hydra.Protocol.RangeSession.Complete.progress, Hydra.Protocol.RangeSession.messages, Hydra.Protocol.RangeSession.Conversation, Hydra.Protocol.RangeSession.exchanges, Hydra.Protocol.RangeSession.Conversation.at_cut, Hydra.Protocol.RangeSession.crossed")
-Assume a nonempty list of accepted replies satisfying a service relation on each pair. Every advertised size equals the concatenated payload length. All offsets after the first lie strictly below that length.
+Assume a nonempty list of accepted replies satisfying a service relation on each pair. Require two more conditions for a complete transcript. Every advertised size must equal the concatenated payload length, and all offsets after the first must lie strictly below that length.
 
 With both roles projected from one transcript, each terminating run pairs consecutive requests and replies at accumulated offsets, satisfying caller and service. Exactly the last reply reaches the end. A zero-byte reply is possible only as the sole reply for an empty report.
 
@@ -1268,11 +1270,11 @@ Different origins prevent completion of any nonempty exchange. Matching origins 
 Through the Start request and local step, identical labels permit pending or active at the worker. Until the reply the controller records pending in both cases.
 :::
 
-The {bpref "grpc-worker-control"}[native reply] carries dispatch, operation, reservation scope and status. It omits internal lineage and the phase pair.
+The {bpref "grpc-worker-control"}[native reply body] carries dispatch, operation, reservation scope and status. It omits internal lineage and the phase pair.
 
 * Only `FOUND` on Observe, Revoke or ConfirmQuiescence reports a phase.
 * Every `COMPLETE` result echoes proposal evidence, even on rejection.
-* Preliminary gRPC refusal may omit the body.
+* A preliminary gRPC refusal can arrive as a status alone. It carries no dispatch, operation or scope to match.
 
 The {bpref "controller-worker-trace-refinement"}[correspondence obligation] connects statuses, cuts and retries to one history.
 

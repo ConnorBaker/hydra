@@ -120,12 +120,12 @@ Standalone `hydra-nar-transfer` extracts the MIT-licensed NAR serializer and fil
 
 The caller transports frames. The {bpref "nix-publication-capture"}[store authority] supplies registration, trust and closure observations.
 
-`nix run .#tribuchet-transfer-benchmark -- ../tribuchet` compiles pinned Tribuchet chunking, storage and NAR packing. All local reconstructions matched pinned Nix bytes.
+On Linux, point `nix run .#tribuchet-transfer-benchmark -- ../tribuchet` at a local Tribuchet clone containing the four commits in `benchmarks/tribuchet-transfer/run.py`. The flake pins the serializer, chunker and cache. After caching the original tree, the benchmark compares new frames with the whole changed archive. Both columns count bytes at zstd level 3. Both reconstructions matched `nix-store --dump`.
 
 :::table +header
 * * Change
-  * Missing compressed bytes
-  * Whole NAR with zstd
+  * New frames
+  * Whole NAR
 * * Adjacent revision
   * 27,589
   * 791,135
@@ -140,10 +140,10 @@ Shifting a large file reduced payload but increased CPU time. The [payload bench
 
 ## The release decision in Hydra
 
-Rust Hydra cancellation [aborts an in-memory task](https://github.com/NixOS/hydra/blob/2485b9e7dee7fc9664166f2c9bfb4887562eec97/subprojects/hydra-builder/src/main.rs#L32-L75). In that implementation [closing the tunnel](https://github.com/NixOS/hydra/blob/2485b9e7dee7fc9664166f2c9bfb4887562eec97/subprojects/hydra-queue-runner/src/server/grpc.rs#L290-L399) causes requeue. The Lean {bpref "worker-control-session"}[worker session] separates results from drainage. Release on the {bpref "managed-worker-recovery"}[managed path] requires a durable grant-to-occurrence link and evidence excluding surviving processes and delayed starts.
+On [tunnel loss](https://github.com/NixOS/hydra/blob/2485b9e7dee7fc9664166f2c9bfb4887562eec97/subprojects/hydra-builder/src/main.rs#L51-L57), Rust Hydra’s builder asks each active [Tokio task](https://github.com/NixOS/hydra/blob/2485b9e7dee7fc9664166f2c9bfb4887562eec97/subprojects/hydra-builder/src/state.rs#L75-L85) to abort. The queue runner [marks interrupted steps aborted](https://github.com/NixOS/hydra/blob/2485b9e7dee7fc9664166f2c9bfb4887562eec97/subprojects/hydra-queue-runner/src/state/mod.rs#L593-L608) for retry. The Lean {bpref "worker-control-session"}[worker session] separates results from drainage. Release on the {bpref "managed-worker-recovery"}[managed path] requires a durable grant-to-occurrence link and evidence excluding surviving processes and delayed starts.
 
 * *Tribuchet.* The [Trace generator](https://github.com/connorbaker/tribuchet/blob/efbdf3d82a1e869805195527d8cb106b3e47d780/crates/tribuchet/src/hub/semantics/property.rs#L13-L69) covers disconnects, replay, contradictory replies and hub restart. A pure model takes placement and recovery choices as inputs. The [Runtime mirror](https://github.com/connorbaker/tribuchet/blob/efbdf3d82a1e869805195527d8cb106b3e47d780/crates/tribuchet/src/hub/shadow.rs#L1-L8) logs reply discrepancies but omits some connection observations.
-* *Hydra.* Across 24 finite SQLite histories, the {bpref "exact-prepared-proposal-retirement"}[reservation and retirement model] checks dispatch, capacity and retained proposals after each step. Controls reorder submissions, lose replies and reopen handles. Hiding committed retirement breaks agreement.
+* *Hydra.* `lean-tests/SQLiteProposalRetirement.lean` tests all six orders of two submissions and a retirement, keeping all replies or dropping one of the three. After each step it reopens the ledger and compares dispatch, capacity and retained proposals with the {bpref "exact-prepared-proposal-retirement"}[reservation and retirement model]. Hiding committed retirement breaks agreement.
 
 ## Tribuchet as an alternative executor
 
@@ -158,6 +158,6 @@ The [UID agent](https://github.com/connorbaker/tribuchet/blob/efbdf3d82a1e869805
 
 The [MIT-licensed](https://github.com/connorbaker/tribuchet/blob/efbdf3d82a1e869805195527d8cb106b3e47d780/LICENSE) [sandbox-proto library](https://github.com/connorbaker/tribuchet/blob/efbdf3d82a1e869805195527d8cb106b3e47d780/crates/sandbox-proto/Cargo.toml) generates protobuf types from `agent.proto`. Its [Unix-socket framing](https://github.com/connorbaker/tribuchet/blob/efbdf3d82a1e869805195527d8cb106b3e47d780/crates/sandbox-proto/src/framing.rs#L1-L24) passes host-local descriptors for staged inputs, logs and sometimes a freeze handle. Remote readers need transfer contracts.
 
-On Linux, `nix build --no-link --print-out-paths .#tribuchet-agent-protocol` runs pinned Cargo workspace library tests. The standalone flake check builds the same package. `share/tribuchet-agent` contains the schema, generated descriptor set for bindings and upstream license.
+On Linux, `nix build --no-link --print-out-paths .#tribuchet-agent-protocol` runs the pinned `sandbox-proto` library tests. The standalone flake check builds the same package. `share/tribuchet-agent` contains the schema, generated descriptor set for bindings and upstream license.
 
 Tribuchet advances a [persisted log offset](https://github.com/connorbaker/tribuchet/blob/efbdf3d82a1e869805195527d8cb106b3e47d780/crates/tribuchet/src/worker/logtail.rs#L30-L99) on enqueue. A disconnect can strand the reader behind that offset and the [hub bounds replay](https://github.com/connorbaker/tribuchet/blob/efbdf3d82a1e869805195527d8cb106b3e47d780/crates/tribuchet/src/hub/state/replay.rs#L182-L219). Recoverable logs need execution identity, acknowledged prefix, missing-range retrieval and explicit expiry or truncation independent of result retention.

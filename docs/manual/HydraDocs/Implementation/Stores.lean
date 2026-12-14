@@ -89,7 +89,7 @@ A build report identifies outputs in one store. Publication requires evidence at
 tag := "nix-realization-adapter"
 %%%
 
-The {ref "realization-interface"}[realization agent] requests one named output. Its report checker also handles a one-hop dynamic build.
+The {ref "realization-interface"}[realization agent] requests one named output. For dynamic builds, `observeGeneratedBuild` checks one generated step. The {bpref "nix-generated-path-coherence"}[chain checker] takes an existing bundle and a list of reports supplied by the caller.
 
 :::group "nix-realization-backend"
 Nix realization
@@ -107,7 +107,7 @@ The agent reads the derivation and builds in the selected store. The result must
 On success, the child derivation path equals the producer output identified as a derivation in the supplied document. The child inherits the producer’s client and store directory. Provenance and admissibility remain assumptions.
 :::
 
-:::theorem "nix-generated-path-coherence" (parent := "nix-realization-backend") (uses := "nix-generated-build-identity, compose-output-lookups") (lean := "Hydra.Store.Realization.Bundle.selectOutput_sound, Hydra.Store.Realization.Observations.accept_output_iff, Hydra.Store.Realization.observeGeneratedChain_sound, Hydra.Store.Realization.observeGeneratedChain_output")
+:::theorem "nix-generated-path-coherence" (parent := "nix-realization-backend") (uses := "nix-generated-build-identity, compose-output-lookups") (lean := "Hydra.Store.Realization.Bundle.selectOutput_sound, Hydra.Store.Realization.Observations.accept_output_iff, Hydra.Store.Realization.observeGeneratedChain, Hydra.Store.Realization.observeGeneratedChain_sound, Hydra.Store.Realization.observeGeneratedChain_output")
 Accepted bindings extend one partial interpretation without conflicts. Output selection on the generated chain agrees with lookup there. Path coherence leaves provenance, admissibility, bytes and destination unchecked.
 :::
 

@@ -668,9 +668,15 @@ A different valid trace for the same dispatch and evidence can also pass the dec
 A recorded result supplies its path exactly when the report and grant checks agree. The build displays the original claimant and disclosed activity trace. A later worker cannot fill an absent trace or replace an empty one. Two runs can produce the same output path but report different steps.
 :::
 
-For a direct worker sharing the named SQLite ledger, `retainObservations` requests recording. The gateway's `remote.namedQueue.readRetainedObservations` permits history reads for configured result claimants without requiring a live worker reply. `readActivities` controls disclosure of the trace. The gateway checks the record against the same grant and report as a live result. When these reads are enabled, the gateway probes a live worker only if the table is readable and the dispatch has no record. A missing table or invalid record leaves the optional result unavailable.
+:::definition "named-sqlite-observation" (parent := "jobset-web-implementation") (uses := "scheduled-result-reader, scheduled-retained-observation") (lean := "Hydra.Agent.Recovery.DirectObservation.write, Hydra.Agent.Recovery.DirectObservation.read, Hydra.Agent.NamedObservation.readUsing")
+A direct worker with `retainObservations` can record a result in the named SQLite ledger. The first write requires a pending grant, a held slot and a direct claim. A retry must match the stored bytes.
 
-These reads rely on the writer's attribution and a protected ledger. The claimant identifies a logical role. Neither a retained path nor a closed step establishes current availability, physical worker identity or quiescence.
+With `remote.namedQueue.readRetainedObservations`, the gateway looks up the successful dispatch for a configured claimant. The direct claim can already be retired. The gateway checks the same grant and report as for a live result. `readActivities` controls trace disclosure.
+
+With retained reads enabled, the gateway may probe a live worker only if the table is readable and has no record for that dispatch. A missing table, failed read or inconsistent record leaves the optional result unavailable.
+:::
+
+The claimant identifies a logical role. Neither a retained path nor a closed step establishes current availability, physical worker identity or quiescence.
 
 :::theorem "durable-run-verdict" (parent := "jobset-web-implementation") (uses := "gateway-read-after-retry, scheduled-worker-result") (lean := "Hydra.Web.Jobsets.exactSelections, Hydra.Web.Jobsets.exactSelections_iff, Hydra.Web.Jobsets.verdict, Hydra.Web.Jobsets.displayRun, Hydra.Web.Jobsets.displayRun_succeeded_iff, Hydra.Web.Jobsets.ScheduledRead.repeated_selection")
 The durable display reports success exactly when report accounting is complete, evaluation and every build succeeded, and the builds match the registered selections up to order. The comparison preserves name segments, outputs and multiplicity.
@@ -738,7 +744,7 @@ The reserved SQLite gateway reads the original selection and its request keys fr
 The check relies on immutable attempt-to-request bindings and coherent Nix observations while the roots remain protected. The {bpref "joint-capture-projections"}[projection theorem] supplies per-job certificates from a common capture under explicit origin and coverage premises.
 :::
 
-:::definition "reserved-publication-origin" (parent := "jobset-web-implementation") (uses := "reserved-selection-publication, publication-grant-attribution, compatible-output-observations") (lean := "Hydra.Store.Realization.Bundle.selectOutput_report, Hydra.Web.Jobsets.Publication.Origin.supports_unique, Hydra.Web.Jobsets.Publication.compatiblePaths_agree")
+:::definition "reserved-publication-origin" (parent := "jobset-web-implementation") (uses := "reserved-selection-publication, publication-grant-attribution, compatible-output-observations") (lean := "Hydra.Web.Jobsets.Publication.Origin.supports, Hydra.Web.Jobsets.Publication.compatiblePaths, Hydra.Store.Realization.Bundle.selectOutput_report, Hydra.Web.Jobsets.Publication.Origin.supports_unique, Hydra.Web.Jobsets.Publication.compatiblePaths_agree")
 A new reserved preparation retains the worker’s original reported paths and verified artifact identity for the selected output, bound to the winning grant. A later read checks this binding against the current receiving capture. For one segmented job it requires agreement on every overlapping reported name, including unselected outputs. A conflict leaves the historical decisions visible and withholds current paths. Legacy receipts continue to supply destination evidence. Agreement among reports leaves the existence of one admitted origin interpretation open.
 :::
 

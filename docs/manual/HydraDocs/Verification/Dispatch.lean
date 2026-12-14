@@ -772,22 +772,28 @@ Both scenarios require three expected outputs and original settlements. Earlier 
 
 Both writer VMs passed with incrementally built native binaries under pinned Lean. Two gateways share an Iets evaluator and managed Nix worker. See {ref "routed-realization-deployment"}[route configuration].
 
-:::table +header
-* * Fixture
-  * Fault and recovery
-* * `postgres-native-worker-gateway`, fixed writer, one guest
-  * Kill the gateway with its trigger reply unread during a FIFO-gated sandbox build. The peer recovers the receipt. Require a committed slot refusal for a second jobset while the first builder still runs. Replay both triggers at the reopened gateway. At the second grant, check release of the original charge with `whole-action-joined` evidence. Require one evaluation, grant, claim and Nix invocation per jobset, distinct outputs and matching results on both gateways.
-* * `postgres-headless-reconciliation`, fixed writer, two guests
-  * Register and replay with both controllers stopped. Require empty quotas and no launches. Kill the first controller during a gated build. Require pending decision and held grant after output appears. Start the remote controller and check the same winning grant and occurrence through settlement before another web read. Restart the first controller. Block the allocator until both hosts attempt registration for a second invocation. Require one Iets launch and Nix command per invocation. The second can reuse the output.
-* * `postgres-planned-reconciliation`, fixed writer, two guests
-  * Repeat the controller handoff with a gRPC planner. Return empty plans for an eligible request and check for no proposals or charges. Forward to the native scheduler. Interrupt the controller after failed charge and receipt writes. Require the same proposal and exact assignment through recovery. After retirement both hosts must offer the same fresh generation before the next grant uses the released slot.
-* * `postgres-routed-worker-gateway`, primary, direct standby and Hydra on three guests
-  * Withhold route between protected WAL receipt and application. Reject stale admission at former writer. Replay and promote. Both gateways recover trigger receipt. Retained worker state completes original builder. Successor records result and releases while former writer retains claim.
-* * Route controls
-  * Reject mixed configurations and fixed reopening of routed launch pool.
-* * {bpref "postgres-gateway-evaluation"}[Shared evaluator quota]
-  * Recover exact pre-promotion settled evaluation grant on successor. Reject gateway without quota. Both gateways return original trigger receipt. One Iets launch logged.
-:::
+*Gateway replacement on one guest.* In `postgres-native-worker-gateway`, use a fixed writer. Kill the gateway during a FIFO-gated sandbox build with the trigger reply unread. Its peer must recover the receipt and commit a slot refusal for a second jobset while the first builder runs.
+
+Replay both triggers at the reopened gateway. At the second grant, check that `whole-action-joined` evidence released the first charge. Require one evaluation, grant, claim and Nix invocation per jobset. The output paths must differ and both gateways must agree on the results.
+
+*Controller handoff on two guests.* In `postgres-headless-reconciliation`, use a fixed writer.
+
+* Register and replay with both controllers stopped. Check that neither quota has a grant and nothing launches.
+* Start the first controller and kill it during a gated build. After the output appears, the decision must still be pending and the grant held.
+* Start the remote controller. Before another web read, verify that the same winning grant and execution occurrence reach settlement.
+* Restart the first controller. Block the allocator until both hosts try to register a second invocation. Require one Iets launch and one Nix command per invocation. The second command may reuse the output.
+
+*Planner recovery on two guests.* In `postgres-planned-reconciliation`, repeat the fixed-writer handoff with a gRPC planner. Return empty plans for an eligible request and check that no proposals or charges appear. Forward the request to the native scheduler.
+
+Interrupt the controller after a failed charge write and again after a failed receipt write. Recovery must preserve the proposal and exact assignment. After retirement, both hosts must offer the same fresh generation before the next grant uses the released slot.
+
+*Writer promotion on three guests.* In `postgres-routed-worker-gateway`, run the primary, direct standby and Hydra on separate guests. Withhold the route between receipt and replay of the protected WAL on the standby. Reject stale admission at the former writer, replay the WAL and promote the standby.
+
+Both gateways must recover the trigger receipt. The worker must finish the original build using its retained state. The successor records the result and releases the charge while the former writer retains the claim.
+
+*Route controls.* Reject mixed configurations and attempts to reopen a routed launch pool with a fixed connection.
+
+*{bpref "postgres-gateway-evaluation"}[Shared evaluator quota].* On the successor, check that the same evaluation request still has a released slot grant. Reject a gateway without a quota. Both gateways must return the original trigger receipt. Check the log for a single Iets launch.
 
 `postgres-routed-worker-first-read` tests {bpref "routed-worker-pre-entry-retry"}[pre-admission recovery] with the same incremental toolchain. Release executor during promotion and withhold route through one-minute observation budget. Systemd restarts same unit with new main PID without second submission. Claim remains held without local admission. After publication, restarted executor reads original claim and enters one sandboxed build. Successor settles that occurrence after whole-attempt evidence.
 

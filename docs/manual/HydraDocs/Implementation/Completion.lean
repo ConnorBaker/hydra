@@ -38,13 +38,13 @@ A grant receipt records a decision. In reservation modes, capacity remains charg
   * {bpref "postgres-recoverable-grants"}[PostgreSQL] or {bpref "sqlite-recoverable-grants"}[SQLite]
   * Exact operation
 * * Change writer
-  * {bpref "sqlite-promotion-route"}[SQLite route ledger]
+  * {bpref "sqlite-promotion-route"}[SQLite] or {bpref "postgres-route-authority"}[PostgreSQL] route ledger
   * External fencing and replication
 * * Charge work
   * {bpref "sql-unit-reserved-grants"}[Unit pool] or {bpref "sqlite-named-capacity-ledger"}[named limits]
   * Holds survive resolution
 * * Record evidence
-  * {bpref "sqlite-reserved-evidence"}[SQLite ledger]
+  * {bpref "sqlite-reserved-evidence"}[SQLite] or {bpref "postgres-evidenced-launch-authority"}[managed PostgreSQL] pool
   * Caller retains evidence
 :::
 
@@ -124,7 +124,7 @@ Both engines list distinct pending generation keys with recorded grants across a
 :::definition "sql-unit-reserved-grants" (parent := "sql-backend") (uses := "unit-reserved-completion-store, atomic-reservation-and-grant") (lean := "Hydra.Completion.ReservedSQLite.openStore, Hydra.Completion.ReservedPostgres.openStore")
 A separate ledger names one fixed pool. PostgreSQL locks its row. SQLite takes an immediate write transaction. A successful grant commits assignment and unit hold together. Capacity refusal leaves the operation fresh. Exact replay returns the receipt even at quota.
 Authority reads retain the current or terminal assignment. Settled pending assignments remain visible until replacement. Discovery and dispatch require a held current pending assignment. Inventory includes superseded and resolved holds. Trusted callers establish that the exact attempt stopped before settlement. Its authority remains recorded.
-Historical lookup compares the original operation, claimant and descriptor exactly as replay does, even after settlement. It cannot grant new work or change capacity.
+Historical lookup selects the receipt by request ID, generation and operation. It checks the claimant, expected assignment and descriptor exactly as replay does, even after settlement. It cannot grant new work or change capacity.
 SQL probes and the {ref "verification"}[reserved-grants VM] cover independent ledgers, one-slot contention, lost replies, takeover and settled pending reads on both engines. The quota bounds holds. Repeated launches need separate controls. SQL history refinement remains open.
 :::
 

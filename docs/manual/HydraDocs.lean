@@ -27,13 +27,15 @@ tag := "hydra"
 
 Hydra derives work from changes to a jobset’s inputs and from explicit requests. Policy determines which observations satisfy each request and which obligations remain. A reported job, a committed outcome and a usable artifact are distinct observations.
 
+To {ref "component-guide"}[follow a request], start with a lost browser reply and trace one output through delivery. To {ref "operator-guide"}[run Hydra], choose a deployment. The {ref "conformance"}[conformance record] separates checked laws, tests and open obligations.
+
 The {ref "design"}[denotational design] specifies the allowed observations. Every finite history a replacement exposes must be permitted by the policy. The {bpref "finite-backend-substitution"}[substitution law] preserves that inclusion for a fixed client. {ref "design-progress"}[Eventual service] requires additional assumptions.
 
-{flow_chart HydraDocs.JobsetFlow.diagram "Evidence for one selected output. The planner can propose a build while evaluation continues."}
+{flow_chart HydraDocs.JobsetFlow.diagram "Evidence for one selected output. Arrows show what each role contributes. The planner can propose a build while evaluation continues."}
 
-When each rotating proposal takes effect in the next frame, the {bpref "proposal-attribution"}[live grant] authorizes work. The worker still checks authority at start. Evaluation itself can also be scheduled. Publication can reuse accepted outputs and also requires destination evidence.
+The grant authority can accept or refuse a proposal. The {bpref "grant-authorized-start"}[worker’s start rule] checks the live grant. For {bpref "proposal-attribution"}[cited publication], the citation must match the reported job. The output must satisfy policy and be usable with its references at the destination.
 
-If the {bpref "current-dispatch-recovery"}[dispatch journal] records exactly the successful grants, a current dispatch qualifies for delivery at that observation exactly when its key and grant operation lack an acknowledgement. The gateway’s optional {bpref "build-decision-notification-projection"}[build notifications] report terminal decisions.
+When the {bpref "current-dispatch-recovery"}[dispatch journal] tracks exactly the successful grants, a controller can identify current assignments still awaiting acknowledgement. The gateway’s optional {bpref "build-decision-notification-projection"}[build notifications] report terminal decisions.
 
 See the {ref "system-architecture"}[deployment diagrams] for one host, remote evaluators and builders, and replicated databases. The {ref "semantics"}[publication diagram] traces the evidence behind an answer.
 
@@ -90,7 +92,7 @@ See the {ref "system-architecture"}[deployment diagrams] for one host, remote ev
   * {bpref "notification-reconciliation-runner"}[Reconciliation]
 :::
 
-{ref "design-measurements"}[Measurements] inform placement. {ref "design-accounting"}[Accounting] assigns costs to actual work. The {ref "conformance"}[conformance record] distinguishes checked laws, integration tests and open obligations.
+{ref "design-measurements"}[Measurements] inform placement. {ref "design-accounting"}[Accounting] assigns costs to actual work.
 
 {include 0 HydraDocs.Design}
 {include 0 HydraDocs.Semantics}
@@ -154,7 +156,7 @@ tag := "blueprint-index"
 
 * *Blueprint Summary* lists definitions, checked theorems and open claims. A proof plan records an argument still to be checked.
 * *Dependency Graph* draws an arrow from a prerequisite to a claim that uses it. Select *Discovery report delivery* under *View* for the four claims behind the {bpref "early-marker-with-report-gap"}[missing report counterexample].
-* *Full Graph* includes dependencies across groups. A single group shows only internal edges. *Group View* averages status colors across members and omits individual warning markers.
+* *Full Graph* includes dependencies across groups. A single group shows only internal edges. *Group View* summarizes status across members. Two groups may use each other’s results even when the individual claims have an acyclic dependency order.
 
 {blueprint_graph (direction := LR) (pack := true)}
 {blueprint_summary}

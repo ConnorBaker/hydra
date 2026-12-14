@@ -59,13 +59,13 @@ With the default database URL, local PostgreSQL provisioning precedes `hydra-ini
   * Local Nix daemon socket. After initialization if scheduled.
   * Separately named inherited REST and gRPC sockets
 * * [Builder unit](https://github.com/NixOS/hydra/blob/2485b9e7dee7fc9664166f2c9bfb4887562eec97/nixos-modules/builder-module.nix#L180-L234)
-  * Local Nix daemon
+  * Local Nix daemon socket
   * Outbound connection to configured runner
 * * [WebSocket units](https://github.com/NixOS/hydra/blob/2485b9e7dee7fc9664166f2c9bfb4887562eec97/nixos-modules/ws-server-module.nix#L90-L173)
   * After initialization if scheduled
   * Inherited TCP or Unix socket
 * * [Ad-hoc units](https://github.com/NixOS/hydra/blob/2485b9e7dee7fc9664166f2c9bfb4887562eec97/nixos-modules/ad-hoc-module.nix#L93-L195)
-  * After initialization if scheduled
+  * Local Nix daemon socket. After initialization if scheduled.
   * Group-restricted Unix socket. Builds go to Hydra, reads and uploads to the upstream store. [Ad-hoc dispatch and proxy](https://github.com/NixOS/hydra/blob/2485b9e7dee7fc9664166f2c9bfb4887562eec97/subprojects/hydra-ad-hoc/src/handler.rs#L33-L48)
 :::
 
@@ -73,7 +73,7 @@ All seven daemons use `Restart=always`. Configuration changes restart evaluator 
 
 * *Space.* Every five minutes evaluator and queue runner timers check local `/nix/store` bytes. Below threshold the guard stops active services and marks them under `/var/lib/hydra`. It requests restart after free space exceeds threshold by 10 GiB. [Socket activation](https://www.freedesktop.org/software/systemd/man/latest/systemd.socket.html) remains possible. [Evaluator timer](https://github.com/NixOS/hydra/blob/2485b9e7dee7fc9664166f2c9bfb4887562eec97/nixos-modules/evaluator-module.nix#L228-L239) · [Queue runner timer](https://github.com/NixOS/hydra/blob/2485b9e7dee7fc9664166f2c9bfb4887562eec97/nixos-modules/queue-runner-module.nix#L465-L476) · [Disk guard](https://github.com/NixOS/hydra/blob/2485b9e7dee7fc9664166f2c9bfb4887562eec97/nixos-modules/check-space.sh#L1-L17)
 * *VM observation.* With shipped guard and named sockets, substitute executable and artificial threshold, either socket reactivated the stopped service while marked. Shared capacity requires separate authoritative admission.
-* *Readiness.* [Builder startup](https://github.com/NixOS/hydra/blob/2485b9e7dee7fc9664166f2c9bfb4887562eec97/subprojects/hydra-builder/src/main.rs#L24-L33) signals systemd after spawning the connection task. The version check and registration follow. [Builder registration](https://github.com/NixOS/hydra/blob/2485b9e7dee7fc9664166f2c9bfb4887562eec97/subprojects/hydra-builder/src/grpc.rs#L351-L365) Admission requires current capability evidence.
+* *Readiness.* [Builder startup](https://github.com/NixOS/hydra/blob/2485b9e7dee7fc9664166f2c9bfb4887562eec97/subprojects/hydra-builder/src/main.rs#L24-L33) spawns the connection task and signals readiness to systemd without waiting for the [version check and registration](https://github.com/NixOS/hydra/blob/2485b9e7dee7fc9664166f2c9bfb4887562eec97/subprojects/hydra-builder/src/grpc.rs#L351-L365). Admission requires current capability evidence.
 
 Upstream alternatives include Foreman scripts and launchd. [Development process file](https://github.com/NixOS/hydra/blob/2485b9e7dee7fc9664166f2c9bfb4887562eec97/Procfile#L1-L10) · [Darwin builder](https://github.com/NixOS/hydra/blob/2485b9e7dee7fc9664166f2c9bfb4887562eec97/darwin-modules/builder-module.nix#L173-L223)
 

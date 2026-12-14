@@ -171,15 +171,12 @@ Decode one JSON line per observation.
 :::
 
 :::definition "iets-report-stream" (parent := "evaluator-backend") (uses := "iets-job-reports") (lean := "Hydra.Evaluator.Iets.run")
-The consumer receives each decoded line before the next read. Slow callbacks throttle the pipe. Process outcome travels separately.
+The reader waits for the consumer to finish each decoded line before reading the next. A malformed line or a callback error stops consumption. If the process later exits unsuccessfully, the earlier reports remain observations. `Iets.run` returns the outcome separately.
 :::
 
 :::definition "iets-evaluation-backend" (parent := "evaluator-backend") (uses := "iets-report-stream, evaluator-report-interface") (lean := "Hydra.Evaluator.Iets.backend")
 Each streamed event pairs the original line with its report. The decoded report determines job name and answer.
 :::
-
-Each consumed prefix is finite. Pipe termination depends on producer and consumer. Batteries Finite Streams requires a finiteness witness for terminating pure folds.
-[Batteries Finite Streams](https://github.com/fgdorais/batteries-finite-streams) [Lean iterators](https://lean-lang.org/doc/reference/latest/Iterators/Iterator-Definitions/)
 
 ## From reported costs to discovery evidence
 

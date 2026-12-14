@@ -39,7 +39,7 @@ For {bpref "remote-queue-placement"}[external placement], add `"remotePlanner": 
   * Whole ready requests, up to the client request limit
 :::
 
-Set client {bpref "scheduler-payload-envelopes"}[payload limits] in `remotePlanner` and server limits with `--request-bytes N` and `--reply-bytes N`. Either endpoint can reject an exchange. Registry reads, grant transactions and local forecast reads fall outside the planner deadline.
+Set client {bpref "scheduler-payload-envelopes"}[payload limits] in `remotePlanner` and server limits with `--request-bytes N` and `--reply-bytes N`. Either endpoint can reject an exchange. The RPC deadline does not bound registry reads, grant transactions or local forecast reads. Reading a forecast between calls can exhaust the time left for comparison.
 
 * *First call fails.* Fresh offers wait. `--once` fails. A continuous queue checks durable receipts and retries on later wakes.
 * *Comparison fails.* Keep the first validated plan. The comparison reuses the {bpref "remote-planning-windows"}[window] and remaining time. Additional resources and charges must fit the window too.
@@ -52,7 +52,7 @@ Set client {bpref "scheduler-payload-envelopes"}[payload limits] in `remotePlann
 
 * *Size.* Each header, complete request and individual selection must fit its RPC envelope. The upload limit bounds accumulated serialized input and stored result entries.
 * *Lifetime.* The server retains eight uploads by default. Route a handle to one process. Idle input or output can expire after one minute. Release earlier when finished.
-* *Replay.* A retained handle supports exact append and finish retries. Restart loses all sessions. A lost Begin reply permits a fresh upload.
+* *Replay.* On the {bpref "placement-upload-lifetime"}[same retained handle], retry an exact `Append` only before sealing. An exact `Finish` retry returns unavailable during planning and replays the stored result or error after completion. Restart loses all sessions. A lost `Begin` reply can leave an active upload. Starting another requires a free slot.
 
 # HiGHS placement service
 %%%

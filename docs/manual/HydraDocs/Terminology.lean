@@ -40,7 +40,7 @@ tag := "hydra-vocabulary"
 * * {deftech}[evaluation invocation]
   * One evaluation with its own report history. Equal inputs can yield {bpref "input-does-not-identify-membership"}[different memberships].
 * * {deftech}[evaluator attempt]
-  * Identity for a possible evaluation in the {bpref "durable-evaluation-journal"}[journal]. Physical execution may never start.
+  * An invocation ID and attempt number in the {bpref "durable-evaluation-journal"}[journal]. Replacing a lost producer uses a new attempt number. An attempt can be recorded before any process starts.
 * * {deftech}[prelaunch receipt]
   * Result of a {bpref "prelaunch-receipt"}[request to prevent launch]. Creation or exact replay confirms the attempt was bound before ordinary `Begin`. A preparation failure can produce the {bpref "prelaunch-omissions"}[same journal marker].
 :::
@@ -55,7 +55,7 @@ tag := "hydra-vocabulary"
 * * {deftech}[assignment]
   * Authority over one pending generation. {bpref "guarded-completion-history"}[Guarded completion] requires the current assignment.
 * * {deftech}[grant receipt]
-  * Result of an assignment comparison. {bpref "grant-receipt-replay"}[Replay] can return an earlier result after reassignment.
+  * The {bpref "grant-receipt"}[recorded result] of an assignment comparison, including refusal. {bpref "grant-receipt-replay"}[Exact replay] returns that result even after reassignment.
 * * {deftech}[capacity hold]
   * Charge against available capacity. A {bpref "unit-reserved-completion-store"}[reservation] may outlive a terminal decision until settlement.
 * * {deftech}[dispatch]

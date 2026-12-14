@@ -194,8 +194,10 @@ Register the resolved input by source occurrence. Bind the effective inputs, pro
 Replicas must agree on retries and receipt order within a scope. The deployment specifies persistence, failover and availability. Independent allocators require distinct downstream attempt identities.
 
 :::theorem "journal-invocation-namespace" (parent := "evaluation-contracts") (uses := "scoped-jobset-registration") (lean := "Hydra.Evaluation.InvocationNamespace.key_injective_iff, Hydra.Evaluation.InvocationNamespace.disjointIntervals, Hydra.Evaluation.InvocationNamespace.disjointIntervals_strictMono")
-In a shared journal, invocation numbers identify allocator-qualified attempts exactly when allocator ranges are pairwise disjoint. Overlap aliases entries. Disjoint bounded intervals preserve each allocator’s local order. Distinct journal authorities can reuse numbers.
+In a shared journal, each permitted invocation number identifies its allocator exactly when the allocator ranges are pairwise disjoint. Overlap lets two allocators issue the same number. Disjoint bounded intervals preserve each allocator’s local order. Distinct journal authorities can reuse numbers.
 :::
+
+Attempts within one invocation still need distinct attempt numbers.
 
 ## Durable evaluation journal
 %%%
@@ -476,7 +478,7 @@ Worker dispatch interfaces
 :::definition "worker-control-port" (parent := "dispatch-contracts") (uses := "worker-control-session") (lean := "Hydra.Controller.WorkerDispatch.Client, Hydra.Agent.Control.Reply, Hydra.Agent.Control.Failure")
 *Controller to worker.* Submit a command for an exact held dispatch. A reply reports the worker’s observation. Selection and scope refusals precede action. An unobserved command may have taken effect.
 
-The dispatch library defines the port and the grant it accepts. The gRPC adapter encodes the original scoped command and checks the matching reply.
+The dispatch library defines the port and the grant it accepts. The gRPC adapter checks the dispatch, command and scope echoed in a successful reply. A preliminary refusal status omits those fields. The caller needs evidence that the configured worker refused this call before acting.
 
 Replacement routes must preserve the ledger, execution scope, selected derivation, output name and any known path through result recovery. The {bpref "worker-control-session"}[worker session] constrains command order and physical observations.
 :::

@@ -92,7 +92,7 @@ htmlSplit := .never
 
 {bpref "job-membership"}[Membership] identifies the historical evaluation. {bpref "evaluation-promotion-observations"}[Promotion] preserves accepted reports and retained terminal markers under prefix protection. Absence requires certified coverage.
 
-A {bpref "evaluation-report-before-start-reply"}[confirmed Start] reports an existing attempt if the first-use decisions behind a report page form a prefix of the journal before the call begins. A page can precede the admission reply without establishing that prefix. Correlate physical calls and preserve the winning journal.
+A {bpref "evaluation-report-before-start-reply"}[confirmed Start] reports an existing attempt if a nonempty accepted page and its marker agree with a protected prefix of that attempt’s first-use history before the call begins. A page can arrive before the reply even when the original Start admits a fresh attempt.
 
 ## Admission and recovery
 
@@ -318,4 +318,4 @@ Keep Lean orchestration independent of platform supervision, telemetry and trans
 
 Keeping an uncertain attempt charged can remain safe indefinitely. {bpref "replicated-jobset-service"}[Service] requires restored authorities, fair retries and accessible eligible capacity. The {bpref "paged-first-fit-progress"}[selection] and {bpref "bounded-prepared-grant-progress"}[grant retry] bounds require opportunities during visits. Capacity available only {bpref "missed-page-budget"}[between visits] permits starvation. Verify progress of the original request after recovery.
 
-The named SQLite consumer can {bpref "named-sqlite-unused-settlement"}[settle unused retirement] after route loss with the original protected history. Deployment acceptance requires a second controller to release exactly the old hold without starting it, preserve the successor, and admit fresh work when the released capacity suffices. Other backends need equivalent evidence. Consumed permissions still require the original execution boundary’s settlement evidence.
+The {ref "check-worker-recovery"}[worker recovery VM] tests {bpref "named-sqlite-unused-settlement"}[settlement after route loss] on one guest. Fresh scheduler processes release unused holds, preserve the successor and recover enough capacity for a new grant. Recovery after host loss and other backends need equivalent evidence. Consumed permissions still require the original execution boundary’s settlement evidence.

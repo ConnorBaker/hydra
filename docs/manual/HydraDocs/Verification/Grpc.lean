@@ -8,7 +8,7 @@ set_option verso.blueprint.project "HydraDocs"
 
 #doc (Manual) "Completion over native gRPC" =>
 
-`lean-denotation` connects an independent protobuf client to a native Lean server on another guest. The {bpref "worker-completion-session"}[local session type] governs issued assignments and accepted reports.
+`lean-denotation` connects an independent protobuf client to a native Lean server on another guest. The in-memory server records issued assignments and accepted reports with the {bpref "worker-completion-session"}[local session type]. The durable server decodes a typed report and checks the assignment against PostgreSQL.
 
 :::table +header
 * * History

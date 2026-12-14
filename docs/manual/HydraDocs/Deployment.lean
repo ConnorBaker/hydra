@@ -90,7 +90,7 @@ helm template hydra-web "$chart" -n hydra -f "$chart/examples/web.yaml" --set we
 helm template hydra-workers "$chart" -n hydra -f "$chart/examples/workers.yaml"
 ```
 
-Replace placeholder images, nodes, addresses, profiles and authority pins. Preload images for `imagePullPolicy: Never`. Installation commands are in `deploy/helm/hydra/README.md`.
+The release instructions below use `examples/` relative to `deploy/helm/hydra`. Replace placeholder images, nodes, addresses, profiles and authority pins. Preload images for `imagePullPolicy: Never`. Installation commands are in `deploy/helm/hydra/README.md`.
 
 ## Configure the backend and web releases
 

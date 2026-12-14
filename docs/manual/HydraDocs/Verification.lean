@@ -177,7 +177,7 @@ A local Lake `require` resolves its `path` relative to the `lakefile.toml` that 
 Review the module and declaration at each edge. For example, `HydraWorkerLaws.WorkerDispatch.Interval` takes a named reservation interface from `HydraCompletionApi.ResourceReservation`. The SQLite adapter can implement that interface and import the JSON codec separately. Realization eligibility uses the route types directly. Production composition and proofs about a particular adapter can use provider modules when they need the provider’s behavior. Reexported declarations and instances can still pull dependencies into a module’s closure.
 
 * `evaluation-api` owns the journal, provider interface and generic capture and page validation. Run registration can consume those operations independently of an evaluator implementation.
-* Iets report decoding and retained journal reads live apart from process launch and capture. The generic named evaluation consumer imports the readers. Admission and shard coordination import `HydraEvaluationRpc.Grpc.Client` for remote page reads and the Start client for remote launch. The evaluator listener supplies page handlers and profile execution.
+* Iets report decoding and retained journal reads live apart from process launch and capture. The generic named evaluation consumer imports the readers. The gRPC adapters for admission and shard coordination import `HydraEvaluationRpc.Grpc.Client` for remote page reads and the Start client for remote launch. The evaluator listener supplies page handlers and profile execution.
 * `registry-api` and `registry` define registry operations and admission-facing logic. Build `hydra-lib-registry-rpc` for protobuf/gRPC with an injected registry, `hydra-lib-registry-sql` for the SQLite and PostgreSQL implementations, and `hydra-lib-registry-colocated` for the composition used by the attached gateway.
 * PostgreSQL registry, admission and discovery adapters import `HydraSql.Postgres` and use `Hydra.Sql.Postgres` to run each transaction with a fixed client configuration. Routed completion resolves the writer and holds the promotion gate through the transaction.
 * `completion-api` owns evidence-bearing reservations and managed retention. The `hydra-lean-completion-interface` output includes those contracts for external Lean clients.
@@ -279,7 +279,7 @@ The direct pool defaults to `planFast` and checks proposals with `validateFast`.
 
 `HydraStoreApi.Evaluation` and `HydraStoreApi.Realization` import `Mathlib.Data.Set.Operations`. Import `Mathlib.Data.Set.Basic` or `Mathlib.Data.Set.Prod` explicitly if you need their additional lemmas.
 
-In the pinned Lean shell, regenerate the graph after changing imports, source paths or Lake targets with `lean -DwarningAsError=true --run packaging/LeanImports.lean --update-imports`. Run `nix build --no-link .#checks.x86_64-linux.lean-imports` to compare it with source headers. Use `--check` in place of `--update-imports` to build the workspace and check standalone fixtures locally.
+In the pinned Lean shell, regenerate the graph after changing imports, source paths or Lake targets with `lean -DwarningAsError=true --run packaging/LeanImports.lean --update-imports`. Run `nix build --no-link .#checks.x86_64-linux.lean-imports` to compare it with source headers. Use `--check` in place of `--update-imports` to build the workspace, check visibility and typecheck standalone fixtures. It defers `nixos-tests/lean-denotation.lean` to the Linux VM that supplies SQLite.
 
 With flake inputs cached, run `python3 scripts/check-isolation.py` in the same shell. It compares package paths after edits to temporary copies of tracked files. Build the affected component and run its fixtures to check linking and execution.
 
@@ -295,7 +295,7 @@ On Linux, run `python3 nixos-tests/test-lease-gate.py "$TMPDIR"` in the pinned d
 
 ## Choose an opt-in run
 
-The following targets run separately from the grouped suite. Choose one command at a time. Budget for the host and image layers in addition to guest memory. A Nix cache hit reuses earlier observations.
+The grouped Linux suite already runs the HiGHS and producer-recovery comparisons. Use their commands below to repeat either check in isolation. The other targets run separately. Budget for the host and image layers in addition to guest memory. A Nix cache hit reuses earlier observations.
 
 ### Build directly or schedule a jobset
 %%%

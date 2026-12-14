@@ -121,7 +121,7 @@ Read the operation and its callers before moving a dependency. Import counts loc
 * * The evaluator
   * Keep attributed jobs, diagnostics, and coverage comparable. Jobset consumers need those observations. Iets process management and shard ownership rules belong with that provider.
 * * The planner
-  * Preserve exact grants and checks against current authority. Eligibility takes routes independently of SQLite. The planner can consume a forecast without owning the sample file or collector.
+  * Planners may choose different feasible offers. Validate the plan and recover grant calls from the same snapshot. The {bpref "live-first-grant-admission"}[caller] checks eligibility. The authority checks capacity and the expected assignment at reservation. Replays must preserve existing grants.
 * * The completion authority
   * Preserve the exact winning assignment and receipt across restart. Keep reservation and discovery ports above the PostgreSQL and SQLite adapters. Provider-specific proofs state the writer and transaction assumptions.
 * * The destination

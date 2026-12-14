@@ -381,7 +381,7 @@ Order both commands at one authority, fence old writers and protect the winner b
 
 ## Replacing an interrupted evaluation
 
-Replacement requires capacity for concurrent attempts, distinct journal identities and a rule for accepting reports across assignments.
+Replacement requires capacity for concurrent attempts, a fresh attempt identity and a rule for accepting reports across assignments. Both attempts can use the same journal.
 
 :::theorem "open-evaluation-quiescence" (parent := "evaluation-journal-semantics") (uses := "attempt-scoped-report-replay, worker-settlement-quiescence") (lean := "Hydra.Evaluation.Recovery.open_prefix_does_not_decide_quiescence")
 A positive at position zero and no terminal can accompany either activity or confirmed quiescence. Settlement retains the hold in the first case and releases it in the second. The inbox cannot distinguish them.
@@ -634,8 +634,8 @@ Request decisions and assignment authority
 A request binds a generation, owner and intended answer. Reports carry generation, claimant, assignment and provenance. Success and failure require an exact generation match.
 
 * Success requires admissible positive evidence. Input observation and execution start have separate freshness tests.
-* Failure requires terminal evidence, including definitive refusal before execution.
-* An unconfirmed observation leaves the history unchanged.
+* Failure requires evidence the policy accepts as definitive. This can include a refusal before execution.
+* An unconfirmed worker observation supplies no proposal.
 :::
 
 :::theorem "request-freshness-distinction" (parent := "requests-and-reports") (uses := "request-resolution") (lean := "Hydra.RequestResolution.Request.fresh_input_does_not_imply_fresh_execution")
@@ -643,7 +643,7 @@ With start at 1, input observation and cutoff at 2 and an accepted output, input
 :::
 
 :::theorem "request-evidence-guard" (parent := "requests-and-reports") (uses := "request-resolution, evidenced-terminal-history") (lean := "Hydra.RequestResolution.Request.propose_eq_some_iff, Hydra.RequestResolution.Request.resolve_unconfirmed, Hydra.RequestResolution.Request.resolve_wrong_generation, Hydra.RequestResolution.Request.resolve_committed, Hydra.RequestResolution.Request.misclassified_cut_changes_pending")
-Commitment requires policy admission and current claimant and assignment. It preserves the decision and any success reference. Wrong generation and unconfirmed reports leave history unchanged. A cut misclassified as definitive failure can become permanent even under an exact assignment guard.
+If the policy admits a worker’s proposal and the authority commits it under the reported claimant and assignment, the terminal read returns that decision, including any success reference. A report for the wrong generation or an unconfirmed observation leaves history unchanged. Misclassifying a cut as definitive failure can turn a pending request into a terminal failure.
 :::
 
 :::theorem "request-policy-refinement" (parent := "requests-and-reports") (uses := "request-evidence-guard") (tags := "open-obligation")
@@ -653,7 +653,7 @@ Commitment requires policy admission and current claimant and assignment. It pre
 ## Decisions under replacement
 
 :::definition "sequential-completion-history" (parent := "requests-and-reports") (lean := "Hydra.Completion.Key, Hydra.Completion.Outcome, Hydra.Completion.Observation, Hydra.Completion.History, Hydra.Completion.History.read, Hydra.Completion.History.reserve, Hydra.Completion.History.resolve")
-A history maps each generation to `unknown`, `pending` or `decided d`. Read returns that value. Reserve moves unknown to pending. Resolve proposes a {bpref "request-resolution"}[policy-admitted] success, failure or cancellation.
+A history maps each generation to `unknown`, `pending` or `terminal d`. Read returns that value. Reserve moves unknown to pending. Resolve takes a proposed success, failure or cancellation. The caller interprets {bpref "request-resolution"}[worker reports] and cancellation requests before proposing a decision.
 :::
 
 :::theorem "completion-preserves-decisions" (parent := "requests-and-reports") (uses := "sequential-completion-history") (lean := "Hydra.Completion.History.resolve_commits, Hydra.Completion.History.resolve_unknown, Hydra.Completion.History.resolve_replay, Hydra.Completion.History.resolve_conflict, Hydra.Completion.History.read_reserve_of_ne, Hydra.Completion.History.read_resolve_of_ne, Hydra.Completion.History.decisions_subset_reserve, Hydra.Completion.History.decisions_subset_resolve")
@@ -661,10 +661,10 @@ For proposal `d` on a generation,
 
 * `pending` commits `d` and makes it visible,
 * `unknown` returns unknown,
-* `decided d` returns already committed,
-* `decided e` with `e ≠ d` returns conflict.
+* `terminal d` returns already committed,
+* `terminal e` with `e ≠ d` returns conflict.
 
-Only commitment changes history.
+Resolve changes history only when it commits.
 Reserve and resolve preserve all recorded decisions and all other generations’ reads.
 :::
 
@@ -916,7 +916,7 @@ A sample peak is an attained upper bound. Adjacent windows of one gauge compose 
 
 Identify a phase observation by physical execution and position or interval. Delivery retries keep that identity. Reruns have distinct observations. Compare retained profiles under compatible inputs, workers and accounting. Sampling, truncation and gaps limit forecasts. Independent evidence can support admission without history.
 
-:::theorem "precedence-constrained-budget" (parent := "resource-accounting") (lean := "Hydra.Scheduler.BudgetSelection.check_eq_true_iff, Hydra.Scheduler.BudgetSelection.Closed.mem_of_prerequisite_chain, Hydra.Scheduler.BudgetSelection.estimatedWork_union_add_inter, Hydra.Scheduler.BudgetSelection.shared_prerequisite_example")
+:::theorem "precedence-constrained-budget" (parent := "resource-accounting") (lean := "Hydra.Scheduler.BudgetSelection.check_eq_true_iff, Hydra.Scheduler.BudgetSelection.Closed.mem_of_prerequisite_chain, Hydra.Scheduler.BudgetSelection.Fits.finite_estimate, Hydra.Scheduler.BudgetSelection.estimatedWork_union_add_inter, Hydra.Scheduler.BudgetSelection.shared_prerequisite_example")
 The checker requires all requested tasks and transitive prerequisites under the supplied graph. Count each scoped task once. Reject missing prerequisite rows, unknown costs or estimated work over budget. Placement and progress remain separate checks.
 :::
 
@@ -941,7 +941,7 @@ Within a scope, `origin = (evaluation attempt, job segments, normalized selectio
 From empty, bindings persist and distinct origins receive distinct keys.
 
 * Fresh origin. Allocate within configured and representable bounds or refuse on exhaustion.
-* Same origin and evidence. Replay the key even at exhaustion.
+* Same origin, ordinal and evidence. Replay the key even at exhaustion.
 * Changed ordinal or evidence. Report conflict and preserve the binding.
 Two outputs from one report get distinct keys, as do `["ci.job"]` and `["ci", "job"]`. Changing the first ordinal turns replay into conflict.
 :::
