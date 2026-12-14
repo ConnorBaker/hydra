@@ -113,6 +113,50 @@ public inductive TerminalChunkResult where
 arguments are byte offset, maximum slice length and maximum combined length. -/
 public abbrev TerminalChunks := Attempt → Nat → Nat → Nat → Nat → IO TerminalChunkResult
 
+/-- Each retained component has its own byte cursor. -/
+public inductive RecordField where
+  | source
+  | report
+  | outcome
+  deriving BEq
+
+/-- The identifier pins the exact terminal bytes, including an empty outcome. -/
+public structure RecordSeal where
+  reportCount : Nat
+  outcomeSize : Nat
+  snapshot : ByteArray
+  deriving BEq
+
+/-- A byte range from one report or its associated metadata. The snapshot
+identifies the immutable source and report together. Sealing cannot change
+that pair. A seal has its own identity and may appear during the pull. -/
+public structure RecordChunk where
+  attempt : Attempt
+  ordinal : Nat
+  field : RecordField
+  offset : Nat
+  sourceSize : Nat
+  reportSize : Nat
+  snapshot : ByteArray
+  terminal : Option RecordSeal
+  bytes : ByteArray
+
+/-- The requested component's exact size, absent for an unsealed outcome. -/
+public def RecordChunk.size? (c : RecordChunk) : Option Nat :=
+  match c.field with
+  | .source => some c.sourceSize
+  | .report => some c.reportSize
+  | .outcome => c.terminal.map (·.outcomeSize)
+
+public inductive RecordChunkResult where
+  | absent
+  | tooLarge
+  | chunk (value : RecordChunk)
+
+/-- Read an ordinal's component at a byte offset with a slice limit. The
+last bound applies separately to the report and to the source plus outcome. -/
+public abbrev RecordChunks := Attempt → Nat → RecordField → Nat → Nat → Nat → IO RecordChunkResult
+
 /-- Appending a range of the same immutable report at the current byte
 cursor preserves the exact retained prefix. -/
 public theorem append_report_chunk_preserves_prefix (report reconstructed fragment : ByteArray)

@@ -13,6 +13,8 @@ service ReportPages {
   rpc ReadReportChunkAtAuthority(AuthorityChunkRequest) returns (AuthorityChunkReply);
   rpc ReadTerminalChunk(TerminalChunkRequest) returns (TerminalChunkReply);
   rpc ReadTerminalChunkAtAuthority(AuthorityTerminalRequest) returns (AuthorityTerminalReply);
+  rpc ReadRecordChunk(RecordChunkRequest) returns (RecordChunkReply);
+  rpc ReadRecordChunkAtAuthority(AuthorityRecordRequest) returns (AuthorityRecordReply);
 }
 
 // Identifiers and ordinals are canonical unsigned decimal strings.
@@ -128,4 +130,38 @@ message AuthorityTerminalRequest {
 message AuthorityTerminalReply {
   string authority = 9;
   TerminalChunkReply reply = 15;
+}
+
+// One report and its associated metadata. Each component has its own
+// byte cursor. Source offset zero fixes the returned seal observation.
+message RecordChunkRequest {
+  string invocation = 1;
+  string attempt = 2;
+  string ordinal = 3;
+  uint32 component = 4; // 1 source, 2 report, 3 outcome
+  string offset = 5;
+  uint32 limit = 6;
+}
+message RecordChunkReply {
+  string invocation = 1;
+  string attempt = 2;
+  string ordinal = 3;
+  uint32 component = 4;
+  string offset = 5;
+  string source_size = 6;
+  string report_size = 7;
+  bytes snapshot = 8; // Stable identifier for the source and report.
+  // All three seal fields absent while open, all three present once sealed.
+  string report_count = 9;
+  string outcome_size = 10;
+  bytes outcome_snapshot = 11;
+  bytes payload = 12;
+}
+message AuthorityRecordRequest {
+  string authority = 9;
+  RecordChunkRequest request = 16;
+}
+message AuthorityRecordReply {
+  string authority = 9;
+  RecordChunkReply reply = 17;
 }

@@ -7,7 +7,7 @@ import HydraEvaluationRpc.Grpc.Generated
 
 /-! Read a trusted journal using native unary calls. The reader and server share
 the page and range codecs, method names and frame limits. Each side
-independently bounds the total report or sealed end-page size for range reconstruction. -/
+independently bounds the report length and the combined source and outcome length for range reconstruction. -/
 
 namespace Hydra.Evaluator.Grpc
 
@@ -15,6 +15,7 @@ open Hydra.Evaluator.Journal (Attempt Reader ReadResult ReportChunk)
 open hydra_evaluator_v1 (PageReply PageRequest ReportChunkReply ReportChunkRequest)
 open hydra_evaluator_v1 (AuthorityPageRequest AuthorityPageReply AuthorityChunkRequest AuthorityChunkReply)
 open hydra_evaluator_v1 (TerminalChunkRequest TerminalChunkReply AuthorityTerminalRequest AuthorityTerminalReply)
+open hydra_evaluator_v1 (RecordChunkRequest RecordChunkReply AuthorityRecordRequest AuthorityRecordReply)
 open Proto.Wire (Field WireType)
 
 /-- Maximum reports requested through this endpoint in one call. -/
@@ -24,7 +25,7 @@ def maxPageReports : Nat := 256
 def maxPageBytes : Nat := 4 * 1024 * 1024
 
 /-- Default byte budget for reconstructing one report or the combined source
-and outcome at the exclusive end of a sealed journal. Client
+and outcome at any position. Client
 and server enforce their own budgets. Neither changes ordinary page, metadata
 or frame limits. A larger budget permits more range calls under one deadline. -/
 def maxReportBytes : Nat := 16 * 1024 * 1024
@@ -214,11 +215,13 @@ inductive ReadMethod where
   | page
   | chunk
   | terminal
+  | record
 
 def ReadMethod.name : ReadMethod → String
   | .page => method
   | .chunk => chunkMethod
   | .terminal => "ReadTerminalChunk"
+  | .record => "ReadRecordChunk"
 
 def ReadMethod.qualified (kind : ReadMethod) := kind.name ++ "AtAuthority"
 
@@ -227,6 +230,7 @@ private def ReadMethod.wrap (kind : ReadMethod) (authority : String) (request : 
   | .page => AuthorityPageRequest.encode ⟨authority, request⟩
   | .chunk => AuthorityChunkRequest.encode ⟨authority, request⟩
   | .terminal => AuthorityTerminalRequest.encode ⟨authority, request⟩
+  | .record => AuthorityRecordRequest.encode ⟨authority, request⟩
 
 def ReadMethod.unwrap (kind : ReadMethod) (bytes : ByteArray) : Except String (String × ByteArray) := do
   let (authority, request) ← match kind with
@@ -239,6 +243,9 @@ def ReadMethod.unwrap (kind : ReadMethod) (bytes : ByteArray) : Except String (S
     | .terminal => do
       let envelope ← AuthorityTerminalRequest.decode bytes
       pure (envelope.authority, (← TerminalChunkRequest.decode envelope.request).encode)
+    | .record => do
+      let envelope ← AuthorityRecordRequest.decode bytes
+      pure (envelope.authority, (← RecordChunkRequest.decode envelope.request).encode)
   unless validJournalLabel authority && kind.wrap authority request == bytes do
     throw "invalid authority read request"
   return (authority, request)
@@ -248,6 +255,7 @@ def ReadMethod.echo (kind : ReadMethod) (authority : String) (reply : ByteArray)
   | .page => AuthorityPageReply.encode ⟨authority, reply⟩
   | .chunk => AuthorityChunkReply.encode ⟨authority, reply⟩
   | .terminal => AuthorityTerminalReply.encode ⟨authority, reply⟩
+  | .record => AuthorityRecordReply.encode ⟨authority, reply⟩
 
 private def ReadMethod.extract (kind : ReadMethod) (id : JournalAuthority.Id) (bytes : ByteArray) :
     Except String (Option String × ByteArray) := do
@@ -261,12 +269,20 @@ private def ReadMethod.extract (kind : ReadMethod) (id : JournalAuthority.Id) (b
     | .terminal => do
       let wire ← AuthorityTerminalReply.decode bytes
       pure (wire.authority, wire.reply)
+    | .record => do
+      let wire ← AuthorityRecordReply.decode bytes
+      pure (wire.authority, wire.reply)
   unless reply.size ≤ maxPageBytes && kind.echo id.val reply == bytes do
     throw "read reply does not match the requested method and journal authority"
   return (some echo, reply)
 
 -- Two tags, a two-byte label length and up to four bytes for the payload length.
 def envelopeBytes := maxJournalLabelBytes + 8
+
+-- Record envelopes have a two-byte tag for the nested message.
+def ReadMethod.allowance : ReadMethod → Nat
+  | .record => envelopeBytes + 1
+  | _ => envelopeBytes
 
 def decodeChunkRequest (bytes : ByteArray)
     (reconstructionBytes : Nat := maxReportBytes) : Except String (Attempt × Nat × Nat × Nat) := do
@@ -325,6 +341,63 @@ private def decodeTerminalChunk (attempt : Attempt) (count offset budget : Nat) 
   unless encodeTerminalChunk c == bytes do throw "noncanonical terminal range"
   return c
 
+private def component : Journal.RecordField → UInt32
+  | .source => 1
+  | .report => 2
+  | .outcome => 3
+
+private def recordField : UInt32 → Except String Journal.RecordField
+  | 1 => pure .source
+  | 2 => pure .report
+  | 3 => pure .outcome
+  | _ => throw "invalid record component"
+
+def decodeRecordRequest (bytes : ByteArray) (budget : Nat) :
+    Except String (Attempt × Nat × Journal.RecordField × Nat × Nat) := do
+  let wire ← RecordChunkRequest.decode bytes
+  unless wire.encode == bytes do throw "noncanonical record range request"
+  let attempt : Attempt := ⟨← uint64 "invocation" wire.invocation, ← uint64 "attempt" wire.attempt⟩
+  let ordinal ← natural "report ordinal" wire.ordinal
+  let offset ← natural "record component offset" wire.offset
+  let limit := wire.limit.toNat
+  unless offset ≤ budget && 0 < limit && limit ≤ maxChunkBytes do
+    throw "invalid record offset or byte limit"
+  return (attempt, ordinal, ← recordField wire.component, offset, limit)
+
+def encodeRecordChunk (c : Journal.RecordChunk) : ByteArray :=
+  RecordChunkReply.encode ⟨toString c.attempt.invocation, toString c.attempt.number,
+    toString c.ordinal, component c.field, toString c.offset, toString c.sourceSize,
+    toString c.reportSize, c.snapshot, c.terminal.elim "" (toString ·.reportCount),
+    c.terminal.elim "" (toString ·.outcomeSize), c.terminal.elim ByteArray.empty (·.snapshot), c.bytes⟩
+
+def validateRecordChunk (attempt : Attempt) (ordinal : Nat) (field : Journal.RecordField)
+    (offset limit budget : Nat) (c : Journal.RecordChunk) : Except String Unit := do
+  unless c.attempt == attempt && c.ordinal == ordinal && c.field == field && c.offset == offset do
+    throw "record range position differs from request"
+  let some size := c.size? | throw "missing record outcome"
+  unless 0 < c.snapshot.size && c.snapshot.size ≤ 128 && c.reportSize ≤ budget &&
+      c.sourceSize + c.terminal.elim 0 (·.outcomeSize) ≤ budget && offset ≤ size &&
+      c.bytes.size == min limit (size - offset) do
+    throw "invalid record range length or snapshot identity"
+  if let some marker := c.terminal then
+    unless ordinal < marker.reportCount && 0 < marker.snapshot.size && marker.snapshot.size ≤ 128 do
+      throw "invalid record terminal"
+
+private def decodeRecordChunk (attempt : Attempt) (ordinal : Nat) (field : Journal.RecordField)
+    (offset budget : Nat) (bytes : ByteArray) : Except String Journal.RecordChunk := do
+  let wire ← RecordChunkReply.decode bytes
+  let terminal ← if wire.report_count.isEmpty then pure none else do
+    pure (some (⟨← natural "report count" wire.report_count, ← natural "outcome size" wire.outcome_size,
+      wire.outcome_snapshot⟩ : Journal.RecordSeal))
+  let c : Journal.RecordChunk :=
+    ⟨⟨← uint64 "invocation" wire.invocation, ← uint64 "attempt" wire.attempt⟩,
+      ← natural "report ordinal" wire.ordinal, ← recordField wire.component,
+      ← natural "record offset" wire.offset, ← natural "source size" wire.source_size,
+      ← natural "report size" wire.report_size, wire.snapshot, terminal, wire.payload⟩
+  validateRecordChunk attempt ordinal field offset maxChunkBytes budget c
+  unless encodeRecordChunk c == bytes do throw "noncanonical record range"
+  return c
+
 end PageWire
 
 open PageWire
@@ -356,7 +429,7 @@ private def callRead (endpoint : Endpoint) (deadline : Nat) (kind : ReadMethod) 
   | none =>
     return (← readUnary endpoint deadline kind.name request maxPageBytes).map (none, ·)
   | some label =>
-    let reply ← readUnary endpoint deadline kind.qualified (kind.wrap label.val request) (maxPageBytes + envelopeBytes)
+    let reply ← readUnary endpoint deadline kind.qualified (kind.wrap label.val request) (maxPageBytes + kind.allowance)
     return reply.bind fun bytes => (kind.extract label bytes).mapError .invalidReply
 
 private def decodeChunk (attempt : Attempt) (ordinal offset limit : Nat) (bytes : ByteArray)
@@ -452,11 +525,67 @@ private def readTerminal (endpoint : Endpoint) (deadline : Nat) (attempt : Attem
         session := next
   return .error (.invalidReply "terminal range budget exhausted")
 
+/-- Read each component at its own byte cursor, with one position and
+snapshot across all three. A later seal must remain consistent, but only
+a seal at source offset zero contributes an outcome to this page. -/
+private def readRecord (endpoint : Endpoint) (deadline : Nat) (attempt : Attempt) (start : Nat)
+    (authority : Option JournalAuthority.Id) (budget : Nat) (refused : _root_.Grpc.Status) :
+    IO (Except ReadError (Option String × BytesResult)) := do
+  let position : ReportRanges.Request := ⟨authority.map (·.val), attempt, start, maxChunkBytes⟩
+  let mut identity : Option (Nat × Nat × ByteArray) := none
+  let mut initial : Option Journal.RecordSeal := none
+  let mut observed : Option Journal.RecordSeal := none
+  let mut source := ByteArray.empty
+  let mut report := ByteArray.empty
+  let mut outcome := ByteArray.empty
+  for field in [Journal.RecordField.source, .report, .outcome] do
+    if field == .outcome && initial.isNone then break
+    let mut session := ReportRanges.Session.start position
+    let mut complete := false
+    for _ in [:rangeFuel budget] do
+      let offset := session.bytes.size
+      let request := RecordChunkRequest.encode ⟨toString attempt.invocation, toString attempt.number,
+        toString start, component field, toString offset, maxChunkBytes.toUInt32⟩
+      match ← callRead endpoint deadline .record authority request with
+      | .error (.status rpc) =>
+        return .error (.status (if identity.isNone && rpc.code == .unimplemented then refused else rpc))
+      | .error failure => return .error failure
+      | .ok (echo, bytes) =>
+        match decodeRecordChunk attempt start field offset budget bytes with
+        | .error message => return .error (.invalidReply message)
+        | .ok c =>
+          let pair := (c.sourceSize, c.reportSize, c.snapshot)
+          if let some pinned := identity then
+            unless pinned == pair do return .error (.invalidReply "record identity changed")
+          else
+            identity := some pair
+            initial := c.terminal
+          if observed.isSome && observed != c.terminal then
+            return .error (.invalidReply "record seal disappeared or changed")
+          observed := c.terminal
+          let some size := c.size? | return .error (.invalidReply "missing outcome")
+          let some next := session.accept ⟨echo, ⟨c.attempt, c.ordinal, offset, size,
+              c.snapshot, none, c.bytes⟩⟩
+            | return .error (.invalidReply "inconsistent record component")
+          session := next
+          if next.bytes.size == size then
+            complete := true
+            break
+    unless complete do return .error (.invalidReply "record range budget exhausted")
+    match field with
+    | .source => source := session.bytes
+    | .report => report := session.bytes
+    | .outcome => outcome := session.bytes
+  let terminal : Option (Journal.Terminal ByteArray) := initial.map fun marker => ⟨marker.reportCount, outcome⟩
+  return .ok (position.authority, .page ⟨attempt, source, start, #[⟨start, report⟩], terminal⟩)
+
 /-- Read one page over a native Lean channel. The journal source is returned
 for binding checks by the caller. A server can return a smaller contiguous
 prefix. Retry `RESOURCE_EXHAUSTED` at the same offset with a smaller limit
 for peers that cannot pack a prefix. A retained report that cannot fit alone
-can be recovered through bounded report ranges. Every retry and range keeps
+can be recovered through bounded report ranges. On refusal at byte zero,
+a peer may offer separate source, report and outcome ranges. At the exclusive
+end a peer may instead offer a sealed page. Every retry and range keeps
 the same deadline and authority. A guarded read never retries a legacy method. -/
 private def readPageWith (endpoint : Endpoint) (attempt : Attempt) (start limit : Nat)
     (authority : Option JournalAuthority.Id)
@@ -473,6 +602,8 @@ private def readPageWith (endpoint : Endpoint) (attempt : Attempt) (start limit 
       else
         match ← readRanges endpoint deadline attempt start authority reconstructionBytes with
         | .error (offset, .status rpc) =>
+          if offset == 0 && rpc.code == .resourceExhausted then
+            return ← readRecord endpoint deadline attempt start authority reconstructionBytes rpc
           if offset == 0 && rpc.code == .notFound then
             return ← readTerminal endpoint deadline attempt start authority reconstructionBytes rpc
           return .error (.status (if authority.isNone && rpc.code == .unimplemented then status else rpc))

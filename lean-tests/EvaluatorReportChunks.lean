@@ -514,6 +514,76 @@ private def checkTerminal (sqlite : String) (db : System.FilePath) : IO Unit := 
       | .error (.invalidReply _) => require (!missing) "wrong snapshot refusal"
       | _ => throw (IO.userError "accepted missing or mismatched terminal suffix")
 
+  -- The protected reader can also restart from ordinal zero after sealing.
+  -- Stop midway through the oversized outcome before retrying the same read.
+  let read := SQLiteJournal.recordChunks sqlite db (some id)
+  let interrupted ← IO.mkRef false
+  let seen ← IO.mkRef (#[] : Array (Journal.RecordField × Nat))
+  let records := Grpc.registerRecordChunks current (fun key n field off limit bound => do
+    seen.modify (·.push (field, off))
+    if field == .outcome && off > 0 && !(← interrupted.get) then
+      interrupted.set true
+      throw (IO.userError "interrupted outcome")
+    read key n field off limit bound) (some id) budget
+  withPeer records fun ep => do
+    let ep := { ep with timeoutMs := 120000 }
+    let .error (.invalidReply _) ← Grpc.readPageAtAuthority ep id attempt 0 1 (budget - 1)
+      | throw (IO.userError "reader accepted excessive metadata")
+    require ((← seen.get) == #[(.source, 0)]) "reader continued beyond record budget"
+    seen.set #[]
+    let .error (.status rpc) ← Grpc.readPageAtAuthority ep id attempt 0 1 budget
+      | throw (IO.userError "returned a partial record")
+    require (rpc.code == .unavailable && (← seen.get) ==
+      #[(.source, 0), (.report, 0), (.outcome, 0), (.outcome, Grpc.maxChunkBytes)]) "wrong interruption"
+    seen.set #[]
+    let route := Hydra.Controller.RemoteEvaluationWork.Protected.grpc id 0 ep budget
+    let .page p ← route.reader.reader.readPage attempt 0 1 | throw (IO.userError "missing retained row")
+    let #[row] := p.reports | throw (IO.userError "expected one retained row")
+    require (p.attempt == attempt && p.start == 0 && p.source == binding &&
+      row.ordinal == 0 && row.report == source && p.terminal == some marker) "record changed on retry"
+    require ((← seen.get) == #[(.source, 0), (.report, 0)] ++
+      (List.range 4).toArray.map (fun i => (.outcome, i * Grpc.maxChunkBytes))) "wrong recovery cursor"
+  -- Seal after the first source range. This read still returns an open page.
+  let other : Attempt := ⟨attempt.invocation, attempt.number + 1⟩
+  let late : Journal.Terminal ByteArray := ⟨1, binding⟩
+  require ((← handle.store.begin other bytes) == .created) "missing large binding"
+  require ((← handle.store.append other 0 source) == .appended) "missing open report"
+  let moved := Grpc.registerRecordChunks current (fun key n field off limit bound => do
+    let result ← read key n field off limit bound
+    if field == .source && off == 0 then
+      require ((← handle.store.seal key late) == .sealed) "missing late seal"
+    return result) (some id) budget
+  withPeer moved fun ep => do
+    let route := Hydra.Controller.RemoteEvaluationWork.Protected.grpc id 0 { ep with timeoutMs := 120000 } budget
+    let .page p ← route.reader.reader.readPage other 0 1 | throw (IO.userError "missing open record")
+    let #[row] := p.reports | throw (IO.userError "missing report behind large binding")
+    require (p.attempt == other && p.start == 0 && p.source == bytes && row.ordinal == 0 &&
+      row.report == source && p.terminal.isNone) "promoted a later seal"
+
+/-- Crossing component boundaries must retain the original record. -/
+private def checkRecordIdentity : IO Unit := do
+  let pages := Grpc.registerBounded _root_.Grpc.Server.empty fun _ _ _ _ => pure none
+  let server := Grpc.registerChunks pages fun _ _ _ _ _ => pure .metadataTooLarge
+  let expected : Journal.RecordSeal := ⟨1, 0, "outcome".toUTF8⟩
+  for change in ["stable", "report", "outcome", "count", "lost"] do
+    let read : Journal.RecordChunks := fun key n field off _ _ => do
+      let later := field != .source
+      let token := if later && change == "report" then "other".toUTF8 else source
+      let terminal := if later then match change with
+        | "outcome" => some { expected with snapshot := "changed".toUTF8 }
+        | "count" => some { expected with reportCount := 2 }
+        | "lost" => none
+        | _ => some expected
+      else some expected
+      return .chunk ⟨key, n, field, off, 0, 0, token, terminal, ByteArray.empty⟩
+    withPeer (Grpc.registerRecordChunks server read) fun ep => do
+      match ← Grpc.readPage ep attempt 0 1 with
+      | .ok (.page p) =>
+        require (change == "stable" && p.source.isEmpty && p.reports.size == 1 &&
+          p.terminal == some ⟨1, ByteArray.empty⟩) "changed record accepted"
+      | .error (.invalidReply _) => require (change != "stable") "rejected empty record"
+      | _ => throw (IO.userError "wrong record result")
+
 /-- A configured profile can seal a diagnostic larger than the default range
 budget. Recover the same retained row without a new Start or a new binding. -/
 private def checkLargeDiagnostic (sqlite : String) (db : System.FilePath) (exe : String) : IO Unit := do
@@ -614,6 +684,7 @@ def main (args : List String) : IO Unit := do
   let [sqlite, database, producer] := args
     | throw (IO.userError "expected pinned SQLite, an isolated database and a diagnostic producer")
   checkTerminal sqlite ⟨database ++ ".terminal"⟩
+  checkRecordIdentity
   checkGatewayBudget
   checkBinding sqlite ⟨database ++ ".binding"⟩ producer
   checkLargeDiagnostic sqlite ⟨database ++ ".diagnostic"⟩ producer

@@ -475,7 +475,7 @@ Use the {bpref "grpc-method-lookup"}[full method path], for example `/hydra.work
 * * `hydra.evaluator.v1.JobsetEvaluation`
   * Queue `evaluators` target `hydra-evaluator-worker`. `execute-evaluations` calls {bpref "grpc-evaluation-start"}[`Start`] or, for protected journals, `StartAtAuthority` and {bpref "prelaunch-grpc"}[`Prelaunch`].
 * * `hydra.evaluator.v1.ReportPages`
-  * Same evaluator. {bpref "grpc-evaluation-journal-page"}[`ReadPage` or `ReadPageAtAuthority`]. Large reports can use {bpref "grpc-evaluation-report-chunks"}[`ReadReportChunk` or `ReadReportChunkAtAuthority`].
+  * Same evaluator. {bpref "grpc-evaluation-journal-page"}[`ReadPage` or `ReadPageAtAuthority`]. Large reports can use {bpref "grpc-evaluation-report-chunks"}[`ReadReportChunk` or `ReadReportChunkAtAuthority`]. Oversized metadata can also use {bpref "grpc-evaluation-record-ranges"}[`ReadRecordChunk`] or {bpref "grpc-evaluation-terminal-ranges"}[`ReadTerminalChunk`] and their authority-qualified variants.
 * * `hydra.worker.v1.RealizationWorker`
   * Queue `realizationWorkers` target `hydra-realization-worker`. `execute-realizations` calls {bpref "grpc-worker-control"}[`Control`] on an assigned dispatch. Actions are `BIND`, `START`, `OBSERVE`, `REVOKE`, `CONFIRM_QUIESCENCE`, `COMPLETE` and `SETTLE`.
 * * `hydra.activities.v1.WorkerActivities`

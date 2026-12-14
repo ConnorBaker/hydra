@@ -380,6 +380,55 @@ public def terminalChunks (executable database : System.FilePath)
     return .chunk ⟨attempt, count, offset, sourceSize, outcomeSize, snapshot, bytes⟩
   | _ => throw invalid
 
+/-- Slice one BLOB per statement. Identify the immutable source and report
+independently of a later seal. As for terminal ranges, comparison relies on
+trusted queries and collision resistance of each SHA3-256 fingerprint. -/
+public def recordChunks (executable database : System.FilePath)
+    (authority : Option JournalAuthority.Id) : RecordChunks :=
+    fun attempt ordinal field offset limit budget => do
+  let invalid := IO.userError "invalid record range from SQLite evaluation journal"
+  unless 0 < limit && offset + limit < 9223372036854775807 do throw invalid
+  let column := match field with
+    | .source => "a.source"
+    | .report => "r.report"
+    | .outcome => "a.outcome"
+  let row ← JournalAuthority.SQLite.transaction executable database authority s!"
+    SELECT coalesce((
+      SELECT CASE
+        WHEN length(a.source) + coalesce(length(a.outcome),0) > {budget}
+          OR length(r.report) > {budget} THEN 'large'
+        ELSE length(a.source) || ':' || length(r.report) || ':' ||
+          lower(hex(sha3(a.source,256)) || hex(sha3(r.report,256))) || ':' ||
+          lower(hex(substr({column}, {offset + 1}, {limit}))) || ':' ||
+          CASE WHEN a.outcome IS NULL THEN 'open'
+            ELSE a.next_ordinal || ':' || length(a.outcome) || ':' || lower(hex(sha3(a.outcome,256))) END
+        END
+      FROM hydra_eval_attempts AS a
+      INNER JOIN hydra_eval_reports AS r ON (r.invocation, r.number) = (a.invocation, a.number)
+      WHERE {attemptCondition attempt "a."} AND r.ordinal = '{ordinal}'
+        AND {offset} <= length({column})
+    ), 'absent');"
+  match row.splitOn ":" with
+  | ["absent"] => return .absent
+  | ["large"] => return .tooLarge
+  | s :: r :: token :: payload :: rest =>
+    let terminal ← match rest with
+      | ["open"] => pure none
+      | [count, size, digest] => do
+        let n ← parseOrdinal count
+        let hash ← parseHex digest
+        unless ordinal < n && hash.size == 32 do throw invalid
+        pure (some (⟨n, ← parseOrdinal size, hash⟩ : RecordSeal))
+      | _ => throw invalid
+    let c : RecordChunk := ⟨attempt, ordinal, field, offset, ← parseOrdinal s, ← parseOrdinal r,
+      ← parseHex token, terminal, ← parseHex payload⟩
+    let some size := c.size? | throw invalid
+    unless c.snapshot.size == 64 && c.reportSize ≤ budget &&
+        c.sourceSize + terminal.elim 0 (·.outcomeSize) ≤ budget &&
+        offset ≤ size && c.bytes.size == min limit (size - offset) do throw invalid
+    return .chunk c
+  | _ => throw invalid
+
 /-- Reopen a protected evaluator history for observation only. Both the
 initial check and each subsequent page use a read-only SQLite connection. -/
 public def openReader (executable database : System.FilePath) (id : JournalAuthority.Id) :

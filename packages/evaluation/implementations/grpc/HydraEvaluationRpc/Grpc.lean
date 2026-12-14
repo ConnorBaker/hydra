@@ -41,7 +41,7 @@ private def registerRead (base : _root_.Grpc.Server) (kind : ReadMethod) (author
     let configured := id.val
     server.registerClientStream service kind.qualified fun frames => do
       let #[bytes] := frames | return (ByteArray.empty, .invalidArgument "expected one journal request")
-      if bytes.size > maxRequestBytes + envelopeBytes then
+      if bytes.size > maxRequestBytes + kind.allowance then
         return (ByteArray.empty, .resourceExhausted "journal request is too large")
       let .ok (requested, request) := kind.unwrap bytes
         | return (ByteArray.empty, .invalidArgument "invalid journal request")
@@ -134,6 +134,29 @@ def registerTerminalChunks (base : _root_.Grpc.Server) (reader : Journal.Termina
           return (ByteArray.empty, .internal message)
         let bytes := encodeTerminalChunk c
         if bytes.size > maxPageBytes then return (ByteArray.empty, .resourceExhausted "terminal range too large")
+        return (bytes, .ok)
+
+/-- Supply one report's associated source, report or outcome without
+repeating large metadata in every reply. -/
+def registerRecordChunks (base : _root_.Grpc.Server) (reader : Journal.RecordChunks)
+    (authority : Option JournalAuthority.Id := none)
+    (reconstructionBytes : Nat := maxReportBytes) : _root_.Grpc.Server :=
+  registerRead base .record authority fun request => do
+    if request.size > maxRequestBytes then
+      return (ByteArray.empty, .resourceExhausted "record request is too large")
+    match decodeRecordRequest request reconstructionBytes with
+    | .error message => return (ByteArray.empty, .invalidArgument message)
+    | .ok (attempt, ordinal, field, offset, limit) =>
+      match ← (reader attempt ordinal field offset limit reconstructionBytes).toBaseIO with
+      | .error _ => return (ByteArray.empty, .unavailable "record read failed")
+      | .ok .absent => return (ByteArray.empty,
+          { code := .notFound, message := "no retained record at this position" })
+      | .ok .tooLarge => return (ByteArray.empty, .resourceExhausted "record exceeds reconstruction limit")
+      | .ok (.chunk c) =>
+        if let .error message := validateRecordChunk attempt ordinal field offset limit reconstructionBytes c then
+          return (ByteArray.empty, .internal message)
+        let bytes := encodeRecordChunk c
+        if bytes.size > maxPageBytes then return (ByteArray.empty, .resourceExhausted "record range too large")
         return (bytes, .ok)
 
 end Hydra.Evaluator.Grpc
