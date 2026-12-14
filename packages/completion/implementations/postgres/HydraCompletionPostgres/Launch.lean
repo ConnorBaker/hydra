@@ -6,6 +6,7 @@ public import HydraCompletionPostgres.PromotionRoute
 import all HydraCompletionPostgres.Store
 import all HydraCompletionPostgres.Reserved
 import HydraCompletionSql.Codec
+import Lean.Data.Json.Printer
 
 /-!
 # PostgreSQL launch permissions
