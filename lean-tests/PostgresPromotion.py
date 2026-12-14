@@ -437,10 +437,12 @@ def run_route_authority(lean, driver, promoter, pg_bin, sqlite, root):
         setup_primary(data)
         setup_primary(ledger)
         cluster = query(data, OLD, "SELECT system_identifier FROM pg_control_system()")
+        setup_standby(ledger)
         route_cluster = query(ledger, OLD, "SELECT system_identifier FROM pg_control_system()")
         services = root / "services.conf"
         sockets = {"old": root / f"{OLD}-socket", "next": root / f"{NEW}-socket",
-                   "route": ledger_root / f"{OLD}-socket"}
+                   "route": root / "route-socket"}
+        sockets["route"].symlink_to(ledger_root / f"{OLD}-socket")
         services.write_text("".join(f"[{name}]\nhost={path}\ndbname=postgres\nport=5432\nuser=postgres\n"
                                     for name, path in sockets.items()))
         scope = "independent-route-authority"
@@ -487,8 +489,34 @@ def run_route_authority(lean, driver, promoter, pg_bin, sqlite, root):
         assert sql(data, OLD, "SELECT 1", check=False).returncode != 0
         assert query(ledger, OLD, "SELECT 1") == "1"
         drive("publish")
+        # No other route writers run here. Protect the published transaction
+        # through this cut, then keep the former route primary stopped. Neither
+        # exclusion nor the last committed prefix follows from a system ID.
+        receipt_sql = "SELECT convert_from(receipt, 'UTF8') FROM hydra_promotion_route.operations"
+        original = query(ledger, OLD, receipt_sql)
+        cutoff = query(ledger, OLD, "SELECT pg_current_wal_flush_lsn()")
+        wait_for("route publication replay", lambda: query(ledger, NEW,
+            f"SELECT pg_last_wal_replay_lsn() >= '{cutoff}'::pg_lsn") == "t")
+        pg(ledger, "pg_ctl", "-D", ledger_root / OLD, "-w", "-t", "15", "-m", "immediate", "stop")
+        assert sql(ledger, OLD, "SELECT 1", check=False).returncode != 0
+        assert promote_cli("promote", check=False).returncode != 0
+
+        # Keep the libpq service unchanged. A live unrelated writer at that
+        # address and a replayed but unpromoted standby must both fail closed.
+        sockets["route"].unlink()
+        sockets["route"].symlink_to(sockets["next"])
+        wrong = promote_cli("promote", check=False)
+        assert wrong.returncode != 0 and "unexpected PostgreSQL system identifier" in wrong.stderr
+        sockets["route"].unlink()
+        sockets["route"].symlink_to(ledger_root / f"{NEW}-socket")
+        standby = promote_cli("promote", check=False)
+        assert standby.returncode != 0 and "cannot set transaction read-write mode during recovery" in standby.stderr
+
+        assert query(ledger, NEW, "SELECT pg_promote(true, 10)") == "t"
+        assert query(ledger, NEW, receipt_sql) == original
         drive("before-release")
-        published = json.loads((root / "published-receipt").read_text())
+        assert (root / "published-receipt").read_text() == original
+        published = json.loads(original)
         assert json.loads(promote_cli("promote").stdout) == published
         assert json.loads(promote_cli("promote").stdout) == published
         drive("recover")
