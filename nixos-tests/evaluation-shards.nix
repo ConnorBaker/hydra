@@ -240,8 +240,8 @@ let
 
     main()
   '';
-  controlWire = ../packages/evaluation/grpc/HydraEvaluationRpc/Grpc/jobset_control.proto;
-  pagesWire = ../packages/evaluation/grpc/HydraEvaluationRpc/Grpc/report_pages.proto;
+  controlWire = ../packages/evaluation/implementations/grpc/HydraEvaluationRpc/Grpc/jobset_control.proto;
+  pagesWire = ../packages/evaluation/implementations/grpc/HydraEvaluationRpc/Grpc/report_pages.proto;
   client = pkgs.runCommand "hydra-evaluation-shards-client" { nativeBuildInputs = [ generator ]; } ''
     mkdir -p "$out"
     cp ${controlWire} jobset_control.proto

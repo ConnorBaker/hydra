@@ -1,6 +1,6 @@
 module
 
-public import HydraRegistry.SelectedIntent
+public import HydraRegistryRealizationApi.RealizationRegistration
 import HydraSql.Identifier
 import Lean.Data.Json
 

@@ -45,7 +45,7 @@ path = "packages/admission/core"
 
 [[require]]
 name = "hydra-lib-admission-rpc"
-path = "packages/admission/grpc"
+path = "packages/admission/implementations/grpc"
 
 [[require]]
 name = "hydra-lib-authority"
@@ -133,7 +133,7 @@ path = "packages/evaluation/implementations/postgres"
 
 [[require]]
 name = "hydra-lib-evaluation-rpc"
-path = "packages/evaluation/grpc"
+path = "packages/evaluation/implementations/grpc"
 
 [[require]]
 name = "hydra-lib-evaluation-shard-grpc"
@@ -268,8 +268,16 @@ name = "hydra-lib-registry-postgres"
 path = "packages/registry/implementations/storage/postgres"
 
 [[require]]
+name = "hydra-lib-registry-realization-api"
+path = "packages/registry/realization-api"
+
+[[require]]
 name = "hydra-lib-registry-rpc"
 path = "packages/registry/implementations/grpc"
+
+[[require]]
+name = "hydra-lib-registry-rpc-laws"
+path = "packages/registry/implementations/grpc-laws"
 
 [[require]]
 name = "hydra-lib-registry-sqlite"
@@ -278,6 +286,10 @@ path = "packages/registry/implementations/storage/sqlite"
 [[require]]
 name = "hydra-lib-registry-storage"
 path = "packages/registry/implementations/storage/common"
+
+[[require]]
+name = "hydra-lib-registry-storage-laws"
+path = "packages/registry/implementations/storage/laws"
 
 [[require]]
 name = "hydra-lib-sessions"

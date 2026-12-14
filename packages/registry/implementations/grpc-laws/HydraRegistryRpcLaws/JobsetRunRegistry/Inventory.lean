@@ -1,4 +1,4 @@
-import HydraRegistryLaws.JobsetRunRegistry.GrpcObservation
+import HydraRegistryRpcLaws.JobsetRunRegistry.Observation
 import HydraTransport.Grpc.Routes
 
 /-! One Inventory call on the native registry listener. A complete snapshot

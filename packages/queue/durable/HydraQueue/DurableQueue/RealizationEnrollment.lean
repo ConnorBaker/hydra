@@ -2,7 +2,7 @@ module
 
 public import HydraWorker.LaunchDescriptor.NamedCapacity
 public import HydraAdmission.LiveAdmission
-public import HydraRegistry.SelectedIntent
+public import HydraRegistryRealizationApi.RealizationRegistration
 
 /-! Relate registered named launch alternatives to the selection that
 owns the completion key, before planning and during proposal recovery. -/

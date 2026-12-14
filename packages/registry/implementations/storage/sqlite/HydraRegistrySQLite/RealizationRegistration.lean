@@ -1,7 +1,6 @@
 module
 
-public import HydraRegistry.RealizationHandoff
-public import HydraRegistry.SelectedIntent
+public import HydraRegistryRealizationApi.RealizationRegistration
 import HydraRegistryStorage.RealizationRegistration
 
 /-! A durable realization registry in a local SQLite file. The registry owns a

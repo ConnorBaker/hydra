@@ -82,7 +82,7 @@ path = "../evaluation/implementations/postgres"
 
 [[require]]
 name = "hydra-lib-evaluation-rpc"
-path = "../evaluation/grpc"
+path = "../evaluation/implementations/grpc"
 
 [[require]]
 name = "hydra-lib-evaluation-shards"

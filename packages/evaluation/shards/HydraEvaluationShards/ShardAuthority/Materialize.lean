@@ -1,7 +1,7 @@
 module
 
 public import HydraEvaluationShards.ParallelEvaluation
-public import HydraRegistry.RealizationHandoff
+public import HydraRegistryRealizationApi.RealizationRegistration
 public import HydraEvaluationShards.ShardAuthority.JournalBinding
 public import HydraEvaluationShards.ShardAuthority.SQLite
 public import HydraEvaluation.IetsJournal.Reader

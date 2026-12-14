@@ -19,8 +19,8 @@ import HydraRegistry.EvaluationWork
 import HydraRegistry.JobsetRunRegistry.Allocation
 import HydraRegistryColocated.JobsetRunRegistry.ColocatedSQLite
 import HydraRegistryRpc.JobsetRunRegistry.Grpc
-import HydraRegistryLaws.JobsetRunRegistry.GrpcObservation
-import HydraRegistryLaws.JobsetRunRegistry.GrpcInventory
+import HydraRegistryRpcLaws.JobsetRunRegistry.Observation
+import HydraRegistryRpcLaws.JobsetRunRegistry.Inventory
 import HydraRegistryLaws.JobsetRunRegistry.Recovery
 import HydraRegistryLaws.JobsetRunRegistry.Revisits
 import HydraDelivery.NativePublication
@@ -66,7 +66,7 @@ import HydraWebLaws.Jobsets.LocalObservation
 import HydraWebLaws.Jobsets.NativeAttribution
 import HydraWebLaws.Jobsets.NativeAttribution.Display
 import HydraWebLaws.Jobsets.NativeAttribution.Inventory
-import HydraRegistryLaws.RealizationInventory.Sql
+import HydraRegistryStorageLaws.RealizationInventory
 import HydraWebLaws.Jobsets.NativeAttribution.Open
 import HydraWeb.Jobsets.NamedCatalog
 import HydraWeb.Jobsets.NamedQueue

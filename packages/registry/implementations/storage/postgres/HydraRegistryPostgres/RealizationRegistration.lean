@@ -1,7 +1,7 @@
 module
 
 public import HydraSqlPostgres.Transaction
-public import HydraRegistry.RealizationHandoff
+public import HydraRegistryRealizationApi.RealizationRegistration
 public import HydraEvaluationApi.Journal
 import HydraRegistryStorage.RealizationRegistration
 

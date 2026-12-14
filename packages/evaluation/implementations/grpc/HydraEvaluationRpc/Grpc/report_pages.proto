@@ -4,7 +4,7 @@ package hydra.evaluator.v1;
 
 // Regenerate with the pinned lean-grpc `protocGenLean4Grpc` target and protoc.
 // Pass `--plugin=protoc-gen-lean4=.lake/packages/lean-grpc/.lake/build/bin/protoc-gen-lean4-grpc`
-// and `--lean4_out=packages/evaluation/grpc/HydraEvaluationRpc/Grpc -I packages/evaluation/grpc/HydraEvaluationRpc/Grpc`.
+// and `--lean4_out=packages/evaluation/implementations/grpc/HydraEvaluationRpc/Grpc -I packages/evaluation/implementations/grpc/HydraEvaluationRpc/Grpc`.
 // Name the generated file's final scope `end hydra_evaluator_v1` for the pinned Lean parser.
 service ReportPages {
   rpc ReadPage(PageRequest) returns (PageReply);

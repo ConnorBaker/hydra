@@ -1,7 +1,7 @@
 module
 
 public import Batteries.Data.Except
-public import HydraRegistry.RealizationHandoff
+public import HydraRegistryRealizationApi.RealizationRegistration
 public import HydraIngestion.Ingestion
 public import HydraEvaluation.Remote
 

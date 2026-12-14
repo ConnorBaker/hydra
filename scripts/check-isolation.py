@@ -55,6 +55,9 @@ other = {
     "package-options": {"hydra-design-manual"},
     "observation": {"hydra-design-manual"},
     "worker-recovery-sqlite": {"hydra-design-manual"},
+    "registry-sqlite": {"hydra-design-manual"},
+    "registry-postgres": {"hydra-design-manual"},
+    "registry-grpc": {"hydra-design-manual"},
     "rust": {"hydra-ws"},
     "cpu-policy": {"hydra-cpu-policy", "hydra-cpu-arbitration", "cpu-policy-test", "cpu-arbitration-test"},
     "cpu-policy-test": {"cpu-policy-test"},
@@ -214,6 +217,10 @@ def check_component_imports(graph, roots, libraries):
         "hydra-lib-registry-colocated", "hydra-lib-registry-rpc", "hydra-lib-transport",
         *completion_sql,
     )
+    registry_adapters = (
+        "hydra-lib-registry-colocated", "hydra-lib-registry-rpc", *registry_storage,
+        *sql, "hydra-lib-transport",
+    )
     boundaries = {
         "hydra-lib-store": ("hydra-lib-store-replica-sqlite", *sql),
         "hydra-lib-worker": ("hydra-lib-worker-filesystem",),
@@ -310,7 +317,7 @@ def check_component_imports(graph, roots, libraries):
         ),
         "hydra-scheduler": (*evaluator_server, "hydra-lib-metering-linux"),
         "hydra-trigger-registry": (
-            *completion_sql, "HydraRegistry.SelectedIntent",
+            *completion_sql, "hydra-lib-registry-realization-api",
         ),
         "hydra-web-gateway": (
             "HydraEvaluationRpc.Grpc", "HydraEvaluationRpc.Grpc.Start",
@@ -354,13 +361,19 @@ def check_component_imports(graph, roots, libraries):
         ),
         "hydra-lib-directory": ("hydra-lib-directory-memory",),
         "hydra-lib-notifications": ("hydra-lib-authority",),
-        "hydra-lib-registry": (
-            "hydra-lib-registry-colocated", "hydra-lib-registry-rpc", *registry_storage,
-            *sql, "hydra-lib-transport",
+        "HydraWeb.Jobsets.Durable": registry_adapters,
+        "HydraWeb.Jobsets.DurableEvaluator": registry_adapters,
+        "HydraQueue.ReportMaterialization.Core": registry_adapters,
+        "hydra-lib-registry": registry_adapters,
+        "hydra-lib-registry-api": (
+            "hydra-lib-registry", "hydra-lib-registry-realization-api", *registry_adapters,
+        ),
+        "hydra-lib-registry-realization-api": (
+            "hydra-lib-registry", "hydra-lib-registry-api", *registry_adapters,
         ),
         "hydra-lib-registry-rpc": (
             "hydra-lib-registry", "hydra-lib-registry-colocated", *registry_storage,
-            *sql,
+            "hydra-lib-registry-realization-api", *sql,
         ),
         "hydra-lib-registry-storage": (
             *registry_peers, "hydra-lib-registry-sqlite", "hydra-lib-registry-postgres",
@@ -607,6 +620,18 @@ def check(base):
             module_path(graph, "HydraWorkerRecoverySQLite.Recovery.WarmSQLite"),
             {"hydra-check-managed-nix-evidence", "hydra-headless-register",
              "hydra-scheduler", "hydra-web-gateway", "hydra-worker"},
+        ),
+        "registry-sqlite": (
+            module_path(graph, "HydraRegistrySQLite.JobsetRunRegistry"),
+            {"hydra-check-managed-nix-evidence", "hydra-headless-register", "hydra-scheduler",
+             "hydra-trigger-registry", "hydra-web-gateway", "hydra-worker"},
+        ),
+        "registry-postgres": (
+            module_path(graph, "HydraRegistryPostgres.RealizationRegistration"), {"hydra-web-gateway"},
+        ),
+        "registry-grpc": (
+            module_path(graph, "HydraRegistryRpc.JobsetRunRegistry.Grpc"),
+            {"hydra-trigger-registry", "hydra-web-gateway"},
         ),
         "forecast-local": (roots[forecast], {forecast}),
         "forecast-math": (roots[forecast], {forecast}),

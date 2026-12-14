@@ -19,7 +19,7 @@ path = "../../packages/evaluation/implementations/linux"
 
 [[require]]
 name = "hydra-lib-evaluation-rpc"
-path = "../../packages/evaluation/grpc"
+path = "../../packages/evaluation/implementations/grpc"
 
 [[lean_exe]]
 moreLinkArgs = [ "-lssl", "-lcrypto", "-lleanshared", "-lLake_shared" ]

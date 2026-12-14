@@ -5,11 +5,6 @@ name           = "hydra-lib-registry-laws"
 warningAsError = true
 
 [[require]]
-git  = "https://github.com/RileyBetts/lean-grpc.git"
-name = "lean-grpc"
-rev  = "2e7712ae2f43a26a03790b573e2d788616cef655"
-
-[[require]]
 git  = "https://github.com/leanprover-community/mathlib4.git"
 name = "mathlib"
 rev  = "31ce06eaadf4a200c0e1407c5f10953cf606b8f8"
@@ -20,7 +15,7 @@ path = "../../admission/core"
 
 [[require]]
 name = "hydra-lib-admission-rpc"
-path = "../../admission/grpc"
+path = "../../admission/implementations/grpc"
 
 [[require]]
 name = "hydra-lib-authority"
@@ -67,28 +62,12 @@ name = "hydra-lib-registry-api"
 path = "../api"
 
 [[require]]
-name = "hydra-lib-registry-postgres"
-path = "../implementations/storage/postgres"
-
-[[require]]
-name = "hydra-lib-registry-rpc"
-path = "../implementations/grpc"
-
-[[require]]
-name = "hydra-lib-registry-sqlite"
-path = "../implementations/storage/sqlite"
-
-[[require]]
-name = "hydra-lib-registry-storage"
-path = "../implementations/storage/common"
+name = "hydra-lib-registry-realization-api"
+path = "../realization-api"
 
 [[require]]
 name = "hydra-lib-sessions"
 path = "../../protocol/sessions"
-
-[[require]]
-name = "hydra-lib-transport"
-path = "../../protocol/implementations/grpc"
 
 [[lean_lib]]
 globs = [ "HydraRegistryLaws.+" ]

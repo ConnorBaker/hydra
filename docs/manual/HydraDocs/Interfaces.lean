@@ -16,7 +16,7 @@ import HydraNotifications.Notifications.Inbox
 import HydraNotifications.Notifications.Observation
 import HydraNotifications.Notifications.Runtime
 import HydraNotifications.Notifications.Subscribers
-import HydraRegistry.RealizationHandoff
+import HydraRegistryRealizationApi.RealizationRegistration
 import HydraRegistryLaws.ReportMaterialization.Ordered
 import HydraRegistryLaws.ReportMaterialization.Recovery
 import HydraRegistryLaws.ReportMaterializationRefinement

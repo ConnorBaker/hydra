@@ -66,8 +66,8 @@ name = "hydra-lib-planning"
 path = "../../planning/measurement"
 
 [[require]]
-name = "hydra-lib-registry"
-path = "../../registry/core"
+name = "hydra-lib-registry-realization-api"
+path = "../../registry/realization-api"
 
 [[require]]
 name = "hydra-lib-registry-sqlite"

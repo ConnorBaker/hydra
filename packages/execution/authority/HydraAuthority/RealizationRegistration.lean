@@ -1,6 +1,7 @@
 module
 
-public import HydraCompletionApi.Completion
+public import HydraRegistryRealizationApi.Types
+import all HydraRegistryRealizationApi.Types
 
 /-! A recoverable registration binds a realization intent to a completion
 generation. The report address and attributed payload remain evidence for the
@@ -10,26 +11,6 @@ namespace Hydra.Realization.Registration
 
 open Hydra.Completion (Key)
 
-/-- The logical identity of one selection from an accepted evaluator report. -/
-public structure Origin (Attempt Name Selection : Type*) where
-  /-- The identity of the producer attempt with its immutable input binding. -/
-  attempt : Attempt
-  /-- The accepted job name, preserving its segmentation when it has segments. -/
-  name : Name
-  /-- The request under the caller's chosen identity policy. -/
-  selection : Selection
-  deriving DecidableEq, Repr
-
-/-- An accepted selection together with the immutable evidence that justifies it. -/
-public structure Intent (Attempt Name Selection Evidence : Type*) where
-  /-- The logical identity protected by registration. -/
-  origin : Origin Attempt Name Selection
-  /-- The canonical ordinal of the accepted report for this name. -/
-  ordinal : Nat
-  /-- The exact attributed source and report or their immutable reference. -/
-  evidence : Evidence
-  deriving DecidableEq, Repr
-
 /-- Immutable evidence and its associated completion generation. -/
 public structure Binding (Evidence : Type*) where
   /-- The accepted report position recorded by the first registration. -/
@@ -38,16 +19,6 @@ public structure Binding (Evidence : Type*) where
   evidence : Evidence
   /-- The completion generation allocated to this logical intent. -/
   key : Key
-
-/-- The semantic reply to an atomic registration. -/
-public inductive Result where
-  /-- The committed binding, including when recovering a prior reply. -/
-  | registered (key : Key)
-  /-- The origin already has a different ordinal or immutable evidence. -/
-  | conflict
-  /-- No new request identifier remains in the configured allocation range. -/
-  | exhausted
-  deriving DecidableEq, BEq, Repr
 
 /-- One reference registry. The service gives this registry an exclusive
 request-ID range disjoint from other users of the completion key space. -/

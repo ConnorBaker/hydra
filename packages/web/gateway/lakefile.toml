@@ -10,7 +10,7 @@ path = "../../admission/core"
 
 [[require]]
 name = "hydra-lib-admission-rpc"
-path = "../../admission/grpc"
+path = "../../admission/implementations/grpc"
 
 [[require]]
 name = "hydra-lib-completion-postgres"
@@ -34,7 +34,7 @@ path = "../../evaluation/runtime"
 
 [[require]]
 name = "hydra-lib-evaluation-rpc"
-path = "../../evaluation/grpc"
+path = "../../evaluation/implementations/grpc"
 
 [[require]]
 name = "hydra-lib-evaluation-shard-grpc"

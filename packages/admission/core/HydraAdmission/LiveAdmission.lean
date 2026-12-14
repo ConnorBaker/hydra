@@ -4,7 +4,7 @@ public import HydraAdmission.AdmissionLoop
 public import HydraAdmission.LiveAdmission.Placement
 public import HydraRegistryApi.JobsetRunRegistry
 public import HydraPlanning.Planning
-public import HydraRegistry.RealizationHandoff
+public import HydraRegistryRealizationApi.RealizationRegistration
 import Std.Data.HashSet.Basic
 import all Init.System.ST
 import all Init.System.IO

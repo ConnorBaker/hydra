@@ -1,3 +1,4 @@
+import HydraAuthority.RealizationRegistration
 import HydraQueue.NamedEvaluationMaterialization
 import HydraEvaluationRpc.Grpc.ReportRanges.Reader
 import HydraRegistryLaws.PositiveDiscovery

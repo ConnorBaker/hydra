@@ -1,6 +1,6 @@
 module
 
-public import HydraRegistry.SelectedIntent
+public import HydraRegistryRealizationApi.RealizationRegistration
 public import HydraRegistryLaws.ReportMaterialization.History
 public import Mathlib.Data.List.Forall2
 import all HydraEvaluationLaws.Protocol.ReportMaterialization

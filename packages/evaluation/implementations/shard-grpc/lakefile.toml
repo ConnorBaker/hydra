@@ -10,7 +10,7 @@ path = "../../../admission/core"
 
 [[require]]
 name = "hydra-lib-evaluation-rpc"
-path = "../../grpc"
+path = "../grpc"
 
 [[require]]
 name = "hydra-lib-evaluation-shards"

@@ -6,11 +6,11 @@ warningAsError = true
 
 [[require]]
 name = "hydra-lib-admission"
-path = "../core"
+path = "../../core"
 
 [[require]]
 name = "hydra-lib-evaluation-rpc"
-path = "../../evaluation/grpc"
+path = "../../../evaluation/implementations/grpc"
 
 [[lean_lib]]
 globs = [ "HydraAdmissionRpc.+" ]

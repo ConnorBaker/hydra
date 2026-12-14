@@ -11,15 +11,15 @@ rev  = "2e7712ae2f43a26a03790b573e2d788616cef655"
 
 [[require]]
 name = "hydra-lib-evaluation"
-path = "../runtime"
+path = "../../runtime"
 
 [[require]]
 name = "hydra-lib-evaluation-api"
-path = "../api"
+path = "../../api"
 
 [[require]]
 name = "hydra-lib-transport"
-path = "../../protocol/implementations/grpc"
+path = "../../../protocol/implementations/grpc"
 
 [[lean_lib]]
 globs = [ "HydraEvaluationRpc.+" ]

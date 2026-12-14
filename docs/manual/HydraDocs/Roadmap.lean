@@ -304,7 +304,7 @@ htmlSplit := .never
 * *Required.* {bpref "authority-handoff-history"}[Close the writer] and apply its final protected prefix before publishing the successor route. Missing closure or cutoff leaves handoff pending.
 * *Tested.* {ref "routed-realization-deployment"}[Routed PostgreSQL] uses an independent SQLite route ledger. One direct promotion preserves a consumed claim through successor settlement of a live builder.
 * *Evidenced handoff.* `postgres-routed-evidenced-worker-gateway` exercises physical promotion and fencing during a charged build. The successor recovers the original occurrence, settles the slot once, and publishes the exact retained result. The test keeps the route authority, worker boundary and receiving store. The general {bpref "replicated-web-jobset-publication"}[publication correspondence] remains open.
-* *External route.* `postgres-external-evidenced-worker-gateway` keeps a separate PostgreSQL route authority online. After cooperative cutoff, the former writer host stops while work is still charged. A replacement worker and both gateways recover the same past run and published closure. The fixture exercises the gateway API with one jobset.
+* *External route.* The five-guest `postgres-external-evidenced-worker-gateway` fixture composes physical data handoff with separate physical route promotion while work stays charged. It requires exact route receipt recovery, then checks the original run and receiving closure through both gateways. Partition fencing and progress during the route outage remain open.
 
 ## Fenced topology across authority loss
 

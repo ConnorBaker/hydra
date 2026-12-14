@@ -21,7 +21,7 @@ rev  = "31ce06eaadf4a200c0e1407c5f10953cf606b8f8"
 
 [[require]]
 name = "hydra-lib-admission-rpc"
-path = "../../admission/grpc"
+path = "../../admission/implementations/grpc"
 
 [[require]]
 name = "hydra-lib-authority"
@@ -37,7 +37,7 @@ path = "../api"
 
 [[require]]
 name = "hydra-lib-evaluation-rpc"
-path = "../grpc"
+path = "../implementations/grpc"
 
 [[require]]
 name = "hydra-lib-evaluation-shard-grpc"
