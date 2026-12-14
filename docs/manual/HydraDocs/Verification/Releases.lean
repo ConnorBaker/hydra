@@ -18,6 +18,15 @@ set_option verso.blueprint.project "HydraDocs"
 
 Run `nix build -L --no-link .#checks.x86_64-linux.nixpkgs-release-journal`. The driver hands the journal selection to Nix and supplies the verification key. Automatic scheduling, publication authority and long-term retention remain separate obligations.
 
+# Schedule selected Nixpkgs outputs
+%%%
+tag := "scheduled-nixpkgs-releases"
+%%%
+
+On x86-64 Linux, run `nix run .#hydra-nixpkgs-release`. Submit the earlier and later jobsets from the web UI on port 3002. Both bounded runs returned eight reports and completed the same seven selected outputs through the scheduler. The outputs were already cached. The tarball report changed across revisions and created no realization entry. Run `nix run .#hydra-nixpkgs-release -- --check` while the services are up to check the two latest runs.
+
+Use `--full` with a separate state directory to remove the discovery filter and keep the same seven build selections. The bounded runs verify the scheduled deployment. The unfiltered matrix covers full evaluation with instantiation disabled.
+
 # Traverse the unfiltered release
 
 The opt-in `nixpkgs-release-matrix` VM runs pinned Iets with `--no-instantiate` and import from derivation disabled. The x86-64 Linux package systems argument retains upstream bootstrap and cross jobs.
