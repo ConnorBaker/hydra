@@ -1,0 +1,291 @@
+module
+
+public import HydraNixExecution.NixExecutionBoundary
+public import HydraNixExecution.NixExecutionBoundary.Result
+public import HydraWorkerLaws.ExecutionAuthority.Origin
+public import HydraWorkerLaws.ExecutionAuthority.Retirement
+public import HydraWorkerServer.Grpc.Completion
+import HydraFoundation.EST
+import all HydraNixExecution.NixExecutionBoundary
+import all HydraNixExecution.NixExecutionBoundary.Result
+import all HydraWorker.ExecutionBoundary
+import all HydraWorker.ExecutionAuthority.Core
+import all HydraWorkerLaws.ExecutionAuthority.Origin
+import all HydraWorkerLaws.ExecutionAuthority.Retirement
+import all HydraWorker.ExecutionAuthority.Observation
+import all Std.Sync.Mutex
+import all Init.System.ST
+import all Init.System.IO
+
+/-! Attribution of the cold success branch. The launch and read share a
+managed journal and the full grant. A submitted task, the retained record
+and a later guarded receipt are separate observations. The deployment
+still owes their chronology, writer provenance and physical accounting. -/
+
+namespace Hydra.Agent.NixExecutionBoundary
+
+open Lean Hydra.Completion Hydra.Agent.ExecutionAuthority Hydra.Agent.ExecutionBoundary
+open Hydra.Agent.Recovery
+open Hydra.Agent.Control (DispatchHandle Evidence)
+open Hydra.Protocol.WorkerControl.ColdResult (Request)
+open Hydra.Store.Realization (Bundle)
+
+local notation "Token" => ST.Internal.Void IO.RealWorld
+local notation "Adapter" => ManagedExecution UInt64 UInt64 String Bundle
+local notation "Native" => Worker UInt64 UInt64 String Bundle (Evidenced.Decision ByteArray)
+
+/-- The occurrence alone cannot distinguish two different dispatches. -/
+public theorem occurrence_alias (dir : Boundary) :
+    let one : Binding := ⟨⟨17, 2⟩, ⟨1, 8, 3, "a"⟩⟩
+    let other : Binding := ⟨one.key, ⟨2, 9, 3, "b"⟩⟩
+    dir.identity one = dir.identity other ∧
+      one.dispatch.operation ≠ other.dispatch.operation ∧
+      one.dispatch.claimant ≠ other.dispatch.claimant ∧
+      one.dispatch.descriptor ≠ other.dispatch.descriptor :=
+  ⟨rfl, by decide, by decide, by decide⟩
+
+/-- A directory observation checks the full admission, not just the numeric
+occurrence shared by grants with the same key and assignment. Both record
+versions carry the scope and grant. A bare legacy marker has no result. -/
+public def Recorded (dir : Boundary) (grant : Binding) (encoded : String)
+    (s t : Token) : Prop :=
+  ∃ path a admission b bytes text record,
+    dir.decisionFile grant s = .ok path a ∧ readIfPresent path a = .ok (some admission) b ∧
+    readIfPresent (path.withExtension "quiescence") b = .ok (some bytes) t ∧
+    String.fromUTF8? bytes = some text ∧ ((Json.parse text).bind fromJson?) = .ok (record : JoinedRecord) ∧
+    ((admission = (grant.record "admitted").toUTF8 ∧ record.version = 1) ∨
+      (admission = grant.admission.toUTF8 ∧ record.version = 2)) ∧
+    record.scope = dir.name ∧ record.admission.toUTF8 = admission ∧ record.result = some encoded
+
+/-- The terminal bytes were read alongside an admission for this exact
+dispatch. No promise about the writer or the truth of its report follows. -/
+public theorem recorded {dir : Boundary} {grant : Binding} {encoded : String}
+    (ok : dir.recoverResult grant s = .ok (some encoded) t) :
+    Recorded dir grant encoded s t := by
+  unfold Boundary.recoverResult at ok
+  obtain ⟨path, u, file, rest⟩ := Hydra.EST.bind_ok.mp ok
+  obtain ⟨admission, v, admitted, after⟩ := Hydra.EST.bind_ok.mp rest
+  cases admission
+  case none => cases after
+  rename_i admission
+  obtain ⟨retained, w, joined, done⟩ := Hydra.EST.bind_ok.mp after
+  cases retained with
+  | none => cases done
+  | some retained =>
+    cases done
+    unfold Boundary.readJoined at joined
+    split at joined
+    case isFalse => cases joined
+    rename_i grantOk
+    obtain ⟨bytes, z, read, answer⟩ := Hydra.EST.bind_ok.mp joined
+    cases bytes
+    case none => cases answer
+    rename_i bytes
+    dsimp only at answer
+    split at answer
+    case isTrue => cases answer
+    obtain ⟨result, rfl⟩ := EST.Out.ok.inj answer
+    obtain ⟨text, utf, parsed⟩ := Option.bind_eq_some_iff.mp result
+    obtain ⟨record, data, branch⟩ := Option.bind_eq_some_iff.mp parsed
+    have parsedOk : (Json.parse text).bind fromJson? = .ok record := by
+      cases h : (Json.parse text).bind (fromJson? (α := JoinedRecord)) <;> rw [h] at data <;>
+        cases data
+      rfl
+    simp only [Bool.or_eq_true, beq_iff_eq] at grantOk
+    split at branch
+    all_goals
+      rename_i legacy
+      split at branch
+      case isFalse => cases branch
+      rename_i checked
+      simp only [Bool.and_eq_true, beq_iff_eq] at checked
+      simp only [beq_iff_eq] at legacy
+      refine ⟨path, u, admission, v, bytes, text, record, file, admitted, read, utf, parsedOk,
+        ?_, checked.1.2, checked.2, Option.some.inj branch⟩
+    · exact .inl ⟨legacy, checked.1.1⟩
+    · exact .inr ⟨grantOk.resolve_left legacy, checked.1.1⟩
+
+/-- The inner success bytes identify the work projection and payload.
+The full grant comes from the outer lookup. -/
+public def successRecord (selected : NixSelection) (payload : Result.Payload) (protect : Bool) : String :=
+  Transcript.encode ⟨.ofSelection selected, payload.derivation, payload.report⟩ protect
+
+private theorem decoded_success {encoded : String} {protect : Bool} {transcript : Transcript}
+    (ok : decodeRetained encoded protect = some (.succeeded transcript)) :
+    transcript.encode protect = encoded := by
+  unfold decodeRetained at ok
+  obtain ⟨json, _, rest⟩ := Option.bind_eq_some_iff.mp ok
+  split at rest
+  case' h_1 =>
+    split at rest
+    case isTrue =>
+      rename_i same
+      cases rest
+      exact beq_iff_eq.mp same
+  all_goals
+    obtain ⟨_, _, branch⟩ := Option.bind_eq_some_iff.mp rest
+    split at branch <;> cases branch
+
+variable {config : Configuration} {resolve : String → IO NixSelection} {protect : Bool}
+  {adapter : Adapter} {a b s t : Token} {h : DispatchHandle} {bundle : Bundle}
+
+/-- Positive read by the callback installed by openExecution. -/
+public theorem success_of_open {id : ExecutionIdentity} {recover}
+    (opened : openExecution config resolve protect a = .ok adapter b)
+    (installed : adapter.recoverResult = some recover)
+    (ok : recover id h s = .ok (some bundle) t) :
+    ∃ dir u origin w x selected payload,
+      Boundary.reopen config.directory u = .ok dir b ∧
+      id = dir.identity ⟨h.key, h.dispatch⟩ ∧
+      dir.ledger s = .ok origin w ∧
+      dir.recoverResult ⟨h.key, h.dispatch⟩ w = .ok (some (successRecord selected payload protect)) x ∧
+      resolve h.dispatch.descriptor x = .ok selected t ∧ supports selected = true ∧
+      Agent.interpretRealization selected.target selected.storeDir selected.job selected.output
+        payload.derivation payload.report = .ok bundle := by
+  unfold openExecution at opened
+  obtain ⟨_, u, _, rest⟩ := Hydra.EST.bind_ok.mp opened
+  obtain ⟨dir, v, reopened, done⟩ := Hydra.EST.bind_ok.mp rest
+  cases done
+  cases installed
+  dsimp only at ok
+  split at ok
+  case isFalse => cases ok
+  rename_i same
+  obtain ⟨_, w, checked, next⟩ := Hydra.EST.bind_ok.mp ok
+  obtain ⟨encoded, x, found, rest⟩ := Hydra.EST.bind_ok.mp next
+  cases encoded
+  case none => cases rest
+  rename_i bytes
+  dsimp only at rest
+  cases decoded : decodeRetained bytes protect <;> rw [decoded] at rest
+  case none => cases rest
+  rename_i command
+  cases command
+  case joinedFailure => cases rest
+  rename_i transcript
+  obtain ⟨selected, y, resolved, returned⟩ := Hydra.EST.bind_ok.mp rest
+  split at returned
+  case isFalse => cases returned
+  rename_i supported
+  have result := (EST.Out.ok.inj returned)
+  obtain ⟨check, rfl⟩ := result
+  obtain ⟨_, work, interpreted⟩ := (Request.checkTranscript_exact ..).mp check
+  obtain ⟨origin, z, ledger, ignored⟩ := Hydra.EST.bind_ok.mp checked
+  cases ignored
+  refine ⟨dir, u, origin, _, x, selected, ⟨transcript.derivation, transcript.report⟩,
+    reopened, same, ledger, ?_, resolved, supported, ?_⟩
+  · rw [← decoded_success decoded] at found
+    change transcript.work = Work.ofSelection selected at work
+    cases transcript
+    simp only at work
+    subst_vars
+    exact found
+  · unfold Result.Payload.interpret at interpreted
+    cases accepted : Agent.interpretRealization selected.target selected.storeDir selected.job
+        selected.output transcript.derivation transcript.report with
+    | error => simp [accepted, Except.toOption] at interpreted
+    | ok => simpa [accepted, Except.toOption] using interpreted
+
+variable {worker : Native} {launches : Recovery.Journal UInt64 UInt64 String}
+    {journal : ManagedJournal UInt64 UInt64 String}
+
+/-- The exact entry read by the completion's observation holds no local
+task. This can occur when a worker recovers a managed binding. -/
+public def Taskless (worker : Native) (h : DispatchHandle) (s : Token) : Prop :=
+  ∃ x i row, worker.verify s = .ok () x ∧
+    findExact ((worker.entries.ref.get : BaseIO _) (worker.entries.mutex.lock x).state).val h =
+      some (i, row) ∧ row.action = none
+
+private theorem recovered {phase : WorkerExecution.Phase}
+    (empty : Taskless worker h s)
+    (observed : worker.observe h s = .ok (some ⟨phase, some (.ok bundle)⟩) t) :
+    ∃ z y, worker.AtSample h s z y ∧ worker.Recovered h bundle y t := by
+  obtain ⟨x, y, localRow, checked, seen, _, why⟩ := Worker.recover_or_local observed
+  rcases why with ⟨localSuccess, _⟩ | ⟨_, saved⟩
+  · obtain ⟨_, _, row, verify, found, missing⟩ := empty
+    rw [checked] at verify
+    cases verify
+    have same := Worker.get_row found (congrArg ST.Out.val seen)
+    subst localRow
+    simp [Entry.observe, missing] at localSuccess
+    cases localSuccess
+  · exact ⟨_, y, ⟨x, checked, rfl, congrArg ST.Out.state seen⟩, saved⟩
+
+/-- A positive recovered result at the exact execution boundary.
+The permission and lookup are observations, not a guarantee of the
+physical origin or continued availability of the retained bytes. -/
+@[expose] public def Readback (config : Configuration) (resolve : String → IO NixSelection)
+    (protect : Bool) (b : Token) (journal : ManagedJournal UInt64 UInt64 String)
+    (h : DispatchHandle) (id : ExecutionIdentity) (bundle : Bundle) (s t : Token) : Prop :=
+  ∃ dir u permission v origin w x selected payload,
+    Boundary.reopen config.directory u = .ok dir b ∧
+    journal.read h.key h.dispatch s = .ok (some permission) v ∧
+    permission.identity = id ∧ id = dir.identity ⟨h.key, h.dispatch⟩ ∧
+    dir.ledger v = .ok origin w ∧
+    dir.recoverResult ⟨h.key, h.dispatch⟩ w = .ok (some (successRecord selected payload protect)) x ∧
+    Recorded dir ⟨h.key, h.dispatch⟩ (successRecord selected payload protect) w x ∧
+    resolve h.dispatch.descriptor x = .ok selected t ∧ supports selected = true ∧
+    Agent.interpretRealization selected.target selected.storeDir selected.job selected.output
+      payload.derivation payload.report = .ok bundle
+
+private theorem readback {u v : Token}
+    (opened : openExecution config resolve protect a = .ok adapter b)
+    (route : worker.RetirementRoute launches journal adapter)
+    (saved : worker.Recovered h bundle u v) :
+    Readback config resolve protect b journal h (adapter.identity h) bundle u v := by
+  obtain ⟨j, m, recover, p, x, managed, configured, read, same, got⟩ := saved
+  rw [route.2] at managed
+  cases managed
+  obtain ⟨dir, y, origin, w, z, selected, payload, reopened, identity, ledger, found, rest⟩ :=
+    success_of_open opened configured got
+  exact ⟨dir, y, p, x, origin, w, z, selected, payload, reopened, read, same, identity,
+    ledger, found, recorded found, rest⟩
+
+/-- An observed task submission and a successful cold completion. The
+worker instances and cache histories may differ. The caller supplies the
+shared managed journal, matching boundary identity and both completed
+calls. Neither a temporal order nor a successful physical join follows
+from the IO tokens. -/
+public theorem taskless_completion {launcher : Native} {original : Adapter}
+    {initial : Recovery.Journal UInt64 UInt64 String} {c d : Token}
+    {nix : System.FilePath} {echo : Evidence} {bytes : ByteArray}
+    {result : Authorized.ResolveResult}
+    (source : launcher.RetirementRoute initial journal original)
+    (started : launcher.start h c = .ok .started d)
+    (opened : openExecution config resolve protect a = .ok adapter b)
+    (route : worker.RetirementRoute launches journal adapter)
+    (preserved : original.identity h = adapter.identity h)
+    (empty : Taskless worker h s)
+    (returned : worker.complete h (fun reply => do
+      let .ok output := reply | return none
+      let receipt ← NativeResult.capture nix h echo output
+      return receipt.map fun attested => .succeeded attested.encode) s =
+        .ok (.proposed (.succeeded bytes) (.ok result)) t)
+    (accepted : result = .committed ∨ result = .alreadyCommitted) :
+    (∃ u v, journal.claim h.key h.dispatch (adapter.identity h) u = .ok .acquired v ∧
+      launcher.Handoff h c u v d) ∧
+    ∃ (receipt : NativeResult.Receipt h), ∃ phase output z y i j,
+      receipt.result.evidence = echo ∧ bytes = receipt.encode ∧
+      worker.observe h s = .ok (some ⟨phase, some (.ok output)⟩) i ∧
+      worker.AtSample h s z y ∧
+      Readback config resolve protect b journal h (adapter.identity h) output y i ∧
+      output.derivationPath = echo.derivationPath ∧
+      output.outputs.toList = [(echo.outputName, echo.outputPath)] ∧
+      NativeResult.capture nix h echo output i = .ok (some receipt) j ∧
+      worker.Guard h (.succeeded bytes) result j t ∧
+      (result = .committed ∨ result = .alreadyCommitted) := by
+  constructor
+  · have logged : launcher.Journaled := by rw [Worker.Journaled, source.1]; rfl
+    obtain ⟨u, v, claimed, posted⟩ := Worker.start_handoff started logged
+    unfold Worker.Acquired at claimed
+    rw [source.2] at claimed
+    exact ⟨u, v, preserved ▸ claimed, posted⟩
+  obtain ⟨receipt, echoOk, decision, phase, output, i, j, observed, _, evidence, capture, guard⟩ :=
+    Hydra.Agent.Grpc.Completion.fresh_proposal returned
+  obtain ⟨z, y, sample, got⟩ := recovered empty observed
+  obtain ⟨derivation, path⟩ := NativeResult.evidenceOf_exact evidence
+  obtain rfl := Evidenced.Decision.succeeded.inj decision
+  exact ⟨receipt, phase, output, z, y, i, j, echoOk, rfl, observed, sample, readback opened route got,
+    derivation, path, capture, guard, accepted⟩
+
+end Hydra.Agent.NixExecutionBoundary

@@ -55,7 +55,7 @@ private def localStep (order : Order) (claim : Claim) (registry : Registry)
       confirm claim (← registry.ensure claim.key evidence)
     save (← IO.ofExcept (encode result.retained))
 
-private def run (order : Order) (claim : Claim) (registry : Registry) (origin : Nix.Client)
+private def run (order : Order) (claim : Claim) (registry : Registry) (transfer : Transfer)
     (action : Action) : IO Outcome := do
   let expected := match action with | .observe ref => some ref | _ => none
   if let some report ← localStep order claim registry expected none then
@@ -64,13 +64,13 @@ private def run (order : Order) (claim : Claim) (registry : Registry) (origin : 
   | .probe => return .need
   | .observe _ => return .refused
   | .install =>
-    let evidence ← stage claim registry origin (← freshTag)
+    let evidence ← stage claim registry transfer (← freshTag)
     let some report ← localStep order claim registry none (some evidence) | return .refused
     return .confirmed report
 
-/-- Bind one order before serving it. The registry, cache and channel
-identity are provisioned by the deployment. IO failures propagate. -/
-public def openCall (order : Order) (registry : Registry) (origin : Nix.Client) :
+/-- Provision the transfer locally for one order. The request cannot
+choose the route. Only an unresolved installation attempts transfer. -/
+public def openCallWith (order : Order) (registry : Registry) (transfer : Transfer) :
     IO Call := do
   let claim ← IO.ofExcept order.check
   unless registry.destination == claim.destination && registry.directory.toString == order.directory do
@@ -79,6 +79,10 @@ public def openCall (order : Order) (registry : Registry) (origin : Nix.Client) 
   return fun q => do
     unless q.order == order do return ⟨q, .refused⟩
     let .ok _ := q.check | return ⟨q, .refused⟩
-    return ⟨q, ← run order claim registry origin q.action⟩
+    return ⟨q, ← run order claim registry transfer q.action⟩
+
+/-- Serve one order using the configured Nix cache. -/
+public def openCall (order : Order) (registry : Registry) (origin : Nix.Client) : IO Call :=
+  openCallWith order registry (cacheTransfer registry.nix origin registry.client)
 
 end Hydra.Store.NamedReceipt.Receiver

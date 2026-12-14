@@ -19,6 +19,7 @@ import HydraMetering.ProviderUsage
 import HydraExecutionLaws.PublicationRetention
 import HydraExecutionLaws.PublishedRelease
 import HydraExecutionLaws.RealizationAcceptance
+import HydraExecutionLaws.RequestResolution.Refinement
 import HydraStoreApi.AdmissibleRealization
 import HydraAuthority.RealizationRegistration
 import HydraExecutionLaws.ReservedEvidence
@@ -656,7 +657,13 @@ With start at 1, input observation and cutoff at 2 and an accepted output, input
 If the policy admits a worker’s proposal and the authority commits it under the reported claimant and assignment, the terminal read returns that decision, including any success reference. A report for the wrong generation or an unconfirmed observation leaves history unchanged. Misclassifying a cut as definitive failure can turn a pending request into a terminal failure.
 :::
 
-:::theorem "request-policy-refinement" (parent := "requests-and-reports") (uses := "request-evidence-guard") (tags := "open-obligation")
+:::theorem "request-policy-substitution" (parent := "requests-and-reports") (uses := "request-evidence-guard, authorized-demand-withdrawal") (lean := "Hydra.RequestResolution.Request.noExtra_iff, Hydra.RequestResolution.Request.Restricts.trans, Hydra.RequestResolution.Request.resolve_eq_of_mutual, Hydra.RequestResolution.Request.same_grant_changes_decision, Hydra.RequestResolution.Request.abstention_changes_history")
+For every attempt and observation, start both policies from the same authority state. A replacement can abstain or agree exactly on a resolution and can withdraw only reasons the original policy permits. This requires the same generation and authorized principal. Every accepted success must meet the original input and execution bounds and output policy. A matching-generation failure classified as terminal must also be definitive under the original policy.
+
+Mutual agreement preserves the full resolution transition for the same attempt and observations. A one-sided replacement can defer an original terminal failure and later accept a success, giving a different history. Deployment must bind the original policy, classify evidence and authenticate the relevant authority.
+:::
+
+:::theorem "request-policy-refinement" (parent := "requests-and-reports") (uses := "request-evidence-guard, request-policy-substitution") (tags := "open-obligation")
 *Open obligation.* Validate each adapter against the accepted request and policy. Require provenance and result evidence for success. Treat Nix errors, limits and cuts as failures only with definitive policy evidence. Preserve recovery while the outcome is unknown.
 :::
 
@@ -1143,6 +1150,10 @@ Renewing one tick on every restart permits perpetual suspension even at zero lag
 
 :::theorem "worker-execution-refinement" (parent := "launch-and-settlement") (uses := "grant-reuse-and-replacement, grant-replay-without-charge, worker-settlement-quiescence, worker-replacement-settlement, routed-worker-quiescence, paused-resumption") (tags := "open-obligation")
 *Open obligation.* Keep one execution identity across retries and replacement through settlement. Atomically validate grant, intervening history and charges at start. Give every outstanding run or start right a distinct charge covering delegated work. For each {bpref "remote-execution-boundary"}[remote executor], establish {bpref "remote-run-accounting"}[one launch history across aliases] and {bpref "remote-executor-retirement"}[admission and route fences] in the {bpref "remote-executor-correspondence"}[deployment]. Require release evidence covering all consuming descendants and a {bpref "scoped-worker-recovery-sweep"}[recovery inventory] matching unsettled holds and pending rights across failures.
+:::
+
+:::proof "worker-execution-refinement" (uses := "nix-positive-taskless-recovery, nix-joined-failure-record")
+The worker adapter ties recovered positive and failure records to a dispatch. The deployment must show which physical execution produced the record and preserve the journal and quiescence evidence through replacement.
 :::
 
 ## Authority and capacity in one history

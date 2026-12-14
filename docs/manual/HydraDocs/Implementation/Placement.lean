@@ -10,6 +10,7 @@ import HydraDirectoryApi.ExecutorDirectory
 import HydraDirectory.ExecutorDirectory.Admission
 import HydraDirectory.ExecutorDirectory.Command
 import HydraElasticityLaws.ExecutorDirectory.Drain
+import HydraElasticityLaws.ExecutorDirectory.Registration
 import HydraDirectory.ExecutorDirectory.Kubernetes
 import HydraElasticityLaws.ExecutorDirectory.Kubernetes.Admission
 import HydraDirectory.ExecutorDirectory.Kubernetes.Command
@@ -202,12 +203,12 @@ The bound covers declared limits, holds and charges. Actual usage, forecast accu
 Preparation retains the first plan on a missing reply, ignores unsolicited replies without a comparison snapshot and rejects invalid comparison plans before restoring charges.
 :::
 
-:::theorem "phase-advice-effect" (parent := "placement-implementation") (uses := "phase-advice-fallback") (lean := "Hydra.Scheduler.PhaseAdvice.Effect, Hydra.Scheduler.PhaseAdvice.finishObserved, Hydra.Scheduler.PhaseAdvice.finishObserved_changed_iff, Hydra.Scheduler.PhaseAdvice.Advice, Hydra.Scheduler.PhaseAdvice.Advice.result, Hydra.Scheduler.PhaseAdvice.Advice.result_refines, Hydra.Scheduler.PhaseAdvice.Advice.changed_iff, Hydra.Scheduler.PhaseAdvice.Advice.omitted_iff")
+:::theorem "phase-advice-effect" (parent := "placement-implementation") (uses := "phase-advice-fallback") (lean := "Hydra.Scheduler.PhaseAdvice.Effect, Hydra.Scheduler.PhaseAdvice.finishObserved, Hydra.Scheduler.PhaseAdvice.finishObserved_changed_iff, Hydra.Scheduler.PhaseAdvice.Advice, Hydra.Scheduler.PhaseAdvice.Advice.result, Hydra.Scheduler.PhaseAdvice.Advice.result_refines, Hydra.Scheduler.PhaseAdvice.Advice.changed_iff, Hydra.Scheduler.PhaseAdvice.Advice.omitted_iff, Hydra.Scheduler.PhaseAdvice.checkProposal_eq, Hydra.Scheduler.PhaseAdvice.Advice.direct_result")
 Advice depends on the snapshot and first plan. Hard validation of the first implies hard validation and ordered request preservation for the result. Only an empty selection or disabled comparison omits the effect, and both do.
 
-`changed` means the complete proposed plan differs after restoring hard charges. An accepted comparison returning the original offers yields `preserved`.
+`changed` means the proposed plan differs on the original hard offers after any charge restoration. A policy can propose directly without building a forecast projection. Direct proposals and restored forecast proposals must both validate on the original snapshot with the same ordered requests. An accepted comparison returning the original offers yields `preserved`.
 
-Both fallback results keep the first plan. `unavailable` covers missing forecasts, unusable projections and absent plans. `declined` covers failed validation, restoration or request order.
+Both fallback results keep the first plan. `unavailable` covers missing forecasts, unusable projections and absent plans. `declined` covers failed validation, restoration or request order. Neither advice path authorizes a grant.
 :::
 
 In `lean-tests/PhaseAdvice.lean`, reversing request order passes projected validation but yields `declined`. Even zero forecasts permit a different offer on the same machine. A change identifies neither its cause nor a speedup.
@@ -288,6 +289,12 @@ For an initialized local named queue, set `executorDirectory.psql` to an absolut
 
 :::definition "executor-directory-command" (parent := "placement-implementation") (uses := "fixed-executor-admission") (lean := "Hydra.Controller.ExecutorDirectory.Command.runFile, Hydra.Controller.ExecutorDirectory.Admission.psql, Hydra.Controller.ExecutorDirectory.Admission.roster")
 The operator command reads the local `named-pins` identity and checks the directory against it. `show` records the role, revision, entry or absence, history and scope. Each change compares the saved observation with a fresh read and submits the matching revision. A saved observation grants no permission or lease. Protect it from edits and read again after any conflict or lost reply.
+:::
+
+:::theorem "operator-executor-registration" (parent := "placement-implementation") (uses := "executor-directory-command, executor-registration-effect") (lean := "Hydra.Controller.ExecutorDirectory.Command.register_submitted, Hydra.Controller.ExecutorDirectory.Command.Registration.projected, Hydra.Controller.ExecutorDirectory.Command.Registration.prior")
+A successful registration traces the parsed roster entry, checked local and provider identities, saved observation, and accepted provider update. Under the atomic comparison law the installed route carries the exact worker and address at the next revision and admits the projected registration exchange.
+
+Continuity between the saved read and the update is also required to identify the replaced worker. Providers at the same identity and revision can diverge. Route approval supplies neither current worker readiness nor an execution grant.
 :::
 
 See {ref "executor-operator"}[enroll and drain a worker] for the queue settings and commands.

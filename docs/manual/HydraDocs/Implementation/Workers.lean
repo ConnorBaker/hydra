@@ -33,6 +33,7 @@ import HydraManagedBuild.NixExecutionBoundary.Build
 import HydraNixExecution.NixExecutionBoundary.Result
 import HydraWorkerLaws.NixExecutionBoundary.Retirement
 import HydraWorkerLaws.NixExecutionBoundary.Joined
+import HydraWorkerLaws.NixExecutionBoundary.Positive
 import HydraWorkerRecoverySQLite.Recovery
 import HydraWorkerRecovery.Recovery.Core
 import HydraWorkerRecoveryPostgres.Evidence
@@ -612,7 +613,7 @@ Separate interpreter IO boundaries imply neither worker order nor persistence. C
 *Open obligation.* Relate commands and replies, including effects with lost replies, to one dispatch and occurrence. Preserve scope across controller replacement. Establish phase continuity per cache, effect destinations and one shared launch history. Show quiescence covers physical work at settlement and logical reports leave physical phase unchanged. Cut tests leave trace refinement and endpoint selection open.
 :::
 
-:::proof "controller-worker-trace-refinement" (uses := "managed-nix-result-recovery, managed-worker-terminal-page, nix-joined-failure-record, worker-reply-session, worker-refusal-attribution")
+:::proof "controller-worker-trace-refinement" (uses := "managed-nix-result-recovery, managed-worker-terminal-page, nix-joined-failure-record, nix-positive-taskless-recovery, worker-reply-session, worker-refusal-attribution")
 *Proof plan.* The {bpref "worker-dispatch-observation"}[grant lookup] identifies the returned handle. Match {bpref "worker-advance-observation"}[controller calls] to {bpref "worker-cache-observation"}[worker reads]. Attribute each {bpref "worker-reply-session"}[checked reply] and {bpref "worker-refusal-attribution"}[refusal] to its serving invocation. Record each cache’s initial phase and intervening commands. A pending cache can reply after another starts the same dispatch. Phase checks restrict individual replies. The adapter proof must relate them to one reachable history. For missing replies consider both effect and no effect before retry.
 
 For managed Nix, tie the retained transcript to the original occurrence and exact binding. Treat recovered output as historical and confirm quiescence separately for settlement. Other executors need a {bpref "remote-execution-boundary"}[boundary covering their work].
@@ -660,7 +661,7 @@ Supervised quiescence passes the close reference to join and checks both replies
 Open admission lets a second route start after the first drains. Reusing occurrence and join references can yield identical receipts for different bindings even when exchanging their original evidence fails.
 :::
 
-:::theorem "remote-executor-correspondence" (parent := "worker-control-implementation") (uses := "remote-run-accounting, remote-executor-retirement") (tags := "open-obligation")
+:::theorem "remote-executor-correspondence" (parent := "worker-control-implementation") (uses := "remote-run-accounting, remote-executor-retirement, operator-executor-registration") (tags := "open-obligation")
 *Open obligation.* Bind grant to run before Start. Arbitrate across aliases. Register routes before granting authority. Charge independent overlapping runs separately. Authenticate scoped samples covering delegated work and delayed starts. Preserve fences through replacement. Claims leave activity uncertain. Hold through drain and durable confirmation. Recover by full binding after lost replies or cleanup.
 :::
 
@@ -782,6 +783,12 @@ A returned settled row matches an inventoried occurrence and the configured clai
 
 :::theorem "nix-joined-failure-record" (parent := "worker-control-implementation") (uses := "managed-worker-terminal-page, managed-local-nix-execution") (lean := "Hydra.Agent.NixExecutionBoundary.joined_failure_of_open, Hydra.Agent.ExecutionAuthority.Worker.FailureReceipt.nix")
 An affirmative configured Nix callback requires a canonical failure record with a matching occurrence and a nonzero 32-bit exit code. The adapter resolves the selected work and the failure trace links that resolution to the exact guarded proposal. The conclusion concerns observed record bytes and ordered calls. Actual shutdown requires trustworthy quiescence evidence.
+:::
+
+:::theorem "nix-positive-taskless-recovery" (parent := "worker-control-implementation") (uses := "managed-nix-result-recovery, managed-nix-cold-result-interpretation, exact-worker-launch-selection") (lean := "Hydra.Agent.NixExecutionBoundary.occurrence_alias, Hydra.Agent.NixExecutionBoundary.recorded, Hydra.Agent.NixExecutionBoundary.success_of_open, Hydra.Agent.NixExecutionBoundary.taskless_completion")
+For a supplied Start and completion that share the full dispatch, journal and execution identity, link the claim and task handoff to the taskless worker’s observed permission, retained success record, named output, artifact capture and exact guarded receipt. The numeric occurrence alone can be reused across distinct claimants, operations or work descriptors. The Nix record check compares the full admitted binding.
+
+The traces expose successful calls and matching identities. Establish chronology, physical launch, journal continuity and trustworthy measurements separately.
 :::
 
 # Scaling a pool of named workers

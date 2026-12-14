@@ -85,18 +85,44 @@ public inductive Effect where
   | changed
   deriving DecidableEq, BEq, Repr
 
+/-- An alternative arrangement of the same ordered requests using exact
+offers within the observed hard capacity. This supplies no authority to grant. -/
+public abbrev Proposal (snapshot : Snapshot) (incumbent : Snapshot.Plan) :=
+  { plan : Snapshot.Plan // plan.selected.map Snapshot.Selection.requestId =
+      incumbent.selected.map Snapshot.Selection.requestId ∧ snapshot.validate plan = .ok () }
+
+/-- Check the complete plan against the original capture. -/
+public def checkProposal (snapshot : Snapshot) (incumbent plan : Snapshot.Plan) :
+    Option (Proposal snapshot incumbent) :=
+  if same : work plan = work incumbent then
+    match valid : snapshot.validate plan with
+    | .ok () => some ⟨plan, same, valid⟩
+    | .error _ => none
+  else none
+
+/-- The checked proposal retains exactly the input plan. -/
+public theorem checkProposal_eq (snapshot : Snapshot) (incumbent plan : Snapshot.Plan) :
+    (checkProposal snapshot incumbent plan).map Subtype.val =
+      if plan.selected.map Snapshot.Selection.requestId =
+          incumbent.selected.map Snapshot.Selection.requestId ∧
+          snapshot.validate plan = .ok () then some plan else none := by
+  unfold checkProposal work
+  split
+  · split <;> simp_all
+  · simp_all
+
 private def restore (comparison : Comparison) (projection : Snapshot) (proposed : Snapshot.Plan) :
-    Option { advice : Snapshot.Plan // work advice = work comparison.incumbent ∧
-      comparison.snapshot.validate advice = .ok () } := do
+    Option (Proposal comparison.snapshot comparison.incumbent) := do
   -- Validate before restoring hard charges so malformed offers are not repaired.
   let () ← (projection.validate proposed).toOption
   let selections ← proposed.selected.mapM (originalOffer comparison.snapshot)
-  let advice : Snapshot.Plan := ⟨comparison.snapshot.id, selections⟩
-  if same : work advice = work comparison.incumbent then
-    match valid : comparison.snapshot.validate advice with
-    | .ok () => some ⟨advice, same, valid⟩
-    | .error _ => none
-  else none
+  checkProposal comparison.snapshot comparison.incumbent ⟨comparison.snapshot.id, selections⟩
+
+private def judge {snapshot : Snapshot} {incumbent : Snapshot.Plan}
+    (checked : Option (Proposal snapshot incumbent)) : Snapshot.Plan × Effect :=
+  match checked with
+  | none => (incumbent, .declined)
+  | some advice => (advice.val, if advice.val = incumbent then .preserved else .changed)
 
 /-- Compare complete hard offers only after validation and restoration. A
 missing input and a rejected plan both leave the incumbent intact. -/
@@ -104,9 +130,7 @@ public def finishObserved (comparison : Comparison) (reply : Option Snapshot.Pla
     Snapshot.Plan × Effect :=
   match comparison.projection, reply with
   | some projection, some proposed =>
-    match restore comparison projection proposed with
-    | none => (comparison.incumbent, .declined)
-    | some advice => (advice.val, if advice.val = comparison.incumbent then .preserved else .changed)
+    judge (restore comparison projection proposed)
   | _, _ => (comparison.incumbent, .unavailable)
 
 /-- Interpret a second planner reply solely as placement advice. Missing,
@@ -119,7 +143,7 @@ the incumbent. It does not establish that a placement was granted. -/
 public theorem finishObserved_changed_iff (comparison : Comparison) (reply : Option Snapshot.Plan) :
     (finishObserved comparison reply).2 = .changed ↔
       (finishObserved comparison reply).1 ≠ comparison.incumbent := by
-  unfold finishObserved
+  unfold finishObserved judge
   split
   · split
     · simp
@@ -134,7 +158,7 @@ public theorem finish_refines (comparison : Comparison) (reply : Option Snapshot
       comparison.snapshot.validate (finish comparison reply) = .ok () := by
   have fallback : work comparison.incumbent = work comparison.incumbent ∧
       comparison.snapshot.validate comparison.incumbent = .ok () := ⟨rfl, comparison.valid⟩
-  unfold finish finishObserved
+  unfold finish finishObserved judge
   split
   · split
     · exact fallback
@@ -177,7 +201,7 @@ public theorem finish_rejected (comparison : Comparison) (projection : Snapshot)
     (projected : comparison.projection = some projection)
     (rejected : projection.validate reply = .error reason) :
     finish comparison (some reply) = comparison.incumbent := by
-  simp [finish, finishObserved, restore, projected, rejected, Except.toOption]
+  simp [finish, finishObserved, restore, judge, projected, rejected, Except.toOption]
 
 /-- The comparison contract in terms of the input observation and the
 planner's actual first answer. The second answer may come from any source. -/
@@ -193,30 +217,48 @@ public theorem prepare_finish_refines (snapshot : Snapshot) (incumbent : Snapsho
   cases prepared
   exact finish_refines _ reply
 
-/-- A queue can decline to compare or return the reply to a comparison
-prepared for this exact observation and incumbent. The proof ties the
-comparison to both inputs without retaining the forecast function. -/
+/-- Check direct proposals against the original hard offers. A forecast comparison
+must also establish preparation for this exact snapshot and incumbent. -/
 public inductive Advice (snapshot : Snapshot) (incumbent : Snapshot.Plan) where
-  /-- No forecast was configured. -/
+  /-- No comparison was configured. -/
   | disabled
-  /-- A forecast was configured but could not be obtained. -/
+  /-- No usable comparison was available. -/
   | unavailable
+  /-- Compare a proposed plan without forecasting additional dimensions. -/
+  | direct (plan : Snapshot.Plan)
   /-- The caller attempted to compare placements for the selected work. -/
   | compared (comparison : Comparison)
       (prepared : ∃ forecast, prepare snapshot incumbent forecast = .ok comparison)
       (reply : Option Snapshot.Plan)
 
 /-- Interpret one comparison for reporting and planning together. An empty
-batch or disabled forecast has no comparison effect to report. -/
+batch or disabled comparison has no comparison effect to report. -/
 public def Advice.result {snapshot : Snapshot} {incumbent : Snapshot.Plan}
     (advice : Advice snapshot incumbent) : Snapshot.Plan × Option Effect :=
   if incumbent.selected.isEmpty then (incumbent, none) else
   match advice with
   | .disabled => (incumbent, none)
   | .unavailable => (incumbent, some .unavailable)
+  | .direct proposed =>
+    let (plan, effect) := judge (checkProposal snapshot incumbent proposed)
+    (plan, some effect)
   | .compared comparison _ reply =>
     let (plan, effect) := finishObserved comparison reply
     (plan, some effect)
+
+/-- A nonempty batch accepts precisely a feasible proposal for the same
+ordered work. The effect compares placements before any submission. -/
+public theorem Advice.direct_result {snapshot : Snapshot} {incumbent : Snapshot.Plan}
+    (proposed : Snapshot.Plan) (nonempty : incumbent.selected.isEmpty = false) :
+    (Advice.direct proposed : Advice snapshot incumbent).result =
+      if proposed.selected.map Snapshot.Selection.requestId =
+          incumbent.selected.map Snapshot.Selection.requestId ∧
+          snapshot.validate proposed = .ok () then
+        (proposed, some (if proposed = incumbent then .preserved else .changed))
+      else (incumbent, some .declined) := by
+  have claim := checkProposal_eq snapshot incumbent proposed
+  cases h : checkProposal snapshot incumbent proposed <;>
+    rw [h] at claim <;> split at claim <;> simp_all [result, judge]
 
 /-- Unavailable advice keeps the original placement, even for an empty batch. -/
 public theorem Advice.unavailable_plan {snapshot : Snapshot} {incumbent : Snapshot.Plan} :
@@ -236,6 +278,10 @@ public theorem Advice.result_refines {snapshot : Snapshot} {incumbent : Snapshot
   · exact ⟨rfl, valid⟩
   cases advice with
   | disabled | unavailable => exact ⟨rfl, valid⟩
+  | direct proposed =>
+    cases h : checkProposal snapshot incumbent proposed with
+    | none => simpa [h, judge] using valid
+    | some checked => simpa [h, judge] using checked.property
   | compared comparison prepared reply =>
     obtain ⟨forecast, checked⟩ := prepared
     exact prepare_finish_refines snapshot incumbent forecast comparison reply checked
@@ -256,6 +302,10 @@ public theorem Advice.changed_iff {snapshot : Snapshot} {incumbent : Snapshot.Pl
   · simp
   cases advice with
   | disabled | unavailable => simp
+  | direct proposed =>
+    cases h : checkProposal snapshot incumbent proposed with
+    | none => simp [h, judge]
+    | some checked => by_cases eq : checked.val = incumbent <;> simp [h, judge, eq]
   | compared comparison prepared reply =>
     obtain ⟨forecast, checked⟩ := prepared
     have same : comparison.incumbent = incumbent := by

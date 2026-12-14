@@ -187,3 +187,20 @@ private def overlap (sharedMissing : Bool) :
 -- raise or lower the distinct missing bytes across the two stores.
 #guard overlap true = .ok (4144, 4016, 3120, 4016)
 #guard overlap false = .ok (4144, 4016, 4144, 4016)
+
+-- A local ranking can prefer the second worker without offering a forecast.
+private def direct (snapshot : Snapshot) (first proposed : Snapshot.Plan) :=
+  (PhaseAdvice.Advice.direct proposed : PhaseAdvice.Advice snapshot first).result
+
+#guard direct hard incumbent recommended = (recommended, some .changed)
+#guard direct hard incumbent incumbent = (incumbent, some .preserved)
+#guard direct hard incumbent { recommended with snapshotId := "stale" } = (incumbent, some .declined)
+#guard direct hard incumbent { recommended with selected := recommended.selected.reverse } =
+  (incumbent, some .declined)
+#guard direct hard incumbent { recommended with selected := recommended.selected.pop } =
+  (incumbent, some .declined)
+private def forged : Snapshot.Plan := { recommended with
+  selected := recommended.selected.set! 1 ⟨"build", .realization, { buildOnB with charges := #[0, 0] }⟩ }
+#guard direct hard incumbent forged = (incumbent, some .declined)
+#guard direct newHold incumbent recommended = (incumbent, some .declined)
+#guard direct hard ⟨hard.id, #[]⟩ recommended = (⟨hard.id, #[]⟩, none)

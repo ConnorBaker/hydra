@@ -391,6 +391,12 @@ A successful retained handoff acquires the registry lock, checks the exact bindi
 
 `--serve-named-receiver` binds one order per receiving key before serving. Existing bindings require the corresponding order record. Saving the first confirmation before reply lets a later probe observe the same reference after reply loss.
 
+:::theorem "named-receiver-verified-transfer" (parent := "retained-publication-implementation") (uses := "named-receiver-probe, named-receipt-handoff, retention-lock-calls") (lean := "Hydra.Store.NamedReceipt.Transfer, Hydra.Store.NamedReceipt.cacheTransfer, Hydra.Store.NamedReceipt.Receiver.cacheTransfer_iff, Hydra.Store.NamedReceipt.Receiver.openCallWith_install")
+On a miss, the receiver calls the provisioned transfer action with the checked root and expected closure. It then verifies the receiving store, including paths already present, before checking order, reference and retention. An existing live receipt can supply confirmation without transfer. The cache implementation verifies the advertisement before copying.
+
+The action has no registry or release capability in its arguments. It is trusted adapter IO. Continued availability after the receiver’s observation requires retention through the caller’s use.
+:::
+
 Without a known reference, the receiver can request upload only for an absent binding or matching preparation without a managed link. Release, conflict and read errors block it. Copy runs outside local locks. Installation rechecks order and registry. Concurrent calls can duplicate copies. Release can strand unrooted bytes.
 
 The {bpref "named-delivery-session"}[sender] probes before upload and publishes before installation. The receiver checks provisioned order and local state per call without requiring a probe transcript.

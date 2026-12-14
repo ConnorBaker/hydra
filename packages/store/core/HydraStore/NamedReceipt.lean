@@ -134,18 +134,23 @@ public def observe (claim : Claim) (registry : Retention.Registry) (reference : 
     | throw (IO.userError "destination retention is not active")
   confirm claim current
 
--- Keep the remote transfer outside the receiver's local commit section.
-private def stage (claim : Claim) (registry : Retention.Registry) (origin : Nix.Client)
+/-- Provisioned action for the selected root and its complete worker
+table. The receiver supplies the source observation scope. The action
+returns no evidence or retention authority. Its IO access is trusted. -/
+public abbrev Transfer := Scope → Artifact → Table → IO Unit
+
+/-- Verify the cache advertisement before asking Nix to copy missing paths. -/
+public def cacheTransfer (nix : System.FilePath) (origin destination : Nix.Client) :
+    Transfer := fun scope root expected => do
+  checkAdvertisement nix origin scope #[root] expected
+  origin.copyTo nix destination root.path
+
+-- Only a fresh receiver-side capture can supply evidence for retention.
+private def stage (claim : Claim) (registry : Retention.Registry) (transfer : Transfer)
     (tag : String) : IO PublicationEvidence.Receipt := do
-  -- The authenticated worker table fixes every dependency independently
-  -- of the cache. Check the advertised paths and trust before copying.
-  -- Only missing paths need NARs. Always verify all local bytes, including
-  -- paths Nix reused, before issuing any retention request.
-  let roots := #[claim.root]
-  checkAdvertisement registry.nix origin ⟨claim.reference, tag, registry.storeDir⟩ roots claim.table
-  origin.copyTo registry.nix registry.client claim.root.path
+  transfer ⟨claim.reference, tag, registry.storeDir⟩ claim.root claim.table
   capture registry.nix registry.client ⟨registry.destination, tag, registry.storeDir⟩
-    roots (some claim.table)
+    #[claim.root] (some claim.table)
 
 /-- The caller authenticates the complete worker claim. A new or pending
 binding checks the cache advertisement and verifies the entire receiving
@@ -162,7 +167,7 @@ public def receive (claim : Claim) (registry : Retention.Registry) (origin : Nix
     | .retained current => return ← confirm claim current
     | .pending => pure ()
     | .missing | .released => throw (IO.userError "destination retention is not active")
-  let received ← stage claim registry origin tag
+  let received ← stage claim registry (cacheTransfer registry.nix origin registry.client) tag
   confirm claim (← registry.ensure claim.key received)
 
 end Hydra.Store.NamedReceipt

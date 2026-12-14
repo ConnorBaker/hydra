@@ -281,6 +281,23 @@ private def fixture (sqlite dir : System.FilePath) : IO Unit := do
   check "ledger disappeared" two replica policy .unavailable (some (IO.FS.rename db (dir / "offline.sqlite")))
   expect (!(← original.verify.toBaseIO).isOk) "old ledger handle remained valid"
 
+private def checkDirect : IO Unit := do
+  let original ← capture
+  let preferB : Planning.OfferedRefinement Operation Owner Work := fun offers _ => do
+    return .direct ⟨offers.snapshot.id, #[⟨"1/0", .evaluation, ⟨"b", "B", #[1]⟩⟩]⟩
+  for call in [second, { second with operation := .other },
+      { second with request := { second.request with descriptor := ⟨"job", "new source"⟩ } }] do
+    let current ← capture call
+    expect (current.snapshot == original.snapshot) "planner saw private fields"
+    let count ← IO.mkRef 0
+    let planner := fun (s : Snapshot) => do
+      count.modify (· + 1)
+      return s.plan
+    let .ok #[selected] ← Planning.candidates current planner none (some preferB)
+      | throw (IO.userError "direct comparison failed")
+    expect (selected == call && (← count.get) == 1) "direct choice lost the current call or replanned"
+
 def main (args : List String) : IO Unit := do
+  checkDirect
   let [sqlite] := args | throw (IO.userError "expected SQLite executable")
   IO.FS.withTempDir (fixture sqlite)

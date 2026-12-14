@@ -242,6 +242,15 @@ Each job forces 500,000 SHA-256 iterations without a lease or FIFO. The replica 
 
 Settlement is required. Overlap, CPU and memory use and relative performance remain unconstrained.
 
+### Compare queue wake policies
+%%%
+tag := "scheduled-wake-policies"
+%%%
+
+Run `nix build -L --no-link .#checks.x86_64-linux.scheduled-jobset-comparison-wake`. Both lanes use Iets and the same workload, with polling in one lane and file hints enabled in the other. After losing the confirmed trigger reply, replace the gateway and let the live queue services finish the original request before replay. At the original Perl URL, recover the exact historic run after the second revision becomes latest. The same invocation under a mismatched epoch returns 404.
+
+Both policies finish and retain the outputs. This comparison exercises service under the two configurations. Observing consumption of an individual file hint requires a separate trace.
+
 ## Checking the selected results
 
 ### Build evidence
